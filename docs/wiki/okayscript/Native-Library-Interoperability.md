@@ -355,7 +355,7 @@ main.okay:3:33: error OS2041: string_view cannot cross the C boundary: use numbe
   `s.Length()`. OkayScript text is **not** followed by a 0 byte; for C functions that need one (`printf`), build a
   `string` and `PushByte(0)` as in the example above.
 - **Arrays** cross as a pointer to the first element and a count (`&items[0]`, `items.length`).
-- **Who frees what.** Memory from OkayScript's heap (`std.mem`) must be freed by OkayScript, and memory from C's
+- **Who frees what.** Memory from OkayScript's heap (`okay.mem`) must be freed by OkayScript, and memory from C's
   `malloc` by C. Each OkayScript object linked into a program carries its own copy of the standard library, including
   its own heap; two objects must not free each other's blocks either.
 - A pointer C keeps after the call must point at memory that outlives it: never at an OkayScript local, a temporary

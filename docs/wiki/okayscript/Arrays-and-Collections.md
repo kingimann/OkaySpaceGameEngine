@@ -285,7 +285,7 @@ main.okay:5:19: error OS2012: `foreach` needs an array, a slice or a string_view
 A `string_view` is read-only UTF-8 text: a pointer and a length in bytes. `s.length` (or `s.Length()`) is the number of
 **bytes**; `s[i]` is the byte at `i` (an `unsigned char`); `foreach (c in s)` walks the **characters** (`char` values, decoded
 from UTF-8). A `string_view` cannot be changed (OS2019). See [Data Types and Variables](Data-Types-and-Variables) for `char`
-and string literals, and [`std.text`](Standard-Library-Reference#stdtext-prelude) for `string`.
+and string literals, and [`okay.text`](Standard-Library-Reference#okaytext-prelude) for `string`.
 
 ```okayscript run
 module main
@@ -318,7 +318,7 @@ true
 
 **Status: Implemented.**
 
-`List<T>` (from `std.collections`) is a growable array on the heap. It starts empty, with no memory; the first `Push`
+`List<T>` (from `okay.collections`) is a growable array on the heap. It starts empty, with no memory; the first `Push`
 makes room for 4 items, and it doubles each time it is full. A List owns its items: when the List ends, every item is
 cleaned up.
 
@@ -432,7 +432,7 @@ function main() {
 
 ```text
 panic: Pop on an empty List
-  at std.collections.List<string>.Pop (std/collections.okay:75:13)
+  at okay.collections.List<string>.Pop (okay/collections.okay:75:13)
   at main (main.okay:5:18)
 ```
 
@@ -489,7 +489,7 @@ ann
 
 **Status: Implemented.**
 
-`Map<K, V>` (from `std.collections`) is a hash table: each key appears once and has one value. It uses open addressing
+`Map<K, V>` (from `okay.collections`) is a hash table: each key appears once and has one value. It uses open addressing
 with linear probing, starts with no memory, takes 8 slots on the first `Set`, and doubles before three quarters of its
 slots are in use. A Map owns its keys and values.
 
@@ -563,7 +563,7 @@ function main() {
 
 ```text
 panic: the Map has no such key
-  at std.collections.Map<string_view,int>.At (std/collections.okay:348:13)
+  at okay.collections.Map<string_view,int>.At (okay/collections.okay:348:13)
   at main (main.okay:5:6)
 ```
 
@@ -625,10 +625,10 @@ outlives the Map, and `string` keys otherwise.
 
 **Status: Implemented.**
 
-`string` (from `std.text`) is UTF-8 text that owns its bytes on the heap and can grow. Make one
+`string` (from `okay.text`) is UTF-8 text that owns its bytes on the heap and can grow. Make one
 with `string("text")`; `AsStr()` gives a `string_view` view of it. The full list of methods (`Append`, `Push`, `AppendI64`,
 `AppendF64`, `Slice`, `ParseI64`, `ParseF64` and more) is on the
-[Standard Library Reference](Standard-Library-Reference#stdtext-prelude).
+[Standard Library Reference](Standard-Library-Reference#okaytext-prelude).
 
 ```okayscript run
 module main
@@ -718,8 +718,8 @@ item5
 
 ## Sources
 
-- Standard library: `okayscript/std/collections.okay` (List, Map, hashing, sorting), `okayscript/std/text.okay`
-  (`string`), `okayscript/std/mem.okay` (Box).
+- Standard library: `okayscript/okay/collections.okay` (List, Map, hashing, sorting), `okayscript/okay/text.okay`
+  (`string`), `okayscript/okay/mem.okay` (Box).
 - Compiler: `okayscript/native/src/Check.cpp` (arrays, slices, ranges, `foreach`, index operators).
 - Design: `docs/scripting/okayscript_systems_design.md` sections 16 (arrays and bounds), 19 (`string_view`), 22 (List, Map,
   `string`), 29 (`SortBy`, index operators).

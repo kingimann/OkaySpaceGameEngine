@@ -585,16 +585,16 @@ Status: **Implemented**.
   `c`. Two imports under one name are OS2004. A module name is a dotted name, not a file path (`import "x.okay"` is
   OS2011).
 - The module `a.b` is the file `a/b.okay`. It is looked for beside the importing file, then beside the main file,
-  then in the standard library built into the compiler (`std.x` is `okayscript/std/x.okay`). Not found is OS2027.
+  then in the standard library built into the compiler (`okay.x` is `okayscript/okay/x.okay`). Not found is OS2027.
 - The imported file's `module` line must equal the name it is imported by (OS2029).
 - Import cycles (`a` imports `b`, `b` imports `a`) are OS2028, reported with the chain.
 - A file imported several times is read once. All files become one executable.
 - Use: `alias.Name` for functions, types, struct literals (`geo.Point { x = 1 }`), constants, variables, enum cases,
   also in array sizes and `case` labels. There is no `import a.{x, y}` and no way to bring names in without the alias.
-- `std.core` (printing, `Optional`), `std.mem` (`Box`), `std.collections` (`List`, `Map`) and `std.text` (`string`)
+- `okay.core` (printing, `Optional`), `okay.mem` (`Box`), `okay.collections` (`List`, `Map`) and `okay.text` (`string`)
   are always loaded: `List`, `Map`, `Box`, `string` and `Optional` can be used without an import. Their other
-  functions (for example `text.ParseI64`) need `import std.text`.
-- `std.arch.linux_x64` is the raw system-call module (`import std.arch.linux_x64 as sys`); it is only usable in
+  functions (for example `text.ParseI64`) need `import okay.text`.
+- `okay.arch.linux_x64` is the raw system-call module (`import okay.arch.linux_x64 as sys`); it is only usable in
   `unsafe` code.
 
 ```okayscript file=shapes.okay
@@ -644,7 +644,7 @@ Status: **Implemented**.
 - Every program has exactly one `function main()` or `function main() -> int` (either may add `throws E`) in its main file. No `main` is OS2014; parameters
   (`main takes no parameters`) or another result type (`main returns int or nothing`) are OS2014.
 - `function main()` ends with exit code 0; `function main() -> int` with the returned number. Arguments and the environment come from
-  `std.os` (`os.Args()`, `os.Env(..)`). `os.Exit(code)` ends the program at once.
+  `okay.os` (`os.Args()`, `os.Env(..)`). `os.Exit(code)` ends the program at once.
 - `main` may throw (`function main() throws E`): an error that leaves it is written on standard error with its place, and
   the program ends with exit code 1 ([details](Functions-and-Control-Flow#a-main-that-throws)).
 
@@ -673,7 +673,7 @@ Status: **Implemented**.
 These need an `unsafe { }` block or an `unsafe` function (OS2009 otherwise): `&x` (address of a variable, field,
 element), `*p` (read or write through a pointer), `p[i]`, `p + n`, `p - n` (in elements), `as` between pointers and
 integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
-`CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `std.arch.linux_x64`. Holding or copying a
+`CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `okay.arch.linux_x64`. Holding or copying a
 pointer needs no `unsafe`. See [Memory Management](Memory-Management).
 
 ```okayscript run

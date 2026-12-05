@@ -110,7 +110,7 @@ program. Codes not in this list are not used.
 | OS2064 | a borrowing lambda kept too long | `this lambda borrows \`k\`: it can only be passed to a parameter or kept in a local variable, not kept longer (write \`own (..) => ..\` to keep copies)` |
 | OS2065 | an operator method misused | `\`P.Equals\` cannot be the \`==\` operator: it must return bool`; `\`as Tag\` would copy a value that needs cleanup` |
 | OS2066 | a default value misused | `\`b\` needs a default value too: the parameters with default values come last`; `a \`ref\` parameter cannot have a default value` |
-| OS2080 | `spawn` misused | `\`spawn\` needs \`import std.thread\``; `\`spawn\` takes a call of a function`; `\`spawn\` of a method is not done yet` |
+| OS2080 | `spawn` misused | `\`spawn\` needs \`import okay.thread\``; `\`spawn\` takes a call of a function`; `\`spawn\` of a method is not done yet` |
 | OS2081 | lending to a thread | `\`spawn\` cannot lend \`l\` to another thread` |
 | OS2082 | not Transferable (cannot go to another thread) | `a string_view cannot go to another thread ...`; `Channel<Node>: ... Node is a class whose reference count is not atomic` |
 | OS2083 | not Shareable | `Shared<Holder>: several threads read what it holds at once, and a Holder cannot be shared` |
@@ -132,6 +132,7 @@ program. Codes not in this list are not used.
 | OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\` or \`debug\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
 | OS2100 | a type name OkayScript does not have | `\`i32\` is not a type in OkayScript any more: write \`int\``; `\`signed\` alone is not a type in OkayScript: write \`signed char\` (8 bits), or \`short\`, \`int\` or \`long\` (they are signed)`; `\`long long\` is not a type in OkayScript: write \`long\` (64 bits on every target)` |
 | OS2101 | a declaration in the form OkayScript had before 2026-12-05 | `a function is written \`function Name(parameters) -> result\`: write \`function Add(...) -> long\``; `a constructor is written \`constructor(parameters) { ... }\` (no \`function\`, no \`this\`); \`Init\` is not a method name any more`; `leave out \`-> void\`: a function with nothing after its parameters returns nothing` |
+| OS2102 | a library module under its old `std` name | `\`std.math\` is now \`okay.math\`: write \`import okay.math\``; `\`std\` is now \`okay\`: the library's modules are \`okay.<name>\` (write \`import okay.math\`, then \`math.Sqrt\`)` |
 
 ## Common mistakes and fixes
 
@@ -641,7 +642,7 @@ Fix: you probably meant `x += 1` or `x = x + 1`.
 
 ### OS2014: no main, or a wrong one
 
-`main` is `function main()` or `function main() -> int`, with no parameters. Arguments come from `os.Args()` (`import std.os`).
+`main` is `function main()` or `function main() -> int`, with no parameters. Arguments come from `os.Args()` (`import okay.os`).
 
 ```okayscript error=OS2014
 module wrongmain
@@ -1079,12 +1080,12 @@ make a lambda that keeps copies and can be returned or stored.
 
 ### OS2080 to OS2084: threads
 
-`spawn` needs `import std.thread` (OS2080). What goes to another thread must be Transferable (OS2082), and a module
+`spawn` needs `import okay.thread` (OS2080). What goes to another thread must be Transferable (OS2082), and a module
 variable used by a spawned function must be `threadlocal` or synchronized (OS2084).
 
 ```okayscript error=OS2084
 module race
-import std.thread
+import okay.thread
 
 long counter
 
@@ -1109,8 +1110,8 @@ Fix: make the counter an `Atomic` (or a `threadlocal` when each thread needs its
 
 ```okayscript run
 module racefixed
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 sync.Atomic<long> counter
 
@@ -1415,6 +1416,46 @@ function main() {
 0
 ```
 
+### OS2102: a library module under its old std name
+
+Since 2026-12-05 the library's modules are `okay.<name>` (`okay.core`, `okay.math`, `okay.os.cmdline`, ...; the files
+in `okayscript/okay/`), not `std.<name>`. The old names are refused with OS2102 at the module name, in an `import`, a
+`module` line, a type (`std.collections.List<long>`) or an expression (`std.math.Sqrt(x)`), and the message names the
+new module. See [Standard Library Reference](Standard-Library-Reference#how-to-read-this-page).
+
+```okayscript error=OS2102
+module oldimport
+
+import std.math
+
+function main() {
+    print(math.Sqrt(16.0))
+}
+```
+
+```text
+oldimport.okay:3:8: error OS2102: `std.math` is now `okay.math`: write `import okay.math`
+    import std.math
+           ^
+```
+
+Fix: write `okay` for `std`. `python3 scripts/okayscript_migrate_types.py FILE_OR_FOLDER` does it for whole files
+(its step 3 renames the modules in code, comments, messages and paths).
+
+```okayscript run
+module newimport
+
+import okay.math
+
+function main() {
+    print(math.Sqrt(16.0))
+}
+```
+
+```output
+4.0
+```
+
 ## Runtime panics
 
 A panic ends the program with exit code 70. The first line on standard error is `panic: <message>` (or
@@ -1458,7 +1499,7 @@ panic: integer overflow in int addition
 ```
 
 How to fix panics: check the index against `.length` or `Length()` first; test `Map.Has(key)` before `Get`; check a
-divisor for zero; use a wider type, `as long`, or `math.WrappingAdd` (from `std.math`) when wrap-around is wanted.
+divisor for zero; use a wider type, `as long`, or `math.WrappingAdd` (from `okay.math`) when wrap-around is wanted.
 
 ```okayscript panic
 module mapmiss
@@ -1477,7 +1518,7 @@ function main() {
 
 ```text
 panic: the Map has no such key
-  at std.collections.Map<string_view,int>.Get (std/collections.okay:339:13)
+  at okay.collections.Map<string_view,int>.Get (okay/collections.okay:339:13)
   at main (main.okay:7:16)
 ```
 
@@ -1512,5 +1553,5 @@ no bob
 
 Sources: `okayscript/native/src/Diag.hpp` (the code list), `okayscript/native/src/ModuleParser.cpp` and
 `okayscript/native/src/Check.cpp` (every message), `okayscript/native/src/Driver.cpp` (exit codes, command messages),
-`okayscript/native/src/Lower.cpp` and `okayscript/std/core.okay` (`PanicSite`, panic texts), `okayscript/std/`
+`okayscript/native/src/Lower.cpp` and `okayscript/okay/core.okay` (`PanicSite`, panic texts), `okayscript/okay/`
 (library panics), `okayscript/native/tests/bad/*.err` and `okayscript/native/tests/panic/*.err` (the exact messages).

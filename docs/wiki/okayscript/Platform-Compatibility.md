@@ -57,7 +57,7 @@ exit test once per target (`TARGETS="linux-x64"` for one):
   map lists, no C runtime).
 
 **Real machines:** the `okaycodegen-run` workflow (`.github/workflows/okaycodegen-run.yml`) runs on every push that
-changes `okayscript/native/`, `okayscript/std/`, `tools/okaycodegen/` or `tools/okaycc/`, and by hand. It builds the
+changes `okayscript/native/`, `okayscript/okay/`, `tools/okaycodegen/` or `tools/okaycc/`, and by hand. It builds the
 compiler on Linux, writes programs for both targets with `okayscript/native/tests/target_programs.sh`, and runs them on a
 GitHub `windows-latest` runner and a GitHub `ubuntu-24.04-arm` runner, comparing exit code, standard output and standard
 error byte for byte with the exit test's own expected files. The 36 programs:
@@ -97,7 +97,7 @@ pool yet).
 
 **Status: Experimental.** PE32+ console programs that import only `kernel32.dll`. Inside, the program uses the System V
 calling convention like Linux; each kernel32 call goes through a small adapter that switches to the Microsoft x64
-convention. Standard handles 0, 1, 2 are the console's; `std.os.Args()` reads `GetCommandLineW` and splits it by
+convention. Standard handles 0, 1, 2 are the console's; `okay.os.Args()` reads `GetCommandLineW` and splits it by
 Microsoft's documented rules; text crosses into Windows as UTF-16.
 
 What works with stand-ins and in the 36 real-Windows programs: output, exit codes, panics with stack traces, files and
@@ -123,10 +123,10 @@ Not done or not verified on Windows (design note 20.3, 28.5, 30.7):
 | Panics with stack traces | Implemented | simulator + real | stand-ins + real |
 | Stack overflow as a panic (exit 70, message) | Implemented (main and spawned threads) | no: SIGSEGV, exit status 139 | no: Windows' stack overflow exception |
 | `when` blocks (`os`, `arch`, `release`, `debug`) | Implemented | simulator (`when_build` gives its arm64 output) | stand-ins (`when_build` gives its Windows output) |
-| `print`, `std.text`, `std.collections`, `std.mem`, `std.math` | Implemented (std.math checked on 1,000,000 inputs per function) | simulator (std.math on 100,000 inputs) | stand-ins (std.math on 100,000 inputs) |
-| `std.os`: args, environment, clocks, sleep, exit, run programs, CPU count, current folder | Implemented | simulator + real | stand-ins + real |
-| `std.fs`: whole files, `File`, Stat, folders, rename, remove, listing | Implemented | simulator + real | stand-ins + real |
-| Threads, `std.sync`, `threadlocal` | Implemented (16,000 runs, 0 failures) | simulator (16,000 runs, 1,000 interleavings) + real | stand-ins (16,000 runs) + real |
+| `print`, `okay.text`, `okay.collections`, `okay.mem`, `okay.math` | Implemented (okay.math checked on 1,000,000 inputs per function) | simulator (okay.math on 100,000 inputs) | stand-ins (okay.math on 100,000 inputs) |
+| `okay.os`: args, environment, clocks, sleep, exit, run programs, CPU count, current folder | Implemented | simulator + real | stand-ins + real |
+| `okay.fs`: whole files, `File`, Stat, folders, rename, remove, listing | Implemented | simulator + real | stand-ins + real |
+| Threads, `okay.sync`, `threadlocal` | Implemented (16,000 runs, 0 failures) | simulator (16,000 runs, 1,000 interleavings) + real | stand-ins (16,000 runs) + real |
 | Raw system calls `sys.SyscallN` | any number | only calls in the table (OS2031 otherwise) | only calls the Windows layer does (OS2031 otherwise) |
 | `extern "C"` / `export "C"` in an executable | export: yes; extern: no (OS2040, an executable has no C library to link) | no (OS2040) | no (OS2040) |
 | `--emit obj` objects | Implemented (ELF) | Experimental (ELF, AAPCS64 edges, `.eh_frame`; linked with g++ on a real ARM64 runner) | Experimental (COFF, `.pdata`/`.xdata`; linked with MinGW and run on a real Windows runner) |
@@ -136,7 +136,7 @@ Not done or not verified on Windows (design note 20.3, 28.5, 30.7):
 | `okayscript run` | on a Linux x86-64 machine | no (build, then copy) | on Windows (`okayscript.exe`, unverified) |
 
 The source code is the same for every target: there is no text preprocessor and no `#ifdef`. The standard library's
-operating-system layer (`std.os.layer`) has one file per OS (`std/os/linux.okay`, `std/os/windows.okay`), and the
+operating-system layer (`okay.os.layer`) has one file per OS (`okay/os/linux.okay`, `okay/os/windows.okay`), and the
 target picks the file. Your own program chooses code per target with a `when` block (**Implemented** since 2026-12-03,
 design note section 48): `when os == windows { .. } else { .. }`, also `arch == arm64`, `release` and `debug`. Only the
 kept branch is checked and compiled, so the other branch may call what exists only on another target. Full rules:
@@ -146,7 +146,7 @@ The same program, checked for each target:
 
 ```okayscript check target=linux-arm64
 module portable
-import std.os
+import okay.os
 
 function main() {
     List<string> a = os.Args()
@@ -157,7 +157,7 @@ function main() {
 
 ```okayscript check target=windows-x64
 module portable
-import std.os
+import okay.os
 
 function main() {
     List<string> a = os.Args()
@@ -170,7 +170,7 @@ And run on this (linux-x64) machine:
 
 ```okayscript run
 module portable
-import std.os
+import okay.os
 
 function main() {
     List<string> a = os.Args()
@@ -188,7 +188,7 @@ A raw Linux call that Windows has no equivalent for is refused for windows-x64 b
 
 ```okayscript error=OS2031 target=windows-x64
 module rawopen
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 function main() {
     unsafe {
@@ -199,7 +199,7 @@ function main() {
 
 ```okayscript check
 module rawopen
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 function main() {
     unsafe {
@@ -227,7 +227,7 @@ the failed check's position (an object has no trace table) and ends the process 
 | Machine | Status |
 |---|---|
 | Linux x86-64 | **Implemented**: built with `bash okayscript/native/build.sh` (g++), where all testing happens |
-| Windows x64 (`okayscript.exe`) | **Experimental, unverified on Windows**: cross-compiled with MinGW (`build.sh --windows`), one static file; test builds of the editor ship it as `Tools/okayscript.exe` with `Tools/std/` and the VS Code extension. Its default target is windows-x64; `run` writes the program to `%TEMP%` |
+| Windows x64 (`okayscript.exe`) | **Experimental, unverified on Windows**: cross-compiled with MinGW (`build.sh --windows`), one static file; test builds of the editor ship it as `Tools/okayscript.exe` with `Tools/okay/` and the VS Code extension. Its default target is windows-x64; `run` writes the program to `%TEMP%` |
 | Linux ARM64 | the C++ code is portable, but nobody has built it there; its default target would still be linux-x64 (`HostTarget()` knows only Windows and "not Windows"), so pass `--target linux-arm64`, and `run` would not work |
 | macOS | not built (parked) |
 
@@ -263,11 +263,11 @@ remain:
 ## Sources
 
 - Targets and the system call table: `okayscript/native/src/Target.hpp`, `Target.cpp`; Windows layer `WindowsOs.cpp`,
-  stand-ins `kernel32_standins.okay`; OS layer files `okayscript/std/os/linux.okay`, `okayscript/std/os/windows.okay`.
+  stand-ins `kernel32_standins.okay`; OS layer files `okayscript/okay/os/linux.okay`, `okayscript/okay/os/windows.okay`.
 - Test scripts: `okayscript/native/tests/run_tests.sh`, `target_programs.sh`, `run_interop.sh`, `interop_windows.sh`,
   `arm64_run.cpp`, `check_exe.cpp`, `check_pe.cpp`.
 - Real-machine runs: `.github/workflows/okaycodegen-run.yml`; run 47237691267 (commit 17751e006, 2026-12-04).
 - Design note `docs/scripting/okayscript_systems_design.md`: sections 6.4 (targets), 17 and 18 (first Windows and ARM64
-  work), 20 (targets), 28 (std.os and std.fs), 30 (threads), 33 (Windows objects), 37 (ARM64 objects), 42 (shared
+  work), 20 (targets), 28 (okay.os and okay.fs), 30 (threads), 33 (Windows objects), 37 (ARM64 objects), 42 (shared
   libraries), 44 (unwind tables).
 - Local results: `bash okayscript/native/build.sh --test`, run 2026-12-04.

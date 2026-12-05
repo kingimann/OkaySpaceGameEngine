@@ -1,9 +1,9 @@
 # Standard Library Reference
 
 This page lists every public type, function, method and constant of the OkayScript standard library for compiled
-module files: the files in `okayscript/std/` (`core`, `mem`, `collections`, `text`, `math`, `os`, `fs`, `sync`,
+module files: the files in `okayscript/okay/` (`core`, `mem`, `collections`, `text`, `math`, `os`, `fs`, `sync`,
 `thread`, `os/cmdline`, and the per-system layer `os/linux` and `os/windows`), plus the compiler's built-in functions
-and the low-level module `std.arch.linux_x64`. For each it gives the signature, what it does, how it fails (an error
+and the low-level module `okay.arch.linux_x64`. For each it gives the signature, what it does, how it fails (an error
 value you must handle, or a panic that stops the program), and on which targets it works. Examples are compiled and
 run by the wiki checker.
 
@@ -16,29 +16,33 @@ library. The list was made from the source files (every line that starts with `p
 - [How to read this page](#how-to-read-this-page)
 - [Built-in functions (compiler intrinsics)](#built-in-functions-compiler-intrinsics)
 - [string_view methods](#string_view-methods)
-- [std.core (prelude)](#stdcore-prelude)
-- [std.mem (prelude)](#stdmem-prelude)
-- [std.collections (prelude)](#stdcollections-prelude)
-- [std.text (prelude)](#stdtext-prelude)
-- [std.math](#stdmath)
-- [std.os](#stdos)
-- [std.fs](#stdfs)
-- [std.sync](#stdsync)
-- [std.thread](#stdthread)
-- [std.os.cmdline](#stdoscmdline)
-- [std.os.layer (internal)](#stdoslayer-internal)
-- [std.arch.linux_x64 (low level)](#stdarchlinux_x64-low-level)
+- [okay.core (prelude)](#okaycore-prelude)
+- [okay.mem (prelude)](#okaymem-prelude)
+- [okay.collections (prelude)](#okaycollections-prelude)
+- [okay.text (prelude)](#okaytext-prelude)
+- [okay.math](#okaymath)
+- [okay.os](#okayos)
+- [okay.fs](#okayfs)
+- [okay.sync](#okaysync)
+- [okay.thread](#okaythread)
+- [okay.os.cmdline](#okayoscmdline)
+- [okay.os.layer (internal)](#okayoslayer-internal)
+- [okay.arch.linux_x64 (low level)](#okayarchlinux_x64-low-level)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
 - [Sources](#sources)
 
 ## How to read this page
 
-- **Prelude** modules (`std.core`, `std.mem`, `std.collections`, `std.text`) are part of every program: their public
+- **Prelude** modules (`okay.core`, `okay.mem`, `okay.collections`, `okay.text`) are part of every program: their public
   names work without an `import` (`print`, `List`, `string`, `LiveBlocks`). They can also be imported to use the module
-  name (`import std.mem` then `mem.LiveObjects()`).
-- Other modules need `import std.math` (and so on); their names are then written `math.Sqrt`, `fs.ReadAll`. `import
-  std.os.cmdline as cl` gives a module a shorter name.
+  name (`import okay.mem` then `mem.LiveObjects()`).
+- Other modules need `import okay.math` (and so on); their names are then written `math.Sqrt`, `fs.ReadAll`. `import
+  okay.os.cmdline as cl` gives a module a shorter name.
+- **Module names.** Every library module is `okay.<name>`, in the folder `okayscript/okay/` (owner, 2026-12-05:
+  "instead of std.core can we do okay.core, i dont want to use std"). The old names `std.<name>` are gone, with no
+  alias: `import std.math` is refused with OS2102, at the module name, saying ``write `import okay.math` ``
+  ([Common Errors](Common-Errors-and-Solutions#os2102-a-library-module-under-its-old-std-name)).
 - **Targets.** Unless a row says otherwise, a function is **Implemented on all three targets**: linux-x64,
   linux-arm64 and windows-x64. How each was run: linux-x64 natively here; linux-arm64 in the project's own ARM64
   simulator; windows-x64 with Linux stand-ins of the kernel32 functions (the same machine code, the Windows calls
@@ -61,7 +65,7 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes a `string_view` literal only (OS2002). A function may end with it instead of `return`. | always panics |
 | `SizeOf<T>()` | the size of `T` in bytes (an `unsigned long` constant) | |
 | `NeedsCleanup<T>()` | `true` when `T` needs cleanup (a `bool` constant) | |
-| `Hash(x)` | an `unsigned long` hash of a whole number, `bool`, `char`, plain enum or `string_view` (std.collections' `HashU64` / `HashStr`), or `x.Hash()` for a struct | OS2002 for other types |
+| `Hash(x)` | an `unsigned long` hash of a whole number, `bool`, `char`, plain enum or `string_view` (okay.collections' `HashU64` / `HashStr`), or `x.Hash()` for a struct | OS2002 for other types |
 | `Equal(a, b)` | `a == b`, or `a.Equals(b)` for a struct | |
 | `CheckIndex(unsigned long i, unsigned long n)` | panics with `index out of bounds (index i, length n)` unless `i < n` | panic |
 | `CleanupAt(p)` | **unsafe**: runs the cleanup of the value `p` points at | OS2009 outside `unsafe` |
@@ -70,11 +74,11 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | `math.Floor(x)` | the largest whole number not above `x` (`float` or `double`; -0.0, NaN and infinities are returned unchanged) | |
 | `math.WrappingAdd(a, b)`, `math.WrappingSub(a, b)`, `math.WrappingMul(a, b)` | `a + b`, `a - b`, `a * b` cut to the type's width (two's complement wrap), also in debug builds where `+ - *` panic on overflow. Both values must have one integer type (OS2012). | |
 
-The three `math.` intrinsics need `import std.math`.
+The three `math.` intrinsics need `import okay.math`.
 
 ```okayscript run
 module main
-import std.math
+import okay.math
 
 struct Pair {
     int a
@@ -132,9 +136,9 @@ A `string_view` is read-only UTF-8 text (a pointer and a byte count). **Implemen
 | `foreach (c in s)` | each `char`, decoded from UTF-8 |
 | `s.Data()` | the address of the first byte (`ptr<unsigned char>`), for `unsafe` code and C interop |
 
-## std.core (prelude)
+## okay.core (prelude)
 
-File: `okayscript/std/core.okay`. What `print` calls, number formatting, `Optional<T>`, and helpers the compiler uses.
+File: `okayscript/okay/core.okay`. What `print` calls, number formatting, `Optional<T>`, and helpers the compiler uses.
 Everything works on all three targets.
 
 | Name | Signature | What it does |
@@ -157,11 +161,11 @@ Everything works on all three targets.
 | `PanicSite` | `function PanicSite(ptr<unsigned long> site, long a, long b, long c)` | **internal**: what a failed check calls to print its panic |
 | `ClassLeakCheck` | `function ClassLeakCheck(ptr<unsigned long> sites)` | **internal**: the debug leak report at the end of `main` |
 
-## std.mem (prelude)
+## okay.mem (prelude)
 
-File: `okayscript/std/mem.okay`. The heap allocator, `Box<T>`, and the live counts. All three targets (memory from
+File: `okayscript/okay/mem.okay`. The heap allocator, `Box<T>`, and the live counts. All three targets (memory from
 `mmap`/`munmap` on Linux, `VirtualAlloc`/`VirtualFree` on Windows). Details and examples:
-[Memory Management](Memory-Management#the-heap-stdmem).
+[Memory Management](Memory-Management#the-heap-okaymem).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -179,9 +183,9 @@ File: `okayscript/std/mem.okay`. The heap allocator, `Box<T>`, and the live coun
 | `At` | `function At(ref this) -> ref T` | the T, to change, inside one statement | |
 | `Take` | `function Take(own this) -> T` | moves the T out; the Box ends | |
 
-## std.collections (prelude)
+## okay.collections (prelude)
 
-File: `okayscript/std/collections.okay`. `List<T>`, `Map<K, V>`, hashing and sorting. All three targets. Every member
+File: `okayscript/okay/collections.okay`. `List<T>`, `Map<K, V>`, hashing and sorting. All three targets. Every member
 with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
 
 | Name | Signature | What it does | Panics |
@@ -213,9 +217,9 @@ with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
 | `KeyAt` | `function KeyAt(this, unsigned long slot) -> ref K` | key in a filled slot | `this slot of the Map is empty` |
 | `ValueAt` | `function ValueAt(ref this, unsigned long slot) -> ref V` | value in a filled slot | `this slot of the Map is empty` |
 
-## std.text (prelude)
+## okay.text (prelude)
 
-File: `okayscript/std/text.okay`. `string`, number parsing and UTF-16. All three targets. The struct is
+File: `okayscript/okay/text.okay`. `string`, number parsing and UTF-16. All three targets. The struct is
 `public struct string` (called `String` before 2026-12-04); a value is made with `string(...)` (`string s = string("a")`).
 
 A `string` owns UTF-8 bytes on the heap and grows by doubling (at least 16 bytes). A `string_view` taken from it (`AsStr`, `Slice`) points into
@@ -288,9 +292,9 @@ inf
 false
 ```
 
-## std.math
+## okay.math
 
-File: `okayscript/std/math.okay`; `import std.math`. Floating-point functions written in OkayScript from IEEE 754-2019
+File: `okayscript/okay/math.okay`; `import okay.math`. Floating-point functions written in OkayScript from IEEE 754-2019
 and ISO C Annex F (special values: NaN in gives NaN out, signed zeros kept, the special cases of `Pow` and `Atan2` as
 C defines them). All three targets.
 
@@ -325,12 +329,12 @@ target.
 | `Log`, `Log2`, `Log10` / `LogF32`, `Log2F32`, `Log10F32` | `function Log(double x) -> double` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
 | `Pow` / `PowF32` | `function Pow(double x, double y) -> double` | xʸ with every special case of ISO C Annex F.10.4.4 |
 
-Nothing in std.math panics or throws. Integer helpers (absolute value, min and max of integers) are not in std.math:
+Nothing in okay.math panics or throws. Integer helpers (absolute value, min and max of integers) are not in okay.math:
 write them, or use a generic `Max<T>` ([Structures and Objects](Structures-and-Objects#generics)).
 
 ```okayscript run
 module main
-import std.math
+import okay.math
 
 function main() {
     print(math.Sin(math.PI / 6.0))
@@ -363,11 +367,11 @@ true
 4607182418800017408
 ```
 
-## std.os
+## okay.os
 
-File: `okayscript/std/os.okay`; `import std.os`. The process: arguments, environment, clocks, sleeping, exiting,
-running other programs, the current folder, the CPU count, and the error type `IoError` that `std.os` and `std.fs`
-use. All three targets; the work is done by `std.os.layer` (one file per system).
+File: `okayscript/okay/os.okay`; `import okay.os`. The process: arguments, environment, clocks, sleeping, exiting,
+running other programs, the current folder, the CPU count, and the error type `IoError` that `okay.os` and `okay.fs`
+use. All three targets; the work is done by `okay.os.layer` (one file per system).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -399,7 +403,7 @@ or file system", `NoSpace` "no space left", `OutOfMemory` "out of memory", `TooM
 
 ```okayscript run
 module main
-import std.os
+import okay.os
 
 function main() {
     List<string> args = os.Args()
@@ -438,7 +442,7 @@ start other programs:
 
 ```okayscript check
 module main
-import std.os
+import okay.os
 
 function main() {
     List<string> args = List<string>()
@@ -455,9 +459,9 @@ function main() {
 }
 ```
 
-## std.fs
+## okay.fs
 
-File: `okayscript/std/fs.okay`; `import std.fs` (and `import std.os` to name `os.IoError`). Files and folders. All three
+File: `okayscript/okay/fs.okay`; `import okay.fs` (and `import okay.os` to name `os.IoError`). Files and folders. All three
 targets. Paths are UTF-8 text; `/` separates folders on every target and Windows also takes `\`; a relative path is
 from the current folder.
 
@@ -495,8 +499,8 @@ from the current folder.
 
 ```okayscript run
 module main
-import std.os
-import std.fs
+import okay.os
+import okay.fs
 
 function main() {
     string base = string("")
@@ -546,8 +550,8 @@ Reading a file in pieces with an open `File`:
 
 ```okayscript run
 module main
-import std.os
-import std.fs
+import okay.os
+import okay.fs
 
 function main() {
     string base = string("")
@@ -585,9 +589,9 @@ function main() {
 0,1,2,3,4,
 ```
 
-## std.sync
+## okay.sync
 
-File: `okayscript/std/sync.okay`; `import std.sync`. Tools to share data between threads. All three targets (locks
+File: `okayscript/okay/sync.okay`; `import okay.sync`. Tools to share data between threads. All three targets (locks
 wait with `futex` on Linux, with SRW locks and condition variables on Windows). Rules and examples:
 [Multithreading and Async](Multithreading-and-Async).
 
@@ -620,9 +624,9 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |
 | `Get` | `function Get(this) -> ref T` | the T, to read only (changing it through `Get` is OS2006) | |
 
-## std.thread
+## okay.thread
 
-File: `okayscript/std/thread.okay`; `import std.thread` (required to use `spawn`, OS2080). All three targets (Linux
+File: `okayscript/okay/thread.okay`; `import okay.thread` (required to use `spawn`, OS2080). All three targets (Linux
 `clone` with a 1 MiB stack and a 1 MiB guard; Windows `CreateThread`). Not in objects (`--emit obj`, OS2087).
 
 | Name | Signature | What it does |
@@ -638,8 +642,8 @@ File: `okayscript/std/thread.okay`; `import std.thread` (required to use `spawn`
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 function SumRange(long from, long to) -> long {
     long s = 0
@@ -666,11 +670,11 @@ function main() {
 0
 ```
 
-## std.os.cmdline
+## okay.os.cmdline
 
-File: `okayscript/std/os/cmdline.okay`; `import std.os.cmdline`. Windows command-line text: how a command line is split
+File: `okayscript/okay/os/cmdline.okay`; `import okay.os.cmdline`. Windows command-line text: how a command line is split
 into arguments and how arguments are quoted. Pure text functions, so they work (and are tested) on all three targets;
-`std.os` uses them on Windows.
+`okay.os` uses them on Windows.
 
 | Name | Signature | What it does |
 |---|---|---|
@@ -680,7 +684,7 @@ into arguments and how arguments are quoted. Pure text functions, so they work (
 
 ```okayscript run
 module main
-import std.os.cmdline as cl
+import okay.os.cmdline as cl
 
 function main() {
     List<string> parts = cl.Split("prog.exe one \"two three\" a\\\\\\\"b \"\"")
@@ -703,10 +707,10 @@ a\"b
 "my tool" "has space" plain
 ```
 
-## std.os.layer (internal)
+## okay.os.layer (internal)
 
-Files: `okayscript/std/os/linux.okay` (Linux system calls) and `okayscript/std/os/windows.okay` (kernel32.dll); both
-are the module `std.os.layer`, and the compiler picks the file for the target. `std.os` and `std.fs` are written on it;
+Files: `okayscript/okay/os/linux.okay` (Linux system calls) and `okayscript/okay/os/windows.okay` (kernel32.dll); both
+are the module `okay.os.layer`, and the compiler picks the file for the target. `okay.os` and `okay.fs` are written on it;
 use those instead. Each function returns 0 or a count when it works and a negative Linux error number when it fails
 (Windows codes are turned into those).
 
@@ -724,11 +728,11 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, capture, ref output)` | `pipe2`, `clone`, `dup3`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
 
-## std.arch.linux_x64 (low level)
+## okay.arch.linux_x64 (low level)
 
-`import std.arch.linux_x64 as sys` gives direct system calls. It is built into the compiler (no `.okay` file).
-Everything in it needs `unsafe`. It is how `std.core` and `std.os.layer` reach the operating system; ordinary programs
-use `std.os` and `std.fs`.
+`import okay.arch.linux_x64 as sys` gives direct system calls. It is built into the compiler (no `.okay` file).
+Everything in it needs `unsafe`. It is how `okay.core` and `okay.os.layer` reach the operating system; ordinary programs
+use `okay.os` and `okay.fs`.
 
 - `sys.Syscall0(n)` to `sys.Syscall6(n, a, b, c, d, e, f)`: a system call with 0 to 6 `long` arguments; returns the
   result (`long`, a negative error number on failure).
@@ -743,12 +747,12 @@ use `std.os` and `std.fs`.
 - Also: `ProcessArgs` (argc and argv; not on Windows, OS2031), and the **internal** thread and atomic intrinsics
   (`AtomicLoad`, `AtomicStore`, `AtomicStoreRelease`, `AtomicExchange`, `AtomicCompareExchange`, `AtomicAdd`,
   `AtomicFence`, `SpinHint`, `ThreadPointer`, `SetThreadPointer`, `StartThread`, `EndThread`, `OnWindows`,
-  `ThreadLocalImage`, `ThreadLocalSize`, `ThreadsUsed`), `FramePointer` and `TraceTable` that `std.sync`,
-  `std.thread` and the panic code use.
+  `ThreadLocalImage`, `ThreadLocalSize`, `ThreadsUsed`), `FramePointer` and `TraceTable` that `okay.sync`,
+  `okay.thread` and the panic code use.
 
 ```okayscript run
 module main
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 function main() {
     string_view text = "written by a system call\n"
@@ -770,9 +774,9 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- `std.io` (buffered readers and writers), `std.net` (sockets), `std.async` (see
-  [Multithreading and Async](Multithreading-and-Async#async-and-await)), `std.time` (dates, calendars and time zones),
-  `std.json`, regular expressions, random numbers (write a generator with `math.WrappingMul`), `Set<T>`.
+- `okay.io` (buffered readers and writers), `okay.net` (sockets), `okay.async` (see
+  [Multithreading and Async](Multithreading-and-Async#async-and-await)), `okay.time` (dates, calendars and time zones),
+  `okay.json`, regular expressions, random numbers (write a generator with `math.WrappingMul`), `Set<T>`.
 - Formatting with placeholders (`"{} items"`): build text with `string.Append...` instead.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
@@ -790,24 +794,24 @@ exactly as described on this page, under these names, until the owner decides:
 
 | Kept name | Where | The type it is about |
 |---|---|---|
-| `ParseI64`, `ParseF64`, `ParseF64Status` | std.text | `long`, `double` |
+| `ParseI64`, `ParseF64`, `ParseF64Status` | okay.text | `long`, `double` |
 | `AppendI64`, `AppendU64`, `AppendF64` | `string` methods | `long`, `unsigned long`, `double` |
 | `AsStr` | `string` method | `string_view` |
-| `PrintI64`, `PrintU64`, `PrintF64`, `PrintF32`, `PrintStr`, `FormatF64` | std.core | `long`, `unsigned long`, `double`, `float`, `string_view` |
-| `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | std.core | `string_view` |
-| `HashU64`, `HashStr` | std.collections | `unsigned long`, `string_view` |
-| every `...F32` function of std.math (`SinF32`, `CosF32`, `TanF32`, `AsinF32`, `AcosF32`, `AtanF32`, `ExpF32`, `LogF32`, `PowF32`, `HypotF32`, `FmodF32`, `AbsF32`, `MinF32`, `MaxF32`, `ClampF32`, `CopySignF32`, `CeilF32`, `RoundF32`, `TruncF32`, `IsNanF32`, `IsInfF32`, `IsFiniteF32`, `BitsF32`, `FromBitsF32`) | std.math | `float` |
-| `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F32` | std.math constants | `float` |
+| `PrintI64`, `PrintU64`, `PrintF64`, `PrintF32`, `PrintStr`, `FormatF64` | okay.core | `long`, `unsigned long`, `double`, `float`, `string_view` |
+| `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | okay.core | `string_view` |
+| `HashU64`, `HashStr` | okay.collections | `unsigned long`, `string_view` |
+| every `...F32` function of okay.math (`SinF32`, `CosF32`, `TanF32`, `AsinF32`, `AcosF32`, `AtanF32`, `ExpF32`, `LogF32`, `PowF32`, `HypotF32`, `FmodF32`, `AbsF32`, `MinF32`, `MaxF32`, `ClampF32`, `CopySignF32`, `CeilF32`, `RoundF32`, `TruncF32`, `IsNanF32`, `IsInfF32`, `IsFiniteF32`, `BitsF32`, `FromBitsF32`) | okay.math | `float` |
+| `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F32` | okay.math constants | `float` |
 
 ## Sources
 
-- `okayscript/std/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `math.okay`, `os.okay`, `fs.okay`,
+- `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `math.okay`, `os.okay`, `fs.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
-  `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `std.arch.linux_x64`;
+  `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `okay.arch.linux_x64`;
   `okayscript/native/src/Target.cpp` (the system-call table).
-- Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (std.math), 28 (std.os, std.fs), 30
-  (std.sync, std.thread), 35 (IoError), 43 (`float` math).
+- Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (okay.math), 28 (okay.os, okay.fs), 30
+  (okay.sync, okay.thread), 35 (IoError), 43 (`float` math).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
   `thread_*`, `parse_f64_exact`), `okayscript/native/tests/math/` (the comparison with the C library).

@@ -201,11 +201,11 @@ function main() -> int {
 leaving with 3
 ```
 
-Command-line arguments come from `std.os`. `os.Args()` gives a `List<string>`; item 0 is the program's own path.
+Command-line arguments come from `okay.os`. `os.Args()` gives a `List<string>`; item 0 is the program's own path.
 
 ```okayscript run
 module args
-import std.os
+import okay.os
 
 function main() {
     List<string> a = os.Args()
@@ -311,4 +311,4 @@ definition"). The VS Code extension in `tools/okayscript-vscode/` starts it. Det
 
 Sources: `okayscript/native/build.sh`, `okayscript/native/src/Driver.cpp` (commands, exit codes, default output
 names), `okayscript/native/src/Frontend.cpp` (where imports are found), `okayscript/native/src/Target.cpp`,
-`okayscript/std/os.okay`, `docs/scripting/okayscript_systems_design.md` sections 20 and 31.
+`okayscript/okay/os.okay`, `docs/scripting/okayscript_systems_design.md` sections 20 and 31.

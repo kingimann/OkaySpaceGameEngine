@@ -145,12 +145,12 @@ function main() {
 
 Some checks stay on in every build: division and remainder by zero, `MIN / -1` (for example the smallest `long`
 divided by `-1`), and a shift count equal to or bigger than the width (`1 << 40` on an `int`). To wrap on purpose in a
-normal build, use `math.WrappingAdd`, `math.WrappingSub` and `math.WrappingMul` from `std.math` (two values of one
+normal build, use `math.WrappingAdd`, `math.WrappingSub` and `math.WrappingMul` from `okay.math` (two values of one
 integer type):
 
 ```okayscript run
 module wrapping
-import std.math
+import okay.math
 
 function main() {
     unsigned int h = 4000000000
@@ -374,7 +374,7 @@ compiler does not yet check that it is not used after the `string` changes or en
 
 ## string
 
-Status: **Implemented**. `string` is in `std.text` and needs no import. (Before 2026-12-04 it was called `String`;
+Status: **Implemented**. `string` is in `okay.text` and needs no import. (Before 2026-12-04 it was called `String`;
 that name is now refused with OS2100.)
 
 `string` owns a growable UTF-8 buffer on the heap. It is cleaned up (its memory freed) when its variable ends.
@@ -392,12 +392,12 @@ that name is now refused with OS2100.)
 | `Equals(string)`, `Hash()` | so a `string` can be a `Map` key |
 | `Clear()`, `Reserve(n)` | empties it; makes room for `n` bytes |
 
-`text.ParseI64(s, ref out)` and `text.ParseF64(s, ref out)` (with `import std.text`) turn text into numbers and
+`text.ParseI64(s, ref out)` and `text.ParseF64(s, ref out)` (with `import okay.text`) turn text into numbers and
 return `false` for text that is not a number. Full list: [Standard Library Reference](Standard-Library-Reference).
 
 ```okayscript run
 module strings
-import std.text
+import okay.text
 
 function main() {
     string s = string("score: ")
@@ -425,7 +425,7 @@ false
 
 Status: **Implemented**.
 
-There is no `null`. A value that may be missing has the type `T?`, which is `Optional<T>` from `std.core`: an enum
+There is no `null`. A value that may be missing has the type `T?`, which is `Optional<T>` from `okay.core`: an enum
 with the cases `None` and `Has(T value)`. Take it apart with `match`:
 
 ```okayscript run
@@ -693,8 +693,8 @@ true
 ```
 
 Sources: `okayscript/native/src/Check.cpp` (types, `Resolve`, `Cast`, literal fitting, definite assignment),
-`okayscript/native/src/Lower.cpp` (overflow checks), `okayscript/std/core.okay` (printing, `Optional`),
-`okayscript/std/text.okay` (`string`, parsing), `okayscript/std/math.okay` (wrapping operations),
+`okayscript/native/src/Lower.cpp` (overflow checks), `okayscript/okay/core.okay` (printing, `Optional`),
+`okayscript/okay/text.okay` (`string`, parsing), `okayscript/okay/math.okay` (wrapping operations),
 `okayscript/native/tests/run/` (`ints_*`, `float_*`, `char_*`, `str_*`, `string_basic`, `widening`, `casts`,
 `release_wrap`), `okayscript/native/tests/panic/`, `okayscript/native/tests/bad/`, and
 `docs/scripting/okayscript_systems_design.md` sections 15.3, 16, 19 and 22.

@@ -28,7 +28,7 @@ only an order.
   checks), a
   standard library for text, collections, maths, files, folders, processes, clocks and threads, three targets, C
   interop, an optimizer that meets the speed target, a language server and a VS Code extension.
-- **Partly done:** real-hardware testing of ARM64 and Windows (a selected 36 programs), `std.math` speed (about 2.1x
+- **Partly done:** real-hardware testing of ARM64 and Windows (a selected 36 programs), `okay.math` speed (about 2.1x
   the C library, goal 2x), self-hosting (the lexer only), debug information (lines and unwind tables, no variables),
   some borrow checks.
 - **Planned:** async and networking, a debugger, profiler, formatter, test runner, documentation tool and package
@@ -44,6 +44,12 @@ only an order.
     one. Source files were migrated by `scripts/okayscript_migrate_types.py`; generated code did not change. Function
     names that contain an old type name (`ParseI64`, `AsStr`, `SinF32`, ...) are kept for now: the owner decides
     ([Standard Library Reference](Standard-Library-Reference#names-kept-for-now)).
+  - **Library modules named `okay.*`: done on 2026-12-05** (**Implemented**, all three targets; owner: "instead of
+    std.core can we do okay.core, i dont want to use std"). The library's modules are `okay.core`, `okay.math`,
+    `okay.os.cmdline` and so on, in the folder `okayscript/okay/`; `import std.math` (and `std.` in a `module` line, a
+    type or an expression) is refused with OS2102, which names the new module. No alias is kept. Every file was
+    migrated by step 3 of `scripts/okayscript_migrate_types.py`; the generated code did not change (only the names of
+    the library's symbols, which carry the module name: `okay.core.PanicSite` for `std.core.PanicSite`).
   - **Familiar syntax, planned after the type names:** `function Name(...) -> type` declarations, `constructor` and
     `destructor`, `public`/`private`/`protected`/`internal` enforced, `list<T>` and `map<K, V>` with `[...]`/`{...}`
     literals and the standard operations (Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains, Find), `repeat N`,
@@ -75,7 +81,7 @@ pass and the code that uses it is migrated. This table changes in the same chang
 | 11 | Events: `event`, `emit`, subscribe/unsubscribe | **Incomplete** | no | `event` with `+=`/`-=`, raised by a call; no `emit` | [Structures and Objects](Structures-and-Objects) |
 | 12 | Consistent naming | **Incomplete** | a PascalCase habit, not enforced; `print`, `.length`, `string` are lowercase | the engine's script API is snake_case; `len()`, `Count` | [Language Reference](Language-Reference), [Standard Library Reference](Standard-Library-Reference) |
 | 13 | One syntax for native and VM | **Planned** | module files | its own parser; since 2026-12-04 it refuses a module file at the `module` line instead of running it with float numbers (it printed `5000000000` for `5000000000 + 1`) | [Compiler Architecture](Compiler-Architecture), [Compiler Commands and Options](Compiler-Commands-and-Options) |
-| 14 | Migration of everything, with a tool | **Incomplete** | `scripts/okayscript_migrate_types.py` migrates type names and declarations (functions, methods, constructors, destructors) of `.okay` files, wiki pages, C++ test strings and scenes; `okayscript migrate` is Planned | the same tool (script files: C#-style functions, `name(..) { }`, constructors named like their class); projects outside the repository are not migrated | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| 14 | Migration of everything, with a tool | **Incomplete** | `scripts/okayscript_migrate_types.py` migrates type names, declarations (functions, methods, constructors, destructors) and library module names (`std.*` to `okay.*`) of `.okay` files, wiki pages, C++ test strings and scenes; `okayscript migrate` is Planned | the same tool (script files: C#-style functions, `name(..) { }`, constructors named like their class); projects outside the repository are not migrated | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
 | 15 | Tests for each point and this tracker | **Incomplete** | test folders `run/`, `bad/`, `panic/`, the benchmark check, the wiki example runner | VM tests in `okayscript/tests` and `tests/okayscript_cli` | this page |
 
 Fixed on 2026-12-04 while checking these points (no new syntax): the script VM refuses a module file; `repeat ...`,
@@ -97,14 +103,14 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done**, with gaps | 2026-12-02/03 (sections 22, 29, 47) | the `??` and `?.` operators of the design (not in the compiler); `extend` of a generic type, an interface with more than one base, methods with their own type parameters, `const` type parameters (OS2011) |
 | 5 | Ownership and the heap: moves, `own`/`ref`, destructors (then `Cleanup` methods), `Box`, `List`, `Map`, `string` | **Done**, with gaps | 2026-12-02 (section 22) | a `string_view` taken from a `string` is not borrow-checked (22.6); partial moves out of structs are refused, not tracked |
 | 6 | Typed errors | **Done** | 2026-12-03/04 (sections 35, 49 to 54) | none: interface methods, lambdas, `main`, `ref` results, errors of any size and errors that own something were the last gaps (closed 2026-12-04) |
-| 7 | Standard library I: text, files, folders, processes, clocks; `class` and `weak` | **Done**, with gaps | 2026-12-03 (sections 27, 28, 38) | buffered `std.io`, reading a file at an offset (seek), environment changes, a working folder for a started program (28.5); a cycle collector (not planned) |
+| 7 | Standard library I: text, files, folders, processes, clocks; `class` and `weak` | **Done**, with gaps | 2026-12-03 (sections 27, 28, 38) | buffered `okay.io`, reading a file at an offset (seek), environment changes, a working folder for a started program (28.5); a cycle collector (not planned) |
 | 8 | Windows x64 | **Done in our stand-ins; partly on real Windows** | 2026-12-02/03 (sections 17, 20, 28, 33) | the exit test asks for the whole test set on Windows CI: 36 programs and 11 interop programs run there today; `.pdata` in programs |
 | 9 | C interop and libraries | **Done for objects** | 2026-12-02/03 (sections 21, 33, 37, 40, 41, 42) | `okayscript build --lib`/`--shared` options (a shared library is linked by g++ from our objects today); loading a dynamic library at run time and COM-style calls (23.2 row 17) |
 | 10 | Threads | **Done** | 2026-12-03 (section 30) | spawning a lambda or a method; `Once`, `WaitGroup`, read-write locks, timed waits, thread pools |
 | 11 | Optimizer | **Done for the speed target** | 2026-12-02/03 (sections 25, 26, 32, 39, 45) | loop versioning for bounds checks, specialization for function values, struct results in registers, AArch64 division by a constant and addressing modes; the IR stays non-SSA (decided, see below) |
 | 12 | Debug and tools | **Partly done** | language server 2026-12-03 (section 31); unwind tables (44) | DWARF types and variables, `okayscript debug`, `profile`, `fmt`, `migrate`; rename in the language server |
 | 13 | ARM64 | **Done in our simulator; partly on real ARM64** | 2026-12-02/03 (sections 18, 20, 37) | the exit test asks for the whole test set on an ARM64 runner: 36 programs and 11 interop programs run there today |
-| 14 | Async and networking | **Planned** | | `async`/`await` (the words are reserved and refused), an executor, epoll and IOCP, `std.net` |
+| 14 | Async and networking | **Planned** | | `async`/`await` (the words are reserved and refused), an executor, epoll and IOCP, `okay.net` |
 | 15 | Self-hosting; engine scripts native | **Started** (step 1 of 5) | lexer 2026-12-03 (section 27) | the parser, checker, lowering and back end in OkayScript; `GameScripts.dll` for engine scripts |
 
 "Done in our simulator / stand-ins" is explained on [Platform Compatibility](Platform-Compatibility).
@@ -118,7 +124,7 @@ in priority order. State on 2026-12-04:
 |---|---|---|
 | 1 | C interop (`export "C"`, `extern "C"`, `--emit obj`) | **Done** on all three targets as objects |
 | 2 | Windows x64 and ARM64 targets | **Done** (Experimental on real hardware) |
-| 3 | `std.math` | **Done**; speed about 2.1x the C library in wall clock (goal 2x) |
+| 3 | `okay.math` | **Done**; speed about 2.1x the C library in wall clock (goal 2x) |
 | 4 | Wrapping and checked integer operations per operation | **Partly**: `math.WrappingAdd`, `WrappingSub`, `WrappingMul` exist; checked operations that return an overflow flag do not |
 | 5 | Methods on structs, field starting values | **Done** |
 | 6 | Enums with data, `match` with coverage check | **Done** |
@@ -129,7 +135,7 @@ in priority order. State on 2026-12-04:
 | 11 | Function values and closures | **Done** |
 | 12 | `ref` and out parameters | **Done** |
 | 13 | Typed errors | **Done**, no gaps left (sections 35, 49 to 54) |
-| 14 | `std.fs`, `std.os` | **Done** (gaps above) |
+| 14 | `okay.fs`, `okay.os` | **Done** (gaps above) |
 | 15 | `class` with reference counts and `weak` | **Done** |
 | 16 | Threads, atomics, locks, channels, parallel-for, thread-local storage | **Done** (spawning closures next) |
 | 17 | Dynamic library loading, calls through function tables, COM-style calls | **Planned** (C function pointers across the boundary are done, section 41) |
@@ -200,7 +206,7 @@ The plan for the `okayscript` command (design note 10):
 
 None of these compile today; the design note gives the intended shape (as `text` sketches only):
 
-- `async`/`await`, an executor, timers, `std.net` (TCP, UDP, DNS) over epoll and IOCP (stage 14).
+- `async`/`await`, an executor, timers, `okay.net` (TCP, UDP, DNS) over epoll and IOCP (stage 14).
 - `extend` of a generic type, an interface with more than one base, a constraint on an interface's own type parameter
   (each OS2011 today; section 47 lists them as not done).
 - `??` and `?.` on optional values (stage 4 list in section 11; `match` with `Has`/`None` works today).
@@ -208,7 +214,7 @@ None of these compile today; the design note gives the intended shape (as `text`
   never reorders fields, so every struct already has C's layout).
 - `const` generic parameters (`const unsigned long N`).
 - `--freestanding` builds with no OS layer (section 6.5).
-- `std.io` buffered readers and writers; `std.crypto` will call libsodium through C interop when needed (CLAUDE.md rule
+- `okay.io` buffered readers and writers; `okay.crypto` will call libsodium through C interop when needed (CLAUDE.md rule
   18: cryptography is never written by us).
 - Engine module scripts compiled into `GameScripts.dll`, loaded only when its SHA-256 matches the game's manifest
   (stage 15, design note 7).
@@ -231,7 +237,7 @@ From design note 23.4 and the stage reports; the owner can change any of them:
 ## Rules that decide what is built next
 
 - **Speed first (CLAUDE.md rule 2b).** While a benchmark is outside 2x of `g++ -O2` or the geometric mean outside 1.3x, no
-  new language features are added. The target was met on 2026-12-03 and is kept by the benchmark check; `std.math`
+  new language features are added. The target was met on 2026-12-03 and is kept by the benchmark check; `okay.math`
   (about 2.1x, goal 2x) is worked on alongside. See [Performance and Benchmarks](Performance-and-Benchmarks).
 - **Security first.** No open security finding may remain in a system that gets new features.
 - **Our own code (CLAUDE.md rule 19a).** Every part is written from specifications, manuals and papers; nothing is taken

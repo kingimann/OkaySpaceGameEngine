@@ -23,7 +23,7 @@ Each program says which parts of the language it uses, with links to the pages t
 9. [2D vectors with operators](#9-2d-vectors-with-operators)
 10. [Conway's Game of Life](#10-conways-game-of-life)
 11. [Shapes through an interface](#11-shapes-through-an-interface)
-12. [A file log with std.fs](#12-a-file-log-with-stdfs)
+12. [A file log with okay.fs](#12-a-file-log-with-okayfs)
 13. [Counting primes on several threads](#13-counting-primes-on-several-threads)
 14. [A scene graph of classes](#14-a-scene-graph-of-classes)
 
@@ -631,7 +631,7 @@ under gravity and bouncing off the floor. See [Structures and Objects](Structure
 
 ```okayscript run
 module main
-import std.math
+import okay.math
 
 struct Vec2 {
     double x
@@ -783,7 +783,7 @@ function with a constraint for static dispatch. See [Structures and Objects](Str
 
 ```okayscript run
 module main
-import std.math
+import okay.math
 
 interface Shape {
     function Area(this) -> double
@@ -846,18 +846,18 @@ triangle
 8.0
 ```
 
-## 12. A file log with std.fs
+## 12. A file log with okay.fs
 
 Makes a folder, appends lines to a log file, reads it back and counts lines, writes a summary file, lists the folder
 (sorted), and removes everything. Each file operation can fail with `os.IoError`; this program passes every error up
 with `try` to one `catch` in `main`. It works inside the folder named by the environment variable `OKAY_TEST_DIR`
 when it is set (the wiki checker sets it), else in the current folder. See
-[Standard Library Reference](Standard-Library-Reference#stdfs).
+[Standard Library Reference](Standard-Library-Reference#okayfs).
 
 ```okayscript run
 module main
-import std.os
-import std.fs
+import okay.os
+import okay.fs
 
 function Log(string_view path, string_view message, long n) throws os.IoError {
     string line = string(message)
@@ -946,8 +946,8 @@ with one thread. See [Multithreading and Async](Multithreading-and-Async).
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 function IsPrime(unsigned long n) -> bool {
     if (n < 2) {
@@ -1017,7 +1017,7 @@ See [Memory Management](Memory-Management#classes-shared-objects-with-reference-
 
 ```okayscript run
 module main
-import std.mem
+import okay.mem
 
 class Node {
     string_view name

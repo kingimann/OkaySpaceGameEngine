@@ -2,7 +2,7 @@
 
 Compiled OkayScript programs can run code on several threads at once. `spawn F(args)` starts a function on a new
 thread and gives a handle; `Join()` waits for it and gives its result. Threads share data only through the tools of
-`std.sync`: atomics, mutexes, channels and `Shared`. The compiler checks, before the program runs, that no two threads
+`okay.sync`: atomics, mutexes, channels and `Shared`. The compiler checks, before the program runs, that no two threads
 can touch the same memory without one of those tools (a **data race**), and refuses the program otherwise. There is
 **no `async`/`await`** in the language today: it is planned for a later stage, and the compiler refuses the words.
 
@@ -33,7 +33,7 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 
 **Status: Implemented** on all three targets.
 
-- `spawn F(args)` runs the function `F` on a new thread. It needs `import std.thread` (OS2080).
+- `spawn F(args)` runs the function `F` on a new thread. It needs `import okay.thread` (OS2080).
 - It gives a `thread.Handle<R>`, where `R` is `F`'s result type. `h.Join()` waits until the thread ends and gives the
   result; a `void` function gives `thread.NoResult`. `Join` takes the handle (`own`), so a thread is joined once.
 - A handle that ends without `Join` **waits for its thread** at that point, so a thread never outlives the values it
@@ -44,12 +44,12 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
   function that takes the value with `own`), a lambda or a function value (OS2080) is not done yet.
 - The arguments are **moved** into the thread. Each must be Transferable (next section). A `ref` parameter, or a read
   parameter of a type that needs cleanup, cannot be lent to a thread (OS2081): give the thread its own value with
-  `own`, or share it through `std.sync`.
+  `own`, or share it through `okay.sync`.
 - The function a thread starts cannot throw an error (OS2095): catch errors inside it.
 
 ```okayscript run
 module main
-import std.thread
+import okay.thread
 
 function SumRange(long from, long to) -> long {
     long s = 0
@@ -106,7 +106,7 @@ The compiler works out two properties of every type from its fields:
 
 - **Transferable**: may be **moved** to another thread (a `spawn` argument, an item sent through a `Channel`, the data
   in a `Mutex`). Numbers, `bool`, `char`, enums, `string_view` **literals**, arrays and structs of Transferable values,
-  `string`, `List`, `Map` and `Box` of Transferable values, the `std.sync` types, and `shareable class` references.
+  `string`, `List`, `Map` and `Box` of Transferable values, the `okay.sync` types, and `shareable class` references.
   **Not** Transferable: raw pointers (`ptr<T>`), a `string_view` that is not a literal (it may point into a `string` that ends),
   and ordinary `class` references (their count is not atomic).
 - **Shareable**: may be **read by several threads at once** (what a `Shared<T>` holds, the fields of a
@@ -117,7 +117,7 @@ Transferable (OS2082); what `Shared<T>` holds must be Shareable (OS2083).
 
 ```okayscript error=OS2082
 module main
-import std.thread
+import okay.thread
 
 function Len(string_view s) -> long {
     return s.Length() as long
@@ -163,8 +163,8 @@ thread uses, in a struct inside `Shared`, or in a `shareable class`.
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 sync.Atomic<long> hits
 sync.Atomic<bool> ready
@@ -214,8 +214,8 @@ through `sync.Shared` or a field of a `shareable class` (OS2060 for a module var
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 sync.Mutex<long> total
 
@@ -286,8 +286,8 @@ of a `shareable class`.
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 function Produce(own sync.Shared<sync.Channel<string>> ch, long n) {
     for (long i = 1; i <= n; i++) {
@@ -331,8 +331,8 @@ value to read only; changing it through `Get()` is refused (OS2006). Change thin
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 function SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned long end) -> long {
     long s = 0
@@ -360,7 +360,7 @@ function main() {
 
 ```okayscript error=OS2006
 module main
-import std.sync
+import okay.sync
 
 function main() {
     var data = sync.Shared<List<long>>(List<long>())
@@ -386,8 +386,8 @@ items are cut down to `count`. A form that takes a lambda is not done yet.
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 struct SumJob {
     sync.Atomic<long> total
@@ -422,7 +422,7 @@ nothing would clean it up when the thread ends) and cannot be `const` (OS2085).
 
 ```okayscript run
 module main
-import std.thread
+import okay.thread
 
 threadlocal long counter = 5
 
@@ -463,8 +463,8 @@ thread (OS2082, OS2083). A `shareable class` counts with atomic operations and m
 
 ```okayscript run
 module main
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 shareable class Stats {
     sync.Atomic<long> hits
@@ -544,7 +544,7 @@ them), and a synchronized one may not be assigned as a whole (only through its m
 
 ```okayscript error=OS2084
 module main
-import std.thread
+import okay.thread
 
 long counter
 
@@ -577,7 +577,7 @@ waits, so the two traces are never mixed. A panic is not passed to `Join`; there
 
 ```okayscript panic
 module main
-import std.thread
+import okay.thread
 
 function Divide(long a, long b) -> long {
     return a / b
@@ -606,7 +606,7 @@ with no message.
 
 | Code | Meaning | Start of the message |
 |---|---|---|
-| OS2080 | `spawn` misused: no `import std.thread`, not a call, a method, a lambda | "spawn needs import std.thread (its Handle is the value of a spawn)" |
+| OS2080 | `spawn` misused: no `import okay.thread`, not a call, a method, a lambda | "spawn needs import okay.thread (its Handle is the value of a spawn)" |
 | OS2081 | a value lent to a thread (`ref`, or a read parameter of a type that needs cleanup) | "spawn cannot lend l to another thread (ref parameter of Count)" |
 | OS2082 | not Transferable (a raw pointer, a non-literal `string_view`, a plain class) as a `spawn` argument or in a `Mutex`/`Channel` | "a ptr<long> cannot go to another thread" |
 | OS2083 | not Shareable inside `Shared<T>` | "Shared<Node>: several threads read what it holds at once, and a Node cannot be shared" |
@@ -634,14 +634,14 @@ function main() {
 ```
 
 ```text
-main.okay:7:19: error OS2080: `spawn` needs `import std.thread` (its Handle is the value of a spawn)
+main.okay:7:19: error OS2080: `spawn` needs `import okay.thread` (its Handle is the value of a spawn)
         var h = spawn Work()
                       ^
 ```
 
 ```okayscript error=OS2086
 module main
-import std.sync
+import okay.sync
 
 sync.Atomic<double> level
 
@@ -702,7 +702,7 @@ Planned, not built:
 - an `async` function compiled into a state machine (a struct holding its live locals and a state
   number, and a Poll function that runs to the next `await`);
 - `await` only inside `async` functions;
-- std.async: an executor (one thread first, then a thread pool), timers, and I/O through epoll on
+- okay.async: an executor (one thread first, then a thread pool), timers, and I/O through epoll on
   Linux and I/O completion ports on Windows;
 - a task is cancelled by dropping it; the Transferable rule applies when a task moves between threads;
 - exit test: an echo server and client pass 1,000 round trips, timers fire in order.
@@ -724,13 +724,13 @@ compiled OkayScript (see [Getting Started](Getting-Started)).
 - Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the
   same function, is not caught (design note 30.6).
 - The race walk does not follow calls through function values or interface values.
-- `async`/`await` and `std.async` (above).
+- `async`/`await` and `okay.async` (above).
 
 ## Sources
 
 - Design: `docs/scripting/okayscript_systems_design.md` section 5 (concurrency and async plan), 11 (stage 14), 30
   (threads as built), 38 (shareable classes).
-- Standard library: `okayscript/std/thread.okay`, `okayscript/std/sync.okay`.
+- Standard library: `okayscript/okay/thread.okay`, `okayscript/okay/sync.okay`.
 - Compiler: `okayscript/native/src/Check.cpp` (`spawn`, Transferable/Shareable, the race walk, OS2080 to OS2088),
   `okayscript/native/src/ModuleParser.cpp` (`async`/`await` refused), `okayscript/native/src/Lower.cpp` (thread entry,
   thread pointer).

@@ -921,7 +921,7 @@ Rules:
 - An owned error is cleaned up like any value: `F(..) catch value` drops the error it does not use, and the name in
   `catch (E e)` owns it until the end of its block (unless the block moves it on with `throw e`).
 - Cleanups of the `try` block run before the `catch` block. A panic is not an error: no `catch` sees it.
-- `std.fs` and `std.os` functions throw `os.IoError`.
+- `okay.fs` and `okay.os` functions throw `os.IoError`.
 
 ```okayscript run
 module errors
@@ -1008,7 +1008,7 @@ Errors with data, an interface method, a lambda and a `ref` result that throw:
 
 ```okayscript run
 module moreerrors
-import std.mem
+import okay.mem
 
 // An error with a lot of data (24 bytes here) and one that owns a String: both are allowed.
 enum ParseError {
@@ -1195,7 +1195,7 @@ function main() {
 ```
 
 Sources: `okayscript/native/src/ModuleParser.cpp` (statements, parameters, lambdas, patterns),
-`okayscript/native/src/Check.cpp` (modes, defaults, coverage, error rules), `okayscript/std/core.okay` (`PanicSite`,
+`okayscript/native/src/Check.cpp` (modes, defaults, coverage, error rules), `okayscript/okay/core.okay` (`PanicSite`,
 the panic text), `okayscript/native/tests/run/` (`methods_ref_params`, `default_args`, `generics_*`, `closures`,
 `switch_*`, `enum_match`, `err_*`, `foreach_forms`), `okayscript/native/tests/bad/`, `okayscript/native/tests/panic/`,
 and `docs/scripting/okayscript_systems_design.md` sections 16, 22, 29, 35 and 45.

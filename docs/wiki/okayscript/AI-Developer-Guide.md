@@ -41,7 +41,7 @@ integer widths, no overflow checks) and may print a wrong answer without an erro
 
 ```okayscript run
 module example
-import std.math
+import okay.math
 
 // A function: `function`, the name, the parameters, then `->` and the result type.
 function Square(long x) -> long {
@@ -62,8 +62,8 @@ function main() {
 
 - One module per file. The first line is `module name` (dotted names allowed: `module game.physics`).
 - `main` takes no parameters and returns nothing (exit code 0) or `int` (the exit code). Command-line arguments come
-  from `std.os`'s `os.Args()`.
-- The prelude (`std.core`, imported into every module) gives `print`, `List`, `Map`, `Box`, `string`, `string_view` helpers,
+  from `okay.os`'s `os.Args()`.
+- The prelude (`okay.core`, imported into every module) gives `print`, `List`, `Map`, `Box`, `string`, `string_view` helpers,
   `ParseI64`, `ParseF64`, `LiveBlocks`.
 
 ## Grammar summary
@@ -73,7 +73,7 @@ zero or more, `[x]` optional.
 
 ```text
 file       = "module" path NEWLINE { import } { item }
-import     = "import" path [ "as" ident ]                       // std.math, geo, std.arch.linux_x64 as sys
+import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
 item       = [ "public" ] ( func | struct | class | enum | interface | const | global )
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
@@ -366,7 +366,7 @@ for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`.
 
 ```okayscript run
 module idioms
-import std.math
+import okay.math
 
 enum ParseError { Empty, Bad }
 
@@ -486,7 +486,7 @@ $OK build prog.okay --target windows-x64 --windows-stand-ins -o w && ./w        
 ```
 
 For a program that allocates, end `main` with `print(LiveBlocks())` (and `mem.LiveObjects()` for classes, after
-`import std.mem`) and check it prints `0`: that is how the tests prove nothing leaked.
+`import okay.mem`) and check it prints `0`: that is how the tests prove nothing leaked.
 
 Never trust output you did not see. Copy outputs from real runs.
 
@@ -503,7 +503,7 @@ Never trust output you did not see. Copy outputs from real runs.
 | Targets, system call table | `okayscript/native/src/Target.cpp`; Windows layer `WindowsOs.cpp` |
 | Language server | `okayscript/native/src/Lsp.cpp` |
 | Back end (IR, optimizer, x86-64, AArch64, ELF/PE/COFF) | `tools/okaycodegen/` (shared with okay-cc) |
-| Standard library | `okayscript/std/*.okay`, `okayscript/std/os/{linux,windows,cmdline}.okay` (built into the compiler) |
+| Standard library | `okayscript/okay/*.okay`, `okayscript/okay/os/{linux,windows,cmdline}.okay` (built into the compiler) |
 | Tests | `okayscript/native/tests/`: `run/`, `panic/`, `bad/`, `interop/`, `math/`, `compare/`, `bench/`, `lsp/`, `fuzz/` |
 | Self-hosted lexer | `okayscript/native/selfhost/lexer.okay` |
 | VS Code extension | `tools/okayscript-vscode/` |
@@ -526,10 +526,10 @@ Follow the project's rules (`CLAUDE.md`); the ones that matter most here:
    tail -1` (OS2101 was the highest on 2026-12-05; OS1001 to OS1003 are the lexer and parser). Messages say what is
    wrong and what to write instead, in plain words.
 4. **Run everything:** `bash okayscript/native/build.sh --test` (all three targets, interop, selfhost, thread stress,
-   std.math, the language server, the benchmark check). On 2026-12-04 it passed 203 run, 45 panic and 281 bad programs (after #1552)
+   okay.math, the language server, the benchmark check). On 2026-12-04 it passed 203 run, 45 panic and 281 bad programs (after #1552)
    per target. `SAN=1` runs it under AddressSanitizer and UBSan. A change to `tools/okaycodegen/` also runs
    `bash tools/okaycodegen/build.sh --test` and okay-cc's tests.
-5. **Speed (rule 2b).** A change to the compiler, OkayCodegen or `okayscript/std` must keep
+5. **Speed (rule 2b).** A change to the compiler, OkayCodegen or `okayscript/okay` must keep
    `python3 okayscript/native/tests/bench/bench_check.py` passing (no benchmark more than 2% above its baseline);
    `--update-baseline` only in a change that says why.
 6. **Our own code (rule 19a).** Write from specifications, manuals and papers; never from GCC, LLVM, Rust, Go or any
@@ -539,7 +539,7 @@ Follow the project's rules (`CLAUDE.md`); the ones that matter most here:
    tests as run, speed, security, not done, written from), the OkayScript line of `STATUS.md`, and the wiki pages
    (next section).
 8. **Before pushing:** `bash scripts/precheck.sh --build <dir> --tests` (rule 6/7a); it runs the benchmark check when
-   `okayscript/native/`, `okayscript/std/` or `tools/okaycodegen/` changed.
+   `okayscript/native/`, `okayscript/okay/` or `tools/okaycodegen/` changed.
 9. **Windows build rule (21a):** the compiler is also cross-compiled with MinGW's win32 thread model
    (`build.sh --windows`): no `<thread>`, `<mutex>` or `std::condition_variable` in its sources.
 
@@ -585,7 +585,7 @@ and every page that mentions it (`grep -rn 'Planned' docs/wiki/okayscript/`).
 - [ ] `okayscript check` passes for every target the code is meant for.
 - [ ] `okayscript run` output was seen, with and without `--release` (and `--no-opt` for compiler changes).
 - [ ] Allocating programs end with `LiveBlocks()` at 0.
-- [ ] Compiler or std change: a test that failed before the change; `build.sh --test` passes; `bench_check.py` passes.
+- [ ] Compiler or library change: a test that failed before the change; `build.sh --test` passes; `bench_check.py` passes.
 - [ ] Wiki pages updated; `python3 scripts/wiki_examples.py` prints "N of N examples give what the pages say".
 - [ ] Report says exactly what was run and what was not (unverified on Windows or ARM64 hardware unless
       `okaycodegen-run` ran it).

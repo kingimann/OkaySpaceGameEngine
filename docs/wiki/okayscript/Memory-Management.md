@@ -20,7 +20,7 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 - [Exclusive change](#exclusive-change)
 - [ref results](#ref-results)
 - [Module variables](#module-variables)
-- [The heap: std.mem](#the-heap-stdmem)
+- [The heap: okay.mem](#the-heap-okaymem)
 - [Box](#box)
 - [unsafe and raw pointers](#unsafe-and-raw-pointers)
 - [Classes: shared objects with reference counts](#classes-shared-objects-with-reference-counts)
@@ -194,7 +194,7 @@ main.okay:6:20: error OS2058: a string cannot move out of a field, an element or
 ```
 
 This program shows moves into a function, out of a function, on one path of an `if`, and in a loop. `LiveBlocks()`
-(from `std.mem`, always available) counts the heap blocks still in use; 0 at the end means nothing leaked.
+(from `okay.mem`, always available) counts the heap blocks still in use; 0 at the end means nothing leaked.
 
 ```okayscript run
 module main
@@ -522,12 +522,12 @@ main.okay:3:11: error OS2060: a module variable cannot hold a List<int>: it need
 
 A module variable holding `C?` is still refused in a program that starts threads (OS2060).
 
-## The heap: std.mem
+## The heap: okay.mem
 
 **Status: Implemented** on all three targets.
 
-`std.mem` (the file `okayscript/std/mem.okay`) is the allocator, written in OkayScript. Its public names can be used
-without an `import` (it is part of the prelude); write `import std.mem` to call them as `mem.Alloc`. The functions that
+`okay.mem` (the file `okayscript/okay/mem.okay`) is the allocator, written in OkayScript. Its public names can be used
+without an `import` (it is part of the prelude); write `import okay.mem` to call them as `mem.Alloc`. The functions that
 hand out raw memory are `unsafe`:
 
 | Function | What it does |
@@ -551,7 +551,7 @@ it is undefined (the program may crash or read garbage). That is why these funct
 
 ```okayscript run
 module main
-import std.mem
+import okay.mem
 
 unsafe function Fill(ptr<unsigned char> p, unsigned long n, unsigned char v) {
     for (unsigned long i = 0; i < n; i++) {
@@ -748,7 +748,7 @@ fields are cleaned up and its block is freed. There is no tracing garbage collec
 
 ```okayscript run
 module main
-import std.mem
+import okay.mem
 
 class Counter {
     long id
@@ -835,7 +835,7 @@ child pointing back at its parent) are written without leaking.
 
 ```okayscript run
 module main
-import std.mem
+import okay.mem
 
 class Node {
     long id
@@ -944,7 +944,7 @@ panics:
 | `the Map has no such key` | `Map.Get(key)` / `Map.At(key)` for a missing key |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | the class "busy" check above |
 | ``the constructor of Machine did not set `main` (a reference to a class object is never empty)`` | a constructor that left a class-reference field unset |
-| `out of memory` | `std.mem` could not get more memory from the operating system |
+| `out of memory` | `okay.mem` could not get more memory from the operating system |
 | `this slot of the Map is empty` | `Map.KeyAt(s)` / `Map.ValueAt(s)` of a slot that holds nothing |
 | `integer overflow in int addition` (and the other operations) | debug builds only; see [Data Types and Variables](Data-Types-and-Variables) |
 
@@ -962,7 +962,7 @@ function main() {
 
 ```text
 panic: index out of bounds (index 3, length 3)
-  at std.collections.List<int>.Get (std/collections.okay:89:9)
+  at okay.collections.List<int>.Get (okay/collections.okay:89:9)
   at main (main.okay:8:15)
 ```
 
@@ -970,7 +970,7 @@ A stack overflow (very deep recursion) is a panic on **linux-x64** (since 2026-1
 calls went too deep (does a function call itself without end?)`, then the function that ran out (at its first row of
 code: the exact place in it depends on where the stack started), `...`, and the call that began the deep calls (in
 `main`, or in the function a thread was spawned with), exit code 70. On a spawned thread the first line says `panic in
-thread N:`. How: std.core gives each thread a small stack of its own for a SIGSEGV handler (`sigaltstack`) at the start
+thread N:`. How: okay.core gives each thread a small stack of its own for a SIGSEGV handler (`sigaltstack`) at the start
 of `main` and of every spawned thread; a SIGSEGV that is not at the stack pointer (a bad pointer in `unsafe` code) still
 ends the program as before (exit status 139). With mutual recursion (`A` calls `B` calls `A`) the first frame may name
 either function.
@@ -1025,7 +1025,7 @@ Not in the compiler today; each is described in the design note `docs/scripting/
   while, to catch `unsafe` mistakes (section 3.3; listed as not done in 22.6).
 - **`--deny-unsafe`**, an option that makes a package refuse `unsafe` (section 3.1 rule 7). `okayscript build` has no
   such option.
-- **`volatile` reads and writes and CPU instructions (`std.arch`)** inside `unsafe` (section 3.1 rule 7). `volatile` is
+- **`volatile` reads and writes and CPU instructions (`okay.arch`)** inside `unsafe` (section 3.1 rule 7). `volatile` is
   not a word of the language today.
 - **Checked borrows of a `string_view` from a `string`** (section 22.6).
 - **A message for stack overflow** (section 3.2 plans a guard page reported by the panic handler; today the process
@@ -1037,8 +1037,8 @@ Not in the compiler today; each is described in the design note `docs/scripting/
   30.6 (threads and memory), 38 (classes).
 - Compiler: `okayscript/native/src/Check.cpp` (moves, borrows, error codes), `okayscript/native/src/Lower.cpp` (drop
   flags, cleanup code, counts).
-- Standard library: `okayscript/std/mem.okay` (the heap, `Box`, `LiveBlocks`, `LiveObjects`),
-  `okayscript/std/core.okay` (`ClassLeakCheck`).
+- Standard library: `okayscript/okay/mem.okay` (the heap, `Box`, `LiveBlocks`, `LiveObjects`),
+  `okayscript/okay/core.okay` (`ClassLeakCheck`).
 - Tests: `okayscript/native/tests/run/own_*.okay`, `heap_box_tree.okay`, `class_*.okay`, `pointers.okay`,
   `pointer_arith.okay`; `tests/panic/` (with `.err` files); `tests/bad/` (with `.err` files: the exact first error
   line of every refusal).

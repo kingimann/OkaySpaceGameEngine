@@ -59,7 +59,7 @@ SAN=1 bash okayscript/native/build.sh --test    # the same tests with AddressSan
 ```
 
 The build needs only a C++17 compiler (`g++` by default, `CXX=` to change it). The standard library
-(`okayscript/std/*.okay`) is copied into the compiler as text, so the compiler needs no files at run time.
+(`okayscript/okay/*.okay`) is copied into the compiler as text, so the compiler needs no files at run time.
 
 Besides `okayscript`, the build makes four test tools in the same folder: `check_exe` (checks a Linux executable has
 no interpreter, no dynamic section and only our code), `check_pe` (the same for a Windows `.exe`), `check_dwarf` (the
@@ -143,7 +143,7 @@ machine it is on: `--target linux-arm64` on Linux x86-64 is a usage error that t
 
 ```okayscript run exit=3
 module args
-import std.os
+import okay.os
 
 function main() -> int {
     List<string> a = os.Args()
@@ -180,7 +180,7 @@ with OS2031, which names the target and the call:
 
 ```okayscript error=OS2031 target=windows-x64
 module rawopen
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 function main() {
     unsafe {
@@ -249,7 +249,7 @@ function main() {
 ```
 
 A panic prints `panic: <message>` and one `at function (file:line:col)` line per frame on standard error, and the
-process ends with exit code 70. For wrapping on purpose in a debug build, std.math has `WrappingAdd`, `WrappingMul`
+process ends with exit code 70. For wrapping on purpose in a debug build, okay.math has `WrappingAdd`, `WrappingMul`
 and the others (see [Standard Library Reference](Standard-Library-Reference)).
 
 ## Looking inside: --ir, --asm, --map
@@ -292,12 +292,12 @@ entry:
   ret v2  @add.okay:4:14
 @1:
   leasym v7, .site.0  @add.okay:4:14
-  call _, std.core.PanicSite(v7, 0, 0, 0)  @add.okay:4:14
+  call _, okay.core.PanicSite(v7, 0, 0, 0)  @add.okay:4:14
   ret 0  @add.okay:4:14
 func main
 entry:
   call v0, add.Add(40, 2)  @add.okay:8:11
-  call _, std.core.PrintI64(v0)  @add.okay:8:5
+  call _, okay.core.PrintI64(v0)  @add.okay:8:5
   ret 0  @add.okay:8:5
 ```
 
@@ -310,7 +310,7 @@ entry:
   ret v2  @add.okay:4:14
 func main
 entry:
-  call _, std.core.PrintI64(42)  @add.okay:8:5
+  call _, okay.core.PrintI64(42)  @add.okay:8:5
   ret 0  @add.okay:8:5
 ```
 
@@ -340,7 +340,7 @@ main:
   000033  48 89 E5                        mov rbp, rsp
 main_entry:
   000036  BF 2A 00 00 00                  mov rdi, 42
-  00003b  E8 00 00 00 00                  call std.core.PrintI64
+  00003b  E8 00 00 00 00                  call okay.core.PrintI64
 ```
 
 (The listing shows that a function which is never inlined still keeps its parameters in stack slots first; that is
@@ -353,13 +353,13 @@ start of the map of `add.okay` (639 lines in all):
 
 ```text
 program add
-module std.mem
-module std.collections
-module std.math
-module std.text
+module okay.mem
+module okay.collections
+module okay.math
+module okay.text
 func add.Add add
 func main add
-func std.core.WriteAll std.core
+func okay.core.WriteAll okay.core
 ```
 
 The windows-x64 map of the same program ends with these imports: `GetStdHandle`, `WriteFile`, `ReadFile`,
@@ -459,10 +459,10 @@ These match the VM command line's codes (64, 66, 73 are the BSD `sysexits` numbe
 ## Imports and where files are found
 
 `import a.b` looks for `a/b.okay`, in this order: beside the importing file, then beside the program file, then in the
-standard library built into the compiler (for `std.*` names). Both `/` and `\` work in paths on Windows. An import
+standard library built into the compiler (for `okay.*` names). Both `/` and `\` work in paths on Windows. An import
 cycle is OS2028, a missing module OS2027 ("looked for a/b.okay beside this file"), a file whose `module` line does
-not match its import name OS2029. `std.os.layer` is special: the target picks its file (`std/os/linux.okay` or
-`std/os/windows.okay`).
+not match its import name OS2029. `okay.os.layer` is special: the target picks its file (`okay/os/linux.okay` or
+`okay/os/windows.okay`).
 
 ```okayscript file=geo.okay
 module geo
@@ -489,7 +489,7 @@ function main() {
 
 | Variable | Read by | Meaning |
 |---|---|---|
-| `OKAYSCRIPT_STD` | `okayscript lsp` | the folder of the standard library's `.okay` files, for hover and go to definition into `std/`. Without it the server looks for `std/` beside the program, then the source tree's `okayscript/std`. Compiling never needs it (the library is inside the compiler). |
+| `OKAYSCRIPT_LIBRARY` | `okayscript lsp` | the folder of the standard library's `.okay` files, for hover and go to definition into `okay/`. Without it the server looks for `okay/` beside the program, then the source tree's `okayscript/okay`. Compiling never needs it (the library is inside the compiler). |
 | `TEMP` | `okayscript run` on Windows | where the temporary `.exe` is written (else the current folder) |
 
 The compiler reads no other variables. A compiled program reads only what its own code asks for (`os.Env`). The test

@@ -218,7 +218,7 @@ b->Hit();
 
 ```okayscript run
 module shared
-import std.mem
+import okay.mem
 
 class Counter {
     long id
@@ -312,7 +312,7 @@ function main() {
 ```
 
 `List`, `Map`, `string` and `Box` all have destructors, so a struct holding them needs nothing written: its fields end
-with it. `std.mem`'s `LiveBlocks()` counts the heap blocks still in use; tests end with it at 0.
+with it. `okay.mem`'s `LiveBlocks()` counts the heap blocks still in use; tests end with it at 0.
 
 ## unique_ptr and moves: Box and own
 
@@ -825,7 +825,7 @@ true
 **Status: Implemented** on linux-x64; windows-x64 and linux-arm64 checked with stand-ins and the simulator, and the
 thread programs run on real Windows and ARM64 machines in the `okaycodegen-run` workflow.
 
-| C++ | OkayScript (`import std.thread`, `import std.sync`) |
+| C++ | OkayScript (`import okay.thread`, `import okay.sync`) |
 |---|---|
 | `std::thread t(F, x); t.join();` | `var t = spawn F(x)` then `t.Join()` (Join gives F's result) |
 | `std::mutex` + the data it guards | `sync.Mutex<T>`: the lock owns its data; `var g = m.Lock()`, then `g.At()` / `g.Get()` |
@@ -837,8 +837,8 @@ thread programs run on real Windows and ARM64 machines in the `okaycodegen-run` 
 
 ```okayscript run
 module counter
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 sync.Mutex<long> total
 
@@ -869,7 +869,7 @@ is refused:
 
 ```okayscript error=OS2084
 module race
-import std.thread
+import okay.thread
 
 long counter = 0
 
@@ -921,7 +921,7 @@ function main() {
 30
 ```
 
-There is no `new`/`delete`, `malloc`/`free` for normal code: use values, `Box`, `List` and `class`. `std.mem` has
+There is no `new`/`delete`, `malloc`/`free` for normal code: use values, `Box`, `List` and `class`. `okay.mem` has
 `Alloc`/`Free` (unsafe) for code that manages raw memory itself.
 
 ## Undefined behaviour that becomes a panic
@@ -966,7 +966,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | Function overloading | not in the language (by design, design note 23.4) | different names, or default argument values |
 | Multiple inheritance of interfaces (`interface C : A, B`), `extend` of a generic type | not done (OS2011) | one base per interface (a chain is fine); for a generic type, list the interface in its declaration |
 | `async`/`await`, coroutines | **Planned** (stage 14) | threads and channels |
-| Networking (`std.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
+| Networking (`okay.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
 | `constexpr` tables, compile-time evaluation beyond `const` | **Planned** (23.2 row 21) | fill a table at start-up |
 | SIMD types and intrinsics | **Planned** (23.2 row 22) | scalar code |
 | `printf`-style formatting, `$"..."` interpolation | not done | `string.Append`, `AppendI64`, `AppendF64` |
@@ -975,7 +975,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | Macros, the preprocessor | not in the language | functions and `const` |
 | Borrow check of a `string_view` taken from a `string` | **Incomplete**: not checked (design note 22.6) | do not keep `s.AsStr()` after `s` changes or ends |
 | Cycle collection for shared objects | not done | `weak` for back links |
-| A file read part by part at an offset (seek), buffered `std.io` | **Incomplete** (design note 28.5) | read whole files or use `File` writes/reads in order |
+| A file read part by part at an offset (seek), buffered `okay.io` | **Incomplete** (design note 28.5) | read whole files or use `File` writes/reads in order |
 | Arrays over 1 MiB on the stack | **Planned** (23.2 row 23) | `List<T>` |
 | Calling C++ classes or mangled names | not planned: C functions only | wrap C++ in `extern "C"` functions |
 | macOS, Windows on ARM, WebAssembly targets | parked (CLAUDE.md rule 14) | |
@@ -1003,4 +1003,4 @@ Details: [Native Library Interoperability](Native-Library-Interoperability).
 - Design and limits: `docs/scripting/okayscript_systems_design.md` sections 3 (memory), 22 (stages 4 and 5), 23.2 (what
   is missing), 29 (interfaces, closures, operators), 30 (threads), 35 (typed errors), 38 (classes), 47 (default bodies,
   `extend`, interface bases), 48 (`when`), 49 to 54 (the rest of typed errors).
-- The standard library: `okayscript/std/collections.okay`, `text.okay`, `mem.okay`, `sync.okay`, `thread.okay`.
+- The standard library: `okayscript/okay/collections.okay`, `text.okay`, `mem.okay`, `sync.okay`, `thread.okay`.

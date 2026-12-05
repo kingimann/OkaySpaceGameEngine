@@ -32,7 +32,7 @@ Contents
   check is a *panic*: the program prints `panic: ...` and a stack trace and ends with exit code 70. `--release` turns
   the integer overflow check off (numbers then wrap); the other checks stay.
 - **No C library.** Programs talk to the operating system directly: Linux system calls on Linux, and only
-  `kernel32.dll` on Windows. The standard library (`okayscript/std/`) is OkayScript, built into the compiler.
+  `kernel32.dll` on Windows. The standard library (`okayscript/okay/`) is OkayScript, built into the compiler.
 
 ## A first program
 
@@ -68,13 +68,13 @@ is also run on real Windows x64 and real ARM64 Linux machines by the `okaycodege
 | Functions | default argument values, `ref`/`own` parameters, `ref` results, generics, lambdas and closures | [Functions and Control Flow](Functions-and-Control-Flow) |
 | Types you define | `struct` (values), `enum` (plain or with data), `interface` (with default bodies, a base, type parameters), `extend`, `class` (reference-counted), operators as methods | [Structures and Objects](Structures-and-Objects) |
 | Collections | fixed arrays `T[N]`, slices `T[]`, `List<T>`, `Map<K, V>`, `Box<T>` | [Arrays and Collections](Arrays-and-Collections) |
-| Memory | moves, automatic cleanup, use-after-move errors, `unsafe` pointers, `std.mem` heap | [Memory Management](Memory-Management) |
+| Memory | moves, automatic cleanup, use-after-move errors, `unsafe` pointers, `okay.mem` heap | [Memory Management](Memory-Management) |
 | Errors | typed errors: `throws`, `throw`, `try`, `catch` (errors are enums with any data; `main`, interface methods and lambdas may throw); panics for bugs | [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch) |
 | Threads | `spawn`, `Join`, `Atomic`, `Mutex`, `Channel`, `Shared`, `threadlocal`, `ParallelFor`, compile-time race checks | [Multithreading and Async](Multithreading-and-Async) |
 | C interop | `export "C"`, `extern "C"`, C function pointers, `--emit obj` objects for C and C++ programs | [Native Library Interoperability](Native-Library-Interoperability) |
-| Standard library | `std.math`, `std.text`, `std.collections`, `std.mem`, `std.os`, `std.fs`, `std.sync`, `std.thread` | [Standard Library Reference](Standard-Library-Reference) |
+| Standard library | `okay.math`, `okay.text`, `okay.collections`, `okay.mem`, `okay.os`, `okay.fs`, `okay.sync`, `okay.thread` | [Standard Library Reference](Standard-Library-Reference) |
 | Tools | `okayscript build`, `check`, `run`, `lsp` (editor support); a VS Code extension | [Compiler Commands and Options](Compiler-Commands-and-Options) |
-| Speed | the target "`--release` within 2x of `g++ -O2` on every benchmark in `okayscript/native/tests/bench/`" was met on 2026-12-03 and is checked on every compiler change; `std.math` is still slower than the C library | [Performance and Benchmarks](Performance-and-Benchmarks) |
+| Speed | the target "`--release` within 2x of `g++ -O2` on every benchmark in `okayscript/native/tests/bench/`" was met on 2026-12-03 and is checked on every compiler change; `okay.math` is still slower than the C library | [Performance and Benchmarks](Performance-and-Benchmarks) |
 
 The script VM mode (`okayscript file.okay` on a file without a `module` line) is **Implemented** and is what game
 scripts in the engine use today; the engine does not run compiled module files yet.

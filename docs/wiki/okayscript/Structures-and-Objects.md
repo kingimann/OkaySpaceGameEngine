@@ -890,7 +890,7 @@ function main() {
 
 ```okayscript run
 module genericifaces
-import std.mem
+import okay.mem
 
 interface Source<T> {
     function Next(ref this, ref T out) -> bool
@@ -1084,7 +1084,7 @@ public struct Rect {
 
 ```okayscript run
 module main
-import std.mem
+import okay.mem
 import geometry
 
 interface Shape {
@@ -1423,7 +1423,7 @@ function main() {
 
 Fields and methods of a public struct can be used from any module whether or not they are marked `public` (the
 compiler accepts the word on them, but does not check it today). The prelude's public names (`print`, `List`, `Map`,
-`string`, `Box`, `Optional`, `LiveBlocks` and the rest of `std.core`, `std.mem`, `std.collections` and `std.text`)
+`string`, `Box`, `Optional`, `LiveBlocks` and the rest of `okay.core`, `okay.mem`, `okay.collections` and `okay.text`)
 are usable everywhere without an import or a module name.
 
 ## Not done yet
@@ -1443,7 +1443,7 @@ are usable everywhere without an import or a module name.
   interfaces).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
-- Standard library: `okayscript/std/core.okay` (`Optional<T>`).
+- Standard library: `okayscript/okay/core.okay` (`Optional<T>`).
 - Tests: `okayscript/native/tests/run/` `structs_basic`, `field_starting_values`, `methods_basic`, `enum_match`,
   `enum_layout`, `generics_basic`, `interfaces`, `interface_default`, `interface_extends`, `generic_interface`,
   `generic_implements`, `extend_local`, `extend_modules/`, `operators`, `operators_class`, `class_*`; `tests/bad/` for the

@@ -4,12 +4,12 @@
     "coordinator": {
       "prefix": "claude/",
       "name": "Coordinator",
-      "description": "The coordinator session and its agents (branches claude/*): unfinished features (gameplay, in-game UI, editor features, rendering, visual scripting, inventory, vehicles, launcher); the Xbox UWP port and our own replacements for third-party code (crypto, the platform layer, model and image readers, WAV and audio decoders, HTTP, okayui, the text editor; handed over from Claude 2 on 2026-11-22); releases (only the coordinator dispatches release.yml), CI and packaging; reviews."
+      "description": "Closed 2026-12-05 (owner: \"Please take over and fix everything\", to Claude 2): its paths and work are Claude 2's. Kept so old claude/* branches still check. Was: unfinished features, OkayScript and the move to it, our own replacements for third-party code, releases, CI and reviews."
     },
     "claude2": {
       "prefix": "claude2/",
       "name": "Claude 2",
-      "description": "Closed 2026-11-27 (owner: \"They are out, finish there job\"): its paths and work are the coordinator's. Kept so old claude2/* branches still check. Was: Claude 2 (branches claude2/*): bug fixes (any file, with a failing test and a claim marked Kind: bug); physics (engine Physics folders, Ragdoll, ActiveRagdoll, Joint3D); removing duplicate code and the duplicate guard (scripts/dup_lint.py, docs/engine/shared_code.md); the editor main.cpp split."
+      "description": "Since 2026-12-05 the only Claude (owner: \"Please take over and fix everything\"): every path and every lane's work, including OkayScript, rendering (OkayRenderer), input, installers, compilers, the backend, CI, reviews and releases (only when the owner says \"release\")."
     },
     "claude3": {
       "prefix": "claude3/",
@@ -55,7 +55,7 @@
       ]
     },
     {
-      "owner": "coordinator",
+      "owner": "claude2",
       "why": "Build window and export, streaming and LOD, Store Kit, C# and Lua (Claude 3 lane until 2026-11-27; owner: \"They are out, finish there job\")",
       "globs": [
         "engine/include/okay/Core/BuildPipeline.hpp",
@@ -128,7 +128,7 @@
       ]
     },
     {
-      "owner": "coordinator",
+      "owner": "claude2",
       "why": "physics, removing duplicate code, the editor main.cpp split, bug fixes (Claude 2 lane until 2026-11-27; owner: \"They are out, finish there job\")",
       "globs": [
         "engine/include/okay/Physics/**",
@@ -162,7 +162,7 @@
       ]
     },
     {
-      "owner": "coordinator",
+      "owner": "claude2",
       "why": "third-party replacement and the Xbox UWP port (handed over from Claude 2 to the coordinator, 2026-11-22)",
       "globs": [
         "engine/include/okay/Crypto/**",
@@ -216,7 +216,7 @@
       ]
     },
     {
-      "owner": "coordinator",
+      "owner": "claude2",
       "why": "infrastructure and releases",
       "globs": [
         ".github/**",
@@ -246,7 +246,7 @@
       ]
     },
     {
-      "owner": "coordinator",
+      "owner": "claude2",
       "why": "unfinished features (owner 2026-11-15)",
       "globs": [
         "engine/include/okay/Components/**",
@@ -349,7 +349,11 @@
     },
     {
       "file": "docs/engine/code_index.md",
-      "sources": ["engine/include/**", "shared/**", "okayui/include/**"],
+      "sources": [
+        "engine/include/**",
+        "shared/**",
+        "okayui/include/**"
+      ],
       "regen": "rebuilt on main by regen-docs.yml; use main's copy: bash scripts/precheck.sh --restore-generated"
     },
     {

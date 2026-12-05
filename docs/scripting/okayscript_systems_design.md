@@ -1441,8 +1441,9 @@ Still outside CMake, CI and releases (rule 24a). OkayCodegen got additive change
   comparisons, `as` to and from integers and between the two floats. An integer becomes a float only with `as`; an
   `f32` widens to `f64` by itself. Float to integer truncates toward zero, saturates, and gives 0 for NaN. Division by
   zero gives infinity or NaN and does not panic. SSE2 scalar instructions; System V passes floats in xmm0..7.
-  Printing is the shortest text that reads back to the same value (Burger and Dybvig 1996, on small bignums written in
-  `okay.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
+  Printing is the shortest text that reads back to the same value (128-bit fixed point scaled by a generated table of
+  powers of ten, after the ideas of Ryu and Schubfach; Burger and Dybvig 1996 on small bignums when that cannot decide;
+  all written in `okay.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
 - **`char`:** a 32-bit Unicode scalar value. `'a'`, `'\n'`, `'\u{1F600}'`, and multi-byte literals. `u32 as char` is
   checked (a surrogate or a value above 0x10FFFF panics with `invalid character value`; a constant is refused with
   OS2003); `u8 as char` and `char as u32` always work; other `char` conversions are OS2016. `print` writes UTF-8.
@@ -1469,7 +1470,9 @@ compiler, the new test set gave 0 of 104 run, 0 of 26 panic and 52 of 81 bad. Th
 `bash tools/okaycodegen/build.sh --test` is green.
 
 ### 17.4 Written from, and IP
-Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996), our own code.
+Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996); U. Adams, "Ryu: Fast
+Float-to-String Conversion" (PLDI 2018) and R. Giulietti, "The Schubfach way to render doubles" (2020) for the idea of
+the fixed-point scaling; our own code, the table made by `okayscript/native/tests/math/gen_shortest_tables.py`.
 UTF-8: RFC 3629. Line table: DWARF 5 section 6.2. SSE2 encodings: Intel SDM (instruction set reference). No code,
 tables or tests were taken from another project. IP conflicts: none found.
 
@@ -3243,6 +3246,19 @@ change works on them); what only the compiler can fix is listed in 34.4. Every r
   text reads back as it), and the big numbers use only the limbs they can need (from the exponent and the power of
   ten) instead of all 40. 2,118,006 printed values (random bits, whole numbers, f32, subnormals, values near 1, 2^53
   and 2^24) and 1,200,000 more are the same text as before.
+- **Shortest digits in fixed point** (round M1, 2026-12-05; `core.okay`, `ShortestDigitsScaled`): the interval's two
+  ends and the value (4f - 2 or 4f - 1, 4f, 4f + 2 times 2^(e-2)) are each multiplied by 10^-j, j = floor((e-2) log10 2),
+  kept as a 128-bit number from a generated table (616 entries, `tests/math/gen_shortest_tables.py`, which also checks
+  the log formula and the shift range for every exponent); the 192-bit product keeps 64 bits after the point and is at
+  most 1.07 units of 2^-64 below the true value. Whether a scaled number is whole is decided exactly from its factors of
+  2 and 5; a fraction too close to the next whole number gives up (0), and then the big-integer method answers. Digits
+  are cut while a multiple of the next power of ten stays in the interval; the cut digits pick the nearer neighbour.
+  Checked against the big-integer method on 6,014,080 values (random binary64 and binary32 bits, short decimals, every
+  exponent's power of two and largest significand, subnormals, powers of ten and their neighbours): 0 differences, 0
+  give-ups; 2,000,000 random doubles read back by ParseF64 to the same bits; the short run is
+  `tests/run/float_shortest_scaled.okay`. It also found a bug in the big-integer method: its first guess at the exponent
+  (top * 1233 / 4096) could be 1 too high for negative exponents, so 9.93609067034236e-265 printed as ...e-264; the
+  guess is now floor(top * 78913 / 2^18) + 1. json_bench executes 46.5% fewer instructions, json_typed_bench 53.7%.
 - **`fs.ReadAll`** asks `Stat` for the size and reserves it once, then reads into the room that is left (a file that
   fits: one read and one more that sees the end). Before, each read reserved 64 KiB more, so every file grew its
   String to 64 KiB and then to 128 KiB, and okay.mem's `Realloc` copied the whole old block. **`String.Reserve`** now

@@ -56,7 +56,11 @@ instead, because nothing under `okayscript/` includes an engine header; `run_com
 `json_typed_bench` (round E4, 2026-12-05) reads json_bench's 300 KB document 30 times into typed values with okay.json
 and writes it back; its C++ twin reads with the engine's `Json.hpp` into a tree and fills the same structs by hand, as
 the engine's CookieStore does. Measured here: 0.127 s against 0.090 s (1.40x), and 0.187 s for the same work through
-`dynamic` (json_bench); most of the writing time on both sides of OkayScript is `AppendF64`'s shortest digits.
+`dynamic` (json_bench). Round M1 (2026-12-05) made `AppendF64`'s shortest digits fixed point (128-bit powers of ten
+from a generated table, big integers only when that cannot decide), which had been about half of both: json_bench
+0.180 s to 0.129 s (1.14x to 0.83x of g++ -O2), json_typed_bench 0.130 s to 0.091 s (1.37x to 0.86x); against -O3,
+0.88x and 0.95x (g++), 0.83x and 0.71x (clang). Best of 7, machine loaded (load average 16), so the times are rough;
+the executed instructions (arm64) fell 46.5% and 53.7%.
 
 | Benchmark | What it does |
 |---|---|

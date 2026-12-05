@@ -2149,6 +2149,7 @@ add_test(NAME editor_plugins COMMAND test_editor_plugins)
 add_executable(test_script_ide test_script_ide.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)
 target_include_directories(test_script_ide PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)
 target_compile_features(test_script_ide PRIVATE cxx_std_17)
+target_link_libraries(test_script_ide PRIVATE okayscript::lang)   # the OkayScript templates and snippets go through the VM's parser
 if(TARGET Threads::Threads)
     target_link_libraries(test_script_ide PRIVATE Threads::Threads)
 endif()

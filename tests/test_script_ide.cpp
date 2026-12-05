@@ -1,6 +1,8 @@
 #include "test_framework.hpp"
 #include "ScriptIde.hpp"
 #include "PluginRegistry.hpp"
+#include "okayscript/Error.hpp"
+#include "okayscript/Parser.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -18,16 +20,16 @@ static bool HasFix(const Diagnostic& d, const std::string& title) { for (const a
 static const char* kOkayA =
     "// Player\n"
     "public float speed = 5;\n"
-    "void Update()\n"
+    "function on_update()\n"
     "{\n"
     "    Fire(speed);\n"
     "    // Fire in a comment\n"
-    "    Debug.Log(\"Fire\");\n"
+    "    Okay.log(\"Fire\");\n"
     "}\n";
 static const char* kOkayB =
-    "void Fire(float power)\n"
+    "function Fire(float power)\n"
     "{\n"
-    "    Debug.Log(power);\n"
+    "    Okay.log(power);\n"
     "}\n";
 static const char* kLua =
     "local Script = {\n"
@@ -134,10 +136,10 @@ int main() {
         CHECK(p.count == 2 && p.changes.size() == 2);
         CHECK(p.newTexts[player].find("Shoot(speed);") != std::string::npos);
         CHECK(p.newTexts[player].find("// Fire in a comment") != std::string::npos);
-        CHECK(p.newTexts[player].find("Debug.Log(\"Fire\")") != std::string::npos);
-        CHECK(p.newTexts[gun].rfind("void Shoot(float power)", 0) == 0);
+        CHECK(p.newTexts[player].find("Okay.log(\"Fire\")") != std::string::npos);
+        CHECK(p.newTexts[gun].rfind("function Shoot(float power)", 0) == 0);
         bool sawBefore = false;
-        for (const auto& c : p.changes) if (c.file == gun && c.before == "void Fire(float power)" && c.after == "void Shoot(float power)") sawBefore = true;
+        for (const auto& c : p.changes) if (c.file == gun && c.before == "function Fire(float power)" && c.after == "function Shoot(float power)") sawBefore = true;
         CHECK(sawBefore);
         CHECK(!PlanRename(idx, "Fire", "speed").error.empty());     // already used
         CHECK(!PlanRename(idx, "Fire", "return").error.empty());    // a keyword
@@ -147,7 +149,7 @@ int main() {
         CHECK(lp.newTexts[cam].find("-- helper in a comment") != std::string::npos);
         CHECK(lp.newTexts[cam].find("\"helper\"") != std::string::npos);
         // Unsaved text of an open tab replaces the file's.
-        idx.SetFile(player, "void Update() { }\n");
+        idx.SetFile(player, "function on_update() { }\n");
         CHECK(idx.References("Fire").size() == 1);
     }
 
@@ -220,7 +222,7 @@ int main() {
         CHECK(BasicLint("okayscript", "import \"m.okay\" as mod\ntry { mod.go() } catch (e) { print(e) }\n", {"print"}).empty());
         const std::string okay =
             "public float speed = 5;\n"
-            "void Update()\n"
+            "function on_update()\n"
             "{\n"
             "    var spare = 2;\n"
             "    transform.position += Vector3.right * speed * Time.deltaTime;\n"
@@ -266,6 +268,21 @@ int main() {
         CHECK(ExtensionFor("csharp") == "cs");
         CHECK(StarterScriptNamed("csharp", "My Door").find("public class My_Door : Script") != std::string::npos);
         CHECK(DefaultScriptPath("/p", "Door", "csharp") == "/p/Assets/Scripts/Door.cs");
+        // Every OkayScript template and snippet is text the script VM's parser takes (`function name(...)`, 2026-12-05:
+        // the old `void F()` and `name(...) { }` forms are refused with OS2101). A snippet with a hole to fill in
+        // (`/* condition */`) is not a whole program.
+        auto parses = [](const std::string& what, const std::string& text) {
+            try { okayscript::Program prog; okayscript::ParseSource(text, prog); return true; }
+            catch (const std::exception& e) { std::printf("  %s does not parse: %s\n", what.c_str(), e.what()); return false; }
+        };
+        int okayTexts = 0;
+        for (const auto& t : ot) { CHECK(parses("template " + t.id, FillTemplate(t.body, "Door"))); ++okayTexts; }
+        for (const auto& sn : BuiltinSnippets()) {
+            if (sn.language != "okayscript" || sn.body.find("/* condition */") != std::string::npos) continue;
+            CHECK(parses("snippet " + sn.title, sn.body));
+            ++okayTexts;
+        }
+        CHECK(okayTexts > 60);
     }
 
     // ---- local history ----

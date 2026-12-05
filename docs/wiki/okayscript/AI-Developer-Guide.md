@@ -79,7 +79,8 @@ file       = program | module
 program    = { import } { item | stmt }                          // no `module` line: the stmts are main's body
 module     = "module" path NEWLINE { import } { item }           // declarations only
 import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
-item       = [ "public" ] ( func | struct | class | enum | interface | const | global )
+item       = [ vis ] ( func | struct | class | enum | interface | const | global )
+vis        = "public" | "internal" | "private"                  // members: private by default; top level: the module
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
            | "export" "\"C\"" func                               // linux-x64 programs, or --emit obj
@@ -90,9 +91,11 @@ dtor       = "destructor" "(" ")" block                            // in a struc
 tparam     = ident [ ":" ident { "+" ident } ]                   // T, T: Shape, T: Shape + Named
 param      = [ "ref" | "own" ] type ident [ "=" expr ]          // default values allowed
            | [ "ref" ] "this"                                    // first parameter of a method
-struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { field | func | ctor | dtor } "}"
-class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { field | func | ctor | dtor } "}"
+struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { member } "}"
+class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { member } "}"
+member     = [ vis ] ( field | func | ctor | property ) | dtor   // a destructor takes no visibility word
 field      = [ "weak" ] type ident [ "=" expr ]                  // fields may be separated by ";" on one line
+property   = type ident "{" { [ vis ] ( "get" ( block | "=>" expr ) | "set" block ) } "}"   // `value` in set
 enum       = "enum" ident [ tparams ] "{" case { "," case } [ "," ] "}"
 case       = ident [ "(" type ident { "," type ident } ")" ] [ "=" number ]
 interface  = "interface" ident [ tparams ] [ ":" type ] "{" { signature | func } "}"   // a func is a default body;
@@ -188,7 +191,9 @@ string escapes `\n \t \" \\ \u{...}`.
 | Errors | `function F() -> T throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
 | Panics | bugs (bounds, overflow, divide by zero, missing Map key, `double as long` out of range) print a trace and exit 70; not catchable |
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
-| Visibility | functions, types and globals are private to their module unless `public` (OS2030) |
+| Visibility | top-level functions, types and globals are private to their module unless `public` (OS2030). Members (fields, methods, constructors, properties) are **private to their type** unless `public` (everyone) or `internal` (the module): OS2190 names the member and its declaration. So write `public` on what other code uses, including `public constructor(..)`; literals `P { x = 1 }`, `with` and `P(a, b)` set only visible fields; a method that implements an interface is `public` (OS2192); no `protected` (OS2191) |
+| Named arguments | `Box(1, depth: 5)`, `Lamp(power: 100, label: "desk")`: after the positional ones, any order, defaults fill the gaps; functions, methods, constructors, generics, `P(w: 1, h: 2)` from the fields; no names for function values or `print` (OS2196); the same code as the positional call |
+| Properties | `public double Area { get => w * h }`, `public long Hp { get { return hp } private set { hp = value } }`; read and set like fields (`p.Hp`, `Hp -= 3` inside methods); the accessors are the methods `get_Hp`/`set_Hp` (the same code as calling them); no `{ get; set; }` (OS2199: write a field) |
 | `match` | must cover every case or have `_`; a guard `if cond` is allowed |
 | Queries (round E6) | `xs.Keep((x) => x > 3).Convert((x) => x * 2).Total()`, `units.CountOf((u) => u.hp > 0)`, `foreach (i, x in xs.Indexed())`, `names.SortedBy((n) => n.Length())`, `items.Grouped((i) => i.kind)`, `words.Joined(", ")`, `(0..n).Convert(..)`, `Iterate(1, (x) => x * 2).First(10)`: compiled into the hand-written loop (no cost); a lambda in a query is one expression (OS2164); a view is walked where written (`var v = xs.Keep(..)` is OS2165: end it with `.ToList()`) |
 | Generics with lambdas (round E6) | a lambda given to a generic (or to a `(T) => R` parameter) gets its own copy of the function, called directly; `F: (T) => R` type parameters; methods with their own type parameters `function Map<U>(this, (T) => U f)`; `extend List<T> { .. }` for every List; `interface C : A, B` |
@@ -364,7 +369,9 @@ function main() {
 main.okay:6:11: error OS2010: field `y` of P is not set (and has no starting value)
 ```
 
-**10. Calling a private function of another module** (OS2030: add `public`). **11. Indexing a `string_view` gives a byte**,
+**10. Using a private member or a private function of another module** (OS2190 for a field, method or constructor
+used outside its type: add `public` before it, or `internal` for its module; OS2030 for a top-level name: add
+`public`). **11. Indexing a `string_view` gives a byte**,
 not a `char` (OS2002 "expected char, found unsigned char"): use `foreach (c in s)` for characters. **12. A data race**: a module
 variable used from a `spawn`ed function without a lock or atomic (OS2084). **13. A plain class sent to another
 thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable** (OS2040: build an object with

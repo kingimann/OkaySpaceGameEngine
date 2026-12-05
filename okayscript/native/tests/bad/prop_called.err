@@ -1,0 +1,1 @@
+bad/prop_called.okay:6:9: error OS2198: `Width` is a property of Rect: read it without parentheses (`x.Width`)

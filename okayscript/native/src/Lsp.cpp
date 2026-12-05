@@ -1359,8 +1359,8 @@ private:
             if (s.decl)
                 for (const PropertyDecl& p : s.decl->props) {
                     bool seen = false;  // offered when one of its accessors may be used here
-                    for (const char* acc : {".get", ".set"}) {
-                        auto m = s.methods.find(p.name + acc);
+                    for (const char* acc : {"get_", "set_"}) {
+                        auto m = s.methods.find(acc + p.name);
                         if (m != s.methods.end() && MemberSeen(P, t->structId, P.funcs[static_cast<std::size_t>(m->second)].decl->vis,
                                                                P.funcs[static_cast<std::size_t>(m->second)].module, useModule,
                                                                useMethodOf))

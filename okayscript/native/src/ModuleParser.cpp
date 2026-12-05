@@ -1318,7 +1318,7 @@ private:
 
     // `T Name { get { .. } set { .. } }` after the type and the name (design note 73): `get => expr` for a short
     // getter; an accessor may start with a visibility word of its own (`private set { .. }`), no wider than the
-    // property's (the checker). The accessors become methods named "Name.get" (`this` read) and "Name.set" (`ref this`,
+    // property's (the checker). The accessors become methods named "get_Name" (`this` read) and "set_Name" (`ref this`,
     // one parameter `T value`).
     // The type written at token `at` again (an accessor's own copy of the property's type).
     std::unique_ptr<TypeRef> TypeAgain(std::size_t at) {
@@ -1359,6 +1359,10 @@ private:
             }
             const Token& w = Next();
             const bool get = w.text == "get";
+            if (Is(Tok::Semicolon) || Is(Tok::RBrace) || IsWord("get") || IsWord("set"))
+                Fail("OS2199", w.line, w.column,
+                     "a property's accessors have bodies (`get => w`, `set { w = value }`): one without them is a field, "
+                     "written `T name`");
             if ((get && pd.hasGet) || (!get && pd.hasSet))
                 Fail("OS2199", w.line, w.column, "`" + pd.name + "` already has a `" + w.text + "` accessor");
             FuncDecl f;
@@ -1366,7 +1370,7 @@ private:
             f.isUnsafe = isUnsafe;
             f.line = w.line;
             f.col = w.column;
-            f.name = pd.name + (get ? ".get" : ".set");
+            f.name = (get ? "get_" : "set_") + pd.name;  // as the script VM names them
             f.propertyOf = pd.name;
             f.vis = accVis;
             f.isPublic = accVis == Visibility::Public;

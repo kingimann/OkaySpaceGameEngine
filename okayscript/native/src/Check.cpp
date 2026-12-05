@@ -2106,7 +2106,7 @@ private:
             if (pd && static_cast<int>(md.vis) > static_cast<int>(pd->vis))
                 Fail("OS2192", md.declLine, md.declCol,
                      "an accessor can be less visible than its property, not more: `" + md.propertyOf + "` is " +
-                         VisibilityWord(pd->vis) + ", so its `" + md.name.substr(md.name.size() - 3) + "` cannot be " +
+                         VisibilityWord(pd->vis) + ", so its `" + md.name.substr(0, 3) + "` cannot be " +
                          VisibilityWord(md.vis));
             propertyNames_.insert(md.propertyOf);
         }
@@ -3545,7 +3545,7 @@ private:
         const std::string& owner = P.structs[static_cast<std::size_t>(sid)].name;
         std::string what = d.name == "Init" ? owner + "'s constructor" : "the method `" + d.name + "`";
         if (!d.propertyOf.empty())
-            what = d.name.size() > 4 && d.name.compare(d.name.size() - 4, 4, ".get") == 0
+            what = d.name.compare(0, 4, "get_") == 0
                        ? "reading the property `" + d.propertyOf + "`"
                        : "setting the property `" + d.propertyOf + "`";
         Hidden(line, col, what, owner, d.vis, g.module, g.file, d.declLine ? d.declLine : d.line,
@@ -3568,7 +3568,13 @@ private:
         const FuncInfo* o = Outermost();
         if (!o || o->methodOf < 0 || o->defaultOf >= 0) return false;
         const StructInfo& si = P.structs[static_cast<std::size_t>(o->methodOf)];
-        return si.methods.count(name + ".get") || si.methods.count(name + ".set");
+        return HasAccessor(si, name, true) || HasAccessor(si, name, false);
+    }
+    // Whether struct si has the `get` (or `set`) accessor of a property `name`: its method "get_name" ("set_name"),
+    // which a property made (a method a person named get_x is no accessor).
+    bool HasAccessor(const StructInfo& si, const std::string& name, bool get) const {
+        auto m = si.methods.find((get ? "get_" : "set_") + name);
+        return m != si.methods.end() && P.funcs[static_cast<std::size_t>(m->second)].decl->propertyOf == name;
     }
     // The call `base.method(args)` (base already checked: prechecked), for a property's accessors.
     static std::unique_ptr<Expr> AccessorCall(std::unique_ptr<Expr> base, const std::string& method, int line, int col) {
@@ -3589,13 +3595,13 @@ private:
     // a method call `x.Area()`, so it costs what that call costs (nothing once the accessor is inlined).
     const Type* PropertyRead(Expr& e, const Type* bt) {
         const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
-        if (!si.methods.count(e.text + ".get"))
+        if (!HasAccessor(si, e.text, true))
             Fail("OS2198", e.line, e.col, "the property `" + e.text + "` of " + si.name + " has no `get`: it can only be set");
         if (e.refArg)
             Fail("OS2198", e.line, e.col, "`" + e.text + "` is a property (its value comes from its `get`): it cannot be lent "
                                           "with `ref`; put it in a variable, or lend the field it reads");
         e.kids[0]->prechecked = true;  // checked by the caller
-        std::unique_ptr<Expr> call = AccessorCall(std::move(e.kids[0]), e.text + ".get", e.line, e.col);
+        std::unique_ptr<Expr> call = AccessorCall(std::move(e.kids[0]), "get_" + e.text, e.line, e.col);
         call->parens = e.parens;
         call->ownArg = e.ownArg;
         e = std::move(*call);
@@ -3630,7 +3636,7 @@ private:
         for (const FieldInfo& f : si.fields)
             if (f.name == target.text) return false;
         const std::string name = target.text;
-        const bool hasGet = si.methods.count(name + ".get") != 0, hasSet = si.methods.count(name + ".set") != 0;
+        const bool hasGet = HasAccessor(si, name, true), hasSet = HasAccessor(si, name, false);
         if (!hasGet && !hasSet) return false;
         if (!hasSet)
             Fail("OS2198", target.line, target.col, "the property `" + name + "` of " + si.name + " has no `set`: it can only be read");
@@ -3649,7 +3655,7 @@ private:
             sum->kind = ExprKind::Binary;
             sum->line = s.opLine;
             sum->col = s.opCol;
-            sum->kids.push_back(AccessorCall(std::move(again), name + ".get", target.line, target.col));
+            sum->kids.push_back(AccessorCall(std::move(again), "get_" + name, target.line, target.col));
             if (s.kind == StmtKind::IncDec) {
                 sum->op = s.op == "++" ? "+" : "-";
                 auto one = std::make_unique<Expr>();
@@ -3664,7 +3670,7 @@ private:
             }
             value = std::move(sum);
         }
-        std::unique_ptr<Expr> call = AccessorCall(std::move(target.kids[0]), name + ".set", target.line, target.col);
+        std::unique_ptr<Expr> call = AccessorCall(std::move(target.kids[0]), "set_" + name, target.line, target.col);
         call->kids.push_back(std::move(value));
         s.kind = StmtKind::ExprStmt;
         s.target.reset();
@@ -5538,7 +5544,7 @@ private:
                         return f.type;
                     }
                 }
-                if (si.methods.count(e.text + ".get") || si.methods.count(e.text + ".set"))
+                if (HasAccessor(si, e.text, true) || HasAccessor(si, e.text, false))
                     return PropertyRead(e, bt);  // design note 73
                 Fail("OS2010", e.line, e.col, si.name + " has no field `" + e.text + "`");
             }
@@ -6217,7 +6223,7 @@ private:
                 }
                 if (IsTextString(bt))  // okay.text's text tools on a string: on its view
                     if (const Type* r = TextMethod(e, member, bt, callee)) return r;
-                if (si.methods.count(member + ".get"))
+                if (HasAccessor(si, member, true))
                     Fail("OS2198", callee.line, callee.col, "`" + member + "` is a property of " + si.name +
                                                                 ": read it without parentheses (`x." + member + "`)");
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
@@ -11879,59 +11885,38 @@ private:
     }
     const Type* MadeFromFields(Expr& e, Expr& callee, const Type* t, const std::vector<const Type*>& pre) {
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-        if (!e.argNames.empty()) {
-            // `P(x: 1, y: 2)` (design note 73): a struct literal with those names, its values worked out as written
-            NamedFieldArgs(e, si, callee);
-            if (e.tryKind)
-                Fail("OS2094", callee.line, callee.col, "making " + si.name + " from its fields cannot fail: remove `" +
-                                                            std::string(e.tryKind == 1 ? "try" : "catch") + "`");
-            std::vector<std::unique_ptr<Expr>> args;
-            std::vector<std::string> names;
-            std::vector<int> lines, cols;
-            for (std::size_t i = 1; i < e.kids.size(); ++i) {
-                if (e.kids[i]->refArg || e.kids[i]->ownArg)
-                    FailAt("OS2048", *e.kids[i], "a value made from its fields takes its values as they are: leave `ref`/`own` out");
-                if (i - 1 < pre.size() && pre[i - 1]) e.kids[i]->prechecked = true;
-                const std::string n = i - 1 < e.argNames.size() ? e.argNames[i - 1] : std::string();
-                names.push_back(n.empty() ? si.fields[i - 1].name : n);
-                lines.push_back(n.empty() ? e.kids[i]->line : e.argNameLines[i - 1]);
-                cols.push_back(n.empty() ? e.kids[i]->col : e.argNameCols[i - 1]);
-                args.push_back(std::move(e.kids[i]));
-            }
-            e.kind = ExprKind::StructLit;
-            e.text = si.name;
-            e.builtin = kNoBuiltin;
-            e.made = nullptr;
-            e.callee = -1;
-            e.kids = std::move(args);
-            e.fieldNames = std::move(names);
-            e.fieldLines = std::move(lines);
-            e.fieldCols = std::move(cols);
-            e.argNames.clear();
-            e.argNameLines.clear();
-            e.argNameCols.clear();
-            return StructFields(e, si);
-        }
         const std::size_t nargs = e.kids.size() - 1;
-        std::string names;
-        for (std::size_t k = 0; k < si.fields.size(); ++k) names += (k ? ", " : "") + si.fields[k].name;
-        if (nargs > si.fields.size())
-            Fail("OS2005", callee.line, callee.col,
-                 "`" + si.name + "(..)` is made from its fields in order (" + names + "): it takes at most " +
-                     Plural(si.fields.size(), "argument") + ", got " + std::to_string(nargs));
-        for (std::size_t k = nargs; k < si.fields.size(); ++k)
-            if (!si.decl->fields[k].init && si.fields[k].type->kind != Type::Kind::Weak)
+        const bool named = !e.argNames.empty();  // `P(x: 1, y: 2)` (design note 73): the values go to those fields
+        if (named) {
+            NamedFieldArgs(e, si, callee);
+        } else {
+            std::string names;
+            for (std::size_t k = 0; k < si.fields.size(); ++k) names += (k ? ", " : "") + si.fields[k].name;
+            if (nargs > si.fields.size())
                 Fail("OS2005", callee.line, callee.col,
-                     "`" + si.name + "(..)` is made from its fields in order (" + names + "), and `" + si.fields[k].name +
-                         "` has no starting value: it takes at least " + Plural(k + 1, "argument") + ", got " + std::to_string(nargs));
+                     "`" + si.name + "(..)` is made from its fields in order (" + names + "): it takes at most " +
+                         Plural(si.fields.size(), "argument") + ", got " + std::to_string(nargs));
+            for (std::size_t k = nargs; k < si.fields.size(); ++k)
+                if (!si.decl->fields[k].init && si.fields[k].type->kind != Type::Kind::Weak)
+                    Fail("OS2005", callee.line, callee.col,
+                         "`" + si.name + "(..)` is made from its fields in order (" + names + "), and `" + si.fields[k].name +
+                             "` has no starting value: it takes at least " + Plural(k + 1, "argument") + ", got " + std::to_string(nargs));
+        }
         if (e.tryKind)
             Fail("OS2094", callee.line, callee.col, "making " + si.name + " from its fields cannot fail: remove `" +
                                                         std::string(e.tryKind == 1 ? "try" : "catch") + "`");
         std::vector<std::unique_ptr<Expr>> args;
+        std::vector<std::string> fieldNames;
+        std::vector<int> lines, cols;
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             if (e.kids[i]->refArg || e.kids[i]->ownArg)
                 FailAt("OS2048", *e.kids[i], "a value made from its fields takes its values as they are: leave `ref`/`own` out");
             if (i - 1 < pre.size() && pre[i - 1]) e.kids[i]->prechecked = true;  // checked while working out `<T>`
+            // the field a value sets: its name, or (positional) the field in that place; its values run as written
+            const std::string n = named && i - 1 < e.argNames.size() ? e.argNames[i - 1] : std::string();
+            fieldNames.push_back(n.empty() ? si.fields[i - 1].name : n);
+            lines.push_back(n.empty() ? e.kids[i]->line : e.argNameLines[i - 1]);
+            cols.push_back(n.empty() ? e.kids[i]->col : e.argNameCols[i - 1]);
             args.push_back(std::move(e.kids[i]));
         }
         e.kind = ExprKind::StructLit;
@@ -11940,14 +11925,12 @@ private:
         e.made = nullptr;
         e.callee = -1;
         e.kids = std::move(args);
-        e.fieldNames.clear();
-        e.fieldLines.clear();
-        e.fieldCols.clear();
-        for (std::size_t i = 0; i < e.kids.size(); ++i) {
-            e.fieldNames.push_back(si.fields[i].name);
-            e.fieldLines.push_back(e.kids[i]->line);
-            e.fieldCols.push_back(e.kids[i]->col);
-        }
+        e.fieldNames = std::move(fieldNames);
+        e.fieldLines = std::move(lines);
+        e.fieldCols = std::move(cols);
+        e.argNames.clear();
+        e.argNameLines.clear();
+        e.argNameCols.clear();
         return StructFields(e, si);
     }
 

@@ -179,6 +179,16 @@ program. Codes not in this list are not used.
 | OS2173 | a task started with `Start` uses a variable of the Scope's own lambda, or the Scope's `s` | `` a task started with Start uses `mine`, a variable of the Scope's own lambda, which ends before the Scope waits ... `` |
 | OS2174 | a task that can fail is started inside a `try` block or outside the Scope's own lambda, or a Scope's tasks fail with two error types | `` a task that can fail (Bad) is started only in the Scope's own lambda, outside any `try` block ... `` |
 | OS2175 | a `thread.Gather` result type that cannot come back from a thread (a `string_view`) | `` each task's result comes back from its thread to the caller of thread.Gather, and a string_view cannot ... `` |
+| OS2190 | a member used where it is not visible: a private field, method, constructor or accessor outside its type, an internal one outside its module (also through a struct literal, `with`, `P(a, b)` made from the fields, `meta.Make`) | `` the field `cents` is private to Account: only Account's own code may use it (add `public` before its declaration, bank.okay:4:5) `` |
+| OS2191 | `protected` | `` `protected` would mean "seen by the types that inherit from this one", and OkayScript types do not inherit ... `` |
+| OS2192 | a visibility word where it has no meaning or is too wide: twice, on a destructor, in an interface, on `extend`, an accessor wider than its property; an interface method implemented without `public` | `` a destructor has no visibility: it runs wherever the value ends, called by nobody; leave out `public` `` |
+| OS2193 | a named argument (or a field name in `P(name: v)`) that is not a parameter | `` `Box` has no parameter `depth` (its parameters: width, height) `` |
+| OS2194 | an argument given twice (by position and by name, or by name twice) | `` `width` is given twice in the call of `Box` (argument 1 is its value, by position) `` |
+| OS2195 | a positional argument after a named one | `` a value without a name cannot follow a named one (in the call of `Box`): name it too, or put it before the named ones `` |
+| OS2196 | a parameter with no default value left out by named arguments; names given to a function value or a built-in | `` the call of `Box` gives no value for `height`, which has no default value `` |
+| OS2197 | named arguments that call something, written in an order other than the parameters' | `` `first` comes before `second` in `Pair`, so its value is worked out first, though it is written after: both call something ... `` |
+| OS2198 | a property used in a way it cannot be: set without `set`, read without `get`, lent with `ref`, called with `()`, `x.P += v` where the code before `.P` calls something | `` the property `Area` of Rect has no `set`: it can only be read `` |
+| OS2199 | a property written wrongly: no accessor, `{ get; set; }` without bodies, `set => ..`, an accessor twice, the name of a field or method | `` a property's accessors are `get { .. }`, `get => value` and `set { .. }` (a property without bodies is a field: write `T name`) `` |
 
 ## Common mistakes and fixes
 
@@ -1891,6 +1901,64 @@ thread.Scope((s) => {
 ```
 
 Fix for OS2173: write `long mine = 3` before `thread.Scope((s) => { .. })`.
+
+### OS2190 to OS2192: visibility (owner point 3, design note 73)
+
+A member with no visibility word is private to its type: only the type's own code (its methods, constructor,
+destructor, accessors, the lambdas in them and the same module's `extend` methods) may use it. OS2190 says which member,
+of which type, and where it is declared:
+
+```okayscript error=OS2190
+struct Account {
+    long cents = 5
+}
+var a = Account()
+print(a.cents)
+```
+
+Fix: write `public` before the declaration (`public long cents = 5`) when other code should use it, or `internal` for
+the code of its own module; or use it through a public method or property. A constructor is a member too: `P(args)`
+needs `public constructor(..)`. The migration tool writes the words a whole program needs:
+`python3 scripts/okayscript_migrate_types.py --visibility FILE_OR_FOLDER` (it asks the compiler,
+`okayscript check --visibility-list`). OS2191 is `protected` (there is no inheritance: use `private`, `internal` or
+`public`); OS2192 a word where it means nothing (twice, on a destructor or in an interface, an accessor wider than its
+property) or a method that implements an interface's method without `public`.
+
+### OS2193 to OS2197: named arguments (owner point 8, design note 73)
+
+`F(1, height: 4)` names the argument of `height`. OS2193 is a name that is not a parameter (the message lists them),
+OS2194 an argument given twice, OS2195 a positional argument after a named one, OS2196 a parameter without a default
+value left out (or names given to a function value or a built-in, which have no parameter names). OS2197: the arguments
+are worked out in the parameters' order, so two named arguments that call something cannot be written in another order:
+
+```okayscript error=OS2197
+function Pair(long first, long second) -> long {
+    return first * 10 + second
+}
+function One() -> long {
+    return 1
+}
+function Two() -> long {
+    return 2
+}
+print(Pair(second: Two(), first: One()))
+```
+
+Fix: `Pair(first: One(), second: Two())`, or `long s = Two()` first.
+
+### OS2198 and OS2199: properties (owner point 9, design note 73)
+
+OS2198 is a property used as it cannot be: set when it has no `set` (or read without `get`), lent with `ref` (it has no
+place: put the value in a variable), called like a method (`r.Area()`: write `r.Area`), or `x.P += v` where the code
+before `.P` calls something (it would run twice). OS2199 is a property written wrongly:
+
+```okayscript error=OS2199
+struct Rect {
+    public double Width { get; set; }
+}
+```
+
+Fix: a field (`public double width`), or accessors with bodies (`get => w`, `set { w = value }`).
 
 ## Runtime panics
 

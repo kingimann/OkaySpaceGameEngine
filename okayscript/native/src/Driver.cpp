@@ -95,7 +95,7 @@ int Help(bool asked) {
          "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
          "                       [--map <file>] [--no-opt] [--emit exe|obj])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
-         "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
+         "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
          "  lsp                  the language server for editors\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"

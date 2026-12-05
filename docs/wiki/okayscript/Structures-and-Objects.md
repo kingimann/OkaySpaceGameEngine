@@ -33,7 +33,8 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [Fieldwise maths](#fieldwise-maths)
 - [Classes](#classes)
 - [Shareable classes](#shareable-classes)
-- [Visibility across modules: public](#visibility-across-modules-public)
+- [Visibility: public, internal, private](#visibility-public-internal-private)
+- [Properties: get and set](#properties-get-and-set)
 - [Not done yet](#not-done-yet)
 - [Sources](#sources)
 
@@ -1556,53 +1557,167 @@ by several threads at once. In exchange, every field must be safe to read from s
 by starting values (OS2098); what changes goes through an `Atomic` or a `Mutex` field. See
 [Multithreading and Async](Multithreading-and-Async#shareable-classes) for an example.
 
-## Visibility across modules: public
+## Visibility: public, internal, private
 
-**Status: Implemented** for top-level names; **not checked** for fields and methods.
+**Status: Implemented** (owner point 3, design note 73): checked while compiling, for top-level names and for every
+member (field, method, constructor, property and accessor), on every target, and by the script VM while it runs.
 
-A program can be split into several module files; `import geo` reads `geo.okay` from the same folder (see
-[Getting Started](Getting-Started)). Another module's names are written with the module's name in front
-(`geo.Vec2`). Only names marked `public` can be used from another module (OS2030 otherwise): structs, classes, enums,
-interfaces, functions, constants and module variables.
+| Word | On a member (field, method, constructor, property, accessor) | On a top-level name |
+|---|---|---|
+| none | **private**: only the type's own code may use it | this module only |
+| `private` | the same as none (the word may be written to say it) | the same as none |
+| `internal` | any code of the same module | the same as none |
+| `public` | any code | other modules too (`import`) |
+| `protected` | refused (OS2191): OkayScript types do not inherit, so it has nothing to mean | refused (OS2191) |
 
-```okayscript file=geo.okay
-module geo
+"The type's own code" is its methods, its constructor and destructor, its property accessors, the lambdas written in
+them, and the methods of an `extend` of the type written in the same module. It may use a private member of any value
+of its type, not only of `this` (a `Richer(Account other)` method reads `other.cents`). The library's modules
+(`okay.*`) are one module for `internal` (they are built together: okay.dynamic reads a List's items). Using a member
+that is not visible is OS2190, which names the member, its type and where it is declared:
 
-public struct Vec2 {
-    public double x
-    public double y
-    public function Length2(this) -> double { return x * x + y * y }
+```okayscript error=OS2190
+struct Account {
+    long cents = 5
+}
+var a = Account()
+print(a.cents)
+```
+
+The same rule covers the ways of making and copying a value. `P(args)` runs a constructor, which is private unless it
+says `public` (or `internal`), so a type decides who may make it. A struct literal `P { x = 1 }`, `p with { x = 2 }`
+and `P(a, b)` made from the fields (no constructor) set fields, so each field they set must be visible: a type with
+private fields is made by its constructor. A destructor has no visibility (it runs wherever the value ends, OS2192 if a
+word is written), and a method that implements an interface's method must be `public` (anyone holding the interface may
+call it, OS2192); an interface's own methods are public and take no word.
+
+```okayscript file=bank.okay
+module bank
+
+public struct Account {
+    public string owner
+    long cents            // private: Account's own code
+    internal long audits  // this module
+    public constructor(string_view who, long start) {
+        owner = string(who)
+        cents = start
+    }
+    public function Deposit(ref this, long amount) {
+        cents += amount
+        audits++
+    }
+    public function Richer(this, Account other) -> bool {
+        return cents > other.cents  // another Account's private field: Account's own code
+    }
+    public long Balance { get => cents }  // a property (below): read anywhere, set by nobody outside
 }
 
-public function Make(double x, double y) -> Vec2 {
-    return Vec2 { x = x, y = y }
-}
-
-function Helper() -> double {
-    return 1.0
+public function Audits(Account a) -> long {
+    return a.audits  // internal: any code of module bank
 }
 ```
 
 ```okayscript run
-module main
-import geo
+import bank
 
-function main() {
-    geo.Vec2 v = geo.Make(3.0, 4.0)
-    print(v.Length2())
-    print(v.x)
-}
+var a = bank.Account("ann", 100)
+var b = bank.Account("bob", 50)
+a.Deposit(25)
+print(a.owner)
+print(a.Balance)
+print(a.Richer(b))
+print(bank.Audits(a))
 ```
 
 ```output
-25.0
-3.0
+ann
+125
+true
+1
 ```
 
-Fields and methods of a public struct can be used from any module whether or not they are marked `public` (the
-compiler accepts the word on them, but does not check it today). The prelude's public names (`print`, `List`, `Map`,
-`string`, `Box`, `Optional`, `LiveBlocks` and the rest of `okay.core`, `okay.mem`, `okay.collections` and `okay.text`)
-are usable everywhere without an import or a module name.
+okay.meta sees only the fields visible where it is asked: `when foreach (f in meta.Fields<T>())`, `meta.Count<T>()` and
+`meta.All<T>(..)` written outside T leave out the fields that code may not use (as if they were not there), and
+`meta.Make<T>(..)`, which sets every field, is OS2190 when one is hidden. The interfaces whose default bodies a type
+takes by listing them (`Equality`, `Hashing`, `Ordered`, `Copying`, `Text`, `json.Fields`, `binary.Fields`, math's
+`Fieldwise`) are the type's own code, so they work on every field, private ones included: a type that lists
+`json.Fields` is saved and loaded whole, as it asked.
+
+The editor's completion offers only the members the code at the cursor may use. Programs written before this rule
+(when members were public in practice) are moved to it by the migration tool:
+`python3 scripts/okayscript_migrate_types.py --visibility FILES` asks the compiler (`okayscript check --visibility-list`)
+which declarations a use needs made visible and writes `public` (or, in the library, `internal`) before them.
+
+The prelude's public names (`print`, `List`, `Map`, `string`, `Box`, `Optional`, `LiveBlocks` and the rest of
+`okay.core`, `okay.mem`, `okay.collections` and `okay.text`) are usable everywhere without an import or a module name.
+Their own helpers are not: `Map.Find` (the slot of a key) and a List's memory are private to okay.collections.
+
+## Properties: get and set
+
+**Status: Implemented** (owner point 9, design note 73) in structs and classes, generic ones included, on every target;
+the script VM has the same form.
+
+A property is a member read and set like a field that runs code: `T Name { get { .. } set { .. } }`. `get` gives the
+value (`get => expression` for a short one); `set` takes the new value as `value`. A property with only `get` is read
+only (setting it is OS2198), one with only `set` can only be set. Inside the type's methods it is written alone, as a
+field is (`Hp -= 4` is `this.Hp -= 4`). `x.P += v` and `x.P++` read it with `get` and set it with `set`. An accessor may
+be less visible than its property (`public long Hp { get .. private set .. }`: read anywhere, set only by the type's own
+code), never more (OS2192).
+
+```okayscript run
+struct Rect {
+    public double w
+    public double h
+    public double Area { get => w * h }
+    public double Width {
+        get { return w }
+        set {
+            if (value < 0.0) {
+                w = 0.0
+            } else {
+                w = value
+            }
+        }
+    }
+}
+
+class Player {
+    long hp = 10
+    public long Hp { get { return hp } private set { hp = value } }
+    public function Hit(ref this, long damage) {
+        Hp -= damage
+        if (Hp < 0) {
+            Hp = 0
+        }
+    }
+}
+
+var r = Rect(2.0, 3.0)
+print(r.Area)
+r.Width = -1.0
+print(r.Width)
+r.Width += 2.5
+print(r.Area)
+var p = Player()
+p.Hit(4)
+print(p.Hp)
+```
+
+```output
+6.0
+0.0
+7.5
+6
+```
+
+Each read is a call of the `get` accessor and each write a call of `set`: methods named `get_Area` and `set_Area` (the
+names the script VM gives them too; they show in stack traces and may be called by those names, and a type cannot have
+a property and a method of one of those names). That is the same code as a method call, so a small accessor costs
+nothing once the optimizer takes it into its caller (test `same_code/properties`). A property is not a field: it has no place, so it cannot be lent with `ref`
+(OS2198), okay.meta does not list it, and a struct literal does not set it. In `x.P += v` the code before `.P` runs
+twice (once for `get`, once for `set`), so it may not call anything (OS2198: put it in a variable first). The forms
+`{ get; set; }` without bodies (write a field) and `set => ..` (write `set { .. }`) are OS2199, and so is a property
+named like a field or method of its type. Interfaces have no properties yet.
 
 ## Not done yet
 
@@ -1610,7 +1725,7 @@ are usable everywhere without an import or a module name.
   (OS2160); `extend` of one instance of a generic type (OS2160).
 - `const` generic parameters.
 - Partial moves (moving one field out of a struct) are refused.
-- Access control on fields and methods (`public` is accepted there but not checked).
+- Properties in an interface; `{ get; set; }` without bodies (OS2199).
 - `@c_layout` and `@section` (design note 1.4); structs already use the C layout. `@packed`, `@align(n)` and declared
   attributes are in (round E3).
 - A static method (a `Vec3.Zero()` without a value): write `Vec3()` for the zero value. The plan's `Fieldwise.Zero()`
@@ -1620,7 +1735,7 @@ are usable everywhere without an import or a module name.
 
 - Design: `docs/scripting/okayscript_systems_design.md` sections 1.4 (grammar), 2 (types, generics, interfaces),
   22 (methods, enums, match, generics), 23.4 (operator names), 29 (interfaces, operators, starting values), 38 (classes), 47 (default bodies, `extend`, interface bases, generic
-  interfaces).
+  interfaces), 73 (visibility, named arguments, properties).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
 - Standard library: `okayscript/okay/core.okay` (`Optional<T>`; Equality, Hashing, Ordered, Copying, Text and the enum

@@ -139,8 +139,6 @@ public:
             {"override",  "`override` does nothing: Start, Update and the other events are found by name. Delete it."},
             {"abstract",  "`abstract` does nothing in a script. Delete it."},
             {"sealed",    "`sealed` does nothing in a script. Delete it."},
-            {"internal",  "`internal` does nothing: use `public` to show a field in the Inspector, or leave it off."},
-            {"protected", "`protected` does nothing: use `public` to show a field in the Inspector, or leave it off."},
             {"partial",   "`partial` does nothing in a script. Delete it."},
             {"extern",    "`extern` does nothing in a script. Delete it."},
             {"unsafe",    "`unsafe` does nothing in a script. Delete it."},
@@ -640,12 +638,34 @@ private:
         while (!Check(Tok::RBrace)) ++m_pos;
         ++m_pos;
     }
-    bool HasPublicModifier() const {
+    // The visibility word among a member's modifiers (owner point 3, design note 73): 1 public, 2 internal (any code of
+    // the script file), 0 private (none written, or `private`: the class's own code). `protected` is refused, as in
+    // module files: a class's own code already includes the classes that extend it.
+    int MemberVisibility() const {
         int idents = 0;
         const std::size_t end = ScanIdentRun(m_pos, idents);
-        for (std::size_t i = m_pos; i < end; ++i)
-            if (m_toks[i].type == Tok::Ident && m_toks[i].text == "public") return true;
-        return false;
+        int vis = -1;
+        for (std::size_t i = m_pos; i < end; ++i) {
+            if (m_toks[i].type != Tok::Ident) continue;
+            const std::string& w = m_toks[i].text;
+            if (w == "protected")
+                throw ScriptError("error OS2191: `protected` would mean \"seen by the classes that extend this one\", which "
+                                  "`private` already gives here (a class's own code includes the classes that extend it): "
+                                  "write `private` (the default for a member), `internal` (this script file) or `public`",
+                                  m_toks[i].line, m_toks[i].column);
+            const int v = w == "public" ? 1 : w == "internal" ? 2 : w == "private" ? 0 : -1;
+            if (v < 0) continue;
+            if (vis >= 0)
+                throw ScriptError("error OS2192: one visibility word is enough", m_toks[i].line, m_toks[i].column);
+            vis = v;
+        }
+        return vis < 0 ? 0 : vis;
+    }
+    bool HasPublicModifier() const { return MemberVisibility() == 1; }
+    // A field's or a method's visibility from MemberVisibility.
+    template <class Def> static void SetVisibility(Def& d, int vis) {
+        d.isPublic = vis == 1;
+        d.isInternal = vis == 2;
     }
     // `class Item { fields, constructors, methods }`. No base type: this is data,
     // not the component. `static` and `const` aren't supported on these yet.
@@ -667,14 +687,14 @@ private:
             if (cls.base == name) throw ScriptError(name + " can't extend itself", line);
         }
         Expect(Tok::LBrace, "'{'");
-        auto addField = [&](std::string fname, unsigned char kind, bool isPublic, ExprPtr init, bool isStatic) {
+        auto addField = [&](std::string fname, unsigned char kind, int vis, ExprPtr init, bool isStatic) {
             auto& list = isStatic ? cls.staticFields : cls.fields;
             for (auto& f : list)
                 if (f.name == fname) throw ScriptError(name + " already has a field named '" + fname + "'", Peek().line);
             FieldDef fd;
             fd.name = std::move(fname);
             fd.kind = (unsigned char)(kind & 0x0F);
-            fd.isPublic = isPublic || isStatic;
+            SetVisibility(fd, isStatic ? 1 : vis);
             fd.init = std::move(init);
             list.push_back(std::move(fd));
         };
@@ -690,7 +710,7 @@ private:
             if (IsEnumAhead()) { SkipEnumDecl(); continue; }
             // `public event Died`: each object gets its own event; `obj.Died += f` listens, `obj.Died(x)` raises it.
             if (IsEventDeclAhead()) {
-                const bool pub = HasPublicModifier();
+                const int pub = MemberVisibility();
                 while (Peek().text != "event") ++m_pos;
                 ++m_pos;
                 const std::string ename = ConsumeIdentRun("event name");
@@ -703,7 +723,8 @@ private:
                 addField(ename, KAny, pub, std::move(ev), false);
                 continue;
             }
-            const bool isPublic = HasPublicModifier();
+            const int vis = MemberVisibility();  // design note 73
+            const bool isPublic = vis == 1;
             unsigned char flags = DeclKindAhead();
             // `public var hp = 3`, `static function Make()`: modifiers before `var` or `function` (a run of words
             // that does not end in a name). Read them here and step over them.
@@ -742,10 +763,24 @@ private:
                 const std::string pname = ConsumeIdentRun("property name");
                 Expect(Tok::LBrace, "'{'");
                 while (!Check(Tok::RBrace) && !Check(Tok::End)) {
-                    while (Check(Tok::Ident) && Peek().text != "get" && Peek().text != "set") ++m_pos;   // private set
+                    int accVis = vis;  // `private set`: an accessor's own visibility, no wider than the property's
+                    while (Check(Tok::Ident) && Peek().text != "get" && Peek().text != "set") {
+                        const Token& w = Peek();
+                        const int v = w.text == "public" ? 1 : w.text == "internal" ? 2 : w.text == "private" ? 0 : -1;
+                        if (w.text == "protected") MemberVisibility();  // refused there (OS2191)
+                        if (v >= 0) {
+                            auto rank = [](int x) { return x == 1 ? 2 : x == 2 ? 1 : 0; };
+                            if (rank(v) > rank(vis))
+                                throw ScriptError("error OS2192: an accessor can be less visible than its property, not more: `" +
+                                                  pname + "` is " + (vis == 1 ? "public" : vis == 2 ? "internal" : "private"),
+                                                  w.line, w.column);
+                            accVis = v;
+                        }
+                        ++m_pos;
+                    }
                     const std::string acc = Expect(Tok::Ident, "'get' or 'set'").text;
                     MethodDef md;
-                    md.isPublic = isPublic;
+                    SetVisibility(md, accVis);
                     if (acc == "set") md.decl.params.push_back("value"), md.decl.paramKinds.push_back(0), md.decl.defaults.emplace_back();
                     if (Match(Tok::Arrow)) {
                         ExprPtr e = ParseExpression();
@@ -766,12 +801,21 @@ private:
                 while (m_toks[i].type == Tok::Ident && IsModifierWord(m_toks[i].text)) ++i;
                 const Token& w = m_toks[i];
                 if (w.type == Tok::Ident && (w.text == "constructor" || w.text == "destructor") && m_toks[i + 1].type == Tok::LParen) {
+                    bool visWritten = false;
+                    for (std::size_t k = m_pos; k < i; ++k)
+                        visWritten = visWritten || m_toks[k].text == "public" || m_toks[k].text == "private" ||
+                                     m_toks[k].text == "internal";
                     m_pos = i + 1;
                     const bool ctor = w.text == "constructor";
                     if (isStatic) throw ScriptError("a " + w.text + " cannot be `static`", w.line, w.column);
                     MethodDef md;
                     md.decl = ParseParamsAndBody();
-                    md.isPublic = true;   // it runs when the object is made or ends, from wherever that happens
+                    // design note 73: a constructor has a visibility like any member (private: only the class's own
+                    // code makes objects with it); a destructor runs wherever the object ends, so it has none
+                    if (!ctor && visWritten)
+                        throw ScriptError("error OS2192: a destructor has no visibility: it runs wherever the object ends; "
+                                          "leave the word out", w.line, w.column);
+                    SetVisibility(md, ctor ? vis : 1);
                     md.decl.name = name + "." + w.text;
                     if (ctor) {
                         const int arity = (int)md.decl.params.size();
@@ -800,7 +844,7 @@ private:
                 FunctionDecl decl = ParseFunction(mname);
                 MethodDef md;
                 md.decl = std::move(decl);
-                md.isPublic = isPublic;
+                SetVisibility(md, vis);
                 if (isStatic) {
                     if (cls.staticMethods.count(mname))
                         throw ScriptError(name + " already has a static method named '" + mname + "'", Peek().line);
@@ -824,14 +868,14 @@ private:
                 int initCol = Peek().column;
                 if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVarWord); }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
-                addField(std::move(fname), kind, isPublic, std::move(init), isStatic);
+                addField(std::move(fname), kind, vis, std::move(init), isStatic);
                 while (Match(Tok::Comma)) {
                     std::string n2 = Expect(Tok::Ident, "field name").text;
                     ExprPtr i2;
                     int col2 = Peek().column;
                     if (Match(Tok::Assign)) { col2 = Peek().column; i2 = ParseExpression(); }
                     CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
-                    addField(std::move(n2), kind, isPublic, std::move(i2), isStatic);
+                    addField(std::move(n2), kind, vis, std::move(i2), isStatic);
                 }
                 Match(Tok::Semicolon);
                 continue;
@@ -1684,9 +1728,7 @@ private:
         if (m_userClasses.count(base)) {                 // new Item("Potion") / new Item()
             auto made = std::make_unique<NewExpr>(base);
             if (Match(Tok::LParen)) {
-                if (!Check(Tok::RParen)) {
-                    do { made->args.push_back(ParseExpression()); } while (Match(Tok::Comma));
-                }
+                ParseCallArguments(made->args, made->argNames);  // `new P(h: 3)`: named, as in any call (design note 73)
                 Expect(Tok::RParen, "')'");
             }
             return made;

@@ -1,0 +1,1 @@
+bad/vis_private_method.okay:8:9: error OS2190: the method `Audit` is private to Account: only Account's own code may use it (add `internal` before its declaration, bad/vis_private_method.okay:3:5, to use it anywhere in module `vis_private_method`, or `public` for every module)

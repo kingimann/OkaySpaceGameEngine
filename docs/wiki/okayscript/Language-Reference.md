@@ -244,7 +244,9 @@ Words with a meaning in module files:
 |---|---|
 | `module` | first line: the module's name |
 | `import`, `as` | `import a.b as c`; `as` also converts (`x as long`) |
-| `public` | makes a top-level name usable from other modules |
+| `public`, `internal`, `private` | who may use a declaration ([Visibility](#visibility), design note 73): `public` everyone, `internal` the module, `private` (the default) a member's own type or a top-level name's module; not reserved (`private` and `internal` only before a declaration) |
+| `protected` | refused (OS2191): OkayScript types do not inherit |
+| `get`, `set`, `value` | a property's accessors and the new value in `set` ([Properties](Structures-and-Objects#properties-get-and-set)); not reserved |
 | `void` | a function that returns nothing |
 | `bool`, `char`, `short`, `int`, `long`, `float`, `double`, `signed`, `unsigned` | built-in type names (C++ spelling, fixed sizes: [Types](#types)); `signed` and `unsigned` only start a two-word name (`signed char`, `unsigned int`, ...) |
 | `string_view`, `string` | the text view type and the standard text type ([Types](#types)) |
@@ -691,10 +693,11 @@ Status: **Implemented** unless marked.
 export "C" function name(params) [-> R] { body }                 callable from C
 extern "C" function name(params[, ...]) [-> R]                   a C function defined elsewhere (no body)
 extern "C" { function a(..) -> R  function b(..) }               several of them
-[public] struct Name[<T>] [: Iface, Iface] { fields, constructor, destructor and methods }
-[public] [shareable] class Name[<T>] [: Iface] { fields, constructor, destructor and methods }
-constructor(params) { body }                                     in a struct or class: what T(args) runs
+[public] struct Name[<T>] [: Iface, Iface] { fields, constructor, destructor, methods and properties }
+[public] [shareable] class Name[<T>] [: Iface] { fields, constructor, destructor, methods and properties }
+[vis] constructor(params) { body }                               in a struct or class: what T(args) runs
 destructor() { body }                                            in a struct or class: runs when the value ends
+[vis] T Name { [vis] get { body } [vis] set { body } }           a property (`get => value` for a short get)
 [public] enum Name[<T>] [: base] { Case, Case(T a, U b), Case = 5 }
 [public] interface Name[<T>] [: Base] { function Method(this, T a) -> R ... }   a method with a body is a default
 extend Type [: Iface, Iface] { methods }                        methods (and interfaces) added to a struct or class
@@ -707,7 +710,9 @@ when cond { items } [else when cond { items }] [else { items }] items kept only 
 
 Parameters: `T name`, `ref T name`, `own T name`, `T name = default` (defaults only on the last parameters, never on
 `ref`: OS2066). A method's first parameter may be `this`, `ref this` or `own this` (no word: it reads the value).
-Fields: `[public] [weak] T name [= starting value]`. Methods are functions written inside a struct, class or
+`[vis]` is `public`, `internal` or `private` (the default for a member). Calls: `F(a, b)`, and named arguments after
+the positional ones: `F(a, height: 4, depth: 2)` ([Named arguments](Functions-and-Control-Flow#named-arguments)).
+Fields: `[vis] [weak] T name [= starting value]`. Methods are functions written inside a struct, class or
 interface, with `function` like any other. A constructor and a destructor take no `this` (they always change the value
 being made or ended); a destructor takes no parameters; neither has a result type (OS2046). A method can have type
 parameters of its own (`function Map2<U>(this, (T) => U f) -> Pair<U>`, round E6), except in an interface (OS2160).
@@ -1018,16 +1023,24 @@ the name given with `as`).
 
 ## Visibility
 
-Status: **Implemented** for top-level names; **Incomplete** for members.
+Status: **Implemented** (owner point 3, design note 73; checked while compiling).
 
 - A top-level function, struct, class, enum, interface, constant or module variable is private to its module unless
-  it is written `public`. Using a private name from another module is OS2030 (`\`Abs\` is private to module \`geo\`:
-  add \`public\` to use it from another module`).
+  it is written `public` (`internal` and `private` may be written and mean the same as no word). Using a private name
+  from another module is OS2030 (`\`Abs\` is private to module \`geo\`: add \`public\` to use it from another
+  module`).
 - A public module variable can be read and changed from other modules.
-- **Incomplete:** `public` on fields and methods is accepted but not checked yet: another module can read a field or
-  call a method that is not marked `public`. Write `public` on members that are meant to be used from outside anyway,
-  so code stays correct when the check comes.
-- There is no `private`, `protected` or `internal`.
+- A member (field, method, constructor, property, accessor) with no word is **private**: only its type's own code
+  (methods, constructor, destructor, accessors, lambdas in them, `extend` methods of the same module) may use it, on any
+  value of the type. `internal` lets any code of the module use it; `public` any code. The library's modules (`okay.*`)
+  are one module for `internal`. Using a member that is not visible is OS2190 (it names the member and where it is
+  declared). Struct literals, `with` and `P(a, b)` made from the fields set only fields visible where they are written;
+  `P(args)` needs the constructor visible.
+- `protected` is refused (OS2191: types do not inherit); one word per declaration (OS2192); a destructor takes none
+  (OS2192); a method implementing an interface's must be `public`, and an interface's methods take none (OS2192); an
+  accessor cannot be more visible than its property (OS2192).
+- okay.meta sees only the fields visible where it is asked (an interface's default body that a type lists is that
+  type's own code: json.Fields, Equality and the others see every field).
 
 ## The main function
 

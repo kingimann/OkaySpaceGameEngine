@@ -322,8 +322,8 @@ struct FuncDecl {
     Visibility vis = Visibility::Private;
     bool visWritten = false;
     int declLine = 0, declCol = 0;
-    // An accessor of a property (design note 73): the property's name; the method is named "Name.get" or "Name.set",
-    // which no code can write.
+    // An accessor of a property (design note 73): the property's name; the method is named "get_Name" or "set_Name"
+    // (as the script VM names them; a struct cannot have a property and a method of that name).
     std::string propertyOf;
     bool isUnsafe = false;
     std::unique_ptr<TypeRef> result;  // null: void
@@ -371,7 +371,7 @@ struct FieldDecl {
 
 // `double Area { get { return w * h } }`, `long Hp { get => hp  private set { hp = value } }` (owner point 9, design
 // note 73): a member read like a field that runs its `get` accessor, and set like one that runs its `set` accessor
-// (`value` is the new value). The accessors are methods of the struct named "Name.get" and "Name.set"; each may say a
+// (`value` is the new value). The accessors are methods of the struct named "get_Name" and "set_Name"; each may say a
 // visibility of its own, no wider than the property's.
 struct PropertyDecl {
     std::unique_ptr<TypeRef> type;

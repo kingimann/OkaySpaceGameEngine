@@ -9,21 +9,21 @@ enum State {
 }
 
 class Unit {
-    long id
-    State state
-    long steps
-    constructor(long i) {
+    public long id
+    public State state
+    public long steps
+    public constructor(long i) {
         id = i
     }
 }
 
 class World {
-    List<Unit> units
-    long[3] weights
-    long ticks
-    Unit? leader
+    public List<Unit> units
+    public long[3] weights
+    public long ticks
+    public Unit? leader
 
-    function Tick() {
+    public function Tick() {
         for (unsigned long i = 0; i < units.Length(); i++) {
             Unit u = units.Get(i)
             match (u.state) {

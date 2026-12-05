@@ -39,7 +39,7 @@ public struct NoResult {
 }
 
 public struct Handle<T> {
-    unsigned long block
+    internal unsigned long block
 
     // Wait until the thread ends; F's result.
     public function Join(own this) -> T {
@@ -228,7 +228,7 @@ function Parts(unsigned long count, unsigned long parts) -> unsigned long {
 
 // The threads a Scope started: `s.Start(() => ..)` starts one; all are joined when the Scope's lambda returns.
 public struct Tasks {
-    unsigned long list  // the address of the Scope's List<Started>
+    internal unsigned long list  // the address of the Scope's List<Started>
 
     // Start task() on a thread of its own; the Scope waits for it.
     public function Start<F: () => void>(this, F task) {
@@ -260,10 +260,10 @@ public struct Tasks {
 // captures (the addresses of what it uses, which the checker keeps outside the Scope's own lambda, OS2173; the lambda
 // value's own block of them is in that lambda's frame, which ends before the Scope waits).
 struct Started {
-    unsigned long block
-    unsigned long slot
-    unsigned long env
-    unsigned long envSize
+    internal unsigned long block
+    internal unsigned long slot
+    internal unsigned long env
+    internal unsigned long envSize
 }
 
 // A copy of the lambda value *task whose captures are in a block of their own (recorded in t, freed after the join).

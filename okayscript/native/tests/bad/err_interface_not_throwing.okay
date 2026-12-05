@@ -11,7 +11,7 @@ interface Source {
 
 struct Count : Source {
     long n
-    function Next(ref this) -> long {
+    public function Next(ref this) -> long {
         n += 1
         return n
     }

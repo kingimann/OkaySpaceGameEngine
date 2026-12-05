@@ -123,7 +123,7 @@ Declarations after the statements that use them, a top-level `return`, and clean
 ```okayscript run exit=2
 class Door {
     string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
-    constructor(string_view n) {
+    public constructor(string_view n) {
         name = string(n)
     }
     destructor() {
@@ -141,8 +141,8 @@ if (Area(Size { w = 1, h = 1 }) == 1) {
 print("not reached")
 
 struct Size {
-    int w
-    int h
+    public int w
+    public int h
 }
 
 function Area(Size s) -> int {
@@ -647,11 +647,11 @@ interface Named {
 }
 
 struct Box {
-    long size
+    public long size
 }
 
 extend Box : Named {                     // Box gets the interface and one more method
-    function Twice(this) -> long {
+    public function Twice(this) -> long {
         return size * 2
     }
 }
@@ -831,9 +831,9 @@ function Kind<T: math.Number>(T x) -> string_view {
 }
 
 struct Version : Ordered {
-    int major
-    int minor
-    function Compare(this, Self other) -> int {
+    public int major
+    public int minor
+    public function Compare(this, Self other) -> int {
         return if (major != other.major) major.Compare(other.major) else minor.Compare(other.minor)
     }
 }
@@ -892,9 +892,9 @@ function Count<T>(T[] items, (T) => bool keep) -> long {
     return n
 }
 struct Pair<A> {
-    A left
-    A right
-    function Map2<U>(this, (A) => U f) -> Pair<U> {
+    public A left
+    public A right
+    public function Map2<U>(this, (A) => U f) -> Pair<U> {
         return Pair<U> { left = f(left), right = f(right) }
     }
 }
@@ -1111,8 +1111,8 @@ statement, `extend`, `import`) is OS2130.
 attribute unit
 
 @packed struct Header {
-    unsigned char tag
-    long size
+    public unsigned char tag
+    public long size
 }
 @align(16) struct Slot {
     int value

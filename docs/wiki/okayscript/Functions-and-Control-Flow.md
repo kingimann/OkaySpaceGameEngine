@@ -234,7 +234,7 @@ variable (OS2061).
 
 ```okayscript run
 struct Grid {
-    int[4] cells
+    public int[4] cells
 }
 
 function Cell(ref Grid g, unsigned long i) -> ref int {
@@ -286,7 +286,7 @@ interface Named {
 }
 
 struct Cat : Named {
-    function Name(this) -> string_view { return "cat" }
+    public function Name(this) -> string_view { return "cat" }
 }
 
 function Greet<T: Named>(T who) {
@@ -1064,8 +1064,8 @@ interface Source {
 }
 
 struct Table : Source {
-    long size
-    function Read(this, long i) -> long throws ParseError {
+    public long size
+    public function Read(this, long i) -> long throws ParseError {
         if (i >= size) {
             throw ParseError.At(i, 7)
         }

@@ -1,7 +1,7 @@
 // Round E3: the name of a `when foreach` stands for a field while compiling, not for a value.
 import okay.meta
 struct P {
-    int x
+    public int x
 }
 function Show<T>(T v) {
     when foreach (f in meta.Fields<T>()) {

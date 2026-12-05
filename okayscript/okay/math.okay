@@ -323,8 +323,8 @@ public function Fmod<T: Floating>(T x, T y) -> T {
 
 // ---- double-double helpers (a value as hi + lo, |lo| <= half an ulp of hi)
 struct DD {
-    double hi
-    double lo
+    internal double hi
+    internal double lo
 }
 
 // The exact sums and products give back only their low part: the caller has the high part already (s = a + b,

@@ -17,15 +17,15 @@ public const int VALUE = 2
 
 // okay::FractalParams and okay::WorleyResult, laid out as in C++.
 public struct FractalParams {
-    int octaves
-    float lacunarity
-    float gain
+    public int octaves
+    public float lacunarity
+    public float gain
 }
 
 public struct WorleyResult {
-    float f1
-    float f2
-    float id
+    public float f1
+    public float f2
+    public float id
 }
 
 // The gradients of Perlin noise (G2, G3), two and three numbers per row.

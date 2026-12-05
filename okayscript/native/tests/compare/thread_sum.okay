@@ -11,8 +11,8 @@ function Value(unsigned long i) -> unsigned long {
 }
 
 struct Part {
-    unsigned long sum
-    unsigned long[256] buckets
+    public unsigned long sum
+    public unsigned long[256] buckets
 }
 
 function Count(unsigned long first, unsigned long end) -> Part {

@@ -4,8 +4,8 @@ interface Shape {
     function Area(this) -> double
 }
 struct Tag : Shape {
-    string s
-    function Area(this) -> double { return 1.0 }
+    public string s
+    public function Area(this) -> double { return 1.0 }
 }
 function main() {
     Shape x = Tag { s = string("a") }

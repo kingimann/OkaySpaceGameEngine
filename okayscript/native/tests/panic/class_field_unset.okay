@@ -8,8 +8,8 @@ class Part {
 
 class Machine {
     Part main
-    long size
-    constructor(long s) {
+    public long size
+    public constructor(long s) {
         size = s
     }
 }

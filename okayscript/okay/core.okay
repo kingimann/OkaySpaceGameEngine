@@ -13,20 +13,20 @@ import okay.meta
 
 // struct iovec of writev(2): where some bytes are and how many.
 struct IoVec {
-    ptr<unsigned char> base
-    unsigned long len
+    internal ptr<unsigned char> base
+    internal unsigned long len
 }
 
 struct IoVec2 {
-    IoVec first
-    IoVec second
+    internal IoVec first
+    internal IoVec second
 }
 
 // Room for the longest number: 20 digits, a sign and a newline.
 struct Digits {
-    unsigned long a
-    unsigned long b
-    unsigned long c
+    internal unsigned long a
+    internal unsigned long b
+    internal unsigned long c
 }
 
 // Write `len` bytes at `p` to file `fd` (1 standard output, 2 standard error); write(2) may take fewer than asked, so
@@ -1211,16 +1211,16 @@ public function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
 // rdx, rax, rcx, rsp, rip).
 when os == linux && arch == x64 {
     struct SignalAction {
-        extern "C" (int, ptr<unsigned long>, ptr<unsigned long>) => void handler
-        unsigned long flags
-        unsigned long restorer
-        unsigned long mask
+        internal extern "C" (int, ptr<unsigned long>, ptr<unsigned long>) => void handler
+        internal unsigned long flags
+        internal unsigned long restorer
+        internal unsigned long mask
     }
 
     struct SignalStack {
-        unsigned long sp
-        unsigned long flags
-        unsigned long size
+        internal unsigned long sp
+        internal unsigned long flags
+        internal unsigned long size
     }
 
     public const long kSignalStackBytes = 65536  // okay.thread keeps this much above each thread's stack for it
@@ -1590,25 +1590,25 @@ public function ClassLeakCheck(ptr<unsigned long> sites) {
 // or use a struct). `==`, Hash, `<` (item by item), Copy come from the items, each only where it is used; print writes
 // `(a, b)`.
 public struct Tuple2<A, B> : Equality, Hashing, Ordered, Copying {
-    A item0
-    B item1
+    internal A item0
+    internal B item1
     public function AppendText(this, ref string out) {
         TupleText(this, ref out)
     }
 }
 public struct Tuple3<A, B, C> : Equality, Hashing, Ordered, Copying {
-    A item0
-    B item1
-    C item2
+    internal A item0
+    internal B item1
+    internal C item2
     public function AppendText(this, ref string out) {
         TupleText(this, ref out)
     }
 }
 public struct Tuple4<A, B, C, D> : Equality, Hashing, Ordered, Copying {
-    A item0
-    B item1
-    C item2
-    D item3
+    internal A item0
+    internal B item1
+    internal C item2
+    internal D item3
     public function AppendText(this, ref string out) {
         TupleText(this, ref out)
     }

@@ -47,11 +47,11 @@ has a [starting value](#field-starting-values) (OS2010 otherwise). Fields are re
 
 ```okayscript run
 struct Vec2 {
-    double x
-    double y
+    public double x
+    public double y
 }
 
-struct Rect { Vec2 min; Vec2 max }
+struct Rect { public Vec2 min; public Vec2 max }
 
 function Area(Rect r) -> double {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)
@@ -79,7 +79,7 @@ A struct literal must set every field that has no starting value:
 module main
 
 struct Vec2 {
-    double x
+    public double x
     double y
 }
 
@@ -116,11 +116,11 @@ out where it is needed, in the struct's own module, so it may name that module's
 const BASE = 40
 
 struct Stats {
-    int hp = BASE + 60
-    float speed = 2.5
+    public int hp = BASE + 60
+    public float speed = 2.5
     bool alive = true
-    string_view name = "nobody"
-    long kills
+    public string_view name = "nobody"
+    public long kills
 }
 
 Stats a = Stats()
@@ -166,22 +166,22 @@ write `ref`.
 
 ```okayscript run
 struct Counter {
-    int hits
-    int misses
+    public int hits
+    public int misses
 
-    function Hit(ref this) { hits++ }
-    function Miss(ref this, int n) {
+    public function Hit(ref this) { hits++ }
+    public function Miss(ref this, int n) {
         misses += n
     }
-    function Total() -> int { return hits + misses }
-    function Reset(own this) -> Counter {
+    public function Total() -> int { return hits + misses }
+    public function Reset(own this) -> Counter {
         return Counter { hits = 0, misses = 0 }
     }
 }
 
 struct Pair {
-    Counter left
-    Counter right
+    public Counter left
+    public Counter right
 }
 
 var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
@@ -247,15 +247,15 @@ are refused (OS2004); give them different names, or use [default argument values
 
 ```okayscript run
 struct Account {
-    string_view owner
-    long cents = 0
-    int version = 1
+    public string_view owner
+    public long cents = 0
+    public int version = 1
 
-    constructor(string_view who, long start) {
+    public constructor(string_view who, long start) {
         owner = who
         cents = start
     }
-    function Deposit(ref this, long amount) {
+    public function Deposit(ref this, long amount) {
         cents += amount
     }
 }
@@ -292,9 +292,9 @@ script VM.
 module main
 
 struct Vec3 {
-    float x
-    float y
-    float z = 1.0
+    public float x
+    public float y
+    public float z = 1.0
 }
 
 function main() {
@@ -352,11 +352,11 @@ size in bytes, a constant known while compiling; `NeedsCleanup<T>()` says whethe
 
 ```okayscript run
 struct Mixed {
-    unsigned char a
-    long b
-    bool c
-    short d
-    unsigned int e
+    public unsigned char a
+    public long b
+    public bool c
+    public short d
+    public unsigned int e
 }
 
 var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
@@ -635,10 +635,10 @@ function Max<T>(T a, T b) -> T {
 }
 
 struct Pair<A, B> {
-    A first
-    B second
+    public A first
+    public B second
 
-    function Swapped() -> Pair<B, A> {
+    public function Swapped() -> Pair<B, A> {
         return Pair<B, A> { first = second, second = first }
     }
 }
@@ -716,16 +716,16 @@ interface Named {
 }
 
 struct Circle : Shape, Named {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
-    function Grow(ref this, double by) { r = r + by }
-    function Name(this) -> string_view { return "circle" }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
+    public function Grow(ref this, double by) { r = r + by }
+    public function Name(this) -> string_view { return "circle" }
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double { return side * side }
-    function Grow(ref this, double by) { side = side + by }
+    public double side
+    public function Area(this) -> double { return side * side }
+    public function Grow(ref this, double by) { side = side + by }
 }
 
 function Total(List<Shape> shapes) -> double {
@@ -791,17 +791,17 @@ interface Shape {
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double {
+    public double side
+    public function Area(this) -> double {
         return side * side
     }
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "square"                  // writes its own: the default is not used
     }
 }
 
 struct Dot : Shape {
-    function Area(this) -> double {
+    public function Area(this) -> double {
         return 0.0
     }                                    // takes both defaults
 }
@@ -837,7 +837,7 @@ interface Named {
 }
 
 struct Tag : Named {
-    string_view label
+    public string_view label
 }
 
 function main() {
@@ -879,11 +879,11 @@ interface Solid : Shape {
 }
 
 struct Cube : Solid {
-    double s
-    function Area(this) -> double {
+    public double s
+    public function Area(this) -> double {
         return 6.0 * s * s
     }
-    function Volume(this) -> double {
+    public function Volume(this) -> double {
         return s * s * s
     }
 }
@@ -938,9 +938,9 @@ interface Sized {
 }
 
 struct Range : Source<long> {
-    long at
-    long end
-    function Next(ref this, ref long out) -> bool {
+    public long at
+    public long end
+    public function Next(ref this, ref long out) -> bool {
         if (at >= end) {
             return false
         }
@@ -953,10 +953,10 @@ struct Range : Source<long> {
 // A generic struct that implements an interface: each instance (Stack<long>, Stack<str>) implements it.
 struct Stack<T> : Sized {
     List<T> items
-    function Push(ref this, T v) {
+    public function Push(ref this, T v) {
         items.Push(v)
     }
-    function Count(this) -> unsigned long {
+    public function Count(this) -> unsigned long {
         return items.Length()
     }
 }
@@ -1011,14 +1011,14 @@ interface Named {
 }
 
 struct Circle : Shape, Named {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
-    function Name(this) -> string_view { return "circle" }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
+    public function Name(this) -> string_view { return "circle" }
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double { return side * side }
+    public double side
+    public function Area(this) -> double { return side * side }
 }
 
 function AreaOf<T: Shape>(T s) -> double {
@@ -1030,9 +1030,9 @@ function Describe<T: Shape + Named>(T s) -> string_view {
 }
 
 struct Pair<T: Shape> {
-    T a
-    T b
-    function Sum(this) -> double { return a.Area() + b.Area() }
+    public T a
+    public T b
+    public function Sum(this) -> double { return a.Area() + b.Area() }
 }
 
 print(AreaOf(Circle { r = 2.0 }))
@@ -1057,7 +1057,7 @@ interface Shape {
 }
 
 struct Rock {
-    double weight
+    public double weight
 }
 
 function AreaOf<T: Shape>(T s) -> double {
@@ -1126,17 +1126,17 @@ interface Shape {
 
 // Give the library's Rect this program's interface, and a new method.
 extend geometry.Rect : Shape {
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "rect"
     }
-    function Perimeter(this) -> double {
+    public function Perimeter(this) -> double {
         return 2.0 * (w + h)
     }
 }
 
 // An `extend` without an interface only adds methods; several may extend one type.
 extend geometry.Rect {
-    function IsSquare(this) -> bool {
+    public function IsSquare(this) -> bool {
         return w == h
     }
 }
@@ -1201,13 +1201,13 @@ interface Shape {
 }
 
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
 }
 
 struct Label : Shape {
-    string text
-    function Area(this) -> double { return 0.0 }
+    public string text
+    public function Area(this) -> double { return 0.0 }
 }
 
 function Look(Shape s) {
@@ -1263,18 +1263,18 @@ A struct (or class) gets an operator by having a method with a fixed name. There
 
 ```okayscript run
 struct V2 {
-    float x
-    float y
-    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
-    function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
-    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
-    function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
-    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
+    public float x
+    public float y
+    public function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    public function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
+    public function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    public function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
+    public function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
 struct Money {
-    long cents
-    function Compare(this, Money o) -> int {
+    public long cents
+    public function Compare(this, Money o) -> int {
         if (cents < o.cents) return -1
         if (cents > o.cents) return 1
         return 0
@@ -1282,8 +1282,8 @@ struct Money {
 }
 
 struct Triple {
-    int[3] v
-    function Get(this, unsigned long i) -> ref int { return v[i] }
+    public int[3] v
+    public function Get(this, unsigned long i) -> ref int { return v[i] }
     function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 
@@ -1344,9 +1344,9 @@ interface) is OS2132, shown at that field.
 
 ```okayscript run
 struct AssetKey : Equality, Hashing, Ordered, Copying, Text {
-    string package
-    string path
-    int version
+    public string package
+    public string path
+    public int version
 }
 
 Map<AssetKey, long> sizes = Map<AssetKey, long>()
@@ -1376,11 +1376,11 @@ stack frame, where the made code keeps one more local).
 
 ```okayscript error=OS2132
 struct Plain {
-    int x
+    public int x
 }
 struct Key : Equality {
-    int id
-    Plain p
+    public int id
+    public Plain p
 }
 print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
 ```
@@ -1411,13 +1411,13 @@ compile at that field (OS2140).
 import okay.json
 
 struct Point : json.Fields, Equality {
-    double x
-    double y
+    public double x
+    public double y
 }
 struct Path : json.Fields, Equality {
-    string name
-    List<Point> points
-    @json(required) long id
+    public string name
+    public List<Point> points
+    @json(required) public long id
 }
 
 Path p = Path()
@@ -1453,9 +1453,9 @@ made one (vec3.okay keeps its own approximate `Equals`, and its C++ rules for Mi
 import okay.math
 
 struct V3 : math.Fieldwise<float>, Text {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 V3 a = V3(1.0, -2.0, 3.0)
@@ -1511,16 +1511,16 @@ interface Describes {
 }
 
 class Account : Describes {
-    string owner  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
-    long cents
+    public string owner  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
+    public long cents
 
-    constructor(string_view who) {
+    public constructor(string_view who) {
         owner = string(who)
     }
-    function Deposit(ref this, long amount) {
+    public function Deposit(ref this, long amount) {
         cents += amount
     }
-    function Kind(this) -> string_view { return "account" }
+    public function Kind(this) -> string_view { return "account" }
 }
 
 function PayInterest(Account a) {
@@ -1569,9 +1569,9 @@ interfaces, functions, constants and module variables.
 module geo
 
 public struct Vec2 {
-    double x
-    double y
-    function Length2(this) -> double { return x * x + y * y }
+    public double x
+    public double y
+    public function Length2(this) -> double { return x * x + y * y }
 }
 
 public function Make(double x, double y) -> Vec2 {

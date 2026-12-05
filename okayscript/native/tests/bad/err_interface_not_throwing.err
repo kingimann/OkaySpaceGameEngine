@@ -1,1 +1,1 @@
-bad/err_interface_not_throwing.okay:14:14: error OS2095: `Count.Next` does not throw, but Source.Next throws E: they must say the same
+bad/err_interface_not_throwing.okay:14:21: error OS2095: `Count.Next` does not throw, but Source.Next throws E: they must say the same

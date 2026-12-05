@@ -126,8 +126,8 @@ public function Env(string_view name, ref string out) -> bool {
 }
 
 struct TimeSpec {
-    long sec
-    long nsec
+    internal long sec
+    internal long nsec
 }
 
 function Clock(long which) -> long {

@@ -71,6 +71,7 @@ struct Options {
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
+    bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 73)
     std::vector<std::string> runArgs;
 };
 
@@ -399,6 +400,10 @@ int NativeMain(int argc, char** argv) {
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
+        } else if (a == "--visibility-list" && o.command == "check") {
+            // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 73): each declaration a
+            // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190
+            o.visibilityList = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
         } else if (o.input.empty()) {
@@ -419,7 +424,15 @@ int NativeMain(int argc, char** argv) {
     std::vector<std::string> moduleNames;
     std::vector<MapEntry> map;
     std::vector<std::string> kernel32;
+    std::vector<std::string> visList;
+    if (o.visibilityList) SetVisibilityList(&visList);
     int rc = Compile(o, exe, moduleName, moduleNames, map, kernel32);
+    if (o.visibilityList) {
+        SetVisibilityList(nullptr);
+        std::set<std::string> once;
+        for (const std::string& v : visList)
+            if (once.insert(v).second) std::cout << v << "\n";
+    }
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build") {
         if (o.output.empty()) o.output = o.emitObj ? DefaultOutput(o.input, Target::LinuxX64) + ".o" : DefaultOutput(o.input, o.target);

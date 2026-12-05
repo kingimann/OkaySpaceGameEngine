@@ -32,7 +32,7 @@ struct Stack<T> {
 }
 
 struct Account {
-    long balance
+    public long balance
     public function Take(ref this, long amount) throws StackError {
         if (amount > balance) {
             throw StackError.Empty

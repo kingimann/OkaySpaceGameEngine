@@ -2,7 +2,7 @@ module m
 
 struct P {
     int x
-    function Bump(ref this) { x++ }
+    public function Bump(ref this) { x++ }
 }
 
 function Use(P p) {

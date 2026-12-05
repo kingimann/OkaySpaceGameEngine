@@ -533,7 +533,7 @@ A struct literal must set every field that has no starting value.
 module literal
 
 struct Vec2 {
-    int x
+    public int x
     int y
 }
 
@@ -553,8 +553,8 @@ Fix: set the field, or give it a starting value in the struct (`int y = 0`).
 
 ```okayscript run
 struct Vec2 {
-    int x
-    int y = 0
+    public int x
+    public int y = 0
 }
 
 var v = Vec2 { x = 1 }
@@ -1059,8 +1059,8 @@ interface Shape {
 }
 
 struct Ring : Shape {
-    double r
-    function Area(this) -> double {
+    public double r
+    public function Area(this) -> double {
         return 3.0 * r * r
     }
 }
@@ -1391,9 +1391,9 @@ Fix: write what the message says. To change old source files all at once, run
 ```okayscript run
 struct P {
     long hp
-    constructor(long h) { hp = h }
+    public constructor(long h) { hp = h }
     destructor() { print(0) }
-    function Twice(this) -> long { return hp * 2 }
+    public function Twice(this) -> long { return hp * 2 }
 }
 
 P p = P(21)
@@ -1689,11 +1689,11 @@ Their refusals:
 
 ```okayscript error=OS2132
 struct Plain {
-    int x
+    public int x
 }
 struct Key : Equality {
-    int id
-    Plain p
+    public int id
+    public Plain p
 }
 print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
 ```
@@ -1725,8 +1725,8 @@ Round E4 (2026-12-05; native compiler only) added typed JSON and binary ([okay.j
 import okay.json
 
 struct Button : json.Fields {
-    string label
-    () => int onClick
+    public string label
+    public () => int onClick
 }
 
 print(json.Write(Button { label = string("ok"), onClick = () => 1 }))
@@ -1777,8 +1777,8 @@ Reference](Language-Reference#interpolated-strings)) and okay.text's text tools.
 
 ```okayscript error=OS2150
 struct Point {
-    long x
-    long y
+    public long x
+    public long y
 }
 Point p = Point(1, 2)
 print($"at {p}")

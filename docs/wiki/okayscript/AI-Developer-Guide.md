@@ -352,7 +352,7 @@ main.okay:3:10: error OS2008: `Sign` can reach its end without returning a value
 ```okayscript error=OS2010
 module m
 
-struct P { int x; int y }
+struct P { public int x; int y }
 
 function main() {
     P p = P { x = 1 }
@@ -406,9 +406,9 @@ function Parse(string_view s) -> long throws ParseError {
 }
 
 struct Stats {
-    long count
-    long total
-    function Add(ref this, long x) {
+    public long count
+    public long total
+    public function Add(ref this, long x) {
         count += 1
         total += x
     }

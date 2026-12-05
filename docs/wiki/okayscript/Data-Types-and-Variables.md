@@ -459,9 +459,9 @@ function Find(int[4] items, int wanted) -> int? {
 }
 
 struct Box2 {
-    long w
-    long h
-    function Area() -> long {
+    public long w
+    public long h
+    public function Area() -> long {
         return w * h
     }
 }

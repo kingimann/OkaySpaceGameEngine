@@ -342,7 +342,7 @@ std::string TypeParams(const std::vector<TypeParam>& tps) {
 
 std::string Signature(const FuncDecl& f, const std::string& owner = "") {
     std::string s;
-    if (f.isPublic) s += "public ";
+    if (f.isMethod ? f.visWritten : f.isPublic) s += std::string(VisibilityWord(f.isMethod ? f.vis : Visibility::Public)) + " ";
     if (f.isUnsafe) s += "unsafe ";
     // `function Name<T>(params) -> R`; a constructor or a destructor without `function` and `this` (2026-12-05)
     const bool special = f.isMethod && (f.name == "Init" || f.name == "Cleanup");
@@ -365,13 +365,22 @@ std::string Signature(const FuncDecl& f, const std::string& owner = "") {
     return s;
 }
 
+// `public double Area { get set }` (design note 73).
+std::string PropertyText(const PropertyDecl& p) {
+    return std::string(p.visWritten ? std::string(VisibilityWord(p.vis)) + " " : "") + TypeRefText(p.type.get()) + " " + p.name +
+           " {" + (p.hasGet ? " get" : "") + (p.hasSet ? " set" : "") + " }";
+}
+
 // "struct", "class" or "shareable class" (design note 38).
 std::string StructWord(const StructDecl& d) { return d.isShareable ? "shareable class" : d.isClass ? "class" : "struct"; }
 
 std::string StructText(const StructDecl& d) {
     std::string s = (d.isPublic ? "public " : "") + StructWord(d) + " " + d.name + TypeParams(d.typeParams) + " {";
-    for (const FieldDecl& f : d.fields) s += "\n    " + std::string(f.isWeak ? "weak " : "") + TypeRefText(f.type.get()) + " " + f.name;
-    return s + (d.fields.empty() ? "}" : "\n}");
+    for (const FieldDecl& f : d.fields)
+        s += "\n    " + std::string(f.visWritten ? std::string(VisibilityWord(f.vis)) + " " : "") + (f.isWeak ? "weak " : "") +
+             TypeRefText(f.type.get()) + " " + f.name;
+    for (const PropertyDecl& p : d.props) s += "\n    " + PropertyText(p);  // design note 73
+    return s + (d.fields.empty() && d.props.empty() ? "}" : "\n}");
 }
 
 std::string VariantText(const EnumDecl& e, const VariantDecl& v) {
@@ -1332,15 +1341,39 @@ private:
         return nullptr;
     }
 
-    // The members of a value of type `t`.
-    static void TypeMembers(const Program& P, const Type* t, std::vector<Item>& out) {
+    // The members of a value of type `t` that code in function `at` may use (design note 73: what is private to
+    // another type, or internal to another module, is not offered).
+    static void TypeMembers(const Program& P, const Type* t, std::vector<Item>& out, const FuncInfo* at) {
         if (!t) return;
         if (t->kind == Type::Kind::Struct && t->structId >= 0) {
             const StructInfo& s = P.structs[static_cast<std::size_t>(t->structId)];
-            for (const FieldInfo& f : s.fields) out.push_back({f.name, 5, (f.type ? f.type->name : "?") + " " + f.name});
+            const std::string useModule = at ? at->module : P.files[0]->name;
+            const int useMethodOf = at ? at->methodOf : -1;
+            for (std::size_t k = 0; k < s.fields.size(); ++k) {
+                const FieldInfo& f = s.fields[k];
+                if (s.decl && k < s.decl->fields.size() &&
+                    !MemberSeen(P, t->structId, s.decl->fields[k].vis, s.module, useModule, useMethodOf))
+                    continue;
+                out.push_back({f.name, 5, (f.type ? f.type->name : "?") + " " + f.name});
+            }
+            if (s.decl)
+                for (const PropertyDecl& p : s.decl->props) {
+                    bool seen = false;  // offered when one of its accessors may be used here
+                    for (const char* acc : {".get", ".set"}) {
+                        auto m = s.methods.find(p.name + acc);
+                        if (m != s.methods.end() && MemberSeen(P, t->structId, P.funcs[static_cast<std::size_t>(m->second)].decl->vis,
+                                                               P.funcs[static_cast<std::size_t>(m->second)].module, useModule,
+                                                               useMethodOf))
+                            seen = true;
+                    }
+                    if (seen) out.push_back({p.name, 10, PropertyText(p)});  // 10: Property
+                }
             for (const auto& m : s.methods) {
                 if (m.first == "Init" || m.first == "Cleanup") continue;  // they run by themselves, never called by name
                 const FuncInfo& f = P.funcs[static_cast<std::size_t>(m.second)];
+                if (f.decl && !f.decl->propertyOf.empty()) continue;  // a property's accessor: offered as the property
+                if (f.decl && f.defaultOf < 0 && !MemberSeen(P, t->structId, f.decl->vis, f.module, useModule, useMethodOf))
+                    continue;
                 out.push_back({m.first, 2, f.decl ? Signature(*f.decl, s.name) : m.first});
             }
         } else if (t->kind == Type::Kind::Str) {
@@ -1465,7 +1498,7 @@ private:
                             if (fi.name == chain[i]) next = fi.type;
                     t = next;
                 }
-                TypeMembers(*P, t, items);
+                TypeMembers(*P, t, items, f);
             }
             return ItemsJson(items, prefix);
         }
@@ -1491,11 +1524,11 @@ private:
                 if (const ModuleFile* m = StdTree(im.path)) AddTree(*m, true, items);
         }
         items.push_back({"print", 3, "function print(value)   // a number, bool, char or string_view"});
-        static const char* const words[] = {"module", "import", "as", "public", "struct", "enum", "unsafe", "const", "var",
+        static const char* const words[] = {"module", "import", "as", "public", "private", "internal", "struct", "enum", "unsafe", "const", "var",
                                             "if", "else", "while", "for", "foreach", "in", "switch", "case", "default",
                                             "match", "return", "break", "continue", "extern", "export", "ref", "own",
                                             "try", "catch", "throw", "throws", "do", "interface", "extend",
-                                            "function", "constructor", "destructor",
+                                            "function", "constructor", "destructor", "get", "set",
                                             "this", "true", "false"};
         for (const char* w : words) items.push_back({w, 14, "keyword"});
         static const char* const types[] = {"signed char", "short", "int", "long", "unsigned char", "unsigned short",
@@ -1545,8 +1578,11 @@ private:
                 kids += (kids.empty() ? "" : ",") +
                         Symbol(d.text, f.name, std::string(f.isWeak ? "weak " : "") + TypeRefText(f.type.get()), 8, f.line, f.col, "");
             for (const FuncDecl& f : s.methods)
-                kids += (kids.empty() ? "" : ",") + Symbol(d.text, MemberWord(f.name), Signature(f, s.name),
-                                                           f.name == "Init" ? 9 : 6, f.line, f.col, "");  // 9: Constructor
+                if (f.propertyOf.empty())
+                    kids += (kids.empty() ? "" : ",") + Symbol(d.text, MemberWord(f.name), Signature(f, s.name),
+                                                               f.name == "Init" ? 9 : 6, f.line, f.col, "");  // 9: Constructor
+            for (const PropertyDecl& p : s.props)  // design note 73; 7: Property
+                kids += (kids.empty() ? "" : ",") + Symbol(d.text, p.name, PropertyText(p), 7, p.line, p.col, "");
             list.push_back(Symbol(d.text, s.name, StructWord(s), s.isClass ? 5 : 23, s.line, s.col, kids));  // 5: Class
         }
         for (const EnumDecl& e : m->enums) {

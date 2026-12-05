@@ -6,18 +6,18 @@ import okay.mem
 // operands and the results made on the way (`a + b + c`) are counted and cleaned up, so nothing is left at the end.
 
 class Vec {
-    long x
-    long y
-    constructor(long a, long b) {
+    public long x
+    public long y
+    public constructor(long a, long b) {
         x = a
         y = b
     }
-    function Plus(this, Vec o) -> Vec { return Vec(x + o.x, y + o.y) }
-    function Minus(this, Vec o) -> Vec { return Vec(x - o.x, y - o.y) }
-    function Times(this, long k) -> Vec { return Vec(x * k, y * k) }
-    function Negate(this) -> Vec { return Vec(-x, -y) }
-    function Equals(this, Vec o) -> bool { return x == o.x && y == o.y }
-    function Compare(this, Vec o) -> int {
+    public function Plus(this, Vec o) -> Vec { return Vec(x + o.x, y + o.y) }
+    public function Minus(this, Vec o) -> Vec { return Vec(x - o.x, y - o.y) }
+    public function Times(this, long k) -> Vec { return Vec(x * k, y * k) }
+    public function Negate(this) -> Vec { return Vec(-x, -y) }
+    public function Equals(this, Vec o) -> bool { return x == o.x && y == o.y }
+    public function Compare(this, Vec o) -> int {
         long a = x * x + y * y
         long b = o.x * o.x + o.y * o.y
         if (a < b) return -1
@@ -28,10 +28,10 @@ class Vec {
 
 class Name {
     string text
-    constructor(string_view s) {
+    public constructor(string_view s) {
         text = string(s)
     }
-    function Equals(this, Name o) -> bool {
+    public function Equals(this, Name o) -> bool {
         return text.Length() == o.text.Length()
     }
 }
@@ -42,17 +42,17 @@ class Plain {
 
 // A struct that owns heap memory: `+` joins two texts into a new one.
 struct Text {
-    string s
-    constructor(string_view t) {
+    public string s
+    public constructor(string_view t) {
         s = string(t)
     }
-    function Plus(this, Text o) -> Text {
+    public function Plus(this, Text o) -> Text {
         Text r = Text("")
         r.s.Append(s.AsStr())
         r.s.Append(o.s.AsStr())
         return r
     }
-    function Equals(this, Text o) -> bool {
+    public function Equals(this, Text o) -> bool {
         return s.Equals(o.s)
     }
 }

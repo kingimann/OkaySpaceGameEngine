@@ -3,7 +3,7 @@ module ref_result_read_param
 // A function with a `ref` parameter hands out places that may be changed: it cannot hand out one of a read parameter.
 
 struct Pair {
-    int a
+    public int a
     int b
 }
 

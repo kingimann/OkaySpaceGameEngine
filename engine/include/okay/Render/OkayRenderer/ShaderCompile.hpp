@@ -12,6 +12,7 @@
 // call D3DCompile), Dxbc can only come from the shader cache (ShaderCache.hpp) filled on a Windows machine.
 // UNVERIFIED: the Dxbc path has never run (no Windows here); only its HLSL text is checked, by our tests' text checks.
 // ---------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/ShaderBinary.hpp"
 #include "okay/Render/OkayShader.hpp"
 
@@ -55,6 +56,25 @@ ProgramBinaries BuildProgram(const std::string& source, const oshader::ProgramOp
                              const std::string& file = std::string());
 /// The same from an already compiled program (no second compile).
 ProgramBinaries BuildProgram(const oshader::CompiledProgram& program, ShaderTarget target);
+
+// ---- Handing a program to the OkayRenderer device --------------------------------------------------------------------
+//   okr::ShaderTarget t;
+//   if (okr::ShaderTargetFor(dev.GetCaps().backend, t)) {
+//       const okr::ProgramBinaries b = cache.Build(source, options, t);
+//       if (b.ok) prog = dev.CreateProgramFromBinaries(okr::ToProgramBinaryDesc(b));
+//   }
+
+/// The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
+/// Software and Auto (no bgfx shaders).
+bool ShaderTargetFor(Backend b, ShaderTarget& out);
+/// Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
+/// u_viewProj, ...: bgfx sets those and refuses to create them).
+std::vector<UniformDecl> UniformsOf(const ProgramBinaries& b);
+/// What Device::CreateProgramFromBinaries takes.
+ProgramBinaryDesc ToProgramBinaryDesc(const ProgramBinaries& b);
+/// Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
+/// shader cache holds them. `why` says what is missing. The capability check: a backend that is false here is not offered.
+bool BackendShadersAvailable(Backend b, bool inCache, std::string* why = nullptr);
 
 } // namespace okr
 } // namespace okay

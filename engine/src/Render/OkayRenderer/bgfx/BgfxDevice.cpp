@@ -553,15 +553,27 @@ public:
             vb = WriteShaderBinary(vs);
             fb = WriteShaderBinary(fs);
         }
+        return MakeProgram(d.name, d.uniforms, vb, fb);
+    }
+
+    ProgramHandle CreateProgramFromBinaries(const ProgramBinaryDesc& d) override {
+        m_error.clear();
+        if (d.vertex.empty() || d.fragment.empty()) { m_error = std::string("program '") + d.name + "': no shader files"; return {}; }
+        return MakeProgram(d.name, d.uniforms, d.vertex, d.fragment);
+    }
+
+    // Both ways of making a program end here: the uniforms, the two shaders, the program, one frame to surface errors.
+    ProgramHandle MakeProgram(const std::string& name, const std::vector<UniformDecl>& uniforms,
+                              const std::vector<std::uint8_t>& vb, const std::vector<std::uint8_t>& fb) {
         // bgfx fills these names itself (its predefined uniforms) and refuses to make them: a program must use others.
         static const char* const kReserved[] = {"u_viewRect", "u_viewTexel", "u_view", "u_invView", "u_proj", "u_invProj",
             "u_viewProj", "u_invViewProj", "u_model", "u_modelView", "u_invModelView", "u_modelViewProj", "u_alphaRef4"};
-        for (const UniformDecl& u : d.uniforms)
+        for (const UniformDecl& u : uniforms)
             for (const char* r : kReserved)
-                if (u.name == r) { m_error = std::string("program '") + d.name + "': '" + r + "' is a name bgfx keeps for itself"; return {}; }
+                if (u.name == r) { m_error = std::string("program '") + name + "': '" + r + "' is a name bgfx keeps for itself"; return {}; }
         Program p;
         // Our uniform handles first, with the declared types and counts: bgfx then finds them by name.
-        for (const UniformDecl& u : d.uniforms) {
+        for (const UniformDecl& u : uniforms) {
             const bgfx::UniformType::Enum t = IsSampler(u.type) ? bgfx::UniformType::Sampler
                                             : u.type == UniformType::Mat4 ? bgfx::UniformType::Mat4 : bgfx::UniformType::Vec4;
             const bgfx::UniformHandle uh = bgfx::createUniform(u.name.c_str(), t, IsSampler(u.type) ? 1 : u.count);
@@ -574,11 +586,11 @@ public:
             if (bgfx::isValid(vsh)) bgfx::destroy(vsh);
             if (bgfx::isValid(fsh)) bgfx::destroy(fsh);
             FreeProgram(p);
-            m_error = std::string("program '") + d.name + "': bgfx refused a shader";
+            m_error = std::string("program '") + name + "': bgfx refused a shader";
             return {};
         }
         p.program = bgfx::createProgram(vsh, fsh, true);
-        if (!bgfx::isValid(p.program)) { FreeProgram(p); m_error = std::string("program '") + d.name + "': bgfx refused to link it"; return {}; }
+        if (!bgfx::isValid(p.program)) { FreeProgram(p); m_error = std::string("program '") + name + "': bgfx refused to link it"; return {}; }
         // Shader compile errors surface when bgfx runs the creation (the next frame): run one now so a broken program
         // is reported here, not in the middle of a scene.
         RunFrame();

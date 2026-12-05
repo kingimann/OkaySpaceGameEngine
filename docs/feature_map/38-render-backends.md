@@ -294,3 +294,24 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Words:** bgfx, bx, bimg, OkayRenderer, okr, OKAY_RENDERER, graphics backend, Direct3D 11, Direct3D 12, Vulkan, OpenGL, Metal, Noop, shader binary, DXBC, render target, read-back
 - **Seen as:** the 3D view draws with a different API than expected; OKAY_RENDERER does nothing; the overlay says "OkayRenderer: software"
 - **Ask me like:** "Draw the scene with OkayRenderer on Vulkan"; "Why did OkayRenderer fall back to software?"
+
+### 38.14 OkayRenderer shader pipeline (.okayshader to bgfx)
+- **System:** Shaders
+- **What:** Every engine shader written once in our own `.okayshader` language (a program form with vertex and fragment stages) and compiled by our own compiler to every backend bgfx drives, inside bgfx's own shader files; an on-disk shader cache that exported games carry; hot reload that swaps a program while the editor runs.
+- **Parts:**
+  - 38.14.1 Program language - `Render/OkayShader` (`oshader::CompileProgram`) - `program;` files: attributes (bgfx's names, per-instance `i_data`), varyings, vec4 / mat4 uniforms and arrays (indexes checked when compiling, or clamped), bgfx's own uniforms, `clip` / `color` / `fragcoord`, `sampleLevel`, defines with dead-branch removal, `surface;` splicing a surface file into a program; GLSL (OpenGL 4.3 and ES 3.0), HLSL 5, MSL and SPIR-V per stage
+  - 38.14.2 bgfx shader files - `Render/OkayRenderer/ShaderBinary` - writer and strict reader of bgfx's shader container (version 14) with bgfx's binding rules per target (Vulkan image 2 + t / sampler 18 + t, Direct3D registers, Metal `_mtl_u`)
+  - 38.14.3 Per-target build - `Render/OkayRenderer/ShaderCompile` - `okr::BuildProgram` (glsl, spirv, msl here; dxbc through `D3DCompile` on Windows only), `CanCompileTarget`, `ShaderTargetFor`, `BackendShadersAvailable`, `Device::CreateProgramFromBinaries`
+  - 38.14.4 Cache and hot reload - `Render/OkayRenderer/ShaderCache` - `ShaderCache` keyed by text, target and defines (damaged entries are misses), `Precompile` for export, `ShaderLibrary` (Poll, OnSwap, the last good program kept on a broken edit)
+  - 38.14.5 Engine programs - `assets/shaders/okr` - clear, UI, shadow depth (and alpha cutout), lit (the standard material, sun cascades, skinning, custom surfaces), post (hosts every post-chain pass), sky, particles; terrain and water surfaces
+- **Code:** `Render/OkayShader`, `Render/Spirv`, `Render/OkayRenderer/ShaderBinary`, `Render/OkayRenderer/ShaderCompile`, `Render/OkayRenderer/ShaderCache`, `assets/shaders/okr`
+- **API:** `oshader::CompileProgram`, `oshader::ProgramOptions`, `okr::BuildProgram`, `okr::WriteShaderBinary`, `okr::ReadShaderBinary`, `okr::ShaderCache`, `okr::Precompile`, `okr::ShaderLibrary`, `okr::ToProgramBinaryDesc`, `okr::Device::CreateProgramFromBinaries`
+- **Editor:** none yet (the editor's frame loop does not call `ShaderLibrary::Poll` yet)
+- **Docs:** `docs/rendering/okay_renderer_shaders.md`
+- **Tests:** `okr_shaders` (every program and surface variant, SPIR-V checks with bgfx's bindings, containers read back, language rules, cache, hot reload), `okr_shaders_gl` (every program compiled and linked as GLSL 4.30 and ESSL 3.00 on Mesa, three drawn), `okr_shaders_bgfx` (every program and target through bgfx's own reader on Noop; clear and lit drawn by bgfx's OpenGL)
+- **Status:** Partial - GLSL runs on Mesa (and through bgfx's OpenGL); SPIR-V passes our own checker but has never run (no Vulkan driver here); MSL passes our text checks only (no Mac); Direct3D bytecode can only be made on Windows and never has been (unverified); the scene path still uses its hand-written GLSL / HLSL (38.13.5)
+- **Open:** switch `SceneRenderer` to the `.okayshader` programs and drop `SceneShaders.cpp`; call `ShaderLibrary::Poll` in the editor; `Precompile` in the export step; run Direct3D on Windows, Vulkan and Metal on real drivers; port area panels, light masks, spot / point shadow tiles, cascade blending and the shading modes into `lit.okayshader`
+- **Related:** 38.8, 38.12.11, 38.13, 26.3
+- **Words:** okayshader program, shader pipeline, bgfx shader binary, shader cache, hot reload, SPIR-V, MSL, HLSL, GLSL, DXBC, D3DCompile, precompiled shaders, shader variants, defines
+- **Seen as:** a shader edit needs a restart; a backend has no shaders; an exported game compiles shaders at start
+- **Ask me like:** "Add a vertex wobble to the lit program"; "Precompile the shaders for Windows"

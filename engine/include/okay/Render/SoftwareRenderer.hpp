@@ -263,23 +263,43 @@ public:
         b2 = tl(x0, y0, x1, y1);   // edge opposite v2
     }
 
+    /// Shared by the triangle rasterizers: the pixel box of screen triangle (X, Y), clamped to the target and to the
+    /// thread band [clipY0, clipY1], and the triangle's doubled signed area (0: nothing to draw).
+    struct TriBox { int minX, maxX, minY, maxY; float area; };
+    TriBox ScreenBox(const float* X, const float* Y, int clipY0, int clipY1) const {
+        TriBox b;
+        b.minX = (int)std::floor(std::fmin(X[0], std::fmin(X[1], X[2])));
+        b.maxX = (int)std::ceil (std::fmax(X[0], std::fmax(X[1], X[2])));
+        b.minY = (int)std::floor(std::fmin(Y[0], std::fmin(Y[1], Y[2])));
+        b.maxY = (int)std::ceil (std::fmax(Y[0], std::fmax(Y[1], Y[2])));
+        if (b.minX < 0) b.minX = 0;
+        if (b.minY < 0) b.minY = 0;
+        if (b.maxX >= width) b.maxX = width - 1;
+        if (b.maxY >= height) b.maxY = height - 1;
+        if (b.minY < clipY0) b.minY = clipY0;
+        if (b.maxY > clipY1) b.maxY = clipY1;   // thread band
+        b.area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+        return b;
+    }
+    /// The barycentrics w0, w1 at the centre of pixel (minX, y), dInv = 1 / area; along the row they step by
+    /// (Y[1] - Y[2]) * dInv and (Y[2] - Y[0]) * dInv per pixel. Double precision avoids float cancellation across
+    /// screen-filling triangles.
+    static void RowStart(const float* X, const float* Y, double dInv, int minX, int y, double& w0, double& w1) {
+        const double py = y + 0.5, pxs = minX + 0.5;
+        w0 = ((X[1] - pxs) * (Y[2] - py) - (X[2] - pxs) * (Y[1] - py)) * dInv;
+        w1 = ((X[2] - pxs) * (Y[0] - py) - (X[0] - pxs) * (Y[2] - py)) * dInv;
+    }
+
     /// Rasterize a triangle given screen-space points (pixels) + per-vertex depth
     /// (camera distance; smaller = nearer), depth-tested per pixel.
     void Triangle(float x0, float y0, float d0,
                   float x1, float y1, float d1,
                   float x2, float y2, float d2, std::uint32_t abgr,
                   int clipY0 = 0, int clipY1 = (1 << 30), std::uint8_t unlitPx = 0) {
-        int minX = (int)std::floor(std::fmin(x0, std::fmin(x1, x2)));
-        int maxX = (int)std::ceil (std::fmax(x0, std::fmax(x1, x2)));
-        int minY = (int)std::floor(std::fmin(y0, std::fmin(y1, y2)));
-        int maxY = (int)std::ceil (std::fmax(y0, std::fmax(y1, y2)));
-        if (minX < 0) minX = 0;
-        if (minY < 0) minY = 0;
-        if (maxX >= width) maxX = width - 1;
-        if (maxY >= height) maxY = height - 1;
-        if (minY < clipY0) minY = clipY0; if (maxY > clipY1) maxY = clipY1;   // thread band
-
-        float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+        const float X[3] = {x0, x1, x2}, Y[3] = {y0, y1, y2};
+        const TriBox box = ScreenBox(X, Y, clipY0, clipY1);
+        int minX = box.minX, maxX = box.maxX, minY = box.minY, maxY = box.maxY;
+        float area = box.area;
         if (area == 0.0f) return;
         float inv = 1.0f / area;
         // Incremental barycentric (linear in x): compute per scanline, step per pixel.
@@ -289,9 +309,7 @@ public:
         const double dw1 = (double)(y2 - y0) * dInv;
         double b0, b1, b2; EdgeBias(x0, y0, x1, y1, x2, y2, (double)area, b0, b1, b2);
         for (int y = minY; y <= maxY; ++y) {
-            const double py = y + 0.5, pxs = minX + 0.5;
-            double w0 = ((x1 - pxs) * (y2 - py) - (x2 - pxs) * (y1 - py)) * dInv;
-            double w1 = ((x2 - pxs) * (y0 - py) - (x0 - pxs) * (y2 - py)) * dInv;
+            double w0, w1; RowStart(X, Y, dInv, minX, y, w0, w1);
             const std::size_t rowBase = (std::size_t)y * width;
             for (int x = minX; x <= maxX; ++x, w0 += dw0, w1 += dw1) {
                 double w2 = 1.0 - w0 - w1;
@@ -314,16 +332,9 @@ public:
                         const Color& base, const float* SP, float er, float eg, float eb,
                         const float* FOG, float fr, float fg, float fb,
                         int clipY0 = 0, int clipY1 = (1 << 30)) {
-        int minX = (int)std::floor(std::fmin(X[0], std::fmin(X[1], X[2])));
-        int maxX = (int)std::ceil (std::fmax(X[0], std::fmax(X[1], X[2])));
-        int minY = (int)std::floor(std::fmin(Y[0], std::fmin(Y[1], Y[2])));
-        int maxY = (int)std::ceil (std::fmax(Y[0], std::fmax(Y[1], Y[2])));
-        if (minX < 0) minX = 0;
-        if (minY < 0) minY = 0;
-        if (maxX >= width) maxX = width - 1;
-        if (maxY >= height) maxY = height - 1;
-        if (minY < clipY0) minY = clipY0; if (maxY > clipY1) maxY = clipY1;   // thread band
-        float area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+        const TriBox box = ScreenBox(X, Y, clipY0, clipY1);
+        int minX = box.minX, maxX = box.maxX, minY = box.minY, maxY = box.maxY;
+        float area = box.area;
         if (area == 0.0f) return;
         float inv = 1.0f / area;
         // Incremental barycentric: w0,w1 are linear in x, so compute them once at the
@@ -337,9 +348,7 @@ public:
         const bool anySpec = SP[0] != 0.0f || SP[1] != 0.0f || SP[2] != 0.0f;
         const bool anyFog  = FOG[0] != 0.0f || FOG[1] != 0.0f || FOG[2] != 0.0f;
         for (int y = minY; y <= maxY; ++y) {
-            const double py = y + 0.5, pxs = minX + 0.5;
-            double w0 = ((X[1] - pxs) * (Y[2] - py) - (X[2] - pxs) * (Y[1] - py)) * dInv;
-            double w1 = ((X[2] - pxs) * (Y[0] - py) - (X[0] - pxs) * (Y[2] - py)) * dInv;
+            double w0, w1; RowStart(X, Y, dInv, minX, y, w0, w1);
             const std::size_t row = (std::size_t)y * width;
             for (int x = minX; x <= maxX; ++x, w0 += dw0, w1 += dw1) {
                 double w2 = 1.0 - w0 - w1;
@@ -454,16 +463,9 @@ public:
                      float er, float eg, float eb,
                      const float* FOG, float fr, float fg, float fb,
                      int clipY0 = 0, int clipY1 = (1 << 30), std::uint8_t unlitPx = 0) {
-        int minX = (int)std::floor(std::fmin(X[0], std::fmin(X[1], X[2])));
-        int maxX = (int)std::ceil (std::fmax(X[0], std::fmax(X[1], X[2])));
-        int minY = (int)std::floor(std::fmin(Y[0], std::fmin(Y[1], Y[2])));
-        int maxY = (int)std::ceil (std::fmax(Y[0], std::fmax(Y[1], Y[2])));
-        if (minX < 0) minX = 0;
-        if (minY < 0) minY = 0;
-        if (maxX >= width) maxX = width - 1;
-        if (maxY >= height) maxY = height - 1;
-        if (minY < clipY0) minY = clipY0; if (maxY > clipY1) maxY = clipY1;   // thread band
-        float area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+        const TriBox box = ScreenBox(X, Y, clipY0, clipY1);
+        int minX = box.minX, maxX = box.maxX, minY = box.minY, maxY = box.maxY;
+        float area = box.area;
         if (area == 0.0f || mips.empty()) return;
         float inv = 1.0f / area;
         int tw = mips[0].Width(), th = mips[0].Height();
@@ -476,9 +478,7 @@ public:
         const bool anySpec = SP[0] != 0.0f || SP[1] != 0.0f || SP[2] != 0.0f;
         const bool anyFog  = FOG[0] != 0.0f || FOG[1] != 0.0f || FOG[2] != 0.0f;
         for (int y = minY; y <= maxY; ++y) {
-            const double py = y + 0.5, pxs = minX + 0.5;
-            double w0 = ((X[1] - pxs) * (Y[2] - py) - (X[2] - pxs) * (Y[1] - py)) * dInv;
-            double w1 = ((X[2] - pxs) * (Y[0] - py) - (X[0] - pxs) * (Y[2] - py)) * dInv;
+            double w0, w1; RowStart(X, Y, dInv, minX, y, w0, w1);
             const std::size_t rowBase = (std::size_t)y * width;
             for (int x = minX; x <= maxX; ++x, w0 += dw0, w1 += dw1) {
                 double w2 = 1.0 - w0 - w1;
@@ -538,16 +538,9 @@ public:
                        bool receiveShadows = true, const LightSubset* lightSubset = nullptr,
                        const float* vcol = nullptr,     // vcol: r g b of each corner's vertex colour (9 floats), or null
                        const CustomSurface* custom = nullptr) {   // a Custom (.okayshader) surface, or null
-        int minX = (int)std::floor(std::fmin(X[0], std::fmin(X[1], X[2])));
-        int maxX = (int)std::ceil (std::fmax(X[0], std::fmax(X[1], X[2])));
-        int minY = (int)std::floor(std::fmin(Y[0], std::fmin(Y[1], Y[2])));
-        int maxY = (int)std::ceil (std::fmax(Y[0], std::fmax(Y[1], Y[2])));
-        if (minX < 0) minX = 0;
-        if (minY < 0) minY = 0;
-        if (maxX >= width) maxX = width - 1;
-        if (maxY >= height) maxY = height - 1;
-        if (minY < clipY0) minY = clipY0; if (maxY > clipY1) maxY = clipY1;   // thread band
-        float area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+        const TriBox box = ScreenBox(X, Y, clipY0, clipY1);
+        int minX = box.minX, maxX = box.maxX, minY = box.minY, maxY = box.maxY;
+        float area = box.area;
         if (area == 0.0f) return;
         float inv = 1.0f / area;
         const bool textured = mips && !mips->empty() && (*mips)[0].Width() > 0;
@@ -578,9 +571,7 @@ public:
         const double dw1 = (double)(Y[2] - Y[0]) * dInv;
         double b0, b1, b2; EdgeBias(X[0], Y[0], X[1], Y[1], X[2], Y[2], (double)area, b0, b1, b2);
         for (int y = minY; y <= maxY; ++y) {
-            const double py = y + 0.5, pxs = minX + 0.5;
-            double w0 = ((X[1] - pxs) * (Y[2] - py) - (X[2] - pxs) * (Y[1] - py)) * dInv;
-            double w1 = ((X[2] - pxs) * (Y[0] - py) - (X[0] - pxs) * (Y[2] - py)) * dInv;
+            double w0, w1; RowStart(X, Y, dInv, minX, y, w0, w1);
             const std::size_t rowBase = (std::size_t)y * width;
             for (int x = minX; x <= maxX; ++x, w0 += dw0, w1 += dw1) {
                 double w2 = 1.0 - w0 - w1;

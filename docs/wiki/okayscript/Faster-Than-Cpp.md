@@ -77,7 +77,12 @@ Each item was written from the sources named, in our own words and code (CLAUDE.
 three cheap instructions a side, at most three values chosen) becomes straight-line code: both sides are computed into
 new registers and a new IR operation, `select`, picks the results. x86-64 emits `CMOVcc`; when the compare is read
 only by the selects right after it, its flags are used directly (`cmp; cmovg`). AArch64 emits `CSEL` the same way.
-An `if` with a `return` on each side becomes one return of a select. Debug builds keep the branches. File:
+An `if` with a `return` on each side becomes one return of a select. `if (c) total += x` becomes "add x or 0", and
+`if (c) n++` adds the compare's 0 or 1 itself, so the value carried from one loop turn to the next waits for one add,
+not for an add and a select (g++ does the same). A condition that waits for a division or a remainder (other than by a
+power of two) stays a branch: a predicted branch lets the loop run ahead, a select waits (measured on query_bench's
+`x % 3` and `y % 7` filters, 10 to 17% slower as selects). On x86-64 a compare's 0 or 1 is now `mov r32, 0; setcc`
+instead of `setcc; movzx`, so it no longer waits for the register's old value. Debug builds keep the branches. File:
 `tools/okaycodegen/opt/select.cpp`, selection in `x64/select.cpp` and `arm64/select.cpp`. Written from Allen, Kennedy,
 Porterfield and Warren, "Conversion of Control Dependence to Data Dependence" (1983), and the Intel and Arm manuals
 (CMOVcc, CSEL). A filter over unpredictable data no longer pays a misprediction per element (query_bench: 9.9 million

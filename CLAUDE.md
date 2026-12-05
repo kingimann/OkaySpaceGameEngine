@@ -316,6 +316,19 @@ then this file gets updated. Keep this file short and true.
 
 ## Machine and agents
 
+19i. **Move the engine to OkayScript, one system at a time; keep one engine.** (Owner rule, 2026-12-05: "we are migrating
+    our existing engine to OkayScript, not developing a completely separate game engine. Use our existing C++ engine as
+    the source of truth. Preserve all existing functionality, architecture, editor features, project compatibility and
+    platform support. Migrate individual systems, integrate them into the existing engine, test them against their C++
+    equivalents and replace the original implementations once verified. If OkayScript lacks functionality, expand the
+    language and compiler rather than simplifying or omitting engine functionality. Temporary parallel implementations are
+    acceptable for testing, but the final result must be one unified engine.")
+    - Move whole systems in dependency order, behind C boundaries, replacing in place (as Inflate and Brotli did). The
+      plan and its batches are in `docs/status/okayscript_migration.md`.
+    - C++ callers keep their exact APIs. A system is switched over only when its tests match the C++ version.
+    - Rendering (`engine/src/Render/**`, OkayRenderer, rule 19h) stays C++ on bgfx and is moved last, if at all.
+    - Owner's priority since 2026-12-05: "I want okayscript and renderer to be done everything else can wait."
+
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only
     the targets you need, and delete build trees you made when you are done. Only delete things you created and
     can regenerate, and look before you delete.

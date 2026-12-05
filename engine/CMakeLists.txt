@@ -164,7 +164,6 @@ add_library(okay_engine
     src/Render/RHI/SoftwareDevice.cpp
     src/Render/RHI/GLDevice.cpp
     src/Render/RHI/D3D11Device.cpp
-    src/Render/RHI/D3D12Device.cpp
     src/Render/RHI/MslCheck.cpp
     src/Render/RHI/SurfaceShader.cpp
     src/Render/RHI/BloomPass.cpp
@@ -172,7 +171,6 @@ add_library(okay_engine
     src/Render/RHI/ParticlePass.cpp
     src/Render/RHI/PixelBlit.cpp
     src/Render/RHI/SpirvStage.cpp
-    src/Render/RHI/VulkanDevice.cpp
     # OkayRenderer: the one rendering system, on bgfx (docs/rendering/okay_renderer.md). Engine side, C++17, no bgfx
     # header; the bgfx backend is the okay_renderer_bgfx object library below.
     src/Render/OkayRenderer/OkayRenderer.cpp

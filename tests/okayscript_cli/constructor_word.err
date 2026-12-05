@@ -1,1 +1,0 @@
-constructor_word.okay:5:12: `constructor` is not in OkayScript script files yet: a constructor has the class's name (`public P(...) { ... }`)

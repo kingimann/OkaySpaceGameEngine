@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Rewrites OkayScript source to the C++-style type names (owner, 2026-12-04).
+"""Rewrites OkayScript source to the current syntax, in two steps (each leaves already rewritten source as it is).
+
+Step 1, the C++-style type names (owner, 2026-12-04):
 
     i8 -> signed char      i16 -> short           i32 -> int             i64 -> long
     u8 -> unsigned char    u16 -> unsigned short  u32 -> unsigned int    u64 -> unsigned long
@@ -18,7 +20,29 @@ What is rewritten, and where:
   * --messages (expected-output files such as .err): the same rule as comments, for compiler messages and code excerpts.
   * --markdown: the code of ```okayscript blocks and of `inline code` spans; prose outside them is left alone.
 
-  okayscript_migrate_types.py [--check] [--messages|--markdown] FILE_OR_DIR...   rewrite in place (--check: only list)
+Step 2, declarations (owner, 2026-12-05: "function Name(...) -> type", "constructor and destructor"):
+
+    long Add(long a, long b) { .. }        -> function Add(long a, long b) -> long { .. }
+    void Run() { .. }                      -> function Run() { .. }
+    ref T At(ref this, long i)             -> function At(ref this, long i) -> ref T
+    T Max<T: Ordered>(T a, T b) throws E   -> function Max<T: Ordered>(T a, T b) -> T throws E
+    void Init(ref this, long h) { .. }     -> constructor(long h) { .. }     (module files: in a struct or a class)
+    void Cleanup(ref this) { .. }          -> destructor() { .. }
+    public P(int h) { .. }                 -> public constructor(int h) { .. }   (script files: in class P)
+    int Hp() { .. } / void Update() { .. } -> function Hp() -> int { .. } / function Update() { .. }   (script files)
+    update(dt) { .. }                      -> function update(dt) { .. }   (script files: no word before the name)
+
+  Only declarations change: at the top of a file, in `when`, `namespace` and `extern "C"` blocks, and directly in
+  struct, class, interface and `extend` bodies; prefixes (public, unsafe, static, export "C" ...) stay in front.
+  A file is a module file when it starts with `module name`, else a script file; in --markdown, ```okayscript vm
+  blocks are script files and the other blocks module files. --cpp: the OkayScript scripts inside the string
+  literals of a C++ file, raw R"(...)" and "..." ones (test sources; review the result: a string may hold another
+  language, and a class's constructor in a literal of its own is not seen as one). A file that contains the words "okayscript-migrate: keep" (in --cpp: a line that does) is left as it is: the tests
+  of the refused old forms (in --markdown: the ```okayscript error=OS2100 and error=OS2101 blocks). --scene: the `script "okayscript" "..."` sources of .okayscene files.
+
+  okayscript_migrate_types.py [--check] [--types-only|--declarations-only] [--messages|--markdown|--cpp|--scene] FILE_OR_DIR...
+                                                         rewrite in place (--check: only list; --types-only: step 1;
+                                                         --declarations-only: step 2, for the tests of refused type names)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -120,35 +144,481 @@ def interp(src, q):
     return i, "".join(out)
 
 
+# ---- step 2 (2026-12-05): function, method, constructor and destructor declarations
+#
+#   long Add(long a, long b) { .. }           -> function Add(long a, long b) -> long { .. }
+#   void Run() { .. }                         -> function Run() { .. }
+#   ref T At(ref this, long i) { .. }         -> function At(ref this, long i) -> ref T { .. }
+#   T Max<T: Ordered>(T a, T b) throws E      -> function Max<T: Ordered>(T a, T b) -> T throws E
+#   void Init(ref this, long h) { .. }        -> constructor(long h) { .. }      (in a struct or a class)
+#   void Cleanup(ref this) { .. }             -> destructor() { .. }
+#   script files: `public P(int h) { .. }`    -> `public constructor(int h) { .. }` (a class's constructor)
+#
+# Only declarations are rewritten: at the top of a file, in `when` and `extern "C"` blocks, and directly inside struct,
+# class, interface and `extend` bodies. Function bodies, expressions, strings and comments are left alone.
+
+PUNCT3 = ("...", "<<=", ">>=", "??=")
+PUNCT2 = ("=>", "->", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "??", "?.", "::")
+NOT_A_TYPE = {"return", "new", "throw", "else", "case", "await", "yield", "delete", "goto", "in", "is", "as", "not",
+              "import", "module", "using", "namespace", "const", "var", "if", "while", "for", "foreach", "switch",
+              "match", "do", "try", "catch", "finally", "break", "continue", "function", "when", "spawn", "typeof",
+              "struct", "class", "enum", "interface", "extend", "event", "operator", "constructor", "destructor",
+              "repeat", "until", "print"}
+# Words a script file accepted where a result type goes that are not types: `func on_start() { }` -> no result.
+NOT_RESULT = {"func", "def", "fn"}
+# Words a script file's statement starts with (`foreach (x in xs) { .. }`), never a function's name.
+BARE_NOT = {"foreach", "switch", "lock", "using", "fixed", "checked", "unchecked", "repeat", "until", "print", "super",
+            "this", "base", "sizeof", "nameof", "default"}
+MODIFIERS = {"public", "private", "protected", "internal", "static", "unsafe", "override", "virtual", "abstract",
+             "sealed", "async", "extern", "readonly"}
+
+
+def tokens(src):
+    """Significant tokens of OkayScript source: (kind, text, start, end, line). kind: id, num, str, p (punctuation)."""
+    out, i, n, line = [], 0, len(src), 1
+
+    def skip_string(j, quote):  # j at the opening quote; returns the index after the closing one
+        j += 1
+        while j < n and src[j] != quote and src[j] != "\n":
+            j += 2 if src[j] == "\\" else 1
+        return min(j + 1, n)
+
+    while i < n:
+        c = src[i]
+        if c == "\n":
+            line += 1
+            i += 1
+        elif c.isspace():
+            i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            line += src.count("\n", i, j)
+            i = j
+        elif src.startswith('"""', i) or src.startswith('$"""', i):
+            k = i + (4 if c == "$" else 3)
+            j = src.find('"""', k)
+            j = n if j < 0 else j + 3
+            out.append(("str", src[i:j], i, j, line))
+            line += src.count("\n", i, j)
+            i = j
+        elif src.startswith('@"', i):
+            j = i + 2
+            while j < n:
+                if src[j] == '"':
+                    if j + 1 < n and src[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            out.append(("str", src[i:j], i, j, line))
+            line += src.count("\n", i, j)
+            i = j
+        elif src.startswith('$"', i):
+            j, depth = i + 2, 0
+            while j < n and src[j] != "\n":
+                ch = src[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if depth and ch == '"':
+                    j = skip_string(j, '"')
+                    continue
+                if ch == "{":
+                    depth += 1
+                elif ch == "}" and depth:
+                    depth -= 1
+                elif ch == '"' and not depth:
+                    j += 1
+                    break
+                j += 1
+            out.append(("str", src[i:j], i, j, line))
+            i = j
+        elif c == '"' or c == "'":
+            j = skip_string(i, c)
+            out.append(("str", src[i:j], i, j, line))
+            i = j
+        elif (c.isascii() and c.isalpha()) or c == "_":
+            m = IDENT.match(src, i)
+            out.append(("id", m.group(0), i, m.end(), line))
+            i = m.end()
+        elif c.isdigit():
+            j = i
+            while j < n and (src[j].isalnum() or src[j] in "._"):
+                j += 1
+            out.append(("num", src[i:j], i, j, line))
+            i = j
+        else:
+            for p in PUNCT3 + PUNCT2:
+                if src.startswith(p, i):
+                    out.append(("p", p, i, i + len(p), line))
+                    i += len(p)
+                    break
+            else:
+                out.append(("p", c, i, i + 1, line))
+                i += 1
+    out.append(("end", "", n, n, line + 1))
+    return out
+
+
+class _Decls:
+    """Finds the declarations of one file and the edits that rewrite them (start, end, new text)."""
+
+    def __init__(self, src, script, strict=False):
+        self.src, self.t, self.script, self.strict = src, tokens(src), script, strict
+        self.edits = []
+
+    def at(self, i):
+        return self.t[min(i, len(self.t) - 1)]
+
+    def is_(self, i, kind, text=None):
+        tk = self.at(i)
+        return tk[0] == kind and (text is None or tk[1] == text)
+
+    def match(self, i, open_, close):
+        """i at an opening bracket: the index of its closing one (or the end)."""
+        depth = 0
+        while self.t[i][0] != "end":
+            if self.is_(i, "p", open_):
+                depth += 1
+            elif self.is_(i, "p", close):
+                depth -= 1
+                if depth == 0:
+                    return i
+            i += 1
+        return i
+
+    def angle(self, i):
+        """i at '<' of a generic: the index after its '>' (>> closes two), or None when it is not one."""
+        depth, j = 0, i
+        while True:
+            k, x = self.t[j][0], self.t[j][1]
+            if k == "end" or self.t[j][4] != self.t[i][4]:
+                return None
+            if x == "<":
+                depth += 1
+            elif x == ">":
+                depth -= 1
+            elif x == ">>":
+                depth -= 2
+            elif not (k in ("id", "num") or x in (",", "[", "]", ".", "?", ":", "+", "(", ")", "=>")):
+                return None
+            j += 1
+            if depth <= 0:
+                return j if depth == 0 else None
+
+    def type_end(self, i):
+        """The index after a type that starts at i, or None."""
+        tk = self.at(i)
+        if tk[0] == "id" and tk[1] == "extern" and self.is_(i + 1, "str") and self.is_(i + 2, "p", "("):
+            i += 2
+            tk = self.at(i)
+        if tk[0] == "p" and tk[1] == "(":  # a function type `(T, U) => R`
+            j = self.match(i, "(", ")")
+            if not self.is_(j + 1, "p", "=>"):
+                return None
+            return self.type_end(j + 2)
+        if tk[0] != "id" or tk[1] in NOT_A_TYPE or tk[1] in MODIFIERS:
+            return None
+        j = i + 1
+        if (tk[1] in ("unsigned", "signed") and self.is_(j, "id") and self.at(j)[4] == tk[4] and
+                self.at(j)[1] in ("char", "short", "int", "long")):
+            j += 1
+        while self.is_(j, "p", ".") and self.is_(j + 1, "id"):
+            j += 2
+        if self.is_(j, "p", "<") and self.at(j)[4] == tk[4]:
+            k = self.angle(j)
+            if k is None:
+                return None
+            j = k
+        if self.is_(j, "p", "?") and self.at(j)[4] == tk[4]:
+            j += 1
+        while self.is_(j, "p", "[") and self.at(j)[4] == tk[4]:
+            j = self.match(j, "[", "]") + 1
+        return j
+
+    def text(self, a, b):
+        """The source of tokens [a, b)."""
+        return self.src[self.t[a][2]:self.t[b - 1][3]]
+
+    # A declaration at token i (a statement start in a declaration context). Returns the index to go on from.
+    def decl(self, i, ctx, cls):
+        j = i
+        while self.is_(j, "id") and (self.at(j)[1] in MODIFIERS or self.at(j)[1] == "export"):
+            if self.at(j)[1] in ("extern", "export") and self.is_(j + 1, "str"):
+                if self.is_(j + 2, "p", "("):
+                    break  # `extern "C" (T) => R`: a C function pointer type
+                j += 2
+            else:
+                j += 1
+        if self.at(j)[0] == "id" and self.at(j)[1] in ("function", "constructor", "destructor"):
+            return None
+        if self.at(j)[0] == "p" and self.at(j)[1] == "{":
+            return None
+        if self.script and cls and self.is_(j, "id", cls) and self.is_(j + 1, "p", "(") and self.at(j + 1)[4] == self.at(j)[4]:
+            # a script class's constructor, named like the class: `public P(int h) { .. }`
+            close = self.match(j + 1, "(", ")")
+            if self.at(close)[0] != "end" and self.is_(close + 1, "p", "{"):
+                self.edits.append((self.t[j][2], self.t[j][3], "constructor"))
+                return close + 1
+            return None
+        if (self.script and self.is_(j, "id") and self.at(j)[1] not in NOT_A_TYPE and self.at(j)[1] not in BARE_NOT
+                and self.is_(j + 1, "p", "(") and self.at(j + 1)[4] == self.at(j)[4]):
+            # a script file's function with no word before it: `update(dt) { .. }`
+            close = self.match(j + 1, "(", ")")
+            if self.at(close)[0] != "end" and self.is_(close + 1, "p", "{"):
+                self.edits.append((self.t[j][2], self.t[j][2], "function "))
+                return close + 1
+            return None
+        start = j
+        is_ref = self.is_(j, "id", "ref") and self.is_(j + 1, "id")
+        if is_ref:
+            j += 1
+        tstart = j
+        if self.is_(j, "id", "void"):
+            tend = j + 1
+        else:
+            tend = self.type_end(j)
+            if tend is None:
+                return None
+        name = tend
+        if not self.is_(name, "id") or self.at(name)[4] != self.at(tstart)[4] or self.at(name)[1] in NOT_A_TYPE:
+            return None
+        k = name + 1
+        if self.is_(k, "p", "<") and self.at(k)[4] == self.at(name)[4]:
+            k2 = self.angle(k)
+            if k2 is None:
+                return None
+            k = k2
+        if not self.is_(k, "p", "(") or self.at(k)[4] != self.at(name)[4]:
+            return None
+        close = self.match(k, "(", ")")
+        if self.at(close)[0] == "end":
+            return None
+        after = close + 1
+        # a script file's call statement such as `foo bar(1)` is not valid code; a declaration has a body, `;`, the end
+        # of its line, or `throws` next.
+        nxt = self.at(after)
+        if self.strict and not self.is_(after, "p", "{"):
+            return None  # a C++ string: only a declaration with its body is taken for one (not prose such as "any tag (e.g. x)")
+        if not (self.is_(after, "p", "{") or self.is_(after, "p", ";") or self.is_(after, "id", "throws") or
+                nxt[4] != self.at(close)[4] or nxt[0] == "end" or (self.script and self.is_(after, "p", "=>"))):
+            return None
+        tname = self.at(name)[1]
+        rtype = self.text(tstart, tend)
+        void = rtype == "void" or (self.script and rtype in NOT_RESULT)
+        if (not self.script and ctx == "body" and void and not is_ref and tname in ("Init", "Cleanup")
+                and self.is_(k + 1, "id", "ref") and self.is_(k + 2, "id", "this")):
+            # the constructor or the destructor: `ref this` goes (it is implied)
+            first = k + 3
+            if self.is_(first, "p", ","):
+                end_this = self.t[first + 1][2]
+            else:
+                end_this = self.t[first][2]
+            self.edits.append((self.t[start][2], self.t[name][3], "constructor" if tname == "Init" else "destructor"))
+            self.edits.append((self.t[k + 1][2], end_this, ""))
+            return after
+        self.edits.append((self.t[start][2], self.t[name][2], "function "))
+        if not void:
+            self.edits.append((self.t[close][3], self.t[close][3], " -> " + ("ref " if is_ref else "") + rtype))
+        return after
+
+    def run(self):
+        t = self.t
+        stack = [("top", None)]  # ("top"|"body"|"block", the class's name in a body)
+        i, prev_line, last, depth = 0, 0, None, 0
+        pending = None  # the context the next '{' opens
+        while t[i][0] != "end":
+            kind, x, s, e, line = t[i]
+            ctx, cls = stack[-1]
+            if kind == "p" and x == "{":
+                stack.append(pending if pending is not None and depth == 0 else ("block", None))
+                pending = None
+                i, last, prev_line = i + 1, "{", line
+                continue
+            if kind == "p" and x == "}":
+                if len(stack) > 1:
+                    stack.pop()
+                i, last, prev_line = i + 1, "}", line
+                continue
+            if ctx == "block":
+                i, last, prev_line = i + 1, x, line
+                continue
+            starts = depth == 0 and (last is None or last in ("{", "}", ";") or line > prev_line)
+            if kind == "p" and x in ("(", "["):
+                depth += 1
+            elif kind == "p" and x in (")", "]"):
+                depth = max(0, depth - 1)
+            if depth == 0 and kind == "id" and x in ("struct", "class", "interface", "extend") and self.is_(i + 1, "id"):
+                pending = ("body", self.at(i + 1)[1])
+                i, last, prev_line = i + 1, x, line
+                continue
+            if starts and kind == "id" and x in ("when", "namespace", "else"):
+                pending = (ctx, cls)
+                i, last, prev_line = i + 1, x, line
+                continue
+            if starts and kind == "id" and x in ("extern", "export") and self.is_(i + 1, "str") and self.is_(i + 2, "p", "{"):
+                pending = (ctx, cls)
+                i, last, prev_line = i + 2, "str", line
+                continue
+            j = self.decl(i, ctx, cls) if starts else None
+            if j is not None and kind == "p" and x == "(":
+                depth -= 1  # the `(` of a function type that starts a declaration: decl() read it
+            if j is None:
+                i, last, prev_line = i + 1, x, line
+                continue
+            i, last, prev_line = j, ")", t[j - 1][4]
+        return self.edits
+
+
+def declarations(src, script=None, strict=False):
+    """Rewrites the declarations of OkayScript source (module file, or script file when script is True; None: decide by
+    a `module` line). strict: only declarations with a body (C++ string literals, which are mostly not code)."""
+    if script is None:
+        script = not re.match(r"\s*(//[^\n]*\n\s*)*module\s+\w", src)
+    edits = _Decls(src, script, strict).run()
+    for s, e, new in sorted(edits, reverse=True):
+        src = src[:s] + new + src[e:]
+    return src
+
+
 FENCE = re.compile(r"^```okayscript\b.*$")
 
 
-def markdown(text):
-    lines, out, inside = text.split("\n"), [], False
+def markdown(text, steps=2):
+    lines, out, inside, script, keep = text.split("\n"), [], False, False, False
     block = []
+
+    def both(src, as_script):
+        src = code(src) if steps != 3 else src
+        return declarations(src, as_script) if steps > 1 else src
+
     for line in lines:
         if not inside and FENCE.match(line):
-            inside, block = True, []
+            inside, block, script = True, [], " vm" in line or line.rstrip().endswith("vm")
+            keep = "error=OS2100" in line or "error=OS2101" in line  # an example of a refused old form
             out.append(line)
         elif inside and line.startswith("```"):
-            out.append(code("\n".join(block)))
+            out.append("\n".join(block) if keep else both("\n".join(block), script))
             out.append(line)
             inside = False
         elif inside:
             block.append(line)
+        elif "OS2100" in line or "OS2101" in line:
+            out.append(line)  # prose about a refused old form quotes it
         else:
-            out.append(TICKED.sub(lambda m: "`" + code(m.group(1)) + "`", line))
+            out.append(TICKED.sub(lambda m: "`" + both(m.group(1), False) + "`", line))
     if inside:
-        out.append(code("\n".join(block)))
+        out.append(both("\n".join(block), script))
     return "\n".join(out)
 
 
-def convert(text, kind):
+def cpp(text, steps=2):
+    """The OkayScript scripts in the string literals of a C++ file: raw strings R"(...)" and ordinary "..." strings
+    (their escapes undone first and put back after). A literal is a script file unless it starts with `module`."""
+    def migrate(body):
+        body = code(body) if steps != 3 else body
+        return declarations(body, None, True) if steps > 1 else body
+
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(text[i:j])
+            i = j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(text[i:j])
+            i = j
+        elif c == "R" and text.startswith('R"', i) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            k = text.find("(", i + 2)
+            delim = text[i + 2:k]
+            close = ")" + delim + '"'
+            j = text.find(close, k + 1)
+            if k < 0 or j < 0 or len(delim) > 16:
+                out.append(c)
+                i += 1
+                continue
+            out.append('R"' + delim + "(" + migrate(text[k + 1:j]) + close)
+            i = j + len(close)
+        elif c == "'" and not (i > 0 and text[i - 1].isdigit()):  # a character literal (L'x' too; not 1'000)
+            j = i + 1
+            while j < n and text[j] != "'" and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"' and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            raw = text[i + 1:j]
+            line_start = text.rfind("\n", 0, i) + 1
+            line_end = text.find("\n", j)
+            if KEEP in text[line_start:n if line_end < 0 else line_end]:
+                out.append(text[i:j + 1])  # a test of a refused old form
+            elif "\\" in raw.replace("\\n", "").replace('\\"', "").replace("\\\\", "").replace("\\t", ""):
+                out.append(text[i:j + 1])  # other escapes (\x.., \u....): left alone
+            else:
+                src = raw.replace("\\\\", "\0").replace("\\n", "\n").replace('\\"', '"').replace("\\t", "\t")
+                new = migrate(src)
+                if new != src:
+                    raw = new.replace("\\", "\\\\").replace("\0", "\\\\").replace("\n", "\\n").replace('"', '\\"').replace("\t", "\\t")
+                out.append('"' + raw + '"')
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+SCENE_SCRIPT = re.compile(r'script "okayscript" "')
+
+
+def scene(text, steps=2):
+    """The OkayScript sources of a scene or prefab file: `script "okayscript" "..."` (\\" and \\\\ inside)."""
+    out, i = [], 0
+    for m in SCENE_SCRIPT.finditer(text):
+        if m.start() < i:
+            continue
+        j = m.end()
+        while j < len(text) and text[j] != '"':
+            j += 2 if text[j] == "\\" else 1
+        src = text[m.end():j].replace("\\\\", "\0").replace('\\"', '"')
+        new = code(src) if steps != 3 else src
+        new = declarations(new, True) if steps > 1 else new
+        if new != src:
+            new = new.replace("\\", "\\\\").replace("\0", "\\\\").replace('"', '\\"')
+        else:
+            new = text[m.end():j]
+        out.append(text[i:m.end()] + new)
+        i = j
+    out.append(text[i:])
+    return "".join(out)
+
+
+KEEP = "okayscript-migrate: keep"
+
+
+def convert(text, kind, steps=2):
+    if KEEP in text and kind != "cpp":
+        return text  # a test of a refused old form: kept as it is written
     if kind == "messages":
         return prose(text)
     if kind == "markdown":
-        return markdown(text)
-    return code(text)
+        return markdown(text, steps)
+    if kind == "cpp":
+        return cpp(text, steps)
+    if kind == "scene":
+        return scene(text, steps)
+    text = code(text) if steps != 3 else text
+    return declarations(text) if steps > 1 else text
 
 
 def self_test():
@@ -190,7 +660,8 @@ def self_test():
 
 
 def files(paths, kind):
-    exts = {"code": (".okay",), "messages": (".err", ".out"), "markdown": (".md",)}[kind]
+    exts = {"code": (".okay",), "messages": (".err", ".out"), "markdown": (".md",), "cpp": (".cpp", ".hpp"),
+            "scene": (".okayscene", ".okayprefab")}[kind]
     for p in paths:
         if os.path.isdir(p):
             for root, _, names in os.walk(p):
@@ -205,7 +676,9 @@ def main(argv):
     if "--self-test" in argv:
         return self_test()
     check = "--check" in argv
-    kind = "messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "code"
+    kind = ("messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "cpp" if "--cpp" in argv
+            else "scene" if "--scene" in argv else "code")
+    steps = 1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 2
     paths = [a for a in argv if not a.startswith("--")]
     if not paths:
         print(__doc__)
@@ -213,7 +686,7 @@ def main(argv):
     changed = 0
     for f in files(paths, kind):
         text = open(f, encoding="utf-8").read()
-        new = convert(text, kind)
+        new = convert(text, kind, steps)
         if new != text:
             changed += 1
             if check:

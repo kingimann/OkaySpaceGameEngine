@@ -8,6 +8,7 @@
 // entity). Only the five predefined entities and numeric references are decoded; any other &name; fails the file.
 // Namespace prefixes are dropped from element and attribute names ("p:UUID" -> "UUID"); xmlns attributes are
 // ignored. UTF-8 only: a UTF-16 byte order mark is refused, a UTF-8 one is skipped.
+#include "okay/Core/Utf8.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -61,17 +62,9 @@ struct Doc {
 
 inline bool IsWs(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
 
-// The UTF-8 bytes of code point cp, unchecked (the caller has checked the range).
-inline void PutUtf8(std::string& dst, long cp) {
-    if (cp < 0x80) dst += (char)cp;
-    else if (cp < 0x800) { dst += (char)(0xC0 | (cp >> 6)); dst += (char)(0x80 | (cp & 63)); }
-    else if (cp < 0x10000) { dst += (char)(0xE0 | (cp >> 12)); dst += (char)(0x80 | ((cp >> 6) & 63)); dst += (char)(0x80 | (cp & 63)); }
-    else { dst += (char)(0xF0 | (cp >> 18)); dst += (char)(0x80 | ((cp >> 12) & 63)); dst += (char)(0x80 | ((cp >> 6) & 63)); dst += (char)(0x80 | (cp & 63)); }
-}
-
 inline bool AppendUtf8(std::string& dst, long cp) {
     if (cp <= 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-    PutUtf8(dst, cp);
+    okay::utf8::AppendUnchecked(dst, (std::uint32_t)cp);
     return true;
 }
 

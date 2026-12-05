@@ -135,7 +135,7 @@ void AppendDecoded(std::string& dst, const std::string& s, std::size_t a, std::s
         if (const char c = detail::xml::NamedEntity(ent)) dst += c;
         else if (!ent.empty() && ent[0] == '#') {   // a bad or out-of-range number becomes '?' (surrogates are encoded as they are)
             if (!detail::xml::CharRefValue(ent, cp) || cp <= 0 || cp > 0x10FFFF) dst += '?';
-            else detail::xml::PutUtf8(dst, cp);
+            else utf8::AppendUnchecked(dst, (std::uint32_t)cp);
         } else { dst += '&'; continue; }
         i = e;
     }

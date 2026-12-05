@@ -5,6 +5,7 @@
 // texture table, and the bones as a skeleton. Morphs are walked and checked, not imported (the engine has no morph type).
 // Every count and index comes from the file and is checked before use; nothing is allocated from a count that the file
 // is too short to hold. Bounds-checked, capped, no recursion. See okay/Render/ModelData.hpp and docs/content/model_readers.md.
+#include "okay/Core/Utf8.hpp"
 #include "BinReader.hpp"
 #include "SceneRefPath.hpp"
 #include "TextReaderUtil.hpp"
@@ -54,10 +55,7 @@ std::int64_t Idx(Br& b, int sz, bool isSigned) {
 }
 
 void AppendUtf8(std::string& s, unsigned cp) {
-    if (cp < 0x80) s.push_back((char)cp);
-    else if (cp < 0x800) { s.push_back((char)(0xC0 | (cp >> 6))); s.push_back((char)(0x80 | (cp & 0x3F))); }
-    else if (cp < 0x10000) { s.push_back((char)(0xE0 | (cp >> 12))); s.push_back((char)(0x80 | ((cp >> 6) & 0x3F))); s.push_back((char)(0x80 | (cp & 0x3F))); }
-    else { s.push_back((char)(0xF0 | (cp >> 18))); s.push_back((char)(0x80 | ((cp >> 12) & 0x3F))); s.push_back((char)(0x80 | ((cp >> 6) & 0x3F))); s.push_back((char)(0x80 | (cp & 0x3F))); }
+    okay::utf8::AppendUnchecked(s, cp);
 }
 
 // One PMX text: an int32 byte length, then that many bytes of UTF-16LE or UTF-8. A lone UTF-16 surrogate becomes U+FFFD.

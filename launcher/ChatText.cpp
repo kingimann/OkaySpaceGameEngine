@@ -44,10 +44,7 @@ static unsigned Utf8Decode(const std::string& s, std::size_t i, int& len) {   //
 }
 std::string Utf8Encode(unsigned cp) {
     std::string o;
-    if (cp < 0x80) o += (char)cp;
-    else if (cp < 0x800) { o += (char)(0xC0 | (cp >> 6)); o += (char)(0x80 | (cp & 0x3F)); }
-    else if (cp < 0x10000) { o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
-    else { o += (char)(0xF0 | (cp >> 18)); o += (char)(0x80 | ((cp >> 12) & 0x3F)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
+    okay::utf8::AppendUnchecked(o, cp);
     return o;
 }
 std::string NormalizeEmoji(const std::string& in) {
@@ -377,10 +374,7 @@ static std::string HtmlDecode(const std::string& in) {
         else if (e == "quot") cp = '"'; else if (e == "apos") cp = '\''; else if (e == "nbsp") cp = ' ';
         else if (e.size() > 1 && e[0] == '#') cp = (e[1] == 'x' || e[1] == 'X') ? std::strtoul(e.c_str() + 2, nullptr, 16) : std::strtoul(e.c_str() + 1, nullptr, 10);
         if (!cp || cp > 0x10FFFF) { out += '&'; continue; }
-        if (cp < 0x80) out += (char)cp;
-        else if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 0x3F)); }
-        else if (cp < 0x10000) { out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
-        else { out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 0x3F)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+        okay::utf8::AppendUnchecked(out, (std::uint32_t)cp);   // 1..U+10FFFF here
         i = semi;
     }
     std::string t; bool sp = false;   // collapse runs of spaces, trim

@@ -32,6 +32,7 @@
 #include <string>
 #include <vector>
 
+#include "okay/Core/Utf8.hpp"
 #include "okay/Platform/Account/AccountService.hpp"   // the bundled SHA-256
 
 namespace okayofficial {
@@ -205,13 +206,7 @@ private:
         if (s_.compare(i_, n, w) != 0) return false;
         i_ += n; return true;
     }
-    static void Utf8(std::string& o, unsigned cp) {
-        if (cp < 0x80) o += (char)cp;
-        else if (cp < 0x800) { o += (char)(0xC0 | (cp >> 6)); o += (char)(0x80 | (cp & 0x3F)); }
-        else if (cp < 0x10000) { o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
-        else { o += (char)(0xF0 | (cp >> 18)); o += (char)(0x80 | ((cp >> 12) & 0x3F));
-               o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
-    }
+    static void Utf8(std::string& o, unsigned cp) { okay::utf8::AppendUnchecked(o, cp); }
     bool Hex4(unsigned& v) {
         if (i_ + 4 > s_.size()) return false;
         v = 0;

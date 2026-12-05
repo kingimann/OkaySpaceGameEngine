@@ -32,6 +32,7 @@
 #    include <bcrypt.h>
 #  endif
 #endif
+#include "okay/Core/Utf8.hpp"
 #include "okay/Core/StringUtil.hpp" // okay::str::HexDigitValue (detail::FromHex)
 #include "okay/Core/Json.hpp"       // okay::json::Escape (detail::JsonEscape)
 #include "okay/Crypto/Sha256.hpp"   // the engine's one SHA-256 / HMAC / PBKDF2
@@ -233,11 +234,7 @@ inline std::size_t JsonReadString(const std::string& json, std::size_t q, std::s
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                     i += 6;
                 }
-                if (cp < 0x80) out += (char)cp;
-                else if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 0x3F)); }
-                else if (cp < 0x10000) { out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
-                else { out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 0x3F));
-                       out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+                okay::utf8::AppendUnchecked(out, cp);   // a lone surrogate is written as it always was
                 break;
             }
             default: out += c; break;   // \" \\ \/

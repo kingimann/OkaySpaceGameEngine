@@ -71,8 +71,16 @@ inline std::size_t Offset(const std::string& s, std::size_t n) {
 /// Append `cp` encoded as UTF-8. Values that are not a Unicode scalar (above U+10FFFF
 /// or a surrogate, U+D800..DFFF) are written as U+FFFD: encoding a surrogate as its
 /// three bytes made text that no decoder, this one included, reads back as one character.
+inline void AppendUnchecked(std::string& out, std::uint32_t cp);
 inline void Append(std::string& out, std::uint32_t cp) {
     if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = kReplacement;
+    AppendUnchecked(out, cp);
+}
+
+/// Append `cp` in UTF-8's bit layout with no check: a surrogate is written as its three bytes, a value above
+/// U+10FFFF as four bytes of its low bits. For readers that have checked the range themselves, or that must keep
+/// writing what they always wrote (the JSON reader's lone \uD800, the XML readers' checked references).
+inline void AppendUnchecked(std::string& out, std::uint32_t cp) {
     if (cp < 0x80) { out += (char)cp; return; }
     if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 0x3F)); return; }
     if (cp < 0x10000) {

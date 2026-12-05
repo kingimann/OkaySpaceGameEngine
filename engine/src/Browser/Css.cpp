@@ -1,6 +1,7 @@
 // Browser (page engine): style sheets. Written from CSS Syntax Level 3, Selectors Level 4, CSS 2.1, CSS Values 4, CSS Custom
 // Properties 1, Media Queries 4, CSS Color 4, CSS Fonts 4, CSS Flexible Box Layout 1, CSS Grid Layout 1, CSS Box Alignment 3
 // and CSS Backgrounds 3 (see Css.hpp for what is read).
+#include "okay/Core/Utf8.hpp"
 #include "okay/Browser/Css.hpp"
 #include "okay/Core/CssColor.hpp"
 
@@ -133,10 +134,7 @@ std::string Unquote(std::string s) {
                 if (nd > 0) {
                     if (j + 1 < s.size() && IsWs(s[j])) ++j;
                     if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
-                    if (cp < 0x80) out += (char)cp;
-                    else if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 63)); }
-                    else if (cp < 0x10000) { out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 63)); out += (char)(0x80 | (cp & 63)); }
-                    else { out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 63)); out += (char)(0x80 | ((cp >> 6) & 63)); out += (char)(0x80 | (cp & 63)); }
+                    okay::utf8::AppendUnchecked(out, (std::uint32_t)cp);
                     i = j - 1;
                     continue;
                 }

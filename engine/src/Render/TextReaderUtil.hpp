@@ -3,6 +3,7 @@
 // a text encoding fix (UTF-8 byte order mark dropped, UTF-16 with a byte order mark converted), a line splitter that takes
 // \n, \r\n and \r, a whitespace tokenizer and strict, locale independent number parsing (NumParse.hpp). Internal: not
 // installed. Nothing here reads past the buffer it is given.
+#include "okay/Core/Utf8.hpp"
 #include "FileOpen.hpp"
 #include "NumParse.hpp"
 #include "WeldMap.hpp"
@@ -57,10 +58,7 @@ inline bool ReadFileCapped(const std::string& path, std::size_t cap, std::string
 
 // One code point (below 0x110000) as UTF-8.
 inline void AppendUtf8(std::string& out, unsigned cp) {
-    if (cp < 0x80) out.push_back((char)cp);
-    else if (cp < 0x800) { out.push_back((char)(0xC0 | (cp >> 6))); out.push_back((char)(0x80 | (cp & 0x3F))); }
-    else if (cp < 0x10000) { out.push_back((char)(0xE0 | (cp >> 12))); out.push_back((char)(0x80 | ((cp >> 6) & 0x3F))); out.push_back((char)(0x80 | (cp & 0x3F))); }
-    else { out.push_back((char)(0xF0 | (cp >> 18))); out.push_back((char)(0x80 | ((cp >> 12) & 0x3F))); out.push_back((char)(0x80 | ((cp >> 6) & 0x3F))); out.push_back((char)(0x80 | (cp & 0x3F))); }
+    okay::utf8::AppendUnchecked(out, cp);
 }
 
 // `n` bytes of UTF-16 little endian (no byte order mark) as UTF-8, for names stored in binary files: a surrogate pair is

@@ -11,7 +11,7 @@ static std::uint64_t Fnv(std::string_view s) {
     for (unsigned char c : s) h = (h ^ c) * 1099511628211ULL;
     return h;
 }
-static std::string_view Trim(std::string_view s) {
+static std::string_view Trim(std::string_view s) {  // dup-allow: the benchmark twin cannot include engine headers (okayscript/ is standalone)
     std::size_t a = 0, b = s.size();
     auto space = [](unsigned char c) { return c == 32 || (c >= 9 && c <= 13); };
     while (a < b && space(static_cast<unsigned char>(s[a]))) ++a;

@@ -1949,6 +1949,74 @@ public:
         return out;
     }
 
+private:
+    /// Shared by ExtrudeFaces and InsetFaces: how many of the listed triangles use each undirected edge (min, max);
+    /// an edge used once is on the region's boundary. Out-of-range face indices are skipped.
+    std::map<std::pair<int, int>, int> SelectedEdgeUses(const std::vector<int>& faces) const {
+        std::map<std::pair<int, int>, int> edgeCount;
+        auto ekey = [](int a, int b) { return std::make_pair(std::min(a, b), std::max(a, b)); };
+        for (int f : faces) {
+            int i = f * 3;
+            if (i < 0 || i + 2 >= (int)triangles.size()) continue;
+            int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            ++edgeCount[ekey(a, b)];
+            ++edgeCount[ekey(b, c)];
+            ++edgeCount[ekey(c, a)];
+        }
+        return edgeCount;
+    }
+
+    /// Shared by ExtrudeFaces and InsetFaces: re-point the listed triangles to their duplicated vertices (newIndex: old ->
+    /// new) and bridge each boundary edge (edgeCount from SelectedEdgeUses), oriented as it appears in its triangle so
+    /// the side-wall winding stays outward-consistent.
+    void RepointAndBridge(const std::vector<int>& faces, std::map<std::pair<int, int>, int>& edgeCount, std::map<int, int>& newIndex) {
+        for (int f : faces) {
+            int i = f * 3;
+            if (i < 0 || i + 2 >= (int)triangles.size()) continue;
+            int v0 = triangles[i], v1 = triangles[i + 1], v2 = triangles[i + 2];
+            int e[3][2] = {{v0, v1}, {v1, v2}, {v2, v0}};
+            for (auto& pr : e) {
+                if (edgeCount[{std::min(pr[0], pr[1]), std::max(pr[0], pr[1])}] == 1) {   // boundary edge a->b
+                    int a = pr[0], b = pr[1];
+                    int na = newIndex[a], nb = newIndex[b];
+                    triangles.insert(triangles.end(), {a, b, nb}); // side wall (two tris)
+                    triangles.insert(triangles.end(), {a, nb, na});
+                }
+            }
+            triangles[i] = newIndex[v0]; triangles[i + 1] = newIndex[v1]; triangles[i + 2] = newIndex[v2];
+        }
+    }
+
+    /// Shared by ExtrudeFacesIndividual and InsetFacesIndividual: every listed face gets three new corners
+    /// (corners(f, a, b, c) gives their positions), a cap on them and three two-triangle walls back to the old
+    /// corners; the face colour carries to all seven triangles.
+    template <class Corners>
+    void CapEachFace(const std::vector<int>& faces, Corners corners) {
+        std::set<int> sel(faces.begin(), faces.end());
+        const bool hadColors = HasFaceColors();
+        std::vector<int> out; out.reserve(triangles.size() * 3);
+        std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 3);
+        for (int f = 0, n = TriangleCount(); f < n; ++f) {
+            int i = f * 3, a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            Color fc = (hadColors && f < (int)triColors.size()) ? triColors[f] : Color{1,1,1,1};
+            if (!sel.count(f)) { out.insert(out.end(), {a, b, c}); if (hadColors) outC.push_back(fc); continue; }
+            const std::array<Vec3, 3> p = corners(f, a, b, c);
+            int a2 = (int)vertices.size(); vertices.push_back(p[0]);
+            int b2 = (int)vertices.size(); vertices.push_back(p[1]);
+            int c2 = (int)vertices.size(); vertices.push_back(p[2]);
+            out.insert(out.end(), {a2, b2, c2});                     // cap / inner face
+            out.insert(out.end(), {a, b, b2,  a, b2, a2});           // side walls / border ring (outward)
+            out.insert(out.end(), {b, c, c2,  b, c2, b2});
+            out.insert(out.end(), {c, a, a2,  c, a2, c2});
+            if (hadColors) for (int k = 0; k < 7; ++k) outC.push_back(fc);
+        }
+        triangles = std::move(out);
+        if (hadColors) triColors = std::move(outC);
+        name = "";
+        RefreshNormals();
+    }
+
+public:
     /// Region-extrude the selected set of triangles along their averaged normal:
     /// the selected faces are detached and pushed out by `dist`, and the boundary
     /// of the region is bridged with side walls so the cap stays connected. The
@@ -1968,16 +2036,7 @@ public:
         float nm = N.Magnitude();
         N = nm > 1e-8f ? N * (1.0f / nm) : Vec3{0, 0, 0};
         // Boundary edges: undirected edges used by exactly ONE selected triangle.
-        std::map<std::pair<int, int>, int> edgeCount;
-        auto ekey = [](int a, int b) { return std::make_pair(std::min(a, b), std::max(a, b)); };
-        for (int f : faces) {
-            int i = f * 3;
-            if (i < 0 || i + 2 >= (int)triangles.size()) continue;
-            int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
-            auto k1 = ekey(a, b); ++edgeCount[{k1.first, k1.second}];
-            auto k2 = ekey(b, c); ++edgeCount[{k2.first, k2.second}];
-            auto k3 = ekey(c, a); ++edgeCount[{k3.first, k3.second}];
-        }
+        std::map<std::pair<int, int>, int> edgeCount = SelectedEdgeUses(faces);
         // Duplicate every vertex used by the selected region, pushed out by N*dist.
         std::map<int, int> newIndex;
         for (int f : faces) {
@@ -1994,22 +2053,7 @@ public:
         // Re-point the selected triangles to the duplicated (moved-out) vertices,
         // and bridge each boundary edge — oriented as it appears in its triangle so
         // the side-wall winding stays outward-consistent.
-        for (int f : faces) {
-            int i = f * 3;
-            if (i < 0 || i + 2 >= (int)triangles.size()) continue;
-            int v0 = triangles[i], v1 = triangles[i + 1], v2 = triangles[i + 2];
-            int e[3][2] = {{v0, v1}, {v1, v2}, {v2, v0}};
-            for (auto& pr : e) {
-                auto k = ekey(pr[0], pr[1]);
-                if (edgeCount[{k.first, k.second}] == 1) {       // boundary edge a->b
-                    int a = pr[0], b = pr[1];
-                    int na = newIndex[a], nb = newIndex[b];
-                    triangles.insert(triangles.end(), {a, b, nb}); // side wall (two tris)
-                    triangles.insert(triangles.end(), {a, nb, na});
-                }
-            }
-            triangles[i] = newIndex[v0]; triangles[i + 1] = newIndex[v1]; triangles[i + 2] = newIndex[v2];
-        }
+        RepointAndBridge(faces, edgeCount, newIndex);
         name = "";
         RefreshNormals();     // keep the mesh's shading mode (flat stays flat → hard extrude edges)
     }
@@ -2023,16 +2067,7 @@ public:
         if (faces.empty() || !std::isfinite(amount)) return;
         float t = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
         // Boundary edges (used by exactly one selected triangle).
-        std::map<std::pair<int, int>, int> edgeCount;
-        auto ekey = [](int a, int b) { return std::make_pair(std::min(a, b), std::max(a, b)); };
-        for (int f : faces) {
-            int i = f * 3;
-            if (i < 0 || i + 2 >= (int)triangles.size()) continue;
-            int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
-            auto k1 = ekey(a, b); ++edgeCount[{k1.first, k1.second}];
-            auto k2 = ekey(b, c); ++edgeCount[{k2.first, k2.second}];
-            auto k3 = ekey(c, a); ++edgeCount[{k3.first, k3.second}];
-        }
+        std::map<std::pair<int, int>, int> edgeCount = SelectedEdgeUses(faces);
         // Centroid of all vertices used by the selected faces.
         std::map<int, int> newIndex;
         Vec3 C{0, 0, 0}; int count = 0;
@@ -2052,22 +2087,7 @@ public:
             vertices.push_back(vertices[v] + (C - vertices[v]) * t);
         }
         // Re-point selected faces to the inner ring and bridge boundary edges.
-        for (int f : faces) {
-            int i = f * 3;
-            if (i < 0 || i + 2 >= (int)triangles.size()) continue;
-            int v0 = triangles[i], v1 = triangles[i + 1], v2 = triangles[i + 2];
-            int e[3][2] = {{v0, v1}, {v1, v2}, {v2, v0}};
-            for (auto& pr : e) {
-                auto k = ekey(pr[0], pr[1]);
-                if (edgeCount[{k.first, k.second}] == 1) {
-                    int a = pr[0], b = pr[1];
-                    int na = newIndex[a], nb = newIndex[b];
-                    triangles.insert(triangles.end(), {a, b, nb});
-                    triangles.insert(triangles.end(), {a, nb, na});
-                }
-            }
-            triangles[i] = newIndex[v0]; triangles[i + 1] = newIndex[v1]; triangles[i + 2] = newIndex[v2];
-        }
+        RepointAndBridge(faces, edgeCount, newIndex);
         name = "";
         RefreshNormals();     // keep the mesh's shading mode (flat stays flat → hard extrude edges)
     }
@@ -2145,28 +2165,10 @@ public:
     void ExtrudeFacesIndividual(const std::vector<int>& faces, float dist) {
         AttrGuard attrGuard_(*this);
         if (faces.empty() || !std::isfinite(dist) || std::fabs(dist) < 1e-8f) return;
-        std::set<int> sel(faces.begin(), faces.end());
-        const bool hadColors = HasFaceColors();
-        std::vector<int> out; out.reserve(triangles.size() * 3);
-        std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 3);
-        for (int f = 0, n = TriangleCount(); f < n; ++f) {
-            int i = f * 3, a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
-            Color fc = (hadColors && f < (int)triColors.size()) ? triColors[f] : Color{1,1,1,1};
-            if (!sel.count(f)) { out.insert(out.end(), {a, b, c}); if (hadColors) outC.push_back(fc); continue; }
-            Vec3 nrm = FaceNormal(f) * dist;
-            int a2 = (int)vertices.size(); vertices.push_back(vertices[a] + nrm);
-            int b2 = (int)vertices.size(); vertices.push_back(vertices[b] + nrm);
-            int c2 = (int)vertices.size(); vertices.push_back(vertices[c] + nrm);
-            out.insert(out.end(), {a2, b2, c2});                     // cap
-            out.insert(out.end(), {a, b, b2,  a, b2, a2});           // side walls (outward)
-            out.insert(out.end(), {b, c, c2,  b, c2, b2});
-            out.insert(out.end(), {c, a, a2,  c, a2, c2});
-            if (hadColors) for (int k = 0; k < 7; ++k) outC.push_back(fc);
-        }
-        triangles = std::move(out);
-        if (hadColors) triColors = std::move(outC);
-        name = "";
-        RefreshNormals();
+        CapEachFace(faces, [&](int f, int a, int b, int c) {
+            const Vec3 nrm = FaceNormal(f) * dist;
+            return std::array<Vec3, 3>{vertices[a] + nrm, vertices[b] + nrm, vertices[c] + nrm};
+        });
     }
 
     /// Inset each selected face independently (a smaller face inside + a border
@@ -2176,28 +2178,10 @@ public:
         AttrGuard attrGuard_(*this);
         if (faces.empty() || !std::isfinite(amount)) return;
         float t = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
-        std::set<int> sel(faces.begin(), faces.end());
-        const bool hadColors = HasFaceColors();
-        std::vector<int> out; out.reserve(triangles.size() * 3);
-        std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 3);
-        for (int f = 0, n = TriangleCount(); f < n; ++f) {
-            int i = f * 3, a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
-            Color fc = (hadColors && f < (int)triColors.size()) ? triColors[f] : Color{1,1,1,1};
-            if (!sel.count(f)) { out.insert(out.end(), {a, b, c}); if (hadColors) outC.push_back(fc); continue; }
-            Vec3 ctr = (vertices[a] + vertices[b] + vertices[c]) * (1.0f / 3.0f);
-            int a2 = (int)vertices.size(); vertices.push_back(vertices[a] + (ctr - vertices[a]) * t);
-            int b2 = (int)vertices.size(); vertices.push_back(vertices[b] + (ctr - vertices[b]) * t);
-            int c2 = (int)vertices.size(); vertices.push_back(vertices[c] + (ctr - vertices[c]) * t);
-            out.insert(out.end(), {a2, b2, c2});                     // inner face
-            out.insert(out.end(), {a, b, b2,  a, b2, a2});           // border ring
-            out.insert(out.end(), {b, c, c2,  b, c2, b2});
-            out.insert(out.end(), {c, a, a2,  c, a2, c2});
-            if (hadColors) for (int k = 0; k < 7; ++k) outC.push_back(fc);
-        }
-        triangles = std::move(out);
-        if (hadColors) triColors = std::move(outC);
-        name = "";
-        RefreshNormals();
+        CapEachFace(faces, [&](int, int a, int b, int c) {
+            const Vec3 ctr = (vertices[a] + vertices[b] + vertices[c]) * (1.0f / 3.0f);
+            return std::array<Vec3, 3>{vertices[a] + (ctr - vertices[a]) * t, vertices[b] + (ctr - vertices[b]) * t, vertices[c] + (ctr - vertices[c]) * t};
+        });
     }
 
     /// Delete the listed triangles (erasing their 3 indices each). Sorted

@@ -5072,7 +5072,12 @@ defaults of the plan were taken (questions 1, 5, 13, 14). Error codes OS2103 to 
   for an aggregate); what a branch makes only for itself is cleaned up where the branch ends, so a `string_view` or slice
   result that would look into such a value is refused (OS2108). A `match` value whose arms are literals (or a plain enum's
   cases) with at most a last `_` and no guard is dispatched as `switch` is (section 45: a jump table or a search), through
-  the helper `Dispatch` that `switch` now shares.
+  the helper `Dispatch` that `switch` now shares. A returned `if` value meets its branches at a block that only returns
+  the result; OkayCodegen's `cfg.cpp` copies such a return into each jump to it (and `mov v, X` then `ret v` becomes
+  `ret X`), so `return if (c) a else b` is the same IR as a `return` on each side and the inliner sizes it the same.
+  Before that it was two instructions bigger, okay.math's `Ceil` was no longer inlined (raster_bench +0.93%), and the
+  44 rewrites of round E1 were each one to twelve instructions bigger; `tests/same_code/` checks the two forms on every
+  target.
 - **Optional sugar (X13).** A `T` where a `T?` is wanted becomes `Has(it)` (`return v`, `T? x = v`, arguments, fields;
   it moves in as `Optional<T>.Has(v)` would); `None` alone where a `T?` is wanted (else OS2053); `a ?? b` (the value inside
   `a`, which moves out, or `b`, worked out only for None; `b` may be a `T?` or `throw`); `a?.Field`, `a?.Method(..)`

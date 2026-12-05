@@ -231,10 +231,7 @@ public function Ceil<T: Floating>(T x) -> T {
         return Ceil(x as double) as float
     } else {
         double t = Trunc(x)
-        if (x > t) {  // a statement, not an `if` value: the inliner takes this form into callers (raster_bench)
-            return t + 1.0
-        }
-        return t
+        return if (x > t) t + 1.0 else t
     }
 }
 

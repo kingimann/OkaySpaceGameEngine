@@ -24,6 +24,9 @@
 #                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
 # zero_cost/NAME.okay and zero_cost/explicit/NAME.okay: a program file and the same program with module + main, which
 #                  must compile to the same IR and (linux-x64) the same machine code (design note 65).
+# same_code/NAME.okay and same_code/NAME.ref.okay: one program written two ways (an `if` value and a return on each
+#                  side), which must compile to the same `--release --ir` on every target once registers and block labels
+#                  are numbered in order of first use (an `if` value takes a result register of its own).
 # NAME.targets, if there, lists the targets a run/ or panic/ program is for (one per line); on any other target it is
 # skipped (the stack overflow panic, which only linux-x64 has).
 # A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
@@ -217,12 +220,54 @@ for top in zero_cost/*.okay; do
     zc_pass=$((zc_pass + 1))
   fi
 done
+# Two ways of writing one program (same_code/NAME.okay and NAME.ref.okay): the same IR after optimisation, so the
+# optimizer and the inliner treat both the same. Registers (vN) and labels (@N, inlN.@N, inlN.after) are renumbered per
+# function in order of first appearance, and the source positions dropped.
+normalized_ir() {
+  local ir
+  if ! ir="$("$OK" build "$1" --release --target "$TARGET" --ir -o /dev/null 2>&1)"; then
+    echo "not built: $ir"
+    return
+  fi
+  printf '%s\n' "$ir" | awk '
+    function renum(line, re, map, prefix,    out, tok) {
+      out = ""
+      while (match(line, re)) {
+        tok = substr(line, RSTART, RLENGTH)
+        if (!(tok in map)) map[tok] = prefix (n[prefix]++)
+        out = out substr(line, 1, RSTART - 1) map[tok]
+        line = substr(line, RSTART + RLENGTH)
+      }
+      return out line
+    }
+    {
+      sub(/  @[^ ]*:[0-9]+:[0-9]+$/, "")
+      if ($0 ~ /^func /) { delete regs; delete labs; n["r"] = 0; n["L"] = 0; print; next }
+      line = renum($0, "(inl[0-9]+[.])*@[0-9]+\047*|(inl[0-9]+[.])+after\047*", labs, "L")
+      print renum(line, "v[0-9]+", regs, "r")
+    }'
+}
+sc_pass=0
+sc_fail=0
+for one in same_code/*.okay; do
+  [[ "$one" == *.ref.okay ]] && continue
+  name="$(basename "$one" .okay)"
+  a="$(normalized_ir "$one")"
+  b="$(normalized_ir "same_code/$name.ref.okay")"
+  if [[ -z "$a" || "$a" != "$b" || "$a" == "not built: "* ]]; then
+    echo "FAIL same_code/$name: --ir differs: $(diff <(echo "$a") <(echo "$b") | head -n 6 | tr '\n' '|')"
+    sc_fail=$((sc_fail + 1)); failed+=("same_code/$name")
+  else
+    sc_pass=$((sc_pass + 1))
+  fi
+done
 echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
 echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
+echo "same code, an if value against a return on each side ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
-if (( run_fail + panic_fail + fail + zc_fail > 0 )); then
+if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
   exit 1
 fi
 exit 0

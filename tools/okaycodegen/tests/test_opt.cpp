@@ -802,6 +802,38 @@ void inlineTests() {
         optimizeModule(m);
         check("big callee kept as a call", countOp(*find(m, "main"), Op::Call) == 1, text(m));
     }
+    {  // a value made on two paths and returned at a join (OkayScript's `return if (c) a else b`) is a return on each
+       // path, the same code as the function written that way, so the inliner sizes both the same (opt/cfg.cpp)
+        auto joined = [](const std::string& name) {
+            Inst fret = ret(v(2));
+            fret.fp = true;  // a float result: the copies move its bits, the return reads them
+            return func(name, 1, {block("entry", {op(Op::Cgt, 1, v(0), n(10)), br(v(1), "hi", "lo")}),
+                                  block("hi", {op(Op::Add, 3, v(0), n(1)), op(Op::Mov, 2, v(3)), jmp("end")}),
+                                  block("lo", {op(Op::Mov, 2, n(0x7FF0000000000000LL)), jmp("end")}),
+                                  block("end", {fret})});
+        };
+        auto split = [](const std::string& name) {
+            Inst r1 = ret(v(3)), r2 = ret(n(0x7FF0000000000000LL));
+            r1.fp = r2.fp = true;
+            return func(name, 1, {block("entry", {op(Op::Cgt, 1, v(0), n(10)), br(v(1), "hi", "lo")}),
+                                  block("hi", {op(Op::Add, 3, v(0), n(1)), r1}), block("lo", {r2})});
+        };
+        Module m;
+        m.funcs.push_back(joined("joined"));
+        m.funcs.push_back(split("split"));
+        Module before = m;
+        optimizeModule(m);
+        const Function& a = *find(m, "joined");
+        const Function& b = *find(m, "split");
+        check("returned join: no jump or copy left", countOp(a, Op::Jmp) == 0 && countOp(a, Op::Mov) == 0 &&
+                                                     countOp(a, Op::Ret) == 2, text(m));
+        check("returned join: as small as a return on each side", countInsts(a) == countInsts(b), text(m));
+        bool same = true;
+        for (long long x : {0LL, 10LL, 11LL, -5LL, 99LL})
+            same = same && runFunction(before, "joined", {x}) == runFunction(m, "joined", {x}) &&
+                   runFunction(m, "joined", {x}) == runFunction(m, "split", {x});
+        check("returned join: same results", same, text(m));
+    }
     {  // a narrow return value keeps its narrowing through the inlined copy
         Module m;
         m.funcs.push_back(func("narrow", 1, {block("entry", {withExtra(ret(v(0)), 1, false)})}));

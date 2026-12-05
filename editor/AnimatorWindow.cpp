@@ -11,6 +11,7 @@
 #include "AnimatorWindow.hpp"
 #include "AnimatorPreview.hpp"          // live preview of a state / transition on the selected character
 #include "ConsolePanel.hpp"             // ConsoleLog
+#include "GraphCanvas.hpp"             // the canvas pieces the graph windows share (zoom, grid, minimap, box select)
 #include "EditorWidgets.hpp"            // AccentCol, SearchField
 #include "MainShared.hpp"               // AddAnimationsFromFilesUI
 #include "okay/Animation/ClipGraph.hpp"       // an Animator graph from an imported model's clips
@@ -165,11 +166,8 @@ bool Section(const char* label, bool open = true) {
     ImGui::Spacing();
     return ImGui::CollapsingHeader(label, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
 }
-ImU32 Col(float r, float g, float b, float a = 1.0f) { return ImGui::GetColorU32(ImVec4(r, g, b, a)); }
-ImU32 WarnCol(float a = 1.0f) { return Col(0.95f, 0.75f, 0.25f, a); }
-ImU32 ErrCol(float a = 1.0f) { return Col(0.95f, 0.38f, 0.35f, a); }
+using graphcanvas::Col; using graphcanvas::WarnCol; using graphcanvas::ErrCol; using graphcanvas::PlayCol; using graphcanvas::DrawWarnGlyph;
 ImU32 EntryCol(float a = 1.0f) { return Col(0.25f, 0.80f, 0.35f, a); }
-ImU32 PlayCol(float a = 1.0f) { return Col(0.95f, 0.70f, 0.20f, a); }
 ImU32 FiredCol(float a = 1.0f) { return Col(0.35f, 0.95f, 0.55f, a); }
 ImU32 AnyCol(float a = 1.0f) { return Col(0.62f, 0.48f, 0.88f, a); }
 // A layer's tint (the base layer uses the theme accent).
@@ -178,13 +176,6 @@ ImVec4 LayerTint(int layer) {
                                ImVec4(0.80f, 0.40f, 0.55f, 1), ImVec4(0.45f, 0.70f, 0.30f, 1)};
     if (layer <= 0) return AccentCol();
     return k[(layer - 1) % (int)(sizeof(k) / sizeof(k[0]))];
-}
-// A small warning / error triangle with "!" in it.
-void DrawWarnGlyph(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
-    dl->AddTriangleFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r * 0.95f, c.y + r * 0.75f), ImVec2(c.x - r * 0.95f, c.y + r * 0.75f), col);
-    const ImU32 ink = Col(0.1f, 0.1f, 0.1f);
-    dl->AddLine(ImVec2(c.x, c.y - r * 0.35f), ImVec2(c.x, c.y + r * 0.2f), ink, std::max(1.0f, r * 0.22f));
-    dl->AddCircleFilled(ImVec2(c.x, c.y + r * 0.45f), std::max(1.0f, r * 0.14f), ink);
 }
 
 // ---------------------------------------------------------------------------
@@ -607,19 +598,14 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     int n = (int)sm.states.size();
 
     // ---- view: wheel zoom about the mouse, frame, find ----
-    if (canvasHovered && io.MouseWheel != 0.0f && !io.KeyCtrl) {
-        const ImVec2 g = (mouse - org - u.pan) / u.zoom;
-        u.zoom = std::clamp(u.zoom * (io.MouseWheel > 0.0f ? 1.12f : 1.0f / 1.12f), 0.25f, 2.5f);
-        u.pan = mouse - org - g * u.zoom;
-    }
+    graphcanvas::WheelZoom(canvasHovered, org, u.pan, u.zoom);
     auto frameAll = [&]() {
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& st : sm.states) { x0 = std::min(x0, st.nx); y0 = std::min(y0, st.ny); x1 = std::max(x1, st.nx + kNodeW); y1 = std::max(y1, st.ny + kNodeH); }
         const ImVec2 ap = AnyPos(sm);
         x0 = std::min(x0, ap.x); y0 = std::min(y0, ap.y); x1 = std::max(x1, ap.x + kAnyW); y1 = std::max(y1, ap.y + kAnyH);
         if (x1 < x0) return;
-        u.zoom = std::clamp(std::min((csz.x - 80.0f) / std::max(x1 - x0, 1.0f), (csz.y - 80.0f) / std::max(y1 - y0, 1.0f)), 0.25f, 1.25f);
-        u.pan = ImVec2(csz.x * 0.5f - (x0 + x1) * 0.5f * u.zoom, csz.y * 0.5f - (y0 + y1) * 0.5f * u.zoom);
+        graphcanvas::FrameBox(x0, y0, x1, y1, csz, u.pan, u.zoom);
     };
     if (u.frameReq) { u.frameReq = false; frameAll(); }
     const float Z = u.zoom;
@@ -629,18 +615,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     auto findMatch = [&](const std::string& nm) { return u.find[0] && Lower(nm).find(Lower(u.find)) != std::string::npos; };
 
     // ---- grid ----
-    {
-        const ImU32 minor = ImGui::GetColorU32(ImGuiCol_Border, 0.18f), major = ImGui::GetColorU32(ImGuiCol_Border, 0.45f);
-        const float step = 25.0f * Z;
-        if (step >= 6.0f) {
-            int k = (int)std::floor(-u.pan.x / step);
-            for (float gx = u.pan.x + (float)k * step; gx < csz.x; gx += step, ++k)
-                dl->AddLine(ImVec2(org.x + gx, org.y), ImVec2(org.x + gx, org.y + csz.y), (k % 4 == 0) ? major : minor);
-            k = (int)std::floor(-u.pan.y / step);
-            for (float gy = u.pan.y + (float)k * step; gy < csz.y; gy += step, ++k)
-                dl->AddLine(ImVec2(org.x, org.y + gy), ImVec2(org.x + csz.x, org.y + gy), (k % 4 == 0) ? major : minor);
-        }
-    }
+    graphcanvas::DrawGrid(dl, org, csz, u.pan, Z);
 
     // ---- node rectangles ----
     const ImVec2 nodeSz(kNodeW * Z, kNodeH * Z);
@@ -894,15 +869,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         }
         // Inline rename.
         if (u.renaming == i) {
-            ImGui::SetCursorScreenPos(ImVec2(r.Min.x + 6 * Z, r.Min.y + 4 * Z));
-            ImGui::SetNextItemWidth(nodeSz.x - 12 * Z);
-            if (u.renameFocus) { ImGui::SetKeyboardFocusHere(); u.renameFocus = false; }
-            ImGui::PushID(i);
-            const bool enter = ImGui::InputText("##rename", u.renameBuf, sizeof(u.renameBuf), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-            const bool done = ImGui::IsItemDeactivated();
-            ImGui::PopID();
-            itemHovered |= ImGui::IsItemHovered();
-            if (enter || done) {
+            if (graphcanvas::RenameField(i, ImVec2(r.Min.x + 6 * Z, r.Min.y + 4 * Z), nodeSz.x - 12 * Z, u.renameBuf, sizeof(u.renameBuf), u.renameFocus, itemHovered)) {
                 const std::string nn = u.renameBuf;
                 if (!ImGui::IsKeyPressed(ImGuiKey_Escape) && !nn.empty() && nn != st.name) {
                     ed.PushUndo();
@@ -994,36 +961,20 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     // ---- minimap ----
     const bool spaceHeld = keys && ImGui::IsKeyDown(ImGuiKey_Space);
     if (u.minimap && csz.x > 360.0f && csz.y > 220.0f && (n > 0)) {
-        const ImVec2 msz(170.0f, 110.0f);
-        const ImVec2 m0(org.x + csz.x - msz.x - 10.0f, org.y + csz.y - msz.y - 10.0f);
-        const ImRect mr(m0, m0 + msz);
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& st : sm.states) { x0 = std::min(x0, st.nx); y0 = std::min(y0, st.ny); x1 = std::max(x1, st.nx + kNodeW); y1 = std::max(y1, st.ny + kNodeH); }
         const ImVec2 ap = AnyPos(sm);
         x0 = std::min(x0, ap.x); y0 = std::min(y0, ap.y); x1 = std::max(x1, ap.x + kAnyW); y1 = std::max(y1, ap.y + kAnyH);
-        // The view rectangle counts too, so the map never loses it.
-        const ImVec2 v0 = toGraph(org), v1 = toGraph(org + csz);
-        x0 = std::min(x0, v0.x); y0 = std::min(y0, v0.y); x1 = std::max(x1, v1.x); y1 = std::max(y1, v1.y);
-        const float s = std::min((msz.x - 10.0f) / std::max(x1 - x0, 1.0f), (msz.y - 10.0f) / std::max(y1 - y0, 1.0f));
-        const ImVec2 off(m0.x + (msz.x - (x1 - x0) * s) * 0.5f, m0.y + (msz.y - (y1 - y0) * s) * 0.5f);
-        auto toMap = [&](ImVec2 g) { return ImVec2(off.x + (g.x - x0) * s, off.y + (g.y - y0) * s); };
-        ImGui::SetCursorScreenPos(m0);
-        ImGui::InvisibleButton("##agminimap", msz);
-        const bool mhov = ImGui::IsItemHovered();
-        itemHovered |= mhov;
-        if (ImGui::IsItemActive()) {
-            const ImVec2 g((mouse.x - off.x) / s + x0, (mouse.y - off.y) / s + y0);
-            centreOn(g);
-        }
-        dl->AddRectFilled(mr.Min, mr.Max, ImGui::GetColorU32(ImGuiCol_PopupBg, mhov ? 0.95f : 0.8f), 4.0f);
-        dl->AddRect(mr.Min, mr.Max, ImGui::GetColorU32(ImGuiCol_Border), 4.0f);
+        const graphcanvas::Minimap mm = graphcanvas::BeginMinimap(dl, "##agminimap", org, csz, x0, y0, x1, y1, toGraph(org), toGraph(org + csz));
+        itemHovered |= mm.hovered;
+        if (mm.dragging) centreOn(mm.dragTo);
+        auto toMap = [&](ImVec2 g) { return mm.ToMap(g); };
         for (int i = 0; i < n; ++i) {
             const ImVec2 a = toMap(ImVec2(sm.states[i].nx, sm.states[i].ny)), b = toMap(ImVec2(sm.states[i].nx + kNodeW, sm.states[i].ny + kNodeH));
             dl->AddRectFilled(a, b, (playing && i == curIdx) ? PlayCol() : IsSel(u, i) ? ImGui::GetColorU32(AccentCol()) : ImGui::GetColorU32(ImGuiCol_TextDisabled, 0.7f), 1.0f);
         }
         dl->AddRectFilled(toMap(ap), toMap(ap + ImVec2(kAnyW, kAnyH)), AnyCol(0.7f), 4.0f);
-        dl->AddRect(toMap(v0), toMap(v1), ImGui::GetColorU32(ImGuiCol_Text, 0.8f), 1.0f);
-        if (mhov) ImGui::SetTooltip("Minimap: click or drag to move the view");
+        graphcanvas::EndMinimap(dl, mm);
     }
 
     // ---- canvas-level input: select edges, box select, pan, context menu ----
@@ -1047,33 +998,13 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         AddState(c, u, c.clips.empty() ? std::string() : c.clips.front(), toGraph(mouse) - ImVec2(kNodeW * 0.5f, kNodeH * 0.5f));
         n = (int)sm.states.size();
     }
-    if (u.boxing) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            const ImRect box(ImMin(u.boxStart, mouse), ImMax(u.boxStart, mouse));
-            if (box.GetWidth() > 3.0f || box.GetHeight() > 3.0f) {
-                dl->AddRectFilled(box.Min, box.Max, ImGui::GetColorU32(AccentCol(0.15f)));
-                dl->AddRect(box.Min, box.Max, ImGui::GetColorU32(AccentCol(0.9f)));
-            }
-        } else {
-            const ImRect box(ImMin(u.boxStart, mouse), ImMax(u.boxStart, mouse));
-            const bool add = io.KeyShift || io.KeyCtrl;
-            if (box.GetWidth() > 3.0f || box.GetHeight() > 3.0f) {
-                if (!add) ClearSel(u);
-                for (int i = 0; i < n; ++i) if (box.Overlaps(nodeRect(i))) SelectState(u, i, 1);
-                if (!u.sel.empty()) u.forceSideTab = 0;
-            } else if (!add) ClearSel(u);
-            u.boxing = false;
-        }
-    }
+    if (u.boxing)
+        graphcanvas::BoxSelect(dl, u.boxing, u.boxStart, mouse, [&] { ClearSel(u); }, [&](const ImRect& box) {
+            for (int i = 0; i < n; ++i) if (box.Overlaps(nodeRect(i))) SelectState(u, i, 1);
+            if (!u.sel.empty()) u.forceSideTab = 0;
+        });
     // Pan: middle drag, right drag, or Space + left drag.
-    const bool panDrag = canvasHovered && (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 1.0f) ||
-                                           ImGui::IsMouseDragging(ImGuiMouseButton_Right, 4.0f) ||
-                                           (spaceHeld && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 1.0f)));
-    if (panDrag || (u.panning && (ImGui::IsMouseDown(ImGuiMouseButton_Middle) || ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseDown(ImGuiMouseButton_Left)))) {
-        u.pan = u.pan + io.MouseDelta;
-        u.panning = true;
-        u.boxing = false;
-    } else u.panning = false;
+    if (graphcanvas::PanDrag(canvasHovered, spaceHeld, u.panning, u.pan)) u.boxing = false;
     if (empty && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && Len(mouse - u.rightDown) < 4.0f) {
         if (u.pendingFrom != -1) u.pendingFrom = -1;
         else ImGui::OpenPopup("##agcanvasctx");
@@ -1147,12 +1078,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
             }
         }
         // Arrow keys nudge the selection (Shift: by a grid step).
-        const float step = io.KeyShift ? 25.0f : 1.0f;
-        ImVec2 nudge(0, 0);
-        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) nudge.x -= step;
-        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) nudge.x += step;
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) nudge.y -= step;
-        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) nudge.y += step;
+        const ImVec2 nudge = graphcanvas::ArrowNudge();
         if ((nudge.x != 0.0f || nudge.y != 0.0f) && !u.sel.empty()) {
             ed.PushUndo();
             for (int k : u.sel) if (k >= 0 && k < n) { sm.states[k].nx += nudge.x; sm.states[k].ny += nudge.y; }
@@ -1171,14 +1097,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
             if (sm.Interruptions() > 0) s += Fmt("  \xC2\xB7  %g interrupted", (double)sm.Interruptions());
         } else if (!u.sel.empty() && u.sel.size() > 1) s = std::to_string(u.sel.size()) + " states selected  \xC2\xB7  drag to move, Delete, Ctrl+C / Ctrl+D";
         else s = "drag: move  \xC2\xB7  drag empty: box select  \xC2\xB7  wheel: zoom  \xC2\xB7  middle / right / Space drag: pan  \xC2\xB7  double-click: rename / add";
-        const float ofs = ImGui::GetFontSize() * 0.92f;
-        const ImVec2 ts = font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, s.c_str());
-        const ImVec2 at(org.x + 8.0f, org.y + csz.y - ts.y - 6.0f);
-        dl->AddRectFilled(at - ImVec2(4, 2), at + ts + ImVec2(4, 2), ImGui::GetColorU32(ImGuiCol_WindowBg, 0.75f), 3.0f);
-        dl->AddText(font, ofs, at, playing ? PlayCol() : ImGui::GetColorU32(ImGuiCol_TextDisabled), s.c_str());
-        const std::string zs = std::to_string((int)std::lround(u.zoom * 100.0f)) + "%";
-        const ImVec2 zts = font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, zs.c_str());
-        dl->AddText(font, ofs, ImVec2(org.x + csz.x - zts.x - 10.0f, org.y + 6.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled), zs.c_str());
+        graphcanvas::StatusLine(dl, font, org, csz, s, playing ? PlayCol() : ImGui::GetColorU32(ImGuiCol_TextDisabled), u.zoom);
     }
     ImGui::EndChild();
 }
@@ -2833,14 +2752,7 @@ void DrawAnimatorGraph(EditorState& ed) {
     u.sideW = std::clamp(u.sideW, 240.0f, std::max(240.0f, avail.x * 0.6f));
     DrawCanvas(c, u, ImVec2(avail.x - u.sideW - 8.0f, avail.y));
     ImGui::SameLine(0, 0);
-    ImGui::InvisibleButton("##agsplit", ImVec2(8.0f, avail.y));
-    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    if (ImGui::IsItemActive()) u.sideW = std::clamp(u.sideW - ImGui::GetIO().MouseDelta.x, 240.0f, std::max(240.0f, avail.x * 0.6f));
-    {
-        const ImRect r(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(r.Min.x + 4, r.Min.y + 8), ImVec2(r.Min.x + 4, r.Max.y - 8),
-                                            ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_SeparatorActive : ImGui::IsItemHovered() ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator), 2.0f);
-    }
+    graphcanvas::SideSplitter("##agsplit", avail, u.sideW, 0.6f);
     ImGui::SameLine(0, 0);
     ImGui::BeginChild("##agside", ImVec2(u.sideW, avail.y), ImGuiChildFlags_Borders);
     ClampSel(u, *sm);

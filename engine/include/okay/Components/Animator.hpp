@@ -81,15 +81,17 @@ private:
             if (cs[i].get() != this) cs[i]->OnAnimationEvent(name);
     }
 
-    void ApplyAt(float time) {
-        if (!transform) return;
+public:
+    /// Poses `tr` from `clip` at `time` (wrapped when `loop`, else clamped to the clip): position, scale and rotation
+    /// tracks. Also used by the editor's Animator preview (editor/AnimatorPreview.hpp).
+    static void ApplyClip(const AnimationClip& clip, Transform* tr, float time, bool loop) {
         float len = clip.Length();
         float t = time;
-        if (clip.loop && len > 0.0f) t = std::fmod(std::fmod(time, len) + len, len);
+        if (loop && len > 0.0f) t = std::fmod(std::fmod(time, len) + len, len);
         else if (len > 0.0f) t = Mathf::Clamp(time, 0.0f, len);
 
-        Vec3 pos = transform->localPosition;
-        Vec3 scl = transform->localScale;
+        Vec3 pos = tr->localPosition;
+        Vec3 scl = tr->localScale;
         bool f;
         float v;
         v = clip.Evaluate("position.x", t, f); if (f) pos.x = v;
@@ -98,8 +100,8 @@ private:
         v = clip.Evaluate("scale.x", t, f);    if (f) scl.x = v;
         v = clip.Evaluate("scale.y", t, f);    if (f) scl.y = v;
         v = clip.Evaluate("scale.z", t, f);    if (f) scl.z = v;
-        transform->localPosition = pos;
-        transform->localScale = scl;
+        tr->localPosition = pos;
+        tr->localScale = scl;
 
         // Rotation: support full euler (x/y/z) so 3D rigs (character parts) animate,
         // not just 2D spin. Any present axis rebuilds the rotation.
@@ -115,14 +117,20 @@ private:
         if (qx || qy || qz || qw) {
             float ln = std::sqrt(vqx*vqx + vqy*vqy + vqz*vqz + vqw*vqw);
             if (ln < 1e-8f) { vqw = 1.0f; ln = 1.0f; }
-            transform->localRotation = Quat{vqx/ln, vqy/ln, vqz/ln, vqw/ln};
+            tr->localRotation = Quat{vqx/ln, vqy/ln, vqz/ln, vqw/ln};
         } else {
             bool fx, fy, fz;
             float rx = clip.Evaluate("rotation.x", t, fx);
             float ry = clip.Evaluate("rotation.y", t, fy);
             float rz = clip.Evaluate("rotation.z", t, fz);
-            if (fx || fy || fz) transform->localRotation = Quat::Euler(fx ? rx : 0.0f, fy ? ry : 0.0f, fz ? rz : 0.0f);
+            if (fx || fy || fz) tr->localRotation = Quat::Euler(fx ? rx : 0.0f, fy ? ry : 0.0f, fz ? rz : 0.0f);
         }
+    }
+
+private:
+    void ApplyAt(float time) {
+        if (!transform) return;
+        ApplyClip(clip, transform, time, clip.loop);
     }
 
     float m_time = 0.0f;

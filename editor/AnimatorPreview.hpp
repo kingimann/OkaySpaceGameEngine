@@ -7,6 +7,7 @@
 #include "imgui.h"
 #include "okay/Animation/HumanoidLibrary.hpp"
 #include "okay/Components/AnimStateMachine.hpp"
+#include "okay/Components/Animator.hpp"           // Animator::ApplyClip
 #include "okay/Components/BlendShapes.hpp"
 #include "okay/Components/Character.hpp"
 #include "okay/Components/HumanoidRetarget.hpp"
@@ -116,39 +117,6 @@ inline std::string MiddleMotion(const AnimStateMachine::State& st) {
         if (d < bd) { bd = d; best = &m; }
     }
     return best ? best->clip : st.clip;
-}
-
-inline void ApplyNodeClip(const AnimationClip& clip, Transform* tr, float time, bool loop) {
-    const float len = clip.Length();
-    float t = time;
-    if (loop && len > 0.0f) t = std::fmod(std::fmod(time, len) + len, len);
-    else if (len > 0.0f) t = std::min(std::max(time, 0.0f), len);
-    Vec3 pos = tr->localPosition, scl = tr->localScale;
-    bool f; float v;
-    v = clip.Evaluate("position.x", t, f); if (f) pos.x = v;
-    v = clip.Evaluate("position.y", t, f); if (f) pos.y = v;
-    v = clip.Evaluate("position.z", t, f); if (f) pos.z = v;
-    v = clip.Evaluate("scale.x", t, f);    if (f) scl.x = v;
-    v = clip.Evaluate("scale.y", t, f);    if (f) scl.y = v;
-    v = clip.Evaluate("scale.z", t, f);    if (f) scl.z = v;
-    tr->localPosition = pos;
-    tr->localScale = scl;
-    bool qx, qy, qz, qw;
-    float vqx = clip.Evaluate("rotation.qx", t, qx);
-    float vqy = clip.Evaluate("rotation.qy", t, qy);
-    float vqz = clip.Evaluate("rotation.qz", t, qz);
-    float vqw = clip.Evaluate("rotation.qw", t, qw);
-    if (qx || qy || qz || qw) {
-        float ln = std::sqrt(vqx * vqx + vqy * vqy + vqz * vqz + vqw * vqw);
-        if (ln < 1e-8f) { vqw = 1.0f; ln = 1.0f; }
-        tr->localRotation = Quat{vqx / ln, vqy / ln, vqz / ln, vqw / ln};
-    } else {
-        bool fx, fy, fz;
-        float rx = clip.Evaluate("rotation.x", t, fx);
-        float ry = clip.Evaluate("rotation.y", t, fy);
-        float rz = clip.Evaluate("rotation.z", t, fz);
-        if (fx || fy || fz) tr->localRotation = Quat::Euler(fx ? rx : 0.0f, fy ? ry : 0.0f, fz ? rz : 0.0f);
-    }
 }
 
 inline void ReskinUnder(Scene& sc, GameObject* root) {
@@ -497,7 +465,7 @@ inline void PoseModelMixed(Scene& sc, ModelAnimator* ma, const ModelAnimator::Cl
         Transform* tr = find(nc.node);
         if (!tr) continue;
         Node& n = slot(tr);
-        ApplyNodeClip(nc.clip, tr, t, loop);
+        Animator::ApplyClip(nc.clip, tr, t, loop);
         n.pa = tr->localPosition; n.sa = tr->localScale; n.ra = tr->localRotation;
         tr->localPosition = n.p0; tr->localScale = n.s0; tr->localRotation = n.r0;
     }
@@ -505,7 +473,7 @@ inline void PoseModelMixed(Scene& sc, ModelAnimator* ma, const ModelAnimator::Cl
         Transform* tr = find(nc.node);
         if (!tr) continue;
         Node& n = slot(tr);
-        ApplyNodeClip(nc.clip, tr, tb, loopB);
+        Animator::ApplyClip(nc.clip, tr, tb, loopB);
         n.p0 = tr->localPosition; n.s0 = tr->localScale; n.r0 = tr->localRotation;   // B's pose (rest when A alone drove it)
     }
     for (const Node& n : nodes) {
@@ -536,7 +504,7 @@ inline void PoseModel(Scene& sc, ModelAnimator* ma, const Preview& p) {
             node = g; break;
         }
         if (!node || !node->transform) continue;
-        ApplyNodeClip(nc.clip, node->transform, p.t, p.loop);
+        Animator::ApplyClip(nc.clip, node->transform, p.t, p.loop);
         const auto& chan = nc.clip.Chan();
         if (chan.weights.empty()) continue;
         std::vector<BlendShapes*> targets;

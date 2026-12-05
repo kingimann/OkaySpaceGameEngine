@@ -3733,6 +3733,11 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     okay::liveupdates::Current() = okay::liveupdates::Hooks();
     live.Stop();   // a background check that is still running ends here (its partial download stays for next time)
 
+    // OkayRenderer (bgfx) goes first, while the painter's textures and device it may draw into still exist; at the end of the
+    // program bgfx::shutdown would run from a static destructor after bx's own statics are gone (the editor crashed so).
+    okRenderer = nullptr;
+    okay::okr::ShutdownShared();
+
     if (mesh3DTex) renderer->DestroyTexture(mesh3DTex);
     if (bootTex) renderer->DestroyTexture(bootTex);   // the painter frees the textures it cached itself
     audioDev.reset();

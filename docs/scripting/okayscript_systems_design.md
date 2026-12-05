@@ -5660,7 +5660,8 @@ from Granlund and Montgomery's paper); no other language's collection API, names
   against plain division for every d below 5,000 and 13 million n), by a power of two a shift with the rounding
   correction; and a division by a constant other than 0 and -1 cannot fault, so `opt::pureOp` lets it move out of loops
   (licm) and merge (cse). arm64 keeps `sdiv` (one instruction; the benchmark check counts instructions). The benchmark
-  check after the round: dispatch_bench -36.5%, lexer_bench -0.10%, the others +0.00%; **query_bench** added (filters,
+  check after the round: dispatch_bench -36.5%, lexer_bench -0.10%, scene_bench -0.07%, json_bench -0.06%,
+  json_typed_bench -0.01%, the others +0.00% (baseline.txt rewritten with these counts and query_bench added); **query_bench** added (filters,
   converts, totals, Any, a generic function given a lambda, Grouped, over 10,000,000 numbers). Wall clock (CPU seconds,
   best of 7, this machine): query_bench (queries) and the same program with the loops written by hand within 1-5% of
   each other, run to run (noise; their IR is the same), and 1.2x to 1.3x the C++ twin; `run_compare.sh` over all 18

@@ -3,18 +3,19 @@
 # Rewritten only with --update-baseline, in a change that says why.
 crc_bench 170613340 -
 derive_bench 186620147 -
-dispatch_bench 121315458 -
-json_bench 585713164 -
-json_typed_bench 507322214 -
-lexer_bench 63374815 -
+dispatch_bench 77065457 -
+json_bench 585377162 -
+json_typed_bench 507250214 -
+lexer_bench 63314357 -
 list_bench 64847333 -
 map_bench 159271885 -
 matmul_bench 497499556 -
 noise_bench 190901968 -
 particles_bench 208428772 -
+query_bench 727968196 -
 raster_bench 41882342 -
-scene_bench 39898471 -
+scene_bench 39872019 -
 string_bench 89775997 -
 text_bench 43791473 -
-thread_sum 292182275 -
+thread_sum 292172121 -
 vec3_bench 27684856 -

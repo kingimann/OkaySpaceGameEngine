@@ -116,7 +116,7 @@ function main() {
     print(mx.h)
     print(mx.k)
 
-    // string (owned, std.text) and string_view (borrowed)
+    // string (owned, okay.text) and string_view (borrowed)
     string_view sv = "view"
     string owned = string(sv)
     owned.Append("ed")

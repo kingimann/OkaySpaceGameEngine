@@ -1,5 +1,5 @@
 module thread_race_global_deep
-import std.thread
+import okay.thread
 
 // The race is two calls below the thread's function: the check follows the calls.
 long[16] seen

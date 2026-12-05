@@ -1,5 +1,5 @@
 module thread_threads_object
-import std.thread
+import okay.thread
 
 function F() -> long {
     return 1

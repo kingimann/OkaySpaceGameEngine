@@ -1,5 +1,5 @@
 module class_module_var
-import std.mem
+import okay.mem
 
 // A module variable may hold a reference to a class object, `C?` (design note 38.7): None until the program sets it,
 // and it ends when main ends (its Cleanup runs then, before the leak check). An object reached through it is kept

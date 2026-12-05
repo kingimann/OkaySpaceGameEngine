@@ -1,6 +1,6 @@
 module class_collections
-import std.mem
-import std.collections
+import okay.mem
+import okay.collections
 
 // Class references in a List, a Map, an Optional, a Box and an array (design note 38): each container slot holds one
 // count, a slot that is overwritten or removed lets its object go, and a container that ends lets every object go.

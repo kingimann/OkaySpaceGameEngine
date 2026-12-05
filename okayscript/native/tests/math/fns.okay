@@ -1,8 +1,8 @@
 module fns
-import std.math
+import okay.math
 import cfg
 
-// The std.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
+// The okay.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
 // by run_math.sh for each run (FUNC, COUNT, SEED, LO, HI, EMIN, EMAX). Function numbers: the table in run_math.sh and
 // math_ref.cpp; 32 and up are the float versions of 0..31. Values travel as bits (a float's in the low 32 bits).
 

@@ -29,7 +29,7 @@
 # Every executable is also read by check_dwarf: its .debug_line section and the trace table the panic routine walks must
 # agree. A program with a NAME.rows file must have the rows that file lists (a function and line:col per line) inside
 # that function's address range.
-# Every program runs with OKAY_TEST_DIR set to an empty folder of its own (std.fs tests make their files there).
+# Every program runs with OKAY_TEST_DIR set to an empty folder of its own (okay.fs tests make their files there).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt: the same results without
 # OkayCodegen's optimizer).
 # Expected outputs were worked out by hand (the comments in the programs say how where it is not obvious).
@@ -88,7 +88,7 @@ build_and_run() {
     problem="did not compile: $(head -n 1 "$exe.cerr")"
     return 1
   fi
-  # a fresh folder of its own for a program that makes files (std.fs, design note 28), named by OKAY_TEST_DIR
+  # a fresh folder of its own for a program that makes files (okay.fs, design note 28), named by OKAY_TEST_DIR
   rm -rf "$exe.dir" && mkdir -p "$exe.dir"
   if [[ "$TARGET" == linux-arm64 ]]; then
     OKAY_TEST_DIR="$exe.dir" "$ARM64RUN" "$exe" > "$exe.got" 2> "$exe.goterr"

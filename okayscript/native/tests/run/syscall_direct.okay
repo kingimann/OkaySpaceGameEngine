@@ -1,5 +1,5 @@
 module rawsys
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 function main() {
     string_view msg = "raw write\n"

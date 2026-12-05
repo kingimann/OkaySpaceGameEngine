@@ -295,6 +295,20 @@ struct EnumDecl {
     std::vector<TypeParam> typeParams;
 };
 
+// The library's modules are `okay.<name>`, the file okayscript/okay/<name>.okay (inside the compiler, StdFiles.hpp),
+// which messages name `okay/<name>.okay` (owner, 2026-12-05: "instead of std.core can we do okay.core").
+inline bool IsLibraryModule(const std::string& module) { return module.compare(0, 5, "okay.") == 0; }
+inline bool IsLibraryPath(const std::string& path) { return path.compare(0, 5, "okay/") == 0; }
+// The library's old names, `std` and `std.<name>`: refused with OS2102, which names the new one.
+inline bool IsOldLibraryName(const std::string& name) { return name == "std" || name.compare(0, 4, "std.") == 0; }
+// OS2102's message for the old name `module` (`std` or `std.<name>`); `word` is what to write it after.
+inline std::string OldLibraryMessage(const std::string& module, const char* word = "import") {
+    if (module == "std")
+        return "`std` is now `okay`: the library's modules are `okay.<name>` (write `import okay.math`, then `math.Sqrt`)";
+    const std::string now = "okay" + module.substr(3);
+    return "`" + module + "` is now `" + now + "`: write `" + word + " " + now + "`";
+}
+
 struct ImportDecl {
     std::string path;
     std::string alias;

@@ -1,5 +1,5 @@
 module thread_guard_return
-import std.sync
+import okay.sync
 
 // A Guard returned from the function that locked would outlive its Mutex (here a local one): refused.
 function Get() -> sync.Guard<long> {

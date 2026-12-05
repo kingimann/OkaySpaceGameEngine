@@ -1,5 +1,5 @@
 module class_weak
-import std.mem
+import okay.mem
 
 // `weak` fields (design note 38) do not keep an object alive. Reading one gives a T?: Has(object) while the object is
 // alive, None once it has ended. A weak field is set from a T or a T?.

@@ -1,6 +1,6 @@
 module string_bench
-import std.math
-import std.text
+import okay.math
+import okay.text
 
 // Comparative test (section 22, 32): the same work as string_bench.cpp, same checksums. A log line built 200,000
 // times from text and numbers in a string that is cleared and reused (as a game's HUD or log code does), then a hash

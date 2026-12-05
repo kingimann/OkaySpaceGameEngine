@@ -1,5 +1,5 @@
 module thread_threadlocal_basic
-import std.thread
+import okay.thread
 
 // Each thread has its own copy of a threadlocal variable, starting from its starting value.
 threadlocal long counter = 5

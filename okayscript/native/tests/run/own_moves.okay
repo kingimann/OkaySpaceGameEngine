@@ -3,7 +3,7 @@ module own_moves
 // Design note 3.1 rule 2 and section 22: moves. A value that needs cleanup moves to a new owner (a variable, an
 // `own` parameter, a struct field, an enum case, a result); its old variable is not cleaned up again. Moves that
 // happen on some paths only (an `if`) are tracked while running (a drop flag). At the end everything made is gone:
-// std.mem's LiveBlocks() is 0.
+// okay.mem's LiveBlocks() is 0.
 
 struct Res {
     int id

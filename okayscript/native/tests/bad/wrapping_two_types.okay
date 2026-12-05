@@ -1,5 +1,5 @@
 module wrapping_two_types
-import std.math
+import okay.math
 
 function main() {
     unsigned int a = 5

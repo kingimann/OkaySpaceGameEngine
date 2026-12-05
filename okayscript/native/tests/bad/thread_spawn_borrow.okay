@@ -1,5 +1,5 @@
 module thread_spawn_borrow
-import std.thread
+import okay.thread
 
 function Count(ref List<long> l) -> long {
     return l.Length() as long

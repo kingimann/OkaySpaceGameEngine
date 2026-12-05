@@ -1,5 +1,5 @@
 module thread_atomic_struct
-import std.sync
+import okay.sync
 
 struct Pair {
     long a

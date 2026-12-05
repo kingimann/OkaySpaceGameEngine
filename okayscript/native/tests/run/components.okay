@@ -1,7 +1,7 @@
 module components
 // Interfaces and closures together (section 29): a list of components behind one interface, updated each frame,
 // then sorted by a closure that reads a weight chosen at run time; an `own` lambda kept in a struct field reports.
-import std.mem
+import okay.mem
 
 interface Component {
     function Update(ref this, float dt)

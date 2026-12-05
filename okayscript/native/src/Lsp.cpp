@@ -246,11 +246,11 @@ std::string ExeDir() {
 }
 
 // Where the standard library's files are on disk, for go to definition (compiling does not need them: they are
-// inside the compiler, StdFiles.hpp): $OKAYSCRIPT_STD, else std/ beside the program (the test build's
-// Tools/std/), else the source tree's okayscript/std when the program is okayscript/native/build/okayscript.
+// inside the compiler, StdFiles.hpp): $OKAYSCRIPT_LIBRARY, else okay/ beside the program (the test build's
+// Tools/okay/), else the source tree's okayscript/okay when the program is okayscript/native/build/okayscript.
 std::string StdDir() {
     std::vector<std::string> tries;
-    if (const char* env = std::getenv("OKAYSCRIPT_STD"))
+    if (const char* env = std::getenv("OKAYSCRIPT_LIBRARY"))
         if (*env) {
             std::string d = env;
             if (d.back() != '/' && d.back() != '\\') d += '/';
@@ -258,9 +258,9 @@ std::string StdDir() {
         }
     std::string exe = ExeDir();
     if (!exe.empty()) {
-        tries.push_back(exe + "std/");
-        tries.push_back(exe + "../../std/");
-        tries.push_back(exe + "../../../std/");
+        tries.push_back(exe + "okay/");
+        tries.push_back(exe + "../../okay/");
+        tries.push_back(exe + "../../../okay/");
     }
     for (const std::string& d : tries)
         if (FileExists(d + "core.okay")) return d;
@@ -286,15 +286,15 @@ const ModuleFile* StdTree(const std::string& module) {
     auto it = cache.find(module);
     if (it != cache.end()) return it->second.get();
     std::unique_ptr<ModuleFile> tree;
-    if (module.compare(0, 4, "std.") == 0) {
-        std::string rel = module.substr(4);
+    if (IsLibraryModule(module)) {
+        std::string rel = module.substr(5);
         for (char& c : rel)
             if (c == '.') c = '/';
         rel += ".okay";
         for (const StdFile& f : StdFiles())
             if (rel == f.name) {
                 try {
-                    tree = std::make_unique<ModuleFile>(ParseModule(f.text, "std/" + rel));
+                    tree = std::make_unique<ModuleFile>(ParseModule(f.text, "okay/" + rel));
                 } catch (...) {
                 }
             }
@@ -970,7 +970,7 @@ private:
                     out[d.uri].push_back(Diagnostic(WordRange(d.text, r->line, r->col), 1, r->code, r->message));
                 } else {
                     std::string where = sf.path + ":" + std::to_string(r->line) + ":" + std::to_string(r->col);
-                    if (sf.path.compare(0, 4, "std/") != 0)
+                    if (!IsLibraryPath(sf.path))
                         out[PathToUri(sf.path)].push_back(Diagnostic(WordRange(sf.source, r->line, r->col), 1, r->code, r->message));
                     // and at the import that brought the file in (or the `module` line)
                     int line = 1, col = 1;
@@ -1022,9 +1022,9 @@ private:
             uri = PathToUri(sf.path);
             for (const auto& kv : docs_)
                 if (kv.second->path == sf.path) uri = kv.first;
-        } else if (sf.path.compare(0, 4, "std/") == 0) {
+        } else if (IsLibraryPath(sf.path)) {
             if (stdDir_.empty()) return "null";
-            uri = PathToUri(stdDir_ + sf.path.substr(4));
+            uri = PathToUri(stdDir_ + sf.path.substr(5));
         } else {
             uri = PathToUri(sf.path);
         }
@@ -1073,7 +1073,7 @@ private:
             {"char", "one Unicode scalar value, U+0000..U+10FFFF without surrogates (4 bytes, unsigned)"},
             {"bool", "true or false (1 byte)"},
             {"string_view", "borrowed UTF-8 text: a pointer and a length (16 bytes)"},
-            {"string", "owned UTF-8 text that can grow (std.text)"}};
+            {"string", "owned UTF-8 text that can grow (okay.text)"}};
         auto it = info.find(n);
         return it == info.end() ? std::string() : it->second;
     }
@@ -1380,7 +1380,7 @@ private:
         if (firstWord != std::string::npos && head.compare(firstWord, 7, "import ") == 0) {
             // import: the standard library's modules
             for (const StdFile& f : StdFiles()) {
-                std::string m = std::string("std.") + f.name;
+                std::string m = std::string("okay.") + f.name;
                 m.resize(m.size() - 5);
                 for (char& c : m)
                     if (c == '/') c = '.';
@@ -1401,7 +1401,7 @@ private:
                     if (a != chain[0]) continue;
                     std::unique_ptr<ModuleFile> keep;
                     if (const ModuleFile* m = ModuleTree(d, im.path, keep)) AddTree(*m, true, items);
-                    if (im.path == "std.math") {  // the compiler's own std.math calls (Check.cpp, kMathSqrt..kWrapMul)
+                    if (im.path == "okay.math") {  // the compiler's own okay.math calls (Check.cpp, kMathSqrt..kWrapMul)
                         items.push_back({"Sqrt", 3, "double Sqrt(double x)   // also float"});
                         items.push_back({"Floor", 3, "double Floor(double x)   // also float"});
                         for (const char* w : {"WrappingAdd", "WrappingSub", "WrappingMul"})
@@ -1451,7 +1451,7 @@ private:
             for (const ImportDecl& im : self->imports)
                 items.push_back({im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias, 9, "module " + im.path});
         }
-        if (const ModuleFile* core = StdTree("std.core")) {
+        if (const ModuleFile* core = StdTree("okay.core")) {
             AddTree(*core, true, items);
             for (const ImportDecl& im : core->imports)
                 if (const ModuleFile* m = StdTree(im.path)) AddTree(*m, true, items);

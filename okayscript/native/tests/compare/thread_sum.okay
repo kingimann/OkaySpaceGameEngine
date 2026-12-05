@@ -1,6 +1,6 @@
 module thread_sum
-import std.thread
-import std.math
+import okay.thread
+import okay.math
 
 // Comparative test (design note 30): a parallel sum and a 256-bucket histogram of 200,000,000 hashed values, in
 // 4 threads that each return their part (a List: the sum, then the buckets), joined and added up on the main thread.

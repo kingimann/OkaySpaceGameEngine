@@ -1,5 +1,5 @@
 module class_threads_race
-import std.thread
+import okay.thread
 class Counter {
     long n
 }

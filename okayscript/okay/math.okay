@@ -1,6 +1,6 @@
-module std.math
+module okay.math
 
-// std.math (design note 8): `import std.math` and call these as `math.Name(...)`. Square root, rounding, remainders,
+// okay.math (design note 8): `import okay.math` and call these as `math.Name(...)`. Square root, rounding, remainders,
 // trigonometry, exponentials, logarithms and powers for double and float (docs/scripting/okayscript_systems_design.md
 // sections 21 and 24).
 //

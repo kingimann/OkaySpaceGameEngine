@@ -269,8 +269,8 @@ jobs:
           JOBS=2 bash okayscript/native/build.sh --windows
           test "$(head -c2 okayscript/native/build-win/okayscript.exe)" = "MZ"
           cp okayscript/native/build-win/okayscript.exe build-win-dist/Tools/okayscript.exe
-          mkdir -p build-win-dist/Tools/std
-          cp -r okayscript/std/. build-win-dist/Tools/std/
+          mkdir -p build-win-dist/Tools/okay
+          cp -r okayscript/okay/. build-win-dist/Tools/okay/
           python3 -I tools/okayscript-vscode/make_vsix.py --out build-win-dist/Tools/okayscript-vscode.vsix
 
       # The per-file list and the installer, made the way release.yml makes them (scripts/install_manifest.py, then makensis with
@@ -303,10 +303,10 @@ jobs:
              build-win-dist/Tools/OkayConsole.exe build-win-dist/Tools/okay.exe dev-dist/Tools/
           # The installer goes with every test build; the file list when the branch could make it.
           cp OkaySpace-Setup.exe dev-dist/
-          # OkayScript for VS Code: okayscript.exe (build, check, run, lsp), its std/ files and the extension (.vsix).
+          # OkayScript for VS Code: okayscript.exe (build, check, run, lsp), its okay/ files and the extension (.vsix).
           if [ -f build-win-dist/Tools/okayscript-vscode.vsix ]; then
             cp build-win-dist/Tools/okayscript.exe build-win-dist/Tools/okayscript-vscode.vsix dev-dist/Tools/
-            cp -r build-win-dist/Tools/std dev-dist/Tools/
+            cp -r build-win-dist/Tools/okay dev-dist/Tools/
           fi
           if [ -f install-manifest.json ]; then cp install-manifest.json dev-dist/; fi
           printf '%s\n' "$VER" > dev-dist/VERSION.txt

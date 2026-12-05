@@ -1,5 +1,5 @@
 module class_scene
-import std.mem
+import okay.mem
 
 // A small scene graph (design note 38): children are held by strong references, the parent by a weak one, so a
 // subtree ends when the last strong reference to its root does, with no cycle to collect.

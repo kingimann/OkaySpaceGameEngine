@@ -1,7 +1,7 @@
 module thread_parallel_histogram
-import std.thread
-import std.sync
-import std.math
+import okay.thread
+import okay.sync
+import okay.math
 
 // A histogram of 400000 pseudo-random values in 16 buckets, made by 6 threads into Atomics, and once more on the
 // main thread alone: the two must be the same, bucket for bucket.

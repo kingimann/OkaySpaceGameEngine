@@ -1,1 +1,1 @@
-bad/process_args_on_windows.okay:8:15: error OS2031: `sys.ProcessArgs` has nothing on target windows-x64: Windows gives main no argc and argv (std.os's Args reads kernel32's GetCommandLineW there)
+bad/process_args_on_windows.okay:8:15: error OS2031: `sys.ProcessArgs` has nothing on target windows-x64: Windows gives main no argc and argv (okay.os's Args reads kernel32's GetCommandLineW there)

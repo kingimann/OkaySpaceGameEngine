@@ -1,5 +1,5 @@
 module thread_thread_results
-import std.thread
+import okay.thread
 
 // spawn with copied arguments and results of several kinds: a whole number, a float, a struct, nothing.
 struct Pair {

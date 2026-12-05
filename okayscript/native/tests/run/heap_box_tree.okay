@@ -1,6 +1,6 @@
 module heap_box_tree
 
-// std.mem's Box<T> (section 22): a binary tree of Boxes through an enum (a recursive type needs the Box), built,
+// okay.mem's Box<T> (section 22): a binary tree of Boxes through an enum (a recursive type needs the Box), built,
 // summed, changed in place through `ref` results, and taken apart with Take. Then LiveBlocks() is 0.
 
 enum Tree {

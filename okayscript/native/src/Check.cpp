@@ -301,7 +301,7 @@ FuncDecl MakeInitMethod(const StructDecl& sd) {
     return f;
 }
 
-// Linux x86-64 system call numbers std.arch.linux_x64 names (Target.cpp, OsCalls: the one table, with the other
+// Linux x86-64 system call numbers okay.arch.linux_x64 names (Target.cpp, OsCalls: the one table, with the other
 // targets' calls beside them).
 const std::map<std::string, int>& SyscallNumbers() {
     static const std::map<std::string, int> n = [] {
@@ -389,7 +389,7 @@ public:
         for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite", "PrintF64",
                               "PrintF32", "PrintChar"}) {
             auto it = core.funcs.find(n);
-            if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
+            if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude okay.core has no ") + n);
             printFn[n] = it->second;
         }
         P.panicFn = printFn["PanicSite"];
@@ -400,7 +400,7 @@ public:
         }
         for (const char* n : {"StrEq", "StrFind", "StrStarts", "StrEnds", "Utf8Decode"}) {
             auto it = core.funcs.find(n);
-            if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude std.core has no ") + n);
+            if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude okay.core has no ") + n);
             P.preludeFn[n] = it->second;
         }
         for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
@@ -427,9 +427,9 @@ public:
             Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` takes no parameters");
         if (mainFn.result != voidT && mainFn.result != i32)
             Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` returns int or nothing");
-        // `main` may throw (design note 51): an error that leaves it ends the program through std.core's MainError.
+        // `main` may throw (design note 51): an error that leaves it ends the program through okay.core's MainError.
         if (mainFn.error && !P.preludeFn.count("MainError"))
-            Fail("OS2001", mainFn.decl->line, mainFn.decl->col, "the prelude std.core has no MainError");
+            Fail("OS2001", mainFn.decl->line, mainFn.decl->col, "the prelude okay.core has no MainError");
         P.mainFunc = it->second;
     }
 
@@ -526,16 +526,16 @@ private:
         weaks[cls] = t;
         return t;
     }
-    // Whether t is `C?` for a class C (std.core's Optional of a class).
+    // Whether t is `C?` for a class C (okay.core's Optional of a class).
     bool OptionalClass(const Type* t, int line, int col) {
         if (t->kind != Type::Kind::Enum) return false;
         const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
         return en.targs.size() == 1 && en.targs[0]->isClass && OptionalOf(en.targs[0], line, col) == t;
     }
-    // `T?` (std.core's Optional<T>), laid out.
+    // `T?` (okay.core's Optional<T>), laid out.
     const Type* OptionalOf(const Type* t, int line, int col) {
-        int opt = FindNamed("Optional", ScopeOf("std.core"), kFindEnum, line, col);
-        if (opt < 0) Fail("OS2001", line, col, "std.core has no Optional");
+        int opt = FindNamed("Optional", ScopeOf("okay.core"), kFindEnum, line, col);
+        if (opt < 0) Fail("OS2001", line, col, "okay.core has no Optional");
         const Type* r = InstEnum(opt, {t});
         LayoutEnum(r->enumId);
         return r;
@@ -618,13 +618,13 @@ private:
         return t->kind == Type::Kind::Array && ContainsSlice(t->elem);
     }
 
-    // A std.sync Guard (or an array of them): it points into its Mutex, so it stays in the function that locked
-    // (design note 30.2): no result, field, or type argument outside std.sync may hold one (OS2088).
+    // A okay.sync Guard (or an array of them): it points into its Mutex, so it stays in the function that locked
+    // (design note 30.2): no result, field, or type argument outside okay.sync may hold one (OS2088).
     bool ContainsGuard(const Type* t) const {
         if (t->kind == Type::Kind::Array) return ContainsGuard(t->elem);
         if (t->kind != Type::Kind::Struct) return false;
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-        return si.templ >= 0 && si.module == "std.sync" && P.structs[static_cast<std::size_t>(si.templ)].name == "Guard";
+        return si.templ >= 0 && si.module == "okay.sync" && P.structs[static_cast<std::size_t>(si.templ)].name == "Guard";
     }
     void GuardStays(const Type* t, const std::string& where, int line, int col) {
         if (ContainsGuard(t))
@@ -773,7 +773,7 @@ private:
                 return InstIface(ii, args);
             }
         }
-        // the module's own names first (an `enum List` of the module hides std's List), then the prelude's
+        // the module's own names first (an `enum List` of the module hides the library's List), then the prelude's
         int sid = -1, eid = -1;
         if (n.find('.') == std::string::npos && ms.enums.count(n)) {
             eid = ms.enums.at(n);
@@ -804,8 +804,10 @@ private:
             instCol_ = r.col;
             return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
-        if (n == "String")  // std.text's text type is `string` now; a program's own String was found above
+        if (n == "String")  // okay.text's text type is `string` now; a program's own String was found above
             Fail("OS2100", r.line, r.col, "`String` is not a type in OkayScript any more: write `string`");
+        if (IsOldLibraryName(r.name))  // `std.collections.List<long>`: the module is okay.collections now
+            Fail("OS2102", r.line, r.col, OldLibraryMessage(r.name.substr(0, r.name.rfind('.'))));
         Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
     }
 
@@ -1116,7 +1118,7 @@ private:
         for (const FuncInfo& m : P.ifaces[static_cast<std::size_t>(it->ifaceId)].methods)
             P.funcs[static_cast<std::size_t>(si.methods.at(m.name))].used = true;
         if (si.boxDrop >= 0) return;
-        const ModScope& mem = ScopeOf("std.mem");
+        const ModScope& mem = ScopeOf("okay.mem");
         P.memAlloc = mem.funcs.at("Alloc");
         P.memFree = mem.funcs.at("Free");
         FuncInfo d;
@@ -1178,7 +1180,7 @@ private:
         if (it != structInst.end()) return P.structs[static_cast<std::size_t>(it->second)].type;
         const StructInfo& tp = P.structs[static_cast<std::size_t>(templ)];
         NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, "");
-        if (tp.module == "std.sync") CheckSyncInstance(tp.module + "." + tp.name, args);  // design note 30
+        if (tp.module == "okay.sync") CheckSyncInstance(tp.module + "." + tp.name, args);  // design note 30
         else
             for (const Type* a : args) GuardStays(a, tp.name + "<" + a->name + ">", instLine_, instCol_);
         auto decl = std::make_shared<StructDecl>();
@@ -1441,9 +1443,9 @@ private:
             fi.isGeneric = !fd.typeParams.empty();
             fi.symbol = (ms.file == 0 && fd.name == "main" && !P.objectMode) ? "main" : ms.name + "." + fd.name;
             // In the standard library of a windows-x64 program an `extern "C"` function is a kernel32.dll function
-            // (design note 28: std.os.layer's Windows file is written with them); the executable or object imports it.
+            // (design note 28: okay.os.layer's Windows file is written with them); the executable or object imports it.
             // A program's own `extern "C"` is still for objects only.
-            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && ms.name.compare(0, 4, "std.") == 0;
+            const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && IsLibraryModule(ms.name);
             if (fd.cExtern && !P.objectMode && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
@@ -1752,7 +1754,7 @@ private:
             }
             L.envSize = (off + 7) / 8 * 8;
             if (e.owning) {
-                const ModScope& mem = ScopeOf("std.mem");
+                const ModScope& mem = ScopeOf("okay.mem");
                 P.memAlloc = mem.funcs.at("Alloc");
                 P.memFree = mem.funcs.at("Free");
                 P.funcs.emplace_back();
@@ -1834,7 +1836,7 @@ private:
         }
         return boolT;
     }
-    // `x as Circle` where x is an interface value: a Circle? (std.core's Optional): Has(a copy) when it holds one, else
+    // `x as Circle` where x is an interface value: a Circle? (okay.core's Optional): Has(a copy) when it holds one, else
     // None. Only for structs without cleanup (a copy of one with cleanup would own what the interface value owns).
     const Type* IfaceCast(Expr& e, const Type* to) {
         Expr& k = *e.kids[0];
@@ -1845,7 +1847,7 @@ private:
             FailAt("OS2065", e, "`as " + to->name + "` would copy a value that needs cleanup: write `if (x is " + to->name + " name)` to look at it");
         Consume(k, false);
         int opt = FindNamed("Optional", *mod, kFindEnum, e.line, e.col);
-        if (opt < 0) Fail("OS2001", e.line, e.col, "std.core has no Optional");
+        if (opt < 0) Fail("OS2001", e.line, e.col, "okay.core has no Optional");
         e.made = to;
         const Type* r = InstEnum(opt, {to});
         LayoutEnum(r->enumId);
@@ -2216,7 +2218,7 @@ private:
         return P.globals[static_cast<std::size_t>(g->second)].type;
     }
     // What a (maybe qualified) name of a struct (which 0), an enum (1) or a function (2) stands for: its index, or
-    // -1. An unqualified name not in the module is looked up in the prelude last: std.core and the std modules it
+    // -1. An unqualified name not in the module is looked up in the prelude last: okay.core and the library modules it
     // imports (their public names are usable everywhere, as `print` is).
     enum { kFindStruct = 0, kFindEnum = 1, kFindFunc = 2, kFindIface = 3 };
     static const std::map<std::string, int>& Names(const ModScope& m, int which) {
@@ -2312,7 +2314,7 @@ private:
                 target.weakUsed = true;
                 ft = WeakOf(ft);
             }
-            if (si.module != "std.sync") GuardStays(ft, "a field of " + si.name, fd.line, fd.col);
+            if (si.module != "okay.sync") GuardStays(ft, "a field of " + si.name, fd.line, fd.col);
             if (ContainsSlice(ft))
                 Fail("OS2011", fd.line, fd.col, "a slice as a struct field is not in the language yet (stage 5: borrows)");
             if (si.isShareable) {
@@ -2536,7 +2538,7 @@ private:
             f.vars.push_back(v);
         }
         f.result = f.decl->result ? Resolve(*f.decl->result, ms) : voidT;
-        if (f.decl->result && f.module != "std.sync")
+        if (f.decl->result && f.module != "okay.sync")
             GuardStays(f.result, "the result of `" + ShownName(f) + "`", f.decl->result->line, f.decl->result->col);
         f.refResult = f.decl->refResult;
         if (f.refResult && f.cAbi)
@@ -4007,6 +4009,7 @@ private:
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
                 DefaultUnseenField(e.text, e.line, e.col);
+                if (e.text == "std") Fail("OS2102", e.line, e.col, OldLibraryMessage("std"));  // `std.math.Sqrt(x)`
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
@@ -4430,12 +4433,13 @@ private:
             }
             int fi = FindNamed(name, *mod, kFindFunc, callee.line, callee.col);
             if (fi >= 0) return CallFunction(e, fi, callee, name);
-            if (mod->name == "std.math") {  // std.math's own calls of its intrinsics
+            if (mod->name == "okay.math") {  // okay.math's own calls of its intrinsics
                 if (const Type* r = MathIntrinsic(e, name, callee)) return r;
             }
             if (const Type* t = Intrinsic(e, callee)) return t;
             if (const Type* t = TypeCallee(e, callee)) return t;
             DefaultUnseenField(name, callee.line, callee.col);
+            if (name == "std") Fail("OS2102", callee.line, callee.col, OldLibraryMessage("std"));
             Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
@@ -4446,7 +4450,7 @@ private:
             const std::string path = mod->imports.at(base.text);
             ModScope& t = ScopeOf(path);
             auto fi = t.funcs.find(member);
-            if (fi == t.funcs.end() && path == "std.math") {
+            if (fi == t.funcs.end() && path == "okay.math") {
                 if (const Type* r = MathIntrinsic(e, member, callee)) return r;
             }
             if (fi == t.funcs.end() && t.structs.count(member)) {
@@ -4500,7 +4504,7 @@ private:
                     Fail("OS2005", base.line, base.col, "`" + full + "` takes no arguments, got " + std::to_string(nargs));
                 if (target == native::Target::WindowsX64)
                     Fail("OS2031", base.line, base.col,
-                         "`" + full + "` has nothing on target windows-x64: Windows gives main no argc and argv (std.os's "
+                         "`" + full + "` has nothing on target windows-x64: Windows gives main no argc and argv (okay.os's "
                          "Args reads kernel32's GetCommandLineW there)");
                 P.usesProcessArgs = true;
                 e.builtin = kProcessArgs;
@@ -4853,11 +4857,11 @@ private:
         UseStructInits(P.structs[static_cast<std::size_t>(t->structId)]);
     }
     // Every class that is laid out gets the function that cleans up and frees one of its objects when its strong count
-    // reaches zero (design note 38; the lowering writes its body), and the program uses std.mem's Alloc and Free.
+    // reaches zero (design note 38; the lowering writes its body), and the program uses okay.mem's Alloc and Free.
     void ClassDrop(int sid) {
         StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
         if (P.classDrop.count(sid)) return;
-        const ModScope& mem = ScopeOf("std.mem");
+        const ModScope& mem = ScopeOf("okay.mem");
         P.memAlloc = mem.funcs.at("Alloc");
         P.memFree = mem.funcs.at("Free");
         FuncInfo d;
@@ -4968,19 +4972,19 @@ private:
         return t;
     }
 
-    // ---- threads (design note 5 and 30): the thread intrinsics of std.arch.linux_x64, `spawn`, and the checks that
+    // ---- threads (design note 5 and 30): the thread intrinsics of okay.arch.linux_x64, `spawn`, and the checks that
     // keep data races out of safe code (Transferable, Shareable, module variables that threads reach).
     ModScope* FindScope(const std::string& module) {
         for (ModScope& ms : mods)
             if (ms.name == module) return &ms;
         return nullptr;
     }
-    // "std.sync.Atomic" for an instance of std.sync's Atomic<T>, "" for any type that is not a std struct.
+    // "okay.sync.Atomic" for an instance of okay.sync's Atomic<T>, "" for any type that is not a library struct.
     std::string StdTemplate(const Type* t) const {
         if (t->kind != Type::Kind::Struct) return "";
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
         const StructInfo& tp = si.templ >= 0 ? P.structs[static_cast<std::size_t>(si.templ)] : si;
-        if (tp.module.compare(0, 4, "std.") != 0) return "";
+        if (!IsLibraryModule(tp.module)) return "";
         return tp.module + "." + tp.name;
     }
     std::vector<const Type*> TypeArgsOfStruct(const Type* t) const {
@@ -4994,7 +4998,7 @@ private:
     // Transferable (design note 5): may move to another thread. `why` says what is in the way.
     std::set<const Type*> visiting_;
     bool Transferable(const Type* t, std::string& why) { return ThreadSafe(t, why, false); }
-    // Shareable: several threads may read it at once (std.sync.Shared<T> hands out read-only borrows of its T).
+    // Shareable: several threads may read it at once (okay.sync.Shared<T> hands out read-only borrows of its T).
     bool Shareable(const Type* t, std::string& why) { return ThreadSafe(t, why, true); }
     bool ThreadSafe(const Type* t, std::string& why, bool shared) {
         switch (t->kind) {
@@ -5039,16 +5043,16 @@ private:
         }
         const std::string tn = StdTemplate(t);
         // The standard library's promises (its raw pointers are owned, or the type synchronizes itself).
-        if (tn == "std.sync.Atomic" || tn == "std.sync.Mutex" || tn == "std.sync.Channel" || tn == "std.sync.Shared")
+        if (tn == "okay.sync.Atomic" || tn == "okay.sync.Mutex" || tn == "okay.sync.Channel" || tn == "okay.sync.Shared")
             return true;  // what they hold was checked when the type was made (InstStruct)
-        if (tn == "std.thread.Handle") {
+        if (tn == "okay.thread.Handle") {
             if (shared) {
                 why = "a thread's Handle is joined by its one owner";
                 return false;
             }
             return true;
         }
-        if (tn == "std.mem.Box" || tn == "std.collections.List" || tn == "std.collections.Map" || tn == "std.text.string") {
+        if (tn == "okay.mem.Box" || tn == "okay.collections.List" || tn == "okay.collections.Map" || tn == "okay.text.string") {
             for (const Type* a : TypeArgsOfStruct(t))
                 if (!ThreadSafe(a, why, shared)) {
                     why = t->name + " holds " + a->name + ": " + why;
@@ -5069,7 +5073,7 @@ private:
         if (t->kind == Type::Kind::Array) return SyncGlobal(t->elem);
         if (t->kind != Type::Kind::Struct) return false;
         const std::string tn = StdTemplate(t);
-        if (tn == "std.sync.Atomic" || tn == "std.sync.Mutex") return true;
+        if (tn == "okay.sync.Atomic" || tn == "okay.sync.Mutex") return true;
         if (!tn.empty()) return false;
         Layout(t->structId);
         const auto& fs = P.structs[static_cast<std::size_t>(t->structId)].fields;
@@ -5077,27 +5081,27 @@ private:
             if (!SyncGlobal(f.type)) return false;
         return !fs.empty();
     }
-    // Making an instance of std.sync's Atomic, Mutex, Channel or Shared checks what it may hold.
+    // Making an instance of okay.sync's Atomic, Mutex, Channel or Shared checks what it may hold.
     int instLine_ = 0, instCol_ = 0;
     void CheckSyncInstance(const std::string& tn, const std::vector<const Type*>& args) {
         if (args.size() != 1) return;
         const Type* a = args[0];
         std::string why;
-        if (tn == "std.sync.Atomic" && !AtomicType(a))
+        if (tn == "okay.sync.Atomic" && !AtomicType(a))
             Fail("OS2086", instLine_, instCol_,
                  "Atomic<" + a->name + ">: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 "
                  "or 8 bytes (use a Mutex for anything else)");
-        if ((tn == "std.sync.Mutex" || tn == "std.sync.Channel") && !Transferable(a, why))
+        if ((tn == "okay.sync.Mutex" || tn == "okay.sync.Channel") && !Transferable(a, why))
             Fail("OS2082", instLine_, instCol_,
-                 tn.substr(9) + "<" + a->name + ">: what it holds goes from one thread to another, and " + A(a->name) +
+                 tn.substr(tn.rfind('.') + 1) + "<" + a->name + ">: what it holds goes from one thread to another, and " + A(a->name) +
                      " cannot: " + why);
-        if (tn == "std.sync.Shared" && !Shareable(a, why))
+        if (tn == "okay.sync.Shared" && !Shareable(a, why))
             Fail("OS2083", instLine_, instCol_,
                  "Shared<" + a->name + ">: several threads read what it holds at once, and " + A(a->name) + " cannot be "
                  "shared: " + why);
     }
 
-    // The thread intrinsics of std.arch.linux_x64 (all need `unsafe`), or null when `member` is not one.
+    // The thread intrinsics of okay.arch.linux_x64 (all need `unsafe`), or null when `member` is not one.
     const Type* ThreadIntrinsic(Expr& e, const std::string& member, const Expr& callee, const std::string& full) {
         static const std::map<std::string, int> kinds = {
             {"AtomicLoad", kAtomicLoad},         {"AtomicStore", kAtomicStore},
@@ -5136,7 +5140,7 @@ private:
             args(0);
             return voidT;
         }
-        // ThreadPointer stays allowed: it is 0 in a program without threads, as an object is (std.core's panics read it)
+        // ThreadPointer stays allowed: it is 0 in a program without threads, as an object is (okay.core's panics read it)
         if (P.objectMode && (b == kSetThreadPointer || b == kStartThread || b == kEndThread))
             Fail("OS2087", callee.line, callee.col,
                  "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
@@ -5169,12 +5173,12 @@ private:
     }
 
     // `spawn F(args)`: F runs on a new thread with its own copies of the arguments; the value is a
-    // std.thread.Handle<R> whose Join() gives F's result (design note 5; section 30).
+    // okay.thread.Handle<R> whose Join() gives F's result (design note 5; section 30).
     const Type* Spawn(Expr& e) {
         Expr& callee = *e.kids[0];
-        ModScope* ts = FindScope("std.thread");
+        ModScope* ts = FindScope("okay.thread");
         if (!ts || !ts->structs.count("Handle"))
-            Fail("OS2080", e.line, e.col, "`spawn` needs `import std.thread` (its Handle is the value of a spawn)");
+            Fail("OS2080", e.line, e.col, "`spawn` needs `import okay.thread` (its Handle is the value of a spawn)");
         if (P.objectMode)
             Fail("OS2087", e.line, e.col,
                  "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
@@ -5202,7 +5206,7 @@ private:
             if (g.modes[i] == ParamMode::Ref)
                 FailAt("OS2081", arg, "`spawn` cannot lend `" + pname + "` to another thread (`ref` parameter of " +
                                           g.display + "): give the thread its own value with `own`, or share it through "
-                                          "std.sync");
+                                          "okay.sync");
             if (g.modes[i] == ParamMode::Read && NeedsCleanup(pt))
                 FailAt("OS2081", arg, "`" + pname + "` of " + g.display + " borrows " + A(pt->name) +
                                           ", and a borrow cannot go to another thread: take it with `own " + pt->name + " " +
@@ -5220,12 +5224,12 @@ private:
         const Type* res = r;
         if (r == voidT) {
             int n = ts->structs.count("NoResult") ? ts->structs.at("NoResult") : -1;
-            if (n < 0) Fail("OS2001", e.line, e.col, "std.thread has no NoResult");
+            if (n < 0) Fail("OS2001", e.line, e.col, "okay.thread has no NoResult");
             res = P.structs[static_cast<std::size_t>(n)].type;
         }
         for (const char* n : {"SpawnBlock", "SpawnStart", "ThreadEnter", "ThreadLeave"}) {
             auto f = ts->funcs.find(n);
-            if (f == ts->funcs.end()) Fail("OS2001", e.line, e.col, std::string("std.thread has no ") + n);
+            if (f == ts->funcs.end()) Fail("OS2001", e.line, e.col, std::string("okay.thread has no ") + n);
             P.funcs[static_cast<std::size_t>(f->second)].used = true;
             P.threadFn[n] = f->second;
         }
@@ -5351,7 +5355,7 @@ private:
         };
         if (name == "CleanupAt") {
             // CleanupAt(p): run the cleanup of the value p points at (unsafe: p must point at one, and it must not be
-            // used afterwards); what std.mem's Box and the collections do with what they hold
+            // used afterwards); what okay.mem's Box and the collections do with what they hold
             args(1);
             NeedUnsafe(callee.line, callee.col, "`CleanupAt`");
             const Type* pt = Check(*e.kids[1], nullptr);
@@ -5361,15 +5365,15 @@ private:
             return voidT;
         }
         if (name == "CleanupAndFree") {
-            // CleanupAndFree(p, size): CleanupAt(p), then std.mem's Free of the block (unsafe, as CleanupAt). Inside a
-            // struct's Cleanup (std.mem's Box), a value of that same struct met in the cleanup is not cleaned up by a
+            // CleanupAndFree(p, size): CleanupAt(p), then okay.mem's Free of the block (unsafe, as CleanupAt). Inside a
+            // struct's Cleanup (okay.mem's Box), a value of that same struct met in the cleanup is not cleaned up by a
             // nested call: its block waits on a work list, so a long chain of Boxes needs no stack per link (38.7)
             args(2);
             NeedUnsafe(callee.line, callee.col, "`CleanupAndFree`");
             const Type* pt = Check(*e.kids[1], nullptr);
             if (pt->kind != Type::Kind::Ptr) FailAt("OS2002", *e.kids[1], "`CleanupAndFree` takes a pointer, found " + pt->name);
             Require(*e.kids[2], Check(*e.kids[2], u64), u64);
-            const ModScope& mem = ScopeOf("std.mem");
+            const ModScope& mem = ScopeOf("okay.mem");
             P.memAlloc = mem.funcs.at("Alloc");
             P.memFree = mem.funcs.at("Free");
             e.builtin = kCleanupAndFree;
@@ -5391,7 +5395,7 @@ private:
             return voidT;
         }
         if (name == "Hash" || name == "Equal") {
-            // Hash(x): an unsigned long from a whole number, bool, char, plain enum or str (std.collections' HashU64 and HashStr),
+            // Hash(x): an unsigned long from a whole number, bool, char, plain enum or str (okay.collections' HashU64 and HashStr),
             // or x.Hash() for a struct. Equal(a, b): a == b, or a.Equals(b) for a struct. What Map's keys need.
             args(name == "Hash" ? 1 : 2);
             const Type* t = Check(*e.kids[1], nullptr);
@@ -5405,8 +5409,8 @@ private:
                 e.kids.erase(e.kids.begin());
                 return CheckInner(e, nullptr);
             }
-            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("std.collections"), kFindFunc, callee.line, callee.col);
-            if (f < 0) Fail("OS2001", callee.line, callee.col, "std.collections has no HashU64/HashStr");
+            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("okay.collections"), kFindFunc, callee.line, callee.col);
+            if (f < 0) Fail("OS2001", callee.line, callee.col, "okay.collections has no HashU64/HashStr");
             e.builtin = kHash;
             e.callee = f;
             return u64;
@@ -5563,7 +5567,7 @@ private:
         }
     }
 
-    // std.math's intrinsics (section 21), or null when `member` is not one. The compiler lowers them itself (the
+    // okay.math's intrinsics (section 21), or null when `member` is not one. The compiler lowers them itself (the
     // square root is one SSE instruction; Floor and the wrapping operations are a few IR operations).
     const Type* MathIntrinsic(Expr& e, const std::string& member, const Expr& callee) {
         std::size_t nargs = e.kids.size() - 1;

@@ -1,13 +1,13 @@
-module std.os.layer
-import std.os.cmdline as cmdline
+module okay.os.layer
+import okay.os.cmdline as cmdline
 
 // The operating system layer for Windows (windows-x64), design note 8 and 28: the same public functions, with the same
-// meaning, as std/os/linux.okay. Windows has no system calls a program may make; it is reached through kernel32.dll,
+// meaning, as okay/os/linux.okay. Windows has no system calls a program may make; it is reached through kernel32.dll,
 // whose functions are declared below with `extern "C"`: in a windows-x64 program that is a kernel32 import, called
 // through OkayCodegen's System V adapter (x64/windows_pe.hpp), so this file is ordinary System V OkayScript.
-// Text: Windows takes and gives UTF-16; paths and texts are turned from and to UTF-8 here (std.text).
+// Text: Windows takes and gives UTF-16; paths and texts are turned from and to UTF-8 here (okay.text).
 // Failures: kernel32's GetLastError codes are turned into the Linux error numbers the Linux layer gives (Errno below),
-// which std.os and std.fs turn into std.os.IoError (design note 35). Files: a file is a kernel32 HANDLE (a whole
+// which okay.os and okay.fs turn into okay.os.IoError (design note 35). Files: a file is a kernel32 HANDLE (a whole
 // number that is never negative; INVALID_HANDLE_VALUE, -1, is a failure).
 // Our own code, written from Microsoft's Win32 API reference pages of the functions below (their arguments, the
 // structures WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW, SYSTEM_INFO, STARTUPINFOW, PROCESS_INFORMATION and
@@ -115,7 +115,7 @@ public function IsSeparator(unsigned char c) -> bool {
     return c == 47 || c == 92
 }
 
-// The command-line arguments: GetCommandLineW split by Microsoft's rules (std.os.cmdline.Split), [0] the program.
+// The command-line arguments: GetCommandLineW split by Microsoft's rules (okay.os.cmdline.Split), [0] the program.
 public function Args() -> List<string> {
     string line = string("")
     unsafe {
@@ -471,7 +471,7 @@ public function ListDir(string_view path, ref List<string> names) -> long {
 
 // ---- processes
 
-// Run `program` with `args` (CreateProcessW with no application name and the command line std.os.cmdline.Join writes,
+// Run `program` with `args` (CreateProcessW with no application name and the command line okay.os.cmdline.Join writes,
 // so Windows finds the program as it documents: this program's folder, the current folder, the system folders, PATH,
 // with ".exe" added when there is no extension), then wait (WaitForSingleObject, INFINITE) and take its exit code
 // (GetExitCodeProcess). Its standard handles are ours (STARTF_USESTDHANDLES, inherited), except standard output with

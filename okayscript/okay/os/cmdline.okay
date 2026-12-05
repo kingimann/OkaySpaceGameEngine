@@ -1,9 +1,9 @@
-module std.os.cmdline
+module okay.os.cmdline
 
 // The Windows command line (design note 28): Windows gives a program one line of text (kernel32's GetCommandLineW),
 // not a list of arguments, and a program that starts another hands it one line (CreateProcessW). These are the rules
 // that split the line into arguments and the inverse that writes arguments so they split back the same. They are plain
-// text work, so they are here, where every target can run their tests (run/os_cmdline); std.os.layer's Windows file
+// text work, so they are here, where every target can run their tests (run/os_cmdline); okay.os.layer's Windows file
 // uses them, and so do the kernel32 stand-ins of the tests. Our own code, written from Microsoft's documentation
 // "Parsing C command-line arguments" (the rules of the Microsoft C runtime since 2008) and CreateProcessW's page.
 

@@ -1,18 +1,18 @@
-module std.os
-import std.arch.linux_x64 as sys
-import std.os.layer as layer
-import std.os.cmdline as cmdline
+module okay.os
+import okay.arch.linux_x64 as sys
+import okay.os.layer as layer
+import okay.os.cmdline as cmdline
 
-// The process (design note 8, std.os; design note 28): its arguments, its environment, clocks, sleeping, ending it,
+// The process (design note 8, okay.os; design note 28): its arguments, its environment, clocks, sleeping, ending it,
 // running other programs, the current folder and the CPU count. The same on linux-x64, linux-arm64 and windows-x64:
-// the work is done by std.os.layer, one file per operating system (std/os/linux.okay, std/os/windows.okay).
+// the work is done by okay.os.layer, one file per operating system (okay/os/linux.okay, okay/os/windows.okay).
 // A failure is an IoError (design note 35): the functions that can fail say `throws IoError`, and the caller writes
-// `try` (pass it on) or `catch` (handle it). std.os.layer reports a failure as a negative Linux error number on every
+// `try` (pass it on) or `catch` (handle it). okay.os.layer reports a failure as a negative Linux error number on every
 // target (it turns Windows error codes into them, design note 28); ErrorFromNumber makes the IoError of one, and
 // ErrorText says an IoError in words. Our own code.
 
 // The program's arguments as Strings: [0] the program as it was started, then each argument. Linux: the bytes the OS
-// gave (usually UTF-8). Windows: kernel32's GetCommandLineW split by Microsoft's rules (std.os.cmdline), as UTF-8.
+// gave (usually UTF-8). Windows: kernel32's GetCommandLineW split by Microsoft's rules (okay.os.cmdline), as UTF-8.
 // Empty in an object linked into a C or C++ program (`--emit obj`) on Linux, whose main is the host's.
 public function Args() -> List<string> {
     return layer.Args()
@@ -88,14 +88,14 @@ public function CpuCount() -> long {
     return layer.CpuCount()
 }
 
-// The Windows command line of `program` and `args` (std.os.cmdline.Join), what Run hands CreateProcessW on Windows.
+// The Windows command line of `program` and `args` (okay.os.cmdline.Join), what Run hands CreateProcessW on Windows.
 public function CommandLine(string_view program, List<string> args) -> string {
     return cmdline.Join(program, args)
 }
 
 // ---- errors (design note 35)
 
-// What went wrong in std.os or std.fs. std.os.layer gives a negative Linux error number on every target (Windows error
+// What went wrong in okay.os or okay.fs. okay.os.layer gives a negative Linux error number on every target (Windows error
 // codes are turned into those first, design note 28: the Windows codes are named below); ErrorFromNumber picks the case.
 public enum IoError {
     NotFound,         // no such file, folder or program (Linux 2; Windows 2, 3, 15)
@@ -118,7 +118,7 @@ public enum IoError {
     Other(int number) // any other Linux error number
 }
 
-// The IoError of a negative Linux error number (what std.os.layer gives).
+// The IoError of a negative Linux error number (what okay.os.layer gives).
 public function ErrorFromNumber(long number) -> IoError {
     match (-number) {
         2 => return IoError.NotFound
@@ -144,7 +144,7 @@ public function ErrorFromNumber(long number) -> IoError {
     }
 }
 
-// A result of std.os.layer: the number itself when it is 0 or more, else its error.
+// A result of okay.os.layer: the number itself when it is 0 or more, else its error.
 public function Checked(long result) -> long throws IoError {
     if (result < 0) {
         throw ErrorFromNumber(result)

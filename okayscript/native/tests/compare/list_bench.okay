@@ -1,5 +1,5 @@
 module list_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22): the same work as list_bench.cpp (std::vector and std::sort), same checksums.
 // 1,000,000 pseudo-random numbers pushed, summed, sorted, and a position-weighted sum of the sorted list.

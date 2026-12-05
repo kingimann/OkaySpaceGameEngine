@@ -1,5 +1,5 @@
 module err_interface
-import std.mem
+import okay.mem
 
 // Interface methods that throw (design note 49): the error comes back through the vtable call like a direct call's,
 // and `try`, `catch` and `try { } catch` work on it; a default body may throw too.

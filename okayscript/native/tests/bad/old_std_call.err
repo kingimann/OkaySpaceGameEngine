@@ -1,0 +1,1 @@
+bad/old_std_call.okay:6:11: error OS2102: `std` is now `okay`: the library's modules are `okay.<name>` (write `import okay.math`, then `math.Sqrt`)

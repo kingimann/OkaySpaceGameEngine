@@ -1,5 +1,5 @@
 module class_errors
-import std.mem
+import okay.mem
 
 // Typed errors (design note 35) with classes (design note 38): every reference made before the error is let go on
 // the error path, objects that were half made are cleaned up, and `catch` gives a fresh object when the call fails.

@@ -1,5 +1,5 @@
 // The operating system layer of a windows-x64 program (WindowsOs.hpp), in OkayCodegen IR. Each function does the job of
-// one Linux system call of std.arch.linux_x64 (Target.hpp) with kernel32 functions, reached through OkayCodegen's
+// one Linux system call of okay.arch.linux_x64 (Target.hpp) with kernel32 functions, reached through OkayCodegen's
 // System V adapters `__okay_win_<Name>` (x64/windows_pe.hpp). The kernel32 functions and their arguments are from
 // Microsoft's Win32 API documentation (GetStdHandle, WriteFile, ReadFile, GetLastError, GetCurrentProcessId,
 // ExitProcess, VirtualAlloc, VirtualFree); the results follow the Linux calls' meaning (a byte count, or a negative error number: EIO 5, EBADF 9).
@@ -153,7 +153,7 @@ std::vector<Function> ThreadFunctions() {
                                      ret(n(0))})}));
     // __okay_os_thread_start(entry, block): CreateThread(NULL, 0 (the program's stack size), entry, block, 0, NULL)
     // runs entry(block) on a new thread; the handle is closed at once (the thread runs on; it is joined through its
-    // block, std.thread). 1, or -EAGAIN (-11).
+    // block, okay.thread). 1, or -EAGAIN (-11).
     fs.push_back(func("__okay_os_thread_start", 2,
                       {block("entry", {call(kWin + "CreateThread", 2, {n(0), n(0), v(0), v(1), n(0), n(0)}),
                                        br(v(2), "ok", "bad")}),
@@ -194,7 +194,7 @@ std::vector<okaycodegen::Function> WindowsOsFunctions(bool threads) {
     // __okay_os_getpid(): GetCurrentProcessId(), a DWORD.
     fs.push_back(func("__okay_os_getpid", 0,
                       {block("entry", {call(kWin + "GetCurrentProcessId", 0, {}), Low32(0, 0), ret(v(0))})}));
-    // __okay_os_mmap(addr, length, prot, flags, fd, offset), for std.mem's pages only (an anonymous read-write
+    // __okay_os_mmap(addr, length, prot, flags, fd, offset), for okay.mem's pages only (an anonymous read-write
     // mapping): VirtualAlloc(NULL, length, MEM_COMMIT | MEM_RESERVE 0x3000, PAGE_READWRITE 4); the address, or -ENOMEM
     // (-12) as mmap(2) gives when there is no memory. The pages start as zeros, as an anonymous mapping's do.
     fs.push_back(func("__okay_os_mmap", 6,
@@ -202,7 +202,7 @@ std::vector<okaycodegen::Function> WindowsOsFunctions(bool threads) {
                                        op(Op::Ceq, 7, v(6), n(0)), br(v(7), "none", "ok")}),
                        block("ok", {ret(v(6))}), block("none", {ret(n(-12))})}));
     // __okay_os_munmap(addr, length): VirtualFree(addr, 0, MEM_RELEASE 0x8000) frees the whole allocation VirtualAlloc
-    // made (std.mem releases only whole mappings); 0, or -EINVAL (-22).
+    // made (okay.mem releases only whole mappings); 0, or -EINVAL (-22).
     fs.push_back(func("__okay_os_munmap", 2,
                       {block("entry", {call(kWin + "VirtualFree", 2, {v(0), n(0), n(0x8000)}), Low32(2, 2),
                                        br(v(2), "ok", "bad")}),

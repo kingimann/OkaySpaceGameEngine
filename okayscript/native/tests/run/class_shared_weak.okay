@@ -1,7 +1,7 @@
 module class_shared_weak
-import std.mem
-import std.sync
-import std.thread
+import okay.mem
+import okay.sync
+import okay.thread
 
 // Weak references to a shareable class across threads (design note 38): a reader on another thread turns its weak
 // reference into a strong one (an atomic compare-and-swap on the count) while the object is alive, and gets None

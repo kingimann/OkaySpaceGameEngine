@@ -1,4 +1,4 @@
-// The C++ side of the std.fs and std.os comparison (fs_walk.okay says what both print). <filesystem> lists, sizes and
+// The C++ side of the okay.fs and okay.os comparison (fs_walk.okay says what both print). <filesystem> lists, sizes and
 // removes; <fstream> reads and copies; the hash is the engine's okay::StringId::HashOf. Our own code.
 #include <algorithm>
 #include <cstdint>

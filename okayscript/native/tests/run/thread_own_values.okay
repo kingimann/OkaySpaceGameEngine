@@ -1,5 +1,5 @@
 module thread_own_values
-import std.thread
+import okay.thread
 
 // Owned values move into a thread and back out: a string in, its length out; a List in, a bigger List out.
 function Length(own string s) -> long {

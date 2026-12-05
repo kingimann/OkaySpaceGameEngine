@@ -1,7 +1,7 @@
 module std_math
-import std.math
+import okay.math
 
-// std.math from a program (design note 24). The expected values are the correctly rounded ones (checked against
+// okay.math from a program (design note 24). The expected values are the correctly rounded ones (checked against
 // g++'s <cmath> by tests/math/run_math.sh, which compares millions of inputs).
 function main() {
     print(math.Sin(1.0))               // 0.8414709848078965

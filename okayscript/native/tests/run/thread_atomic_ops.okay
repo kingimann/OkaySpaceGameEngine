@@ -1,6 +1,6 @@
 module thread_atomic_ops
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 // Compare-exchange, exchange, and/or/xor and narrow widths: a maximum kept with a CAS loop by 4 threads, a flag
 // handed over with Exchange, bit sets with Or, and a signed char and unsigned short that wrap.

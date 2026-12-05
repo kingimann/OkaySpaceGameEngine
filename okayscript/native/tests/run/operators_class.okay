@@ -1,5 +1,5 @@
 module operators_class
-import std.mem
+import okay.mem
 
 // Operators on classes and on structs that need cleanup (design note 38.7): the same fixed method names as for value
 // structs (Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare). Each result is a new object or value; the

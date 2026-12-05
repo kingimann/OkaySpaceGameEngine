@@ -1,5 +1,5 @@
 module class_generic
-import std.mem
+import okay.mem
 
 // A generic class (design note 38): each instance is its own class with its own cleanup.
 class Cell<T> {

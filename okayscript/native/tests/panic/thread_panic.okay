@@ -1,5 +1,5 @@
 module thread_panic
-import std.thread
+import okay.thread
 
 // A panic on another thread: that thread's message and trace (it says which thread), then the whole process ends with
 // exit code 70; main's Join never returns.

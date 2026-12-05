@@ -1,5 +1,5 @@
 module generic_interface
-import std.mem
+import okay.mem
 
 // Generic interfaces (design note 47): `Source<T>` is one interface per type argument; structs, generic structs and
 // constraints use them, and a default body reads T as the instance's argument.

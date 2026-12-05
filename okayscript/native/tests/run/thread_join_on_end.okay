@@ -1,6 +1,6 @@
 module thread_join_on_end
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 // A Handle that ends without Join waits for its thread there: after the statement or the block, the work is done.
 sync.Atomic<long> done

@@ -1,5 +1,5 @@
 module vec3_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as vec3_bench.cpp, same checksums. A small float vector type with
 // operators, as game code writes it (engine/math/vec3.okay's shape): 2,000,000 steps of a damped spring that follows

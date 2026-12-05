@@ -1,12 +1,12 @@
 module engine.math.vec3
-import std.math
+import okay.math
 
 // The engine's 3D vector (engine/include/okay/Math/Vec3.hpp, okay::Vec3) in OkayScript: the second comparative port
 // of the move from C++ to OkayScript (docs/scripting/okayscript_systems_design.md sections 21 and 29). It uses the
 // language's operators on value structs (Plus, Minus, Times, Divide, Negate, Equals) and default argument values.
 // Every function does the same IEEE 754 single-precision operations in the same order as the C++ one, so the results
 // are bit for bit the same; okayscript/native/tests/interop/vec3_compare.cpp calls both on random inputs and checks.
-// Not ported: Angle, SignedAngle and Slerp (they call the C library's acos, sin and cos; std.math has its own, which
+// Not ported: Angle, SignedAngle and Slerp (they call the C library's acos, sin and cos; okay.math has its own, which
 // are not the same bits) and the Vec2 conversions. The `okay_vec3_*` functions are the C interface a C++ program links
 // against. The C++ header stays the engine's code until the owner decides to switch.
 // Ported from our own C++ (same structure and constants); no outside source. Our own code.

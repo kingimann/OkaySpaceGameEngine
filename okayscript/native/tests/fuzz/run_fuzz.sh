@@ -27,11 +27,11 @@ SEED="${FUZZ_SEED:-1}"
 OUT="$HERE/build-san/fuzz-findings"
 rc=0
 if [[ "${FUZZ_MODE:-compile}" == "compile" || -z "${FUZZ_MODE:-}" ]]; then
-  build-san/fuzz_okayscript compile --okayscript "$OKAYSCRIPT" --seeds tests/run --seeds tests/bad --seeds ../std \
+  build-san/fuzz_okayscript compile --okayscript "$OKAYSCRIPT" --seeds tests/run --seeds tests/bad --seeds ../okay \
     --rounds "$ROUNDS" --seed "$SEED" --out "$OUT" --timeout-ms "${FUZZ_TIMEOUT_MS:-20000}" || rc=1
 fi
 if [[ "${FUZZ_MODE:-lsp}" == "lsp" || -z "${FUZZ_MODE:-}" ]]; then
-  build-san/fuzz_okayscript lsp --okayscript "$OKAYSCRIPT" --seeds tests/run --seeds tests/bad --seeds ../std \
+  build-san/fuzz_okayscript lsp --okayscript "$OKAYSCRIPT" --seeds tests/run --seeds tests/bad --seeds ../okay \
     --rounds "$(( (ROUNDS + 4) / 5 ))" --seed "$SEED" --out "$OUT" --timeout-ms "${FUZZ_TIMEOUT_MS:-20000}" || rc=1
 fi
 exit $rc

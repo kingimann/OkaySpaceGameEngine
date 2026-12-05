@@ -1,5 +1,5 @@
 module class_deep_chain
-import std.mem
+import okay.mem
 
 // Ending a very long chain of strong references (design note 38.7): a million class objects, each holding the next,
 // and a million Boxes through an enum. The cleanup must not use the machine stack per link, so neither overflows; at

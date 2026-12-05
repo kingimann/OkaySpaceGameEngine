@@ -1,5 +1,5 @@
 module class_loops
-import std.mem
+import okay.mem
 
 // foreach and match over the fields of objects (design note 38). While a list inside an object is walked, or an
 // optional inside an object is matched, other fields of the object (and other objects) may be changed freely.

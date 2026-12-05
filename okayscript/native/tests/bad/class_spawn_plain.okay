@@ -1,5 +1,5 @@
 module class_spawn_plain
-import std.thread
+import okay.thread
 class Node {
     long v
 }

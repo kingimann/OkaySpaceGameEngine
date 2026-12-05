@@ -34,7 +34,7 @@ struct LowerOptions {
     // (`okayscript build --release`): they wrap, as two's complement does. Bounds, division by zero, the most
     // negative value divided by -1 and shifts past the width are checked in both.
     bool overflowChecks = true;
-    // The machine the program is for (Target.hpp): it decides what a system call of std.arch.linux_x64 becomes.
+    // The machine the program is for (Target.hpp): it decides what a system call of okay.arch.linux_x64 becomes.
     Target target = Target::LinuxX64;
     // `okayscript build --emit obj` (section 21): an object for a C or C++ program. Only `export "C"` functions are
     // global symbols (everything else is local to the object, so two OkayScript objects link side by side); there is

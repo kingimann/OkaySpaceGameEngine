@@ -28,11 +28,12 @@
 #   4. the feature map pages are not valid (python3 scripts/gen_feature_map.py --validate: a sub-area without its
 #      What/Code/Status/Words lines, a bad System line, a part outside its sub-area; checks the working tree, so run it
 #      on the checked-out branch you push, which is what the hook does)
-#   4c. a change to okayscript/native, okayscript/std or tools/okaycodegen makes the benchmark set run more than 2%
+#   4c. a change to okayscript/native, okayscript/okay or tools/okaycodegen makes the benchmark set run more than 2%
 #       more instructions than okayscript/native/tests/bench/baseline.txt (bench_check.py; CLAUDE.md rule 2b)
-#   4d. the OkayScript wiki (CLAUDE.md rule 5b): a change to the compiler, std or commands without a wiki change or a
-#       "Wiki-unchanged:" commit line (check_wiki_current.py); and, when the wiki or the language changed, an example in
-#       docs/wiki/okayscript/ that no longer compiles or gives other output (wiki_examples.py)
+#   4d. the OkayScript wiki (CLAUDE.md rule 5b): a change to the compiler, the library (okayscript/okay) or commands
+#       without a wiki change or a "Wiki-unchanged:" commit line (check_wiki_current.py); and, when the wiki or the
+#       language changed, an example in docs/wiki/okayscript/ that no longer compiles or gives other output
+#       (wiki_examples.py)
 #   5. copies between open branches (collision_check --branch, offline, so no GitHub call)
 #   6. with --build (or OKAY_PRECHECK_BUILD): a changed .cpp file does not compile (-fsyntax-only, using its own
 #      command from compile_commands.json, one file at a time, so it fits in little memory)
@@ -153,7 +154,7 @@ rm -f /tmp/precheck_sdl.$$
 # 4c. the benchmark check (CLAUDE.md rule 2b; docs/scripting/okayscript_systems_design.md 32.5): a change to the
 #     OkayScript compiler, its standard library or OkayCodegen must not make the benchmark set run more instructions
 #     (okayscript/native/tests/bench/bench_check.py against its baseline.txt; builds this checkout's okayscript first)
-if echo "$changed" | grep -qE '^(okayscript/native/|okayscript/std/|tools/okaycodegen/)'; then
+if echo "$changed" | grep -qE '^(okayscript/native/|okayscript/okay/|tools/okaycodegen/)'; then
   bjobs=$( [ -f scripts/ci_jobs.sh ] && bash scripts/ci_jobs.sh 2 2>/dev/null || echo 1 )
   if ! JOBS="$bjobs" bash okayscript/native/build.sh >/tmp/precheck_bench.$$ 2>&1; then
     fail "okayscript/native/build.sh failed:"; grep -E 'error' /tmp/precheck_bench.$$ | head -8 | sed 's/^/        /'
@@ -173,7 +174,7 @@ if [ -f scripts/check_wiki_current.py ]; then
   else
     fail "OkayScript wiki not updated:"; sed 's/^/        /' /tmp/precheck_wiki.$$ | head -14
   fi
-  if echo "$changed" | grep -qE '^(docs/wiki/okayscript/|okayscript/native/|okayscript/std/|scripts/wiki_examples.py)' && [ -d docs/wiki/okayscript ]; then
+  if echo "$changed" | grep -qE '^(docs/wiki/okayscript/|okayscript/native/|okayscript/okay/|scripts/wiki_examples.py)' && [ -d docs/wiki/okayscript ]; then
     if [ ! -x okayscript/native/build/okayscript ]; then
       bjobs=$( [ -f scripts/ci_jobs.sh ] && bash scripts/ci_jobs.sh 2 2>/dev/null || echo 1 )
       JOBS="$bjobs" bash okayscript/native/build.sh >/tmp/precheck_wiki.$$ 2>&1 || true

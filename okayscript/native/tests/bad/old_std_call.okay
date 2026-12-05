@@ -1,0 +1,7 @@
+module old_std_call
+// OS2102: a call through the library's old name
+import okay.math
+
+function main() {
+    print(std.math.Sqrt(4.0))
+}

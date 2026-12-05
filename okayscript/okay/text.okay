@@ -1,8 +1,8 @@
-module std.text
-import std.math
+module okay.text
+import okay.math
 
 // string: text that owns its bytes on the heap and can grow (design note 8, section 22). UTF-8, like string_view. Our own
-// code, written from the design note; numbers are formatted by std.core (the same text `print` shows) and parsed here.
+// code, written from the design note; numbers are formatted by okay.core (the same text `print` shows) and parsed here.
 //
 // A string_view taken from a string (AsStr, Slice) points into the string's bytes: it is good while the string is there and
 // unchanged. The compiler does not check that yet (section 22, "not done").
@@ -46,7 +46,7 @@ public struct string {
         }
         count = count + s.length
     }
-    // `n` bytes from `p` (the caller makes sure they are there; std.fs and std.os read the OS's bytes with it).
+    // `n` bytes from `p` (the caller makes sure they are there; okay.fs and okay.os read the OS's bytes with it).
     // When p is already the end of the text (the OS wrote the bytes into the room Reserve made, as File.Read does),
     // they are only counted.
     public unsafe function AppendBytes(ref this, ptr<unsigned char> p, unsigned long n) {
@@ -212,7 +212,7 @@ public function ParseF64(string_view s, ref double out) -> bool {
 // 1 in place 801 stands for, because a value halfway between two f64s has at most 767 significant digits) make a whole
 // number D, and the value is D * 10^exp10. When D is at most 2^53 and 10^|exp10| is an exact double (or D * 10^(exp10 -
 // 22) is still at most 2^53, Clinger's observation), one double multiply or divide gives the nearest double. The rest are
-// worked out exactly on big integers (std.core's Big* helpers): D * 10^exp10 is divided by 10^-exp10 to a 54-bit
+// worked out exactly on big integers (okay.core's Big* helpers): D * 10^exp10 is divided by 10^-exp10 to a 54-bit
 // quotient and a remainder, which give the 53-bit result, the rounding bit and whether anything is left. Our own code,
 // from IEEE 754's rounding rule, the C standard's strtod (7.22.1.3) and W. D. Clinger, "How to read floating point
 // numbers accurately" (1990); long division one bit at a time.

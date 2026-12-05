@@ -1,6 +1,6 @@
 module thread_thread_numbers
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 // Every thread has its own number (main is 0) and its own threadlocal copy; 8 threads each record theirs.
 threadlocal unsigned long mine = 0

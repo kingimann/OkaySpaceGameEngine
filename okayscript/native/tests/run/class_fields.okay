@@ -1,5 +1,5 @@
 module class_fields
-import std.mem
+import okay.mem
 
 // Class fields (design note 38): starting values, owned values (string, List) inside an object, structs inside an
 // object, an optional reference to another object, and fields read and changed through any reference.

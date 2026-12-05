@@ -1,5 +1,5 @@
 module class_leak_sites
-import std.mem
+import okay.mem
 
 // The leak check of a debug build names where the objects still alive were made (design note 38.7): two cycles of
 // strong references, made at two places, and objects that end normally (not listed).

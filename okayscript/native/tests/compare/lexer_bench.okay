@@ -1,5 +1,5 @@
 module lexer_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as lexer_bench.cpp, same checksums. A hand-written scanner (as a
 // compiler's lexer is) over 2 MB of generated source text: identifiers, numbers, strings, line comments and one-

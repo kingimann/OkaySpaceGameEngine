@@ -1,11 +1,11 @@
-module std.fs
-import std.os.layer as layer
-import std.os as os
+module okay.fs
+import okay.os.layer as layer
+import okay.os as os
 
-// Files and folders (design note 8, std.fs; design note 28). The same on linux-x64, linux-arm64 and windows-x64: the
-// work is done by std.os.layer, one file per operating system. A function that can fail says `throws os.IoError`
+// Files and folders (design note 8, okay.fs; design note 28). The same on linux-x64, linux-arm64 and windows-x64: the
+// work is done by okay.os.layer, one file per operating system. A function that can fail says `throws os.IoError`
 // (design note 35): NotFound, AlreadyExists, NotAFolder, IsAFolder, FolderNotEmpty, NotAllowed, InvalidArgument (a path
-// with a 0 byte in it or not valid text) and the other cases of std.os's IoError; os.ErrorText says one in words.
+// with a 0 byte in it or not valid text) and the other cases of okay.os's IoError; os.ErrorText says one in words.
 // Paths are UTF-8 text. '/' separates folders on every target; Windows also takes '\' (the path helpers below treat it
 // as a separator there only). A relative path is from the current folder.
 // Our own code.
@@ -58,7 +58,7 @@ public function Append(string_view path, string_view data) throws os.IoError {
 
 // An open file: the operating system's descriptor (Linux) or handle (Windows), closed when the File ends (Cleanup)
 // or by Close. `handle` is -1 when nothing is open. Linux descriptors and Windows handles are both whole numbers that
-// are never negative, so one long holds either; only std.os.layer knows which it is. Open, Create and OpenAppend make one.
+// are never negative, so one long holds either; only okay.os.layer knows which it is. Open, Create and OpenAppend make one.
 public struct File {
     long handle
 

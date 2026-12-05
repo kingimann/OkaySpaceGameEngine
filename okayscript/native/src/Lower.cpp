@@ -3,7 +3,7 @@
 // flag, Div/Mod/compares an unsigned flag, Shr an arithmetic flag, Local makes stack space, Call puts integer
 // arguments in order (the target places them) and `syscall` is the Linux system call. Our own code.
 //
-// Run-time checks (design note 3.2): each one is a compare and a branch to a block that calls std.core's PanicSite
+// Run-time checks (design note 3.2): each one is a compare and a branch to a block that calls okay.core's PanicSite
 // with a pointer to the check's record (message, file, line, column, kind), then ends. The records are read-only data
 // the compiler writes (SitePool).
 #include "Lower.hpp"
@@ -430,7 +430,7 @@ const int kStrongAt = 0, kWeakAt = 8, kBusyAt = 12;
 
 // Where main keeps argc and argv for ProcessArgs (design note 27).
 const char* const kArgsGlobal = "__okay_args";
-// Threads (design note 30). Every thread has a block (std.thread): a 64-byte header (word 0 its own address, the
+// Threads (design note 30). Every thread has a block (okay.thread): a 64-byte header (word 0 its own address, the
 // thread pointer), its thread-local area (Program::tlsSize bytes), then for a spawned thread the payload: the
 // function's result at offset 0 and its arguments after it. The main thread's block is a data item.
 const int kThreadHeader = 64;
@@ -477,9 +477,9 @@ public:
     Function Run() {
         f_.name = F.symbol;
         // an object exports only its own `export "C"` functions (the standard library's stay local: each object has
-        // its own copy, as of every other std function)
-        f_.localSym = opt_.objectFile && (!F.cAbi || F.module.compare(0, 4, "std.") == 0);
-        // OkayScript has no volatile, and another thread's writes are seen only through std.sync's calls (design note
+        // its own copy, as of every other library function)
+        f_.localSym = opt_.objectFile && (!F.cAbi || IsLibraryModule(F.module));
+        // OkayScript has no volatile, and another thread's writes are seen only through okay.sync's calls (design note
         // 32): loads may be merged and moved out of loops.
         f_.plainLoads = true;
         if (MsAbi(F) || (A64Abi(F) && PlanA64Call(P, F.params, F.result).edge)) {
@@ -536,7 +536,7 @@ public:
         // A program with threads or threadlocal variables: the main thread's block (a data item, its thread-local
         // area already holding the starting values) becomes the thread pointer before anything else runs.
         if (F.symbol == "main" && P.usesThreads && !opt_.objectFile) SetThreadPointer(R(SymAddr(kMainBlock)));
-        // Linux: a stack overflow ends as a panic with a message, not a bare SIGSEGV (std.core's StackGuardStart sets
+        // Linux: a stack overflow ends as a panic with a message, not a bare SIGSEGV (okay.core's StackGuardStart sets
         // the handler up; once, here, so no other call pays for it).
         if (MainEntry() && P.preludeFn.count("StackGuardStart"))
             CallNamed(P.funcs[static_cast<std::size_t>(P.preludeFn.at("StackGuardStart"))].symbol, {I(0)}, false);
@@ -684,7 +684,7 @@ private:
         return R(box);
     }
     // A lambda's value: {its code, its env}. A borrowing env (in this frame) holds the addresses of what it captures;
-    // an owning one (a block from std.mem) holds its cleanup function, then the values moved or copied in.
+    // an owning one (a block from okay.mem) holds its cleanup function, then the values moved or copied in.
     Operand LambdaValue(const Expr& e) {
         const FuncInfo& L = P.funcs[static_cast<std::size_t>(e.callee)];
         int tmp = Local(16);
@@ -948,7 +948,7 @@ private:
         in.op = Op::Call;
         in.func = g.symbol;
         in.variadic = Variadic(g);  // System V: al holds how many vector registers carry arguments
-        // windows-x64: an `extern "C"` function is a kernel32.dll function (std.os.layer, design note 28), reached
+        // windows-x64: an `extern "C"` function is a kernel32.dll function (okay.os.layer, design note 28), reached
         // through OkayCodegen's System V adapter, which takes the arguments where System V puts them.
         if (g.kernel32) in.func = okaycodegen::x64::kWin64AdapterPrefix + g.symbol;
         if (through) {
@@ -1341,7 +1341,7 @@ private:
         in.b = word;
         Emit(in);
     }
-    // An error leaves `main` (design note 51): std.core's MainError says which case, and where, and ends the program
+    // An error leaves `main` (design note 51): okay.core's MainError says which case, and where, and ends the program
     // with exit code 1. The case is found from the tag (the low bytes of the error); each case has its own record.
     void MainFailed(Operand word) {
         const Type* et = F.error;
@@ -1728,7 +1728,7 @@ private:
         Emit(in);
         return result ? R(in.dst) : I(0);
     }
-    // The thread's block (std.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
+    // The thread's block (okay.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
     // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
     Operand ThreadPointer() {
         if (!P.usesThreads || opt_.objectFile) return I(0);
@@ -1778,8 +1778,8 @@ private:
         Operand y = Value(*e.kids[3]);  // kAtomicCas
         return Fit(CallNamed("__okay_atomic_cas" + w, {p, x, y}).reg, t);
     }
-    // `spawn F(args)`: std.thread.SpawnBlock makes the thread's block with room for F's result and arguments (its
-    // payload), the arguments are moved or copied in, and std.thread.SpawnStart starts the thread at F's entry function
+    // `spawn F(args)`: okay.thread.SpawnBlock makes the thread's block with room for F's result and arguments (its
+    // payload), the arguments are moved or copied in, and okay.thread.SpawnStart starts the thread at F's entry function
     // (SpawnEntries, below), which calls F with them. The value is the Handle<R>: one word, the block.
     Operand SpawnCall(const Expr& e) {
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
@@ -1830,7 +1830,7 @@ private:
     }
 
     // ---- classes (design note 38)
-    // At the end of main in a debug build of a program that makes objects: std.core reports the objects still alive
+    // At the end of main in a debug build of a program that makes objects: okay.core reports the objects still alive
     // (each one an unbroken cycle of strong references, or kept by unsafe code), on standard error.
     void LeakCheck() {
         if (F.symbol != "main") return;
@@ -1861,7 +1861,7 @@ private:
     }
     // Take one from the strong count of the object at p (0: nothing); at zero, its cleanup function runs. Shareable:
     // an atomic add of -1 (release order at least; the full barrier also gives the acquire the cleanup needs).
-    // CleanupAndFree(p, size) (std.mem's Box): the T at p is cleaned up and its block freed, and so is every block of the
+    // CleanupAndFree(p, size) (okay.mem's Box): the T at p is cleaned up and its block freed, and so is every block of the
     // same struct met on the way (the Box<T> inside a T), from a work stack, not by nested calls: a list of a million
     // Boxes needs no stack per link (design note 38.7). The stack starts in the frame (16 blocks) and doubles on the
     // heap. Each block's own ones are done right after it, first field first, as nested calls would.
@@ -2069,7 +2069,7 @@ private:
     void FreeObject(Operand p, const Type* cls) {
         CallNamed(P.funcs[static_cast<std::size_t>(P.memFree)].symbol, {p, I(ObjBytes(cls))}, false);
     }
-    // Debug builds count the objects alive (std.mem's liveObjects), for the leak check at the end of main.
+    // Debug builds count the objects alive (okay.mem's liveObjects), for the leak check at the end of main.
     bool CountObjects() const { return opt_.overflowChecks && !opt_.objectFile && P.preludeFn.count("ClassLeakCheck"); }
     // The bytes of an object's memory: its fields, and in a debug build the address of the record of the place that
     // made it (ObjSitePool) after them.
@@ -2078,11 +2078,11 @@ private:
         if (atomic) CallNamed("__okay_atomic_xadd8", {at, I(by)}, false);
         else Store(at, R(Bin(Op::Add, R(Load(at, 8, true)), I(by))), 8);
     }
-    // Debug builds: count the object at obj (made, by = 1; ended, by = -1) in std.mem's total and in the record of the
+    // Debug builds: count the object at obj (made, by = 1; ended, by = -1) in okay.mem's total and in the record of the
     // place that made it.
     void CountObject(Operand obj, const Type* cls, int by) {
         if (!CountObjects()) return;
-        AddTo(R(SymAddr("std.mem.liveObjects")), by, cls->shareable);
+        AddTo(R(SymAddr("okay.mem.liveObjects")), by, cls->shareable);
         Operand site = Plus(obj, ClassOf(cls).objSize);
         if (by > 0) {
             std::string rec = objSites_.Get(cls->name, P.files[static_cast<std::size_t>(F.file)]->path, pos_.line,
@@ -2148,7 +2148,7 @@ private:
         Ret(Operand::none(), 8, false);
         return std::move(f_);
     }
-    // `T?` (std.core's Optional<T>): its None and Has cases.
+    // `T?` (okay.core's Optional<T>): its None and Has cases.
     struct OptLayout {
         const EnumInfo* en;
         const VariantInfo* none;
@@ -2771,7 +2771,7 @@ private:
                 len = R(Load(Plus(coll, 8), 8, true));
             }
             if (ct->kind == Type::Kind::Str) {
-                // The chars of a str: decode UTF-8 at each byte offset (std.core's Utf8Decode says how many bytes).
+                // The chars of a str: decode UTF-8 at each byte offset (okay.core's Utf8Decode says how many bytes).
                 int adv = NewReg();
                 int slot = Local(8);
                 int idx = NewReg();
@@ -3539,7 +3539,7 @@ private:
             return R(Emit(in).dst);
         }
         if (e.builtin == kProcessArgs) {
-            if (opt_.objectFile) return I(0);  // an object has no main of ours: std.os's Args() is then empty
+            if (opt_.objectFile) return I(0);  // an object has no main of ours: okay.os's Args() is then empty
             return R(SymAddr(kArgsGlobal));
         }
         if (e.builtin == kTraceTable) {
@@ -3805,10 +3805,10 @@ private:
 
 // The entry function of the threads that `spawn F(..)` starts (design note 30): called on the new thread's own stack
 // with the thread's block as its fourth argument (rcx on x86-64: what the clone code of OkayCodegen and Windows'
-// CreateThread both pass; x3 on arm64). It makes the block the thread pointer (std.thread.ThreadEnter), calls F with
+// CreateThread both pass; x3 on arm64). It makes the block the thread pointer (okay.thread.ThreadEnter), calls F with
 // the arguments from the payload the way FnLower::Call passes them (a hidden result address first for an aggregate
 // result, aggregates by address, floats in float registers), keeps F's result at the payload's start, and ends the
-// thread (std.thread.ThreadLeave, which does not come back).
+// thread (okay.thread.ThreadLeave, which does not come back).
 Function SpawnEntry(const Program& p, const FuncInfo& g) {
     using namespace okaycodegen::build;
     const SpawnLayout lay = LayoutSpawn(p, g);
@@ -3923,7 +3923,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     // The class run time (design note 38: the leak report and the live-object count) is lowered only for a program
     // that uses classes or calls it, so a program without classes compiles to the same code as before classes.
     auto classRuntime = [&](const FuncInfo& fi) {
-        return (fi.module == "std.core" && fi.name == "ClassLeakCheck") || (fi.module == "std.mem" && fi.name == "LiveObjects");
+        return (fi.module == "okay.core" && fi.name == "ClassLeakCheck") || (fi.module == "okay.mem" && fi.name == "LiveObjects");
     };
     std::vector<const FuncInfo*> heldBack;
     for (const FuncInfo& fi : p.funcs) {
@@ -3931,8 +3931,8 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
         if (CheckOnly(fi)) continue;
-        // std.core's MainError (design note 51) only for a `main` that throws.
-        if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "std.core" && fi.name == "MainError")) {
+        // okay.core's MainError (design note 51) only for a `main` that throws.
+        if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "okay.core" && fi.name == "MainError")) {
             heldBack.push_back(&fi);
             continue;
         }
@@ -4014,7 +4014,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             list.relocs.push_back({static_cast<int>(8 * (i + 1)), s.symbol});
         }
         m.globals.push_back(std::move(list));
-        map.push_back(MapEntry{"data", kObjSitesGlobal, "std.core"});
+        map.push_back(MapEntry{"data", kObjSitesGlobal, "okay.core"});
     }
     // Variables of the module: zeros except what their starting value says. (The executable has one writable
     // segment of file bytes; there is no separate zero-filled section yet, so a big zero array is bytes in the file.)
@@ -4053,11 +4053,11 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
                 }
             }
         }
-        // listed under std.core: the thread state every program with threads has (its panic routine reads it)
+        // listed under okay.core: the thread state every program with threads has (its panic routine reads it)
         m.globals.push_back(std::move(img));
-        map.push_back(MapEntry{"data", kTlsImageGlobal, "std.core"});
+        map.push_back(MapEntry{"data", kTlsImageGlobal, "okay.core"});
         m.globals.push_back(std::move(mb));
-        map.push_back(MapEntry{"data", kMainBlock, "std.core"});
+        map.push_back(MapEntry{"data", kMainBlock, "okay.core"});
     }
     for (const auto& vt : p.vtables) {
         const StructInfo& si = p.structs[static_cast<std::size_t>(vt.first)];
@@ -4079,7 +4079,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     for (const GlobalInfo& gi : p.globals) {
         if (gi.tlsOffset >= 0) continue;  // a threadlocal variable lives in each thread's block
-        if (!p.usesClasses && gi.symbol == "std.mem.liveObjects" && !referenced(gi.symbol)) continue;  // class run time
+        if (!p.usesClasses && gi.symbol == "okay.mem.liveObjects" && !referenced(gi.symbol)) continue;  // class run time
         Global g;
         g.name = gi.symbol;
         g.rodata = false;

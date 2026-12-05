@@ -1,8 +1,8 @@
 module openat_on_windows
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 // A Linux system call that has no Windows function in the one table (Target.cpp): refused on windows-x64 (OS2031).
-// std.fs opens files through std.os.layer, whose Windows file calls CreateFileW (design note 28).
+// okay.fs opens files through okay.os.layer, whose Windows file calls CreateFileW (design note 28).
 function main() {
     unsafe {
         print(sys.Syscall4(sys.OPENAT, -100, 0, 0, 0))

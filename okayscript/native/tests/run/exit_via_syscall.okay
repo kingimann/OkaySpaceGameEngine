@@ -1,5 +1,5 @@
 module exitsys
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 function finish(long code) {
     unsafe { sys.Syscall1(sys.EXIT, code) }

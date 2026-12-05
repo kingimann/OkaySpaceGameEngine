@@ -1,7 +1,7 @@
 module math_intrinsics
-import std.math
+import okay.math
 
-// std.math's intrinsics (section 21) and hexadecimal and binary literals. Debug build: + - * would panic on these
+// okay.math's intrinsics (section 21) and hexadecimal and binary literals. Debug build: + - * would panic on these
 // overflows; the Wrapping functions wrap on purpose.
 function main() {
     print(math.Sqrt(2.0))                    // 1.4142135623730951

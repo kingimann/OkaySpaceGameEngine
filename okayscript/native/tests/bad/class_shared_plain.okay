@@ -1,5 +1,5 @@
 module class_shared_plain
-import std.sync
+import okay.sync
 class Node {
     long v
 }

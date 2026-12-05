@@ -1,1 +1,1 @@
-bad/thread_spawn_no_import.okay:8:19: error OS2080: `spawn` needs `import std.thread` (its Handle is the value of a spawn)
+bad/thread_spawn_no_import.okay:8:19: error OS2080: `spawn` needs `import okay.thread` (its Handle is the value of a spawn)

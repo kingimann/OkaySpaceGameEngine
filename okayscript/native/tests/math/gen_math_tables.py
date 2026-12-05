@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Works out every number std.math (okayscript/std/math.okay) uses and writes them as OkayScript constants.
+"""Works out every number okay.math (okayscript/okay/math.okay) uses and writes them as OkayScript constants.
 
     python3 gen_math_tables.py            print the generated block
-    python3 gen_math_tables.py --write    replace the block between the GENERATED markers in okayscript/std/math.okay
+    python3 gen_math_tables.py --write    replace the block between the GENERATED markers in okayscript/okay/math.okay
     python3 gen_math_tables.py --check    exit 1 if the block in math.okay differs from what this script makes
 
 Only the Python standard library is used (integers, fractions, decimal). Nothing is copied from another library: every
@@ -401,7 +401,7 @@ END = "// ---- END GENERATED"
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.normpath(os.path.join(here, "..", "..", "..", "std", "math.okay"))
+    path = os.path.normpath(os.path.join(here, "..", "..", "..", "okay", "math.okay"))
     block = make()
     if len(sys.argv) > 1 and sys.argv[1] in ("--write", "--check"):
         text = open(path).read()

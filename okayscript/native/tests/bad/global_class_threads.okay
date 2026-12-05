@@ -1,5 +1,5 @@
 module global_class_threads
-import std.thread
+import okay.thread
 
 // When main ends, its module variables of a class are cleaned up; a thread could still be using one, so a program
 // that starts threads cannot have them yet.

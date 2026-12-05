@@ -1,9 +1,9 @@
 module fs_walk
-import std.os
-import std.fs
-import std.math as math
+import okay.os
+import okay.fs
+import okay.math as math
 
-// The comparison of std.fs and std.os with C++ (design note 28): fs_walk.cpp does the same with <filesystem> and
+// The comparison of okay.fs and okay.os with C++ (design note 28): fs_walk.cpp does the same with <filesystem> and
 // <fstream>, and run_fs_compare.sh requires the two outputs to be equal, byte for byte, on every target.
 //   fs_walk ROOT SCRATCH
 // Every file under ROOT (folders in byte order, `build` and `build-san` left out: they hold this machine's build

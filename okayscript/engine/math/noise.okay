@@ -1,5 +1,5 @@
 module engine.math.noise
-import std.math
+import okay.math
 
 // The engine's noise library (engine/include/okay/Math/Noise.hpp, okay::NoiseField) in OkayScript: the first
 // comparative port of the move from C++ to OkayScript (docs/scripting/okayscript_systems_design.md section 21).

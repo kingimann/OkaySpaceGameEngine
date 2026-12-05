@@ -1,7 +1,7 @@
 module thread_channel_stages
-import std.thread
-import std.mem
-import std.sync
+import okay.thread
+import okay.mem
+import okay.sync
 
 // Three stages: numbers -> squares -> a sum, two Channels, each stage its own thread; Strings go through as well.
 function Numbers(own sync.Shared<sync.Channel<long>> out, long n) {

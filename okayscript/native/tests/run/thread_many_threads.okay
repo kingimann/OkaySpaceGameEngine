@@ -1,6 +1,6 @@
 module thread_many_threads
-import std.thread
-import std.mem
+import okay.thread
+import okay.mem
 
 // 64 threads, each returning its own value; then 200 more started and joined one by one (blocks and stacks given back).
 function Triangle(long n) -> long {

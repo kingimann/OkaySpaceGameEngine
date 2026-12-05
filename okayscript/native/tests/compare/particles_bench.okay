@@ -1,5 +1,5 @@
 module particles_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as particles_bench.cpp, same checksums. 20,000 particles (a struct
 // of position, velocity and life, float) in a List, updated in place 1,500 times: gravity, drag, a floor bounce, and a

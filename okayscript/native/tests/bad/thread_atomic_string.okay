@@ -1,5 +1,5 @@
 module thread_atomic_string
-import std.sync
+import okay.sync
 
 sync.Atomic<string> name
 

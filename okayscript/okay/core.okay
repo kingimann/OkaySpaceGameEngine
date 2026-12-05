@@ -1,11 +1,11 @@
-module std.core
-import std.arch.linux_x64 as sys
-import std.mem
-import std.collections
-import std.text
+module okay.core
+import okay.arch.linux_x64 as sys
+import okay.mem
+import okay.collections
+import okay.text
 
 // The prelude of every module file (design note 8): what `print` calls. Written in OkayScript itself and compiled with
-// each program; it needs no C library, only the write(2) and writev(2) system calls of std.arch.linux_x64.
+// each program; it needs no C library, only the write(2) and writev(2) system calls of okay.arch.linux_x64.
 // `print(x)` writes x and a newline: a signed integer through PrintI64, an unsigned one through PrintU64, a bool as
 // true or false, a string_view as its bytes. Our own code.
 
@@ -126,8 +126,8 @@ public function PrintNewline() {
 // first digit's power of ten is from -5 to 15 ("0.00001", "123456.789", "1000000000000000.0": always a point), else
 // `d.ddde[-]N` ("1e16", "1.5e-7", "5e-324"). nan, inf, -inf, 0.0 and -0.0 are written as those words. Our own code.
 
-// The big numbers are `n` limbs of 32 bits, lowest first (40 for printing; std.text's ParseF64 uses more). Public for
-// std.text only.
+// The big numbers are `n` limbs of 32 bits, lowest first (40 for printing; okay.text's ParseF64 uses more). Public for
+// okay.text only.
 public unsafe function BigSet(ptr<unsigned int> a, unsigned long n, unsigned long v) {
     unsigned long i = 0
     while (i < n) {
@@ -520,7 +520,7 @@ unsafe function PrintFloatDigits(bool negative, unsigned long f, long e, long mi
 }
 
 // The shortest text that reads back as v (as `print` shows it, without the newline) into `out` (room for 64 bytes);
-// returns its length. Also what std.text's string.AppendF64 writes.
+// returns its length. Also what okay.text's string.AppendF64 writes.
 public unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned long {
     var x = v
     unsigned long bits = (&x as ptr<unsigned long>)[0]
@@ -992,7 +992,7 @@ public function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
 // Not on linux-arm64 yet: the handler must be a function the kernel can call, an `export "C"` one, and an arm64
 // executable cannot have those yet (OS2040). Not on windows-x64 yet either (it would need a vectored exception handler
 // through kernel32 and SetThreadStackGuarantee). Both still end with the operating system's own stack fault.
-// The compiler calls StackGuardStart at the start of `main`, and std.thread's ThreadEnter on a spawned thread: it gives
+// The compiler calls StackGuardStart at the start of `main`, and okay.thread's ThreadEnter on a spawned thread: it gives
 // the thread a stack of its own for the handler (sigaltstack), as the handler cannot run on the stack that ran out,
 // and sets the handler (rt_sigaction, SA_ONSTACK). A SIGSEGV that is not at the stack pointer (a bad pointer in unsafe
 // code) is not a stack overflow: the handler then sends the signal again with the default action, so the program ends
@@ -1015,7 +1015,7 @@ when os == linux && arch == x64 {
         unsigned long size
     }
 
-    public const long kSignalStackBytes = 65536  // std.thread keeps this much above each thread's stack for it
+    public const long kSignalStackBytes = 65536  // okay.thread keeps this much above each thread's stack for it
     const long kSigSegv = 11
     // SA_SIGINFO 4 (the handler gets the fault address and the registers), SA_ONSTACK 0x08000000 (on the stack of
     // its own), SA_RESTORER 0x04000000 (x86-64 wants one; the handler never returns to it), SA_NODEFER 0x40000000 and

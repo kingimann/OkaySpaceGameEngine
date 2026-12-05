@@ -114,7 +114,7 @@ int CheckOrReport(const std::string& input, const std::string& source, Target ta
 }
 
 // The kernel32.dll functions a windows-x64 program imports: the compiler's operating system layer's (WindowsOs.hpp),
-// then the program's `extern "C"` functions (std.os.layer's Windows file, design note 28), each once; with the argument
+// then the program's `extern "C"` functions (okay.os.layer's Windows file, design note 28), each once; with the argument
 // counts of those that take more than 6 (their adapters copy the rest from the stack).
 std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string, int>& args) {
     std::vector<std::string> names = WindowsImports(p.usesThreads);

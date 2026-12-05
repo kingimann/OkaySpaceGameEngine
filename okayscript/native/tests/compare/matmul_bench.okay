@@ -1,5 +1,5 @@
 module matmul_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as matmul_bench.cpp, same checksums. C = A * B for 160 x 160 double
 // matrices kept row by row in Lists (the i-k-j loop order), 30 times with A changed each time. Our own code.

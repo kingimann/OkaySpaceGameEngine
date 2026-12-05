@@ -1,5 +1,5 @@
 module thread_spawn_str_slice
-import std.thread
+import okay.thread
 
 function Len(string_view s) -> long {
     return s.Length() as long

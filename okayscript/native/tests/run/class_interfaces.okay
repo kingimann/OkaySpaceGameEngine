@@ -1,5 +1,5 @@
 module class_interfaces
-import std.mem
+import okay.mem
 
 // A class implements interfaces like a struct does (design note 38). The interface value holds the reference (one
 // count), so the object stays alive while either the class reference or the interface value does.

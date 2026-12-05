@@ -1,5 +1,5 @@
 module class_basic
-import std.mem
+import okay.mem
 
 // Classes (design note 38): an object on the heap with a reference count. Copying a reference adds one, a reference
 // that ends takes one, and at zero Cleanup runs and the block is freed. Fields and methods work as for structs.

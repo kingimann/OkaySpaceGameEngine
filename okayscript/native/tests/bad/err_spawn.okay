@@ -1,5 +1,5 @@
 module err_spawn
-import std.thread
+import okay.thread
 
 // A thread has no caller to pass an error to: spawning a function that throws is refused (OS2095).
 enum E {

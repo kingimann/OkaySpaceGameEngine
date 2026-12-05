@@ -266,7 +266,7 @@ def colour_samples(grammar_path):
 
     samples = [
         ("module shapes.util", "shapes.util", "entity.name.namespace.okayscript"),
-        ("import std.math as m", "as", "keyword.other.as.okayscript"),
+        ("import okay.math as m", "as", "keyword.other.as.okayscript"),
         ("public struct Point {", "Point", "entity.name.type.okayscript"),
         ("    i32 x", "i32", "support.type.primitive.okayscript"),
         ("    if (a >= 0x1F) return 2.5e3", "0x1F", "constant.numeric.hex.okayscript"),

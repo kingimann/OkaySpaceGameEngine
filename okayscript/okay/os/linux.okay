@@ -1,16 +1,16 @@
-module std.os.layer
-import std.arch.linux_x64 as sys
+module okay.os.layer
+import okay.arch.linux_x64 as sys
 
-// The operating system layer for Linux (linux-x64 and linux-arm64), design note 8 and 28. std.os and std.fs import
-// `std.os.layer`; the compiler gives them this file for a Linux target and std/os/windows.okay for windows-x64. Both
+// The operating system layer for Linux (linux-x64 and linux-arm64), design note 8 and 28. okay.os and okay.fs import
+// `okay.os.layer`; the compiler gives them this file for a Linux target and okay/os/windows.okay for windows-x64. Both
 // files have the same public functions with the same meaning, so nothing above them names an OS.
-// Every call goes through std.arch.linux_x64 with a Linux x86-64 number; the compiler turns it into the arm64 number of
+// Every call goes through okay.arch.linux_x64 with a Linux x86-64 number; the compiler turns it into the arm64 number of
 // the same call (the one table, okayscript/native/src/Target.cpp). Calls arm64 does not have are not used (fork, dup2,
 // renameat, stat): clone with SIGCHLD, dup3, renameat2 and statx do the same on both. Flags whose values differ between
 // the two (O_DIRECTORY) are not used either.
 // A failure is the Linux error number made negative (-2 no such file or folder, -13 permission denied, -17 exists,
 // -20 not a folder, -21 a folder, -22 invalid, -39 folder not empty). These numbers stay inside the standard library:
-// std.os and std.fs turn them into std.os.IoError (os.ErrorFromNumber) and throw it (design note 35).
+// okay.os and okay.fs turn them into okay.os.IoError (os.ErrorFromNumber) and throw it (design note 35).
 // Our own code, written from the Linux man pages of the calls named below and the System V AMD64 ABI (3.4.1: the
 // process stack at entry, argc, argv, 0, the environment, 0).
 
@@ -45,7 +45,7 @@ public function IsSeparator(unsigned char c) -> bool {
     return c == 47
 }
 
-// argc and argv from the start code (std.arch.linux_x64's ProcessArgs), or 0 in an object linked into a C or C++
+// argc and argv from the start code (okay.arch.linux_x64's ProcessArgs), or 0 in an object linked into a C or C++
 // program (its main is the host's).
 unsafe function Argv(ref unsigned long count) -> ptr<unsigned long> {
     ptr<unsigned long> args = sys.ProcessArgs()

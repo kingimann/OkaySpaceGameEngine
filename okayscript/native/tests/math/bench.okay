@@ -1,9 +1,9 @@
 module bench
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 import fns
 import cfg
 
-// Speed of one std.math function (run_math.sh, linux-x64 only: it reads the clock with clock_gettime, system call 228).
+// Speed of one okay.math function (run_math.sh, linux-x64 only: it reads the clock with clock_gettime, system call 228).
 // 4096 inputs uniform in [LO, HI] (both arguments), called REPS times over; prints nanoseconds per call, the time of
 // the call through fns.Run included (math_ref --bench does the same through a switch).
 struct TimeSpec {

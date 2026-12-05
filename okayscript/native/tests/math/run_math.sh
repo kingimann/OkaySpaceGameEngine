@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The std.math comparison with g++'s <cmath> (docs/scripting/okayscript_systems_design.md section 24).
+# The okay.math comparison with g++'s <cmath> (docs/scripting/okayscript_systems_design.md section 24).
 #   run_math.sh [--quick] [--bench] [--target linux-x64|linux-arm64|windows-x64] [--count N] [--only "ids"]
 # For each function (f64 ids 0..27, f32 ids 32..59; the table below) it writes cfg.okay, builds acc.okay with
-# `okayscript build` (imports fns.okay and std.math), runs it, and pipes its records (argument bits and result bits) into
+# `okayscript build` (imports fns.okay and okay.math), runs it, and pipes its records (argument bits and result bits) into
 # math_ref, which computes <cmath>'s answer for every record and prints: records, max and mean difference in ulps,
 # how many differ, how many differ by more than 1 ulp, special-value mismatches (NaN, infinities, zeros: must be 0),
 # and the largest true error of each side against long double (f64) or double (f32) functions. A function fails when
-# a special value differs, or a record is more than 1 ulp from <cmath> while std.math is not the closer of the two to
+# a special value differs, or a record is more than 1 ulp from <cmath> while okay.math is not the closer of the two to
 # the true value (glibc's log10, log10f and atan2f are themselves more than 1 ulp off in places).
 # linux-arm64 programs run in the AArch64 simulator (arm64_run); windows-x64 runs the --windows-stand-ins build here
 # and checks the real .exe with check_pe. --bench (linux-x64) also times each function against <cmath>.
@@ -71,7 +71,7 @@ cp "$HERE/fns.okay" "$HERE/acc.okay" "$HERE/bench.okay" "$WORK/"
 
 fail=0
 total=0
-echo "std.math against <cmath> ($TARGET, $COUNT records per function)"
+echo "okay.math against <cmath> ($TARGET, $COUNT records per function)"
 while read -r id name lo hi emin emax; do
   [[ -z "$id" ]] && continue
   for v in "$id" "$((id + 32))"; do
@@ -118,10 +118,10 @@ CFG
         eval "t_$mode=\$ours"
       done
       theirs="$("$WORK/math_ref" --bench "$v" "$lo" "$hi" 200 "$((v + 7))" | cut -d' ' -f1)"
-      printf '  time %-12s std.math %s ns (debug), %s ns (--release); <cmath> %s ns per call\n' \
+      printf '  time %-12s okay.math %s ns (debug), %s ns (--release); <cmath> %s ns per call\n' \
         "$name$([[ $v -ge 32 ]] && echo F32)" "$t_debug" "$t_release" "$theirs"
     fi
   done
 done <<< "$TABLE"
-if [[ "$fail" == 0 ]]; then echo "PASS: std.math, $total functions on $TARGET"; else echo "FAIL: std.math on $TARGET"; fi
+if [[ "$fail" == 0 ]]; then echo "PASS: okay.math, $total functions on $TARGET"; else echo "FAIL: okay.math on $TARGET"; fi
 exit "$fail"

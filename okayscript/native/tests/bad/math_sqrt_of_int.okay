@@ -1,5 +1,5 @@
 module math_sqrt_of_int
-import std.math
+import okay.math
 
 function main() {
     int n = 16

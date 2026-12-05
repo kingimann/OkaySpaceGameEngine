@@ -1,5 +1,5 @@
 module noise_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as noise_bench.cpp, same checksums. 2D gradient noise in double (an
 // integer hash picks one of 8 gradients per lattice corner, a quintic fade, bilinear blend) summed in 5 octaves over a

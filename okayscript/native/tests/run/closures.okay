@@ -3,7 +3,7 @@ module closures
 // value is a function named on its own or a lambda. A lambda borrows the names it uses (it can change them, and it
 // cannot outlive them: it is passed to a parameter or kept in a local variable); `own (..) => ..` keeps copies (moved
 // in when they need cleanup), so it can be returned, stored and given away.
-import std.mem
+import okay.mem
 
 function Add(int a, int b) -> int {
     return a + b

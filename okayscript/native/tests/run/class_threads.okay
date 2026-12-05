@@ -1,7 +1,7 @@
 module class_threads
-import std.mem
-import std.sync
-import std.thread
+import okay.mem
+import okay.sync
+import okay.thread
 
 // A `shareable class` (design note 38) counts its references with atomic operations, so its objects may go to other
 // threads: as a `spawn` argument, through a Channel, inside a Mutex. Its fields must be safe to use from several

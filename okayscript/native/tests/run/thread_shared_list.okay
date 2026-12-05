@@ -1,6 +1,6 @@
 module thread_shared_list
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 // One List read by four threads at once through Shared (read-only): each sums a quarter.
 function SumPart(own sync.Shared<List<long>> data, unsigned long first, unsigned long end) -> long {

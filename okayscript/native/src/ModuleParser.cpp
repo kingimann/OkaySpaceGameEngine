@@ -43,7 +43,7 @@ public:
                 if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
-        for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (std.core)
+        for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (okay.core)
     }
 
     ModuleFile File(const std::string& path) {
@@ -56,6 +56,7 @@ public:
         m.line = first.line;
         m.col = first.column;
         Next();
+        if (IsOldLibraryName(Peek().text)) Fail("OS2102", Peek().line, Peek().column, OldLibraryMessage(Peek().text, "module"));
         m.name = Next().text;
         EndOfStatement();
         while (IsWord("import")) {
@@ -65,6 +66,8 @@ public:
             Next();
             if (Peek().type == Tok::String)
                 Fail("OS2011", Peek().line, Peek().column, "import a module by its name (`import util.text`), not by a file path");
+            if (Is(Tok::Ident) && IsOldLibraryName(Peek().text))  // owner, 2026-12-05: the library is okay.*, not std.*
+                Fail("OS2102", Peek().line, Peek().column, OldLibraryMessage(Peek().text));
             im.path = ExpectIdent("a module name");
             if (IsWord("as") && !AtLineStart()) {
                 Next();
@@ -356,7 +359,7 @@ private:
             ty->name = word;
             if (Is(Tok::Lt) && Peek().line == ty->line) TypeArgs(ty->args);
         }
-        if (Is(Tok::Question) && Peek().line == ty->line) {  // `T?`: std.core's Optional<T> (design note 2.1)
+        if (Is(Tok::Question) && Peek().line == ty->line) {  // `T?`: okay.core's Optional<T> (design note 2.1)
             Next();
             auto opt = std::make_unique<TypeRef>();
             opt->line = ty->line;

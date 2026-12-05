@@ -1,5 +1,5 @@
 module class_borrow
-import std.mem
+import okay.mem
 
 // Read parameters borrow (design note 38): the reference goes to the call without a count change, so a call costs
 // what a pointer argument costs. A borrowed reference that is kept (stored, returned, captured) is counted then.

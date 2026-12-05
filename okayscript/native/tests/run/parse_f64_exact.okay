@@ -1,6 +1,6 @@
 module parse_f64_exact
 
-// std.text's ParseF64Status (design note 27): the nearest double (ties to even) and C's ERANGE rule, through the exact
+// okay.text's ParseF64Status (design note 27): the nearest double (ties to even) and C's ERANGE rule, through the exact
 // big-integer path and the fast one. Each line is the status (0 in range, 2 out of range) and the bits; the expected
 // values are what C's strtod gives (glibc), checked by hand for the halfway and boundary cases.
 

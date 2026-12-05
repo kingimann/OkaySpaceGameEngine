@@ -1,0 +1,6 @@
+module old_std_import_nested
+// OS2102: a nested library module under its old name
+import okay.text
+import std.os.cmdline as cl
+
+function main() { }

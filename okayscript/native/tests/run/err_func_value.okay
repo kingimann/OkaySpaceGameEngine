@@ -1,5 +1,5 @@
 module err_func_value
-import std.mem
+import okay.mem
 
 // Function values and lambdas that throw (design note 50): `(T) => R throws E` is a function type whose calls can
 // fail; a throwing function is such a value, and a lambda throws where such a type is wanted.

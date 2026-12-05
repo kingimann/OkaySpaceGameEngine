@@ -1,5 +1,5 @@
 module winclose
-import std.arch.linux_x64 as sys
+import okay.arch.linux_x64 as sys
 
 // Windows has no system calls; CLOSE has no kernel32 counterpart in the compiler yet.
 function main() {

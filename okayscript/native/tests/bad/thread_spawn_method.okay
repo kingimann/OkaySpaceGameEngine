@@ -1,5 +1,5 @@
 module thread_spawn_method
-import std.thread
+import okay.thread
 
 function main() {
     List<long> l = List<long>()

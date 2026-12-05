@@ -62,7 +62,7 @@ export "C" function okay_calls_host() -> int {
     return 0
 }
 
-// Module state and the std runtime (print over write(2)) inside a host's process.
+// Module state and the library runtime (print over write(2)) inside a host's process.
 unsigned long counter = 0
 export "C" function okay_count() -> unsigned long {
     counter += 1

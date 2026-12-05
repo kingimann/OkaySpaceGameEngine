@@ -1,8 +1,8 @@
-module std.collections
-import std.math
+module okay.collections
+import okay.math
 
 // The standard collections (design note 8, section 22): List<T>, a growable array, and Map<K, V>, a hash map. Both
-// keep their items on the heap (std.mem's Alloc/Realloc/Free) and own them: what a collection holds is cleaned up when
+// keep their items on the heap (okay.mem's Alloc/Realloc/Free) and own them: what a collection holds is cleaned up when
 // it is removed, overwritten, or when the collection ends. Items are reached in place with `ref` results
 // (`list.At(i).hp -= 5`; design note 3.1 rule 4): At(..) to change, Get(..) to read. Our own code, written from the
 // design note and general algorithm knowledge (growable arrays, open addressing with linear probing, introsort).

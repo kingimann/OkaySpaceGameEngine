@@ -1,15 +1,15 @@
 module standins
-import std.arch.linux_x64 as sys
-import std.os.layer as linux
-import std.os.cmdline as cmdline
+import okay.arch.linux_x64 as sys
+import okay.os.layer as linux
+import okay.os.cmdline as cmdline
 
-// Stand-ins for the kernel32.dll functions std.os.layer's Windows file (okayscript/std/os/windows.okay) imports, so that
+// Stand-ins for the kernel32.dll functions okay.os.layer's Windows file (okayscript/okay/os/windows.okay) imports, so that
 // `okayscript build --target windows-x64 --windows-stand-ins` programs run on Linux for the tests (design note 28). The
 // compiler builds this file into itself and compiles it for linux-x64 into the stand-in program only
 // (okayscript/native/src/Driver.cpp, AddStandIns); the real .exe never holds it. OkayCodegen's stand-in for kernel32
 // function Name checks the Microsoft x64 convention (stack alignment, shadow space) and calls __okay_standin_Name with
 // the address of the argument slots, 8 bytes each (x64/windows_pe.hpp). Each does the documented job of the function
-// with Linux system calls (mostly through std.os.layer, which for linux-x64 is std/os/linux.okay), and sets the last
+// with Linux system calls (mostly through okay.os.layer, which for linux-x64 is okay/os/linux.okay), and sets the last
 // error as Windows would. Handles are Linux file descriptors (GetStdHandle's stand-in gives 0, 1 and 2); a process and
 // its thread get handles above 2^40 that hold the process id. What is not modelled: handle inheritance flags
 // (SetHandleInformation; every pipe end is closed in a started program except those put on its descriptors 0 to 2),
@@ -198,7 +198,7 @@ export "C" function __okay_standin_SetLastError(ptr<unsigned long> a) -> long {
 }
 
 // The command line: the one the starting program gave (OKAY_STANDIN_COMMAND_LINE), else argv joined by the rules
-// std.os.cmdline.Split reads back.
+// okay.os.cmdline.Split reads back.
 export "C" function __okay_standin_GetCommandLineW(ptr<unsigned long> a) -> long {
     if (commandLine != 0) {
         return commandLine as long
@@ -667,7 +667,7 @@ function FindProgram(string_view name) -> string {
 }
 
 // CreateProcessW(application, commandLine, ..., inherit, flags, environment, folder, startup, info): only a NULL
-// application, the caller's environment and folder. The command line is split by std.os.cmdline's rules into argv,
+// application, the caller's environment and folder. The command line is split by okay.os.cmdline's rules into argv,
 // and handed to the program whole in OKAY_STANDIN_COMMAND_LINE; with STARTF_USESTDHANDLES the three handles become its
 // descriptors 0, 1 and 2. clone(2) with SIGCHLD and execve(2); an execve failure comes back through a pipe.
 export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long {

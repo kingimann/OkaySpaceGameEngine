@@ -1,5 +1,5 @@
-module std.mem
-import std.arch.linux_x64 as sys
+module okay.mem
+import okay.arch.linux_x64 as sys
 
 // The heap (design note 3.3, section 22): memory from the OS, handed out in blocks, and Box<T>, one value on the heap
 // with one owner. Written in OkayScript on the OS layer: the only OS calls are MMAP and MUNMAP below, which go through
@@ -17,7 +17,7 @@ const unsigned long kChunk = 1048576
 const unsigned long kLargest = 4096
 const unsigned long kClasses = 9
 
-// Threads (design note 30): once std.thread starts a second thread (ShareHeap), Alloc and Free take a spin lock
+// Threads (design note 30): once okay.thread starts a second thread (ShareHeap), Alloc and Free take a spin lock
 // while they change the lists. In a program that starts no thread, sys.ThreadsUsed() is the constant false and the
 // check is not in the code at all; in one that does, before the first thread the fast path is one load and one branch
 // with no call (heapShared is set only on the main thread, before its first new thread exists; the clone or CreateThread
@@ -64,7 +64,7 @@ function ClassOf(unsigned long size) -> unsigned long {
     return c
 }
 
-// The heap is shared by more than one thread from now on (std.thread calls this before it starts a thread).
+// The heap is shared by more than one thread from now on (okay.thread calls this before it starts a thread).
 public unsafe function ShareHeap() {
     heapShared = 1
 }
@@ -247,7 +247,7 @@ public struct Box<T> {
 }
 
 // Class objects made and not cleaned up yet (design note 38): debug builds count them in the code the compiler writes
-// for making and cleaning up an object, and std.core reports what is left when main ends.
+// for making and cleaning up an object, and okay.core reports what is left when main ends.
 long liveObjects = 0
 
 // The class objects made and not cleaned up yet (debug builds; 0 in release builds, which do not count them).

@@ -1,0 +1,5 @@
+module old_std_alone
+// OS2102: `import std` alone
+import std
+
+function main() { }

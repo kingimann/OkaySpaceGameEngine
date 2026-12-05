@@ -19,7 +19,7 @@ on:
     paths:
       - 'tools/okaycodegen/**'
       - 'okayscript/native/**'
-      - 'okayscript/std/**'
+      - 'okayscript/okay/**'
       - 'tools/okaycc/**'
       - '.github/workflows/okaycodegen-run.yml'
 

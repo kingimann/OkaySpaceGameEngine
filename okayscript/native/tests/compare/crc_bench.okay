@@ -1,5 +1,5 @@
 module crc_bench
-import std.math
+import okay.math
 
 // Comparative test (section 22, 32): the same work as crc_bench.cpp, same checksums. CRC-32 (the reflected
 // polynomial 0xEDB88320 of ISO 3309 / ITU-T V.42, a 256-entry table built at start) over a 1 MB buffer of

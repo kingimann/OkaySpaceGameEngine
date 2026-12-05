@@ -1,6 +1,6 @@
 module strings
 
-// string is std.text's (section 22); like every variable, one without a value cannot be read.
+// string is okay.text's (section 22); like every variable, one without a value cannot be read.
 
 function main() {
     string s

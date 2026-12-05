@@ -1,5 +1,5 @@
 module err_owning
-import std.mem
+import okay.mem
 
 // An error that owns something (design note 54): here a string. It travels in the caller's slot like an error over
 // 8 bytes, so it is moved, never copied as plain bytes: `catch value` drops the error it does not use, a `catch (E e)`

@@ -22,7 +22,7 @@ namespace native {
 
 // The one module with no file: the Linux x86-64 system call numbers and `syscall` (on the other targets the compiler
 // turns each call into the target's own, Target.hpp).
-inline const char* const kArchModule = "std.arch.linux_x64";
+inline const char* const kArchModule = "okay.arch.linux_x64";
 
 struct Type {
     enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param, Weak,
@@ -183,7 +183,7 @@ struct FuncInfo {
     // C interop (section 21): cAbi functions use the C calling convention of the target (System V on linux-x64, the
     // Microsoft x64 one in a windows-x64 object, section 33) and C layout (export "C" and extern "C"); isExtern ones
     // have no body here (a C function linked in from elsewhere). Their symbol is their own name. kernel32: an extern of
-    // the standard library on windows-x64 (std.os.layer, design note 28), reached through OkayCodegen's adapter.
+    // the standard library on windows-x64 (okay.os.layer, design note 28), reached through OkayCodegen's adapter.
     bool cAbi = false;
     bool isExtern = false;
     bool kernel32 = false;
@@ -259,9 +259,9 @@ struct GlobalInfo {
 // Calls that are not calls of a function in the program.
 enum Builtin {
     kNoBuiltin = 0, kStrLength = 1, kStrData = 2, kFramePointer = 3, kTraceTable = 4,
-    kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): std.core helpers
-    kStrEq = 8,                                  // a == b and a != b on strs (std.core's StrEq)
-    kProcessArgs = 9,  // std.arch.linux_x64's ProcessArgs(): where main's argc and argv are kept (std.os, section 27)
+    kStrFind = 5, kStrStarts = 6, kStrEnds = 7,  // s.find(t), s.startsWith(t), s.endsWith(t): okay.core helpers
+    kStrEq = 8,                                  // a == b and a != b on strs (okay.core's StrEq)
+    kProcessArgs = 9,  // okay.arch.linux_x64's ProcessArgs(): where main's argc and argv are kept (okay.os, section 27)
     kSyscall0 = 10,                              // kSyscall0 + n: SyscallN
     // Stage 4 and 5 (design note section 22)
     kMake = 20,         // `T()` or `T(args)`: a struct's zero value, then its Init method when it has one
@@ -269,19 +269,19 @@ enum Builtin {
     kSizeOf = 22,       // SizeOf<T>(): the bytes a T takes, an unsigned long constant
     kCleanupAt = 23,    // CleanupAt(p): in `unsafe`, run the cleanup of the value p points at
     kNeedsCleanup = 24, // NeedsCleanup<T>(): a bool constant
-    kHash = 25,         // Hash(x): an unsigned long from an integer, bool, char or str (std.core's HashU64 / HashStr)
+    kHash = 25,         // Hash(x): an unsigned long from an integer, bool, char or str (okay.core's HashU64 / HashStr)
     kPanic = 26,        // panic("message"): the message must be a literal
     kCheckIndex = 27,   // CheckIndex(i, n): panics with "index out of bounds" unless i < n
-    // std.math intrinsics (section 21): math.Sqrt and math.Floor of float/double; math.WrappingAdd, WrappingSub and
+    // okay.math intrinsics (section 21): math.Sqrt and math.Floor of float/double; math.WrappingAdd, WrappingSub and
     // WrappingMul of two values of one integer type, which wrap (two's complement) also in debug builds.
     kMathSqrt = 30, kMathFloor = 31, kWrapAdd = 32, kWrapSub = 33, kWrapMul = 34,
-    // Threads (design note 30): std.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
+    // Threads (design note 30): okay.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
     kAtomicLoad = 80, kAtomicStore = 81, kAtomicStoreRelease = 82, kAtomicExchange = 83, kAtomicCas = 84,
     kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,
     kStartThread = 90, kEndThread = 91, kOnWindows = 92, kTlsImage = 93, kTlsSize = 94,
-    kSpawn = 95,  // `spawn F(args)`: Expr::callee is F, Expr::made the result type (std.thread.NoResult for void)
+    kSpawn = 95,  // `spawn F(args)`: Expr::callee is F, Expr::made the result type (okay.thread.NoResult for void)
     kThreadsUsed = 96,  // sys.ThreadsUsed(): whether the program starts threads, a constant once the whole program is checked
-    kCleanupAndFree = 97,  // CleanupAndFree(p, size): CleanupAt(p), then std.mem's Free(p, size), with a work list (Box)
+    kCleanupAndFree = 97,  // CleanupAndFree(p, size): CleanupAt(p), then okay.mem's Free(p, size), with a work list (Box)
     kCFuncName = 98,   // a C function (export or extern "C") named as a value: its address (design note 41)
     kCallCValue = 99,  // f(args) where f is a C function pointer (kids[0]): a call with the C convention through it
     // Function values (section 29)
@@ -293,7 +293,7 @@ enum Builtin {
 };
 
 struct Program {
-    std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, [1] the prelude std.core, then imported modules
+    std::vector<std::unique_ptr<ModuleFile>> files;  // [0] the program, [1] the prelude okay.core, then imported modules
     std::vector<std::unique_ptr<Type>> typeStore;
     // deques: instances of generics are added while other entries are being worked on, so references must stay valid
     std::deque<StructInfo> structs;
@@ -304,28 +304,28 @@ struct Program {
     std::vector<ConstInfo> consts;
     std::vector<GlobalInfo> globals;
     int mainFunc = -1;
-    int panicFn = -1;  // std.core's PanicSite, which every failed run-time check calls
-    std::map<std::string, int> preludeFn;  // the std.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
+    int panicFn = -1;  // okay.core's PanicSite, which every failed run-time check calls
+    std::map<std::string, int> preludeFn;  // the okay.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
     // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
     bool objectMode = false;
-    // The program calls std.arch.linux_x64's ProcessArgs() (std.os's Args): main keeps its argc and argv for it.
+    // The program calls okay.arch.linux_x64's ProcessArgs() (okay.os's Args): main keeps its argc and argv for it.
     bool usesProcessArgs = false;
     // Threads (design note 30): the program starts threads or has threadlocal variables, so main sets up the main
     // thread's block; the thread-local area's size (a multiple of 16); the functions `spawn` starts (each gets an entry
-    // function); std.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
+    // function); okay.thread's SpawnBlock, SpawnStart, ThreadEnter and ThreadLeave.
     bool usesThreads = false;
     int tlsSize = 0;
     std::vector<int> cleanupGlobals;  // module variables holding a `C?` (class), cleaned up when main ends (38.7)
     std::vector<int> spawns;
     std::map<std::string, int> threadFn;
-    int memAlloc = -1, memFree = -1;  // std.mem's Alloc and Free: an owning closure's env is a block of its own
+    int memAlloc = -1, memFree = -1;  // okay.mem's Alloc and Free: an owning closure's env is a block of its own
     // Classes (design note 38): the program makes class objects; `classDrop[structId]` is the index of that class's
     // cleanup-and-free function (Program::funcs).
     bool usesClasses = false;
     std::map<int, int> classDrop;
 };
 
-// Check the program (the file being built) together with the prelude std.core (from okayscript/std/core.okay) and the
+// Check the program (the file being built) together with the prelude okay.core (from okayscript/okay/core.okay) and the
 // modules it imports. The trees are moved into the returned Program.
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
 // `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).

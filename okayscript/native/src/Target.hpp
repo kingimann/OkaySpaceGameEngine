@@ -2,7 +2,7 @@
 // The machines `okayscript build --target` writes programs for (design note 20), and the one table of the operating
 // system calls the standard library makes. Our own code.
 //
-// The standard library (okayscript/std/core.okay) talks to the operating system through std.arch.linux_x64: SyscallN
+// The standard library (okayscript/okay/core.okay) talks to the operating system through okay.arch.linux_x64: SyscallN
 // with a Linux x86-64 system call number. That stays the one way in on every target; the compiler turns each call into
 // what the target has:
 // - linux-x64:   the `syscall` instruction with the number as written (any number, also one worked out at run time).
@@ -32,7 +32,7 @@ inline Target HostTarget() {
 #endif
 }
 
-// One system call std.arch.linux_x64 names.
+// One system call okay.arch.linux_x64 names.
 struct OsCall {
     const char* name;      // the constant: WRITE
     int x64;               // Linux x86-64 number (arch/x86/entry/syscalls/syscall_64.tbl)

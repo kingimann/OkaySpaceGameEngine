@@ -1,10 +1,10 @@
 module os_cmdline
-import std.os.cmdline as cmdline
+import okay.os.cmdline as cmdline
 
-// The Windows command-line rules (std.os.cmdline, design note 28) on every target: what Windows programs read their
-// arguments with (std.os.Args on windows-x64) and the inverse std.os.Run writes for CreateProcessW. The expected splits
+// The Windows command-line rules (okay.os.cmdline, design note 28) on every target: what Windows programs read their
+// arguments with (okay.os.Args on windows-x64) and the inverse okay.os.Run writes for CreateProcessW. The expected splits
 // were worked out by hand from Microsoft's "Parsing C command-line arguments"; the round trips must give the arguments
-// back exactly. Also UTF-8 to UTF-16 and back (std.text), which every Windows call goes through.
+// back exactly. Also UTF-8 to UTF-16 and back (okay.text), which every Windows call goes through.
 
 function Show(string_view line) {
     List<string> args = cmdline.Split(line)

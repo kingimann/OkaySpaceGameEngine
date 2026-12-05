@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 # What a user of the language can see: the compiler's front end and driver, the standard library, the language server.
-LANGUAGE = re.compile(r"^(okayscript/native/src/|okayscript/std/)")
+LANGUAGE = re.compile(r"^(okayscript/native/src/|okayscript/okay/)")
 WIKI = "docs/wiki/okayscript/"
 REASON = re.compile(r"^Wiki-unchanged:\s*\S", re.M)
 

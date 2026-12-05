@@ -1,13 +1,13 @@
 module lexdump
 import lexer
-import std.os
-import std.fs
+import okay.os
+import okay.fs
 
 // The OkayScript lexer's token dump (design note 27): tests/selfhost/run_selfhost.sh runs it next to the same dump
 // made by the C++ lexer (tests/selfhost/lexdump.cpp) and requires the two to be identical.
 //   lexdump --raw|--module FILE... | @LIST    the tokens of each file (Scan, or LexModule), or its first error
 //   lexdump --raw|--module --bench N FILE...  lex every file N times; print the counts only
-//   lexdump --numbers FILE...                 every line read as a number (std.text's ParseF64Status): status, bits
+//   lexdump --numbers FILE...                 every line read as a number (okay.text's ParseF64Status): status, bits
 // @LIST is a file that lists the files, one per line. The format is the C++ dump's; see lexdump.cpp.
 
 function Hex64(ref string out, unsigned long v) {

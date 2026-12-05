@@ -1,5 +1,5 @@
 module thread_mutex_pointer
-import std.sync
+import okay.sync
 
 sync.Mutex<ptr<unsigned char>> m
 

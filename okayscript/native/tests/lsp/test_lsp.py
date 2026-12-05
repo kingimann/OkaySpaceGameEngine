@@ -182,7 +182,7 @@ def main():
     h = hover("PI)")
     check("hover module constant", "const double PI" in h, h)
     h = hover("math.PI")
-    check("hover module alias", "module std.math" in h, h)
+    check("hover module alias", "module okay.math" in h, h)
     h = hover("x + y")
     check("hover field inside a method", "int" in h and "x" in h, h)
     h = hover("Node m")
@@ -214,8 +214,8 @@ def main():
     loc = definition("Box(2")
     check("definition of an enum case", loc and loc["range"]["start"] == pos(good, "Box(int"), loc)
     loc = definition("PI)")
-    std_math = os.path.normpath(os.path.join(HERE, "../../../std/math.okay"))
-    check("definition in the standard library", loc and loc["uri"].endswith("/std/math.okay")
+    std_math = os.path.normpath(os.path.join(HERE, "../../../okay/math.okay"))
+    check("definition in the standard library", loc and loc["uri"].endswith("/okay/math.okay")
           and os.path.exists(loc["uri"][len("file://"):]) and os.path.samefile(loc["uri"][len("file://"):], std_math), loc)
 
     def complete(text, needle, offset, uri=gu):
@@ -231,8 +231,8 @@ def main():
     check("completion in scope", {"total", "p", "b", "area", "Point", "LIMIT", "math", "print", "int", "unsigned int", "string_view", "string", "while"} <= c, sorted(c)[:60])
     c = labels(complete(good, "otal + area", 0))
     check("completion filters by the typed prefix", "total" in c and "p" not in c, sorted(c))
-    c = labels(complete(good, "import std.math", 11))
-    check("completion after import std.", {"math", "text", "collections"} <= c, sorted(c))
+    c = labels(complete(good, "import okay.math", 12))
+    check("completion after import okay.", {"math", "text", "collections"} <= c, sorted(c))
 
     r = s.request("textDocument/documentSymbol", {"textDocument": {"uri": gu}})
     syms = (r or {}).get("result") or []

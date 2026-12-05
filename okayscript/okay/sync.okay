@@ -1,13 +1,13 @@
-module std.sync
-import std.arch.linux_x64 as sys
-import std.mem
-import std.math
+module okay.sync
+import okay.arch.linux_x64 as sys
+import okay.mem
+import okay.math
 
 // Synchronization between threads (design note 5 and 30): Atomic<T>, Mutex<T> with its Guard<T>, Channel<T> and
 // Shared<T>. Our own code, written from the design note, the Linux futex(2) manual page (wait while a 32-bit word holds
 // a value; wake waiters), the memory-model chapters of the Intel SDM (vol. 3, 9.2) and the Arm ARM (B2), and the
 // C11/C++11 memory model's orders for their meaning. The CPU work is the compiler's: the Atomic* intrinsics of
-// std.arch.linux_x64 are lock-prefixed instructions on x86-64 and load-acquire/store-release and exclusive pairs on
+// okay.arch.linux_x64 are lock-prefixed instructions on x86-64 and load-acquire/store-release and exclusive pairs on
 // arm64 (OkayCodegen); the waiting is futex on Linux and slim reader/writer locks with condition variables on Windows
 // (the OS layer, WindowsOs.cpp).
 //

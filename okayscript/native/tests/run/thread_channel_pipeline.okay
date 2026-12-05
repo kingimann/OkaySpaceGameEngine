@@ -1,6 +1,6 @@
 module thread_channel_pipeline
-import std.thread
-import std.sync
+import okay.thread
+import okay.sync
 
 // A producer sends 1..10000 through a Channel of 16 items; the consumer adds them up: 50005000.
 function Produce(own sync.Shared<sync.Channel<long>> ch, long n) {

@@ -1,5 +1,5 @@
 module class_literal
-import std.mem
+import okay.mem
 
 // `C { field = value, .. }` makes a class object with these fields (design note 38.7), as a struct literal makes a
 // struct: fields left out take their starting values, a weak field left out starts empty, and Init is not run.

@@ -1,7 +1,7 @@
 module thread_mutex_list
-import std.thread
-import std.sync
-import std.mem
+import okay.thread
+import okay.sync
+import okay.mem
 
 // A Mutex<List<long>> shared through Shared: three threads push under the lock; then the list is summed.
 function Fill(own sync.Shared<sync.Mutex<List<long>>> m, long from, long n) {

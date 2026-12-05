@@ -4,6 +4,7 @@
 // source built by MinGW g++ (when it is installed) and run under Wine.
 
 #include "check.hpp"
+#include "plain_run.hpp"
 #include "okayms/coff.hpp"
 #include "okayms/compile.hpp"
 #include "okayms/link.hpp"
@@ -17,23 +18,9 @@
 namespace {
 
 using okayms_test::Tally;
-
-int run_shell(const std::string& cmd) {
-    const int rc = std::system(cmd.c_str());
-    if (rc == -1 || !WIFEXITED(rc)) return -1;
-    return WEXITSTATUS(rc);
-}
-
-int wine_exit(const std::string& exe) {
-    return run_shell("WINEDEBUG=-all WINEPREFIX=$HOME/.okayms-wine timeout 60 wine " + exe + " >/dev/null 2>&1");
-}
-
-bool write_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {
-    std::ofstream out(path.c_str(), std::ios::binary);
-    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    return static_cast<bool>(out);
-}
-
+using okayms_test::run_shell;
+using okayms_test::write_bytes;
+int wine_exit(const std::string& exe) { return okayms_test::wine_exit_quiet(exe); }
 bool has_symbol(const okayms::ObjectFile& object, const std::string& name) {
     for (const auto& symbol : object.symbols)
         if (symbol.name == name) return true;
@@ -51,46 +38,7 @@ const okayms::Section* find_section(const okayms::ObjectFile& object, const char
 // is built and run too; the two codes must match and equal `want`.
 void run_both(Tally& tally, const std::string& name, const std::string& source, int want,
               okayms::ObjectFile* object_out = nullptr) {
-    std::printf("class program %s\n", name.c_str());
-    okayms::CompileInput in;
-    in.source = source;
-    const auto compiled = okayms::compile_c(in);
-    CHECK(tally, compiled.ok());
-    if (!compiled.ok()) {
-        std::fprintf(stderr, "  %s\n", compiled.error.c_str());
-        return;
-    }
-    if (object_out != nullptr) *object_out = compiled.value.object;
-    const auto linked = okayms::link_executable({compiled.value.object}, {});
-    CHECK(tally, linked.ok());
-    if (!linked.ok()) {
-        std::fprintf(stderr, "  %s\n", linked.error.c_str());
-        return;
-    }
-    const std::string dir = "/tmp/okayms-class";
-    run_shell("mkdir -p " + dir);
-    const std::string ok_exe = dir + "/" + name + "-ok.exe";
-    CHECK(tally, write_bytes(ok_exe, linked.value));
-    const int code = wine_exit(ok_exe);
-    CHECK(tally, code == want);
-    if (code != want) std::fprintf(stderr, "  okay exit %d, wanted %d\n", code, want);
-    if (run_shell("command -v x86_64-w64-mingw32-g++ >/dev/null") != 0) {
-        std::printf("skipping g++ comparison: MinGW g++ is not installed\n");
-        return;
-    }
-    const std::string src = dir + "/" + name + ".cpp";
-    {
-        std::ofstream out(src.c_str());
-        out << source << "\nint main() { return entry(); }\n";
-    }
-    const std::string gpp_exe = dir + "/" + name + "-gpp.exe";
-    const int built = run_shell("x86_64-w64-mingw32-g++ -static -fno-exceptions -fno-rtti -o " + gpp_exe + " " + src +
-                                " 2>" + dir + "/" + name + ".log");
-    CHECK(tally, built == 0);
-    if (built != 0) return;
-    const int ref = wine_exit(gpp_exe);
-    CHECK(tally, ref == code);
-    if (ref != code) std::fprintf(stderr, "  g++ exit %d, okay exit %d\n", ref, code);
+    okayms_test::run_both_plain(tally, "class", "/tmp/okayms-class", name, source, want, object_out);
 }
 
 }  // namespace

@@ -6,7 +6,7 @@
 // Propagation with Conditional Branches", 1991, on a form that is not SSA). The integer rules are those of two's
 // complement and ISO/IEC 9899: results wrap, a division by a constant zero or INT64_MIN / -1 is left for run
 // time, and a shift count outside 0..63 is not folded. Float instructions whose operands are all constants are folded
-// by foldFloat (below) only when the IEEE 754 result is the same bits on every target.
+// by foldFloatConstant (below) only when the IEEE 754 result is the same bits on every target.
 #include "opt/opt.hpp"
 
 #include <algorithm>
@@ -177,7 +177,7 @@ void simplify(Inst& in) {
     }
     if (in.fp && in.dst >= 0) {
         std::int64_t v = 0;
-        if (foldFloat(in, v)) {
+        if (foldFloatConstant(in, v)) {
             makeConst(in, v);
             in.fp = false;
             in.fpB = false;
@@ -392,7 +392,7 @@ void rewriteUses(Inst& in, const std::vector<Cell>& st) {
         applyCell(probe.a, st, true);
         if (in.op != Inst::Op::Sqrt && in.op != Inst::Op::Cvt) applyCell(probe.b, st, true);
         std::int64_t v = 0;
-        if (foldFloat(probe, v)) {
+        if (foldFloatConstant(probe, v)) {
             in.a = probe.a;
             in.b = probe.b;
             return;
@@ -688,7 +688,7 @@ void coalesceCopies(Function& f, const std::vector<char>& taken) {
 // that is a NaN is not folded, nor is a float-to-integer conversion out of the integer's range (CVTTSD2SI gives
 // 2^63, FCVTZS saturates; the front end only converts values it checked). Written from IEEE 754-2019 (5.4, 5.6, 5.8,
 // 6.3) and the two instruction-set manuals; our own code.
-bool foldFloat(const Inst& in, std::int64_t& out) {
+bool foldFloatConstant(const Inst& in, std::int64_t& out) {
     if (!in.fp || in.a.kind != Operand::Kind::Imm) return false;
     const auto bitsA = static_cast<std::uint64_t>(in.a.imm);
     auto asDouble = [](std::uint64_t u) {

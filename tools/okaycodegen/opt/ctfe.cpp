@@ -3,12 +3,12 @@
 // run shows it is pure on that path: it only computes, reads and writes its own stack slots (Local) and reads read-only
 // globals (constant tables), and calls functions that do the same. Anything else on the path that actually runs (a
 // store or load elsewhere, a writable global, a call of a function from another file or one that never returns (a
-// panic), a float operation whose result the targets could write differently (opt/scalar.cpp's foldFloat: a NaN, a
+// panic), a float operation whose result the targets could write differently (opt/scalar.cpp's foldFloatConstant: a NaN, a
 // conversion out of range), a division that would trap, reading stack bytes never written, deep recursion, too many
 // steps) abandons the run and the call stays, so a program that would panic, overflow-check or touch memory at run
 // time still does. Integer operations wrap as the IR's do (two's complement, ISO/IEC 9899's unsigned rules for the
 // unsigned forms); a checked overflow (the debug build) is a branch to a panic call, which abandons the run.
-// Float operations are computed by foldFloat, one IEEE 754 operation at a time (round M1), so a folded result has the
+// Float operations are computed by foldFloatConstant, one IEEE 754 operation at a time (round M1), so a folded result has the
 // bits the target would compute. Written from the IR's own definition (ir/ir.hpp); the idea of evaluating pure functions while compiling is
 // the textbook one (partial evaluation; Jones, Gomard and Sestoft, "Partial Evaluation and Automatic Program
 // Generation", 1993). Our own code.
@@ -161,12 +161,12 @@ struct Interp {
                     if (in.b.kind != Operand::Kind::None || in.a.kind == Operand::Kind::None) throw Abandon{};
                     return floatBits(val(in.a), width);
                 default: {
-                    // one IEEE 754 operation on the operands' bits, when every target gives the same (foldFloat)
+                    // one IEEE 754 operation on the operands' bits, when every target gives the same (foldFloatConstant)
                     Inst probe = in;
                     if (probe.a.kind != Operand::Kind::None) probe.a = Operand::number(val(in.a));
                     if (probe.b.kind == Operand::Kind::Reg) probe.b = Operand::number(val(in.b));
                     std::int64_t v = 0;
-                    if (!foldFloat(probe, v)) throw Abandon{};
+                    if (!foldFloatConstant(probe, v)) throw Abandon{};
                     put(v);
                     break;
                 }

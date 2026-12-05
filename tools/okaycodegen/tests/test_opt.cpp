@@ -1288,7 +1288,7 @@ void unknownTests() {
     check("fp add not folded as integer", kept, text(m));
 }
 
-// Float constant folding (opt/scalar.cpp foldFloat, and opt/ctfe.cpp through it): the result is the bits the host's
+// Float constant folding (opt/scalar.cpp foldFloatConstant, and opt/ctfe.cpp through it): the result is the bits the host's
 // IEEE 754 arithmetic gives, worked out here the same way with volatile operands (one rounding per operation); NaN
 // results and out-of-range conversions stay for run time.
 std::int64_t dbits(double d) {

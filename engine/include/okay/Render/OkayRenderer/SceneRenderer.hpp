@@ -2,10 +2,15 @@
 // ---------------------------------------------------------------------------------------------------------------------
 // OkayRenderer's scene path: a Scene drawn through an okr::Device (docs/rendering/okay_renderer.md, "Stage 1").
 //
-// Written only against Device.hpp: no graphics API and no bgfx here. Per frame:
-//   view 0..n-1  the sun's shadow cascades (PlanShadows, ShadowSetup.hpp), side by side in one depth atlas;
-//   view 4       the colour pass: every visible item (visibility::Build), opaque first, then transparent;
-//   view 5       the read-back copy (inside the device).
+// Written only against Device.hpp: no graphics API and no bgfx here. Per frame (the OpenGL renderer's frame plan):
+//   views 0..3    the sun's shadow cascades (PlanShadows, ShadowSetup.hpp), side by side in one depth atlas;
+//   views 4..19   the spot / point / area lights' shadow tiles (one view per tile) in the local atlas;
+//   view 20       the colour pass: the sky (FramePasses.hpp SkyPass) when the scene wants it in the frame, every visible
+//                 item (visibility::Build), then the particles inside the frame (SetDrawParticles);
+//   view 21       the opaque meshes' linear depth at half size, when ambient occlusion or depth of field runs;
+//   views 22..    the post chain (PostPasses.hpp), one view per pass, into an RGBA8 picture;
+//   the last view the read-back copy (inside the device).
+// The colour pass is RGBA16F (linear light) when the post chain runs with filmic tone mapping, multisampled when asked.
 // The lit material is the GL renderer's standard material (GLRendererShaders.cpp): base colour x vertex colour x picture,
 // hemisphere ambient, up to 16 directional / point / spot lights with the same attenuation and cone, Blinn-Phong highlights
 // tinted by metalness, sky reflection, emission, fog, the filmic (ACES) path and unlit materials.
@@ -15,10 +20,15 @@
 // again while the renderer runs and the new program replaces the old one (hot reload).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/FramePasses.hpp"
+#include "okay/Render/OkayRenderer/PostPasses.hpp"
+#include "okay/Core/ImportSidecar.hpp"   // TextureSampling
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -30,10 +40,22 @@ namespace okay {
 class Scene;
 class GameObject;
 class Mesh;
+class SkinnedMesh;
+struct LightSample;
 
 namespace okr {
 
 class ShaderLibrary;
+class ShaderCache;
+
+/// Every program the scene path builds, compiled into `cache` for each of `targets` (the exporter's step: the game ships
+/// the cache folder and its player never compiles them; SetRuntimeShaderCache): lit and shadow with their SKINNED and
+/// INSTANCED variants, sky, particles, linear depth and contact shadows (and their SKINNED variants), every post pass, the
+/// present copy, and the lit program with each custom surface file in `customShaders` (and its SKINNED variant). Targets
+/// this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs now in the cache.
+int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
+                            const std::vector<std::string>& customShaders, std::vector<std::string>* errors = nullptr,
+                            std::vector<std::string>* skipped = nullptr);
 
 /// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
 ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target);
@@ -43,7 +65,21 @@ constexpr int kSceneFloatsPerVertex = 15;
 
 /// One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
 /// box-projected uv where it has no uv, a face tangent from the uv, face colour times vertex colour). 15 floats per vertex.
-void ExpandMesh(const Mesh& mesh, std::vector<float>& out);
+/// `slotRanges` (optional): with material slots (Mesh::triSlot) the triangles are written grouped by slot and each
+/// group's {slot, first vertex, vertex count} is recorded, so each slot can draw with its own picture (as the GL renderer).
+void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::array<int, 3>>* slotRanges = nullptr);
+
+/// Index an expanded mesh (ExpandMesh's output, `floatsPerVertex` floats per corner): corners whose floats are all equal
+/// become one vertex. `vertices` gets the distinct vertices in the order they first appear, `indices` one index per
+/// corner, so corner i of the expansion is vertex indices[i] and every corner range stays a range of indices (material
+/// slots draw their index range). Exact comparison: the picture is the same as drawing the expansion.
+void IndexCorners(const std::vector<float>& corners, int floatsPerVertex, std::vector<float>& vertices,
+                  std::vector<std::uint32_t>& indices);
+
+/// The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
+/// and local light tiles), "colour", "depth" (linear depth for the post chain), "post", "present" (the copy to a window or a
+/// host texture), "readback" (the copy for a CPU read-back), or "other". `maxViews` is the device's Caps::maxViews.
+const char* PassOfView(std::uint16_t view, std::uint32_t maxViews);
 
 class SceneRenderer {
 public:
@@ -55,8 +91,23 @@ public:
     const std::string& Error() const { return m_error; }
 
     /// Draw into the renderer's own w*h target and read it back into `rgbaTopDown` (w*h*4 bytes). False on failure.
+    /// `samples` > 1 multisamples the colour pass (MSAA; lowered to what the device can do).
     bool Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
-                const GameObject* ignore, std::uint8_t* rgbaTopDown);
+                const GameObject* ignore, std::uint8_t* rgbaTopDown, int samples = 1);
+
+    /// Draw into `display` (a window or host target, Device::CreateWindowTarget / CreateHostTarget) of w*h without a
+    /// read-back: the finished picture is copied in by one full-screen pass and the device's frame runs. `flipRows`: the
+    /// copy turns the picture upside down (a host texture whose rows start at the top on an OpenGL device).
+    bool RenderTo(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
+                  const GameObject* ignore, RenderTargetHandle display, bool flipRows, int samples = 1);
+
+    /// Draw the scene's Particle Systems inside the frame (depth-tested, after the meshes), as GLRenderer::SetDrawParticles.
+    /// Off: the host paints them over the frame itself (the old renderers' default).
+    void SetDrawParticles(bool on) { m_drawParticles = on; }
+    /// GPU skinning (SkinnedMesh::GpuSkinning): the SKINNED programs were built; rigs up to GpuSkinJoints() joints.
+    bool SupportsGpuSkinning() const { return m_skinProg.Valid(); }
+    int GpuSkinJoints() const { return (int)m_dev.GetCaps().maxTransforms; }
+    bool DrawParticles() const { return m_drawParticles; }
 
     struct Stats {
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
@@ -65,44 +116,162 @@ public:
         std::uint32_t lights = 0;
         std::uint32_t meshUploads = 0;     ///< static meshes uploaded this frame
         std::uint32_t textures = 0;        ///< pictures on the device
+        std::uint32_t localShadowTiles = 0;   ///< spot / point / area shadow tiles drawn
+        bool sky = false;                  ///< the sky pass ran
+        bool postChain = false;            ///< the post chain ran (else: ambient occlusion / bloom alone, or nothing)
+        std::uint32_t postPasses = 0;
+        bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)
+        std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
+        std::uint32_t particles = 0;       ///< particles drawn inside the frame
+        std::uint32_t particleBatches = 0;
+        std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
+        std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
+        std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
+        std::uint32_t instances = 0;       ///< copies drawn by those
+        std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
     };
     const Stats& LastStats() const { return m_stats; }
 
 private:
     struct MeshEntry {
         VertexBufferHandle vb;
+        IndexBufferHandle ib;            // the distinct vertices' indices (IndexCorners); invalid: vb is the expansion itself
         std::uint32_t vertexCount = 0;
+        std::uint32_t indexCount = 0;
         const void* vp = nullptr; std::size_t vn = 0;
         const void* tp = nullptr; std::size_t tn = 0;
         const void* np = nullptr; std::size_t nn = 0;
         const void* up = nullptr; std::size_t un = 0;
         std::uint64_t sampleHash = 0;
         std::uint64_t lastUse = 0;
+        std::vector<std::array<int, 3>> slotRanges;   // {slot, first corner, count} per material slot (empty: none):
+                                                      // an index range with `ib`, a vertex range without
+        std::uint32_t refs = 0;                       // static meshes (MeshLink) drawing with this entry
     };
+    /// A static mesh object and the shared entry its content uploaded to: objects whose meshes are equal in every value
+    /// (MeshFull) draw with one entry, so their runs can be one instanced draw.
+    struct MeshLink {
+        const void* vp = nullptr; std::size_t vn = 0;
+        const void* tp = nullptr; std::size_t tn = 0;
+        const void* np = nullptr; std::size_t nn = 0;
+        const void* up = nullptr; std::size_t un = 0;
+        std::uint64_t sampleHash = 0;
+        std::uint64_t lastUse = 0;
+        std::uint64_t key = 0;        // the content hash: m_meshes' key
+        MeshEntry* entry = nullptr;   // null: the mesh has nothing to draw
+    };
+    /// Set `e`'s buffers for the next draw: all of it, or corners [first, first + count).
+    void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);
+    /// A mesh object stops using its entry; the entry is freed when no object uses it.
+    void DropLinkEntry(MeshLink& l);
+    /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
+    /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
+    void DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
+                     const Mat4& toDevice, const LightSample* range);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
-    bool EnsureTargets(int w, int h);
+    SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
+    std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
+    static TextureHandle TextureForCb(void* self, const std::string& name);
+    bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
+    /// The frame up to its finished picture (every view submitted, nothing run yet). The picture's target in `picture`.
+    bool Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4], const GameObject* ignore,
+              int samples, RenderTargetHandle& picture);
+    PassProgram m_presentProg;   // the copy into a window / host target
+    bool EnsureDepthTarget(int w, int h);
+    bool EnsureLocalAtlas(int size);
+    bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
+    void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
+    void BuildVariants();       // SKINNED / INSTANCED programs from the current engine texts
+    void BuildPasses();         // sky, post, particles, linear depth, contact shadows, present copy
+    void WatchEngineFiles();    // OKAY_SHADER_DIR's pass files
+    void ReloadChanged();       // the frame's hot-reload check (before anything is submitted)
+    struct WatchedFile { std::string path; std::uint64_t stamp = 0; };
+    std::vector<WatchedFile> m_watch;
+    std::chrono::steady_clock::time_point m_lastWatch{};
+    bool m_variantsStale = false;
+    // A custom .okayshader surface (MeshRenderer::Shader::Custom) spliced into lit.okayshader: one program per file,
+    // built again when the file changes (oshader::LoadShaderFile's generation).
+    struct CustomLit {
+        std::uint64_t generation = ~0ull;
+        ProgramHandle prog;
+        std::unordered_map<std::string, std::uint8_t> stage;   // texture stages by sampler name
+        bool failed = false;
+        bool writesAlpha = false;
+    };
+    CustomLit* CustomFor(const std::string& path, bool skinned = false);
+    TextureHandle MaskAtlas();
+    // GPU skinning (SkinnedMesh::UsesGpuSkinning): the bind pose with four joint indices and weights per vertex in one
+    // static buffer, the joints' matrices per draw (bgfx's u_model, at most Caps::maxTransforms), and the SKINNED variants
+    // of the programs.
+    struct SkinEntry {
+        VertexBufferHandle vb;
+        std::uint32_t vertexCount = 0;
+        const void* vp = nullptr; std::size_t vn = 0;
+        const void* tp = nullptr; std::size_t tn = 0;
+        std::uint64_t bindVersion = 0, sampleHash = 0, lastUse = 0;
+    };
+    const SkinnedMesh* GpuSkin(GameObject* go, const Mesh& mesh, bool batched) const;
+    /// Bind `skin`'s skinned buffer and its joints (`pre` times each skin matrix; null: the skin matrices alone).
+    bool BindSkinned(const SkinnedMesh& skin, const Mesh& mesh, const Mat4* pre);
+    std::unordered_map<const Mesh*, SkinEntry> m_skinMeshes;
+    ProgramHandle m_skinProg, m_skinShadowProg;
+    PassProgram m_skinDepthProg, m_skinContactProg;
+    std::vector<float> m_jointScratch;
+    static constexpr int kMaskRows = 8;   // light masks in the atlas (the OpenGL renderer's limit)
+    TextureHandle m_masks;
+    std::size_t m_maskCount = 0;
+    std::unordered_map<std::string, CustomLit> m_custom;
+    const std::unordered_map<std::string, std::uint8_t>* m_bindStage = nullptr;   // the stages Bind uses (null: lit's)
+    ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
     void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
 
     Device& m_dev;
     std::string m_error;
     ProgramHandle m_prog, m_shadowProg;
+    ProgramHandle m_instProg, m_instShadowProg;   // the INSTANCED variants (Caps::instancing); invalid: one draw per object
+    std::vector<float> m_instScratch;
+    std::vector<const MeshEntry*> m_runEntries;                 // the colour pass's current run, per item
+    std::vector<std::pair<const MeshEntry*, std::vector<std::uint32_t>>> m_runGroups;   // ... grouped by mesh
+    std::vector<std::uint8_t> m_drawn;                          // items already drawn this frame (instanced)
+    struct CasterBatch { const MeshEntry* entry = nullptr; std::vector<float> models; };
+    std::vector<CasterBatch> m_casterBatches;
+    std::unordered_map<const MeshEntry*, std::size_t> m_casterIndex;
     std::unordered_map<std::string, UniformHandle> m_u;         // the lit program's uniforms and samplers
     std::unordered_map<std::string, std::uint8_t> m_stage;      // the lit program's texture stages by sampler name
     UniformHandle m_uShadowDepthMvp;
     ShaderTarget m_target = ShaderTarget::Glsl;
     std::unique_ptr<ShaderLibrary> m_library;                   // OKAY_SHADER_DIR's copies (hot reload); null: embedded
     int m_libId[2] = {-1, -1};
-    std::unordered_map<const Mesh*, MeshEntry> m_meshes;
+    std::unordered_map<const Mesh*, MeshLink> m_meshLinks;      // per mesh object
+    std::unordered_map<std::uint64_t, MeshEntry> m_meshes;      // per content (MeshFull); node addresses stay put
     std::unordered_map<std::string, TextureHandle> m_textures;
     std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
     RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
+    bool m_tHdr = false, m_tOut = false;
+    int m_tSamples = 1;
+    RenderTargetHandle m_out;                 // the post chain's display picture (RGBA8, read back)
+    RenderTargetHandle m_depthRt;             // linear depth (half size) for AO / depth of field
+    int m_dw = 0, m_dh = 0;
+    RenderTargetHandle m_local;               // spot / point / area shadow tiles
+    int m_localSize = 0;
+    // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
+    ScreenQuad m_quad;
+    SkyPass m_sky;
+    PostPasses m_post;
+    ParticleFramePass m_particles;
+    PassProgram m_depthProg;
+    PassProgram m_contactProg;
+    bool m_contactTried = false, m_contactOk = false;
+    bool m_skyTried = false, m_postTried = false, m_particlesTried = false, m_depthTried = false;
+    bool m_skyOk = false, m_postOk = false, m_particlesOk = false, m_depthOk = false;
+    bool m_drawParticles = false;
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
     Stats m_stats;

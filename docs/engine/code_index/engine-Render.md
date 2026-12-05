@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 71 headers, 739 names.
+Back to the [code index](../code_index.md). 74 headers, 758 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -175,6 +175,10 @@ Back to the [code index](../code_index.md). 71 headers, 739 names.
 - `LoadCompressedCopy` function, line 68: The compressed copy of a picture, from the cache when its record matches the picture and its .okaymeta, else built
 - `ShipCompressedCopy` function, line 74: For a game build: when the picture 'sourceImage' asks for 'compress', write its compressed copy into the import
 - `Source` function, line 79: The DDS data a GPU renderer should upload for a texture name: the .dds file itself, or the compressed copy when the
+
+## `engine/include/okay/Render/LightMaskAtlas.hpp`
+
+- `LightMaskAtlas` function, line 14: The first 'rows' masks as one RGBA8 picture: 64 x 64 per mask, one mask per row of the atlas (64 x 64*rows), rows
 
 ## `engine/include/okay/Render/LightProbeBake.hpp`
 
@@ -389,56 +393,77 @@ Back to the [code index](../code_index.md). 71 headers, 739 names.
 - `Backend` enum, line 24: The graphics API a device runs on. Auto is only a request ("pick for me"); a running device is never Auto.
 - `ShaderLanguage` enum, line 37: The shading language a device takes program sources in.
 - `Caps` struct, line 46: What the running device can do. Filled once after it starts.
-- `VertexBufferHandle` struct, line 61: Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
-- `IndexBufferHandle` struct, line 62
-- `TextureHandle` struct, line 63
-- `RenderTargetHandle` struct, line 64
-- `ProgramHandle` struct, line 65
-- `UniformHandle` struct, line 66
-- `Attrib` enum, line 68
-- `VertexLayout` struct, line 71: One vertex stream: float attributes, packed in order.
-- `TextureFormat` enum, line 79
-- `SamplerDesc` struct, line 82: Sampling of a texture stage.
-- `TextureDesc` struct, line 88
-- `RenderTargetDesc` struct, line 95: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
-- `UniformType` enum, line 106: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
-- `UniformDecl` struct, line 108
-- `ProgramBinary` struct, line 117: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
-- `ProgramDesc` struct, line 122
-- `ViewDesc` struct, line 129: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
-- `RenderState` struct, line 140: Fixed-function state of one draw.
-- `FrameStats` struct, line 152: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
-- `Device` class, line 159: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
-- `BackendName` function, line 209
-- `ParseBackend` function, line 211: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
-- `ShaderLanguageName` function, line 212
+- `VertexBufferHandle` struct, line 65: Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
+- `IndexBufferHandle` struct, line 66
+- `TextureHandle` struct, line 67
+- `RenderTargetHandle` struct, line 68
+- `ProgramHandle` struct, line 69
+- `UniformHandle` struct, line 70
+- `Attrib` enum, line 73: Vertex inputs. Indices and Weight: four joint indices and four weights (GPU skinning), read as a_indices / a_weight.
+- `VertexLayout` struct, line 76: One vertex stream: float attributes, packed in order.
+- `TextureFormat` enum, line 84
+- `SamplerDesc` struct, line 87: Sampling of a texture stage.
+- `TextureDesc` struct, line 96
+- `RenderTargetDesc` struct, line 107: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
+- `UniformType` enum, line 122: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
+- `UniformDecl` struct, line 124
+- `ProgramBinary` struct, line 133: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+- `ProgramDesc` struct, line 138
+- `ViewDesc` struct, line 145: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
+- `RenderState` struct, line 161: Fixed-function state of one draw.
+- `ViewTiming` struct, line 181: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
+- `FrameStats` struct, line 188: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+- `DeviceOptions` struct, line 211: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+- `Device` class, line 224: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 295
+- `ParseBackend` function, line 297: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 298
 
 ## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
 
 - `EmbeddedEngineShader` function, line 15: The embedded text of an engine program by its file name without ".okayshader" ("lit"); null for an unknown name.
 - `EngineShaderSource` function, line 19: Where an engine program comes from: the file in OKAY_SHADER_DIR when that folder has it (then 'path' is set and the
 
+## `engine/include/okay/Render/OkayRenderer/FramePasses.hpp`
+
+- `DeviceClip` function, line 29: 'm' (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
+- `PassProgram` class, line 34: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
+- `ScreenQuad` class, line 67: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
+- `SkyPass` class, line 81: The sky drawn behind the meshes (sky.okayshader): the procedural sky, or the Colour gradient while the post chain
+- `ParticleFramePass` class, line 103: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
-- `Os` enum, line 38
-- `CurrentOs` function, line 39
-- `AutoOrder` function, line 42: The order Auto tries backends in on 'os', without Software (always last).
-- `CandidateOrder` function, line 44: The backends to try for a request on 'os', in order; always ends with Software unless the request is Noop.
-- `BackendCompiled` function, line 46: True when this build has the backend (compiled in for this OS). Software is always there.
-- `CheckCaps` function, line 49: The minimum a device must offer for the scene path. Empty when 'caps' are enough, else the reason.
-- `Config` struct, line 51
-- `Choice` struct, line 58: What Create decided and why.
-- `CreateBgfxDevice` function, line 70: Makes the bgfx device for one backend (engine/src/Render/OkayRenderer/bgfx/). Null with 'why' when it cannot start.
-- `OkayRenderer` class, line 72
-- `FromEnvironment` function, line 113: The renderer the editor and player share when OKAY_RENDERER is set (made on first use, on the calling thread, which
-- `ShutdownShared` function, line 115: Drop the shared renderer (program exit; tests).
+- `Os` enum, line 39
+- `CurrentOs` function, line 40
+- `AutoOrder` function, line 43: The order Auto tries backends in on 'os', without Software (always last).
+- `CandidateOrder` function, line 45: The backends to try for a request on 'os', in order; always ends with Software unless the request is Noop.
+- `BackendCompiled` function, line 47: True when this build has the backend (compiled in for this OS). Software is always there.
+- `CheckCaps` function, line 50: The minimum a device must offer for the scene path. Empty when 'caps' are enough, else the reason.
+- `Config` struct, line 52
+- `PresentTarget` struct, line 62: Where PresentScene shows a frame without reading it back.
+- `Choice` struct, line 73: What Create decided and why.
+- `CreateBgfxDevice` function, line 85: Makes the bgfx device for one backend (engine/src/Render/OkayRenderer/bgfx/). Null with 'why' when it cannot start.
+- `OkayRenderer` class, line 87
+- `OnByDefault` function, line 154: Whether OkayRenderer draws when nobody asked (OKAY_RENDERER not set). See RendererWanted.
+- `LegacyRequested` function, line 158: OKAY_RENDERER=legacy (also "old", "off", "0"): the old renderers (GLRenderer, D3D11Renderer, D3D12Renderer) were asked
+- `RendererWanted` function, line 161: Whether the editor and the player draw through OkayRenderer: always, except OKAY_RENDERER=legacy (a warning is logged
+- `EnvironmentConfig` function, line 164: The settings FromEnvironment makes its renderer with: the software backend is always allowed, so a GPU backend that
+- `FromEnvironment` function, line 169: The renderer the editor and player share when RendererWanted() (made on first use, on the calling thread, which must
+- `ShutdownShared` function, line 171: Drop the shared renderer (program exit; tests).
+
+## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
+
+- `PostTargets` struct, line 24: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
+- `PostPasses` class, line 33
 
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 
-- `BuildSceneProgram` function, line 39: One of the scene's programs ("lit", "shadow") built for 'target' from the engine programs (EngineShaders.hpp).
-- `SceneVertexLayout` function, line 41: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
-- `ExpandMesh` function, line 46: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
-- `SceneRenderer` class, line 48
+- `BuildSceneProgram` function, line 61: One of the scene's programs ("lit", "shadow") built for 'target' from the engine programs (EngineShaders.hpp).
+- `SceneVertexLayout` function, line 63: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+- `ExpandMesh` function, line 70: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+- `PassOfView` function, line 82: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
+- `SceneRenderer` class, line 84
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp`
 
@@ -458,7 +483,9 @@ Back to the [code index](../code_index.md). 71 headers, 739 names.
 - `ProgramRequest` struct, line 37: A program to load: its file, an optional surface file spliced into it, and its defines.
 - `ShaderCache` class, line 43
 - `ReadRequest` function, line 73: Read a request's files and fill 'options' (the surface text and the defines). False and 'error' set when a file
-- `ShaderLibrary` class, line 81
+- `SetRuntimeShaderCache` function, line 84: The cache every BuildProgram call reads first (ShaderCompile.hpp): the player sets the game's shipped
+- `RuntimeShaderCache` function, line 85
+- `ShaderLibrary` class, line 87
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp`
 
@@ -466,12 +493,12 @@ Back to the [code index](../code_index.md). 71 headers, 739 names.
 - `ProgramBinaries` struct, line 36
 - `CanCompileTarget` function, line 48: Whether this machine can compile shaders for 'target' now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
 - `CompileHlsl` function, line 52: One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
-- `BuildProgram` function, line 58: The same from an already compiled program (no second compile).
-- `ShaderTargetFor` function, line 69: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
-- `UniformsOf` function, line 72: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
-- `LanguageOf` function, line 75: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
-- `ToProgramDesc` function, line 78: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
-- `BackendShadersAvailable` function, line 81: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
+- `BuildProgram` function, line 63: The same from an already compiled program (no second compile).
+- `ShaderTargetFor` function, line 74: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
+- `UniformsOf` function, line 77: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
+- `LanguageOf` function, line 80: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
+- `ToProgramDesc` function, line 83: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
+- `BackendShadersAvailable` function, line 86: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
@@ -505,6 +532,7 @@ Back to the [code index](../code_index.md). 71 headers, 739 names.
 - `ShaderFile` struct, line 291: Compiled shader of a file, cached. The file is checked again for changes at
 - `LoadShaderFile` function, line 296
 - `ClearShaderFileCache` function, line 298: Forget every cached file (tests; the editor after a project switch).
+- `ShaderFileWatch` class, line 303: Watches a folder's .okayshader files (the editor's project Assets): a file saved on disk is compiled again at once
 
 ## `engine/include/okay/Render/PostQualityMath.hpp`
 

@@ -1,78 +1,169 @@
-// OkayRenderer: the sky dome (Physical mode of the OpenGL renderer's sky, GLRendererShaders.cpp kSkyFrag): the
-// zenith / horizon / ground gradient, horizon haze warmed toward the sun, the sun disc and halo, twinkling stars at
-// night and a cloud layer on a plane above the camera. Drawn as a full-screen triangle at the far plane; the view ray
-// comes from u_invViewProjection. Stars and clouds use this language's own noise and hash (the OpenGL text has its
-// own value noise), so the pattern differs while the look and the controls are the same.
+// OkayRenderer: the sky behind the meshes, the same two modes the OpenGL renderer draws (GLRendererShaders.cpp kSkyFrag,
+// our own text, the maths kept so the pictures agree):
+//   Procedural (u_skyMode.x = 1): the zenith / horizon / ground gradient of the sun's palette (SkyPaletteFor), horizon
+//     haze warmed toward the sun, the sun disc and halo, twinkling stars at night and a cloud layer on a plane above the
+//     camera (five octaves of value noise);
+//   Colour (u_skyMode.x = 0): the screen-space gradient the editor and player paint behind the frame (top, horizon,
+//     bottom, a horizon glow, optional stars and a sun disc with its glow rings), drawn inside the frame while the post
+//     chain runs so grading, bloom and the vignette cover the sky as well.
+// Drawn as one full-screen triangle pair at the far plane with the depth test off, before the meshes. The view ray comes
+// from u_skyInvVP (the inverse of the camera's view-projection, OpenGL clip space). The noise and the cell hash are the
+// OpenGL renderer's (a fract-based hash of the cell, smooth value noise), written inline because this language has no
+// functions of its own.
 shader "Okay/Sky";
 program;
 
 attribute vec2 a_position;
 varying vec2 v_ndc;
 
-uniform mat4 u_invViewProjection;
-uniform vec4 u_eye;
-uniform vec4 u_time;
+uniform mat4 u_skyInvVP;
+uniform vec4 u_eye;          // xyz camera position, w seconds (star twinkle)
 uniform vec4 u_sunDir;       // xyz toward the sun
-uniform vec4 u_sunColor;     // rgb
+uniform vec4 u_sunColor;     // rgb (the palette's sun colour; in Colour mode the gradient's sun colour)
 uniform vec4 u_skyZenith;
 uniform vec4 u_skyHorizon;
 uniform vec4 u_skyGround;
 uniform vec4 u_skySun;       // x sun size (radians), y halo, z disc on (0..1), w haze
-uniform vec4 u_skyNight;     // x night (0..1), y star density, z star brightness
+uniform vec4 u_skyNight;     // x night (0..1), y star density, z star brightness, w stars on (Colour mode)
 uniform vec4 u_skyClouds;    // x cover, y density, z scale, w linear output (1: decode to linear for the HDR chain)
-uniform vec4 u_cloudOffset;  // xy
+uniform vec4 u_cloudOffset;  // xy the clouds' running drift
+uniform vec4 u_skyMode;      // x 1 procedural / 0 colour, y horizon position (colour), z sun on (colour), w sun radius (colour)
+uniform vec4 u_gradTop;      // colour mode: rgb top
+uniform vec4 u_gradHorizon;  // colour mode: rgb horizon
+uniform vec4 u_gradBottom;   // colour mode: rgb bottom
+uniform vec4 u_gradSun;      // colour mode: xy sun position (0..1, y from the top), zw the view size in pixels
 
 vertex {
     v_ndc = a_position;
-    clip = vec4(a_position, 1.0, 1.0);   // the far plane on every backend
+    clip = vec4(a_position, 1.0, 1.0);   // the far plane on every backend (z = w)
 }
 fragment {
-    vec4 far = u_invViewProjection * vec4(v_ndc, 1.0, 1.0);
-    vec3 dir = normalize(far.xyz / far.w - u_eye.xyz);
-    float y = dir.y;
-    vec3 col = y >= 0.0 ? mix(u_skyHorizon.rgb, u_skyZenith.rgb, pow(y, 0.55)) : mix(u_skyHorizon.rgb, u_skyGround.rgb, smoothstep(0.0, 0.25, -y));
-    float haze = u_skySun.w;
-    vec3 hazeCol = u_skyHorizon.rgb * 1.12 + 0.06;   // aerial haze brightens the horizon
-    col = mix(col, hazeCol, haze * 0.6 * exp(-abs(y) * 5.0));
-    vec3 flatD = normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.00001));
-    vec3 flatS = normalize(vec3(u_sunDir.x, 0.0, u_sunDir.z) + vec3(0.00001));
-    col += u_sunColor.rgb * (0.14 * haze * u_skySun.z * exp(-abs(y) * 4.0) * pow(max(dot(flatD, flatS), 0.0), 3.0));
-    float ang = acos(clamp(dot(dir, u_sunDir.xyz), -1.0, 1.0));
-    float disc = (1.0 - smoothstep(u_skySun.x * 0.85, u_skySun.x * 1.15, ang)) * u_skySun.z;
-    float halo = u_skySun.y * u_skySun.z * (0.6 * exp(-ang * 4.0) + 0.3 * exp(-ang * 1.2));
-    col += u_sunColor.rgb * (disc * 1.2 + halo);
-    if (u_skyNight.x > 0.0 && y > 0.0) {   // stars: one hashed cell grid over the dome
-        float az = atan2(dir.z, dir.x);
-        float el = asin(clamp(y, -1.0, 1.0));
-        vec2 sc = vec2(az, el) * (64.0 * (0.5 + u_skyNight.y));
-        vec2 ci = floor(sc);
-        vec2 cf = sc - ci;
-        float h = hash(ci);
-        vec2 sp = vec2(hash(ci + 7.3), hash(ci + 13.7)) * 0.8 + 0.1;
-        float star = (h > 1.0 - 0.35 * u_skyNight.y ? 1.0 : 0.0) * (1.0 - smoothstep(0.0, 0.09, length(cf - sp)));
-        float tw = 0.7 + 0.3 * sin(u_time.x * 3.0 + h * 40.0);
-        col += vec3(star * u_skyNight.z * u_skyNight.x * tw * smoothstep(0.0, 0.15, y));
-    }
-    if (u_skyClouds.x > 0.0 && y > 0.01) {   // a cloud layer on a plane above the camera
-        vec2 cuv = dir.xz / (y + 0.12) * (0.6 / max(u_skyClouds.z, 0.05)) + u_cloudOffset.xy;
-        float n = 0.0;
-        float n2 = 0.0;
-        float amp = 0.5;
-        vec2 q = cuv;
-        vec2 q2 = cuv + flatS.xz * 0.06;
-        for o in 0..5 {   // five octaves
-            n += amp * noise(q);
-            n2 += amp * noise(q2);
-            q = q * 2.03 + vec2(17.1, 9.7);
-            q2 = q2 * 2.03 + vec2(17.1, 9.7);
-            amp *= 0.5;
+    vec3 col = vec3(0.0);
+    vec2 vuv = v_ndc * 0.5 + 0.5;   // 0 at the bottom of the picture, as the OpenGL renderer's quad
+    if (u_skyMode.x < 0.5) {
+        // ---- Colour mode: the host's gradient -------------------------------------------------------------------
+        float t = 1.0 - vuv.y;
+        float hp = clamp(u_skyMode.y, 0.05, 0.95);
+        col = t < hp ? mix(u_gradTop.rgb, u_gradHorizon.rgb, t / hp) : mix(u_gradHorizon.rgb, u_gradBottom.rgb, (t - hp) / (1.0 - hp));
+        float hz = 1.0 - abs(t - hp) / 0.10;
+        if (hz > 0.0) {
+            col = mix(col, min(u_gradHorizon.rgb * vec3(1.15, 1.15, 1.10) + vec3(0.12, 0.12, 0.10), vec3(1.0)), hz * 0.5);
         }
-        float cov = smoothstep(1.0 - u_skyClouds.x, 1.0 - u_skyClouds.x * 0.6 + 0.05, n);
-        float lit = clamp(0.5 + (n2 - n) * 7.0, 0.0, 1.0);   // thinner toward the sun: a lit edge
-        vec3 bright = mix(vec3(1.0), u_sunColor.rgb, 0.35) * (0.95 - 0.8 * u_skyNight.x);
-        vec3 shade = mix(u_skyHorizon.rgb, u_skyZenith.rgb, 0.5) * (0.8 - 0.3 * u_skyNight.x);
-        col = mix(col, mix(shade, bright, lit), cov * u_skyClouds.y * smoothstep(0.0, 0.2, y));
+        if (u_skyNight.w > 0.5 && t < hp) {
+            vec2 g = vuv * u_gradSun.zw / 22.0;
+            vec2 cell = floor(g);
+            vec2 cf = fract(g);
+            vec2 p0 = fract(cell * vec2(123.34, 456.21));
+            p0 += dot(p0, p0 + 45.32);
+            float h = fract(p0.x * p0.y);
+            vec2 p1 = fract((cell + 3.1) * vec2(123.34, 456.21));
+            p1 += dot(p1, p1 + 45.32);
+            vec2 p2 = fract((cell + 9.7) * vec2(123.34, 456.21));
+            p2 += dot(p2, p2 + 45.32);
+            vec2 sp = vec2(fract(p1.x * p1.y), fract(p2.x * p2.y)) * 0.8 + 0.1;
+            float on = h > 1.0 - 0.5 * u_skyNight.y ? 1.0 : 0.0;
+            col += vec3(on * (1.0 - smoothstep(0.0, 0.12, length(cf - sp))) * u_skyNight.z);
+        }
+        if (u_skyMode.z > 0.5) {
+            float dp = length((vec2(vuv.x, t) - u_gradSun.xy) * u_gradSun.zw);
+            float r = max(u_skyMode.w, 0.005) * u_gradSun.w;
+            float glowR = 0.45 * u_gradSun.w;
+            for k in 0..12 {   // the glow: twelve rings, the outer ones first
+                float fr = (12.0 - k) / 12.0;
+                if (dp < glowR * fr) {
+                    col = mix(col, u_sunColor.rgb, (34.0 / 255.0) * (1.0 - fr) * (1.0 - fr));
+                }
+            }
+            for k in 0..4 {    // the corona: four rings
+                float gi = 4.0 - k;
+                if (dp < r * (1.0 + gi * 0.7)) {
+                    col = mix(col, u_sunColor.rgb, (40.0 - gi * 6.0) / 255.0);
+                }
+            }
+            if (dp < r) {
+                col = u_sunColor.rgb;
+            }
+        }
+    } else {
+        // ---- Procedural ---------------------------------------------------------------------------------------------
+        vec4 p0 = u_skyInvVP * vec4(v_ndc, -1.0, 1.0);
+        vec4 p1 = u_skyInvVP * vec4(v_ndc, 1.0, 1.0);
+        vec3 dir = normalize(p1.xyz / p1.w - p0.xyz / p0.w);
+        float y = dir.y;
+        col = y >= 0.0 ? mix(u_skyHorizon.rgb, u_skyZenith.rgb, pow(y, 0.55)) : mix(u_skyHorizon.rgb, u_skyGround.rgb, smoothstep(0.0, 0.25, -y));
+        float haze = u_skySun.w;
+        vec3 hazeCol = u_skyHorizon.rgb * 1.12 + 0.06;   // aerial haze brightens the horizon
+        col = mix(col, hazeCol, haze * 0.6 * exp(-abs(y) * 5.0));
+        vec3 flatD = normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.00001));
+        vec3 flatS = normalize(vec3(u_sunDir.x, 0.0, u_sunDir.z) + vec3(0.00001));
+        col += u_sunColor.rgb * (0.14 * haze * u_skySun.z * exp(-abs(y) * 4.0) * pow(max(dot(flatD, flatS), 0.0), 3.0));
+        float ang = acos(clamp(dot(dir, u_sunDir.xyz), -1.0, 1.0));
+        float disc = (1.0 - smoothstep(u_skySun.x * 0.85, u_skySun.x * 1.15, ang)) * u_skySun.z;
+        float halo = u_skySun.y * u_skySun.z * (0.6 * exp(-ang * 4.0) + 0.3 * exp(-ang * 1.2));
+        col += u_sunColor.rgb * (disc * 1.2 + halo);
+        if (u_skyNight.x > 0.0 && y > 0.0) {   // stars: one hashed cell grid over the dome
+            float az = atan2(dir.z, dir.x);
+            float el = asin(clamp(y, -1.0, 1.0));
+            vec2 sc = vec2(az, el) * (64.0 * (0.5 + u_skyNight.y));
+            vec2 ci = floor(sc);
+            vec2 cf = fract(sc);
+            vec2 q0 = fract(ci * vec2(123.34, 456.21));
+            q0 += dot(q0, q0 + 45.32);
+            float h = fract(q0.x * q0.y);
+            vec2 q1 = fract((ci + 7.3) * vec2(123.34, 456.21));
+            q1 += dot(q1, q1 + 45.32);
+            vec2 q2 = fract((ci + 13.7) * vec2(123.34, 456.21));
+            q2 += dot(q2, q2 + 45.32);
+            vec2 sp = vec2(fract(q1.x * q1.y), fract(q2.x * q2.y)) * 0.8 + 0.1;
+            float star = (h > 1.0 - 0.35 * u_skyNight.y ? 1.0 : 0.0) * (1.0 - smoothstep(0.0, 0.09, length(cf - sp)));
+            float tw = 0.7 + 0.3 * sin(u_eye.w * 3.0 + h * 40.0);
+            col += vec3(star * u_skyNight.z * u_skyNight.x * tw * smoothstep(0.0, 0.15, y));
+        }
+        if (u_skyClouds.x > 0.0 && y > 0.01) {   // a cloud layer on a plane above the camera
+            vec2 cuv = dir.xz / (y + 0.12) * (0.6 / max(u_skyClouds.z, 0.05)) + u_cloudOffset.xy;
+            float n = 0.0;
+            float n2 = 0.0;
+            float amp = 0.5;
+            vec2 q = cuv;
+            vec2 r = cuv + flatS.xz * 0.06;
+            for o in 0..5 {   // five octaves of value noise, two layers (the second shifted toward the sun)
+                vec2 qi = floor(q);
+                vec2 qf = fract(q);
+                qf = qf * qf * (3.0 - 2.0 * qf);
+                vec2 a0 = fract(qi * vec2(123.34, 456.21));
+                a0 += dot(a0, a0 + 45.32);
+                vec2 b0 = fract((qi + vec2(1.0, 0.0)) * vec2(123.34, 456.21));
+                b0 += dot(b0, b0 + 45.32);
+                vec2 c0 = fract((qi + vec2(0.0, 1.0)) * vec2(123.34, 456.21));
+                c0 += dot(c0, c0 + 45.32);
+                vec2 d0 = fract((qi + vec2(1.0, 1.0)) * vec2(123.34, 456.21));
+                d0 += dot(d0, d0 + 45.32);
+                n += amp * mix(mix(fract(a0.x * a0.y), fract(b0.x * b0.y), qf.x), mix(fract(c0.x * c0.y), fract(d0.x * d0.y), qf.x), qf.y);
+                vec2 ri = floor(r);
+                vec2 rf = fract(r);
+                rf = rf * rf * (3.0 - 2.0 * rf);
+                vec2 a1 = fract(ri * vec2(123.34, 456.21));
+                a1 += dot(a1, a1 + 45.32);
+                vec2 b1 = fract((ri + vec2(1.0, 0.0)) * vec2(123.34, 456.21));
+                b1 += dot(b1, b1 + 45.32);
+                vec2 c1 = fract((ri + vec2(0.0, 1.0)) * vec2(123.34, 456.21));
+                c1 += dot(c1, c1 + 45.32);
+                vec2 d1 = fract((ri + vec2(1.0, 1.0)) * vec2(123.34, 456.21));
+                d1 += dot(d1, d1 + 45.32);
+                n2 += amp * mix(mix(fract(a1.x * a1.y), fract(b1.x * b1.y), rf.x), mix(fract(c1.x * c1.y), fract(d1.x * d1.y), rf.x), rf.y);
+                q = q * 2.03 + vec2(17.1, 9.7);
+                r = r * 2.03 + vec2(17.1, 9.7);
+                amp *= 0.5;
+            }
+            float cov = smoothstep(1.0 - u_skyClouds.x, 1.0 - u_skyClouds.x * 0.6 + 0.05, n);
+            float lit = clamp(0.5 + (n2 - n) * 7.0, 0.0, 1.0);   // thinner toward the sun: a lit edge
+            vec3 bright = mix(vec3(1.0), u_sunColor.rgb, 0.35) * (0.95 - 0.8 * u_skyNight.x);
+            vec3 shade = mix(u_skyHorizon.rgb, u_skyZenith.rgb, 0.5) * (0.8 - 0.3 * u_skyNight.x);
+            col = mix(col, mix(shade, bright, lit), cov * u_skyClouds.y * smoothstep(0.0, 0.2, y));
+        }
     }
-    if (u_skyClouds.w > 0.5) col = pow(max(col, vec3(0.0)), vec3(2.2));
+    if (u_skyClouds.w > 0.5) {
+        col = pow(max(col, vec3(0.0)), vec3(2.2));   // linear for the HDR chain
+    }
     color = vec4(col, 1.0);
 }

@@ -233,6 +233,18 @@ world 93, input 85, physics 83, tween 83...) before the VM's own copies can go.
 
 ### Tests
 
-See the branch report: the engine scripting suites before and after, `okayscript/native/build.sh --test`, and the two
-differential checks above.
+- Engine scripting suites on the branch (Release, Linux): `scripting`, `okay_api`, `script_api_parity`,
+  `okayscript_next`, `okayscript_next_csharp`, `okayscript_csharp`, `csharp_script`, `script_ide`,
+  `script_removed_langs`, `script_time`, `scripting_examples`, `localization`, `splines`, `anim_ik_tools`,
+  `vs_acceptance`, `lua_script`, `okayscript_engine_lang` and the ten `okayscript_lang_*` (lexer, parser, interpreter,
+  native, errors, classes, vm, bytecode, fuzz, language): 27 of 27 passed. Not re-run locally on `origin/main` (its CI
+  is the "before").
+- `okayscript/native/build.sh --test` (linux-x64): native 286, panic 70, bad 512, interop 23 + 23 + 21, commands 14,
+  thread stress 220 runs, selfhost lexer dumps the same for 1,020 files and 2,000 random inputs: all passed; the
+  benchmarks ran the same instruction counts (no change above 2%). One `lsp` check failed only because the build was
+  outside the source tree (go-to-definition looks for `okay/` beside the program); with `OKAYSCRIPT_LIBRARY` set it
+  passes 70 of 70.
+- The two differential lexer checks above (0 differences).
+- Warning for anyone building the native compiler by hand: `build.sh` does not rebuild objects when a shared header
+  (here `Token.hpp`) changes; a stale build segfaulted until its `obj/` folder was removed. CI builds from clean.
 

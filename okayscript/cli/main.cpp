@@ -80,7 +80,7 @@ constexpr int kNoInput = 66;    // EX_NOINPUT: the file could not be read
 constexpr int kCantCreate = 73; // EX_CANTCREAT: the output file could not be written
 
 void Usage(std::ostream& o) {
-    o << "usage: okayscript [limits] <file.okay|file.okbc> [args...]\n"
+    o << "usage: okayscript [script] [limits] <file.okay|file.okbc> [args...]\n"
          "       okayscript [limits] -e \"code\" [args...]\n"
          "       okayscript --compile <file.okay> [-o <file.okbc>]\n"
          "       okayscript --verify <file.okbc>\n"
@@ -365,6 +365,14 @@ int main(int argc, char** argv) {
     std::vector<std::string> argsIn(argv + 1, argv + argc);
     if (argsIn.empty()) { Usage(std::cerr); return kUsage; }
     std::size_t at = 0;
+    if (argsIn[0] == "script") {  // `okayscript script f.okay`: the same as `okayscript f.okay` (design note 57)
+        argsIn.erase(argsIn.begin());
+        if (argsIn.empty()) { Usage(std::cerr); return kUsage; }
+    } else if (argsIn[0] == "build" || argsIn[0] == "run" || argsIn[0] == "check" || argsIn[0] == "lsp") {
+        std::cerr << "okayscript: this okayscript has only the script VM, so `" << argsIn[0]
+                  << "` is not here: use the okayscript built by okayscript/native/build.sh, or `okayscript script <file>`\n";
+        return kUsage;
+    }
     const std::string first = argsIn[0];
     if (first == "--help" || first == "-h") { Usage(std::cout); return 0; }
     if (first == "--version") { std::cout << "okayscript " << kVersion << " (bytecode format " << okayscript::kBytecodeFormatMajor

@@ -52,10 +52,12 @@ function Name(T1 a) { ... }                 returns nothing
   values.
 - Calling with the wrong number of arguments is OS2005; an argument of the wrong type is OS2002.
 - Functions cannot be nested inside other functions; a lambda is the way to write a function inside one.
+- A program needs no `main` (design note 57): the statements at the top of a program file run in order, and a
+  top-level `return n` gives the exit code. An explicit `function main()` stays possible instead of top-level
+  statements (both: OS2110). A function cannot use a variable of the top-level code (OS2112): pass it as a parameter.
+  See [Language Reference](Language-Reference#program-files).
 
 ```okayscript run
-module recursion
-
 function Factorial(long n) -> long {
     if (n <= 1) {
         return 1
@@ -77,10 +79,8 @@ function IsOdd(unsigned int n) -> bool {
     return IsEven(n - 1)
 }
 
-function main() {
-    print(Factorial(20))
-    print(IsEven(10))
-}
+print(Factorial(20))
+print(IsEven(10))
 ```
 
 ```output
@@ -108,8 +108,6 @@ How a parameter receives its argument is written on the parameter, and for `ref`
   [Memory Management](Memory-Management).
 
 ```okayscript run
-module modes
-
 function Bump(ref int n) {
     n += 1
 }
@@ -124,16 +122,14 @@ function Keep(own string s) {
     print(s.AsStr())
 }
 
-function main() {
-    int x = 5
-    Bump(ref x)
-    print(x)
-    int[4] c = [1, 2, 3, 4]
-    Swap(ref c[0], ref c[3])
-    print(c[0])
-    string s = string("moved away")
-    Keep(own s)
-}
+int x = 5
+Bump(ref x)
+print(x)
+int[4] c = [1, 2, 3, 4]
+Swap(ref c[0], ref c[3])
+print(c[0])
+string s = string("moved away")
+Keep(own s)
 ```
 
 ```output
@@ -175,17 +171,13 @@ Status: **Implemented**.
 - There are no named arguments: arguments are matched by position.
 
 ```okayscript run
-module defaults
-
 function Add(int a, int b = 10, int c = 100) -> int {
     return a + b + c
 }
 
-function main() {
-    print(Add(1))
-    print(Add(1, 2))
-    print(Add(1, 2, 3))
-}
+print(Add(1))
+print(Add(1, 2))
+print(Add(1, 2, 3))
 ```
 
 ```output
@@ -239,8 +231,6 @@ inside a `ref` parameter (or a read parameter, then it is read-only), and refuse
 variable (OS2061).
 
 ```okayscript run
-module refresult
-
 struct Grid {
     int[4] cells
 }
@@ -249,12 +239,10 @@ function Cell(ref Grid g, unsigned long i) -> ref int {
     return g.cells[i]
 }
 
-function main() {
-    Grid g = Grid { cells = [0, 0, 0, 0] }
-    Cell(ref g, 2) = 7
-    Cell(ref g, 2) += 1
-    print(g.cells[2])
-}
+Grid g = Grid { cells = [0, 0, 0, 0] }
+Cell(ref g, 2) = 7
+Cell(ref g, 2) += 1
+print(g.cells[2])
 ```
 
 ```output
@@ -280,8 +268,6 @@ it is used with (monomorphization), so a generic call costs the same as a normal
   value (wrap a call in a lambda).
 
 ```okayscript run
-module generics
-
 function Biggest<T>(T a, T b) -> T {
     if (a > b) {
         return a
@@ -301,12 +287,10 @@ function Greet<T: Named>(T who) {
     print(who.Name())
 }
 
-function main() {
-    print(Biggest(3, 9))
-    print(Biggest<double>(2.5, 1.0))
-    print(Biggest('a', 'q'))
-    Greet(Cat())
-}
+print(Biggest(3, 9))
+print(Biggest<double>(2.5, 1.0))
+print(Biggest('a', 'q'))
+Greet(Cat())
 ```
 
 ```output
@@ -333,8 +317,6 @@ Status: **Implemented**.
 - A function value cannot be compared or printed. Calling it is `f(args)`.
 
 ```okayscript run
-module lambdas
-
 function Apply((int) => int f, int v) -> int {
     return f(v)
 }
@@ -347,23 +329,21 @@ function MakeAdder(int k) -> (int) => int {
     return own (int v) => v + k
 }
 
-function main() {
-    print(Apply(Double, 4))
-    print(Apply((v) => v * v, 5))
-    int total = 0
-    var addTo = (int v) => { total += v }
-    addTo(4)
-    addTo(6)
-    print(total)
-    var add5 = MakeAdder(5)
-    print(add5(1))
-    List<int> list = List<int>()
-    list.Push(3)
-    list.Push(1)
-    list.Push(2)
-    list.SortBy((a, b) => a > b)
-    print(list[0])
-}
+print(Apply(Double, 4))
+print(Apply((v) => v * v, 5))
+int total = 0
+var addTo = (int v) => { total += v }
+addTo(4)
+addTo(6)
+print(total)
+var add5 = MakeAdder(5)
+print(add5(1))
+List<int> list = List<int>()
+list.Push(3)
+list.Push(1)
+list.Push(2)
+list.SortBy((a, b) => a > b)
+print(list[0])
 ```
 
 ```output
@@ -402,18 +382,14 @@ Status: **Implemented**.
 optional for a single statement; `else if` chains work.
 
 ```okayscript run
-module ifs
-
-function main() {
-    int a = 5
-    if (a > 3) print("big") else print("small")
-    if (a > 9) {
-        print(1)
-    } else if (a > 4) {
-        print(2)
-    } else {
-        print(3)
-    }
+int a = 5
+if (a > 3) print("big") else print("small")
+if (a > 9) {
+    print(1)
+} else if (a > 4) {
+    print(2)
+} else {
+    print(3)
 }
 ```
 
@@ -436,26 +412,22 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
   a return").
 
 ```okayscript run
-module loops
-
-function main() {
-    for (int i = 0; i < 3; i++) {
-        print(i)
-    }
-    int k = 10
-    while (k > 1) {
-        k = k / 2
-    }
-    print(k)
-    int n = 0
-    for (;;) {
-        n += 3
-        if (n > 10) {
-            break
-        }
-    }
-    print(n)
+for (int i = 0; i < 3; i++) {
+    print(i)
 }
+int k = 10
+while (k > 1) {
+    k = k / 2
+}
+print(k)
+int n = 0
+for (;;) {
+    n += 3
+    if (n > 10) {
+        break
+    }
+}
+print(n)
 ```
 
 ```output
@@ -480,8 +452,6 @@ Status: **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-03, 
 - `do` without `while (condition)` after its body is a syntax error (OS1002).
 
 ```okayscript run
-module dowhile
-
 // Count the digits of a number: 0 has one digit, so the body must run at least once.
 function Digits(long v) -> long {
     long n = v
@@ -493,37 +463,35 @@ function Digits(long v) -> long {
     return count
 }
 
-function main() {
-    print(Digits(0))
-    print(Digits(12345))
+print(Digits(0))
+print(Digits(12345))
 
-    // The body runs once even though the condition is false from the start.
-    int a = 10
-    do {
-        print(a)
-        a += 1
-    } while (a < 5)
+// The body runs once even though the condition is false from the start.
+int a = 10
+do {
+    print(a)
+    a += 1
+} while (a < 5)
 
-    // A body without braces ends at `while`.
-    int m = 0
-    do m += 7 while (m < 20)
-    print(m)
+// A body without braces ends at `while`.
+int m = 0
+do m += 7 while (m < 20)
+print(m)
 
-    // continue goes to the condition; break leaves the loop.
-    int j = 0
-    int odd = 0
-    do {
-        j++
-        if (j % 2 == 0) {
-            continue
-        }
-        if (j > 9) {
-            break
-        }
-        odd += j
-    } while (j < 100)
-    print(odd)
-}
+// continue goes to the condition; break leaves the loop.
+int j = 0
+int odd = 0
+do {
+    j++
+    if (j % 2 == 0) {
+        continue
+    }
+    if (j > 9) {
+        break
+    }
+    odd += j
+} while (j < 100)
+print(odd)
 ```
 
 ```output
@@ -565,24 +533,20 @@ structs is refused (OS2012); use an index loop (`for (unsigned long i = 0; i < l
 - An array literal can be the collection: `foreach (v in [7, 8]) print(v)`.
 
 ```okayscript run
-module foreachs
-
-function main() {
-    int[4] a = [3, 1, 4, 1]
-    int sum = 0
-    foreach (v in a) {
-        sum += v
-    }
-    print(sum)
-    foreach (i, v in a[1..3]) {
-        print(i)
-        print(v)
-    }
-    foreach (c in "hé") {
-        print(c)
-    }
-    foreach (v in [7, 8]) print(v)
+int[4] a = [3, 1, 4, 1]
+int sum = 0
+foreach (v in a) {
+    sum += v
 }
+print(sum)
+foreach (i, v in a[1..3]) {
+    print(i)
+    print(v)
+}
+foreach (c in "hé") {
+    print(c)
+}
+foreach (v in [7, 8]) print(v)
 ```
 
 ```output
@@ -606,20 +570,16 @@ runs the step first). Outside a loop (or, for `continue`, inside a `switch` that
 There are no labels: to leave two loops, use a `bool` or a function with `return`.
 
 ```okayscript run
-module breaks
-
-function main() {
-    int k = 0
-    while (true) {
-        k++
-        if (k == 2) {
-            continue
-        }
-        if (k > 4) {
-            break
-        }
-        print(k * 10)
+int k = 0
+while (true) {
+    k++
+    if (k == 2) {
+        continue
     }
+    if (k > 4) {
+        break
+    }
+    print(k * 10)
 }
 ```
 
@@ -651,33 +611,29 @@ switch (value) {
 - `break` inside a `switch` leaves the `switch`.
 
 ```okayscript run
-module switches
-
 enum Dir : unsigned char { North, East, South, West }
 
-function main() {
-    for (int v = 1; v <= 4; v++) {
-        switch (v) {
-            case 1, 2:
-                print("small")
-            case 3:
-                print("three")
-            default:
-                print("other")
-        }
+for (int v = 1; v <= 4; v++) {
+    switch (v) {
+        case 1, 2:
+            print("small")
+        case 3:
+            print("three")
+        default:
+            print("other")
     }
-    char ch = 'b'
-    switch (ch) {
-        case 'a': print("a")
-        case 'b': print("b")
-        default: {}
-    }
-    Dir d = Dir.South
-    switch (d) {
-        case Dir.North: print("up")
-        case Dir.South: print("down")
-        default: print("sideways")
-    }
+}
+char ch = 'b'
+switch (ch) {
+    case 'a': print("a")
+    case 'b': print("b")
+    default: {}
+}
+Dir d = Dir.South
+switch (d) {
+    case Dir.North: print("up")
+    case Dir.South: print("down")
+    default: print("sideways")
 }
 ```
 
@@ -715,8 +671,6 @@ match (value) {
 - Names bound by a pattern borrow the data: they are read-only and cannot be moved out (OS2057).
 
 ```okayscript run
-module matching
-
 enum Shape {
     Circle(double r),
     Rect(double w, double h),
@@ -740,17 +694,15 @@ function Describe(int n) {
     }
 }
 
-function main() {
-    print(Area(Shape.Circle(1.0)))
-    print(Area(Shape.Rect(2.0, 2.0)))
-    print(Area(Shape.Rect(2.0, 3.0)))
-    print(Area(Shape.Dot))
-    Describe(0)
-    Describe(7)
-    match ("yes") {
-        "yes" => print(true)
-        _ => print(false)
-    }
+print(Area(Shape.Circle(1.0)))
+print(Area(Shape.Rect(2.0, 2.0)))
+print(Area(Shape.Rect(2.0, 3.0)))
+print(Area(Shape.Dot))
+Describe(0)
+Describe(7)
+match ("yes") {
+    "yes" => print(true)
+    _ => print(false)
 }
 ```
 
@@ -813,8 +765,6 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
   `--release`). The editor's language server (`okayscript lsp`) always reads the file as a linux-x64 debug build.
 
 ```okayscript run
-module whens
-
 // At the top of a file: whole items for one target.
 when os == windows {
     const long kSep = 92                  // '\'
@@ -835,22 +785,20 @@ when os == windows && arch == arm64 {
     }
 }
 
-function main() {
-    print(OsName())
-    print(kSep)
-    // Inside a function: a block of its own.
-    when debug {
-        print("debug build")
-    } else {
-        print("release build")
-    }
-    when arch == arm64 {
-        print("arm64")
-    } else when !(os == linux) {
-        print("x64, not linux")
-    } else {
-        print("x64 linux")
-    }
+print(OsName())
+print(kSep)
+// Inside a function: a block of its own.
+when debug {
+    print("debug build")
+} else {
+    print("release build")
+}
+when arch == arm64 {
+    print("arm64")
+} else when !(os == linux) {
+    print("x64, not linux")
+} else {
+    print("x64 linux")
 }
 ```
 
@@ -924,8 +872,6 @@ Rules:
 - `okay.fs` and `okay.os` functions throw `os.IoError`.
 
 ```okayscript run
-module errors
-
 enum ParseError {
     Empty,
     BadChar(int at)
@@ -961,11 +907,9 @@ function Show(string_view s) {
     }
 }
 
-function main() {
-    Show("41")
-    Show("")
-    Show("4x")
-}
+Show("41")
+Show("")
+Show("4x")
 ```
 
 ```output
@@ -1007,7 +951,6 @@ Fix: `print(Get(1) catch 0)`, or a `try { print(try Get(1)) } catch (E e) { ... 
 Errors with data, an interface method, a lambda and a `ref` result that throw:
 
 ```okayscript run
-module moreerrors
 import okay.mem
 
 // An error with a lot of data (24 bytes here) and one that owns a String: both are allowed.
@@ -1052,34 +995,32 @@ function Report(ParseError e) {
     }
 }
 
-function main() {
-    Table t = Table { size = 2 }
-    try {
-        print(try Pull(t, 1))
-        print(try Pull(t, 3))
-    } catch (ParseError e) {
-        Report(e)
-    }
+Table t = Table { size = 2 }
+try {
+    print(try Pull(t, 1))
+    print(try Pull(t, 3))
+} catch (ParseError e) {
+    Report(e)
+}
 
-    // A lambda that throws: its type says `throws ParseError`.
-    (long) => long throws ParseError half = (v) => {
-        if (v % 2 != 0) {
-            throw ParseError.Empty
-        }
-        return v / 2
+// A lambda that throws: its type says `throws ParseError`.
+(long) => long throws ParseError half = (v) => {
+    if (v % 2 != 0) {
+        throw ParseError.Empty
     }
-    print(half(10) catch -1)
-    print(half(7) catch -1)
+    return v / 2
+}
+print(half(10) catch -1)
+print(half(7) catch -1)
 
-    List<long> xs = List<long>()
-    xs.Push(5)
-    try {
-        try Slot(ref xs, 0) += 10
-        print(xs.Get(0))
-        try Slot(ref xs, 3) += 1
-    } catch (ParseError e) {
-        Report(e)
-    }
+List<long> xs = List<long>()
+xs.Push(5)
+try {
+    try Slot(ref xs, 0) += 10
+    print(xs.Get(0))
+    try Slot(ref xs, 3) += 1
+} catch (ParseError e) {
+    Report(e)
 }
 ```
 
@@ -1098,9 +1039,12 @@ no such slot
 would run happen first, then the program writes the error's case and the place it left from on standard error and
 ends with exit code **1** (a panic ends with 70). A `main` that throws and does not fail ends as any `main` does.
 
-```okayscript run exit=1
-module mainthrows
+The top-level code of a program file works the same way without writing `throws` (design note 57): it takes the type
+of the first error that leaves it (a `try` call or a `throw` outside any `try { } catch` block), and a second error
+type is OS2092 (`the top-level code throws E`). The example below is such a program; written with `function main()
+-> int throws LoadError` around the same statements it behaves the same.
 
+```okayscript run exit=1
 enum LoadError {
     Missing,
     TooBig(int size),
@@ -1113,11 +1057,9 @@ function Load(long n) -> long throws LoadError {
     return n * 10
 }
 
-function main() throws LoadError {
-    print(try Load(2))
-    print(try Load(5))
-    print("not reached")
-}
+print(try Load(2))
+print(try Load(5))
+print("not reached")
 ```
 
 ```output
@@ -1128,7 +1070,7 @@ Standard error:
 
 ```text
 error: `main` ended with the error LoadError.TooBig
-  at main.okay:17:15
+  at main.okay:14:11
 ```
 
 ## Panics
@@ -1142,17 +1084,13 @@ error and ends with exit code 70. On another thread the first line is `panic in 
 caught. `panic("message")` makes one by hand (the message must be a string literal); a function may end with it.
 
 ```okayscript panic
-module trace
-
 function Pick(int[3] a, int i) -> int {
     return a[i]
 }
 
-function main() {
-    int[3] a = [1, 2, 3]
-    print(Pick(a, 1))
-    print(Pick(a, 7))
-}
+int[3] a = [1, 2, 3]
+print(Pick(a, 1))
+print(Pick(a, 7))
 ```
 
 ```output
@@ -1161,8 +1099,8 @@ function main() {
 
 ```text
 panic: index out of bounds (index 7, length 3)
-  at trace.Pick (trace.okay:4:13)
-  at main (trace.okay:10:11)
+  at trace.Pick (trace.okay:2:13)
+  at main (trace.okay:7:7)
 ```
 
 The full list of panic messages is on [Common Errors and Solutions](Common-Errors-and-Solutions#runtime-panics).
@@ -1176,17 +1114,13 @@ Status: **Implemented**.
 pointer operations are allowed without another block. Use it for functions that take raw pointers and trust them.
 
 ```okayscript run
-module unsafefn
-
 unsafe function Peek(ptr<int> p) -> int {
     return *p
 }
 
-function main() {
-    int x = 7
-    unsafe {
-        print(Peek(&x))
-    }
+int x = 7
+unsafe {
+    print(Peek(&x))
 }
 ```
 

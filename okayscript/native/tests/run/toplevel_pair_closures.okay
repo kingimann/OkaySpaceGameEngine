@@ -1,0 +1,107 @@
+// run/closures.okay as a program file (design note 57), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+// Function values and closures (design note 2.1, 23.4, section 29). A function type is written `(T, U) => R`; a
+// value is a function named on its own or a lambda. A lambda borrows the names it uses (it can change them, and it
+// cannot outlive them: it is passed to a parameter or kept in a local variable); `own (..) => ..` keeps copies (moved
+// in when they need cleanup), so it can be returned, stored and given away.
+import okay.mem
+
+function Add(int a, int b) -> int {
+    return a + b
+}
+function Apply((int, int) => int f, int x, int y) -> int {
+    return f(x, y)
+}
+function MakeAdder(int n) -> (int) => int {
+    return own (int x) => x + n
+}
+function Twice(own (int) => int f) -> (int) => int {
+    return own (int x) => f(f(x))
+}
+struct Holder {
+    (int) => int f
+    int base
+}
+struct Counter {
+    int n
+    function Run(ref this, int times) {
+        (int) => void add = (int k) => { n += k }  // borrows `this` (the field n) and changes it
+        for (int i = 0; i < times; i += 1) {
+            add(i)
+        }
+    }
+}
+struct Big {
+    long a
+    long b
+    long c
+}
+function Grow(Big x) -> Big {
+    return Big { a = x.a + 1, b = x.b * 2, c = x.c - 3 }
+}
+function Mix(double a, float b, int c) -> double {
+    return a * 2.0 + (b as double) + (c as double)
+}
+print(Apply(Add, 2, 3))
+print(Apply((a, b) => a * b, 4, 5))
+int total = 10
+print(Apply((a, b) => a + b + total, 1, 2))
+int count = 0
+(int) => void bump = (int k) => { count += k }
+bump(3)
+bump(4)
+print(count)
+(int) => int add5 = MakeAdder(5)
+print(add5(10))
+print(MakeAdder(7)(1))
+Holder h = Holder { f = MakeAdder(100), base = 1 }
+print(h.f(h.base))
+Counter c = Counter { n = 0 }
+c.Run(5)
+print(c.n)
+(int) => int t = Twice(own (int x) => x * 3)
+print(t(2))
+// aggregates and floats through a function value
+(Big) => Big grow = Grow
+Big g = grow(Big { a = 1, b = 2, c = 3 })
+print(g.a + g.b + g.c)
+(double, float, int) => double mix = Mix
+print(mix(1.5, 0.25, 2))
+// nested lambdas: the inner one captures through the outer one
+int base = 3
+(int) => int outer = (int a) => {
+    (int) => int inner = (int b) => a + b + base
+    return inner(1)
+}
+print(outer(10))
+// an owning lambda takes a string with it; moving the lambda moves it
+{
+    string s = string("abc")
+    () => unsigned long len = own () => s.Length()
+    () => unsigned long len2 = len
+    print(len2())
+}
+// sorting with a comparator (List.SortBy; List.Sort is SortBy with `<`)
+List<int> xs = List<int>()
+for (int i = 0; i < 40; i += 1) {
+    xs.Push((i * 17) % 40)
+}
+xs.SortBy((a, b) => a > b)
+print(xs[0])
+print(xs[39])
+xs.Sort()
+print(xs[0])
+List<string> words = List<string>()
+words.Push(string("pear"))
+words.Push(string("fig"))
+words.Push(string("banana"))
+words.Push(string("kiwi"))
+int compared = 0
+words.SortBy((a, b) => {
+    compared += 1
+    return a.Length() < b.Length()
+})
+print(words[0].Length())
+print(words[3].Length())
+print(compared > 0)
+// still alive: the envs of add5, t and h.f (3), xs (1), words and its 4 Strings (5)
+print(mem.LiveBlocks())

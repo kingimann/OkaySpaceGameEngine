@@ -1,0 +1,8 @@
+// Top-level variables are locals of the generated `main` (design note 57): a function cannot use them.
+int count = 5
+
+function Show() {
+    print(count)
+}
+
+Show()

@@ -1,0 +1,8 @@
+// A top-level variable holding a lambda cannot be called from a function either (design note 57).
+var twice = (int x) => x * 2
+
+function Use() -> int {
+    return twice(4)
+}
+
+print(Use())

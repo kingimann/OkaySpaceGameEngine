@@ -1,1 +1,1 @@
-bad/no_main.okay:1:1: error OS2014: no `main` function
+bad/no_main.okay:1:1: error OS2014: nothing to run: write statements at the top of the file, or a `function main()`

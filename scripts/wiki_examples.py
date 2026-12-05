@@ -17,7 +17,7 @@ Every fenced block whose language is `okayscript` must say what it is, in its in
                                there, is compared with standard output
   ```okayscript obj            built as an object file for C/C++ to link (`okayscript build --emit obj`); must compile
                                (an `extern "C"` program is refused in an executable, so its examples use this mode)
-  ```okayscript vm             the script VM (`okayscript file.okay`, the engine's scripting mode); compared with the
+  ```okayscript vm             the script VM (`okayscript script file.okay`, the engine's scripting mode); compared with the
                                ```output block that follows
   ```okayscript file=geo.okay  not compiled alone: saved as geo.okay beside the next run/check/error/panic block of the
                                same page (a module that block imports)
@@ -119,7 +119,7 @@ def check_block(ok, b, files, verbose):
         os.makedirs(env_dir)
         os.environ["OKAY_TEST_DIR"] = env_dir
         if mode == "vm":
-            code, out, err = run([ok, src], work)
+            code, out, err = run([ok, "script", src], work)
             if code != int(b.opts.get("exit", "0")):
                 return f"VM exit {code} (want {b.opts.get('exit', '0')}): {err.strip()[:300]}"
             if b.expected is None:

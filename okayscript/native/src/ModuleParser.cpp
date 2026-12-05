@@ -46,19 +46,26 @@ public:
         for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (okay.core)
     }
 
-    ModuleFile File(const std::string& path) {
+    ModuleFile File(const std::string& path, FileRole role, const std::string& importedAs) {
         ModuleFile m;
         m.path = path;
         const Token& first = Peek();
-        if (!(first.type == Tok::Ident && first.text == "module" && Peek(1).type == Tok::Ident &&
-              Peek(1).line == first.line))
-            Fail("OS1003", first.line, first.column, "a module file starts with `module name`");
         m.line = first.line;
         m.col = first.column;
-        Next();
-        if (IsOldLibraryName(Peek().text)) Fail("OS2102", Peek().line, Peek().column, OldLibraryMessage(Peek().text, "module"));
-        m.name = Next().text;
-        EndOfStatement();
+        if (!(first.type == Tok::Ident && first.text == "module" && Peek(1).type == Tok::Ident &&
+              Peek(1).line == first.line)) {
+            if (role == FileRole::Import)
+                Fail("OS1003", first.line, first.column,
+                     "an imported file starts with `module <name>` (this file is imported as `" + importedAs +
+                         "`); a file without `module` is a program and cannot be imported");
+            if (role != FileRole::Program) Fail("OS1003", first.line, first.column, "a module file starts with `module name`");
+            m.isProgram = true;  // design note 57: a program file
+        } else {
+            Next();
+            if (IsOldLibraryName(Peek().text)) Fail("OS2102", Peek().line, Peek().column, OldLibraryMessage(Peek().text, "module"));
+            m.name = Next().text;
+            EndOfStatement();
+        }
         while (IsWord("import")) {
             ImportDecl im;
             im.line = Peek().line;
@@ -76,7 +83,14 @@ public:
             EndOfStatement();
             m.imports.push_back(std::move(im));
         }
-        while (Peek().type != Tok::End) TopItem(m);
+        if (!m.isProgram) {
+            while (Peek().type != Tok::End) TopItem(m);
+            return m;
+        }
+        m.name = ProgramName(path, m.imports);
+        std::vector<StmtP> body;
+        while (Peek().type != Tok::End) TopLevel(m, body);
+        GeneratedMain(m, body);
         return m;
     }
 
@@ -160,20 +174,161 @@ public:
     }
     void TopItem(ModuleFile& m) {
         if (!AtWhen()) {
+            MisplacedImport();
+            CheckLaterStage(Peek());  // `async function F()`: OS2011, not "a statement"
+            if (!AtDeclaration() && !Is(Tok::Var) && !StartsDeclaration())
+                Fail("OS2111", Peek().line, Peek().column,
+                     "a module file holds declarations only; statements at the top level are for a program file (no "
+                     "`module` line): move this into a function");
             Item(m);
             return;
         }
         WhenChain([&](bool chosen) {
             ModuleFile skipped;
             ModuleFile& into = chosen ? m : skipped;
-            Expect(Tok::LBrace);
-            while (!Is(Tok::RBrace)) {
-                if (Is(Tok::End)) Expected("'}'");
-                if (IsWord("import")) Fail("OS2099", Peek().line, Peek().column, "`import` goes at the top of the file, not inside `when`");
-                TopItem(into);
-            }
-            Next();
+            WhenBlock([&] { TopItem(into); });
         });
+    }
+    // The `{ ... }` of a top-level `when` branch: `item()` reads each thing in it (no `import` there).
+    template <class Read>
+    void WhenBlock(Read item) {
+        Expect(Tok::LBrace);
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            if (IsWord("import")) Fail("OS2099", Peek().line, Peek().column, "`import` goes at the top of the file, not inside `when`");
+            item();
+        }
+        Next();
+    }
+
+    // ---- program files (design note 57): no `module` line; declarations and statements mixed at the top level.
+    // A declaration word starts a declaration (it belongs to the file, as in a module file); anything else is a
+    // statement of the generated `main`, in written order.
+    bool AtDeclaration() const {
+        if (Is(Tok::Function)) return true;
+        if ((IsWord("struct") || IsWord("class") || IsWord("enum") || IsWord("interface") || IsWord("extend") ||
+             IsWord("threadlocal") || IsWord("const")) &&
+            Peek(1).type == Tok::Ident)
+            return true;
+        if (IsWord("shareable") && IsWord("class", 1)) return true;
+        if (IsWord("public")) return true;
+        if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
+        if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
+        return false;
+    }
+    void MisplacedImport() {
+        if (IsWord("import") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
+            Fail("OS1002", Peek().line, Peek().column, "`import` lines go at the top of the file, before everything else");
+    }
+    void TopLevel(ModuleFile& m, std::vector<StmtP>& body) {
+        MisplacedImport();
+        if (AtWhen()) {
+            // `when` at the top level: its declarations belong to the file; its statements run as one block (their names
+            // end with it), where the `when` is written.
+            const Token& at = Peek();
+            WhenChain([&](bool chosen) {
+                ModuleFile skipped;
+                std::vector<StmtP> stmts;
+                WhenBlock([&] { TopLevel(chosen ? m : skipped, stmts); });
+                if (!chosen || stmts.empty()) return;
+                StmtP b = NewStmt(StmtKind::Block, at);
+                b->body = std::move(stmts);
+                body.push_back(std::move(b));
+            });
+            return;
+        }
+        if (AtDeclaration()) {
+            Item(m);
+            return;
+        }
+        // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement.
+        if (StartsDeclaration()) {
+            const std::size_t start = pos_;
+            if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
+            if (IsWord("void")) Next();
+            else Type();
+            if (Is(Tok::Ident) && (Peek(1).type == Tok::LParen || Peek(1).type == Tok::Lt)) OldFunction(start, pos_, false);
+            pos_ = start;
+        }
+        body.push_back(Statement());
+    }
+    // The program's module name (symbols, traces): the file's stem when it is a plain name that is not a word of the
+    // language, a type or an imported module's, else `program`.
+    static std::string ProgramName(const std::string& path, const std::vector<ImportDecl>& imports) {
+        std::size_t slash = path.find_last_of("/\\");
+        std::string stem = slash == std::string::npos ? path : path.substr(slash + 1);
+        std::size_t dot = stem.find('.');
+        if (dot != std::string::npos) stem = stem.substr(0, dot);
+        bool plain = !stem.empty() && !std::isdigit(static_cast<unsigned char>(stem[0]));
+        for (char c : stem)
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') plain = false;
+        if (plain) {
+            try {
+                std::vector<Token> toks = LexModule(stem);
+                plain = toks.size() == 2 && toks[0].type == Tok::Ident && toks[0].text == stem;
+            } catch (const CompileError&) {
+                plain = false;
+            }
+        }
+        static const std::set<std::string> taken = {"module", "import", "okay", "std", "string", "void", "var",
+                                                    "ptr", "ref", "own", "this", "main", "program"};
+        if (plain && (taken.count(stem) || IsPrimitiveWord(stem))) plain = false;
+        for (const ImportDecl& im : imports)
+            if (im.path == stem || im.alias == stem || im.path.compare(0, stem.size() + 1, stem + ".") == 0) plain = false;
+        return plain ? stem : "program";
+    }
+    // The program's `main`, made from its top-level statements: `int` when a top-level `return` (not one inside a
+    // lambda) gives a value, so that value is the exit code (a bare `return` then gives 0); else void.
+    static void Returns(Stmt& s, std::vector<Stmt*>& out) {
+        if (s.kind == StmtKind::Return) out.push_back(&s);
+        for (StmtP& k : s.body)
+            if (k) Returns(*k, out);
+        for (Stmt* k : {s.thenS.get(), s.elseS.get(), s.loop.get(), s.init.get(), s.step.get()})
+            if (k) Returns(*k, out);
+        for (MatchArm& a : s.arms)
+            if (a.body) Returns(*a.body, out);
+    }
+    void GeneratedMain(ModuleFile& m, std::vector<StmtP>& body) {
+        if (body.empty()) return;  // only declarations: an explicit `main`, or nothing to run (the checker says)
+        const Stmt& first = *body.front();
+        for (const FuncDecl& f : m.funcs)
+            if (f.name == "main")
+                Fail("OS2110", first.line, first.col,
+                     "this file has `function main()` and statements at the top level: put the statements inside "
+                     "`main`, or delete `main` (the top-level statements are then the program)");
+        FuncDecl g;
+        g.name = "main";
+        g.line = first.line;
+        g.col = first.col;
+        g.generated = true;
+        for (const StmtP& s : body)
+            if (s->kind == StmtKind::VarDecl) m.topVars.push_back(s->name);
+        g.body = std::make_unique<Stmt>();
+        g.body->kind = StmtKind::Block;
+        g.body->line = first.line;
+        g.body->col = first.col;
+        g.body->body = std::move(body);
+        std::vector<Stmt*> returns;
+        Returns(*g.body, returns);
+        bool value = false;
+        for (Stmt* r : returns)
+            if (r->expr) value = true;
+        if (value) {
+            g.result = std::make_unique<TypeRef>();
+            g.result->name = "int";
+            g.result->line = first.line;
+            g.result->col = first.col;
+            for (Stmt* r : returns)
+                if (!r->expr) {
+                    r->expr = std::make_unique<Expr>();
+                    r->expr->kind = ExprKind::Int;
+                    r->expr->text = "0";
+                    r->expr->line = r->line;
+                    r->expr->col = r->col;
+                }
+        }
+        m.funcs.push_back(std::move(g));
+        m.generatedMain = true;
     }
 
 private:
@@ -2093,11 +2248,12 @@ static void MergeTypeWords(std::vector<Token>& toks) {
     toks.swap(out);
 }
 
-ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build) {
+ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build, FileRole role,
+                       const std::string& importedAs) {
     std::vector<Token> toks = Lex(source);
     MergeTypeWords(toks);
     Parser p(toks, build);
-    return p.File(path);
+    return p.File(path, role, importedAs);
 }
 
 bool IsModuleSource(const std::string& source) {

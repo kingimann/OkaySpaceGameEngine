@@ -75,21 +75,17 @@ A whole-number literal takes the type of the place it goes to; with nothing to d
 that type (OS2003). See [Language Reference](Language-Reference#literals).
 
 ```okayscript run
-module ints
-
-function main() {
-    signed char small = -5
-    int mid = 1000
-    print(small + mid)
-    unsigned char byteValue = 200
-    unsigned long wide = 1
-    print(byteValue + wide)
-    long big = 9223372036854775807
-    print(big)
-    print(-7 / 2)
-    print(-7 % 3)
-    print(-16 >> 2)
-}
+signed char small = -5
+int mid = 1000
+print(small + mid)
+unsigned char byteValue = 200
+unsigned long wide = 1
+print(byteValue + wide)
+long big = 9223372036854775807
+print(big)
+print(-7 / 2)
+print(-7 % 3)
+print(-16 >> 2)
 ```
 
 ```output
@@ -109,33 +105,25 @@ In a normal build, `+`, `-`, `*`, unary `-`, `++`, `--` and `+= -= *=` check tha
 the program panics (exit code 70):
 
 ```okayscript panic
-module overflow
-
-function main() {
-    signed char a = 127
-    signed char b = 1
-    print(a + b)
-}
+signed char a = 127
+signed char b = 1
+print(a + b)
 ```
 
 ```text
 panic: integer overflow in signed char addition
-  at main (main.okay:6:13)
+  at main (main.okay:3:9)
 ```
 
 With `okayscript build --release` these operations wrap around instead (two's complement):
 
 ```okayscript run flags=--release
-module wraps
-
-function main() {
-    int a = 2147483647
-    a++
-    print(a)
-    unsigned char b = 255
-    b += 1
-    print(b)
-}
+int a = 2147483647
+a++
+print(a)
+unsigned char b = 255
+b += 1
+print(b)
 ```
 
 ```output
@@ -149,14 +137,11 @@ normal build, use `math.WrappingAdd`, `math.WrappingSub` and `math.WrappingMul` 
 integer type):
 
 ```okayscript run
-module wrapping
 import okay.math
 
-function main() {
-    unsigned int h = 4000000000
-    print(math.WrappingAdd(h, 500000000 as unsigned int))
-    print(math.WrappingMul(h, 3 as unsigned int))
-}
+unsigned int h = 4000000000
+print(math.WrappingAdd(h, 500000000 as unsigned int))
+print(math.WrappingMul(h, 3 as unsigned int))
 ```
 
 ```output
@@ -210,24 +195,20 @@ unless the place it goes to is `float`.
   -5 to 16 are written plainly (`1.0`, `0.00001`); others in scientific form (`1e-6`, `1.2345678901234568e17`).
 
 ```okayscript run
-module floats
-
-function main() {
-    double x = 3.7
-    print(x as int)
-    print(1e300 as int)
-    float y = 1.1
-    print(y)
-    print(y as double)
-    print(10 as double / 4.0)
-    print(0.1 + 0.2)
-    double zero = 0.0
-    print(1.0 / zero)
-    print(zero / zero)
-    print(-0.0)
-    print(0.00001)
-    print(0.000001)
-}
+double x = 3.7
+print(x as int)
+print(1e300 as int)
+float y = 1.1
+print(y)
+print(y as double)
+print(10 as double / 4.0)
+print(0.1 + 0.2)
+double zero = 0.0
+print(1.0 / zero)
+print(zero / zero)
+print(-0.0)
+print(0.00001)
+print(0.000001)
 ```
 
 ```output
@@ -274,19 +255,15 @@ This is not C++'s `char`: there `char` is one byte and may be signed or unsigned
 - `print` writes a `char` as UTF-8.
 
 ```okayscript run
-module chars
-
-function main() {
-    char c = 'é'
-    print(c as unsigned int)
-    print(65 as char)
-    unsigned int v = 66
-    print(v as char)
-    print('\u{1F600}')
-    print('z' > 'a')
-    unsigned char b = 66
-    print(b)
-}
+char c = 'é'
+print(c as unsigned int)
+print(65 as char)
+unsigned int v = 66
+print(v as char)
+print('\u{1F600}')
+print('z' > 'a')
+unsigned char b = 66
+print(b)
 ```
 
 ```output
@@ -320,20 +297,16 @@ A `string_view` cannot be changed (`s[0] = 65` is OS2019). There is no `+` on st
 [`string`](#string).
 
 ```okayscript run
-module strs
-
-function main() {
-    string_view s = "héllo"
-    print(s.length)
-    print(s[0])
-    print(s[0..1])
-    print(s.startsWith("hé"))
-    print(s.find("llo"))
-    print(s == "héllo")
-    foreach (i, c in "aé!") {
-        print(i)
-        print(c)
-    }
+string_view s = "héllo"
+print(s.length)
+print(s[0])
+print(s[0..1])
+print(s.startsWith("hé"))
+print(s.find("llo"))
+print(s == "héllo")
+foreach (i, c in "aé!") {
+    print(i)
+    print(c)
 }
 ```
 
@@ -355,17 +328,13 @@ a
 Cutting a character in two panics:
 
 ```okayscript panic
-module cut
-
-function main() {
-    string_view s = "héllo"
-    print(s[0..2])
-}
+string_view s = "héllo"
+print(s[0..2])
 ```
 
 ```text
 panic: string slice not on a character boundary (range 0..2, length 6)
-  at main (cut.okay:5:12)
+  at main (cut.okay:2:8)
 ```
 
 **Incomplete:** a `string_view` taken from a `string` (`AsStr()`, `Slice()`) points into the `string`'s memory, and the
@@ -396,22 +365,19 @@ that name is now refused with OS2100.)
 return `false` for text that is not a number. Full list: [Standard Library Reference](Standard-Library-Reference).
 
 ```okayscript run
-module strings
 import okay.text
 
-function main() {
-    string s = string("score: ")
-    s.AppendI64(42)
-    s.Push('!')
-    print(s.AsStr())
-    print(s.Length())
-    long n = 0
-    if (text.ParseI64("-17", ref n)) {
-        print(n)
-    }
-    double f = 0.0
-    print(text.ParseF64("not a number", ref f))
+string s = string("score: ")
+s.AppendI64(42)
+s.Push('!')
+print(s.AsStr())
+print(s.Length())
+long n = 0
+if (text.ParseI64("-17", ref n)) {
+    print(n)
 }
+double f = 0.0
+print(text.ParseF64("not a number", ref f))
 ```
 
 ```output
@@ -429,8 +395,6 @@ There is no `null`. A value that may be missing has the type `T?`, which is `Opt
 with the cases `None` and `Has(T value)`. Take it apart with `match`:
 
 ```okayscript run
-module optional
-
 function Find(int[4] items, int wanted) -> int? {
     foreach (i, v in items) {
         if (v == wanted) {
@@ -440,16 +404,14 @@ function Find(int[4] items, int wanted) -> int? {
     return Optional<int>.None
 }
 
-function main() {
-    int[4] items = [5, 8, 13, 21]
-    match (Find(items, 13)) {
-        Has(at) => print(at)
-        None => print("not found")
-    }
-    match (Find(items, 4)) {
-        Has(at) => print(at)
-        None => print("not found")
-    }
+int[4] items = [5, 8, 13, 21]
+match (Find(items, 13)) {
+    Has(at) => print(at)
+    None => print("not found")
+}
+match (Find(items, 4)) {
+    Has(at) => print(at)
+    None => print("not found")
 }
 ```
 
@@ -484,22 +446,18 @@ Signed integers are two's complement. `SizeOf<T>()` gives the size of a type in 
 while compiling.
 
 ```okayscript run
-module sizes
-
-function main() {
-    print(SizeOf<signed char>())
-    print(SizeOf<long>())
-    print(SizeOf<bool>())
-    print(SizeOf<char>())
-    print(SizeOf<float>())
-    print(SizeOf<string_view>())
-    print(SizeOf<ptr<unsigned char>>())
-    print(SizeOf<int[]>())
-    print(SizeOf<int?>())
-    print(SizeOf<string>())
-    print(SizeOf<List<int>>())
-    print(SizeOf<(int) => int>())
-}
+print(SizeOf<signed char>())
+print(SizeOf<long>())
+print(SizeOf<bool>())
+print(SizeOf<char>())
+print(SizeOf<float>())
+print(SizeOf<string_view>())
+print(SizeOf<ptr<unsigned char>>())
+print(SizeOf<int[]>())
+print(SizeOf<int?>())
+print(SizeOf<string>())
+print(SizeOf<List<int>>())
+print(SizeOf<(int) => int>())
 ```
 
 ```output
@@ -595,19 +553,15 @@ compiling: literals, other constants, arithmetic, `SizeOf<T>()`. A constant cann
 - Array sizes and `case` values must be constants.
 
 ```okayscript run
-module consts
-
 const N = 3
 const long KB = 1 << 10
 const LIMIT = N * 100
 
-function main() {
-    int[N] cells = [1, 2, 3]
-    print(cells[N - 1])
-    print(KB * 4)
-    unsigned short limit = LIMIT
-    print(limit)
-}
+int[N] cells = [1, 2, 3]
+print(cells[N - 1])
+print(KB * 4)
+unsigned short limit = LIMIT
+print(limit)
 ```
 
 ```output
@@ -620,7 +574,11 @@ function main() {
 
 Status: **Implemented**.
 
-A variable declared outside any function belongs to the module and lives as long as the program.
+A variable declared outside any function **in a module file** (one that starts with `module name`) belongs to the
+module and lives as long as the program. In a program file (no `module` line) a variable written at the top level is
+a local of the program's top-level code instead: any type works and it is cleaned up at the end, but functions cannot
+use it (OS2112); see [Language Reference](Language-Reference#program-files). So the example below, whose functions
+change module variables, stays a module file with `function main()`.
 
 - `T name = value`, `T name` (starts as zero), or `var name = value`. The starting value must be known while compiling
   (OS2020).
@@ -665,22 +623,18 @@ literal `char`, a string literal `string_view`, `true`/`false` `bool`. Write the
 (`long total = 0`, `unsigned char b = 7`). `var` needs a value: `var x` alone is OS1002.
 
 ```okayscript run
-module inference
-
-function main() {
-    var a = 5
-    var b = 1.5
-    var c = 'x'
-    var d = "hi"
-    var e = true
-    var f = a as long * 3000000000
-    print(a)
-    print(b)
-    print(c)
-    print(d)
-    print(e)
-    print(f)
-}
+var a = 5
+var b = 1.5
+var c = 'x'
+var d = "hi"
+var e = true
+var f = a as long * 3000000000
+print(a)
+print(b)
+print(c)
+print(d)
+print(e)
+print(f)
 ```
 
 ```output

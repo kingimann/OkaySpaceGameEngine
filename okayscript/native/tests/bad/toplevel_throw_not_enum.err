@@ -1,0 +1,1 @@
+bad/toplevel_throw_not_enum.okay:2:7: error OS2093: an error type is an enum whose cases say what went wrong, found int

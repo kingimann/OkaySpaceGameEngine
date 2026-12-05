@@ -21,6 +21,8 @@
 #                  file means nothing printed).
 # bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
 #                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
+# zero_cost/NAME.okay and zero_cost/explicit/NAME.okay: a program file and the same program with module + main, which
+#                  must compile to the same IR and (linux-x64) the same machine code (design note 57).
 # NAME.targets, if there, lists the targets a run/ or panic/ program is for (one per line); on any other target it is
 # skipped (the stack overflow panic, which only linux-x64 has).
 # A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
@@ -189,11 +191,37 @@ for base in $(programs bad); do
     pass=$((pass + 1))
   fi
 done
+# Zero cost of top-level statements (design note 57): zero_cost/NAME.okay (a program file) and zero_cost/explicit/
+# NAME.okay (the same program as `module NAME` + `function main()`) must give the same `--release --ir`, apart from the
+# source positions after each instruction; on linux-x64 also the same `--release --asm` listing of .text (the machine code).
+zc_pass=0
+zc_fail=0
+for top in zero_cost/*.okay; do
+  name="$(basename "$top" .okay)"
+  explicit="zero_cost/explicit/$name.okay"
+  zproblem=""
+  for mode in --ir --asm; do
+    [[ "$mode" == --asm && "$TARGET" != linux-x64 ]] && continue
+    # (the listing's .rodata and .data hold the source positions of panics and errors: only .text is compared)
+    a="$("$OK" build "$top" --release --target "$TARGET" "$mode" -o /dev/null 2>&1 | sed -e 's/  @[^ ]*:[0-9]*:[0-9]*$//' -e '/^\.rodata$/,$d')"
+    b="$("$OK" build "$explicit" --release --target "$TARGET" "$mode" -o /dev/null 2>&1 | sed -e 's/  @[^ ]*:[0-9]*:[0-9]*$//' -e '/^\.rodata$/,$d')"
+    if [[ -z "$a" || "$a" != "$b" ]]; then
+      zproblem="$zproblem; $mode differs: $(diff <(echo "$a") <(echo "$b") | head -n 4 | tr '\n' '|')"
+    fi
+  done
+  if [[ -n "$zproblem" ]]; then
+    echo "FAIL zero_cost/$name${zproblem}"
+    zc_fail=$((zc_fail + 1)); failed+=("zero_cost/$name")
+  else
+    zc_pass=$((zc_pass + 1))
+  fi
+done
 echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
+echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
-if (( run_fail + panic_fail + fail > 0 )); then
+if (( run_fail + panic_fail + fail + zc_fail > 0 )); then
   exit 1
 fi
 exit 0

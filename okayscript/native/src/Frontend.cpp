@@ -97,7 +97,8 @@ void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::s
         const int self = static_cast<int>(files.size()) - 1;
         try {
             files[static_cast<std::size_t>(self)].tree = std::make_unique<ModuleFile>(
-                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path, build));
+                ParseModule(files[static_cast<std::size_t>(self)].source, files[static_cast<std::size_t>(self)].path, build,
+                            FileRole::Import, im.path));
         } catch (const CompileError& e) {
             throw LoadFailure{self, e};
         }
@@ -144,7 +145,9 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
     files[1].source = core->text;
     for (std::size_t i = 0; i < 2; ++i) {
         try {
-            files[i].tree = std::make_unique<ModuleFile>(ParseModule(files[i].source, files[i].path, build));
+            // files[0] may be a program file (no `module` line, design note 57); okay.core is a module file
+            files[i].tree = std::make_unique<ModuleFile>(
+                ParseModule(files[i].source, files[i].path, build, i == 0 ? FileRole::Program : FileRole::Module));
         } catch (const CompileError& e) {
             SetError(r, static_cast<int>(i), e);
             return r;

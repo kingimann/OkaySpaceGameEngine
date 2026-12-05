@@ -350,6 +350,16 @@ public:
     }
 
     void Run() {
+        // An object for a C or C++ program (`--emit obj`) has no `main` of its own (the host's runs), so a program file's
+        // top-level statements would never run (design note 57).
+        if (P.objectMode && P.files[0]->generatedMain)
+            for (const FuncDecl& f : P.files[0]->funcs)
+                if (f.generated)
+                    InFile(0, [&] {
+                        Fail("OS2113", f.line, f.col,
+                             "an object for a C or C++ program has no main of its own, so top-level statements would "
+                             "never run: put them in an `export \"C\"` function");
+                    });
         // Modules: the program is file 0; the standard library after it.
         for (std::size_t i = 0; i < P.files.size(); ++i) {
             ModScope ms;
@@ -421,7 +431,9 @@ public:
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
-        if (it == mods[0].funcs.end()) Fail("OS2014", prog.line, prog.col, "no `main` function");
+        if (it == mods[0].funcs.end())
+            Fail("OS2014", prog.line, prog.col,
+                 "nothing to run: write statements at the top of the file, or a `function main()`");
         FuncInfo& mainFn = P.funcs[static_cast<std::size_t>(it->second)];
         if (!mainFn.params.empty())
             Fail("OS2014", mainFn.decl->line, mainFn.decl->col, "`main` takes no parameters");
@@ -1611,6 +1623,21 @@ private:
     };
     // The function whose body is being checked, outside any lambda in it.
     FuncInfo* Outermost() const { return frames.empty() ? fn : frames.front().outside.fn; }
+    // An unknown `name` in a function that is a variable of the program's top-level code (design note 57): those are
+    // locals of the generated `main`, so a function cannot see them (OS2112). In the top-level code itself (or a lambda
+    // there) the name is simply not declared yet, which stays OS2001.
+    void TopLevelVariable(const std::string& name, int line, int col) {
+        if (!mod) return;
+        const ModuleFile& file = *P.files[static_cast<std::size_t>(mod->file)];
+        if (!file.generatedMain) return;
+        const FuncInfo* outer = Outermost();
+        if (outer && outer->decl && outer->decl->generated) return;
+        for (const std::string& v : file.topVars)
+            if (v == name)
+                Fail("OS2112", line, col,
+                     "`" + name + "` is a variable of the program's top-level code; a function cannot use it: pass it "
+                     "as a parameter, or make it a `const`");
+    }
     // ---- lambdas and the names they capture (section 29)
     // `name` is not a local of the lambda being checked: a local of the code around it becomes a capture, or -1.
     int Capture(const std::string& name) {
@@ -2619,7 +2646,8 @@ private:
             CheckOutside(*d, f.params[i + off], f.module, &f.tbind);
         }
         BlockStmts(*f.decl->body);
-        if (!flow.dead && f.result != voidT)
+        // the generated `main` of a program file (design note 57) may end without `return`: the exit code is then 0
+        if (!flow.dead && f.result != voidT && !f.decl->generated)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
         fn = nullptr;
         bind = nullptr;
@@ -3052,6 +3080,7 @@ private:
         case StmtKind::Throw: {  // design note 35
             const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
             const Type* et = Check(*s.expr, want);
+            if (!want && TakesTopLevelError()) ErrorType(et, s.expr->line, s.expr->col);
             if (want) Require(*s.expr, et, want);
             Consume(*s.expr, true);
             PassError(et, s.line, s.col, "`throw`");
@@ -3114,6 +3143,8 @@ private:
                                                       " (a `ref` result is a place of exactly the result's type)");
                     RefResultPlace(*s.expr, *s.expr);
                 } else {
+                    if (fn->decl && fn->decl->generated && rt != fn->result && !(s.expr->isConst && rt->IsInt()))
+                        FailAt("OS2014", *s.expr, "a top-level `return` gives the exit code: an int, found " + rt->name);
                     Require(*s.expr, rt, fn->result);
                     returning_ = true;  // a class reference in a local moves out instead of being counted (design note 38)
                     Consume(*s.expr, true);
@@ -3944,7 +3975,11 @@ private:
         Consume(d, true);
     }
     // An error of type `err` from `what` (at line:col) goes to the innermost `try` block, or up to the caller.
+    // The generated `main` of a program file (design note 57) has no `throws`: it takes the type of the first error that
+    // leaves the top-level code, and ends through MainError like a `main` that throws (design note 51).
+    bool TakesTopLevelError() const { return fn && fn->decl && fn->decl->generated && tries.empty() && !fn->error; }
     void PassError(const Type* err, int line, int col, const std::string& what) {
+        if (TakesTopLevelError()) fn->error = err;
         const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
         if (!want) {
             std::string fix = !fn ? std::string("handle it with `catch`")
@@ -3958,7 +3993,8 @@ private:
             Fail("OS2092", line, col,
                  what + " gives an error " + err->name + ", but " +
                      (!tries.empty() ? "this `try` block catches " + want->name
-                                     : "`" + fn->display + "` throws " + want->name) +
+                      : fn->decl && fn->decl->generated ? "the top-level code throws " + want->name
+                                                        : "`" + fn->display + "` throws " + want->name) +
                      ": an error changes type only where the code says how (`try { .. } catch (" + err->name +
                      " e) { throw .. }`)");
         if (!tries.empty()) tries.back().fails.push_back(flow);
@@ -4010,6 +4046,7 @@ private:
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
                 DefaultUnseenField(e.text, e.line, e.col);
                 if (e.text == "std") Fail("OS2102", e.line, e.col, OldLibraryMessage("std"));  // `std.math.Sqrt(x)`
+                TopLevelVariable(e.text, e.line, e.col);
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
@@ -4440,6 +4477,7 @@ private:
             if (const Type* t = TypeCallee(e, callee)) return t;
             DefaultUnseenField(name, callee.line, callee.col);
             if (name == "std") Fail("OS2102", callee.line, callee.col, OldLibraryMessage("std"));
+            TopLevelVariable(name, callee.line, callee.col);
             Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())

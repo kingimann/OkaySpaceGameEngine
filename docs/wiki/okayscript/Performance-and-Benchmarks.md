@@ -183,8 +183,6 @@ for their last bit, and the copies of two-address SSE code.
 The fib program (it prints the 30th Fibonacci number):
 
 ```okayscript run flags=--release
-module fib
-
 function Fib(long n) -> long {
     if (n < 2) {
         return n
@@ -192,9 +190,7 @@ function Fib(long n) -> long {
     return Fib(n - 1) + Fib(n - 2)
 }
 
-function main() {
-    print(Fib(30))
-}
+print(Fib(30))
 ```
 
 ```output

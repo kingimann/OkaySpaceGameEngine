@@ -1,0 +1,6 @@
+// A program file (no `module` line, design note 57): checked by the native compiler.
+function Add(int a, int b) -> int {
+    return a + b
+}
+int result = Add(10, 20)
+print(result)

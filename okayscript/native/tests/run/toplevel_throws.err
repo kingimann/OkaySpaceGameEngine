@@ -1,0 +1,2 @@
+error: `main` ended with the error LoadError.TooBig
+  at run/toplevel_throws.okay:33:13

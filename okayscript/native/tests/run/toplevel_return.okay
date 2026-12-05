@@ -1,0 +1,15 @@
+// A top-level `return <int>` ends the program with that exit code (design note 57); cleanup runs first.
+class Tracked {
+    destructor() {
+        print("cleaned up")
+    }
+}
+
+Tracked t = Tracked()
+int code = 3
+if (code > 2) {
+    print("returning 3")
+    return code
+}
+print("not reached")
+return                      // a bare `return` in the same program gives 0

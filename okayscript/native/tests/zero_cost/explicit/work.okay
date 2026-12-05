@@ -1,0 +1,48 @@
+module work
+// The explicit form of zero_cost/work.okay (module + main): the same code.
+import okay.collections
+
+enum Fault {
+    Odd(int at),
+}
+
+class Tracked {
+    int id
+    constructor(int n) {
+        id = n
+    }
+    destructor() {
+        print(id)
+    }
+}
+
+function Check(int n) -> int throws Fault {
+    if (n % 7 == 6) {
+        throw Fault.Odd(n)
+    }
+    return n * 2
+}
+
+function main() -> int throws Fault {
+    Tracked t = Tracked(1)
+    List<int> items = List<int>()
+    for (int i = 0; i < 10; i++) {
+        items.Push(i * i)
+    }
+    long sum = 0
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        sum += items.Get(i) as long
+    }
+    print(sum)
+    string text = string("x")
+    text.Append("yz")
+    print(text.AsStr())
+    int doubled = try Check(5)
+    print(doubled)
+    if (sum > 1000) {
+        return 4
+    }
+    int bad = try Check(6)
+    print(bad)
+    return 0
+}

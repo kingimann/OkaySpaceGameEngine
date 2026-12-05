@@ -1,0 +1,5 @@
+// A panic in the top-level code (design note 57): the trace names the generated `main` and the statement's line.
+int big = 2147483647
+print(big)
+int one = 1
+print(big + one)

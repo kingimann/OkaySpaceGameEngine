@@ -1,0 +1,7 @@
+int count = 5
+
+function Show() {
+    print(count)
+}
+
+Show()

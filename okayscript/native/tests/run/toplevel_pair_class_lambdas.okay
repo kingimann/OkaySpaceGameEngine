@@ -1,0 +1,51 @@
+// run/class_lambdas.okay as a program file (design note 57), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+import okay.mem
+
+// Class references in lambdas, generic functions and generic containers (design note 38). A lambda that keeps a
+// class reference holds one count until the lambda ends.
+class Acc {
+    long total
+    function Add(ref this, long v) {
+        total += v
+    }
+    destructor() {
+        print(total)
+    }
+}
+
+function First<T>(List<T> l) -> T {
+    return l.Get(0)
+}
+
+function Each(List<long> l, (long) => void f) {
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        f(l.Get(i))
+    }
+}
+
+struct Pair<T> {
+    T a
+    T b
+}
+
+function Run() {
+    Acc acc = Acc()
+    List<long> nums = List<long>()
+    for (long i = 1; i <= 4; i++) {
+        nums.Push(i)
+    }
+    Each(nums, (v) => acc.Add(v))
+    print(acc.total)             // 10
+    List<Acc> accs = List<Acc>()
+    accs.Push(acc)
+    accs.Push(Acc())
+    Acc f = First(accs)
+    print(f == acc)              // true
+    var p = Pair<Acc> { a = acc, b = Acc() }
+    p.b.Add(7)
+    print(p.a.total + p.b.total) // 17
+}
+
+Run()                        // p.b (7), accs' second (0), acc (10)
+print(mem.LiveObjects())
+print(mem.LiveBlocks())

@@ -1,0 +1,9 @@
+// A program file (no `module` line) that imports a module (design note 57): the module holds declarations only, so
+// importing it runs nothing; its functions run only when called.
+import shapes
+import shapes as sh
+
+print("program starts")
+print(shapes.Area(3, 4))
+print(sh.Describe())
+print(shapes.Twice(5))

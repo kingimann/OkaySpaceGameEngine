@@ -1,0 +1,1 @@
+bad/toplevel_import_late.okay:3:1: error OS1002: `import` lines go at the top of the file, before everything else

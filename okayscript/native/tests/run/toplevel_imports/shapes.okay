@@ -1,0 +1,16 @@
+module shapes
+
+const int Scale = 2
+
+public function Area(int w, int h) -> int {
+    return w * h
+}
+
+public function Describe() -> string_view {
+    print("Describe runs")
+    return "shapes"
+}
+
+public function Twice(int n) -> int {
+    return n * Scale
+}

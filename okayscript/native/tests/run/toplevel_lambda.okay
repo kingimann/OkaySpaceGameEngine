@@ -1,0 +1,10 @@
+// Lambdas written in the top-level code capture its variables by the usual closure rules (design note 57).
+function Apply((int) => int f, int x) -> int {
+    return f(x)
+}
+
+int base = 10
+var addBase = (int x) => x + base
+print(Apply(addBase, 5))
+int factor = 3
+print(Apply((int x) => x * factor, 7))

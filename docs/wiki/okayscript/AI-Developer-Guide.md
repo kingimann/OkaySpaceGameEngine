@@ -24,23 +24,23 @@ with the real compiler on 2026-12-04. When this page and the compiler disagree, 
 
 ## First: which OkayScript
 
-There are two languages under one name. Decide which one you are writing before anything else.
+There are two languages under one name. Decide which one you are writing before anything else. Since 2026-12-05 the
+**command** decides, not the file (design note 57).
 
-| | Module file (this wiki) | Script file (engine game scripts) |
+| | Native program or module (this wiki) | Script (engine game scripts) |
 |---|---|---|
-| First line | `module name` | anything else |
 | Typed | yes, static types, checked before running | no, dynamic values |
-| Runs with | `okayscript run f.okay` / `okayscript build f.okay` (native code) | `okayscript f.okay` (the bytecode VM) |
+| Runs with | `okayscript run f.okay` / `build` / `check` (native code) | `okayscript script f.okay` (the bytecode VM) |
+| Files | a program file (no `module` line, top-level statements) or a module file (`module name`, declarations only) | no `module` line |
 | Docs | this wiki | `docs/scripting/okayscript.md` |
 
-`okayscript f.okay` on a module file does **not** compile it: the dynamic VM runs it with different meanings (no
-integer widths, no overflow checks) and may print a wrong answer without an error. Always use `run`, `build` or
-`check` for module files.
+`okayscript f.okay` (no command) is `okayscript script f.okay`: the dynamic VM runs it with different meanings (no
+integer widths, no overflow checks, `7 / 2` is `3.5`, top-level variables are globals) and may print a different
+answer without an error. Always write the command: `run`, `build` or `check` for native code.
 
 ## Program skeleton
 
 ```okayscript run
-module example
 import okay.math
 
 // A function: `function`, the name, the parameters, then `->` and the result type.
@@ -48,11 +48,9 @@ function Square(long x) -> long {
     return x * x
 }
 
-function main() {
-    long n = 12
-    print(Square(n))
-    print(math.Sqrt(2.0))
-}
+long n = 12
+print(Square(n))
+print(math.Sqrt(2.0))
 ```
 
 ```output
@@ -60,9 +58,14 @@ function main() {
 1.4142135623730951
 ```
 
-- One module per file. The first line is `module name` (dotted names allowed: `module game.physics`).
-- `main` takes no parameters and returns nothing (exit code 0) or `int` (the exit code). Command-line arguments come
-  from `okay.os`'s `os.Args()`.
+- A program file has no `module` line and no `main`: its top-level statements run in written order, mixed with
+  declarations in any order. A top-level `return n` (an `int`) is the exit code; `throw`/`try` work at the top level.
+  A function cannot use a top-level variable (OS2112): pass it, or make it `const`. An explicit `function main()`
+  (no parameters, nothing or `int`) is allowed instead of top-level statements, never with them (OS2110).
+- A file that is imported is a module file: first line `module name` (dotted names allowed: `module game.physics`),
+  declarations only (a statement there is OS2111). One module per file. A program that needs mutable module
+  variables shared by its functions is written as a module file with `function main()`.
+- Command-line arguments come from `okay.os`'s `os.Args()`.
 - The prelude (`okay.core`, imported into every module) gives `print`, `List`, `Map`, `Box`, `string`, `string_view` helpers,
   `ParseI64`, `ParseF64`, `LiveBlocks`.
 
@@ -72,7 +75,9 @@ The real grammar is the parser (`okayscript/native/src/ModuleParser.cpp`); this 
 zero or more, `[x]` optional.
 
 ```text
-file       = "module" path NEWLINE { import } { item }
+file       = program | module
+program    = { import } { item | stmt }                          // no `module` line: the stmts are main's body
+module     = "module" path NEWLINE { import } { item }           // declarations only
 import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
 item       = [ "public" ] ( func | struct | class | enum | interface | const | global )
            | extend | when
@@ -365,7 +370,6 @@ for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`.
 ## Idioms that work
 
 ```okayscript run
-module idioms
 import okay.math
 
 enum ParseError { Empty, Bad }
@@ -391,39 +395,37 @@ struct Stats {
     }
 }
 
-function main() {
-    // Build text with string, print it with AsStr().
-    string line = string("sum=")
-    // Index loop over a List.
-    List<string_view> words = List<string_view>()
-    words.Push("10")
-    words.Push("x")
-    words.Push("32")
-    Stats st = Stats { count = 0, total = 0 }
-    for (unsigned long i = 0; i < words.Length(); i++) {
-        st.Add(Parse(words[i]) catch 0)
-    }
-    line.AppendI64(st.total)
-    print(line.AsStr())
-    // Map: Has before Get (Get of a missing key panics).
-    Map<string_view, long> seen = Map<string_view, long>()
-    seen.Set("a", 1)
-    if (seen.Has("a")) {
-        seen.At("a") += 1
-    }
-    print(seen.Get("a"))
-    // Converting between number types: always `as`.
-    unsigned long n = words.Length()
-    long count = n as long
-    double avg = (st.total as double) / (count as double)
-    print(avg)
-    // Wrapping arithmetic on purpose (hashes, random numbers).
-    // (With only literals as arguments, WrappingMul reads them as int: give it a typed variable.)
-    unsigned long basis = 14695981039346656037
-    unsigned long prime = 1099511628211
-    unsigned long h = math.WrappingMul(basis, prime)
-    print(h)
+// Build text with string, print it with AsStr().
+string line = string("sum=")
+// Index loop over a List.
+List<string_view> words = List<string_view>()
+words.Push("10")
+words.Push("x")
+words.Push("32")
+Stats st = Stats { count = 0, total = 0 }
+for (unsigned long i = 0; i < words.Length(); i++) {
+    st.Add(Parse(words[i]) catch 0)
 }
+line.AppendI64(st.total)
+print(line.AsStr())
+// Map: Has before Get (Get of a missing key panics).
+Map<string_view, long> seen = Map<string_view, long>()
+seen.Set("a", 1)
+if (seen.Has("a")) {
+    seen.At("a") += 1
+}
+print(seen.Get("a"))
+// Converting between number types: always `as`.
+unsigned long n = words.Length()
+long count = n as long
+double avg = (st.total as double) / (count as double)
+print(avg)
+// Wrapping arithmetic on purpose (hashes, random numbers).
+// (With only literals as arguments, WrappingMul reads them as int: give it a typed variable.)
+unsigned long basis = 14695981039346656037
+unsigned long prime = 1099511628211
+unsigned long h = math.WrappingMul(basis, prime)
+print(h)
 ```
 
 ```output

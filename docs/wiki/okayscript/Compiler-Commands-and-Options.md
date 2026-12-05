@@ -1,7 +1,7 @@
 # Compiler Commands and Options
 
 This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`
-and `lsp`, and the script VM's options (`okayscript file.okay`, `--compile`, the limits). It gives the exit codes, the
+and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
 one environment variable, the default output names, and how the VS Code extension calls the compiler. Every option
 below was run with the compiler built from this repository on 2026-12-04; outputs shown are copied from those runs.
 
@@ -12,6 +12,7 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [okayscript build](#okayscript-build)
 - [okayscript check](#okayscript-check)
 - [okayscript run](#okayscript-run)
+- [Program files and module files](#program-files-and-module-files)
 - [Targets: --target](#targets---target)
 - [Debug and release builds: --release, --no-opt](#debug-and-release-builds---release---no-opt)
 - [Looking inside: --ir, --asm, --map](#looking-inside---ir---asm---map)
@@ -28,23 +29,52 @@ below was run with the compiler built from this repository on 2026-12-04; output
 
 ## One program, two ways to run
 
-One command, `okayscript`, holds two different things:
+**Status: Implemented** (the commands decide since 2026-12-05, design note 57).
+
+One command, `okayscript`, holds two different things. The **command** says which one runs a file, not the file:
 
 | You type | What runs | For |
 |---|---|---|
-| `okayscript build`, `check`, `run`, `lsp` | the **native compiler**: a module file (first line `module name`) becomes a real executable | everything on the other pages of this wiki |
-| `okayscript file.okay`, `-e`, `--compile`, `--verify`, `--disasm`, `--version`, `--help` | the **script VM** (a bytecode machine): a dynamic script file, as the engine runs game scripts | engine scripts; see [Compiler Architecture](Compiler-Architecture#the-script-vm-path) |
+| `okayscript build`, `run`, `check` | the **native compiler**: the file becomes a real executable | everything on the other pages of this wiki |
+| `okayscript script file.okay` | the **script VM** (a bytecode machine): a dynamic script, as the engine runs game scripts | engine scripts; see [Compiler Architecture](Compiler-Architecture#the-script-vm-path) |
+| `okayscript lsp` | the language server for editors | [below](#okayscript-lsp-the-language-server) |
+| `okayscript file.okay`, `-e`, `--compile`, `--verify`, `--disasm`, `--version` | the script VM, as before: `okayscript file.okay` is the same as `okayscript script file.okay` | old command lines; write `script` in new ones |
 
-The first word decides. `build`, `check` and `run` go to the native compiler; `lsp` alone goes to the language server;
-anything else goes to the VM command line, unchanged. The script VM refuses a module file (since 2026-12-04): it would
-run it with the VM's own rules (numbers are floats there, so `5000000000 + 1` printed `5000000000`), so it stops at the
-`module` line with `file:1:1: this is a module file (`module foo`): the script runner can't run it; compile it with
-`okayscript run <file>` or `okayscript build <file>`` (exit code 2). The engine's script VM gives the same error.
+`okayscript` alone prints the list of commands (exit code 64); `okayscript --help` prints it and ends with 0.
 
-**A trap:** `okayscript prog.okay` (no `build` or `run`) does not compile a module file. It hands the file to the
-dynamic VM, which reads a different, untyped language. Some module files even run there, with different results:
-the program in [Debug and release builds](#debug-and-release-builds---release---no-opt) panics when compiled, but the
-VM prints `4000000000`, because the VM does not hold an `int` to 32 bits (all its integer types share one kind of value). Always write `okayscript run prog.okay` for a module file.
+```text
+usage: okayscript <command> <file.okay> ...
+  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]
+                       [--map <file>] [--no-opt] [--emit exe|obj])
+  run    <file.okay>   compile natively and run it ([args...])
+  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])
+  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])
+  lsp                  the language server for editors
+A program file needs no `main` and no `module`: its top-level statements run in written order.
+`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.
+targets: linux-x64, linux-arm64, windows-x64 (default linux-x64)
+```
+
+`script` passes everything after it to the VM command line unchanged, so its limits and the script's arguments work
+as before: `okayscript script --max-depth 50 game.okay one two`. The script VM refuses a module file (since
+2026-12-04): it would run it with the VM's own rules (numbers are floats there, so `5000000000 + 1` printed
+`5000000000`), so it stops at the `module` line with `file:1:1: this is a module file (`module foo`): the script runner
+can't run it; compile it with `okayscript run <file>` or `okayscript build <file>`` (exit code 2). The engine's
+script VM gives the same error.
+
+**A trap:** a program file without a `module` line is also something the VM can read, with different meanings. The
+same three lines
+
+```text
+int a = 7
+int b = 2
+print(a / b)
+```
+
+print `3` with `okayscript run` (integer division) and `3.5` with `okayscript script` or the bare `okayscript
+file.okay` (the VM's numbers are floats). An `int` that overflows panics natively and keeps counting on the VM, and a
+top-level variable is a local of the program natively but a global on the VM. Always write the command:
+`okayscript run prog.okay` for a native program, `okayscript script game.okay` for a VM script.
 
 ## Getting the compiler
 
@@ -113,21 +143,18 @@ Hello, world!
 ## okayscript check
 
 ```text
-okayscript check <file.okay> [--target <t>]
+okayscript check <file.okay> [--target <t>] [--emit exe|obj]
 ```
 
 Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct, 2 with the
 first mistake. `--target` matters: some programs are correct for one target only (a raw system call that Windows does
-not have, `extern "C"` outside an object, a `when os == windows` branch). `check` takes no other option and always
+not have, `extern "C"` outside an object, a `when os == windows` branch). `--emit obj` checks it as an object for C
+or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` takes no other option and always
 reads the program as a debug build (`when debug` is true): `okayscript check x.okay --release` is a usage error
 (exit 64).
 
 ```okayscript check
-module hello
-
-function main() {
-    print("Hello, world!")
-}
+print("Hello, world!")
 ```
 
 ## okayscript run
@@ -142,17 +169,14 @@ passes `--release` to the program. Put `--release` and `--no-opt` before the fil
 machine it is on: `--target linux-arm64` on Linux x86-64 is a usage error that tells you to `build` instead.
 
 ```okayscript run exit=3
-module args
 import okay.os
 
-function main() -> int {
-    List<string> a = os.Args()
-    print(a.Length())
-    for (unsigned long i = 1; i < a.Length(); i++) {
-        print(a.Get(i).AsStr())
-    }
-    return 3
+List<string> a = os.Args()
+print(a.Length())
+for (unsigned long i = 1; i < a.Length(); i++) {
+    print(a.Get(i).AsStr())
 }
+return 3
 ```
 
 ```output
@@ -160,7 +184,27 @@ function main() -> int {
 ```
 
 Run as `okayscript run args.okay one "two words"` it printed `3`, `one`, `two words` and ended with exit code 3.
-`main` returns `int` (the exit code) or nothing (exit code 0). `os.Args()` includes the program's own path first.
+A top-level `return` with an `int` (or `main` returning `int`) gives the exit code; `return` alone, or the end of the
+program, gives 0. `os.Args()` includes the program's own path first.
+
+## Program files and module files
+
+**Status: Implemented** (design note 57).
+
+| The file you build | What runs |
+|---|---|
+| no `module` line, statements at the top level | the statements, in written order (the compiler makes the program's `main` from them) |
+| no `module` line, `function main()` and no statements | `main` |
+| `module name` and `function main()` | `main` (the older form; still works) |
+| `module name`, no `main` | nothing: OS2014 `nothing to run` |
+| top-level statements and `function main()` | refused: OS2110 |
+
+A file that is imported must start with `module name` (else OS1003) and holds only declarations (a statement there is
+OS2111), so importing a module never runs anything. The program's functions are named after its module: the `module`
+name, or for a program file its file name (`add.okay` gives `add.Add`; a name that is not a plain identifier, or a
+word of the language, gives `program`). The program's `main` is always the symbol `main`, so panic traces say
+`at main (file:line:col)` with the line of the statement. The full rules are on
+[Language Reference](Language-Reference#program-files).
 
 ## Targets: --target
 
@@ -211,37 +255,29 @@ test, so a program can choose code per target without any option of its own
 that.
 
 ```okayscript panic
-module ov
-
 function Grow(int x) -> int {
     return x * 2
 }
 
-function main() {
-    int big = 2000000000
-    print(Grow(big))
-}
+int big = 2000000000
+print(Grow(big))
 ```
 
 ```text
 panic: integer overflow in int multiplication
-  at ov.Grow (main.okay:4:14)
-  at main (main.okay:9:11)
+  at program.Grow (main.okay:2:14)
+  at main (main.okay:6:7)
 ```
 
 The same program with `--release` wraps:
 
 ```okayscript run flags=--release
-module ov
-
 function Grow(int x) -> int {
     return x * 2
 }
 
-function main() {
-    int big = 2000000000
-    print(Grow(big))
-}
+int big = 2000000000
+print(Grow(big))
 ```
 
 ```output
@@ -261,15 +297,11 @@ registers `v0`, `v1`...), after the optimizer, with the source position of each 
 library is printed too (about 8,800 lines for a two-function program in a debug build). For this program:
 
 ```okayscript run
-module add
-
 function Add(long a, long b) -> long {
     return a + b
 }
 
-function main() {
-    print(Add(40, 2))
-}
+print(Add(40, 2))
 ```
 
 ```output
@@ -282,23 +314,24 @@ is the `xor`/`and`/`clt` sequence and the branch to `PanicSite`.
 ```text
 func add.Add
 entry:
-  add v2, v0, v1  @add.okay:4:14
-  xor v3, v0, v2  @add.okay:4:14
-  xor v4, v1, v2  @add.okay:4:14
-  and v5, v3, v4  @add.okay:4:14
-  clt v6, v5, 0  @add.okay:4:14
-  br v6, @1, @2  @add.okay:4:14
+  add v2, v0, v1  @add.okay:2:14
+  xor v3, v0, v2  @add.okay:2:14
+  xor v4, v1, v2  @add.okay:2:14
+  and v5, v3, v4  @add.okay:2:14
+  clt v6, v5, 0  @add.okay:2:14
+  br v6, @1, @2  @add.okay:2:14
 @2:
-  ret v2  @add.okay:4:14
+  ret v2  @add.okay:2:14
 @1:
-  leasym v7, .site.0  @add.okay:4:14
-  call _, okay.core.PanicSite(v7, 0, 0, 0)  @add.okay:4:14
-  ret 0  @add.okay:4:14
+  leasym v7, .site.0  @add.okay:2:14
+  call _, okay.core.PanicSite(v7, 0, 0, 0)  @add.okay:2:14
+  ret 0  @add.okay:2:14
 func main
 entry:
-  call v0, add.Add(40, 2)  @add.okay:8:11
-  call _, okay.core.PrintI64(v0)  @add.okay:8:5
-  ret 0  @add.okay:8:5
+  call _, okay.core.StackGuardStart(0)  @add.okay:5:1
+  call v0, add.Add(40, 2)  @add.okay:5:7
+  call _, okay.core.PrintI64(v0)  @add.okay:5:1
+  ret 0  @add.okay:5:1
 ```
 
 With `--release --ir`, `Add` has no check and `main` was inlined and folded to a constant (real output, trimmed):
@@ -306,13 +339,18 @@ With `--release --ir`, `Add` has no check and `main` was inlined and folded to a
 ```text
 func add.Add
 entry:
-  add v2, v0, v1  @add.okay:4:14
-  ret v2  @add.okay:4:14
+  add v2, v0, v1  @add.okay:2:14
+  ret v2  @add.okay:2:14
 func main
 entry:
-  call _, okay.core.PrintI64(42)  @add.okay:8:5
-  ret 0  @add.okay:8:5
+  call _, okay.core.StackGuardStart(0)  @add.okay:5:1
+  call _, okay.core.PrintI64(42)  @add.okay:5:1
+  ret 0  @add.okay:5:1
 ```
+
+The top-level statements cost nothing: the same program written as `module add` with `function main() { print(Add(40,
+2)) }` gives the same IR and the same machine code (only the source positions after `@` differ). The compiler's tests
+check this (`okayscript/native/tests/zero_cost/`).
 
 **`--asm`** (linux-x64 only) prints the machine code as a listing: offset, bytes, instruction in Intel syntax. It is
 not assembler input. `okayscript build add.okay --asm --release`, real output, trimmed to the first two functions:
@@ -339,8 +377,10 @@ main:
   000032  55                              push rbp
   000033  48 89 E5                        mov rbp, rsp
 main_entry:
-  000036  BF 2A 00 00 00                  mov rdi, 42
-  00003b  E8 00 00 00 00                  call okay.core.PrintI64
+  000036  BF 00 00 00 00                  mov rdi, 0
+  00003b  E8 00 00 00 00                  call okay.core.StackGuardStart
+  000040  BF 2A 00 00 00                  mov rdi, 42
+  000045  E8 00 00 00 00                  call okay.core.PrintI64
 ```
 
 (The listing shows that a function which is never inlined still keeps its parameters in stack slots first; that is
@@ -349,7 +389,7 @@ the real code today.)
 **`--map <file>`** writes one line per item: `program NAME`, `module NAME` for each standard library module linked,
 `func SYMBOL MODULE` and `data SYMBOL MODULE` for every symbol, `start _start okaycodegen`, and for windows-x64 one
 `import NAME kernel32.dll` per imported function. The tests use it to prove a program holds only our own code. The
-start of the map of `add.okay` (639 lines in all):
+start of the map of `add.okay` (655 lines in all):
 
 ```text
 program add
@@ -499,18 +539,21 @@ targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step cou
 
 ## okayscript lsp (the language server)
 
-**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 58 checks passed on 2026-12-04; not yet tried in a real editor
+**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 70 checks passed on 2026-12-05; not yet tried in a real editor
 session).
 
 `okayscript lsp` (with no other argument) speaks the Language Server Protocol 3.17 on standard input and output:
 `Content-Length` headers and JSON-RPC 2.0. It offers:
 
 - **Diagnostics** on open and on every change (full text): the one first mistake, with its code and the range of the
-  word it points at. A mistake in an imported file is shown there and at the `import` line. Script files (no `module`
-  line) get the script language's checks instead.
+  word it points at. A mistake in an imported file is shown there and at the `import` line. A file without a `module`
+  line is a program file and gets the native checks too, unless it is an engine script: a `project.okayproj` in its
+  folder or a folder above, or the client's `initializationOptions` `{"fileKind": "script"}` (`"program"` makes every
+  such file a program), gives it the script language's checks instead.
 - **Hover** (type, owner, signature, struct size, field offset, constant value), **go to definition** (also into
   imported files and the standard library), **completion** (after `alias.`, `Enum.`, `value.`, `import`, and plain
-  names), **document symbols** (the outline).
+  names), **document symbols** (the outline; the `main` made from a program file's top-level statements is not
+  listed). Hover over a top-level variable says `top-level variable (local of the program's main)`.
 - Not done: rename, find references, signature help, incremental sync, more than one diagnostic at a time.
 
 Its answer to `initialize`, as run:
@@ -533,10 +576,12 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
 
 - Language `okayscript` for `.okay` files, comments `//` and `/* */`, bracket pairs, colours.
 - Commands **OkayScript: Build** (Ctrl+Shift+B in a `.okay` file), **OkayScript: Run** (Ctrl+F5), **OkayScript:
-  Check**, **OkayScript: Restart the language server**. Build, Run and Check run `okayscript` as a VS Code task; a
-  problem matcher reads `file:line:col: error CODE: message`.
+  Check**, **OkayScript: Run as Script (VM)** (`okayscript script`), **OkayScript: Restart the language server**.
+  They run `okayscript` as a VS Code task; a problem matcher reads `file:line:col: error CODE: message`.
 - Settings: `okayscript.path` (empty: `%LOCALAPPDATA%\OkaySpace\Tools\okayscript.exe`, else `okayscript` on PATH),
-  `okayscript.target` (empty: this computer), `okayscript.languageServer` (default true: start `okayscript lsp`).
+  `okayscript.target` (empty: this computer), `okayscript.languageServer` (default true: start `okayscript lsp`),
+  `okayscript.fileKind` (how a file without a `module` line is checked: `auto`, the default, checks it as a native
+  program unless a `project.okayproj` in its folder or a folder above makes it an engine script; `program`; `script`).
 - The language client is our own code over the child process's standard input and output; no npm package.
 
 ## The script VM's command line
@@ -545,7 +590,7 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
 wiki is about). The usage text:
 
 ```text
-usage: okayscript [limits] <file.okay|file.okbc> [args...]
+usage: okayscript [script] [limits] <file.okay|file.okbc> [args...]
        okayscript [limits] -e "code" [args...]
        okayscript --compile <file.okay> [-o <file.okbc>]
        okayscript --verify <file.okbc>
@@ -563,7 +608,7 @@ exit(n) in a script ends with n.
 - `--` before a file name that starts with `-`.
 - The limits stop a runaway script with exit code 1 and a message; `--max-depth` is at most 1,000,000.
 
-A VM script, run with `okayscript script.okay`:
+A VM script, run with `okayscript script game.okay`:
 
 ```okayscript vm
 print("hi from the VM")
@@ -576,17 +621,24 @@ hi from the VM
 42
 ```
 
-Giving the same script to `okayscript build` is refused, because it is not a module file:
+Giving the same script to `okayscript build` reads it as a native program, and `let` is not a word of the native
+language:
 
-```okayscript error=OS1003
+```okayscript error=OS2001
 print("hi from the VM")
 let x = 6 * 7
 print(x)
 ```
 
 ```text
-s.okay:1:1: error OS1003: a module file starts with `module name`
+s.okay:2:1: error OS2001: unknown type `let`
+    let x = 6 * 7
+    ^
 ```
+
+The VM-only `okayscript` that CMake builds (`okayscript_cli`) has only this command line: it accepts `script` in
+front of the file too, and refuses `build`, `run`, `check` and `lsp` with "this okayscript has only the script VM"
+(exit code 64).
 
 ## Sources
 

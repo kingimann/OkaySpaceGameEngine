@@ -1,0 +1,6 @@
+// An explicit `main` and top-level statements in one file (design note 57): which one is the program?
+print("top")
+
+function main() {
+    print("main")
+}

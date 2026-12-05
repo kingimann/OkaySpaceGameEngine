@@ -1,0 +1,1 @@
+bad/toplevel_return_long.okay:3:8: error OS2014: a top-level `return` gives the exit code: an int, found long

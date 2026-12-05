@@ -1,0 +1,20 @@
+// run/bool_logic.okay as a program file (design note 57), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+function noisy(bool v, int tag) -> bool {
+    print(tag)
+    return v
+}
+
+if (noisy(false, 1) && noisy(true, 2)) {
+    print(100)
+} else {
+    print(200)
+}
+if (noisy(true, 3) || noisy(false, 4)) {
+    print(300)
+}
+print(!true)
+print(true && !false)
+bool b = 3 < 5 && 5 <= 5
+print(b)
+print(1 == 2 || 2 != 2)
+print(noisy(true, 5) && noisy(false, 6) || noisy(true, 7))

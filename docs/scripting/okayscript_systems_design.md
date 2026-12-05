@@ -4474,3 +4474,76 @@ The owner's syntax points 1 and 2 ("function Name(...) -> type", "constructor an
   `--scene` (`script "okayscript" "..."` in scenes) modes; every `.okay` file, the standard library, the self-hosted
   lexer, the wiki, the scenes and the VM test strings in C++ were rewritten with it, the tests of refused forms kept
   (`okayscript-migrate: keep`, and `error=OS2100`/`error=OS2101` wiki blocks).
+
+## 57. Top-level statements: no mandatory `main` or `module`; the command picks native or VM (2026-12-05)
+
+Owner, 2026-12-05: a program needs no `main()` and no `module` line; top-level statements run in written order and the
+entry point is made for them; declarations and statements mix; an explicit `main` stays optional and never clashes
+with a made one; `module` stays for reusable code; native or VM is chosen by the command (`build`, `run`, `script`,
+`check`), not by `module`; engine scripting is unchanged; imported modules never run a program's statements.
+`print("Hello World")` alone is a whole native program. Plan: the inspection of 2026-12-05 (fifteen decisions, taken as
+the safe defaults); the error codes are OS2110 to OS2113 (not the plan's OS2103 to OS2106, kept free for another round).
+
+- **Program file and module file** (`ModuleParser.cpp`, `ParseModule(.., FileRole)`, `ModuleFile.isProgram`). The
+  file given to build/run/check (`FileRole::Program`, `Frontend.cpp` files[0]) without a `module` line is a program
+  file. The prelude and every imported file are module files (`module` first, else OS1003; an imported one names the
+  import: "an imported file starts with `module <name>` (this file is imported as `util`); a file without `module` is
+  a program and cannot be imported"). A module file holds declarations only: a statement at its top level is
+  **OS2111** "a module file holds declarations only; statements at the top level are for a program file (no `module`
+  line): move this into a function" (it used to be OS1002 "expected a variable name"). So an import never runs
+  statements, by construction: only files[0] can have a made `main`.
+- **Parsing the top level of a program file.** A line that starts with `function`, `struct`, `class`, `shareable
+  class`, `enum`, `interface`, `extend`, `const`, `public`, `unsafe` (not `unsafe {`), `threadlocal`, `extern "C"` or
+  `export "C"` is a declaration (`Item`, as in a module file); a top-level `when` keeps its declarations in the file and
+  runs its statements where it stands, as one block; anything else is `Statement()`. A declaration in the old form
+  (`int Add(int a) {`) is OS2101 first, never a call statement. `import` after anything else is OS1002 "`import` lines
+  go at the top of the file, before everything else".
+- **The made `main`** (`GeneratedMain`, `FuncDecl.generated`): name `main`, position of the first statement, body the
+  statements in written order, appended to the file's functions. Its result is `int` when a top-level `return` outside
+  lambdas has a value (a bare `return` then gets the value 0), else void. Explicit `main` plus top-level statements is
+  **OS2110** at the first statement: "this file has `function main()` and statements at the top level: put the
+  statements inside `main`, or delete `main` (the top-level statements are then the program)". A program file with
+  neither: OS2014 "nothing to run: write statements at the top of the file, or a `function main()`" (also the new
+  text for a module file without `main`). The program's module name is the file's stem when it is a plain identifier
+  that is not a word of the language, a type or an imported module's name, else `program` (`add.okay`: `add.Add`).
+- **Top-level variables are locals of the made `main`** (decision 2): fully static (definite assignment, moves), any
+  type (globals that need cleanup are refused, OS2060, and globals with a run-time value do not exist, OS2020), in
+  registers. A function or method that names one gets **OS2112** "`count` is a variable of the program's top-level
+  code; a function cannot use it: pass it as a parameter, or make it a `const`" (`ModuleFile.topVars`, checked where
+  OS2001 would be said, not inside the made `main` or its lambdas). Top-level `const` and `threadlocal` stay file
+  declarations. A program whose functions share a mutable variable keeps `module` + `main`.
+- **Checker** (`Check.cpp`): the made `main` may end without `return` (OS2008 skipped; the lowering already ends an
+  int `main` with `ret 0`); a top-level `return` of another type is OS2014 "a top-level `return` gives the exit code:
+  an int, found long"; the made `main` takes the type of the first error that leaves it (`TakesTopLevelError`, in
+  `PassError` and `throw`, after `ErrorType` checks a thrown value), so it ends through okay.core's `MainError` as in
+  section 51; a second type is OS2092 "... but the top-level code throws E". In an object (`--emit obj`) top-level
+  statements are **OS2113** "an object for a C or C++ program has no main of its own, so top-level statements would
+  never run: put them in an `export "C"` function".
+- **Lowering: unchanged.** Everything keys on the symbol `main` (arguments, thread setup, `StackGuardStart`, the exit
+  code, `CleanTo`, the class-reference module variables and the leak report). Cleanup order is the explicit `main`'s:
+  top-level variables in reverse order at the end, at `return` and on the error path. **Zero cost:**
+  `okayscript/native/tests/zero_cost/` holds programs written both ways; `run_tests.sh` checks on every target that
+  `--release --ir` is the same apart from the source positions, and on linux-x64 that the `--asm` `.text` is the same.
+- **Commands** (`Driver.cpp`): `build`, `run`, `check` (native; `check` now takes `--emit obj` too), `script` (the VM
+  command line gets everything after `script` unchanged, limits included), `lsp`; `okayscript` alone or `--help`
+  lists them. The bare `okayscript file.okay` stays the VM (decision 14: 103 CLI cases, bytecode variants and users
+  call it; the engine does not start the binary). The VM-only CMake binary (`okayscript/cli/main.cpp`) accepts a
+  leading `script` and refuses `build`/`run`/`check`/`lsp` with "this okayscript has only the script VM". Known
+  difference, documented: the VM reads the same text with its own rules (`7 / 2` is 3.5, no 32-bit `int`, top-level
+  variables are globals), so docs and the VS Code extension always name the command.
+- **Language server** (`Lsp.cpp`): a file with a `module` line is native; one without is a native program unless a
+  `project.okayproj` in its folder or one above makes it an engine script, or the client says `fileKind` `program` or
+  `script` (`initializationOptions`; VS Code setting `okayscript.fileKind`). The made `main` is not in the outline;
+  hover on a top-level variable says so. VS Code extension 0.2.0: **OkayScript: Run as Script (VM)**.
+- **Migration** (`scripts/okayscript_migrate_types.py --toplevel`, opt-in step 4; `--native` makes step 2 read files
+  without `module` as module grammar): a module file with `function main()` at the top level, no module variables
+  (other than `const`, `threadlocal`, `extern "C"`), not imported by a file given, becomes a program file (the
+  `module` line goes, `main` is replaced by its body one level less indented). The wiki's single-file run and panic
+  examples were converted with it; the test programs were not (they are the regression tests of the explicit form),
+  except six pairs `run/toplevel_pair_*` that show the same output.
+- Tests: `run/toplevel_*` (both owner examples, order, declarations after use, cleanup order, `return` and exit codes,
+  errors at the top level, arguments, threads and `threadlocal`, lambdas, `when`, an imported module, an explicit `main`
+  without `module`, the six pairs), `panic/toplevel_*`, `bad/` for every refusal (OS2110 to OS2113, OS1003 for an
+  import, OS2014 twice, OS2092, OS2101, OS2001, OS2093, OS1002), `tests/commands.sh`, `tests/lsp/test_lsp.py`, CLI
+  cases `tests/okayscript_cli/script_*` and `vm_only_build`. Written from the compiler's own sources and general
+  compiler practice (an entry function made from top-level code); no other project's code.

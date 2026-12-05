@@ -223,7 +223,7 @@ public:
         // back up, or hide the body in third person.
         if (FirstPersonOwns(gameObject)) {
             ApplyBodyVisibility();
-            ApplyRestoredStance();
+            PlayerMoveSteps::ApplyRestoredStance(*this);
         }
         if (lockCursor) Cursor::Capture(true);   // hide + lock for mouse-look
         if (footIK) AttachCharacterFootIK(gameObject);
@@ -410,7 +410,7 @@ public:
 
         // Seated: look still works. The Seat owns the body pose. Move or jump stands up.
         const bool seated = HumanoidActions::IsSitting(gameObject);
-        if (!seated) UpdateLean(in, dt);
+        if (!seated) PlayerMoveSteps::UpdateLean(*this, in, dt);
         float roll = seated ? 0.0f : -m_lean * leanAngle;
         if (Transform* cam = FindCameraChild()) {
             if (!seated) transform->localRotation = Quat::Euler(0, yaw, 0); // body turns
@@ -438,9 +438,9 @@ public:
             PlayerInput dry = in;
             dry.held &= ~(PlayerInput::Crouch | PlayerInput::Prone | PlayerInput::StanceButton);
             dry.pressed &= ~(PlayerInput::Crouch | PlayerInput::Prone | PlayerInput::StanceButton);
-            UpdateStance(dry, dt);
+            PlayerMoveSteps::UpdateStance(*this, dry, dt);
         } else {
-            UpdateStance(in, dt);
+            PlayerMoveSteps::UpdateStance(*this, in, dt);
         }
 
         // ---- Movement: forward is where the camera looks (its -Z), flattened. ----
@@ -453,7 +453,7 @@ public:
         if (moving) { dir.x /= len; dir.z /= len; }
         m_wish = moving ? dir : Vec3::Zero;
         // Running only stands up: you can't sprint while crouched or prone, or swim.
-        bool running = !m_swimming && m_stance == Stance::Stand && moving && IsRunHeld(in);
+        bool running = !m_swimming && m_stance == Stance::Stand && moving && PlayerMoveSteps::IsRunHeld(*this, in);
         // The speed cap follows the body from one stance's to the next. Swimming is slower.
         float speed = m_swimming ? swimSpeed
                     : StanceValue(m_stanceLevel, running ? runSpeed : walkSpeed, crouchSpeed, proneSpeed);
@@ -560,10 +560,10 @@ public:
                     // Jumping out of a slide stands you up — only where there is room
                     // to stand; under low cover the slide just carries on.
                     Scene* sc = gameObject->scene();
-                    bool room = !resizeBody || !sc || StanceHasRoom(*sc, gameObject, m_body, StanceHeight(Stance::Stand));
+                    bool room = !resizeBody || !sc || StanceHasRoom(*sc, gameObject, m_body, PlayerMoveSteps::StanceHeight(*this, Stance::Stand));
                     if (room) {
                         m_slideT = 0.0f; m_stance = m_wantStance = Stance::Stand; m_prevStance = Stance::Stand;
-                        m_stanceLevel = 0.0f; ApplyStanceHeight(gameObject, m_body, StanceHeight(Stance::Stand));
+                        m_stanceLevel = 0.0f; ApplyStanceHeight(gameObject, m_body, PlayerMoveSteps::StanceHeight(*this, Stance::Stand));
                     }
                     else m_jumpBuf = 0.0f;
                 }
@@ -847,22 +847,6 @@ private:
         ClampPitchWindow(lo, hi);
         pitch = ClampLookPitch(Mathf::Clamp(aim.pitch, lo, hi));
     }
-
-    // Sprint held this frame, honouring the toggle option (tap to latch).
-    // Accessibility "hold to toggle" uses the same latch as toggleRun.
-    bool IsRunHeld(const PlayerInput& in) { return PlayerMoveSteps::IsRunHeld(*this, in); }
-
-    // Resolve the stance from the keys / gamepad, then size the body for it.
-    // Toggle mode remembers what you asked for, so a stand-up blocked by a low
-    // ceiling happens on its own once you crawl out from under it.
-    void UpdateStance(const PlayerInput& in, float dt) { PlayerMoveSteps::UpdateStance(*this, in, dt); }
-    // A restored crouch / prone (RestoreStance) sizes the body before physics runs.
-    void ApplyRestoredStance() { PlayerMoveSteps::ApplyRestoredStance(*this); }
-    /// Collider height for a stance (crouch / prone are fractions of the standing body).
-    float StanceHeight(Stance s) const { return PlayerMoveSteps::StanceHeight(*this, s); }
-
-    // Ease the lean toward Q/E input (-1 left .. +1 right).
-    void UpdateLean(const PlayerInput& in, float dt) { PlayerMoveSteps::UpdateLean(*this, in, dt); }
 
     // Ease the base eye height toward the active stance's height (the view bob is
     // added on top of this each frame in ApplyHeadBob).

@@ -419,7 +419,7 @@ inline std::string QuotedRowText(const std::string& s) {
 /// that one wins. Public, so the tests can call Forums::SplitObjects and the like.
 struct RowHelpers {
     static long ParseIso(const std::string& ls) { return (long)ParseIsoUtc(ls); }
-    static std::vector<std::string> SplitObjects(const std::string& json) { return TopLevelObjects(json); }
+    static std::vector<std::string> SplitObjects(const std::string& json) { return TopLevelObjects(json); }  // dup-allow: not a string Split; the row splitter's public name (tests, launcher)
     static std::string Field(const std::string& obj, const std::string& key) { return RowField(obj, key); }
     static std::string JStr(const std::string& s) { return QuotedRowText(s); }
     static std::string Url(const std::string& v) { return PercentEncode(v); }

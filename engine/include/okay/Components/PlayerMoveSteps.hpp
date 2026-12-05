@@ -157,6 +157,8 @@ struct PlayerMoveSteps {
     }
     // The member functions both controllers had word for word; each controller's own member forwards here.
 
+    // Resolve the stance from the keys / gamepad, then size the body for it. Toggle mode remembers what you asked for,
+    // so a stand-up blocked by a low ceiling happens on its own once you crawl out from under it.
     template <class C>
     static void UpdateStance(C& self, const PlayerInput& in, float dt) {
         using Stance = typename C::Stance;
@@ -197,6 +199,7 @@ struct PlayerMoveSteps {
                    self.resizeBody, self.crouchHeight, self.proneHeight);
     }
 
+    // Ease the lean toward Q/E input (-1 left .. +1 right).
     template <class C>
     static void UpdateLean(C& self, const PlayerInput& in, float dt) {
         float target = 0.0f;
@@ -232,6 +235,8 @@ struct PlayerMoveSteps {
             for (ActionList* al : self.gameObject->scene()->template FindObjectsOfType<ActionList>()) al->ReceiveMessage("player_hard_land");   // dup-allow: moved here from the two person controllers (one copy now); the shared broadcast helper is still planned
     }
 
+    // Sprint held this frame, honouring the toggle option (tap to latch). Accessibility "hold to toggle" uses the
+    // same latch as toggleRun.
     template <class C>
     static bool IsRunHeld(C& self, const PlayerInput& in) {
         if (self.sprintByScript) return true;   // a script's Set Sprinting holds it
@@ -270,15 +275,17 @@ struct PlayerMoveSteps {
         return nullptr;
     }
 
+    // A restored crouch / prone (RestoreStance) sizes the body before physics runs.
     template <class C>
     static void ApplyRestoredStance(C& self) {
         using Stance = typename C::Stance;
         self.m_stanceLevel = (float)self.m_stance;
         if (!self.resizeBody || !self.gameObject || self.m_stance == Stance::Stand) return;
         CaptureStance(self.gameObject, self.m_body);
-        ApplyStanceHeight(self.gameObject, self.m_body, self.StanceHeight(self.m_stance));
+        ApplyStanceHeight(self.gameObject, self.m_body, StanceHeight(self, self.m_stance));
     }
 
+    /// Collider height for a stance (crouch / prone are fractions of the standing body).
     template <class C>
     static float StanceHeight(const C& self, typename C::Stance s) {
         using Stance = typename C::Stance;

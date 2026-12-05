@@ -268,7 +268,7 @@ public:
         if (transform) { m_spawn = transform->Position(); m_haveSpawn = true; }
         // With a first-person controller on the same body, only the view that
         // is actually running sizes the collider. The other stays at its saved stance.
-        if (!FirstPersonOwns(gameObject)) ApplyRestoredStance();
+        if (!FirstPersonOwns(gameObject)) PlayerMoveSteps::ApplyRestoredStance(*this);
     }
 
     void Update(float dt) override {
@@ -446,12 +446,12 @@ public:
             PlayerInput dry = in;
             dry.held &= ~(PlayerInput::Crouch | PlayerInput::Prone | PlayerInput::StanceButton);
             dry.pressed &= ~(PlayerInput::Crouch | PlayerInput::Prone | PlayerInput::StanceButton);
-            UpdateStance(dry, dt);
+            PlayerMoveSteps::UpdateStance(*this, dry, dt);
         } else {
-            UpdateStance(in, dt);
+            PlayerMoveSteps::UpdateStance(*this, in, dt);
         }
-        UpdateLean(in, dt);
-        bool running = !m_swimming && m_stance == Stance::Stand && moving && IsRunHeld(in) && !m_aim;
+        PlayerMoveSteps::UpdateLean(*this, in, dt);
+        bool running = !m_swimming && m_stance == Stance::Stand && moving && PlayerMoveSteps::IsRunHeld(*this, in) && !m_aim;
         float speed = m_swimming ? swimSpeed
                     : StanceValue(m_stanceLevel, running ? runSpeed : walkSpeed, crouchSpeed, proneSpeed);
         speed *= MoveSpeedScale(gameObject);   // heavy load / over-encumbered (see MoveSpeed.hpp)
@@ -553,10 +553,10 @@ public:
                     // Jumping out of a slide stands you up — only where there is room
                     // to stand; under low cover the slide just carries on.
                     Scene* sc = gameObject->scene();
-                    bool room = !resizeBody || !sc || StanceHasRoom(*sc, gameObject, m_body, StanceHeight(Stance::Stand));
+                    bool room = !resizeBody || !sc || StanceHasRoom(*sc, gameObject, m_body, PlayerMoveSteps::StanceHeight(*this, Stance::Stand));
                     if (room) {
                         m_slideT = 0.0f; m_stance = m_wantStance = Stance::Stand; m_prevStance = Stance::Stand;
-                        m_stanceLevel = 0.0f; ApplyStanceHeight(gameObject, m_body, StanceHeight(Stance::Stand));
+                        m_stanceLevel = 0.0f; ApplyStanceHeight(gameObject, m_body, PlayerMoveSteps::StanceHeight(*this, Stance::Stand));
                     }
                     else m_jumpBuf = 0.0f;
                 }
@@ -869,16 +869,6 @@ private:
         ClampPitchWindow(lo, hi);
         pitch = ClampLookPitch(Mathf::Clamp(aimed.pitch, lo, hi));
     }
-bool IsRunHeld(const PlayerInput& in) { return PlayerMoveSteps::IsRunHeld(*this, in); }
-    // Resolve the stance from the keys / gamepad, then size the body for it.
-    // Toggle mode remembers what you asked for, so a stand-up blocked by a low
-    // ceiling happens on its own once you crawl out from under it.
-    void UpdateStance(const PlayerInput& in, float dt) { PlayerMoveSteps::UpdateStance(*this, in, dt); }
-    // A restored crouch / prone (RestoreStance) sizes the body before physics runs.
-    void ApplyRestoredStance() { PlayerMoveSteps::ApplyRestoredStance(*this); }
-    /// Collider height for a stance (crouch / prone are fractions of the standing body).
-    float StanceHeight(Stance s) const { return PlayerMoveSteps::StanceHeight(*this, s); }
-    void UpdateLean(const PlayerInput& in, float dt) { PlayerMoveSteps::UpdateLean(*this, in, dt); }
 
     Vec2 m_lastMouse{0, 0};
     int m_mouseSpace = 0;            // MouseSpaceGeneration last applied; a change is a cursor warp

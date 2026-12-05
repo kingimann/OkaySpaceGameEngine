@@ -36,6 +36,7 @@
 #include "okay/Animation/HumanoidActions.hpp"
 #include "okay/Components/Traversal.hpp"
 #include "okay/Components/PlayerPerf.hpp"
+#include "okay/Components/PlayerMoveSteps.hpp"   // the steps shared with the other person controller
 #include "okay/Components/ActionList.hpp"
 
 namespace okay {
@@ -230,20 +231,7 @@ public:
     bool  HasPresentedOrbit() const { return m_haveOrbit; }
     Vec3  PresentedOrbitPosition() const { return m_orbitPos; }
     Quat  PresentedOrbitRotation() const { return m_orbitRot; }
-    void AcceptHandoff(float newYaw, float newPitch, int stanceIndex, float leanAmount, bool wasGrounded) {
-        yaw = newYaw;
-        pitch = Mathf::Clamp(newPitch, -89.0f, 89.0f);
-        Stance s = Stance::Stand;
-        if (stanceIndex == (int)Stance::Crouch) s = Stance::Crouch;
-        else if (stanceIndex == (int)Stance::Prone) s = Stance::Prone;
-        RestoreStance(s);
-        m_lean = Mathf::Clamp(leanAmount, -1.0f, 1.0f);
-        if (!wasGrounded) {
-            if (m_jumpsUsed < 1) m_jumpsUsed = 1;
-            m_jumpBuf = 0.0f;
-            m_coyote = 0.0f;
-        }
-    }
+    void AcceptHandoff(float newYaw, float newPitch, int stanceIndex, float leanAmount, bool wasGrounded) { PlayerMoveSteps::AcceptHandoff(*this, newYaw, newPitch, stanceIndex, leanAmount, wasGrounded); }
     bool SimActive() const override { return !FirstPersonOwns(gameObject); }
 
 
@@ -600,122 +588,7 @@ public:
         }
         // Chest rides the surface unless Space / crouch is driving it. Once the
         // bank is under the feet, don't pull the body back down into it.
-        m_climbLock = Mathf::Max(0.0f, m_climbLock - dt);
-        m_climbOutCool = Mathf::Max(0.0f, m_climbOutCool - dt);
-        if (rb && !OldPlayerPath() && climbSpeed > 0.0f && !m_swimming && gameObject->scene() && m_climbLock <= 0.0f) {
-            const bool inVol = InClimbVolume(*gameObject->scene(), transform->Position() + Vec3{0.0f, 0.9f, 0.0f});
-            if (inVol && !m_climbing && (in.move.x != 0.0f || in.move.y != 0.0f) && !grounded) m_climbing = true;
-            if (inVol && !m_climbing && in.move.y > 0.0f) m_climbing = true;
-            if (m_climbing && (!inVol || in.Pressed(PlayerInput::Jump))) {
-                if (inVol && canJump) { rb->velocity.y = jumpForce * 0.7f; m_climbLock = 0.4f; }
-                m_climbing = false;
-            }
-        } else if (m_climbing) m_climbing = false;
-        if (rb && m_climbing) {
-            if (!m_heldGravity) { m_savedGravity = rb->gravityScale; m_heldGravity = true; }
-            rb->gravityScale = 0.0f;
-            rb->velocity = Vec3{0.0f, in.move.y * climbSpeed, 0.0f};
-            m_jumpBuf = 0.0f; m_ground.left = false; m_ground.fell = false;
-        } else if (rb && m_swimming) {
-            if (!m_heldGravity) { m_savedGravity = rb->gravityScale; m_heldGravity = true; }
-            rb->gravityScale = 0.0f;
-            const bool floorUnder = m_groundContact > 0.0f || terrainGround;
-            const bool dive = in.Held(PlayerInput::Crouch) || in.Held(PlayerInput::Prone);
-            const bool climb = in.Held(PlayerInput::Jump);
-            if (floorUnder && !dive && !climb) {
-                if (rb->velocity.y < 0.0f) rb->velocity.y = 0.0f;
-            } else {
-                SwimVertical(*rb, transform->Position().y, m_waterY,
-                             climb, dive, swimUpSpeed, swimDownSpeed, dt);
-            }
-        } else if (rb && m_heldGravity && !m_climbing) {
-            rb->gravityScale = m_savedGravity;
-            m_heldGravity = false;
-        }
-        bool dived = false;
-        {
-            const float hsNow = rb ? std::sqrt(rb->velocity.x * rb->velocity.x + rb->velocity.z * rb->velocity.z) : 0.0f;
-            DiveTune tune;
-            tune.enabled = diveOnProneWhileSprinting && !m_swimming;
-            tune.hop = diveHop;
-            tune.slideTime = diveSlideTime;
-            tune.proneSpeed = proneSpeed;
-            tune.crouchFrac = crouchHeight;
-            tune.proneFrac = proneHeight;
-            tune.resize = resizeBody;
-            tune.speedCap = runSpeed * 1.5f;
-            const DiveOut d = TickDive(gameObject, rb, m_dive, m_body, tune, grounded, m_wasRunning,
-                                       (int)m_wantStance, fwd, hsNow, dt);
-            if (d.pose.drive) {
-                m_stance = (Stance)d.pose.stance;
-                m_wantStance = m_padWant = (Stance)d.pose.stance;
-                m_stanceLevel = d.pose.level;
-            }
-            if (d.started) { dived = true; m_slideT = 0.0f; }
-        }
-        // Slope limit: on terrain steeper than slopeLimit, cancel the uphill
-        // velocity component and accelerate a downhill slide.
-        if (!m_swimming && rb && (grounded || rb->groundedOnTerrain) && slopeLimit > 0.0f && SlopeGroundNormal(rb).y < std::cos(slopeLimit * Mathf::Deg2Rad)) {
-            Vec3 n = SlopeGroundNormal(rb);
-            float hl = std::sqrt(n.x * n.x + n.z * n.z);
-            if (hl > 1e-4f) {
-                Vec3 dh{n.x / hl, 0.0f, n.z / hl};                       // downhill direction
-                float up = -(rb->velocity.x * dh.x + rb->velocity.z * dh.z);   // uphill speed
-                if (up > 0.0f) { rb->velocity.x += dh.x * up; rb->velocity.z += dh.z * up; }
-                rb->velocity.x += dh.x * 18.0f * dt;                     // slide
-                rb->velocity.z += dh.z * 18.0f * dt;
-            }
-        }
-        // Stairs, and the lip where a shore leaves the water. Open water has
-        // nothing for the probe to hit, so a swimmer in the deep does not step.
-        if (rb && moving && gameObject && gameObject->scene() && (grounded || m_swimming))
-            TryStepUp(*gameObject->scene(), gameObject, rb, dir, grounded || m_swimming, moving, stepOffset);
-        // Swimming into a bank or a pool edge: climb out onto it.
-        if (rb && moving && m_swimming && !OldPlayerPath() && m_climbOutCool <= 0.0f && gameObject->scene() &&
-            TryClimbOut(*gameObject->scene(), gameObject, rb, dir, m_waterY)) m_climbOutCool = 0.5f;
-        // Moving platforms: ride whatever we stand on (elevators, movers).
-        if (gameObject && gameObject->scene()) {
-            RideMovingPlatform(*gameObject->scene(), gameObject, m_platRide, grounded, dt);
-            if (!OldPlayerPath() && rb) {
-                // The ground went away under a sleeping body (a floor destroyed, switched off): wake it so it falls.
-                if (rb->sleeping && grounded && !m_platRide.supported && !rb->groundedOnTerrain) rb->WakeUp();
-                // Idle on a slope: hold the spot. A slope the controller allows must not creep while nobody asks for it.
-                const float gny = SlopeGroundNormal(rb).y;
-                const bool tilted = (m_sense.Fresh() || rb->groundedOnTerrain) && gny < 0.9995f &&
-                                    (slopeLimit <= 0.0f || gny >= std::cos(slopeLimit * Mathf::Deg2Rad));   // only a slope it may stand on
-                if (grounded && !moving && !m_swimming && m_slideT <= 0.0f && tilted && !m_platRide.platformMoves()) {
-                    const Vec3 p = transform->Position();
-                    if (!m_holdOn) { m_hold = p; m_holdOn = true; }
-                    else {
-                        const float dx = p.x - m_hold.x, dz = p.z - m_hold.z;
-                        if (dx * dx + dz * dz < 0.09f) {
-                            if (dx * dx + dz * dz > 2.5e-7f) transform->SetPosition({m_hold.x, p.y, m_hold.z});
-                            rb->velocity.x = 0.0f; rb->velocity.z = 0.0f;
-                        } else m_hold = p;
-                    }
-                } else m_holdOn = false;
-            }
-            yaw += m_platRide.appliedYaw;   // a turntable turns the rider with it
-        }
-
-        // Dodge overwrites the horizontal velocity just written. Slide physics above is unchanged.
-        if (m_dodgeEdge && grounded) {
-            const Vec3 wish = moving ? dir : fwd;
-            if (DodgeBurst(gameObject, dodge, wish))
-                HumanoidActions::RequestRoll(gameObject, DodgeDir(wish, fwd, right));
-        }
-        m_dodgeEdge = false;
-        DodgeTick(gameObject, dodge, dt);
-
-        // Vault / mantle / ledge. Flags default off. Probe along the wish
-        // direction; the body has not turned yet this frame.
-        if (gameObject && (canVault || canMantle || canLedgeGrab)) {
-            const Vec3 face = moving ? dir : fwd;
-            const bool airborne = !grounded;
-            if ((moving && (canVault || canMantle)) || (airborne && canLedgeGrab))
-                HumanoidActions::TryTraverse(gameObject, face, airborne, canVault, canMantle, canLedgeGrab);
-        }
-        if (gameObject) TickTraverse(gameObject, dt);
+        const bool dived = PlayerMoveSteps::AfterMove(*this, in, rb, grounded, terrainGround, moving, dir, fwd, right, dt);
 
         // ---- Turn the body (smoothly) ----
         // The character mesh faces -Z (engine camera/controller convention).
@@ -942,6 +815,7 @@ public:
     void OnCollisionStay3D(const Collision3D& c)  override { NoteGround(c); }
 
 private:
+    friend struct PlayerMoveSteps;   // reads and writes the state below (PlayerMoveSteps.hpp)
     PlatformRide m_platRide;   // moving-platform tracking
     GroundLatch  m_ground;     // apex of a jump is not ground
 
@@ -959,35 +833,12 @@ private:
     bool  m_embedChecked = false, m_embedAgain = false;
     int   m_embedTick = 0;
     float m_climbOutCool = 0.0f;
-    void HardLandEvent(float impact) {
-        m_dbg.lastLandSpeed = impact;
-        if (OldPlayerPath() || hardLandSpeed <= 0.0f || impact < hardLandSpeed) return;
-        ++m_dbg.hardLandings;
-        if (onHardLand) onHardLand(impact);
-        if (gameObject && gameObject->scene())
-            for (ActionList* al : gameObject->scene()->FindObjectsOfType<ActionList>()) al->ReceiveMessage("player_hard_land");
-    }
+    void HardLandEvent(float impact) { PlayerMoveSteps::HardLandEvent(*this, impact); }
     PlayerDebugState m_dbg;
 
     /// The normal the slope limit judges: the terrain's, else the one the ground contacts reported.
-    Vec3 SlopeGroundNormal(const Rigidbody3D* rb) const {
-        if (!OldPlayerPath() && rb->groundNormal.y > 0.9999f && m_sense.Fresh()) return m_sense.normal;
-        return rb->groundNormal;
-    }
-    void NoteGround(const Collision3D& c) {
-        // The contact normal says what the other thing is to this body: ground has a normal pointing down. (The
-        // old test compared the other object's pivot height with ours, which fails for a floor whose pivot is not
-        // below the player: such a floor refilled no jump.)
-        if (!OldPlayerPath()) {
-            if (m_sense.Note(c.normal, c.relativeVelocity)) m_groundContact = 0.10f;
-            else if (c.normal.y > -0.5f && c.normal.y < 0.5f && !IsPushableBody(c.gameObject)) m_wall.Note(c.normal);
-            return;
-        }
-        bool vertical = Mathf::Abs(c.normal.y) > 0.5f;
-        bool below = c.gameObject && c.gameObject->transform && transform &&
-                     c.gameObject->transform->Position().y < transform->Position().y;
-        if (vertical && below) m_groundContact = 0.10f;
-    }
+    Vec3 SlopeGroundNormal(const Rigidbody3D* rb) const { return PlayerMoveSteps::SlopeGroundNormal(*this, rb); }
+    void NoteGround(const Collision3D& c) { PlayerMoveSteps::NoteGround(*this, c); }
 
     StickLookRamp m_stickRamp;
     void ApplyStickLook(bool uiBlocked, bool pitchUp) {
@@ -1018,76 +869,16 @@ private:
         ClampPitchWindow(lo, hi);
         pitch = ClampLookPitch(Mathf::Clamp(aimed.pitch, lo, hi));
     }
-
-    bool IsRunHeld(const PlayerInput& in) {
-        if (sprintByScript) return true;   // a script's Set Sprinting holds it
-        if (!sprintKey) return false;
-        if (toggleRun || Accessibility::ToggleFor("Sprint")) {
-            if (in.Pressed(PlayerInput::Sprint)) m_runToggled = !m_runToggled;
-            return m_runToggled;
-        }
-        m_runToggled = false;
-        return in.Held(PlayerInput::Sprint);
-    }
+bool IsRunHeld(const PlayerInput& in) { return PlayerMoveSteps::IsRunHeld(*this, in); }
     // Resolve the stance from the keys / gamepad, then size the body for it.
     // Toggle mode remembers what you asked for, so a stand-up blocked by a low
     // ceiling happens on its own once you crawl out from under it.
-    void UpdateStance(const PlayerInput& in, float dt) {
-        const bool crouchToggles = toggleStance || Accessibility::ToggleFor("Crouch");
-        const bool proneToggles = toggleStance || Accessibility::ToggleFor("Prone");
-        if (crouchToggles || proneToggles) {
-            if (crouchToggles && crouchKey && in.Pressed(PlayerInput::Crouch))
-                m_wantStance = (m_wantStance == Stance::Crouch) ? Stance::Stand : Stance::Crouch;
-            if (proneToggles && allowProne && proneKey && in.Pressed(PlayerInput::Prone))
-                m_wantStance = (m_wantStance == Stance::Prone) ? Stance::Stand : Stance::Prone;
-            if (!crouchToggles && crouchKey && in.Held(PlayerInput::Crouch))
-                m_wantStance = Stance::Crouch;
-            if (!proneToggles && allowProne && proneKey && in.Held(PlayerInput::Prone))
-                m_wantStance = Stance::Prone;
-        } else {
-            // Held keys win; with none held you're in the stance the gamepad last set.
-            if (allowProne && proneKey && in.Held(PlayerInput::Prone))  { m_wantStance = Stance::Prone;  m_padWant = Stance::Stand; }
-            else if (crouchKey && in.Held(PlayerInput::Crouch))         { m_wantStance = Stance::Crouch; m_padWant = Stance::Stand; }
-            else                                                      m_wantStance = m_padWant;
-        }
-        // Gamepad: tap the stance button to crouch / stand up, hold it to drop prone.
-        if (stanceGamepadButton >= 0) {
-            if (in.Held(PlayerInput::StanceButton)) {
-                m_padHeld += dt;
-                if (allowProne && !m_padProned && m_padHeld >= proneHoldTime) { m_wantStance = m_padWant = Stance::Prone; m_padProned = true; }
-            } else if (m_padHeld > 0.0f) {
-                if (!m_padProned) m_wantStance = m_padWant = (m_stance == Stance::Stand) ? Stance::Crouch : Stance::Stand;
-                m_padHeld = 0.0f; m_padProned = false;
-            }
-        }
-        if (!allowProne && m_wantStance == Stance::Prone) m_wantStance = Stance::Stand;
-        // Rising needs headroom for the target height; then the body (and its
-        // collider) eases there over the stance change time.
-        m_stance = resizeBody && gameObject
-            ? (Stance)SettleStance(gameObject, m_body, (int)m_stance, (int)m_wantStance, crouchHeight, proneHeight)
-            : m_wantStance;
-        EaseStance(gameObject, m_body, m_stanceLevel, (int)m_stance, dt, StanceTimesOf(gameObject),
-                   resizeBody, crouchHeight, proneHeight);
-    }
+    void UpdateStance(const PlayerInput& in, float dt) { PlayerMoveSteps::UpdateStance(*this, in, dt); }
     // A restored crouch / prone (RestoreStance) sizes the body before physics runs.
-    void ApplyRestoredStance() {
-        m_stanceLevel = (float)m_stance;
-        if (!resizeBody || !gameObject || m_stance == Stance::Stand) return;
-        CaptureStance(gameObject, m_body);
-        ApplyStanceHeight(gameObject, m_body, StanceHeight(m_stance));
-    }
+    void ApplyRestoredStance() { PlayerMoveSteps::ApplyRestoredStance(*this); }
     /// Collider height for a stance (crouch / prone are fractions of the standing body).
-    float StanceHeight(Stance s) const {
-        float h = m_body.standH;
-        return s == Stance::Prone ? h * proneHeight : (s == Stance::Crouch ? h * crouchHeight : h);
-    }
-    void UpdateLean(const PlayerInput& in, float dt) {
-        float target = 0.0f;
-        if (leanLeftKey  && in.Held(PlayerInput::LeanLeft))  target -= 1.0f;
-        if (leanRightKey && in.Held(PlayerInput::LeanRight)) target += 1.0f;
-        float t = leanSpeed > 0.0f ? (1.0f - std::exp(-leanSpeed * dt)) : 1.0f;
-        m_lean += (target - m_lean) * t;
-    }
+    float StanceHeight(Stance s) const { return PlayerMoveSteps::StanceHeight(*this, s); }
+    void UpdateLean(const PlayerInput& in, float dt) { PlayerMoveSteps::UpdateLean(*this, in, dt); }
 
     Vec2 m_lastMouse{0, 0};
     int m_mouseSpace = 0;            // MouseSpaceGeneration last applied; a change is a cursor warp
@@ -1157,14 +948,7 @@ private:
     bool  m_dodgeEdge = false;
     Vec3  m_slideDir{0, 0, -1};
     int   m_steps = 0;
-
-    Character* FindCharacter() const {
-        if (gameObject) if (auto* ch = gameObject->GetComponent<Character>()) return ch;
-        if (transform)
-            for (Transform* c : transform->Children())
-                if (c && c->gameObject) if (auto* ch = c->gameObject->GetComponent<Character>()) return ch;
-        return nullptr;
-    }
+Character* FindCharacter() const { return PlayerMoveSteps::FindCharacter(*this); }
 };
 
 } // namespace okay

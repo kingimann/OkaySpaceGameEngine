@@ -1,16 +1,17 @@
 // The fence template for guided modeling. Written from general parametric modeling: posts at even spacing along a path,
 // rails and infill per bay, designs that fill a box. Every design is made by this file's own code.
 #include "okay/Modeling/Guided.hpp"
+#include "GuidedKit.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace okay::modeling::guided {
 namespace {
 
-constexpr float kPi = 3.14159265f;
+// The kit's helpers (GuidedKit.hpp); this file had its own copies until dedup round 2.
+using kit::kPi;
+using kit::Pf;
 const Vec3 kUp{0, 1, 0};
-
-float Pf(const Recipe& r, const char* id) { return (float)r.Param(id); }
 
 // One straight run of the fence between two posts.
 struct Bay {

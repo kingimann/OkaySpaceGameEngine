@@ -24,6 +24,7 @@
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
+#include "SceneViewLines.hpp"
 #include "imgui.h"
 #include <algorithm>
 #include <cctype>
@@ -281,25 +282,7 @@ void StatsUI(NavMeshSurface* ns) {
 }
 
 // ---- Scene-view projection helpers --------------------------------------------
-struct View {
-    const Mat4* vp; ImVec2 center, size;
-    ImVec2 Project(const Vec4& c) const {
-        return ImVec2(center.x + (c.x / c.w) * size.x * 0.5f, center.y - (c.y / c.w) * size.y * 0.5f);
-    }
-    Vec4 Clip(const Vec3& p) const { return (*vp) * Vec4{p, 1}; }
-    // A world segment clipped to the near plane (like the gizmo lines in main.cpp).
-    void Line(ImDrawList* dl, const Vec3& wa, const Vec3& wb, ImU32 col, float th) const {
-        Vec4 a = Clip(wa), b = Clip(wb);
-        const float da = a.z + a.w, db = b.z + b.w;
-        if (da <= 0.0f && db <= 0.0f) return;
-        auto lerp = [](const Vec4& p, const Vec4& q, float t) {
-            return Vec4{p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, p.z + (q.z - p.z) * t, p.w + (q.w - p.w) * t};
-        };
-        if (da <= 0.0f) a = lerp(a, b, (0.0f - da) / (db - da) + 1e-4f);
-        else if (db <= 0.0f) b = lerp(b, a, (0.0f - db) / (da - db) + 1e-4f);
-        if (a.w <= 1e-5f || b.w <= 1e-5f) return;
-        dl->AddLine(Project(a), Project(b), col, th);
-    }
+struct View : SceneViewLines {   // Clip, Project and the near-clipped Line come from SceneViewLines.hpp
     // A convex world polygon (up to 4 corners), near-clipped, as fill + outline.
     void Poly(ImDrawList* dl, const Vec3* w, int n, ImU32 fill, ImU32 edge, float th) const {
         Vec4 in[4]; for (int i = 0; i < n; ++i) in[i] = Clip(w[i]);
@@ -438,7 +421,7 @@ void DrawNavigationOverlay(EditorState& ed, ImDrawList* dl, const Mat4& vp, ImVe
                            ImVec2 canvasPos, bool clickable, ImGuiIO& io) {
     Scene& sc = ed.scene();
     if (s_sendMode && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) s_sendMode = false;
-    const View v{&vp, center, canvasSize};
+    const View v{{&vp, center, canvasSize}};
     const NavMesh* mesh = Navigation::Mesh(sc);
     if (s_showMesh && mesh) {
         Vec3 w[4];

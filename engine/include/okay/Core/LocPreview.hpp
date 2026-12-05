@@ -13,6 +13,7 @@
 //   Mirrored: the same text in reverse order, to try a layout for a right-to-left language.
 #include "okay/Core/Localization.hpp"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,9 @@ struct LocPseudoOptions {
     bool mirror = false;     ///< characters in reverse order; placeholders stay whole
 };
 
+/// The accented look-alike pseudo-localization puts in place of an ASCII letter ('a' -> U+00E5 'å', 'S' -> U+0160 'Š');
+/// any other code point comes back unchanged. Shared by LocPseudoText and the Localization service's pseudo language.
+std::uint32_t LocPseudoLetter(std::uint32_t c);
 /// The pseudo-localized form of a message. {0} / {name} placeholders and plural blocks keep
 /// their syntax (words inside a plural form are accented), so the result still formats.
 std::string LocPseudoText(const std::string& message, const LocPseudoOptions& options = {});

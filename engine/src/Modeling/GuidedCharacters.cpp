@@ -4,6 +4,7 @@
 // models or assets from other projects. The character stands on y = 0, faces +z and is centred on x = 0. Parts are closed
 // solids that never share a corner position, so the rebuild rules in Guided.hpp can tell them apart.
 #include "okay/Modeling/Guided.hpp"
+#include "GuidedKit.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -11,27 +12,14 @@ namespace okay::modeling::guided {
 void GenerateHumanOrganic(const Recipe& r, std::vector<GeneratedPart>& parts, const std::function<void(const Recipe&, std::vector<GeneratedPart>&)>& boxy);   // GuidedHuman.cpp
 namespace {
 
-constexpr float kPi = 3.14159265f;
-float Pf(const Recipe& r, const char* id) { return (float)r.Param(id); }
+// The kit's helpers (GuidedKit.hpp); this file had its own copies until dedup round 2.
+using kit::kPi;
+using kit::Pf;
+using kit::BoxAA;
+using kit::FrameAA;
+using kit::Ell;
+using kit::FillUser;
 
-PolyMesh BoxAA(Vec3 lo, Vec3 hi) {
-    Frame f;
-    f.origin = {(lo.x + hi.x) * 0.5f, lo.y, (lo.z + hi.z) * 0.5f};
-    f.t = {1, 0, 0}; f.u = {0, 1, 0}; f.n = {0, 0, 1};
-    f.sx = std::max(hi.x - lo.x, 1e-3f); f.sy = std::max(hi.y - lo.y, 1e-3f); f.sz = std::max(hi.z - lo.z, 1e-3f);
-    return shapes::Box(f);
-}
-Frame FrameAA(Vec3 lo, Vec3 hi) {
-    Frame f;
-    f.origin = {(lo.x + hi.x) * 0.5f, lo.y, (lo.z + hi.z) * 0.5f};
-    f.t = {1, 0, 0}; f.u = {0, 1, 0}; f.n = {0, 0, 1};
-    f.sx = std::max(hi.x - lo.x, 1e-3f); f.sy = std::max(hi.y - lo.y, 1e-3f); f.sz = std::max(hi.z - lo.z, 1e-3f);
-    return f;
-}
-// An ellipsoid with the given centre and radii.
-PolyMesh Ell(Vec3 c, float rx, float ry, float rz, int rings = 6, int sectors = 10) {
-    return shapes::Ball(FrameAA({c.x - rx, c.y - ry, c.z - rz}, {c.x + rx, c.y + ry, c.z + rz}), rings, sectors);
-}
 // A limb from a to b: a prism of radius r, or a box of width 2r.
 PolyMesh Limb(Vec3 a, Vec3 b, float r, bool round) {
     const Vec3 d = b - a;
@@ -58,14 +46,6 @@ PolyMesh Cone(Vec3 base, Vec3 tip, float r, int sides = 6) {
     f.origin = base;
     f.sx = f.sz = r * 2; f.sy = len;
     return shapes::Pyramid(f, sides);
-}
-PolyMesh FillUser(const Recipe& r, const std::string& design, const Frame& f, const std::function<PolyMesh()>& builtin) {
-    if (design.rfind("user:", 0) == 0) {
-        auto it = r.userParts.find(std::string(design, 5));
-        if (it != r.userParts.end()) return FitUserPart(it->second, f);
-        return shapes::Box(f);
-    }
-    return builtin();
 }
 struct Out {
     const Recipe& r;

@@ -2697,6 +2697,70 @@ static int findPool(const vector<PoolUse>& pools, const string& name) {
     for (int i = 0; i < (int)pools.size(); ++i) if (pools[i].name == name) return i;
     return -1;
 }
+// The start and the end of a build, the same on Windows and elsewhere (buildOnWindows and build each had a copy
+// until dedup round 2): plan the graph, write the generated files, load the state, give each step its pool, and stop
+// early when nothing is dirty; at the end save the state and print the summary.
+struct BuildStart {
+    Graph g;
+    long long tStart = 0, tPlanOnly = 0, tState = 0;
+    int total = 0;
+    vector<PoolUse> pools;
+    vector<int> poolIdx;
+};
+// True when the tree is clean (nothing to do: the summary is printed and the build returns 0).
+static bool startBuild(const Manifest& m, const vector<string>& want, const Opts& o, BuildStart& b) {
+    gRspUtf16 = m.tc.rspUtf16;
+    long long tStart = nowNs(); b.g = plan(m, want); Graph& g = b.g; applyMeasuredMemory(g); rejectOversized(g); if (!o.dry) writeGenerated(g);
+    long long tPlanOnly = nowNs() - tStart; tStart = nowNs(); loadState();
+    long long tState = nowNs() - tStart; long long tPlan = tPlanOnly + tState; tStart = nowNs() - tPlan;
+    b.tStart = tStart; b.tPlanOnly = tPlanOnly; b.tState = tState;
+    int total = b.total = (int)g.acts.size(), upToDate = 0;
+    vector<PoolUse>& pools = b.pools;
+    pools = {{"link", 1, 0}, {"console", 1, 0}};
+    for (auto& d : m.pools) { int i = findPool(pools, d.name); if (i < 0) pools.push_back({d.name, d.depth, 0}); else pools[i].depth = d.depth; }
+    vector<int>& poolIdx = b.poolIdx;
+    poolIdx.assign(total, -1);
+    for (auto& a : g.acts) {
+        if (a.pool == "none") continue;
+        string n = a.pool.empty() ? (a.kind == "LD" ? "link" : "") : a.pool;
+        if (n.empty()) continue;
+        int i = findPool(pools, n);
+        if (i < 0) throw Fail("action '" + a.desc + "' uses unknown pool '" + n + "'");
+        poolIdx[a.id] = i;
+    }
+    // A clean tree does not need worker threads: one pass of stat checks, then stop.
+    // A dry run still walks the pool so "would run" can spread from a step that would rebuild.
+    if (!o.dry) {
+        bool anyDirty = false; long long t0 = nowNs();
+        for (auto& a : g.acts) { string why; if (dirty(a, why)) { anyDirty = true; break; } }
+        gNsDirty += nowNs() - t0;
+        if (!anyDirty) {
+            upToDate = total;
+            writeTrace();
+            if (gHashed.load() > 0 && refreshStamps() > 0) saveState();
+            if (o.verbose) for (auto& a : g.acts) if (!a.output.empty()) printf("[up to date] %s\n", a.output.c_str());
+            printf("okay-build: ran 0 of %d steps (%d up to date)\n", total, upToDate);
+            if (o.profile) printf("okay-build: plan %lld ms, state %lld ms\n", tPlanOnly / 1000000, tState / 1000000);
+            if (o.profile) printf("okay-build: profile (summed over workers, ms): dirty-check %lld, run command 0, depfile+hash 0; wall %lld\n", gNsDirty / 1000000, (nowNs() - tStart) / 1000000);
+            if (o.verbose) printf("okay-build: hashed %d input file(s), trusted size+mtime for %d\n", gHashed.load(), gTrusted.load());
+            return true;
+        }
+    }
+    return false;
+}
+static int finishBuild(const Opts& o, const BuildStart& b, int ran, int finished, int upToDate, bool anyFail) {
+    const int total = b.total; const long long tStart = b.tStart, tPlanOnly = b.tPlanOnly, tState = b.tState;
+    if (!o.dry) { refreshStamps(); saveState(); saveMemory(); }
+    if (!o.dry) writeReport();
+    if (gCancel.load()) return 130;
+    if (anyFail) { printCache(); fprintf(stderr, "okay-build: build FAILED (%d step(s) ran, %d of %d finished)\n", ran, finished, total); return 1; }
+    printCache();
+    printf("okay-build: ran %d of %d steps (%d up to date)%s\n", ran, total, upToDate, o.dry ? " [dry run]" : "");
+    if (o.profile) printf("okay-build: plan %lld ms, state %lld ms\n", tPlanOnly / 1000000, tState / 1000000);
+    if (o.profile) printf("okay-build: profile (summed over workers, ms): dirty-check %lld, preprocess %lld, run command %lld, depfile+hash %lld; wall %lld\n", gNsDirty / 1000000, gNsPre / 1000000, gNsSpawn / 1000000, gNsPost / 1000000, (nowNs() - tStart) / 1000000);
+    if (o.verbose) printf("okay-build: hashed %d input file(s), trusted size+mtime for %d\n", gHashed.load(), gTrusted.load());
+    return 0;
+}
 static string effectivePool(const Action& a) {
     if (a.pool == "none") return "-";
     if (!a.pool.empty()) return a.pool;
@@ -2775,39 +2839,14 @@ static string commandLineFor(const Action& a, string& err) {
     return line;
 }
 static int buildOnWindows(const Manifest& m, const vector<string>& want, const Opts& o) {
-    gRspUtf16 = m.tc.rspUtf16;
-    long long tStart = nowNs(); Graph g = plan(m, want); applyMeasuredMemory(g); rejectOversized(g); if (!o.dry) writeGenerated(g);
-    long long tPlanOnly = nowNs() - tStart; tStart = nowNs(); loadState();
-    long long tState = nowNs() - tStart; long long tPlan = tPlanOnly + tState; tStart = nowNs() - tPlan;
-    int total = (int)g.acts.size(), ran = 0, upToDate = 0, finished = 0;
+    BuildStart b;
+    if (startBuild(m, want, o, b)) return 0;
+    Graph& g = b.g;
+    const int total = b.total;
+    vector<PoolUse>& pools = b.pools;
+    vector<int>& poolIdx = b.poolIdx;
+    int ran = 0, upToDate = 0, finished = 0;
     bool anyFail = false, stop = false;
-    vector<PoolUse> pools = {{"link", 1, 0}, {"console", 1, 0}};
-    for (auto& d : m.pools) { int i = findPool(pools, d.name); if (i < 0) pools.push_back({d.name, d.depth, 0}); else pools[i].depth = d.depth; }
-    vector<int> poolIdx(total, -1);
-    for (auto& a : g.acts) {
-        if (a.pool == "none") continue;
-        string n = a.pool.empty() ? (a.kind == "LD" ? "link" : "") : a.pool;
-        if (n.empty()) continue;
-        int i = findPool(pools, n);
-        if (i < 0) throw Fail("action '" + a.desc + "' uses unknown pool '" + n + "'");
-        poolIdx[a.id] = i;
-    }
-    if (!o.dry) {
-        bool anyDirty = false; long long t0 = nowNs();
-        for (auto& a : g.acts) { string why; if (dirty(a, why)) { anyDirty = true; break; } }
-        gNsDirty += nowNs() - t0;
-        if (!anyDirty) {
-            upToDate = total;
-            writeTrace();
-            if (gHashed.load() > 0 && refreshStamps() > 0) saveState();
-            if (o.verbose) for (auto& a : g.acts) if (!a.output.empty()) printf("[up to date] %s\n", a.output.c_str());
-            printf("okay-build: ran 0 of %d steps (%d up to date)\n", total, upToDate);
-            if (o.profile) printf("okay-build: plan %lld ms, state %lld ms\n", tPlanOnly / 1000000, tState / 1000000);
-            if (o.profile) printf("okay-build: profile (summed over workers, ms): dirty-check %lld, run command 0, depfile+hash 0; wall %lld\n", gNsDirty / 1000000, (nowNs() - tStart) / 1000000);
-            if (o.verbose) printf("okay-build: hashed %d input file(s), trusted size+mtime for %d\n", gHashed.load(), gTrusted.load());
-            return 0;
-        }
-    }
     vector<int> pending(total); vector<char> wouldRun(total, 0); vector<int> ready;
     for (auto& a : g.acts) { pending[a.id] = (int)a.deps.size(); if (a.deps.empty()) ready.push_back(a.id); }
     SYSTEM_INFO info; GetSystemInfo(&info);
@@ -2911,57 +2950,21 @@ static int buildOnWindows(const Manifest& m, const vector<string>& want, const O
         noteStep(a.kind, a.desc, nowNs() - (L.began ? L.began : L.started), L.cacheTag.empty() ? "-" : L.cacheTag);
         done(L.id, ok, out, true);
     }
-    if (!o.dry) { refreshStamps(); saveState(); saveMemory(); }
-    if (!o.dry) writeReport();
-    if (gCancel.load()) return 130;
-    if (anyFail) { printCache(); fprintf(stderr, "okay-build: build FAILED (%d step(s) ran, %d of %d finished)\n", ran, finished, total); return 1; }
-    printCache();
-    printf("okay-build: ran %d of %d steps (%d up to date)%s\n", ran, total, upToDate, o.dry ? " [dry run]" : "");
-    if (o.profile) printf("okay-build: plan %lld ms, state %lld ms\n", tPlanOnly / 1000000, tState / 1000000);
-    if (o.profile) printf("okay-build: profile (summed over workers, ms): dirty-check %lld, preprocess %lld, run command %lld, depfile+hash %lld; wall %lld\n", gNsDirty / 1000000, gNsPre / 1000000, gNsSpawn / 1000000, gNsPost / 1000000, (nowNs() - tStart) / 1000000);
-    if (o.verbose) printf("okay-build: hashed %d input file(s), trusted size+mtime for %d\n", gHashed.load(), gTrusted.load());
-    return 0;
+    return finishBuild(o, b, ran, finished, upToDate, anyFail);
 }
 #endif
 static int build(const Manifest& m, const vector<string>& want, const Opts& o) {
 #ifdef _WIN32
     return buildOnWindows(m, want, o);
 #else
-    gRspUtf16 = m.tc.rspUtf16;
-    long long tStart = nowNs(); Graph g = plan(m, want); applyMeasuredMemory(g); rejectOversized(g); if (!o.dry) writeGenerated(g);
-    long long tPlanOnly = nowNs() - tStart; tStart = nowNs(); loadState();
-    long long tState = nowNs() - tStart; long long tPlan = tPlanOnly + tState; tStart = nowNs() - tPlan;
-    int total = (int)g.acts.size(), ran = 0, upToDate = 0, running = 0, finished = 0;
+    BuildStart b;
+    if (startBuild(m, want, o, b)) return 0;
+    Graph& g = b.g;
+    const int total = b.total;
+    vector<PoolUse>& pools = b.pools;
+    vector<int>& poolIdx = b.poolIdx;
+    int ran = 0, upToDate = 0, running = 0, finished = 0;
     bool anyFail = false, stop = false;
-    vector<PoolUse> pools = {{"link", 1, 0}, {"console", 1, 0}};
-    for (auto& d : m.pools) { int i = findPool(pools, d.name); if (i < 0) pools.push_back({d.name, d.depth, 0}); else pools[i].depth = d.depth; }
-    vector<int> poolIdx(total, -1);
-    for (auto& a : g.acts) {
-        if (a.pool == "none") continue;
-        string n = a.pool.empty() ? (a.kind == "LD" ? "link" : "") : a.pool;
-        if (n.empty()) continue;
-        int i = findPool(pools, n);
-        if (i < 0) throw Fail("action '" + a.desc + "' uses unknown pool '" + n + "'");
-        poolIdx[a.id] = i;
-    }
-    // A clean tree does not need worker threads: one pass of stat checks, then stop.
-    // A dry run still walks the pool so "would run" can spread from a step that would rebuild.
-    if (!o.dry) {
-        bool anyDirty = false; long long t0 = nowNs();
-        for (auto& a : g.acts) { string why; if (dirty(a, why)) { anyDirty = true; break; } }
-        gNsDirty += nowNs() - t0;
-        if (!anyDirty) {
-            upToDate = total;
-            writeTrace();
-            if (gHashed.load() > 0 && refreshStamps() > 0) saveState();
-            if (o.verbose) for (auto& a : g.acts) if (!a.output.empty()) printf("[up to date] %s\n", a.output.c_str());
-            printf("okay-build: ran 0 of %d steps (%d up to date)\n", total, upToDate);
-            if (o.profile) printf("okay-build: plan %lld ms, state %lld ms\n", tPlanOnly / 1000000, tState / 1000000);
-            if (o.profile) printf("okay-build: profile (summed over workers, ms): dirty-check %lld, run command 0, depfile+hash 0; wall %lld\n", gNsDirty / 1000000, (nowNs() - tStart) / 1000000);
-            if (o.verbose) printf("okay-build: hashed %d input file(s), trusted size+mtime for %d\n", gHashed.load(), gTrusted.load());
-            return 0;
-        }
-    }
     vector<int> pending(total); vector<char> wouldRun(total, 0); vector<int> ready;
     for (auto& a : g.acts) { pending[a.id] = (int)a.deps.size(); if (a.deps.empty()) ready.push_back(a.id); }
     std::mutex mu; std::condition_variable cv; string firstErr;
@@ -3052,16 +3055,7 @@ static int build(const Manifest& m, const vector<string>& want, const Opts& o) {
     };
     vector<std::thread> th; for (int i = 0; i < jobs; ++i) th.emplace_back(worker);
     for (auto& t : th) t.join();
-    if (!o.dry) { refreshStamps(); saveState(); saveMemory(); }
-    if (!o.dry) writeReport();
-    if (gCancel.load()) return 130;
-    if (anyFail) { printCache(); fprintf(stderr, "okay-build: build FAILED (%d step(s) ran, %d of %d finished)\n", ran, finished, total); return 1; }
-    printCache();
-    printf("okay-build: ran %d of %d steps (%d up to date)%s\n", ran, total, upToDate, o.dry ? " [dry run]" : "");
-    if (o.profile) printf("okay-build: plan %lld ms, state %lld ms\n", tPlanOnly / 1000000, tState / 1000000);
-    if (o.profile) printf("okay-build: profile (summed over workers, ms): dirty-check %lld, preprocess %lld, run command %lld, depfile+hash %lld; wall %lld\n", gNsDirty / 1000000, gNsPre / 1000000, gNsSpawn / 1000000, gNsPost / 1000000, (nowNs() - tStart) / 1000000);
-    if (o.verbose) printf("okay-build: hashed %d input file(s), trusted size+mtime for %d\n", gHashed.load(), gTrusted.load());
-    return 0;
+    return finishBuild(o, b, ran, finished, upToDate, anyFail);
 #endif
 }
 

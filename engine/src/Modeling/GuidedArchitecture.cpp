@@ -3,6 +3,7 @@
 // assets from other projects. Every generated part is a closed solid; parts never share a corner position (small
 // deliberate overlaps keep them apart), so the regeneration rules in Guided.hpp can tell them apart.
 #include "okay/Modeling/Guided.hpp"
+#include "GuidedKit.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,18 +12,13 @@
 namespace okay::modeling::guided {
 namespace {
 
-constexpr float kPi = 3.14159265f;
+// The kit's helpers (GuidedKit.hpp); this file had its own copies until dedup round 2.
+using kit::kPi;
+using kit::Pf;
+using kit::BoxAA;
 const Vec3 kUp{0, 1, 0};
-float Pf(const Recipe& r, const char* id) { return (float)r.Param(id); }
 
 // ---- Small geometry helpers ------------------------------------------------------------------------------
-PolyMesh BoxAA(Vec3 lo, Vec3 hi) {
-    Frame f;
-    f.origin = {(lo.x + hi.x) * 0.5f, lo.y, (lo.z + hi.z) * 0.5f};
-    f.t = {1, 0, 0}; f.u = {0, 1, 0}; f.n = {0, 0, 1};
-    f.sx = std::max(hi.x - lo.x, 1e-3f); f.sy = std::max(hi.y - lo.y, 1e-3f); f.sz = std::max(hi.z - lo.z, 1e-3f);
-    return shapes::Box(f);
-}
 
 // A box from point a to point b with a w x h cross-section (w sideways, h up).
 PolyMesh Beam(Vec3 a, Vec3 b, float w, float h) {

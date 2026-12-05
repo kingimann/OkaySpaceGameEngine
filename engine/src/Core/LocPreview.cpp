@@ -8,11 +8,8 @@
 
 namespace okay {
 
-namespace {
-
-const std::size_t npos = std::string::npos;
-
-std::uint32_t Accented(std::uint32_t c) {
+// The accented look-alike of an ASCII letter (LocPreview.hpp); the Localization service's pseudo language uses it too.
+std::uint32_t LocPseudoLetter(std::uint32_t c) {
     switch (c) {
         case 'a': return 0xE5;  case 'c': return 0xE7;  case 'd': return 0x10F; case 'e': return 0xE9;
         case 'g': return 0x11F; case 'h': return 0x125; case 'i': return 0xED;  case 'j': return 0x135;
@@ -28,12 +25,15 @@ std::uint32_t Accented(std::uint32_t c) {
     }
 }
 
+namespace {
+
+const std::size_t npos = std::string::npos;
 // Accented letters of one text run; counts the code points that were letters or anything else.
 std::string AccentRun(const std::string& text, bool accents, std::size_t& count) {
     std::string out;
     for (std::size_t i = 0; i < text.size();) {
         const std::uint32_t cp = utf8::Next(text, i);
-        utf8::Append(out, accents ? Accented(cp) : cp);
+        utf8::Append(out, accents ? LocPseudoLetter(cp) : cp);
         ++count;
     }
     return out;

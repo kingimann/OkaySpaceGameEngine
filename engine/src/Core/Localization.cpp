@@ -162,23 +162,6 @@ const LocArg* FindArg(const std::vector<LocArg>& args, const std::string& name) 
     return nullptr;
 }
 
-// ---- Pseudo-localization: accented look-alikes of the ASCII letters ----------------
-std::uint32_t Accented(std::uint32_t c) {
-    switch (c) {
-        case 'a': return 0xE5;  case 'c': return 0xE7;  case 'd': return 0x10F; case 'e': return 0xE9;
-        case 'g': return 0x11F; case 'h': return 0x125; case 'i': return 0xED;  case 'j': return 0x135;
-        case 'k': return 0x137; case 'l': return 0x13E; case 'n': return 0xF1;  case 'o': return 0xF6;
-        case 'r': return 0x155; case 's': return 0x161; case 't': return 0x163; case 'u': return 0xFC;
-        case 'w': return 0x175; case 'y': return 0xFD;  case 'z': return 0x17E;
-        case 'A': return 0xC5;  case 'C': return 0xC7;  case 'D': return 0x10E; case 'E': return 0xC9;
-        case 'G': return 0x11E; case 'H': return 0x124; case 'I': return 0xCD;  case 'J': return 0x134;
-        case 'K': return 0x136; case 'L': return 0x13D; case 'N': return 0xD1;  case 'O': return 0xD6;
-        case 'R': return 0x154; case 'S': return 0x160; case 'T': return 0x162; case 'U': return 0xDC;
-        case 'W': return 0x174; case 'Y': return 0xDD;  case 'Z': return 0x17D;
-        default:  return c;
-    }
-}
-
 // ---- The service's state -----------------------------------------------------------
 struct State {
     StringTable table;
@@ -1233,7 +1216,7 @@ std::string Localization::Pseudo(const std::string& text) {
         const std::uint32_t cp = utf8::Next(text, i);
         if (cp == '{') ++depth;
         else if (cp == '}' && depth > 0) --depth;
-        utf8::Append(out, depth == 0 ? Accented(cp) : cp);
+        utf8::Append(out, depth == 0 ? LocPseudoLetter(cp) : cp);
     }
     out += std::string((len * 3 + 9) / 10, '~');   // about 30% longer
     out += "]";

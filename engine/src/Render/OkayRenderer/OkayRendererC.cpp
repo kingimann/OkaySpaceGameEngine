@@ -1,6 +1,7 @@
 // OkayRenderer's C interface (okay/Render/OkayRenderer/OkayRendererC.h): a thin wrapper over okr::OkayRenderer and
 // okr::Device. On the software renderer (no device) every device call does nothing and returns none.
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 
 #include <cstring>
@@ -66,6 +67,7 @@ int okr_get_caps(const okr_renderer* r, okr_caps* out) {
 }
 
 const char* okr_last_error(const okr_renderer* r) {
+    if (r && !r->error.empty()) return r->error.c_str();   // the last program's source error
     const Device* d = Dev(r);
     return d ? d->LastError().c_str() : "";
 }
@@ -98,18 +100,17 @@ okr_texture okr_target_color(okr_renderer* r, okr_target t) {
 }
 okr_program okr_create_program(okr_renderer* r, const okr_program_desc* desc) {
     Device* d = Dev(r);
-    if (!d || !desc) return okr_program{0xffff};
-    ProgramDesc pd;
-    pd.name = desc->name ? desc->name : "okr_c_program";
-    for (uint32_t i = 0; i < desc->source_count; ++i) {
-        const okr_source& s = desc->sources[i];
-        pd.sources.push_back({(ShaderLanguage)s.language, s.vertex ? s.vertex : "", s.fragment ? s.fragment : ""});
-    }
-    for (uint32_t i = 0; i < desc->uniform_count; ++i) {
-        const okr_uniform_decl& u = desc->uniforms[i];
-        pd.uniforms.push_back({u.name ? u.name : "", (UniformType)u.type, u.count ? u.count : (std::uint16_t)1});
-    }
-    for (uint32_t i = 0; i < desc->attrib_count; ++i) pd.attribs.push_back((Attrib)desc->attribs[i]);
+    if (!d || !desc || !desc->okayshader) return okr_program{0xffff};
+    ShaderTarget t;
+    if (!ShaderTargetFor(d->GetCaps().backend, t)) return okr_program{0xffff};
+    okay::oshader::ProgramOptions o;
+    if (desc->surface) o.surface = desc->surface;
+    const std::string name = desc->name ? desc->name : "okr_c_program";
+    const ProgramBinaries b = BuildProgram(desc->okayshader, o, t, name);
+    r->error = b.ok ? std::string() : b.error;
+    if (!b.ok) return okr_program{0xffff};
+    ProgramDesc pd = ToProgramDesc(b);
+    pd.name = name;
     return okr_program{d->CreateProgram(pd).id};
 }
 okr_uniform okr_find_uniform(okr_renderer* r, okr_program p, const char* name) {

@@ -1,0 +1,3 @@
+panic: okay_t_bump: `n` is a null pointer
+  at okay_t_bump (panic/export_list_null.okay:5:5)
+  at main (panic/export_list_null.okay:11:5)

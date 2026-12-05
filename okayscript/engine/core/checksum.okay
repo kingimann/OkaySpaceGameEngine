@@ -30,11 +30,12 @@ function MakeCrcTable() -> unsigned int[256] {
 
 unsigned int[256] crcTable = MakeCrcTable()
 
-// CRC-32 of `n` bytes at `p`. `crc` is a result from before, to go on over more bytes (0 to start).
-public unsafe function Crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc = 0) -> unsigned int {
+// CRC-32 of `bytes`. `crc` is a result from before, to go on over more bytes (0 to start). Safe code: a slice from a
+// caller, walked with foreach (no index to check); the C interface below makes the slice from C's pointer and count.
+public function Crc32(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int {
     unsigned int c = crc ^ 0xFFFFFFFF
-    for i in 0..n {
-        c = crcTable[((c ^ (p[i] as unsigned int)) & 255) as unsigned long] ^ (c >> 8)
+    foreach (b in bytes) {
+        c = crcTable[((c ^ (b as unsigned int)) & 255) as unsigned long] ^ (c >> 8)
     }
     return c ^ 0xFFFFFFFF
 }
@@ -42,27 +43,29 @@ public unsafe function Crc32(ptr<unsigned char> p, unsigned long n, unsigned int
 // The same over the bytes of a str.
 public function Crc32Str(string_view s, unsigned int crc = 0) -> unsigned int {
     unsafe {
-        return Crc32(s.Data(), s.length, crc)
+        return Crc32(s.Data()[0..s.length], crc)  // only read
     }
 }
 
-// Adler-32 of `n` bytes at `p`. `adler` is a result from before (1 to start: the first sum begins at 1, the second at
-// 0). The sums are reduced every 5552 bytes: the most bytes of 255 that the second sum takes before it could pass
-// 2^32 (RFC 1950 leaves the reduction schedule to the writer; any schedule gives the same result).
-public unsafe function Adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler = 1) -> unsigned int {
+// Adler-32 of `bytes`. `adler` is a result from before (1 to start: the first sum begins at 1, the second at 0). The
+// sums are reduced every 5552 bytes: the most bytes of 255 that the second sum takes before it could pass 2^32 (RFC 1950
+// leaves the reduction schedule to the writer; any schedule gives the same result). Each run of up to 5552 bytes is a
+// slice of the slice (one range check), walked with foreach.
+public function Adler32(unsigned char[] bytes, unsigned int adler = 1) -> unsigned int {
     unsigned int a = adler & 0xFFFF
     unsigned int b = adler >> 16
     unsigned long i = 0
+    unsigned long n = bytes.length
     while (i < n) {
         unsigned long stop = n
         if (n - i > 5552) {
             stop = i + 5552
         }
-        while (i < stop) {
-            a += p[i] as unsigned int
+        foreach (x in bytes[i..stop]) {
+            a += x as unsigned int
             b += a
-            i++
         }
+        i = stop
         a = a % 65521
         b = b % 65521
     }
@@ -71,18 +74,13 @@ public unsafe function Adler32(ptr<unsigned char> p, unsigned long n, unsigned i
 
 public function Adler32Str(string_view s, unsigned int adler = 1) -> unsigned int {
     unsafe {
-        return Adler32(s.Data(), s.length, adler)
+        return Adler32(s.Data()[0..s.length], adler)  // only read
     }
 }
 
-// ---- the C interface (section 21): what a C or C++ program links against
-export "C" function okay_crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc) -> unsigned int {
-    unsafe {
-        return Crc32(p, n, crc)
-    }
-}
-export "C" function okay_adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler) -> unsigned int {
-    unsafe {
-        return Adler32(p, n, adler)
-    }
+// ---- the C interface (section 21): what a C or C++ program links against (round E8: an `export "C"` list; each
+// slice is a pointer and a count in C: okay_crc32(const uint8_t* p, uint64_t n, uint32_t crc))
+export "C" "okay_" {
+    crc32 = Crc32
+    adler32 = Adler32
 }

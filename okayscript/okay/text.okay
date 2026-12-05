@@ -181,11 +181,7 @@ import okay.hash
     // even digit) from v's exact binary value, as C's printf("%.*f") rounds: 2.675 is 2.67499999.. so `.2` gives 2.67.
     // nan, inf and -inf as those words; the sign of -0.0 is kept ("-0.00").
     public function AppendFixed(ref this, double v, unsigned long decimals) {
-        unsigned long bits = 0
-        unsafe {
-            var x = v
-            bits = (&x as ptr<unsigned long>)[0]
-        }
+        unsigned long bits = math.Bits(v)
         unsigned long ex = (bits >> 52) & 2047
         unsigned long fr = bits & 4503599627370495
         bool negative = (bits >> 63) != 0
@@ -305,11 +301,7 @@ import okay.hash
     public function AppendDoubleMarked(ref this, double v, long decimals, unsigned long width, unsigned int marks) {
         unsigned long from = count
         bool finite = v - v == 0.0
-        unsigned long bits = 0
-        unsafe {
-            var x = v
-            bits = (&x as ptr<unsigned long>)[0]
-        }
+        unsigned long bits = math.Bits(v)
         if ((marks & 1) != 0 && (bits >> 63) == 0 && v == v) {
             PushByte(43)
         }
@@ -594,11 +586,7 @@ public function ParseF64Status(string_view s, ref double out) -> int {
     if (negative) {
         bits = bits | 9223372036854775808
     }
-    double v = 0.0
-    unsafe {
-        (&v as ptr<unsigned long>)[0] = bits
-    }
-    out = v
+    out = math.FromBits(bits)
     return status
 }
 

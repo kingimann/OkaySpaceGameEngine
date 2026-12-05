@@ -206,6 +206,7 @@ struct Symbol {
     int lo = 0, hi = 0; // LoopVar: the values it takes (lo .. hi - 1)
     float value = 0.0f; // Define
     bool predefined = false;   // Uniform: one of bgfx's own
+    bool fromSurface = false;  // declared by a surface spliced into a program
 };
 
 // Fixed inputs and outputs, in CPU slot order.
@@ -574,18 +575,26 @@ private:
 
     // ---- names ----
     int AddSym(const std::string& n, SymKind k, Type t, int index) {
-        Symbol s; s.name = n; s.kind = k; s.type = t; s.index = index; s.depth = m_scope;
+        Symbol s; s.name = n; s.kind = k; s.type = t; s.index = index; s.depth = m_scope; s.fromSurface = m_inSurface;
         syms.push_back(s);
         return (int)syms.size() - 1;
     }
     int Lookup(const std::string& n) const {
         for (int i = (int)syms.size() - 1; i >= 0; --i)
             if (syms[i].name == n && syms[i].depth >= 0) {
-                // A spliced surface sees what a surface sees: its locals, the program's locals (its inputs and outputs),
-                // properties, textures and defines; never the program's attributes, varyings, uniforms or stage values.
-                const SymKind k = syms[i].kind;
-                if (m_inSurface && k != SymKind::Local && k != SymKind::LoopVar && k != SymKind::Property && k != SymKind::Texture &&
-                    k != SymKind::Define) return -1;
+                // A spliced surface sees what a surface sees: its own names, the program's locals named like the surface
+                // inputs and outputs, and the defines; never the program's other locals, properties, textures, attributes,
+                // varyings, uniforms or stage values. The program in turn may reuse a surface property's or texture's name
+                // for a local of its own (CheckNewName): each side keeps its names, so any surface fits any program.
+                const Symbol& sy = syms[i];
+                if (m_inSurface && !sy.fromSurface) {
+                    if (sy.kind == SymKind::Define) return i;
+                    if (sy.kind != SymKind::Local) return -1;
+                    bool io = false;
+                    for (const Fixed& f : kInputs) if (sy.name == f.name) io = true;
+                    for (const Fixed& f : kOutputs) if (sy.name == f.name) io = true;
+                    if (!io) return -1;
+                }
                 return i;
             }
         return -1;
@@ -600,10 +609,11 @@ private:
         for (const char* x : k) if (w == x) return true;
         return IsTypeWord(w);
     }
-    void CheckNewName(const Token& n) {
+    void CheckNewName(const Token& n, bool local = false) {
         if (IsKeyword(n.text)) Error(n, "'" + n.text + "' is a keyword and cannot be a name");
         if (FindBuiltin(n.text)) Error(n, "'" + n.text + "' is a built-in function and cannot be a name");
         const int s = Lookup(n.text);
+        if (s >= 0 && local && m_program && !m_inSurface && syms[s].fromSurface) return;   // a program local shadows a surface name
         if (s >= 0) {
             const SymKind k = syms[s].kind;
             if (k == SymKind::Input || k == SymKind::Output) Error(n, "'" + n.text + "' is a surface input or output and cannot be declared");
@@ -735,7 +745,7 @@ private:
         if (ty == Type::Mat4 && !m_program) Error(tw, "mat4 is only in programs");
         if (ty == Type::Mat4 && !IsP2(1, "=")) Error(tw, "a mat4 variable needs a value (mat4 m = u_view;)");
         const Token& n = Expect(Tk::Ident, "a variable name");
-        CheckNewName(n);
+        CheckNewName(n, true);
         int init = -1;
         if (IsP("=")) {
             Next();
@@ -886,7 +896,7 @@ private:
     int ParseFor() {
         const Token& t = Next();
         const Token& n = Expect(Tk::Ident, "a loop variable name");
-        CheckNewName(n);
+        CheckNewName(n, true);
         if (!IsWord("in")) Error(Peek(), "expected 'in' after the loop variable, found " + Describe(Peek()));
         Next();
         const Token& a = Expect(Tk::Number, "the first loop number");
@@ -1295,7 +1305,7 @@ public:
             o += "void main() {\n";
         } else if (H) {
             if (L.blockSize > 0) {
-                o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the compiler writes HLSL for any program (generated text)
+                o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the HLSL emitter writes this text (not a pasted shader)
                 for (const ProgramUniform& u : L.uniforms)
                     if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
                 o += "};\n";

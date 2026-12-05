@@ -94,40 +94,32 @@ public function SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, float 
 public function MinV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Min(a.x, b.x), Min(a.y, b.y), Min(a.z, b.z)) }
 public function MaxV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Max(a.x, b.x), Max(a.y, b.y), Max(a.z, b.z)) }
 
-// ---- the C interface (section 21): okay::Vec3 is three floats, laid out as this Vec3
-export "C" function okay_vec3_add(Vec3 a, Vec3 b) -> Vec3 { return a + b }
-export "C" function okay_vec3_sub(Vec3 a, Vec3 b) -> Vec3 { return a - b }
-export "C" function okay_vec3_mul(Vec3 a, float s) -> Vec3 { return a * s }
-export "C" function okay_vec3_div(Vec3 a, float s) -> Vec3 { return a / s }
-export "C" function okay_vec3_neg(Vec3 a) -> Vec3 { return -a }
-export "C" function okay_vec3_equals(Vec3 a, Vec3 b) -> bool { return a == b }
-export "C" function okay_vec3_dot(Vec3 a, Vec3 b) -> float { return Dot(a, b) }
-export "C" function okay_vec3_cross(Vec3 a, Vec3 b) -> Vec3 { return Cross(a, b) }
-export "C" function okay_vec3_magnitude(Vec3 a) -> float { return a.Magnitude() }
-export "C" function okay_vec3_normalized(Vec3 a) -> Vec3 { return a.Normalized() }
-export "C" function okay_vec3_distance(Vec3 a, Vec3 b) -> float { return Distance(a, b) }
-export "C" function okay_vec3_lerp(Vec3 a, Vec3 b, float t) -> Vec3 { return Lerp(a, b, t) }
-export "C" function okay_vec3_lerp_unclamped(Vec3 a, Vec3 b, float t) -> Vec3 { return LerpUnclamped(a, b, t) }
-export "C" function okay_vec3_move_towards(Vec3 a, Vec3 b, float d) -> Vec3 { return MoveTowards(a, b, d) }
-export "C" function okay_vec3_reflect(Vec3 v, Vec3 n) -> Vec3 { return Reflect(v, n) }
-export "C" function okay_vec3_project(Vec3 a, Vec3 b) -> Vec3 { return Project(a, b) }
-export "C" function okay_vec3_project_on_plane(Vec3 a, Vec3 n) -> Vec3 { return ProjectOnPlane(a, n) }
-export "C" function okay_vec3_clamp_magnitude(Vec3 v, float m) -> Vec3 { return ClampMagnitude(v, m) }
-export "C" function okay_vec3_scale(Vec3 a, Vec3 b) -> Vec3 { return a.Scale(b) }
-export "C" function okay_vec3_min(Vec3 a, Vec3 b) -> Vec3 { return MinV(a, b) }
-export "C" function okay_vec3_max(Vec3 a, Vec3 b) -> Vec3 { return MaxV(a, b) }
-export "C" function okay_vec3_abs(Vec3 a) -> Vec3 { return a.Abs() }
-export "C" function okay_vec3_smooth_damp(Vec3 current, Vec3 target, ptr<Vec3> velocity, float smoothTime, float deltaTime,
-                                      float maxSpeed) -> Vec3 {
-    Vec3 v = Zero()
-    unsafe {
-        v = *velocity
-    }
-    Vec3 r = SmoothDamp(current, target, ref v, smoothTime, deltaTime, maxSpeed)
-    unsafe {
-        *velocity = v
-    }
-    return r
+// ---- the C interface (section 21; round E8: an `export "C"` list): okay::Vec3 is three floats, laid out as this
+// Vec3; SmoothDamp's `ref` velocity is a pointer (Vec3*) in C.
+export "C" "okay_vec3_" {
+    add = Vec3.Plus
+    sub = Vec3.Minus
+    mul = Vec3.Times
+    div = Vec3.Divide
+    neg = Vec3.Negate
+    equals = Vec3.Equals
+    dot = Dot
+    cross = Cross
+    magnitude = Vec3.Magnitude
+    normalized = Vec3.Normalized
+    distance = Distance
+    lerp = Lerp
+    lerp_unclamped = LerpUnclamped
+    move_towards = MoveTowards
+    reflect = Reflect
+    project = Project
+    project_on_plane = ProjectOnPlane
+    clamp_magnitude = ClampMagnitude
+    scale = Vec3.Scale
+    min = MinV
+    max = MaxV
+    abs = Vec3.Abs
+    smooth_damp = SmoothDamp
 }
 // A loop on the OkayScript side, for the timing: n steps of a small simulation, the same as the C++ loop.
 export "C" function okay_vec3_bench(int n) -> float {

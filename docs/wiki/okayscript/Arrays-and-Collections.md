@@ -110,7 +110,8 @@ function can take arrays of every length.
   where they are). A class object cannot hold a slice (OS2161).
 - An array literal can be given where a slice is wanted (`Sum([1, 2, 3])`); its items live as long as the function.
 - `list.Items()` is a List's items as a slice. In `unsafe` code, `p[a..b]` makes a slice from a pointer (nothing is
-  checked).
+  checked). `s.Data()` is a slice's first item as a pointer (round E8, as on a `string_view`): taking it is safe, using
+  it needs `unsafe`; it is for a hot loop after the slice's length has been checked once.
 
 ```okayscript run
 function Fill(int[] s, int v) {

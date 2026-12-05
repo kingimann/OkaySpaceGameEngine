@@ -267,8 +267,8 @@ int main() {
         if (prog) {
             gl.UseProgram(prog);
             const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-            gl.UniformMatrix4fv(gl.GetUniformLocation(prog, "u_model"), 1, 0, id);
-            gl.UniformMatrix4fv(gl.GetUniformLocation(prog, "u_viewProj"), 1, 0, id);
+            gl.UniformMatrix4fv(gl.GetUniformLocation(prog, "u_object"), 1, 0, id);
+            gl.UniformMatrix4fv(gl.GetUniformLocation(prog, "u_viewProjection"), 1, 0, id);
             Set4(prog, "okp_baseColor", 0.5f, 0.25f, 1.0f, 0.0f);
             Set4(prog, "okp_tiling", 1, 1, 0, 0);
             Set4(prog, "okp_opacity", 1, 0, 0, 0);

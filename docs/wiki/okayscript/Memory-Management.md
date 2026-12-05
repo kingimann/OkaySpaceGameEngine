@@ -24,6 +24,8 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 - [The heap: okay.mem](#the-heap-okaymem)
 - [Box](#box)
 - [unsafe and raw pointers](#unsafe-and-raw-pointers)
+- [Safe forms instead of pointers](#safe-forms-instead-of-pointers)
+- [defer: code that runs when a block is left](#defer-code-that-runs-when-a-block-is-left)
 - [Classes: shared objects with reference counts](#classes-shared-objects-with-reference-counts)
 - [Weak fields](#weak-fields)
 - [The leak report](#the-leak-report)
@@ -45,6 +47,8 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 | Data races between threads | compile time (see [Multithreading and Async](Multithreading-and-Async)) | **Implemented** |
 | A `string_view` taken from a `string` used after the `string` changed, or kept longer than it | compile time: OS2155 to OS2158 (the view rule, round E5) | **Implemented** |
 | Anything done through raw pointers in `unsafe` | not checked | by design |
+| A `defer` that would read a variable moved or a view changed before it runs, or leave its block itself | compile time: OS2183 to OS2186 (round E8) | **Implemented** |
+| A null pointer given by C to an `export "C"` list's function | run time: a panic that names the function and the parameter (round E8) | **Implemented** |
 | Stack overflow | linux-x64: a panic with a message (exit code 70), on `main` and on spawned threads; linux-arm64 and windows-x64: the process is killed by the system, no message | **Incomplete** (linux-x64 done) |
 
 "Debug build" means `okayscript build file.okay` with no option; "release build" means `okayscript build file.okay
@@ -768,6 +772,145 @@ rules, bounds checks on arrays and slices. Only what goes through raw pointers i
 that needs cleanup out of memory (`string s = *p`) makes a second owner of the same heap memory, and both will clean it
 up. The collections are written to avoid this; your own `unsafe` code must too.
 
+## Safe forms instead of pointers
+
+**Status: Implemented** (round E8, 2026-12-05).
+
+Most raw pointer code in ports from C++ is one of a few patterns, and each has a safe form that compiles to the same
+machine code (`tests/same_code/safe_forms`, on all three targets):
+
+| Pattern in `unsafe` code | Safe form |
+|---|---|
+| `ptr<T> p, unsigned long n` parameters read with `p[i]` | a slice `T[] items` (bounds checked; `foreach` needs no check per item) |
+| `ptr<T> out` written with `out[0] = v` | a `ref T out` parameter |
+| `ptr<T> out` with no length (C writes into a buffer) | a slice: the caller says how much room there is, and writing past it is a panic |
+| `(&x as ptr<unsigned long>)[0]` to read a double's bits | `math.Bits(x)`, and `math.FromBits(b)` back |
+| an `export "C"` wrapper that dereferences C's pointers | an [`export "C"` list](Native-Library-Interoperability#export-c-lists-a-c-interface-written-once): the pointers become places and slices, checked, in code the compiler writes |
+| `Utf8Decode(p + i, n - i, &cp)` / `Utf8Encode(cp, out + w)` on bytes | `Utf8DecodeAt(bytes, i, ref cp)` / `Utf8EncodeAt(cp, out, w)` (okay.core) |
+| `hash.Fnv1aBytes(p, n)` | `hash.Fnv1aBytes(bytes)`, on a slice |
+
+```okayscript run
+import okay.math
+
+// The ridged-noise weight of engine.math.noise: a `ref` parameter where the port had a pointer to a local
+function Combine(float n, ref float weight) -> float {
+    float out = n * weight
+    weight = math.Clamp(out * 2.0, 0.0, 1.0)
+    return out
+}
+
+function Checksum(unsigned char[] bytes) -> unsigned int {
+    unsigned int c = 0
+    foreach (b in bytes) {
+        c = (c << 5) +% c +% (b as unsigned int)
+    }
+    return c
+}
+
+float weight = 1.0
+print(Combine(0.3, ref weight))
+print(weight)
+unsigned char[4] data = ['o', 'k', 'a', 'y']
+print(Checksum(data))
+print(Checksum(data[1..3]))
+print(math.Bits(1.0))
+```
+
+```output
+0.3
+0.6
+4108852
+3628
+4607182418800017408
+```
+
+The engine ports `engine/core/base64.okay`, `utf8.okay`, `rng.okay`, `checksum.okay` and `engine/math/vec3.okay`,
+`bounds.okay`, `noise.okay` were moved to these forms in round E8: 457 lines in `unsafe` went to 61 (no `unsafe`
+function is left; what stays is two adapters that give a `string_view`'s bytes to the CRC and Adler functions, four
+hot loops of Base64 and UTF-8 that check the room once and then go through `s.Data()`, the slice's pointer, so they keep
+their speed, and the bounding-box port's timing loop), with the same results bit for bit as the C++ originals. The library's functions that took pointers but were not marked `unsafe` (`Utf8Decode`, and the prelude's
+`PanicSite`, `MainError`, `ClassLeakCheck` that compiled code calls) are now `unsafe function`s: safe code could call
+them with any pointer.
+
+## defer: code that runs when a block is left
+
+**Status: Implemented** (round E8, 2026-12-05; native compiler, linux-x64, linux-arm64, windows-x64; also while
+compiling; not in the script VM).
+
+`defer statement` runs the statement at every way out of the block it is written in: its end, `return`, `break`,
+`continue` and an error that leaves it, the latest `defer` first, mixed in that order with the cleanup of the block's
+own values. It is for things the language does not clean up by itself: a block from `mem.Alloc`, a C handle, a counter
+to put back. (Values that own something already clean up by themselves.) A panic ends the program without running
+them.
+
+```okayscript run
+import okay.mem
+
+enum ReadError { TooShort }
+
+function FirstByte(unsigned long size, unsigned char fill) -> long throws ReadError {
+    unsafe {
+        ptr<unsigned char> block = mem.Alloc(size)
+        defer mem.Free(block, size)
+        if (size < 4) { throw ReadError.TooShort }
+        for i in 0..size {
+            block[i] = fill
+        }
+        return block[0] as long
+    }
+}
+
+function Steps() {
+    defer print("Steps left")
+    for i in 0..3 {
+        defer print($"round {i} ends")
+        if (i == 1) { continue }
+        print($"round {i}")
+    }
+}
+
+print(FirstByte(16, 7) catch -1)
+print(FirstByte(2, 7) catch -1)
+print(mem.LiveBlocks())
+Steps()
+```
+
+```output
+7
+-1
+0
+round 0
+round 0 ends
+round 1 ends
+round 2
+round 2 ends
+Steps left
+```
+
+The statement is checked where it is written (each name it uses must be set there), and runs later with the
+variables' values at that time (a `return`'s value is worked out first). So that what it uses is still there when it
+runs, the compiler refuses:
+
+| Code | Refusal |
+|---|---|
+| OS2183 | a `defer` that is not directly in a block (`if (c) defer f()`: it would run at once); a declaration or a `defer` as its statement |
+| OS2184 | a `return`, `throw`, `break` or `continue` that would leave the deferred statement, or a `try` whose error would (a `try { } catch` inside it is allowed) |
+| OS2185 | moving a variable the `defer` uses before its block ends, or moving one inside the deferred statement; setting a view parameter it uses |
+| OS2186 | using a name that points into another variable (a `match` or `is` name, a `ref` local), a view (`string_view`, a slice, a struct holding one; a view parameter is allowed) or a lambda that borrows names |
+
+```okayscript error=OS2185
+function Take(own List<long> l) -> unsigned long { return l.Length() }
+List<long> l = List<long>()
+defer print(l.Length())
+print(Take(own l))
+```
+
+```text
+main.okay:4:16: error OS2185: `l` is used by the `defer` on line 3, which runs when its block ends: its value cannot move out before then
+    print(Take(own l))
+                   ^
+```
+
 ## Classes: shared objects with reference counts
 
 **Status: Implemented** on all three targets (design note section 38).
@@ -1052,10 +1195,11 @@ Not in the compiler today; each is described in the design note `docs/scripting/
 
 - Design: `docs/scripting/okayscript_systems_design.md` sections 3 (memory model), 22 (ownership, heap, collections),
   30.6 (threads and memory), 38 (classes).
-- Compiler: `okayscript/native/src/Check.cpp` (moves, borrows, error codes), `okayscript/native/src/Lower.cpp` (drop
-  flags, cleanup code, counts).
+- Compiler: `okayscript/native/src/Check.cpp` (moves, borrows, error codes; `DeferStmt`, round E8),
+  `okayscript/native/src/Lower.cpp` (drop flags, cleanup code, counts; a `defer` is an entry of the cleanup list,
+  `kDefer`). Design note section 72 (round E8: `defer`, the safe forms).
 - Standard library: `okayscript/okay/mem.okay` (the heap, `Box`, `LiveBlocks`, `LiveObjects`),
   `okayscript/okay/core.okay` (`ClassLeakCheck`).
 - Tests: `okayscript/native/tests/run/own_*.okay`, `heap_box_tree.okay`, `class_*.okay`, `pointers.okay`,
-  `pointer_arith.okay`; `tests/panic/` (with `.err` files); `tests/bad/` (with `.err` files: the exact first error
+  `pointer_arith.okay`, `defer_*.okay`; `tests/same_code/safe_forms`; `tests/panic/` (with `.err` files); `tests/bad/` (with `.err` files: the exact first error
   line of every refusal).

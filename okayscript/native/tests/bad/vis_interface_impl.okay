@@ -1,0 +1,10 @@
+// a method that implements an interface's must be public: anyone holding the interface may call it
+interface Shape {
+    function Area(this) -> double
+}
+struct Square : Shape {
+    public double side
+    function Area(this) -> double {
+        return side * side
+    }
+}

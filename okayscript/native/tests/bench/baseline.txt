@@ -17,5 +17,6 @@ raster_bench 41685734 -
 scene_bench 39872019 -
 string_bench 89775997 -
 text_bench 43791473 -
-thread_sum 292172121 -
+thread_scope_bench 387129362 -
+thread_sum 248361760 -
 vec3_bench 27684856 -

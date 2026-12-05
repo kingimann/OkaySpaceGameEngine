@@ -118,6 +118,7 @@ struct FieldDef {
     std::string name;
     unsigned char kind = 0;
     bool isPublic = false;
+    bool isInternal = false;   ///< `internal` (design note 73): any code of the script file (not shown in the Inspector)
     ExprPtr init;
     mutable ChunkPtr initCode;   ///< `init` as bytecode, once used (or loaded: init is then null)
     bool HasInit() const { return init || initCode; }
@@ -125,6 +126,7 @@ struct FieldDef {
 struct MethodDef {
     FunctionDecl decl;
     bool isPublic = false;
+    bool isInternal = false;   ///< `internal` (design note 73); neither: private to the class (and the classes extending it)
 };
 struct UserClass {
     std::string name;
@@ -302,6 +304,7 @@ struct LambdaExpr : ExprOf<ExprKind::Lambda> {
 /// new Item(args): a plain class instance.
 struct NewExpr : ExprOf<ExprKind::New> {
     std::string type; std::vector<ExprPtr> args;
+    std::vector<std::string> argNames;   ///< parallel to args (design note 73: `new P(h: 3)`); empty string = positional
     explicit NewExpr(std::string t) : type(std::move(t)) {}
     std::string Dump() const override;
 };

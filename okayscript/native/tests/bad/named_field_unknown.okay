@@ -1,0 +1,5 @@
+struct Size {
+    public long w
+    public long h
+}
+var s = Size(w: 1, d: 2)

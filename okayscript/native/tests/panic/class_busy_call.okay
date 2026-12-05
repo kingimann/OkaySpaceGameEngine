@@ -3,7 +3,7 @@ module class_busy_call
 // A list inside an object is lent to a call (design note 38); the call reaches the same object another way and
 // replaces the list while it is lent: the program stops instead of using freed memory.
 class Bag {
-    List<long> items
+    public List<long> items
 }
 
 function Fill(ref List<long> l, Bag b) {

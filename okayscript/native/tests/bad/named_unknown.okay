@@ -1,0 +1,5 @@
+// Owner point 8 (design note 73): a named argument names a parameter
+function Box(long width, long height = 2) -> long {
+    return width * height
+}
+print(Box(1, depth: 3))

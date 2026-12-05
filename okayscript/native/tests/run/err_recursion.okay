@@ -10,8 +10,8 @@ enum CalcError {
 }
 
 struct Parser {
-    string text
-    unsigned long at
+    public string text
+    public unsigned long at
     public function Peek(this) -> unsigned char {
         if (at >= text.Length()) {
             return 0

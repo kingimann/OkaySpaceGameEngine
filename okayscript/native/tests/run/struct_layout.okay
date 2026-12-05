@@ -1,11 +1,11 @@
 module layout
 
 struct Mixed {
-    unsigned char a
-    long b
-    bool c
-    short d
-    unsigned int e
+    public unsigned char a
+    public long b
+    public bool c
+    public short d
+    public unsigned int e
 }
 
 function main() {

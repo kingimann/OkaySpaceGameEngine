@@ -21,18 +21,18 @@ extern "C" {
 OKAY_C uint32_t okay_utf8_next(const char* p, uint64_t n, uint64_t* i);
 OKAY_C uint64_t okay_utf8_length(const char* p, uint64_t n);
 OKAY_C uint64_t okay_utf8_offset(const char* p, uint64_t n, uint64_t k);
-OKAY_C uint64_t okay_utf8_append(char* out, uint32_t cp);
+OKAY_C uint64_t okay_utf8_append(char* out, uint64_t room, uint32_t cp);
 OKAY_C bool okay_utf8_is_ascii(const char* p, uint64_t n);
 OKAY_C bool okay_utf8_is_valid(const char* p, uint64_t n);
-OKAY_C uint64_t okay_utf8_sanitize(const char* p, uint64_t n, char* out);
+OKAY_C uint64_t okay_utf8_sanitize(const char* p, uint64_t n, char* out, uint64_t room);
 OKAY_C uint32_t okay_utf8_prev(const char* p, uint64_t n, uint64_t* i);
 OKAY_C uint64_t okay_utf8_substr(const char* p, uint64_t n, uint64_t start, uint64_t count, uint64_t* from);
 OKAY_C uint64_t okay_utf8_truncate_bytes(const char* p, uint64_t n, uint64_t maxBytes);
 OKAY_C int32_t okay_utf8_cell_width(uint32_t cp);
-OKAY_C uint64_t okay_utf8_to_utf16(const char* p, uint64_t n, char16_t* out);
-OKAY_C uint64_t okay_utf8_from_utf16(const char16_t* u, uint64_t n, char* out);
-OKAY_C uint64_t okay_utf8_to_utf32(const char* p, uint64_t n, char32_t* out);
-OKAY_C uint64_t okay_utf8_from_utf32(const char32_t* c, uint64_t n, char* out);
+OKAY_C uint64_t okay_utf8_to_utf16(const char* p, uint64_t n, char16_t* out, uint64_t room);
+OKAY_C uint64_t okay_utf8_from_utf16(const char16_t* u, uint64_t n, char* out, uint64_t room);
+OKAY_C uint64_t okay_utf8_to_utf32(const char* p, uint64_t n, char32_t* out, uint64_t room);
+OKAY_C uint64_t okay_utf8_from_utf32(const char32_t* c, uint64_t n, char* out, uint64_t room);
 }
 
 namespace {
@@ -131,7 +131,7 @@ int main() {
     });
     std::printf("  (is_valid: %s)\n", valid > 1000 && valid < kCount - 1000 ? "valid and broken text both seen" : "too few of one kind");
     Check("sanitize", [&out](const std::string& s) {
-        uint64_t n = okay_utf8_sanitize(s.data(), s.size(), out.data());
+        uint64_t n = okay_utf8_sanitize(s.data(), s.size(), out.data(), out.size());
         return u8::Sanitize(s) == std::string(out.data(), n);
     });
     Check("prev", [](const std::string& s) {  // a whole backward walk from past the end
@@ -163,7 +163,7 @@ int main() {
         uint32_t cp = rnd.Below(3) ? CodePoint() : uint32_t(rnd.Next());
         std::string want;
         u8::Append(want, cp);
-        return want == std::string(out.data(), okay_utf8_append(out.data(), cp));
+        return want == std::string(out.data(), okay_utf8_append(out.data(), out.size(), cp));
     });
     Check("cell_width", [](const std::string&) {
         uint32_t cp = rnd.Below(2) ? CodePoint() : rnd.Below(0x40000);
@@ -171,23 +171,23 @@ int main() {
     });
     Check("to_utf16", [](const std::string& s) {
         std::vector<char16_t> o(s.size() + 1);
-        return u8::ToUtf16(s) == std::u16string(o.data(), okay_utf8_to_utf16(s.data(), s.size(), o.data()));
+        return u8::ToUtf16(s) == std::u16string(o.data(), okay_utf8_to_utf16(s.data(), s.size(), o.data(), o.size()));
     });
     Check("from_utf16", [&out](const std::string& s) {  // the text's UTF-16 with some units replaced by lone surrogates
         std::u16string w = u8::ToUtf16(s);
         for (char16_t& c : w)
             if (rnd.Below(8) == 0) c = char16_t(0xD800 + rnd.Below(0x800));
-        return u8::FromUtf16(w) == std::string(out.data(), okay_utf8_from_utf16(w.data(), w.size(), out.data()));
+        return u8::FromUtf16(w) == std::string(out.data(), okay_utf8_from_utf16(w.data(), w.size(), out.data(), out.size()));
     });
     Check("to_utf32", [](const std::string& s) {
         std::vector<char32_t> o(s.size() + 1);
-        return u8::ToUtf32(s) == std::u32string(o.data(), okay_utf8_to_utf32(s.data(), s.size(), o.data()));
+        return u8::ToUtf32(s) == std::u32string(o.data(), okay_utf8_to_utf32(s.data(), s.size(), o.data(), o.size()));
     });
     Check("from_utf32", [&out](const std::string& s) {
         std::u32string w = u8::ToUtf32(s);
         for (char32_t& c : w)
             if (rnd.Below(8) == 0) c = char32_t(rnd.Next());  // anything, most not a scalar
-        return u8::FromUtf32(w) == std::string(out.data(), okay_utf8_from_utf32(w.data(), w.size(), out.data()));
+        return u8::FromUtf32(w) == std::string(out.data(), okay_utf8_from_utf32(w.data(), w.size(), out.data(), out.size()));
     });
 
     if (TimingWanted()) {
@@ -202,7 +202,7 @@ int main() {
         b = BestSeconds([&] { sink = okay_utf8_is_valid(big.data(), big.size()); });
         TimingLine("is_valid 1 MiB", a, b, double(big.size()), "byte");
         a = BestSeconds([&] { sink = u8::ToUtf32(big).size(); });
-        b = BestSeconds([&] { sink = okay_utf8_to_utf32(big.data(), big.size(), o32.data()); });
+        b = BestSeconds([&] { sink = okay_utf8_to_utf32(big.data(), big.size(), o32.data(), o32.size()); });
         TimingLine("to_utf32 1 MiB", a, b, double(big.size()), "byte");
         // the rest of the whole-text functions, and the ones called once per character (a walk of 1 MiB by Next and
         // by Prev, Append and CellWidth per code point): what each costs through the C boundary

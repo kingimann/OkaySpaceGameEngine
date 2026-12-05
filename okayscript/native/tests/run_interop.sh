@@ -14,6 +14,7 @@
 # fatal: an object without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
 # must equal NAME.out and NAME.code (default 0); its standard error must equal NAME.err (default: empty).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt or --release).
+# OKAY_INTEROP_NAMES="a b" runs only the programs of those names (while working on them; the full run has none).
 # OKAY_INTEROP_TARGET=windows-stand-ins runs the same programs with the windows-x64 objects' code (section 33): each
 # object is built with `--target windows-x64 --windows-stand-ins` (the same code as the COFF object, written as an ELF
 # object whose kernel32 functions are Linux stand-ins that check the Microsoft x64 convention), and the C++ side calls it
@@ -23,6 +24,8 @@
 #   OKAY_INTEROP_TARGET=linux-arm64         each object built with `--target linux-arm64`, the C++ side compiled and
 #                                           linked by an AArch64 g++ (OKAY_ARM64_CXX, default g++; only on an ARM64
 #                                           machine, where the program then runs: okaycodegen-run's ARM64 job).
+# interop/NAME.runtime: the program's objects share one OkayScript runtime (design note 74): each source is built with
+# --shared-runtime and one more object, NAME_okayscript_runtime.o, with `--emit runtime` and every source.
 #                                           Elsewhere, with OKAY_INTEROP_KEEP, it only builds and keeps the objects.
 #   OKAY_INTEROP_TARGET=linux-arm64-okaycc  the C++ side compiled by okay-cc --target arm64 (OKAY_CC, default
 #                                           tools/okaycc/build/okay-cc), linked with okay-cc's C library by OkayCodegen's
@@ -100,20 +103,33 @@ for cpp in "${programs[@]}"; do
   name="$(basename "$cpp" .cpp)"
   base="${cpp%.cpp}"
   if [[ -f "$base.only" ]] && ! grep -qE -- "(^|[[:space:]])$RUN([[:space:]]|\$)" "$base.only"; then continue; fi
+  if [[ -n "${OKAY_INTEROP_NAMES:-}" && " $OKAY_INTEROP_NAMES " != *" $name "* ]]; then continue; fi
   problem=""
   interop_sources "$base" "$ROOT"
   objs=()
+  shared=()
+  (( shared_runtime )) && shared=(--shared-runtime)
   for src in "${sources[@]}"; do
     obj="$OUT/${name}_$(basename "$src" .okay).o"
     if [[ -n "$OBJDIR" ]]; then
       cp "$OBJDIR/$(basename "$obj")" "$obj" 2> /dev/null || { problem="no object $OBJDIR/$(basename "$obj")"; break; }
-    elif ! "$OK" build "$src" --emit obj "${EXTRA[@]}" "${flags[@]}" -o "$obj" 2> "$OUT/$name.cerr"; then
+    elif ! "$OK" build "$src" --emit obj "${shared[@]}" "${EXTRA[@]}" "${flags[@]}" -o "$obj" 2> "$OUT/$name.cerr"; then
       problem="$src did not compile: $(head -n 1 "$OUT/$name.cerr")"
       break
     fi
     [[ -n "$KEEP" ]] && cp "$obj" "$KEEP/"
     objs+=("$obj")
   done
+  if [[ -z "$problem" ]] && (( shared_runtime )); then
+    obj="$OUT/${name}_okayscript_runtime.o"
+    if [[ -n "$OBJDIR" ]]; then
+      cp "$OBJDIR/$(basename "$obj")" "$obj" 2> /dev/null || problem="no object $OBJDIR/$(basename "$obj")"
+    elif ! "$OK" build --emit runtime "${sources[@]}" "${EXTRA[@]}" "${flags[@]}" -o "$obj" 2> "$OUT/$name.cerr"; then
+      problem="its runtime did not compile: $(head -n 1 "$OUT/$name.cerr")"
+    fi
+    [[ -z "$problem" && -n "$KEEP" ]] && cp "$obj" "$KEEP/"
+    objs+=("$obj")
+  fi
   exe="$OUT/$name"
   if [[ -z "$problem" && "$BUILD_ONLY" == 1 ]]; then
     pass=$((pass + 1))

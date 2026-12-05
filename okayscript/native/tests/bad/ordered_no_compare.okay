@@ -2,6 +2,6 @@ module ordered_no_compare
 // Round E2: a struct that lists Ordered needs Compare taking its own type (Self).
 struct Point : Ordered {
     int x
-    function Compare(this, int other) -> int { return 0 }
+    public function Compare(this, int other) -> int { return 0 }
 }
 function main() {}

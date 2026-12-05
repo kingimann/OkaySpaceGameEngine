@@ -1,0 +1,11 @@
+// Design note 71: a task's own lambda body is searched for module variables too.
+module thread_scope_global_direct
+import okay.thread
+long seen = 0
+function main() {
+    thread.Scope((s) => {
+        s.Start(() => {
+            seen = 1
+        })
+    })
+}

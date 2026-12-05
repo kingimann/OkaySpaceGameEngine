@@ -1,0 +1,279 @@
+// OkayRenderer (docs/rendering/okay_renderer.md), headless: the backend choice and its fallback, the OKAY_RENDERER
+// override, the scene path on bgfx's Noop renderer (every call accepted, nothing drawn: the API and
+// the frame logic), the software renderer as the fallback, and the C interface. Pixels on a real API: okay_renderer_gl.
+#include "test_framework.hpp"
+#include "renderer_box_scene.hpp"
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"
+#include "okay/Render/OkayRenderer/OkayRendererC.h"
+#include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+using namespace okay;
+using namespace okay::okr;
+
+namespace {
+void SetEnv(const char* k, const char* v) {
+#if defined(_WIN32)
+    _putenv_s(k, v ? v : "");
+#else
+    if (v) setenv(k, v, 1); else unsetenv(k);
+#endif
+}
+bool Has(const std::vector<Backend>& v, Backend b) { for (Backend x : v) if (x == b) return true; return false; }
+}
+
+int main() {
+    RUN_SUITE("okay_renderer");
+    SetEnv("OKAY_RENDERER", nullptr);   // the developer's own setting must not decide these results
+
+    TEST_STEP("backend names and the request");
+    {
+        Backend b;
+        CHECK(ParseBackend("d3d11", b) && b == Backend::Direct3D11);
+        CHECK(ParseBackend("D3D12", b) && b == Backend::Direct3D12);
+        CHECK(ParseBackend(" Vulkan ", b) && b == Backend::Vulkan);
+        CHECK(ParseBackend("gl", b) && b == Backend::OpenGL);
+        CHECK(ParseBackend("opengl", b) && b == Backend::OpenGL);
+        CHECK(ParseBackend("metal", b) && b == Backend::Metal);
+        CHECK(ParseBackend("software", b) && b == Backend::Software);
+        CHECK(ParseBackend("cpu", b) && b == Backend::Software);
+        CHECK(ParseBackend("noop", b) && b == Backend::Noop);
+        CHECK(ParseBackend("auto", b) && b == Backend::Auto);
+        CHECK(!ParseBackend("directx9", b));
+        CHECK(!ParseBackend("", b));
+        CHECK(!ParseBackend(nullptr, b));
+    }
+
+    TEST_STEP("the order Auto tries, per OS");
+    {
+        const auto win = CandidateOrder(Backend::Auto, Os::Windows);
+        CHECK(win.size() == 5 && win[0] == Backend::Direct3D11 && win[1] == Backend::Direct3D12 && win[2] == Backend::Vulkan &&
+              win[3] == Backend::OpenGL && win[4] == Backend::Software);
+        const auto lin = CandidateOrder(Backend::Auto, Os::Linux);
+        CHECK(lin.size() == 3 && lin[0] == Backend::OpenGL && lin[1] == Backend::Vulkan && lin[2] == Backend::Software);
+        const auto mac = CandidateOrder(Backend::Auto, Os::MacOS);
+        CHECK(mac.size() == 2 && mac[0] == Backend::Metal && mac.back() == Backend::Software);
+        CHECK(!Has(CandidateOrder(Backend::Auto, Os::Linux), Backend::Direct3D11));
+        const auto named = CandidateOrder(Backend::Vulkan, Os::Windows);
+        CHECK(named.size() == 2 && named[0] == Backend::Vulkan && named[1] == Backend::Software);
+        CHECK(CandidateOrder(Backend::Software, Os::Linux).size() == 1);
+        const auto noop = CandidateOrder(Backend::Noop, Os::Linux);
+        CHECK(noop.size() == 1 && noop[0] == Backend::Noop);   // tests ask for Noop and nothing else
+    }
+
+    TEST_STEP("capability check");
+    {
+        Caps c;
+        c.backend = Backend::OpenGL; c.shaderLanguage = ShaderLanguage::Glsl430;
+        c.maxTextureSize = 16384; c.maxViews = 256; c.maxTextureSamplers = 16;
+        CHECK(CheckCaps(c).empty());
+        Caps small = c; small.maxTextureSize = 1024;
+        CHECK(!CheckCaps(small).empty());
+        Caps views = c; views.maxViews = 4;
+        CHECK(!CheckCaps(views).empty());
+        Caps vk = c; vk.backend = Backend::Vulkan; vk.shaderLanguage = ShaderLanguage::SpirV;
+        CHECK(CheckCaps(vk).empty());   // the scene programs compile to SPIR-V (assets/shaders/okr; never run here: no driver)
+        Caps mtl = c; mtl.backend = Backend::Metal; mtl.shaderLanguage = ShaderLanguage::Msl;
+        CHECK(CheckCaps(mtl).empty());
+#ifndef _WIN32
+        Caps d3d = c; d3d.backend = Backend::Direct3D11; d3d.shaderLanguage = ShaderLanguage::Hlsl5;
+        CHECK(CheckCaps(d3d).find("Windows") != std::string::npos);   // Direct3D bytecode needs D3DCompile
+#endif
+        Caps noop; noop.backend = Backend::Noop;
+        CHECK(CheckCaps(noop).empty());
+    }
+
+    TEST_STEP("the scene programs: lit.okayshader and shadow.okayshader for every target built here");
+    {
+        for (ShaderTarget t : {ShaderTarget::Glsl, ShaderTarget::Spirv, ShaderTarget::Msl}) {
+            for (const char* n : {"lit", "shadow"}) {
+                const ProgramBinaries b = BuildSceneProgram(n, t);
+                CHECK(b.ok);
+                if (!b.ok) { std::printf("  %s: %s\n", n, b.error.c_str()); continue; }
+                const ProgramDesc d = ToProgramDesc(b);
+                CHECK(d.binaries.size() == 1 && d.binaries[0].language == LanguageOf(t));
+                for (const UniformDecl& u : d.uniforms) CHECK(u.name != "u_model" && u.name != "u_viewProj");   // bgfx's own names
+            }
+        }
+        const ProgramBinaries lit = BuildSceneProgram("lit", ShaderTarget::Glsl);
+        int samplers = 0;
+        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) samplers += u.type == UniformType::Sampler;
+        CHECK(samplers == 6);   // albedo, normal, metal-roughness, emissive, AO, the shadow atlas
+        CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
+        CHECK(SceneVertexLayout().Stride() == 60);
+        Mesh cube = Mesh::Cube(1.0f);
+        std::vector<float> v;
+        ExpandMesh(cube, v);
+        CHECK(v.size() == cube.triangles.size() * kSceneFloatsPerVertex);
+        CHECK(v.size() >= 15 && v[14] == 1.0f);   // colour alpha
+        // The face tangent is a unit vector along the face (perpendicular to its normal).
+        CHECK(std::fabs(v[6] * v[6] + v[7] * v[7] + v[8] * v[8] - 1.0f) < 1e-4f);
+        CHECK(std::fabs(v[3] * v[6] + v[4] * v[7] + v[5] * v[8]) < 1e-4f);
+    }
+
+    TEST_STEP("software renderer requested: the CPU renderer, same picture as RenderMeshesSS");
+    {
+        Config cfg; cfg.backend = Backend::Software; cfg.readEnvironment = false;
+        auto r = OkayRenderer::Create(cfg);
+        CHECK(r->ActiveBackend() == Backend::Software);
+        CHECK(r->GetDevice() == nullptr);
+        rhitest::BoxScene b;
+        const float clear[4] = {0, 0, 0, 0};
+        const std::uint32_t* px = r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
+        CHECK(px != nullptr);
+        Raster ras; std::vector<std::uint32_t> down;
+        const std::uint32_t* ref = RenderMeshesSS(ras, down, b.s, b.vp, b.eye, b.W, b.H, 1, nullptr);
+        CHECK(ref && px && std::memcmp(ref, px, (std::size_t)b.W * b.H * 4) == 0);
+        CHECK(r->SoftwareFrames() == 1 && r->GpuFrames() == 0);
+        CHECK(r->FrameLabel().find("software") != std::string::npos);
+        CHECK(r->RenderScene(b.s, b.vp, b.eye, 0, 10, clear) == nullptr);
+    }
+
+    TEST_STEP("a backend this build or OS does not have: refused with the reason, then software");
+    {
+        Config cfg; cfg.backend = Backend::Metal; cfg.readEnvironment = false;
+#if defined(__APPLE__)
+        cfg.backend = Backend::Direct3D11;
+#endif
+        auto r = OkayRenderer::Create(cfg);
+        CHECK(r->ActiveBackend() == Backend::Software);
+        const Choice& ch = r->GetChoice();
+        CHECK(ch.attempts.size() == 2);
+        CHECK(!ch.attempts.empty() && ch.attempts[0].result.find("not in this build") != std::string::npos);
+        std::printf("  %s\n", ch.Summary().c_str());
+    }
+
+    TEST_STEP("OKAY_RENDERER overrides the config; a bad value means auto");
+    {
+        SetEnv("OKAY_RENDERER", "software");
+        Config cfg; cfg.backend = Backend::Noop;
+        auto r = OkayRenderer::Create(cfg);
+        CHECK(r->ActiveBackend() == Backend::Software);
+        CHECK(r->GetChoice().requestedFrom == "OKAY_RENDERER");
+        r.reset();
+        // A value that names no backend: Auto, with the text kept for the report. Auto would start a real device here, so
+        // the request is checked with fallback only: on a machine without a working GPU API it lands on software.
+        SetEnv("OKAY_RENDERER", "glide3d");
+        {
+            auto bad = OkayRenderer::Create(Config{});
+            CHECK(bad->GetChoice().requested == Backend::Auto);
+            CHECK(bad->GetChoice().badRequest == "glide3d");
+            CHECK(bad->GetChoice().Summary().find("glide3d") != std::string::npos);
+            std::printf("  %s\n", bad->GetChoice().Summary().c_str());
+        }
+        SetEnv("OKAY_RENDERER", nullptr);
+        CHECK(FromEnvironment() == nullptr);   // not set: the editor and player keep their old renderers
+    }
+
+    const bool haveBgfx = BackendCompiled(Backend::Noop);
+    std::printf("  bgfx in this build: %s\n", haveBgfx ? "yes" : "no (OKAY_RENDERER_BGFX=OFF)");
+    if (haveBgfx) {
+        TEST_STEP("Noop: the scene path end to end without drawing");
+        Config cfg; cfg.backend = Backend::Noop; cfg.readEnvironment = false;
+        auto r = OkayRenderer::Create(cfg);
+        std::printf("  %s\n", r->GetChoice().Summary().c_str());
+        CHECK(r->ActiveBackend() == Backend::Noop);
+        CHECK(r->GetDevice() != nullptr);
+        if (Device* dev = r->GetDevice()) {
+            CHECK(dev->GetCaps().backend == Backend::Noop);
+            CHECK(dev->GetCaps().rendererName == "Noop");
+            rhitest::BoxScene b;
+            const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+            const std::uint32_t* px = r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
+            CHECK(px != nullptr);
+            CHECK(r->GpuFrames() == 1 && !r->FellBack());
+            SceneRenderer* sc = r->Scene3D();
+            CHECK(sc != nullptr);
+            if (sc) {
+                const SceneRenderer::Stats& st = sc->LastStats();
+                std::printf("  items %u, shadow casters %u, cascades %u, lights %u, mesh uploads %u\n",
+                            st.items, st.shadowCasters, st.cascades, st.lights, st.meshUploads);
+                CHECK(st.items == 2);            // the box and the floor
+                CHECK(st.cascades >= 1);         // the sun casts
+                CHECK(st.shadowCasters >= 2);
+                CHECK(st.lights >= 1);
+                CHECK(st.meshUploads >= 1);
+            }
+            CHECK(dev->LastFrame().draws >= 4);   // 2 colour draws + at least 2 shadow draws
+            // A second frame uploads nothing again.
+            r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
+            if (sc) CHECK(sc->LastStats().meshUploads == 0);
+            CHECK(r->GpuFrames() == 2);
+
+            TEST_STEP("one device per process");
+            std::string why;
+            auto second = CreateBgfxDevice(Backend::Noop, &why);
+            CHECK(!second);
+            CHECK(why.find("another") != std::string::npos);
+
+            TEST_STEP("device calls: a program without a build for the device's language is refused with the reason");
+            ProgramDesc spirvOnly;
+            spirvOnly.name = "spirv_only";
+            spirvOnly.binaries.push_back({ShaderLanguage::SpirV, {1}, {1}});
+            CHECK(!dev->CreateProgram(spirvOnly).Valid());
+            CHECK(dev->LastError().find("no GLSL 4.30 build") != std::string::npos);
+            ProgramDesc reserved = ToProgramDesc(BuildSceneProgram("shadow", ShaderTarget::Glsl));
+            reserved.uniforms.push_back({"u_model", UniformType::Mat4, 1});
+            CHECK(!dev->CreateProgram(reserved).Valid());
+            CHECK(dev->LastError().find("keeps for itself") != std::string::npos);
+            RenderTargetDesc bad; bad.width = 0;
+            CHECK(!dev->CreateRenderTarget(bad).Valid());
+        }
+        r.reset();   // the device goes: the C interface below can start its own
+
+        TEST_STEP("the C interface (Noop)");
+        char why[512] = {0};
+        okr_renderer* c = okr_create(OKR_BACKEND_NOOP, why, sizeof why);
+        std::printf("  %s\n", why);
+        CHECK(okr_active_backend(c) == OKR_BACKEND_NOOP);
+        okr_caps caps;
+        CHECK(okr_get_caps(c, &caps) == 1 && caps.backend == OKR_BACKEND_NOOP && caps.language == OKR_LANG_GLSL430);
+        okr_vertex_layout layout{};
+        layout.count = 1; layout.attrib[0] = OKR_ATTRIB_POSITION; layout.floats[0] = 3;
+        const float tri[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        okr_vertex_buffer vb = okr_create_vertex_buffer(c, &layout, tri, 3);
+        CHECK(vb.id != 0xffff);
+        const char* tri_src = "program;\nattribute vec3 a_position;\nuniform vec4 u_tint;\n"
+                              "vertex { clip = vec4(a_position, 1.0); }\nfragment { color = u_tint; }\n";
+        okr_program_desc pd{"c_tri", tri_src, nullptr};
+        okr_program p = okr_create_program(c, &pd);
+        CHECK(p.id != 0xffff);
+        okr_program_desc broken{"c_broken", "program;\nvertex { }\nfragment { }\n", nullptr};
+        CHECK(okr_create_program(c, &broken).id == 0xffff);
+        CHECK(std::strstr(okr_last_error(c), "c_broken:") != nullptr);   // the source error, with its line and column
+        okr_uniform tint = okr_find_uniform(c, p, "u_tint");
+        CHECK(tint.id != 0xffff);
+        okr_target_desc td{32, 32, 1, 1, 0, 1};
+        okr_target t = okr_create_target(c, &td);
+        CHECK(t.id != 0xffff);
+        okr_view v{}; v.target = t; v.width = 32; v.height = 32; v.clear_color = 1; v.clear_depth = 1; v.clear_depth_value = 1.0f;
+        okr_set_view(c, 0, &v);
+        const float col[4] = {1, 0, 0, 1};
+        okr_set_uniform(c, tint, col, 1);
+        okr_set_vertex_buffer(c, vb);
+        okr_state st{1, 1, 1, 0, 0};
+        okr_set_state(c, &st);
+        okr_submit(c, 0, p);
+        okr_frame(c);
+        CHECK(okr_last_frame_draws(c) == 1);
+        std::vector<std::uint8_t> pixels(32 * 32 * 4, 7);
+        CHECK(okr_read_target(c, t, pixels.data()) == 1);   // Noop: the call works; the bytes say nothing
+        okr_destroy_program(c, p);
+        okr_destroy_target(c, t);
+        okr_destroy_vertex_buffer(c, vb);
+        okr_destroy(c);
+
+        okr_renderer* soft = okr_create(OKR_BACKEND_SOFTWARE, nullptr, 0);
+        CHECK(okr_active_backend(soft) == OKR_BACKEND_SOFTWARE);
+        CHECK(okr_get_caps(soft, &caps) == 0);
+        CHECK(okr_create_vertex_buffer(soft, &layout, tri, 3).id == 0xffff);   // no device: nothing made
+        okr_destroy(soft);
+    }
+
+    TEST_MAIN_RESULT();
+}

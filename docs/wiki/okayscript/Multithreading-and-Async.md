@@ -1,7 +1,9 @@
 # Multithreading and Async
 
-Compiled OkayScript programs can run code on several threads at once. `spawn F(args)` starts a function on a new
-thread and gives a handle; `Join()` waits for it and gives its result. Threads share data only through the tools of
+Compiled OkayScript programs can run code on several threads at once. `thread.Gather`, `thread.Each` and
+`thread.Scope` run lambdas on threads that all end before the call returns, so the lambdas may read the caller's
+variables in place (structured threads). `spawn F(args)` or `spawn () => ..` starts a thread that may outlive the code
+that started it and gives a handle; `Join()` waits for it and gives its result. Threads share data only through the tools of
 `okay.sync`: atomics, mutexes, channels and `Shared`. The compiler checks, before the program runs, that no two threads
 can touch the same memory without one of those tools (a **data race**), and refuses the program otherwise. There is
 **no `async`/`await`** in the language today: it is planned for a later stage, and the compiler refuses the words.
@@ -18,12 +20,12 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 - [Mutex](#mutex)
 - [Channel](#channel)
 - [Shared](#shared)
-- [ParallelFor](#parallelfor)
+- [Structured threads: Gather, Each and Scope](#structured-threads-gather-each-and-scope)
 - [Thread-local variables](#thread-local-variables)
 - [Shareable classes](#shareable-classes)
 - [Data races on module variables](#data-races-on-module-variables)
 - [Panics in threads](#panics-in-threads)
-- [What the compiler refuses (OS2080 to OS2088)](#what-the-compiler-refuses-os2080-to-os2088)
+- [What the compiler refuses (OS2080 to OS2088, OS2170 to OS2175)](#what-the-compiler-refuses-os2080-to-os2088-os2170-to-os2175)
 - [How it works and what it costs](#how-it-works-and-what-it-costs)
 - [async and await](#async-and-await)
 - [Not done yet](#not-done-yet)
@@ -40,8 +42,11 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
   was given. `spawn Work(1)` written as a statement starts the thread and waits for it at the end of the statement.
 - `h.Number()` is the thread's number (1 for the first thread started, 2 for the next); `thread.Current()` is the
   number of the thread that runs it (0 for `main`).
-- `spawn` takes a call of a named function of the program, possibly generic. Spawning a method (OS2080: write a
-  function that takes the value with `own`), a lambda or a function value (OS2080) is not done yet.
+- `spawn` takes a call of a named function of the program, possibly generic, or a lambda written there:
+  `spawn () => body` (round E7). The lambda keeps its **own copies** of what it uses (as an `own` lambda: a `List` moves
+  in, numbers are copied), so its thread may outlive the code that started it; each must be Transferable (OS2082).
+  Spawning a method (OS2080: write a function that takes the value with `own`) or a function value kept in a variable
+  is not done.
 - The arguments are **moved** into the thread. Each must be Transferable (next section). A `ref` parameter, or a read
   parameter of a type that needs cleanup, cannot be lent to a thread (OS2081): give the thread its own value with
   `own`, or share it through `okay.sync`.
@@ -90,6 +95,30 @@ hi hi Ann
 7
 after Work
 0
+```
+
+```okayscript run
+import okay.thread
+
+function Start(long k) -> thread.Handle<long> {
+    List<long> xs = List<long>()
+    xs.Push(4)
+    xs.Push(5)
+    return spawn () => {
+        long t = 0
+        foreach (x in xs) {
+            t += x
+        }
+        return t * k
+    }
+}
+
+var h = Start(10)
+print(h.Join())
+```
+
+```output
+90
 ```
 
 Two threads that both print can interleave their lines in any order. The examples on this page print only from one
@@ -365,40 +394,159 @@ main.okay:6:5: error OS2006: `Shared<List<long>>.Get` lends this place to be rea
         ^
 ```
 
-## ParallelFor
+## Structured threads: Gather, Each and Scope
 
-**Status: Implemented** on all three targets.
+**Status: Implemented** on all three targets (round E7, design note 71).
 
-`thread.ParallelFor(job, count, parts)` cuts the range 0..count into `parts` ranges of nearly equal length, runs
-`job.Get().Run(first, end)` for each on its own thread, and returns when all are done. `job` is a
-`sync.Shared<J>`, where `J` is a struct with a method `function Run(this, unsigned long first, unsigned long end)`. Every thread reads the
-job at once, so results go into what it holds (an `Atomic`, a `Mutex`). `parts` of 0 counts as 1, and more parts than
-items are cut down to `count`. A form that takes a lambda is not done yet.
+Every thread these three calls start has ended before the call returns. So the lambda they run may **read the
+caller's local variables in place**: no `Shared`, no copies, no reference counts. The compiler keeps that safe where
+the lambda is written:
+
+- what the lambda uses from outside can be **read, not changed** while the threads run (OS2171). Results come back
+  through `Gather`, or go into an `okay.sync` `Atomic`, `Mutex` or `Channel` (they change through their methods);
+- what it uses must be **Shareable** (OS2172): no raw pointer, no class object whose count is not atomic. A
+  `string_view` or a slice is fine: what it looks into belongs to the caller, which waits;
+- the lambda is written at the call, or is a function's name (OS2170): a function value kept in a variable could use
+  names the compiler cannot see there;
+- every function the lambda can reach is searched for module variables used without synchronization (OS2084), as for
+  `spawn`.
+
+The calling thread runs the last task itself, so `n` tasks start `n - 1` threads. A lambda given to these calls is
+compiled into a copy of the call made for it (round E6), so calling it costs a direct call, not a call through a
+function value.
+
+**`thread.Gather(count, (i) => value)`** runs the lambda for `i` in `0..count`, each on its own thread, and gives the
+results as a `List`, in order of `i`.
+
+```okayscript run
+import okay.thread
+
+List<long> weights = List<long>()
+for i in 0..10 {
+    weights.Push((i as long) * 3)
+}
+unsigned long step = 3
+List<long> sums = thread.Gather(3, (p) => {
+    long s = 0
+    for (unsigned long k = p; k < weights.Length(); k += step) {
+        s += weights[k]
+    }
+    return s
+})
+print(sums)
+```
+
+```output
+[54, 36, 45]
+```
+
+**`thread.Each(count, parts, (first, end) => ..)`** cuts `0..count` into `parts` ranges of nearly equal length and runs
+the lambda on each, one thread per range. `parts` of 0 counts as 1; more parts than items are cut down to `count`.
 
 ```okayscript run
 import okay.thread
 import okay.sync
 
-struct SumJob {
-    sync.Atomic<long> total
-
-    function Run(this, unsigned long first, unsigned long end) {
-        long s = 0
-        for (unsigned long i = first; i < end; i++) {
-            s += i as long
-        }
-        total.Add(s, sync.Order.Relaxed)
+sync.Atomic<long> total = sync.Atomic<long>(0)
+thread.Each(1000000, 8, (first, end) => {
+    long s = 0
+    for i in first..end {
+        s += i as long
     }
-}
-
-var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
-thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
-print(job.Get().total.Load(sync.Order.SeqCst))
+    total.Add(s, sync.Order.Relaxed)
+})
+print(total.Load(sync.Order.SeqCst))
 ```
 
 ```output
 499999500000
 ```
+
+**`thread.Scope((s) => { .. })`** runs its lambda on this thread; `s.Start(() => ..)` starts a task on a thread of its
+own. Every task has ended when `Scope` returns. The Scope's own lambda runs beside its tasks, so it too can only read
+the variables they may read. A task may not use a variable declared inside the Scope's lambda, nor `s` itself
+(OS2173): that lambda returns before the Scope waits for the tasks. Declare such variables before `thread.Scope`.
+
+```okayscript run
+import okay.thread
+import okay.sync
+
+long[8] cells = [1, 2, 3, 4, 5, 6, 7, 8]
+sync.Atomic<long> sum = sync.Atomic<long>(0)
+thread.Scope((s) => {
+    s.Start(() => {
+        for i in 0..4 {
+            sum.Add(cells[i], sync.Order.Relaxed)
+        }
+    })
+    s.Start(() => {
+        for i in 4..8 {
+            sum.Add(cells[i], sync.Order.Relaxed)
+        }
+    })
+    sum.Add(100, sync.Order.Relaxed)
+})
+print(sum.Load(sync.Order.SeqCst))
+```
+
+```output
+136
+```
+
+**Errors.** A lambda that throws (`try Load(i)` inside it) makes the call throw too, so it needs `try` or `catch` like
+any call that can fail. Every task has ended before the error comes out. It is the first error in task order: by
+index for `Gather` and `Each`; for `Scope`, the Scope's own lambda's error, else the first failing task in the order
+they were started. The other errors are cleaned up. A task that can fail is started only directly in the Scope's
+lambda, outside any `try` block, and all of a Scope's errors are one type (OS2174).
+
+```okayscript run
+import okay.thread
+
+enum LoadError {
+    TooBig(unsigned long at),
+}
+
+function Load(unsigned long i) -> long throws LoadError {
+    if (i > 5) {
+        throw LoadError.TooBig(i)
+    }
+    return (i * 10) as long
+}
+
+try {
+    List<long> r = try thread.Gather(9, (i) => try Load(i))
+    print(r)
+} catch (LoadError e) {
+    print(e)
+}
+```
+
+```output
+TooBig(6)
+```
+
+**Panics.** A panic in a task ends the whole program with exit code 70 and prints the task's thread number, message
+and trace, as for any thread (see [Panics in threads](#panics-in-threads)).
+
+A refused change of a borrowed variable:
+
+```okayscript error=OS2171
+import okay.thread
+
+long count = 0
+List<long> r = thread.Gather(4, (i) => {
+    count += 1
+    return count
+})
+```
+
+```text
+main.okay:5:5: error OS2171: `count` may be read by other threads at the same time (a lambda given to thread.Gather, thread.Each, thread.Scope or Start uses it): it can be read, not changed, while they run (give each task's result back through thread.Gather, or keep it in an okay.sync Atomic or Mutex)
+        count += 1
+        ^
+```
+
+`thread.ParallelFor` and its job struct were removed in round E7: `thread.Each` does the same with a lambda.
 
 ## Thread-local variables
 
@@ -451,16 +599,16 @@ import okay.thread
 import okay.sync
 
 shareable class Stats {
-    sync.Atomic<long> hits
-    sync.Mutex<List<long>> seen
+    public sync.Atomic<long> hits
+    public sync.Mutex<List<long>> seen
     long limit
 
-    constructor(long l) {
+    public constructor(long l) {
         limit = l
         hits = sync.Atomic<long>(0)
         seen = sync.Mutex<List<long>>(List<long>())
     }
-    function Record(long v) {
+    public function Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()
@@ -581,7 +729,7 @@ panic in thread 1: division by zero
 A thread that recurses past its 1 MiB stack ends the process with a segmentation fault (exit status 139 on Linux),
 with no message.
 
-## What the compiler refuses (OS2080 to OS2088)
+## What the compiler refuses (OS2080 to OS2088, OS2170 to OS2175)
 
 | Code | Meaning | Start of the message |
 |---|---|---|
@@ -594,6 +742,12 @@ with no message.
 | OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
 | OS2087 | threads or `threadlocal` in an object for C or C++ (`--emit obj`) | "threads are not done yet in an object for a C or C++ program (--emit obj)" |
 | OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<long>" |
+| OS2170 | `Gather`, `Each`, `Scope` or `Start` given a function value from a variable, or an `own` lambda | "thread.Gather takes a lambda written here or a function's name" |
+| OS2171 | a structured task (or a Scope's own lambda) changes a variable it borrows | "count may be read by other threads at the same time" |
+| OS2172 | a structured task uses a value that is not Shareable (a raw pointer, a plain class object) | "the lambda given to thread.Gather uses c, which threads would read at the same time" |
+| OS2173 | a task started with `Start` uses a variable of the Scope's own lambda (or `s`) | "a task started with Start uses mine, a variable of the Scope's own lambda" |
+| OS2174 | a task that can fail started inside a `try` block, or a Scope with two error types | "a task that can fail (Bad) is started only in the Scope's own lambda" |
+| OS2175 | a `Gather` result that cannot come back from a thread (a `string_view`) | "each task's result comes back from its thread to the caller of thread.Gather" |
 
 (The real messages put names in backticks; they are left out here.)
 
@@ -695,7 +849,12 @@ compiled OkayScript (see [Getting Started](Getting-Started)).
 
 ## Not done yet
 
-- `spawn` of a method, a lambda or a function value (design note 30.7).
+- `spawn` of a method or of a function value kept in a variable (design note 30.7).
+- A structured task that changes its own part of a borrowed List or slice (each task its range): today results go
+  through `Gather`, an `Atomic` or a `Mutex`.
+- `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan).
+- Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
+  done.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
 - Thread-local variables that need cleanup; threads in `--emit obj` objects.
 - A message when a thread runs off its stack.
@@ -708,10 +867,10 @@ compiled OkayScript (see [Getting Started](Getting-Started)).
 ## Sources
 
 - Design: `docs/scripting/okayscript_systems_design.md` section 5 (concurrency and async plan), 11 (stage 14), 30
-  (threads as built), 38 (shareable classes).
+  (threads as built), 38 (shareable classes), 71 (structured threads).
 - Standard library: `okayscript/okay/thread.okay`, `okayscript/okay/sync.okay`.
 - Compiler: `okayscript/native/src/Check.cpp` (`spawn`, Transferable/Shareable, the race walk, OS2080 to OS2088),
   `okayscript/native/src/ModuleParser.cpp` (`async`/`await` refused), `okayscript/native/src/Lower.cpp` (thread entry,
   thread pointer).
 - Tests: `okayscript/native/tests/run/thread_*.okay`, `class_threads.okay`, `class_shared_weak.okay`,
-  `tests/panic/thread_panic.okay`, `tests/bad/thread_*.okay`, `tests/thread_stress.sh` (the 1,000-run test).
+  `tests/panic/thread_panic.okay`, `tests/panic/thread_gather_panic.okay`, `tests/bad/thread_*.okay`, `tests/thread_stress.sh` (the 1,000-run test).

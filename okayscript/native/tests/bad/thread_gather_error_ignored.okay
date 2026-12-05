@@ -1,0 +1,9 @@
+// Design note 71: a Gather whose tasks can fail can fail itself: its error cannot be ignored.
+import okay.thread
+enum Bad {
+    Oops,
+}
+function Load(unsigned long i) -> long throws Bad {
+    throw Bad.Oops
+}
+List<long> r = thread.Gather(2, (i) => try Load(i))

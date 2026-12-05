@@ -1,0 +1,52 @@
+#pragma once
+// One OkayScript runtime for every OkayScript object of a program (design note 74, capability C1 of the engine
+// migration). Without it each `--emit obj` object carries its own copy of the standard library: its own okay.core, its
+// own okay.mem heap (a block one object allocates must not be freed by another) and its own copy of any engine module
+// it imports. With it:
+//   okayscript build --emit runtime <system.okay>...  writes the runtime object: the standard library functions and
+//       data those systems reach, once, as global symbols with hidden visibility (seen by the other objects of the same
+//       program or shared library, not exported from it);
+//   okayscript build --emit obj --shared-runtime <system.okay>  writes a system object that defines only its own
+//       module's functions and data (global and hidden, so another system can `import` its module) and its `export "C"`
+//       functions, and calls the runtime and the other systems for the rest.
+// Each object is still lowered and optimized from the whole program, as before, so small functions of the standard
+// library and of imported modules are inlined into it as they were; only after optimizing are the bodies that another
+// object defines taken out and their uses left to the linker. What every object keeps a private (local) copy of:
+// generic instances, lambdas and the copies made for them, cleanup functions, interface default bodies, vtables,
+// strings and check records, and the kernel32 adapters of windows-x64 objects.
+// Our own code, from the ELF gABI's symbol binding and visibility rules and our own object writers.
+#include "Check.hpp"
+#include "Target.hpp"
+
+#include "ir/ir.hpp"
+
+#include <set>
+#include <string>
+
+namespace okayscript {
+namespace native {
+
+// The symbol the runtime defines and every --shared-runtime object refers to, so that objects built with other
+// options than the runtime (--release, --panic-hook, the target) fail to link with its name in the message instead of
+// running with two different standard libraries.
+std::string SharedRuntimeMark(Target target, bool release, bool panicHook);
+
+// --emit obj --shared-runtime, after optimizing `m` (lowered from `p`): take out what the runtime or another system's
+// object defines, make the own module's functions and data global and hidden, drop the private copies nothing uses any
+// more, and refer to the runtime's mark.
+void SplitSystemObject(const Program& p, okaycodegen::Module& m, const std::string& mark);
+
+// --emit runtime, before optimizing `m` (lowered from CheckRuntimeSources' program `p`; `systems`: the modules of the
+// files named, each built to its own object): keep only the functions the systems reach (so the runtime is not every
+// function of every module they import).
+void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems);
+
+// --emit runtime, after optimizing: take out the systems' own code and data (each is in its own object), make the rest
+// global and hidden (the standard library, and an engine module a system imports that is not one of the systems named,
+// such as engine.core.checksum when its own system is switched off), drop private copies nothing uses, and define the
+// mark.
+void FinishRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems,
+                   const std::string& mark);
+
+}  // namespace native
+}  // namespace okayscript

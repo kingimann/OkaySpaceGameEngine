@@ -1,0 +1,7 @@
+// Round E8: a `throw` would leave the `defer` while its block is being left.
+enum E { Bad }
+function F() -> long throws E {
+    defer throw E.Bad
+    return 1
+}
+print(F() catch 0)

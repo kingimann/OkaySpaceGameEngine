@@ -19,6 +19,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a .dae/.3ds file will not import without Assimp | [3.6](03-modeling-import.md#36-model-import) Model import |
 | a 10,000-row list is slow | [40.8](40-okayui-library.md#408-porting-helpers-tooltip-scope-style-fields-mapping-layer-list-clipper) Porting helpers: tooltip scope, style fields, mapping layer, list clipper |
 | a 2D level is made of flat coloured squares | [43.1](43-proposals.md#431-tilemaps-and-tilesets) Tilemaps and tilesets |
+| a backend has no shaders | [38.14](38-render-backends.md#3814-okayrenderer-shader-pipeline-okayshader-to-bgfx) OkayRenderer shader pipeline (.okayshader to bgfx) |
 | a ball does not bounce | [6.1](06-physics.md#61-2d-bodies-and-colliders) 2D bodies and colliders |
 | a ban banner on the launcher with an Appeal button | [39.6](39-security-anticheat.md#396-reports-bans-appeals-and-the-hardware-hash) Reports, bans, appeals and the hardware hash |
 | a banned player can still join a server that doesn't require tickets | [39.3](39-security-anticheat.md#393-session-tickets-and-the-ticket-service) Session tickets and the ticket service |
@@ -302,6 +303,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a second controller is ignored | [8.2](08-input.md#82-gamepad) Gamepad |
 | a section draws outside its window | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
 | a setting is missing in the Inspector (only fields of the exported class count) | [13.9](13-scripting.md#139-javascript-scripts-our-own-engine) JavaScript scripts (our own engine) |
+| a shader edit needs a restart | [38.14](38-render-backends.md#3814-okayrenderer-shader-pipeline-okayshader-to-bgfx) OkayRenderer shader pipeline (.okayshader to bgfx) |
 | a shader mode looks different between OpenGL and Direct3D | [38.8](38-render-backends.md#388-shader-pipeline) Shader pipeline |
 | a shader that should work on Metal | [18.20](18-build-export-release.md#1820-ios-app-platform-code-build-on-macos-runners-unsigned-ipa) iOS app: platform code, build on macOS runners, unsigned .ipa |
 | a shared ball is owned by nobody | [16.3](16-networking.md#163-snapshots-and-sync-interest) Snapshots and sync, interest |
@@ -418,6 +420,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | an example opens and shows only text | [42.8](42-examples-samples.md#428-example-scenes-and-their-check) Example scenes and their check |
 | an exe's Properties show the wrong version | [41.9](41-build-tools-infra.md#419-versioning-and-release-prep) Versioning and release prep |
 | an explosion preset is too slow | [2.7](02-rendering-world.md#27-particles-and-lines) Particles and lines |
+| an exported game compiles shaders at start | [38.14](38-render-backends.md#3814-okayrenderer-shader-pipeline-okayshader-to-bgfx) OkayRenderer shader pipeline (.okayshader to bgfx) |
 | an image is missing | [17.18](17-launcher-platform.md#1718-browser-our-own-web-browser-page-engine-the-browser-program-native-okayspace-web-games) Browser: our own web browser (page engine, the browser program, native OkaySpace web games) |
 | an image shows a red box or "can't load | [12.2](12-ingame-ui.md#122-widgets-button-image-raw-image-text-panel-progress-rating) Widgets: button, image, raw image, text, panel, progress, rating |
 | an input method's candidate list is in the wrong place | [40.12](40-okayui-library.md#4012-the-editor-on-okayui-only-no-dear-imgui) The editor on OkayUI only (no Dear ImGui) |
@@ -868,6 +871,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | odd files named `x` or `map` at the repo root | [19.6](19-docs-tests-health.md#196-repository-hygiene) Repository hygiene |
 | okay mcp does not see my open editor | [41.15](41-build-tools-infra.md#4115-engine-automation-commands-and-the-mcp-server) Engine automation commands and the MCP server |
 | okay_anticheat_incidents.log` next to a dedicated server | [39.14](39-security-anticheat.md#3914-rules-database-client-detectors-enforcement-levels-and-evidence-log) Rules database, client detectors, enforcement levels and evidence log |
+| OKAY_RENDERER does nothing | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | OkayConsole crashes at every sign-in | [17.23](17-launcher-platform.md#1723-okayconsole-system-services-power-start-at-sign-in-escape-notifications) OkayConsole system services (power, start at sign-in, escape, notifications) |
 | okayscript: can't read | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
@@ -1056,6 +1060,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | textures use too much memory | [2.13](02-rendering-world.md#213-texture-library-mipmaps-atlases-compression-streaming) Texture library (mipmaps, atlases, compression, streaming) |
 | the 2.5D character runs on the spot against a wall | [4.3](04-characters-cameras.md#43-2d-and-25d-controllers) 2D and 2.5D controllers |
 | the 2D game looks blurry or jitters | [4.10](04-characters-cameras.md#410-camera-component-shake-and-zoom) Camera component, shake and zoom |
+| the 3D view draws with a different API than expected | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | the 3D view is black or very slow | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the About popup lists the stack | [41.11](41-build-tools-infra.md#4111-own-stack-dogfood-switch-and-startup-line) Own-stack dogfood switch and startup line |
 | the Animation tab loses a key | [15.5](15-editor.md#155-animator-animation-tab-timeline) Animator, Animation tab, Timeline |
@@ -1213,6 +1218,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the okayui test targets are missing from a build | [40.6](40-okayui-library.md#406-headless-software-backend-and-test-harness) Headless software backend and test harness |
 | the online installer says the manifest does not match the one it was built for | [18.16](18-build-export-release.md#1816-okayinstaller-installers-for-exported-games-stage-4) OkayInstaller: installers for exported games (stage 4) |
 | the Open button does nothing | [37.3](37-platform-windowing.md#373-file-dialogs) File dialogs |
+| the overlay says "OkayRenderer: software | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | the own backend cannot open a display | [17.17](17-launcher-platform.md#1717-platform-layer-okayplatform-and-the-own-backend) Platform layer (`okay::platform`) and the own backend |
 | the owner wants new models, maps or scripts in a shipped game without a new build | [18.11](18-build-export-release.md#1811-live-updates-downloadable-game-content-content-delivery) Live Updates (downloadable game content, content delivery) |
 | the owner wants our own installer instead of NSIS | [18.13](18-build-export-release.md#1813-okayinstaller-installation-core-stage-1) OkayInstaller: installation core (stage 1) |

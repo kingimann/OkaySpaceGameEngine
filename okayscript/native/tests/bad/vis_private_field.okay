@@ -1,0 +1,6 @@
+// Owner point 3 (design note 73): a member with no visibility word is private to its type.
+struct Account {
+    long cents = 5
+}
+var a = Account()
+print(a.cents)

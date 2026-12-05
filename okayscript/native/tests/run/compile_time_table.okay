@@ -20,9 +20,9 @@ function MakeCrcTable() -> unsigned int[256] {
 }
 
 struct Limits {
-    int low
-    int high
-    long squares
+    public int low
+    public int high
+    public long squares
 }
 
 function MakeLimits(int count) -> Limits {

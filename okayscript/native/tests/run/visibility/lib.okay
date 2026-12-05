@@ -1,0 +1,46 @@
+module lib
+
+import okay.json
+
+// Owner point 3 (design note 73): a member with no word is private to its type; `internal` is this module; `public`
+// is everyone.
+public struct Account : json.Fields {
+    public string owner
+    long cents             // private: only Account's own code
+    internal long audits   // this module
+    public constructor(string_view who, long start) {
+        owner = string(who)
+        cents = start
+    }
+    public function Deposit(ref this, long amount) {
+        Check(amount)
+        cents += amount
+        audits++
+    }
+    function Check(this, long amount) {  // private: a helper of Account's own
+        if (amount < 0) {
+            panic("negative deposit")
+        }
+    }
+    // another Account's private field: its type's own code may read it
+    public function Richer(this, Account other) -> bool {
+        return cents > other.cents
+    }
+    public function Report(this) -> long {
+        var f = () => cents * 2  // a lambda inside a method is the type's own code too
+        return f()
+    }
+    public long Balance { get => cents }  // read from anywhere, set by nobody outside
+}
+
+// the same module's `extend` is the type's own code
+extend Account {
+    public function Doubled(this) -> long {
+        return cents * 2
+    }
+}
+
+// a function of the same module sees what is internal, not what is private
+public function Audits(Account a) -> long {
+    return a.audits
+}

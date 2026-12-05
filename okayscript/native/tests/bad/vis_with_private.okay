@@ -1,0 +1,6 @@
+struct Secret {
+    public long open
+    long hidden = 1
+}
+var s = Secret { open = 1 }
+var t = s with { hidden = 5 }

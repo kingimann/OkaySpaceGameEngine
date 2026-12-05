@@ -17,15 +17,15 @@ public const int VALUE = 2
 
 // okay::FractalParams and okay::WorleyResult, laid out as in C++.
 public struct FractalParams {
-    int octaves
-    float lacunarity
-    float gain
+    public int octaves
+    public float lacunarity
+    public float gain
 }
 
 public struct WorleyResult {
-    float f1
-    float f2
-    float id
+    public float f1
+    public float f2
+    public float id
 }
 
 // The gradients of Perlin noise (G2, G3), two and three numbers per row.
@@ -289,13 +289,13 @@ function Abs(float n) -> float {
     return n
 }
 // One octave's value; `weight` is the ridged mode's running weight.
-unsafe function Combine(float n, int mode, ptr<float> weight) -> float {
+function Combine(float n, int mode, ref float weight) -> float {
     if (mode == 0) { return n }
     if (mode == 2) { return Abs(n) }
     float s = 1.0 - Abs(n)  // ridged: the crest is at the zero crossing
     s *= s
-    float out = s * weight[0]
-    weight[0] = math.Clamp(out * 2.0, 0.0, 1.0)
+    float out = s * weight
+    weight = math.Clamp(out * 2.0, 0.0, 1.0)
     return out
 }
 function Octaves(FractalParams p) -> int {
@@ -312,7 +312,7 @@ public function Layer2(unsigned int seed, int kind, float x, float y, FractalPar
     int oct = Octaves(p)
     for o in 0..oct {
         float off = o as float * 17.37  // keeps octaves from lining up on the lattice origin
-        unsafe { sum += Combine(Sample2(seed, kind, x * freq + off, y * freq - off), mode, &weight) * amp }
+        sum += Combine(Sample2(seed, kind, x * freq + off, y * freq - off), mode, ref weight) * amp
         norm += amp
         amp *= p.gain
         freq *= p.lacunarity
@@ -329,7 +329,7 @@ public function Layer3(unsigned int seed, int kind, float x, float y, float z, F
     int oct = Octaves(p)
     for o in 0..oct {
         float off = o as float * 17.37
-        unsafe { sum += Combine(Sample3(seed, kind, x * freq + off, y * freq - off, z * freq + off * 0.5), mode, &weight) * amp }
+        sum += Combine(Sample3(seed, kind, x * freq + off, y * freq - off, z * freq + off * 0.5), mode, ref weight) * amp
         norm += amp
         amp *= p.gain
         freq *= p.lacunarity
@@ -338,20 +338,19 @@ public function Layer3(unsigned int seed, int kind, float x, float y, float z, F
     return 0.0
 }
 
-// ---- the C interface (section 21): what a C or C++ program links against
-export "C" function okay_noise_hash(unsigned int seed, int x, int y, int z) -> unsigned int { return Hash(seed, x, y, z) }
-export "C" function okay_noise_value2(unsigned int seed, float x, float y) -> float { return Value2(seed, x, y) }
-export "C" function okay_noise_value3(unsigned int seed, float x, float y, float z) -> float { return Value3(seed, x, y, z) }
-export "C" function okay_noise_perlin2(unsigned int seed, float x, float y) -> float { return Perlin2(seed, x, y) }
-export "C" function okay_noise_perlin3(unsigned int seed, float x, float y, float z) -> float { return Perlin3(seed, x, y, z) }
-export "C" function okay_noise_simplex2(unsigned int seed, float x, float y) -> float { return Simplex2(seed, x, y) }
-export "C" function okay_noise_simplex3(unsigned int seed, float x, float y, float z) -> float { return Simplex3(seed, x, y, z) }
-export "C" function okay_noise_worley2(unsigned int seed, float x, float y, float jitter) -> WorleyResult { return Worley2(seed, x, y, jitter) }
-export "C" function okay_noise_worley3(unsigned int seed, float x, float y, float z, float jitter) -> WorleyResult { return Worley3(seed, x, y, z, jitter) }
-// mode: 0 fBm (Fbm2/Fbm3), 1 ridged (Ridged2/3), 2 turbulence (Turbulence2/3); kind: PERLIN, SIMPLEX, VALUE.
-export "C" function okay_noise_layer2(unsigned int seed, int kind, float x, float y, FractalParams p, int mode) -> float {
-    return Layer2(seed, kind, x, y, p, mode)
-}
-export "C" function okay_noise_layer3(unsigned int seed, int kind, float x, float y, float z, FractalParams p, int mode) -> float {
-    return Layer3(seed, kind, x, y, z, p, mode)
+// ---- the C interface (section 21; round E8: an `export "C"` list): what a C or C++ program links against. In
+// okay_noise_layer2 and layer3, mode: 0 fBm (Fbm2/Fbm3), 1 ridged (Ridged2/3), 2 turbulence (Turbulence2/3); kind:
+// PERLIN, SIMPLEX, VALUE.
+export "C" "okay_noise_" {
+    hash = Hash
+    value2 = Value2
+    value3 = Value3
+    perlin2 = Perlin2
+    perlin3 = Perlin3
+    simplex2 = Simplex2
+    simplex3 = Simplex3
+    worley2 = Worley2
+    worley3 = Worley3
+    layer2 = Layer2
+    layer3 = Layer3
 }

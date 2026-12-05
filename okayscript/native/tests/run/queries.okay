@@ -1,9 +1,9 @@
 // Round E6 (X9): queries over a List, an array, a slice, a range, a Map, text and a walk with Next(); each is compiled
 // into the loop written by hand (same_code/queries.okay). Design note 70; names: owner default 4.
 struct Unit {
-    string_view name
-    int hp
-    int team
+    public string_view name
+    public int hp
+    public int team
 }
 
 List<long> xs = List<long>()

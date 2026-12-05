@@ -2,7 +2,7 @@ module varargs_struct_arg
 
 // An argument for a C function's `...` is a number, bool, char, plain enum or pointer (C's default promotions);
 // a struct has no meaning there (design note 40).
-struct P { int x; int y }
+struct P { public int x; public int y }
 
 extern "C" {
     function host_log(ptr<unsigned char> what, ...) -> int

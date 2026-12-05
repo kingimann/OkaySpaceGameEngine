@@ -3,7 +3,7 @@ OkaySpace: third-party notices
 
 OkaySpace itself is not open source: see LICENSE ("Copyright (c) 2026 OkaySpaceGameEngine. All rights reserved.").
 The programs, the games made with them and the web builds contain the parts below, written by others. Each one is
-listed with what it is, where it is and its licence; the licence texts follow in sections A to K. This file ships
+listed with what it is, where it is and its licence; the licence texts follow in sections A to M. This file ships
 in the Windows package (beside OkaySpace.exe and in Tools\), the installer, every exported desktop game and every
 web build.
 
@@ -70,6 +70,24 @@ Parts and licences
    emoji instead.
 
 
+
+11. bgfx, bx and bimg (OkayRenderer's rendering foundation, docs/rendering/okay_renderer.md). Compiled into
+   OkaySpace.exe, OkayEngine.exe and OkaySpacePlayer.exe and every exported desktop game (they link the engine) from our
+   fork in third_party/bgfx (bgfx b0dfc53a, bx c6b9a68a, bimg 38ceda5c). Copyright 2010-2026 Branimir Karadzic.
+   Licence: BSD 2-clause. Text: section L.
+
+12. Parts bgfx and bimg carry, compiled in with them (third_party/bgfx/README.okay.md, "What was kept"):
+   - astc-encoder (bimg's ASTC texture decoding), Copyright 2020-2024 Arm Limited. Licence: Apache License 2.0
+     (section J).
+   - Khronos API headers (OpenGL, OpenGL ES, EGL, GLX, WGL, Vulkan), Copyright 2008-2026 The Khronos Group Inc.
+     Licences: MIT (OpenGL, OpenGL ES, GLX, WGL), Apache License 2.0 (EGL; section J), Apache-2.0 OR MIT (Vulkan), and
+     the Khronos licence of KHR/khrplatform.h (MIT-style). The MIT text: section M.
+   - DirectX-Headers (Direct3D 12 and DXGI declarations), Copyright (c) Microsoft Corporation. Licence: MIT (section M).
+   - renderdoc_app.h (the RenderDoc debugger's interface), Copyright (c) 2019-2022 Baldur Karlsson. Licence: MIT
+     (section M).
+   - h264.h (H.264 header parsing in bgfx's video decoding), Copyright (c) 2025 Turanszki Janos. Licence: MIT
+     (section M).
+   (metal-cpp, Apache License 2.0, is only in Apple builds, which are not made yet.)
 
 ====================================================================================================
 A. GCC Runtime Library Exception, version 3.1 (item 1)
@@ -1233,3 +1251,59 @@ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PRO
 SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
 WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+====================================================================================================
+L. BSD 2-clause License (item 11: bgfx, bx and bimg; the same text in each library's LICENSE file)
+====================================================================================================
+
+Copyright 2010-2026 Branimir Karadzic
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice, this
+      list of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+OF THE POSSIBILITY OF SUCH DAMAGE.
+
+====================================================================================================
+M. The MIT License (item 12: Khronos headers, DirectX-Headers, renderdoc_app.h, h264.h)
+====================================================================================================
+
+The text as DirectX-Headers gives it (its copyright line is Microsoft's). The Khronos headers, renderdoc_app.h and
+h264.h carry the same licence with their own copyright lines, named in item 12, inside each file.
+
+Copyright (c) Microsoft Corporation.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

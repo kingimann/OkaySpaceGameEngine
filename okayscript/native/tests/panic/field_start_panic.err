@@ -1,3 +1,3 @@
 panic: division by zero
-  at field_start_panic.Share.$init (panic/field_start_panic.okay:7:20)
+  at field_start_panic.Share.$init (panic/field_start_panic.okay:7:27)
   at main (panic/field_start_panic.okay:12:15)

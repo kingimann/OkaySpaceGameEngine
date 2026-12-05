@@ -1,0 +1,10 @@
+// Design note 71: a function's name given to thread.Each is searched for module variables as well.
+module thread_each_global_named
+import okay.thread
+unsigned long done = 0
+function Work(unsigned long first, unsigned long end) {
+    done = end
+}
+function main() {
+    thread.Each(10, 2, Work)
+}

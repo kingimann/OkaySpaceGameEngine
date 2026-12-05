@@ -2,49 +2,36 @@ module thread_sum
 import okay.thread
 import okay.math
 
-// Comparative test (design note 30): a parallel sum and a 256-bucket histogram of 200,000,000 hashed values, in
-// 4 threads that each return their part (a List: the sum, then the buckets), joined and added up on the main thread.
-// thread_sum.cpp does the same with std::thread. Checksums: the sum and the buckets weighted by their index.
+// Comparative test (design notes 30 and 71): a parallel sum and a 256-bucket histogram of 200,000,000 hashed values,
+// in 4 tasks of thread.Gather (each returns its Part; all have ended when Gather returns), added up on the main
+// thread. thread_sum.cpp does the same with std::thread. Checksums: the sum and the buckets weighted by their index.
 function Value(unsigned long i) -> unsigned long {
     unsigned long x = (i ^ 0x9E3779B97F4A7C15) *% 0xD1B54A32D192ED03
-    x = x ^ (x >> 31)
-    return x
+    return x ^ (x >> 31)
 }
 
-function Part(unsigned long first, unsigned long end) -> List<unsigned long> {
-    List<unsigned long> out = List<unsigned long>()
-    for (unsigned long b = 0; b < 257; b++) {
-        out.Push(0)
-    }
+struct Part {
+    public unsigned long sum
+    public unsigned long[256] buckets
+}
+
+function Count(unsigned long first, unsigned long end) -> Part {
+    Part out = Part()
     unsigned long sum = 0
     for i in first..end {
         unsigned long v = Value(i)
-        sum = sum + (v & 0xFFFF)
-        out.At(1 + (v >> 56)) += 1
+        sum += v & 0xFFFF
+        out.buckets[v >> 56] += 1
     }
-    out.At(0) = sum
+    out.sum = sum
     return out
 }
 
 function main() {
     unsigned long n = 200000000
     unsigned long parts = 4
-    List<thread.Handle<List<unsigned long>>> hs = List<thread.Handle<List<unsigned long>>>()
-    for (unsigned long p = 0; p < parts; p++) {
-        hs.Push(spawn Part(n * p / parts, n * (p + 1) / parts))
-    }
-    unsigned long sum = 0
-    unsigned long weighted = 0
-    unsigned long count = 0
-    while (hs.Length() > 0) {
-        List<unsigned long> r = hs.Pop().Join()
-        sum = sum + r.Get(0)
-        foreach (b, c in r.Items()[1..]) {  // round E6: the buckets, read in place
-            weighted = weighted + b * c
-            count = count + c
-        }
-    }
-    print(sum)
-    print(weighted)
-    print(count)
+    List<Part> results = thread.Gather(parts, (p) => Count(n * p / parts, n * (p + 1) / parts))
+    print(results.Convert((r) => r.sum).Total())
+    print(results.Convert((r) => r.buckets.Indexed().Convert((b, c) => b * c).Total()).Total())
+    print(results.Convert((r) => r.buckets.Total()).Total())
 }

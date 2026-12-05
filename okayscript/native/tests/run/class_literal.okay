@@ -5,20 +5,20 @@ import okay.mem
 // struct: fields left out take their starting values, a weak field left out starts empty, and Init is not run.
 
 class Item {
-    string name
-    long count = 1
-    Item? next = Optional<Item>.None
-    weak Item owner
+    public string name
+    public long count = 1
+    public Item? next = Optional<Item>.None
+    public weak Item owner
     destructor() {
         print(name.AsStr())
     }
 }
 
 class Box3 {
-    long x
-    long y
-    long z
-    function Sum(this) -> long { return x + y + z }
+    public long x
+    public long y
+    public long z
+    public function Sum(this) -> long { return x + y + z }
 }
 
 enum Bad {

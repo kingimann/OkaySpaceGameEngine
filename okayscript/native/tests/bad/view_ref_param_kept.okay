@@ -1,7 +1,7 @@
 // OS2156 (round E5): a `ref` string parameter goes on changing in the caller, so a view of it cannot be kept in
 // another parameter
 struct Holder {
-    string_view v
+    public string_view v
 }
 function Keep(ref Holder h, ref string s) {
     h.v = s.AsStr()

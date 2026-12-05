@@ -3,10 +3,10 @@ module shapes
 import okay.math
 
 struct Point {
-    int x
-    int y
+    public int x
+    public int y
 
-    function Sum() -> int {
+    public function Sum() -> int {
         return x + y
     }
 }
@@ -38,7 +38,7 @@ function main() {
 }
 
 class Node {
-    int depth
+    public int depth
     weak Node up
     constructor(int d) { depth = d }
     destructor() { }
@@ -47,4 +47,16 @@ class Node {
 function climb(Node n) -> int {
     Node m = n
     return m.depth
+}
+
+// design note 73: completion offers only what this code may use (raw and Hidden are private to Gauge)
+struct Gauge {
+    long raw = 5
+    public long Level { get { return raw * 2 } }
+    function Hidden() -> long { return raw }
+}
+
+function gauge() -> long {
+    Gauge g = Gauge()
+    return g.Level
 }

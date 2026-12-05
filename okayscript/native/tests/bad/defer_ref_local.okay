@@ -1,0 +1,5 @@
+// Round E8: a `ref` local names a place that may be gone when the `defer` runs.
+List<long> l = List<long>()
+l.Push(5)
+ref var first = l.At(0)
+defer print(first)

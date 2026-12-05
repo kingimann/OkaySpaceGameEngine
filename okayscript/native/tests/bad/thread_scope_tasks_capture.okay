@@ -1,0 +1,7 @@
+// Design note 71: a task cannot start tasks of its own Scope (the Scope's Tasks belong to its lambda).
+import okay.thread
+thread.Scope((s) => {
+    s.Start(() => {
+        s.Start(() => {})
+    })
+})

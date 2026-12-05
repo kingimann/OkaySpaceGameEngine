@@ -2809,9 +2809,8 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 
 ### 30.7 Not done, unverified
 
-- Not done: spawning closures and methods (closures arrived with section 29 while this stage was built; the entry
-  function of 30.1 is the one place they plug in, and the race walk does not follow calls through function values or
-  interface values yet);
+- Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
+  calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
   out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
@@ -5689,3 +5688,355 @@ from Granlund and Montgomery's paper); no other language's collection API, names
   the view rule), Granlund and Montgomery's paper for the division, and textbook loop fusion; our own code and names.
   The query step names are our own list (owner default 4), not another language's collection API. Possible IP
   conflicts: none found.
+
+## 71. Expressiveness round E7: structured threads (2026-12-05)
+
+The seventh round of the expressiveness plan (item X20) on top of round E6's lambda copies (X12). Native compiler
+(`okayscript/native/src/`) and the library (`okayscript/okay/thread.okay`). Owner default 11 of the plan taken: the
+structured calls run on OS threads now; `async` tasks are to reuse the `Scope` shape later. Our own design from general
+ideas (fork-join, a scope that joins what it started, borrowing checked by flow), extending section 30's threads and
+race check in place (rule 19d: one thread system; `ParallelFor` and its job struct are gone, `thread.Each` replaces
+them). Error codes OS2170 to OS2175.
+
+- **The calls.** `thread.Gather(count, (i) => value) -> List<R>` (results in order of i), `thread.Each(count, parts,
+  (first, end) => ..)` (ranges of nearly equal length, at least 1 part, no more than count), `thread.Scope((s) => {
+  s.Start(() => ..) .. })` (every task started has ended when Scope returns), and `spawn () => body`. All four are
+  library code: generic functions whose lambda parameter is a type parameter `F: (unsigned long) => R`, so each lambda
+  gets its own copy of the call (E6), and the thread runs a small trampoline (`RunIndex`, `RunRange`, `RunNothing`)
+  spawned with the lambda value as an argument; in the trampoline the call of the lambda is a direct call. The calling
+  thread runs the last task itself (n tasks start n - 1 threads).
+- **Spawning a lambda value.** `spawn` refused function values (they may borrow the frame that made them). It now
+  takes one only in okay.thread's `unsafe` code (Check.cpp `Spawn`): the checker has checked the lambda where the program
+  wrote it, and okay.thread joins the thread before that frame ends. A function type is not Transferable anywhere else
+  (`ThreadSafe` gave a wrong answer for it before: it fell through to the struct case).
+- **The race check, extended (ThreadLambda, CaptureAt).** The lambda given to Gather, Each, Start (and the Scope's own
+  lambda, which runs beside its tasks) is marked where it is checked (`taskArg_`, `LambdaFrame::task`); every name it
+  captures is **read only** (`VarInfo::threadShared`; nested lambdas inherit it; assignment, `ref` arguments, `ref this`
+  methods such as `Push`, `foreach (ref ..)` and moves are refused, OS2171) and must be **Shareable** (OS2172; a
+  `string_view` or slice is allowed there because what it looks into belongs to a caller that waits). A lambda given to
+  Start may not capture a variable of the Scope's lambda (or of a lambda inside it), `s` included (OS2173): that frame
+  ends before the Scope joins. Only a lambda written at the call or a function's name is taken (OS2170): a function
+  value in a variable may capture what nothing checked, and an `own` lambda's copies would be shared and cleaned up by
+  one thread. A Gather result must be Transferable (OS2175). The lambda (or named function) is a root of section 30's
+  walk for module variables (OS2084), so everything it can reach is searched. `Tasks` is neither Transferable nor
+  Shareable, has a destructor (so it cannot be copied out of the parameter it is lent as), and its only constructor is
+  in okay.thread.
+- **A Scope task's captures outlive the Scope's lambda.** A borrowing lambda's captures block (the addresses of what it
+  uses) is in the frame of the function that wrote it, here the Scope's lambda, which returns before the Scope joins.
+  The thread stress test found it (a task's count missing in one run of three on x86-64). `Tasks.Start` now copies the
+  block (`LambdaEnvSize<F>()`, a compile-time constant only okay.thread may ask for) into a block of its own that the
+  Scope frees after the join; the addresses in it point outside the Scope's lambda (OS2173), so they stay valid.
+- **Errors (owner's requirement: errors from threads go to the scope).** A lambda given to these calls may throw: its
+  error type is taken from its first `throw` or `try` (`FuncInfo::inferError`). The call then becomes the library's
+  `..Throwing` twin (`GatherThrowing<R, E, F>` and so on: a generic error type `throws E` is now allowed, checked per
+  instance; `Unify` binds E from a function type's `throws`). Each task's error waits in a slot of its own (an `E?`,
+  zeroed, written only by its task); after every thread has ended, the first error in task order is thrown and the
+  others cleaned up. For a Scope, a task that can fail passes its error type to the Scope's lambda as a `try` would
+  (only directly in that lambda, outside `try` blocks, one error type: OS2174), and the Scope's own error comes first.
+  Messages and traces show the name the program wrote (`Gather`), and calling a twin by name is refused (OS2170).
+- **Panics** in a task end the process with exit code 70 and the task's thread number and trace, as section 30 does
+  for any thread (`panic/thread_gather_panic`).
+- **Fixes found on the way.** A literal for a parameter of a named type of a generic function (`Gather(5, ..)`'s
+  `unsigned long count`) was checked as an `int` before the parameter's type was known (the old ParallelFor calls wrote
+  `1000000 as unsigned long`). A capture first made by a lambda inside a loop of another lambda read as "used before it
+  is set" after the loop (`IsSet`). The instance a generic is checked as, and functions of types that mention a type
+  parameter deeper down (`List<Handle<R>>`), are no longer compiled (`CheckOnly`; before, one failed to link).
+- **Tests.** run: `thread_gather`, `thread_scope_borrow`, `thread_errors`, `thread_spawn_lambda`,
+  `thread_race_allowed` (the cases the check must let through), `thread_scope_stress`, and `thread_parallel_sum` and
+  `thread_parallel_histogram` moved from ParallelFor to Each; panic: `thread_gather_panic`; bad (one per refusal, 26):
+  `thread_gather_write_capture`, `thread_gather_push_capture`, `thread_each_ref_capture`, `thread_nested_lambda_write`,
+  `thread_scope_write_capture`, `thread_scope_body_write`, `thread_scope_foreach_ref`, `thread_scope_local`,
+  `thread_scope_tasks_capture`, `thread_scope_inner_local`, `thread_scope_keep_tasks`, `thread_gather_function_value`,
+  `thread_gather_own_lambda`, `thread_gather_class_capture`, `thread_gather_pointer_capture`,
+  `thread_gather_view_result`, `thread_gather_global_race`, `thread_each_global_named`, `thread_scope_global_direct`,
+  `thread_start_error_in_try`, `thread_start_error_mismatch`, `thread_gather_error_ignored`,
+  `thread_spawn_lambda_class`, `thread_spawn_lambda_global`, `thread_spawn_lambda_pointer`, `thread_throwing_direct`.
+  Results (`build.sh --test`, this machine): run 286/286, bad 512/512 on each of linux-x64, linux-arm64 (simulator) and
+  windows-x64 (stand-ins); panic 69/70, 67/68, 67/68 in that run, the one failure being `thread_gather_panic`'s expected
+  trace naming an old library line, fixed and checked on the three targets; interop, selfhost, fs and command tests
+  pass. The thread stress test (every `run/thread_*.okay`, now 22 programs) run 100 times each per target: 6,600 runs,
+  0 failures (the run before the captures fix failed on `thread_scope_stress`).
+- **Speed (rule 2b).** The benchmark check: every count +0.00% except thread_sum, rewritten with Gather and
+  queries, 292,172,121 to 248,361,760 executed AArch64 instructions (-15.0%: a struct result with an array instead of a
+  List whose items were bounds-checked); `thread_scope_bench` added (3,000 rounds of a Gather of 4 tasks and a Scope of
+  2 tasks plus its own work; the C++ twin uses std::thread the same way). Wall clock (CPU seconds, best of 7, 4 cores
+  shared with other work): thread_sum 0.150 s against 0.199 s before the rewrite and 0.160 s for the C++ (0.90x to 1.05x
+  over runs); thread_scope_bench 1.08 to 1.12 s against 0.80 to 0.89 s (1.2x to 1.4x: each task is a new thread with
+  an mmap'd stack, where glibc keeps stacks for reuse); `run_compare.sh` over all 19 benchmarks, geometric mean 1.04.
+  Lines (scratchpad sloc.py: code lines / tokens): thread_sum 44 / 255 to 30 / 182 (the C++ 34 / 277; the plan's 28 /
+  166); thread_parallel_histogram 37 / 187 to 33 / 158; thread_parallel_sum 20 / 132 to 22 / 109.
+- **Not done:** a task that changes its own part of a borrowed List or slice (each task its range; today results go
+  through Gather, an Atomic or a Mutex); a pool of reusable threads (each task is a new OS thread; the new benchmark's
+  extra system time is the stack's mmap and munmap); `async` tasks on the Scope shape; `spawn` of a method or of a
+  function value in a variable. Unverified: real Windows and real ARM64 machines (the stand-ins and the simulator only).
+- **Written from** the design note's sections 29 (lambdas), 30 (threads and the race check), 35 and 50 (typed errors)
+  and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
+  twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
+  found.
+
+## 72. Expressiveness round E8: interop and safety (2026-12-05)
+
+The eighth and last round of the expressiveness plan: X27 (`export "C"` lists), the rest of X22 (safe forms that
+replace the common `unsafe` pointer patterns of the interop ports and the library; slices as fields and results came in
+round E6, section 70) and X25 (`defer`). Native compiler (`okayscript/native/src/`), the library (`okayscript/okay/`)
+and the engine ports (`okayscript/engine/`). Owner default 15 of the plan taken: the name prefix is written once. Our
+own design from general ideas (generated wrapper functions, scope-exit actions run by the existing cleanup list); no
+other language's syntax for these or code. Error codes OS2180 to OS2186 (OS2182 not used).
+
+- **X27: `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }`.** The parser keeps the list (`ModuleFile::
+  exportLists`, `ExportList`/`ExportListEntry`; `Vec3.Plus` is one token, split at the dot). The checker makes one
+  `export "C"` function per entry (`Checker::ExportLists`, `ExportEntryFunc`) after every signature and interface
+  default body is known, so `Vec3.Plus` from math.Fieldwise is found: a `FuncDecl` owned by its `FuncInfo`
+  (`ownDecl`), its types named with `TypeRefOf` (the `$typeN` names the query code already uses), its C symbol checked
+  by the one helper the hand-written ones use (`CSymbol`, split out of `Declare`: OS2040 where C functions cannot be,
+  OS2042 for a name used twice). Then it is checked and lowered as if written by hand, so every type rule (OS2041) is
+  the existing one, shown at the entry. Its parameters: a method's `this` by value (`ptr<T>` for `ref this`), each
+  parameter by value, `ptr<T>` for `ref`, `ptr<T>` and `unsigned long` for a slice; its body, in `unsafe`: a null
+  pointer (`ref`) or a null pointer with a count above 0 (slice) is a panic that names the function and the parameter,
+  then the call with `p[0]` (lent with `ref`) and `p[0..n]`. Refused: a target that is not a function or a struct's
+  method of the module (OS2180; another module's function: write one here that calls it), a bad prefix or an empty list
+  (OS2180), a generic target, a constructor or destructor, a C function, a target that throws, a `ref` or slice result
+  (OS2181). Default argument values do not apply (C passes every parameter).
+- **Zero cost.** `tests/same_code/export_list` (methods by value and through a pointer, a `ref` parameter, a slice)
+  compiles to the same `--release --ir` as the wrappers written by hand with the same checks, on all three targets
+  (`--emit obj`: same_code cases may now have a `.flags` file; the comparison puts functions in name order first, since
+  the list's functions come after the module's own, and numbers panic sites in order of first use as it did strings).
+  The added work against the old hand-written wrappers, which did not check, is the null test: one or two compares per
+  pointer per call.
+- **X22: the safe forms, and the ports moved to them.** Most `unsafe` code in the ports was one of five patterns, each
+  with a safe form: a pointer and a count read with `p[i]` (a slice), a pointer to an output (`ref`), an output buffer
+  with no length (a slice: C now says how much room there is, and writing past it is a panic, where it wrote over
+  memory before), a pointer cast to read a float's bits (`math.Bits`/`math.FromBits`), and the C wrapper that
+  dereferences C's pointers (an `export "C"` list). The library gained the slice forms its ports needed, written once
+  around the existing code (rule 19d): okay.core's `Utf8DecodeAt` and `Utf8EncodeAt` (the one decoder and encoder, on a
+  slice; the encoder writes through a 4-byte local and copies with checked indexes), and `hash.Fnv1aBytes` takes a slice
+  (it took a pointer and a count). `tests/same_code/safe_forms` shows a `ref` parameter instead of a pointer to a local,
+  `math.Bits`/`FromBits` instead of a pointer cast and a slice from C's pointer walked with `foreach` the same IR as the
+  unsafe code on all three targets. A safe function that takes a slice and is also kept as a function of its own (not
+  only inlined) receives the slice by its address: two loads more at its entry, its loop the same (checksum's CRC-32
+  loop: the same instructions per byte; Adler-32 takes each 5,552-byte run as a slice of the slice, two range checks a
+  run).
+  - Ports moved (all seven that only the comparison programs link): `engine/math/vec3.okay`, `bounds.okay`,
+    `noise.okay`, `engine/core/rng.okay`, `utf8.okay`, `base64.okay`, `checksum.okay`. Lines inside `unsafe` (blocks
+    and unsafe functions, counted by a script that follows the braces): 457 to 61; `unsafe` blocks 51 to 7, unsafe
+    functions 27 to 0. What stays: the two adapters that give a `string_view`'s bytes to Crc32 and Adler32, bounds'
+    timing loop (kept as it was, so the timing measures Raycast and not a new loop around it: a loop over two slices was
+    6% slower), and four hot loops (Base64's encoder, lenient and padded decoders, UTF-8's ToUtf32) that check the output's room once and
+    then go through `s.Data()` (new: a slice's first item as a pointer, as `string_view.Data()`; taking it is safe):
+    with every index checked they were 2.4x slower (encode and lenient decode) and 9-14% slower (padded, ToUtf32) in
+    the comparison programs' timing, and a measured path may not get slower (rule 2b). Their whole files 1,285 to
+    1,218 code lines (9,744 to 8,269 tokens). Timing of the comparison programs (`OKAY_INTEROP_TIMING=1`, `--release`,
+    best of two runs, this shared machine; before is HEAD's port with its harness): base64 encode 0.49 and 0.49 ns a
+    byte, lenient 0.60 and 0.60, padded 10.9 and 10.7; utf8 length, is_valid and to_utf32 within 5% (noise of the
+    machine); rng NextUInt32 1.34 and 1.32 ns; checksum CRC-32 2.10 and 2.09, Adler-32 the same; bounds raycast 28-29
+    ns both; noise unchanged (only its C entry and a `ref` changed; same IR). C signatures that changed (the comparison programs follow them):
+    every output buffer gains its room (`okay_base64_encode(p, n, out, room, ..)`, the utf8 converters, rng's
+    get_state), and rng's `fork`, `fork_named` and `get_state` take the Rng by value (they only read it). Unchanged: checksum's (the engine links it).
+  - Not moved: inflate, deflate, brotli and png_filter (2,273 lines inside `unsafe`): the engine links them with fixed
+    C signatures and they are measured paths (PNG, HTTP, WOFF2); png_filter reads 8 bytes at a time through a pointer
+    cast, which has no safe form yet (a checked little-endian load of a slice would be one). The language's own interop
+    tests (`tests/interop/*.okay`) test the raw forms on purpose and stay.
+  - Soundness fixes in the library: okay.core's `Utf8Decode` (reads `left` bytes at a pointer) and the prelude's
+    `PanicSite`, `MainError`, `ClassLeakCheck` (compiled code calls them with its own records) were plain functions
+    taking pointers, so safe code could call them with any address; they are `unsafe function`s now, as is inflate's
+    private `Le32`. The library (`okayscript/okay/**`): lines inside `unsafe` 2,766 to 2,760, `unsafe` blocks 207 to 204,
+    unsafe functions 78 to 81 (four that were wrongly safe now say so; `Fnv1aBytes` is no longer one); five pointer
+    casts became `math.Bits`/`FromBits`, and the two slice forms add two small blocks. Most of the library's `unsafe`
+    is the heap, the collections and the operating system layer, which are pointer code by nature.
+- **X25: `defer statement`.** Runs the statement at every way out of the block it is written in, the latest first,
+  mixed in that order with the cleanup of the block's own values. Lowering: one more kind of entry in the list of what
+  a block owns (`Owned::kind == kDefer`, the statement), so `CleanTo`, which every way out already calls (a block's
+  end, `return`, `break`, `continue`, an error leaving through `SendError`), lowers the statement there; a deferred
+  statement is lowered once per way out. While compiling (section 57) a block runs its `defer`s when it is left. A
+  panic does not run them (no unwinding, section 35). Checked where it is written (`DeferStmt`, called only from
+  `BlockStmts`, so only directly in a block, OS2183; also no declaration or `defer` as its statement), and kept sound
+  by four rules: it cannot leave its own code (`return`, `throw`, `break`/`continue` to a loop outside it, a `try`
+  whose error would leave it: OS2184; `loops` and `tries` are emptied while it is checked); it cannot move a variable
+  from outside it, and no variable it uses can move before its block ends (OS2185; the names it uses are recorded as
+  they are checked, `DeferUsesVar`, and the move path of `Consume` asks, `DeferMoveCheck`); it cannot use a name that
+  points into another variable or a view (a `match` or `is` name, a `ref` local, a `string_view`, slice or struct
+  holding one, a lambda that borrows names: OS2186), whose target could change before it runs; a view parameter may be
+  used, and then cannot be set again (OS2185). The flow after a `defer` is the flow before it (it runs later). `Tidy`
+  no longer merges a block that holds a `defer` into the block around it. `defer` stays a usable name (`AtDefer`: a
+  statement only when a name, `{` or `if` follows on the same line).
+- **Tests.** run: `defer_basic` (loops with break and continue, return from an inner block, errors, owned values and
+  defers in one order, switch, match, a `try` inside a defer, lambdas, the top level), `defer_handles` (a block from
+  `mem.Alloc` freed on every way out: LiveBlocks 0), `defer_compile_time`, `hash_fnv` (the slice form); panic:
+  `defer_panic` (not run on a panic), `export_list_null`, `export_list_null_slice` (linux-x64: an executable with
+  `export "C"`); bad: `defer_*` (13) and `export_list_*` (15); same_code: `export_list`, `safe_forms`; interop:
+  `export_list` (C++ calling a list's functions: a method by value and through a pointer, slices read and written,
+  `ref` parameters) and the seven moved ports' comparisons, the same results bit for bit as before; `run/slice_data` (`s.Data()`). Results (`build.sh --test`, this machine): run 290/290, panic 73/73, bad 541/541, same_code 5/5 on linux-x64; run 290/290, panic 69/69, bad 541/541, same_code 5/5 on linux-arm64 (simulator); run 291/291, panic 69/69, bad 541/541, same_code 5/5 on windows-x64 (stand-ins); interop 24/24 linux-x64, 24/24 linux-x64-shared, 22/22 windows-stand-ins, 24 linux-arm64 and windows-x64 objects built (the okay-cc ARM64 run needs an okay-cc build, not here); selfhost, commands (14/14), lsp and okay.math pass; wiki examples 376/376.
+- **Speed (rule 2b).** No change to the code the compiler makes for existing programs: the benchmark check +0.00% on all 19 benchmarks (arm64 instruction counts; the x64 counter is not available on this machine). The ports' timings are in the X22 item above.
+- **Not done:** `string_view` parameters in an `export "C"` list (C text would have to be checked as UTF-8 first); a
+  list naming another module's function; a safe little-endian load of a slice (png_filter); moving inflate, deflate,
+  brotli and png_filter; `string.AppendBytes` on a slice (its pointer callers would only move their `unsafe`, and json's
+  writer is a measured path); `defer` in the script VM. Unverified: real Windows and real ARM64 machines (stand-ins and
+  the simulator only).
+- **Written from** the design note's sections 3 (memory model), 21, 33 and 37 (C interop), 22 (cleanup), 35 (errors),
+  57 (compile-time calls), 69 (the view rule) and 70 (slices as views); generated wrappers and scope-exit actions as
+  general ideas; our own code, names and messages. Possible IP conflicts: none found.
+## 73. Syntax wave 3: visibility, named arguments, properties (owner points 3, 8, 9; 2026-12-05)
+
+The third wave of the owner's 15 syntax points (the tracker on the wiki's Language Development Roadmap page), in the
+native compiler (`okayscript/native/src/`) and the script VM (`okayscript/src/`, `okayscript/include/okayscript/`).
+Section 72 is taken by round E8 on another branch, so this is 73. Error codes OS2190 to OS2199. It extends what was
+there (rule 19d): the parser's `public` on members (accepted, never checked), the VM's run-time privacy check, its
+named arguments and its properties; no second system.
+
+- **Visibility, the rule (point 3).** The coordinator's announced default: a member (field, method, constructor,
+  property, accessor) with no word is **private**, as in a C++ class; `internal` is its module; `public` everyone.
+  "Private" means the type's own code: its methods, constructor, destructor and accessors, the lambdas written in
+  them, and the methods of an `extend` of the type written in the type's module, on any value of the type (a
+  `Richer(Account other)` method reads `other.cents`); the instances of one generic template are one type for this.
+  Top-level names keep their rule (`public`, else the module; `private` and `internal` may be written and mean the
+  same). The library's modules (`okay.*`) are one module for `internal`, because they are built and shipped together
+  and read each other's internals (okay.dynamic a List's items, okay.json a string's bytes); without that, List's
+  memory would have had to be `public`. **`protected` is refused** (OS2191) in both front ends: native types do not
+  inherit (interfaces and `extend` only), and in the VM the classes that extend a class already count as its own code,
+  so there is nothing left for it to mean. A destructor takes no word (it runs wherever the value ends, OS2192), an
+  interface's methods take none (they are public), and a method that implements an interface method must be `public`
+  (anyone holding the interface may call it; OS2192 names its declaration). An accessor may be less visible than its
+  property, never more (OS2192). One word per declaration (OS2192).
+- **Where it is checked (Check.cpp).** `Sees(sid, vis, module)`, built on `MemberSeen` (Check.hpp, shared with the
+  language server): a field read or written (`x.f`, a bare field name inside a method becomes `this.f` first), a method
+  call, `P(args)` (the constructor), a struct literal, `with`, `P(a, b)` made from the fields (each field they set),
+  `meta.Make` (it sets every field). A miss is **OS2190**, which names the member, the type and its declaration's
+  place, and the word that would make it visible there (`internal` when the use is in the member's module). Compiler-made
+  accesses are not checked: okay.meta's `f.Get(v)` (already filtered, below), a tuple's items (`$tuple`, and tuple
+  types' literals), `$init`, and the lowering's own field reads (foreach over a List reads its items in Lower.cpp).
+- **okay.meta and the made methods.** `meta.Fields<T>()`, `meta.Count<T>()` and `meta.All<T>()` see only the fields
+  visible at the use site, renumbered (`f.index` counts the fields seen, so `index < Count` stays true); a free generic
+  over a type with private fields sees only its public ones. An interface's default body that a type takes by listing
+  the interface is that type's own code (the type asked for it), so `Equality`, `Hashing`, `Ordered`, `Copying`, `Text`,
+  `json.Fields`, `binary.Fields` and `Fieldwise` work on every field: **json.Fields saves and loads private fields too**
+  (the decision the brief left open; the safe default it named). The copies of default bodies are public methods.
+- **Named arguments (point 8).** `F(1, height: 4)`, the VM's form. The parser keeps the names beside the arguments
+  (`Expr::argNames`); the checker's `NameArgs` puts the arguments in parameter order before anything else looks at them
+  (generic inference included) and fills a skipped parameter with its default value (the same `defaultArg` copy
+  FillDefaults makes, checked in the function's module), then clears the names: the tree is the positional call's, so
+  the IR is too (`same_code/named_args`). Functions, methods, constructors (generic ones: the template's constructor),
+  interface methods through an interface value, and `P(name: v)` made from the fields (which becomes a struct literal
+  with those names, its values worked out as written). Refused: an unknown name (OS2193, listing the parameters), a
+  parameter given twice (OS2194), a positional argument after a named one (OS2195), a required parameter left out, and
+  names for a callee that has none, a function value or a built-in (OS2196; `Call` refuses any names a path did not
+  take). **Evaluation order:** the arguments run in parameter order (zero cost: no temporaries). When named arguments
+  are written in another order and two of the moved ones contain a call, the order the program runs them in would
+  differ from the written one: OS2197 (decided instead of silently running them out of written order, or adding
+  temporaries that would change ownership and the code).
+- **Properties (point 9).** The VM's form, used in both: `T Name { get { .. } set { .. } }`, `get => expr`, a
+  visibility word before an accessor. The parser makes the accessors methods named `get_Name` (`this` read, result T)
+  and `set_Name` (`ref this`, one parameter `T value`), the names the VM gives them, so they show in traces and can be
+  called by name, and a struct cannot have a property and a method of those names. The checker turns `x.Name` into the
+  call `x.get_Name()` (`PropertyRead`), `x.Name = v` into `x.set_Name(v)`, and `x.Name op= v` / `x.Name++` into
+  `x.set_Name(x.get_Name() op v)` (`PropertyWrite`; refused when the code before `.Name` calls something, since it would
+  run twice, OS2198); a property's name alone inside a method is `this.Name`. A property is not a place: `ref x.Name`
+  is OS2198, okay.meta does not list it, literals do not set it. Zero cost: the same trees as the method calls, so the
+  same IR once inlined (`same_code/properties` compares a program with properties against the same program calling
+  `get_`/`set_` methods by hand). Not done: properties in interfaces; `{ get; set; }` without bodies is OS2199 (it would
+  be a field).
+- **The script VM, made to agree.** Private was "the same object only" (`SameInstance`); it is now the class's own code
+  (`methodClass` or a class extending it is the member's owner) on any object, as native. `internal` (the whole script
+  file, one module) is kept per member (`FieldDef`/`MethodDef::isInternal`) and is not shown in the Inspector. A
+  constructor was always public; it now has the written visibility, private by default, checked in `MakeInstance`. An
+  accessor's own word (`private set`) was ignored; it is kept. `protected` is OS2191 and a word on a destructor OS2192,
+  at parse time. A property's name alone inside a method was read as an unknown global; it now runs the accessor
+  (`SelfProperty` in `Get`, `Assign`, `AssignCached`). `new P(y: 4, x: 1)` takes named arguments (`NewExpr::argNames`,
+  `Op::New` with its name list in `c`), and a constructor with default values takes fewer values (it needed the exact
+  count). Bytecode files are language version 3 (a visibility byte may be 2, `new` may carry names); version 2 files
+  are refused with "compile again".
+- **Migration (point 14's tool, rule 19c: one tool).** Step 9 of `scripts/okayscript_migrate_types.py`, `--visibility`:
+  it runs `okayscript check --visibility-list` on each program (the checker notes, instead of failing, each declaration a
+  use needs made visible, `file:line:col: word`), writes `public` before the declaration (after its attributes; a wider
+  word replaces `internal`/`private`, never the reverse), `internal` in the library when the use is in the library, and
+  handles test folders, `.flags` files, `--emit obj` programs and the wiki's ```okayscript blocks. Run over the
+  library (rebuilt between runs), the native tests, the engine ports, the self-hosted lexer and the wiki. Results:
+  1,154 declaration lines in 238 files: 11 library files (only `internal` words, apart from okay.fs's `Info` fields
+  `size`, `isDir`, `modifiedNs`, which programs read and are `public`), 15 wiki pages, the rest tests and engine ports. Fixed by hand: one
+  test that read a List's memory (`os_cmdline`, now copies the items), one that used okay.meta on a type with private
+  fields (`when_type_kinds`, fields made `public`), a destructor written `public` (`err_cleanup`), the tuple types'
+  items (`internal`), the expected columns of 9 tests whose line gained a word, and the VM scripts with a constructor
+  (`public constructor`, 14 places: CLI cases, the bytecode example, C++ test strings, one wiki block). The known gap is
+  closed: `m.Find(1)` on a Map from user code is OS2190 (`bad/vis_map_find`), and so is a List's `items`.
+- **Language server.** Completion after `value.` offers only the members visible at the cursor (the enclosing
+  function's module and type), and properties as properties; hover and the outline show the words and the properties.
+- **Tests.** `run/visibility` (two modules), `run/named_args`, `run/properties`, `panic/property_get_panic`, 35
+  `bad/` tests (`vis_*`, `named_*`, `prop_*`), `same_code/named_args` and `same_code/properties`, one LSP check; VM:
+  `test_classes.cpp` (visibility, accessors, `new` with names), `tests/okayscript_cli/members`, `vm_expected.txt`.
+- **Written from** the owner's points 3, 8 and 9, the syntax inspection of 2026-12-04, and general language ideas
+  (member access control, named arguments matched to parameters, accessor methods); our own code, names and messages.
+  The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
+  conflicts: none found.
+
+## 74. One OkayScript runtime per program, and `engine.*` imports (2026-12-05)
+
+Capability C1 of the engine migration (`docs/status/okayscript_migration.md`). Until now every engine system object
+(`--emit obj`: checksum, inflate, deflate, brotli) carried its own copy of the standard library: its own okay.core,
+its own okay.mem heap (a block one object allocated must not be freed by another), about 90 KB each, and a system could
+not import another system's module (inflate called CRC-32 and Adler-32 through their C names, `okay_crc32`).
+
+**Design: split after optimizing.** Two new kinds of output, from the same front end and lowering as before:
+- `okayscript build --emit obj --shared-runtime system.okay`: the object is lowered and optimized from the whole
+  program exactly as a plain object is (so what the inliner inlined from okay.* or an imported module stays inlined,
+  and the code of the system's own functions is the same), then split (`SharedRuntime.cpp`, `SplitSystemObject`):
+  every function and variable that exactly one object of the program defines (a "shared" symbol: non-generic functions
+  and module variables of a module, and the compiler's windows-x64 OS layer) is taken out unless it belongs to the
+  system's own module; the own module's become global symbols with hidden visibility (ELF STV_HIDDEN: the program's or
+  library's other objects call them, a shared library does not export them), so another system can import the module.
+  Private copies stay local in each object that uses them: generic instances, lambdas and the copies made for them,
+  cleanup functions, interface default bodies, vtables, strings, check records, the kernel32 adapters. What nothing
+  uses any more is dropped (a reachability walk from the global symbols and the `export "C"` bodies).
+- `okayscript build --emit runtime a.okay b.okay ... -o okayscript_runtime.o`: the program is a module that imports
+  every named system (`CheckRuntimeSources`; the files are taken as named, whatever their folder). Before optimizing,
+  only what the systems' functions reach is kept (`PruneRuntime`: the runtime is not every function of every imported
+  module, as each plain object was); after optimizing, the systems' own code is taken out (each is in its own object)
+  and the rest becomes global and hidden (`FinishRuntime`). An engine module a system imports that is not one of the
+  named systems (inflate's checksum, when `-DOKAY_OKAYSCRIPT_CHECKSUMS=OFF`) goes into the runtime, so a system that
+  imports another needs nothing more in CMake (the old `NEEDS` is gone).
+- The runtime defines a mark, `okayscript.runtime.<target>.<release|debug>[.panic_hook]`, and every --shared-runtime
+  object refers to it, so objects and a runtime built with different options fail to link, naming it.
+- The object writers learned hidden visibility (`Function/Global::hiddenSym`, `Module::hiddenRefs`, `Image::Pub::hidden`;
+  ELF st_other 2, gABI "Symbol Visibility"): an undefined reference to a hidden symbol is reached directly (PC-relative),
+  not through the GOT, which keeps data loads of inlined code (the heap's lists, CRC-32's table) as fast as before and
+  works in `-shared` libraries. COFF has no visibility: the symbols are plain externals there.
+- In every object, an imported module's `export "C"` functions are now local (only the own module's are exported, and
+  only its C entries are written on windows-x64 and its AAPCS64 export stubs on linux-arm64): before, importing a
+  module with C exports into two objects defined its C names twice.
+- Why split after optimizing rather than compile the standard library alone: the same inlining decisions as before
+  (the speed rule, 2b), and one place that decides what is shared. The price is that each system still compiles what
+  it imports (milliseconds).
+
+**`engine.*` imports.** `import engine.core.checksum` is found beside the importing file, beside the program, and then
+in the folders above the importing file: the nearest one with `engine/core/checksum.okay` or
+`okayscript/engine/core/checksum.okay` (the engine package root; a relative path goes up only through its own named
+folders). inflate.okay now imports engine.core.checksum and calls `checksum.Adler32(out.data[0..out.size], 1)` and
+`checksum.Crc32(...)` directly; in the release objects both are inlined into inflate's trailer checks and read
+checksum's CRC table, defined once in checksum's object.
+
+**CMake** (`cmake/OkayScriptSystems.cmake`): `okay_okayscript_runtime(okay_okayscript_host)` adds the runtime object
+to the small library every target with systems links (okay_okayscript_host, which also holds the panic hook), so a
+program that links okay_brotli (the launcher, the browser), okay_engine or both gets it once. Each
+`okay_okayscript_system` call adds its file to a property of that library, which the runtime's command reads when the
+build files are generated (and a list file written then, so Makefile generators rebuild the runtime when a system is
+switched on or off). The C++ entry points (okay::inflate, okay::deflate, the Brotli decoder, the checksums) are
+unchanged; the runtime is below them.
+
+**Sizes** (linux-x64 release objects with --panic-hook, `size`): before, checksum 107,831 + inflate 136,025 + deflate
+136,465 + brotli 167,153 = 547,474 bytes (text and data); after, checksum 4,180 + inflate 30,960 + deflate 30,051 +
+brotli 60,957 + the runtime 8,537 = 134,685 bytes (75% less).
+
+**Not done:** a lock on the one heap (objects still have no threads, C5; none of the four systems allocates from the
+OkayScript heap today, they grow C++ buffers through callbacks); a windows-x64 C entry for an imported module's
+`export "C"` function that ends up in the runtime (OkayScript callers call the OkayScript function); real Windows and
+ARM64 runs.
+
+**Tests.** interop `shared_runtime` (two systems built separately against one runtime: blocks of 1 byte to 300,000
+bytes allocated in one and freed in the other, both ways, then reused; one live-block count; a direct call and a module
+variable read through `import`; a private `List<long>` instance in each) on linux-x64, linux-x64-shared and the
+windows stand-ins, built for linux-arm64 and linked with MinGW; the checksum, inflate, deflate and brotli comparisons
+now link that way too (`NAME.runtime`) and still match the C++ bit for bit; the engine's test_okayscript_systems and
+test_brotli, and the launcher and browser linked.
+
+**Written from** the ELF gABI (symbol binding, STV_HIDDEN), the System V AMD64 psABI (PC-relative and GOT
+relocations), the PE/COFF specification (external symbols), CMake's documentation (generator expressions,
+file(GENERATE)), and general compiler ideas (linking separately compiled units, available-externally bodies for
+inlining); our own code. Possible IP conflicts: none found.

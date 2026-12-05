@@ -1,0 +1,56 @@
+// Properties (owner point 9, design note 73): `T Name { get { .. } set { .. } }` read and set like fields; `get => value`
+// for a short one; an accessor may be less visible than its property. Each read is a call of `get`, each write a call
+// of `set` (`value` is the new value), so a small accessor costs what the field would once it is inlined.
+struct Rect {
+    public double w
+    public double h
+    public double Area { get => w * h }                   // computed, read only
+    public double Width {
+        get { return w }
+        set {
+            if (value < 0.0) {
+                w = 0.0
+            } else {
+                w = value
+            }
+        }
+    }
+}
+
+class Player {
+    long hp = 10
+    long hits = 0
+    public long Hp { get { return hp } private set { hp = value } }  // set only by Player's own code
+    public long Hits { get => hits }
+    public function Hit(ref this, long damage) {
+        Hp -= damage   // `Hp` alone is this.Hp: its get, then its set
+        hits++
+        if (Hp < 0) {
+            Hp = 0
+        }
+    }
+}
+
+struct Counter<T> {
+    public T total
+    public T Total { get => total  set { total = value } }
+}
+
+var r = Rect(2.0, 3.0)
+print(r.Area)        // 6
+r.Width = 4.0
+print(r.Area)        // 12
+r.Width = -1.0
+print(r.Width)       // 0
+r.Width += 2.5
+print(r.w)           // 2.5
+var p = Player()
+p.Hit(4)
+p.Hit(9)
+print(p.Hp)          // 0
+print(p.Hits)        // 2
+var c = Counter<long>(0)
+c.Total += 5
+c.Total++
+print(c.Total)       // 6
+print($"area {r.Area} hp {p.Hp}")

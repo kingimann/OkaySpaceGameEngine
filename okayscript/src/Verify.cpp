@@ -285,6 +285,7 @@ private:
                 break;
             case Op::New:
                 if (!Str(pc, in.k) || !Effect(pc, s, in.a, 1)) return false;
+                if (in.c >= 0 && (std::size_t)in.c >= m_c.lists.size()) return FailAt(pc, Range("name list", in.c, m_c.lists.size()));
                 break;
             case Op::AppendLit:
                 if (!Str(pc, in.k) || !Need(pc, s, 1)) return false;

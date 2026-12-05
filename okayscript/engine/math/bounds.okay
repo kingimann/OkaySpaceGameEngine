@@ -20,20 +20,20 @@ public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 // math.Fieldwise (round E3): + - * / by a float, Abs, Clamp, AllAtLeast/AllAtMost and v[i], each the same IEEE 754
 // operations per component as written out.
 public struct Vec3 : math.Fieldwise<float> {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 // okay::Ray: origin + direction * t, t >= 0.
 public struct Ray {
-    Vec3 origin
-    Vec3 direction
+    public Vec3 origin
+    public Vec3 direction
 }
 
 // okay::Mat4: 16 floats, column after column (element (column, row) is m[column * 4 + row]).
 public struct Mat4 {
-    float[16] m
+    public float[16] m
 }
 
 // Mathf's Min, Max and Clamp: `a < b ? a : b`, so a NaN goes the same way as in C++.
@@ -49,8 +49,8 @@ function MaxF(float a, float b) -> float {
 function V(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
 
 public struct Bounds {
-    Vec3 center
-    Vec3 extents  // half the size; any negative component: empty
+    public Vec3 center
+    public Vec3 extents  // half the size; any negative component: empty
 
     public function IsEmpty(this) -> bool { return extents.x < 0.0 || extents.y < 0.0 || extents.z < 0.0 }
     // Make the box empty again (the same value as Empty()).
@@ -204,41 +204,29 @@ public function MultiplyPoint(ref Mat4 a, Vec3 p) -> Vec3 {
     return V(x, y, z)
 }
 
-// ---- the C interface (section 21): okay::Bounds is two Vec3 (24 bytes), laid out as this Bounds. Functions that
-// change a box take a pointer to it.
-export "C" function okay_bounds_is_empty(Bounds b) -> bool { return b.IsEmpty() }
-export "C" function okay_bounds_size(Bounds b) -> Vec3 { return b.Size() }
-export "C" function okay_bounds_from_center_size(Vec3 c, Vec3 s) -> Bounds { return FromCenterSize(c, s) }
-export "C" function okay_bounds_from_min_max(Vec3 mn, Vec3 mx) -> Bounds { return FromMinMax(mn, mx) }
-export "C" function okay_bounds_contains(Bounds b, Vec3 p) -> bool { return b.Contains(p) }
-export "C" function okay_bounds_intersects(Bounds a, Bounds b) -> bool { return a.Intersects(b) }
-export "C" function okay_bounds_encapsulate_point(ptr<Bounds> b, Vec3 p) {
-    unsafe { b[0].EncapsulatePoint(p) }
+// ---- the C interface (section 21; round E8: an `export "C"` list): okay::Bounds is two Vec3 (24 bytes), laid out as
+// this Bounds. A method that changes a box takes a pointer to it, one that reads it the box by value; a `ref` parameter
+// is a pointer, a slice a pointer and a count.
+export "C" "okay_bounds_" {
+    is_empty = Bounds.IsEmpty
+    size = Bounds.Size
+    from_center_size = FromCenterSize
+    from_min_max = FromMinMax
+    contains = Bounds.Contains
+    intersects = Bounds.Intersects
+    encapsulate_point = Bounds.EncapsulatePoint
+    encapsulate = Bounds.Encapsulate
+    expand = Bounds.Expand
+    expand_by = Bounds.ExpandBy
+    closest_point = Bounds.ClosestPoint
+    sqr_distance = Bounds.SqrDistance
+    raycast = Bounds.Raycast
+    transform = Bounds.Transform
 }
-export "C" function okay_bounds_encapsulate(ptr<Bounds> b, Bounds o) {
-    unsafe { b[0].Encapsulate(o) }
-}
-export "C" function okay_bounds_expand(ptr<Bounds> b, float amount) {
-    unsafe { b[0].Expand(amount) }
-}
-export "C" function okay_bounds_expand_by(ptr<Bounds> b, Vec3 amount) {
-    unsafe { b[0].ExpandBy(amount) }
-}
-export "C" function okay_bounds_closest_point(Bounds b, Vec3 p) -> Vec3 { return b.ClosestPoint(p) }
-export "C" function okay_bounds_sqr_distance(Bounds b, Vec3 p) -> float { return b.SqrDistance(p) }
-export "C" function okay_bounds_raycast(Bounds b, Ray ray, ptr<float> distance, float maxDistance) -> bool {
-    float d = 0.0
-    bool hit = b.Raycast(ray, ref d, maxDistance)
-    if (hit) {
-        unsafe { distance[0] = d }
-    }
-    return hit
-}
-export "C" function okay_bounds_transform(Bounds b, ptr<Mat4> m) -> Bounds {
-    unsafe { return b.Transform(ref m[0]) }
-}
-// A loop on the OkayScript side, for the timing: `n` rays against `count` boxes, the number of hits and the summed
-// distances (the C++ test runs the same loop).
+
+// A loop on the OkayScript side, for the timing: `count` rays against `count` boxes, `rounds` times, the summed
+// distances of the hits plus one per hit (the C++ test runs the same loop). Kept as the loop the timing was first taken
+// with (pointers C gives), so the timing measures Raycast and not a different loop around it.
 export "C" function okay_bounds_ray_bench(ptr<Bounds> boxes, ptr<Ray> rays, int count, int rounds) -> float {
     float sum = 0.0
     for r in 0..rounds {

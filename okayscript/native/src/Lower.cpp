@@ -419,10 +419,12 @@ struct Owned {
     const Type* type = nullptr;
     int flag = -1;
     // Classes (design note 38): 0 a value to clean up; kBusyRead / kBusyWrite the end of a lend of a place inside the
-    // object at `addr` (a register holding its address); kDone an entry already ended.
+    // object at `addr` (a register holding its address); kDone an entry already ended. Round E8: kDefer a `defer`'s
+    // statement (`stmt`), lowered again at each way out of its block.
     int kind = 0;
+    const Stmt* stmt = nullptr;
 };
-const int kBusyRead = 1, kBusyWrite = 2, kDone = 3;
+const int kBusyRead = 1, kBusyWrite = 2, kDone = 3, kDefer = 4;
 // A class object (design note 38): [0] the strong count (8 bytes), [8] the weak count (4: the weak references, plus one
 // while the strong count is not zero), [12] the busy word (4: how many calls read a place inside it that owns heap
 // memory, or -1 while one changes such a place), then the fields at the offsets the checker gave them.
@@ -462,9 +464,31 @@ std::string VtableSymbol(const Program& p, int sid, int iid, bool owned) {
 }
 // A function only checked, never compiled: a generic body checked against its constraints, with type parameters as
 // its type arguments (and what it uses with them).
-bool CheckOnly(const FuncInfo& f) {
+// A type that names a type parameter somewhere in it (List<Handle<R>> in a generic body checked against its
+// constraints): its functions are never compiled.
+bool MentionsParam(const Program& p, const Type* t, int depth = 0) {
+    if (!t || depth > 16) return false;
+    switch (t->kind) {
+    case Type::Kind::Param: return true;
+    case Type::Kind::Struct:
+        for (const Type* a : p.structs[static_cast<std::size_t>(t->structId)].targs)
+            if (MentionsParam(p, a, depth + 1)) return true;
+        return false;
+    case Type::Kind::Enum:
+        for (const Type* a : p.enums[static_cast<std::size_t>(t->enumId)].targs)
+            if (MentionsParam(p, a, depth + 1)) return true;
+        return false;
+    case Type::Kind::Func:
+        for (const Type* a : t->fparams)
+            if (MentionsParam(p, a, depth + 1)) return true;
+        return MentionsParam(p, t->fresult, depth + 1);
+    default: return t->elem && MentionsParam(p, t->elem, depth + 1);
+    }
+}
+bool CheckOnly(const Program& p, const FuncInfo& f) {
+    if (f.templateCheck) return true;
     for (const auto& b : f.tbind)
-        if (b.second->kind == Type::Kind::Param) return true;
+        if (MentionsParam(p, b.second)) return true;
     return false;
 }
 
@@ -476,9 +500,10 @@ public:
 
     Function Run() {
         f_.name = F.symbol;
-        // an object exports only its own `export "C"` functions (the standard library's stay local: each object has
-        // its own copy, as of every other library function)
-        f_.localSym = opt_.objectFile && (!F.cAbi || IsLibraryModule(F.module));
+        // an object exports only its own `export "C"` functions: the standard library's stay local (each object has
+        // its own copy, as of every other library function), and so do those of a module it imports (design note 74:
+        // that module's own object exports them)
+        f_.localSym = opt_.objectFile && (!F.cAbi || IsLibraryModule(F.module) || !OwnModule(P, F));
         // OkayScript has no volatile, and another thread's writes are seen only through okay.sync's calls (design note
         // 32): loads may be merged and moved out of loops.
         f_.plainLoads = true;
@@ -2446,6 +2471,13 @@ private:
     // elsewhere: `return`, `break`, `continue`, and they stay for the other paths).
     void CleanTo(std::size_t mark, bool pop) {
         for (std::size_t i = owned_.size(); i-- > mark;) {
+            if (owned_[i].kind == kDefer) {  // round E8: the deferred statement, here (it may own values of its own)
+                const Stmt* st = owned_[i].stmt;
+                const SrcPos at = pos_;
+                Statement(*st);
+                pos_ = at;
+                continue;
+            }
             const Owned& o = owned_[i];
             if (o.kind == kDone) continue;
             if (o.kind == kBusyRead || o.kind == kBusyWrite) {
@@ -2664,7 +2696,7 @@ private:
     void Statement(const Stmt& s) {
         std::size_t mark = owned_.size();
         StatementInner(s, mark);
-        if (s.kind != StmtKind::VarDecl) CleanTo(mark, true);
+        if (s.kind != StmtKind::VarDecl && s.kind != StmtKind::Defer) CleanTo(mark, true);
     }
     void StatementInner(const Stmt& s, std::size_t mark) {
         pos_ = SrcPos{F.file, s.line, s.col};
@@ -2674,6 +2706,13 @@ private:
             return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
+        case StmtKind::Defer: {  // round E8: run at every way out of the block (CleanTo)
+            Owned d;
+            d.kind = kDefer;
+            d.stmt = s.body[0].get();
+            owned_.push_back(d);
+            return;
+        }
         case StmtKind::Const: return;  // known while compiling: its uses are numbers already
         case StmtKind::VarDecl: {
             if (s.var < 0) {  // `var (a, b) = tuple` (round E6): the holder, then the names, in this scope
@@ -4541,7 +4580,7 @@ Function SpawnEntry(const Program& p, const FuncInfo& g) {
 std::vector<okaycodegen::x64::WindowsObjectOptions::Export> WindowsCExports(const Program& p) {
     std::vector<okaycodegen::x64::WindowsObjectOptions::Export> out;
     for (const FuncInfo& fi : p.funcs) {
-        if (!fi.cAbi || fi.isExtern || !fi.checked) continue;
+        if (!fi.cAbi || fi.isExtern || !fi.checked || !OwnModule(p, fi)) continue;
         CPlan plan = PlanMsCall(fi.params, fi.result);
         okaycodegen::x64::WindowsObjectOptions::Export e;
         e.name = fi.symbol;
@@ -4569,7 +4608,7 @@ std::vector<okaycodegen::arm64::CEdge> Arm64CEdges(const Program& p, const Modul
             e.hfaMembers = static_cast<int>(plan.result.pieces.size());
             e.hfaWidth = plan.result.pieces[0].width;
         }
-        if (!fi.isExtern) {
+        if (!fi.isExtern && OwnModule(p, fi)) {
             e.kind = okaycodegen::arm64::CEdge::Export;
             e.other = okaycodegen::x64::kExportBodyPrefix + fi.symbol;
             out.push_back(e);
@@ -4602,7 +4641,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (fi.isExtern) continue;   // a C function: the linker brings it
         if (!fi.checked) continue;   // a method of an instance that nothing calls
         if (fi.probe) continue;      // round E6: a query's lambda, checked only for its type
-        if (CheckOnly(fi)) continue;
+        if (CheckOnly(p, fi)) continue;
         // okay.core's MainError (design note 51) only for a `main` that throws.
         if ((!p.usesClasses && classRuntime(fi)) || (fi.module == "okay.core" && fi.name == "MainError")) {
             heldBack.push_back(&fi);
@@ -4627,6 +4666,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     }
     for (int callee : p.spawns) {
         const FuncInfo& g = p.funcs[static_cast<std::size_t>(callee)];
+        if (CheckOnly(p, g)) continue;  // a spawn in a generic body checked against its constraints
         m.funcs.push_back(SpawnEntry(p, g));
         map.push_back(MapEntry{"func", m.funcs.back().name, g.module});
     }

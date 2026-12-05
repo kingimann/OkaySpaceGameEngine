@@ -169,6 +169,7 @@ struct VarInfo {
     int depth = 0;                  // how many scopes deep it was declared (a view cannot be kept in a shallower one)
     std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
     bool refLocal = false;          // `ref var x = place` (round E6, X21): x is that place (lentFrom its variable)
+    bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
@@ -229,6 +230,7 @@ struct FuncInfo {
     // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
     // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.
     bool isLambda = false;
+    bool inferError = false;  // design note 71: a lambda given to okay.thread whose error type its `throw`s and `try`s say
     int envKind = 0;
     int envSize = 0;
     std::vector<int> capVars;
@@ -243,6 +245,7 @@ struct FuncInfo {
     std::vector<std::pair<int, const Type*>> paramOverride;
     int specialOf = -1;  // a copy made for lambdas: the function it was made from
     bool probe = false;  // a lambda checked only to learn its result type (a query's step): never compiled
+    bool templateCheck = false;  // design note 71: the instance a generic is checked as (against its constraints) only
 };
 
 // An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the
@@ -404,6 +407,22 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 bool TypeNeedsCleanup(const Program& p, const Type* t);
 // The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
 std::string MemberWord(const std::string& name);
+// Visibility (owner point 3, design note 73). A struct, or the template a generic struct's instance was made from (the
+// instances of one template are one type's code for privacy).
+int RootStruct(const Program& P, int sid);
+// One module for `internal`: the module itself; the library's modules (okay.*) are one module for it, built and shipped
+// together (okay.dynamic reads a List's items, okay.json a string's bytes).
+bool SameModule(const std::string& a, const std::string& b);
+// Whether code of module `useModule` (in a method of struct `useMethodOf`, or -1) may use a member of struct `sid` with
+// visibility `vis` declared in `declModule`: public anywhere, internal in its module, private in its type's own code
+// (methods, constructor, destructor, accessors, and `extend` methods of that module).
+bool MemberSeen(const Program& P, int sid, Visibility vis, const std::string& declModule, const std::string& useModule,
+                int useMethodOf);
+// The migration tool's list (`okayscript check --visibility-list`, design note 73): while set, a member used where it is
+// not visible (OS2190) and an interface method not written `public` (OS2192) are noted here as
+// "file:line:col: word" (the declaration and the word it needs) and checking goes on. Null: they are errors.
+void SetVisibilityList(std::vector<std::string>* out);
+std::vector<std::string>* VisibilityListOut();
 // Whether a new value of type `t` has field starting values to set after it is zero-filled (section 29): a struct with
 // a `$init` method (some field written `T f = value`), or one that holds such a value, or an array of them.
 bool TypeHasInits(const Program& p, const Type* t);

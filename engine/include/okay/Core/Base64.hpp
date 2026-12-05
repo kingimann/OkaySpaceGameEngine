@@ -24,15 +24,17 @@
 #define OKAY_OKAYSCRIPT_CALL
 #endif
 #if defined(OKAY_OKAYSCRIPT_BASE64)
-// Base64 in OkayScript (okayscript/engine/core/base64.okay). `alphabet`: 0 standard, 1 URL (Alphabet's values).
+// Base64 in OkayScript (okayscript/engine/core/base64.okay, its `export "C"` list). `alphabet`: 0 standard, 1 URL
+// (Alphabet's values). Each OkayScript slice is a pointer and a count: `room` is how many bytes `out` holds (too little
+// room stops the program with a message, never writes past it).
 extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_base64_encode(const std::uint8_t* p, std::uint64_t n, std::uint8_t* out,
-                                                                 int alphabet, bool pad);
+                                                                 std::uint64_t room, int alphabet, bool pad);
 extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_base64_decode_lenient(const char* text, std::uint64_t n, std::uint8_t* out,
-                                                                         int alphabet);
+                                                                         std::uint64_t room, int alphabet);
 extern "C" OKAY_OKAYSCRIPT_CALL bool okay_base64_decode_padded(const char* text, std::uint64_t n, std::uint8_t* out,
-                                                               std::uint64_t* written, int alphabet);
+                                                               std::uint64_t room, std::uint64_t* written, int alphabet);
 extern "C" OKAY_OKAYSCRIPT_CALL bool okay_base64_decode_unpadded(const char* text, std::uint64_t n, std::uint8_t* out,
-                                                                 std::uint64_t* written, int alphabet);
+                                                                 std::uint64_t room, std::uint64_t* written, int alphabet);
 #endif
 
 namespace okay {
@@ -168,7 +170,7 @@ inline bool DecodeUnpaddedCpp(const char* text, std::size_t n, std::vector<std::
 inline std::string Encode(const std::uint8_t* p, std::size_t n, Alphabet a = Alphabet::Standard, bool pad = true) {
 #if defined(OKAY_OKAYSCRIPT_BASE64)
     std::string o(pad ? (n + 2) / 3 * 4 : n / 3 * 4 + (n % 3 * 4 + 2) / 3, '\0');
-    o.resize(okay_base64_encode(p, n, reinterpret_cast<std::uint8_t*>(&o[0]), static_cast<int>(a), pad));
+    o.resize(okay_base64_encode(p, n, reinterpret_cast<std::uint8_t*>(&o[0]), o.size(), static_cast<int>(a), pad));
     return o;
 #else
     return EncodeCpp(p, n, a, pad);
@@ -184,7 +186,7 @@ inline void DecodeLenient(const char* text, std::size_t n, std::vector<std::uint
 #if defined(OKAY_OKAYSCRIPT_BASE64)
     const std::size_t start = out.size();
     out.resize(start + n / 4 * 3 + 3);   // the most it can produce, trimmed at the end
-    out.resize(start + okay_base64_decode_lenient(text, n, out.data() + start, static_cast<int>(a)));
+    out.resize(start + okay_base64_decode_lenient(text, n, out.data() + start, out.size() - start, static_cast<int>(a)));
 #else
     DecodeLenientCpp(text, n, out, a);
 #endif
@@ -198,7 +200,7 @@ inline bool DecodePadded(const char* text, std::size_t n, std::vector<std::uint8
 #if defined(OKAY_OKAYSCRIPT_BASE64)
     out.resize(n / 4 * 3 + 3);
     std::uint64_t w = 0;
-    const bool ok = okay_base64_decode_padded(text, n, out.data(), &w, static_cast<int>(a));
+    const bool ok = okay_base64_decode_padded(text, n, out.data(), out.size(), &w, static_cast<int>(a));
     out.resize(static_cast<std::size_t>(w));
     return ok;
 #else
@@ -214,7 +216,7 @@ inline bool DecodeUnpadded(const char* text, std::size_t n, std::vector<std::uin
 #if defined(OKAY_OKAYSCRIPT_BASE64)
     out.resize(n / 4 * 3 + 3);
     std::uint64_t w = 0;
-    const bool ok = okay_base64_decode_unpadded(text, n, out.data(), &w, static_cast<int>(a));
+    const bool ok = okay_base64_decode_unpadded(text, n, out.data(), out.size(), &w, static_cast<int>(a));
     out.resize(static_cast<std::size_t>(w));
     return ok;
 #else

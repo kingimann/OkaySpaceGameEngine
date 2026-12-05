@@ -156,7 +156,7 @@ Not yet: `$"..."` is **Planned** (OS2011), and `+` on `string_view` is refused (
 
 **Is there `async`/`await`?**
 **Planned** (OS2011). Threads are there today: `spawn`, `Join`, `Atomic`, `Mutex`, `Channel`, `Shared`,
-`threadlocal`, `ParallelFor`. See [Multithreading and Async](Multithreading-and-Async).
+`threadlocal`, `thread.Gather`, `thread.Each`, `thread.Scope`. See [Multithreading and Async](Multithreading-and-Async).
 
 **What else is not there yet?**
 Attributes (`@packed`), `const` type parameters, methods with their own type

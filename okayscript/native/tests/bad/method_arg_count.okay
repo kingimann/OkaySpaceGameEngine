@@ -1,8 +1,8 @@
 module m
 
 struct P {
-    int x
-    function Add(int k) -> int { return x + k }
+    public int x
+    public function Add(int k) -> int { return x + k }
 }
 
 function main() {

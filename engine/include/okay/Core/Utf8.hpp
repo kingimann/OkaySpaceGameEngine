@@ -14,14 +14,15 @@
 #define OKAY_OKAYSCRIPT_CALL
 #endif
 #if defined(OKAY_OKAYSCRIPT_UTF8)
-// The whole-text UTF-8 functions in OkayScript (okayscript/engine/core/utf8.okay); text is `n` bytes at `p`.
-extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_sanitize(const char* p, std::uint64_t n, char* out);
+// The whole-text UTF-8 functions in OkayScript (okayscript/engine/core/utf8.okay, its `export "C"` list); text is `n`
+// bytes at `p`, and `room` is how many units `out` holds (each OkayScript slice is a pointer and a count).
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_sanitize(const char* p, std::uint64_t n, char* out, std::uint64_t room);
 extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_substr(const char* p, std::uint64_t n, std::uint64_t start,
                                                                std::uint64_t count, std::uint64_t* from);
 extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_truncate_bytes(const char* p, std::uint64_t n, std::uint64_t maxBytes);
-extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_to_utf16(const char* p, std::uint64_t n, char16_t* out);
-extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_from_utf16(const char16_t* u, std::uint64_t n, char* out);
-extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_to_utf32(const char* p, std::uint64_t n, char32_t* out);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_to_utf16(const char* p, std::uint64_t n, char16_t* out, std::uint64_t room);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_from_utf16(const char16_t* u, std::uint64_t n, char* out, std::uint64_t room);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_to_utf32(const char* p, std::uint64_t n, char32_t* out, std::uint64_t room);
 #endif
 
 namespace okay::utf8 {
@@ -268,7 +269,7 @@ inline std::string FromUtf32(const std::u32string& w) {
 inline std::string Sanitize(const std::string& s) {
 #if defined(OKAY_OKAYSCRIPT_UTF8)
     std::string out(s.size() * 3, '\0');   // each broken byte can become three
-    out.resize(okay_utf8_sanitize(s.data(), s.size(), &out[0]));
+    out.resize(okay_utf8_sanitize(s.data(), s.size(), &out[0], out.size()));
     return out;
 #else
     return SanitizeCpp(s);
@@ -304,7 +305,7 @@ inline std::string TruncateBytes(const std::string& s, std::size_t maxBytes) {
 inline std::u16string ToUtf16(const char* data, std::size_t size) {
 #if defined(OKAY_OKAYSCRIPT_UTF8)
     std::u16string out(size, u'\0');   // at most one unit per byte
-    out.resize(okay_utf8_to_utf16(data, size, &out[0]));
+    out.resize(okay_utf8_to_utf16(data, size, &out[0], out.size()));
     return out;
 #else
     return ToUtf16Cpp(data, size);
@@ -316,7 +317,7 @@ inline std::u16string ToUtf16(const std::string& s) { return ToUtf16(s.data(), s
 inline std::string FromUtf16(const std::u16string& w) {
 #if defined(OKAY_OKAYSCRIPT_UTF8)
     std::string out(w.size() * 3, '\0');   // at most three bytes per unit
-    out.resize(okay_utf8_from_utf16(w.data(), w.size(), &out[0]));
+    out.resize(okay_utf8_from_utf16(w.data(), w.size(), &out[0], out.size()));
     return out;
 #else
     return FromUtf16Cpp(w);
@@ -327,7 +328,7 @@ inline std::string FromUtf16(const std::u16string& w) {
 inline std::u32string ToUtf32(const std::string& s) {
 #if defined(OKAY_OKAYSCRIPT_UTF8)
     std::u32string out(s.size(), U'\0');   // at most one code point per byte
-    out.resize(okay_utf8_to_utf32(s.data(), s.size(), &out[0]));
+    out.resize(okay_utf8_to_utf32(s.data(), s.size(), &out[0], out.size()));
     return out;
 #else
     return ToUtf32Cpp(s);

@@ -173,6 +173,28 @@ program. Codes not in this list are not used.
 | OS2163 | `foreach` names that do not fit what it walks: a Map with one name, a range with an index, a query that gives two values per turn | `` a Map gives a key and a value: write `foreach (key, value in m)` `` |
 | OS2164 | a lambda in a query that is not one expression, takes the wrong number of values, or is not a function | `` a lambda given to `Keep` is one expression (`(x) => x.hp > 0`): put longer work in a function ... `` |
 | OS2165 | a query used wrongly: a view kept in a variable, `Reversed()` after another step, `Iterate` with nothing that ends it, a query at module level | `` a query view is walked where it is written: walk it with `foreach (x in ..)`, or end it with a result ... `` |
+| OS2170 | `thread.Gather`, `Each`, `Scope` or `Start` given a function value kept in a variable, or an `own` lambda | `` `thread.Gather` takes a lambda written here or a function's name: it runs on other threads ... `` |
+| OS2171 | a lambda that runs beside other threads (a structured task, or a Scope's own lambda) changes a variable it borrows | `` `count` may be read by other threads at the same time ...: it can be read, not changed, while they run ... `` |
+| OS2172 | a structured task uses a value several threads cannot read at once (a raw pointer, a class object whose count is not atomic) | `` the lambda given to thread.Gather uses `c`, which threads would read at the same time, and a C cannot be shared ... `` |
+| OS2173 | a task started with `Start` uses a variable of the Scope's own lambda, or the Scope's `s` | `` a task started with Start uses `mine`, a variable of the Scope's own lambda, which ends before the Scope waits ... `` |
+| OS2174 | a task that can fail is started inside a `try` block or outside the Scope's own lambda, or a Scope's tasks fail with two error types | `` a task that can fail (Bad) is started only in the Scope's own lambda, outside any `try` block ... `` |
+| OS2175 | a `thread.Gather` result type that cannot come back from a thread (a `string_view`) | `` each task's result comes back from its thread to the caller of thread.Gather, and a string_view cannot ... `` |
+| OS2180 | an `export "C"` list names something that is not a function or method of its module, has a prefix that is not the start of a C name, or no entries | `` `okay_sub = Sub`: no function `Sub` in this module ... `` |
+| OS2181 | an `export "C"` list's target cannot be a C function: generic, a constructor or destructor, a C function already, it throws, or it has a `ref` or slice result | `` `okay_get = Get`: `Get` throws E, which C cannot see ... `` |
+| OS2183 | a `defer` not directly in a block, or a declaration or `defer` as its statement | `` `defer` goes directly in a block (`{ .. }`): here it would run at once `` |
+| OS2184 | a `return`, `throw`, `break`, `continue` or a `try`'s error would leave a deferred statement | `` `return` would leave the `defer`: a `defer` runs while its block is being left ... `` |
+| OS2185 | a variable a `defer` uses is moved before its block ends, a `defer` moves a variable, or a view parameter it uses is set | `` `l` is used by the `defer` on line 3, which runs when its block ends: its value cannot move out before then `` |
+| OS2186 | a `defer` uses a view, a name pointing into another variable, or a lambda that borrows names | `` this `defer` uses `v`, which is a view (string_view), and what it looks into may change before the `defer` runs ... `` |
+| OS2190 | a member used where it is not visible: a private field, method, constructor or accessor outside its type, an internal one outside its module (also through a struct literal, `with`, `P(a, b)` made from the fields, `meta.Make`) | `` the field `cents` is private to Account: only Account's own code may use it (add `public` before its declaration, bank.okay:4:5) `` |
+| OS2191 | `protected` | `` `protected` would mean "seen by the types that inherit from this one", and OkayScript types do not inherit ... `` |
+| OS2192 | a visibility word where it has no meaning or is too wide: twice, on a destructor, in an interface, on `extend`, an accessor wider than its property; an interface method implemented without `public` | `` a destructor has no visibility: it runs wherever the value ends, called by nobody; leave out `public` `` |
+| OS2193 | a named argument (or a field name in `P(name: v)`) that is not a parameter | `` `Box` has no parameter `depth` (its parameters: width, height) `` |
+| OS2194 | an argument given twice (by position and by name, or by name twice) | `` `width` is given twice in the call of `Box` (argument 1 is its value, by position) `` |
+| OS2195 | a positional argument after a named one | `` a value without a name cannot follow a named one (in the call of `Box`): name it too, or put it before the named ones `` |
+| OS2196 | a parameter with no default value left out by named arguments; names given to a function value or a built-in | `` the call of `Box` gives no value for `height`, which has no default value `` |
+| OS2197 | named arguments that call something, written in an order other than the parameters' | `` `first` comes before `second` in `Pair`, so its value is worked out first, though it is written after: both call something ... `` |
+| OS2198 | a property used in a way it cannot be: set without `set`, read without `get`, lent with `ref`, called with `()`, `x.P += v` where the code before `.P` calls something | `` the property `Area` of Rect has no `set`: it can only be read `` |
+| OS2199 | a property written wrongly: no accessor, `{ get; set; }` without bodies, `set => ..`, an accessor twice, the name of a field or method | `` a property's accessors are `get { .. }`, `get => value` and `set { .. }` (a property without bodies is a field: write `T name`) `` |
 
 ## Common mistakes and fixes
 
@@ -527,7 +549,7 @@ A struct literal must set every field that has no starting value.
 module literal
 
 struct Vec2 {
-    int x
+    public int x
     int y
 }
 
@@ -547,8 +569,8 @@ Fix: set the field, or give it a starting value in the struct (`int y = 0`).
 
 ```okayscript run
 struct Vec2 {
-    int x
-    int y = 0
+    public int x
+    public int y = 0
 }
 
 var v = Vec2 { x = 1 }
@@ -1053,8 +1075,8 @@ interface Shape {
 }
 
 struct Ring : Shape {
-    double r
-    function Area(this) -> double {
+    public double r
+    public function Area(this) -> double {
         return 3.0 * r * r
     }
 }
@@ -1385,9 +1407,9 @@ Fix: write what the message says. To change old source files all at once, run
 ```okayscript run
 struct P {
     long hp
-    constructor(long h) { hp = h }
+    public constructor(long h) { hp = h }
     destructor() { print(0) }
-    function Twice(this) -> long { return hp * 2 }
+    public function Twice(this) -> long { return hp * 2 }
 }
 
 P p = P(21)
@@ -1683,11 +1705,11 @@ Their refusals:
 
 ```okayscript error=OS2132
 struct Plain {
-    int x
+    public int x
 }
 struct Key : Equality {
-    int id
-    Plain p
+    public int id
+    public Plain p
 }
 print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
 ```
@@ -1719,8 +1741,8 @@ Round E4 (2026-12-05; native compiler only) added typed JSON and binary ([okay.j
 import okay.json
 
 struct Button : json.Fields {
-    string label
-    () => int onClick
+    public string label
+    public () => int onClick
 }
 
 print(json.Write(Button { label = string("ok"), onClick = () => 1 }))
@@ -1771,8 +1793,8 @@ Reference](Language-Reference#interpolated-strings)) and okay.text's text tools.
 
 ```okayscript error=OS2150
 struct Point {
-    long x
-    long y
+    public long x
+    public long y
 }
 Point p = Point(1, 2)
 print($"at {p}")
@@ -1859,6 +1881,136 @@ print(xs.Keep((x) => {
 
 Fix for OS2164: `xs.Keep((x) => x * 2 > 3).Total()`.
 
+### OS2170 to OS2175: structured threads (round E7)
+
+`thread.Gather`, `thread.Each` and `thread.Scope` let their lambdas read the caller's variables in place, because every
+thread has ended before the call returns. What makes that safe is checked where the lambda is written:
+
+- **OS2170**: give the call a lambda written there, or a function's name, not a variable holding a function value or
+  an `own` lambda.
+- **OS2171**: a task (or the Scope's own lambda) changes a borrowed variable: `count += 1`, `xs.Push(..)`, `ref x`,
+  `foreach (ref ..)`. Give each task's result back through `Gather`, or keep the variable in an `okay.sync` `Atomic`,
+  `Mutex` or `Channel`, which change through their methods.
+- **OS2172**: a raw pointer or a plain class object used by a task: make the class `shareable class`, or pass numbers.
+- **OS2173**: declare the variable before `thread.Scope`; a task cannot start other tasks with `s` (use a Scope inside
+  the task).
+- **OS2174**: start a task that can fail directly in the Scope's lambda, outside `try`; a Scope throws one error type.
+- **OS2175**: return a `string` (or another owning value) from a Gather task, not a `string_view`.
+
+```okayscript error=OS2173
+import okay.thread
+
+thread.Scope((s) => {
+    long mine = 3
+    s.Start(() => { print(mine) })
+})
+```
+
+Fix for OS2173: write `long mine = 3` before `thread.Scope((s) => { .. })`.
+
+### OS2180 and OS2181: export "C" lists (round E8)
+
+An `export "C" "prefix_" { name = Target }` list makes C functions from this module's functions and methods
+([Native Library Interoperability](Native-Library-Interoperability#export-c-lists-a-c-interface-written-once)).
+
+- **OS2180**: the target is not a function or a struct's method of this module (to export another module's function,
+  write a function here that calls it, and list that), the prefix has a character a C name cannot have, or the list is
+  empty.
+- **OS2181**: the target has no one C form: a generic (list a function with fixed types that calls it), a constructor
+  or destructor (list a function that makes or ends the value), a C function already, one that throws (catch inside
+  and return a number), one with a `ref` or slice result (return a pointer, or a count and fill a slice C gives).
+- A parameter or result type C cannot take is OS2041, shown at the entry (a `string_view`, a class, a function value).
+
+```okayscript error=OS2180
+import okay.math
+export "C" "okay_" {
+    sqrt = math.Sqrt
+}
+```
+
+Fix for OS2180: `function Sqrt(double x) -> double { return math.Sqrt(x) }` in this module, then `sqrt = Sqrt`.
+
+### OS2183 to OS2186: defer (round E8)
+
+`defer statement` runs the statement when its block is left ([Memory
+Management](Memory-Management#defer-code-that-runs-when-a-block-is-left)). The rules keep what it uses there until it
+runs:
+
+- **OS2183**: write `defer` directly in a block (`if (c) { defer f() }`, not `if (c) defer f()`), and declare
+  variables before it, not in it.
+- **OS2184**: the deferred statement cannot `return`, `throw`, `break` or `continue` out of itself, nor pass a `try`
+  call's error out (catch it with a `try { } catch` inside the `defer`).
+- **OS2185**: a variable the `defer` uses keeps its value until the block ends: pass it without `own`, or move it in a
+  block of its own whose `defer`s have run.
+- **OS2186**: copy what a view or a `match` name stands for into a variable of its own before the `defer`
+  (`string name = string(v)`), and use that.
+
+```okayscript error=OS2186
+string s = string("abc")
+string_view v = s.AsStr()
+defer print(v)
+s.Append("d")
+```
+
+Fix for OS2186: `string kept = string(v)` before the `defer`, then `defer print(kept)`.
+### OS2190 to OS2192: visibility (owner point 3, design note 73)
+
+A member with no visibility word is private to its type: only the type's own code (its methods, constructor,
+destructor, accessors, the lambdas in them and the same module's `extend` methods) may use it. OS2190 says which member,
+of which type, and where it is declared:
+
+```okayscript error=OS2190
+struct Account {
+    long cents = 5
+}
+var a = Account()
+print(a.cents)
+```
+
+Fix: write `public` before the declaration (`public long cents = 5`) when other code should use it, or `internal` for
+the code of its own module; or use it through a public method or property. A constructor is a member too: `P(args)`
+needs `public constructor(..)`. The migration tool writes the words a whole program needs:
+`python3 scripts/okayscript_migrate_types.py --visibility FILE_OR_FOLDER` (it asks the compiler,
+`okayscript check --visibility-list`). OS2191 is `protected` (there is no inheritance: use `private`, `internal` or
+`public`); OS2192 a word where it means nothing (twice, on a destructor or in an interface, an accessor wider than its
+property) or a method that implements an interface's method without `public`.
+
+### OS2193 to OS2197: named arguments (owner point 8, design note 73)
+
+`F(1, height: 4)` names the argument of `height`. OS2193 is a name that is not a parameter (the message lists them),
+OS2194 an argument given twice, OS2195 a positional argument after a named one, OS2196 a parameter without a default
+value left out (or names given to a function value or a built-in, which have no parameter names). OS2197: the arguments
+are worked out in the parameters' order, so two named arguments that call something cannot be written in another order:
+
+```okayscript error=OS2197
+function Pair(long first, long second) -> long {
+    return first * 10 + second
+}
+function One() -> long {
+    return 1
+}
+function Two() -> long {
+    return 2
+}
+print(Pair(second: Two(), first: One()))
+```
+
+Fix: `Pair(first: One(), second: Two())`, or `long s = Two()` first.
+
+### OS2198 and OS2199: properties (owner point 9, design note 73)
+
+OS2198 is a property used as it cannot be: set when it has no `set` (or read without `get`), lent with `ref` (it has no
+place: put the value in a variable), called like a method (`r.Area()`: write `r.Area`), or `x.P += v` where the code
+before `.P` calls something (it would run twice). OS2199 is a property written wrongly:
+
+```okayscript error=OS2199
+struct Rect {
+    public double Width { get; set; }
+}
+```
+
+Fix: a field (`public double width`), or accessors with bodies (`get => w`, `set { w = value }`).
+
 ## Runtime panics
 
 A panic ends the program with exit code 70. The first line on standard error is `panic: <message>` (or
@@ -1885,6 +2037,7 @@ innermost first. Panics cannot be caught.
 | `stack overflow: the calls went too deep (does a function call itself without end?)` | a call needed more stack than was left, usually a function that calls itself without end (linux-x64 only; elsewhere the system ends the program, exit status 139 on Linux); see [Memory Management](Memory-Management#what-panics) | yes |
 | `a Channel needs room for at least 1 item` | `Channel` made with size 0 | yes |
 | `an Atomic load cannot take Order.Release or Order.AcqRel`, `an Atomic store cannot take Order.Acquire or Order.AcqRel` | a wrong memory order | yes |
+| `okay_x: \`p\` is a null pointer` (`... with a count above 0` for a slice) | C gave a function of an `export "C"` list a null pointer for a `ref` parameter, a `ref this` or a slice with items (round E8) | yes |
 | your own text | `panic("text")` | yes |
 
 ```okayscript panic

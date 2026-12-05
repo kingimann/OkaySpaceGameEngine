@@ -610,6 +610,11 @@ ERROR runtime 2: text too long (more than 67108864 characters)
 #### cli:exit_clamp.okay
 big
 EXIT 255
+#### cli:members.okay
+14 28 true 2
+ERROR runtime 16: 'Value' is private to Meter: only Meter's own code may use it (write `public` before it, or `internal` for the whole script)
+[a={__class: Meter, raw: 14, reads: 2}]
+[b={__class: Meter, raw: 5, reads: 0}]
 #### cli:lexer_error.okay
 ERROR syntax 2: unexpected character '@'
 #### cli:hello.okay

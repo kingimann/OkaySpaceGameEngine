@@ -2,23 +2,24 @@ module thread_parallel_sum
 import okay.thread
 import okay.sync
 
-// ParallelFor over 0..1000000 in 8 parts, each adding its range into one Atomic: 499999500000.
-struct SumJob {
-    sync.Atomic<long> total
-
-    function Run(this, unsigned long first, unsigned long end) {
+// thread.Each over 0..1000000 in 8 parts, each adding its range into one Atomic the lambda reads in place (design
+// note 71): 499999500000. Then 7 items in 16 parts (no more parts than items): 21 more.
+function main() {
+    sync.Atomic<long> total = sync.Atomic<long>(0)
+    thread.Each(1000000, 8, (first, end) => {
         long s = 0
-        for (unsigned long i = first; i < end; i++) {
+        for i in first..end {
             s += i as long
         }
         total.Add(s, sync.Order.Relaxed)
-    }
-}
-
-function main() {
-    var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
-    thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
-    print(job.Get().total.Load(sync.Order.SeqCst))
-    thread.ParallelFor(job.Clone(), 7 as unsigned long, 16 as unsigned long)
-    print(job.Get().total.Load(sync.Order.SeqCst))
+    })
+    print(total.Load(sync.Order.SeqCst))
+    thread.Each(7, 16, (first, end) => {
+        long s = 0
+        for i in first..end {
+            s += i as long
+        }
+        total.Add(s, sync.Order.Relaxed)
+    })
+    print(total.Load(sync.Order.SeqCst))
 }

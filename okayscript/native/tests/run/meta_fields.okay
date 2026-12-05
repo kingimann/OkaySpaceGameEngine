@@ -6,9 +6,9 @@ attribute note
 attribute unit
 
 struct Reading {
-    @unit("C") double temperature
-    @note(skip) long id
-    @unit("%") @note(shown, 3) float humidity
+    @unit("C") public double temperature
+    @note(skip) public long id
+    @unit("%") @note(shown, 3) public float humidity
 }
 
 // every field's name, position, attributes and value

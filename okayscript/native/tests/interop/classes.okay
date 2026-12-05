@@ -3,13 +3,13 @@ module classes
 // Classes inside an object file (design note 38, section 21): the C++ side only sees numbers; the objects, their
 // counts and their cleanup stay on the OkayScript side.
 class Node {
-    long value
-    weak Node parent
-    List<Node> children
-    constructor(long v) {
+    public long value
+    public weak Node parent
+    public List<Node> children
+    public constructor(long v) {
         value = v
     }
-    function Sum() -> long {
+    public function Sum() -> long {
         long s = value
         for i in 0..children.Length() {
             s += children.Get(i).Sum()

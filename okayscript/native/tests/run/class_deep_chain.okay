@@ -7,8 +7,8 @@ import okay.mem
 
 class Link {
     long id
-    Link? next
-    constructor(long i) {
+    public Link? next
+    public constructor(long i) {
         id = i
     }
 }
@@ -17,9 +17,9 @@ class Link {
 // field first.
 class Node {
     long id
-    Node? left
-    Node? right
-    constructor(long i) {
+    public Node? left
+    public Node? right
+    public constructor(long i) {
         id = i
     }
     destructor() {
@@ -34,7 +34,7 @@ enum Tree {
 
 struct Loud {
     long id
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
     destructor() {

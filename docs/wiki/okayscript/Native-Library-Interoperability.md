@@ -137,14 +137,14 @@ not apply: C passes every parameter.
 
 ```okayscript run
 struct Counter {
-    long total
-    long steps
+    public long total
+    public long steps
 
-    function Add(ref this, long by) {
+    public function Add(ref this, long by) {
         total += by
         steps += 1
     }
-    function Average(this) -> long { return if (steps == 0) 0 else total / steps }
+    public function Average(this) -> long { return if (steps == 0) 0 else total / steps }
 }
 
 function Sum(long[] items) -> long {

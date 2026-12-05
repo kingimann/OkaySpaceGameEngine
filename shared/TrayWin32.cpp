@@ -1,8 +1,9 @@
-// The launcher's tray icon on Windows (launcher/TrayWin32.hpp). Written from Microsoft's documentation of
+// A tray icon on Windows (shared/TrayWin32.hpp), for the launcher and OkayInput.exe. Written from Microsoft's documentation of
 // Shell_NotifyIconW / NOTIFYICONDATAW (NIM_ADD, NIM_SETVERSION with NOTIFYICON_VERSION_4, NIM_MODIFY with NIF_INFO,
 // NIM_DELETE), RegisterClassExW / CreateWindowExW, TrackPopupMenu (with SetForegroundWindow first and a WM_NULL after,
-// as the TrackPopupMenu remarks ask), ShowWindow, RegisterWindowMessage("TaskbarCreated") and
-// SetUnhandledExceptionFilter. No outside code. Only the decisions live in TrayLogic.hpp; this file just makes the calls.
+// as the TrackPopupMenu remarks ask), ShowWindow, RegisterWindowMessage("TaskbarCreated"), WTSRegisterSessionNotification
+// and SetUnhandledExceptionFilter. No outside code. Only the decisions live in launcher/TrayLogic.hpp and
+// okayinputapp/AppTray.hpp; this file just makes the calls.
 //
 // Why the icon has its own window (owner bug 2026-11-25, "when i minimize it i cant open it back up"): the icon used to
 // belong to SDL's window, with SDL_SetWindowsMessageHook to see its clicks. That hook is only called for messages SDL's
@@ -21,6 +22,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include "TrayWin32.hpp"
 #include <cstdlib>
 #include <exception>
@@ -31,7 +33,7 @@ namespace {
 
 constexpr UINT kUid = 1;
 constexpr UINT kCallback = WM_USER + 0x51;
-const wchar_t kClassName[] = L"OkaySpaceLauncherTray";
+ShellOptions g_opts;         // the program's names (set once by MakeWin32Shell)
 HWND g_iconHwnd = nullptr;   // the window that owns a live icon (for the crash clean-up); null when none
 UINT g_version = 0;          // the NIM_SETVERSION the shell accepted
 MessageSink g_sink = nullptr;
@@ -76,6 +78,11 @@ LRESULT CALLBACK TrayWndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (g_sink) g_sink((unsigned)m, (uint64_t)wp, (int64_t)lp);
         return 0;
     }
+    if (g_opts.forwardPowerAndSession && (m == WM_POWERBROADCAST || m == WM_WTSSESSION_CHANGE || m == WM_ENDSESSION)) {
+        if (g_sink) g_sink((unsigned)m, (uint64_t)wp, (int64_t)lp);
+        if (m == WM_POWERBROADCAST) return TRUE;   // "grant" a query; the other power events ignore the answer
+        return 0;
+    }
     return DefWindowProcW(h, m, wp, lp);
 }
 
@@ -85,11 +92,14 @@ HWND MakeTrayWindow() {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = TrayWndProc;
     wc.hInstance = inst;
-    wc.lpszClassName = kClassName;
+    wc.lpszClassName = g_opts.className;
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
     // Top-level (so broadcasts reach it), never shown, a tool window (never on the task bar or in Alt+Tab).
-    return CreateWindowExW(WS_EX_TOOLWINDOW, kClassName, L"OkaySpace Launcher tray", WS_POPUP,
-                           0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, g_opts.className, g_opts.windowTitle, WS_POPUP,
+                             0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    // Session lock / unlock (WM_WTSSESSION_CHANGE) only arrive after this; a failure only means no lock messages.
+    if (h && g_opts.forwardPowerAndSession) WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
+    return h;
 }
 
 HMENU BuildHMenu(const std::vector<MenuItem>& items) {
@@ -107,7 +117,7 @@ HMENU BuildHMenu(const std::vector<MenuItem>& items) {
             // One-of-several choices (the Status submenu): a round bullet instead of a tick on the chosen one.
             if (it.radio && it.checked) CheckMenuRadioItem(m, (UINT)it.id, (UINT)it.id, (UINT)it.id, MF_BYCOMMAND);
         }
-        if (it.isDefault && it.id != kIdNone) SetMenuDefaultItem(m, (UINT)it.id, FALSE);
+        if (it.isDefault && it.id != kMenuNone) SetMenuDefaultItem(m, (UINT)it.id, FALSE);
     }
     return m;
 }
@@ -117,6 +127,7 @@ public:
     Win32Shell(HWND mainWnd, HWND trayWnd) : m_main(mainWnd), m_tray(trayWnd) {}
     ~Win32Shell() override {
         RemoveIcon();
+        if (m_tray && g_opts.forwardPowerAndSession) WTSUnRegisterSessionNotification(m_tray);
         if (m_icon) DestroyIcon(m_icon);
         if (m_bigIcon) DestroyIcon(m_bigIcon);
         if (m_tray) DestroyWindow(m_tray);
@@ -124,7 +135,7 @@ public:
 
     bool AddIcon(const std::string& tip) override {
         if (!m_tray) return false;
-        if (!m_icon)   // the exe's icon (resource 1, launcher/okayspace.rc) at the small-icon size
+        if (!m_icon)   // the exe's icon (resource 1: launcher/okayspace.rc, okay_win_version's ICON) at the small-icon size
             m_icon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
                                        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
         m_tip = Wide(tip);
@@ -162,9 +173,9 @@ public:
         SetForegroundWindow(m_main);
     }
     int RunMenu(const std::vector<MenuItem>& items) override {
-        if (!m_tray) return kIdNone;
+        if (!m_tray) return kMenuNone;
         HMENU m = BuildHMenu(items);
-        if (!m) return kIdOpen;   // no menu: at least bring the launcher back
+        if (!m) return g_opts.fallbackMenuId;   // no menu: at least bring the window back
         POINT pt; GetCursorPos(&pt);
         SetForegroundWindow(m_tray);   // so the menu closes when the person clicks elsewhere
         g_inMenu = true;
@@ -173,7 +184,7 @@ public:
         g_inMenu = false;
         PostMessageW(m_tray, WM_NULL, 0, 0);
         DestroyMenu(m);
-        return cmd;   // TrayController only acts on an id that is an enabled item of `items`
+        return cmd;   // the controllers only act on an id that is an enabled item of `items`
     }
     void Balloon(const std::string& title, const std::string& text) override {
         if (!m_tray || g_iconHwnd != m_tray) return;
@@ -214,7 +225,7 @@ public:
     }
 
 private:
-    HWND m_main;   // the launcher's window (shown and hidden)
+    HWND m_main;   // the program's window (shown and hidden)
     HWND m_tray;   // our hidden window: owns the icon and the menu, receives the messages
     HICON m_icon = nullptr;
     HICON m_bigIcon = nullptr;   // the balloon's icon (desktop notifications)
@@ -235,8 +246,9 @@ void CrashTerminate() {
 
 } // namespace
 
-std::unique_ptr<TrayShell> MakeWin32Shell(void* mainHwnd, MessageSink sink) {
+std::unique_ptr<TrayShell> MakeWin32Shell(void* mainHwnd, MessageSink sink, const ShellOptions& options) {
     if (!mainHwnd) return nullptr;
+    g_opts = options;
     HWND tray = MakeTrayWindow();
     if (!tray) return nullptr;
     g_sink = sink;

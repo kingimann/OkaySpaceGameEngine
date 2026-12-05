@@ -1,5 +1,6 @@
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Render/Lighting.hpp"
+#include "okay/Render/LightMaskAtlas.hpp"
 #include "okay/Render/Culling.hpp"
 #include "okay/Render/MeshHash.hpp"
 #include "okay/Render/Visibility.hpp"
@@ -557,17 +558,7 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
         if (m_uCookieRows >= 0) g.Uniform1f(m_uCookieRows, 8.0f);
         if (anyCookie) {   // the mask atlas: 64 px wide, 8 rows of 64 px, the mask in every channel (unit 8)
             if (!m_cookieTex || m_cookieCount != LightCookies::Store().size()) {
-                std::vector<unsigned char> px((size_t)64 * 64 * 8 * 4, 255);
-                const auto& st = LightCookies::Store();
-                for (int r = 0; r < 8 && r < (int)st.size(); ++r) {
-                    const LightCookie& ck = st[(size_t)r];
-                    if (ck.w <= 0 || ck.h <= 0) continue;
-                    for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
-                        float v = ck.At(x * ck.w / 64, y * ck.h / 64); v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
-                        const unsigned char b = (unsigned char)(v * 255.0f + 0.5f);
-                        unsigned char* d = &px[(((size_t)r * 64 + y) * 64 + x) * 4]; d[0] = d[1] = d[2] = d[3] = b;
-                    }
-                }
+                const std::vector<std::uint8_t> px = LightMaskAtlas(8);
                 if (!m_cookieTex) g.GenTextures(1, &m_cookieTex);
                 g.BindTexture(GL_TEXTURE_2D, m_cookieTex);
                 g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);

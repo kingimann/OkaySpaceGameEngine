@@ -16,6 +16,7 @@ uniform vec4 u_csAlpha;    // x how dark (MeshRenderer::groundShadowStrength, 0.
 vertex {
     vec4 p = vec4(a_position, 1.0);
     if (SKINNED > 0.5) {
+        // dup-allow: .okayshader has no shared functions; the same four-joint blend as shadow.okayshader and lit
         p = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
           + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
     }

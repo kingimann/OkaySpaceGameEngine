@@ -5676,8 +5676,9 @@ from Granlund and Montgomery's paper); no other language's collection API, names
   library, the engine's OkayScript systems, the self-hosted lexer and the run and interop tests (350 files; the
   benchmarks, `bad/`, `panic/`, `same_code/` and `zero_cost/` left as they are): 313 index loops of those shapes, 13
   became foreach and 192 ranges, in 83 files; 241 C-style loops are left (their index is changed in the body, the bound
-  is a field or an expression, or the item is changed through a method). The lexer now gives back a name's first
-  letter that it had taken as a number suffix after `..` (`0..dims`), found by this migration. thread_sum (ranges and
+  is a field or an expression, or the item is changed through a method). The migration found two gaps, fixed: the lexer took a
+  name's first letter after `0..` as a number suffix (`0..dims`, `0..l`), and the compile-time interpreter (note 67)
+  walks a List and a slice with `foreach` now, not only an array. thread_sum (ranges and
   a foreach over `r.Items()[1..]`) and map_bench (ranges) were rewritten by hand: tokens 271 to 255 and 254 to 219,
   checksums the same.
 - **Not done:** keeping a view in a variable or passing it to a function (the library structs and the optimizer work

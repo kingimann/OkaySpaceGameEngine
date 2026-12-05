@@ -93,8 +93,11 @@ Token Lexer::Number() {
     // Accept C# numeric suffixes (5f, 1.0f, 2d) so pasted code runs; every
     // number is already a decimal, so the editor flags them as unnecessary.
     bool suffix = false, isLong = false;
-    char suffixChar = 0;
-    if (Peek() == 'f' || Peek() == 'F' || Peek() == 'd' || Peek() == 'D') { suffixChar = Advance(); suffix = true; }
+    // `0..n`: the range's two dots end the number, and a letter after them starts a name (`0..dims`, `0..l`), not a
+    // suffix (round E6)
+    const bool rangeDots = s.size() >= 2 && s.compare(s.size() - 2, 2, "..") == 0;
+    if (rangeDots) {
+    } else if (Peek() == 'f' || Peek() == 'F' || Peek() == 'd' || Peek() == 'D') { Advance(); suffix = true; }
     else if ((Peek() == 'L' || Peek() == 'l') && !std::isalnum((unsigned char)Peek(1)) && Peek(1) != '_') {
         // 123L: a 64-bit whole number (where the value type has them; else the same number as 123)
         if (s.find('.') != std::string::npos) throw ScriptError("a number with a fraction can't be a whole number (L)", m_line, m_col);
@@ -112,7 +115,6 @@ Token Lexer::Number() {
     }
     Token t{Tok::Number, s, value, m_line};
     t.suffix = suffix;
-    t.suffixChar = suffixChar;
     t.isLong = isLong;
     return t;
 }

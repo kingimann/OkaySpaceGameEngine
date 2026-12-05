@@ -976,7 +976,45 @@ private:
         }
         case StmtKind::ForEach: {
             const Type* at = s.expr->ty;
-            if (at->kind != Type::Kind::Array) Stop(*s.expr, "only arrays are walked with foreach while compiling");
+            if ((s.collKind == 1 || at->kind == Type::Kind::Slice) && !s.byRef) {
+                // round E6: a List's items (its pointer and count) or a slice's, read from the memory they are in
+                Bytes lb = Eval(*s.expr);
+                Addr items = 0;
+                long long count = 0;
+                const Type* et = nullptr;
+                if (s.collKind == 1) {
+                    const StructInfo& si = P.structs[static_cast<std::size_t>(at->structId)];
+                    et = si.targs[0];
+                    for (const FieldInfo& f : si.fields) {
+                        if (f.name == "items") items = static_cast<Addr>(ReadU(lb.data() + f.offset, 8));
+                        if (f.name == "count") count = static_cast<long long>(ReadU(lb.data() + f.offset, 8));
+                    }
+                } else {
+                    et = at->elem;
+                    items = static_cast<Addr>(ReadU(lb.data(), 8));
+                    count = static_cast<long long>(ReadU(lb.data() + 8, 8));
+                }
+                const std::size_t es = static_cast<std::size_t>(et->size);
+                for (long long i = 0; i < count; ++i) {
+                    Step(s.line, s.col);
+                    const unsigned char* p = At(items + static_cast<Addr>(i) * es, es, *s.expr);
+                    Slot& item = Top().vars[static_cast<std::size_t>(s.var)];
+                    item.alias = 0;
+                    item.own.assign(p, p + es);
+                    if (s.idxVar >= 0) {
+                        Slot& ix = Top().vars[static_cast<std::size_t>(s.idxVar)];
+                        ix.alias = 0;
+                        ix.own.assign(8, 0);
+                        WriteInt(ix.own.data(), 8, i);
+                    }
+                    Flow f = Exec(*s.loop);
+                    if (f == Flow::Break) break;
+                    if (f == Flow::Return) return f;
+                }
+                return Flow::Next;
+            }
+            if (at->kind != Type::Kind::Array || s.byRef)
+                Stop(*s.expr, "only arrays, slices and Lists are walked with foreach while compiling");
             Bytes arr = Eval(*s.expr);
             const int es = at->elem->size;
             for (long long i = 0; i < at->count; ++i) {

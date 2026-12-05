@@ -1313,7 +1313,7 @@ ASSIGN_AFTER = re.compile(r"^(?:\.\w+|\[[^\]]*\])*\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|
 CALL_AFTER = re.compile(r"^(?:\.\w+)*\.\w+\s*\(")
 
 
-def _loop_body(lines, i, indent):
+def _closing_brace(lines, i, indent):
     """The index of the line that closes the loop opened on line i (the first line at `indent` that is `}`), or -1."""
     for j in range(i + 1, len(lines)):
         if lines[j].strip() and not lines[j].startswith(indent + " ") and lines[j] != indent + "}":
@@ -1333,7 +1333,7 @@ def _bound_range(lines, i, b, src):
     body does not change, or a length (`xs.length`, `xs.Length()` with T unsigned long) the body cannot change; the
     index itself unchanged. Rewrites line i and says whether it did."""
     indent, ty, idx, bound = b.group(1), b.group(2), b.group(3), b.group(4)
-    end = _loop_body(lines, i, indent)
+    end = _closing_brace(lines, i, indent)
     if end < 0:
         return False
     body = "\n".join(lines[i + 1:end])
@@ -1386,7 +1386,7 @@ def loops(src):
             continue
         LOOP_STATS["seen"] += 1
         indent = (m or c).group(1)
-        end = _loop_body(lines, i, indent)
+        end = _closing_brace(lines, i, indent)
         if end < 0:
             i += 1
             continue

@@ -222,19 +222,7 @@ struct Reader {
                     rc::Soup& s = soups[mi + 1];
                     if (++outTris > kMaxOutTris) return Fail("too many triangles");
                     const std::uint32_t src[3] = {t.v[0], mirror ? t.v[2] : t.v[1], mirror ? t.v[1] : t.v[2]};
-                    std::uint32_t ix[3];
-                    for (int k = 0; k < 3; ++k) {
-                        const std::uint64_t key = (std::uint64_t)(unsigned)(mi + 1) << 32 | src[k];
-                        auto it = remap.find(key);
-                        if (it != remap.end()) { ix[k] = it->second; continue; }
-                        double x, y, z;
-                        rc::Apply(inst.xf, o.v[src[k] * 3], o.v[src[k] * 3 + 1], o.v[src[k] * 3 + 2], x, y, z);
-                        if (!std::isfinite(x + y + z) || std::fabs(x) > rc::kMaxCoord || std::fabs(y) > rc::kMaxCoord || std::fabs(z) > rc::kMaxCoord) return Fail("coordinates overflow");
-                        s.pos.push_back(Vec3{(float)x, (float)y, (float)z});
-                        ix[k] = (std::uint32_t)s.pos.size() - 1;
-                        remap.emplace(key, ix[k]);
-                    }
-                    s.ci.push_back(ix[0]); s.ci.push_back(ix[1]); s.ci.push_back(ix[2]);
+                    if (!rc::AddMovedTri(s, remap, (unsigned)(mi + 1), inst.xf, o.v, src)) return Fail("coordinates overflow");
                 }
             }
             ImportedNode nd;

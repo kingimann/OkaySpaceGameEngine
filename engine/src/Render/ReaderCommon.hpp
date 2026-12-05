@@ -146,6 +146,27 @@ struct Soup {
     std::size_t Tris() const { return ci.size() / 3; }
 };
 
+// Appends one triangle to soup s (AMF and 3MF): corner k is point src[k] of v (x y z per point) moved by xf. Each point is
+// moved and stored once per remap key (soupKey << 32 | point), so corners that share a point share it in the soup. False
+// when a moved coordinate is not finite or beyond kMaxCoord; the caller then fails the file.
+inline bool AddMovedTri(Soup& s, std::unordered_map<std::uint64_t, std::uint32_t>& remap, unsigned soupKey, const M4& xf,
+                        const std::vector<double>& v, const std::uint32_t src[3]) {
+    std::uint32_t ix[3];
+    for (int k = 0; k < 3; ++k) {
+        const std::uint64_t key = (std::uint64_t)soupKey << 32 | src[k];
+        auto it = remap.find(key);
+        if (it != remap.end()) { ix[k] = it->second; continue; }
+        double x, y, z;
+        Apply(xf, v[src[k] * 3], v[src[k] * 3 + 1], v[src[k] * 3 + 2], x, y, z);
+        if (!std::isfinite(x + y + z) || std::fabs(x) > kMaxCoord || std::fabs(y) > kMaxCoord || std::fabs(z) > kMaxCoord) return false;
+        s.pos.push_back(Vec3{(float)x, (float)y, (float)z});
+        ix[k] = (std::uint32_t)s.pos.size() - 1;
+        remap.emplace(key, ix[k]);
+    }
+    s.ci.push_back(ix[0]); s.ci.push_back(ix[1]); s.ci.push_back(ix[2]);
+    return true;
+}
+
 struct BuildStats { int degenerate = 0; };
 
 // creaseDeg: faces meeting at a vertex share a smooth normal when their normals are within this angle. 0 = flat,

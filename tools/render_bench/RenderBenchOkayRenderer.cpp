@@ -24,29 +24,33 @@ public:
     const std::uint32_t* Render(const renderbench::BenchScene& b, const okay::Mat4& vp, const okay::Vec3& eye,
                                 int w, int h) override {
         const float clear[4] = {0, 0, 0, 0};
-        return m_r ? m_r->RenderScene(*b.scene, vp, eye, w, h, clear) : nullptr;
+        if (!m_r) return nullptr;
+        m_r->SetDrawParticles(b.hasParticles);   // as the OpenGL backend: particles inside the frame where asked
+        return m_r->RenderScene(*b.scene, vp, eye, w, h, clear, nullptr, renderbench::Samples());
     }
     renderbench::FrameCounters Counters() const override {
         renderbench::FrameCounters c;
         okay::okr::OkayRenderer* r = m_r.get();
         if (!r || !r->GetDevice()) return c;
         c.counted = true;
-        c.drawCalls = r->GetDevice()->LastFrame().draws;
-        if (okay::okr::SceneRenderer* s = r->Scene3D()) {
-            c.meshesDrawn = s->LastStats().items;
-            c.bufferUploads = s->LastStats().meshUploads;
-        }
-        c.readbacks = 1;   // every frame is read back (stage 1)
+        const okay::okr::FrameStats f = r->GetDevice()->LastFrame();
+        c.drawCalls = f.draws;
+        c.triangles = (std::int64_t)f.triangles;
+        c.bufferUploads = f.uploads;
+        c.uploadBytes = (std::int64_t)f.uploadBytes;
+        c.readbacks = f.readbacks;
+        c.gpuTextureBytes = f.textureBytes;
+        if (okay::okr::SceneRenderer* s = r->Scene3D()) c.meshesDrawn = s->LastStats().items;
         return c;
     }
     okay::GpuTimer* Timer(std::string& why) override {
-        why = "OkayRenderer has no GPU timer yet (stage 1)";
-        return nullptr;
+        okay::GpuTimer* t = m_r ? m_r->HardwareTimer() : nullptr;
+        if (!t) why = m_r && m_r->GetDevice() ? "the Noop backend draws nothing" : "the software fallback runs on the CPU";
+        return t;
     }
     std::vector<std::string> Limits(const renderbench::BenchScene& b) const override {
-        std::vector<std::string> l = {"no sky pass, no post chain, no MSAA (stage 1)",
-                                      "no spot / point light shadows; only the sun's cascades"};
-        if (b.hasParticles) l.push_back("no particles inside the frame");
+        (void)b;
+        std::vector<std::string> l = {"no spot / point light shadows, light masks or area-light panels yet; only the sun's cascades"};
         if (m_r && !m_r->GetDevice()) l.push_back("ran on the software fallback: " + m_r->GetChoice().Summary());
         return l;
     }

@@ -7,6 +7,7 @@
 #include "NumParse.hpp"
 #include "okay/Render/ModelData.hpp"
 #include "PolygonTriangulate.hpp"
+#include "XmlLite.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -39,7 +40,10 @@ constexpr std::size_t kMaxSceneNodes = 200000;
 constexpr std::size_t kMaxParts      = 100000;
 constexpr std::size_t kMaxOutVerts   = 40000000;
 
-inline bool IsWs(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
+// The strict XML reader's small pieces (XmlLite.hpp); this reader is the lenient one (bad references are kept, no caps
+// on names or text), so it has its own walk below.
+using detail::xml::IsWs;
+using detail::xml::Unprefixed;
 
 // ---------------------------------------------------------------------------
 // XML
@@ -127,41 +131,14 @@ void AppendDecoded(std::string& dst, const std::string& s, std::size_t a, std::s
         const std::size_t e = semi ? (std::size_t)((const char*)semi - s.data()) : std::string::npos;
         if (e == std::string::npos || e >= b || e - i > 12) { dst += '&'; continue; }
         const std::string ent = s.substr(i + 1, e - i - 1);
-        if (ent == "amp") dst += '&';
-        else if (ent == "lt") dst += '<';
-        else if (ent == "gt") dst += '>';
-        else if (ent == "quot") dst += '"';
-        else if (ent == "apos") dst += '\'';
-        else if (!ent.empty() && ent[0] == '#') {
-            long cp = 0;
-            bool okc = ent.size() > 1;
-            if (okc && (ent[1] == 'x' || ent[1] == 'X')) {
-                okc = ent.size() > 2;
-                for (std::size_t k = 2; k < ent.size() && okc; ++k) {
-                    char c = ent[k];
-                    int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
-                    if (d < 0) okc = false; else cp = cp * 16 + d;
-                }
-            } else {
-                for (std::size_t k = 1; k < ent.size() && okc; ++k) {
-                    if (ent[k] < '0' || ent[k] > '9') okc = false; else cp = cp * 10 + (ent[k] - '0');
-                }
-            }
-            if (!okc || cp <= 0 || cp > 0x10FFFF) { dst += '?'; }
-            else if (cp < 0x80) dst += (char)cp;
-            else if (cp < 0x800) { dst += (char)(0xC0 | (cp >> 6)); dst += (char)(0x80 | (cp & 63)); }
-            else if (cp < 0x10000) { dst += (char)(0xE0 | (cp >> 12)); dst += (char)(0x80 | ((cp >> 6) & 63)); dst += (char)(0x80 | (cp & 63)); }
-            else { dst += (char)(0xF0 | (cp >> 18)); dst += (char)(0x80 | ((cp >> 12) & 63)); dst += (char)(0x80 | ((cp >> 6) & 63)); dst += (char)(0x80 | (cp & 63)); }
+        long cp = 0;
+        if (const char c = detail::xml::NamedEntity(ent)) dst += c;
+        else if (!ent.empty() && ent[0] == '#') {   // a bad or out-of-range number becomes '?' (surrogates are encoded as they are)
+            if (!detail::xml::CharRefValue(ent, cp) || cp <= 0 || cp > 0x10FFFF) dst += '?';
+            else detail::xml::PutUtf8(dst, cp);
         } else { dst += '&'; continue; }
         i = e;
     }
-}
-
-// s[b, e) without a namespace prefix (what follows the first ':').
-inline std::string_view Unprefixed(const std::string& s, std::size_t b, std::size_t e) {
-    const void* c = e > b ? std::memchr(s.data() + b, ':', e - b) : nullptr;
-    if (c) b = (std::size_t)((const char*)c - s.data()) + 1;
-    return std::string_view(s.data() + b, e - b);
 }
 
 // Add the piece s[a, b) to a node's text. `decode`: entities are decoded (not in CDATA).
@@ -180,12 +157,7 @@ bool ParseXml(const std::string& s, Xml& x, std::string& err) {
     std::vector<int> stack;
     bool haveRoot = false;
     x.src = &s;
-    {   // room for every element: count the '<' that open one (not '</', '<!' or '<?')
-        std::size_t starts = 0;
-        for (const char* c = s.data(), *e = c + n; (c = (const char*)std::memchr(c, '<', (std::size_t)(e - c))) != nullptr; ++c)
-            if (c + 1 < e && c[1] != '/' && c[1] != '!' && c[1] != '?') ++starts;
-        x.n.reserve(std::min(starts, kMaxXmlNodes));
-    }
+    x.n.reserve(std::min(detail::xml::ElementStarts(s, 0), kMaxXmlNodes));   // room for every element at once
     if (n >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) p = 3;
     auto fail = [&](const char* m) { err = m; return false; };
     while (p < n) {

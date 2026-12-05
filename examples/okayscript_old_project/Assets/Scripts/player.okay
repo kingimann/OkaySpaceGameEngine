@@ -1,0 +1,20 @@
+// The player's script, written in the OkayScript of 2026-11 (the old names): `okayscript migrate` upgrades it.
+// Old type names, a function with its result type in front, and `update(dt)` with no word before it.
+i32 jumps = 0
+f32 speed = 4.5
+str title = "Old Hero"
+
+void on_start() {
+    print("start:", title, "speed", speed)
+}
+
+i32 Double(i32 n) {
+    return n * 2
+}
+
+update(dt) {
+    jumps = jumps + 1
+    if (jumps == 3) {
+        print("three frames, double of jumps is", Double(jumps))
+    }
+}

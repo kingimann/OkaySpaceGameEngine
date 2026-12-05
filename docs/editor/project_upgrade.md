@@ -185,12 +185,24 @@ window lists what was done and anything that could not be kept, and the upgrade 
 - [x] Old full-copy backups are kept, listed, restorable, and deleted only after a yes.
 - [ ] The launcher's per-project engine version and badges by format (step 4).
 
+## OkayScript in the project (2026-12-05, branch `claude2/okayscript-migrate-cmd`)
+
+When a project opens, the editor looks at its `.okay`, `.okayscene` and `.okayprefab` files in the background with the
+same code as `okayscript migrate` (`okayscript/src/Migrate.cpp`). If some use the older OkayScript syntax, the Console
+says how many and a small window **OkayScript upgrade** offers to show them. **File > Project Upgrade...** has a part
+**OKAYSCRIPT IN THIS PROJECT**: the files, what changes in each, the refused ones and why, **Upgrade scripts** (asks to
+save first, copies the old files to `<project>/.okayscript-backup/<date-time>/`, writes, opens the scene again),
+**Look again** and **Open scripts backup**. Refused files are left as they are. Steps: `docs/try_it/okayscript-migrate.md`.
+Unverified: the windows have not been run (the file compiles; the scan and upgrade code is tested by
+`test_examples_work` and `okayscript_lang_migrate`).
+
 ## Command line and environment
 
 | | |
 |---|---|
 | `--keep-version` / `--keep-version=<ver>` | the version was chosen on purpose for the `--open` project (status bar `(kept)`) |
 | `OKAY_DEV=1` with `OKAY_FAKE_VERSION=2.855.0` | development builds only: the editor reports and stamps that version |
+| `OKAY_NO_SCRIPT_UPGRADE_OFFER=1` | no OkayScript upgrade window when a project with old scripts opens (the Console line stays) |
 
 ## Tests
 

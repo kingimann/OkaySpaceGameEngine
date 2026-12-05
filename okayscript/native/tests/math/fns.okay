@@ -101,12 +101,12 @@ unsigned long state = 0
 // xorshift64* (Vigna): the state's shifts, then a multiplication that wraps.
 public function Next() -> unsigned long {
     if (state == 0) {
-        state = math.WrappingMul(cfg.SEED as unsigned long, 2654435761) | 1
+        state = (cfg.SEED as unsigned long *% 2654435761) | 1
     }
     state = state ^ (state >> 12)
     state = state ^ (state << 25)
     state = state ^ (state >> 27)
-    return math.WrappingMul(state, 2685821657736338717)
+    return state *% 2685821657736338717
 }
 
 // in [0, 1)

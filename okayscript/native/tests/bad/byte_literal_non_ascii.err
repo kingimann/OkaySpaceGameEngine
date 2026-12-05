@@ -1,0 +1,1 @@
+bad/byte_literal_non_ascii.okay:5:23: error OS2002: 'é' is not an ASCII character (below 128), so it is not one unsigned char: write its byte value as a number

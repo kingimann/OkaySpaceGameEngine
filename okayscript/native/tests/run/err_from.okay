@@ -1,0 +1,93 @@
+module err_from
+import okay.text
+
+// Round E1 (X14): a case of an error enum written `Case(from E e)` takes the error E of a `try` call in a function
+// that throws the enum (or in a `try` block that catches it): no `try { } catch { throw }` by hand.
+
+enum ParseError { Empty, BadDigit(unsigned char c) }
+enum RangeError { TooBig(long v) }
+enum NameError { Missing(string name) }     // an error that needs cleanup (it goes through the caller's slot)
+
+enum AppError {
+    Parse(from ParseError e),
+    Range(from RangeError e),
+    Name(from NameError e),
+    Other
+}
+
+function Digits(string_view s) -> long throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.Empty
+    }
+    long v = 0
+    foreach (c in s) {
+        if (c < '0' || c > '9') {
+            throw ParseError.BadDigit(c as unsigned int as unsigned char)
+        }
+        v = v * 10 + (c as unsigned int - '0' as unsigned int) as long
+    }
+    return v
+}
+
+function Small(long v) -> long throws RangeError {
+    return if (v > 999) throw RangeError.TooBig(v) else v
+}
+
+function Lookup(string_view key) -> long throws NameError {
+    if (key == "x") {
+        return 7
+    }
+    throw NameError.Missing(string(key))
+}
+
+function Read(string_view s) -> long throws AppError {
+    long v = try Digits(s)                   // a ParseError becomes AppError.Parse
+    return try Small(v)                      // a RangeError becomes AppError.Range
+}
+
+function Var(string_view key) -> long throws AppError {
+    return try Lookup(key)                   // a NameError becomes AppError.Name (its string moves in)
+}
+
+function Show(AppError e) {
+    match (e) {
+        Parse(p) => match (p) {
+            Empty => print("parse: empty")
+            BadDigit(c) => print(c as unsigned int)
+        }
+        Range(r) => match (r) {
+            TooBig(v) => print(v)
+        }
+        Name(n) => match (n) {
+            Missing(name) => print(name.AsStr())
+        }
+        Other => print("other")
+    }
+}
+
+function Try(string_view s) {
+    try {
+        print(try Read(s))
+    } catch (AppError e) {
+        Show(e)
+    }
+}
+
+function main() {
+    Try("42")                                // 42
+    Try("")                                  // parse: empty
+    Try("4x")                                // 120 (the byte 'x')
+    Try("5000")                              // 5000
+    try {
+        print(try Var("x"))                  // 7
+        print(try Var("y"))
+    } catch (AppError e) {
+        Show(e)                              // y
+    }
+    try {
+        long n = try Digits("9a")            // in a block that catches AppError: converted the same way
+        print(n)
+    } catch (AppError e) {
+        Show(e)                              // 97
+    }
+}

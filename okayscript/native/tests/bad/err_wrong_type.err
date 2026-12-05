@@ -1,1 +1,1 @@
-bad/err_wrong_type.okay:16:16: error OS2092: `Read` gives an error Low, but `Load` throws High: an error changes type only where the code says how (`try { .. } catch (Low e) { throw .. }`)
+bad/err_wrong_type.okay:16:16: error OS2092: `Read` gives an error Low, but `Load` throws High: an error changes type only where the code says how (`try { .. } catch (Low e) { throw .. }`, or a case of High written `Case(from Low e)`)

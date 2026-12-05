@@ -142,6 +142,8 @@ std::unique_ptr<TypeRef> CloneType(const TypeRef* t) {
     c->col = t->col;
     return c;
 }
+Pattern ClonePattern(const Pattern& p);
+std::unique_ptr<Stmt> CloneStmt(const Stmt* s);
 std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     if (!e) return nullptr;
     auto c = std::make_unique<Expr>();
@@ -167,6 +169,8 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->qual = e->qual;
     if (e->lambda) c->lambda = std::make_shared<FuncDecl>(CloneFunc(*e->lambda));
     c->owning = e->owning;
+    if (e->stmt) c->stmt = std::shared_ptr<Stmt>(CloneStmt(e->stmt.get()));
+    if (e->pattern) c->pattern = std::make_shared<Pattern>(ClonePattern(*e->pattern));
     return c;
 }
 Pattern ClonePattern(const Pattern& p) {
@@ -174,6 +178,8 @@ Pattern ClonePattern(const Pattern& p) {
     c.kind = p.kind;
     c.name = p.name;
     c.literal = CloneExpr(p.literal.get());
+    c.high = CloneExpr(p.high.get());
+    c.inclusive = p.inclusive;
     for (const Pattern& s : p.subs) c.subs.push_back(ClonePattern(s));
     c.hasParens = p.hasParens;
     c.line = p.line;
@@ -259,6 +265,7 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
         c.col = f.col;
         c.init = CloneExpr(f.init.get());
         c.isWeak = f.isWeak;
+        c.isFrom = f.isFrom;
         out.push_back(std::move(c));
     }
     return out;
@@ -503,7 +510,12 @@ private:
     // Lambdas being checked (section 29), outermost first: each keeps the context around it and the names it captures.
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
-    bool bindIs = false;  // the `if` condition being checked may name what `is` finds
+    // The `is` test being checked that may name what it finds (`if (x is Circle c)`, `while (x is Has(v))`): a test of
+    // an `if` or `while` condition or of an `if` used as a value, alone or joined by `&&` (round E1); null elsewhere.
+    const Expr* bindAt_ = nullptr;
+    bool bindFirst_ = false;  // bindAt_ is the first test of its condition (what it looks at lives to the end)
+    int optTempl_ = -2;       // okay.core's Optional (its index in Program::enums), worked out on first use
+    int bindRoot_ = -1;       // the local variable the value a pattern is tested on is in (its names point into it)
     bool returning_ = false;  // the value being consumed is a `return`'s
 
     // ---- types
@@ -1834,6 +1846,7 @@ private:
         if (g->modes[0] == ParamMode::Ref && !IsTemporary(base)) {
             int root = Changeable(base);
             if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+            ChangedRoot(root, base.line, base.col);
         }
         e.thisMode = static_cast<int>(g->modes[0]);
         Args(e, *g, 1, callee);
@@ -1846,6 +1859,20 @@ private:
     // `x is Circle`: whether the interface value x holds a Circle; `if (x is Circle c)` also names it c (read only).
     const Type* IsType(Expr& e) {
         const Type* it = Check(*e.kids[0], nullptr);
+        if (it->kind == Type::Kind::Enum && !e.pattern && e.type && e.type->kind == TypeRef::Kind::Named &&
+            e.type->args.empty() && e.text.empty()) {
+            // `x is None`, `t is Token.End`: the case of an enum value (round E1, X13)
+            auto p = std::make_shared<Pattern>();
+            p->kind = Pattern::Kind::Variant;
+            p->name = e.type->name;
+            p->line = e.type->line;
+            p->col = e.type->col;
+            e.pattern = std::move(p);
+        }
+        if (e.pattern) {
+            e.kids[0]->prechecked = true;
+            return IsPattern(e);
+        }
         Consume(*e.kids[0], false);
         const Type* st = Resolve(*e.type, *mod);
         if (it->kind != Type::Kind::Iface) FailAt("OS2002", *e.kids[0], "`is` looks into an interface value, not " + A(it->name));
@@ -1853,9 +1880,9 @@ private:
             FailAt("OS2062", e, st->name + " does not implement " + it->name + ": " + A(it->name) + " never holds one");
         e.made = st;
         if (!e.text.empty()) {
-            if (!bindIs)
+            if (bindAt_ != &e)
                 Fail("OS2002", e.fieldLines[0], e.fieldCols[0], "a name after `is` is only for `if (x is T name)`");
-            bindIs = false;
+            bindAt_ = nullptr;
             CheckNewName(e.text, e.fieldLines[0], e.fieldCols[0]);
             int v = NewVar(e.text, st, e.fieldLines[0], true);
             fn->vars[static_cast<std::size_t>(v)].isRef = true;
@@ -2506,6 +2533,23 @@ private:
             types.push_back(ft);
             en.variants.push_back(vi);
         }
+        // `Case(from E e)` (round E1, X14): one value, the error it is made from; one case for each error type
+        std::map<const Type*, std::string> fromCases;
+        for (std::size_t i = 0; i < en.decl->variants.size(); ++i) {
+            const VariantDecl& v = en.decl->variants[i];
+            for (const FieldDecl& fd : v.fields) {
+                if (!fd.isFrom) continue;
+                if (v.fields.size() != 1)
+                    Fail("OS2106", fd.line, fd.col, "a case written with `from` carries one value, the error it is made from: `" +
+                                                        v.name + "(from " + types[i][0]->name + " e)`");
+                auto dup = fromCases.find(types[i][0]);
+                if (dup != fromCases.end())
+                    Fail("OS2106", fd.line, fd.col, "two cases of " + en.name + " are made from " + types[i][0]->name + ": `" +
+                                                        dup->second + "` and `" + v.name + "` (an error of " + types[i][0]->name +
+                                                        " could become either)");
+                fromCases[types[i][0]] = v.name;
+            }
+        }
         int tagSize = en.tagType->size;
         int start = tagSize % dataAlign ? tagSize + dataAlign - tagSize % dataAlign : tagSize;
         int biggest = 0;
@@ -2946,6 +2990,7 @@ private:
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             const Type* t = Target(target, plain);
+            const int changedRoot = RootVar(&target);  // the names that point into it end after the value is read
             if (target.weakField) {
                 // `x.parent = p` (design note 38): the weak field refers to p's object without keeping it; `= none` (a
                 // `T?`) empties it
@@ -2955,6 +3000,7 @@ private:
                 if (rt != cls && rt != t) Require(*s.expr, rt, cls);
                 Consume(*s.expr, false);
                 ClassLendCheck(target, *s.expr);
+                ChangedRoot(changedRoot, s.line, s.col);
                 return;
             }
             if (s.kind == StmtKind::IncDec) {
@@ -2962,7 +3008,7 @@ private:
             } else if (plain) {
                 Require(*s.expr, Check(*s.expr, t), t);
                 Consume(*s.expr, true);
-            } else if (t->kind == Type::Kind::Struct) {
+            } else if (t->kind == Type::Kind::Struct && !WrapOpName(s.op.substr(0, s.op.size() - 1))) {
                 // `a += b` on a struct: `a = a + b` (the operator's method, section 29)
                 auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
                 sum->op = s.op.substr(0, 1);
@@ -2973,7 +3019,9 @@ private:
                 Require(*s.expr, Check(*s.expr, t), t);
                 Consume(*s.expr, true);
             } else {
-                std::string op = s.op.substr(0, 1);
+                std::string op = s.op.substr(0, s.op.size() - 1);  // `+=` gives `+`, `+%=` gives `+%`
+                if (WrapOpName(op) && !t->IsInt())
+                    FailAt("OS2012", target, "`" + s.op + "` wraps whole numbers, found " + t->name);
                 if (t->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
                     NeedUnsafe(s.line, s.col, "pointer arithmetic");
                     const Type* rt = Check(*s.expr, nullptr);
@@ -2987,23 +3035,26 @@ private:
                 }
             }
             if (s.expr && target.kind != ExprKind::Name) ClassLendCheck(target, *s.expr);
+            ChangedRoot(changedRoot, s.line, s.col);
             if (target.kind == ExprKind::Name) MarkSet(target.var);
             return;
         }
         case StmtKind::ExprStmt:
-            if (s.expr->kind != ExprKind::Call) Fail("OS2013", s.line, s.col, "this statement does nothing");
+            if (s.expr->kind != ExprKind::Call && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?."))
+                Fail("OS2013", s.line, s.col, "this statement does nothing");
             Check(*s.expr, nullptr);
             Consume(*s.expr, false);
             if (s.expr->builtin == kPanic) flow.dead = true;  // the program ends there
             return;
         case StmtKind::If: {
-            bool binds = s.expr->kind == ExprKind::IsType && !s.expr->text.empty();
-            if (binds) {  // `if (x is Circle c)`: c is in the `then` part only
+            // `if (x is Circle c)`, `if (x is Has(v) && v > 0)`: the names are in the `then` part only
+            bool binds = TestsWithIs(*s.expr);
+            if (binds) {
                 scopes.emplace_back();
-                bindIs = true;
+                CondChain(*s.expr);
+            } else {
+                Condition(*s.expr);
             }
-            Condition(*s.expr);
-            bindIs = false;
             Flow before = flow;
             Scoped(*s.thenS);
             if (binds) scopes.pop_back();
@@ -3014,11 +3065,19 @@ private:
             return;
         }
         case StmtKind::While: {
-            Condition(*s.expr);
+            // `while (x is Has(v))`: v is in the body only (round E1, X13)
+            bool binds = TestsWithIs(*s.expr);
+            std::size_t outer = fn->vars.size();  // the names the condition gives are set again by each test
+            if (binds) {
+                scopes.emplace_back();
+                CondChain(*s.expr);
+            } else {
+                Condition(*s.expr);
+            }
             Flow before = flow;
-            std::size_t outer = fn->vars.size();
             loops.emplace_back();
             Scoped(*s.loop);
+            if (binds) scopes.pop_back();
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
@@ -3272,25 +3331,36 @@ private:
         return p.kind == Pattern::Kind::Wild || p.kind == Pattern::Kind::Bind;
     }
     void MatchStmt(Stmt& s) {
-        const Type* st = Check(*s.expr, nullptr);
-        Consume(*s.expr, false);
+        MatchCore(s, *s.expr, [&](std::size_t, MatchArm& arm) { Scoped(*arm.body); });
+    }
+    // The arms of a `match` statement, or of a `match` used as a value (round E1): `body` checks arm i's statement or
+    // value, with its pattern's names in scope.
+    template <class Body>
+    void MatchCore(Stmt& s, Expr& subject, Body body) {
+        const Type* st = Check(subject, nullptr);
+        Consume(subject, false);
         bool isEnum = st->kind == Type::Kind::Enum;
         if (!isEnum && !st->IsInt() && !st->IsChar() && st != boolT && st != strT)
-            FailAt("OS2012", *s.expr, "`match` needs an enum, an integer, a char, a bool or a string_view, found " + st->name);
+            FailAt("OS2012", subject, "`match` needs an enum, an integer, a char, a bool or a string_view, found " + st->name);
         const EnumInfo* en = isEnum ? &P.enums[static_cast<std::size_t>(st->enumId)] : nullptr;
         std::vector<char> covered(en ? en->variants.size() : 0, 0);
         bool all = false;
         bool seenTrue = false, seenFalse = false;
         std::set<std::string> literals;
+        std::vector<std::pair<i128, i128>> ranges;  // the ranges of the arms above (both ends included)
         Flow before = flow;
         std::vector<Flow> ends;
-        for (MatchArm& arm : s.arms) {
+        const int root = RootVar(&subject);
+        for (std::size_t ai = 0; ai < s.arms.size(); ++ai) {
+            MatchArm& arm = s.arms[ai];
             Pattern& p = arm.pattern;
             if (isEnum && p.kind == Pattern::Kind::Bind && VariantIndex(*en, p.name) >= 0) p.kind = Pattern::Kind::Variant;
             if (all) Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every value");
             flow = before;
             scopes.emplace_back();
+            bindRoot_ = root;
             BindPattern(p, st, true);
+            bindRoot_ = -1;
             if (p.kind == Pattern::Kind::Variant && covered[static_cast<std::size_t>(p.variant)])
                 Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every " + en->name +
                                                   "." + en->variants[static_cast<std::size_t>(p.variant)].name);
@@ -3298,9 +3368,20 @@ private:
                 std::string key = st == strT ? "s" + p.literal->text : Dec(p.literal->value);
                 if (!literals.insert(key).second)
                     Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above has the same value");
+                if (st != strT)
+                    for (const auto& r : ranges)
+                        if (p.literal->value >= r.first && p.literal->value <= r.second)
+                            Fail("OS2051", p.line, p.col, "this arm is never reached: a range above takes this value");
+            }
+            if (p.kind == Pattern::Kind::Range) {
+                const i128 lo = p.literal->value, hi = p.high->value - (p.inclusive ? 0 : 1);
+                for (const auto& r : ranges)
+                    if (lo >= r.first && hi <= r.second)
+                        Fail("OS2051", p.line, p.col, "this arm is never reached: a range above takes all of these values");
+                if (!arm.guard) ranges.emplace_back(lo, hi);
             }
             if (arm.guard) Condition(*arm.guard);
-            Scoped(*arm.body);
+            body(ai, arm);
             ends.push_back(flow);
             scopes.pop_back();
             if (arm.guard) continue;
@@ -3340,6 +3421,7 @@ private:
             }
             if (!all) Fail("OS2050", s.line, s.col, "this `match` does not cover " + missing);
         }
+        (void)ranges;
         flow = before;
         flow.dead = true;  // every value has an arm: only the arms leave the match
         for (const Flow& f : ends) flow = Merge(flow, f);
@@ -3413,6 +3495,7 @@ private:
             VarInfo& v = fn->vars[static_cast<std::size_t>(p.var)];
             v.borrowed = true;
             v.isRef = t->IsAggregate();
+            if (v.isRef) v.lentFrom = bindRoot_;
             MarkSet(p.var);
             return;
         }
@@ -3424,6 +3507,20 @@ private:
             if (!lit.isConst && lit.kind != ExprKind::Str) FailAt("OS2052", lit, "a pattern's value is known while compiling");
             if (t->kind == Type::Kind::Enum || (t->IsAggregate() && t != strT))
                 FailAt("OS2052", lit, "" + A(t->name) + " is matched with its cases, not a literal");
+            return;
+        }
+        case Pattern::Kind::Range: {  // round E1 (X6): `'a'..='z'`, `0..10` on a whole number or a char
+            if (!t->IsInt() && !t->IsChar())
+                FailAt("OS2052", *p.literal, "a range pattern takes a whole number or a char, the value is " + A(t->name));
+            for (Expr* end : {p.literal.get(), p.high.get()}) {
+                const Type* et = Check(*end, t);
+                if (et != t && !(t->IsInt() && et->IsInt()))
+                    FailAt("OS2052", *end, "this end of the range is " + A(et->name) + ", the value is " + A(t->name));
+                Require(*end, et, t);
+                if (!end->isConst) FailAt("OS2052", *end, "the ends of a range are known while compiling");
+            }
+            if (p.high->value < p.literal->value || (!p.inclusive && p.high->value == p.literal->value))
+                FailAt("OS2052", *p.literal, "this range has no values (its low end is above its high end)");
             return;
         }
         case Pattern::Kind::Variant: {
@@ -3543,6 +3640,7 @@ private:
             if (!IsTemporary(recv)) {
                 int r = Changeable(recv);
                 if (r >= 0 && recv.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(r)].addrTaken = true;
+                ChangedRoot(r, recv.line, recv.col);
             }
             call.callee = at->second;
             call.thisMode = static_cast<int>(ParamMode::Ref);
@@ -3597,6 +3695,13 @@ private:
         if (IsDynamic(to)) {  // a value where a dynamic is wanted becomes one (design note 62)
             ToDynamic(e, from);
             return;
+        }
+        if (const Type* inner = OptElem(to)) {  // a T where a T? is wanted: Has(it) (round E1, X13)
+            if (e.kind != ExprKind::Leave && from != voidT && !OptElem(from)) {
+                Require(e, from, inner);
+                WrapHas(e, to);
+                return;
+            }
         }
         if (to->kind == Type::Kind::CFunc && from->kind == Type::Kind::Func)
             FailAt("OS2002", e, "expected " + to->name + ", found " + from->name +
@@ -3845,7 +3950,8 @@ private:
         case ExprKind::Unary: return e.op == "-" && IsLiteralConst(*e.kids[0]);
         case ExprKind::Binary:
             return e.op != "&&" && e.op != "||" && e.op != "==" && e.op != "!=" && e.op != "<" && e.op != "<=" &&
-                   e.op != ">" && e.op != ">=" && IsLiteralConst(*e.kids[0]) && IsLiteralConst(*e.kids[1]);
+                   e.op != ">" && e.op != ">=" && !WrapOpName(e.op) && IsLiteralConst(*e.kids[0]) &&
+                   IsLiteralConst(*e.kids[1]);
         default: return false;
         }
     }
@@ -4024,6 +4130,8 @@ private:
             e.prechecked = false;
             return e.ty;
         }
+        if (const Type* inner = OptElem(want))  // `long? x = 5`: the number is a long (then put in Has)
+            if (IsAnyLiteral(e)) want = inner;
         if (IsLiteralConst(e)) {
             if (want && want->IsFloat()) return FloatConstAt(e, want);
             if (IsDynamic(want)) {  // a literal that becomes a dynamic: a long (or, past the longs, an unsigned long)
@@ -4093,6 +4201,9 @@ private:
             else if (op == "^") v = a ^ b;
             else if (op == "<<") v = a * (static_cast<i128>(1) << static_cast<int>(b));
             else if (op == ">>") v = a >> static_cast<int>(b);
+            else if (op == "+%") v = Wrap(a + b, e.ty);  // round E1 (X23): two's complement, never an error
+            else if (op == "-%") v = Wrap(a - b, e.ty);
+            else if (op == "*%") v = Wrap(static_cast<i128>(static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b)), e.ty);
             else return;
             if (e.ty->IsInt() && (over || !Fits(v, e.ty)))
                 FailAt("OS2003", e, "the constant does not fit in " + e.ty->name);
@@ -4215,7 +4326,16 @@ private:
                                 "write `try " + name + "(..)` to pass it on, or `" + name +
                                 "(..) catch value` to use a value instead");
         if (e.tryKind == 1) {
-            PassError(err, e.line, e.col, "`" + display + "`");
+            PassError(err, e.line, e.col, "`" + display + "`", &e);
+            return;
+        }
+        if (e.orElse->kind == ExprKind::Leave) {
+            // `F(x) catch return v`, `catch continue`, `catch break` (round E1, X14): the error is dropped and the code
+            // leaves; the call's value is used only when it did not fail
+            e.orElse->ty = t;
+            Flow before = flow;
+            LeaveCheck(*e.orElse);
+            flow = before;
             return;
         }
         if (t == voidT)
@@ -4231,8 +4351,18 @@ private:
         Consume(d, true);
     }
     // An error of type `err` from `what` (at line:col) goes to the innermost `try` block, or up to the caller.
-    void PassError(const Type* err, int line, int col, const std::string& what) {
+    void PassError(const Type* err, int line, int col, const std::string& what, Expr* call = nullptr) {
         const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
+        if (want && want != err && call) {
+            // round E1 (X14): a case of the error type written `Case(from E e)` takes the error E of a `try` call
+            int fc = FromCase(want, err);
+            if (fc >= 0) {
+                call->errFrom = fc;
+                call->errTo = want;
+                if (!tries.empty()) tries.back().fails.push_back(flow);
+                return;
+            }
+        }
         if (!want) {
             std::string fix = !fn ? std::string("handle it with `catch`")
                             : fn->isLambda ? std::string("this lambda does not throw (it throws only where a function type "
@@ -4247,7 +4377,7 @@ private:
                      (!tries.empty() ? "this `try` block catches " + want->name
                                      : "`" + fn->display + "` throws " + want->name) +
                      ": an error changes type only where the code says how (`try { .. } catch (" + err->name +
-                     " e) { throw .. }`)");
+                     " e) { throw .. }`, or a case of " + want->name + " written `Case(from " + err->name + " e)`)");
         if (!tries.empty()) tries.back().fails.push_back(flow);
     }
 
@@ -4257,6 +4387,12 @@ private:
         case ExprKind::Float: return FloatConstAt(e, want && want->IsFloat() ? want : f64T);
         case ExprKind::Char:
             e.isConst = true;
+            if (want == u8) {  // round E1 (X24): an ASCII character where an unsigned char is wanted is that byte
+                if (e.value >= 128)
+                    FailAt("OS2002", e, "'" + e.text + "' is not an ASCII character (below 128), so it is not one unsigned "
+                                        "char: write its byte value as a number");
+                return u8;
+            }
             return charT;
         case ExprKind::Bool:
             e.isConst = true;
@@ -4293,6 +4429,7 @@ private:
             if (v < 0) {
                 int fi = FindNamed(e.text, *mod, kFindFunc, e.line, e.col);
                 if (fi >= 0) return FuncName(e, fi);
+                if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
                 DefaultUnseenField(e.text, e.line, e.col);
@@ -4300,9 +4437,15 @@ private:
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
-            if (MovedAt(v).first)
+            if (MovedAt(v).first) {
+                const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+                if (vi.lentFrom >= 0)  // round E1: a pattern's name into a variable changed since
+                    Fail("OS2059", e.line, e.col, "`" + e.text + "` points into `" + fn->vars[static_cast<std::size_t>(vi.lentFrom)].name +
+                                                      "`, which was changed, moved or lent on line " + std::to_string(MovedAt(v).first) +
+                                                      ": it cannot be used after that (what it pointed at may be gone)");
                 Fail("OS2059", e.line, e.col, "`" + e.text + "` was moved on line " + std::to_string(MovedAt(v).first) +
                                                   ": it cannot be used until it is set again");
+            }
             e.var = v;
             return fn->vars[static_cast<std::size_t>(v)].type;
         }
@@ -4447,6 +4590,13 @@ private:
         }
         case ExprKind::Cast: return Cast(e);
         case ExprKind::StructLit: return StructLit(e);
+        case ExprKind::IfExpr: return IfValue(e, want);
+        case ExprKind::MatchExpr: return MatchValue(e, want);
+        case ExprKind::Coalesce: return CoalesceValue(e, want);
+        case ExprKind::With: return WithValue(e);
+        case ExprKind::Leave:
+            FailAt("OS2105", e, "`" + LeaveWord(e) + "` gives no value: it can stand as a branch of an `if` or an arm of a "
+                                "`match` used as a value, after `??`, or after `catch`");
         }
         return voidT;
     }
@@ -4508,6 +4658,34 @@ private:
         Expr& l = *e.kids[0];
         Expr& r = *e.kids[1];
         const std::string& op = e.op;
+        // round E1 (X24): an ASCII character literal beside an unsigned char is that byte (`c == '/'`, `b - '0'`)
+        if (ByteLit(l) != ByteLit(r) && op != "&&" && op != "||") {
+            Expr& other = ByteLit(l) ? r : l;
+            Expr& lit = ByteLit(l) ? l : r;
+            if (!IsAnyLiteral(other) && other.kind != ExprKind::Leave) {
+                const Type* ot = Check(other, nullptr);
+                other.prechecked = true;
+                if (ot == u8) {
+                    Check(lit, u8);
+                    lit.prechecked = true;
+                }
+            }
+        }
+        if (WrapOpName(op)) {  // round E1 (X23): `+%` `-%` `*%` wrap (two's complement), also in a debug build
+            const Type* t = nullptr;
+            if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
+                t = Check(r, want);
+                if (t->IsInt()) Check(l, t);
+            } else {
+                t = Check(l, want);
+                if (t->IsInt() && IsAnyLiteral(r)) Check(r, t);
+                else if (t->IsInt()) t = Unify(e, t, Check(r, want));
+            }
+            if (!t->IsInt())
+                Fail("OS2012", e.line, e.col, "`" + op + "` wraps whole numbers, found " + t->name +
+                                                  (t->IsFloat() ? " (write `" + op.substr(0, 1) + "` for float and double)" : std::string()));
+            return t;
+        }
         if (op == "&&" || op == "||") {
             const Type* a = Check(l, boolT);
             if (a != boolT) FailAt("OS2002", l, "expected bool, found " + a->name);
@@ -4583,8 +4761,14 @@ private:
             if (!a->IsInt()) Fail("OS2012", e.line, e.col, "`" + op + "` needs an integer, found " + a->name);
             const Type* b = Check(r, nullptr);
             if (!b->IsInt()) FailAt("OS2002", r, "expected an integer, found " + b->name);
-            if (r.isConst && (r.value < 0 || r.value >= a->size * 8))
+            if (r.isConst && (r.value < 0 || r.value >= a->size * 8)) {
+                // round E1: an unsigned char or unsigned short shifted left past its width where a wider unsigned
+                // type is wanted (`unsigned int v = p[i] << 16`) is widened to that type first
+                if (op == "<<" && r.value >= 0 && !a->isSigned && a->size <= 2 && want && want->IsInt() &&
+                    !want->isSigned && r.value < want->size * 8)
+                    return want;
                 FailAt("OS2015", r, "shift by " + Dec(r.value) + " is past the width of " + a->name);
+            }
             return a;
         }
         // + - * / % & | ^
@@ -4885,6 +5069,7 @@ private:
                 if (!IsTemporary(base)) {
                     int root = Changeable(base);
                     if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                    ChangedRoot(root, base.line, base.col);
                 }
             }
             e.thisMode = static_cast<int>(mode);
@@ -4946,6 +5131,7 @@ private:
             e.moveFrom = true;
             v.everMoved = true;
             MarkMoved(e.var, e.line, e.col);
+            ChangedRoot(e.var, e.line, e.col);
             return;
         }
         if (RawRoot(e)) return;  // behind a pointer in `unsafe` code: the bytes are copied, the code answers for them
@@ -5064,6 +5250,8 @@ private:
 
     static bool IsTemporary(const Expr& e) {
         return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit ||
+               e.kind == ExprKind::IfExpr || e.kind == ExprKind::MatchExpr || e.kind == ExprKind::Coalesce ||
+               e.kind == ExprKind::With ||  // round E1: a new value made of the branch's or the fields' values
                e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName) ||
                e.weakField ||  // a `weak` field read is a new `T?` (design note 38)
                (e.kind == ExprKind::Cast && e.ty && e.ty->kind == Type::Kind::Enum && e.ty->payload);  // `x as C`: a new C?
@@ -5101,6 +5289,7 @@ private:
                 if (!IsTemporary(arg)) {
                     int root = Changeable(arg);
                     if (root >= 0 && arg.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                    ChangedRoot(root, arg.line, arg.col);
                 }
                 continue;
             }
@@ -5488,18 +5677,25 @@ private:
             const FuncDecl* init = nullptr;
             for (const FuncDecl& m : tp.decl->methods)
                 if (m.name == "Init") init = &m;
-            if (!init)
+            if (!init && e.kids.size() == 1)
                 Fail("OS2053", callee.line, callee.col, "cannot tell what `" + ParamList(tp.decl->typeParams) + "` is for `" +
                                                             tp.name + "`: write " + tp.name + "<" + ParamList(tp.decl->typeParams) + ">()");
             std::vector<const TypeRef*> params;
             std::size_t needed = 0;
-            for (const Param& p : init->params) {
-                params.push_back(p.type.get());
-                if (!p.def && needed == params.size() - 1) needed = params.size();
+            if (init) {
+                for (const Param& p : init->params) {
+                    params.push_back(p.type.get());
+                    if (!p.def && needed == params.size() - 1) needed = params.size();
+                }
+            } else {  // `Pair(1, "a")` made from the fields (round E1, X3): their types say what the arguments are
+                for (const FieldDecl& fd : tp.decl->fields) params.push_back(fd.type.get());
+                needed = 0;
+                if (e.kids.size() - 1 < params.size()) params.resize(e.kids.size() - 1);
             }
             if (e.kids.size() - 1 > params.size() || e.kids.size() - 1 < needed)
                 Fail("OS2005", callee.line, callee.col,
-                     "the constructor of `" + tp.name + "` takes " + Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
+                     (init ? "the constructor of `" + tp.name + "` takes " : "`" + tp.name + "(..)` is made from its fields and takes at most ") +
+                         Plural(params.size(), "argument") + ", got " + std::to_string(e.kids.size() - 1));
             std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
             instLine_ = callee.line;
             instCol_ = callee.col;
@@ -5545,10 +5741,9 @@ private:
                 return t;
             }
         }
+        if (nargs != 0 && t->kind == Type::Kind::Struct) return MadeFromFields(e, callee, t, pre);  // round E1 (X3)
         if (nargs != 0)
-            Fail("OS2005", callee.line, callee.col,
-                 "`" + t->name + "()` makes a value that starts as zeros and takes no arguments" +
-                     (t->kind == Type::Kind::Struct ? " (" + t->name + " has no constructor)" : std::string()));
+            Fail("OS2005", callee.line, callee.col, "`" + t->name + "()` makes a value that starts as zeros and takes no arguments");
         std::string why;
         if (t->isClass) {  // a new object: zeros, then the field starting values (design note 38)
             if (!FieldsZeroable(P.structs[static_cast<std::size_t>(t->structId)], why))
@@ -5907,6 +6102,7 @@ private:
         for (std::size_t i = 0; i < e.kids.size(); ++i)
             if (e.kids[i]) RaceExpr(*e.kids[i], f, unsafe, s, callees, written && path && i == 0);
         if (e.orElse) RaceExpr(*e.orElse, f, unsafe, s, callees, false);  // `F(..) catch value` (design note 35)
+        if (e.stmt) RaceWalk(*e.stmt, f, unsafe, s, callees);  // round E1: a `match` value's guards, `throw` as a value
     }
     void RaceWalk(const Stmt& st, const FuncInfo& f, int unsafe, const SpawnAt& s, std::vector<int>& callees) {
         int u = unsafe + (st.kind == StmtKind::Unsafe ? 1 : 0);
@@ -6107,6 +6303,7 @@ private:
         for (const auto& k : e.kids)
             if (k) RefRoots(*k, out);
         if (e.orElse) RefRoots(*e.orElse, out);
+        if (e.stmt && e.stmt->expr) RefRoots(*e.stmt->expr, out);
     }
     void ClassLendCheck(const Expr& place, const Expr& other) {
         int r = ClassRoot(&place);
@@ -6173,22 +6370,11 @@ private:
             return t;
         }
         if (member == "WrappingAdd" || member == "WrappingSub" || member == "WrappingMul") {
-            if (nargs != 2) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 2 arguments, got " + std::to_string(nargs));
-            Expr& l = *e.kids[1];
-            Expr& r = *e.kids[2];
-            const Type *a = nullptr, *b = nullptr;
-            if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
-                b = Check(r, nullptr);
-                a = Check(l, b->IsInt() ? b : nullptr);
-            } else {
-                a = Check(l, nullptr);
-                b = Check(r, a->IsInt() ? a : nullptr);
-            }
-            if (!a->IsInt()) FailAt("OS2002", l, "`" + full + "` takes integers, found " + a->name);
-            if (!b->IsInt()) FailAt("OS2002", r, "`" + full + "` takes integers, found " + b->name);
-            if (a != b) Fail("OS2012", callee.line, callee.col, "`" + full + "` takes two values of one type, found " + a->name + " and " + b->name);
-            e.builtin = member == "WrappingAdd" ? kWrapAdd : member == "WrappingSub" ? kWrapSub : kWrapMul;
-            return a;
+            // round E1 (X23, owner default: one spelling): the wrapping operators replace these calls
+            const char* opName = member == "WrappingAdd" ? "+%" : member == "WrappingSub" ? "-%" : "*%";
+            Fail("OS2109", callee.line, callee.col,
+                 "`" + full + "(a, b)` is now the operator `a " + opName + " b` (and `" + opName +
+                     "=`); scripts/okayscript_migrate_types.py rewrites the calls");
         }
         return nullptr;
     }
@@ -6343,6 +6529,433 @@ private:
         return to;
     }
 
+
+    // ---- expressiveness round E1 (2026-12-05; design note "Expressiveness rounds"). Our own design, from the
+    // language's own rules (statements, `match`, Optional, typed errors) and general compiler ideas.
+
+    // `+%`, `-%`, `*%`: the wrapping operators (X23).
+    static bool WrapOpName(const std::string& op) { return op == "+%" || op == "-%" || op == "*%"; }
+    // An ASCII character literal, which is a byte where an unsigned char is wanted (X24).
+    static bool ByteLit(const Expr& e) { return e.kind == ExprKind::Char && e.value >= 0 && e.value < 128; }
+
+    // okay.core's Optional template (its index in Program::enums), or -1.
+    int OptionalTemplate() {
+        if (optTempl_ == -2) {
+            optTempl_ = -1;
+            if (ModScope* core = FindScope("okay.core")) {
+                auto it = core->enums.find("Optional");
+                if (it != core->enums.end()) optTempl_ = it->second;
+            }
+        }
+        return optTempl_;
+    }
+    // T when t is `T?` (okay.core's Optional<T>), else null.
+    const Type* OptElem(const Type* t) {
+        if (!t || t->kind != Type::Kind::Enum) return nullptr;
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(t->enumId)];
+        const int templ = OptionalTemplate();
+        if (templ < 0 || en.templ != templ || en.targs.size() != 1) return nullptr;
+        return en.targs[0];
+    }
+    // A node that stands for the name of okay.core's Optional (the callee of a case it makes; never checked again).
+    static std::unique_ptr<Expr> OptionalNode(int line, int col, const char* member) {
+        auto base = std::make_unique<Expr>();
+        base->kind = ExprKind::Name;
+        base->text = "Optional";
+        base->line = line;
+        base->col = col;
+        auto f = std::make_unique<Expr>();
+        f->kind = ExprKind::Field;
+        f->text = member;
+        f->line = line;
+        f->col = col;
+        f->kids.push_back(std::move(base));
+        return f;
+    }
+    // The checked value `e` (a T) becomes Has(e), a value of `opt` (T?): X13. What e is moves in, as with
+    // Optional<T>.Has(e) written out.
+    void WrapHas(Expr& e, const Type* opt) {
+        auto inner = std::make_unique<Expr>(std::move(e));
+        Consume(*inner, true);
+        const int line = inner->line, col = inner->col;
+        e = Expr();
+        e.kind = ExprKind::Call;
+        e.line = line;
+        e.col = col;
+        e.kids.push_back(OptionalNode(line, col, "Has"));
+        e.kids.push_back(std::move(inner));
+        e.builtin = kEnumMake;
+        e.variant = VariantIndex(P.enums[static_cast<std::size_t>(opt->enumId)], "Has");
+        e.kids[0]->variant = e.variant;
+        e.ty = opt;
+    }
+    // `None` alone where a `T?` is wanted (X13).
+    const Type* NoneValue(Expr& e, const Type* want) {
+        if (!OptElem(want))
+            Fail("OS2053", e.line, e.col, "`None` alone needs a `T?` where it goes, to say which one: write `T? x = None`, "
+                                          "or Optional<T>.None");
+        e.kind = ExprKind::Field;
+        e.kids.clear();
+        e.kids.push_back(std::make_unique<Expr>());
+        e.kids[0]->kind = ExprKind::Name;
+        e.kids[0]->text = "Optional";
+        e.kids[0]->line = e.line;
+        e.kids[0]->col = e.col;
+        e.variant = VariantIndex(P.enums[static_cast<std::size_t>(want->enumId)], "None");
+        e.builtin = kEnumMake;
+        return want;
+    }
+
+    // The word a Leave node is written with.
+    static std::string LeaveWord(const Expr& e) {
+        switch (e.stmt->kind) {
+        case StmtKind::Throw: return "throw";
+        case StmtKind::Return: return "return";
+        case StmtKind::Break: return "break";
+        default: return "continue";
+        }
+    }
+    // `throw E.Case` as a value, or `return v` / `break` / `continue` after `catch` (X6, X14): checked as the
+    // statement it is; no path goes on from it.
+    void LeaveCheck(Expr& e) {
+        Statement(*e.stmt);
+        flow.dead = true;
+    }
+
+    // The local variable v is changed, moved out of or lent with `ref` here: the names of patterns that point into it
+    // cannot be used after this (round E1; the same for `match` names).
+    void ChangedRoot(int v, int line, int col) {
+        if (v < 0) return;
+        for (std::size_t i = 0; i < fn->vars.size(); ++i)
+            if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
+    }
+
+    // Whether the pattern names a value.
+    static bool PatternBinds(const Pattern& p) {
+        if (p.kind == Pattern::Kind::Bind) return true;
+        for (const Pattern& s : p.subs)
+            if (PatternBinds(s)) return true;
+        return false;
+    }
+    // Whether a condition is a chain of tests joined by `&&` in which some test is `x is ..` (then its tests are
+    // checked one by one, and what they name lives in the part the condition guards).
+    static bool TestsWithIs(const Expr& e) {
+        if (e.kind == ExprKind::Binary && e.op == "&&") return TestsWithIs(*e.kids[0]) || TestsWithIs(*e.kids[1]);
+        return e.kind == ExprKind::IsType;
+    }
+    // The tests of a condition joined by `&&`, left to right: a test `x is ..` may name what it finds there (the names
+    // are seen by the tests after it and by the part the condition guards).
+    void CondChain(Expr& e) {
+        bool first = true;
+        CondTests(e, first);
+    }
+    void CondTests(Expr& e, bool& first) {
+        if (e.kind == ExprKind::Binary && e.op == "&&") {
+            CondTests(*e.kids[0], first);
+            CondTests(*e.kids[1], first);
+            e.ty = boolT;
+            return;
+        }
+        if (e.kind == ExprKind::IsType) {
+            bindAt_ = &e;
+            bindFirst_ = first;
+        }
+        Condition(e);
+        bindAt_ = nullptr;
+        first = false;
+    }
+    // Whether the checked place `e` is reached through a class object (a field of one).
+    static bool ThroughObject(const Expr& e) {
+        const Expr* x = &e;
+        for (;;) {
+            if (x->kind == ExprKind::Field && !x->kids.empty() && x->variant < 0) {
+                if (x->kids[0]->ty && x->kids[0]->ty->isClass) return true;
+                x = x->kids[0].get();
+            } else if (x->kind == ExprKind::Index && !x->kids.empty()) {
+                x = x->kids[0].get();
+            } else {
+                return false;
+            }
+        }
+    }
+    // `x is Has(v)`, `t is Token.Number(n)`, `x is None` (X13): a test of the enum value x against a pattern. Names in
+    // the pattern borrow from x, and only a test of a condition may have them (CondTests).
+    const Type* IsPattern(Expr& e) {
+        Expr& subj = *e.kids[0];
+        const Type* st = Check(subj, nullptr);
+        if (st->kind != Type::Kind::Enum)
+            FailAt("OS2002", subj, "`is " + e.pattern->name + "(..)` tests an enum value (such as a `T?`), not " + A(st->name));
+        Consume(subj, false);
+        const bool binds = PatternBinds(*e.pattern);
+        if (binds && bindAt_ != &e)
+            FailAt("OS2104", e, "a pattern after `is` names a value only in the condition of `if` or `while` (alone or joined "
+                                "with `&&`): write the test there, or use `_` instead of the name");
+        if (binds && !bindFirst_ && ((IsTemporary(subj) && NeedsCleanup(st)) || ThroughObject(subj)))
+            FailAt("OS2104", subj, "this `is` test names a value inside " +
+                                       std::string(ThroughObject(subj) ? "a field of a class object" : "a new value that needs cleanup") +
+                                       ", and it is not the first test of the condition: put the value in a variable first");
+        if (binds) bindAt_ = nullptr;
+        Pattern& p = *e.pattern;
+        if (p.kind == Pattern::Kind::Bind) p.kind = Pattern::Kind::Variant;  // `x is Name` where Name is a case
+        bindRoot_ = RootVar(&subj);
+        BindPattern(p, st, true);
+        bindRoot_ = -1;
+        return boolT;
+    }
+
+    // Whether a value of type t can look into memory it does not own (a string_view, a slice, a pointer, or a
+    // struct or enum holding one).
+    bool HoldsView(const Type* t, int depth = 0) {
+        if (depth > 16) return false;
+        switch (t->kind) {
+        case Type::Kind::Str:
+        case Type::Kind::Slice:
+        case Type::Kind::Ptr: return true;
+        case Type::Kind::Struct:
+            if (t->isClass) return false;
+            for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (HoldsView(f.type, depth + 1)) return true;
+            return false;
+        case Type::Kind::Enum:
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& f : v.fields)
+                    if (HoldsView(f.type, depth + 1)) return true;
+            return false;
+        case Type::Kind::Array: return HoldsView(t->elem, depth + 1);
+        default: return false;
+        }
+    }
+    // A new value only lent inside `e` (it ends when the branch ends).
+    static const Expr* LentTemporary(const Expr& e) {
+        if (e.dropAfter) return &e;
+        for (const auto& k : e.kids)
+            if (k)
+                if (const Expr* f = LentTemporary(*k)) return f;
+        if (e.orElse && e.orElse->kind != ExprKind::Leave)
+            if (const Expr* f = LentTemporary(*e.orElse)) return f;
+        return nullptr;
+    }
+    // A branch's value of type t must not look into a new value that ends with the branch (it would be gone).
+    void BranchKeeps(const Expr& v, const Type* t) {
+        if (!HoldsView(t)) return;
+        if (const Expr* tmp = LentTemporary(v))
+            FailAt("OS2108", *tmp, "this branch gives " + A(t->name) + " that looks into a new value made here, which ends "
+                                   "with the branch: keep that value in a variable before the `if`, `match` or `??`");
+    }
+
+    // One branch of an `if`, an arm of a `match` (used as a value) or the right side of `??`: its value, checked
+    // where `want` is wanted (if known), or a Leave (`throw ..`): then null.
+    const Type* BranchValue(Expr& v, const Type* want) {
+        if (v.kind == ExprKind::Leave) {
+            LeaveCheck(v);
+            return nullptr;
+        }
+        const Type* t = Check(v, want);
+        if (t == voidT) FailAt("OS2002", v, "expected a value, found void (a branch of an `if` or `match` used as a value gives one)");
+        if (want) {
+            Require(v, t, want);
+            t = want;
+        }
+        Consume(v, true);
+        return t;
+    }
+    // The one type of the branches `vals` (with the types BranchValue gave): `want` if known; else the type of the
+    // first branch that is not a bare literal (literals then take it), else the first one's.
+    const Type* BranchType(std::vector<std::pair<Expr*, const Type*>>& vals, const Type* want, const Expr& at) {
+        const Type* t = want;
+        if (!t)
+            for (auto& v : vals)
+                if (v.second && !IsAnyLiteral(*v.first)) {
+                    t = v.second;
+                    break;
+                }
+        if (!t)
+            for (auto& v : vals)
+                if (v.second) {
+                    t = v.second;
+                    break;
+                }
+        if (!t) FailAt("OS2002", at, "every branch leaves (`throw`, `return`, ...): there is no value to give");
+        for (auto& v : vals) {
+            if (!v.second) {
+                v.first->ty = t;
+                continue;
+            }
+            if (!want && IsAnyLiteral(*v.first) && v.second != t) v.second = Check(*v.first, t);
+            if (!want) {
+                if (v.second != t && !(v.second->IsInt() && t->IsInt()) && !(v.second->IsFloat() && t->IsFloat()) &&
+                    !OptElem(t) && t->kind != Type::Kind::Iface && t->kind != Type::Kind::Slice)
+                    FailAt("OS2002", *v.first, "this branch gives " + A(v.second->name) + ", the first one " + A(t->name) +
+                                                   ": the branches of an `if` or `match` used as a value give one type");
+                Require(*v.first, v.second, t);
+            }
+            BranchKeeps(*v.first, t);
+        }
+        return t;
+    }
+
+    // if (c) a else b as a value (X6); `a?.b` read as `if (a is Has($o)) $o.b else None` (X13, op "?.").
+    const Type* IfValue(Expr& e, const Type* want) {
+        Expr& cond = *e.kids[0];
+        Expr& a = *e.kids[1];
+        Expr& b = *e.kids[2];
+        const bool chain = e.op == "?.";
+        if (chain) {
+            Expr& subj = *cond.kids[0];
+            const Type* st = Check(subj, nullptr);
+            if (!OptElem(st)) FailAt("OS2002", subj, "`?.` needs a `T?` on its left (an Optional), found " + st->name);
+            subj.prechecked = true;
+        }
+        scopes.emplace_back();  // what an `is` test of the condition names is seen in the first branch only
+        CondChain(cond);
+        std::map<std::string, int> named = std::move(scopes.back());
+        scopes.pop_back();
+        const Flow start = flow;
+        if (chain) {
+            scopes.push_back(std::move(named));
+            const Type* u = Check(a, nullptr);
+            scopes.pop_back();
+            if (u == voidT) {  // `a?.Grow()`: runs only when a holds a value; gives nothing
+                Consume(a, false);
+                flow = Merge(flow, start);
+                return voidT;
+            }
+            const Type* rt = OptElem(u) ? u : OptionalOf(u, e.line, e.col);  // `a?.b?.c`: one `?`, not two
+            Require(a, u, rt);
+            Consume(a, true);
+            BranchKeeps(a, rt);
+            const Flow afterA = flow;
+            flow = start;
+            Check(b, rt);
+            flow = Merge(afterA, flow);
+            return rt;
+        }
+        std::vector<std::pair<Expr*, const Type*>> vals;
+        scopes.push_back(std::move(named));
+        vals.emplace_back(&a, BranchValue(a, want));
+        scopes.pop_back();
+        const Flow afterA = flow;
+        flow = start;
+        vals.emplace_back(&b, BranchValue(b, want));
+        flow = Merge(afterA, flow);
+        return BranchType(vals, want, e);
+    }
+
+    // match (v) { pattern => value ... } as a value (X6): the arms' values have one type; coverage as for the statement.
+    const Type* MatchValue(Expr& e, const Type* want) {
+        std::vector<std::pair<Expr*, const Type*>> vals;
+        MatchCore(*e.stmt, *e.kids[0], [&](std::size_t i, MatchArm&) {
+            Expr& v = *e.kids[i + 1];
+            vals.emplace_back(&v, BranchValue(v, want));
+        });
+        return BranchType(vals, want, e);
+    }
+
+    // a ?? b (X13): the value inside the `T?` a (it moves out), or b, worked out only when a is None. b may be a T, a
+    // T? (then the result is a T?) or `throw ..`.
+    const Type* CoalesceValue(Expr& e, const Type* want) {
+        Expr& a = *e.kids[0];
+        Expr& b = *e.kids[1];
+        const Type* at = Check(a, nullptr);
+        const Type* inner = OptElem(at);
+        if (!inner) FailAt("OS2002", a, "`??` needs a `T?` on its left (an Optional), found " + at->name);
+        Consume(a, true);
+        const Flow start = flow;
+        const Type* rt = inner;
+        if (b.kind == ExprKind::Leave) {
+            b.ty = inner;
+            LeaveCheck(b);
+        } else {
+            const Type* bt = Check(b, OptElem(want) && want == at ? at : inner);
+            if (bt == at) rt = at;
+            else Require(b, bt, inner);
+            Consume(b, true);
+            BranchKeeps(b, rt);
+        }
+        flow = Merge(start, flow);
+        (void)want;
+        return rt;
+    }
+
+    // v with { f = x, .. } (X3): a copy of the struct v (moved when it needs cleanup) with those fields changed.
+    const Type* WithValue(Expr& e) {
+        Expr& base = *e.kids[0];
+        const Type* bt = Check(base, nullptr);
+        if (bt->kind != Type::Kind::Struct)
+            FailAt("OS2107", base, "`with` makes a changed copy of a struct value, found " + bt->name);
+        if (bt->isClass)
+            FailAt("OS2107", base, bt->name + " is a class (its values refer to one shared object): `with` copies only struct "
+                                   "values (make a new object with " + bt->name + "(..))");
+        Consume(base, true);
+        const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
+        std::set<std::string> seen;
+        for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
+            const FieldInfo* f = NamedField(e, i, si, seen);
+            if (f->type->kind == Type::Kind::Weak)
+                Fail("OS2107", e.fieldLines[i], e.fieldCols[i], "`" + f->name + "` is a `weak` field: set it with `=` after the copy");
+            Expr& v = *e.kids[i + 1];
+            Require(v, Check(v, f->type), f->type);
+            Consume(v, true);
+        }
+        return bt;
+    }
+
+    // `P(a, b)` for a struct or class with no constructor (X3): made from its fields in the order they are written;
+    // fields with a starting value may be left off the end. Becomes the struct literal `P { x = a, y = b }`.
+    const Type* MadeFromFields(Expr& e, Expr& callee, const Type* t, const std::vector<const Type*>& pre) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        const std::size_t nargs = e.kids.size() - 1;
+        std::string names;
+        for (std::size_t k = 0; k < si.fields.size(); ++k) names += (k ? ", " : "") + si.fields[k].name;
+        if (nargs > si.fields.size())
+            Fail("OS2005", callee.line, callee.col,
+                 "`" + si.name + "(..)` is made from its fields in order (" + names + "): it takes at most " +
+                     Plural(si.fields.size(), "argument") + ", got " + std::to_string(nargs));
+        for (std::size_t k = nargs; k < si.fields.size(); ++k)
+            if (!si.decl->fields[k].init && si.fields[k].type->kind != Type::Kind::Weak)
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + si.name + "(..)` is made from its fields in order (" + names + "), and `" + si.fields[k].name +
+                         "` has no starting value: it takes at least " + Plural(k + 1, "argument") + ", got " + std::to_string(nargs));
+        if (e.tryKind)
+            Fail("OS2094", callee.line, callee.col, "making " + si.name + " from its fields cannot fail: remove `" +
+                                                        std::string(e.tryKind == 1 ? "try" : "catch") + "`");
+        std::vector<std::unique_ptr<Expr>> args;
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            if (e.kids[i]->refArg || e.kids[i]->ownArg)
+                FailAt("OS2048", *e.kids[i], "a value made from its fields takes its values as they are: leave `ref`/`own` out");
+            if (i - 1 < pre.size() && pre[i - 1]) e.kids[i]->prechecked = true;  // checked while working out `<T>`
+            args.push_back(std::move(e.kids[i]));
+        }
+        e.kind = ExprKind::StructLit;
+        e.text = si.name;
+        e.builtin = kNoBuiltin;
+        e.made = nullptr;
+        e.callee = -1;
+        e.kids = std::move(args);
+        e.fieldNames.clear();
+        e.fieldLines.clear();
+        e.fieldCols.clear();
+        for (std::size_t i = 0; i < e.kids.size(); ++i) {
+            e.fieldNames.push_back(si.fields[i].name);
+            e.fieldLines.push_back(e.kids[i]->line);
+            e.fieldCols.push_back(e.kids[i]->col);
+        }
+        return StructFields(e, si);
+    }
+
+    // The case of the error enum `want` written `Case(from err e)`, or -1 (X14).
+    int FromCase(const Type* want, const Type* err) {
+        if (!want || want->kind != Type::Kind::Enum) return -1;
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(want->enumId)];
+        for (std::size_t i = 0; i < en.variants.size(); ++i) {
+            const VariantInfo& v = en.variants[i];
+            if (v.decl && v.decl->fields.size() == 1 && v.decl->fields[0].isFrom && v.fields.size() == 1 &&
+                v.fields[0].type == err)
+                return static_cast<int>(i);
+        }
+        return -1;
+    }
+
     const Type* StructLit(Expr& e) {
         const StructInfo* found = FindStruct(e.text, *mod, e.line, e.col);
         if (!found) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
@@ -6357,16 +6970,26 @@ private:
             r.args = CloneTypes(e.typeArgs);
             found = &P.structs[static_cast<std::size_t>(Resolve(r, *mod)->structId)];
         }
-        const StructInfo& si = *found;
+        return StructFields(e, *found);
+    }
+    // The field named by e.fieldNames[i] of a struct literal or a `with` (OS2010 when si has none, OS2004 when it is
+    // named twice; `seen` keeps the names so far).
+    const FieldInfo* NamedField(const Expr& e, std::size_t i, const StructInfo& si, std::set<std::string>& seen) {
+        const std::string& n = e.fieldNames[i];
+        const FieldInfo* f = nullptr;
+        for (const FieldInfo& fi : si.fields)
+            if (fi.name == n) f = &fi;
+        if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
+        if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
+        return f;
+    }
+    // The fields of a struct literal (or of `P(a, b)` made from the fields, round E1): each given value moves in; a
+    // field left out takes its starting value.
+    const Type* StructFields(Expr& e, const StructInfo& si) {
         if (si.isClass) MakesObject(si.type);  // `C { a = .. }`: a new object with these fields, Init not run (38.7)
         std::set<std::string> seen;
         for (std::size_t i = 0; i < e.fieldNames.size(); ++i) {
-            const std::string& n = e.fieldNames[i];
-            const FieldInfo* f = nullptr;
-            for (const FieldInfo& fi : si.fields)
-                if (fi.name == n) f = &fi;
-            if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
-            if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
+            const FieldInfo* f = NamedField(e, i, si, seen);
             if (f->type->kind == Type::Kind::Weak) {  // a weak field: given the object (or a `T?`) it refers to
                 const Type* opt = OptionalOf(f->type->elem, e.line, e.col);
                 const Type* rt = Check(*e.kids[i], opt);

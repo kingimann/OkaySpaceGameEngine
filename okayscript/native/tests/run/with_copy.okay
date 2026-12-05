@@ -1,0 +1,38 @@
+module with_copy
+import okay.text
+
+// Round E1 (X3): `v with { f = x }` is a copy of the struct v with those fields changed. A value that needs cleanup
+// moves in (v cannot be used after unless it is set again); the old value of a changed field is cleaned up.
+
+struct Vec3 {
+    float x
+    float y
+    float z
+}
+
+struct Named {
+    string name
+    long n
+    destructor() {
+        print(n)                             // shows when each value ends
+    }
+}
+
+function Flat(Vec3 v) -> Vec3 {
+    return v with { z = 0.0 }
+}
+
+function main() {
+    Vec3 a = Vec3 { x = 1.0, y = 2.0, z = 3.0 }
+    Vec3 b = a with { y = 5.0, z = 6.0 }
+    print(a.y)                               // 2.0: a is a plain value, copied
+    print(b.x + b.y + b.z)                   // 12.0
+    print(Flat(b).z)                         // 0.0
+    Named m = Named { name = string("first"), n = 1 }
+    Named m2 = m with { n = 2 }              // m moves into the copy
+    print(m2.name.AsStr())                   // first
+    Named m3 = m2 with { name = string("third"), n = 3 }   // the old name is cleaned up; m2 moved
+    print(m3.name.AsStr())                   // third
+    m = Named { name = string("again"), n = 4 }
+    print(m.name.AsStr())                    // again
+}                                            // m3 (3), then m (4): in reverse order of the declarations

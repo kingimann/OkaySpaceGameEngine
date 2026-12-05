@@ -1,0 +1,11 @@
+module m
+// OS2051 (round E1, X6): an arm whose values a range above already takes is never reached
+
+function main() {
+    int c = 5
+    print(match (c) {
+        0..=9 => 1
+        3 => 2
+        _ => 0
+    })
+}

@@ -1,0 +1,7 @@
+module wrapping_float
+// OS2012: the wrapping operators are for whole numbers; a float or double has no wrapping (write +)
+
+function main() {
+    double a = 1.5
+    print(a +% 2.0)
+}

@@ -6,7 +6,7 @@ import okay.math
 // 4 threads that each return their part (a List: the sum, then the buckets), joined and added up on the main thread.
 // thread_sum.cpp does the same with std::thread. Checksums: the sum and the buckets weighted by their index.
 function Value(unsigned long i) -> unsigned long {
-    unsigned long x = math.WrappingMul(i ^ 0x9E3779B97F4A7C15, 0xD1B54A32D192ED03)
+    unsigned long x = (i ^ 0x9E3779B97F4A7C15) *% 0xD1B54A32D192ED03
     x = x ^ (x >> 31)
     return x
 }

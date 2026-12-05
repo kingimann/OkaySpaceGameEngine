@@ -148,9 +148,12 @@ Words with a meaning in module files:
 | `ptr` | `ptr<T>`, a raw pointer type |
 | `if`, `else`, `while`, `for`, `do`, `foreach`, `in`, `break`, `continue`, `return` | control flow (`do` is the [do-while loop](Functions-and-Control-Flow#do-while)) |
 | `switch`, `case`, `default` | `switch` on integers, chars and plain enums |
-| `match` | pattern matching on enums, numbers, chars, bools and `string_view`s |
-| `is` | `x is T`, `if (x is T name)` on interface values |
-| `throws`, `throw`, `try`, `catch` | typed errors |
+| `match` | pattern matching on enums, numbers, chars, bools and `string_view`s; also a value (`x = match (v) { .. }`, round E1) |
+| `is` | `x is T`, `if (x is T name)` on interface values; `x is Has(v)`, `x is None`, `t is Token.Number(n)` on enum values (round E1) |
+| `throws`, `throw`, `try`, `catch` | typed errors; `throw` also as a branch's value, `catch return` / `catch continue` / `catch break` (round E1) |
+| `with` | `v with { f = x }`: a changed copy of a struct value (round E1); not reserved (only after a value, before `{`) |
+| `from` | `Case(from E e)` in an error enum: the case a `try` call's error `E` becomes (round E1); not reserved |
+| `None` | alone where a `T?` is wanted: the empty optional (round E1); a name otherwise |
 | `spawn` | `spawn F(args)` runs F on a new thread |
 | `threadlocal` | a module variable with one copy per thread |
 | `extern`, `export` | `extern "C"`, `export "C"`: C interop |
@@ -199,6 +202,8 @@ place it goes to is `float`. A `float` literal that does not fit is OS2003 (`3.5
 
 `'a'`, `'é'`, `'😀'`, `'\n'`, `'\u{1F600}'`. A character literal holds exactly one Unicode scalar value (type `char`,
 32 bits). An empty literal, two characters, a surrogate (`'\u{D800}'`) or a value above `U+10FFFF` is OS1001.
+Where an `unsigned char` is wanted (beside one in `==` or `-`, a `case`, a pattern, an argument), an ASCII literal (below
+128) is that byte: `c == '/'`, `b - '0'` (round E1, native compiler); a non-ASCII one there is OS2002.
 
 ### Strings
 
@@ -302,11 +307,12 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 
 | Level | Operators | Meaning |
 |---|---|---|
-| 1 | `f(x)` `a[i]` `a[lo..hi]` `a.b` `F(x) catch v` | call, index, slice, field or method, call with a fallback value |
+| 0 | `if (c) a else b` `match (v) { .. }` `throw E.Case` | a value chosen by a condition or a pattern; no value (round E1; the branches take whole expressions) |
+| 1 | `f(x)` `a[i]` `a[lo..hi]` `a.b` `a?.b` `F(x) catch v` `F(x) catch return v` `v with { f = x }` | call, index, slice, field or method, the same only when `a` holds a value, call with a fallback value or a way out, changed copy |
 | 2 | `-x` `!x` `*p` `&x` `(T)x` `try F(x)` `spawn F(x)` | negate, not, read through pointer, address of, C-style cast, pass an error on, start a thread |
-| 3 | `x as T` `x is T` | convert; test an interface value's struct |
-| 4 | `*` `/` `%` | multiply, divide, remainder |
-| 5 | `+` `-` | add, subtract |
+| 3 | `x as T` `x is T` `x is Case(..)` | convert; test an interface value's struct; test an enum value against a pattern |
+| 4 | `*` `/` `%` `*%` | multiply, divide, remainder, multiply wrapping |
+| 5 | `+` `-` `+%` `-%` | add, subtract, and the same wrapping (two's complement, in every build) |
 | 6 | `<<` `>>` | shift left, shift right |
 | 7 | `<` `<=` `>` `>=` | compare |
 | 8 | `==` `!=` | equal, not equal |
@@ -315,9 +321,10 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 | 11 | `\|` | bitwise or |
 | 12 | `&&` | logical and (the right side runs only if the left is true) |
 | 13 | `\|\|` | logical or (the right side runs only if the left is false) |
+| 14 | `??` | the value inside a `T?`, or the right side (run only for None); `a ?? b ?? c` is `a ?? (b ?? c)` |
 
 Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `~` (bitwise not; write `x ^ -1` for a signed
-integer, `x ^ 0xFFFFFFFF` for an `unsigned int`), `??`, `?.`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
+integer, `x ^ 0xFFFFFFFF` for an `unsigned int`), `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
 `<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
 `a * (2 as long)`.
 
@@ -331,6 +338,12 @@ Rules for the operands:
   (`==`, `!=` only; `<` on `string_view` is OS2012), plain enums (`==`, `!=`), and pointers. A comparison gives `bool`;
   `a < b < c` is OS2012.
 - **Logical** `&& || !` need `bool` (`if (n)` with an integer is OS2002).
+- **Wrapping** `+% -% *%` (and `+%= -%= *%=`, round E1): the rules of `+` for whole numbers; a float or a struct is
+  OS2012. They replace `math.WrappingAdd/Sub/Mul` (OS2109).
+- **Shifts**: an `unsigned char` or `unsigned short` shifted left by a constant not below its width, where a wider
+  unsigned type is wanted, is computed in that type (`unsigned int w = b << 24`, round E1); otherwise a constant shift
+  past the width is OS2015.
+- **Optionals** `??`, `?.` need a `T?` on the left (OS2002).
 - **Structs** have operators only through methods with fixed names: `Plus` (`+`), `Minus` (`-`), `Times` (`*`),
   `Divide` (`/`), `Remainder` (`%`), `Negate` (unary `-`), `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=`; it
   returns a signed number), `Get`/`At` (`x[i]` to read / to change). See
@@ -442,7 +455,7 @@ Status: **Implemented** unless marked.
 | block | `{ ... }` | names declared inside end at the `}` |
 | variable | `T name = value`, `T name`, `var name = value` | `T name` without a value must be set on every path before it is read (OS2007); `var` needs a value |
 | local constant | `const name = value`, `const T name = value` | worked out while compiling (OS2020 if not); cannot be assigned (OS2022) |
-| assignment | `place = value`, `place op= value` with `op` one of `+ - * / %` | the place: a variable, a field, an element, `*p`, a `ref` result |
+| assignment | `place = value`, `place op= value` with `op` one of `+ - * / %` and the wrapping `+% -% *%` | the place: a variable, a field, an element, `*p`, a `ref` result |
 | step | `place++`, `place--` | statements only, integers only |
 | call | `F(args)` | an expression statement must do something: `x + 1` alone is OS2013 |
 | `if` | `if (cond) stmt [else stmt]` | `cond` must be `bool`; braces optional |
@@ -459,8 +472,9 @@ Status: **Implemented** unless marked.
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 
-Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), or a
-case of an enum, with patterns for its data (`Circle(r)`, `Shape.Rect(w, _)`). An arm ends at a line break, a `;` or a
+Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
+of whole numbers or chars (`'a'..='z'` with its high end, `0..10` without; round E1), or a case of an enum, with
+patterns for its data (`Circle(r)`, `Shape.Rect(w, _)`). An arm ends at a line break, a `;` or a
 `,`; its body is one statement or a block. Details and examples: [Functions and Control Flow](Functions-and-Control-Flow).
 
 The forms added on 2026-12-03 (`do`-`while`, `when`, `extend`, an interface method with a default body) in one
@@ -717,6 +731,10 @@ Every refusal is an error with a code; the compile stops at the first one and ex
 - **OS2099**: `when` (an unknown build constant or value, an `import` inside `when`).
 - **OS2100**: a type name OkayScript does not have (the names before 2026-12-04, C++ spellings it lacks).
 - **OS2101**: a declaration in the form before 2026-12-05 (the result type first, `Init`/`Cleanup` methods, `-> void`).
+- **OS2102**: a library module under its old `std` name.
+- **OS2103 to OS2109** (expressiveness round E1): an `if` value without `else`, a pattern name outside a condition, a
+  value-less `throw`/`return` where a value is wanted, `from` cases, `with`, a branch value that looks into a value that
+  ends with the branch, the removed `math.Wrapping*` calls.
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:

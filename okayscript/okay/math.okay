@@ -7,9 +7,9 @@ module okay.math
 // Compiler intrinsics (section 21): the compiler lowers each call itself, so they take any width the language has:
 //   math.Sqrt(x)            float or double: the square root, rounded as IEEE 754 requires (one SQRTSS / SQRTSD / FSQRT)
 //   math.Floor(x)           float or double: the largest whole number not above x (-0.0, NaN and infinities stay)
-//   math.WrappingAdd(a, b)  two values of one integer type: a + b, a - b, a * b cut to the type's width (two's
-//   math.WrappingSub(a, b)  complement), also in debug builds, where + - * panic on overflow (design note 3.2).
-//   math.WrappingMul(a, b)  For hashes and random number generators, which want the wrapped value.
+// Wrapping arithmetic is the operators a +% b, a -% b, a *% b (and +%=, -%=, *%=) of the language since round E1:
+// whole numbers cut to the type's width (two's complement), also in debug builds, where + - * panic on overflow
+// (design note 3.2). math.WrappingAdd, WrappingSub and WrappingMul are refused with OS2109, which names the operator.
 // Inside this file they are called without `math.` (Sqrt(x), Floor(x)).
 //
 // Everything else is written below in OkayScript from the mathematics (section 24): IEEE 754-2019 (what each result
@@ -113,10 +113,7 @@ public function CopySign(double x, double s) -> double { return FromBits((Bits(x
 // +0 for -0), but a NaN keeps its sign. Bits and FromBits go through memory and are calls; this is two instructions
 // once inlined (section 34).
 function AbsNumber(double x) -> double {
-    if (x <= 0.0) {
-        return 0.0 - x
-    }
-    return x
+    return if (x <= 0.0) 0.0 - x else x
 }
 
 // IEEE 754-2019 minimumNumber and maximumNumber: a NaN counts as missing (the other operand is the answer), and -0 is
@@ -158,10 +155,7 @@ public function Clamp(double x, double lo, double hi) -> double {
     if (x < lo) {
         return lo
     }
-    if (x > hi) {
-        return hi
-    }
-    return x
+    return if (x > hi) hi else x
 }
 
 // ---- rounding to integers, on the bits: no conversion to an integer type, so every double works
@@ -180,10 +174,7 @@ public function Trunc(double x) -> double {
 
 public function Ceil(double x) -> double {
     double t = Trunc(x)
-    if (x > t) {
-        return t + 1.0
-    }
-    return t
+    return if (x > t) t + 1.0 else t
 }
 
 // The nearest integer, halves away from zero (C's round). Adding half of the integer unit to the bits and cutting is
@@ -194,10 +185,7 @@ public function Round(double x) -> double {
     if (e >= 52) {
         return x
     }
-    if (e < -1) {
-        return FromBits(b & SIGN)
-    }
-    return Trunc(FromBits(b + (HIDDEN >> ((e + 1) as unsigned long))))
+    return if (e < -1) FromBits(b & SIGN) else Trunc(FromBits(b + (HIDDEN >> ((e + 1) as unsigned long))))
 }
 
 // ---- Fmod: x - n*y with n = trunc(x/y), exact (IEEE 754 and C: the result has x's sign and |result| < |y|). Long
@@ -468,10 +456,7 @@ public function Log(double x) -> double {
         return x
     }
     if (x <= 0.0) {
-        if (x == 0.0) {
-            return -INF
-        }
-        return NAN
+        return if (x == 0.0) -INF else NAN
     }
     var l = DD { hi = 0.0, lo = 0.0 }
     LogCore(x, ref l)
@@ -484,10 +469,7 @@ function LogTimes(double x, double ch, double cl) -> double {
         return x
     }
     if (x <= 0.0) {
-        if (x == 0.0) {
-            return -INF
-        }
-        return NAN
+        return if (x == 0.0) -INF else NAN
     }
     var l = DD { hi = 0.0, lo = 0.0 }
     LogCore(x, ref l)
@@ -515,10 +497,7 @@ function IntegerKind(double y) -> long {
     if ((whole << sh) != m) {
         return 0
     }
-    if ((whole & 1) == 1) {
-        return 1
-    }
-    return 2
+    return if ((whole & 1) == 1) 1 else 2
 }
 
 // x^y: the special cases of ISO C Annex F.10.4.4, then exp(y ln|x|) with ln|x| and the product as hi + lo.
@@ -534,10 +513,7 @@ public function Pow(double x, double y) -> double {
         if (ax == 1.0) {
             return 1.0
         }
-        if ((ax < 1.0) == (y > 0.0)) {
-            return 0.0
-        }
-        return INF
+        return if ((ax < 1.0) == (y > 0.0)) 0.0 else INF
     }
     long kind = IntegerKind(y)
     bool xneg = (Bits(x) >> 63) != 0
@@ -545,32 +521,20 @@ public function Pow(double x, double y) -> double {
         if (kind == 1) {
             return -1.0
         }
-        if (kind == 2) {
-            return 1.0
-        }
-        return NAN
+        return if (kind == 2) 1.0 else NAN
     }
     if (ax == 0.0) {
         if (y < 0.0) {
-            if (kind == 1) {
-                return CopySign(INF, x)
-            }
-            return INF
+            return if (kind == 1) CopySign(INF, x) else INF
         }
-        if (kind == 1) {
-            return x
-        }
-        return 0.0
+        return if (kind == 1) x else 0.0
     }
     if (ax == INF) {
         double r = 0.0
         if (y > 0.0) {
             r = INF
         }
-        if (xneg && kind == 1) {
-            return -r
-        }
-        return r
+        return if (xneg && kind == 1) -r else r
     }
     if (xneg && kind == 0) {
         return NAN
@@ -587,10 +551,7 @@ public function Pow(double x, double y) -> double {
         double ph = y * l.hi
         r = ExpCore(ph, TwoProdLo(y, l.hi, ph) + y * l.lo)
     }
-    if (xneg && kind == 1) {
-        return -r
-    }
-    return r
+    return if (xneg && kind == 1) -r else r
 }
 
 // ---- sine, cosine, tangent
@@ -744,19 +705,13 @@ public function Sin(double x) -> double {
     } else {
         v = CosHi(r.hi) + CosLo(r.hi, r.lo)
     }
-    if (n >= 2) {
-        return -v
-    }
-    return v
+    return if (n >= 2) -v else v
 }
 
 public function Cos(double x) -> double {
     double ax = AbsNumber(x)
     if (ax <= PIO4) {
-        if (ax < TWO_M27) {
-            return 1.0
-        }
-        return CosHi(x) + CosLo(x, 0.0)
+        return if (ax < TWO_M27) 1.0 else CosHi(x) + CosLo(x, 0.0)
     }
     if (!(ax < INF)) {
         return x - x
@@ -769,10 +724,7 @@ public function Cos(double x) -> double {
     } else {
         v = r.hi + SinLo(r.hi, r.lo)
     }
-    if (n == 1 || n == 2) {
-        return -v
-    }
-    return v
+    return if (n == 1 || n == 2) -v else v
 }
 
 // tan = sin / cos (or -cos / sin in the odd quadrants), the division done on hi + lo values.
@@ -884,28 +836,19 @@ public function Atan2(double y, double x) -> double {
     double ay = AbsNumber(y)
     bool xneg = (Bits(x) >> 63) != 0
     if (ay == 0.0) {
-        if (xneg) {
-            return CopySign(PI_HI, y)
-        }
-        return y
+        return if (xneg) CopySign(PI_HI, y) else y
     }
     if (ax == 0.0) {
         return CopySign(PIO2_HI, y)
     }
     if (ay == INF) {
         if (ax == INF) {
-            if (xneg) {
-                return CopySign(PI3O4, y)
-            }
-            return CopySign(PIO4, y)
+            return if (xneg) CopySign(PI3O4, y) else CopySign(PIO4, y)
         }
         return CopySign(PIO2_HI, y)
     }
     if (ax == INF) {
-        if (xneg) {
-            return CopySign(PI_HI, y)
-        }
-        return CopySign(0.0, y)
+        return if (xneg) CopySign(PI_HI, y) else CopySign(0.0, y)
     }
     double big = ax
     double small = ay
@@ -955,18 +898,12 @@ public function Asin(double x) -> double {
         return x  // asin x = x + x^3/6 rounds to x
     }
     if (ax >= 1.0) {
-        if (ax == 1.0) {
-            return CopySign(PIO2_HI, x)
-        }
-        return NAN
+        return if (ax == 1.0) CopySign(PIO2_HI, x) else NAN
     }
     var a = DD { hi = 0.0, lo = 0.0 }
     Cofactor(ax, ref a)
     Angle(ax, 0.0, a.hi, a.lo, ref a)
-    if (x < 0.0) {
-        return -(a.hi + a.lo)
-    }
-    return a.hi + a.lo
+    return if (x < 0.0) -(a.hi + a.lo) else a.hi + a.lo
 }
 
 public function Acos(double x) -> double {
@@ -978,10 +915,7 @@ public function Acos(double x) -> double {
         if (x == 1.0) {
             return 0.0
         }
-        if (x == -1.0) {
-            return PI_HI
-        }
-        return NAN
+        return if (x == -1.0) PI_HI else NAN
     }
     var a = DD { hi = 0.0, lo = 0.0 }
     Cofactor(ax, ref a)
@@ -1003,10 +937,7 @@ public function AbsF32(float x) -> float {
     if (x != x) {
         return FromBitsF32(BitsF32(x) & 2147483647)
     }
-    if (x <= 0.0) {
-        return 0.0 - x
-    }
-    return x
+    return if (x <= 0.0) 0.0 - x else x
 }
 public function CopySignF32(float x, float s) -> float { return FromBitsF32((BitsF32(x) & 2147483647) | (BitsF32(s) & 2147483648)) }
 public function MinF32(float a, float b) -> float { return Min(a, b) as float }
@@ -1035,10 +966,7 @@ function TrigF32(double x, long which) -> double {
     double sn = r + r * z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * SIN_C4))))
     double cs = 1.0 - 0.5 * z + z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * COS_C4))))
     if (which == 2) {
-        if ((q & 1) == 0) {
-            return sn / cs
-        }
-        return -cs / sn
+        return if ((q & 1) == 0) sn / cs else -cs / sn
     }
     if (q == 0) {
         return sn
@@ -1046,10 +974,7 @@ function TrigF32(double x, long which) -> double {
     if (q == 1) {
         return cs
     }
-    if (q == 2) {
-        return -sn
-    }
-    return -cs
+    return if (q == 2) -sn else -cs
 }
 
 // 2^w for |w| < 1000: n = round(64 w), 2^w = 2^(n/64) 2^((w - n/64)), the first factor from Exp's table EXP_T_HI
@@ -1098,10 +1023,7 @@ function AtanPosF32(double a) -> double {
     double z = t * t
     double r = base + (t - t * z * (0.3333333333333333 - z * (0.2 - z * (0.14285714285714285 - z * (0.1111111111111111 -
             z * (0.09090909090909091 - z * (0.07692307692307693 - z * 0.06666666666666667)))))))
-    if (inv) {
-        return PIO2_HI - r
-    }
-    return r
+    return if (inv) PIO2_HI - r else r
 }
 
 public function HypotF32(float x, float y) -> float {
@@ -1121,10 +1043,7 @@ public function SinF32(float x) -> float {
 }
 public function CosF32(float x) -> float {
     double v = x as double
-    if (!(AbsNumber(v) < 524288.0)) {
-        return Cos(v) as float
-    }
-    return TrigF32(v, 1) as float
+    return if (!(AbsNumber(v) < 524288.0)) Cos(v) as float else TrigF32(v, 1) as float
 }
 public function TanF32(float x) -> float {
     double v = x as double
@@ -1140,17 +1059,11 @@ public function AsinF32(float x) -> float {
         return Asin(v) as float  // |x| >= 1, NaN; a zero keeps its sign
     }
     double r = AtanPosF32(a / Sqrt((1.0 - a) * (1.0 + a)))
-    if (v < 0.0) {
-        return -r as float
-    }
-    return r as float
+    return if (v < 0.0) -r as float else r as float
 }
 public function AcosF32(float x) -> float {
     double v = x as double
-    if (!(AbsNumber(v) < 1.0)) {
-        return Acos(v) as float
-    }
-    return (2.0 * AtanPosF32(Sqrt((1.0 - v) / (1.0 + v)))) as float
+    return if (!(AbsNumber(v) < 1.0)) Acos(v) as float else (2.0 * AtanPosF32(Sqrt((1.0 - v) / (1.0 + v)))) as float
 }
 public function AtanF32(float x) -> float {
     double v = x as double
@@ -1158,10 +1071,7 @@ public function AtanF32(float x) -> float {
         return x  // a zero keeps its sign
     }
     double r = AtanPosF32(AbsNumber(v))
-    if (v < 0.0) {
-        return -r as float
-    }
-    return r as float
+    return if (v < 0.0) -r as float else r as float
 }
 public function Atan2F32(float y, float x) -> float {
     double b = y as double
@@ -1173,38 +1083,23 @@ public function Atan2F32(float y, float x) -> float {
     if (a < 0.0) {
         r = PI_HI - r
     }
-    if (b < 0.0) {
-        return -r as float
-    }
-    return r as float
+    return if (b < 0.0) -r as float else r as float
 }
 public function ExpF32(float x) -> float {
     double v = x as double
-    if (!(AbsNumber(v) < 600.0)) {
-        return Exp(v) as float
-    }
-    return Exp2F32Core(v * INV_LN2_HI) as float
+    return if (!(AbsNumber(v) < 600.0)) Exp(v) as float else Exp2F32Core(v * INV_LN2_HI) as float
 }
 public function Exp2F32(float x) -> float {
     double v = x as double
-    if (!(AbsNumber(v) < 999.0)) {
-        return Exp2(v) as float
-    }
-    return Exp2F32Core(v) as float
+    return if (!(AbsNumber(v) < 999.0)) Exp2(v) as float else Exp2F32Core(v) as float
 }
 public function LogF32(float x) -> float {
     double v = x as double
-    if (!(v > 0.0 && v < INF)) {
-        return Log(v) as float
-    }
-    return (Log2F32Core(v) * LN2_FULL_HI) as float
+    return if (!(v > 0.0 && v < INF)) Log(v) as float else (Log2F32Core(v) * LN2_FULL_HI) as float
 }
 public function Log2F32(float x) -> float {
     double v = x as double
-    if (!(v > 0.0 && v < INF)) {
-        return Log2(v) as float
-    }
-    return Log2F32Core(v) as float
+    return if (!(v > 0.0 && v < INF)) Log2(v) as float else Log2F32Core(v) as float
 }
 public function Log10F32(float x) -> float {
     double v = x as double

@@ -75,9 +75,9 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | `CleanupAndFree(p, size)` | **unsafe**: `CleanupAt(p)`, then `Free` of its block (how `Box` ends) | OS2009 outside `unsafe` |
 | `math.Sqrt(x)` | square root of a `float` or `double`, correctly rounded (one CPU instruction) | OS2002 for an integer |
 | `math.Floor(x)` | the largest whole number not above `x` (`float` or `double`; -0.0, NaN and infinities are returned unchanged) | |
-| `math.WrappingAdd(a, b)`, `math.WrappingSub(a, b)`, `math.WrappingMul(a, b)` | `a + b`, `a - b`, `a * b` cut to the type's width (two's complement wrap), also in debug builds where `+ - *` panic on overflow. Both values must have one integer type (OS2012). | |
+| `math.WrappingAdd`, `math.WrappingSub`, `math.WrappingMul` | **Removed** (round E1): the operators `a +% b`, `a -% b`, `a *% b` of the language do this (OS2109 names the operator) | OS2109 |
 
-The three `math.` intrinsics need `import okay.math`.
+The two `math.` intrinsics need `import okay.math`.
 
 ```okayscript run
 module main
@@ -102,8 +102,8 @@ function main() {
     print(math.Sqrt(2.0))
     print(math.Floor(-2.5))
     unsigned char x = 250
-    print(math.WrappingAdd(x, 10 as unsigned char))
-    print(math.WrappingMul(4000000000 as unsigned long, 5000000000 as unsigned long))
+    print(x +% 10)
+    print(4000000000 as unsigned long *% 5000000000)
 }
 ```
 
@@ -875,11 +875,11 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 
 - `okay.io` (buffered readers and writers), `okay.net` (sockets), `okay.async` (see
   [Multithreading and Async](Multithreading-and-Async#async-and-await)), `okay.time` (dates, calendars and time zones),
-  regular expressions, random numbers (write a generator with `math.WrappingMul`), `Set<T>`.
+  regular expressions, random numbers (write a generator with `*%` and `+%`), `Set<T>`.
 - Formatting with placeholders (`"{} items"`): build text with `string.Append...` instead.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
-  `math.Wrapping*` cover wrapping on purpose.
+  the operators `+%`, `-%`, `*%` cover wrapping on purpose.
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
   tables such as Unicode's, CLAUDE.md rule 19a).
 

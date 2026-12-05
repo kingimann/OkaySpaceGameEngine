@@ -14,27 +14,9 @@ import okay.math
 public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 
 // Mathf's Min, Max and Clamp: `a < b ? a : b` (so a NaN goes the same way as in C++)
-function Min(float a, float b) -> float {
-    if (a < b) {
-        return a
-    }
-    return b
-}
-function Max(float a, float b) -> float {
-    if (a > b) {
-        return a
-    }
-    return b
-}
-function Clamp01(float v) -> float {
-    if (v < 0.0) {
-        return 0.0
-    }
-    if (v > 1.0) {
-        return 1.0
-    }
-    return v
-}
+function Min(float a, float b) -> float { return if (a < b) a else b }
+function Max(float a, float b) -> float { return if (a > b) a else b }
+function Clamp01(float v) -> float { return if (v < 0.0) 0.0 else if (v > 1.0) 1.0 else v }
 // Mathf::Approximately: equal within a relative epsilon (and at least an absolute one)
 public function Approximately(float a, float b) -> bool {
     return math.AbsF32(b - a) < Max(EPSILON * Max(math.AbsF32(a), math.AbsF32(b)), EPSILON)
@@ -46,33 +28,30 @@ public struct Vec3 {
     float z
 
     // the operators (section 29): a + b, a - b, v * s, v / s, -v, a == b (approximately, as in C++)
-    function Plus(this, Vec3 o) -> Vec3 { return Vec3 { x = x + o.x, y = y + o.y, z = z + o.z } }
-    function Minus(this, Vec3 o) -> Vec3 { return Vec3 { x = x - o.x, y = y - o.y, z = z - o.z } }
-    function Times(this, float s) -> Vec3 { return Vec3 { x = x * s, y = y * s, z = z * s } }
-    function Divide(this, float s) -> Vec3 { return Vec3 { x = x / s, y = y / s, z = z / s } }
-    function Negate(this) -> Vec3 { return Vec3 { x = -x, y = -y, z = -z } }
+    function Plus(this, Vec3 o) -> Vec3 { return Vec3(x + o.x, y + o.y, z + o.z) }
+    function Minus(this, Vec3 o) -> Vec3 { return Vec3(x - o.x, y - o.y, z - o.z) }
+    function Times(this, float s) -> Vec3 { return Vec3(x * s, y * s, z * s) }
+    function Divide(this, float s) -> Vec3 { return Vec3(x / s, y / s, z / s) }
+    function Negate(this) -> Vec3 { return Vec3(-x, -y, -z) }
     function Equals(this, Vec3 o) -> bool { return Approximately(x, o.x) && Approximately(y, o.y) && Approximately(z, o.z) }
 
     public function SqrMagnitude(this) -> float { return x * x + y * y + z * z }
     public function Magnitude(this) -> float { return math.Sqrt(SqrMagnitude()) }
     public function Normalized(this) -> Vec3 {
         float m = Magnitude()
-        if (m > EPSILON) {
-            return this / m
-        }
-        return Zero()
+        return if (m > EPSILON) this / m else Zero()
     }
     public function Normalize(ref this) {
         this = Normalized()
     }
 }
 
-public function V(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
-public function Zero() -> Vec3 { return Vec3 { x = 0.0, y = 0.0, z = 0.0 } }
+public function V(float x, float y, float z) -> Vec3 { return Vec3(x, y, z) }
+public function Zero() -> Vec3 { return Vec3(0.0, 0.0, 0.0) }
 
 public function Dot(Vec3 a, Vec3 b) -> float { return a.x * b.x + a.y * b.y + a.z * b.z }
 public function Cross(Vec3 a, Vec3 b) -> Vec3 {
-    return Vec3 { x = a.y * b.z - a.z * b.y, y = a.z * b.x - a.x * b.z, z = a.x * b.y - a.y * b.x }
+    return Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
 public function Distance(Vec3 a, Vec3 b) -> float { return (a - b).Magnitude() }
 public function Lerp(Vec3 a, Vec3 b, float t) -> Vec3 { return a + (b - a) * Clamp01(t) }
@@ -80,26 +59,17 @@ public function LerpUnclamped(Vec3 a, Vec3 b, float t) -> Vec3 { return a + (b -
 public function MoveTowards(Vec3 current, Vec3 target, float maxDelta) -> Vec3 {
     Vec3 d = target - current
     float dist = d.Magnitude()
-    if (dist <= maxDelta || dist < EPSILON) {
-        return target
-    }
-    return current + d / dist * maxDelta
+    return if (dist <= maxDelta || dist < EPSILON) target else current + d / dist * maxDelta
 }
 public function Reflect(Vec3 v, Vec3 n) -> Vec3 { return v - n * (2.0 * Dot(v, n)) }
 public function Project(Vec3 a, Vec3 b) -> Vec3 {
     float d = Dot(b, b)
-    if (d < EPSILON) {
-        return Zero()
-    }
-    return b * (Dot(a, b) / d)
+    return if (d < EPSILON) Zero() else b * (Dot(a, b) / d)
 }
 public function ProjectOnPlane(Vec3 a, Vec3 planeNormal) -> Vec3 { return a - Project(a, planeNormal) }
 public function ClampMagnitude(Vec3 v, float maxLen) -> Vec3 {
     float m = v.Magnitude()
-    if (m > maxLen && m > EPSILON) {
-        return v * (maxLen / m)
-    }
-    return v
+    return if (m > maxLen && m > EPSILON) v * (maxLen / m) else v
 }
 // Gradually changes current towards target (a critically damped spring); velocity is changed. maxSpeed: no limit by
 // default, as in C++.
@@ -121,18 +91,14 @@ public function SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, float 
     Vec3 output = target + (change + temp) * exp
     if (Dot(target0 - current, output - target0) > 0.0) {
         output = target0
-        if (deltaTime > 0.0) {
-            velocity = (output - target0) / deltaTime
-        } else {
-            velocity = Zero()  // dt = 0 (paused): no 0/0
-        }
+        velocity = if (deltaTime > 0.0) (output - target0) / deltaTime else Zero()  // dt = 0 (paused): no 0/0
     }
     return output
 }
-public function Scale(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x * b.x, y = a.y * b.y, z = a.z * b.z } }
-public function MinV(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = Min(a.x, b.x), y = Min(a.y, b.y), z = Min(a.z, b.z) } }
-public function MaxV(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = Max(a.x, b.x), y = Max(a.y, b.y), z = Max(a.z, b.z) } }
-public function AbsV(Vec3 v) -> Vec3 { return Vec3 { x = math.AbsF32(v.x), y = math.AbsF32(v.y), z = math.AbsF32(v.z) } }
+public function Scale(Vec3 a, Vec3 b) -> Vec3 { return Vec3(a.x * b.x, a.y * b.y, a.z * b.z) }
+public function MinV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Min(a.x, b.x), Min(a.y, b.y), Min(a.z, b.z)) }
+public function MaxV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Max(a.x, b.x), Max(a.y, b.y), Max(a.z, b.z)) }
+public function AbsV(Vec3 v) -> Vec3 { return Vec3(math.AbsF32(v.x), math.AbsF32(v.y), math.AbsF32(v.z)) }
 
 // ---- the C interface (section 21): okay::Vec3 is three floats, laid out as this Vec3
 export "C" function okay_vec3_add(Vec3 a, Vec3 b) -> Vec3 { return a + b }

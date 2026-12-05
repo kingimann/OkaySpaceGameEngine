@@ -1,0 +1,8 @@
+module m
+// OS2002 (round E1, X6): the branches of an `if` used as a value give one type
+
+function main() {
+    long x = 3
+    var y = if (x > 2) x else "small"
+    print(y)
+}

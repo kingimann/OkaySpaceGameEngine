@@ -1,0 +1,1 @@
+bad/wrapping_float.okay:6:13: error OS2012: `+%` wraps whole numbers, found double (write `+` for float and double)

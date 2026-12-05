@@ -1,0 +1,7 @@
+module m
+// OS2002 (round E1, X24): only an ASCII character (below 128) is one unsigned char
+
+function main() {
+    unsigned char b = 'é'
+    print(b)
+}

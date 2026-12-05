@@ -38,12 +38,12 @@ const float INV_2_24 = 0.000000059604644775390625
 
 // ---- the lattice hash (NoiseField::Hash): unsigned int arithmetic that wraps on purpose
 public function Hash(unsigned int seed, int x, int y, int z) -> unsigned int {
-    unsigned int h = math.WrappingMul(seed, 0x9E3779B1) ^ math.WrappingMul(x as unsigned int, 0x85EBCA6B) ^
-            math.WrappingMul(y as unsigned int, 0xC2B2AE35) ^ math.WrappingMul(z as unsigned int, 0x27D4EB2F)
+    unsigned int h = (seed *% 0x9E3779B1) ^ (x as unsigned int *% 0x85EBCA6B) ^
+            (y as unsigned int *% 0xC2B2AE35) ^ (z as unsigned int *% 0x27D4EB2F)
     h = h ^ (h >> 15)
-    h = math.WrappingMul(h, 0x2C1B3C6D)
+    h *%= 0x2C1B3C6D
     h = h ^ (h >> 12)
-    h = math.WrappingMul(h, 0x297A2D39)
+    h *%= 0x297A2D39
     h = h ^ (h >> 15)
     return h
 }
@@ -229,7 +229,7 @@ public function Worley2(unsigned int seed, float x, float y, float jitter) -> Wo
             int cy = yi + dy
             unsigned int h = Hash(seed, cx, cy, 0x51ED)
             float px = cx as float + 0.5 + (U(h) - 0.5) * jitter
-            float py = cy as float + 0.5 + (U(math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)) - 0.5) * jitter
+            float py = cy as float + 0.5 + (U((h *% 0x9E3779B1) +% 0x7F4A7C15) - 0.5) * jitter
             float d = (x - px) * (x - px) + (y - py) * (y - py)
             if (d < f1) {
                 f2 = f1
@@ -257,8 +257,8 @@ public function Worley3(unsigned int seed, float x, float y, float z, float jitt
                 int cy = yi + dy
                 int cz = zi + dz
                 unsigned int h = Hash(seed, cx, cy, cz)
-                unsigned int h2 = math.WrappingAdd(math.WrappingMul(h, 0x9E3779B1), 0x7F4A7C15)
-                unsigned int h3 = math.WrappingAdd(math.WrappingMul(h2, 0x9E3779B1), 0x7F4A7C15)
+                unsigned int h2 = (h *% 0x9E3779B1) +% 0x7F4A7C15
+                unsigned int h3 = (h2 *% 0x9E3779B1) +% 0x7F4A7C15
                 float px = cx as float + 0.5 + (U(h) - 0.5) * jitter
                 float py = cy as float + 0.5 + (U(h2) - 0.5) * jitter
                 float pz = cz as float + 0.5 + (U(h3) - 0.5) * jitter

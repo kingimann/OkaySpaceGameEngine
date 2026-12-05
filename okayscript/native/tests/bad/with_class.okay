@@ -1,0 +1,11 @@
+module m
+// OS2107 (round E1, X3): `with` copies a struct value; a class value refers to one shared object
+
+class C {
+    long n = 0
+}
+
+function main() {
+    C a = C()
+    C b = a with { n = 2 }
+}

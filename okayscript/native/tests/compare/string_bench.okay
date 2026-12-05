@@ -9,7 +9,7 @@ import okay.text
 function Fnv(string_view s) -> unsigned long {
     unsigned long h = 14695981039346656037
     for (unsigned long i = 0; i < s.length; i++) {
-        h = math.WrappingMul(h ^ (s[i] as unsigned long), 1099511628211)
+        h = (h ^ (s[i] as unsigned long)) *% 1099511628211
     }
     return h
 }
@@ -29,7 +29,7 @@ function main() {
         line.PushByte(44)
         line.AppendU64(i * 17 % 768)
         total = total + line.Length()
-        mix = mix ^ math.WrappingAdd(Fnv(line.AsStr()), i)
+        mix = mix ^ (Fnv(line.AsStr()) +% i)
     }
     print(total)
     print(mix)

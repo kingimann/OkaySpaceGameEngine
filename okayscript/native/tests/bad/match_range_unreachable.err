@@ -1,0 +1,1 @@
+bad/match_range_unreachable.okay:8:9: error OS2051: this arm is never reached: a range above takes this value

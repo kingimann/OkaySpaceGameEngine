@@ -1,0 +1,1 @@
+bad/shift_past_width_unwanted.okay:6:18: error OS2015: shift by 8 is past the width of unsigned char

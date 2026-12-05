@@ -1,0 +1,13 @@
+module m
+// OS2024 (round E1, X14): `catch break` leaves a loop, so it is only inside one
+
+enum E { Bad }
+
+function F() -> long throws E {
+    throw E.Bad
+}
+
+function main() {
+    long v = F() catch break
+    print(v)
+}

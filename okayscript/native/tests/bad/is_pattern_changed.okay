@@ -1,0 +1,11 @@
+module m
+import okay.text
+// OS2059 (round E1): a pattern's name points into the value it tested; after that variable is changed it is gone
+
+function main() {
+    string? s = string("hello")
+    if (s is Has(v)) {
+        s = None
+        print(v.AsStr())
+    }
+}

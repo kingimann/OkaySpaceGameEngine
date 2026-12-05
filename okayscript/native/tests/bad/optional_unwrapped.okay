@@ -1,0 +1,11 @@
+module m
+// OS2002 (round E1, X13): a T? is not a T: take the value out with `??`, `is Has(v)` or `match`
+
+function Half(long n) -> long? {
+    return if (n % 2 == 0) n / 2 else None
+}
+
+function main() {
+    long h = Half(10)
+    print(h)
+}

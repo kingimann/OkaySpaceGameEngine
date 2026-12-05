@@ -133,6 +133,13 @@ program. Codes not in this list are not used.
 | OS2100 | a type name OkayScript does not have | `\`i32\` is not a type in OkayScript any more: write \`int\``; `\`signed\` alone is not a type in OkayScript: write \`signed char\` (8 bits), or \`short\`, \`int\` or \`long\` (they are signed)`; `\`long long\` is not a type in OkayScript: write \`long\` (64 bits on every target)` |
 | OS2101 | a declaration in the form OkayScript had before 2026-12-05 | `a function is written \`function Name(parameters) -> result\`: write \`function Add(...) -> long\``; `a constructor is written \`constructor(parameters) { ... }\` (no \`function\`, no \`this\`); \`Init\` is not a method name any more`; `leave out \`-> void\`: a function with nothing after its parameters returns nothing` |
 | OS2102 | a library module under its old `std` name | `\`std.math\` is now \`okay.math\`: write \`import okay.math\``; `\`std\` is now \`okay\`: the library's modules are \`okay.<name>\` (write \`import okay.math\`, then \`math.Sqrt\`)` |
+| OS2103 | an `if` used as a value without `else` | `an \`if\` that gives a value needs \`else\` with the value for the other case: if (c) a else b` |
+| OS2104 | a pattern after `is` that names a value outside a condition, or on a value that ends too soon | `a pattern after \`is\` names a value only in the condition of \`if\` or \`while\` (alone or joined with \`&&\`) ...`; `this \`is\` test names a value inside a new value that needs cleanup, and it is not the first test of the condition: put the value in a variable first` |
+| OS2105 | `throw` (or `return`, `break`, `continue`) where a value is wanted | `\`throw\` gives no value: it can stand as a branch of an \`if\` or an arm of a \`match\` used as a value, after \`??\`, or after \`catch\`` |
+| OS2106 | a `from` case misused | `two cases of AppError are made from ParseError: \`First\` and \`Second\``; `a case written with \`from\` carries one value, the error it is made from` |
+| OS2107 | `with` misused | `C is a class (its values refer to one shared object): \`with\` copies only struct values`; `\`parent\` is a \`weak\` field: set it with \`=\` after the copy` |
+| OS2108 | a branch's value looks into a value that ends with the branch | `this branch gives a string_view that looks into a new value made here, which ends with the branch: keep that value in a variable before the \`if\`, \`match\` or \`??\`` |
+| OS2109 | a removed library call | `\`math.WrappingAdd(a, b)\` is now the operator \`a +% b\` (and \`+%=\`); scripts/okayscript_migrate_types.py rewrites the calls` |
 
 ## Common mistakes and fixes
 
@@ -1456,6 +1463,79 @@ function main() {
 4.0
 ```
 
+### OS2103 to OS2109: expressions (round E1)
+
+The forms of expressiveness round E1 (2026-12-05; native compiler only): `if` and `match` as values, optionals with
+`??`, `?.` and `is Has(v)`, structs made from their fields and `with`, leaving on an error, `from` cases, the wrapping
+operators. Their own refusals:
+
+- **OS2103**: `if (c) a` where a value is wanted: write the `else` value too.
+- **OS2104**: `x is Has(v)` names `v` only as a test of an `if` or `while` condition (alone or joined with `&&`); inside
+  `!`, `||` or an argument, use `_` (`x is Has(_)`) or move the test into the condition. A later test of a chain may not
+  name parts of a new value that needs cleanup: put that value in a variable first.
+- **OS2105**: `throw E.Case` (and `return`, `break`, `continue` after `catch`) gives no value: it stands as a branch of
+  an `if` or an arm of a `match` used as a value, after `??` or after `catch`.
+- **OS2106**: a case `Case(from E e)` carries exactly that one value, and one case per error type.
+- **OS2107**: `with` copies struct values; a class value is a reference to a shared object (make a new one).
+- **OS2108**: a branch gives a `string_view` (or slice) of a value made in the branch, which ends with it.
+- **OS2109**: `math.WrappingAdd/Sub/Mul` are the operators `+%`, `-%`, `*%`.
+
+Also new with round E1: OS2059 for a pattern's name used after the variable it points into was changed
+("`v` points into `s`, which was changed, moved or lent on line 8"), for `is` and for `match` arms.
+
+```okayscript error=OS2103
+module noelse
+
+function main() {
+    long x = 3
+    long y = if (x > 2) 10
+}
+```
+
+```text
+noelse.okay:5:14: error OS2103: an `if` that gives a value needs `else` with the value for the other case: if (c) a else b
+        long y = if (x > 2) 10
+                 ^
+```
+
+```okayscript error=OS2104
+module notname
+
+function main() {
+    long? h = 4
+    if (!(h is Has(v))) {
+        print(0)
+    }
+}
+```
+
+```okayscript error=OS2109
+module oldwrap
+
+import okay.math
+
+function main() {
+    unsigned int h = 7
+    print(math.WrappingMul(h, 3))
+}
+```
+
+Fix for OS2109: `print(h *% 3)`; `python3 scripts/okayscript_migrate_types.py FILE_OR_FOLDER` rewrites the calls (its
+step 4).
+
+```okayscript run
+module newwrap
+
+function main() {
+    unsigned int h = 4000000000
+    print(h *% 3)
+}
+```
+
+```output
+3410065408
+```
+
 ## Runtime panics
 
 A panic ends the program with exit code 70. The first line on standard error is `panic: <message>` (or
@@ -1499,7 +1579,7 @@ panic: integer overflow in int addition
 ```
 
 How to fix panics: check the index against `.length` or `Length()` first; test `Map.Has(key)` before `Get`; check a
-divisor for zero; use a wider type, `as long`, or `math.WrappingAdd` (from `okay.math`) when wrap-around is wanted.
+divisor for zero; use a wider type, `as long`, or the wrapping operators `+%`, `-%`, `*%` when wrap-around is wanted.
 
 ```okayscript panic
 module mapmiss

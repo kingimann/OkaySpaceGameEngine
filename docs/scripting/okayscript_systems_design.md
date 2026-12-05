@@ -5052,3 +5052,57 @@ The owner's syntax points 1 and 2 ("function Name(...) -> type", "constructor an
   `--scene` (`script "okayscript" "..."` in scenes) modes; every `.okay` file, the standard library, the self-hosted
   lexer, the wiki, the scenes and the VM test strings in C++ were rewritten with it, the tests of refused forms kept
   (`okayscript-migrate: keep`, and `error=OS2100`/`error=OS2101` wiki blocks).
+
+## 63. Expressiveness round E1: expressions (2026-12-05)
+
+The first round of the expressiveness plan (the owner's request of 2026-12-05: about half the code of C++ for the same
+work, with static types, native speed and safety kept). Numbered 63 because `claude2/work` already uses 57 to 62. Native
+compiler only (`okayscript/native/src/`): the script VM has none of it (its parser is a separate one). Our own design,
+from the language's own rules (statements, `match`, `Optional`, typed errors) and general compiler ideas; the owner
+defaults of the plan were taken (questions 1, 5, 13, 14). Error codes OS2103 to OS2109.
+
+- **`if` and `match` as values (X6).** `if (c) a else b` where a value is wanted (`else` required, OS2103; `else if`
+  chains); `match (v) { pattern [if guard] => value ... }` with the statement's coverage (OS2050) and reachability
+  (OS2051) checks. One type for every branch: the wanted type when there is one, else the first branch that is not a bare
+  literal (literals take it); a mismatch is OS2002. Only the taken branch runs; what a branch gives moves into the result
+  (a variable moved on one path is moved after the `if`, OS2059, as for statements). `throw E.Case` may stand as a branch
+  or arm, after `??` or after `catch` (anywhere else OS2105). Patterns gained ranges of whole numbers and chars
+  (`'a'..='z'` includes the high end, `0..10` does not; an empty range is OS2052, an arm a range above covers OS2051).
+  Lowering: the branches of the statement form, each writing one result (a register, or a slot made before the branches
+  for an aggregate); what a branch makes only for itself is cleaned up where the branch ends, so a `string_view` or slice
+  result that would look into such a value is refused (OS2108). A `match` value whose arms are literals (or a plain enum's
+  cases) with at most a last `_` and no guard is dispatched as `switch` is (section 45: a jump table or a search), through
+  the helper `Dispatch` that `switch` now shares.
+- **Optional sugar (X13).** A `T` where a `T?` is wanted becomes `Has(it)` (`return v`, `T? x = v`, arguments, fields;
+  it moves in as `Optional<T>.Has(v)` would); `None` alone where a `T?` is wanted (else OS2053); `a ?? b` (the value inside
+  `a`, which moves out, or `b`, worked out only for None; `b` may be a `T?` or `throw`); `a?.Field`, `a?.Method(..)`
+  (parsed as `if (a is Has($o)) $o.Field else None`; a `U?` result is not wrapped twice; a method that gives nothing runs
+  only for `Has`); `x is Case(..)` for any enum value (`x is None`, `t is Token.Number(n)`). A pattern that names values
+  is allowed only as a test of an `if`/`while` condition or of an `if` value, alone or joined with `&&` (else OS2104); its
+  names are seen by the later tests and the guarded part. The first test's value lives to the end of the statement (a
+  `while`: until the next test); a later test may not name parts of a new value that needs cleanup or of a class object's
+  field (OS2104). A name that points into a local variable (an aggregate part, given by `is` or by a `match` arm) cannot
+  be used after that variable is changed, moved or lent with `ref` (OS2059 "points into"); this also closes the old hole
+  of `match` (an arm that set its subject and then read the name read freed memory).
+- **Made from the fields; `with` (X3).** A struct or class with no constructor is made from its fields in order,
+  `P(a, b)`; fields with a starting value may be left off the end; too many or too few values is OS2005; a generic one
+  takes its type arguments from the fields (`Pair(7, "x")`). It becomes the struct literal `P { x = a, y = b }` (the same
+  code). `v with { f = x }` copies the struct `v` (moved when it needs cleanup), cleans up each changed field's old value
+  and puts the new one in; on a class or a `weak` field it is OS2107. Named arguments (syntax point 8) are not part of it.
+- **Leaving on an error; `from` cases (X14).** `F(x) catch return v`, `catch continue`, `catch break` drop the error and
+  leave that way (checked as those statements: OS2017, OS2024). An error enum case written `Case(from E e)` (one value;
+  one case per error type, else OS2106) takes the error `E` of a `try` call in a function or `try` block whose error type
+  is that enum: the lowering makes the case from the error (through a slot of its own for an error over 8 bytes or one
+  that owns something) and sends it on. `throw` is not converted.
+- **Wrapping operators (X23)** `+%`, `-%`, `*%`, `+%=`, `-%=`, `*%=`: the operand rules of `+` (the narrower side
+  widens), whole numbers only (OS2012), two's complement at the type's width in every build, constant-folded. They are
+  the same IR as the removed intrinsics (`Fit(Bin(op))`), so the benchmark set's counts did not move. Owner default 5:
+  one spelling, so `math.WrappingAdd/Sub/Mul` are refused with OS2109; `scripts/okayscript_migrate_types.py` step 4
+  rewrote every call (23 files) and the wiki's code.
+- **ASCII literals as bytes (X24) and the widening shift.** A character literal below 128 where an `unsigned char` is
+  wanted is that byte (`c == '/'`, `b - '0'`, `case '+'`, array literals); a non-ASCII one is OS2002. An `unsigned char`
+  or `unsigned short` shifted left by a constant not below its width, where a wider unsigned type is wanted, is
+  computed in that type (`unsigned int w = p[0] << 24 | p[1] << 16`) instead of OS2015.
+- Used in existing code: `okayscript/engine/math/vec3.okay`, `tests/compare/scene_bench.okay`, the self-hosted lexer's
+  `Ident`/`OrEq`/`Operator`, and 44 `if (c) { return a } return b` shapes in `okay/math.okay`, `okay/os/*.okay` and
+  `okay/thread.okay`. The benchmark check: every count the same except scene_bench, 0.47% fewer instructions.

@@ -249,8 +249,8 @@ function main() {
 ```
 
 A panic prints `panic: <message>` and one `at function (file:line:col)` line per frame on standard error, and the
-process ends with exit code 70. For wrapping on purpose in a debug build, okay.math has `WrappingAdd`, `WrappingMul`
-and the others (see [Standard Library Reference](Standard-Library-Reference)).
+process ends with exit code 70. For wrapping on purpose in a debug build, write the wrapping operators `+%`, `-%`, `*%`
+(see [Data Types and Variables](Data-Types-and-Variables)).
 
 ## Looking inside: --ir, --asm, --map
 

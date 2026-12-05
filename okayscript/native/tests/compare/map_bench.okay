@@ -7,7 +7,7 @@ import okay.math
 
 function Step(unsigned long x) -> unsigned long {
     // a linear congruential step (Knuth's MMIX constants), wrapping
-    return math.WrappingAdd(math.WrappingMul(x, 6364136223846793005), 1442695040888963407)
+    return (x *% 6364136223846793005) +% 1442695040888963407
 }
 
 function main() {
@@ -27,7 +27,7 @@ function main() {
         unsigned long k = seed >> 20
         if (m.Has(k)) {
             found++
-            sum = math.WrappingAdd(sum, m.Get(k))
+            sum +%= m.Get(k)
         }
     }
     print(found)
@@ -57,7 +57,7 @@ function main() {
         seed = Step(seed)
         unsigned long k = seed >> 20
         if (m.Has(k)) {
-            sum = math.WrappingAdd(sum, m.Get(k))
+            sum +%= m.Get(k)
         }
     }
     print(sum)

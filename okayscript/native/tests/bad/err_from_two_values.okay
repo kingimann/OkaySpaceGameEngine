@@ -1,0 +1,11 @@
+module m
+// OS2106 (round E1, X14): a `from` case carries one value, the error it is made from
+
+enum ParseError { Bad }
+enum AppError {
+    Parse(from ParseError e, long line)
+}
+
+function main() {
+    AppError e = AppError.Parse(ParseError.Bad, 1)
+}

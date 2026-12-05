@@ -1,0 +1,1 @@
+bad/is_pattern_in_not.okay:6:13: error OS2104: a pattern after `is` names a value only in the condition of `if` or `while` (alone or joined with `&&`): write the test there, or use `_` instead of the name

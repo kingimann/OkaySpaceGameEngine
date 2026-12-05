@@ -1,0 +1,12 @@
+module m
+// OS2105 (round E1): `throw` gives no value; it stands only as a branch, an arm, after `??` or after `catch`
+
+enum E { Bad }
+
+function F(long x) -> long throws E {
+    return x + throw E.Bad
+}
+
+function main() {
+    print(F(1) catch 0)
+}

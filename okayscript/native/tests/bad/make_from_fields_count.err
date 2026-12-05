@@ -1,0 +1,1 @@
+bad/make_from_fields_count.okay:7:13: error OS2005: `P(..)` is made from its fields in order (x): it takes at most 1 argument, got 2

@@ -1,8 +1,0 @@
-module wrapping_two_types
-import okay.math
-
-function main() {
-    unsigned int a = 5
-    unsigned long b = 6
-    print(math.WrappingAdd(a, b))
-}

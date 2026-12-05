@@ -8,9 +8,9 @@ import okay.math
 sync.Atomic<long>[16] buckets
 
 function Value(unsigned long i) -> unsigned long {
-    unsigned long x = math.WrappingMul(i + 1, 6364136223846793005)
+    unsigned long x = (i + 1) *% 6364136223846793005
     x = x ^ (x >> 29)
-    x = math.WrappingMul(x, 1442695040888963407)
+    x *%= 1442695040888963407
     return x >> 60
 }
 

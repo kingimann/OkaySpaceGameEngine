@@ -17,17 +17,17 @@ const unsigned long kSpread = 0x9E3779B97F4A7C15
 // around two multiplications by kSpread.
 public function HashU64(unsigned long x) -> unsigned long {
     unsigned long h = x ^ (x >> 31)
-    h = math.WrappingMul(h, kSpread)
+    h *%= kSpread
     h = h ^ (h >> 29)
-    h = math.WrappingMul(h, kSpread)
+    h *%= kSpread
     return h ^ (h >> 32)
 }
 
 // The bytes of a string_view, one at a time into a running value, then mixed.
 public function HashStr(string_view s) -> unsigned long {
-    unsigned long h = math.WrappingMul(s.length, kSpread)
+    unsigned long h = s.length *% kSpread
     for (unsigned long i = 0; i < s.length; i++) {
-        h = math.WrappingMul(h ^ (s[i] as unsigned long), kSpread)
+        h = (h ^ (s[i] as unsigned long)) *% kSpread
         h = h ^ (h >> 27)
     }
     return HashU64(h)

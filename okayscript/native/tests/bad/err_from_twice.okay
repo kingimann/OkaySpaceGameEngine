@@ -1,0 +1,12 @@
+module m
+// OS2106 (round E1, X14): only one case is made `from` each error type
+
+enum ParseError { Bad }
+enum AppError {
+    First(from ParseError e),
+    Second(from ParseError e)
+}
+
+function main() {
+    AppError e = AppError.First(ParseError.Bad)
+}

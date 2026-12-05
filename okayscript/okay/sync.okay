@@ -68,7 +68,7 @@ public struct Atomic<T> {
     }
     public function Sub(this, T v, Order order) -> T {
         unsafe {
-            return sys.AtomicAdd(&value, math.WrappingSub(T(), v))
+            return sys.AtomicAdd(&value, T() -% v)
         }
     }
     public function And(this, T v, Order order) -> T {

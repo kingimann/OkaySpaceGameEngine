@@ -22,7 +22,7 @@ function main() {
     List<unsigned char> buf = List<unsigned char>()
     unsigned long seed = 12345
     for (unsigned long i = 0; i < size; i++) {
-        seed = math.WrappingAdd(math.WrappingMul(seed, 6364136223846793005), 1442695040888963407)
+        seed = (seed *% 6364136223846793005) +% 1442695040888963407
         buf.Push((seed >> 56) as unsigned char)
     }
     unsigned int all = 0
@@ -33,7 +33,7 @@ function main() {
             crc = table[((crc ^ (buf[i] as unsigned int)) & 255) as unsigned long] ^ (crc >> 8)
         }
         crc = crc ^ 4294967295
-        all = all ^ math.WrappingAdd(crc, round as unsigned int)
+        all = all ^ (crc +% round as unsigned int)
     }
     print(all)
 }

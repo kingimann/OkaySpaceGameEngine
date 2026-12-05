@@ -152,7 +152,7 @@ string escapes `\n \t \" \\ \u{...}`.
 | Literals | take the type the place needs and must fit (`unsigned char x = 300` is OS2003); with nothing to decide, `int` (integers) or `double` |
 | Mixing types | two integers of one signedness widen to the wider type; signed with unsigned, integer with float: write `as` (OS2012) |
 | Narrowing | needs `as` (`(300 as unsigned int) as unsigned char` is 44); `long` to `int` without `as` is OS2002 |
-| Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; `math.WrappingAdd/Sub/Mul` always wrap |
+| Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; the operators `+%`, `-%`, `*%` (and `+%=` ..) always wrap (`math.WrappingAdd/Sub/Mul` are OS2109) |
 | Division | truncates toward zero (`-7 / 2` is `-3`, `-7 % 3` is `-1`); by zero panics; `>>` on signed is arithmetic |
 | Floats | IEEE 754; `print` shows the shortest round-trip text with `.0` for whole numbers (`1000.0`) |
 | `print` | exactly one argument (integer, float, bool, char, `string_view`) and a newline; `print()` prints only the newline |
@@ -167,7 +167,8 @@ string escapes `\n \t \" \\ \u{...}`.
 | Destructors | `destructor() { .. }` runs at scope end (newest declared first), on overwrite, `break`, `return`; never twice; never called by hand |
 | Moves | a value needing cleanup moves on assignment, `own` argument, field store, return; the old name is dead (OS2059) |
 | Classes | heap objects with reference counts; copies share the object; `weak` fields read as `T?`; no cycle collector |
-| Optional | `T?`, made by `Optional<T>.Has(v)` / `Optional<T>.None`, read with `match` (`Has(v) =>`, `None =>`) |
+| Optional | `T?`; a `T` where a `T?` is wanted is wrapped, `None` alone, `a ?? b`, `a?.b`, `if (x is Has(v))` (native compiler, round E1); also `Optional<T>.Has(v)` / `Optional<T>.None` and `match` |
+| Values from branches | `if (c) a else b`, `match (v) { p => value }`, `throw E.X` as a branch; `P(a, b)` for a struct without a constructor; `v with { f = x }`; `F() catch return v` (native compiler, round E1) |
 | Errors | `function F() -> T throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
 | Panics | bugs (bounds, overflow, divide by zero, missing Map key, `double as long` out of range) print a trace and exit 70; not catchable |
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
@@ -349,8 +350,8 @@ thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable*
 `--emit obj`). **15. More than one argument to `print`** (OS2005). **16. A statement that does nothing**, such as
 `x + 1` (OS2013). **17. An array over 1 MiB** (OS2021: use `List<T>`). **18. A raw system call the target lacks**
 (OS2031). **19. A lambda that borrows and is kept too long** (OS2064: write `own (..) => ..`). **20. Lending one
-variable twice to be changed in one call** (OS2049). **21. `math.WrappingMul` (and its siblings) with only number literals as arguments** types them as `int`
-(OS2003 "does not fit in int" for a big one): make at least one argument a typed variable. **22. A type name OkayScript does
+variable twice to be changed in one call** (OS2049). **21. A wrapping operator (`+%`, `-%`, `*%`) with only number literals on both sides** types them as `int`
+(OS2003 "does not fit in int" for a big one): make at least one side a typed variable. **22. A type name OkayScript does
 not have** (OS2100): the names used before 2026-12-04 (`i32` is now `int`, `u8` `unsigned char`, `i64` `long`, `u64`
 and `usize` `unsigned long`, `f64` `double`, `str` `string_view`, `String` `string`), and C++ spellings outside the
 list (`signed` or `unsigned` alone, `long long`, `short int`, `long double`). The message names what to write.
@@ -418,10 +419,10 @@ function main() {
     double avg = (st.total as double) / (count as double)
     print(avg)
     // Wrapping arithmetic on purpose (hashes, random numbers).
-    // (With only literals as arguments, WrappingMul reads them as int: give it a typed variable.)
+    // (With only literals on both sides, `*%` reads them as int: give it a typed variable.)
     unsigned long basis = 14695981039346656037
     unsigned long prime = 1099511628211
-    unsigned long h = math.WrappingMul(basis, prime)
+    unsigned long h = basis *% prime
     print(h)
 }
 ```

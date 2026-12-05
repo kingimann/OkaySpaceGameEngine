@@ -1,0 +1,9 @@
+module m
+// OS2002 (round E1, X13): `?.` needs a `T?` on its left
+
+struct P { long x }
+
+function main() {
+    P p = P(3)
+    print(p?.x ?? 0)
+}

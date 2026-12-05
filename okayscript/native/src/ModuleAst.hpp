@@ -16,6 +16,8 @@ namespace native {
 struct Type;  // Check.hpp
 struct Expr;
 struct FuncDecl;
+struct Stmt;
+struct Pattern;
 
 struct TypeRef {
     enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
@@ -50,6 +52,15 @@ enum class ExprKind {
     IsType,     // kids[0] is T: `type` is T; `text` names the struct it is seen as, in `if (x is T name)`
     Lambda,     // (T a, U b) => expr, (a, b) => { ... }, own (..) => ..: `lambda`; after checking, kids are the names it
                 // captures (as the code around it sees them)
+    // Expressiveness round E1 (2026-12-05):
+    IfExpr,     // if (kids[0]) kids[1] else kids[2]: a value; op "?." when it is `a?.b` read as
+                // `if (a is Has($o)) $o.b else None`
+    MatchExpr,  // match (kids[0]) { pattern => kids[1 + i] }: `stmt` holds the arms (patterns and guards; no bodies)
+    Leave,      // `throw E.Case`, or `return v` / `continue` / `break` after `catch`: `stmt` is that statement; it gives
+                // no value (the code after it does not run)
+    Coalesce,   // kids[0] ?? kids[1]: the value inside a `T?`, or kids[1] (only worked out when kids[0] is None)
+    With,       // kids[0] with { fieldNames[i] = kids[1 + i] }: a copy of kids[0] (moved when it needs cleanup) with
+                // those fields changed
 };
 
 struct Expr {
@@ -110,6 +121,11 @@ struct Expr {
     // lane numbers of a Shuffle.
     int vecOp = 0;
     std::vector<int> vecPick;
+    // Expressiveness round E1.
+    std::shared_ptr<Stmt> stmt;        // MatchExpr: a Match statement holding the arms; Leave: the statement it runs
+    std::shared_ptr<Pattern> pattern;  // IsType written `x is Case(..)`: the pattern tested on an enum value
+    int errFrom = -1;                  // filled by the checker: a `try` call whose error becomes case errFrom of errTo
+    const Type* errTo = nullptr;       // (an enum case written `Case(from E e)`)
 };
 
 enum class StmtKind {
@@ -128,9 +144,11 @@ enum class StmtKind {
 // A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
 // with patterns for its data (`Number(v)`, `Shape.Rect(w, _)`).
 struct Pattern {
-    enum class Kind { Wild, Bind, Literal, Variant } kind = Kind::Wild;
+    enum class Kind { Wild, Bind, Literal, Variant, Range } kind = Kind::Wild;
     std::string name;                    // Bind: the new name; Variant: the case (maybe `Enum.Case` or `lib.Enum.Case`)
-    std::unique_ptr<Expr> literal;       // Literal
+    std::unique_ptr<Expr> literal;       // Literal; Range: the low end
+    std::unique_ptr<Expr> high;          // Range: the high end (`'a'..='z'` includes it, `0..10` does not)
+    bool inclusive = false;              // Range written with `..=`
     std::vector<Pattern> subs;           // Variant: one per field of the case's data
     bool hasParens = false;              // Variant written with ( )
     int line = 0;
@@ -242,6 +260,9 @@ struct FieldDecl {
     // `weak Node parent` (design note 38): a reference to a class object that does not keep it alive; reading it gives
     // `Node?` (none once the object is gone). Only in a struct or class, only to a class.
     bool isWeak = false;
+    // An enum case's value written `from E e` (`Parse(from ParseError e)`): in a function that throws this enum, the
+    // error E of a `try` call becomes this case (expressiveness round E1, X14).
+    bool isFrom = false;
 };
 
 struct StructDecl {

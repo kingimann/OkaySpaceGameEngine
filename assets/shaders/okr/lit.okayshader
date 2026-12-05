@@ -4,10 +4,11 @@
 // directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth spot cones, a
 // normal map, a metallic-roughness map, emission, an ambient-occlusion map, the sky-gradient reflection with a
 // Schlick term, linear / exponential / height fog, and the filmic (ACES fit) output with sRGB encoding.
-// Sun shadows: up to 4 cascades side by side in one depth atlas, 12 taps on a rotated golden-angle disk per pixel, the
-// outer 18 % of each cascade blended into the next (the last one fades out).
+// Sun shadows: up to 4 cascades side by side in one depth atlas, the OpenGL renderer's filter (a blocker ring of six
+// taps, then 12 taps of a Poisson disk turned per pixel, each tap a 2 x 2 compare blended bilinearly as the GL renderer's
+// filtered depth compare does), the outer 18 % of each cascade blended into the next (the last one fades out).
 // Spot / point / area light shadows: one tile per spot light, six cube-face tiles per point or area light, in a 4 x 4
-// atlas, 12 golden-angle taps.
+// atlas, the sun's 12-tap Poisson disk with 2 x 2 compares.
 // Rectangle Area-light panels (3 x 3 points) and light masks (cookies) for the sun and spot lights.
 // The sun filter's blocker ring: six taps on a ring first; where none is shadowed the point is lit, where some are the
 // disk widens by the sun's Soft Edges (u_sunSoft.x) times the share shadowed (the OpenGL renderer's sunCascade).
@@ -242,9 +243,14 @@ fragment {
                 }
             }
             if (pick >= 0.0) {
-                // Interleaved gradient noise turns the tap disk per pixel (J. Jimenez, SIGGRAPH 2014 "Next Generation
-                // Post Processing in Call of Duty: Advanced Warfare").
-                float rot = 6.2831853 * fract(52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))));
+                // Interleaved gradient noise turns the tap pattern per pixel (J. Jimenez, SIGGRAPH 2014 "Next Generation
+                // Post Processing in Call of Duty: Advanced Warfare"), the angle as the OpenGL renderer computes it.
+                float rot = 52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 6.2831853;
+                float rc = cos(rot);
+                float rs = sin(rot);
+                // One texel of the atlas, for the 2 x 2 comparison each tap makes (the OpenGL renderer samples its shadow
+                // map with linear filtering and a depth compare: the four nearest texels compared and blended).
+                vec2 atlasTexel = vec2(1.0 / (u_shadow.y * u_shadow.z), 1.0 / u_shadow.z);
                 float sPick = 1.0;
                 float sNext = 1.0;
                 for c in 0..4 {
@@ -261,22 +267,37 @@ fragment {
                             float r0 = u_shadow.w / u_shadow.z;
                             float sr = r0 + (1.5 + 4.0 * u_sunSoft.x) / u_shadow.z;
                             float bl = 0.0;
-                            for k in 0..6 {   // the blocker ring: six taps 60 degrees apart
-                                float a = k * 1.0471976 + rot;
-                                vec2 tp = clamp(q.xy + vec2(sin(a), cos(a)) * sr, vec2(e), vec2(1.0 - e));
-                                float depth = sampleLevel(shadowMap, vec2((c + tp.x) / u_shadow.y, tp.y), 0.0).r;
-                                bl += q.z <= depth ? 0.0 : 1.0;
+                            for k in 0..6 {   // the blocker ring: six points 60 degrees apart, turned per pixel
+                                vec2 o = (k < 0.5 ? vec2(0.0, 1.0) : k < 1.5 ? vec2(0.866, 0.5) : k < 2.5 ? vec2(0.866, -0.5)
+                                        : k < 3.5 ? vec2(0.0, -1.0) : k < 4.5 ? vec2(-0.866, -0.5) : vec2(-0.866, 0.5)) * sr;
+                                vec2 tp = clamp(q.xy + vec2(rc * o.x - rs * o.y, rs * o.x + rc * o.y), vec2(e), vec2(1.0 - e));
+                                vec2 tc = vec2((c + tp.x) / u_shadow.y, tp.y) / atlasTexel - 0.5;
+                                vec2 fr = fract(tc);
+                                vec2 b0 = (floor(tc) + 0.5) * atlasTexel;
+                                float s00 = q.z <= sampleLevel(shadowMap, b0, 0.0).r ? 1.0 : 0.0;
+                                float s10 = q.z <= sampleLevel(shadowMap, b0 + vec2(atlasTexel.x, 0.0), 0.0).r ? 1.0 : 0.0;
+                                float s01 = q.z <= sampleLevel(shadowMap, b0 + vec2(0.0, atlasTexel.y), 0.0).r ? 1.0 : 0.0;
+                                float s11 = q.z <= sampleLevel(shadowMap, b0 + atlasTexel, 0.0).r ? 1.0 : 0.0;
+                                bl += 1.0 - mix(mix(s00, s10, fr.x), mix(s01, s11, fr.x), fr.y);
                             }
                             float r = r0 * (1.0 + 2.0 * u_sunSoft.x * (bl / 6.0));
                             s = 12.0;   // no ring tap shadowed: lit
                             if (bl > 0.05) {
                                 s = 0.0;
-                                for k in 0..12 {   // a golden-angle disk: tap k at angle k * 137.5 degrees, radius sqrt((k + 0.5) / 12)
-                                    float a = k * 2.3999632 + rot;
-                                    float rad = sqrt((k + 0.5) / 12.0) * r;
-                                    vec2 tp = clamp(q.xy + vec2(cos(a), sin(a)) * rad, vec2(e), vec2(1.0 - e));
-                                    float depth = sampleLevel(shadowMap, vec2((c + tp.x) / u_shadow.y, tp.y), 0.0).r;
-                                    s += q.z <= depth ? 1.0 : 0.0;
+                                for k in 0..12 {   // twelve points of a Poisson disk (the OpenGL renderer's), turned per pixel
+                                    vec2 o = (k < 0.5 ? vec2(-0.326, -0.406) : k < 1.5 ? vec2(-0.840, -0.074) : k < 2.5 ? vec2(-0.696, 0.457)
+                                            : k < 3.5 ? vec2(-0.203, 0.621) : k < 4.5 ? vec2(0.962, -0.195) : k < 5.5 ? vec2(0.473, -0.480)
+                                            : k < 6.5 ? vec2(0.519, 0.767) : k < 7.5 ? vec2(0.185, -0.893) : k < 8.5 ? vec2(0.507, 0.064)
+                                            : k < 9.5 ? vec2(0.896, 0.412) : k < 10.5 ? vec2(-0.322, -0.933) : vec2(-0.792, -0.598)) * r;
+                                    vec2 tp = clamp(q.xy + vec2(rc * o.x - rs * o.y, rs * o.x + rc * o.y), vec2(e), vec2(1.0 - e));
+                                    vec2 tc = vec2((c + tp.x) / u_shadow.y, tp.y) / atlasTexel - 0.5;
+                                    vec2 fr = fract(tc);
+                                    vec2 b0 = (floor(tc) + 0.5) * atlasTexel;
+                                    float s00 = q.z <= sampleLevel(shadowMap, b0, 0.0).r ? 1.0 : 0.0;
+                                    float s10 = q.z <= sampleLevel(shadowMap, b0 + vec2(atlasTexel.x, 0.0), 0.0).r ? 1.0 : 0.0;
+                                    float s01 = q.z <= sampleLevel(shadowMap, b0 + vec2(0.0, atlasTexel.y), 0.0).r ? 1.0 : 0.0;
+                                    float s11 = q.z <= sampleLevel(shadowMap, b0 + atlasTexel, 0.0).r ? 1.0 : 0.0;
+                                    s += mix(mix(s00, s10, fr.x), mix(s01, s11, fr.x), fr.y);
                                 }
                             }
                         }
@@ -420,14 +441,25 @@ fragment {
                             vec2 org = vec2(col4, u_localAtlas.z > 0.5 ? 3.0 - row4 : row4) * 0.25;
                             float le = 1.0 / u_localAtlas.y;
                             float lr = u_shadow.w / u_localAtlas.y;
-                            float lrot = 6.2831853 * fract(52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))));
+                            float lrot = 52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 6.2831853;
+                            float lc0 = cos(lrot);
+                            float ls0 = sin(lrot);
+                            float lt = 1.0 / (4.0 * u_localAtlas.y);   // one texel of the 4 x 4 atlas
                             float ls = 0.0;
-                            for k in 0..12 {   // the sun's golden-angle disk, inside the tile
-                                float a = k * 2.3999632 + lrot;
-                                float rad = sqrt((k + 0.5) / 12.0) * lr;
-                                vec2 tp = clamp(lq.xy + vec2(cos(a), sin(a)) * rad, vec2(le), vec2(1.0 - le));
-                                float depth = sampleLevel(localShadowMap, org + tp * 0.25, 0.0).r;
-                                ls += lq.z <= depth ? 1.0 : 0.0;
+                            for k in 0..12 {   // the sun's Poisson disk turned per pixel, inside the tile, 2 x 2 compares
+                                vec2 o = (k < 0.5 ? vec2(-0.326, -0.406) : k < 1.5 ? vec2(-0.840, -0.074) : k < 2.5 ? vec2(-0.696, 0.457)
+                                        : k < 3.5 ? vec2(-0.203, 0.621) : k < 4.5 ? vec2(0.962, -0.195) : k < 5.5 ? vec2(0.473, -0.480)
+                                        : k < 6.5 ? vec2(0.519, 0.767) : k < 7.5 ? vec2(0.185, -0.893) : k < 8.5 ? vec2(0.507, 0.064)
+                                        : k < 9.5 ? vec2(0.896, 0.412) : k < 10.5 ? vec2(-0.322, -0.933) : vec2(-0.792, -0.598)) * lr;
+                                vec2 tp = clamp(lq.xy + vec2(lc0 * o.x - ls0 * o.y, ls0 * o.x + lc0 * o.y), vec2(le), vec2(1.0 - le));
+                                vec2 tc = (org + tp * 0.25) / lt - 0.5;
+                                vec2 fr = fract(tc);
+                                vec2 b0 = (floor(tc) + 0.5) * lt;
+                                float s00 = lq.z <= sampleLevel(localShadowMap, b0, 0.0).r ? 1.0 : 0.0;
+                                float s10 = lq.z <= sampleLevel(localShadowMap, b0 + vec2(lt, 0.0), 0.0).r ? 1.0 : 0.0;
+                                float s01 = lq.z <= sampleLevel(localShadowMap, b0 + vec2(0.0, lt), 0.0).r ? 1.0 : 0.0;
+                                float s11 = lq.z <= sampleLevel(localShadowMap, b0 + vec2(lt, lt), 0.0).r ? 1.0 : 0.0;
+                                ls += mix(mix(s00, s10, fr.x), mix(s01, s11, fr.x), fr.y);
                             }
                             lsh = 1.0 - linfo.y * (1.0 - ls / 12.0);
                         }

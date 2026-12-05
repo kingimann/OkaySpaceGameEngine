@@ -139,7 +139,12 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
 std::uint64_t SamplerFlags(const SamplerDesc& s) {
     std::uint64_t f = BGFX_SAMPLER_NONE;
     if (s.clamp) f |= BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+    else if (s.mirror) f |= BGFX_SAMPLER_U_MIRROR | BGFX_SAMPLER_V_MIRROR;
     if (!s.linear) f |= BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT;
+    else {
+        if (s.mipNearest) f |= BGFX_SAMPLER_MIP_POINT;
+        if (s.anisotropic) f |= BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC;
+    }
     if (s.compareLessEqual) f |= BGFX_SAMPLER_COMPARE_LEQUAL;
     return f;
 }
@@ -281,7 +286,7 @@ public:
         init.swapChain.nwh = nullptr;          // headless: we draw into our own targets
         init.swapChain.width = 0;              // bgfx refuses a headless device with a back buffer size
         init.swapChain.height = 0;
-        init.reset = BGFX_RESET_NONE;
+        init.reset = BGFX_RESET_MAXANISOTROPY;   // anisotropic samplers use the device's maximum
         init.callback = &m_cb;
         init.debug = false;
         init.profile = false;
@@ -381,8 +386,27 @@ public:
             m_error = "texture size out of range"; return {};
         }
         const bgfx::Memory* mem = nullptr;
-        if (rgba && d.format == TextureFormat::RGBA8) mem = bgfx::copy(rgba, (std::uint32_t)d.width * (std::uint32_t)d.height * 4u);
-        const bgfx::TextureHandle h = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, false, 1,
+        // A complete mip chain (each level half the last, down to 1 x 1) goes up in one block, level after level.
+        bool mips = false;
+        if (rgba && d.format == TextureFormat::RGBA8 && d.mipLevels && d.mipCount > 1) {
+            int w = d.width, h = d.height, n = 1;
+            std::uint32_t bytes = (std::uint32_t)w * (std::uint32_t)h * 4u;
+            while (w > 1 || h > 1) { w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; bytes += (std::uint32_t)w * (std::uint32_t)h * 4u; ++n; }
+            if (n == d.mipCount) {
+                mem = bgfx::alloc(bytes);
+                std::uint8_t* out = mem->data;
+                w = d.width; h = d.height;
+                for (int l = 0; l < n; ++l) {
+                    const std::size_t sz = (std::size_t)w * (std::size_t)h * 4u;
+                    std::memcpy(out, l == 0 ? rgba : d.mipLevels[l], sz);
+                    out += sz;
+                    w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+                }
+                mips = true;
+            }
+        }
+        if (!mem && rgba && d.format == TextureFormat::RGBA8) mem = bgfx::copy(rgba, (std::uint32_t)d.width * (std::uint32_t)d.height * 4u);
+        const bgfx::TextureHandle h = bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, mips, 1,
                                                             ToBgfx(d.format), SamplerFlags(d.sampler), mem);
         if (!bgfx::isValid(h)) { m_error = "out of texture handles"; return {}; }
         if (mem) Upload(mem->size);

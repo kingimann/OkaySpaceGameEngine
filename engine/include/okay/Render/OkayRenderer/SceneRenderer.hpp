@@ -22,6 +22,7 @@
 #include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
+#include "okay/Core/ImportSidecar.hpp"   // TextureSampling
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -112,6 +113,8 @@ private:
     };
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
+    SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
+    std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
     static TextureHandle TextureForCb(void* self, const std::string& name);
     bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
     bool EnsureDepthTarget(int w, int h);

@@ -85,8 +85,11 @@ enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F };
 
 /// Sampling of a texture stage.
 struct SamplerDesc {
-    bool linear = true;          ///< bilinear; false = nearest
+    bool linear = true;          ///< bilinear; false = nearest (also between mip levels)
     bool clamp = false;          ///< clamp to edge; false = repeat
+    bool mirror = false;         ///< mirrored repeat (when not clamped)
+    bool mipNearest = false;     ///< the nearest mip level instead of a blend of two (bilinear rather than trilinear)
+    bool anisotropic = false;    ///< anisotropic filtering at the device's maximum (textures seen at grazing angles)
     bool compareLessEqual = false;   ///< a depth texture sampled as a shadow map (hardware depth compare, 0 or 1 per tap)
 };
 
@@ -94,6 +97,10 @@ struct TextureDesc {
     int width = 0, height = 0;
     TextureFormat format = TextureFormat::RGBA8;
     SamplerDesc sampler;
+    /// A mip chain (RGBA8): `mipCount` levels, level i at mipLevels[i], each half the size of the one before (at least 1)
+    /// down to 1 x 1; level 0 is `rgba` of CreateTexture. 0 or 1: no mip levels. A chain that is not complete is ignored.
+    const void* const* mipLevels = nullptr;
+    int mipCount = 0;
 };
 
 /// An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.

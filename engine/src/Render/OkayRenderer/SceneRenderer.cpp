@@ -554,12 +554,38 @@ TextureHandle SceneRenderer::TextureFor(const std::string& name) {
     auto it = m_textures.find(name);
     if (it != m_textures.end() && m_textureSerials[name] == a->serial) return it->second;
     if (it != m_textures.end()) m_dev.Destroy(it->second);
+    // The asset's own levels (our gamma-correct chain, as the GL renderer uploads; just level 0 with Mipmaps off) and its
+    // import Filter / Wrap / Mipmaps settings, kept for the samplers (SamplerFor).
+    std::vector<Image> scratch;
+    const std::vector<Image>& levels = a->UploadLevels(scratch);
+    std::vector<const void*> ptrs;
+    for (const Image& lv : levels) ptrs.push_back(lv.Data());
     TextureDesc td;
     td.width = a->image.Width(); td.height = a->image.Height();
+    td.mipLevels = ptrs.data();
+    td.mipCount = (int)ptrs.size();
     const TextureHandle t = m_dev.CreateTexture(td, a->image.Data());
     m_textures[name] = t;
     m_textureSerials[name] = a->serial;
+    TextureSampling ts = TextureSamplingOf(*a);
+    if (levels.size() < 2) ts.mipmaps = false;
+    if (t.Valid()) m_textureSampling[t.id] = ts;
     return t;
+}
+
+// The sampler of a picture: its import Filter (point, bilinear, trilinear), Wrap and anisotropy (the GL renderer's
+// ApplyTextureSampling); `pixel` (a material's Pixel filter) makes it crisp whatever the picture says.
+SamplerDesc SceneRenderer::SamplerFor(TextureHandle t, bool pixel) const {
+    SamplerDesc s;
+    auto it = m_textureSampling.find(t.id);
+    const TextureSampling ts = it != m_textureSampling.end() ? it->second : TextureSampling{};
+    const bool point = pixel || ts.filter == TextureSampling::Point;
+    s.linear = !point;
+    s.clamp = ts.wrap == TextureSampling::Clamp;
+    s.mirror = ts.wrap == TextureSampling::Mirror;
+    s.mipNearest = ts.filter == TextureSampling::Bilinear;
+    s.anisotropic = !point && ts.mipmaps && ts.anisotropy > 1;
+    return s;
 }
 
 bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
@@ -914,16 +940,15 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         // Every binding of one draw (bgfx forgets them after each submit): the material's pictures, the shadow atlases, the
         // masks, a custom surface's own, then the state and the submit. Called once, or once per material slot.
         auto drawWith = [&](TextureHandle albedo) {
-            SamplerDesc picture;
-            picture.linear = mr->texFilter != MeshRenderer::TexFilter::Pixel;
+            const SamplerDesc picture = SamplerFor(albedo, mr->texFilter == MeshRenderer::TexFilter::Pixel);
             prop("okp_useAlbedoMap", albedo.Valid() ? 1.0f : 0.0f);
             Bind("s_albedoMap", albedo.Valid() ? albedo : m_white, picture);
             // A map the material has not gets the white picture (every sampler a program declares is bound).
-            Bind("s_normalMap", nTex.Valid() ? nTex : m_white, SamplerDesc{});
-            Bind("s_glossMap", gTex.Valid() ? gTex : m_white, SamplerDesc{});
-            Bind("s_aoMap", aoTex.Valid() ? aoTex : m_white, SamplerDesc{});
-            Bind("s_mrMap", mrTex.Valid() ? mrTex : m_white, SamplerDesc{});
-            Bind("s_emissiveMap", eTex.Valid() ? eTex : m_white, SamplerDesc{});
+            Bind("s_normalMap", nTex.Valid() ? nTex : m_white, SamplerFor(nTex, false));
+            Bind("s_glossMap", gTex.Valid() ? gTex : m_white, SamplerFor(gTex, false));
+            Bind("s_aoMap", aoTex.Valid() ? aoTex : m_white, SamplerFor(aoTex, false));
+            Bind("s_mrMap", mrTex.Valid() ? mrTex : m_white, SamplerFor(mrTex, false));
+            Bind("s_emissiveMap", eTex.Valid() ? eTex : m_white, SamplerFor(eTex, false));
             // The shadow atlas: depth values read as they are (the program compares them itself), nearest, clamped.
             SamplerDesc depthRead;
             depthRead.clamp = true; depthRead.linear = false;
@@ -942,7 +967,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
                     for (std::size_t i = 0; i < sf.compiled->textures.size(); ++i) {
                         const std::string pic = oshader::ResolveTexture(*sf.compiled, (int)i, mr->shaderParams);
                         const TextureHandle t = pic.empty() ? TextureHandle{} : TextureFor(pic);
-                        Bind(("s_" + sf.compiled->textures[i].name).c_str(), t.Valid() ? t : m_white, SamplerDesc{});
+                        Bind(("s_" + sf.compiled->textures[i].name).c_str(), t.Valid() ? t : m_white, SamplerFor(t, false));
                     }
                 }
             }

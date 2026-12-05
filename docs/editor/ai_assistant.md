@@ -61,7 +61,7 @@ child program's environment has `OKAY_AI_API_KEY`, `ANTHROPIC_API_KEY` and `ANTH
   blocks with their signatures, usage). Claude Code: `--include-partial-messages` gives the same events as `stream_event`
   lines. Tools have `eager_input_streaming`; a tool input that is not valid JSON is answered with an error result.
 - **Code.** `engine/include/okay/Automation/Chat.hpp` (the chat model, the SSE parser, the stream assembler, the Markdown
-  parser, chat files, settings), `Agent.hpp` (follow-ups, streaming, usage per message), `editor/AutomationEditor.cpp`
+  parser, chat files, settings), `ChatLayout.hpp` (the bubbles' text layout, window-free and tested), `Agent.hpp` (follow-ups, streaming, usage per message), `editor/AutomationEditor.cpp`
   (`EditorAgent::Send / Retry / EditMessage / SyncReply`), `editor/AutomationPanel.cpp` (the window). Written from the
   WHATWG server-sent events spec, Anthropic's public Messages API and streaming docs, Claude Code's public CLI
   reference and CommonMark; no SDK and no copied code.

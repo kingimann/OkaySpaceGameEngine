@@ -162,6 +162,10 @@ The AI Agent tab became a chat (owner, 2026-12: "the chat like a real ai chat", 
   JSON gets an `INVALID_JSON` error result. The Claude Code path adds `--include-partial-messages`, `--resume`,
   `--fork-session`, gives no MCP server in "Only chat", and the link's `tools/list` / `tools/call` follow
   `ApprovalGate::offer` for the run's session tag.
+- `okay/Automation/ChatLayout.hpp` (header only, tested by `test_ai_chat` with a fixed-width measure): a reply laid out at a
+  width into positioned runs (words, bold / italic / code spans, list dots and numbers, quote bars, code boxes and lines,
+  rules), the code blocks' places for Copy code, and where the text ends. The window measures with its font, caches the
+  layout per message revision, width and text size, and only replays it when drawing.
 - A shorter system prompt; a plan only for multi-step tasks; replies in Markdown.
 - `OKAY_AI_API_KEY` is read before `ANTHROPIC_API_KEY` and is also kept out of Claude Code's environment.
 - `OKAY_AI_CHAT_OPEN=1` opens the window when the editor starts.

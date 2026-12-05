@@ -3,7 +3,8 @@ OkayScript in the old syntax (2026-11), on purpose: try the upgrade tool on it.
   Assets/Scripts/player.okay           a script (old type names i32/f32/str, `void on_start()`, `update(dt)`)
   Assets/Scenes/old_scripts.okayscene  a scene whose object holds a script in the old syntax
   Tools/stats.okay, Tools/report.okay  module files for the native compiler (std.* modules, Init/Cleanup, WrappingMul,
-                                       SinF32/PI_F32, runs of appends, index loops)
+                                       SinF32/PI_F32, runs of appends, index loops, members used outside
+                                       their type, which need `public` now)
 
 Copy this folder somewhere you can write first, then either
   - in a terminal:  Tools\okayscript.exe migrate <the copy>          (a report; nothing is written)

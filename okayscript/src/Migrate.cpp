@@ -128,7 +128,8 @@ struct Tables {
     std::vector<std::string> libModules, mathFunctions, mathBits, mathConstants;
     std::map<std::string, std::string> wrapping, textRenames;
     std::vector<std::string> textNames;
-    std::vector<std::string> declRefused;
+    std::vector<std::string> declRefused, visRefused;
+    std::vector<std::string> visWords;   // narrowest first
     std::string modulesRefused, wrapRefused, mathsRefused, textRefused, keep;
 };
 const Tables& T() {
@@ -153,6 +154,9 @@ const Tables& T() {
         x.wrapRefused = r.Pair("refused", "wrapping");
         x.mathsRefused = r.Pair("refused", "maths");
         x.textRefused = r.Pair("refused", "text");
+        std::istringstream v(r.Pair("refused", "visibility"));
+        for (std::string w; v >> w;) x.visRefused.push_back(w);
+        x.visWords = r.Get("visibility").words;
         const auto& keep = r.Get("keep").lines;
         x.keep = keep.empty() ? "okayscript-migrate: keep" : keep[0];
         return x;
@@ -216,7 +220,8 @@ const Rules& BuiltInRules() {
 std::vector<std::string> StepNames(unsigned mask) {
     static const std::pair<unsigned, const char*> names[] = {
         {kModules, "library modules (std. to okay.)"}, {kWrapping, "wrapping operators"}, {kMaths, "okay.math names"},
-        {kTypes, "type names"}, {kDeclarations, "declarations"}, {kAppends, "appends joined"}, {kLoops, "loops"}};
+        {kTypes, "type names"}, {kDeclarations, "declarations"}, {kAppends, "appends joined"}, {kLoops, "loops"},
+        {kVisibility, "visibility words"}};
     std::vector<std::string> out;
     for (auto& n : names)
         if (mask & n.first) out.push_back(n.second);
@@ -1903,6 +1908,159 @@ std::string Stamp() {
 
 void SetModuleChecker(ModuleChecker check) { Checker() = std::move(check); }
 
+// ======== step 9: visibility (design note 73) ========
+// The compiler finds the places (it notes each declaration a use needs made visible, instead of refusing it); this step
+// only writes the word there. Written from the step's description in scripts/okayscript_migrate_types.py and checked
+// against it on the same inputs (tests/scripts/test_okayscript_migrate_cmd.py).
+namespace {
+VisibilityLister& Lister() {
+    static VisibilityLister l;
+    return l;
+}
+int VisRank(const std::string& w) {
+    const std::vector<std::string>& v = T().visWords;
+    for (std::size_t i = 0; i < v.size(); ++i)
+        if (v[i] == w) return static_cast<int>(i);
+    return -1;
+}
+}  // namespace
+
+void SetVisibilityLister(VisibilityLister list) { Lister() = std::move(list); }
+
+bool ParseVisibilityMark(const std::string& lineIn, VisibilityMark& out) {
+    // file:line:col: word, read from the end (a Windows path has a ':' of its own)
+    const std::string line = RStrip(lineIn);
+    std::size_t sp = line.rfind(": ");
+    if (sp == std::string::npos) return false;
+    const std::string word = line.substr(sp + 2);
+    if (word != "public" && word != "internal") return false;
+    std::size_t c2 = line.rfind(':', sp - 1);
+    if (c2 == std::string::npos || c2 == 0) return false;
+    std::size_t c1 = line.rfind(':', c2 - 1);
+    if (c1 == std::string::npos || c1 == 0) return false;
+    auto number = [](const std::string& t, int& n) {
+        if (t.empty() || t.size() > 9) return false;
+        n = 0;
+        for (char ch : t) {
+            if (ch < '0' || ch > '9') return false;
+            n = n * 10 + (ch - '0');
+        }
+        return n > 0;
+    };
+    VisibilityMark m;
+    if (!number(line.substr(c1 + 1, c2 - c1 - 1), m.line) || !number(line.substr(c2 + 1, sp - c2 - 1), m.col)) return false;
+    m.file = line.substr(0, c1);
+    m.word = word;
+    out = m;
+    return true;
+}
+
+bool PutVisibility(std::string& text, int line, int col, const std::string& word) {
+    if (line < 1 || col < 1 || VisRank(word) < 0) return false;
+    std::size_t start = 0;
+    for (int l = 1; l < line; ++l) {
+        start = text.find('\n', start);
+        if (start == std::string::npos) return false;
+        ++start;
+    }
+    std::size_t end = text.find('\n', start);
+    if (end == std::string::npos) end = text.size();
+    const std::size_t at = start + static_cast<std::size_t>(col - 1);
+    if (at > end) return false;
+    for (const std::string& w : T().visWords) {
+        if (!NameAt(text, at, w, true)) continue;
+        if (VisRank(w) >= VisRank(word)) return false;   // never narrower, and the same word is already there
+        std::size_t after = at + w.size();
+        while (after < end && (text[after] == ' ' || text[after] == '\t')) ++after;
+        text.replace(at, after - at, word + " ");
+        return true;
+    }
+    text.insert(at, word + " ");
+    return true;
+}
+
+namespace {
+// A file's text as the steps see it: no byte order mark, "\n" line ends; and back.
+struct Plain {
+    bool bom = false, crlf = false;
+    std::string text;
+};
+Plain ToPlain(const std::string& in) {
+    Plain p;
+    p.text = in;
+    if (StartsWith(p.text, 0, "\xEF\xBB\xBF")) { p.bom = true; p.text = p.text.substr(3); }
+    if (Contains(p.text, "\r\n")) { p.crlf = true; p.text = Replace(p.text, "\r\n", "\n"); }
+    return p;
+}
+std::string FromPlain(const Plain& p, const std::string& text) {
+    std::string out = p.crlf ? Replace(text, "\n", "\r\n") : text;
+    return p.bom ? "\xEF\xBB\xBF" + out : out;
+}
+
+// Step 9 on a project: each native file (a module file, or every .okay file with --native) is checked by the compiler
+// with its list on, every file read as it will be after steps 1 to 8; the words go into the project's own files (the
+// library's are inside the compiler and never edited here). One pass is enough: the compiler notes every place and goes
+// on checking. The native compiler's check that follows reads the result.
+void Visibility(ProjectResult& pr, const fs::path& root, const Options& opt) {
+    std::map<std::string, FileResult*> byKey;   // the project's code files that are not refused
+    std::map<FileResult*, std::string> now;     // their text after steps 1 to 8
+    for (FileResult& f : pr.files) {
+        if (f.kind != FileKind::Code || f.state == FileResult::State::Refused) continue;
+        std::string text;
+        if (f.state == FileResult::State::Changes) text = f.after;
+        else if (!ReadAll(root / fs::u8path(f.path), text)) continue;
+        byKey[CanonKey(root / fs::u8path(f.path))] = &f;
+        now[&f] = text;
+    }
+    if (!Lister()) {   // said only when the project has a file for the native compiler
+        for (auto& [f, text] : now)
+            if (opt.native || IsModuleFile(ToPlain(text).text)) {
+                pr.visibility = "this program has no native compiler, so members used outside their type were not made "
+                                "`public` (run `okayscript migrate` from the okayscript that okayscript/native/build.sh builds)";
+                break;
+            }
+        return;
+    }
+    const ReadText read = [&](const std::string& path, std::string& text) {
+        auto it = byKey.find(CanonKey(fs::u8path(path)));
+        if (it != byKey.end()) { text = ToPlain(now[it->second]).text; return true; }
+        return ReadAll(fs::u8path(path), text);
+    };
+    std::map<FileResult*, std::map<std::pair<int, int>, std::string>> marks;
+    for (auto& [f, text] : now) {
+        const std::string plain = ToPlain(text).text;
+        if (Contains(plain, T().keep) || !(opt.native || IsModuleFile(plain))) continue;
+        const std::string abs = (root / fs::u8path(f->path)).u8string();
+        for (const VisibilityMark& m : Lister()(abs, plain, read)) {
+            if (StartsWith(m.file, 0, "okay/")) continue;   // the library's: not this project's to edit
+            fs::path where = fs::u8path(m.file);
+            if (where.is_relative()) where = fs::u8path(abs).parent_path() / where;
+            auto it = byKey.find(CanonKey(where));
+            if (it == byKey.end()) continue;   // a file outside the project
+            if (Contains(ToPlain(now[it->second]).text, T().keep)) continue;
+            // a project's file gets `public` (what a program shares; `internal` is the library's own word, as in the script)
+            marks[it->second][{m.line, m.col}] = "public";
+        }
+    }
+    for (auto& [f, at] : marks) {
+        Plain p = ToPlain(now[f]);
+        std::string text = p.text;
+        bool changed = false;
+        // right to left on a line, so an earlier column stays where it was
+        for (auto it = at.rbegin(); it != at.rend(); ++it) changed = PutVisibility(text, it->first.first, it->first.second, it->second) || changed;
+        if (!changed) continue;
+        if (f->state == FileResult::State::Current) {
+            if (!ReadAll(root / fs::u8path(f->path), f->before)) continue;
+            f->state = FileResult::State::Changes;
+            f->reason = "a module file: brackets, strings and comments checked (the native compiler's `okayscript check` reads the rest)";
+        }
+        f->after = FromPlain(p, text);
+        f->steps |= kVisibility;
+        f->linesChanged = LinesChanged(ToPlain(f->before).text, text);
+    }
+}
+}  // namespace
+
 ProjectResult ScanProject(const std::string& rootIn, const Options& opt) {
     ProjectResult pr;
     std::error_code ec;
@@ -1939,6 +2097,7 @@ ProjectResult ScanProject(const std::string& rootIn, const Options& opt) {
         pr.files.push_back(Look(rel, kind, text, opt));
     }
     std::sort(pr.files.begin(), pr.files.end(), [](const FileResult& a, const FileResult& b) { return a.path < b.path; });
+    if (opt.visibility) Visibility(pr, root, opt);
     // The native compiler's check of the upgraded module files, when this program has the compiler: imports of the
     // project's own files read their upgraded text.
     if (Checker()) {
@@ -1960,6 +2119,7 @@ ProjectResult ScanProject(const std::string& rootIn, const Options& opt) {
             const std::string where = a.code + " line " + std::to_string(a.line) + ": " + a.message;
             bool oldForm = false;
             for (const std::string& c : T().declRefused) oldForm = oldForm || a.code == c;
+            for (const std::string& c : T().visRefused) oldForm = oldForm || a.code == c;
             for (const std::string& c : {T().modulesRefused, T().wrapRefused, T().mathsRefused, T().textRefused}) oldForm = oldForm || a.code == c;
             if (a.inThisFile && (b.ok || oldForm)) {
                 f.state = FileResult::State::Refused;
@@ -2047,6 +2207,7 @@ std::string Report(const ProjectResult& scan, bool diff) {
     o << "OkayScript upgrade of " << scan.root << "\n";
     o << scan.scanned << " file(s) looked at (.okay, .okayscene, .okayprefab): " << scan.changes << " to upgrade, " << scan.refused
       << " refused, " << (scan.scanned - scan.changes - scan.refused) << " already current.\n";
+    if (!scan.visibility.empty()) o << "note: " << scan.visibility << ".\n";
     for (const FileResult& f : scan.files) {
         if (f.state == FileResult::State::Current && f.notes.empty()) continue;
         if (f.state == FileResult::State::Changes) {
@@ -2069,17 +2230,19 @@ std::string Report(const ProjectResult& scan, bool diff) {
 int RunCommand(const std::vector<std::string>& args, std::string& out, std::string& err) {
     static const char* usage =
         "usage: okayscript migrate <project folder> [--apply] [--check] [--diff] [--native] [--no-loops] [--no-appends]\n"
-        "                          [--skip-refused] [--backup <folder>]\n"
+        "                          [--no-visibility] [--skip-refused] [--backup <folder>]\n"
         "       okayscript migrate --rules   print the rules (old name = new name)\n"
         "       okayscript migrate --convert <file> [--native]   print one file after the rules (no checks, nothing written)\n"
         "Upgrades the OkayScript in a project to today's syntax: .okay files and the scripts of .okayscene/.okayprefab\n"
         "files (type names, declarations, std. modules to okay., wrapping calls, okay.math's F32 names; in module files\n"
-        "also runs of appends and index loops). Without --apply it only reports what it would change.\n"
+        "also runs of appends and index loops; in native files `public` before members used outside their type). Without\n"
+        "--apply it only reports what it would change.\n"
         "  --apply         write the changes; first every file to change is copied to <folder>/.okayscript-backup/<time>/\n"
         "  --check         exit 1 when a file would change (for scripts and CI)\n"
         "  --diff          show the changed lines\n"
         "  --native        every .okay file is for the native compiler (also program files with no `module` line)\n"
         "  --no-loops, --no-appends   leave index loops / runs of appends as they are\n"
+        "  --no-visibility leave members without a visibility word as they are (the word needs the native compiler)\n"
         "  --skip-refused  with --apply: upgrade the other files when some are refused (else nothing is written)\n"
         "  --backup <dir>  put the backup there instead\n"
         "A file the tool does not understand (not UTF-8, an unclosed string or bracket, a result the script parser would\n"
@@ -2113,6 +2276,7 @@ int RunCommand(const std::vector<std::string>& args, std::string& out, std::stri
         else if (a == "--native") opt.native = true;
         else if (a == "--no-loops") opt.loops = false;
         else if (a == "--no-appends") opt.appends = false;
+        else if (a == "--no-visibility") opt.visibility = false;
         else if (a == "--skip-refused") skip = true;
         else if (a == "--backup") {
             if (i + 1 >= args.size()) { err = "okayscript migrate: --backup needs a folder\n" + std::string(usage); return 64; }

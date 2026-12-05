@@ -156,7 +156,8 @@ build (`when debug` is true): `okayscript check x.okay --release` is a usage err
 `--visibility-list` (for the migration tool, design note 73): instead of stopping at a member used where it is not
 visible (OS2190) or an interface method implemented without `public` (OS2192), `check` writes one line per
 declaration that needs a wider word, `file:line:col: public` (or `internal`), on standard output, and goes on.
-`scripts/okayscript_migrate_types.py --visibility` reads it and writes the words.
+`okayscript migrate` (step 9, below) and `scripts/okayscript_migrate_types.py --visibility` read it and write the
+words.
 
 ```okayscript check
 print("Hello, world!")
@@ -606,7 +607,7 @@ in the older OkayScript syntax to today's:
 
 ```text
 okayscript migrate <project folder> [--apply] [--check] [--diff] [--native] [--no-loops] [--no-appends]
-                   [--skip-refused] [--backup <folder>]
+                   [--no-visibility] [--skip-refused] [--backup <folder>]
 okayscript migrate --rules                    print the rules (old name = new name)
 okayscript migrate --convert <file> [--native]   print one file after the rules (no checks, nothing written)
 ```
@@ -619,6 +620,14 @@ okayscript migrate --convert <file> [--native]   print one file after the rules 
   module's own copies of Clamp, Min, Max and Abs; in module files also runs of appends (one `s.Append($"..")`) and index
   loops (`foreach`, `for i in 0..n`). `--native`: every `.okay` file is a native file (also program files with no
   `module` line); without it a file with no `module` line is a script for the VM, which has no ranges.
+- Step 9, visibility (design note 73): a member with no visibility word is private to its type, so older code that uses
+  one outside its type is refused (OS2190; OS2192 for an interface method). In the native compiler's `okayscript`, each
+  native file is checked with `--visibility-list` (every file read as it will be after the other steps) and `public` is
+  written before each declaration the list names, in the project's own files (a wider word replaces `internal` or
+  `private`, never the reverse; the standard library is never edited). The VM-only `okayscript` (the one in the release
+  today) cannot do this step: its report says so in a `note:` line when the project has native files, and the
+  compiler's OS2190 message names the declaration and the word. `--no-visibility` skips the step. VM scripts are not
+  covered (the VM checks visibility when the script runs).
 - Without `--apply` it only reports: one line per file to upgrade with what changes in it (`--diff`: each changed
   line). With `--apply` every file it changes is first copied to `<folder>/.okayscript-backup/<date-time>/` (same
   relative paths, and `MIGRATE.txt` listing them); then each file is written. A second run finds nothing to do.

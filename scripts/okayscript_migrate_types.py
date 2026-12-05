@@ -161,7 +161,8 @@ visibility word is private to its type):
   whose NAME.err, or a block whose `error=`, is OS2190 or OS2192) are left as they are. The library's files
   (okayscript/okay/*.okay) are inside the compiler: the step edits them and says so; build the compiler again
   (okayscript/native/build.sh) and run the step again until it changes nothing. --okayscript PATH names the compiler
-  (default okayscript/native/build/okayscript).
+  (default okayscript/native/build/okayscript). `okayscript migrate` has the same step for a person's own project
+  (okayscript/src/Migrate.cpp, step 9; the words and the refusal codes are MigrateRules.inc's [visibility] and refused).
 
   okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only|--maths-only|
                               --toplevel|--text-tools|--loops|--visibility] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
@@ -1821,7 +1822,7 @@ def self_test():
 
 
 # ---- step 9: visibility (design note 73)
-VIS_RANK = {"private": 0, "internal": 1, "public": 2}
+VIS_RANK = {w: i for i, w in enumerate(RULES["visibility"]["words"])}  # narrowest first
 VIS_LINE = re.compile(r"^(.+):(\d+):(\d+): (public|internal)$")
 
 
@@ -1872,7 +1873,7 @@ def _vis_where(printed, cwd, root):
     return os.path.normpath(os.path.join(cwd, printed))
 
 
-VIS_REFUSALS = ("OS2190", "OS2192")  # the tests of these refusals keep their missing words
+VIS_REFUSALS = tuple(dict(RULES["refused"]["pairs"])["visibility"].split())  # their tests keep their missing words
 
 
 def _vis_entries(paths):

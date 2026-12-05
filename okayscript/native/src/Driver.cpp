@@ -485,8 +485,32 @@ okayscript::migrate::ModuleCheck MigrateCheck(const std::string& path, const std
     return mc;
 }
 
+// Step 9 of `okayscript migrate` (visibility, design note 73): the same check with the list on, as
+// `okayscript check --visibility-list` (a module with no main as an object).
+std::vector<okayscript::migrate::VisibilityMark> MigrateVisibility(const std::string& path, const std::string& source,
+                                                                   const okayscript::migrate::ReadText& read) {
+    using namespace okayscript::native;
+    std::vector<std::string> list;
+    SetVisibilityList(&list);
+    FrontendResult r = CheckSource(path, source, HostTarget(), false, read);
+    if (r.status != 0 && r.code == "OS2014") {
+        list.clear();
+        r = CheckSource(path, source, HostTarget(), true, read);
+    }
+    SetVisibilityList(nullptr);
+    std::vector<okayscript::migrate::VisibilityMark> out;
+    for (const std::string& line : list) {
+        okayscript::migrate::VisibilityMark m;
+        if (okayscript::migrate::ParseVisibilityMark(line, m)) out.push_back(m);
+    }
+    return out;
+}
+
 int main(int argc, char** argv) {
-    if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) okayscript::migrate::SetModuleChecker(MigrateCheck);
+    if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) {
+        okayscript::migrate::SetModuleChecker(MigrateCheck);
+        okayscript::migrate::SetVisibilityLister(MigrateVisibility);
+    }
     if (argc >= 2 && (std::strcmp(argv[1], "build") == 0 || std::strcmp(argv[1], "check") == 0 ||
                       std::strcmp(argv[1], "run") == 0))
         return okayscript::native::NativeMain(argc, argv);

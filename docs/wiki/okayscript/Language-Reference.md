@@ -433,6 +433,7 @@ Status: **Implemented**. [Data Types and Variables](Data-Types-and-Variables) ex
 | raw pointer | `ptr<T>` | 8 bytes |
 | optional | `T?` (the same as `Optional<T>`) | |
 | function value | `(T, U) => R`, `() => void` | 16 bytes |
+| tuple | `(T, U)`, `(T, U, V)`, `(T, U, V, W)` ([below](#tuples)) | its items, as a struct |
 | C function pointer | `extern "C" (T, U) => R` | 8 bytes |
 | user types | `struct`, `class`, `enum`, `interface`, and generic ones `Name<T>` | |
 | standard library | `string`, `List<T>`, `Map<K, V>`, `Box<T>`, `Optional<T>` | always available |
@@ -615,7 +616,10 @@ Status: **Implemented** unless marked.
 | `if` | `if (cond) stmt [else stmt]` | `cond` must be `bool`; braces optional |
 | `while` | `while (cond) stmt` | |
 | `for` | `for (init; cond; step) stmt` | each part may be left out; `for (;;)` loops forever; a variable declared in `init` lives in the loop only |
-| `foreach` | `foreach (x in e)`, `foreach (i, x in e)` | over arrays, slices and `string_view` (characters; `i` is the byte offset); not over `List` or `Map`; the names are read-only (OS2006); `var` may be written before a name |
+| range `for` | `for i in a..b stmt` | round E6: a to b - 1, b worked out once, `i` read only ([Ranges](Arrays-and-Collections#ranges)) |
+| `foreach` | `foreach (x in e)`, `foreach (i, x in e)`, `foreach (k, v in map)`, `foreach (ref x in e)` | over arrays, slices, `string_view` (characters; `i` is the byte offset), `List`, `Map`, a range, a struct with `Next() -> T?`, and [queries](Arrays-and-Collections#queries); the names are read-only (OS2006) unless `ref` (round E6: changes the item in place); `var` may be written before a name |
+| `ref` local | `ref var x = place`, `ref T x = place` | round E6: x is the place itself ([below](#ref-locals)) |
+| tuple variables | `var (a, b) = tuple` | round E6: takes a tuple apart; `_` skips an item ([below](#tuples)) |
 | `break`, `continue` | | `break` leaves the innermost loop or `switch`; `continue` the innermost loop (OS2024 elsewhere) |
 | `return` | `return`, `return value` | a value in a `void` function, or none where one is needed, is OS2017; a function with a result that can reach its end is OS2008 |
 | `switch` | `switch (v) { case 1, 2: ... default: ... }` | integers, chars, plain enums; **no fall-through**; values must be constants (OS2020), unique (OS2025); a case needs at least one statement (OS2026; write `{}` for none) |
@@ -705,7 +709,9 @@ Parameters: `T name`, `ref T name`, `own T name`, `T name = default` (defaults o
 `ref`: OS2066). A method's first parameter may be `this`, `ref this` or `own this` (no word: it reads the value).
 Fields: `[public] [weak] T name [= starting value]`. Methods are functions written inside a struct, class or
 interface, with `function` like any other. A constructor and a destructor take no `this` (they always change the value
-being made or ended); a destructor takes no parameters; neither has a result type (OS2046). A method cannot have its own type parameters yet (OS2011). There is no function overloading: two
+being made or ended); a destructor takes no parameters; neither has a result type (OS2046). A method can have type
+parameters of its own (`function Map2<U>(this, (T) => U f) -> Pair<U>`, round E6), except in an interface (OS2160).
+There is no function overloading: two
 functions with one name in one module is OS2004.
 
 A module variable starts with a value known while compiling (OS2020 otherwise) and cannot hold a value that needs
@@ -861,6 +867,106 @@ function Half<T: Ordered>(T x) -> T {
     return x / 2
 }
 function main() {}
+```
+
+### Function type parameters and lambda copies
+
+Round E6 (X12, design note 70). A type parameter can stand for a function: `F: (T) => R`. A lambda (or a named
+function) given for it has its own type, and the generic gets a copy made for that lambda, in which the call is direct
+(and the lambda is inlined). The same happens for a parameter written as a function type, `(T) => bool f`, of any
+function: a lambda written in the call gets a copy of the function made for it. A function value held in a variable
+is called through the value, as before. A lambda's parameter types may be left out where the generic's parameter says
+them once its other arguments are known (`Fold(xs, 0 as long, (acc, x) => acc + x)`).
+
+```okayscript run
+function Twice<T, F: (T) => T>(T x, F f) -> T {
+    return f(f(x))
+}
+function Count<T>(T[] items, (T) => bool keep) -> long {
+    long n = 0
+    foreach (x in items) {
+        if (keep(x)) {
+            n++
+        }
+    }
+    return n
+}
+struct Pair<A> {
+    A left
+    A right
+    function Map2<U>(this, (A) => U f) -> Pair<U> {
+        return Pair<U> { left = f(left), right = f(right) }
+    }
+}
+long[4] a = [5, 1, 8, 3]
+long limit = 4
+print(Count(a, (x) => x > limit))
+print(Twice(10 as long, (x) => x * 3))
+var p = Pair<long> { left = 3, right = 4 }
+print(p.Map2((x) => x > 3).right)
+```
+
+```output
+2
+90
+true
+```
+
+### Tuples
+
+Round E6 (X18, owner default 12). `(T, U)` is a value of two items (up to four) with no names: made by `(a, b)`, given
+back by a function (`-> (long, long)`) and taken apart by `var (a, b) = value` (`_` skips an item; an item that owns
+something, such as a `string`, names its place in the hidden tuple, which cleans it up). `==`, `<`, Hash and Copy come
+from the items, `print` writes `(a, b)`, and a tuple can be a Map key. Its items cannot be read by name (OS2162): take it
+apart, or use a struct, whose fields have names.
+
+```okayscript run
+function DivMod(long a, long b) -> (long, long) {
+    return (a / b, a % b)
+}
+var (q, r) = DivMod(17, 5)
+print(q)
+print(r)
+(int, bool) p = (3, true)
+print(p)
+print((1, 2) < (1, 3))
+Map<(int, int), string_view> grid = Map<(int, int), string_view>()
+grid.Set((1, 2), "rook")
+print(grid[(1, 2)])
+```
+
+```output
+3
+2
+(3, true)
+true
+rook
+```
+
+### ref locals
+
+Round E6 (X21). `ref var x = place` (or `ref T x = place`, T the place's own type) names a place that exists: a
+variable, a field or item of one, a slice's item, or a call with a `ref` result (`items.At(i)`, `items[i]`,
+`map.At(key)`). Changing x changes the place. Like a `match` name, x points into its variable: after that variable is
+changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. x can change the
+place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
+(OS2006). A new value or a field of a class object is OS2161.
+
+```okayscript run
+List<long> xs = List<long>()
+xs.Push(4)
+ref var first = xs.At(0)
+first += 10
+print(xs[0])
+long[3] a = [1, 2, 3]
+ref long second = a[1]
+second *= 10
+print(a[1])
+```
+
+```output
+14
+20
 ```
 
 ## Modules and imports

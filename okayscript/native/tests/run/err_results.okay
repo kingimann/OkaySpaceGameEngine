@@ -19,7 +19,7 @@ function Repeat(string_view s, long n) -> string throws BuildError {
         throw BuildError.TooLong(5)
     }
     string out = string("")
-    for (long i = 0; i < n; i++) {
+    for i in 0..n {
         out.Append(s)
     }
     return out
@@ -46,8 +46,8 @@ function Boxed(string_view name, long n) -> Box<Record> throws BuildError {
 
 function Total(Record r) -> long {
     long sum = 0
-    for (unsigned long i = 0; i < r.values.Length(); i++) {
-        sum = sum + r.values.Get(i)
+    foreach (value in r.values) {
+        sum = sum + value
     }
     return sum
 }

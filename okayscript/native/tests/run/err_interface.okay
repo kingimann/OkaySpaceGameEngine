@@ -12,7 +12,7 @@ interface Source {
     function Next(ref this) -> long throws ReadError
     function Sum(ref this, long count) -> long throws ReadError {
         long total = 0
-        for (long i = 0; i < count; i++) {
+        for i in 0..count {
             total += try Next()
         }
         return total

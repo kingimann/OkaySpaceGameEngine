@@ -1,0 +1,1 @@
+bad/tuple_not_tuple.okay:2:6: error OS2162: `var (a, ..) = ..` takes a tuple apart, found int

@@ -139,7 +139,7 @@ public unsafe function DecodePadded(ptr<unsigned char> text, unsigned long n, pt
     unsigned int acc = 0
     int have = 0
     int pad = 0
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         unsigned char c = text[i]
         int v = 0
         if (c == 61) {
@@ -177,7 +177,7 @@ public unsafe function DecodeUnpadded(ptr<unsigned char> text, unsigned long n, 
     if (n % 4 == 1) { return false }
     unsigned int acc = 0
     unsigned int bits = 0
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         int v = Value(text[i], alphabet)
         if (v < 0) { return false }
         acc = (acc << 6) | (v as unsigned int)

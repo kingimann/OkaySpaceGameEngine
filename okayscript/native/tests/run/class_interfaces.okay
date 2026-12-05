@@ -36,7 +36,7 @@ struct Square : Shape {
 
 function Total(List<Shape> shapes) -> double {
     double t = 0.0
-    for (unsigned long i = 0; i < shapes.Length(); i++) {
+    for i in 0..shapes.Length() {
         t = t + shapes.Get(i).Area()
     }
     return t

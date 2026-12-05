@@ -100,12 +100,12 @@ function main() {
     // 2,000 open parentheses: the error comes from the deepest Atom and passes up through 6,000 frames
     {
         string deep = string("")
-        for (int i = 0; i < 2000; i++) {
+        for i in 0..2000 {
             deep.Append("(")
         }
         deep.Append("7")
         Show(deep.AsStr())   // unclosed from 1999
-        for (int i = 0; i < 2000; i++) {
+        for i in 0..2000 {
             deep.Append(")")
         }
         Show(deep.AsStr())   // 7

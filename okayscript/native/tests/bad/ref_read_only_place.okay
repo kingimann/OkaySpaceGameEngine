@@ -1,0 +1,5 @@
+// Round E6: a `ref` to an item of a List the function only reads cannot change it.
+function Bump(List<long> xs) {
+    ref var x = xs[0]
+    x = 3
+}

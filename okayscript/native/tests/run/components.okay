@@ -31,12 +31,12 @@ struct World {
     List<Component> parts
     (string_view, int) => void report
     function Frame(ref this, float dt) {
-        for (unsigned long i = 0; i < parts.Length(); i++) {
+        for i in 0..parts.Length() {
             parts.At(i).Update(dt)
         }
     }
     function Report(this) {
-        for (unsigned long i = 0; i < parts.Length(); i++) {
+        for i in 0..parts.Length() {
             report(parts[i].Name(), parts[i].Order())
         }
     }
@@ -51,7 +51,7 @@ function main() {
     w.parts.Push(Timer { left = 2.0, label = string("t1") })
     w.parts.Push(Mover { pos = 10.0, speed = -2.0 })
     w.parts.Push(Timer { left = 0.5, label = string("t2") })
-    for (int f = 0; f < 3; f++) {
+    for f in 0..3 {
         w.Frame(0.5)
     }
     int direction = -1  // chosen at run time: largest order first

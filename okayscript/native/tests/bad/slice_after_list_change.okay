@@ -1,0 +1,6 @@
+// Round E6 (X22): a slice of a List cannot be used after the List changes.
+List<long> l = List<long>()
+l.Push(1)
+long[] v = l.Items()
+l.Push(2)
+print(v[0])

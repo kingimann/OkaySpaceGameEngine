@@ -67,7 +67,7 @@ public function Split(string_view line) -> List<string> {
                     }
                     // an even count: the " is handled as a quote below
                 } else {
-                    for (unsigned long k = 0; k < slashes; k++) {
+                    for k in 0..slashes {
                         arg.PushByte(92)
                     }
                 }
@@ -128,7 +128,7 @@ public function AppendArgument(ref string line, string_view arg) {
             }
             line.PushByte(34)
         } else {
-            for (unsigned long k = 0; k < slashes; k++) {
+            for k in 0..slashes {
                 line.PushByte(92)
             }
             line.PushByte(arg[i])
@@ -153,7 +153,7 @@ public function Join(string_view program, List<string> args) -> string {
     } else {
         line.Append(program)
     }
-    for (unsigned long i = 0; i < args.Length(); i++) {
+    for i in 0..args.Length() {
         line.PushByte(32)
         AppendArgument(ref line, args.Get(i).AsStr())
     }

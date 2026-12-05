@@ -1,0 +1,30 @@
+// Round E6 (X21): `ref var x = place` names the place itself (no copy): a variable, a field, an item, or a call with a
+// `ref` result. Changing x changes the place. Design note 70.
+struct Unit {
+    string name
+    int hp
+}
+long v = 1
+ref var w = v
+w = 7
+print(v)
+long[3] a = [1, 2, 3]
+ref long second = a[1]
+second *= 10
+print(a[1])
+List<Unit> units = List<Unit>()
+units.Push(Unit { name = string("ann"), hp = 10 })
+units.Push(Unit { name = string("bob"), hp = 20 })
+ref var u = units.At(1)
+u.hp -= 5
+u.name.Append("!")
+print(units[1].hp)
+print(units[1].name)
+ref var r = units[0]           // `[ ]` on a List the code can change: the item, to change
+r.hp = 99
+print(units[0].hp)
+Map<string_view, long> m = Map<string_view, long>()
+m.Set("k", 1)
+ref var mv = m.At("k")
+mv += 41
+print(m["k"])

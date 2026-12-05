@@ -1,0 +1,5 @@
+// Round E6: `foreach (ref ..)` changes items in place, and text is read only.
+string_view s = "abc"
+foreach (ref c in s) {
+    print(c)
+}

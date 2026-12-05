@@ -1,0 +1,4 @@
+// Round E6 (X22): a class object may outlive what a slice looks into.
+class Holder {
+    long[] items
+}

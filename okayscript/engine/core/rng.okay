@@ -114,14 +114,14 @@ public struct Rng {
     // weight is positive.
     public unsafe function WeightedIndex(ref this, ptr<float> weights, unsigned long n) -> int {
         double total = 0.0
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             if (weights[i] > 0.0) { total += weights[i] as double }
         }
         if (!(total > 0.0)) { return -1 }
         double r = ValueDouble() * total
         double acc = 0.0
         int last = -1
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             if (!(weights[i] > 0.0)) { continue }
             acc += weights[i] as double
             last = i as int

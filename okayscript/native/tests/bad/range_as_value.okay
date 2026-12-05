@@ -1,0 +1,2 @@
+// Round E6: a range is walked, not kept.
+var r = (0..10)

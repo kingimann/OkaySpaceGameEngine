@@ -46,7 +46,7 @@ function F64Bits(double v) -> unsigned long {
 }
 
 function DumpTokens(ref string out, ref List<lexer.Token> toks) {
-    for (unsigned long i = 0; i < toks.Length(); i++) {
+    for i in 0..toks.Length() {
         out.Append($"{toks.Get(i).kind as unsigned long} {lexer.TokName(toks.Get(i).kind)} {toks.Get(i).line as long}:{toks.Get(i).column as long}")
         if (toks.Get(i).suffix) {
             out.Append(" s1")
@@ -170,7 +170,7 @@ function main() -> int {
     }
     // read them all first (the bench times the lexer, not the disk)
     List<string> texts = List<string>()
-    for (unsigned long i = 0; i < files.Length(); i++) {
+    for i in 0..files.Length() {
         try {
             string text = try fs.ReadAll(files.Get(i).AsStr())
             texts.Push(text)
@@ -185,10 +185,10 @@ function main() -> int {
     if (rounds > 0) {
         unsigned long tokens = 0
         unsigned long errors = 0
-        for (long r = 0; r < rounds; r++) {
+        for r in 0..rounds {
             tokens = 0
             errors = 0
-            for (unsigned long i = 0; i < texts.Length(); i++) {
+            for i in 0..texts.Length() {
                 unsigned long n = LexOne(texts.Get(i).AsStr(), module, false, ref out)
                 if (n == 0) {
                     errors++
@@ -200,7 +200,7 @@ function main() -> int {
         Flush(ref out)
         return 0
     }
-    for (unsigned long i = 0; i < texts.Length(); i++) {
+    for i in 0..texts.Length() {
         out.Append($"file {files.Get(i).AsStr()}\n")
         if (numbers) {
             DumpNumbers(texts.Get(i).AsStr(), ref out)

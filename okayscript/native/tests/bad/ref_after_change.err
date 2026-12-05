@@ -1,0 +1,1 @@
+bad/ref_after_change.okay:6:7: error OS2059: `first` points into `xs`, which was changed, moved or lent on line 5: it cannot be used after that (what it pointed at may be gone)

@@ -1,0 +1,6 @@
+// Round E6: `extend List<T>` names type parameters; List<long> is one instance.
+extend List<long> {
+    function Twice(this) -> long {
+        return 2
+    }
+}

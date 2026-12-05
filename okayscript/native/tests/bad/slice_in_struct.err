@@ -1,1 +1,0 @@
-bad/slice_in_struct.okay:4:11: error OS2011: a slice as a struct field is not in the language yet (stage 5: borrows)

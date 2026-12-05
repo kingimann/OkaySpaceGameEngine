@@ -77,7 +77,7 @@ function Run() {
     all.Push(Dot {})
     all.Push(Circle(2.0))
     double total = 0.0
-    for (unsigned long i = 0; i < all.Length(); i++) {
+    for i in 0..all.Length() {
         total = total + all.Get(i).Double()
     }
     print(total)                         // 2 + 0 + 24

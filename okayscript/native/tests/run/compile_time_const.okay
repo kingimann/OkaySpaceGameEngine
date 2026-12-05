@@ -36,8 +36,8 @@ function SumList(long n) -> long {
         l.Push(i * i)
     }
     long t = 0
-    for (unsigned long i = 0; i < l.Length(); i++) {
-        t += l[i]
+    foreach (item in l) {
+        t += item
     }
     return t
 }
@@ -57,7 +57,7 @@ function Pick(long? x) -> long {
 }
 function Table() -> long[4] {
     long[4] t
-    for (int i = 0; i < 4; i++) {
+    for i in 0..4 {
         t[i] = Apply(Op.Mul, i as long, 10) + Area(Shape.Square(i))
     }
     return t

@@ -1,0 +1,1 @@
+bad/extend_generic_with_type.okay:2:13: error OS2160: `extend List<long>`: an extend names type parameters (`extend List<T>`), and its methods serve every instance; `long` is a type

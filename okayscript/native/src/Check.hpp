@@ -52,6 +52,12 @@ struct Type {
     std::vector<const Type*> fparams;
     const Type* fresult = nullptr;
     const Type* ferror = nullptr;  // `(T) => R throws E`: its calls give an error word as a throwing function's do (note 50)
+    // Round E6 (X12): the type of one lambda (or one named function) given to a generic: laid out as the function type
+    // `plainFn` it fits, but a call through it is a direct call of P.funcs[lambdaFn] (with the env when fnEnv), so each
+    // copy made for it can inline it. Only made by the checker (Specialize); never written.
+    int lambdaFn = -1;
+    bool fnEnv = true;
+    const Type* plainFn = nullptr;
     // Iface (section 29): a value of an interface, 16 bytes {data, vtable}: data points at the struct value (a block of
     // its own when the interface value owns it); the vtable is [cleanup or 0, size, the struct's index, methods...].
     int ifaceId = -1;
@@ -162,10 +168,12 @@ struct VarInfo {
     std::vector<int> viewRoots;
     int depth = 0;                  // how many scopes deep it was declared (a view cannot be kept in a shallower one)
     std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
+    bool refLocal = false;          // `ref var x = place` (round E6, X21): x is that place (lentFrom its variable)
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
 constexpr int kRootCaller = -12;  // what a parameter's views look into: the caller's, unchanged while this function runs
+constexpr int kRootFrame = -13;   // round E6: an array this function made in place (`int[] s = [1, 2]`): its frame holds it
 
 struct FuncInfo {
     std::string name;
@@ -229,6 +237,12 @@ struct FuncInfo {
     int boxDropOf = -1;  // the cleanup function of a struct's block owned by an interface value: the struct's index
     int dropFn = -1;     // an owning lambda: its env's cleanup function
     int classDropOf = -1;  // design note 38: the function that cleans up and frees an object of this class (its one argument)
+    // Round E6 (X12): a function with a parameter of a function type keeps an unchecked copy of its declaration, from
+    // which a copy is made for each lambda given to it (`paramOverride`: those parameters' lambda types).
+    std::shared_ptr<FuncDecl> pristine;
+    std::vector<std::pair<int, const Type*>> paramOverride;
+    int specialOf = -1;  // a copy made for lambdas: the function it was made from
+    bool probe = false;  // a lambda checked only to learn its result type (a query's step): never compiled
 };
 
 // An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the
@@ -241,6 +255,7 @@ struct IfaceInfo {
     std::vector<FuncInfo> methods;  // the base interface's first, then its own: the vtable order
     std::vector<int> owner;         // per method: the interface that declares it (whose default body it is)
     int base = -1;                  // `interface Solid : Shape`: Shape
+    std::vector<int> moreBases;     // `interface C : A, B` (round E6): B and later ones (their methods follow A's)
     // `interface Container<T>`: the template (isGeneric, never used as a type) and its instances (templ, tbind, ownDecl)
     bool isGeneric = false;
     int templ = -1;

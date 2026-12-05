@@ -1,0 +1,1 @@
+bad/tuple_too_long.okay:2:9: error OS2162: a tuple has at most 4 items: use a struct, whose fields have names

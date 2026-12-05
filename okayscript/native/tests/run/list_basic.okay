@@ -22,8 +22,8 @@ function Sorted(List<long> l) -> bool {
 
 function Total(List<long> l) -> long {
     long t = 0
-    for (unsigned long i = 0; i < l.Length(); i++) {
-        t += l.Get(i)
+    foreach (item in l) {
+        t += item
     }
     return t
 }
@@ -95,9 +95,9 @@ function Work() {
     print(words.Length())
 
     List<List<int>> grid = List<List<int>>()
-    for (int r = 0; r < 4; r++) {
+    for r in 0..4 {
         List<int> row = List<int>()
-        for (int c = 0; c < 5; c++) {
+        for c in 0..5 {
             row.Push(r * 10 + c)
         }
         grid.Push(row)

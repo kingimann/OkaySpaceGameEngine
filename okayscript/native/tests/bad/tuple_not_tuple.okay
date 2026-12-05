@@ -1,0 +1,2 @@
+// Round E6: `var (a, b) = ..` takes a tuple apart.
+var (a, b) = 5

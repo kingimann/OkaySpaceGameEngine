@@ -10,7 +10,7 @@ function half(float x) -> float {
 
 function power(double base, int exp) -> double {
     double r = 1.0
-    for (int i = 0; i < exp; i++) {
+    for i in 0..exp {
         r *= base
     }
     return r

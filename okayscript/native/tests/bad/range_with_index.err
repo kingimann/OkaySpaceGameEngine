@@ -1,0 +1,1 @@
+bad/range_with_index.okay:2:10: error OS2163: a range gives one number per turn: `for n in a..b`

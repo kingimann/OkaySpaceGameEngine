@@ -97,8 +97,9 @@ main.okay:9:14: error OS2010: field `y` of Vec2 is not set (and has no starting 
 Rules:
 
 - A struct cannot contain itself directly (OS2018); use a `Box<T>`, a `List<T>` or a class for recursive data.
-- A struct field cannot be a slice (`T[]`, OS2011) or a borrow; it can be an array (`int[4]`), another struct, an enum,
-  a `string_view`, a raw pointer, a function value, a `string`, a `List`, a `Box`, an interface value or a class reference.
+- A struct field can be an array (`int[4]`), another struct, an enum, a `string_view`, a slice (`T[]`, round E6: the
+  view rule keeps the struct from outliving what the slice looks into), a raw pointer, a function value, a `string`, a
+  `List`, a `Box`, an interface value or a class reference. A class's field cannot be a slice (OS2161).
 - A struct that holds a value that needs cleanup (a `string`, a `List`...) needs cleanup itself, so it **moves**
   instead of being copied (see [Memory Management](Memory-Management#moves)).
 - Structs are compared with `==` only if they have an `Equals` method ([Operators](#operators)).
@@ -683,9 +684,12 @@ one
 24
 ```
 
-Not in the language: `const` generic parameters (`T[N]` for any N), a method with type parameters of its own, and a
-generic function used as a value (each OS2011; for the last, wrap a call in a lambda). Generic interfaces are
-described under [Interfaces](#generic-interfaces-and-generic-structs-that-implement-one).
+A method can have type parameters of its own (round E6): `function Map2<U>(this, (T) => U f) -> Pair<U>`, worked out
+from the arguments at each call (a lambda's result too) or written (`p.Map2<string_view>(..)`); not in an interface
+(OS2160). A type parameter can stand for a function, `F: (T) => R` ([Language Reference](Language-Reference#function-type-parameters-and-lambda-copies)).
+Not in the language: `const` generic parameters (`T[N]` for any N) and a generic function used as a value (each OS2011;
+for the last, wrap a call in a lambda). Generic interfaces are described under
+[Interfaces](#generic-interfaces-and-generic-structs-that-implement-one).
 
 ## Interfaces
 
@@ -856,8 +860,9 @@ Fix: add a method to the interface (`function Label(this) -> string_view`) and c
 (`Shape s = solid` needs no conversion, and `is`/`as` still work through it). A struct that implements Solid implements
 Shape too, and a type parameter `T: Solid` has Shape's methods. Chains are fine (`Labeled : Solid : Shape`).
 
-- One base per interface: `interface C : A, B` is OS2011 ("an interface that extends more than one other is not in
-  the language yet").
+- Several bases (round E6): `interface C : A, B` gives C A's methods, then B's (a method both share is one); a struct
+  that implements C implements A and B, and `T: C` has all their methods. A C value is passed on as its first base only
+  (`A a = c`; `B b = c` is OS2160: make the B from the struct).
 - Refused: an interface that extends itself through a chain (OS2004), a base's method listed again (OS2004), and a
   Shape value where a Solid is wanted (OS2002).
 
@@ -1088,9 +1093,11 @@ is how a library's type gets an interface the library never knew about.
 - An `extend` without `: I` only adds methods. Several `extend` blocks may extend the same type.
 - With `: I`, the type must then have every method of I, its own, added in an `extend`, or a [default](#default-method-bodies)
   (OS2063 otherwise).
-- Refused: a type that is not a struct or class (OS2062), a generic type (OS2011, "extending a generic type is not in
-  the language yet"), a method the type already has (OS2004), and a constructor or a destructor (OS2046: they belong
-  in the type's own declaration).
+- A generic type is extended for every instance (round E6): `extend List<T> { function Second(this) -> T { .. } }`
+  gives every `List` the method, the Lists made before the `extend` and after it (each method checked where a call
+  uses it). `extend List<long>` is OS2160 (an extend names type parameters).
+- Refused: a type that is not a struct or class (OS2062), a method the type already has (OS2004), and a constructor or
+  a destructor (OS2046: they belong in the type's own declaration).
 
 ```okayscript file=geometry.okay
 module geometry
@@ -1599,8 +1606,8 @@ are usable everywhere without an import or a module name.
 
 ## Not done yet
 
-- `extend` of a generic type, an interface that extends more than one other, a constraint on an interface's own type
-  parameter, and methods with type parameters of their own (each OS2011).
+- A constraint on an interface's own type parameter (OS2011); an interface method with type parameters of its own
+  (OS2160); `extend` of one instance of a generic type (OS2160).
 - `const` generic parameters.
 - Partial moves (moving one field out of a struct) are refused.
 - Access control on fields and methods (`public` is accepted there but not checked).

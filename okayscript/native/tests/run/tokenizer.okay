@@ -85,8 +85,8 @@ function Tokenize(string_view text) -> List<Token> {
 
 function Describe(List<Token> toks) {
     string line = string("")
-    for (unsigned long k = 0; k < toks.Length(); k++) {
-        match (toks.Get(k)) {
+    foreach (tok in toks) {
+        match (tok) {
             Number(v) => line.AppendI64(v)
             Name(t) => {
                 line.Push('<')
@@ -189,8 +189,8 @@ function Work() {
 
     // how often each name is used
     Map<string, int> uses = Map<string, int>()
-    for (unsigned long k = 0; k < toks.Length(); k++) {
-        match (toks.Get(k)) {
+    foreach (item in toks) {
+        match (item) {
             Name(t) => {
                 string key = string(t.AsStr())
                 if (uses.Has(key)) {

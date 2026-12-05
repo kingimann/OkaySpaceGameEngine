@@ -1,0 +1,5 @@
+// Round E6: a Map gives a key and a value per turn.
+Map<int, int> m = Map<int, int>()
+foreach (v in m) {
+    print(v)
+}

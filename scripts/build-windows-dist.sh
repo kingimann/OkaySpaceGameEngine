@@ -164,6 +164,14 @@ printf '%s\n' "$OKAY_VER" > "$OUT_DIR/Tools/VERSION.txt"
 # beside the launcher and beside the editor, whose Build exports copy it into every game (editor/BuildGame.cpp).
 cp dist/THIRD_PARTY_NOTICES.txt "$OUT_DIR/"
 cp dist/THIRD_PARTY_NOTICES.txt "$OUT_DIR/Tools/"
+# OkayRenderer's foundation (bgfx, bx, bimg and the parts they carry; third_party/bgfx/README.okay.md): their own licence
+# files too, beside the notices (the notices quote them as items 11 and 12).
+mkdir -p "$OUT_DIR/Licenses"
+cp third_party/bgfx/bgfx/LICENSE "$OUT_DIR/Licenses/bgfx-LICENSE.txt"
+cp third_party/bgfx/bx/LICENSE "$OUT_DIR/Licenses/bx-LICENSE.txt"
+cp third_party/bgfx/bimg/LICENSE "$OUT_DIR/Licenses/bimg-LICENSE.txt"
+cp third_party/bgfx/bimg/3rdparty/astc-encoder/LICENSE.txt "$OUT_DIR/Licenses/astc-encoder-LICENSE.txt"
+cp third_party/bgfx/bgfx/3rdparty/directx-headers/LICENSE "$OUT_DIR/Licenses/DirectX-Headers-LICENSE.txt"
 # (docs/online/accounts.md is no longer copied in: docs are internal, and it names the GitHub repository settings.)
 
 # Starter texture pack (grass/dirt/stone/grid). Drop these into a project's Assets/

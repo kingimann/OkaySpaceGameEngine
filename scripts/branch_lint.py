@@ -7,7 +7,8 @@
   python3 scripts/branch_lint.py binaries ...      (no built programs or big binary files in git)
   python3 scripts/branch_lint.py dups     ...      (scripts/dup_lint.py check: pasted code and new copies of shared helpers)
   python3 scripts/branch_lint.py okayinput ...     (the input core includes no engine header but its short allowed list)
-  python3 scripts/branch_lint.py all      ...      (includes + secrets + binaries + docs + dups + okayinput)
+  python3 scripts/branch_lint.py bgfx     ...      (bgfx / bx / bimg headers only inside OkayRenderer's backend folder)
+  python3 scripts/branch_lint.py all      ...      (includes + secrets + binaries + docs + dups + okayinput + bgfx)
   python3 scripts/branch_lint.py mingw    ...      -fsyntax-only with the MinGW win32 compiler on the changed engine/ files
 
 includes: CLAUDE.md rule 21a. The Windows programs are cross-compiled with MinGW's "win32" thread model, which has no
@@ -28,6 +29,10 @@ okayinput: the input core library (okayinput/, docs/engine/input_plan.md section
           header-only files in OKAYINPUT_ALLOWED (math, string helpers, the controller interface okay/Platform/Gamepad.hpp).
           Any other "okay/..." or engine include (okay/Core/Prefs.hpp, okay/Scene/..., okay/Render/..., okay/Components/...)
           is an error. The whole folder is checked, not only the branch's lines. The ctest okay_input_no_engine runs it too.
+bgfx:     OkayRenderer keeps bgfx behind its own API (docs/rendering/okay_renderer.md, "Isolation"). Only files under
+          engine/src/Render/OkayRenderer/bgfx/ (the backend) and third_party/bgfx/ (the fork itself) may include a bgfx, bx or
+          bimg header (<bgfx/...>, <bx/...>, <bimg/...>, quoted too). Any other file in the repository that does is an error.
+          The whole tree is checked, not only the branch's lines. The ctest okay_renderer_isolation runs it too.
 docs:     warns when engine/ editor/ launcher/ code changed and no docs/**/*.md changed (CLAUDE.md rule 5).
 dups:     runs scripts/dup_lint.py check (every language): a block pasted from elsewhere, or a new copy of a helper listed in
           docs/engine/shared_code.md (FNV, CRC-32, Base64, Trim/Split, JSON escape ...), is an error; a near copy with renamed
@@ -35,7 +40,7 @@ dups:     runs scripts/dup_lint.py check (every language): a block pasted from e
 mingw:    compiles each changed header and source under engine/ with the MinGW cross compiler (MINGW_CXX, default
           x86_64-w64-mingw32-g++-win32, else x86_64-w64-mingw32-g++). Files that include SDL, imgui, GL, X11, sodium, curl
           or openssl headers are skipped (the SDK is not installed here) and listed. Errors are warnings, never fatal.
-Exit code 1 only for includes, secrets, binaries, dups and okayinput findings that are errors. Prints GitHub annotations (::error / ::warning).
+Exit code 1 only for includes, secrets, binaries, dups, okayinput and bgfx findings that are errors. Prints GitHub annotations (::error / ::warning).
 Standard library and git only.
 """
 import argparse, os, re, sys
@@ -169,6 +174,40 @@ def check_okayinput(root):
     return findings
 
 
+# OkayRenderer's isolation rule (also run by the ctest okay_renderer_isolation, tests/CMakeLists.txt).
+BGFX_ALLOWED_DIRS = ("engine/src/Render/OkayRenderer/bgfx/", "third_party/bgfx/")
+BGFX_INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|import)\s*[<"]\s*(bgfx|bx|bimg)/')
+BGFX_SCAN_EXT = SRC_EXT + (".mm", ".m", ".hh", ".hxx", ".cxx", ".ipp", ".inl")
+BGFX_SKIP_DIRS = {".git", "node_modules", "build", "out", ".cache"}
+
+
+def check_bgfx(root):
+    findings = []
+    for dirpath, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in BGFX_SKIP_DIRS and not d.startswith(("build-", "cmake-build"))]
+        rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        rel_dir = "" if rel_dir == "." else rel_dir + "/"
+        if rel_dir.startswith(BGFX_ALLOWED_DIRS):
+            dirs[:] = []
+            continue
+        for name in sorted(names):
+            if not name.endswith(BGFX_SCAN_EXT):
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+            except OSError:
+                continue
+            for ln, text in enumerate(lines, 1):
+                m = BGFX_INCLUDE_RE.match(text)
+                if m:
+                    findings.append({"sev": "error", "file": rel_dir + name, "line": ln, "text": text.strip()[:120],
+                                     "msg": f"only OkayRenderer's backend (engine/src/Render/OkayRenderer/bgfx/) may include {m.group(1)} "
+                                            "headers. Use okay/Render/OkayRenderer/Device.hpp (or OkayRendererC.h) instead, and add what "
+                                            "is missing there (docs/rendering/okay_renderer.md, Isolation)."})
+    return findings
+
+
 SKIP_INCLUDE_RE = re.compile(r'#\s*include\s*[<"](SDL|imgui|GL/|GLES|X11/|sodium|curl/|openssl/|libsodium|vulkan|emscripten|stb_)')
 
 
@@ -261,7 +300,7 @@ def emit(findings, label):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=["includes", "secrets", "docs", "binaries", "dups", "mingw", "okayinput", "all"])
+    ap.add_argument("check", choices=["includes", "secrets", "docs", "binaries", "dups", "mingw", "okayinput", "bgfx", "all"])
     ap.add_argument("--root", default=".")
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--head", default="HEAD")
@@ -281,6 +320,9 @@ def main():
     if a.check in ("okayinput", "all"):
         f = check_okayinput(root); err += emit(f, "okayinput-include")
         print(f"okayinput: {len(f)} finding(s)", file=sys.stderr)
+    if a.check in ("bgfx", "all"):
+        f = check_bgfx(root); err += emit(f, "bgfx-isolation")
+        print(f"bgfx: {len(f)} finding(s)", file=sys.stderr)
     if a.check in ("docs", "all"):
         f = check_docs(root, a.base, a.head, a.rev); emit(f, "docs")
         print(f"docs: {len(f)} finding(s)", file=sys.stderr)

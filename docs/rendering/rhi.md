@@ -3,6 +3,9 @@
 > **What this is:** the design record of the RHI, the one set of calls every drawing backend implements, so a
 > rendering feature is written once instead of once per renderer. Internal record, not a guide.
 >
+> **Direction (2026-12-05):** the owner asked for one rendering system on bgfx, OkayRenderer ([okay_renderer.md](okay_renderer.md)).
+> When it draws everything, the RHI's GPU devices and the renderers on them are removed; until then this page stays true.
+>
 > **Status:** round 2 (2026-11-26, owner: "yes i want a custom one"). The core, the OpenGL, Software and Direct3D 11
 > backends, the OkayShader bridge for unlit surfaces and Bloom without the post chain (OpenGL and Direct3D 11
 > renderers) are in. The Direct3D 11 backend is compile-checked with MinGW only: unverified until it runs on Windows.

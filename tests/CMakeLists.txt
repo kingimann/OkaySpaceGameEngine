@@ -879,6 +879,24 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_test(NAME rhi_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_rhi_gl>)
     set_tests_properties(rhi_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
+# OkayRenderer (docs/rendering/okay_renderer.md): headless (backend choice, fallback, the override, the shader container, the
+# scene path on bgfx's Noop renderer, the software fallback, the C interface), then real pixels on bgfx's OpenGL under Xvfb.
+add_executable(test_okay_renderer test_okay_renderer.cpp)
+target_link_libraries(test_okay_renderer PRIVATE okay::engine)
+add_test(NAME okay_renderer COMMAND test_okay_renderer)
+set_tests_properties(okay_renderer PROPERTIES TIMEOUT 300)
+# Isolation: bgfx / bx / bimg headers only in OkayRenderer's backend folder (scripts/branch_lint.py bgfx, the whole tree).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME okay_renderer_isolation
+             COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/branch_lint.py bgfx --root ${PROJECT_SOURCE_DIR})
+endif()
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    add_executable(test_okay_renderer_gl test_okay_renderer_gl.cpp)
+    target_link_libraries(test_okay_renderer_gl PRIVATE okay::engine okay::platform)
+    add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
+    set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
 # Vulkan (docs/rendering/rhi.md "Vulkan"): the memory sub-allocator's bookkeeping everywhere, then the shared device checks where a
 # Vulkan driver is installed (Linux and Windows); without one it skips (77, "SKIP: no Vulkan ...").
 if(NOT EMSCRIPTEN)

@@ -157,6 +157,8 @@ void mingw_program(Tally& tally, const std::string& name, const std::vector<std:
     const std::string facts = capture(pedump_tool() + " " + g_dir + "/" + name + "-our.exe");
     CHECK(tally, has(facts, "sorted") && !has(facts, "NOT-SORTED"));
     CHECK(tally, has(facts, "import msvcrt.dll!"));
+    // Round 4: the layout rules the Windows loader enforces (Wine does not).
+    CHECK(tally, has(capture(pedump_tool() + " --check " + g_dir + "/" + name + "-our.exe"), "layout ok"));
 }
 
 void test_mingw_static_library(Tally& tally) {
@@ -234,6 +236,8 @@ void test_mingw_dll(Tally& tally) {
     const std::string exe_facts = capture(pedump_tool() + " " + our + "/main.exe");
     CHECK(tally, has(exe_facts, "import okdll.dll!dll_twice") && has(exe_facts, "import okdll.dll!dll_counter"));
     CHECK(tally, has(exe_facts, "import msvcrt.dll!"));
+    CHECK(tally, has(capture(pedump_tool() + " --check " + our + "/okdll.dll"), "layout ok"));
+    CHECK(tally, has(capture(pedump_tool() + " --check " + our + "/main.exe"), "layout ok"));
     for (const char* runner : {"wine", "own"}) {
         const RunResult a = run_on(runner, ref, "main.exe");
         const RunResult b = run_on(runner, our, "main.exe");
@@ -1053,6 +1057,153 @@ void test_weak_undefined_call(Tally& tally) {
     CHECK(tally, image_contains(linked.value, {0xE8, 0xFB, 0xEF, 0xFF, 0xBF, 0xC3}));
 }
 
+// Round 4: what the link.exe comparison job (GitHub Actions job 145554747491) showed on real Windows. Every program
+// okay-link wrote from MSVC objects was refused with "%1 is not a valid Win32 application", one link stopped with
+// "ADDR32NB relocation does not fit" (the MSVC runtime's tzset.obj, `imagerel _lpdays - 4`), and a DLL was marked
+// CONSOLE where link.exe marks it WINDOWS. The section layout rules ("PE Format", "Section Table": sections in
+// ascending order and adjacent) are checked with `okay-pedump --check`, which Wine does not enforce.
+uint32_t u32_at(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+std::vector<std::string> image_section_names(const std::vector<uint8_t>& image) {
+    std::vector<std::string> names;
+    if (image.size() < 0x40) return names;
+    const uint32_t pe = u32_at(image.data() + 0x3C);
+    const uint16_t count = static_cast<uint16_t>(image[pe + 6] | (image[pe + 7] << 8));
+    const uint16_t opt_size = static_cast<uint16_t>(image[pe + 20] | (image[pe + 21] << 8));
+    for (uint16_t i = 0; i < count; ++i) {
+        const size_t at = pe + 24u + opt_size + i * 40u;
+        if (at + 40 > image.size()) break;
+        std::string name(reinterpret_cast<const char*>(image.data() + at), 8);
+        names.push_back(name.substr(0, name.find('\0')));
+    }
+    return names;
+}
+
+// The RVA of the image section named `name`, or 0.
+uint32_t image_section_rva(const std::vector<uint8_t>& image, const std::string& name) {
+    const uint32_t pe = u32_at(image.data() + 0x3C);
+    const uint16_t opt_size = static_cast<uint16_t>(image[pe + 20] | (image[pe + 21] << 8));
+    const std::vector<std::string> names = image_section_names(image);
+    for (size_t i = 0; i < names.size(); ++i)
+        if (names[i] == name) return u32_at(image.data() + pe + 24u + opt_size + i * 40u + 12u);
+    return 0;
+}
+
+void test_windows_loader_rules(Tally& tally) {
+    std::printf("windows_loader_rules\n");
+    // entry: lea rax, [rip + marker]; mov eax, [rcx + imagerel table - 4]; ret
+    ObjectFile object;
+    object.origin = "loader.obj";
+    Section text = code_section({0x48, 0x8D, 0x05, 0, 0, 0, 0, 0x8B, 0x81, 0xFC, 0xFF, 0xFF, 0xFF, 0xC3});
+    Relocation lea;
+    lea.offset = 3;
+    lea.symbol = 1;  // marker
+    lea.type = okayms::kRelAmd64Rel32;
+    Relocation rva;
+    rva.offset = 9;
+    rva.symbol = 2;  // table
+    rva.type = okayms::kRelAmd64Addr32Nb;
+    text.relocations = {lea, rva};
+    object.sections.push_back(text);
+    // Two sections with no bytes and no size (an empty initialised one and an empty uninitialised one): before round 4
+    // each got a section header with VirtualSize 0 and a page of addresses, so the next section was not adjacent.
+    Section empty;
+    empty.name = ".empty";
+    empty.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnAlign8;
+    object.sections.push_back(empty);
+    Section empty_bss;
+    empty_bss.name = ".bss2";
+    empty_bss.characteristics = okayms::kScnCntUninitData | okayms::kScnMemRead | okayms::kScnMemWrite | okayms::kScnAlign8;
+    object.sections.push_back(empty_bss);
+    Section table;
+    table.name = ".rdata";
+    table.data = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0};
+    table.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnAlign8;
+    object.sections.push_back(table);
+    // IMAGE_SCN_LNK_INFO without LNK_REMOVE (MSVC's .voltbl): linker information, not copied into the image.
+    Section info;
+    info.name = ".voltbl";
+    info.data = {0x11, 0x22, 0x33, 0x44};
+    info.characteristics = okayms::kScnLnkInfo | okayms::kScnAlign1;
+    object.sections.push_back(info);
+    Section data;
+    data.name = ".data";
+    data.data = {9, 9, 9, 9, 9, 9, 9, 9};
+    data.characteristics = okayms::kScnCntInitData | okayms::kScnMemRead | okayms::kScnMemWrite | okayms::kScnAlign8;
+    object.sections.push_back(data);
+    object.symbols.push_back(make_symbol("entry", 1, okayms::kClassExternal));
+    object.symbols.push_back(make_symbol("marker", 2, okayms::kClassExternal));
+    object.symbols.push_back(make_symbol("table", 4, okayms::kClassExternal));
+    auto linked = okayms::link_executable({object}, {});
+    CHECK(tally, linked.ok());
+    if (!linked.ok()) {
+        std::fprintf(stderr, "  %s\n", linked.error.c_str());
+        return;
+    }
+    const std::vector<uint8_t>& image = linked.value;
+    const std::vector<std::string> names = image_section_names(image);
+    bool any_empty_named = false;
+    for (const std::string& n : names) any_empty_named = any_empty_named || n == ".empty" || n == ".bss2" || n == ".voltbl";
+    CHECK(tally, !any_empty_named && names.size() >= 3 && names[0] == ".text" && names[1] == ".rdata");
+    CHECK(tally, !image_contains(image, {0x11, 0x22, 0x33, 0x44}));
+    // The ADDR32NB field: table's RVA plus the addend -4 (0xFFFFFFFC read as signed).
+    const uint32_t rdata = image_section_rva(image, ".rdata");
+    const uint32_t want = rdata - 4u;
+    CHECK(tally, rdata != 0 && image_contains(image, {0x8B, 0x81, static_cast<uint8_t>(want), static_cast<uint8_t>(want >> 8),
+                                                      static_cast<uint8_t>(want >> 16), static_cast<uint8_t>(want >> 24), 0xC3}));
+    // marker (in the empty section) is where that section would have started: the start of .rdata.
+    const uint32_t disp = rdata - (0x1000u + 7u);
+    CHECK(tally, image_contains(image, {0x48, 0x8D, 0x05, static_cast<uint8_t>(disp), static_cast<uint8_t>(disp >> 8),
+                                        static_cast<uint8_t>(disp >> 16), static_cast<uint8_t>(disp >> 24)}));
+    std::string error;
+    const std::string path = g_dir + "/loader.exe";
+    CHECK(tally, okayms::write_file(path, image, &error));
+    const std::string checked = capture(pedump_tool() + " --check " + path);
+    CHECK(tally, has(checked, "layout ok"));
+    std::printf("  empty sections and LNK_INFO left out, ADDR32NB addend -4: %s\n", checked.c_str());
+
+    // An ADDR32NB whose result is below 0 does not fit (the addend -0x80000000 with a small RVA).
+    ObjectFile below = object;
+    below.sections[0].data[9] = 0;
+    below.sections[0].data[10] = 0;
+    below.sections[0].data[11] = 0;
+    below.sections[0].data[12] = 0x80;
+    auto refused = okayms::link_executable({below}, {});
+    CHECK(tally, !refused.ok() && has(refused.error, "ADDR32NB relocation does not fit: symbol table"));
+
+    // The checker itself finds an empty section that is not adjacent (the image as it was before round 4).
+    std::vector<uint8_t> broken = image;
+    const uint32_t pe = u32_at(broken.data() + 0x3C);
+    const uint16_t opt_size = static_cast<uint16_t>(broken[pe + 20] | (broken[pe + 21] << 8));
+    const size_t second = pe + 24u + opt_size + 40u;
+    for (int i = 8; i < 12; ++i) broken[second + i] = 0;  // the second section's VirtualSize
+    for (int i = 16; i < 20; ++i) broken[second + i] = 0;  // and its SizeOfRawData
+    CHECK(tally, okayms::write_file(path, broken, &error));
+    const std::string bad = capture(pedump_tool() + " --check " + path);
+    CHECK(tally, has(bad, "empty (VirtualSize and SizeOfRawData are 0)") && has(bad, "is not adjacent") && has(bad, "layout BAD"));
+
+    // A DLL linked with no /SUBSYSTEM is marked WINDOWS (2), as link.exe marks it; /SUBSYSTEM:CONSOLE still gives 3.
+    ObjectFile dll_object;
+    dll_object.origin = "dllpart.obj";
+    dll_object.sections.push_back(code_section({0xB8, 7, 0, 0, 0, 0xC3}));
+    dll_object.symbols.push_back(make_symbol("seven", 1, okayms::kClassExternal));
+    auto coff = okayms::write_coff(dll_object);
+    CHECK(tally, coff.ok());
+    if (!coff.ok()) return;
+    const std::string obj_path = g_dir + "/dllpart.obj";
+    CHECK(tally, okayms::write_file(obj_path, coff.value, &error));
+    CHECK(tally, sh(link_tool() + " /DLL /NOENTRY /EXPORT:seven /OUT:" + g_dir + "/sub2.dll " + obj_path) == 0);
+    CHECK(tally, sh(link_tool() + " /DLL /NOENTRY /SUBSYSTEM:CONSOLE /EXPORT:seven /OUT:" + g_dir + "/sub3.dll " + obj_path) == 0);
+    const std::string sub2 = capture(pedump_tool() + " " + g_dir + "/sub2.dll");
+    const std::string sub3 = capture(pedump_tool() + " " + g_dir + "/sub3.dll");
+    CHECK(tally, has(sub2, "subsystem 2") && has(sub2, "export seven"));
+    CHECK(tally, has(sub3, "subsystem 3"));
+    CHECK(tally, has(capture(pedump_tool() + " --check " + g_dir + "/sub2.dll"), "layout ok"));
+}
+
 // Debug information (round 3): the program compiled with -gdwarf-4 asks dbghelp for its own functions' names and lines
 // (as the engine's crash handler does). Linked through g++ by GNU ld and by okay-link (DWARF sections kept, COFF symbol
 // table written), both must print the same; with -s both lose the names. Wine only (okay-winrun has no dbghelp).
@@ -1115,7 +1266,8 @@ int main(int argc, char** argv) {
     test_gnu_command_line(tally);
     test_engine_object_forms(tally);
     test_weak_undefined_call(tally);
-    int tests = 7;
+    test_windows_loader_rules(tally);
+    int tests = 8;
     if (sh("command -v x86_64-w64-mingw32-g++ >/dev/null && command -v x86_64-w64-mingw32-ar >/dev/null") != 0) {
         std::printf("skipping the MinGW programs: x86_64-w64-mingw32-g++ is not installed\n");
         return tally.finish(tests);

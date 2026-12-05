@@ -193,12 +193,13 @@ File: `okayscript/okay/dylib.okay`. Libraries loaded while the program runs: a D
 on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); Linux x64
 and ARM64 **objects only** (`--emit obj`, through the C or C++ program's dlopen, dlsym, dlclose). A Linux program
 OkayScript writes has no C library, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are
-not done yet (checked here with stand-ins and the simulator). Details: [Native Library
+partly done: the `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the
+simulator only. Details: [Native Library
 Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
-| `Open` | `function Open(string_view path) -> Library throws LibraryError` | loads the library | `NotFound`, `NotALibrary`, `InvalidName`, `Failed` |
+| `Open` | `function Open(string_view path) -> Library throws LibraryError` | loads the library | `NotFound`, `NotALibrary`, `InvalidName`, `Failed` (also for a folder, on every system) |
 | `Library.Symbol` | `function Symbol(this, string_view name) -> ptr<unsigned char> throws LibraryError` | the address of a function or variable | `NoSuchSymbol`, `InvalidName`, `Closed` |
 | `Library.Close` | `function Close(ref this) throws LibraryError` | lets the library go (not done by itself at the end of scope: pointers taken from it would point at unloaded code) | `Closed`, `Failed` |
 | `Library.IsOpen` | `function IsOpen(this) -> bool` | whether it is loaded | |

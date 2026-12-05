@@ -11,6 +11,9 @@
 //        Extra imports in the second image are listed as notes, not failures (link.exe drops the imports of code
 //        that /OPT:REF removed; OkayLink keeps a little more). So are extra delay imports (GNU ld leaves data directory 13
 //        empty even for a program that delay-loads through dlltool's delay-import library).
+//   okay-pedump --check image.exe
+//        checks the header and section layout rules the Windows loader enforces (check_layout); prints "BAD ..." per
+//        problem and "layout ok" or "layout BAD"; exit 0 when the layout is valid, 1 when not.
 
 #include "okayms/file_io.hpp"
 #include "okayms/link_rsrc.hpp"
@@ -234,6 +237,83 @@ Facts read_facts(const std::string& path) {
     return f;
 }
 
+// --check: the layout rules of "PE Format" that the Windows loader enforces before a program starts (it refuses an
+// image that breaks one with "%1 is not a valid Win32 application"; Wine is more lenient, so the Linux tests check them
+// here). From the document's "Optional Header Windows-Specific Fields" (ImageBase a multiple of 64 K, SectionAlignment
+// at least FileAlignment, FileAlignment a power of 2 from 512 to 64 K, SizeOfImage a multiple of SectionAlignment,
+// SizeOfHeaders a multiple of FileAlignment covering the headers) and "Section Table" ("the VAs for sections must be
+// assigned by the linker so that they are in ascending order and adjacent, and they must be a multiple of the
+// SectionAlignment value"; SizeOfRawData and PointerToRawData multiples of FileAlignment). A section's span is its
+// VirtualSize, or SizeOfRawData when VirtualSize is 0; a span of 0 is an empty section, which cannot be adjacent to
+// the next. Each problem is one line in `problems`.
+void check_layout(const std::vector<uint8_t>& bytes, std::vector<std::string>* problems) {
+    Image img;
+    img.bytes = bytes;
+    auto bad = [&](const std::string& text) { problems->push_back(text); };
+    auto hex = [](uint64_t v) {
+        char text[32];
+        std::snprintf(text, sizeof text, "0x%llx", static_cast<unsigned long long>(v));
+        return std::string(text);
+    };
+    if (bytes.size() < 0x40 || bytes[0] != 'M' || bytes[1] != 'Z') return bad("not an MZ file");
+    const uint32_t pe = img.u32(0x3C);
+    if (!img.in(pe, 24) || img.u32(pe) != 0x00004550u) return bad("no PE signature at e_lfanew " + hex(pe));
+    const uint16_t nsec = img.u16(pe + 6);
+    const uint16_t opt_size = img.u16(pe + 20);
+    const uint16_t chars = img.u16(pe + 22);
+    const size_t opt = pe + 24;
+    if ((chars & 0x0002) == 0) bad("Characteristics lacks IMAGE_FILE_EXECUTABLE_IMAGE");
+    if (img.u16(opt) != 0x20B) return bad("not PE32+");
+    if (opt_size < 112 || !img.in(opt, opt_size)) return bad("SizeOfOptionalHeader " + hex(opt_size) + " is too small or outside the file");
+    const uint64_t base = img.u64(opt + 24);
+    const uint32_t sa = img.u32(opt + 32);
+    const uint32_t fa = img.u32(opt + 36);
+    const uint32_t size_of_image = img.u32(opt + 56);
+    const uint32_t size_of_headers = img.u32(opt + 60);
+    const uint32_t entry = img.u32(opt + 16);
+    const uint32_t ndirs = img.u32(opt + 108);
+    if (base % 0x10000u != 0) bad("ImageBase " + hex(base) + " is not a multiple of 64 K");
+    if (fa < 512 || fa > 0x10000u || (fa & (fa - 1)) != 0) bad("FileAlignment " + hex(fa) + " is not a power of 2 from 512 to 64 K");
+    if (sa < fa || (sa & (sa - 1)) != 0) return bad("SectionAlignment " + hex(sa) + " is not a power of 2 at least FileAlignment");
+    if (size_of_image % sa != 0) bad("SizeOfImage " + hex(size_of_image) + " is not a multiple of SectionAlignment");
+    if (fa != 0 && size_of_headers % fa != 0) bad("SizeOfHeaders " + hex(size_of_headers) + " is not a multiple of FileAlignment");
+    const size_t table = opt + opt_size;
+    const uint64_t headers_end = table + 40u * static_cast<uint64_t>(nsec);
+    if (size_of_headers < headers_end) bad("SizeOfHeaders " + hex(size_of_headers) + " does not cover the section table (ends at " + hex(headers_end) + ")");
+    if (size_of_headers > bytes.size()) bad("SizeOfHeaders " + hex(size_of_headers) + " is beyond the end of the file");
+    if (ndirs > 16 || 112u + 8u * static_cast<uint64_t>(ndirs) > opt_size) bad("NumberOfRvaAndSizes " + hex(ndirs) + " does not fit the optional header");
+    if (nsec == 0) bad("no sections");
+    uint64_t next = (static_cast<uint64_t>(size_of_headers) + sa - 1) / sa * sa;
+    for (uint16_t i = 0; i < nsec; ++i) {
+        const size_t at = table + i * 40u;
+        if (!img.in(at, 40)) return bad("section table is outside the file");
+        std::string name(reinterpret_cast<const char*>(bytes.data() + at), 8);
+        name = "section " + std::to_string(i + 1) + " " + name.substr(0, name.find('\0'));
+        const uint32_t vsize = img.u32(at + 8);
+        const uint32_t va = img.u32(at + 12);
+        const uint32_t raw_size = img.u32(at + 16);
+        const uint32_t raw_at = img.u32(at + 20);
+        const uint32_t span = vsize != 0 ? vsize : raw_size;
+        if (va % sa != 0) bad(name + ": VirtualAddress " + hex(va) + " is not a multiple of SectionAlignment");
+        if (va != next) bad(name + ": VirtualAddress " + hex(va) + " is not adjacent to the section before (expected " + hex(next) + ")");
+        if (span == 0) bad(name + ": empty (VirtualSize and SizeOfRawData are 0)");
+        if (raw_size % fa != 0) bad(name + ": SizeOfRawData " + hex(raw_size) + " is not a multiple of FileAlignment");
+        if (raw_size != 0 && raw_at % fa != 0) bad(name + ": PointerToRawData " + hex(raw_at) + " is not a multiple of FileAlignment");
+        if (raw_size != 0 && static_cast<uint64_t>(raw_at) + raw_size > bytes.size())
+            bad(name + ": raw data " + hex(raw_at) + "+" + hex(raw_size) + " is beyond the end of the file (" + hex(bytes.size()) + ")");
+        if (raw_size != 0 && raw_at < size_of_headers) bad(name + ": raw data starts inside the headers");
+        next = static_cast<uint64_t>(va) + (static_cast<uint64_t>(span) + sa - 1) / sa * sa;
+    }
+    if (nsec != 0 && size_of_image != next) bad("SizeOfImage " + hex(size_of_image) + " is not where the last section ends (" + hex(next) + ")");
+    if (entry != 0 && entry >= size_of_image) bad("AddressOfEntryPoint " + hex(entry) + " is outside the image");
+    for (uint32_t d = 0; d < ndirs && d < 16; ++d) {
+        const uint32_t rva = img.u32(opt + 112 + d * 8);
+        const uint32_t size = img.u32(opt + 112 + d * 8 + 4);
+        if (d == 4 || size == 0) continue;  // directory 4 (certificates) holds a file offset, not an RVA
+        if (static_cast<uint64_t>(rva) + size > size_of_image) bad("data directory " + std::to_string(d) + " " + hex(rva) + "+" + hex(size) + " is outside the image");
+    }
+}
+
 void print(const Facts& f) {
     std::printf("kind %s\nmachine %04x\nsubsystem %u\nentry %s\n", f.kind.c_str(), f.machine, f.subsystem, f.entry ? "yes" : "no");
     for (const std::string& s : f.sections) std::printf("section %s\n", s.c_str());
@@ -257,6 +337,19 @@ int main(int argc, char** argv) {
         }
         print(f);
         return 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "--check") {
+        std::string error;
+        const std::vector<uint8_t> bytes = okayms::read_file(argv[2], &error);
+        if (!error.empty()) {
+            std::fprintf(stderr, "okay-pedump: %s\n", error.c_str());
+            return 2;
+        }
+        std::vector<std::string> problems;
+        check_layout(bytes, &problems);
+        for (const std::string& p : problems) std::printf("BAD %s\n", p.c_str());
+        std::printf("%s\n", problems.empty() ? "layout ok" : "layout BAD");
+        return problems.empty() ? 0 : 1;
     }
     if (argc == 4 && std::string(argv[1]) == "--compare") {
         const Facts a = read_facts(argv[2]);
@@ -300,6 +393,6 @@ int main(int argc, char** argv) {
         std::printf("%s\n", differ ? "facts differ" : "facts agree");
         return differ;
     }
-    std::fprintf(stderr, "usage: okay-pedump image | okay-pedump --compare reference image\n");
+    std::fprintf(stderr, "usage: okay-pedump image | okay-pedump --compare reference image | okay-pedump --check image\n");
     return 2;
 }

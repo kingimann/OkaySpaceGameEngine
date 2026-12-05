@@ -402,7 +402,10 @@ void TestZip(const fs::path& tmp) {
         // Hashed with okay::StringId::HashOf (FNV-1a 64); the old local copy started from a wrong offset basis (a digit
         // missing), so these two numbers changed when it was replaced, not the zip bytes they stand for.
         CHECK(hStored == 0x02378791501b6127ull);
-        CHECK(hPacked == 0x9b93b23fc43146a8ull);
+        // The Deflate Huffman step was made exact (two queues, ties by symbol, ImageWrite.cpp) so the OkayScript port gives
+        // the same bytes; on equal weights that picks other code lengths than the library heap did, so the packed bytes
+        // changed once (same on Linux and Windows; the zip still reads back below).
+        CHECK(hPacked == 0x7b4c08f0bd2d6adeull);
 
         // The same files handed over in memory, in the same (sorted) order, give the same bytes.
         std::vector<bp::ZipInput> in;

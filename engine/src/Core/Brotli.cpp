@@ -4,6 +4,12 @@
 
 #include <cstring>
 
+// The calling convention of OkayScript's C functions: the platform's own. Only the compiler's interop tests set it, to run
+// windows-x64 code on Linux (okayscript/native/tests/interop/c_abi.hpp).
+#ifndef OKAY_OKAYSCRIPT_CALL
+#define OKAY_OKAYSCRIPT_CALL
+#endif
+
 namespace okay::brotli {
 
 namespace detail {
@@ -430,6 +436,14 @@ int CopyExtra(int code) { return kLen.copyExtra[code]; }
 std::uint32_t BlockCountBase(int code) { return kLen.blkBase[code]; }
 int BlockCountExtra(int code) { return kLen.blkExtra[code]; }
 
+int DictionaryWord(int length, std::uint64_t wordId, std::uint8_t* dst) {
+    if (length < 4 || length > 24) return -1;
+    const int wb = kWordBits[length];
+    const std::uint64_t index = wordId & ((std::uint64_t(1) << wb) - 1), transform = wordId >> wb;
+    if (transform > 120) return -2;
+    return TransformWord(kBrotliDictionary + kWords.at[length] + index * std::uint64_t(length), length, int(transform), dst);
+}
+
 int TransformWord(const std::uint8_t* word, int length, int id, std::uint8_t* dst) {
     const BrotliTransformRow& r = kBrotliTransforms[id];
     int n = 0;
@@ -448,8 +462,8 @@ int TransformWord(const std::uint8_t* word, int length, int id, std::uint8_t* ds
 } // namespace detail
 
 // ---- the stream (sections 9 and 10) ----------------------------------------------------------------------------------------
-bool Decode(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& out, const Options& op, std::size_t& consumed,
-            std::string& why) {
+bool DecodeCpp(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& out, const Options& op, std::size_t& consumed,
+               std::string& why) {
     using namespace detail;
     out.clear();
     consumed = 0;
@@ -615,13 +629,10 @@ bool Decode(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& ou
             const std::size_t reach = size < window ? size : window;
             if (dist > reach) {
                 // section 8: a static dictionary word
-                if (copy < 4 || copy > 24) return fail("brotli: dictionary word length out of range");
-                const std::uint64_t wordId = dist - reach - 1;
-                const int wb = kWordBits[copy];
-                const std::uint64_t index = wordId & ((std::uint64_t(1) << wb) - 1), transform = wordId >> wb;
-                if (transform > 120) return fail("brotli: dictionary transform out of range");
                 std::uint8_t word[64];
-                const int len = TransformWord(kBrotliDictionary + kWords.at[copy] + index * copy, int(copy), int(transform), word);
+                const int len = DictionaryWord(copy > 24 ? 0 : int(copy), dist - reach - 1, word);
+                if (len == -1) return fail("brotli: dictionary word length out of range");
+                if (len == -2) return fail("brotli: dictionary transform out of range");
                 if (std::size_t(len) > end - size) return fail("brotli: dictionary word runs past the meta-block");
                 std::memcpy(o + size, word, std::size_t(len));
                 size += std::size_t(len);
@@ -644,6 +655,55 @@ bool Decode(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& ou
     if (consumed != n && !op.allowTrailing) return fail("brotli: bytes after the end of the stream");
     out.resize(size);
     return true;
+}
+
+// ---- the entry point the engine calls: the OkayScript version in an engine built with it (OKAY_OKAYSCRIPT_BROTLI,
+// okayscript/engine/core/brotli.okay), otherwise DecodeCpp. Both give the same result, message, bytes and input count for
+// every input (okayscript/native/tests/interop/brotli_compare.cpp, tests/test_okayscript_systems.cpp). The OkayScript
+// version takes the static dictionary and its transforms from here (DictionaryWord through a C function): that RFC data
+// stays in one place, BrotliDictionary.inc.
+#if defined(OKAY_OKAYSCRIPT_BROTLI)
+extern "C" OKAY_OKAYSCRIPT_CALL int okay_brotli_decode(const std::uint8_t* in, std::uint64_t n, std::uint64_t maxOutput, std::uint32_t flags,
+                                                       void* outCtx, void* poolCtx,
+                                                       std::uint8_t* (OKAY_OKAYSCRIPT_CALL* grow)(void* ctx, std::uint64_t want),
+                                                       int (OKAY_OKAYSCRIPT_CALL* word)(std::uint64_t length, std::uint64_t wordId, std::uint8_t* dst),
+                                                       std::uint64_t* outLen, std::uint64_t* consumed);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_brotli_message(int code, std::uint8_t* buf, std::uint64_t cap);
+namespace {
+// The output and the prefix-code pool: make the vector `want` bytes long, keep its bytes, give its address.
+OKAY_OKAYSCRIPT_CALL std::uint8_t* GrowBytes(void* ctx, std::uint64_t want) {
+    auto& v = *static_cast<std::vector<std::uint8_t>*>(ctx);
+    v.reserve(std::size_t(want));   // exact: resize alone may over-allocate past the output cap
+    v.resize(std::size_t(want));
+    return v.data();
+}
+OKAY_OKAYSCRIPT_CALL int Word(std::uint64_t length, std::uint64_t wordId, std::uint8_t* dst) {
+    return detail::DictionaryWord(length > 24 ? 0 : int(length), wordId, dst);
+}
+} // namespace
+#endif
+
+bool Decode(const std::uint8_t* in, std::size_t n, std::vector<std::uint8_t>& out, const Options& op, std::size_t& consumed,
+            std::string& why) {
+#if defined(OKAY_OKAYSCRIPT_BROTLI)
+    out.clear();
+    consumed = 0;
+    std::vector<std::uint8_t> pool;
+    std::uint64_t len = 0, used = 0;
+    const int code = okay_brotli_decode(in, n, op.maxOutput, op.allowTrailing ? 1u : 0u, &out, &pool, &GrowBytes, &Word, &len, &used);
+    consumed = std::size_t(used);   // (as DecodeCpp: also set when only trailing bytes are refused)
+    if (code != 0) {
+        char buf[96];
+        const std::uint64_t m = okay_brotli_message(code, reinterpret_cast<std::uint8_t*>(buf), sizeof buf);
+        why.assign(buf, std::size_t(m < sizeof buf ? m : sizeof buf));
+        out.clear();
+        return false;
+    }
+    out.resize(std::size_t(len));
+    return true;
+#else
+    return DecodeCpp(in, n, out, op, consumed, why);
+#endif
 }
 
 } // namespace okay::brotli

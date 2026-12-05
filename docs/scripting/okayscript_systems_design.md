@@ -4712,6 +4712,57 @@ language, for section 61: vector `Load`/`Store` through a `ptr` in `unsafe` code
 branch-free selects for scalar code like Paeth. **Written from**: the PNG specification (ISO/IEC 15948, section 9)
 and our own C++. Our own code. Possible IP conflicts: none found.
 
+### 59.10 Brotli: the engine's RFC 7932 decoder in OkayScript (2026-12-05)
+
+`okayscript/engine/core/brotli.okay` is a full port of `okay::brotli::Decode` (`engine/src/Core/Brotli.cpp`, used for
+WOFF2 web fonts): every meta-block kind, block switching, context maps with runs and move-to-front, the four context
+modes, NPOSTFIX / NDIRECT, the last-distance ring, static dictionary words, both options and all 36 error messages. The
+engine calls it under `OKAY_OKAYSCRIPT_BROTLI` on the `okay_brotli` library; the C++ stays as `DecodeCpp`. Decisions:
+
+- **The RFC data stays in the C++.** The static dictionary (Appendix A, 122,784 bytes) and the 121 transforms
+  (Appendix B) are not in the OkayScript file. The C++ dictionary step became one function,
+  `detail::DictionaryWord(length, wordId, dst)` (the length check, NDBITS, the transform check, the transformed word),
+  which `DecodeCpp` now calls too; the OkayScript code gets it as a C callback `word` and maps its -1 / -2 to the same
+  two messages. Every other table (insert, copy and block-count lengths, the context lookups) is worked out while
+  compiling from the RFC's rules, as the C++ does.
+- **Memory from the caller, twice.** The output grows through `grow(ctx, want)` as Inflate's does (59.7); the prefix
+  codes of a meta-block live in a second caller buffer (`std::vector` in `Decode`) through the same callback, as
+  32-bit words: a code is the offset of its 8-bit direct table, with its per-length first code, count and slot in the
+  33 words before it and its sorted symbols after it (offsets, not pointers, so growing the buffer is safe). Not
+  `std.mem`, for the engine's threads.
+- **Speed.** The literal loop keeps the bit reader in locals and loads 8 input bytes at once (the C++ loads one at a
+  time); a literal's context is `ctxLast[mode][p1] | ctxBefore[mode][p2]` for all four modes (no branch on the mode);
+  each insert-and-copy symbol's two bases and extra-bit counts are one word from a table made while compiling. With
+  `--release`: 0.84-1.00x the C++ time (three 16 MiB stream shapes, best of 5, three runs, a machine with load about 5
+  on 4 cores); the engine test 0.91x.
+- **The panic hook got its own library.** `--panic-hook` objects call `okayscript_panic` (note 58), which was in
+  `okay_engine`; the launcher, the browser program and `test_brotli` link `okay_brotli` without the engine, so
+  `engine/src/Core/OkayScriptHost.cpp` is now the small library `okay_okayscript_host` that `okay_engine` and
+  `okay_brotli` both link (one copy; `okay::Log` is header-only).
+- **A compiler bug worked around, for the compiler's owner:** the compile-time evaluator (note 57) reads a shift
+  count of type `int` (a literal such as `s >> 6`) with 32 stray bits on top, so `OS2020 shift past the width of
+  unsigned long (count 0x55bb00000006)`; whether it shows depends on what was in that slot (it failed on the
+  windows-x64 target every time and on linux-x64 for some statements). Smallest case: a function run while compiling
+  with `unsigned long[11] a = [...]`, `unsigned long s = 300` and `t[0] = a[s >> 6]`. Compiled code is not affected.
+  Brotli's compile-time tables use no shift (division, multiplication, a `Pow2` loop). Other compile-time tables that
+  shift by an `int` may be exposed to it.
+
+Checked: `okayscript/native/tests/interop/brotli_compare.cpp` (through the engine's own dispatch, `OKAY_OKAYSCRIPT_BROTLI`
+defined): 2,000 random streams from `tests/brotli_writer.hpp`'s new `RandomStream` (which plans each meta-block in the
+order a decoder reads it and works out the output, so the C++ is also checked to decode each to what was written), the
+RFC's trivial-compressor streams, 12,000 damaged copies and 20,000 random byte strings, with six option sets: 0
+differences in success, message, bytes and input count, on linux-x64 (debug and `--release`), linux-x64-shared and the
+windows-x64 stand-ins (debug and `--release`); the ARM64 objects build. Every error message the C++ can reach is hit
+(the ones never hit, such as "bad block switch", cannot follow from a complete prefix code in either version). The
+failing-first run (a stub port) showed all 34,000 different. `tests/test_okayscript_systems.cpp`: 1,800 more, the same;
+`test_brotli` (1,817 checks) and `test_browser_webfont` (76) pass through the OkayScript decoder in the CMake build.
+Unverified: a real Windows run, an ARM64 run, quiet-machine timings, the whole engine's CMake build (only `okay_brotli`,
+`okay_browser` and their two tests were built through CMake; the engine test was built by hand).
+
+**Written from**: RFC 7932 and our own C++ (`Brotli.cpp`, itself written from the RFC). Our own code. Possible IP
+conflicts: none found in the new code; the RFC's dictionary and transform list stay where they were recorded
+(`docs/status/THIRD_PARTY.md`, `engine/src/Core/BrotliDictionary-LICENSE.txt`) and are not copied.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

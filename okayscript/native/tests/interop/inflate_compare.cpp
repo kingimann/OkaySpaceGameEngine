@@ -80,15 +80,6 @@ Result Run(bool cpp, int kind, const std::vector<uint8_t>& in, const okay::infla
 Result RunCpp(int kind, const std::vector<uint8_t>& in, const okay::inflate::Options& o) { return Run(true, kind, in, o); }
 Result RunOkay(int kind, const std::vector<uint8_t>& in, const okay::inflate::Options& o) { return Run(false, kind, in, o); }
 
-int g_shown = 0;
-bool Same(const Result& a, const Result& b, const char* what, int i) {
-    if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.consumed == b.consumed) return true;
-    if (g_shown++ < 10)
-        std::printf("  %s #%d: C++ %s \"%s\" %zu bytes used %zu; OkayScript %s \"%s\" %zu bytes used %zu\n", what, i,
-                    a.ok ? "ok" : "fail", a.why.c_str(), a.out.size(), a.consumed, b.ok ? "ok" : "fail", b.why.c_str(),
-                    b.out.size(), b.consumed);
-    return false;
-}
 
 }  // namespace
 
@@ -115,7 +106,7 @@ int main() {
             Result a = RunCpp(kind, *streams[kind], o), b = RunOkay(kind, *streams[kind], o);
             ++compared;
             if (a.ok) ++okCount;
-            if (!Same(a, b, "whole", i)) ++bad;
+            if (!SameDecode(a, b, "whole", i)) ++bad;
             // damaged copies: bits flipped, cut short, a byte added at the end
             for (int d = 0; d < 4; ++d) {
                 std::vector<uint8_t> s = *streams[kind];
@@ -129,7 +120,7 @@ int main() {
                 }
                 Result c = RunCpp(kind, s, o), e = RunOkay(kind, s, o);
                 ++damagedCompared;
-                if (!Same(c, e, "damaged", i)) ++damagedBad;
+                if (!SameDecode(c, e, "damaged", i)) ++damagedBad;
             }
         }
     }
@@ -143,7 +134,7 @@ int main() {
         okay::inflate::Options o = MakeOptions(int(rnd.Below(6)), 1000);
         Result a = RunCpp(i % 3, s, o), b = RunOkay(i % 3, s, o);
         ++randomCompared;
-        if (!Same(a, b, "random", i)) ++randomBad;
+        if (!SameDecode(a, b, "random", i)) ++randomBad;
     }
     std::printf("most whole streams decode: %s\n", okCount > compared / 2 ? "yes" : "no");
     ReportCount("inflate", compared, bad);

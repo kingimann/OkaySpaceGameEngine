@@ -1,4 +1,6 @@
 #include "test_framework.hpp"
+#include "brotli_writer.hpp"
+#include "okay/Core/Brotli.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Inflate.hpp"
 #include "okay/Core/Random.hpp"
@@ -161,6 +163,76 @@ void TimeDeflate() {
                 best[0] * 1e9 / big.size(), best[1] * 1e9 / big.size(), best[0] / best[1]);
     CHECK(sizes[0] == sizes[1]);
 }
+// Brotli: okay::brotli::Decode (OkayScript when built with it) against DecodeCpp on 600 random streams that use every
+// part of the format (tests/brotli_writer.hpp RandomStream), each also damaged twice (bits flipped, cut short, a byte
+// added), with and without an output cap and trailing bytes allowed: the same success, message, bytes and input count;
+// every whole stream decodes to what the writer worked out.
+int WordForWriter(int length, std::uint64_t wordId, std::uint8_t* dst) {
+    return okay::brotli::detail::DictionaryWord(length, wordId, dst);
+}
+const brw::DecoderTables kBrotliTables{&okay::brotli::detail::WordBits, &WordForWriter, &okay::brotli::detail::ContextLut};
+Decoded DecodeBrotli(bool engine, const std::vector<std::uint8_t>& in, const okay::brotli::Options& o) {
+    Decoded d{false, {}, {}, 0};
+    d.ok = engine ? okay::brotli::Decode(in.data(), in.size(), d.out, o, d.used, d.why)
+                  : okay::brotli::DecodeCpp(in.data(), in.size(), d.out, o, d.used, d.why);
+    if (d.ok) d.why.clear();
+    return d;
+}
+void CompareBrotli() {
+    brw::StreamRandom rnd{Next() | 1};
+    int same = 0, cases = 0, decoded = 0, right = 0;
+    for (int c = 0; c < 600; ++c) {
+        brw::StreamShape shape;
+        shape.bytes = c % 40 == 0 ? 100000 + Next() % 300000 : 1 + Next() % 4000;
+        shape.metaBlocks = 1 + static_cast<int>(Next() % 4);
+        shape.literalPercent = static_cast<int>(Next() % 101);
+        shape.blockSwitches = c % 4 != 0;
+        std::vector<std::uint8_t> want;
+        std::vector<std::uint8_t> s = brw::RandomStream(rnd, shape, kBrotliTables, &want);
+        okay::brotli::Options o;
+        if (c % 4 == 1) o.maxOutput = want.size() / 2;
+        if (c % 4 == 2) o.allowTrailing = true;
+        for (int damaged = 0; damaged < 3; ++damaged) {
+            if (damaged && !s.empty()) {
+                const auto how = Next() % 3;
+                if (how == 0) s[Next() % s.size()] ^= static_cast<std::uint8_t>(1u << (Next() % 8));
+                else if (how == 1) s.resize(Next() % s.size());
+                else s.push_back(static_cast<std::uint8_t>(Next()));
+            }
+            const Decoded a = DecodeBrotli(true, s, o), b = DecodeBrotli(false, s, o);
+            ++cases;
+            if (a.ok) ++decoded;
+            if (a.ok == b.ok && a.why == b.why && a.out == b.out && a.used == b.used) ++same;
+            if (!damaged && c % 4 != 1 && b.ok && b.out == want) ++right;
+        }
+    }
+    std::printf("  %d of %d streams decode the same (%d decoded, the rest refused with the same message); %d of 450 whole "
+                "streams give what was written\n", same, cases, decoded, right);
+    CHECK(same == cases);
+    CHECK(right == 450);
+}
+void TimeBrotli() {
+    brw::StreamRandom rnd{0xB0B0u};
+    brw::StreamShape shape;
+    shape.bytes = 16u << 20;
+    shape.metaBlocks = 16;
+    shape.literalPercent = 60;
+    shape.onlyCompressed = true;
+    std::vector<std::uint8_t> want;
+    const std::vector<std::uint8_t> s = brw::RandomStream(rnd, shape, kBrotliTables, &want);
+    double best[2] = {1e9, 1e9};
+    bool ok[2] = {false, false};
+    for (int round = 0; round < 5; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            const Decoded d = DecodeBrotli(k == 0, s, okay::brotli::Options{});
+            best[k] = std::min(best[k], Seconds(t));
+            ok[k] = d.ok && d.out == want;
+        }
+    std::printf("  brotli %zu -> %zu bytes: engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", s.size(),
+                want.size(), best[0] * 1e9 / want.size(), best[1] * 1e9 / want.size(), best[0] / best[1]);
+    CHECK(ok[0] && ok[1]);
+}
 }  // namespace
 
 int main() {
@@ -203,5 +275,14 @@ int main() {
     CompareDeflate();
     RUN_SUITE("Deflate: time over 8 MiB");
     TimeDeflate();
+#if defined(OKAY_OKAYSCRIPT_BROTLI)
+    std::printf("BROTLI: OkayScript (okayscript/engine/core/brotli.okay)\n");
+#else
+    std::printf("BROTLI: C++ fallback\n");
+#endif
+    RUN_SUITE("Brotli: OkayScript against C++");
+    CompareBrotli();
+    RUN_SUITE("Brotli: time over 16 MiB");
+    TimeBrotli();
     TEST_MAIN_RESULT();
 }

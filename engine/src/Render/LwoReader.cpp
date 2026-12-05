@@ -327,6 +327,21 @@ struct Reader {
         return true;
     }
 
+    // A PNTS chunk (LWOB and LWO2 alike): the layer's points, 12 bytes each, replacing what it had.
+    bool Pnts(Cur& c, Layer& L) {
+        const std::size_t n = c.Left() / 12;
+        totalPts += n;
+        if (totalPts > kMaxPoints) return Fail("too many points");
+        L.pts.clear(); L.pts.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            Vec3 v{c.F32(), c.F32(), c.F32()};
+            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z) || std::fabs(v.x) > rc::kMaxCoord || std::fabs(v.y) > rc::kMaxCoord || std::fabs(v.z) > rc::kMaxCoord) return Fail("a point is not finite or out of range");
+            v.z = -v.z;   // left-handed (+Z forward) to right-handed, see Build()
+            L.pts.push_back(v);
+        }
+        return true;
+    }
+
     bool Lwo2Pols(Cur c, Layer& L) {
         const std::string type = c.Left() >= 4 ? Id4(c.p) : std::string();
         c.Skip(4);
@@ -448,17 +463,7 @@ struct Reader {
                 layers.push_back(std::move(l));
             }
             else if (id == "PNTS") {
-                Layer* L = CurLayer();
-                const std::size_t n = c.Left() / 12;
-                totalPts += n;
-                if (totalPts > kMaxPoints) return Fail("too many points");
-                L->pts.clear(); L->pts.reserve(n);
-                for (std::size_t i = 0; i < n; ++i) {
-                    Vec3 v{c.F32(), c.F32(), c.F32()};
-                    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z) || std::fabs(v.x) > rc::kMaxCoord || std::fabs(v.y) > rc::kMaxCoord || std::fabs(v.z) > rc::kMaxCoord) return Fail("a point is not finite or out of range");
-                    v.z = -v.z;   // left-handed (+Z forward) to right-handed, see Build()
-                    L->pts.push_back(v);
-                }
+                if (!Pnts(c, *CurLayer())) return false;
             }
             else if (id == "POLS") { if (!Lwo2Pols(c, *CurLayer())) return false; }
             else if (id == "PTAG") {
@@ -576,15 +581,7 @@ struct Reader {
             Cur c{p, p + use};
             p += std::min<std::size_t>(avail, (std::size_t)len + (len & 1u));
             if (id == "PNTS") {
-                const std::size_t n = c.Left() / 12;
-                totalPts += n; if (totalPts > kMaxPoints) return Fail("too many points");
-                L->pts.clear(); L->pts.reserve(n);
-                for (std::size_t i = 0; i < n; ++i) {
-                    Vec3 v{c.F32(), c.F32(), c.F32()};
-                    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z) || std::fabs(v.x) > rc::kMaxCoord || std::fabs(v.y) > rc::kMaxCoord || std::fabs(v.z) > rc::kMaxCoord) return Fail("a point is not finite or out of range");
-                    v.z = -v.z;   // left-handed (+Z forward) to right-handed, see Build()
-                    L->pts.push_back(v);
-                }
+                if (!Pnts(c, *L)) return false;
             } else if (id == "SRFS") { while (c.Left() > 0 && !c.bad) { std::string s = c.S0(); if (c.bad) break; lwobSurfNames.push_back(std::move(s)); if (lwobSurfNames.size() > kMaxSurfaces) return Fail("too many surfaces"); } }
             else if (id == "POLS") {
                 while (c.Left() >= 2) {

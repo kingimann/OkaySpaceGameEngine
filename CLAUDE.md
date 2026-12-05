@@ -263,6 +263,10 @@ then this file gets updated. Keep this file short and true.
     ("Existing:"). `python3 scripts/dup_lint.py check` runs in CI and must pass: a pasted block or a new copy of a known
     helper fails. A real need for a copy is marked `dup-allow: <reason>` on the line and explained in the PR. When a dedup
     lands, shrink the baseline with `--update-baseline` in the same PR; the baseline may only go down.
+    (Owner, 2026-12-05: "Can you make a rule so no duplicates happen again".) The whole-tree count of copy-paste pairs
+    (`clones` in `scripts/dup_baseline.json`) may only go down: `dup_lint.py scan --ratchet` fails every PR that raises
+    it. Renamed copies count as copies: a renamed copy of 300+ tokens fails like a pasted one. Every agent brief names
+    the shared code to reuse and says dup_lint must pass.
 
 19d. **Improve and add on; never make a second copy.** (Owner rule, 2026-11-22: "you're improving and adding on, not
     making a second copy. Make that a rule.") When something already exists (a system, a component, a backend, a

@@ -6,7 +6,8 @@
 # Plain rules: docs/process/collaboration.md, docs/process/no_duplicates.md.
 # Scripts: scripts/branch_lint.py, bug_patterns.py, collision_check.py, dup_lint.py.
 #   fatal:      forbidden thread includes in Windows code (rule 21a), secrets, a push into another lane's open claim,
-#               pasted code or a new copy of a shared helper (dup_lint.py, every language)
+#               pasted code or a new copy of a shared helper (dup_lint.py, every language), and the whole-tree
+#               copy-paste count may not grow (dup_lint.py scan --ratchet)
 #   warnings:   no docs changed, feature map pages not valid (scripts/gen_feature_map.py --validate), generated docs
 #               changed in a branch (they are rebuilt on main by regen-docs.yml),
 #               MinGW syntax check, bug-class patterns
@@ -66,6 +67,11 @@ jobs:
       - name: "Duplicate code: pasted blocks and new copies of shared helpers, every language (fatal)"
         if: always()
         run: python3 scripts/dup_lint.py check --base "$BASE" --head HEAD
+
+      - name: "Duplicate code: the whole-tree copy-paste count may only go down (fatal; scripts/dup_baseline.json clones)"
+        # about 1 minute on a 2-core runner; CLAUDE.md rule 19c, docs/process/no_duplicates.md
+        if: always()
+        run: python3 scripts/dup_lint.py scan --head HEAD --ratchet --top 0
 
       - name: "OkayAntiCheat has no launcher or editor code in it (fatal; docs/online/okay_anticheat.md)"
         if: always()

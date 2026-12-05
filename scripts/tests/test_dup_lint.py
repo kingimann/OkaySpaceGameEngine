@@ -179,6 +179,106 @@ class DupLintTest(unittest.TestCase):
         self.assertIn("near copy, renamed", out)
         self.assertIn("::warning", out)
 
+    def test_long_renamed_copy_fails(self):
+        # two functions' worth (about 460 tokens) with every name changed: over LOOSE_FAIL, so it is a copy
+        long_block = BLOCK[:BLOCK.rindex("}")] + """\
+    int hits = 0;
+    for (int i = 0; i < count; ++i) {
+        const Vec3 p = points[i];
+        if (p.x < lo.x || p.y < lo.y || p.z < lo.z) continue;
+        if (p.x > hi.x || p.y > hi.y || p.z > hi.z) continue;
+        float w = Clamp(Dot(p - from, want) / (dist + 1.0f), 0.0f, 1.0f);
+        sum = sum + p * w;
+        weight += w;
+        ++hits;
+    }
+    if (hits == 0 || weight <= 0.0f) return speed;
+    Vec3 mid = sum / weight;
+    float lateral = Length(mid - (from + want * Dot(mid - from, want)));
+    return speed + lateral * 0.125f + float(hits) * 0.01f;
+}
+"""
+        renamed = long_block
+        for a, b in (("delta", "offs"), ("dist", "len"), ("want", "goal"), ("cosAngle", "ca"), ("angle", "ang"),
+                     ("step", "lim"), ("outDir", "dir"), ("speed", "spd"), ("Steer", "Turn"),
+                     ("hits", "n"), ("weight", "wsum"), ("points", "pts"), ("lateral", "side"), ("mid", "c")):
+            renamed = renamed.replace(a, b)
+        code, out = self.run_case({"engine/src/Steer.cpp": long_block}, {"engine/src/Turn.cpp": renamed})
+        self.assertEqual(code, 1, out)
+        self.assertIn("near copy, renamed", out)
+        self.assertIn("::error file=engine/src/Turn.cpp", out)
+
+    # ---- the whole-tree clone count (scan --ratchet)
+    def _scan(self, d, *extra, env=None):
+        p = subprocess.run([sys.executable, TOOL, "scan", "--root", d, "--head", "HEAD", "--jobs", "1", "--top", "0", *extra],
+                           capture_output=True, text=True, env=env)
+        return p.returncode, p.stdout + p.stderr
+
+    def _clone_repo(self, stored):
+        files = {"engine/src/Steer.cpp": BLOCK, "engine/src/SteerCopy.cpp": "int b;\n" + BLOCK}
+        r = Repo(files)
+        if stored is not None:
+            r.write("scripts/dup_baseline.json", json.dumps({"rules": {}, "clones": {"min_tokens": 80, "exact_pairs": stored,
+                                                                                         "per_language": {"C/C++": stored}}}))
+            r.commit("baseline")
+        return r
+
+    def test_ratchet_fails_when_the_tree_has_more_pairs_than_stored(self):
+        r = self._clone_repo(0)
+        try:
+            code, out = self._scan(r.d, "--ratchet")
+            self.assertEqual(code, 1, out)
+            self.assertIn("more copy-paste than the baseline", out)
+        finally:
+            r.close()
+
+    def test_ratchet_passes_at_the_stored_count_and_says_when_it_can_shrink(self):
+        for stored, shrink in ((1, False), (2, True)):
+            r = self._clone_repo(stored)
+            try:
+                code, out = self._scan(r.d, "--ratchet")
+                self.assertEqual(code, 0, out)
+                self.assertIn("ratchet: 1 exact pairs", out)
+                self.assertEqual("baseline can shrink" in out, shrink, out)
+            finally:
+                r.close()
+
+    def test_update_baseline_stores_the_clone_count(self):
+        r = self._clone_repo(None)
+        try:
+            code, out = self._scan(r.d, "--update-baseline")
+            self.assertEqual(code, 0, out)
+            data = json.load(open(os.path.join(r.d, "scripts/dup_baseline.json")))
+            self.assertEqual(data["clones"]["exact_pairs"], 1)
+            self.assertEqual(data["clones"]["per_language"], {"C/C++": 1})
+        finally:
+            r.close()
+
+    def test_pair_count_does_not_depend_on_the_hash_seed(self):
+        r = self._clone_repo(None)
+        try:
+            outs = set()
+            for seed in ("1", "2", "3"):
+                env = dict(os.environ, PYTHONHASHSEED=seed)
+                outs.add([l for l in self._scan(r.d, env=env)[1].split("\n") if l.startswith("Exact copy-paste pairs")][0])
+            self.assertEqual(len(outs), 1, outs)
+        finally:
+            r.close()
+
+    def test_branch_may_not_raise_the_stored_clone_count(self):
+        r = self._clone_repo(1)
+        try:
+            git(r.d, "branch", "-f", "main", "HEAD")
+            r.write("scripts/dup_baseline.json", json.dumps({"rules": {}, "clones": {"min_tokens": 80, "exact_pairs": 2,
+                                                                                         "per_language": {"C/C++": 2}}}))
+            r.commit("raise")
+            code, out = r.check()
+            self.assertEqual(code, 1, out)
+            self.assertIn("baseline grew", out)
+            self.assertIn("whole-tree clone count", out)
+        finally:
+            r.close()
+
     def test_small_change_inside_an_old_duplicate_is_not_blamed(self):
         base = {"engine/src/Steer.cpp": BLOCK, "engine/src/Steer2.cpp": BLOCK}
         code, out = self.run_case(base, {"engine/src/Steer2.cpp": BLOCK.replace("0.25f", "0.3f")})

@@ -23,6 +23,7 @@
 #   1. conflict markers in the files the branch changes
 #   2. the branch does not merge cleanly with the base (merge main in first)
 #   3. branch_lint all: Windows thread includes (rule 21a), secrets, built programs or big binaries, duplicate code
+#   3b. the whole-tree copy-paste count grew past scripts/dup_baseline.json (dup_lint.py scan --ratchet)
 #   3a. a privileged secret in a folder that ships (scripts/check_shipped_secrets.py --source)
 #   4a. STATUS.md has no "Last updated" line, is over 200 lines or links to a missing file (scripts/check_status_page.py)
 #   4b. the OkayScript migration tracker is invalid (scripts/okayscript_migration.py check)
@@ -116,6 +117,12 @@ behind=$(git rev-list --count "$head..$base")
 if python3 scripts/branch_lint.py all --base "$base" --head "$head" >/tmp/precheck_lint.$$ 2>&1; then ok "branch_lint all"
 else fail "branch_lint all:"; grep -E '::error|ERROR|FAIL' /tmp/precheck_lint.$$ | head -15 | sed 's/^/        /'; fi
 rm -f /tmp/precheck_lint.$$
+
+# 3b. the whole-tree copy-paste count may only go down (dup_lint.py scan --ratchet against scripts/dup_baseline.json)
+if python3 scripts/dup_lint.py scan --head "$head" --ratchet --top 0 >/tmp/precheck_dup.$$ 2>&1; then
+  ok "$(grep -m1 '^ratchet:' /tmp/precheck_dup.$$)"
+else fail "dup_lint ratchet:"; grep -E '::error|ratchet' /tmp/precheck_dup.$$ | head -5 | sed 's/^/        /'; fi
+rm -f /tmp/precheck_dup.$$
 
 # 3a. no privileged secret (service-role key, management token, gateway key, private key) in the folders that ship
 #     (scripts/check_shipped_secrets.py; the Windows build runs it on the built folder too)

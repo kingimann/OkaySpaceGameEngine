@@ -1,14 +1,12 @@
 {
- "about": "Known duplicate telltales that exist today (rule -> file -> count), every language. It may only shrink. Regenerate after a dedup with: python3 scripts/dup_lint.py scan --update-baseline. See docs/process/no_duplicates.md.",
+ "about": "Known duplicates that exist today, every language: fingerprint telltales (rule -> file -> count) and the whole-tree count of exact copy-paste pairs (clones). Both may only shrink. Regenerate after a dedup with: python3 scripts/dup_lint.py scan --update-baseline. See docs/process/no_duplicates.md.",
  "rules": {
   "actionlist-broadcast": {
-   "engine/include/okay/Components/FirstPersonController.hpp": 1,
    "engine/include/okay/Components/NPCController.hpp": 1,
    "engine/include/okay/Components/Spawner.hpp": 1,
    "engine/include/okay/Components/SurvivalComponents.hpp": 1,
    "engine/include/okay/Components/SurvivalStats.hpp": 1,
    "engine/include/okay/Components/SurvivalSystems.hpp": 1,
-   "engine/include/okay/Components/ThirdPersonController.hpp": 1,
    "engine/src/AI/BehaviorTreeRunner.cpp": 2,
    "engine/src/AI/NavMeshAgent.cpp": 1,
    "engine/src/Components/MeleeAttacker.cpp": 1,
@@ -288,6 +286,19 @@
   },
   "workflow-mingw-install": {
    ".github/workflows/branch-lint.yml": 1
+  }
+ },
+ "clones": {
+  "min_tokens": 80,
+  "exact_pairs": 3065,
+  "per_language": {
+   "C/C++": 2927,
+   "CMake": 2,
+   "Python": 32,
+   "SQL": 19,
+   "YAML": 20,
+   "other C-like": 1,
+   "shell": 64
   }
  }
 }

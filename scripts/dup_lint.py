@@ -3,6 +3,7 @@
 
   python3 scripts/dup_lint.py check [--base origin/main] [--head HEAD]   what a branch adds (CI, pre-push hook)
   python3 scripts/dup_lint.py scan  [--head HEAD] [--top 10]             whole-tree report, per language
+  python3 scripts/dup_lint.py scan  --ratchet                            fail if the tree has more copy-paste than the baseline (every PR)
   python3 scripts/dup_lint.py scan  --update-baseline                    rewrite scripts/dup_baseline.json
 
 Plain rules: docs/process/no_duplicates.md. The one-place list of shared code: docs/engine/shared_code.md.
@@ -23,7 +24,14 @@ Plain rules: docs/process/no_duplicates.md. The one-place list of shared code: d
    same anchors, so a run of N tokens is found unless no anchor falls in its first N-K+1 tokens (chance
    ((P-1)/P)^(N-K+1), about 1 in 10 000 with the values below). Equal fingerprints are grown token by token in both
    directions to the longest real match. A block the branch ADDS that matches N or more tokens of code elsewhere
-   (or another added block in a different file) is reported: an exact match fails, a loose-only match warns.
+   (or another added block in a different file) is reported: an exact match fails; a loose-only (renamed) match of
+   LOOSE_FAIL or more tokens fails too, a shorter one (LOOSE_N or more) warns. Token hashes are the same in every run
+   (tok_hash), so the counts below do not move by themselves.
+
+2a. Whole-tree ratchet. scripts/dup_baseline.json also stores the whole tree's count of exact pairs of N+ tokens, in
+   all and per language ("clones"). `scan --ratchet` (branch-lint, every PR) fails when the tree has more than that;
+   `check` fails when a branch raises the stored count. It may only go down, in the same change as the dedup
+   (`scan --update-baseline`).
 
 3. docs/engine/shared_code.md must only name files that exist (rows marked "planned" are skipped).
 
@@ -46,7 +54,7 @@ Standard library and git only. Written from the general idea of fingerprinting k
 a content-chosen sample of them (Karp-Rabin fingerprints; winnowing, Schleimer, Wilkerson and Aiken 2003); no code
 from any other tool.
 """
-import argparse, bisect, json, multiprocessing, os, re, subprocess, sys, time
+import argparse, bisect, hashlib, json, multiprocessing, os, re, subprocess, sys, time
 from array import array
 from collections import Counter, defaultdict
 from itertools import accumulate, compress, count, repeat
@@ -95,6 +103,9 @@ K = 32           # tokens hashed per fingerprint
 P = 6            # one anchor every P tokens on average
 N = 80           # shortest exact match reported (about 10 to 15 lines); see docs/process/no_duplicates.md
 LOOSE_N = 120    # loose (renamed) matches must be longer before they warn: shorter ones are mostly look-alike setters
+LOOSE_FAIL = 300 # check: a renamed copy this long that a branch adds fails, like a pasted one (docs/process/no_duplicates.md:
+                 # in the whole tree on 2026-12-05 there were 4,383 renamed-only pairs of 120+ tokens, mostly table rows and
+                 # look-alike setters, but only 39 between two files at 300+, and those were real near-copies or tables)
 BUCKET_CAP = 48  # scan: a fingerprint seen more often than this is boilerplate and is not paired up
 CHECK_CAP = 200  # check: the same, for a fingerprint of added code
 WINDOW_CAP = 40  # check: an added window whose words occur together in more files than this is too common to search by
@@ -195,7 +206,14 @@ if endif foreach endforeach set function endfunction macro endmacro
 select insert update create table where join on as begin end returns language plpgsql
 float2 float3 float4 float4x4 vec2 vec3 vec4 mat4 uniform in out""".split())
 KEYWORD_SET = frozenset(KEYWORDS)
-H_ID, H_NUM = hash("$"), hash("0")
+def tok_hash(t):
+    """A token's hash, the same in every run and every Python: the built-in hash() of a string changes from one process
+    to the next (PYTHONHASHSEED), which moved a few anchors and so the whole-tree pair count by a few from run to run;
+    the count is now a stored ratchet, so it must not move by itself. (A tuple of ints hashes the same in every run.)"""
+    return int.from_bytes(hashlib.blake2b(t.encode("utf-8", "surrogatepass"), digest_size=7).digest(), "little")
+
+
+H_ID, H_NUM = tok_hash("$"), tok_hash("0")
 
 
 def lang_of(path):
@@ -230,11 +248,12 @@ def tokenize(text, fam, want_text=False):
     keep = list(map(not_, nl))
     lines = list(compress(accumulate(nl, initial=1), keep + [False]))
     tk = list(compress(toks, keep))
-    ex = list(map(hash, tk))
+    exact = {t: tok_hash(t) for t in set(tk)}  # few distinct tokens per file: hash and decide each once
+    ex = list(map(exact.__getitem__, tk))
     loose = {}
-    for t in set(tk):  # few distinct tokens per file: decide each once
+    for t, h in exact.items():
         c = t[0]
-        loose[t] = H_ID if (c.isalpha() or c == "_") and t not in KEYWORD_SET else H_NUM if c.isdigit() else hash(t)
+        loose[t] = H_ID if (c.isalpha() or c == "_") and t not in KEYWORD_SET else H_NUM if c.isdigit() else h
     return (ex, list(map(loose.__getitem__, tk)), lines) + ((tk,) if want_text else ())
 
 
@@ -452,6 +471,30 @@ def baseline_counts(b):
     return {rid: {f: int(c) for f, c in v.items()} for rid, v in (b or {}).get("rules", {}).items()}
 
 
+def baseline_clones(b):
+    """The stored whole-tree clone counts: {"total": n, "<language>": n, ...} ({} when the baseline has none)."""
+    c = (b or {}).get("clones") or {}
+    out = {"total": int(c["exact_pairs"])} if "exact_pairs" in c else {}
+    out.update({lang: int(n) for lang, n in (c.get("per_language") or {}).items()})
+    return out
+
+
+def clone_counts(exact):
+    """{"total": n, "<language>": n, ...} of a list of exact pairs (a pair counts for the language of its first file)."""
+    out = defaultdict(int)
+    out["total"] = len(exact)
+    for pa, _sa, _pb, _sb, _n in exact:
+        out[lang_of(pa)[0]] += 1
+    return dict(out)
+
+
+def clones_over(now, base):
+    """The (key, now, stored) entries where `now` is over the stored counts. No stored counts: nothing is over."""
+    if not base:
+        return []
+    return [(k, n, base.get(k, 0)) for k, n in sorted(now.items()) if n > base.get(k, 0)]
+
+
 def collect_hits(index):
     hits = {r["id"]: {} for r in RULES}
     for path, rec in index.items():
@@ -460,11 +503,24 @@ def collect_hits(index):
     return hits
 
 
-def write_baseline(root, hits, path=None):
-    data = {"about": "Known duplicate telltales that exist today (rule -> file -> count), every language. It may only shrink. "
-                     "Regenerate after a dedup with: python3 scripts/dup_lint.py scan --update-baseline. See docs/process/no_duplicates.md.",
-            "rules": {rid: {p: len(v) for p, v in sorted(by.items())} for rid, by in sorted(hits.items()) if by}}
+def write_baseline(root, hits, path=None, clones=None):
+    """Rules from `hits`; the whole-tree clone counts from `clones` (clone_counts), or kept from the file when None."""
     dest = path or os.path.join(root, BASELINE)
+    if clones is None:
+        try:
+            old = json.load(open(dest)).get("clones")
+        except (OSError, ValueError):
+            old = None
+    data = {"about": "Known duplicates that exist today, every language: fingerprint telltales (rule -> file -> count) and the "
+                     "whole-tree count of exact copy-paste pairs (clones). Both may only shrink. Regenerate after a dedup with: "
+                     "python3 scripts/dup_lint.py scan --update-baseline. See docs/process/no_duplicates.md.",
+            "rules": {rid: {p: len(v) for p, v in sorted(by.items())} for rid, by in sorted(hits.items()) if by}}
+    if clones is not None:
+        data["clones"] = {"min_tokens": N, "exact_pairs": clones["total"],
+                          "per_language": {k: v for k, v in sorted(clones.items()) if k != "total"}}
+    elif old:
+        data["clones"] = old
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
     with open(dest, "w") as f:
         json.dump(data, f, indent=1)
         f.write("\n")
@@ -1037,8 +1093,6 @@ def run_scan(a, root):
     for r in RULES:
         by = hits[r["id"]]
         print(f"  {r['id']:24s} {sum(len(v) for v in by.values()):4d} hits in {len(by):3d} files   ({r['what']})")
-    if a.update_baseline:
-        print("\nbaseline written: " + write_baseline(root, hits, a.baseline))
     exact, loose = [], []
     if not a.no_clones:
         exact = sorted(find_pairs(index, False, a.min_tokens), key=lambda p: -p[4])
@@ -1065,6 +1119,25 @@ def run_scan(a, root):
         print(f"  {lang:20s} {L['files']:6d} {L['kb']:7d} {L['tokens']:9d} {L['hits']:9d} {L['pairs']:11d}" + (f"  {L['loose']:10d}" if a.loose else ""))
     print(f"\ntime: read {t_read:.1f}s, tokens+hashes+rules {t_index:.1f}s ({a.jobs} jobs), total {time.time() - t0:.1f}s")
     rc = 0
+    now = None if a.no_clones or a.min_tokens != N else clone_counts(exact)
+    if a.update_baseline:
+        print("\nbaseline written: " + write_baseline(root, hits, a.baseline, now))
+    if a.ratchet:  # every PR (branch-lint): the whole tree may not hold more copy-paste pairs than the baseline says
+        if now is None:
+            print(f"::error title=dup_lint scan --ratchet::needs the clone search at the default length ({N} tokens)")
+            return 1
+        stored = baseline_clones(load_baseline(root, a.head, a.baseline)[0])
+        over = clones_over(now, stored)
+        for k, n_, was in over:
+            print(f"::error file={BASELINE},title=more copy-paste than the baseline::{k}: {n_} exact pairs of {N}+ tokens, "
+                  f"baseline {was}. Merge the new copy into one shared function ({SHARED_DOC}); the count may only go down.")
+        if not stored:
+            print(f"\nratchet: {BASELINE} has no clone counts yet (run scan --update-baseline)")
+        elif not over:
+            print(f"\nratchet: {now['total']} exact pairs, baseline {stored.get('total', 0)}: OK")
+            if now["total"] < stored.get("total", 0):
+                print(f"  baseline can shrink: run python3 scripts/dup_lint.py scan --update-baseline and commit {BASELINE}")
+        rc = 1 if over else 0
     if a.fail_over_baseline:  # the weekly scan: did a copy land some other way, or did the baseline grow?
         base = baseline_counts(load_baseline(root, a.head, a.baseline)[0])
         over = [(rid, p, len(v), base.get(rid, {}).get(p, 0)) for rid, by in hits.items() for p, v in by.items() if len(v) > base.get(rid, {}).get(p, 0)]
@@ -1076,11 +1149,13 @@ def run_scan(a, root):
         if old_txt:
             old = baseline_counts(json.loads(old_txt))
             grew = [(rid, p, c, old.get(rid, {}).get(p, 0)) for rid, by in base.items() for p, c in by.items() if c > old.get(rid, {}).get(p, 0)]
+            oc = baseline_clones(json.loads(old_txt))
+            grew += [("clones", k, n_, was) for k, n_, was in clones_over(baseline_clones(load_baseline(root, a.head, a.baseline)[0]), oc)]
             for rid, p, c, o in grew:
                 print(f"::error file={BASELINE},title=baseline grew::{rid} for {p}: {o} -> {c} in the last {a.fail_over_baseline} days")
         print(f"\nbaseline: {len(over)} entries over it; {len(grew)} entries grew in the last {a.fail_over_baseline} days"
               + ("" if old_txt else " (no baseline that old to compare with)"))
-        rc = 1 if over or grew else 0
+        rc = 1 if over or grew or rc else 0
     return rc
 
 
@@ -1178,6 +1253,12 @@ def run_check(a, root):
                         out.emit("error", BASELINE, 1, "baseline grew",
                                  f"raises {rid} for {path} ({o} -> {c}). The baseline may only shrink: use the shared code, "
                                  f"or mark a real need with `dup-allow: <reason>` on the line.")
+    if base_src == BASELINE:
+        old_txt = read_blob(root, a.base, BASELINE)
+        old_cl = baseline_clones(json.loads(old_txt)) if old_txt else {}
+        for k, n_, was in clones_over(baseline_clones(base_json), old_cl):
+            out.emit("error", BASELINE, 1, "baseline grew",
+                     f"raises the whole-tree clone count for {k} ({was} -> {n_}). It may only go down: merge the copy instead.")
     if shrink:
         print(f"baseline can shrink ({len(shrink)} entries went down; good, a duplicate went away):", file=sys.stderr)
         for s in shrink[:15]:
@@ -1231,8 +1312,9 @@ def run_check(a, root):
                 ONLY_KEYS[key].update(quick_key(r[tk_], i) for i in r[pk] if i in sources[p])
         index.update(index_files(more, a.jobs, 1))
         reported = []
-        for loose, min_len, sev, kind in ((False, a.min_tokens, "error", "pasted"), (True, LOOSE_N, "warning", "near copy, renamed")):
+        for loose, min_len, sev0, kind in ((False, a.min_tokens, "error", "pasted"), (True, LOOSE_N, "warning", "near copy, renamed")):
             for pa, sa, pb, sb, n in sorted(find_pairs(index, loose, min_len, sources), key=lambda q: -q[4]):
+                sev = "error" if loose and n >= LOOSE_FAIL else sev0  # a long renamed copy is a copy
                 runs = []
                 for p, s in ((pa, sa), (pb, sb)):
                     best = run = 0
@@ -1284,6 +1366,8 @@ def main():
     ap.add_argument("--histogram", action="store_true", help="scan: pair counts at several lengths")
     ap.add_argument("--no-clones", action="store_true", help="scan: fingerprint rules only")
     ap.add_argument("--no-names", action="store_true", help="check: skip the similar-name warnings")
+    ap.add_argument("--ratchet", action="store_true",
+                    help="scan: exit 1 if the tree has more exact copy-paste pairs (total or per language) than the baseline (every PR)")
     ap.add_argument("--fail-over-baseline", type=int, metavar="DAYS",
                     help="scan: exit 1 if the tree is over the baseline, or the baseline grew in the last DAYS days (weekly workflow)")
     a = ap.parse_args()

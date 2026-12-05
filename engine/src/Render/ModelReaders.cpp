@@ -3,6 +3,7 @@
 // with a one-line message on malformed input. See okay/Render/ModelData.hpp.
 #include "FileOpen.hpp"
 #include "NumParse.hpp"
+#include "ObjFaceCorner.hpp"
 #include "okay/Render/TexturePath.hpp"
 #include "okay/Render/ModelData.hpp"
 #include "PolygonTriangulate.hpp"
@@ -175,22 +176,8 @@ bool ReadObjBuffer(const std::string& data, const std::string& baseDir, Imported
                 p += 2; sawFaceLine = true;
                 const std::size_t first = corners.size();
                 for (;;) {
-                    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) ++p;
-                    if (p >= end || *p == '\n') break;
-                    char* q = nullptr;
-                    long vi = std::strtol(p, &q, 10); if (q == p) break; p = q;
-                    long ti = 0, ni = 0;
-                    if (p < end && *p == '/') {
-                        ++p;
-                        if (p < end && *p == '/') { ++p; ni = std::strtol(p, &q, 10); p = q; }
-                        else {
-                            ti = std::strtol(p, &q, 10); p = q;
-                            if (p < end && *p == '/') { ++p; ni = std::strtol(p, &q, 10); p = q; }
-                        }
-                    }
-                    if (vi < 0) vi = (long)pos.size() + vi + 1;
-                    if (ti < 0) ti = (long)uv.size() + ti + 1;
-                    if (ni < 0) ni = (long)nrm.size() + ni + 1;
+                    long vi = 0, ti = 0, ni = 0;                // v, v/vt, v//vn or v/vt/vn (ObjFaceCorner.hpp)
+                    if (!detail::ObjFaceCorner(p, end, pos.size(), uv.size(), nrm.size(), vi, ti, ni)) break;
                     if (vi < 1 || vi > INT32_MAX || ti < 0 || ti > INT32_MAX || ni < 0 || ni > INT32_MAX) {
                         // Do not narrow an out-of-range long to int (signed overflow when it is 2147483648 on a
                         // 64-bit long). Keep a corner with position -1 so the check below refuses the file

@@ -2,6 +2,7 @@
 // Bodies of okay::Mesh members moved out of engine/include/okay/Render/Mesh.hpp (modularization plan M1); the
 // declarations (with their default arguments) stay in the struct. The code is unchanged.
 #include "okay/Render/Mesh.hpp"
+#include "ObjFaceCorner.hpp"
 
 namespace okay {
 
@@ -80,22 +81,8 @@ namespace okay {
                     p += 2;
                     std::vector<Corner> face; face.reserve(4);
                     for (;;) {
-                        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) ++p;
-                        if (p >= end || *p == '\n') break;
-                        char* q = nullptr;
-                        long vi = std::strtol(p, &q, 10); if (q == p) break; p = q;
-                        long ti = 0, ni = 0;
-                        if (p < end && *p == '/') {                 // v/vt, v//vn or v/vt/vn
-                            ++p;
-                            if (p < end && *p == '/') { ++p; ni = std::strtol(p, &q, 10); p = q; }
-                            else {
-                                ti = std::strtol(p, &q, 10); p = q;
-                                if (p < end && *p == '/') { ++p; ni = std::strtol(p, &q, 10); p = q; }
-                            }
-                        }
-                        if (vi < 0) vi = (long)pos.size() + vi + 1;
-                        if (ti < 0) ti = (long)uv.size() + ti + 1;
-                        if (ni < 0) ni = (long)nrm.size() + ni + 1;
+                        long vi = 0, ti = 0, ni = 0;                // v, v/vt, v//vn or v/vt/vn (ObjFaceCorner.hpp)
+                        if (!detail::ObjFaceCorner(p, end, pos.size(), uv.size(), nrm.size(), vi, ti, ni)) break;
                         if (vi < 1 || vi > INT_MAX || ti < 0 || ti > INT_MAX || ni < 0 || ni > INT_MAX) badIndex = true;
                         face.push_back({(int)vi - 1, (int)ti - 1, (int)ni - 1});
                     }

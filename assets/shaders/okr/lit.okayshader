@@ -6,8 +6,10 @@
 // Schlick term, linear / exponential / height fog, and the filmic (ACES fit) output with sRGB encoding.
 // Sun shadows: up to 4 cascades side by side in one depth atlas, 12 taps on a rotated golden-angle disk per pixel, the
 // outer 18 % of each cascade blended into the next (the last one fades out).
-// Not here yet (the OpenGL renderer has them): rectangular area-light panels, light masks (cookies), spot / point
-// shadow tiles, the ring early-out of the shadow filter and the eight Standard shader modes (toon, gradient, fresnel, ...).
+// Spot / point / area light shadows: one tile per spot light, six cube-face tiles per point or area light, in a 4 x 4
+// atlas, 12 golden-angle taps.
+// Not here yet (the OpenGL renderer has them): rectangular area-light panels, light masks (cookies), the ring early-out
+// of the shadow filter. The Standard shader's modes (toon, gradient, fresnel, iridescent, hologram, posterize, velvet) are here.
 //
 // Defines: SKINNED (1: blend up to four of bgfx's u_model matrices by a_indices / a_weight; at most 32 joints).
 //
@@ -72,6 +74,9 @@ uniform vec4 u_sunDir;
 uniform mat4 u_cascadeMatrix[4];
 uniform vec4 u_cascadeSphere[4];
 uniform vec4 u_cascadeInfo[4];
+uniform mat4 u_localMatrix[16];   // world -> a local shadow tile's (u, v, depth), each 0..1 inside the tile
+uniform vec4 u_localShadow[16];   // per light: x first tile (-1: no shadow), y strength, z bias scale, w texel size at 1 m
+uniform vec4 u_localAtlas;        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 
 property color baseColor = (1, 1, 1);
 property color emissiveColor = (0, 0, 0);
@@ -91,6 +96,12 @@ property float useNormalMap = 0;
 property float useMrMap = 0;
 property float useEmissiveMap = 0;
 property float useAoMap = 0;
+property float useGlossMap = 0;     // a gloss (specular) map: its brightness scales the highlights and the reflection
+property float shadingMode = 0;     // MeshRenderer::Shader: 0 Standard, 2 Toon, 3 Gradient, 4 Fresnel, 5 Iridescent,
+                                    // 6 Hologram, 7 Posterize, 8 Velvet (the OpenGL renderer's uShaderMode)
+property float toonBands = 3;
+property color gradientTop = (1, 1, 1);
+property color gradientBottom = (0, 0, 0);
 property color rimGlowColor = (1, 1, 1);
 property float rimGlowStrength = 0;
 
@@ -100,6 +111,8 @@ texture mrMap;
 texture emissiveMap;
 texture aoMap;
 texture shadowMap;
+texture localShadowMap;
+texture glossMap;
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -154,6 +167,20 @@ fragment {
         specK *= clamp(1.0 - rough, 0.04, 1.0);
     }
     vec3 V = normalize(u_eye.xyz - v_world);
+    // The Standard shader's modes (the OpenGL renderer's kFrag, the same maths): they change the base colour here, the
+    // light bands (Toon) and a grazing sheen (Velvet) below, and the rim glow (Fresnel, Hologram).
+    float fz0 = 1.0 - max(dot(N, V), 0.0);
+    if (shadingMode > 2.5 && shadingMode < 3.5) base = mix(gradientBottom, gradientTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    bool fres = shadingMode > 3.5 && shadingMode < 4.5;
+    if (fres) base *= 0.10;
+    if (shadingMode > 4.5 && shadingMode < 5.5) {   // iridescent: an oil-slick hue turning with the view angle
+        float ph = fz0 * 6.2831853;
+        base *= vec3(0.5 + 0.5 * cos(ph), 0.5 + 0.5 * cos(ph + 2.0944), 0.5 + 0.5 * cos(ph + 4.1888));
+    }
+    bool holo = shadingMode > 5.5 && shadingMode < 6.5;
+    if (holo) base *= 0.18 * (0.55 + 0.45 * sin(v_world.y * 40.0));
+    if (shadingMode > 6.5) base = floor(base * 5.0) / 5.0;   // posterize (the OpenGL text applies it to Velvet too)
+    bool toon = shadingMode > 1.5 && shadingMode < 2.5 && toonBands > 0.5;
 
     // A custom surface decides what goes into the lighting: it reads and writes these names.
     vec2 uv = v_uv;
@@ -253,11 +280,13 @@ fragment {
                 vec3 L = vec3(0.0, 1.0, 0.0);
                 float at = 1.0;
                 float wrap = 0.0;
+                float dist = 0.0;
                 if (lp.w < 0.5) {
                     L = normalize(-ld.xyz);
                 } else {
                     vec3 toL = lp.xyz - v_world;
                     float d = length(toL);
+                    dist = d;
                     L = toL / max(d, 0.0001);
                     float rng = max(ld.w, 0.0001);
                     if (lc.w > 0.5) {   // inverse-square with a window that reaches 0 at the range
@@ -278,8 +307,50 @@ fragment {
                     }
                 }
                 float ndl = max((dot(N, L) + wrap) / (1.0 + wrap), 0.0);
+                if (toon) ndl = ceil(ndl * toonBands) / toonBands;
                 float lsh = 1.0;
                 if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) lsh = sunShadow;
+                vec4 linfo = u_localShadow[i];
+                if (lp.w > 0.5 && linfo.x > -0.5 && u_localAtlas.x > 0.5 && receiveShadows > 0.5 && ndl * at > 0.0) {
+                    // Spot / point / area light shadow tiles (the OpenGL renderer's localShadow): a spot has one tile, a
+                    // point or area light six cube faces (the face the point lies on). Bias along the normal and toward
+                    // the light, scaled by the size of a shadow texel at this distance.
+                    float tw = dist * linfo.w;
+                    vec3 sp0 = v_world + n0 * (tw * (1.5 + 0.6 * u_shadow.w) * linfo.z) + L * (tw * linfo.z);
+                    float tile = linfo.x;
+                    if (lp.w < 1.5 || lp.w > 2.5) {
+                        vec3 fv = sp0 - lp.xyz;
+                        vec3 fa = abs(fv);
+                        if (fa.x >= fa.y && fa.x >= fa.z) {
+                            tile += fv.x > 0.0 ? 0.0 : 1.0;
+                        } else if (fa.y >= fa.z) {
+                            tile += fv.y > 0.0 ? 2.0 : 3.0;
+                        } else {
+                            tile += fv.z > 0.0 ? 4.0 : 5.0;
+                        }
+                    }
+                    vec4 sc = u_localMatrix[tile] * vec4(sp0, 1.0);
+                    if (sc.w > 0.00001) {
+                        vec3 lq = sc.xyz / sc.w;
+                        if (lq.x >= 0.0 && lq.x <= 1.0 && lq.y >= 0.0 && lq.y <= 1.0 && lq.z < 1.0) {
+                            float col4 = mod(tile, 4.0);
+                            float row4 = floor(tile / 4.0 + 0.01);
+                            vec2 org = vec2(col4, u_localAtlas.z > 0.5 ? 3.0 - row4 : row4) * 0.25;
+                            float le = 1.0 / u_localAtlas.y;
+                            float lr = u_shadow.w / u_localAtlas.y;
+                            float lrot = 6.2831853 * fract(52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))));
+                            float ls = 0.0;
+                            for k in 0..12 {   // the sun's golden-angle disk, inside the tile
+                                float a = k * 2.3999632 + lrot;
+                                float rad = sqrt((k + 0.5) / 12.0) * lr;
+                                vec2 tp = clamp(lq.xy + vec2(cos(a), sin(a)) * rad, vec2(le), vec2(1.0 - le));
+                                float depth = sampleLevel(localShadowMap, org + tp * 0.25, 0.0).r;
+                                ls += lq.z <= depth ? 1.0 : 0.0;
+                            }
+                            lsh = 1.0 - linfo.y * (1.0 - ls / 12.0);
+                        }
+                    }
+                }
                 lit += lc.rgb * (ndl * at * lsh);
                 if (specK > 0.0) {
                     vec3 H = normalize(L + V);
@@ -288,6 +359,7 @@ fragment {
             }
         }
 
+        if (shadingMode > 7.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
         if (useAoMap > 0.5) {
             float ao = luminance(sample(aoMap, v_uv).rgb);
             lit *= 1.0 - aoStrength * (1.0 - ao);
@@ -295,14 +367,18 @@ fragment {
         float metal = clamp(metalK, 0.0, 1.0);
         float diffK = 1.0 - 0.9 * metal;
         vec3 f0 = mix(vec3(1.0), base, metal);   // dielectrics: white highlights; metals: tinted by the albedo
-        if (!lin) {   // roll off above 1 (the filmic path has ACES instead)
+        if (!lin && !toon) {   // roll off above 1 (the filmic path has ACES instead)
             vec3 over = max(lit - 1.0, vec3(0.0));
             lit = clamp(lit, 0.0, 1.0) + 0.3 * (1.0 - exp(-over / 0.3));
         }
-        col = base * lit * diffK + spec * f0 + emis;
+        float gloss = 1.0;
+        if (useGlossMap > 0.5) gloss = luminance(sample(glossMap, v_uv).rgb);
+        col = base * lit * diffK + spec * gloss * f0 + emis;
         float fz = 1.0 - max(dot(N, V), 0.0);   // the rim glow at grazing angles
-        if (rimGlowStrength > 0.0) col += rimGlowColor * (fz * fz * fz * rimGlowStrength);
-        float reflK = max(reflectivity, metal);
+        float rimK = rimGlowStrength;
+        if ((fres || holo) && rimK < 0.8) rimK = 1.6;
+        if (rimK > 0.0) col += rimGlowColor * (fz * fz * fz * rimK);
+        float reflK = max(reflectivity, metal) * gloss;
         if (reflK > 0.0 && u_frame.z > 0.5) {   // the sky gradient as an environment, Schlick's (1 - n.v)^5
             float ndv = max(dot(N, V), 0.0);
             vec3 R = reflect(-V, N);

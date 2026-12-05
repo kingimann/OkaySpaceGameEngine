@@ -112,6 +112,19 @@ private:
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
+    // A custom .okayshader surface (MeshRenderer::Shader::Custom) spliced into lit.okayshader: one program per file,
+    // built again when the file changes (oshader::LoadShaderFile's generation).
+    struct CustomLit {
+        std::uint64_t generation = ~0ull;
+        ProgramHandle prog;
+        std::unordered_map<std::string, std::uint8_t> stage;   // texture stages by sampler name
+        bool failed = false;
+        bool writesAlpha = false;
+    };
+    CustomLit* CustomFor(const std::string& path);
+    std::unordered_map<std::string, CustomLit> m_custom;
+    const std::unordered_map<std::string, std::uint8_t>* m_bindStage = nullptr;   // the stages Bind uses (null: lit's)
+    ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
     void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
 
     Device& m_dev;

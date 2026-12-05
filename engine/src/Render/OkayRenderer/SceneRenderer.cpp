@@ -17,6 +17,8 @@
 #include "okay/Render/Culling.hpp"
 #include "okay/Render/Lighting.hpp"
 #include "okay/Render/MeshHash.hpp"
+#include "okay/Render/OkayShader.hpp"
+#include "okay/Core/Time.hpp"
 #include "okay/Render/RHI/PostChain.hpp"     // PostSettingsFor: the chain's settings from the scene, as the old renderers
 #include "okay/Render/SsaoMath.hpp"           // ssao::kFar
 #include "okay/Render/ShadowSetup.hpp"
@@ -28,6 +30,8 @@
 #include "okay/Scene/Transform.hpp"
 
 #include <algorithm>
+#include <fstream>
+#include <sstream>
 #include <cmath>
 #include <cstring>
 
@@ -36,6 +40,7 @@ namespace okr {
 
 namespace {
 // Views 0..3: the sun's cascades; 4..19: the local lights' shadow tiles (SceneRenderer.hpp).
+constexpr std::uint16_t kLocalViewBase = 4;
 constexpr std::uint16_t kColorView = 20;
 constexpr std::uint16_t kDepthView = 21;   // linear depth for the post chain
 constexpr std::uint16_t kPostView = 22;    // the post chain's first pass
@@ -141,6 +146,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_colorTarget);
     m_dev.Destroy(m_shadow);
     m_dev.Destroy(m_noShadow);
+    for (auto& kv : m_custom) m_dev.Destroy(kv.second.prog);
     m_dev.Destroy(m_prog);
     m_dev.Destroy(m_shadowProg);
 }
@@ -209,10 +215,43 @@ void SceneRenderer::Uniform(const char* name, const float* v, std::uint16_t n) {
 }
 
 void SceneRenderer::Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s) {
-    auto st = m_stage.find(sampler);
+    const auto& stages = m_bindStage ? *m_bindStage : m_stage;
+    auto st = stages.find(sampler);
+    if (st == stages.end()) return;   // the program does not sample it
+    UniformHandle uh;
     auto u = m_u.find(sampler);
-    if (st == m_stage.end() || u == m_u.end()) return;   // the program does not sample it
-    m_dev.SetTexture(st->second, u->second, tex, s);
+    if (u != m_u.end()) uh = u->second;
+    else if (m_bindProg.Valid()) uh = m_dev.FindUniform(m_bindProg, sampler);   // a custom surface's own picture
+    if (!uh.Valid()) return;
+    m_dev.SetTexture(st->second, uh, tex, s);
+}
+
+SceneRenderer::CustomLit* SceneRenderer::CustomFor(const std::string& path) {
+    const oshader::ShaderFile sf = oshader::LoadShaderFile(path);
+    CustomLit& c = m_custom[path];
+    if (c.generation == sf.generation) return c.failed ? nullptr : &c;
+    if (c.prog.Valid()) m_dev.Destroy(c.prog);
+    c = CustomLit{};
+    c.generation = sf.generation;
+    c.failed = true;
+    const oshader::Compiled* comp = sf.compiled.get();
+    if (!comp || !comp->ok) return nullptr;   // LoadShaderFile logged the error once
+    std::ifstream f(sf.path.empty() ? path : sf.path, std::ios::binary);
+    std::string litSrc, litPath;
+    if (!f || !EngineShaderSource("lit", litSrc, &litPath)) return nullptr;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    oshader::ProgramOptions opt;
+    opt.surface = ss.str();
+    opt.spirv = m_target == ShaderTarget::Spirv;
+    const ProgramBinaries b = BuildProgram(litSrc, opt, m_target, path);
+    if (!b.ok) { Log::Error("[OkayRenderer] custom shader ", path, ": ", b.error, " (drawn with the Standard material)"); return nullptr; }
+    c.prog = m_dev.CreateProgram(ToProgramDesc(b));
+    if (!c.prog.Valid()) { Log::Error("[OkayRenderer] custom shader ", path, ": ", m_dev.LastError()); return nullptr; }
+    for (std::size_t i = 0; i < b.info.textures.size(); ++i) c.stage["s_" + b.info.textures[i].name] = (std::uint8_t)i;
+    c.writesAlpha = b.info.surfaceWritesAlpha;
+    c.failed = false;
+    return &c;
 }
 
 // The colour pass's target (RGBA16F for the HDR chain, multisampled when asked) and, while the post chain runs, the RGBA8
@@ -240,6 +279,18 @@ bool SceneRenderer::EnsureTargets(int w, int h, bool hdr, int samples, bool need
         if (!m_out.Valid()) return false;
     }
     return true;
+}
+
+// The spot / point / area lights' shadow tiles: one square depth atlas of ShadowPlan::kLocalGrid x kLocalGrid tiles.
+bool SceneRenderer::EnsureLocalAtlas(int size) {
+    if (m_local.Valid() && m_localSize == size) return true;
+    m_dev.Destroy(m_local);
+    RenderTargetDesc d;
+    d.width = d.height = size;
+    d.color = false; d.depth = true; d.depthSampled = true; d.depthFormat = TextureFormat::Depth24;
+    m_local = m_dev.CreateRenderTarget(d);
+    m_localSize = size;
+    return m_local.Valid();
 }
 
 bool SceneRenderer::EnsureDepthTarget(int w, int h) {
@@ -416,7 +467,7 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
 
     // ---- the sun's cascades -------------------------------------------------------------------------------------------
     ShadowPlan plan;
-    bool shadowOn = false;
+    bool shadowOn = false, localOn = false;
     if (ShadowsEnabled()) {
         const int maxTex = (int)std::min<std::uint32_t>(caps.maxTextureSize ? caps.maxTextureSize : 4096u, 8192u);
         PlanShadows(scene, vp, eye, plan, maxTex);
@@ -456,6 +507,46 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
                 }
             }
             m_stats.cascades = (std::uint32_t)plan.cascades;
+        }
+        // Spot / point / area lights: one perspective tile per spot light, six per point / area light (cube faces), in
+        // the local atlas (PlanShadows assigns the tiles; the OpenGL renderer's local pass). One view per tile.
+        const int T = plan.tileSize, G = ShadowPlan::kLocalGrid;
+        if (!plan.local.empty() && T > 0 && EnsureLocalAtlas(T * G)) {
+            localOn = true;
+            const auto& L = SceneLights::List();
+            for (const LocalShadowGpu& ls : plan.local) {
+                if (ls.light < 0 || ls.light >= (int)L.size()) continue;
+                for (int f = 0; f < ls.tiles; ++f) {
+                    const int t = ls.firstTile + f;
+                    if (t < 0 || t >= ShadowPlan::kMaxLocalTiles) continue;
+                    const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
+                    ViewDesc v;
+                    v.target = m_local;
+                    v.x = (t % G) * T; v.y = (t / G) * T; v.width = T; v.height = T;
+                    v.clearDepth = true;
+                    m_dev.SetView(view, v);
+                    ++m_stats.localShadowTiles;
+                    const Frustum lightFr = Frustum::FromVP(ls.vp[f]);
+                    for (const auto& up : scene.Objects()) {
+                        GameObject* go = up.get();
+                        const MeshRenderer* cmr = nullptr;
+                        const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);
+                        if (!mesh) continue;
+                        Vec3 cc; float cr;
+                        if (ObjectWorldSphere(go, cmr, cc, cr) && !CasterInLightRange(L[ls.light], cc, cr)) continue;
+                        if (!BindDrawGeometry(go, *mesh, false)) continue;
+                        const Mat4 dmvp = toDevice * (ls.vp[f] * go->transform->LocalToWorldMatrix());
+                        m_dev.SetUniform(m_uShadowDepthMvp, dmvp.m);
+                        RenderState st;
+                        st.colorWrite = false; st.alphaWrite = false;
+                        st.depth = RenderState::Depth::LessEqual;
+                        st.cull = RenderState::Cull::None;
+                        m_dev.SetState(st);
+                        m_dev.Submit(view, m_shadowProg);
+                        ++m_stats.shadowCasters;
+                    }
+                }
+            }
         }
     }
 
@@ -522,6 +613,25 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         casSphere[c * 4 + 2] = plan.cascade[c].center.z; casSphere[c * 4 + 3] = plan.cascade[c].radius;
         casInfo[c * 4] = plan.cascade[c].texelWorld;
     }
+    // Local shadow tiles: per light the first tile (-1: none), strength, bias, texel size at 1 m; per tile its matrix.
+    float localM[16 * ShadowPlan::kMaxLocalTiles], localL[16 * 4];
+    std::memset(localM, 0, sizeof localM);
+    for (int i = 0; i < 16; ++i) { localL[i * 4] = -1.0f; localL[i * 4 + 1] = localL[i * 4 + 2] = localL[i * 4 + 3] = 0.0f; }
+    if (localOn) {
+        for (const LocalShadowGpu& ls : plan.local) {
+            if (ls.light < 0 || ls.light >= (int)lights.size()) continue;
+            localL[ls.light * 4 + 0] = (float)ls.firstTile;
+            localL[ls.light * 4 + 1] = lights[ls.light].shadowStrength;
+            localL[ls.light * 4 + 2] = lights[ls.light].shadowBias;
+            localL[ls.light * 4 + 3] = ls.texelAt1;
+            for (int f = 0; f < ls.tiles && ls.firstTile + f < ShadowPlan::kMaxLocalTiles; ++f) {
+                const Mat4 m = toTexture * ls.vp[f];
+                std::memcpy(&localM[(ls.firstTile + f) * 16], m.m, sizeof(float) * 16);
+            }
+        }
+    }
+    const float localAtlasU[4] = {localOn ? 1.0f : 0.0f, (float)std::max(plan.tileSize, 1), caps.originBottomLeft ? 1.0f : 0.0f, 0.0f};
+    const TextureHandle localTex = m_dev.RenderTargetDepth(localOn ? m_local : m_noShadow);
     const Mat4 viewProj = toDevice * vp;
     const TextureHandle shadowTex = m_dev.RenderTargetDepth(shadowOn ? m_shadow : m_noShadow);
 
@@ -536,8 +646,13 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit;
         float tr = 1, tg = 1, tb = 1;
         if (it.lod >= 0) if (auto* lg = go->GetComponent<LODGroup>()) lg->DebugTint(it.lod, tr, tg, tb);
-        const TextureHandle tex = TextureFor(mr->texture);
+        // A custom surface: its own lit program (a file that does not compile draws with the Standard material).
+        CustomLit* cust = mr->shader == MeshRenderer::Shader::Custom ? CustomFor(mr->customShader) : nullptr;
+        const bool custBad = mr->shader == MeshRenderer::Shader::Custom && !cust;
+        const TextureHandle tex = custBad ? TextureHandle{} : TextureFor(mr->texture);
         const float alpha = mr->color.a;
+        m_bindStage = cust ? &cust->stage : nullptr;
+        m_bindProg = cust ? cust->prog : ProgramHandle{};
         auto prop = [&](const char* name, float x, float y = 0, float z = 0, float w = 0) {
             const float v4[4] = {x, y, z, w};
             Uniform(name, v4);
@@ -545,6 +660,8 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         Uniform("u_object", model.m);
         Uniform("u_viewProjection", viewProj.m);
         Uniform("u_eye", eyeU);
+        const float timeU[4] = {Time::ElapsedTime(), 0.0f, 0.0f, 0.0f};   // a surface's `time` (Time::ElapsedTime, as GL)
+        Uniform("u_time", timeU);
         Uniform("u_frame", frameU);
         Uniform("u_ambientSky", ambSkyU);
         Uniform("u_ambientGround", ambGroundU);
@@ -565,6 +682,9 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         Uniform("u_cascadeMatrix", casM, 4);
         Uniform("u_cascadeSphere", casSphere, 4);
         Uniform("u_cascadeInfo", casInfo, 4);
+        Uniform("u_localMatrix", localM, ShadowPlan::kMaxLocalTiles);
+        Uniform("u_localShadow", localL, 16);
+        Uniform("u_localAtlas", localAtlasU);
         // The material (the lit program's properties, uniform okp_<name>).
         prop("okp_baseColor", mr->color.r * tr, mr->color.g * tg, mr->color.b * tb);
         prop("okp_emissiveColor", mr->emissive.r, mr->emissive.g, mr->emissive.b);
@@ -573,34 +693,66 @@ bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, 
         prop("okp_glossExponent", mr->shininess);
         prop("okp_opacity", alpha);
         prop("okp_reflectivity", unlit ? 0.0f : mr->reflectivity);
-        prop("okp_normalStrength", 1.0f);
-        prop("okp_aoStrength", 1.0f);
+        prop("okp_normalStrength", mr->normalStrength);
+        prop("okp_aoStrength", mr->aoStrength);
         prop("okp_tiling", mr->tiling.x, mr->tiling.y);
         prop("okp_texOffset", mr->texOffset.x, mr->texOffset.y);
         prop("okp_unlit", unlit ? 1.0f : 0.0f);
         prop("okp_receiveShadows", mr->receiveShadows ? 1.0f : 0.0f);
         prop("okp_useAlbedoMap", tex.Valid() ? 1.0f : 0.0f);
-        prop("okp_useNormalMap", 0.0f);
-        prop("okp_useMrMap", 0.0f);
-        prop("okp_useEmissiveMap", 0.0f);
-        prop("okp_useAoMap", 0.0f);
+        // The maps (MeshRenderer: normal, gloss, ambient occlusion, metallic-roughness, emission), as the GL renderer binds them.
+        const TextureHandle nTex = TextureFor(mr->normalMap), gTex = TextureFor(mr->specularMap), aoTex = TextureFor(mr->aoMap);
+        const TextureHandle mrTex = TextureFor(mr->metallicRoughnessMap), eTex = TextureFor(mr->emissiveMap);
+        prop("okp_useNormalMap", nTex.Valid() ? 1.0f : 0.0f);
+        prop("okp_useMrMap", mrTex.Valid() ? 1.0f : 0.0f);
+        prop("okp_useEmissiveMap", eTex.Valid() ? 1.0f : 0.0f);
+        prop("okp_useAoMap", aoTex.Valid() ? 1.0f : 0.0f);
+        prop("okp_useGlossMap", gTex.Valid() ? 1.0f : 0.0f);
         prop("okp_rimGlowColor", mr->rimColor.r, mr->rimColor.g, mr->rimColor.b);
         prop("okp_rimGlowStrength", mr->rimStrength);
+        // The Standard shader's modes (Unlit is handled by okp_unlit; a Custom surface draws as Standard here).
+        const int mode = (int)mr->shader;
+        prop("okp_shadingMode", (mode >= 2 && mode <= 8) ? (float)mode : 0.0f);
+        prop("okp_toonBands", (float)mr->toonBands);
+        prop("okp_gradientTop", mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b);
+        prop("okp_gradientBottom", mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b);
         SamplerDesc picture;
         picture.linear = mr->texFilter != MeshRenderer::TexFilter::Pixel;
         Bind("s_albedoMap", tex.Valid() ? tex : m_white, picture);
-        // The maps the scene does not feed yet get the white picture (every sampler a program declares is bound).
-        for (const char* blank : {"s_normalMap", "s_mrMap", "s_emissiveMap", "s_aoMap"}) Bind(blank, m_white, SamplerDesc{});
+        // A map the material has not gets the white picture (every sampler a program declares is bound).
+        Bind("s_normalMap", nTex.Valid() ? nTex : m_white, SamplerDesc{});
+        Bind("s_glossMap", gTex.Valid() ? gTex : m_white, SamplerDesc{});
+        Bind("s_aoMap", aoTex.Valid() ? aoTex : m_white, SamplerDesc{});
+        Bind("s_mrMap", mrTex.Valid() ? mrTex : m_white, SamplerDesc{});
+        Bind("s_emissiveMap", eTex.Valid() ? eTex : m_white, SamplerDesc{});
         // The shadow atlas: depth values read as they are (the program compares them itself), nearest, clamped.
         SamplerDesc depthRead;
         depthRead.clamp = true; depthRead.linear = false;
         Bind("s_shadowMap", shadowTex, depthRead);   // without the atlas: the stand-in (never read: u_shadow says off)
+        Bind("s_localShadowMap", localTex, depthRead);
+        if (cust) {   // the surface's own properties and pictures (MeshRenderer::shaderParams)
+            const oshader::ShaderFile sf = oshader::LoadShaderFile(mr->customShader);
+            if (sf.compiled && sf.compiled->ok) {
+                const std::vector<float> pv = oshader::ResolveProperties(*sf.compiled, mr->shaderParams);
+                for (std::size_t i = 0; i < sf.compiled->props.size() && i * 4 + 3 < pv.size(); ++i) {
+                    const UniformHandle uh = m_dev.FindUniform(cust->prog, "okp_" + sf.compiled->props[i].name);
+                    if (uh.Valid()) m_dev.SetUniform(uh, &pv[i * 4], 1);
+                }
+                for (std::size_t i = 0; i < sf.compiled->textures.size(); ++i) {
+                    const std::string pic = oshader::ResolveTexture(*sf.compiled, (int)i, mr->shaderParams);
+                    const TextureHandle t = pic.empty() ? TextureHandle{} : TextureFor(pic);
+                    Bind(("s_" + sf.compiled->textures[i].name).c_str(), t.Valid() ? t : m_white, SamplerDesc{});
+                }
+            }
+        }
+        m_bindStage = nullptr;
+        m_bindProg = ProgramHandle{};
         RenderState st;
         st.depth = RenderState::Depth::LessEqual;
-        if (alpha < 0.999f) { st.alphaBlend = true; st.depthWrite = false; }
+        if (alpha < 0.999f || (cust && cust->writesAlpha)) { st.alphaBlend = true; st.depthWrite = false; }
         st.cull = RenderState::Cull::None;   // as the GL renderer: both faces (it never culls)
         m_dev.SetState(st);
-        m_dev.Submit(kColorView, m_prog);
+        m_dev.Submit(kColorView, cust ? cust->prog : m_prog);
         ++m_stats.items;
     }
     m_stats.textures = (std::uint32_t)m_textures.size();

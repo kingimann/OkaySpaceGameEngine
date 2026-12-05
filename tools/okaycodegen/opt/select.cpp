@@ -129,6 +129,70 @@ bool returningSide(const Function& f, const Cfg& g, int b, int s, const std::vec
     return false;
 }
 
+// A side made only of `d = d op e` with op one of + - | ^ (e or 0 leaves d as it is or changes it the same way), each d
+// set once, e not set by the side, and the condition not changed.
+bool accumulateOnly(const Side& s, int cond) {
+    if (s.code.empty()) return false;
+    std::set<int> dsts;
+    for (const Inst& in : s.code) {
+        if (in.op != Inst::Op::Add && in.op != Inst::Op::Sub && in.op != Inst::Op::Or && in.op != Inst::Op::Xor)
+            return false;
+        if (in.fp || in.low32 || in.a.kind != Operand::Kind::Reg || in.a.reg != in.dst || in.dst == cond ||
+            !dsts.insert(in.dst).second)
+            return false;
+        if (in.b.kind != Operand::Kind::Reg && in.b.kind != Operand::Kind::Imm) return false;
+    }
+    for (const Inst& in : s.code)
+        if (in.b.kind == Operand::Kind::Reg && (dsts.count(in.b.reg) || in.b.reg == cond)) return false;
+    return true;
+}
+
+// Whether the condition r waits for a division or a remainder made in this block, not by a power of two (a remainder by a constant is still a
+// chain of multiplies, shifts and a subtract, over 10 cycles). A predicted branch lets the work after it start before
+// that result is known; a select waits for it. So such a branch stays a branch (the cost model of the x86 cmov
+// guidance in Intel's optimization manual, "Avoid branches" vs. long dependency chains), measured on query_bench's
+// `x % 3 == r` and `y % 7 == 0` filters: 10 to 17% slower as selects on data whose branches predict well.
+bool slowCondition(const std::vector<Inst>& code, std::size_t end, int r, int depth = 0) {
+    if (depth > 6) return false;
+    for (std::size_t k = end; k-- > 0;) {
+        const Inst& in = code[k];
+        if (in.dst != r) continue;
+        if (in.op == Inst::Op::Div || in.op == Inst::Op::Mod) {
+            // by a power of two it is a shift or a mask, as quick as any other step
+            const bool pow2 = in.b.kind == Operand::Kind::Imm && in.b.imm > 0 && (in.b.imm & (in.b.imm - 1)) == 0;
+            if (!pow2) return true;
+        }
+        bool slow = false;
+        forUses(in, [&](const Operand& o) {
+            if (!slow && o.kind == Operand::Kind::Reg) slow = slowCondition(code, k, o.reg, depth + 1);
+        });
+        return slow;
+    }
+    return false;
+}
+
+// Whether register r holds 0 or 1 just before code[end]: the result of a compare, or a copy, a narrowing or an `& 1`-mask
+// of such a result (a `bool` a lambda returned), all made earlier in the same block.
+bool zeroOrOne(const std::vector<Inst>& code, std::size_t end, int r, int depth = 0) {
+    for (std::size_t k = end; k-- > 0;) {
+        const Inst& in = code[k];
+        if (in.dst != r) continue;
+        switch (in.op) {
+        case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle: case Inst::Op::Cgt:
+        case Inst::Op::Cge:
+            return true;
+        case Inst::Op::Mov:
+            return depth < 4 && !in.fp && in.a.kind == Operand::Kind::Reg && zeroOrOne(code, k, in.a.reg, depth + 1);
+        case Inst::Op::And:
+            return depth < 4 && !in.fp && in.a.kind == Operand::Kind::Reg && in.b.kind == Operand::Kind::Imm &&
+                   (in.b.imm & 1) != 0 && zeroOrOne(code, k, in.a.reg, depth + 1);
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
 // Renames a side's results to new registers (reads of an earlier result follow it); ren maps old to new.
 void renameSide(Side& s, int& next, std::map<int, int>& ren) {
     for (Inst& in : s.code) {
@@ -160,6 +224,7 @@ bool convertOne(Function& f) {
         {
             const Inst br = b.code.back();
             if (br.a.kind != Operand::Kind::Reg || taken[static_cast<std::size_t>(br.a.reg)] || br.label == br.label2) continue;
+            if (slowCondition(b.code, b.code.size() - 1, br.a.reg)) continue;
             auto ti = g.id.find(br.label), ei = g.id.find(br.label2);
             if (ti == g.id.end() || ei == g.id.end()) continue;
             const int t = ti->second, e = ei->second;
@@ -168,7 +233,8 @@ bool convertOne(Function& f) {
             if (sideOf(f, g, bi, t, e, taken, yes)) {
                 join = e;  // triangle: only the then side
             } else if (sideOf(f, g, bi, e, t, taken, no)) {
-                join = t;  // triangle: only the else side
+                yes = Side{};  // sideOf may have started filling it before it said no
+                join = t;      // triangle: only the else side
             } else {
                 const int j = onlySuccessor(f, g, t);
                 if (j >= 0 && j != t && j != e && sideOf(f, g, bi, t, j, taken, yes) && sideOf(f, g, bi, e, j, taken, no))
@@ -240,10 +306,58 @@ bool convertOne(Function& f) {
             }
             if (!ok || merged.empty() || static_cast<int>(merged.size()) > kMaxSelects) continue;
             int next = regs;
+            const int c = br.a.reg;
+            if ((yes.block < 0) != (no.block < 0) && accumulateOnly(yes.block < 0 ? no : yes, c)) {
+                // A triangle whose side only does `d = d op e` (op + - | ^): choose e or 0 and always apply it,
+                // `t = select(c, e, 0); d = d op t`. The select is then off the chain that carries d from one turn of a
+                // loop to the next, which stays one add long (a select of d itself would make it add + cmov).
+                const bool thenSide = yes.block >= 0;
+                // the condition as a number 0 or 1, when a compare in this block made it: `n += 1` under it is then
+                // `n += c` (or `n += c ^ 1` on the else side), with no select at all
+                const bool boolean = zeroOrOne(b.code, b.code.size() - 1, c);
+                std::vector<Inst> sels, ops;
+                for (const Inst& in : (thenSide ? yes : no).code) {
+                    if (boolean && in.b.kind == Operand::Kind::Imm && in.b.imm == 1) {
+                        Inst o = in;
+                        o.b = Operand::vreg(c);
+                        if (!thenSide) {
+                            Inst flip;
+                            flip.op = Inst::Op::Xor;
+                            flip.dst = next++;
+                            flip.a = Operand::vreg(c);
+                            flip.b = Operand::number(1);
+                            flip.pos = br.pos;
+                            sels.push_back(flip);
+                            o.b = Operand::vreg(flip.dst);
+                        }
+                        ops.push_back(o);
+                        continue;
+                    }
+                    Inst sel;
+                    sel.op = Inst::Op::Select;
+                    sel.dst = next++;
+                    sel.a = Operand::vreg(c);
+                    sel.b = thenSide ? in.b : Operand::number(0);
+                    sel.args.push_back(thenSide ? Operand::number(0) : in.b);
+                    sel.pos = br.pos;
+                    sels.push_back(sel);
+                    Inst o = in;
+                    o.b = Operand::vreg(sel.dst);
+                    ops.push_back(o);
+                }
+                b.code.pop_back();
+                b.code.insert(b.code.end(), sels.begin(), sels.end());
+                b.code.insert(b.code.end(), ops.begin(), ops.end());
+                Inst j;
+                j.op = Inst::Op::Jmp;
+                j.label = f.blocks[static_cast<std::size_t>(join)].name;
+                j.pos = br.pos;
+                b.code.push_back(j);
+                return true;
+            }
             std::map<int, int> renYes, renNo;
             renameSide(yes, next, renYes);
             renameSide(no, next, renNo);
-            const int c = br.a.reg;
             // A side that reads the condition register sees it as it is at the branch; so do the selects. The one that
             // sets the condition register itself goes last.
             std::stable_partition(merged.begin(), merged.end(), [&](int r) { return r != c; });

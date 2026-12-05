@@ -93,7 +93,7 @@ void shiftImm(Image& im, int dst, int ext, int count);  // C1 /ext ib: SHL /4, S
 void imulImm(Image& im, int dst, int src, std::int32_t imm);  // 69 /r id
 void jccRel(Image& im, int cc, const std::string& target);  // 0F 80+cc: cc is the condition nibble (or a SETcc byte)
 void leaRbp(Image& im, int dst, std::int32_t disp);
-void setccReg(Image& im, int cc, int reg);  // setcc reg8; movzx reg32, reg8 (the 0/1 of a condition in reg)
+void setccReg(Image& im, int cc, int reg);  // mov reg32, 0; setcc reg8 (the 0/1 of a condition in reg)
 // cmovcc dst, src (REX.W 0F 40+cc /r, Intel SDM vol. 2 "CMOVcc"): dst = src when the condition holds; flags unchanged.
 // cc is a condition nibble (or a SETcc/Jcc byte: only its low 4 bits are used).
 void cmovReg(Image& im, int cc, int dst, int src);

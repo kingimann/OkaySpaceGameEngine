@@ -1341,6 +1341,45 @@ void selectTests() {
         check("select: an else-only triangle becomes a select", countOp(m.funcs[0], Op::Br) == 0, text(m));
         check("select: the else-only triangle gives the same results", same(before, m, pairs), text(m));
     }
+    {  // an accumulator in a loop: s += i when i & 3 == 0, n += 1 when i > a. The select chooses the amount (or 0), so s
+       // is never a select's result (the chain from one turn to the next stays one add long); n adds the compare itself.
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), op(Op::Mov, 4, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::And, 5, v(4), n(3)), op(Op::Ceq, 6, v(5), n(0)), br(v(6), "add", "j")}),
+                                     block("add", {op(Op::Add, 2, v(2), v(4)), jmp("j")}),
+                                     block("j", {op(Op::Cgt, 7, v(4), v(0)), br(v(7), "cnt", "k")}),
+                                     block("cnt", {op(Op::Add, 3, v(3), n(1)), jmp("k")}),
+                                     block("k", {op(Op::Add, 4, v(4), n(1)), op(Op::Clt, 8, v(4), v(1)), br(v(8), "loop", "done")}),
+                                     block("done", {op(Op::Mul, 9, v(3), n(1000003)), op(Op::Add, 9, v(9), v(2)), ret(v(9))})}));
+        Module before = m;
+        optimizeModule(m);
+        bool zeroNo = countOp(m.funcs[0], Op::Select) == 1 && countOp(m.funcs[0], Op::Br) == 1;
+        for (const Block& b : m.funcs[0].blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Select)
+                    zeroNo = zeroNo && in.args[0].kind == Operand::Kind::Imm && in.args[0].imm == 0 && in.dst != 2 && in.dst != 3;
+        check("select: an accumulator's select chooses the amount or 0, a count adds the compare", zeroNo, text(m));
+        check("select: the accumulators give the same results",
+              same(before, m, {{0, 0}, {5, 10}, {-1, 100}, {50, 30}, {200, 300}, {0, 1}}), text(m));
+    }
+    {  // a condition made by a remainder stays a branch (a predicted branch does not wait for it)
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mod, 3, v(0), n(7)), op(Op::Ceq, 4, v(3), n(0)), br(v(4), "t", "j")}),
+                                     block("t", {op(Op::Add, 1, v(1), v(0)), jmp("j")}), block("j", {ret(v(1))})}));
+        optimizeModule(m);
+        check("select: a remainder-fed condition stays a branch", countOp(m.funcs[0], Op::Select) == 0, text(m));
+    }
+    {  // a count on the else side: n += 1 when not (a < b) becomes n += (a < b) ^ 1
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 4, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Clt, 3, v(4), v(0)), br(v(3), "k", "e")}),
+                                     block("e", {op(Op::Add, 2, v(2), n(1))}),
+                                     block("k", {op(Op::Add, 4, v(4), n(1)), op(Op::Clt, 5, v(4), v(1)), br(v(5), "loop", "done")}),
+                                     block("done", {ret(v(2))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("select: an else-side count has no branch and no select",
+              countOp(m.funcs[0], Op::Br) == 1 && countOp(m.funcs[0], Op::Select) == 0, text(m));
+        check("select: the else-side count gives the same results",
+              same(before, m, {{0, 0, 5}, {1, 2, 5}, {2, 1, 5}, {-5, 3, -1}, {3, 50, INT64_MAX}, {7, 7, INT64_MIN}, {40, 9, 0}}), text(m));
+    }
     {  // a diamond: r = a < 0 ? -a : a + 1; both sides set two registers
         Module m = one(func("f", 2, {block("entry", {op(Op::Clt, 2, v(0), n(0)), br(v(2), "t", "e")}),
                                      block("t", {op(Op::Neg, 3, v(0)), op(Op::Mov, 4, n(1)), jmp("j")}),

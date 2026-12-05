@@ -83,7 +83,9 @@ then this file gets updated. Keep this file short and true.
    `.github/workflows/wiki-sync.yml` publishes it to the GitHub Wiki on every push to main, so the wiki is never edited
    on GitHub itself. Every change to the compiler (`okayscript/native/src/`), the standard library (`okayscript/okay/`) or
    the commands updates the page that describes it in the same PR, with its status (Implemented, Experimental,
-   Incomplete, Planned) true. Every ```` ```okayscript ```` example is compiled and run with the real compiler by
+   Incomplete, Planned) true. **As you go** (owner, 2026-12-05: "Update wiki as you go"): work that is started but not
+   merged is listed as Planned on the Language-Development-Roadmap page in the next PR, so the wiki never lags the work
+   by more than one merge. Every ```` ```okayscript ```` example is compiled and run with the real compiler by
    `scripts/wiki_examples.py`; no invented syntax, output or feature. The precheck enforces both
    (`scripts/check_wiki_current.py`: a language change with no wiki change fails unless a commit says
    `Wiki-unchanged: <reason>`).

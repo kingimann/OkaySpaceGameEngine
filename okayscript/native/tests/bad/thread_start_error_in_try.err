@@ -1,0 +1,1 @@
+bad/thread_start_error_in_try.okay:13:21: error OS2174: a task that can fail (Bad) is started only in the Scope's own lambda, outside any `try` block: its error comes out of thread.Scope once every task has ended

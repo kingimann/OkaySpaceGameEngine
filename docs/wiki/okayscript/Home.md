@@ -67,7 +67,7 @@ is also run on real Windows x64 and real ARM64 Linux machines by the `okaycodege
 | Collections | fixed arrays `T[N]`, slices `T[]`, `List<T>`, `Map<K, V>`, `Box<T>` | [Arrays and Collections](Arrays-and-Collections) |
 | Memory | moves, automatic cleanup, use-after-move errors, `unsafe` pointers, `okay.mem` heap | [Memory Management](Memory-Management) |
 | Errors | typed errors: `throws`, `throw`, `try`, `catch` (errors are enums with any data; `main`, interface methods and lambdas may throw); panics for bugs | [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch) |
-| Threads | `spawn`, `Join`, `Atomic`, `Mutex`, `Channel`, `Shared`, `threadlocal`, `ParallelFor`, compile-time race checks | [Multithreading and Async](Multithreading-and-Async) |
+| Threads | `spawn`, `Join`, `Atomic`, `Mutex`, `Channel`, `Shared`, `threadlocal`, `thread.Gather`/`Each`/`Scope` (structured threads), compile-time race checks | [Multithreading and Async](Multithreading-and-Async) |
 | C interop | `export "C"`, `extern "C"`, C function pointers, `--emit obj` objects for C and C++ programs | [Native Library Interoperability](Native-Library-Interoperability) |
 | Standard library | `okay.math`, `okay.text`, `okay.collections`, `okay.mem`, `okay.os`, `okay.fs`, `okay.sync`, `okay.thread` | [Standard Library Reference](Standard-Library-Reference) |
 | Tools | `okayscript build`, `check`, `run`, `lsp` (editor support); a VS Code extension | [Compiler Commands and Options](Compiler-Commands-and-Options) |

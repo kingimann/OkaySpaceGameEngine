@@ -1,0 +1,1 @@
+bad/thread_spawn_lambda_global.okay:7:9: error OS2084: `ticks` is a module variable that every thread shares, and `main.lambda` runs on the thread `spawn () => ..` starts (bad/thread_spawn_lambda_global.okay:6) and uses it without synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value

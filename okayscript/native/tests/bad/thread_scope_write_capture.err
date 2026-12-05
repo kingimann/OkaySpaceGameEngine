@@ -1,0 +1,1 @@
+bad/thread_scope_write_capture.okay:5:21: error OS2171: `last` may be read by other threads at the same time (a lambda given to thread.Gather, thread.Each, thread.Scope or Start uses it): it can be read, not changed, while they run (give each task's result back through thread.Gather, or keep it in an okay.sync Atomic or Mutex)

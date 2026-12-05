@@ -1,0 +1,4 @@
+// Design note 71: a function value in a variable may use names the checker cannot see where Gather is called.
+import okay.thread
+(unsigned long) => long f = (i) => i as long
+List<long> r = thread.Gather(3, f)

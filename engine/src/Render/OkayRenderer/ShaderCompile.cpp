@@ -2,6 +2,7 @@
 // Microsoft's documentation of the function (d3dcompiler.h: source, entry point, target profile, flags, code and error
 // blobs). Written by us.
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/ShaderCache.hpp"   // the runtime cache BuildProgram reads first
 
 #if defined(_WIN32) && !defined(OKAY_XBOX_UWP)
 #define OKAY_OKR_HAS_D3DCOMPILE 1
@@ -81,6 +82,13 @@ ProgramBinaries BuildProgram(const oshader::CompiledProgram& p, ShaderTarget tar
 }
 
 ProgramBinaries BuildProgram(const std::string& source, const oshader::ProgramOptions& options, ShaderTarget target, const std::string& file) {
+    // An exported game's precompiled programs (SetRuntimeShaderCache): a hit needs no compiler.
+    if (ShaderCache* c = RuntimeShaderCache()) return c->Build(source, options, target, file);
+    return CompileProgramUncached(source, options, target, file);
+}
+
+ProgramBinaries CompileProgramUncached(const std::string& source, const oshader::ProgramOptions& options, ShaderTarget target,
+                                       const std::string& file) {
     oshader::ProgramOptions o = options;
     o.spirv = target == ShaderTarget::Spirv;   // only pay for the modules when they are the output
     const oshader::CompiledProgram p = oshader::CompileProgram(source, o);

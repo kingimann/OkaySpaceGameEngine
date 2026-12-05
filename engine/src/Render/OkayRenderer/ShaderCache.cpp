@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 
 namespace okay {
@@ -203,7 +204,11 @@ ProgramBinaries ShaderCache::Build(const std::string& source, const oshader::Pro
     ProgramBinaries b;
     if (Load(key, target, b)) { ++m_hits; return b; }
     ++m_misses;
-    b = BuildProgram(source, options, target, file);
+    if (m_readOnly && !CanCompileTarget(target, nullptr)) {   // a shipped game without the compiler for this target
+        b.error = file + ": not in the shipped shader cache and " + ShaderTargetName(target) + " cannot be compiled here";
+        return b;
+    }
+    b = CompileProgramUncached(source, options, target, file);
     if (b.ok) Store(key, b);
     return b;
 }
@@ -219,6 +224,17 @@ bool ReadRequest(const ProgramRequest& req, std::string& source, oshader::Progra
     }
     return true;
 }
+
+namespace {
+std::unique_ptr<ShaderCache>& RuntimeCacheSlot() { static std::unique_ptr<ShaderCache> c; return c; }
+}
+
+void SetRuntimeShaderCache(const std::string& dir, bool readOnly) {
+    if (dir.empty()) RuntimeCacheSlot().reset();
+    else RuntimeCacheSlot() = std::make_unique<ShaderCache>(dir, readOnly);
+}
+
+ShaderCache* RuntimeShaderCache() { return RuntimeCacheSlot().get(); }
 
 int Precompile(ShaderCache& cache, const std::vector<ProgramRequest>& programs, const std::vector<ShaderTarget>& targets,
                std::vector<std::string>* errors, std::vector<std::string>* skipped) {

@@ -256,9 +256,9 @@ jobs:
           done
 
       # okayscript.exe with the native compiler and `okayscript lsp`, the standard library's files, and the VS Code extension
-      # (docs/scripting/okayscript_systems_design.md section 31; owner, 2026-12-03: test OkayScript in VS Code). Test builds only:
-      # release.yml and scripts/build-windows-dist.sh are not changed, so a release keeps the CMake-built okayscript.exe (the
-      # script runner). This okayscript.exe runs scripts the same way (the same command-line code) and adds build, check, run and lsp.
+      # (docs/scripting/okayscript_systems_design.md section 31; owner, 2026-12-03: test OkayScript in VS Code). Since
+      # 2026-12-05 scripts/build-windows-dist.sh puts the same okayscript.exe and okay/ into releases too; this step only
+      # builds it again when that one did not (it is the same command: okayscript/native/build.sh --windows).
       # Put in build-win-dist before the installer is made, so the installer carries them into Tools/.
       - name: Build okayscript.exe (native compiler, language server) and the VS Code extension
         run: |
@@ -266,11 +266,13 @@ jobs:
             echo "::notice title=No OkayScript for VS Code::this branch has no tools/okayscript-vscode, so the test build keeps the script runner okayscript.exe."
             exit 0
           fi
-          JOBS=2 bash okayscript/native/build.sh --windows
-          test "$(head -c2 okayscript/native/build-win/okayscript.exe)" = "MZ"
-          cp okayscript/native/build-win/okayscript.exe build-win-dist/Tools/okayscript.exe
-          mkdir -p build-win-dist/Tools/okay
-          cp -r okayscript/okay/. build-win-dist/Tools/okay/
+          if [ ! -f build-win/okayscript-native/okayscript.exe ]; then
+            JOBS=2 bash okayscript/native/build.sh --windows
+            test "$(head -c2 okayscript/native/build-win/okayscript.exe)" = "MZ"
+            cp okayscript/native/build-win/okayscript.exe build-win-dist/Tools/okayscript.exe
+            mkdir -p build-win-dist/Tools/okay
+            cp -r okayscript/okay/. build-win-dist/Tools/okay/
+          fi
           python3 -I tools/okayscript-vscode/make_vsix.py --out build-win-dist/Tools/okayscript-vscode.vsix
 
       # The per-file list and the installer, made the way release.yml makes them (scripts/install_manifest.py, then makensis with

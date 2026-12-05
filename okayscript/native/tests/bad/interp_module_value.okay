@@ -1,0 +1,6 @@
+module m
+// OS2154 (round E5): an interpolated string is made while the program runs, not for a module variable's starting value
+var count = $"abc{1}".Length()
+function main() {
+    print(count)
+}

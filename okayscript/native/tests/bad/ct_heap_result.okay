@@ -1,0 +1,10 @@
+module ct_heap_result
+// Round E3: a call run while compiling may use a text or a List inside, but its result cannot keep memory made while
+// compiling (the program's data cannot point at it).
+function Names() -> string_view {
+    return "made while compiling"
+}
+string_view name = Names()
+function main() {
+    print(name)
+}

@@ -300,7 +300,7 @@ struct Row {
 }
 
 function ParseLine(string_view line, int number) -> Row throws CsvError {
-    long comma = line.find(",")
+    long comma = line.Find(",")
     if (comma < 0) {
         throw CsvError.MissingComma(number)
     }
@@ -1018,12 +1018,12 @@ See [Memory Management](Memory-Management#classes-shared-objects-with-reference-
 import okay.mem
 
 class Node {
-    string_view name
+    string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
     weak Node parent
     List<Node> children
 
     constructor(string_view n) {
-        name = n
+        name = string(n)
     }
     function Add(Node child) {
         Detach(child)
@@ -1067,10 +1067,10 @@ function PrintTree(Node n, int depth) {
     }
 }
 
-function PathOf(Node n) -> string_view {
+function PathOf(Node n) -> string {
     match (n.parent) {
-        Has(p) => return p.name
-        None => return "(root)"
+        Has(p) => return p.name.Copy()  // a copy: a view of an object's text cannot leave the function
+        None => return string("(root)")
     }
 }
 

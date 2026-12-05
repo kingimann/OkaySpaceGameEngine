@@ -1,0 +1,84 @@
+module okay.hash
+
+// okay.hash (round E5, design note 69): the one home of OkayScript's hash functions. Our own code, written from the
+// published descriptions of the algorithms (no other project's code):
+//   HashU64, HashStr, HashF64, HashF32   what x.Hash() and Map's keys use (moved here from okay.collections)
+//   Fnv1a, Fnv1aBytes   64-bit FNV-1a (G. Fowler, L. C. Noll and K.-P. Vo; the offset basis 14695981039346656037 and
+//                       the prime 1099511628211 are the algorithm's published parameters), the hash files and save
+//                       formats compare with other programs (the engine's okay::StringId); before E5 four modules had a
+//                       copy of their own
+//   Mix                 the SplitMix64 finalizer (Steele, Lea and Flood, "Fast splittable pseudorandom number
+//                       generators", 2014): spreads every input bit over the output; engine.core.rng forks with it
+
+// 2^64 divided by the golden ratio, made odd: multiplying by an odd number is a bijection on 64-bit values, and this
+// one spreads neighbouring keys far apart. Worked out exactly with integers (tests/run/collections_hash.okay checks
+// the mix of a few values).
+const unsigned long kSpread = 0x9E3779B97F4A7C15
+
+// A 64-bit value mixed so that every input bit moves about half the output bits: shifts and xors (each a bijection)
+// around two multiplications by kSpread.
+public function HashU64(unsigned long x) -> unsigned long {
+    unsigned long h = x ^ (x >> 31)
+    h *%= kSpread
+    h = h ^ (h >> 29)
+    h *%= kSpread
+    return h ^ (h >> 32)
+}
+
+// The bytes of a string_view, one at a time into a running value, then mixed.
+public function HashStr(string_view s) -> unsigned long {
+    unsigned long h = s.length *% kSpread
+    for (unsigned long i = 0; i < s.length; i++) {
+        h = (h ^ (s[i] as unsigned long)) *% kSpread
+        h = h ^ (h >> 27)
+    }
+    return HashU64(h)
+}
+
+// A float's bits, mixed (what x.Hash() gives for a float or double, round E3). 0.0 and -0.0 are equal (`==`), so they
+// hash the same: x + 0.0 turns -0.0 into 0.0 and leaves every other value as it is.
+public function HashF64(double x) -> unsigned long {
+    var y = x + 0.0
+    unsigned long bits = 0
+    unsafe {
+        bits = (&y as ptr<unsigned long>)[0]
+    }
+    return HashU64(bits)
+}
+public function HashF32(float x) -> unsigned long {
+    var y = x + 0.0
+    unsigned int bits = 0
+    unsafe {
+        bits = (&y as ptr<unsigned int>)[0]
+    }
+    return HashU64(bits as unsigned long)
+}
+
+// The FNV-1a offset basis and prime (64-bit).
+public const unsigned long FNV_OFFSET = 14695981039346656037
+public const unsigned long FNV_PRIME = 1099511628211
+
+// 64-bit FNV-1a of the bytes of s: each byte xored in, then a multiply by the FNV prime (wrapping).
+public function Fnv1a(string_view s) -> unsigned long {
+    unsigned long h = FNV_OFFSET
+    for (unsigned long i = 0; i < s.length; i++) {
+        h = (h ^ (s[i] as unsigned long)) *% FNV_PRIME
+    }
+    return h
+}
+// The same over n bytes at p, going on from `h` (FNV_OFFSET to start; a hash of more bytes after it continues it).
+public unsafe function Fnv1aBytes(ptr<unsigned char> p, unsigned long n, unsigned long h0 = FNV_OFFSET) -> unsigned long {
+    unsigned long h = h0
+    for (unsigned long i = 0; i < n; i++) {
+        h = (h ^ (p[i] as unsigned long)) *% FNV_PRIME
+    }
+    return h
+}
+
+// The SplitMix64 finalizer of z + the golden step: a bijection that spreads every input bit over the output.
+public function Mix(unsigned long z0) -> unsigned long {
+    unsigned long z = z0 +% kSpread
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
+    return z ^ (z >> 31)
+}

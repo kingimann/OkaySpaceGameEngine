@@ -1,0 +1,12 @@
+// OS2155 (round E5): a method that keeps the view it is given in `this` makes `this` look into that string
+struct Holder {
+    string_view v
+    function Keep(ref this, string_view t) {
+        v = t
+    }
+}
+string s = string("abc")
+Holder h = Holder("")
+h.Keep(s)
+s.Append("def")
+print(h.v)

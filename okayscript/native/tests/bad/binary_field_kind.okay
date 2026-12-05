@@ -1,0 +1,9 @@
+// Round E4: okay.binary has no form for a dynamic value (its kind is only known while running): refused at the field.
+import okay.binary
+
+struct Save : binary.Fields {
+    long version = 1
+    dynamic extra
+}
+
+print(binary.Write(Save()).Length())

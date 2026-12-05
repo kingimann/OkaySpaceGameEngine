@@ -1,0 +1,1 @@
+bad/view_own_lambda.okay:7:17: error OS2158: this function value looks into `s` and is given away (`own`): it could run after that changed; capture a copy of the text (string(..)) instead

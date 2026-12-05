@@ -1,0 +1,1 @@
+bad/interp_hex_float.okay:3:10: error OS2152: `x` writes a whole number in hex, and `{d}` is a double

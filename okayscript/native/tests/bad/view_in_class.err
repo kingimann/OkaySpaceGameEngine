@@ -1,0 +1,1 @@
+bad/view_in_class.okay:5:16: error OS2156: `this.text` would keep a view of the caller's text in a class object, which can outlive it: keep a copy of the text (string(..)) instead

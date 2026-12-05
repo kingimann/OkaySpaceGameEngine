@@ -1,0 +1,7 @@
+// OS2156 (round E5): a view kept in a variable that lives longer than the string (declared outside the block)
+string_view v = ""
+if (true) {
+    string s = string("inner")
+    v = s.AsStr()
+}
+print(v)

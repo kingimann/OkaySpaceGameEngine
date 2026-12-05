@@ -1,0 +1,57 @@
+import okay.json
+import okay.hash
+
+// Comparative test (design note section 68): the document of json_bench (4,000 records, about 300 KB) read 30 times
+// into typed values with okay.json (json.Read<List<Record>>: the fields set straight from the text, no tree), walked
+// and written back with json.Write; the same work as tests/okayscript_compare/bench/json_typed_bench.cpp, which reads
+// with the engine's C++ JSON reader (engine/include/okay/Core/Json.hpp, a tree) into the same structs by hand and
+// writes them back by hand with its Escape and WriteNumber. Both print the same checksums: the sums of what was read,
+// the length of the text written and a hash of it. Our own code.
+
+struct Record : json.Fields {
+    long id
+    string name
+    double score
+    List<string> tags
+    bool ok
+}
+
+
+string text = string("[")
+for (long i = 0; i < 4000; i++) {
+    if (i > 0) {
+        text.PushByte(44)
+    }
+    text.Append($"{{\"id\":{i},\"name\":\"item {i * 7919 % 10007}\",\"score\":")
+    text.AppendF64((i as double) + 0.5)
+    text.Append(",\"tags\":[\"a\",\"b\\n\"],\"ok\":")
+    if (i % 3 == 0) {
+        text.Append("true")
+    } else {
+        text.Append("false")
+    }
+    text.PushByte(125)
+}
+text.PushByte(93)
+unsigned long ids = 0
+unsigned long oks = 0
+unsigned long bytes = 0
+unsigned long mix = 0
+for (unsigned long round = 0; round < 30; round++) {
+    List<Record> doc = json.Read<List<Record>>(text.AsStr()) catch List<Record>()
+    for (unsigned long k = 0; k < doc.Length(); k++) {
+        ids = ids + doc.Get(k).id as unsigned long
+        if (doc.Get(k).ok) {
+            oks++
+        }
+        bytes = bytes + doc.Get(k).name.Length()
+    }
+    string back = json.Write(doc)
+    bytes = bytes + back.Length()
+    mix = (mix *% 31) +% (hash.Fnv1a(back.AsStr()) ^ round)
+}
+print(text.Length())
+print(ids)
+print(oks)
+print(bytes)
+print(mix)

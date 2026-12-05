@@ -1,0 +1,22 @@
+-- the form
+4F 4B 42 01 01 FE FF 03 00 00 00 00 00 00 00 68 C3 A9 05 00 00 00 00 00 00 00
+-- every kind, read back equal
+113
+99
+true
+-- every shorter prefix is a mistake, never a panic
+true
+-- mistakes
+byte 0: these bytes do not start with OKB (they were not written by okay.binary)
+byte 0: these bytes do not start with OKB (they were not written by okay.binary)
+byte 0: these bytes do not start with OKB (they were not written by okay.binary)
+byte 3: the bytes are in another version of the form (this reader knows version 1)
+byte 4: a bool's byte is not 0 or 1
+byte 7: a length or count larger than the bytes left
+byte 7: a length or count larger than the bytes left
+byte 7: the text is not valid UTF-8
+byte 18: no case of the enum has this number
+byte 26: there are more bytes after the value
+read
+byte 4: not a character (above U+10FFFF, or a UTF-16 surrogate)
+0

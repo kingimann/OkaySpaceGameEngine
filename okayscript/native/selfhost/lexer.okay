@@ -22,7 +22,7 @@ public enum Tok : unsigned char {
     Eq, Ne, Lt, Gt, Le, Ge, Not, And, Or,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semicolon,
     Dot, PercentEq, BitAnd, BitOr, BitXor, Arrow,
-    BitNot, Shl, Shr, Is, ResultArrow
+    BitNot, Shl, Shr, Is, ResultArrow, At
 }
 
 public struct Token {
@@ -112,6 +112,7 @@ public function TokName(Tok t) -> string_view {
         Shr => return "'>>'"
         Is => return "'is'"
         ResultArrow => return "'->'"
+        At => return "'@'"
     }
 }
 
@@ -206,6 +207,7 @@ struct Scanner {
     string message   // the error, when a function returned false
     int errLine
     int errCol
+    bool attributes  // '@' before a name is Tok.At (LexModule; round E3): the C++ Lexer's `attributes`
 
     public constructor(string_view source) {
         src = source
@@ -285,7 +287,7 @@ struct Scanner {
             Advance()
             t.suffix = true
         } else if ((p == 76 || p == 108) && !IsAlnum(Peek(1)) && Peek(1) != 95) {
-            if (s.find(".") >= 0) {
+            if (s.Find(".") >= 0) {
                 return Fail("a number with a fraction can't be a whole number (L)", line, col)
             }
             Advance()
@@ -531,6 +533,7 @@ struct Scanner {
             '>' => OrEq(Tok.Gt, Tok.Ge)
             '&' => if (Take('&')) Tok.And else Tok.BitAnd
             '|' => if (Take('|')) Tok.Or else Tok.BitOr
+            '@' => if (attributes) Tok.At else Tok.End
             _ => Tok.End                     // no operator starts with this byte
         }
         if (t.kind == Tok.End) {
@@ -598,8 +601,9 @@ function SetError(ref LexError err, string_view code, string_view message, int l
 
 // The tokens of `src` as okayscript/src/Lexer.cpp's Scan gives them (what script files and the VM read); false and
 // `err` (code "") at the first mistake.
-public function Scan(string_view src, ref List<Token> out, ref LexError err) -> bool {
+public function Scan(string_view src, ref List<Token> out, ref LexError err, bool attributes = false) -> bool {
     Scanner sc = Scanner(src)
+    sc.attributes = attributes
     if (!sc.Scan(ref out)) {
         SetError(ref err, "", sc.message.AsStr(), sc.errLine, sc.errCol)
         return false
@@ -653,7 +657,7 @@ function SplitRanges(own List<Token> input, ref List<Token> out, ref LexError er
         Token tk = rest.Pop()
         if (tk.kind == Tok.Number && !tk.suffix && !tk.isLong) {
             string_view text = tk.text.AsStr()
-            long two = text.find("..")
+            long two = text.Find("..")
             if (two >= 0) {
                 unsigned long at = two as unsigned long
                 string_view left = text[0..at]
@@ -717,8 +721,7 @@ function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, st
     unsigned long start = i
     i++
     if (i >= s.length) {
-        problem.Append("unterminated ")
-        problem.Append(what)
+        problem.Append($"unterminated {what}")
         return false
     }
     unsigned char c = s[i]
@@ -741,8 +744,7 @@ function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, st
     } else if (c != 117) {
         problem.Append("unknown escape `\\")
         problem.PushByte(c)
-        problem.Append("` in a ")
-        problem.Append(what)
+        problem.Append($"` in a {what}")
         return false
     }
     // \u{hex}
@@ -805,18 +807,14 @@ function JoinBased(ref Token tk, string_view id, ref LexError err) -> bool {
         }
         if (d >= base) {
             string m = string("`0")
-            m.Append(id)
-            m.Append("` is not a number: '")
+            m.Append($"{id}` is not a number: '")
             m.PushByte(c)
-            m.Append("' is not a base-")
-            m.AppendU64(base)
-            m.Append(" digit")
+            m.Append($"' is not a base-{base} digit")
             return FailToken(ref err, ref tk, m.AsStr())
         }
         if (v > (18446744073709551615 - d) / base) {
             string m = string("`0")
-            m.Append(id)
-            m.Append("` does not fit in unsigned long")
+            m.Append($"{id}` does not fit in unsigned long")
             return FailToken(ref err, ref tk, m.AsStr())
         }
         v = v * base + d
@@ -935,7 +933,7 @@ function FixLiterals(own List<Token> input, string_view src, ref List<Token> out
 // OS1001) at the first mistake.
 public function LexModule(string_view src, ref List<Token> out, ref LexError err) -> bool {
     List<Token> raw = List<Token>()
-    if (!Scan(src, ref raw, ref err)) {
+    if (!Scan(src, ref raw, ref err, true)) {
         err.code.Append("OS1001")
         return false
     }

@@ -1,0 +1,1 @@
+bad/interp_void_hole.okay:4:12: error OS2150: `{..}` gives no value (void): a hole holds a value to write

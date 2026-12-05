@@ -1,0 +1,11 @@
+// OS2156 (round E5): the caller's struct cannot keep a view of a string that ends with this function
+struct Holder {
+    string_view v
+}
+function Fill(ref Holder h) {
+    string s = string("local")
+    h.v = s.AsStr()
+}
+Holder h = Holder("")
+Fill(ref h)
+print(h.v)

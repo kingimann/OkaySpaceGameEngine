@@ -1,0 +1,64 @@
+// Interpolation (round E5, X7): $"text {hole} text". A hole takes any value with a text form: numbers, bool, char,
+// string_view, string, enums, arrays, and structs that list Text. `s.Append($"..")` appends the pieces straight into s;
+// elsewhere $".." is a new string. Expected output worked out by hand.
+import okay.collections
+
+enum Kind { Ship, Rock }
+enum Shot { Miss, Hit(long damage) }
+struct Point : Text {
+    long x
+    long y
+}
+
+struct Log {
+    string out
+    long lines
+    function Add(ref this, string_view what, long n) {
+        out.Append($"{lines}: {what} x{n}\n")   // into a field of this
+        lines++
+    }
+}
+
+function Twice(long n) -> long throws Shot {
+    if (n < 0) {
+        throw Shot.Hit(n)
+    }
+    return n * 2
+}
+
+function Show(long n) -> string throws Shot {
+    return $"twice {n} is {try Twice(n)}"
+}
+
+string name = string("ship")
+long hp = -7
+unsigned long id = 18446744073709551615
+double speed = 0.1
+float scale = 0.1 as float
+print($"{name} hp={hp} id={id} speed={speed} scale={scale}")
+print($"alive={hp < 0} first={'s'} kind={Kind.Rock} shot={Shot.Hit(3)} at={Point(1, -2)}")
+int[3] counts = [1, 2, 3]
+List<long> list = List<long>()
+list.Push(4)
+list.Push(5)
+print($"counts={counts} list={list}")
+print($"{{braces}} and }} alone, a tab\there, a quote \" and \u{263A}")
+print($"{if (hp < 0) "down" else "up"} {name.Length() + 1} {Twice(2) catch -1}")
+print($"""lines: {hp}
+and {name}""")
+Log log = Log(string(), 1)
+log.Add("go", 3)
+log.Add("stop", 4)
+print(log.out)
+string built = $"{1}{2}{3}"
+string copy = built.Copy()
+built.Append($" then {copy}")
+print(built)
+print(Show(4) catch string("failed"))
+print(Show(-1) catch string("failed"))
+string empty = $""
+print(empty.Length())
+for (long i = 0; i < 3; i++) {
+    string line = $"row {i}: {i * i}"
+    print(line)
+}

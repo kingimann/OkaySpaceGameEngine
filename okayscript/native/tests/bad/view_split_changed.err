@@ -1,0 +1,1 @@
+bad/view_split_changed.okay:5:11: error OS2155: `part` looks into `s`, which was changed, moved or lent to be changed on line 4: a view cannot be used after its string changes (its bytes may have moved); take the view again, or keep a copy with string(part)

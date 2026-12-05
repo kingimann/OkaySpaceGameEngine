@@ -1,5 +1,7 @@
 module okay.collections
 import okay.math
+import okay.text
+import okay.hash
 
 // The standard collections (design note 8, section 22): List<T>, a growable array, and Map<K, V>, a hash map. Both
 // keep their items on the heap (okay.mem's Alloc/Realloc/Free) and own them: what a collection holds is cleaned up when
@@ -7,31 +9,7 @@ import okay.math
 // (`list.At(i).hp -= 5`; design note 3.1 rule 4): At(..) to change, Get(..) to read. Our own code, written from the
 // design note and general algorithm knowledge (growable arrays, open addressing with linear probing, introsort).
 
-// ---- hashing (what Hash(x) calls; Map's keys)
-// 2^64 divided by the golden ratio, made odd: multiplying by an odd number is a bijection on 64-bit values, and this
-// one spreads neighbouring keys far apart. Worked out exactly with integers (tests/run/collections_hash.okay checks
-// the mix of a few values).
-const unsigned long kSpread = 0x9E3779B97F4A7C15
-
-// A 64-bit value mixed so that every input bit moves about half the output bits: shifts and xors (each a bijection)
-// around two multiplications by kSpread.
-public function HashU64(unsigned long x) -> unsigned long {
-    unsigned long h = x ^ (x >> 31)
-    h *%= kSpread
-    h = h ^ (h >> 29)
-    h *%= kSpread
-    return h ^ (h >> 32)
-}
-
-// The bytes of a string_view, one at a time into a running value, then mixed.
-public function HashStr(string_view s) -> unsigned long {
-    unsigned long h = s.length *% kSpread
-    for (unsigned long i = 0; i < s.length; i++) {
-        h = (h ^ (s[i] as unsigned long)) *% kSpread
-        h = h ^ (h >> 27)
-    }
-    return HashU64(h)
-}
+// Hashing (Hash(x), Map's keys) is okay.hash's (round E5): HashU64, HashStr, HashF64, HashF32.
 
 // ---- List<T>
 // count items at `items`, room for `room`; grows by doubling (at least 4).
@@ -147,6 +125,82 @@ public struct List<T> {
         unsafe {
             SortItems(items, count, SortDepth(count), OrderByFunction<T> { before = &before as ptr<(T, T) => bool> })
         }
+    }
+    // ---- what okay.core's Equality, Hashing, Ordered, Copying and Text give (round E3): item by item, in order, with
+    // the items' own `==`, Hash, Compare, Copy and AppendText (each checked only when used: List<T> has them when T does).
+    public function Equals(this, List<T> other) -> bool {
+        if (count != other.count) {
+            return false
+        }
+        for (unsigned long i = 0; i < count; i++) {
+            unsafe {
+                if (items[i] != other.items[i]) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+    public function Hash(this) -> unsigned long {
+        unsigned long h = count
+        for (unsigned long i = 0; i < count; i++) {
+            unsafe {
+                h = h *% 31 +% items[i].Hash()
+            }
+        }
+        return h
+    }
+    // The first item that differs decides; a List that is the start of the other comes first.
+    public function Compare(this, List<T> other) -> int {
+        unsigned long n = count
+        if (other.count < n) {
+            n = other.count
+        }
+        for (unsigned long i = 0; i < n; i++) {
+            unsafe {
+                int c = items[i].Compare(other.items[i])
+                if (c != 0) {
+                    return c
+                }
+            }
+        }
+        return count.Compare(other.count)
+    }
+    public function Copy(this) -> List<T> {
+        List<T> out = List<T>()
+        out.Reserve(count)
+        for (unsigned long i = 0; i < count; i++) {
+            unsafe {
+                out.Push(items[i].Copy())
+            }
+        }
+        return out
+    }
+    // The items' text with `sep` between them (round E5, X8): `words.Join(", ")`, the reverse of okay.text's Split.
+    public function Join(this, string_view sep) -> string {
+        string out = string()
+        for (unsigned long i = 0; i < count; i++) {
+            if (i > 0) {
+                out.Append(sep)
+            }
+            unsafe {
+                items[i].AppendText(ref out)
+            }
+        }
+        return out
+    }
+    // `[a, b, c]`
+    public function AppendText(this, ref string out) {
+        out.Append("[")
+        for (unsigned long i = 0; i < count; i++) {
+            if (i > 0) {
+                out.Append(", ")
+            }
+            unsafe {
+                items[i].AppendText(ref out)
+            }
+        }
+        out.Append("]")
     }
     destructor() {
         Clear()
@@ -460,6 +514,54 @@ public struct Map<K, V> {
             Free(oldKeys as ptr<unsigned char>, oldRoom * SizeOf<K>())
             Free(oldVals as ptr<unsigned char>, oldRoom * SizeOf<V>())
         }
+    }
+    // ---- okay.core's Equality, Copying and Text (round E3), with the keys' and values' own `==`, Copy and AppendText.
+    // Equal: the same keys, each with an equal value (in any order).
+    public function Equals(this, Map<K, V> other) -> bool {
+        if (count != other.count) {
+            return false
+        }
+        for (unsigned long s = 0; s < room; s++) {
+            unsafe {
+                if (state[s] == 1) {
+                    unsigned long at = other.Find(keys[s])
+                    if (at == other.room || vals[s] != other.vals[at]) {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+    public function Copy(this) -> Map<K, V> {
+        Map<K, V> out = Map<K, V>()
+        for (unsigned long s = 0; s < room; s++) {
+            unsafe {
+                if (state[s] == 1) {
+                    out.Set(keys[s].Copy(), vals[s].Copy())
+                }
+            }
+        }
+        return out
+    }
+    // `{key: value, ...}`, in the order of the slots
+    public function AppendText(this, ref string out) {
+        out.Append("{")
+        bool first = true
+        for (unsigned long s = 0; s < room; s++) {
+            unsafe {
+                if (state[s] == 1) {
+                    if (!first) {
+                        out.Append(", ")
+                    }
+                    first = false
+                    keys[s].AppendText(ref out)
+                    out.Append(": ")
+                    vals[s].AppendText(ref out)
+                }
+            }
+        }
+        out.Append("}")
     }
     destructor() {
         unsafe {

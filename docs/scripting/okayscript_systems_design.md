@@ -5267,3 +5267,311 @@ second spelling). Error codes OS2120 to OS2125.
 - Not done: the script VM; `Sign`, `Sorted2` and the Fieldwise maths of the plan (X4, round E3); a type choice in an
   interface's default body; `Self` in a field's type; `math.Min`/`Max`/`Clamp` on `string` values (they would move a
   borrowed value; use `string_view`).
+
+## 67. Expressiveness round E3: reflection (2026-12-05)
+
+The third round of the expressiveness plan (items X17, X2, X1, X4, X15, X26): attributes, `okay.meta`, the methods
+okay.core's interfaces make from a type's fields, Fieldwise maths, enum reflection and more that runs while compiling.
+Native compiler only (`okayscript/native/src/`, the library `okayscript/okay/`); the script VM has none of it. Our own
+design, from the language's rules (interfaces with default bodies, section 47; `when`, section 48; a generic checked
+per instance, section 2.2; the interpreter of section 57) and general compiler ideas (code made from a type's fields
+while compiling and unrolled before lowering, so the result is the code a person writes by hand); no other language's
+names (`derive`, `Debug`, `Clone`, `reflect`, `constexpr` are not used). Owner defaults of the plan taken: 2 (a type
+asks by listing interfaces after `:`, no new keyword), 3 (the five interfaces in the prelude), 7 (`@name`,
+`@name(args)`). Error codes OS2130 to OS2135.
+
+- **Ordering is `Ordered`.** Round E2 had already put `core.Ordered` (`Compare(this, Self other) -> int`) in the prelude
+  as the constraint of things that can be put in order. The plan's `Ordering` would have been a second interface for the
+  same method (rule 19e: one thing, one name), so `Ordered` got the default body instead: a struct that lists it without
+  writing Compare gets one made from its fields. The five interfaces are Equality, Hashing, Ordered, Copying and Text.
+- **Attributes.** The lexer makes `@` a token in module files only (`Lexer(src, attributes)`; the VM's scripts still
+  refuse `@`, so their bytecode and tests are unchanged; the self-hosted lexer does the same). `@name` / `@name(args)`
+  stands before a struct, class, enum, case, interface, function, method, constant, field or module variable
+  (ModuleAst `Attribute`, kept on each declaration and shared by generic instances); an argument is a constant or a
+  plain word. The checker resolves every attribute once after the declarations (`ResolveAttributes`): `@packed` and
+  `@align(n)` (1 to 16, a power of two: the stack and the heap align to 16) are the compiler's own and only go before a
+  struct, where `Layout` puts the fields with no padding (alignment 1) or raises the alignment; `attribute name`
+  declares the others, found in the module, then its imports and the prelude, `@alias.name` across modules. Unaligned
+  fields of a packed struct are read with the ordinary instructions (x86-64 and AArch64 allow it on normal memory; the
+  test runs on all three targets); a packed struct cannot hold an okay.sync value (atomics need alignment).
+- **okay.meta** (`okayscript/okay/meta.okay` holds only the text that says what each question is: the compiler answers
+  them). `when foreach (f in meta.Fields<T>()) { body }` is the statement `FieldLoop`: in a checked instance (T a real
+  type) the checker replaces it by one block per field, each a copy of the body in which the loop's name is replaced
+  (`SubstStmt`/`SubstExpr`): `f.name` becomes a text literal, `f.index` a number, `f.Get(v)` the field access `v.x`
+  (marked so that it may be written inside an interface's default body, which otherwise sees no fields: listing the
+  interface is the type's permission), `f.Has(@a)` true or false, `f.Argument(@a, i)` the attribute's argument. Each copy
+  is then checked like hand-written code with that field's type. An `if` whose condition the copy knows (`f.Has(@x)`,
+  `f.index == 0`) keeps only the branch taken, as `when` does. `meta.Cases<E>()` walks an enum's cases (`c.name`,
+  `c.index`, `c.value`, `c.count`, `c.Is(v)` a tag test made as an `is` pattern, `c.Make((f) => value)` the case made from
+  a value per field); `when foreach (f in c.Fields())` inside it walks one case's values, where `f.Get(v)` reads v's
+  value of that case: allowed only for a parameter that is only read and that an `if (c.Is(v))` around the loop tested,
+  so it never reads another case's bytes. `meta.Make<T>((f) => value)` is a struct literal with every field,
+  `meta.All<T>((f) => condition)` the conditions joined with `&&`, `meta.TypeName<T>()`, `meta.Count<T>()`,
+  `meta.Has<T>(@a)` constants. In a body checked once against its constraints (T only a type parameter) nothing is
+  unrolled: each instance does it. A mistake in a copy says which field it was for; in a copy the library makes for a
+  type (an interface's default body, okay.core's helpers for enums) it is OS2132, shown at the field's declaration.
+  Once a function that unrolled something is checked, its code is tidied (`Tidy`): an `if` on a constant keeps its
+  branch, what follows a `return` goes, a block that declares nothing joins its parent, and `s.Append("a")` then
+  `s.Append("b")` on one string variable become `s.Append("ab")`, so `Text`'s pieces are one text per field as by hand.
+- **The five interfaces** (`okayscript/okay/core.okay`, the prelude): Equality's Equals is `meta.All` of `==` per field;
+  Hashing's Hash starts at 0 and mixes `h *% 31 +% f.Get(this).Hash()` per field; Ordered's Compare compares field by
+  field, the last one returned as it is; Copying's Copy is `meta.Make` of each field's `Copy()`; Text's AppendText writes
+  `Name { a = 1, b = x }`. For a field of any type to take part, every value has these methods (`ValueMethod`): on the
+  numbers, bool, char and string_view `x.Hash()` (okay.collections' HashU64/HashStr, and new HashF32/HashF64 that hash
+  0.0 and -0.0 alike), `x.Compare(y)` (round E2's, now also bool and plain enums), `x.Copy()` (any value that owns nothing
+  is its own copy, also a struct that lists Copying), `x.AppendText(ref s)` (the string's AppendI64, AppendU64,
+  AppendF64, new AppendF32 with its own shortest-digits FormatF32, Push, Append); arrays go to okay.core's SliceEquals,
+  SliceHash, SliceCompare, SliceText; enums to EnumEquals, EnumHash, EnumCompare, EnumCopy, EnumText (written in OkayScript
+  with meta.Cases: the case first, then its values) and `e.Name()` (a `match` the compiler writes, a jump table or a few
+  compares). `==` and `!=` on arrays and on enums with values were OS2012 and now call those. `List` gained Equals, Hash,
+  Compare, Copy and AppendText, `Map` Equals, Copy and AppendText, `string` Copy and AppendText (it lists all five now).
+  `print(x)` takes anything with text through okay.core's `PrintText`.
+- **Fieldwise** (`math.Fieldwise<T>`, okay.math): default bodies for Plus, Minus, Times(T), Divide(T), Negate, Scale,
+  Min, Max, Abs, Clamp (okay.math's own per field), AllAtLeast, AllAtMost, and Get/At (`v[i]`, CheckIndex first). Two
+  small language changes came with it: an interface method may return a `ref` place when the interface takes or gives
+  Self (it is never a value, so no vtable call returns a place); and inside a method, a call `Min(a, b)` whose count of
+  arguments does not fit the type's own Min goes to a function of that name the module sees (so Fieldwise's Min can call
+  okay.math's). Every field must be the one number type T (OS2133). Not done: `Zero()` and `All(s)` of the plan (the
+  language has no static methods; `V()` is the zero value, `V(s, s, s)` the other).
+- **Enum reflection.** `E.Count` (a constant), `E.Cases()` (an array of the cases, plain enums), `E.FromValue(n)` (a
+  `match` on n giving `E?`, None for no case: never a cast), `e.Name()`, `print(e)`. `T[E]` is an array type with one
+  element per case of a plain enum numbered 0, 1, 2 ... (OS2134 otherwise), indexed only by E (OS2135); its literal
+  must give every case. The index is still checked while running (a value made with `as` could be out of range).
+- **More runs while compiling** (`CompileTime.cpp`, section 57 extended): a module `const` may be a call (`const long K =
+  F(5)`, then an array size): the functions it reaches are checked on demand first (`ConstFromCall`, the `ready`
+  callback). The interpreter now runs methods (this read or `ref`), `match` statements and values, `if` values, enums
+  with values and `T?` (`??`, `is` patterns), `ref` results (`list[i]`), `+% -% *%`, and the heap: memory is a table of
+  blocks (each local whose address is taken, each Alloc, each text literal), a pointer is the block number and an
+  offset, so every read and write is checked against its block, a freed block or a returned function's local is a
+  mistake at its place, and okay.mem's Alloc, Realloc, Free, CopyBytes and MoveBytes are done on the table (256 MiB at
+  most). A List or a string can be used inside the call; a result that still holds such memory is refused (the
+  program's data cannot point at it). A mistake inside the library is shown at the program's call, with the library's
+  place after it. Base64's decode tables are now made this way (no first-call check, and no thread can see them half
+  made).
+- **Same code as by hand.** Measured with `--asm` and `--ir` on a test program with three structs (int, int, double;
+  string, string, int; a nested struct of floats with bool, char and long), each written twice: with the five methods by
+  hand (field by field, `&&` for Equals, `h * 31 + next` from 0, the last field's Compare returned) and listing the
+  interfaces. Of the 16 method pairs (scratchpad `fncmp.py`: names mapped, offsets left out, virtual registers numbered
+  by first use), the IR is the same for 15 on linux-x64, linux-arm64 and windows-x64; the 16th (Hash of the nested
+  struct) is one instruction shorter made (the hand-written one needed `c as unsigned int as unsigned long`). On x86-64
+  11 are byte for byte the same, 4 the same instructions with a larger stack frame (the made code names one more local:
+  one `int c` per field in Compare, `h` where the hand-written Hash was one expression), and the made Hash of the nested
+  struct one instruction shorter. vec3.okay's Plus, Minus, Times, Divide and Negate through Fieldwise are the same x86-64 code and IR as its
+  hand-written ones; its C comparisons (and those of bounds and base64) still pass bit for bit on all targets.
+- **Counts** (scratchpad `sloc.py`, code lines / tokens, before and after): the plan's struct-key program
+  (`p/assetkey_today.okay` 86 / 400, its C++ 43 / 282) is 17 / 117 (`p/assetkey_e3.okay`, compiled and run, the same
+  three output lines); `engine/math/vec3.okay` 89 / 884 to 82 / 735, `engine/math/bounds.okay` 168 / 1,408 to 155 / 1,112,
+  `engine/core/base64.okay` 163 / 1,144 to 159 / 1,141 (all without C glue); the ten programs of the plan that have a C++
+  original 1,053 / 6,643 to 910 / 5,912 (C++ 889 / 7,064). The library grew: `okay/core.okay` 1,078 to 1,270 lines,
+  `okay/collections.okay` 426 to 547, `okay/math.okay` 1,181 to 1,238, `okay/text.okay` 476 to 491. The compiler grew by
+  about 2,000 lines (mostly Check.cpp and CompileTime.cpp).
+- **Speed.** The benchmark check: every count the same as before the round (raster_bench is 0.93% above its stored count
+  already at the start of the round, measured on the round's base commit). A new benchmark, `compare/derive_bench` (a
+  Map with 400,000 struct keys and a Sort of them, against std::unordered_map, std::sort and hand-written operators), is
+  in the baseline: 0.66x the C++ time here.
+- Not done: the script VM; field visibility (none exists yet, so meta sees every field); a choice by type inside a
+  default body; `@c_layout` and `@section`; lambdas, interface values, classes and errors while compiling.
+
+## 68. Expressiveness round E4: serialization (2026-12-05)
+
+The fourth round of the expressiveness plan (item X16): typed JSON (`okay.json`) and our own binary form
+(`okay.binary`), made from a type's fields with round E3's okay.meta, and one JSON reader for the whole library. Native
+compiler only (`okayscript/native/src/`, the library `okayscript/okay/`); the script VM has none of it. Our own design,
+from RFC 8259 (JSON text: numbers section 6, strings and escapes section 7, UTF-8 section 8.1; Unicode 15 table 3-7
+for well-formed UTF-8) and general ideas (writing and reading a value field by field with code made while compiling,
+so no tree is built); no other library's names or API. Owner default 8 of the plan taken: a missing key keeps the
+field's starting value; a value of the wrong kind or an enum number out of range is a mistake; unknown keys are passed
+over; `@json(strict)` on a type refuses them. Error codes OS2140 and OS2141.
+
+- **One JSON reader (rule 19c).** c2's reader (`okay.dynamic`'s JsonReader) became `json.Reader` in
+  `okayscript/okay/json.okay`, the token reader both use: white space, `true`/`false`/`null`, numbers (`NumberEnd`,
+  `NumberValue`, and for typed fields `Whole`/`Unsigned` that read the digits straight into a number), strings (`TextInto`,
+  escapes, surrogate pairs, UTF-8), keys (`Key`: a key with no escapes is a view of the text, no copy), the steps of
+  objects and arrays (`ObjectStart`/`ObjectNext`, `ArrayStart`/`ArrayNext`), passing over a value (`Skip`, which checks it
+  all the same, keys once each), the depth limit (512) and every mistake. `ParseJson` builds its tree with the Reader's
+  pieces (`JsonValue`, `JsonArray`, `JsonObject` in okay.dynamic: the arrays and objects walked in line, as before, since
+  a call per step cost 1.3%), and turns a `json.ReadError` into its `JsonError` (unchanged for programs). `json_bench`:
+  -0.35% instructions (the Reader's loops keep the text and the place in locals).
+- **Mistakes, out of the way.** Every ReadError is made by one function (`Reader.Failure`, which calls itself once for
+  "expected X, found Y", so the inliner never copies it into the reading code): the line, the column (characters) and
+  the place in the document (`cookies[3].sameSite`), found by reading the text before the mistake again (`PathTo`: a
+  stack of the arrays and objects open there, with the key or position of each). Reading pays nothing for it.
+- **`json.Fields`** (an interface with two default bodies, as round E3's Equality): `WriteJson(this, ref string out)` is
+  `{`, then per field (but `@json(skip)` ones) the key text and `WriteValue(ref out, f.Get(this))` and `,`; the last `,`
+  becomes `}` (`CloseObject`). Round E3's tidying joins the constant pieces, so a field costs one append of `,"name":`.
+  `ReadJson(ref this, ref json.Reader r)` reads the keys of one object: per field (`when foreach`) one comparison of the
+  key with the field's key, then `ReadValue(ref r, ref f.Get(this))`; a bit per field (an array sized by
+  `meta.Count<Self>()`) refuses a key given twice; a key no field has is remembered (each once) and passed over with
+  `Skip`, or refused with `@json(strict)`; after the object, `@json(required)` fields must have been seen. A struct may
+  write either method itself: `dynamic` lists `json.Fields` with its own two (any JSON value), so a `dynamic` field
+  holds a part of the document whose shape is not known.
+- **What each type is** (`WriteValue<T>` and `ReadValue<T>`, one generic each, a `when` chain on T): bool; whole numbers
+  of any size (no fraction or exponent; the range of the field's type checked; `unsigned long` read to 2^64 - 1); float
+  and double (any number; one too large for a double, or for a float field, is a mistake; NaN and the infinities are
+  written as `null`, which reads back as a mistake); char (a string of one character); string (read into the field's
+  own buffer); string_view (written only: reading it is refused while compiling, it would point into the text);
+  `List<T>` (array), `Map<string, T>` (object, keys once each), `T?` (`null` or the value), plain enums (the case's number,
+  `@json(names)` on the enum: its name; a number or name no case has is a mistake, never a cast), structs that list
+  `json.Fields`. Anything else (a function value, a class, a pointer, an enum with values, a Map with other keys) stops
+  the compile with OS2140 at the field (below).
+- **`json.Write(v)`, `json.AppendTo(ref out, v)`, `json.Read<T>(text) throws json.ReadError`, `json.Describe(e)`** take any
+  of these types at the top (`json.Read<List<Record>>`). Read starts from `T()`: the fields' starting values.
+- **Field attributes.** `@json("key")` (the key in the text; `f.HasText(@json)` and `f.TextArgument(@json, f.name)`,
+  new okay.meta questions, give it while compiling, and such a key is written through `AppendQuoted`, so any text is
+  safe), `@json(skip)`, `@json(required)`; on a type `@json(strict)`; on an enum `@json(names)`. The module declares
+  `attribute json(skip, required, names, strict)`: **an attribute may list the words it takes** (new: ModuleAst
+  `AttributeDecl.words`), and any other word is OS2141 at the word, so a misspelt `@json(skp)` is a mistake, not a field
+  quietly written.
+- **`okay.binary`** (`okayscript/okay/binary.okay`), the same shape: `binary.Fields` (`WriteBinary`, `ReadBinary`),
+  `binary.Write(v) -> string` (the bytes, so okay.fs writes them as they are), `binary.AppendTo`, `binary.Read<T>(bytes)
+  throws binary.ReadError` (`Invalid(offset, reason)`), `binary.Describe`, `@binary(skip)`. **The form** (ours):
+  `4F 4B 42 01` ("OKB" and the form's version 1; another version is refused), then the value with no names: bool one byte
+  0 or 1; whole numbers their own size, little-endian, two's complement; float and double their IEEE 754 bits (4 or 8
+  bytes); char 4 bytes (a Unicode scalar value: at most U+10FFFF, no surrogate); string 8 bytes of length and the UTF-8
+  bytes; `List<T>` 8 bytes of count and the items; `Map<string, T>` 8 bytes of count and each key and value (keys once);
+  `T?` one byte 0 or 1, then the value; plain enums 8 bytes, the case's number; a struct its fields in declaration
+  order. Every length and count is checked against the bytes left before anything is made from it (a count can never
+  ask for more items than there are bytes), UTF-8 is checked (okay.core's Utf8Decode), nesting stops at 512, all bytes
+  must be used. A save file that must change shape keeps its own `long version` field.
+- **The language, extended in place (rule 19d).**
+  - `when` on a type parameter (round E2's choice by type) asks more: `T == List` (a generic type's name alone: any of
+    its instances; `T == Optional`, `T == Map`), `T == enum` (a plain enum), and `T : I` (T meets the interface or the
+    built-in constraint I: `T : math.Integer`, `T : math.Floating`, `T : Ordered`, `T : json.Fields`). As before, only
+    the block that holds is checked and compiled for each type. An earlier draft of this round added `meta.IsA`,
+    `meta.IsWhole` and an `if` that dropped branches; they were a second way to do what `when T == ...` does and were
+    taken out before the round was merged.
+  - `meta.Refuse("why")`: OS2140 where the block holding it is kept. Reached from a copy okay.meta made for a field
+    (directly, or through the generic functions that copy calls: each instance remembers the field it was first made
+    for, FuncInfo `originText`), the mistake is shown at the field: `JSON has no form for this type ... (in the copy
+    for the field `onClick` (() => int) of Button)`.
+  - `meta.Count<T>()` (and any okay.meta constant) may size an array.
+  - `ref f.Get(this)` keeps its `ref` when the copy is made (it was dropped, so a field could not be passed to be changed).
+  - `@zeroable` (the compiler's, before a struct with a constructor): zero bytes are a value of it. `string` has it (its
+    zero is the empty text; `string()` is the empty text too, the constructor's argument defaults to ""), so a struct with
+    `string` fields can start as zeros: `Cookie()`, `T()` in Read, `E()` for each item of a list.
+- **A panic fixed in c2's reader.** `ParseJson("tr€")` panicked (`string slice not on a character boundary`): the reader
+  compared `src[at..at+4]` with `true`, and the slice ended inside the `€`. The same for `null`, `false`, and a number
+  followed by a byte that continues a character. The reader no longer slices the text where it does not know a boundary:
+  words are compared byte by byte (`WordAt`), a continuation byte after a number is "not valid UTF-8", and the path of a
+  mistake copies the key byte by byte. Found by reading the code while splitting it; the fuzz test below would have found
+  it; run/json_rfc keeps the cases.
+- **Security (rule 2b).** No input makes a reader panic, read outside its input, or make something larger than the input
+  allows. `tests/run/json_fuzz.okay` (in the test run, 1,500 rounds: 4,953 JSON reads three ways and 1,651 binary reads;
+  inputs damaged by one to four mutations from our own xorshift numbers: bytes changed, put in, cut, repeated, swapped;
+  pieces that break readers put in; random bytes) is a debug build, so every index is checked. A value that is read is
+  written and read again and must be equal. `tests/fuzz/run_reader_fuzz.sh` runs it at 200,000 rounds for three seeds,
+  debug and `--release` (2,000,000 reads).
+- **Speed.** New `compare/json_typed_bench` (json_bench's document, 4,000 records, read 30 times into
+  `List<Record>` and written back; the C++ side reads with the engine's `okay/Core/Json.hpp` into a tree, fills the same
+  structs by hand and writes them by hand, as `CookieStore` does): 0.127 s against 0.090 s (1.40x C++), against 0.187 s
+  for the dynamic path (json_bench, same document and output); reading alone is 59 M instructions per round in the
+  AArch64 simulator against 92 M for ParseJson. Most of the writing is `AppendF64` (shortest digits), shared by both
+  paths. Added to the benchmark baseline. Every other benchmark count the same as the round's base commit, json_bench
+  -0.35% (the baseline file's lexer_bench and scene_bench were already 7.40% and 0.47% lower at the base commit and were
+  brought down to it).
+- **Counts** (scratchpad `sloc.py`, code lines / tokens): the plan's Cookie save and load (`p/cookies_today.okay` lines
+  26-120, the helpers, ToJson and FromJson over dynamic) 92 / 477; with okay.json (`p/cookies_e4.okay`, compiled and run,
+  the same output) 30 / 185; the C++ (`CookieStore::ToJson`/`FromJson`) 54 / 554. The plan's 18 needs E6's queries
+  (`Keep`, `First`) and E1's `catch return`, which the port does not use yet. The library: `okay/json.okay` 1,145 lines
+  (the reader moved from `okay/dynamic.okay`, 1,166 to 901), `okay/binary.okay` 347.
+- Not done: the script VM; JSON with spaces and new lines (pretty output); a compile-time check that two fields' JSON
+  keys differ (a second field with the same key is never read); binary versions beyond the form's own (a type's own
+  `version` field is the way).
+- **Written from** RFC 8259 and Unicode 15 table 3-7 (UTF-8), the design note's earlier sections; our own code and
+  names. Possible IP conflicts: none found.
+
+## 69. Expressiveness round E5: text (2026-12-05)
+
+The fifth round of the expressiveness plan (items X7, X8 and X28): interpolated strings with our own format marks,
+okay.text's text tools, okay.hash, the view rule (the borrow check of string views), and then a `string` read as a
+`string_view`. Native compiler (`okayscript/native/src/`) and the library (`okayscript/okay/`); the script VM keeps its
+own `$"..."` with `format` (it now splits holes with the same splitter). Owner defaults 9 and 10 of the plan taken. Our
+own design from general ideas (building text piece by piece, borrow checking by flow analysis, ownership of text as in
+design note 22); no other language's format grammar, names or code. Error codes OS2150 to OS2158.
+
+- **Interpolation (X7).** `$"text {hole} text {hole:marks}"` and `$"""..."""`. The lexer (`okayscript/src/Lexer.cpp`)
+  already read the token; the inner text is split by **one splitter** (`SplitInterpolation`, Lexer.hpp), now shared by
+  the script parser (`Parser.cpp` BuildInterp) and the module parser (`ModuleParser.cpp` Interpolation), which reads the
+  text again from the source so escapes are its own (`\u{..}`, `\0`, `\r`), lexes and parses each hole at its line and
+  column, and reads the marks (`ReadFormatMarks`, our own set in a fixed order: `x`/`X`, `+`, `0`, a width, `.N`; owner
+  default 10). The checker (`InterpAppends`) turns the pieces into calls, checking each as it is made so a hole sees
+  what the pieces before it did (moves, changes): a literal piece is `Append`, a one-byte piece `PushByte`, a hole
+  `AppendText` of its type (round E3's: `AppendI64`/`AppendU64`/`AppendF64`/`AppendF32`/`Append`/`Push`, the words
+  true and false, enums, arrays, structs that list Text), a `string` hole `Append(s.AsStr())`; marks call okay.text's
+  `AppendHex`, `AppendFixed`, `AppendLongMarked`, `AppendUnsignedMarked`, `AppendDoubleMarked`, `PadStart`. `s.Append($"..")`
+  as a statement on a string in a variable or field becomes those calls on `s` (no string in between); elsewhere the
+  value is a hidden string variable (zero bytes, the empty text) that the calls fill (ExprKind::Interp, lowered as a
+  new value, so `string t = $".."` is that variable). **Zero cost:** `tests/same_code/interp_append` (string_bench's
+  line, a value form with bool, char and string holes, a string hole into a `ref` parameter) compiles to the same
+  `--release --ir` as the appends written by hand on linux-x64, linux-arm64 and windows-x64 (string literals renumbered
+  in order of use; the normalizer of run_tests.sh learned that). `string()` itself got cheaper on the way: the
+  constructor appends only a non-empty text, so `string()` is three zero stores.
+- **`.N`** is rounded from the double's exact binary value with ties to the even digit (C's `printf("%.Nf")`, checked
+  against g++'s snprintf for the test's values): a 64-bit path when `f * 10^N` and the shift fit, else our big-integer
+  helpers (okay.core's `Big*`, with `BigShr`, `BigBit`, `BigAnyBelow`, `BigAddSmall`, `BigDivSmall` added).
+- **okay.text (X8).** `Find`, `FindLast`, `Contains`, `StartsWith`, `EndsWith`, `CountOf`, `Trim`, `TrimStart`,
+  `TrimEnd`, `Split` and `Lines` (views: `Pieces`, a struct with `Next(ref this) -> string_view?`; **`foreach` walks any
+  struct with such a `Next`**, as `{ var $walk = x; while ($walk.Next() is Has(item)) body }`), `Replace`, `Repeat`,
+  `ToUpper`, `ToLower` (ASCII; no Unicode tables, rule 19a), `ParseLong`, `ParseDouble`, `ParseHex` (`throws
+  text.ParseError { NotANumber, OutOfRange }`), and `List<T>.Join(sep)` in okay.collections. **A public okay.text
+  function whose first parameter is a `string_view` is also a method of `string_view` and `string`** (the checker's
+  `TextMethod`), so the tools are written once. `find`, `startsWith`, `endsWith` became `Find`, `StartsWith`,
+  `EndsWith` (the library's capitals; the old names are OS2153). `foreach` over a `string` walks its characters.
+- **okay.hash.** HashU64, HashStr, HashF64 and HashF32 moved from okay.collections (the compiler's `Hash(x)` looks there);
+  one 64-bit FNV-1a (`Fnv1a`, `Fnv1aBytes`, from the published offset basis and prime; tested with the published values
+  of "", "a" and "foobar") and `Mix` (the SplitMix64 finalizer). The four FNV-1a copies (engine.core.rng's,
+  json_bench's, json_typed_bench's, string_bench's) and rng's private Mix are gone (rule 19c).
+- **The view rule (owner default 9; security, rule 2b).** Before E5 a `string_view` taken from a `string` was not
+  checked (section 22.6). Now each local variable whose type can hold a view (a view, a struct, enum, array, List or
+  `T?` holding one, a function value, an interface value) keeps the roots it may look into (`VarInfo::viewRoots`: local
+  strings and parameters; `kRootTemp` a new string of the statement; `kRootShared` a string inside a class object;
+  `kRootCaller` what a parameter's views look into). Roots come from `ViewRoots`/`PlaceRoots`: `s.AsStr()`, a slice of
+  a view, a field of a view-holder, and **any call returning a view-holder looks into every string and view it was
+  lent** (conservative: no lifetimes to write). Rules: (1) changing, moving or lending a root with `ref`, or calling a
+  borrowing lambda that captured it, makes the variables that look into it unusable until set again (the move flow:
+  `StaleViews` from `ChangedRoot`; OS2155); a view read in a loop whose root changes in the loop is OS2155
+  (`ViewLoopEnd`, the reads of each loop collected), and so is changing a string while a `foreach` walks a view of it
+  (a hidden `$each` view) or its `Split` pieces (`$walk`); (2) a view is kept only where its roots live at least as
+  long (`KeepView`: not a shallower scope, not the caller's places for a local root, not a `ref` string parameter's view
+  in another parameter, not a class object or module variable, never a new string or a class object's string; OS2156);
+  (3) a function returns only views of what its caller gave (OS2157); (4) a call given a view and lent its string to
+  change (`ref`, or a borrowing lambda that captured it) is OS2155, a `ref` place in a call keeps the views the call is
+  given, and a function value that looks into a local string cannot be given away with `own` (OS2158). Unsafe code's
+  pointer writes are its own (a List's items are stored through a pointer; the caller's view of the List carries the
+  roots). The rule found one real ordering hazard in the library (json.Reader.Key took a view of `scratch` before
+  `Colon()`, which changes the reader: fixed by taking it after) and needed two test programs' class fields to become
+  `string` (a class object cannot keep its caller's view). `tests/bad/view_*` (22 programs) cover every refusal;
+  `tests/run/view_rule_ok` what it must allow.
+- **X28: `string` read as `string_view`** (after the rule, as the plan required): where a `string_view` is wanted, a
+  `string` is its view (`Require` inserts `.AsStr()`), under the rule; `print(s)` of a string prints its bytes with no
+  second string. `hash.Fnv1a(line)` instead of `hash.Fnv1a(line.AsStr())`.
+- **Migration (one tool, rule 19d).** `scripts/okayscript_migrate_types.py --text-tools` (step 7, self-tested): the
+  renames, and runs of two or more `Append`/`AppendU64`/`AppendI64`/`Push`/`PushByte` lines on one string become one
+  `Append($"..")` (only runs with a call a List does not have; AppendF64 left alone, a float widened to double prints
+  differently as a hole). Run over every `.okay` file: 41 runs, 140 lines to 41 (99 fewer). The plan's "~588 Append
+  lines" counted every append; most stand alone (one append between other statements) and stay.
+- **Speed (rule 2b).** The benchmark check (executed AArch64 instructions at the check's sizes): string_bench -2.32%
+  (string_bench's line now written with interpolation; `string.Reserve` keeps only its test inline and calls `Grow`
+  for the rare path, which also undid a +2.9% the round's other changes had caused through the inliner),
+  json_bench -2.93%, json_typed_bench -0.56%, every other count the same; text_bench added. `okay.core.StrFind` looks
+  for the first byte eight bytes at a time (the zero-byte test on a 64-bit word: `(x - 0x01..01) & ~x & 0x80..80`) and
+  compares the rest only where it is found. Wall clock (best of 5, CPU seconds, `run_compare.sh`): string_bench 0.021 s
+  against 0.025 s for the C++ (0.85x); the new **text_bench** (a 20,000-record text: Lines, Split, Trim, `List.Join`,
+  `Replace`, FNV-1a of the results, 20 rounds; the C++ twin uses `std::string_view::find`, which is glibc's memchr)
+  0.094 s against 0.057 s (1.65x, within the 2x target).
+- **Counts** (scratchpad `sloc.py`, code lines / tokens, before E5 and after): string_bench 37 / 189 to 23 / 106 (the
+  plan's sketch: 21); engine.core.rng 174 / 1183 to 138 / 964 (FNV-1a and Mix from okay.hash, GetState one
+  interpolation; the plan's sketch 110 also rewrites SetState with Split and ParseHex, which takes a pointer and a length
+  from C, so it stays); json_bench 53 to 43, json_typed_bench 57 to 47. The migration step joined 41 runs of appends,
+  140 lines to 41, across the library, the self-hosted lexer and the tests.
+- **Not done:** the script VM (its `$"..."` keeps `format`); the view rule for array slices (`T[]` of a local array can
+  still outlive it); a lifetime per parameter (a call that returns a view is taken to look into everything it was
+  given, and a class object never keeps a view: both refuse some safe programs, which keep a `string` copy instead);
+  Unicode letter case and spaces (ASCII only: no Unicode tables, rule 19a); `print` of an interpolation writes one
+  string (no allocation-free path); `ParseI64`/`ParseF64` (bool and `ref out`) stay beside the throwing ParseLong and
+  ParseDouble, which use them.
+- **Written from** the design note's earlier sections (22 for strings and views, 3.1 and 64 for the move and exclusive
+  change checks this rule extends), IEEE 754 and the C standard's description of `%.*f` (correct rounding of the exact
+  binary value), the published FNV-1a parameters and test values, the SplitMix64 paper, and the textbook zero-byte
+  test; our own code and names. The format marks are our own short set in our own order (owner default 10), not a copy
+  of another language's format grammar. Possible IP conflicts: none found.

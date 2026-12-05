@@ -171,6 +171,15 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->owning = e->owning;
     if (e->stmt) c->stmt = std::shared_ptr<Stmt>(CloneStmt(e->stmt.get()));
     if (e->pattern) c->pattern = std::make_shared<Pattern>(ClonePattern(*e->pattern));
+    c->attr = e->attr;  // read only after the parser
+    c->metaField = e->metaField;
+    c->caseField = e->caseField;
+    c->caseMake = e->caseMake;
+    c->marks = e->marks;
+    if (e->caseField >= 0 || e->caseMake >= 0) {
+        c->made = e->made;
+        c->fieldOffset = e->fieldOffset;
+    }
     return c;
 }
 Pattern ClonePattern(const Pattern& p) {
@@ -227,6 +236,9 @@ std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
         c->arms.push_back(std::move(m));
     }
     c->choice = CloneExpr(s->choice.get());
+    c->walkType = s->walkType;
+    c->walkCase = s->walkCase;
+    c->walkGuards = s->walkGuards;
     return c;
 }
 FuncDecl CloneFunc(const FuncDecl& f) {
@@ -254,6 +266,7 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.body = CloneStmt(f.body.get());
     c.isMethod = f.isMethod;
     c.thisMode = f.thisMode;
+    c.attrs = f.attrs;
     return c;  // type parameters are not copied: an instance has none
 }
 std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
@@ -267,6 +280,7 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
         c.init = CloneExpr(f.init.get());
         c.isWeak = f.isWeak;
         c.isFrom = f.isFrom;
+        c.attrs = f.attrs;
         out.push_back(std::move(c));
     }
     return out;
@@ -332,6 +346,7 @@ struct ModScope {
     std::map<std::string, int> globals;          // name -> index into Program::globals
     std::map<std::string, int> ifaces;           // name -> index into Program::ifaces
     std::map<std::string, std::string> imports;  // alias -> module path
+    std::map<std::string, int> attrs;            // `attribute name` (round E3): name -> index into the checker's attrInfos_
 };
 
 // The most bytes one value on the stack may take (a local, a parameter, a result, an array literal): stack frames stay
@@ -382,6 +397,7 @@ public:
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { LoaderNeedsC(*P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ResolveAttributes(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.enums.size(); ++i)
@@ -530,6 +546,7 @@ private:
     bool bindFirst_ = false;  // bindAt_ is the first test of its condition (what it looks at lives to the end)
     int optTempl_ = -2;       // okay.core's Optional (its index in Program::enums), worked out on first use
     int bindRoot_ = -1;       // the local variable the value a pattern is tested on is in (its names point into it)
+    std::vector<int> bindViews_;  // round E5: what that value looks into (a name a pattern gives looks into it too)
     bool returning_ = false;  // the value being consumed is a `return`'s
 
     // ---- types
@@ -718,6 +735,13 @@ private:
             if (op == ">>") return a >> static_cast<int>(b);
             break;
         }
+        case ExprKind::Call:
+            if (AsksMeta(e)) {  // round E4: `meta.Count<T>()`, answered while compiling
+                std::unique_ptr<Expr> c = CloneExpr(&e);
+                Check(*c, u64);
+                if (c->isConst) return c->value;
+            }
+            break;
         default: break;
         }
         FailAt("OS2020", e, "an array size is a whole number known while compiling: a literal, a `const`, or arithmetic on them");
@@ -760,6 +784,7 @@ private:
             if (el->kind == Type::Kind::Struct) Layout(el->structId);
             if (el->kind == Type::Kind::Enum) LayoutEnum(el->enumId);
             if (r.kind == TypeRef::Kind::Slice) return SliceOf(el);
+            if (const Type* en = SizeEnum(*r.size, ms)) return EnumArrayOf(el, en);  // `T[E]` (round E3)
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
             i128 per = el->size > 0 ? el->size : 1;
@@ -797,7 +822,12 @@ private:
         RefuseOldTypeName(n, r.line, r.col);
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
         {  // an interface (a generic one makes the instance for its type arguments)
-            int ii = n.find('.') == std::string::npos && ms.ifaces.count(n) ? ms.ifaces.at(n) : FindNamed(n, ms, kFindIface, r.line, r.col);
+            // the module's own struct or enum hides an interface of the prelude of that name (a `struct Text` of the
+            // program and okay.core's Text, round E3)
+            const bool local = n.find('.') == std::string::npos;
+            int ii = local && ms.ifaces.count(n) ? ms.ifaces.at(n)
+                     : local && (ms.structs.count(n) || ms.enums.count(n)) ? -1
+                                                                           : FindNamed(n, ms, kFindIface, r.line, r.col);
             if (ii >= 0) {
                 const IfaceInfo& in = P.ifaces[static_cast<std::size_t>(ii)];
                 const std::vector<TypeParam>& tps = in.decl->typeParams;
@@ -978,9 +1008,22 @@ private:
                 g.params.push_back(Resolve(*p.type, ms));
                 g.modes.push_back(p.mode);
             }
+            g.refResult = md.refResult;
             ii.methods.push_back(std::move(g));
             ii.owner.push_back(self);
         }
+        // a `ref` result (round E3: math.Fieldwise's Get and At) only where no interface value is ever made: in an
+        // interface whose methods take or give Self (a constraint, OS2122), so every call goes to the struct's own method
+        bool usesSelf = false;
+        for (const FuncInfo& g : ii.methods) {
+            usesSelf = usesSelf || g.result == selfT_;
+            for (const Type* pt : g.params) usesSelf = usesSelf || pt == selfT_;
+        }
+        for (std::size_t k = 0; k < ii.methods.size(); ++k)
+            if (ii.methods[k].refResult && !usesSelf)
+                Fail("OS2063", ii.methods[k].decl->line, ii.methods[k].decl->col,
+                     "an interface method returns a `ref` place only in an interface whose methods take or give Self (one "
+                     "that is never the type of a value)");
         ii.state = 2;
     }
     // Whether interface a is b or extends it (directly or through others).
@@ -1103,6 +1146,9 @@ private:
             const Type* it = Resolve(*r, ms);
             if (it->kind != Type::Kind::Iface) Fail("OS2062", r->line, r->col, "`" + it->name + "` is not an interface");
             const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(it->ifaceId)];
+            if (ii.templ >= 0 && P.ifaces[static_cast<std::size_t>(ii.templ)].module == "okay.math" &&
+                P.ifaces[static_cast<std::size_t>(ii.templ)].name == "Fieldwise")
+                FieldwiseFields(si, ii.tbind.at("T"), *r);  // round E3: every field one number type
             if (int bk = BuiltinIface(it->ifaceId); bk >= kNumber)
                 Fail("OS2125", r->line, r->col, std::string("only the built-in number types are ") + BuiltinName(bk) +
                                                     ": " + si.name + " cannot list it (a struct can be Ordered, with a "
@@ -1137,7 +1183,7 @@ private:
                              (want.error ? "throws " + want.error->name : std::string("does not throw")) +
                              ": they must say the same");
                 auto self = [&](const Type* t) { return t == selfT_ && selfT_ ? si.type : t; };  // Self is this struct
-                bool same = have.result == self(want.result) && !have.refResult && have.params.size() == want.params.size() &&
+                bool same = have.result == self(want.result) && have.refResult == want.refResult && have.params.size() == want.params.size() &&
                             !have.isUnsafe;
                 for (std::size_t k = 0; same && k < want.params.size(); ++k)
                     same = (have.modes[k] == want.modes[k] || (k == 0 && si.isClass)) &&
@@ -1328,6 +1374,7 @@ private:
         decl->fields = CloneFields(tp.decl->fields);
         for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
         decl->implements = tp.decl->implements;  // read with the instance's type arguments (Implements)
+        decl->attrs = tp.decl->attrs;
         StructInfo si;
         si.name = tp.name + "<" + ArgNames(args) + ">";
         si.module = tp.module;
@@ -1373,6 +1420,7 @@ private:
         decl->col = tp.decl->col;
         decl->isPublic = tp.decl->isPublic;
         decl->base = CloneType(tp.decl->base.get());
+        decl->attrs = tp.decl->attrs;
         for (const VariantDecl& v : tp.decl->variants) {
             VariantDecl c;
             c.name = v.name;
@@ -1380,6 +1428,7 @@ private:
             c.col = v.col;
             c.fields = CloneFields(v.fields);
             c.value = CloneExpr(v.value.get());
+            c.attrs = v.attrs;
             decl->variants.push_back(std::move(c));
         }
         EnumInfo ei;
@@ -1423,6 +1472,16 @@ private:
         fi.tbind = Bindings(tp.decl->typeParams, args);
         fi.symbol = UniqueSymbol(tp.module + "." + fi.display);
         fi.usedAt = at;
+        if (!metaItems_.empty()) {  // round E4: made for one field of a meta loop
+            std::string module;
+            DescribeMeta(metaItems_.back(), fi.originText, fi.originLine, fi.originCol, module);
+            fi.originFile = ScopeOf(module).file;
+        } else if (const FuncInfo* o = Outermost(); o && !o->originText.empty()) {
+            fi.originText = o->originText;
+            fi.originFile = o->originFile;
+            fi.originLine = o->originLine;
+            fi.originCol = o->originCol;
+        }
         int id = static_cast<int>(P.funcs.size());
         P.funcs.push_back(std::move(fi));
         funcInst[key] = id;
@@ -1497,6 +1556,7 @@ private:
             }
             ms.imports[alias] = im.path;
         }
+        DeclareAttributes(ms, file);
         for (const StructDecl& sd : file.structs) {
             auto dup = ms.structs.find(sd.name);
             if (dup != ms.structs.end())
@@ -1983,10 +2043,11 @@ private:
         if (g->modes[0] == ParamMode::Ref && !IsTemporary(base)) {
             int root = Changeable(base);
             if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
-            ChangedRoot(root, base.line, base.col);
+            ChangedPlace(base, root, base.line, base.col);
         }
         e.thisMode = static_cast<int>(g->modes[0]);
         Args(e, *g, 1, callee);
+        ViewCallCheck(e, *g, 1, false);  // round E5: an implementation's body is not known here, so it may keep views
         Consume(base, false);
         e.builtin = kIfaceCall;
         e.made = bt;
@@ -2102,7 +2163,11 @@ private:
         const Type* ft = Check(callee, nullptr);
         if (ft->kind != Type::Kind::Func && ft->kind != Type::Kind::CFunc)
             Fail("OS2002", callee.line, callee.col, "`" + callee.text + "` is a variable, not a function");
-        return CallValue(e, ft);
+        const Type* r = CallValue(e, ft);
+        if (fn && callee.kind == ExprKind::Name && callee.var >= 0)  // round E5: a borrowing lambda kept here may have
+            for (int c : fn->vars[static_cast<std::size_t>(callee.var)].closureCaps)  // changed what it captures
+                StaleViews(c, e.line, e.col);
+        return r;
     }
     // A mistake inside an instance of a generic says which instance and where it was first used.
     template <class Fn>
@@ -2254,10 +2319,52 @@ private:
             if (!IsConstType(c.type))
                 FailAt("OS2002", init, "a constant is a number, a bool or a char, not " + c.type->name);
         }
+        if (!init.isConst && init.kind == ExprKind::Call && init.builtin == 0 && init.callee >= 0)
+            ConstFromCall(c, init);  // round E3 (X26): `const long K = Table(5)`, run while compiling
         if (!init.isConst) FailAt("OS2020", init, "`" + c.name + "` needs a value known while compiling");
         c.value = init.value;
         c.fvalue = init.fvalue;
         c.isFloat = c.type->IsFloat();
+    }
+    // A constant whose value is a call of the program's functions: the call runs while compiling (CompileTime.cpp, the
+    // interpreter of module variables' starting values, design note 57); the functions it reaches are checked first
+    // (the loop over bodies may not have got to them).
+    void ConstFromCall(ConstInfo& c, Expr& init) {
+        auto ready = [&](int fi) {
+            FuncInfo& f = P.funcs[static_cast<std::size_t>(fi)];
+            if (f.checked || f.isGeneric || f.isExtern || !f.decl || !f.decl->body) return;
+            f.checked = true;
+            Context saved = SaveContext();
+            try {
+                InFile(f.file, [&] { InInstance(f, [&] { Body(f); }); });
+            } catch (...) {
+                RestoreContext(saved);
+                throw;
+            }
+            RestoreContext(saved);
+        };
+        std::vector<unsigned char> bytes = RunAtCompileTime(
+            P, init, c.file, [&](const Type* t, std::vector<InitItem>& items) { FlattenDefaults(t, 0, items); }, ready);
+        const Type* t = init.ty;
+        unsigned __int128 u = 0;
+        for (std::size_t k = 0; k < bytes.size() && k < 16; ++k) u |= static_cast<unsigned __int128>(bytes[k]) << (8 * k);
+        init.isConst = true;
+        if (t->IsFloat()) {
+            init.value = static_cast<i128>(u);
+            if (t->size == 4) {
+                float f;
+                std::uint32_t w = static_cast<std::uint32_t>(u);
+                std::memcpy(&f, &w, 4);
+                init.fvalue = f;
+            } else {
+                double d;
+                std::uint64_t w = static_cast<std::uint64_t>(u);
+                std::memcpy(&d, &w, 8);
+                init.fvalue = d;
+            }
+        } else {
+            init.value = Wrap(static_cast<i128>(u), t);
+        }
     }
 
     // A value of type t (a local, a parameter or a result) is on the stack: at most 1 MiB (design note 60).
@@ -2357,9 +2464,9 @@ private:
             EnterModule(g.module);
             std::vector<unsigned char> bytes;
             try {
-                bytes = RunAtCompileTime(P, *c.call, g.file, [&](const Type* t, std::vector<InitItem>& items) {
-                    FlattenDefaults(t, 0, items);
-                });
+                bytes = RunAtCompileTime(
+                    P, *c.call, g.file, [&](const Type* t, std::vector<InitItem>& items) { FlattenDefaults(t, 0, items); },
+                    [](int) {});  // every body is checked by now
             } catch (...) {
                 RestoreContext(saved);
                 throw;
@@ -2566,6 +2673,11 @@ private:
         // a class's fields come after the object header (design note 38): the strong count, the weak count, the busy word
         int offset = si.isClass ? kObjectHeader : 0;
         int align = si.isClass ? 8 : 1;
+        // `@packed`: no padding, alignment 1; `@align(n)`: alignment at least n (round E3, design note 67)
+        for (const auto& a : si.decl->attrs)
+            if (a->resolved == -1) ResolveAttribute(*a, ScopeOf(si.module), !si.isClass);
+        const bool packed = FindAttr(si.decl->attrs, kAttrPacked) != nullptr;
+        const Attribute* alignAttr = FindAttr(si.decl->attrs, kAttrAlign);
         std::set<std::string> names;
         for (const FieldDecl& fd : si.decl->fields) {
             if (!names.insert(fd.name).second)
@@ -2594,13 +2706,17 @@ private:
             }
             if (ft->kind == Type::Kind::Struct && !ft->isClass) Layout(ft->structId);
             if (ft->kind == Type::Kind::Enum) LayoutEnum(ft->enumId);
-            if (offset % ft->align) offset += ft->align - offset % ft->align;
+            if (packed && ft->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(ft->structId)].module == "okay.sync")
+                Fail("OS2130", fd.line, fd.col, "a field of the @packed struct " + si.name + " cannot be " + A(ft->name) +
+                                                    ": what threads share must stay aligned (atomic operations need it)");
+            if (!packed && offset % ft->align) offset += ft->align - offset % ft->align;
             si.fields.push_back(FieldInfo{fd.name, ft, offset});
             if (static_cast<long long>(offset) + ft->size > kMaxTypeBytes)
                 Fail("OS2021", fd.line, fd.col, "`" + si.name + "` would take more than 1 GiB with `" + fd.name + "`");
             offset += ft->size;
-            if (ft->align > align) align = ft->align;
+            if (ft->align > align && !packed) align = ft->align;
         }
+        if (alignAttr && alignAttr->values[0] > align) align = static_cast<int>(alignAttr->values[0]);
         if (offset % align) offset += align - offset % align;
         if (si.isClass) {  // the value is the reference; the object is on the heap
             si.objSize = offset;
@@ -2907,10 +3023,13 @@ private:
             std::unique_ptr<Expr> d = CloneExpr(f.decl->params[i].def.get());
             CheckOutside(*d, f.params[i + off], f.module, &f.tbind);
         }
+        const int unrolledBefore = unrolled_;
         BlockStmts(*f.decl->body);
         // the generated `main` of a program file (design note 65) may end without `return`: the exit code is then 0
         if (!flow.dead && f.result != voidT && !f.decl->generated)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
+        if (unrolled_ != unrolledBefore) Tidy(*f.decl->body);  // round E3: the unrolled copies as code written by hand
+        f.viewsChecked = true;
         fn = nullptr;
         bind = nullptr;
     }
@@ -3011,6 +3130,7 @@ private:
         v.type = t;
         v.line = line;
         v.readOnly = readOnly;
+        v.depth = static_cast<int>(scopes.size());
         int idx = static_cast<int>(fn->vars.size());
         fn->vars.push_back(v);
         scopes.back()[name] = idx;
@@ -3065,6 +3185,7 @@ private:
         for (std::size_t i = 0; i < outer && i < end.moved.size(); ++i) {
             if (!end.moved[i].first) continue;
             if (i < before.moved.size() && before.moved[i].first) continue;
+            if (!fn->vars[i].viewRoots.empty()) continue;  // a view: ViewLoopEnd decides (only one read in the loop matters)
             Fail("OS2059", end.moved[i].first, end.moved[i].second,
                  "`" + fn->vars[i].name + "` moves out here inside a loop, so the next round would use it moved (set it "
                  "again before the round ends, or `break` after the move)");
@@ -3081,6 +3202,9 @@ private:
             return;
         case StmtKind::TypeChoice:
             TypeChoice(s);
+            return;
+        case StmtKind::FieldLoop:  // round E3: unrolled here, one copy per field or case
+            FieldLoop(s);
             return;
         case StmtKind::Unsafe:
             ++unsafeDepth;
@@ -3112,6 +3236,14 @@ private:
             if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
             s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
             if (keepsBorrow) fn->vars[static_cast<std::size_t>(s.var)].borrowingClosure = true;
+            if (keepsBorrow)  // round E5: calling it may change what it captures
+                for (const auto& k : s.expr->kids)
+                    if (k->var >= 0) fn->vars[static_cast<std::size_t>(s.var)].closureCaps.push_back(k->var);
+            if (s.expr && SeesText(t)) {  // round E5, the view rule: what the new variable looks into
+                std::vector<int> roots;
+                ViewRoots(*s.expr, roots);
+                KeepView(roots, s.var, false, *s.expr, "`" + s.name + "`");
+            }
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
             if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);
             else if (static_cast<std::size_t>(s.var) < flow.set.size()) flow.set[static_cast<std::size_t>(s.var)] = 0;
@@ -3142,7 +3274,7 @@ private:
                 if (rt != cls && rt != t) Require(*s.expr, rt, cls);
                 Consume(*s.expr, false);
                 ClassLendCheck(target, *s.expr);
-                ChangedRoot(changedRoot, s.line, s.col);
+                ChangedPlace(target, changedRoot, s.line, s.col);
                 return;
             }
             if (s.kind == StmtKind::IncDec && t->kind == Type::Kind::Param) {
@@ -3159,6 +3291,13 @@ private:
             } else if (plain) {
                 Require(*s.expr, Check(*s.expr, t), t);
                 Consume(*s.expr, true);
+                if (SeesText(t)) {  // round E5, the view rule: the place now looks into what the value looks into
+                    std::vector<int> roots;
+                    ViewRoots(*s.expr, roots);
+                    bool shared = false;
+                    int root = TargetRoot(target, shared);
+                    KeepView(roots, root, shared, *s.expr, "`" + PlaceText(target) + "`");
+                }
             } else if (t->kind == Type::Kind::Struct && !WrapOpName(s.op.substr(0, s.op.size() - 1))) {
                 // `a += b` on a struct: `a = a + b` (the operator's method, section 29)
                 auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
@@ -3186,11 +3325,12 @@ private:
                 }
             }
             if (s.expr && target.kind != ExprKind::Name) ClassLendCheck(target, *s.expr);
-            ChangedRoot(changedRoot, s.line, s.col);
+            ChangedPlace(target, changedRoot, s.line, s.col);
             if (target.kind == ExprKind::Name) MarkSet(target.var);
             return;
         }
         case StmtKind::ExprStmt:
+            if (InterpAppendStmt(s)) return;  // `s.Append($"..")`: the pieces straight into s (round E5)
             if (s.expr->kind != ExprKind::Call && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?."))
                 Fail("OS2013", s.line, s.col, "this statement does nothing");
             Check(*s.expr, nullptr);
@@ -3217,6 +3357,7 @@ private:
         }
         case StmtKind::While: {
             // `while (x is Has(v))`: v is in the body only (round E1, X13)
+            ViewLoop viewLoop(*this);
             bool binds = TestsWithIs(*s.expr);
             std::size_t outer = fn->vars.size();  // the names the condition gives are set again by each test
             if (binds) {
@@ -3233,6 +3374,7 @@ private:
             loops.pop_back();
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, outer, s);
             flow = before;
             // `while (true)` is only left by `break` or `return`.
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
@@ -3241,6 +3383,7 @@ private:
         }
         case StmtKind::DoWhile: {
             // The body runs at least once, so what it sets is set after the loop; `continue` goes to the condition.
+            ViewLoop viewLoop(*this);
             Flow before = flow;
             std::size_t outer = fn->vars.size();
             loops.emplace_back();
@@ -3250,6 +3393,7 @@ private:
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             Condition(*s.expr);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, outer, s);
             if (s.expr->isConst && s.expr->value != 0) flow.dead = true;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             return;
@@ -3257,6 +3401,7 @@ private:
         case StmtKind::For: {
             scopes.emplace_back();
             if (s.init) Statement(*s.init);
+            ViewLoop viewLoop(*this);
             if (s.expr) Condition(*s.expr);
             bool forever = !s.expr || (s.expr->isConst && s.expr->value != 0);
             Flow before = flow;
@@ -3269,6 +3414,7 @@ private:
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             if (s.step) Statement(*s.step);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, outer, s);
             flow = before;
             if (forever) flow.dead = true;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
@@ -3281,8 +3427,21 @@ private:
             if (dyn) {  // the items of a dynamic list or the values of a map, in order (design note 62)
                 s.dynItems = DynamicMethod(ct, "LoopItems", *s.expr);
                 s.dynCount = DynamicMethod(ct, "Count", *s.expr);
+            } else if (ct->kind == Type::Kind::Struct && !ct->isClass &&
+                       P.structs[static_cast<std::size_t>(ct->structId)].methods.count("Next")) {
+                ForEachNext(s, ct);  // a walk with Next() (round E5)
+                return;
+            } else if (IsTextString(ct)) {  // a string: its characters, through its view (round E5)
+                auto view = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.expr->line, s.expr->col));
+                s.expr->prechecked = true;
+                s.expr->ty = ct;
+                ToMethodCall(*view, std::move(s.expr), "AsStr", {});
+                s.expr = std::move(view);
+                Statement(s);
+                return;
             } else if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view or a dynamic, found " + ct->name);
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view, a string, a dynamic or a "
+                                          "struct with Next() (such as text.Split), found " + ct->name);
             Consume(*s.expr, false);
             // The dynamic being walked cannot change inside the loop (its items would move): its variable is frozen.
             int frozen = -1;
@@ -3298,6 +3457,17 @@ private:
                 if (root->kind == ExprKind::Name && root->var >= 0 && fn->vars[static_cast<std::size_t>(root->var)].frozenAt == 0) {
                     frozen = root->var;
                     fn->vars[static_cast<std::size_t>(frozen)].frozenAt = s.line;
+                }
+            }
+            ViewLoop viewLoop(*this);
+            if (ct == strT || ct->kind == Type::Kind::Slice) {  // round E5: the loop walks a view; what it looks into
+                std::vector<int> roots;                          // cannot change inside the loop
+                ViewRoots(*s.expr, roots);
+                if (!roots.empty()) {
+                    int each = NewVar("$each" + std::to_string(++interpCount_), strT, s.line, true, s.col);
+                    MarkSet(each);
+                    KeepView(roots, each, false, *s.expr, "`foreach`");
+                    viewLoops_.back().insert(each);
                 }
             }
             std::size_t outer = fn->vars.size();
@@ -3321,6 +3491,7 @@ private:
             loops.pop_back();
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
             LoopMoves(before, flow, outer);
+            ViewLoopEnd(before, flow, fn->vars.size(), s);
             flow = before;
             for (const Flow& b : ctx.breaks) flow = Merge(flow, b);
             scopes.pop_back();
@@ -3457,6 +3628,7 @@ private:
                     if (fn->decl && fn->decl->generated && rt != fn->result && !(s.expr->isConst && rt->IsInt()))
                         FailAt("OS2014", *s.expr, "a top-level `return` gives the exit code: an int, found " + rt->name);
                     Require(*s.expr, rt, fn->result);
+                    if (SeesText(fn->result)) ReturnView(*s.expr);  // round E5, the view rule
                     returning_ = true;  // a class reference in a local moves out instead of being counted (design note 38)
                     Consume(*s.expr, true);
                     returning_ = false;
@@ -3505,6 +3677,11 @@ private:
         Flow before = flow;
         std::vector<Flow> ends;
         const int root = RootVar(&subject);
+        std::vector<int> subjectViews;  // round E5, the view rule: the names the arms give look into what it looks into
+        if (SeesText(st)) {
+            ViewRoots(subject, subjectViews);
+            if (root >= 0) AddRoot(subjectViews, root);
+        }
         for (std::size_t ai = 0; ai < s.arms.size(); ++ai) {
             MatchArm& arm = s.arms[ai];
             Pattern& p = arm.pattern;
@@ -3513,8 +3690,10 @@ private:
             flow = before;
             scopes.emplace_back();
             bindRoot_ = root;
+            bindViews_ = subjectViews;
             BindPattern(p, st, true);
             bindRoot_ = -1;
+            bindViews_.clear();
             if (p.kind == Pattern::Kind::Variant && covered[static_cast<std::size_t>(p.variant)])
                 Fail("OS2051", p.line, p.col, "this arm is never reached: an arm above already takes every " + en->name +
                                                   "." + en->variants[static_cast<std::size_t>(p.variant)].name);
@@ -3650,6 +3829,9 @@ private:
             v.borrowed = true;
             v.isRef = t->IsAggregate();
             if (v.isRef) v.lentFrom = bindRoot_;
+            if (SeesText(t))
+                for (int r : bindViews_)
+                    if (r != p.var) AddRoot(fn->vars[static_cast<std::size_t>(p.var)].viewRoots, r);
             MarkSet(p.var);
             return;
         }
@@ -3794,7 +3976,7 @@ private:
             if (!IsTemporary(recv)) {
                 int r = Changeable(recv);
                 if (r >= 0 && recv.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(r)].addrTaken = true;
-                ChangedRoot(r, recv.line, recv.col);
+                ChangedPlace(recv, r, recv.line, recv.col);
             }
             call.callee = at->second;
             call.thisMode = static_cast<int>(ParamMode::Ref);
@@ -3872,6 +4054,19 @@ private:
         }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
             e.toSlice = true;
+            return;
+        }
+        if (to == strT && IsTextString(from)) {
+            // round E5 (X28, owner default 9): a string where a string_view is wanted is read as its view, `s.AsStr()`;
+            // the view rule (ViewRoots) keeps that view from outliving the string or seeing it change
+            auto recv = std::make_unique<Expr>(std::move(e));
+            recv->prechecked = true;
+            recv->ty = from;
+            Expr view = MakeNode(ExprKind::Call, recv->line, recv->col);
+            view.parens = recv->parens;
+            ToMethodCall(view, std::move(recv), "AsStr", {});
+            e = std::move(view);
+            Check(e, strT);
             return;
         }
         if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceIs(from->ifaceId, to->ifaceId))
@@ -4606,8 +4801,16 @@ private:
                 Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
+            if (!fn->vars[static_cast<std::size_t>(v)].viewRoots.empty())
+                for (auto& reads : viewLoops_) reads.insert(v);  // read in a loop (the view rule's loop check)
             if (MovedAt(v).first) {
                 const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+                if (!vi.viewRoots.empty())  // round E5: a view whose string changed since
+                    Fail("OS2155", e.line, e.col, "`" + e.text + "` looks into " + RootNames(vi.viewRoots) + ", which was changed, "
+                                                      "moved or lent to be changed on line " + std::to_string(MovedAt(v).first) +
+                                                      ": a view cannot be used after its string changes (its bytes may have "
+                                                      "moved); " + (vi.type == strT ? "take the view again, or keep a copy "
+                                                      "with string(" + e.text + ")" : "set it again after the change"));
                 if (vi.lentFrom >= 0)  // round E1: a pattern's name into a variable changed since
                     Fail("OS2059", e.line, e.col, "`" + e.text + "` points into `" + fn->vars[static_cast<std::size_t>(vi.lentFrom)].name +
                                                       "`, which was changed, moved or lent on line " + std::to_string(MovedAt(v).first) +
@@ -4624,8 +4827,13 @@ private:
         case ExprKind::IsType: return IsType(e);
         case ExprKind::Call: return e.spawn ? Spawn(e) : Call(e);
         case ExprKind::Field: {
+            if (e.caseField >= 0) return CaseFieldRead(e);  // round E3: f.Get(v) over a case's values
+            if (e.caseMake >= 0) return CaseMake(e);
             Expr& base = *e.kids[0];
-            if (EnumInfo* en = EnumOfName(base)) return EnumCase(e, *en, want, 0);
+            if (EnumInfo* en = EnumOfName(base)) {
+                if (const Type* t = EnumMember(e, *en, want, false)) return t;  // E.Count (round E3)
+                return EnumCase(e, *en, want, 0);
+            }
             if (IsModuleAlias(base)) {
                 ResolveQualified(e);
                 return CheckInner(e, want);
@@ -4648,7 +4856,7 @@ private:
                 return u64;
             }
             if (bt->kind == Type::Kind::Struct) {
-                DefaultMember(base, e.text, e.line, e.col);
+                if (!e.metaField) DefaultMember(base, e.text, e.line, e.col);  // f.Get(this) of okay.meta may read it
                 const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
                 for (const FieldInfo& f : si.fields) {
                     if (f.name == e.text) {
@@ -4699,6 +4907,13 @@ private:
                 if (!sit->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + sit->name);
                 if (ix.isConst && ix.value < 0) FailAt("OS2023", ix, "the index " + Dec(ix.value) + " is out of range");
                 return u8;
+            }
+            if (bt->indexEnum) {  // `T[E]` (round E3): indexed by a value of E
+                const Type* it = Check(ix, bt->indexEnum);
+                if (it != bt->indexEnum)
+                    FailAt("OS2135", ix, bt->name + " is indexed by a value of " + bt->indexEnum->name + ", not " + A(it->name) +
+                                             " (write " + bt->indexEnum->name + ".Case, or walk it with foreach)");
+                return bt->elem;
             }
             const Type* it = Check(ix, IsLiteralConst(ix) ? i64 : nullptr);
             if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
@@ -4751,6 +4966,7 @@ private:
             if (static_cast<long long>(e.kids.size()) * (et->size > 0 ? et->size : 1) > kMaxArrayBytes)
                 Fail("OS2021", e.line, e.col, "this array is too large (the limit is 1 MiB)");
             const Type* at = ArrayOf(et, static_cast<long long>(e.kids.size()));
+            if (want && want->indexEnum && want->elem == et && want->count == at->count) return want;  // `T[E]` (round E3)
             if (want && want->kind == Type::Kind::Array && want != at)
                 Fail("OS2002", e.line, e.col,
                      "expected " + want->name + " (" + std::to_string(want->count) + " values), found " +
@@ -4763,6 +4979,7 @@ private:
         case ExprKind::MatchExpr: return MatchValue(e, want);
         case ExprKind::Coalesce: return CoalesceValue(e, want);
         case ExprKind::With: return WithValue(e);
+        case ExprKind::Interp: return InterpValue(e);
         case ExprKind::Leave:
             FailAt("OS2105", e, "`" + LeaveWord(e) + "` gives no value: it can stand as a branch of an `if` or an arm of a "
                                 "`match` used as a value, after `??`, or after `catch`");
@@ -4884,6 +5101,8 @@ private:
             }
             if (lt->kind == Type::Kind::Struct) return OperatorCall(e, lt, want);
             if (lt->kind == Type::Kind::Param) return ParamBinary(e, want);
+            if ((op == "==" || op == "!=") && (IsArrayValue(lt) || (lt->kind == Type::Kind::Enum && lt->payload)))
+                return ValueEquality(e, lt);  // round E3: value by value
             if (lt == strT && cmp && op != "==" && op != "!=") {
                 // round E2: text in byte order (which is code point order for UTF-8): okay.core's StrCompare
                 const Type* rt = Check(r, strT);
@@ -5074,7 +5293,16 @@ private:
         return CheckInner(e, want);
     }
 
+    // Inside a method, `Min(a, b)` where the struct's own Min takes another number of arguments and a function Min of the
+    // module (or the prelude) is seen: that function (round E3: math.Fieldwise's Min calls okay.math's Min).
+    bool FreeFunctionFits(const std::string& name, std::size_t nargs) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(Outermost()->methodOf)];
+        const FuncInfo& m = P.funcs[static_cast<std::size_t>(si.methods.at(name))];
+        if (!m.decl || m.decl->params.size() == nargs) return false;
+        return FindNamed(name, *mod, kFindFunc, 0, 0) >= 0;
+    }
     const Type* Call(Expr& e) {
+        if (e.caseMake >= 0) return CaseMake(e);  // round E3: c.Make(..) of a meta.Cases loop
         Expr& callee = *e.kids[0];
         std::size_t nargs = e.kids.size() - 1;
         if (callee.kind != ExprKind::Name && callee.kind != ExprKind::Field) {  // `MakeAdder(2)(5)`: a value's call
@@ -5091,7 +5319,7 @@ private:
         if (callee.kind == ExprKind::Name && Outermost() && Outermost()->methodOf >= 0 && Lookup(callee.text) == -1 &&
             !(fn && fn->isLambda && Capture(callee.text) >= 0) &&
             P.structs[static_cast<std::size_t>(Outermost()->methodOf)].methods.count(callee.text) &&
-            DefaultSees(callee.text)) {
+            DefaultSees(callee.text) && !FreeFunctionFits(callee.text, nargs)) {
             // inside a method, another method of the same struct is called on its own: `Other()` is `this.Other()`
             auto self = std::make_unique<Expr>();
             self->kind = ExprKind::Name;
@@ -5121,6 +5349,12 @@ private:
                 else if (t->IsChar()) e.callee = printFn["PrintChar"];
                 else if (t == boolT) e.callee = printFn["PrintBool"];
                 else if (t == strT) e.callee = printFn["PrintStr"];
+                else if (IsTextString(t)) {  // round E5: a string's bytes, through its view (no second string)
+                    e.kids[1]->ty = t;
+                    e.kids[1]->prechecked = true;
+                    Require(*e.kids[1], t, strT);
+                    e.callee = printFn["PrintStr"];
+                }
                 else if (IsDynamic(t)) {  // its JSON text (design note 62)
                     e.kids[1]->ty = t;
                     e.kids[1]->prechecked = true;
@@ -5128,7 +5362,15 @@ private:
                     callee.qual = "okay.dynamic";
                     return Call(e);
                 }
-                else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char or a string_view, found " + t->name);
+                else if (HasText(t)) {  // round E3: its text (okay.core's Text, AppendText), as AppendText writes it
+                    e.kids[1]->ty = t;
+                    e.kids[1]->prechecked = true;
+                    callee.text = "PrintText";
+                    callee.qual = "okay.core";
+                    return Call(e);
+                }
+                else FailAt("OS2002", *e.kids[1], "`print` takes a number, a bool, a char, a string_view, an enum, an array of "
+                                                  "those, or a value whose type has Text (AppendText), found " + t->name);
                 return voidT;
             }
             int fi = FindNamed(name, *mod, kFindFunc, callee.line, callee.col);
@@ -5146,9 +5388,13 @@ private:
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
         Expr& base = *callee.kids[0];
         const std::string& member = callee.text;
-        if (EnumInfo* en = EnumOfName(base)) return EnumCase(e, *en, nullptr, 1);
+        if (EnumInfo* en = EnumOfName(base)) {
+            if (const Type* t = EnumMember(e, *en, nullptr, true)) return t;  // E.Cases(), E.FromValue(n) (round E3)
+            return EnumCase(e, *en, nullptr, 1);
+        }
         if (IsModuleAlias(base)) {  // a function of another module: it must be public
             const std::string path = mod->imports.at(base.text);
+            if (path == "okay.meta") return MetaCall(e, member, callee);  // round E3: worked out while compiling
             ModScope& t = ScopeOf(path);
             auto fi = t.funcs.find(member);
             if (fi == t.funcs.end() && path == "okay.math") {
@@ -5218,6 +5464,8 @@ private:
         if (base.kind == ExprKind::Name && base.qual.empty() && Lookup(base.text) == -1 && VecType(base.text))
             return VecStatic(e, callee, VecType(base.text));
         const Type* bt = Check(base, nullptr);
+        if (bt->kind != Type::Kind::Iface && bt->kind != Type::Kind::Param)  // round E3: what every value has
+            if (const Type* r = ValueMethod(e, member, bt)) return r;
         if (bt->simd) return VecMethod(e, bt);
         if (member == "Compare" && (bt->IsInt() || bt->IsFloat() || bt->IsChar() || bt == strT)) {
             // core.Ordered's method on the built-in types (round E2): below 0, 0 or above 0
@@ -5227,12 +5475,15 @@ private:
             e.builtin = kValueCompare;
             return i32;
         }
-        if (bt == strT && (member == "find" || member == "startsWith" || member == "endsWith")) {
-            if (nargs != 1)
-                Fail("OS2005", callee.line, callee.col, "`" + member + "` takes 1 argument, got " + std::to_string(nargs));
+        if ((bt == strT || IsTextString(bt)) && (member == "find" || member == "startsWith" || member == "endsWith"))
+            Fail("OS2153", callee.line, callee.col,
+                 "`" + member + "` is now `" + (member == "find" ? "Find" : member == "startsWith" ? "StartsWith" : "EndsWith") +
+                     "`: okay.text's names, like every name of the library (round E5)");
+        if (bt == strT && (member == "Find" || member == "StartsWith" || member == "EndsWith") && nargs == 1) {
+            // okay.text's Find, StartsWith and EndsWith on a string_view: okay.core's helpers, called straight
             Require(*e.kids[1], Check(*e.kids[1], strT), strT);
-            e.builtin = member == "find" ? kStrFind : member == "startsWith" ? kStrStarts : kStrEnds;
-            return member == "find" ? i64 : boolT;
+            e.builtin = member == "Find" ? kStrFind : member == "StartsWith" ? kStrStarts : kStrEnds;
+            return member == "Find" ? i64 : boolT;
         }
         if (bt == strT && (member == "Length" || member == "Data")) {
             if (nargs != 0)
@@ -5240,6 +5491,8 @@ private:
             e.builtin = member == "Length" ? kStrLength : kStrData;
             return member == "Length" ? u64 : PtrTo(u8);
         }
+        if (bt == strT)
+            if (const Type* r = TextMethod(e, member, bt, callee)) return r;
         if (bt->kind == Type::Kind::Iface || bt->kind == Type::Kind::Param) return IfaceCall(e, bt);
         if (bt->kind == Type::Kind::Struct) {
             DefaultMember(base, member, callee.line, callee.col);
@@ -5260,6 +5513,8 @@ private:
                     const Type* ft = Check(callee, nullptr);
                     return CallValue(e, ft);
                 }
+                if (IsTextString(bt))  // okay.text's text tools on a string: on its view
+                    if (const Type* r = TextMethod(e, member, bt, callee)) return r;
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
@@ -5276,13 +5531,14 @@ private:
                 if (!IsTemporary(base)) {
                     int root = Changeable(base);
                     if (root >= 0 && base.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
-                    ChangedRoot(root, base.line, base.col);
+                    ChangedPlace(base, root, base.line, base.col);
                 }
             }
             e.thisMode = static_cast<int>(mode);
             Args(e, g, 1, callee);
             Consume(base, mode == ParamMode::Own);
             ExclusiveCheck(e, mode == ParamMode::Ref ? &base : nullptr);
+            ViewCallCheck(e, g, 1);
             e.callee = m->second;
             return g.result;
         }
@@ -5459,6 +5715,7 @@ private:
         return (e.kind == ExprKind::Call && !e.refPlace) || e.kind == ExprKind::StructLit || e.kind == ExprKind::ArrayLit ||
                e.kind == ExprKind::IfExpr || e.kind == ExprKind::MatchExpr || e.kind == ExprKind::Coalesce ||
                e.kind == ExprKind::With ||  // round E1: a new value made of the branch's or the fields' values
+               e.kind == ExprKind::Interp ||  // round E5: $"..", a new string
                e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName) ||
                e.weakField ||  // a `weak` field read is a new `T?` (design note 38)
                (e.kind == ExprKind::Cast && e.ty && e.ty->kind == Type::Kind::Enum && e.ty->payload);  // `x as C`: a new C?
@@ -5496,7 +5753,7 @@ private:
                 if (!IsTemporary(arg)) {
                     int root = Changeable(arg);
                     if (root >= 0 && arg.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
-                    ChangedRoot(root, arg.line, arg.col);
+                    ChangedPlace(arg, root, arg.line, arg.col);
                 }
                 continue;
             }
@@ -5545,7 +5802,7 @@ private:
                       "? for one that may be none";
                 return false;
             }
-            if (si.methods.count("Init")) {
+            if (si.methods.count("Init") && !FindAttr(si.decl->attrs, kAttrZeroable)) {
                 why = si.name + " is made by its constructor: write " + si.name + "(..) with the constructor's arguments";
                 return false;
             }
@@ -5944,6 +6201,7 @@ private:
                     Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
                 Args(e, g, 1, callee, &pre);
                 ExclusiveCheck(e, nullptr);
+                ViewCallCheck(e, g, 1);
                 e.callee = init->second;
                 return t;
             }
@@ -6391,11 +6649,15 @@ private:
             return voidT;
         }
         if (name == "Hash" || name == "Equal") {
-            // Hash(x): an unsigned long from a whole number, bool, char, plain enum or str (okay.collections' HashU64 and HashStr),
+            // Hash(x): an unsigned long from a whole number, bool, char, plain enum or str (okay.hash's HashU64 and HashStr),
             // or x.Hash() for a struct. Equal(a, b): a == b, or a.Equals(b) for a struct. What Map's keys need.
             args(name == "Hash" ? 1 : 2);
             const Type* t = Check(*e.kids[1], nullptr);
             if (t->kind == Type::Kind::Struct) return toMethod(name == "Hash" ? "Hash" : "Equals");
+            if (name == "Hash" && (t->IsFloat() || IsArrayValue(t) || (t->kind == Type::Kind::Enum && t->payload))) {
+                e.kids[1]->prechecked = true;  // round E3: x.Hash() of every value (ValueMethod)
+                return toMethod("Hash");
+            }
             if (!t->IsInt() && t != boolT && !t->IsChar() && !t->IsPlainEnum() && t != strT)
                 FailAt("OS2002", *e.kids[1], "`" + name + "` takes a whole number, a bool, a char, a plain enum, a string_view, or a "
                                              "struct with a " + (name == "Hash" ? "Hash()" : "Equals(other)") + " method; found " + t->name);
@@ -6405,8 +6667,8 @@ private:
                 e.kids.erase(e.kids.begin());
                 return CheckInner(e, nullptr);
             }
-            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("okay.collections"), kFindFunc, callee.line, callee.col);
-            if (f < 0) Fail("OS2001", callee.line, callee.col, "okay.collections has no HashU64/HashStr");
+            int f = FindNamed(t == strT ? "HashStr" : "HashU64", ScopeOf("okay.hash"), kFindFunc, callee.line, callee.col);
+            if (f < 0) Fail("OS2001", callee.line, callee.col, "okay.hash has no HashU64/HashStr");
             e.builtin = kHash;
             e.callee = f;
             return u64;
@@ -6700,6 +6962,7 @@ private:
         FillDefaults(e, g, 0);
         Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);
+        ViewCallCheck(e, g, 0);
         e.callee = idx;
         return g.result;
     }
@@ -6854,9 +7117,32 @@ private:
         if (!bind || it == bind->end())
             Fail("OS2123", name.line, name.col, "`" + name.text + "` is not a type parameter of this generic, so `when` cannot "
                                                 "test it");
-        const Type* other = Resolve(*c.type, *mod);
-        if (it->second->kind == Type::Kind::Param && it->second != other) return -1;
-        return (it->second == other) == (c.op == "==") ? 1 : 0;
+        const Type* t = it->second;
+        if (c.op == ":") {  // round E4: T meets the interface or the built-in constraint (math.Integer, Ordered ...)
+            const Type* in = Constraint(*c.type, *mod);
+            if (t->kind == Type::Kind::Param) return -1;
+            if (t->kind == Type::Kind::Struct) Implements(t->structId);
+            return HasIface(t, in->ifaceId) ? 1 : 0;
+        }
+        const TypeRef& u = *c.type;
+        if (u.kind == TypeRef::Kind::Named && u.args.empty() && u.name == "enum") {  // round E4: a plain enum
+            if (t->kind == Type::Kind::Param) return -1;
+            return t->IsPlainEnum() == (c.op == "==") ? 1 : 0;
+        }
+        if (u.kind == TypeRef::Kind::Named && u.args.empty()) {  // round E4: a generic type's name alone: any instance
+            const int sid = FindNamed(u.name, *mod, kFindStruct, u.line, u.col);
+            const int eid = sid < 0 ? FindNamed(u.name, *mod, kFindEnum, u.line, u.col) : -1;
+            if (sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].isGeneric : eid >= 0 && P.enums[static_cast<std::size_t>(eid)].isGeneric) {
+                if (t->kind == Type::Kind::Param) return -1;
+                bool v = false;
+                if (sid >= 0 && t->kind == Type::Kind::Struct) v = P.structs[static_cast<std::size_t>(t->structId)].templ == sid;
+                if (eid >= 0 && t->kind == Type::Kind::Enum) v = P.enums[static_cast<std::size_t>(t->enumId)].templ == eid;
+                return v == (c.op == "==") ? 1 : 0;
+            }
+        }
+        const Type* other = Resolve(u, *mod);
+        if (t->kind == Type::Kind::Param && t != other) return -1;
+        return (t == other) == (c.op == "==") ? 1 : 0;
     }
     // The block of the first condition that holds is kept in place of the statement, and checked (and later compiled)
     // as a block of its own; the others are neither, so each may use what only its own type has.
@@ -6897,6 +7183,1916 @@ private:
         if (kept) s.body.push_back(std::move(kept));
         BlockStmts(s);
     }
+
+    // ---- round E3, reflection (2026-12-05; design note 67). Our own design, from the language's own rules (interfaces
+    // with default bodies, `when`, a generic checked per instance) and general compiler ideas (code made from a type's
+    // fields while compiling, unrolled before lowering, so the result is the code a person would write by hand).
+
+    // -- attributes: `attribute name` declarations, and the compiler's own @packed and @align(n)
+    struct AttrInfo {
+        std::string name, module;
+        bool isPublic = false;
+        bool wordsListed = false;  // round E4: `attribute json(skip, required)`, the plain words it takes
+        std::vector<std::string> words;
+    };
+    static constexpr int kAttrPacked = -10, kAttrAlign = -11;
+    // round E4: `@zeroable` before a struct with a constructor: all-zero bytes are a value of it too (string's is the empty
+    // text), so a struct holding one can start as zeros (`Cookie()`, what okay.json's reader starts from)
+    static constexpr int kAttrZeroable = -12;
+    std::vector<AttrInfo> attrInfos_;
+
+    void DeclareAttributes(ModScope& ms, const ModuleFile& file) {
+        for (const AttributeDecl& d : file.attributes) {
+            if (d.name == "packed" || d.name == "align")
+                Fail("OS2130", d.line, d.col, "`@" + d.name + "` is the compiler's own attribute: choose another name");
+            if (ms.attrs.count(d.name)) Fail("OS2004", d.line, d.col, "the attribute `" + d.name + "` is already declared");
+            ms.attrs[d.name] = static_cast<int>(attrInfos_.size());
+            attrInfos_.push_back(AttrInfo{d.name, ms.name, d.isPublic, d.wordsListed, d.words});
+        }
+    }
+    // What `@name` stands for where the module `ms` writes it: the compiler's own, the module's, a public one of an
+    // imported module (or the prelude), or `@alias.name`.
+    int FindAttribute(const std::string& name, const ModScope& ms, int line, int col) {
+        if (name == "packed") return kAttrPacked;
+        if (name == "align") return kAttrAlign;
+        if (name == "zeroable") return kAttrZeroable;
+        auto visible = [&](const ModScope& o, const std::string& plain) {
+            auto f = o.attrs.find(plain);
+            if (f == o.attrs.end()) return -1;
+            return &o == &ms || attrInfos_[static_cast<std::size_t>(f->second)].isPublic ? f->second : -1;
+        };
+        const std::size_t dot = name.rfind('.');
+        if (dot != std::string::npos) {
+            auto imp = ms.imports.find(name.substr(0, dot));
+            if (imp == ms.imports.end() || imp->second == kArchModule)
+                Fail("OS2130", line, col, "unknown attribute `@" + name + "`: `" + name.substr(0, dot) + "` is not an imported module");
+            int a = visible(ScopeOf(imp->second), name.substr(dot + 1));
+            if (a < 0)
+                Fail("OS2130", line, col, "unknown attribute `@" + name + "`: " + imp->second + " declares no public attribute `" +
+                                              name.substr(dot + 1) + "`");
+            return a;
+        }
+        int found = visible(ms, name);
+        if (found >= 0) return found;
+        for (const auto& im : ms.imports) {
+            if (im.second == kArchModule) continue;
+            int a = visible(ScopeOf(im.second), name);
+            if (a < 0) continue;
+            if (found >= 0 && found != a)
+                Fail("OS2130", line, col, "`@" + name + "` is declared by more than one imported module: write `@" + im.first + "." +
+                                              name + "`");
+            found = a;
+        }
+        for (const ModScope* pre : PreludeScopes())
+            if (found < 0) found = visible(*pre, name);
+        if (found < 0)
+            Fail("OS2130", line, col, "unknown attribute `@" + name + "`: the compiler's own are @packed and @align(n); a module "
+                                      "declares others with `attribute " + name + "`");
+        return found;
+    }
+    // Works out what an attribute is and reads its arguments (constants or plain words). `onStruct`: it stands before a
+    // struct (the only place @packed and @align may go).
+    void ResolveAttribute(const Attribute& a, ModScope& ms, bool onStruct) {
+        a.resolved = FindAttribute(a.name, ms, a.line, a.col);
+        a.words.assign(a.args.size(), "");
+        a.argKinds.assign(a.args.size(), 0);
+        a.values.assign(a.args.size(), 0);
+        ModScope* savedMod = mod;
+        mod = &ms;
+        for (std::size_t i = 0; i < a.args.size(); ++i) {
+            Expr& x = *a.args[i];
+            if (x.kind == ExprKind::Name && x.qual.empty() && !ms.consts.count(x.text)) {
+                a.words[i] = x.text;  // a plain word: `@json(skip)`
+            } else if (x.kind == ExprKind::Str) {
+                a.argKinds[i] = 3;
+            } else if (x.kind == ExprKind::Bool) {
+                a.argKinds[i] = 2;
+                a.values[i] = x.boolValue ? 1 : 0;
+            } else if (IsFloatLiteralConst(x)) {
+                a.argKinds[i] = 4;
+            } else if (IsLiteralConst(x)) {
+                a.argKinds[i] = 1;
+                a.values[i] = Eval(x, i64);
+            } else {
+                mod = savedMod;
+                FailAt("OS2130", x, "an attribute's argument is a constant (a number, a text, true or false) or a plain word");
+            }
+        }
+        mod = savedMod;
+        if (a.resolved >= 0) {  // round E4: a declared attribute that lists its words takes only those
+            const AttrInfo& info = attrInfos_[static_cast<std::size_t>(a.resolved)];
+            if (info.wordsListed)
+                for (std::size_t i = 0; i < a.args.size(); ++i) {
+                    if (a.argKinds[i] != 0 || std::find(info.words.begin(), info.words.end(), a.words[i]) != info.words.end()) continue;
+                    std::string list;
+                    for (std::size_t k = 0; k < info.words.size(); ++k)
+                        list += (k == 0 ? "" : k + 1 == info.words.size() ? " and " : ", ") + info.words[k];
+                    FailAt("OS2141", *a.args[i], "`@" + a.name + "` takes the words " + list + ", not `" + a.words[i] + "`");
+                }
+        }
+        if (a.resolved == kAttrZeroable && (!onStruct || !a.args.empty()))
+            Fail("OS2130", a.line, a.col, "`@zeroable` takes no arguments and goes before a struct (it says that zero bytes "
+                                          "are a value of it)");
+        if (a.resolved == kAttrPacked || a.resolved == kAttrAlign) {
+            if (!onStruct)
+                Fail("OS2130", a.line, a.col, "`@" + a.name + "` changes a struct's layout: it goes before a struct (not a class, "
+                                              "a field or a function)");
+            if (a.resolved == kAttrPacked && !a.args.empty())
+                Fail("OS2130", a.line, a.col, "`@packed` takes no arguments");
+            if (a.resolved == kAttrAlign) {
+                const bool ok = a.args.size() == 1 && a.argKinds[0] == 1 && a.values[0] >= 1 && a.values[0] <= 16 &&
+                                (a.values[0] & (a.values[0] - 1)) == 0;
+                if (!ok)
+                    Fail("OS2130", a.line, a.col, "`@align(n)` takes one whole number, a power of two from 1 to 16 (the "
+                                                  "stack and the heap give at most 16)");
+            }
+        }
+    }
+    void ResolveAttributes(ModScope& ms, const ModuleFile& file) {
+        auto all = [&](const Attributes& list, bool onStruct) {
+            for (const auto& a : list) ResolveAttribute(*a, ms, onStruct);
+        };
+        auto func = [&](const FuncDecl& f) { all(f.attrs, false); };
+        for (const StructDecl& sd : file.structs) {
+            all(sd.attrs, !sd.isClass);
+            for (const FieldDecl& fd : sd.fields) all(fd.attrs, false);
+            for (const FuncDecl& m : sd.methods) func(m);
+        }
+        for (const EnumDecl& ed : file.enums) {
+            all(ed.attrs, false);
+            for (const VariantDecl& v : ed.variants) {
+                all(v.attrs, false);
+                for (const FieldDecl& fd : v.fields) all(fd.attrs, false);
+            }
+        }
+        for (const InterfaceDecl& id : file.interfaces) {
+            all(id.attrs, false);
+            for (const FuncDecl& m : id.methods) func(m);
+        }
+        for (const ExtendDecl& ed : file.extends)
+            for (const FuncDecl& m : ed.methods) func(m);
+        for (const FuncDecl& f : file.funcs) func(f);
+        for (const GlobalDecl& g : file.globals) all(g.attrs, false);
+    }
+    static const Attribute* FindAttr(const Attributes& list, int id) {
+        for (const auto& a : list)
+            if (a->resolved == id) return a.get();
+        return nullptr;
+    }
+    // `@name` or `@name(args)` asked for by okay.meta (`f.Has(@json(skip))`): whether `list` has that attribute, and,
+    // when the question gives arguments, each of them among the attribute's.
+    bool AttrMatches(const Attributes& list, const Attribute& want) {
+        for (const auto& a : list) {
+            if (a->resolved != want.resolved) continue;
+            bool all = true;
+            for (std::size_t i = 0; i < want.args.size() && all; ++i) {
+                bool any = false;
+                for (std::size_t k = 0; k < a->args.size() && !any; ++k) {
+                    if (want.argKinds[i] != a->argKinds[k]) continue;
+                    if (want.argKinds[i] == 0) any = want.words[i] == a->words[k];
+                    else if (want.argKinds[i] == 3) any = want.args[i]->text == a->args[k]->text;
+                    else if (want.argKinds[i] == 4) any = want.args[i]->text == a->args[k]->text;
+                    else any = want.values[i] == a->values[k];
+                }
+                all = any;
+            }
+            if (all) return true;
+        }
+        return false;
+    }
+
+    // -- the code unrolled copies leave, tidied once the function is checked (only in a function where something was
+    // unrolled, so the code is the one a person writes field by field): an `if` on a constant keeps its taken branch;
+    // what follows a `return` or `throw` in a block goes; a block that declares nothing joins the block around it; and
+    // `s.Append("a")` then `s.Append("b")` on one string variable become `s.Append("ab")`.
+    int unrolled_ = 0;
+    int appendFn_ = -2;  // okay.text's string.Append (-1: none)
+    int AppendFn() {
+        if (appendFn_ == -2) {
+            appendFn_ = -1;
+            for (std::size_t i = 0; i < P.structs.size(); ++i)
+                if (P.structs[i].name == "string" && P.structs[i].module == "okay.text") {
+                    auto m = P.structs[i].methods.find("Append");
+                    if (m != P.structs[i].methods.end()) appendFn_ = m->second;
+                }
+        }
+        return appendFn_;
+    }
+    // `s.Append("text")` on a local or parameter string: its variable, or -1.
+    int ConstAppend(const Stmt& s) {
+        if (s.kind != StmtKind::ExprStmt || !s.expr || s.expr->kind != ExprKind::Call || s.expr->builtin != 0 ||
+            s.expr->callee < 0 || s.expr->callee != AppendFn() || s.expr->kids.size() != 2)
+            return -1;
+        const Expr& recv = *s.expr->kids[0]->kids[0];
+        const Expr& arg = *s.expr->kids[1];
+        if (recv.kind != ExprKind::Name || recv.var < 0 || recv.global >= 0 || arg.kind != ExprKind::Str || arg.toSlice ||
+            arg.boxTo || arg.convTo)
+            return -1;
+        return recv.var;
+    }
+    static bool Declares(const Stmt& b) {
+        for (const auto& k : b.body)
+            if (k->kind == StmtKind::VarDecl || k->kind == StmtKind::Const) return true;
+        return false;
+    }
+    void Tidy(Stmt& s) {
+        for (auto& k : s.body) Tidy(*k);
+        for (Stmt* k : {s.thenS.get(), s.elseS.get(), s.loop.get(), s.init.get(), s.step.get()})
+            if (k) Tidy(*k);
+        for (MatchArm& a : s.arms)
+            if (a.body) Tidy(*a.body);
+        if (s.kind != StmtKind::Block && s.kind != StmtKind::Unsafe) return;
+        std::vector<std::unique_ptr<Stmt>> out;
+        std::vector<std::unique_ptr<Stmt>> todo;
+        for (auto it = s.body.rbegin(); it != s.body.rend(); ++it) todo.push_back(std::move(*it));
+        bool ended = false;
+        while (!todo.empty() && !ended) {
+            std::unique_ptr<Stmt> k = std::move(todo.back());
+            todo.pop_back();
+            if (k->kind == StmtKind::If && k->expr && k->expr->isConst && k->expr->ty == boolT) {
+                std::unique_ptr<Stmt> taken = std::move(k->expr->value ? k->thenS : k->elseS);
+                if (taken) todo.push_back(std::move(taken));
+                continue;
+            }
+            if (k->kind == StmtKind::Block && !Declares(*k)) {
+                for (auto it = k->body.rbegin(); it != k->body.rend(); ++it) todo.push_back(std::move(*it));
+                continue;
+            }
+            const int v = ConstAppend(*k);
+            if (v >= 0 && !out.empty() && ConstAppend(*out.back()) == v) {
+                out.back()->expr->kids[1]->text += k->expr->kids[1]->text;
+                continue;
+            }
+            ended = k->kind == StmtKind::Return || k->kind == StmtKind::Throw;
+            out.push_back(std::move(k));
+        }
+        s.body = std::move(out);
+    }
+
+    // -- okay.meta: `when foreach` loops, unrolled while compiling (one copy of the body per field or case)
+    struct MetaItem {
+        int kind = 0;                 // 0 a struct's field, 1 an enum's case, 2 a value of one case
+        const Type* owner = nullptr;  // the struct or the enum
+        int index = 0;                // the field, the case, or the value in the case
+        int caseIndex = -1;           // kind 2: its case
+    };
+    std::vector<MetaItem> metaItems_;  // round E4: the copies being checked now (innermost last)
+    bool IsMetaAlias(const Expr& base) const {
+        return base.kind == ExprKind::Name && base.qual.empty() && IsImportAlias(base.text) &&
+               mod->imports.at(base.text) == "okay.meta";
+    }
+    // Whether an expression asks okay.meta a question (`meta.Count<T>()`, round E4: an array's size may be one).
+    bool AsksMeta(const Expr& e) const {
+        if (e.kind == ExprKind::Call && !e.kids.empty() && e.kids[0]->kind == ExprKind::Field && !e.kids[0]->kids.empty() &&
+            IsMetaAlias(*e.kids[0]->kids[0]))
+            return true;
+        if (e.kind != ExprKind::Unary && e.kind != ExprKind::Binary) return false;
+        for (const auto& k : e.kids)
+            if (k && AsksMeta(*k)) return true;
+        return false;
+    }
+    const FieldDecl& MetaFieldDecl(const MetaItem& it) const {
+        if (it.kind == 0) return P.structs[static_cast<std::size_t>(it.owner->structId)].decl->fields[static_cast<std::size_t>(it.index)];
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(it.owner->enumId)];
+        return en.decl->variants[static_cast<std::size_t>(it.caseIndex)].fields[static_cast<std::size_t>(it.index)];
+    }
+    std::string MetaName(const MetaItem& it) const {
+        if (it.kind == 1) return P.enums[static_cast<std::size_t>(it.owner->enumId)].variants[static_cast<std::size_t>(it.index)].name;
+        return MetaFieldDecl(it).name;
+    }
+    const Attributes& MetaAttrs(const MetaItem& it) const {
+        if (it.kind == 1) return P.enums[static_cast<std::size_t>(it.owner->enumId)].decl->variants[static_cast<std::size_t>(it.index)].attrs;
+        return MetaFieldDecl(it).attrs;
+    }
+    static std::unique_ptr<Expr> MetaLiteral(ExprKind k, const Expr& at, const std::string& text) {
+        auto e = std::make_unique<Expr>();
+        e->kind = k;
+        e->line = at.line;
+        e->col = at.col;
+        e->text = text;
+        return e;
+    }
+    static std::unique_ptr<Expr> MetaNumber(const Expr& at, i128 v) {
+        if (v >= 0) return MetaLiteral(ExprKind::Int, at, Dec(v));
+        auto neg = MetaLiteral(ExprKind::Unary, at, "");
+        neg->op = "-";
+        neg->kids.push_back(MetaLiteral(ExprKind::Int, at, Dec(-v)));
+        return neg;
+    }
+    // A loop name's use `name.member(args)` (args may be empty): the call, or null when `e` is not one.
+    static bool IsLoopUse(const Expr& e, const std::string& name, const char* member, std::size_t nargs) {
+        if (e.kind != ExprKind::Call || e.kids.size() != nargs + 1) return false;
+        const Expr& c = *e.kids[0];
+        return c.kind == ExprKind::Field && c.text == member && c.kids[0]->kind == ExprKind::Name && c.kids[0]->qual.empty() &&
+               c.kids[0]->text == name;
+    }
+    // The single expression of a lambda written `(f) => expr`.
+    static Expr* LambdaValue(Expr& lam) {
+        if (lam.kind != ExprKind::Lambda || !lam.lambda || lam.lambda->params.size() != 1 || !lam.lambda->body ||
+            lam.lambda->body->body.size() != 1 || lam.lambda->body->body[0]->kind != StmtKind::Return ||
+            !lam.lambda->body->body[0]->expr)
+            return nullptr;
+        return lam.lambda->body->body[0]->expr.get();
+    }
+    // One copy of `(f) => value` per field (kind 0) or per value of case `ci` (kind 2), for a struct literal or a case.
+    std::vector<std::unique_ptr<Expr>> MetaValues(Expr& lam, const Type* owner, int kind, int ci,
+                                                  const std::set<std::string>& guards, const char* what) {
+        Expr* v = LambdaValue(lam);
+        if (!v) FailAt("OS2131", lam, std::string(what) + " takes one lambda `(f) => value`, the value of each field");
+        const std::string name = lam.lambda->params[0].name;
+        std::size_t n = kind == 0 ? P.structs[static_cast<std::size_t>(owner->structId)].fields.size()
+                                  : P.enums[static_cast<std::size_t>(owner->enumId)].variants[static_cast<std::size_t>(ci)].fields.size();
+        std::vector<std::unique_ptr<Expr>> out;
+        for (std::size_t i = 0; i < n; ++i) {
+            MetaItem it{kind, owner, static_cast<int>(i), ci};
+            auto c = CloneExpr(v);
+            std::set<std::string> g = guards;
+            SubstExpr(c, name, it, g);
+            out.push_back(std::move(c));
+        }
+        return out;
+    }
+    [[noreturn]] void MetaUse(const Expr& e, const std::string& name, const MetaItem& it) {
+        const char* uses = it.kind == 1 ? "c.name, c.index, c.value, c.count, c.Is(v), c.Fields() (with `when foreach`) and "
+                                          "c.Make((f) => value)"
+                                        : "f.name, f.index, f.Get(value), f.Has(@attribute), f.Argument(@attribute, i), f.HasText(@attribute) and "
+                                          "f.TextArgument(@attribute, fallback)";
+        FailAt("OS2131", e, "`" + name + "` stands for " + (it.kind == 1 ? "a case" : "a field") +
+                                " while compiling, not a value: what it gives is " + uses);
+    }
+    // The question `f.Has(@a)` / `f.Argument(@a, i)`: the attribute asked for, worked out where the code is.
+    const Attribute& MetaAttrArg(Expr& arg) {
+        if (arg.kind != ExprKind::AttrRef) FailAt("OS2131", arg, "this question takes an attribute: `@name`");
+        ResolveAttribute(*arg.attr, *mod, false);
+        return *arg.attr;
+    }
+    // Replaces the loop name in one copy (an expression).
+    void SubstExpr(std::unique_ptr<Expr>& p, const std::string& name, const MetaItem& it, std::set<std::string>& guards) {
+        if (!p) return;
+        Expr& e = *p;
+        if (e.kind == ExprKind::Field && e.kids.size() == 1 && e.kids[0]->kind == ExprKind::Name && e.kids[0]->qual.empty() &&
+            e.kids[0]->text == name) {
+            if (e.text == "name") p = MetaLiteral(ExprKind::Str, e, MetaName(it));
+            else if (e.text == "index") p = MetaNumber(e, it.index);
+            else if (e.text == "count" && it.kind == 1)  // how many values the case carries
+                p = MetaNumber(e, static_cast<i128>(P.enums[static_cast<std::size_t>(it.owner->enumId)].variants[static_cast<std::size_t>(it.index)].fields.size()));
+            else if (e.text == "value" && it.kind == 1) {
+                const EnumInfo& en = P.enums[static_cast<std::size_t>(it.owner->enumId)];
+                if (en.type->payload) FailAt("OS2131", e, "`" + name + ".value` is the number of a plain enum's case; " + en.name + " has data");
+                p = MetaNumber(e, en.variants[static_cast<std::size_t>(it.index)].value);
+            } else MetaUse(e, name, it);
+            return;
+        }
+        if (e.kind == ExprKind::Name && e.qual.empty() && e.text == name) MetaUse(e, name, it);
+        if (e.kind == ExprKind::Call && !e.kids.empty() && e.kids[0]->kind == ExprKind::Field &&
+            e.kids[0]->kids[0]->kind == ExprKind::Name && e.kids[0]->kids[0]->qual.empty() && e.kids[0]->kids[0]->text == name) {
+            const std::string member = e.kids[0]->text;
+            const std::size_t nargs = e.kids.size() - 1;
+            for (std::size_t i = 1; i < e.kids.size(); ++i) SubstExpr(e.kids[i], name, it, guards);
+            if (member == "Get" && it.kind != 1 && nargs == 1) {
+                std::unique_ptr<Expr> f = MetaLiteral(ExprKind::Field, e, MetaName(it));
+                f->refArg = e.refArg;  // `ref f.Get(v)`: the field is lent to be changed (round E4)
+                f->kids.push_back(std::move(e.kids[1]));
+                if (it.kind == 0) {
+                    f->metaField = true;
+                } else {
+                    const Expr& v = *f->kids[0];
+                    if (v.kind != ExprKind::Name || !v.qual.empty() || !guards.count(v.text))
+                        FailAt("OS2131", v, "`" + name + ".Get(v)` reads a value of one case: v must be a parameter tested "
+                                            "with `if (c.Is(v))` around this loop");
+                    const EnumInfo& en = P.enums[static_cast<std::size_t>(it.owner->enumId)];
+                    f->caseField = it.caseIndex;
+                    f->made = it.owner;
+                    f->fieldOffset = en.variants[static_cast<std::size_t>(it.caseIndex)].fields[static_cast<std::size_t>(it.index)].offset;
+                }
+                p = std::move(f);
+                return;
+            }
+            if (member == "Has" && nargs == 1) {
+                const Attribute& want = MetaAttrArg(*e.kids[1]);
+                auto b = MetaLiteral(ExprKind::Bool, e, "");
+                b->boolValue = AttrMatches(MetaAttrs(it), want);
+                p = std::move(b);
+                return;
+            }
+            if (member == "Argument" && nargs == 2) {
+                const Attribute& want = MetaAttrArg(*e.kids[1]);
+                Expr& ix = *e.kids[2];
+                if (ix.kind != ExprKind::Int) FailAt("OS2131", ix, "the argument's position is a whole number written here (0, 1, ...)");
+                const std::size_t k = static_cast<std::size_t>(Eval(ix, i64));
+                const Attribute* a = FindAttr(MetaAttrs(it), want.resolved);
+                if (!a || k >= a->args.size())
+                    FailAt("OS2131", e, "the " + std::string(it.kind == 1 ? "case `" : "field `") + MetaName(it) + "` has no " +
+                                            (a ? "argument " + std::to_string(k) + " in its " : "") + "`@" + want.name +
+                                            "` (ask with " + name + ".Has(@" + want.name + ") first)");
+                if (a->argKinds[k] == 0) p = MetaLiteral(ExprKind::Str, e, a->words[k]);
+                else p = CloneExpr(a->args[k].get());
+                return;
+            }
+            if (member == "HasText" && nargs == 1) {  // round E4: whether the attribute has an argument in quotes
+                const Attribute& want = MetaAttrArg(*e.kids[1]);
+                bool v = false;
+                if (const Attribute* a = FindAttr(MetaAttrs(it), want.resolved))
+                    for (std::size_t k = 0; k < a->args.size(); ++k) v = v || a->argKinds[k] == 3;
+                auto b = MetaLiteral(ExprKind::Bool, e, "");
+                b->boolValue = v;
+                p = std::move(b);
+                return;
+            }
+            if (member == "TextArgument" && nargs == 2) {  // round E4: the attribute's first argument in quotes, or the fallback
+                const Attribute& want = MetaAttrArg(*e.kids[1]);
+                if (const Attribute* a = FindAttr(MetaAttrs(it), want.resolved)) {
+                    for (std::size_t k = 0; k < a->args.size(); ++k) {
+                        if (a->argKinds[k] == 3 && a->args[k]) {
+                            p = CloneExpr(a->args[k].get());
+                            return;
+                        }
+                    }
+                }
+                p = std::move(e.kids[2]);
+                return;
+            }
+            if (it.kind == 1 && member == "Is" && nargs == 1) {
+                const EnumInfo& en = P.enums[static_cast<std::size_t>(it.owner->enumId)];
+                const VariantInfo& vi = en.variants[static_cast<std::size_t>(it.index)];
+                auto t = MetaLiteral(ExprKind::IsType, e, "");
+                auto pat = std::make_shared<Pattern>();
+                pat->kind = Pattern::Kind::Variant;
+                pat->name = vi.name;
+                pat->line = e.line;
+                pat->col = e.col;
+                pat->hasParens = !vi.fields.empty();
+                pat->subs.resize(vi.fields.size());
+                for (Pattern& sp : pat->subs) {
+                    sp.line = e.line;
+                    sp.col = e.col;
+                }
+                t->pattern = std::move(pat);
+                t->kids.push_back(std::move(e.kids[1]));
+                p = std::move(t);
+                return;
+            }
+            if (it.kind == 1 && member == "Make" && nargs <= 1) {
+                const EnumInfo& en = P.enums[static_cast<std::size_t>(it.owner->enumId)];
+                const VariantInfo& vi = en.variants[static_cast<std::size_t>(it.index)];
+                auto field = MetaLiteral(ExprKind::Field, e, vi.name);
+                field->kids.push_back(MetaLiteral(ExprKind::Name, e, "$case"));
+                if (vi.fields.empty()) {
+                    field->caseMake = it.index;
+                    field->made = it.owner;
+                    p = std::move(field);
+                    return;
+                }
+                if (nargs == 0) FailAt("OS2131", e, "the case `" + vi.name + "` carries values: c.Make((f) => value) gives each one");
+                std::vector<std::unique_ptr<Expr>> vals = MetaValues(*e.kids[1], it.owner, 2, it.index, guards, "c.Make");
+                auto call = MetaLiteral(ExprKind::Call, e, "");
+                call->kids.push_back(std::move(field));
+                for (auto& v : vals) call->kids.push_back(std::move(v));
+                call->caseMake = it.index;
+                call->made = it.owner;
+                p = std::move(call);
+                return;
+            }
+            MetaUse(e, name, it);
+        }
+        for (auto& k : e.kids) SubstExpr(k, name, it, guards);
+        SubstExpr(e.orElse, name, it, guards);
+        if (e.lambda && e.lambda->body) SubstStmt(*e.lambda->body, name, it, guards);
+        if (e.stmt) SubstStmt(*e.stmt, name, it, guards);
+        if (e.pattern) SubstPattern(*e.pattern, name, it, guards);
+    }
+    void SubstPattern(Pattern& p, const std::string& name, const MetaItem& it, std::set<std::string>& guards) {
+        SubstExpr(p.literal, name, it, guards);
+        SubstExpr(p.high, name, it, guards);
+        for (Pattern& s : p.subs) SubstPattern(s, name, it, guards);
+    }
+    // The value of a condition made only of what a copy knows (true, false, whole numbers, ! && || and comparisons of
+    // them): 1 or 0, or -1 when it depends on values.
+    static int MetaKnown(const Expr& e) {
+        if (e.kind == ExprKind::Bool) return e.boolValue ? 1 : 0;
+        if (e.kind == ExprKind::Unary && e.op == "!") {
+            const int v = MetaKnown(*e.kids[0]);
+            return v < 0 ? -1 : 1 - v;
+        }
+        if (e.kind != ExprKind::Binary) return -1;
+        if (e.op == "&&" || e.op == "||") {
+            const int a = MetaKnown(*e.kids[0]), b = MetaKnown(*e.kids[1]);
+            if (e.op == "&&") return a == 0 || b == 0 ? 0 : a < 0 || b < 0 ? -1 : 1;
+            return a == 1 || b == 1 ? 1 : a < 0 || b < 0 ? -1 : 0;
+        }
+        i128 a = 0, b = 0;
+        if (!MetaNumberOf(*e.kids[0], a) || !MetaNumberOf(*e.kids[1], b)) return -1;
+        const std::string& op = e.op;
+        if (op == "==") return a == b;
+        if (op == "!=") return a != b;
+        if (op == "<") return a < b;
+        if (op == "<=") return a <= b;
+        if (op == ">") return a > b;
+        if (op == ">=") return a >= b;
+        return -1;
+    }
+    static bool MetaNumberOf(const Expr& e, i128& v) {
+        if (e.kind == ExprKind::Int) {
+            v = 0;
+            for (char c : e.text) v = v * 10 + (c - '0');
+            return true;
+        }
+        if (e.kind == ExprKind::Unary && e.op == "-" && MetaNumberOf(*e.kids[0], v)) {
+            v = -v;
+            return true;
+        }
+        if (e.kind == ExprKind::Binary && (e.op == "+" || e.op == "-")) {
+            i128 a = 0, b = 0;
+            if (!MetaNumberOf(*e.kids[0], a) || !MetaNumberOf(*e.kids[1], b)) return false;
+            v = e.op == "+" ? a + b : a - b;
+            return true;
+        }
+        return false;
+    }
+    // The names `cond` tests to hold the loop's case (`c.Is(v)`, alone or joined with &&), before it is replaced.
+    static void CaseTests(const Expr& cond, const std::string& name, std::set<std::string>& out) {
+        if (cond.kind == ExprKind::Binary && cond.op == "&&") {
+            CaseTests(*cond.kids[0], name, out);
+            CaseTests(*cond.kids[1], name, out);
+        } else if (IsLoopUse(cond, name, "Is", 1) && cond.kids[1]->kind == ExprKind::Name && cond.kids[1]->qual.empty()) {
+            out.insert(cond.kids[1]->text);
+        }
+    }
+    void SubstStmt(Stmt& s, const std::string& name, const MetaItem& it, std::set<std::string>& guards) {
+        if (s.kind == StmtKind::FieldLoop && s.expr && IsLoopUse(*s.expr, name, "Fields", 0)) {
+            if (it.kind != 1) FailAt("OS2131", *s.expr, "`" + name + ".Fields()` walks the values of a case: `" + name + "` is a field");
+            s.walkType = it.owner;
+            s.walkCase = it.index;
+            s.walkGuards.assign(guards.begin(), guards.end());
+            s.expr.reset();
+        }
+        if (s.kind == StmtKind::FieldLoop && s.name == name) {
+            if (s.expr) SubstExpr(s.expr, name, it, guards);
+            return;  // the inner loop's own name hides this one
+        }
+        std::set<std::string> inner = guards;
+        if (s.kind == StmtKind::If && s.expr && it.kind == 1) CaseTests(*s.expr, name, inner);
+        SubstExpr(s.expr, name, it, guards);
+        if (s.kind == StmtKind::If && s.expr) {
+            // a condition this copy answers (`f.Has(@x)`, `f.index == 0`): only the branch taken stays in the copy, as
+            // with `when`, so the other may use what only some fields have (f.Argument(@x, 0))
+            const int known = MetaKnown(*s.expr);
+            if (known >= 0) {
+                std::unique_ptr<Stmt> taken = std::move(known ? s.thenS : s.elseS);
+                const int line = s.line, col = s.col;
+                if (!taken) {
+                    taken = std::make_unique<Stmt>();
+                    taken->kind = StmtKind::Block;
+                    taken->line = line;
+                    taken->col = col;
+                }
+                s = std::move(*taken);
+                SubstStmt(s, name, it, known ? inner : guards);
+                return;
+            }
+        }
+        SubstExpr(s.target, name, it, guards);
+        SubstExpr(s.choice, name, it, guards);
+        for (auto& k : s.body) SubstStmt(*k, name, it, guards);
+        if (s.thenS) SubstStmt(*s.thenS, name, it, inner);
+        if (s.elseS) SubstStmt(*s.elseS, name, it, guards);
+        for (Stmt* k : {s.loop.get(), s.init.get(), s.step.get()})
+            if (k) SubstStmt(*k, name, it, guards);
+        for (auto& cv : s.caseValues)
+            for (auto& v : cv) SubstExpr(v, name, it, guards);
+        for (MatchArm& a : s.arms) {
+            SubstPattern(a.pattern, name, it, guards);
+            SubstExpr(a.guard, name, it, guards);
+            if (a.body) SubstStmt(*a.body, name, it, guards);
+        }
+    }
+    // A mistake in one copy: say which field (or case) it was made for. In code okay.core and the library make for a
+    // type (Equality's Equals, `==` on an enum), the mistake is the type's: it is shown at the field's declaration.
+    [[noreturn]] void MetaMistake(CompileError& err, const MetaItem& it) {
+        if (err.code == "OS2132" || err.code == "OS2140") throw err;
+        const FuncInfo* o = Outermost();
+        const bool library = o && IsLibraryModule(o->module);
+        std::string what;
+        int line = 0, col = 0;
+        std::string module;
+        DescribeMeta(it, what, line, col, module);
+        if (!library) {
+            const std::string was = err.what();
+            if (was.find(" (in the copy for ") != std::string::npos) throw err;
+            CompileError again(err.code, err.line, err.col, was + " (in the copy for " + what + ")");
+            again.file = err.file;
+            throw again;
+        }
+        MetaMistakeLibrary(err, it, what, line, col, module, o);
+    }
+    // What one copy of a meta loop was made for, and where that is declared: "the field `x` (int) of P", "the case `A` of
+    // E", "the value `v` (T) of the case `A` of E".
+    void DescribeMeta(const MetaItem& it, std::string& what, int& line, int& col, std::string& module) {
+        if (it.kind == 0) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(it.owner->structId)];
+            const FieldDecl& fd = si.decl->fields[static_cast<std::size_t>(it.index)];
+            what = "the field `" + fd.name + "` (" + si.fields[static_cast<std::size_t>(it.index)].type->name + ") of " + si.name;
+            line = fd.line;
+            col = fd.col;
+            module = si.module;
+        } else {
+            const EnumInfo& en = P.enums[static_cast<std::size_t>(it.owner->enumId)];
+            const int ci = it.kind == 1 ? it.index : it.caseIndex;
+            const VariantInfo& vi = en.variants[static_cast<std::size_t>(ci)];
+            if (it.kind == 1) {
+                what = "the case `" + vi.name + "` of " + en.name;
+                line = vi.decl ? vi.decl->line : en.decl->line;
+                col = vi.decl ? vi.decl->col : en.decl->col;
+            } else {
+                const FieldDecl& fd = en.decl->variants[static_cast<std::size_t>(ci)].fields[static_cast<std::size_t>(it.index)];
+                what = "the value `" + fd.name + "` (" + vi.fields[static_cast<std::size_t>(it.index)].type->name + ") of the case `" +
+                       vi.name + "` of " + en.name;
+                line = fd.line;
+                col = fd.col;
+            }
+            module = en.module;
+        }
+    }
+    [[noreturn]] void MetaMistakeLibrary(CompileError& err, const MetaItem& it, const std::string& what, int line, int col,
+                                         const std::string& module, const FuncInfo* o) {
+        // what the library makes: an interface's default body, or okay.core's helper for `==` (and the others) on an enum
+        std::string made = o->defaultOf >= 0 ? P.ifaces[static_cast<std::size_t>(o->defaultOf)].name + "'s `" + o->name + "`"
+                                             : "`" + o->display + "`";
+        const std::string owner = P.enums.size() && it.kind != 0 ? P.enums[static_cast<std::size_t>(it.owner->enumId)].name : "";
+        if (o->defaultOf < 0 && !owner.empty()) {
+            const std::string& n = o->name;
+            const char* what2 = n == "EnumEquals" ? "`==`" : n == "EnumHash" ? "Hash()" : n == "EnumCompare" ? "Compare"
+                                : n == "EnumCopy" ? "Copy()" : n == "EnumText" ? "its text (print, AppendText)" : nullptr;
+            if (what2) made = std::string(what2) + " on " + owner;
+        }
+        CompileError again("OS2132", line, col,
+                           made + " is made " + (it.kind == 0 ? "field by field" : "case by case") + ", and " + what +
+                               " cannot take part: " + std::string(err.what()) +
+                               (it.kind == 0 ? " (give that type the same interface, or write the method by hand)" : ""));
+        again.file = ScopeOf(module).file;
+        throw again;
+    }
+    // `when foreach (f in meta.Fields<T>()) { body }`: the statement becomes a block of copies of the body, one per field
+    // of T (in declaration order), each checked as written with f's real field type.
+    void FieldLoop(Stmt& s) {
+        const Type* owner = nullptr;
+        int kind = 0, ci = -1;
+        std::set<std::string> guards;
+        std::size_t n = 0;
+        if (s.walkCase >= 0) {
+            owner = s.walkType;
+            kind = 2;
+            ci = s.walkCase;
+            guards.insert(s.walkGuards.begin(), s.walkGuards.end());
+            n = P.enums[static_cast<std::size_t>(owner->enumId)].variants[static_cast<std::size_t>(ci)].fields.size();
+        } else {
+            Expr& w = *s.expr;
+            const bool shape = w.kind == ExprKind::Call && w.kids[0]->kind == ExprKind::Field && IsMetaAlias(*w.kids[0]->kids[0]) &&
+                               (w.kids[0]->text == "Fields" || w.kids[0]->text == "Cases");
+            if (!shape)
+                FailAt("OS2131", w, "`when foreach` walks meta.Fields<T>() (a struct's fields) or meta.Cases<E>() (an enum's "
+                                    "cases) while compiling");
+            Expr& callee = *w.kids[0];
+            if (callee.typeArgs.size() != 1)
+                Fail("OS2056", callee.line, callee.col, "`meta." + callee.text + "` takes one type argument: meta." + callee.text + "<T>()");
+            if (w.kids.size() != 1) Fail("OS2005", callee.line, callee.col, "`meta." + callee.text + "<T>()` takes no arguments");
+            owner = Resolve(*callee.typeArgs[0], *mod);
+            if (owner->kind == Type::Kind::Param) {  // checked once against its constraints: each instance unrolls it
+                s.kind = StmtKind::Block;
+                s.body.clear();
+                return;
+            }
+            if (callee.text == "Fields") {
+                if (owner->kind != Type::Kind::Struct)
+                    Fail("OS2131", callee.line, callee.col, "meta.Fields walks the fields of a struct or class, not " + A(owner->name) +
+                                                                (owner->kind == Type::Kind::Enum ? " (an enum's cases: meta.Cases)" : ""));
+                if (!owner->isClass) Layout(owner->structId);
+                n = P.structs[static_cast<std::size_t>(owner->structId)].fields.size();
+            } else {
+                if (owner->kind != Type::Kind::Enum)
+                    Fail("OS2131", callee.line, callee.col, "meta.Cases walks the cases of an enum, not " + A(owner->name));
+                kind = 1;
+                LayoutEnum(owner->enumId);
+                n = P.enums[static_cast<std::size_t>(owner->enumId)].variants.size();
+            }
+        }
+        std::vector<std::unique_ptr<Stmt>> copies;
+        std::vector<MetaItem> items;
+        for (std::size_t i = 0; i < n; ++i) {
+            MetaItem it{kind, owner, static_cast<int>(i), ci};
+            auto c = CloneStmt(s.loop.get());
+            std::set<std::string> g = guards;
+            try {
+                SubstStmt(*c, s.name, it, g);
+            } catch (CompileError& err) {
+                MetaMistake(err, it);
+            }
+            copies.push_back(std::move(c));
+            items.push_back(it);
+        }
+        s.kind = StmtKind::Block;
+        s.expr.reset();
+        s.loop.reset();
+        s.body = std::move(copies);
+        ++unrolled_;
+        scopes.emplace_back();
+        for (std::size_t i = 0; i < s.body.size(); ++i) {
+            metaItems_.push_back(items[i]);
+            try {
+                Statement(*s.body[i]);
+            } catch (CompileError& err) {
+                metaItems_.pop_back();
+                MetaMistake(err, items[i]);
+            }
+            metaItems_.pop_back();
+        }
+        scopes.pop_back();
+    }
+
+    // okay.meta's calls outside a loop: TypeName<T>(), Count<T>(), Has<T>(@a), Make<T>((f) => value).
+    const Type* MetaCall(Expr& e, const std::string& member, Expr& callee) {
+        const std::size_t nargs = e.kids.size() - 1;
+        if (member == "Fields" || member == "Cases")
+            Fail("OS2131", callee.line, callee.col, "meta." + member + "<T>() is walked while compiling: `when foreach (f in meta." + member +
+                                                        "<T>()) { ... }`");
+        if (member == "Refuse") return MetaRefuse(e, callee);  // round E4
+        if (callee.typeArgs.size() != 1)
+            Fail("OS2056", callee.line, callee.col, "`meta." + member + "` takes one type argument: meta." + member + "<T>(..)");
+        const Type* t = Resolve(*callee.typeArgs[0], *mod);
+        const bool param = t->kind == Type::Kind::Param;
+        auto need = [&](std::size_t k, const char* shape) {
+            if (nargs != k) Fail("OS2005", callee.line, callee.col, std::string("write it ") + shape);
+        };
+        if (member == "TypeName") {
+            need(0, "meta.TypeName<T>()");
+            if (param) return strT;
+            e = std::move(*MetaLiteral(ExprKind::Str, e, t->name));
+            return strT;
+        }
+        if (member == "Count") {
+            need(0, "meta.Count<T>()");
+            if (param) return u64;
+            std::size_t n = 0;
+            if (t->kind == Type::Kind::Struct) n = P.structs[static_cast<std::size_t>(t->structId)].fields.size();
+            else if (t->kind == Type::Kind::Enum) n = P.enums[static_cast<std::size_t>(t->enumId)].variants.size();
+            else Fail("OS2131", callee.line, callee.col, "meta.Count counts a struct's fields or an enum's cases, not " + A(t->name));
+            e = std::move(*MetaNumber(e, static_cast<i128>(n)));
+            return ConstAt(e, u64);
+        }
+        if (member == "Has") {
+            need(1, "meta.Has<T>(@name)");
+            const Attribute& want = MetaAttrArg(*e.kids[1]);
+            if (param) return boolT;
+            const Attributes* list = nullptr;
+            if (t->kind == Type::Kind::Struct) list = &P.structs[static_cast<std::size_t>(t->structId)].decl->attrs;
+            else if (t->kind == Type::Kind::Enum) list = &P.enums[static_cast<std::size_t>(t->enumId)].decl->attrs;
+            else Fail("OS2131", callee.line, callee.col, "meta.Has asks a struct, class or enum for an attribute, not " + A(t->name));
+            const bool v = AttrMatches(*list, want);
+            e = std::move(*MetaLiteral(ExprKind::Bool, e, ""));
+            e.boolValue = v;
+            e.isConst = true;
+            e.value = v ? 1 : 0;
+            return boolT;
+        }
+        if (member == "All") {  // every field: `(f) => cond` for each field, joined with && (true for none)
+            need(1, "meta.All<T>((f) => condition)");
+            if (param) return boolT;
+            if (t->kind != Type::Kind::Struct)
+                Fail("OS2131", callee.line, callee.col, "meta.All walks the fields of a struct or class, not " + A(t->name));
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            if (!t->isClass) Layout(t->structId);
+            std::unique_ptr<Expr> chain;
+            for (std::size_t i = 0; i < si.fields.size(); ++i) {
+                MetaItem it{0, t, static_cast<int>(i), -1};
+                std::unique_ptr<Expr> c;
+                try {
+                    Expr* v = LambdaValue(*e.kids[1]);
+                    if (!v) FailAt("OS2131", *e.kids[1], "meta.All takes one lambda `(f) => condition`, asked of each field");
+                    c = CloneExpr(v);
+                    std::set<std::string> g;
+                    SubstExpr(c, e.kids[1]->lambda->params[0].name, it, g);
+                    const Type* ct = Check(*c, boolT);
+                    if (ct != boolT) FailAt("OS2002", *c, "expected bool, found " + ct->name);
+                    c->prechecked = true;
+                } catch (CompileError& err) {
+                    MetaMistake(err, it);
+                }
+                if (!chain) {
+                    chain = std::move(c);
+                    continue;
+                }
+                auto both = MetaLiteral(ExprKind::Binary, e, "");
+                both->op = "&&";
+                both->kids.push_back(std::move(chain));
+                both->kids.push_back(std::move(c));
+                chain = std::move(both);
+            }
+            if (!chain) {
+                chain = MetaLiteral(ExprKind::Bool, e, "");
+                chain->boolValue = true;
+            }
+            ++unrolled_;
+            e = std::move(*chain);
+            if (e.prechecked) {
+                e.prechecked = false;
+                return e.ty;
+            }
+            return CheckInner(e, boolT);
+        }
+        if (member == "Make") {
+            need(1, "meta.Make<T>((f) => value)");
+            if (param) return t;
+            if (t->kind != Type::Kind::Struct)
+                Fail("OS2131", callee.line, callee.col, "meta.Make makes a struct or class from its fields, not " + A(t->name) +
+                                                            (t->kind == Type::Kind::Enum ? " (a case: c.Make in a meta.Cases loop)" : ""));
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            if (!t->isClass) Layout(t->structId);
+            std::vector<std::unique_ptr<Expr>> vals;
+            for (std::size_t i = 0; i < si.fields.size(); ++i) {
+                MetaItem it{0, t, static_cast<int>(i), -1};
+                try {
+                    Expr* v = LambdaValue(*e.kids[1]);
+                    if (!v) FailAt("OS2131", *e.kids[1], "meta.Make takes one lambda `(f) => value`, the value of each field");
+                    auto c = CloneExpr(v);
+                    std::set<std::string> g;
+                    SubstExpr(c, e.kids[1]->lambda->params[0].name, it, g);
+                    vals.push_back(std::move(c));
+                } catch (CompileError& err) {
+                    MetaMistake(err, it);
+                }
+            }
+            Expr lit;
+            lit.kind = ExprKind::StructLit;
+            lit.line = e.line;
+            lit.col = e.col;
+            lit.text = si.name;
+            for (std::size_t i = 0; i < si.fields.size(); ++i) {
+                lit.fieldNames.push_back(si.fields[i].name);
+                lit.fieldLines.push_back(e.line);
+                lit.fieldCols.push_back(e.col);
+                lit.kids.push_back(std::move(vals[i]));
+            }
+            e = std::move(lit);
+            for (std::size_t i = 0; i < si.fields.size(); ++i) {
+                MetaItem it{0, t, static_cast<int>(i), -1};
+                const FieldInfo& f = si.fields[i];
+                try {
+                    Require(*e.kids[i], Check(*e.kids[i], f.type), f.type);
+                    Consume(*e.kids[i], true);
+                } catch (CompileError& err) {
+                    MetaMistake(err, it);
+                }
+            }
+            if (si.isClass) MakesObject(si.type);
+            return si.type;
+        }
+        Fail("OS2001", callee.line, callee.col, "`meta." + member + "` is not in okay.meta (it has Fields, Cases, Make, All, "
+                                                "TypeName, Count, Has and Refuse)");
+    }
+    // round E4: meta.Refuse("why"): a mistake (OS2140) where the code that holds it is kept, so a library's generic code
+    // can say which types it does not take. In a block a `when T == ...` drops for the type, it is never seen.
+    const Type* MetaRefuse(Expr& e, Expr& callee) {
+        if (!callee.typeArgs.empty() || e.kids.size() != 2 || e.kids[1]->kind != ExprKind::Str)
+            Fail("OS2005", callee.line, callee.col, "write it meta.Refuse(\"why\"), the reason written in quotes");
+        // shown at the field the copy was made for, when the refusal is reached from one (the library's generic code
+        // called from a default body: the program's field is what has to change, not the library)
+        std::string what, module;
+        int line = 0, col = 0, file = -1;
+        if (!metaItems_.empty()) {
+            DescribeMeta(metaItems_.back(), what, line, col, module);
+            file = ScopeOf(module).file;
+        } else if (const FuncInfo* o = Outermost(); o && !o->originText.empty()) {
+            what = o->originText;
+            line = o->originLine;
+            col = o->originCol;
+            file = o->originFile;
+        }
+        if (what.empty()) Fail("OS2140", callee.line, callee.col, e.kids[1]->text);
+        CompileError err("OS2140", line, col, e.kids[1]->text + " (in the copy for " + what + ")");
+        err.file = file;
+        throw err;
+    }
+    // `f.Get(v)` over the values of a case: the value of that case in v (the loop's `if (c.Is(v))` made sure it is one).
+    const Type* CaseFieldRead(Expr& e) {
+        Expr& base = *e.kids[0];
+        const Type* bt = Check(base, nullptr);
+        Consume(base, false);
+        if (bt != e.made) FailAt("OS2131", base, "expected " + e.made->name + ", found " + bt->name);
+        const int v = base.kind == ExprKind::Name ? base.var : -1;
+        if (v < 0 || !fn->vars[static_cast<std::size_t>(v)].isParam || fn->vars[static_cast<std::size_t>(v)].mode != ParamMode::Read)
+            FailAt("OS2131", base, "`f.Get(v)` reads a value of one case: v must be a parameter that is only read (so it keeps "
+                                   "the case `c.Is(v)` found)");
+        const EnumInfo& en = P.enums[static_cast<std::size_t>(bt->enumId)];
+        const VariantInfo& vi = en.variants[static_cast<std::size_t>(e.caseField)];
+        for (const FieldInfo& f : vi.fields)
+            if (f.name == e.text) return f.type;
+        Fail("OS2010", e.line, e.col, vi.name + " has no value `" + e.text + "`");
+    }
+    // `c.Make(..)` of a meta.Cases loop: the case, made as `E.Case(values)` would be.
+    const Type* CaseMake(Expr& e) {
+        EnumInfo& en = P.enums[static_cast<std::size_t>(e.made->enumId)];
+        const int call = e.kind == ExprKind::Call ? 1 : 0;
+        e.caseMake = -1;
+        return EnumCase(e, en, nullptr, call);
+    }
+
+    // `struct V : math.Fieldwise<T>` (round E3, X4): the maths is made field by field, so every field is one T, a number.
+    void FieldwiseFields(const StructInfo& si, const Type* t, const TypeRef& at) {
+        if (!t->IsInt() && !t->IsFloat())
+            Fail("OS2133", at.line, at.col, "math.Fieldwise<" + t->name + ">: the fields' type is a number type (int, long, "
+                                            "float, double ...), not " + A(t->name));
+        if (si.fields.empty()) Fail("OS2133", at.line, at.col, si.name + " has no fields for math.Fieldwise to work on");
+        for (std::size_t i = 0; i < si.fields.size(); ++i)
+            if (si.fields[i].type != t)
+                Fail("OS2133", si.decl->fields[i].line, si.decl->fields[i].col,
+                     "the field `" + si.fields[i].name + "` of " + si.name + " is " + A(si.fields[i].type->name) +
+                         ": math.Fieldwise<" + t->name + "> works on structs whose fields are all " + t->name);
+    }
+
+    // -- what every value has (round E3): the methods of okay.core's Equality, Hashing, Ordered, Copying and Text on the
+    // built-in types, arrays and enums, so a field of any of them can take part in what a struct lists.
+
+    // A call of okay.core's function `name` with `args` (already checked values keep their annotations) in place of e.
+    const Type* CoreCall(Expr& e, const char* name, std::vector<std::unique_ptr<Expr>> args, const char* module = "okay.core") {
+        auto callee = std::make_unique<Expr>();
+        callee->kind = ExprKind::Name;
+        callee->text = name;
+        callee->qual = module;
+        callee->line = e.line;
+        callee->col = e.col;
+        Expr call;
+        call.kind = ExprKind::Call;
+        call.line = e.line;
+        call.col = e.col;
+        call.kids.push_back(std::move(callee));
+        for (auto& a : args) call.kids.push_back(std::move(a));
+        e = std::move(call);
+        return Call(e);
+    }
+    // ---- the view rule (round E5, design note 69; owner default 9 of the expressiveness plan): a string_view taken
+    // from a string cannot outlive the string or be used after it changes. Each variable that can hold a view keeps
+    // the roots it may look into (VarInfo::viewRoots); changing, moving or lending a root with `ref` makes those
+    // variables unusable until they are set again (StaleViews, the same flow as moves); a view is kept only where its
+    // roots live at least as long (KeepView); a function returns only views of what its caller gave it (ReturnView).
+    // Conservative: a call that returns a view is taken to look into every string and view it was given.
+    std::map<const Type*, char> seesText_, ownsText_;
+    // Whether a value of type t can hold a string_view (a view, or a struct, enum, array, List.. holding one; a
+    // function value, which may have captured one; an interface value, which may box one).
+    bool SeesText(const Type* t, int depth = 0) {
+        if (!t || depth > 16) return false;
+        auto f = seesText_.find(t);
+        if (f != seesText_.end()) return f->second != 0;
+        bool r = false;
+        switch (t->kind) {
+        case Type::Kind::Str:
+        case Type::Kind::Func:
+        case Type::Kind::Iface: r = true; break;
+        case Type::Kind::Slice:
+        case Type::Kind::Array:
+        case Type::Kind::Ptr: r = SeesText(t->elem, depth + 1); break;
+        case Type::Kind::Struct:
+            if (!t->isClass)
+                for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                    if (SeesText(fi.type, depth + 1)) r = true;
+            break;
+        case Type::Kind::Enum:
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& fi : v.fields)
+                    if (SeesText(fi.type, depth + 1)) r = true;
+            break;
+        default: break;
+        }
+        if (depth == 0) seesText_[t] = r;
+        return r;
+    }
+    // Whether a value of type t owns text bytes a view could be taken of (a string, or a struct, array, List.. of them).
+    bool OwnsText(const Type* t, int depth = 0) {
+        if (!t || depth > 16) return false;
+        if (IsTextString(t)) return true;
+        auto f = ownsText_.find(t);
+        if (f != ownsText_.end()) return f->second != 0;
+        bool r = false;
+        switch (t->kind) {
+        case Type::Kind::Array:
+        case Type::Kind::Ptr: r = OwnsText(t->elem, depth + 1); break;
+        case Type::Kind::Struct:
+            if (t->isClass) {
+                r = true;  // an object may hold strings: a view into it is a view of shared memory
+                break;
+            }
+            for (const FieldInfo& fi : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (OwnsText(fi.type, depth + 1)) r = true;
+            break;
+        case Type::Kind::Enum:
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& fi : v.fields)
+                    if (OwnsText(fi.type, depth + 1)) r = true;
+            break;
+        case Type::Kind::Iface: r = true; break;
+        default: break;
+        }
+        if (depth == 0) ownsText_[t] = r;
+        return r;
+    }
+    static void AddRoot(std::vector<int>& out, int r) {
+        if (std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
+    }
+    // A variable whose value comes from outside this function: a parameter (the caller's), or a lambda's capture.
+    bool Outside(int v) const {
+        if (v < 0) return false;
+        const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+        if (vi.ownCopy) return true;
+        if (std::find(fn->capVars.begin(), fn->capVars.end(), v) != fn->capVars.end()) return true;
+        return vi.isParam;
+    }
+    // Whether returning a view rooted at v is allowed: a parameter not given with `own` (an own string ends here), or
+    // a view parameter, or a capture.
+    bool OutsideForReturn(int v) const {
+        if (!Outside(v)) return false;
+        const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+        return !(vi.isParam && vi.mode == ParamMode::Own && !const_cast<Checker*>(this)->SeesText(vi.type));
+    }
+    // The owners of the bytes a view of the string (or string-holding value) `e` would look into.
+    void PlaceRoots(const Expr& e, std::vector<int>& out) {
+        switch (e.kind) {
+        case ExprKind::Name:
+            if (e.var >= 0 && e.global < 0) {
+                AddRoot(out, e.var);
+                const VarInfo& vi = fn->vars[static_cast<std::size_t>(e.var)];
+                if (vi.isRef && vi.lentFrom >= 0) AddRoot(out, vi.lentFrom);  // a `match` name inside that variable
+                for (int r : vi.viewRoots) AddRoot(out, r);  // a `ref` view-holder's own roots
+            }
+            return;
+        case ExprKind::Field:
+            if (e.kids.empty() || !e.kids[0]) return;
+            if (e.kids[0]->ty && e.kids[0]->ty->isClass) {  // inside a class object: shared memory
+                AddRoot(out, kRootShared);
+                PlaceRoots(*e.kids[0], out);
+                return;
+            }
+            PlaceRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Index:
+            if (e.kids[0]->ty && e.kids[0]->ty->kind == Type::Kind::Array) PlaceRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Cast: PlaceRoots(*e.kids[0], out); return;
+        case ExprKind::Unary: return;  // `*p`: unsafe code's own memory
+        case ExprKind::Call:
+            if (e.refPlace) {  // a `ref` result: a place inside what the call was given
+                CallArgRoots(e, out, true);
+                return;
+            }
+            AddRoot(out, kRootTemp);
+            return;
+        default:
+            if (IsTemporary(e) || e.kind == ExprKind::Interp) AddRoot(out, kRootTemp);
+            return;
+        }
+    }
+    // What a call's result may look into: every string it was lent (not given with `own`), the roots of every view it
+    // was given, and shared memory when it was given a class object.
+    void CallArgRoots(const Expr& e, std::vector<int>& out, bool placesOnly = false) {
+        if (!placesOnly && (e.builtin == kCallValue || e.builtin == kCallCValue))  // a function value: what it captured
+            ViewRoots(*e.kids[0], out);
+        std::vector<const Expr*> args;
+        if (e.kids[0]->kind == ExprKind::Field && e.thisMode >= 0 && !e.kids[0]->kids.empty())
+            args.push_back(e.kids[0]->kids[0].get());
+        for (std::size_t i = 1; i < e.kids.size(); ++i) args.push_back(e.kids[i].get());
+        const FuncInfo* g = e.callee >= 0 && e.builtin == kNoBuiltin ? &P.funcs[static_cast<std::size_t>(e.callee)] : nullptr;
+        // a constructor call `T(args)`: its args are the Init method's parameters after `this`
+        const std::size_t shift = g && g->methodOf >= 0 && e.kids[0]->kind != ExprKind::Field ? 1 : 0;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const Expr& a = *args[i];
+            if (!a.ty) continue;
+            // the parameter's mode (`this` is parameter 0 of a method, as it is args[0] here); an enum case's values
+            // are given to it
+            const std::size_t p = i + shift;
+            const bool own = a.ownArg || e.builtin == kEnumMake || (g && p < g->modes.size() && g->modes[p] == ParamMode::Own);
+            const bool object = a.ty->isClass || a.ty->kind == Type::Kind::Iface;
+            if (object && e.ty && (e.ty->isClass || e.ty->kind == Type::Kind::Iface || e.ty->kind == Type::Kind::Func))
+                continue;  // an object in, an object out (`Shape t = Bigger(c)`): a reference, not a view of its text
+            if (!placesOnly && SeesText(a.ty)) ViewRoots(a, out);
+            if (!own && OwnsText(a.ty)) {
+                if (object) AddRoot(out, kRootShared);
+                PlaceRoots(a, out);
+            }
+        }
+    }
+    // What the value `e` (of a type that can hold a view) may look into.
+    void ViewRoots(const Expr& e, std::vector<int>& out) {
+        if (!e.ty) return;
+        switch (e.kind) {
+        case ExprKind::Name:
+            if (e.var >= 0 && e.global < 0 && SeesText(e.ty)) {
+                const VarInfo& vi = fn->vars[static_cast<std::size_t>(e.var)];
+                if (Outside(e.var)) AddRoot(out, kRootCaller);
+                for (int r : vi.viewRoots) AddRoot(out, r);
+                if (vi.isRef && vi.lentFrom >= 0) {  // a `match` name inside a variable: that variable's views
+                    for (int r : fn->vars[static_cast<std::size_t>(vi.lentFrom)].viewRoots) AddRoot(out, r);
+                    if (Outside(vi.lentFrom)) AddRoot(out, kRootCaller);
+                }
+            }
+            return;
+        case ExprKind::Field:
+        case ExprKind::Index:
+            if (!SeesText(e.ty) || e.kids.empty() || !e.kids[0]) return;
+            if (e.kids[0]->ty && e.kids[0]->ty->isClass) return;  // a class object holds only views of static text
+            ViewRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Slice:
+            if (e.kids[0]->ty && e.kids[0]->ty->kind == Type::Kind::Str) ViewRoots(*e.kids[0], out);
+            return;
+        case ExprKind::Cast:
+            ViewRoots(*e.kids[0], out);
+            return;
+        case ExprKind::IfExpr:
+        case ExprKind::MatchExpr:
+        case ExprKind::Coalesce:
+        case ExprKind::With:
+        case ExprKind::StructLit:
+        case ExprKind::ArrayLit:
+        case ExprKind::Lambda:
+            for (const auto& k : e.kids)
+                if (k) ViewRoots(*k, out);
+            if (e.orElse) ViewRoots(*e.orElse, out);
+            return;
+        case ExprKind::Call:
+            if (!SeesText(e.ty) && !e.refPlace) return;
+            CallArgRoots(e, out);
+            if (e.orElse) ViewRoots(*e.orElse, out);
+            return;
+        default:
+            return;
+        }
+    }
+    std::string RootNames(const std::vector<int>& roots) const {
+        std::string names;
+        for (int r : roots) {
+            std::string n = r == kRootTemp     ? "a new string"
+                            : r == kRootShared ? "a string inside a class object"
+                            : r == kRootCaller ? "the caller's text"
+                                               : "`" + fn->vars[static_cast<std::size_t>(r)].name + "`";
+            if (r >= 0 && fn->vars[static_cast<std::size_t>(r)].name.compare(0, 1, "$") == 0) continue;  // a hidden one
+            names += (names.empty() ? "" : ", ") + n;
+        }
+        return names.empty() ? "a string" : names;
+    }
+    static std::string PlaceText(const Expr& e) {
+        if (e.kind == ExprKind::Name) return e.text;
+        if (e.kind == ExprKind::Field && !e.kids.empty() && e.kids[0]) return PlaceText(*e.kids[0]) + "." + e.text;
+        if (e.kind == ExprKind::Index && !e.kids.empty() && e.kids[0]) return PlaceText(*e.kids[0]) + "[..]";
+        return "..";
+    }
+    // The local variable a place is inside (-1: a module variable; -2: memory unsafe code reaches through a pointer,
+    // which the rule leaves to that code, as a List's items); `shared`: it is reached through a class object.
+    int TargetRoot(const Expr& target, bool& shared) {
+        const Expr* t = &target;
+        shared = false;
+        while (t) {
+            if (t->kind == ExprKind::Name) return t->global >= 0 ? -1 : t->var;
+            if (t->kind == ExprKind::Unary) return -2;  // `*p = v`: unsafe code's own memory
+            if (t->kind == ExprKind::Field || t->kind == ExprKind::Index) {
+                if (t->kids.empty() || !t->kids[0]) return -1;
+                if (t->kids[0]->ty && t->kids[0]->ty->isClass) shared = true;
+                if (t->kids[0]->ty && t->kids[0]->ty->kind == Type::Kind::Ptr) return -2;  // `p[i] = v`, `p.f = v` (unsafe)
+                t = t->kids[0].get();
+                continue;
+            }
+            if (t->kind == ExprKind::Call && t->refPlace) {  // `list.At(i) = v`: inside the receiver
+                if (t->kids[0]->kind == ExprKind::Field && !t->kids[0]->kids.empty()) {
+                    t = t->kids[0]->kids[0].get();
+                    continue;
+                }
+                return -1;
+            }
+            return -1;
+        }
+        return -1;
+    }
+    // A value that looks into `roots` is kept in the place rooted at `target` (a local variable or parameter; -1 a
+    // module variable or other memory; `shared`: inside a class object).
+    void KeepView(const std::vector<int>& roots, int target, bool shared, const Expr& at, const std::string& what) {
+        if (roots.empty() || !fn) return;
+        if (target == -2 || (target >= 0 && Outside(target)))  // the caller's place: this function keeps what it gave
+            for (int r : roots)
+                if (r == kRootCaller || (r >= 0 && r != target && Outside(r))) fn->keepsViews = true;
+        if (target == -2) return;
+        for (int r : roots)
+            if (r == kRootTemp)
+                FailAt("OS2156", at, what + " would keep a view of a new string that ends with this statement: keep the "
+                                       "string in a variable first, or a copy of the text (string(..))");
+        for (int r : roots)
+            if (r == kRootShared)
+                FailAt("OS2156", at, what + " would keep a view of a string inside a class object, which any holder of the "
+                                       "object can change: keep a copy of the text (string(..)) instead");
+        if (target < 0 || shared)
+            FailAt("OS2156", at, what + " would keep a view of " + RootNames(roots) + " in " +
+                                     (shared ? "a class object" : "a module variable") +
+                                     ", which can outlive it: keep a copy of the text (string(..)) instead");
+        VarInfo& tv = fn->vars[static_cast<std::size_t>(target)];
+        for (int r : roots) {
+            if (r >= 0 && r != target && Outside(target)) {
+                const VarInfo& rv = fn->vars[static_cast<std::size_t>(r)];
+                if (rv.isParam && rv.mode == ParamMode::Ref && !SeesText(rv.type))  // a call lends it to be filled
+                    FailAt("OS2156", at, what + " would keep a view of `" + rv.name + "`, a `ref` parameter its caller "
+                                           "goes on changing: keep a copy of the text (string(..)) instead");
+            }
+            if (r == target || r == kRootCaller || OutsideForReturn(r)) continue;
+            const VarInfo& rv = fn->vars[static_cast<std::size_t>(r)];
+            if (Outside(target))
+                FailAt("OS2156", at, what + " belongs to this function's caller and would keep a view of `" + rv.name +
+                                       "`, which ends with this function: keep a copy of the text (string(..)) instead");
+            if (rv.depth > tv.depth)
+                FailAt("OS2156", at, what + " lives longer than `" + rv.name + "` (declared in a block inside), so it would "
+                                       "keep a view of it after it ends: keep a copy of the text (string(..)) instead");
+        }
+        for (int r : roots)
+            if (r != target) AddRoot(tv.viewRoots, r);
+    }
+    // `return v` of a value that can hold a view: only views of what the caller gave (parameters, captures).
+    void ReturnView(const Expr& e) {
+        std::vector<int> roots;
+        ViewRoots(e, roots);
+        for (int r : roots) {
+            if (r == kRootShared || r == kRootCaller) continue;  // the caller's (an object it gave is shared there)
+            if (r == kRootTemp)
+                FailAt("OS2157", e, "this returns a view of a new string that ends with this statement: return a string "
+                                    "(string(..)) instead");
+            if (!OutsideForReturn(r))
+                FailAt("OS2157", e, "this returns a view of `" + fn->vars[static_cast<std::size_t>(r)].name + "`, which ends "
+                                    "with this function: return a string (string(..)) instead, or take the text as a parameter");
+        }
+    }
+    // v changed, moved or was lent with `ref`: the variables that look into it cannot be read until they are set again.
+    void StaleViews(int v, int line, int col) {
+        if (v < 0 || !fn) return;
+        for (std::size_t i = 0; i < fn->vars.size(); ++i) {
+            const auto& r = fn->vars[i].viewRoots;
+            if (static_cast<int>(i) != v && std::find(r.begin(), r.end(), v) != r.end()) MarkMoved(static_cast<int>(i), line, col);
+        }
+    }
+    // The variables holding views that a loop reads (in its condition or body): one that is unusable at the end of a
+    // round would be read unusable in the next.
+    std::vector<std::set<int>> viewLoops_;
+    struct ViewLoop {
+        Checker& c;
+        explicit ViewLoop(Checker& ch) : c(ch) { c.viewLoops_.emplace_back(); }
+        ~ViewLoop() { c.viewLoops_.pop_back(); }
+    };
+    void ViewLoopEnd(const Flow& before, const Flow& end, std::size_t outer, const Stmt& s) {
+        if (end.dead || viewLoops_.empty()) return;
+        for (int v : viewLoops_.back()) {
+            std::size_t i = static_cast<std::size_t>(v);
+            if (i >= outer || i >= end.moved.size() || !end.moved[i].first) continue;
+            if (i < before.moved.size() && before.moved[i].first) continue;
+            const VarInfo& vi = fn->vars[i];
+            const bool walk = vi.name.compare(0, 5, "$each") == 0 || vi.name.compare(0, 5, "$walk") == 0;
+            Fail("OS2155", end.moved[i].first, end.moved[i].second,
+                 walk ? "this changes " + RootNames(vi.viewRoots) + " while the `foreach` on line " + std::to_string(s.line) +
+                            " walks a view of it (its bytes may move): change a copy, or collect the changes and make them "
+                            "after the loop"
+                      : "this changes " + RootNames(vi.viewRoots) + " inside the loop, and `" + vi.name + "` looks into it and "
+                            "is read in the loop: the next round would read it after the change (take the view again "
+                            "inside the loop)");
+        }
+    }
+    // A call (round E5, the view rule): what it is lent to change cannot be looked into by its other arguments; a place
+    // it is lent with `ref` may keep the views the others give it; what borrowing lambdas it is given capture may
+    // change; a function value given away with `own` cannot take views with it.
+    void ViewCallCheck(Expr& call, const FuncInfo& g, std::size_t first, bool knownBody = true) {
+        if (!fn) return;
+        auto mode = [&](std::size_t k) {  // the mode of parameter k (0: the first argument after the receiver)
+            std::size_t p = first + k;
+            return p < g.modes.size() ? g.modes[p] : ParamMode::Read;
+        };
+        struct Arg {
+            Expr* e;
+            bool ref;
+            bool own;
+        };
+        std::vector<Arg> args;
+        if (call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0 && !call.kids[0]->kids.empty())
+            args.push_back({call.kids[0]->kids[0].get(), call.thisMode == static_cast<int>(ParamMode::Ref),
+                            call.thisMode == static_cast<int>(ParamMode::Own)});
+        for (std::size_t i = 1; i < call.kids.size(); ++i)
+            args.push_back({call.kids[i].get(), call.kids[i]->refArg || mode(i - 1) == ParamMode::Ref,
+                            call.kids[i]->ownArg || mode(i - 1) == ParamMode::Own});
+        std::vector<std::vector<int>> roots(args.size());
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            Expr& a = *args[i].e;
+            if (!a.ty) continue;
+            if (SeesText(a.ty)) ViewRoots(a, roots[i]);
+            if (args[i].own && a.ty->kind == Type::Kind::Func && !roots[i].empty())
+                FailAt("OS2158", a, "this function value looks into " + RootNames(roots[i]) + " and is given away (`own`): "
+                                    "it could run after that changed; capture a copy of the text (string(..)) instead");
+        }
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            Expr& a = *args[i].e;
+            std::vector<int> changed;  // what this argument lets the call change
+            if (args[i].ref) {
+                bool shared = false;
+                int r = TargetRoot(a, shared);
+                if (r >= 0) changed.push_back(r);
+            }
+            if (a.kind == ExprKind::Lambda && a.borrowing)
+                for (const auto& k : a.kids)
+                    if (k && k->var >= 0) changed.push_back(k->var);
+            if (a.kind == ExprKind::Name && a.var >= 0)
+                for (int c : fn->vars[static_cast<std::size_t>(a.var)].closureCaps) changed.push_back(c);
+            for (int c : changed)
+                for (std::size_t j = 0; j < args.size(); ++j)
+                    if (j != i && std::find(roots[j].begin(), roots[j].end(), c) != roots[j].end())
+                        FailAt("OS2155", *args[j].e, "this view looks into `" + fn->vars[static_cast<std::size_t>(c)].name +
+                                                         "`, which the same call may change (its bytes may move): copy the "
+                                                         "text first (string(..))");
+            const bool mayKeep = !(knownBody && g.viewsChecked && !g.keepsViews);  // its body says whether it keeps any
+            if (args[i].ref && a.ty && SeesText(a.ty) && mayKeep) {  // a place lent with `ref` may keep what the others look into
+                std::vector<int> given;
+                for (std::size_t j = 0; j < args.size(); ++j) {
+                    if (j == i || !args[j].e->ty) continue;
+                    for (int r : roots[j]) AddRoot(given, r);
+                    if (!args[j].own && !args[j].ref && OwnsText(args[j].e->ty)) {  // lent to read: may be kept
+                        if (args[j].e->ty->isClass || args[j].e->ty->kind == Type::Kind::Iface) AddRoot(given, kRootShared);
+                        PlaceRoots(*args[j].e, given);
+                    }
+                }
+                given.erase(std::remove(given.begin(), given.end(), kRootShared), given.end());  // only read in the call
+                bool shared = false;
+                int r = TargetRoot(a, shared);
+                std::vector<int> keep;
+                for (int g : given)
+                    if (g != r) keep.push_back(g);
+                if (!keep.empty() && r >= 0 && !shared) KeepView(keep, r, shared, *args[i].e, "`" + PlaceText(a) + "`");
+            }
+            for (int c : changed)
+                if (!args[i].ref) StaleViews(c, call.line, call.col);  // a borrowing lambda may have changed it
+        }
+    }
+
+    // `v.Trim()`, `s.Split(",")` (round E5, X8): a public function of okay.text whose first parameter is a string_view,
+    // called with the receiver (a string's view) first. Null when okay.text has no such function.
+    const Type* TextMethod(Expr& e, const std::string& member, const Type* bt, Expr& callee) {
+        ModScope& t = ScopeOf("okay.text");
+        auto fi = t.funcs.find(member);
+        if (fi == t.funcs.end()) return nullptr;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi->second)];
+        if (!g.decl->isPublic || g.decl->params.empty() || g.params.empty() || g.params[0] != strT) return nullptr;
+        std::unique_ptr<Expr> recv = TakeReceiver(e);
+        recv->ty = bt;
+        if (IsTextString(bt)) {  // a string: its bytes, as a view of it
+            auto view = std::make_unique<Expr>(MakeNode(ExprKind::Call, recv->line, recv->col));
+            ToMethodCall(*view, std::move(recv), "AsStr", {});
+            recv = std::move(view);
+        }
+        callee.kind = ExprKind::Name;
+        callee.text = member;
+        callee.qual = "okay.text";
+        callee.kids.clear();
+        e.kids.insert(e.kids.begin() + 1, std::move(recv));
+        return Call(e);
+    }
+    // `foreach (x in walk)` where walk is a struct with `Next(ref this) -> T?` (round E5: okay.text's Pieces, what Split
+    // and Lines give): `{ var $walk = walk  while ($walk.Next() is Has(x)) body }`.
+    void ForEachNext(Stmt& s, const Type* ct) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(ct->structId)];
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(si.methods.at("Next"))];
+        if (!g.result || g.result->kind != Type::Kind::Enum ||
+            P.enums[static_cast<std::size_t>(g.result->enumId)].name.compare(0, 9, "Optional<") != 0)
+            FailAt("OS2012", *s.expr, "`foreach` walks a " + si.name + " with its Next(), which gives " +
+                                          (g.result ? g.result->name : std::string("nothing")) + ": it must give a `T?`");
+        if (!s.idxName.empty())
+            Fail("OS2012", s.idxLine, s.idxCol, "`foreach` with an index walks arrays, slices and text; count the items of a " +
+                                                    si.name + " yourself");
+        const std::string walk = "$walk" + std::to_string(++interpCount_);
+        auto decl = std::make_unique<Stmt>();
+        decl->kind = StmtKind::VarDecl;
+        decl->line = s.line;
+        decl->col = s.col;
+        decl->name = walk;
+        decl->nameLine = s.line;
+        decl->nameCol = s.col;
+        s.expr->prechecked = true;
+        s.expr->ty = ct;
+        decl->expr = std::move(s.expr);
+        auto loop = std::make_unique<Stmt>();
+        loop->kind = StmtKind::While;
+        loop->line = s.line;
+        loop->col = s.col;
+        loop->expr = std::make_unique<Expr>(MakeNode(ExprKind::IsType, s.line, s.col));
+        auto next = std::make_unique<Expr>(MakeNode(ExprKind::Call, s.line, s.col));
+        ToMethodCall(*next, std::make_unique<Expr>(MakeNode(ExprKind::Name, s.line, s.col)), "Next", {});
+        next->kids[0]->kids[0]->text = walk;
+        loop->expr->kids.push_back(std::move(next));
+        auto pat = std::make_shared<Pattern>();
+        pat->kind = Pattern::Kind::Variant;
+        pat->name = "Has";
+        pat->hasParens = true;
+        pat->line = s.nameLine;
+        pat->col = s.nameCol;
+        Pattern item;
+        item.kind = Pattern::Kind::Bind;
+        item.name = s.name;
+        item.line = s.nameLine;
+        item.col = s.nameCol;
+        pat->subs.push_back(std::move(item));
+        loop->expr->pattern = pat;
+        loop->loop = std::move(s.loop);
+        s.kind = StmtKind::Block;
+        s.body.clear();
+        s.body.push_back(std::move(decl));
+        s.body.push_back(std::move(loop));
+        Statement(s);
+    }
+
+    // ---- interpolation (round E5, X7; design note 69): $"text {hole} text {hole:marks}"
+    // okay.text's string (the type an interpolated string is).
+    const Type* textString_ = nullptr;
+    bool IsTextString(const Type* t) const {
+        return t && t->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(t->structId)].name == "string" &&
+               P.structs[static_cast<std::size_t>(t->structId)].module == "okay.text";
+    }
+    const Type* TextString() {
+        if (!textString_)
+            for (const StructInfo& si : P.structs)
+                if (si.name == "string" && si.module == "okay.text" && si.type) textString_ = si.type;
+        if (!textString_) Fail("OS2001", 1, 1, "okay.text's string is missing from this build");
+        return textString_;
+    }
+    int interpCount_ = 0;
+    // A place that can be named again with no work and no change: a name, or fields of one (`line`, `this.out`).
+    static bool PlainPlace(const Expr& e) {
+        if (e.kind == ExprKind::Name) return e.builtin == 0 && e.kids.empty();
+        return e.kind == ExprKind::Field && !e.kids.empty() && e.kids[0] && PlainPlace(*e.kids[0]);
+    }
+    // `s.Append($"..")` as a statement, s a string in a plain place: the pieces are appended to s one by one, the code a
+    // person writes by hand (no string in between).
+    bool InterpAppendStmt(Stmt& s) {
+        Expr& c = *s.expr;
+        if (c.kind != ExprKind::Call || c.kids.size() != 2 || c.tryKind || c.spawn || c.kids[0]->kind != ExprKind::Field ||
+            c.kids[0]->text != "Append" || c.kids[1]->kind != ExprKind::Interp || c.kids[1]->refArg || c.kids[1]->ownArg ||
+            !PlainPlace(*c.kids[0]->kids[0]) || !fn)
+            return false;
+        std::unique_ptr<Expr> probe = CloneExpr(c.kids[0]->kids[0].get());
+        if (!IsTextString(Check(*probe, nullptr))) return false;
+        std::unique_ptr<Expr> target = std::move(c.kids[0]->kids[0]);
+        std::unique_ptr<Stmt> block = InterpAppends(*c.kids[1], *target);
+        s.kind = StmtKind::Block;
+        s.body = std::move(block->body);
+        s.expr.reset();
+        return true;
+    }
+    // $".." as a value: a new string (the hidden variable e.var, which the appends in e.stmt fill).
+    const Type* InterpValue(Expr& e) {
+        if (!fn)
+            FailAt("OS2154", e, "an interpolated string is made while the program runs: it cannot be a module variable's "
+                                "or a constant's value");
+        const Type* st = TextString();
+        scopes.emplace_back();
+        int v = NewVar("$text" + std::to_string(++interpCount_), st, e.line, false, e.col);
+        MarkSet(v);
+        auto target = MetaLiteral(ExprKind::Name, e, fn->vars[static_cast<std::size_t>(v)].name);
+        std::unique_ptr<Stmt> body = InterpAppends(e, *target);
+        scopes.pop_back();
+        e.stmt = std::shared_ptr<Stmt>(std::move(body));
+        e.var = v;
+        e.kids.clear();
+        return st;
+    }
+    // `recv.method(args)` as a statement.
+    static std::unique_ptr<Stmt> MethodStmt(std::unique_ptr<Expr> recv, const std::string& method,
+                                            std::vector<std::unique_ptr<Expr>> args, const Expr& at) {
+        auto st = std::make_unique<Stmt>();
+        st->kind = StmtKind::ExprStmt;
+        st->line = at.line;
+        st->col = at.col;
+        st->expr = std::make_unique<Expr>(MakeNode(ExprKind::Call, at.line, at.col));
+        ToMethodCall(*st->expr, std::move(recv), method, std::move(args));
+        return st;
+    }
+    static std::unique_ptr<Expr> CastTo(std::unique_ptr<Expr> v, const std::string& type) {
+        auto c = MetaLiteral(ExprKind::Cast, *v, "");
+        c->type = std::make_unique<TypeRef>();
+        c->type->name = type;
+        c->type->line = v->line;
+        c->type->col = v->col;
+        c->kids.push_back(std::move(v));
+        return c;
+    }
+    // The statements that append the pieces of `in` to `target` (a plain place, named again for each piece), each
+    // checked when it is made, so a hole sees what the pieces before it did.
+    std::unique_ptr<Stmt> InterpAppends(Expr& in, const Expr& target) {
+        auto block = std::make_unique<Stmt>();
+        block->kind = StmtKind::Block;
+        block->line = in.line;
+        block->col = in.col;
+        scopes.emplace_back();
+        auto add = [&](std::unique_ptr<Stmt> st) {
+            Statement(*st);
+            block->body.push_back(std::move(st));
+        };
+        auto to = [&]() { return CloneExpr(&target); };
+        auto args = [](std::unique_ptr<Expr> a, std::unique_ptr<Expr> b = nullptr, std::unique_ptr<Expr> c = nullptr,
+                       std::unique_ptr<Expr> d = nullptr) {
+            std::vector<std::unique_ptr<Expr>> v;
+            for (auto* x : {&a, &b, &c, &d})
+                if (*x) v.push_back(std::move(*x));
+            return v;
+        };
+        const std::size_t holes = in.kids.size();
+        for (std::size_t i = 0; i <= holes; ++i) {
+            const std::string& text = in.fieldNames[i];
+            if (text.size() == 1) {  // one byte: PushByte, as a person writes it
+                add(MethodStmt(to(), "PushByte", args(MetaNumber(in, static_cast<unsigned char>(text[0]))), in));
+            } else if (!text.empty()) {
+                add(MethodStmt(to(), "Append", args(MetaLiteral(ExprKind::Str, in, text)), in));
+            }
+            if (i == holes) break;
+            std::unique_ptr<Expr> x = std::move(in.kids[i]);
+            const FormatMarks m = in.marks[i];
+            const Type* lit = nullptr;  // a whole-number literal: int, or long, or unsigned long, the first it fits
+            if (IsLiteralConst(*x)) {
+                i128 v = Eval(*x, i64);
+                lit = Fits(v, i32) ? i32 : Fits(v, i64) ? i64 : u64;
+            }
+            const Type* t = Check(*x, lit);
+            x->ty = t;
+            x->prechecked = true;
+            const bool num = t->IsInt() || t->IsFloat();
+            const bool generic = t->kind == Type::Kind::Iface || t->kind == Type::Kind::Param;
+            const std::string shown = "`{" + std::string(x->kind == ExprKind::Name ? x->text : "..") + "}`";
+            if (t == voidT) FailAt("OS2150", *x, shown + " gives no value (void): a hole holds a value to write");
+            if (!generic && !HasText(t) && !IsTextString(t))
+                FailAt("OS2150", *x, shown + " is " + A(t->name) + ", which has no text form: a hole takes numbers, bool, char, "
+                                     "string_view, string, enums, arrays of those and types with Text (list `Text` on a "
+                                     "struct to have its text made from its fields)");
+            if (m.hex && !t->IsInt())
+                FailAt("OS2152", *x, "`" + std::string(1, m.hex) + "` writes a whole number in hex, and " + shown + " is " + A(t->name));
+            if (m.decimals >= 0 && !t->IsFloat())
+                FailAt("OS2152", *x, "`." + std::to_string(m.decimals) + "` sets the digits after the point of a float or "
+                                     "double, and " + shown + " is " + A(t->name));
+            if ((m.plus || m.zero) && !num)
+                FailAt("OS2152", *x, std::string(m.plus ? "`+`" : "`0`") + " is for numbers, and " + shown + " is " + A(t->name));
+            const unsigned marks = (m.plus ? 1u : 0u) | (m.zero ? 2u : 0u) | (t == f32T ? 4u : 0u);
+            if (m.hex) {
+                static const char* kUnsigned[] = {"unsigned char", "unsigned short", "unsigned int", "unsigned long"};
+                std::unique_ptr<Expr> v = std::move(x);
+                if (t->isSigned) {  // the bits of the number at its own width
+                    int w = t->size == 1 ? 0 : t->size == 2 ? 1 : t->size == 4 ? 2 : 3;
+                    v = CastTo(std::move(v), kUnsigned[w]);
+                }
+                if (t != u64) v = CastTo(std::move(v), "unsigned long");
+                auto upper = MetaLiteral(ExprKind::Bool, in, "");
+                upper->boolValue = m.hex == 'X';
+                add(MethodStmt(to(), "AppendHex", args(std::move(v), MetaNumber(in, m.width), std::move(upper)), in));
+            } else if (num && (m.plus || m.zero || m.width || m.decimals >= 0)) {
+                if (t->IsFloat() && !m.plus && !m.zero && !m.width) {
+                    add(MethodStmt(to(), "AppendFixed", args(t == f64T ? std::move(x) : CastTo(std::move(x), "double"),
+                                                             MetaNumber(in, m.decimals)), in));
+                } else if (t->IsFloat()) {
+                    add(MethodStmt(to(), "AppendDoubleMarked",
+                                   args(t == f64T ? std::move(x) : CastTo(std::move(x), "double"), MetaNumber(in, m.decimals),
+                                        MetaNumber(in, m.width), MetaNumber(in, marks)), in));
+                } else if (t->isSigned) {
+                    add(MethodStmt(to(), "AppendLongMarked", args(t == i64 ? std::move(x) : CastTo(std::move(x), "long"),
+                                                                  MetaNumber(in, m.width), MetaNumber(in, marks)), in));
+                } else {
+                    add(MethodStmt(to(), "AppendUnsignedMarked", args(t == u64 ? std::move(x) : CastTo(std::move(x), "unsigned long"),
+                                                                      MetaNumber(in, m.width), MetaNumber(in, marks)), in));
+                }
+            } else {
+                std::string at;
+                if (m.width) {  // any text, right-aligned to the width: where it starts, then spaces before it
+                    at = "$at" + std::to_string(++interpCount_);
+                    auto decl = std::make_unique<Stmt>();
+                    decl->kind = StmtKind::VarDecl;
+                    decl->line = in.line;
+                    decl->col = in.col;
+                    decl->name = at;
+                    decl->nameLine = in.line;
+                    decl->nameCol = in.col;
+                    decl->declType = std::make_unique<TypeRef>();
+                    decl->declType->name = "unsigned long";
+                    decl->expr = std::make_unique<Expr>(MakeNode(ExprKind::Call, in.line, in.col));
+                    ToMethodCall(*decl->expr, to(), "Length", {});
+                    add(std::move(decl));
+                }
+                if (IsTextString(t)) {  // a string: its bytes, as `out.Append(s.AsStr())`
+                    auto view = std::make_unique<Expr>(MakeNode(ExprKind::Call, x->line, x->col));
+                    ToMethodCall(*view, std::move(x), "AsStr", {});
+                    add(MethodStmt(to(), "Append", args(std::move(view)), in));
+                } else {
+                    auto out = to();
+                    out->refArg = true;
+                    add(MethodStmt(std::move(x), "AppendText", args(std::move(out)), in));
+                }
+                if (m.width)
+                    add(MethodStmt(to(), "PadStart", args(MetaLiteral(ExprKind::Name, in, at), MetaNumber(in, m.width)), in));
+            }
+        }
+        scopes.pop_back();
+        in.kids.clear();
+        return block;
+    }
+
+    // `x.Method(args)` on a value that is not a struct with that method: the receiver, moved out of the callee.
+    static std::unique_ptr<Expr> TakeReceiver(Expr& e) {
+        std::unique_ptr<Expr> r = std::move(e.kids[0]->kids[0]);
+        r->prechecked = true;  // checked already (Call looked at it to see its type)
+        return r;
+    }
+    static bool IsArrayValue(const Type* t) { return t->kind == Type::Kind::Array && !t->simd; }
+    bool HasText(const Type* t) {
+        if (t->IsInt() || t->IsFloat() || t->IsChar() || t == boolT || t == strT || t->kind == Type::Kind::Enum) return true;
+        if (IsArrayValue(t)) return HasText(t->elem);
+        if (t->kind == Type::Kind::Struct) return P.structs[static_cast<std::size_t>(t->structId)].methods.count("AppendText") != 0;
+        return false;
+    }
+    // A plain enum whose cases are numbered 0, 1, 2 ... in order (the ones an array can be indexed by, `T[E]`).
+    bool CountsFromZero(const EnumInfo& en) const {
+        if (en.type->payload) return false;
+        for (std::size_t i = 0; i < en.variants.size(); ++i)
+            if (en.variants[i].value != static_cast<i128>(i)) return false;
+        return true;
+    }
+    // `e.Name()`: `match (e) { A => "A" ... }`, the case's name (a jump table or a few compares, as a hand-written match).
+    const Type* CaseName(Expr& e, std::unique_ptr<Expr> value, const EnumInfo& en) {
+        Expr m;
+        m.kind = ExprKind::MatchExpr;
+        m.line = e.line;
+        m.col = e.col;
+        auto st = std::make_shared<Stmt>();
+        st->kind = StmtKind::Match;
+        st->line = e.line;
+        st->col = e.col;
+        m.kids.push_back(std::move(value));
+        for (const VariantInfo& vi : en.variants) {
+            MatchArm arm;
+            arm.line = e.line;
+            arm.col = e.col;
+            arm.pattern.kind = Pattern::Kind::Variant;
+            arm.pattern.name = vi.name;
+            arm.pattern.line = e.line;
+            arm.pattern.col = e.col;
+            arm.pattern.hasParens = !vi.fields.empty();
+            arm.pattern.subs.resize(vi.fields.size());
+            for (Pattern& sp : arm.pattern.subs) {
+                sp.line = e.line;
+                sp.col = e.col;
+            }
+            st->arms.push_back(std::move(arm));
+            m.kids.push_back(MetaLiteral(ExprKind::Str, e, vi.name));
+        }
+        m.stmt = std::move(st);
+        e = std::move(m);
+        return CheckInner(e, strT);
+    }
+    // x.Hash(), x.Compare(y), x.Copy(), x.AppendText(ref out) and e.Name() where x is not a struct that has the method
+    // (or is a struct without cleanup, for Copy): null when `member` is none of these for bt.
+    const Type* ValueMethod(Expr& e, const std::string& member, const Type* bt) {
+        Expr& callee = *e.kids[0];
+        const std::size_t nargs = e.kids.size() - 1;
+        const bool isStruct = bt->kind == Type::Kind::Struct;
+        if (isStruct) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
+            auto m = si.methods.find(member);
+            // Copying's made Copy of a struct that owns nothing is a plain copy: the value itself, as by hand
+            const bool madeCopy = member == "Copy" && m != si.methods.end() &&
+                                  P.funcs[static_cast<std::size_t>(m->second)].defaultOf >= 0 &&
+                                  P.ifaces[static_cast<std::size_t>(P.funcs[static_cast<std::size_t>(m->second)].defaultOf)].name == "Copying" &&
+                                  P.ifaces[static_cast<std::size_t>(P.funcs[static_cast<std::size_t>(m->second)].defaultOf)].module == "okay.core";
+            if (m != si.methods.end() && !(madeCopy && !NeedsCleanup(bt) && !bt->isClass)) return nullptr;
+        }
+        const bool payload = bt->kind == Type::Kind::Enum && bt->payload;
+        const bool plainEnum = bt->IsPlainEnum();
+        if (member == "Copy" && nargs == 0) {
+            if (!NeedsCleanup(bt) && !bt->isClass) {  // a copy is the value itself (it owns nothing)
+                std::unique_ptr<Expr> v = TakeReceiver(e);
+                e = std::move(*v);
+                return e.ty;
+            }
+            if (payload) {
+                std::vector<std::unique_ptr<Expr>> a;
+                a.push_back(TakeReceiver(e));
+                return CoreCall(e, "EnumCopy", std::move(a));
+            }
+            return nullptr;
+        }
+        if (isStruct) return nullptr;
+        if (member == "Name" && nargs == 0 && bt->kind == Type::Kind::Enum) {
+            return CaseName(e, TakeReceiver(e), P.enums[static_cast<std::size_t>(bt->enumId)]);
+        }
+        if (member == "Hash" && nargs == 0) {
+            std::vector<std::unique_ptr<Expr>> a;
+            if (IsArrayValue(bt) || payload) {
+                a.push_back(TakeReceiver(e));
+                return CoreCall(e, IsArrayValue(bt) ? "SliceHash" : "EnumHash", std::move(a));
+            }
+            if (bt->IsFloat()) {  // its bits (0.0 and -0.0 alike), okay.hash's HashF32 / HashF64
+                a.push_back(TakeReceiver(e));
+                return CoreCall(e, bt == f32T ? "HashF32" : "HashF64", std::move(a), "okay.hash");
+            }
+            if (!bt->IsInt() && bt != boolT && !bt->IsChar() && !plainEnum && bt != strT) return nullptr;
+            const char* fname = bt == strT ? "HashStr" : "HashU64";
+            int f = FindNamed(fname, ScopeOf("okay.hash"), kFindFunc, callee.line, callee.col);
+            if (f < 0) Fail("OS2001", callee.line, callee.col, std::string("okay.hash has no ") + fname);
+            Consume(*callee.kids[0], false);
+            std::unique_ptr<Expr> v = TakeReceiver(e);
+            e.kids.resize(1);
+            e.kids.push_back(std::move(v));
+            e.builtin = kHash;
+            e.callee = f;
+            return u64;
+        }
+        if (member == "Compare" && nargs == 1) {
+            if (bt->kind == Type::Kind::Enum || IsArrayValue(bt)) {
+                std::vector<std::unique_ptr<Expr>> a;
+                a.push_back(TakeReceiver(e));
+                a.push_back(std::move(e.kids[1]));
+                return CoreCall(e, IsArrayValue(bt) ? "SliceCompare" : "EnumCompare", std::move(a));
+            }
+            if (bt == boolT || plainEnum) {  // false before true; a plain enum by its numbers
+                Require(*e.kids[1], Check(*e.kids[1], bt), bt);
+                e.builtin = kValueCompare;
+                return i32;
+            }
+            return nullptr;
+        }
+        if (member == "AppendText" && nargs == 1) {
+            Expr& out = *e.kids[1];
+            if (!out.refArg) FailAt("OS2048", out, "AppendText changes the string it writes into: write `ref " + out.text + "`");
+            if (bt->kind == Type::Kind::Enum || IsArrayValue(bt)) {
+                std::vector<std::unique_ptr<Expr>> a;
+                a.push_back(TakeReceiver(e));
+                a.push_back(std::move(e.kids[1]));
+                return CoreCall(e, IsArrayValue(bt) ? "SliceText" : "EnumText", std::move(a));
+            }
+            const char* method = nullptr;
+            const Type* as = nullptr;
+            if (bt->IsInt()) {
+                method = bt->isSigned ? "AppendI64" : "AppendU64";
+                as = bt->isSigned ? i64 : u64;
+            } else if (bt == f64T) method = "AppendF64";
+            else if (bt == f32T) method = "AppendF32";
+            else if (bt == strT || bt == boolT) method = "Append";
+            else if (bt->IsChar()) method = "Push";
+            else return nullptr;
+            std::unique_ptr<Expr> v = TakeReceiver(e);
+            std::unique_ptr<Expr> target = std::move(e.kids[1]);
+            target->refArg = false;
+            if (as && bt != as) {
+                auto c = MetaLiteral(ExprKind::Cast, *v, "");
+                c->type = std::make_unique<TypeRef>();
+                c->type->name = as->name;
+                c->type->line = v->line;
+                c->type->col = v->col;
+                c->kids.push_back(std::move(v));
+                v = std::move(c);
+            } else if (bt == boolT) {  // the words true and false, as print writes them
+                auto c = MetaLiteral(ExprKind::IfExpr, *v, "");
+                c->kids.push_back(std::move(v));
+                c->kids.push_back(MetaLiteral(ExprKind::Str, *c, "true"));
+                c->kids.push_back(MetaLiteral(ExprKind::Str, *c, "false"));
+                v = std::move(c);
+            }
+            auto field = MetaLiteral(ExprKind::Field, e, method);
+            field->kids.push_back(std::move(target));
+            e.kids.clear();
+            e.kids.push_back(std::move(field));
+            e.kids.push_back(std::move(v));
+            return Call(e);
+        }
+        return nullptr;
+    }
+    // `a == b` and `a != b` on arrays and on enums with data: okay.core's SliceEquals / EnumEquals, value by value.
+    const Type* ValueEquality(Expr& e, const Type* lt) {
+        const bool ne = e.op == "!=";
+        std::vector<std::unique_ptr<Expr>> a;
+        a.push_back(std::move(e.kids[0]));
+        a.push_back(std::move(e.kids[1]));
+        Expr call;
+        call.line = e.line;
+        call.col = e.col;
+        const Type* t = CoreCall(call, IsArrayValue(lt) ? "SliceEquals" : "EnumEquals", std::move(a));
+        call.ty = t;
+        if (!ne) {
+            e = std::move(call);
+            return t;
+        }
+        Expr no;
+        no.kind = ExprKind::Unary;
+        no.op = "!";
+        no.line = e.line;
+        no.col = e.col;
+        no.kids.push_back(std::make_unique<Expr>(std::move(call)));
+        no.kids[0]->prechecked = true;
+        e = std::move(no);
+        return CheckInner(e, boolT);
+    }
+
+    // -- enums (X15): E.Count, E.Cases(), E.FromValue(n); `T[E]` arrays
+    // `E.Count` (Field) or `E.Cases()` / `E.FromValue(n)` (Call) where E names a plain enum with no such case: null when
+    // `member` is a case or none of these.
+    const Type* EnumMember(Expr& e, EnumInfo& en, const Type* want, bool call) {
+        Expr& field = call ? *e.kids[0] : e;
+        const std::string member = field.text;
+        if (en.isGeneric || VariantIndex(en, member) >= 0) return nullptr;
+        if (member != "Count" && member != "Cases" && member != "FromValue") return nullptr;
+        LayoutEnum(en.type->enumId);
+        if (member == "Count") {
+            if (call) Fail("OS2005", field.line, field.col, "`" + en.name + ".Count` is a constant: write it without ( )");
+            e = std::move(*MetaNumber(e, static_cast<i128>(en.variants.size())));
+            return Check(e, want && want->IsInt() ? want : u64);
+        }
+        if (!call) Fail("OS2002", field.line, field.col, "`" + en.name + "." + member + "` is called: write " + en.name + "." + member +
+                                                         (member == "Cases" ? "()" : "(n)"));
+        if (en.type->payload)
+            Fail("OS2134", field.line, field.col, "`" + en.name + "." + member + "` is for a plain enum; " + en.name +
+                                                      "'s cases carry values (use meta.Cases<" + en.name + "> to walk them)");
+        const Expr& base = *field.kids[0];
+        auto caseOf = [&](const VariantInfo& vi) {
+            auto f = MetaLiteral(ExprKind::Field, e, vi.name);
+            f->kids.push_back(CloneExpr(&base));
+            return f;
+        };
+        if (member == "Cases") {
+            if (e.kids.size() != 1) Fail("OS2005", field.line, field.col, "`" + en.name + ".Cases()` takes no arguments");
+            Expr arr;
+            arr.kind = ExprKind::ArrayLit;
+            arr.line = e.line;
+            arr.col = e.col;
+            for (const VariantInfo& vi : en.variants) arr.kids.push_back(caseOf(vi));
+            e = std::move(arr);
+            return CheckInner(e, nullptr);
+        }
+        // FromValue(n): `match (n) { 0 => E.A ... _ => None }`, an E? (None when n is not a case's number)
+        if (e.kids.size() != 2) Fail("OS2005", field.line, field.col, "`" + en.name + ".FromValue(n)` takes one whole number");
+        const Type* opt = OptionalOf(en.type, e.line, e.col);
+        Expr m;
+        m.kind = ExprKind::MatchExpr;
+        m.line = e.line;
+        m.col = e.col;
+        auto st = std::make_shared<Stmt>();
+        st->kind = StmtKind::Match;
+        st->line = e.line;
+        st->col = e.col;
+        Expr& n = *e.kids[1];
+        const Type* nt = Check(n, IsLiteralConst(n) ? en.tagType : nullptr);
+        if (!nt->IsInt()) FailAt("OS2002", n, "`" + en.name + ".FromValue` takes a whole number, found " + nt->name);
+        n.prechecked = true;
+        m.kids.push_back(std::move(e.kids[1]));
+        std::set<i128> seen;
+        for (const VariantInfo& vi : en.variants) {
+            if (!seen.insert(vi.value).second) continue;  // two names for one number: the first
+            MatchArm arm;
+            arm.line = e.line;
+            arm.col = e.col;
+            arm.pattern.kind = Pattern::Kind::Literal;
+            arm.pattern.literal = MetaNumber(e, vi.value);
+            arm.pattern.line = e.line;
+            arm.pattern.col = e.col;
+            st->arms.push_back(std::move(arm));
+            m.kids.push_back(caseOf(vi));
+        }
+        MatchArm rest;
+        rest.line = e.line;
+        rest.col = e.col;
+        rest.pattern.line = e.line;
+        rest.pattern.col = e.col;
+        st->arms.push_back(std::move(rest));
+        m.kids.push_back(MetaLiteral(ExprKind::Name, e, "None"));
+        m.stmt = std::move(st);
+        e = std::move(m);
+        return CheckInner(e, opt);
+    }
+    // The enum an array's size names (`float[Color]`), or null when the size is a number.
+    const Type* SizeEnum(const Expr& size, const ModScope& ms) {
+        std::string name;
+        if (size.kind == ExprKind::Name && size.qual.empty() && !ms.consts.count(size.text)) name = size.text;
+        else if (size.kind == ExprKind::Field && size.kids[0]->kind == ExprKind::Name) name = size.kids[0]->text + "." + size.text;
+        else return nullptr;
+        EnumInfo* en = FindEnum(name, ms, size.line, size.col);
+        if (!en) return nullptr;
+        if (en->isGeneric) FailAt("OS2134", size, "an array indexed by an enum needs a plain enum, not the generic " + en->name);
+        LayoutEnum(en->type->enumId);
+        if (!CountsFromZero(*en))
+            FailAt("OS2134", size, "an array indexed by " + en->name + " needs a plain enum whose cases are numbered 0, 1, 2 ... in "
+                                   "order (" + en->name + (en->type->payload ? "'s cases carry values" : " sets other numbers") + ")");
+        return en->type;
+    }
+    // `T[E]`: an array with one element per case of E, indexed by E's values (not by numbers).
+    const Type* EnumArrayOf(const Type* elem, const Type* en) {
+        auto key = std::make_pair(elem, en);
+        auto it = enumArrays_.find(key);
+        if (it != enumArrays_.end()) return it->second;
+        const long long n = static_cast<long long>(P.enums[static_cast<std::size_t>(en->enumId)].variants.size());
+        const Type* t = Make(Type::Kind::Array, WithDim(elem->name, "[" + en->name + "]"), static_cast<int>(n * elem->size), elem->align);
+        const_cast<Type*>(t)->elem = elem;
+        const_cast<Type*>(t)->count = n;
+        const_cast<Type*>(t)->indexEnum = en;
+        enumArrays_[key] = t;
+        return t;
+    }
+    std::map<std::pair<const Type*, const Type*>, const Type*> enumArrays_;
 
     // ---- expressiveness round E1 (2026-12-05; design note "Expressiveness rounds"). Our own design, from the
     // language's own rules (statements, `match`, Optional, typed errors) and general compiler ideas.
@@ -6992,10 +9188,22 @@ private:
 
     // The local variable v is changed, moved out of or lent with `ref` here: the names of patterns that point into it
     // cannot be used after this (round E1; the same for `match` names).
+    // The same for a change of the place `place` inside v: when that part holds no text (a number field), the views of
+    // v's text stay good (round E5: `t.suffix = true` does not move the bytes of `t.text`).
+    void ChangedPlace(const Expr& place, int v, int line, int col) {
+        if (v < 0) return;
+        if (place.kind != ExprKind::Name && place.ty && !OwnsText(place.ty) && !SeesText(place.ty)) {
+            for (std::size_t i = 0; i < fn->vars.size(); ++i)
+                if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
+            return;
+        }
+        ChangedRoot(v, line, col);
+    }
     void ChangedRoot(int v, int line, int col) {
         if (v < 0) return;
         for (std::size_t i = 0; i < fn->vars.size(); ++i)
             if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
+        StaleViews(v, line, col);
     }
 
     // Whether the pattern names a value.
@@ -7066,8 +9274,13 @@ private:
         Pattern& p = *e.pattern;
         if (p.kind == Pattern::Kind::Bind) p.kind = Pattern::Kind::Variant;  // `x is Name` where Name is a case
         bindRoot_ = RootVar(&subj);
+        if (SeesText(st)) {  // round E5, the view rule: the names the pattern gives look into what subj looks into
+            ViewRoots(subj, bindViews_);
+            if (bindRoot_ >= 0) AddRoot(bindViews_, bindRoot_);
+        }
         BindPattern(p, st, true);
         bindRoot_ = -1;
+        bindViews_.clear();
         return boolT;
     }
 

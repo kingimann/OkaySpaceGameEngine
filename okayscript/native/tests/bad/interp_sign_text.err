@@ -1,0 +1,1 @@
+bad/interp_sign_text.okay:3:10: error OS2152: `+` is for numbers, and `{name}` is a string_view

@@ -1,0 +1,5 @@
+// OS2155 (round E5): the string cannot change while a `foreach` walks a view of it
+string s = string("abc")
+foreach (c in s) {
+    s.Append("d")
+}

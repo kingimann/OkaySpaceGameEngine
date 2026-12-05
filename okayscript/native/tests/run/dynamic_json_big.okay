@@ -40,11 +40,7 @@ function Big() {
         if (i > 0) {
             text.PushByte(44)
         }
-        text.Append("{\"id\":")
-        text.AppendI64(i)
-        text.Append(",\"name\":\"item ")
-        text.AppendI64(i)
-        text.Append("\",\"score\":")
+        text.Append($"{{\"id\":{i},\"name\":\"item {i}\",\"score\":")
         text.AppendF64((i as double) * 0.37)
         text.Append(",\"tags\":[\"a\",\"b\\n\"],\"ok\":")
         if (i % 3 == 0) {

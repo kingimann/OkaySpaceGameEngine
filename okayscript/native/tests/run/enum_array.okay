@@ -1,0 +1,30 @@
+// Round E3: `T[E]`, an array with one element per case of the plain enum E (numbered 0, 1, 2 ... in order), indexed by
+// E's values: no number and no cast at the index, and an array literal must give every case.
+enum Stat { Health, Mana, Speed }
+
+struct Unit {
+    string name
+    float[Stat] stats
+}
+
+function Total(float[Stat] s) -> float {
+    float t = 0.0
+    foreach (v in s) {
+        t += v
+    }
+    return t
+}
+
+float[Stat] base = [100.0, 50.0, 1.5]
+print(base[Stat.Mana])                // 50.0
+base[Stat.Speed] = 2.0
+print(base)                           // [100.0, 50.0, 2.0]
+Unit u = Unit { name = string("knight"), stats = base }
+u.stats[Stat.Health] -= 25.0
+print(u.stats[Stat.Health])           // 75.0
+print(Total(u.stats))                 // 127.0
+foreach (s in Stat.Cases()) {
+    print(s.Name())
+    print(u.stats[s])
+}
+print(SizeOf<float[Stat]>())          // 12

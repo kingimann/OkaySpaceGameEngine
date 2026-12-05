@@ -1,0 +1,1 @@
+bad/ct_heap_result.okay:7:20: error OS2020: while running this at compile time: its result holds memory made while compiling (a pointer, a text or a List), which the program cannot keep: return numbers, bools, arrays or structs of them

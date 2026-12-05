@@ -1,4 +1,4 @@
 panic: the dynamic value is a string, not the kind this needs
-  at okay.dynamic.NotKind (okay/dynamic.okay:656:19)
-  at okay.dynamic.dynamic.AsLong (okay/dynamic.okay:194:9)
+  at okay.dynamic.NotKind (okay/dynamic.okay:665:19)
+  at okay.dynamic.dynamic.AsLong (okay/dynamic.okay:196:9)
   at main (panic/dynamic_as_wrong_kind.okay:9:13)

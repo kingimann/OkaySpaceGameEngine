@@ -1,0 +1,4 @@
+// Round E3: a `T[E]` array is indexed by a value of E, not a number.
+enum Stat { Health, Mana }
+float[Stat] s = [1.0, 2.0]
+print(s[0])

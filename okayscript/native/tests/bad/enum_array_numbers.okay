@@ -1,0 +1,3 @@
+// Round E3: an array indexed by an enum needs its cases numbered 0, 1, 2 ... in order.
+enum Code { Ok = 0, Moved = 30 }
+float[Code] weights = [1.0, 2.0]

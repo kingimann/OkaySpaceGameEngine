@@ -1,0 +1,3 @@
+// OS2151 (round E5): the format marks are our own short set, in order: x/X, +, 0, a width, .N
+long n = 5
+print($"{n:>8}")

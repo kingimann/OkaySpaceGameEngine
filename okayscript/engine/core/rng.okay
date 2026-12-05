@@ -1,5 +1,6 @@
 module engine.core.rng
 import okay.math
+import okay.hash
 
 // The engine's deterministic random numbers (engine/include/okay/Core/Rng.hpp, okay::Rng) in OkayScript, a comparative
 // port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58). The generator is PCG32 (M. E. O'Neill,
@@ -15,32 +16,7 @@ import okay.math
 const unsigned long MULT = 6364136223846793005    // the LCG multiplier
 const unsigned long GOLDEN = 0x9E3779B97F4A7C15   // 2^64 divided by the golden ratio, made odd (SplitMix64's step)
 
-// The SplitMix64 finalizer: a bijection that spreads every input bit over the output.
-function Mix(unsigned long z0) -> unsigned long {
-    unsigned long z = z0 +% GOLDEN
-    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
-    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
-    return z ^ (z >> 31)
-}
-
-// FNV-1a (64-bit) over the bytes of `name`.
-public function Fnv1a(string_view name) -> unsigned long {
-    unsafe {
-        return FnvBytes(name.Data(), name.length)
-    }
-}
-unsafe function FnvBytes(ptr<unsigned char> p, unsigned long n) -> unsigned long {
-    unsigned long h = 0xCBF29CE484222325
-    for (unsigned long i = 0; i < n; i++) {
-        h = (h ^ (p[i] as unsigned long)) *% 0x100000001B3
-    }
-    return h
-}
-
-function HexDigit(unsigned long v) -> unsigned char {
-    if (v < 10) { return (48 + v) as unsigned char }
-    return (87 + v) as unsigned char  // 'a' - 10
-}
+// The SplitMix64 finalizer is okay.hash's Mix, and names are hashed with okay.hash's Fnv1a (round E5: one copy of each).
 
 // The value of a hex digit, or -1.
 function HexValue(unsigned char c) -> int {
@@ -158,33 +134,18 @@ public struct Rng {
     // A new generator on its own stream, made from this one's seed and stream (not its position), so forking does not
     // change this one and gives the same result in any order.
     public function Fork(this, unsigned long id) -> Rng {
-        Rng r = Rng(Mix(seed ^ Mix(id +% GOLDEN)),
-                    Mix(((stream *% 0xD1342543DE82EF95) +% id) +% 1))
+        Rng r = Rng(hash.Mix(seed ^ hash.Mix(id +% GOLDEN)),
+                    hash.Mix(((stream *% 0xD1342543DE82EF95) +% id) +% 1))
         return r
     }
-    public function ForkNamed(this, string_view name) -> Rng { return Fork(Fnv1a(name)) }
+    public function ForkNamed(this, string_view name) -> Rng { return Fork(hash.Fnv1a(name)) }
 
     // ---- state (save games, replays)
     // The state as text into `out` (STATE_TEXT_LENGTH bytes); returns the length.
     public unsafe function GetState(this, ptr<unsigned char> out) -> unsigned long {
-        string_view prefix = "pcg32:"
-        ptr<unsigned char> pre = prefix.Data()
-        for (unsigned long i = 0; i < 6; i++) { out[i] = pre[i] }
-        unsigned long[4] values = [state, inc, seed, stream]
-        unsigned long at = 6
-        for (unsigned long k = 0; k < 4; k++) {
-            unsigned long v = values[k]
-            for (unsigned long d = 0; d < 16; d++) {
-                out[at + 15 - d] = HexDigit(v & 15)
-                v = v >> 4
-            }
-            at += 16
-            if (k < 3) {
-                out[at] = 58  // ':'
-                at += 1
-            }
-        }
-        return at
+        string text = $"pcg32:{state:x16}:{inc:x16}:{seed:x16}:{stream:x16}"
+        CopyBytes(out, text.AsStr().Data(), text.Length())
+        return text.Length()
     }
     // Restore from GetState text (`n` bytes at `text`). False, and nothing changed, when it is not such text (also when
     // the increment is even, which no generator has).
@@ -269,7 +230,7 @@ export "C" function okay_rng_fork(ptr<Rng> r, unsigned long id) -> Rng {
 }
 // `name` is `n` bytes of UTF-8 (no 0 at the end needed).
 export "C" function okay_rng_fork_named(ptr<Rng> r, ptr<unsigned char> name, unsigned long n) -> Rng {
-    unsafe { return r[0].Fork(FnvBytes(name, n)) }
+    unsafe { return r[0].Fork(hash.Fnv1aBytes(name, n)) }
 }
 export "C" function okay_rng_get_state(ptr<Rng> r, ptr<unsigned char> out) -> unsigned long {
     unsafe { return r[0].GetState(out) }

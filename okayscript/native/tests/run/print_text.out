@@ -1,0 +1,9 @@
+Point { x = 1, y = -2 }
+Cat(Tom)
+Fish
+[1, 2, 3]
+[Point { x = 0, y = 0 }, Point { x = 5, y = 6 }]
+{one: 1}
+text
+Has(2.5)
+Point { x = 3, y = 4 } and [1, 2, 3]

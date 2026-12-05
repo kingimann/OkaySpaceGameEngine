@@ -1,0 +1,1 @@
+bad/view_module_variable.okay:5:12: error OS2156: `last` would keep a view of `s` in a module variable, which can outlive it: keep a copy of the text (string(..)) instead

@@ -42,9 +42,11 @@ NO_COUNTER = "skipped: no hardware counter"
 # once, so a benchmark edited without this table fails loudly instead of measuring something else.
 SCALE = {
     "crc_bench": [("round < 40;", "round < 2;")],
+    "derive_bench": [("unsigned long n = 400000", "unsigned long n = 40000")],
     "dispatch_bench": [("round < 2000;", "round < 100;"), ("15000000))\n    print(Fold(Step, 15000000))",
                                                           "750000))\n    print(Fold(Step, 750000))")],
     "json_bench": [("round < 30;", "round < 2;")],
+    "json_typed_bench": [("round < 30;", "round < 2;")],
     "lexer_bench": [("src.Length() < 2000000", "src.Length() < 100000")],
     "list_bench": [("unsigned long n = 1000000", "unsigned long n = 100000")],
     "map_bench": [("unsigned long n = 1000000", "unsigned long n = 100000")],
@@ -54,6 +56,7 @@ SCALE = {
     "raster_bench": [("round < 60;", "round < 1;"), ("t < 20000;", "t < 2000;")],
     "scene_bench": [("unsigned long n = 100000", "unsigned long n = 10000")],
     "string_bench": [("i < 200000;", "i < 20000;"), ("i < 300000;", "i < 30000;")],
+    "text_bench": [("round < 20;", "round < 2;"), ("i < 20000;", "i < 2000;")],
     "thread_sum": [("unsigned long n = 200000000", "unsigned long n = 4000000")],
     "vec3_bench": [("i < 2000000;", "i < 200000;")],
 }

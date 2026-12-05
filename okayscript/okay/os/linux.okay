@@ -359,8 +359,7 @@ function FindProgram(string_view program, ref string out) {
                 } else {
                     candidate.Append(p[from..i])
                 }
-                candidate.Append("/")
-                candidate.Append(program)
+                candidate.Append($"/{program}")
                 long size = 0
                 bool isDir = false
                 long when = 0

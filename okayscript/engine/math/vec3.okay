@@ -3,7 +3,7 @@ import okay.math
 
 // The engine's 3D vector (engine/include/okay/Math/Vec3.hpp, okay::Vec3) in OkayScript: the second comparative port
 // of the move from C++ to OkayScript (docs/scripting/okayscript_systems_design.md sections 21 and 29). It uses the
-// language's operators on value structs (Plus, Minus, Times, Divide, Negate, Equals) and default argument values.
+// language's operators on value structs (math.Fieldwise's, and its own Equals) and default argument values.
 // Every function does the same IEEE 754 single-precision operations in the same order as the C++ one, so the results
 // are bit for bit the same; tests/okayscript_compare/interop/vec3_compare.cpp calls both on random inputs and checks.
 // Not ported: Angle, SignedAngle and Slerp (they call the C library's acos, sin and cos; okay.math has its own, which
@@ -22,17 +22,13 @@ public function Approximately(float a, float b) -> bool {
     return math.Abs(b - a) < Max(EPSILON * Max(math.Abs(a), math.Abs(b)), EPSILON)
 }
 
-public struct Vec3 {
+// the operators a + b, a - b, v * s, v / s, -v, and Scale and Abs, made field by field (math.Fieldwise, round E3: the
+// same IEEE 754 operations as written out); a == b is written here (approximately, as in C++)
+public struct Vec3 : math.Fieldwise<float> {
     float x
     float y
     float z
 
-    // the operators (section 29): a + b, a - b, v * s, v / s, -v, a == b (approximately, as in C++)
-    function Plus(this, Vec3 o) -> Vec3 { return Vec3(x + o.x, y + o.y, z + o.z) }
-    function Minus(this, Vec3 o) -> Vec3 { return Vec3(x - o.x, y - o.y, z - o.z) }
-    function Times(this, float s) -> Vec3 { return Vec3(x * s, y * s, z * s) }
-    function Divide(this, float s) -> Vec3 { return Vec3(x / s, y / s, z / s) }
-    function Negate(this) -> Vec3 { return Vec3(-x, -y, -z) }
     function Equals(this, Vec3 o) -> bool { return Approximately(x, o.x) && Approximately(y, o.y) && Approximately(z, o.z) }
 
     public function SqrMagnitude(this) -> float { return x * x + y * y + z * z }
@@ -95,10 +91,8 @@ public function SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, float 
     }
     return output
 }
-public function Scale(Vec3 a, Vec3 b) -> Vec3 { return Vec3(a.x * b.x, a.y * b.y, a.z * b.z) }
 public function MinV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Min(a.x, b.x), Min(a.y, b.y), Min(a.z, b.z)) }
 public function MaxV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Max(a.x, b.x), Max(a.y, b.y), Max(a.z, b.z)) }
-public function AbsV(Vec3 v) -> Vec3 { return Vec3(math.Abs(v.x), math.Abs(v.y), math.Abs(v.z)) }
 
 // ---- the C interface (section 21): okay::Vec3 is three floats, laid out as this Vec3
 export "C" function okay_vec3_add(Vec3 a, Vec3 b) -> Vec3 { return a + b }
@@ -119,10 +113,10 @@ export "C" function okay_vec3_reflect(Vec3 v, Vec3 n) -> Vec3 { return Reflect(v
 export "C" function okay_vec3_project(Vec3 a, Vec3 b) -> Vec3 { return Project(a, b) }
 export "C" function okay_vec3_project_on_plane(Vec3 a, Vec3 n) -> Vec3 { return ProjectOnPlane(a, n) }
 export "C" function okay_vec3_clamp_magnitude(Vec3 v, float m) -> Vec3 { return ClampMagnitude(v, m) }
-export "C" function okay_vec3_scale(Vec3 a, Vec3 b) -> Vec3 { return Scale(a, b) }
+export "C" function okay_vec3_scale(Vec3 a, Vec3 b) -> Vec3 { return a.Scale(b) }
 export "C" function okay_vec3_min(Vec3 a, Vec3 b) -> Vec3 { return MinV(a, b) }
 export "C" function okay_vec3_max(Vec3 a, Vec3 b) -> Vec3 { return MaxV(a, b) }
-export "C" function okay_vec3_abs(Vec3 a) -> Vec3 { return AbsV(a) }
+export "C" function okay_vec3_abs(Vec3 a) -> Vec3 { return a.Abs() }
 export "C" function okay_vec3_smooth_damp(Vec3 current, Vec3 target, ptr<Vec3> velocity, float smoothTime, float deltaTime,
                                       float maxSpeed) -> Vec3 {
     Vec3 v = Zero()

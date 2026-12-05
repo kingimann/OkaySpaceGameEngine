@@ -1,0 +1,1 @@
+bad/interp_empty_hole.okay:2:11: error OS2151: an empty hole `{}`: write the value between the braces, or `{{` and `}}` for braces

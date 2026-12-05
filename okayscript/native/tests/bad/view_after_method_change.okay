@@ -1,0 +1,5 @@
+// OS2155 (round E5): Clear() changes the string (a `ref this` method), so the view taken before cannot be used
+string s = string("hello")
+string_view v = s.Trim()
+s.Clear()
+print(v)

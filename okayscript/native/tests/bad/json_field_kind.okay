@@ -1,0 +1,10 @@
+// Round E4: a field whose type JSON has no form for (here a function value) is refused while compiling, at the field.
+import okay.json
+
+struct Button : json.Fields {
+    string label
+    () => int onClick
+}
+
+Button b = Button { label = string("ok"), onClick = () => 1 }
+print(json.Write(b))

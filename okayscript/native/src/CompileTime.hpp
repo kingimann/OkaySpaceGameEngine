@@ -12,10 +12,13 @@ namespace okayscript {
 namespace native {
 
 // The value of `call` (a checked call of a function of the program) as the bytes of its result type, laid out as in
-// memory. `defaults` writes a struct's field starting values (for a struct literal that leaves fields out). A mistake
-// (a panic, something not done while compiling, too many steps) throws CompileError at its place, with file set.
+// memory. `defaults` writes a struct's field starting values (for a struct literal that leaves fields out); `ready(f)`
+// is called before function f runs, so its body is checked by then (a constant is worked out while other bodies are
+// still being checked, round E3). A mistake (a panic, something not done while compiling, too many steps) throws
+// CompileError at its place, with file set.
 std::vector<unsigned char> RunAtCompileTime(const Program& p, const Expr& call, int file,
-                                            const std::function<void(const Type*, std::vector<InitItem>&)>& defaults);
+                                            const std::function<void(const Type*, std::vector<InitItem>&)>& defaults,
+                                            const std::function<void(int)>& ready);
 
 }  // namespace native
 }  // namespace okayscript

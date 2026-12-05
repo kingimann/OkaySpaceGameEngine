@@ -1,0 +1,1 @@
+bad/interp_module_value.okay:3:13: error OS2154: an interpolated string is made while the program runs: it cannot be a module variable's or a constant's value

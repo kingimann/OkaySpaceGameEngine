@@ -1,0 +1,1 @@
+bad/view_outlives_block.okay:5:9: error OS2156: `v` lives longer than `s` (declared in a block inside), so it would keep a view of it after it ends: keep a copy of the text (string(..)) instead

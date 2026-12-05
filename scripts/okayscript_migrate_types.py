@@ -102,13 +102,34 @@ Step 6, opt-in with --toplevel (alone; owner, 2026-12-05: no mandatory `main` or
   program's functions are then named after the file (`add.Add`, or `program.Add`), not the old module, in traces.
   --markdown: the ```okayscript run and panic blocks that no ```okayscript file= block goes with.
 
+Step 7, opt-in with --text-tools (alone; owner default 10 of the expressiveness plan, round E5: interpolation and
+okay.text's names):
+
+    s.find(t) / s.startsWith(t) / s.endsWith(t)    -> s.Find(t) / s.StartsWith(t) / s.EndsWith(t)
+    line.Append("frame ")                            line.Append($"frame {i} hp={hp},{y}")
+    line.AppendU64(i)
+    line.Append(" hp=")                       ->
+    line.AppendI64(hp)
+    line.PushByte(44)
+    line.AppendU64(y)
+
+  A run of two or more lines, one after another at the same indentation, each `R.Append(x)`, `R.AppendU64(x)`,
+  `R.AppendI64(x)`, `R.Push(x)` or `R.PushByte(N)` on the same R (a name or a field chain) and nothing else on the line,
+  with at least one AppendU64, AppendI64, PushByte or Append of a string literal (calls only a string has: a List has
+  Push too), becomes one `R.Append($"..")`: a string literal's text goes in as written (braces doubled), PushByte of a printable
+  ASCII code, tab or line feed as that character, and any other value as a hole `{x}` (the compiler appends a hole of
+  that type with the same call, design note 69, so the program's text and its code stay the same). AppendF64/F32 are
+  left alone (a float widened to double prints differently as a hole), and so is a value with a ':' outside brackets
+  and quotes (it would read as format marks). In code files; a file with "okayscript-migrate: keep" (the hand-written
+  side of tests/same_code/interp_append) or that names OS2153 (the test of the old names) is left as it is.
+
   okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only|--maths-only|
-                              --toplevel] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
+                              --toplevel|--text-tools] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
                                                          rewrite in place (--check: only list; --types-only: step 1;
                                                          --declarations-only: step 2, for the tests of refused type
                                                          names; --modules-only: step 3; --wrapping-only: step 4;
                                                          --maths-only: step 5; with none, all five; --toplevel: step 6
-                                                         only)
+                                                         only; --text-tools: step 7 only)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -1145,7 +1166,125 @@ def imported_modules(paths):
     return names
 
 
+# ---- step 7 (round E5): okay.text's names and interpolation
+TEXT_RENAME = re.compile(r"\.(find|startsWith|endsWith)\(")
+APPEND_LINE = re.compile(r"^([ \t]*)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.(Append|AppendU64|AppendI64|Push|PushByte)\((.*)\)[ \t]*$")
+TEXT_STATS = {"lines_before": 0, "lines_after": 0, "runs": 0}
+
+
+def _balanced_args(arg):
+    """The argument text when it is one balanced expression (no ',' at the top level), else None."""
+    depth, quote, i = 0, None, 0
+    while i < len(arg):
+        c = arg[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif c == "," and depth == 0:
+            return None
+        i += 1
+    return arg.strip() if depth == 0 and quote is None and arg.strip() else None
+
+
+def _has_top_colon(expr):
+    depth, quote = 0, None
+    for i, c in enumerate(expr):
+        if quote:
+            if c == quote and expr[i - 1] != "\\":
+                quote = None
+        elif c in "\"'":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == ":" and depth == 0:
+            return True
+    return False
+
+
+def _piece(method, arg):
+    """The interpolated-string text of one append, or None when it cannot be one."""
+    if method == "Append":
+        m = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', arg)
+        if m:  # braces doubled, but not those of a \u{..} escape
+            parts = re.split(r"(\\u\{[0-9A-Fa-f]+\})", m.group(1))
+            return "".join(p if k % 2 else p.replace("{", "{{").replace("}", "}}") for k, p in enumerate(parts))
+    if method == "PushByte":
+        if not re.fullmatch(r"\d+", arg):
+            return None
+        n = int(arg)
+        if n == 10:
+            return "\\n"
+        if n == 9:
+            return "\\t"
+        if n < 32 or n > 126:
+            return None
+        c = chr(n)
+        return {"\\": "\\\\", '"': '\\"', "{": "{{", "}": "}}"}.get(c, c)
+    if method == "Push":
+        m = re.fullmatch(r"'(.)'", arg)
+        if m and m.group(1) not in "\\'":
+            c = m.group(1)
+            return {'"': '\\"', "{": "{{", "}": "}}"}.get(c, c)
+    if "\n" in arg or '"""' in arg or "$\"" in arg or _has_top_colon(arg):
+        return None
+    return "{" + arg + "}"
+
+
+def text_tools(src):
+    """Step 7 on one code file."""
+    if KEEP in src or "OS2153" in src:
+        return src
+    src = TEXT_RENAME.sub(lambda m: "." + {"find": "Find", "startsWith": "StartsWith", "endsWith": "EndsWith"}[m.group(1)] + "(", src)
+    lines = src.split("\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        m = APPEND_LINE.match(lines[i])
+        run = []
+        j = i
+        while j < len(lines):
+            mj = APPEND_LINE.match(lines[j])
+            if not mj or (run and (mj.group(1) != m.group(1) or mj.group(2) != m.group(2))):
+                break
+            arg = _balanced_args(mj.group(4))
+            piece = _piece(mj.group(3), arg) if arg is not None else None
+            if piece is None:
+                break
+            run.append(piece)
+            j += 1
+        # only a run that is surely on a string: one of its lines is a call only okay.text's string has (a List has
+        # Push too, and a type of the program's own may have Append)
+        surely = any(APPEND_LINE.match(lines[k]).group(3) in ("AppendU64", "AppendI64", "PushByte") or
+                     (APPEND_LINE.match(lines[k]).group(3) == "Append" and
+                      re.fullmatch(r'"(?:[^"\\]|\\.)*"', (_balanced_args(APPEND_LINE.match(lines[k]).group(4)) or "")))
+                     for k in range(i, j))
+        if len(run) >= 2 and surely:
+            out.append(f'{m.group(1)}{m.group(2)}.Append($"{"".join(run)}")')
+            TEXT_STATS["lines_before"] += len(run)
+            TEXT_STATS["lines_after"] += 1
+            TEXT_STATS["runs"] += 1
+            i = j
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
+
+
 def convert(text, kind, steps=2):
+    if steps == 8:  # --text-tools
+        return text_tools(text) if kind == "code" else text
     if steps == 7:  # --toplevel
         return toplevel_markdown(text) if kind == "markdown" else toplevel(text) if kind == "code" else text
     if steps == 6:
@@ -1381,6 +1520,31 @@ def self_test():
         bad += 1
         print("FAIL --native declarations")
     NATIVE[0] = False
+    text_cases = [
+        ('    line.Append("frame ")\n    line.AppendU64(i)\n    line.Append(" hp=")\n    line.AppendI64(x as long - 1)\n'
+         '    line.PushByte(44)\n    line.Push(c)\n',
+         '    line.Append($"frame {i} hp={x as long - 1},{c}")\n'),
+        ('out.Append("{")\nout.Append(name)\nout.PushByte(125)\n', 'out.Append($"{{{name}}}")\n'),
+        ('s.Append("a")\nprint(1)\ns.Append("b")\n', 's.Append("a")\nprint(1)\ns.Append("b")\n'),
+        ('s.Append("a")\nt.Append("b")\n', 's.Append("a")\nt.Append("b")\n'),
+        ('s.Append("a")\n  s.Append("b")\n', 's.Append("a")\n  s.Append("b")\n'),
+        ('s.Append("x")\ns.AppendF64(d)\n', 's.Append("x")\ns.AppendF64(d)\n'),
+        ('s.PushByte(10)\ns.PushByte(7)\n', 's.PushByte(10)\ns.PushByte(7)\n'),
+        ('s.Append("\\t\\"q\\"")\ns.PushByte(92)\n', 's.Append($"\\t\\"q\\"\\\\")\n'),
+        ('s.Append(F(a, b))\ns.Append("!")\n', 's.Append($"{F(a, b)}!")\n'),
+        ('l.Push(1)\nl.Push(2)\n', 'l.Push(1)\nl.Push(2)\n'),
+        ('l.Push(1.0)\nl.Push("x")\n', 'l.Push(1.0)\nl.Push("x")\n'),
+        ('l.Append(a)\nl.Append(b)\n', 'l.Append(a)\nl.Append(b)\n'),
+        ('s.Append("\\u{263A} {")\ns.Append(x)\n', 's.Append($"\\u{263A} {{{x}")\n'),
+        ('if (v.startsWith("a") && v.find("b") > 0 && v.endsWith("c")) {}\n',
+         'if (v.StartsWith("a") && v.Find("b") > 0 && v.EndsWith("c")) {}\n'),
+        ('// okayscript-migrate: keep\ns.Append("a")\ns.Append("b")\n', '// okayscript-migrate: keep\ns.Append("a")\ns.Append("b")\n'),
+    ]
+    for src, want in text_cases:
+        got = text_tools(src)
+        if got != want:
+            bad += 1
+            print(f"FAIL text_tools: {src!r}\n  want {want!r}\n  got  {got!r}")
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
 
@@ -1405,7 +1569,8 @@ def main(argv):
     kind = ("messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "cpp" if "--cpp" in argv
             else "scene" if "--scene" in argv else "text" if "--text" in argv else "code")
     steps = (1 if "--types-only" in argv else 3 if "--declarations-only" in argv else 4 if "--modules-only" in argv
-             else 5 if "--wrapping-only" in argv else 6 if "--maths-only" in argv else 7 if "--toplevel" in argv else 2)
+             else 5 if "--wrapping-only" in argv else 6 if "--maths-only" in argv else 7 if "--toplevel" in argv
+             else 8 if "--text-tools" in argv else 2)
     NATIVE[0] = "--native" in argv
     paths = [a for a in argv if not a.startswith("--")]
     if not paths:
@@ -1428,6 +1593,10 @@ def main(argv):
                 open(f, "w", encoding="utf-8").write(new)
     for f, name, why in MATHS_KEPT:
         print(f"okayscript_migrate_types: {f}: kept the private `{name}`: {why}")
+    if steps == 8:
+        print(f"okayscript_migrate_types: --text-tools: {TEXT_STATS['runs']} run(s) of appends, "
+              f"{TEXT_STATS['lines_before']} lines -> {TEXT_STATS['lines_after']} "
+              f"({TEXT_STATS['lines_before'] - TEXT_STATS['lines_after']} fewer)")
     print(f"okayscript_migrate_types: {changed} file(s) {'need rewriting' if check else 'rewritten'}")
     return 1 if (check and changed) else 0
 

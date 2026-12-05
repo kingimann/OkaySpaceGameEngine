@@ -1,3 +1,3 @@
 panic: integer overflow in long negation
-  at okay.math.Abs<long> (okay/math.okay:137:27)
+  at okay.math.Abs<long> (okay/math.okay:138:27)
   at main (panic/generic_abs_overflow.okay:10:16)

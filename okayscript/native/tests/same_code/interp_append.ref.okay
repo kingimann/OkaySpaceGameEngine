@@ -1,0 +1,50 @@
+// The hand-written form of same_code/interp_append.okay (okayscript-migrate: keep: it stays written by hand).
+module interp_append
+import okay.text
+
+function Line(ref string line, unsigned long i) {
+    line.Clear()
+    line.Append("frame ")
+    line.AppendU64(i)
+    line.Append(" hp=")
+    line.AppendI64((i * 7919 % 2001) as long - 1000)
+    line.Append(" pos=")
+    line.AppendU64(i * 31 % 1024)
+    line.PushByte(44)
+    line.AppendU64(i * 17 % 768)
+}
+
+function Label(string_view name, long hp, bool alive, char mark) -> string {
+    string t = string()
+    t.Append(name)
+    t.Append(": ")
+    t.AppendI64(hp)
+    t.Append(" hp, alive=")
+    t.Append(if (alive) "true" else "false")
+    t.PushByte(32)
+    t.Push(mark)
+    return t
+}
+
+function Both(ref string out, string other, double x) {
+    out.PushByte(91)
+    out.Append(other.AsStr())
+    out.Append("] x=")
+    out.AppendF64(x)
+    out.PushByte(33)
+}
+
+function main() {
+    string line = string()
+    unsigned long total = 0
+    for (unsigned long i = 0; i < 1000; i++) {
+        Line(ref line, i)
+        total = total + line.Length()
+    }
+    print(total)
+    string l = Label("ship", -3, true, 'z')
+    print(l.AsStr())
+    string o = string()
+    Both(ref o, l, 0.5)
+    print(o.AsStr())
+}

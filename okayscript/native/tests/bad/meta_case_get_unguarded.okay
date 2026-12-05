@@ -1,0 +1,13 @@
+// Round E3: f.Get(v) reads a value of one case only where `if (c.Is(v))` around the loop says v is that case.
+import okay.meta
+enum Shape { Circle(double r), Empty }
+function Radius<E>(E v) -> double {
+    double r = 0.0
+    when foreach (c in meta.Cases<E>()) {
+        when foreach (f in c.Fields()) {
+            r = f.Get(v)
+        }
+    }
+    return r
+}
+print(Radius(Shape.Circle(1.0)))

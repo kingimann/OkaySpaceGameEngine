@@ -1,0 +1,7 @@
+// OS2155 (round E5): the view is read in every round, and the string changes in the round before
+string s = string("x")
+string_view v = s.AsStr()
+for (int i = 0; i < 3; i++) {
+    print(v)
+    s.Append("y")
+}

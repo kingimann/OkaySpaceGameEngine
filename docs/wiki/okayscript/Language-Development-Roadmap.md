@@ -107,9 +107,9 @@ keeps the benchmark check at or below its baseline (CLAUDE.md rule 2b).
 |---|---|---|---|
 | E1 Expressions | `if` and `match` as values, `throw` as a value, range patterns; `T` into `T?`, `None`, `??`, `?.`, `is Has(v)` in conditions; structs made from their fields and `with`; `catch return/continue/break`, `Case(from E e)`; `+% -% *%` (replacing `math.Wrapping*`); ASCII literals as bytes and the widening shift | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | `engine/math/vec3.okay` 124 to 90 lines (974 to 900 tokens, C glue not counted); `scene_bench.okay` 115 to 93 (469 to 433); the self-hosted lexer's Ident, OrEq and Operator 128 to 77 (620 to 445); `okay/math.okay` 1,234 to 1,129 lines; `map_bench`, `string_bench`, `thread_sum` the same lines, 8, 2 and 1 tokens fewer. Benchmarks: all counts the same, scene_bench 0.47% fewer instructions |
 | E2 Generic maths | the constraints the built-in types meet (`Ordered`, `math.Number`, `math.Integer`, `math.Floating`), a choice by type (`when T == float`), `Self`; one generic okay.math (`math.Abs(x)` for every number type; 28 `...F32` functions and 5 `..._F32` constants refused with OS2120); `<` and `Compare` on text | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | the generic functions compile to the same machine code as the separate ones (x86-64 code and the IR of all 40 okay.math functions of a test program the same on three targets); results bit for bit the same on 55 of 56 functions over run_math's inputs (float Clamp: only a signaling NaN, no longer quieted); `engine/math/vec3.okay` 90 to 89 lines (900 to 884 tokens), `engine/math/noise.okay` 307 to 297 (2,489 to 2,466), c2's `bounds.okay` 173 to 168 (1,426 to 1,410; tool run on a copy); the library `okay/math.okay` grew 1,129 to 1,181 lines; executables that use okay.math smaller (196,272 to 168,232 bytes for the test program). Benchmarks: all counts the same |
-| E3 Reflection | attributes, `okay.meta`, derived interfaces (Equality, Hashing, Ordering, Copying, Text), Fieldwise, enum reflection, compile-time `const` | **Planned** | |
-| E4 Serialization | typed JSON and binary from the fields | **Planned** | |
-| E5 Text | interpolation, `okay.text` tools, `okay.hash`, the view borrow check | **Planned** | |
+| E3 Reflection | attributes (`@packed`, `@align(n)`, `attribute name`); `okay.meta` (`when foreach` over a type's fields or an enum's cases, unrolled while compiling; `meta.Make`, `meta.All`, `TypeName`, `Count`, `Has`); okay.core's Equality, Hashing, Ordered (E2's interface, one name kept: it got a default body), Copying and Text made field by field; `==`, Hash, Compare, Copy and print on enums with values, `T?`, arrays, List and Map; `math.Fieldwise<T>`; `e.Name()`, `E.Count`, `E.Cases()`, `E.FromValue(n)`, `T[E]` arrays; `const` from a call run while compiling, with match, enums, methods, List and string inside | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | the struct-key program (plan section 2.2) 86 to 17 lines (400 to 117 tokens; its C++ is 43 / 282); the made Equals, Hash, Compare, Copy and AppendText of three test structs: the same IR as hand-written ones on all three targets for 15 of 16 (the 16th: the made one is one instruction shorter) and the same x86-64 instructions for 15 (11 byte for byte; 4 differ only in the stack frame's size); vec3's operators through Fieldwise the same x86-64 code and IR as before; `engine/math/vec3.okay` 89 to 82 lines (884 to 735 tokens, C glue not counted), `engine/math/bounds.okay` 168 to 155 (1,408 to 1,112), `engine/core/base64.okay` 163 to 159 (1,144 to 1,141; its tables made while compiling, no first-call check); the ten programs with a C++ original 1,053 to 910 lines (6,643 to 5,912 tokens; C++ 889 / 7,064); the library grew (`okay/core.okay` 1,078 to 1,270 lines, `collections.okay` 426 to 547). New `derive_bench` (Map of struct keys and Sort): 0.66x the C++ time. Benchmarks: all counts the same as before the round (raster_bench +0.93% over its stored count already at the round's start) |
+| E4 Serialization | `okay.json` (`json.Fields`, `json.Write`, `json.Read<T>` with line, column and place in the error; `@json("key")`, `skip`, `required`, `strict`, `names`) and `okay.binary` (`binary.Fields`, our own versioned little-endian form, every length checked against the bytes left), made field by field while compiling; one JSON reader for the library (okay.dynamic's `ParseJson` reads with it); `when T == List`, `T == enum`, `T : I` (round E2's choice by type, extended); `meta.Refuse`, `f.HasText`, `f.TextArgument`, `meta.Count` as an array size; attributes that list their words; `@zeroable` (string) | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | the plan's Cookie save and load (CookieStore::ToJson/FromJson) 92 to 30 lines (477 to 185 tokens; its C++ is 54 / 554; the plan's 18 needs E6's queries), same output; new `json_typed_bench` (json_bench's 300 KB document read into typed values and written back 30 times): 0.127 s, 1.40x the C++ (engine Json.hpp tree read into the same structs by hand) and 1.47x faster than the dynamic path (0.187 s); reading alone 59 M instructions a round against 92 M for ParseJson. Fuzzed: 2,000,000 damaged and random inputs (debug and release, three seeds) read with no panic and every round trip equal; c2's reader panicked on `tr€` (a slice that cut a character), fixed. Benchmarks: every count the same as the round's base commit, json_bench -0.35% |
+| E5 Text | interpolation `$"..{x}..{v:x16}"` with our own marks (x X + 0 width .N); okay.text's text tools as methods of string_view and string (Find, Contains, Trim, Split/Lines in `foreach` with no copies, Replace, Repeat, ToUpper, ParseLong/ParseDouble/ParseHex); `List.Join`; `foreach` over a struct with `Next()`; `okay.hash` (one FNV-1a, the Map hashes, Mix); the view rule (OS2155-OS2158); a `string` read as a `string_view` | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; the script VM keeps its own `format` | interpolation compiles to the same `--release --ir` as the appends by hand on all three targets (`tests/same_code/interp_append`); the view rule refuses 25 kinds of misuse (`tests/bad/view_*`) and found one real ordering hazard in the JSON reader; string_bench 37 to 23 lines (189 to 106 tokens), engine.core.rng 174 to 138, 4 FNV-1a copies to 1, the migration tool joined 41 append runs (140 lines to 41); new `text_bench` (Split, Trim, Join, Replace on a 20,000-record text) 1.65x the C++ (std::string_view, memchr); string_bench 0.85x the C++; benchmarks: string_bench -2.32%, json_bench -2.93%, json_typed_bench -0.56% instructions, every other count the same |
 | E6 Queries | method type parameters, lambda specialization, lazy views, `ref` locals, tuples | **Planned** | |
 | E7 Threads | structured threads (`okay.thread.Gather`, `Scope`) | **Planned** | |
 | E8 Interop and safety | slices in structs and results, `export "C"` lists, `defer` | **Planned** | |
@@ -118,7 +118,20 @@ Details of E1: [Functions and Control Flow](Functions-and-Control-Flow#if-and-ma
 [Data Types and Variables](Data-Types-and-Variables#shorter-optionals),
 [Structures and Objects](Structures-and-Objects#made-from-the-fields-and-with), design note section 64. Details of E2:
 [Language Reference](Language-Reference#generics-and-constraints),
-[Standard Library Reference](Standard-Library-Reference#okaymath), design note section 66.
+[Standard Library Reference](Standard-Library-Reference#okaymath), design note section 66. Details of E3:
+[Structures and Objects](Structures-and-Objects#made-from-the-fields-equality-hashing-ordered-copying-text),
+[Standard Library Reference](Standard-Library-Reference#okaymeta), [Language Reference](Language-Reference#attributes),
+[Data Types and Variables](Data-Types-and-Variables#starting-values-computed-while-compiling), design note section 67.
+Not done in E3: the script VM; `Fieldwise.Zero()` and `All(s)` (the language has no static methods: `V()` is the zero
+value); field visibility (meta sees every field, as every module does today); a choice by type inside an interface's
+default body. Details of E4: [Standard Library Reference](Standard-Library-Reference#okayjson) (okay.json, okay.binary),
+[Structures and Objects](Structures-and-Objects#saving-and-loading-json-and-binary-from-the-fields),
+[Language Reference](Language-Reference#a-choice-by-type), design note section 68. Not done in E4: the script VM; JSON
+with spaces and new lines; a check while compiling that two fields' JSON keys differ. Details of E5: [Language
+Reference](Language-Reference#interpolated-strings), [Standard Library Reference](Standard-Library-Reference#okaytext-prelude)
+and [okay.hash](Standard-Library-Reference#okayhash), [Memory Management](Memory-Management#views-of-strings), design
+note section 69. Not done in E5: the script VM; the view rule for array slices (`T[]`); a lifetime per parameter (a call
+that returns a view is taken to look into everything it was given); Unicode case and spaces.
 
 ## The stages
 
@@ -131,7 +144,7 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 2 | First native programs (numbers, structs, functions, `unsafe`, system calls, static ELF) | **Done** | 2026-12-02 (section 15) | |
 | 3 | Control flow, arrays and slices, panics with stack traces, floats, `char`, `string_view`, imports | **Done** | 2026-12-02 (sections 16, 19) | |
 | 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done**, with gaps | 2026-12-02/03 (sections 22, 29, 47) | the `??` and `?.` operators of the design (not in the compiler); `extend` of a generic type, an interface with more than one base, methods with their own type parameters, `const` type parameters (OS2011) |
-| 5 | Ownership and the heap: moves, `own`/`ref`, destructors (then `Cleanup` methods), `Box`, `List`, `Map`, `string` | **Done**, with gaps | 2026-12-02 (section 22) | a `string_view` taken from a `string` is not borrow-checked (22.6); partial moves out of structs are refused, not tracked |
+| 5 | Ownership and the heap: moves, `own`/`ref`, destructors (then `Cleanup` methods), `Box`, `List`, `Map`, `string` | **Done**, with gaps | 2026-12-02 (section 22) | a `string_view` taken from a `string` is borrow-checked since round E5 (the view rule); partial moves out of structs are refused, not tracked |
 | 6 | Typed errors | **Done** | 2026-12-03/04 (sections 35, 49 to 54) | none: interface methods, lambdas, `main`, `ref` results, errors of any size and errors that own something were the last gaps (closed 2026-12-04) |
 | 7 | Standard library I: text, files, folders, processes, clocks; `class` and `weak` | **Done**, with gaps | 2026-12-03 (sections 27, 28, 38) | buffered `okay.io`, reading a file at an offset (seek), environment changes, a working folder for a started program (28.5); a cycle collector (not planned) |
 | 8 | Windows x64 | **Done in our stand-ins; partly on real Windows** | 2026-12-02/03 (sections 17, 20, 28, 33) | the exit test asks for the whole test set on Windows CI: 36 programs and 11 interop programs run there today; `.pdata` in programs |
@@ -159,7 +172,7 @@ in priority order. State on 2026-12-04:
 | 5 | Methods on structs, field starting values | **Done** |
 | 6 | Enums with data, `match` with coverage check | **Done** |
 | 7 | Generics, constraints `T: I` | **Done** |
-| 8 | Heap, `Box`, destructors (then `Cleanup` methods), moves | **Done** (`string_view` borrows not checked) |
+| 8 | Heap, `Box`, destructors (then `Cleanup` methods), moves | **Done** (`string_view` borrows checked since round E5) |
 | 9 | `List`, `Map`, `string`, number formatting and parsing, sort | **Done** |
 | 10 | Interfaces with dynamic dispatch, `is`/`as` | **Done**, with default bodies, `extend`, a base interface, generic interfaces and generic structs implementing one (section 47) |
 | 11 | Function values and closures | **Done** |
@@ -228,15 +241,15 @@ Planned sketch (not compiled today):
     print("hello")          // a whole program: no module line, no main()
 ```
 
-**Expressiveness rounds E1 to E8.** **Planned**; each round is one branch, merged when its tests pass.
+**Expressiveness rounds E1 to E8.** E1 to E5 **Implemented**, E6 to E8 **Planned**; each round is one branch, merged when its tests pass.
 
 | Round | What it adds | Status |
 |---|---|---|
-| E1 | Expressions: `if` and `match` give values, a struct made from fields, `v with { f = x }`, `??` and `?.` | **Planned** (in progress) |
-| E2 | Generic maths: one function for every number type | **Planned** |
-| E3 | Reflection, and generated Equality, Hashing, Ordering, Copying and Text for a type | **Planned** |
-| E4 | JSON and binary reading and writing of any type | **Planned** |
-| E5 | Text: formatting and parsing helpers | **Planned** |
+| E1 | Expressions: `if` and `match` give values, a struct made from fields, `v with { f = x }`, `??` and `?.` | **Implemented** (native compiler) |
+| E2 | Generic maths: one function for every number type | **Implemented** (native compiler) |
+| E3 | Reflection, and Equality, Hashing, Ordered, Copying and Text made from a type's fields | **Implemented** (native compiler) |
+| E4 | JSON and binary reading and writing of any type | **Implemented** (native compiler) |
+| E5 | Text: interpolation, text tools, one hash module, and the check that a text view never outlives its text | **Implemented** (native compiler) |
 | E6 | Queries over lists and maps | **Planned** |
 | E7 | Structured threads (threads that end with the block that starts them) | **Planned** |
 | E8 | Interop and safety | **Planned** |

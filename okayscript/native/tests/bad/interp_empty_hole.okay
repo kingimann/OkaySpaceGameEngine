@@ -1,0 +1,2 @@
+// OS2151 (round E5): a hole holds a value (`{{` writes a brace)
+print($"a {} b")

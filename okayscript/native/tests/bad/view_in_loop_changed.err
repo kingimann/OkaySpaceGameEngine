@@ -1,0 +1,1 @@
+bad/view_in_loop_changed.okay:6:5: error OS2155: this changes `s` inside the loop, and `v` looks into it and is read in the loop: the next round would read it after the change (take the view again inside the loop)

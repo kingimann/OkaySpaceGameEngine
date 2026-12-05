@@ -1,0 +1,1 @@
+bad/view_kept_by_caller.okay:7:11: error OS2156: `h.v` belongs to this function's caller and would keep a view of `s`, which ends with this function: keep a copy of the text (string(..)) instead

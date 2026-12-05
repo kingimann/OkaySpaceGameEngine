@@ -1,0 +1,4 @@
+// Round E3: @packed changes a struct's layout; it does not go before a field.
+struct P {
+    @packed int x
+}

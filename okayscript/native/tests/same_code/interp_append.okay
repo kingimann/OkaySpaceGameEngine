@@ -1,0 +1,35 @@
+// Interpolation (round E5, X7) must compile to the appends a person writes by hand (same_code/interp_append.ref.okay):
+// the same IR after optimisation. `s.Append($"..")` appends each piece straight into s; `string t = $".."` makes one
+// string and appends into it; a one-byte piece is a PushByte; a hole is its type's own append (AppendU64, AppendI64,
+// Append of a view, Push of a char, the words true and false).
+module interp_append
+import okay.text
+
+function Line(ref string line, unsigned long i) {
+    line.Clear()
+    line.Append($"frame {i} hp={(i * 7919 % 2001) as long - 1000} pos={i * 31 % 1024},{i * 17 % 768}")
+}
+
+function Label(string_view name, long hp, bool alive, char mark) -> string {
+    string t = $"{name}: {hp} hp, alive={alive} {mark}"
+    return t
+}
+
+function Both(ref string out, string other, double x) {
+    out.Append($"[{other}] x={x}!")
+}
+
+function main() {
+    string line = string()
+    unsigned long total = 0
+    for (unsigned long i = 0; i < 1000; i++) {
+        Line(ref line, i)
+        total = total + line.Length()
+    }
+    print(total)
+    string l = Label("ship", -3, true, 'z')
+    print(l.AsStr())
+    string o = string()
+    Both(ref o, l, 0.5)
+    print(o.AsStr())
+}

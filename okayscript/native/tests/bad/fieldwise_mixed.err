@@ -1,0 +1,1 @@
+bad/fieldwise_mixed.okay:5:9: error OS2133: the field `count` of V is an int: math.Fieldwise<float> works on structs whose fields are all float

@@ -1,0 +1,4 @@
+5
+line 1, column 12: this key is already in the object (keys must be different)
+line 1, column 12: this key is already in the object (keys must be different)
+line 1, column 1: a required key is missing (a field with @json(required))

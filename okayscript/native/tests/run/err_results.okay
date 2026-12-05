@@ -56,8 +56,7 @@ function Show(string_view name, long n) {
     try {
         Box<Record> b = try Boxed(name, n)
         string line = string(b.Get().name.AsStr())
-        line.Append(" ")
-        line.AppendI64(Total(b.Get()))
+        line.Append($" {Total(b.Get())}")
         print(line.AsStr())
     } catch (BuildError e) {
         match (e) {

@@ -6,7 +6,7 @@ public struct Vec {
 }
 
 public function first(string_view s) -> string_view {
-    return s[0..s.find(" ") as unsigned long]
+    return s[0..s.Find(" ") as unsigned long]
 }
 
 public function upper(char c) -> char {
@@ -29,5 +29,5 @@ public function length_of(string_view s) -> unsigned long {
 }
 
 public function starts_with_h(string_view s) -> bool {
-    return s.startsWith("h")
+    return s.StartsWith("h")
 }

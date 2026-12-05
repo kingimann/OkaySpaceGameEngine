@@ -160,9 +160,11 @@ string escapes `\n \t \" \\ \u{...}`.
 | Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; the operators `+%`, `-%`, `*%` (and `+%=` ..) always wrap (`math.WrappingAdd/Sub/Mul` are OS2109) |
 | Division | truncates toward zero (`-7 / 2` is `-3`, `-7 % 3` is `-1`); by zero panics; `>>` on signed is arithmetic |
 | Floats | IEEE 754; `print` shows the shortest round-trip text with `.0` for whole numbers (`1000.0`) |
-| `print` | exactly one argument (integer, float, bool, char, `string_view`) and a newline; `print()` prints only the newline |
+| `print` | exactly one argument (integer, float, bool, char, `string_view`; since round E3 also a `string`, an enum, an array, a `List`, a `Map`, a `T?` and a struct that lists `Text`) and a newline; `print()` prints only the newline |
 | `string_view` | a borrowed view: pointer and length, UTF-8; `s.length`, `s[i]` is an `unsigned char`, `s[a..b]` a sub-view; `foreach (c in s)` gives `char`s |
-| `string` | owned, growable text; `string("x")`, `Append`, `AppendI64`, `AppendF64`, `Push(char)`, `AsStr()`, `Length()` |
+| `string` | owned, growable text; `string("x")`, `Append`, `Push(char)`, `AsStr()`, `Length()`; build text with interpolation: `line.Append($"hp={hp} at {x},{y}")` (the same code as the appends by hand), `string t = $"{a:x8} {t:.2}"` (round E5). A `string` is read as its `string_view` where one is wanted |
+| Text tools | `s.Find`, `Contains`, `StartsWith`, `EndsWith`, `Trim`, `Split(",")` and `Lines()` in `foreach` (views, no heap), `Replace`, `Repeat`, `ToUpper`, `ParseLong() catch ..` (okay.text, methods of `string_view` and `string`); `list.Join(", ")`; `hash.Fnv1a` (okay.hash) |
+| Views | a `string_view` of a `string` cannot be used after the string changes (OS2155), kept longer than it (OS2156) or returned from the function that owns the string (OS2157): take it again after a change, or keep `string(v)` |
 | Arrays | `T[N]` by value, `a.length`, bounds-checked; `T[]` slices from `a[i..j]`; no `.Length()` on arrays |
 | Structs | values: copied on assignment unless they need cleanup (then they move); laid out in order like C |
 | Parameters | plain: lent to read (no copy); `ref`: lent to change (caller writes `ref x`); `own`: moved in (caller writes `own x`) |
@@ -174,6 +176,9 @@ string escapes `\n \t \" \\ \u{...}`.
 | Classes | heap objects with reference counts; copies share the object; `weak` fields read as `T?`; no cycle collector |
 | Optional | `T?`; a `T` where a `T?` is wanted is wrapped, `None` alone, `a ?? b`, `a?.b`, `if (x is Has(v))` (native compiler, round E1); also `Optional<T>.Has(v)` / `Optional<T>.None` and `match` |
 | Values from branches | `if (c) a else b`, `match (v) { p => value }`, `throw E.X` as a branch; `P(a, b)` for a struct without a constructor; `v with { f = x }`; `F() catch return v` (native compiler, round E1) |
+| Made from the fields | `struct K : Equality, Hashing, Ordered, Copying, Text { .. }` makes `Equals` (`==`), `Hash`, `Compare` (`<`, Sort), `Copy` and `AppendText` (print) field by field, the code a person would write; a method written by hand takes its place; a field whose type lacks one is OS2132. `struct V : math.Fieldwise<float>` makes `+ - * /`, unary `-`, Scale, Min, Max, Abs, Clamp and `v[i]`. `==`, Hash, Compare, Copy and print also work on enums with values, `T?`, arrays and List (native compiler, round E3) |
+| Reflection while compiling | `import okay.meta`; `when foreach (f in meta.Fields<T>()) { .. f.name .. f.Get(v) .. }` and `meta.Cases<E>()` unroll per field or case; `meta.Make<T>((f) => ..)`, `meta.All`, `meta.TypeName`, `meta.Count`; attributes `@packed`, `@align(16)`, and `attribute name` then `@name(args)` read with `f.Has(@name)`. Enums: `e.Name()`, `E.Count`, `E.Cases()`, `E.FromValue(n)` (an `E?`), `float[E]` arrays indexed by the enum. `const long K = F(5)` runs F while compiling (match, methods, List and string allowed inside) (round E3) |
+| Saving and loading | `import okay.json`; `struct S : json.Fields { .. }`, then `json.Write(v)` (text) and `json.Read<S>(text)` (throws `json.ReadError`: line, column, place such as `items[2].count`); a missing key keeps the starting value, a wrong kind or out-of-range value is an error, unknown keys are passed over (`@json(strict)` refuses them); `@json("key")`, `@json(skip)`, `@json(required)`, `@json(names)` on an enum (any other word is OS2141). `import okay.binary`, `binary.Fields`, `binary.Write`/`binary.Read<T>` for our own binary form. Types: bool, numbers, char, string, List, Map<string, T>, T?, plain enums, structs listing Fields, `dynamic` (JSON); others are OS2140 at the field (native compiler, round E4) |
 | Generic maths and order | `math.Abs/Min/Max/Clamp/Sin/...` are generics: one name for `float` and `double` (and every number type where it means something); the `...F32` names are OS2120. Constraints the built-in types meet: `Ordered` (prelude), `math.Number`, `math.Integer`, `math.Floating`; `when T == float { } else { }` inside a generic; `Self` in an interface and a type's methods; `<` and `Compare` on `string_view` and `string` (native compiler, round E2) |
 | Errors | `function F() -> T throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
 | Panics | bugs (bounds, overflow, divide by zero, missing Map key, `double as long` out of range) print a trace and exit 70; not catchable |
@@ -363,7 +368,9 @@ and `usize` `unsigned long`, `f64` `double`, `str` `string_view`, `String` `stri
 list (`signed` or `unsigned` alone, `long long`, `short int`, `long double`). The message names what to write.
 **23. The result type before the name** (OS2101): `long Add(long a)` is `function Add(long a) -> long` since
 2026-12-05 (OS2101), `void Run()` is `function Run()`, and a struct's `Init`/`Cleanup` methods are `constructor(..)` and
-`destructor()`.
+`destructor()`. **24. A view used after its string changed** (OS2155), **kept longer than its string** (OS2156) or
+**returned from the function that owns the string** (OS2157): take the view again after the change, or keep a copy
+(`string(v)`); a class object keeps `string` fields, not views of its caller's text.
 
 The full list of codes with fixes is [Common Errors and Solutions](Common-Errors-and-Solutions). To find the code
 for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`. Every code has at least one test in
@@ -397,7 +404,7 @@ struct Stats {
     }
 }
 
-// Build text with string, print it with AsStr().
+// Build text with interpolation; a string prints as it is.
 string line = string("sum=")
 // Index loop over a List.
 List<string_view> words = List<string_view>()
@@ -408,8 +415,8 @@ Stats st = Stats { count = 0, total = 0 }
 for (unsigned long i = 0; i < words.Length(); i++) {
     st.Add(Parse(words[i]) catch 0)
 }
-line.AppendI64(st.total)
-print(line.AsStr())
+line.Append($"{st.total} of {st.count}")
+print(line)
 // Map: Has before Get (Get of a missing key panics).
 Map<string_view, long> seen = Map<string_view, long>()
 seen.Set("a", 1)
@@ -431,7 +438,7 @@ print(h)
 ```
 
 ```output
-sum=42
+sum=42 of 3
 2
 14.0
 12638153115695167455
@@ -457,7 +464,8 @@ More idioms, each shown working on another page:
 Writing these gives an error; the compiler names a later stage for some of them.
 
 - `for (x in xs)` (use `foreach`), `foreach` over `List` or `Map` (use an index or `Slots()`/`Filled()`/`KeyAt()`).
-- `??`, `?.`, `defer`, attributes (`@packed`), `_` in numbers, string interpolation (`$"..."`), `printf`-style format.
+- `defer`, `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
+  is the way, round E5), `s.find`/`startsWith`/`endsWith` (now `Find`, `StartsWith`, `EndsWith`, OS2153).
 - `async`, `await` (OS2011, "not in the language yet"); `extend` of a generic type, an interface with two
   bases, a method with its own type parameters (OS2011). (`do`-`while`, `when`, `extend`, interface default bodies and
   generic interfaces do exist since 2026-12-03.)

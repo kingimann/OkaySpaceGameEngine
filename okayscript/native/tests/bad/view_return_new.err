@@ -1,0 +1,1 @@
+bad/view_return_new.okay:3:12: error OS2157: this returns a view of a new string that ends with this statement: return a string (string(..)) instead

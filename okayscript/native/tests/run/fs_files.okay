@@ -16,8 +16,7 @@ function Done(string_view what) {
 
 function Failed(string_view what, os.IoError e) {
     string line = string(what)
-    line.Append(": ")
-    line.Append(os.ErrorText(e))
+    line.Append($": {os.ErrorText(e)}")
     print(line.AsStr())
 }
 
@@ -63,8 +62,7 @@ function main() {
         fs.File f = try fs.Create(big.AsStr())
         for (long i = 0; i < 1000; i++) {
             string piece = string("")
-            piece.AppendI64(i)
-            piece.Append(",")
+            piece.Append($"{i},")
             try f.Write(piece.AsStr())
         }
         print(f.IsOpen())

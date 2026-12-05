@@ -1,0 +1,5 @@
+// Round E4: @zeroable says a struct's zero bytes are a value of it: it goes before a struct, with no arguments.
+struct Account {
+    @zeroable long id
+}
+print(Account().id)

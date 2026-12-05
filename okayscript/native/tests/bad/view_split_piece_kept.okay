@@ -1,0 +1,8 @@
+// OS2155 (round E5): a piece of text.Split is a view of the string: kept after the loop, it ends when the string changes
+string s = string("a,b")
+string_view last = ""
+foreach (part in s.Split(",")) {
+    last = part
+}
+s.Append(",c")
+print(last)

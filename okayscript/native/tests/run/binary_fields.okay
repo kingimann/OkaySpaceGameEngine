@@ -1,0 +1,149 @@
+// Round E4: okay.binary, our own binary form made from the fields (design note 68). The bytes of a small value checked
+// one by one against the form (little-endian, lengths and counts in 8 bytes, the 4-byte start "OKB" and version 1);
+// every kind of field written and read back equal; and the mistakes: every shorter prefix of a valid value, a wrong
+// start, a bad bool, a count larger than the bytes left, a character that is not one, text that is not UTF-8, an enum
+// number no case has, bytes after the value. Nothing is left in memory. Expected output worked out by hand.
+import okay.binary
+import okay.mem
+
+enum Kind { A, B = 5, C }
+
+struct Small : binary.Fields {
+    bool on = true
+    short s = -2
+    string t
+    Kind k = Kind.B
+}
+
+struct Inner : binary.Fields, Equality, Copying {
+    signed char s = -3
+    unsigned short u = 65000
+    float f = 1.5
+}
+
+struct Save : binary.Fields, Equality, Copying {
+    long version = 1
+    bool on = true
+    double d = -0.25
+    char c = 'é'
+    string name
+    List<Inner> items
+    Map<string, int> m
+    long? opt
+    Inner? none
+    Kind k = Kind.C
+    unsigned long big = 18446744073709551615
+    @binary(skip) long cache = 99
+}
+
+function Hex(string_view bytes) {
+    string out = string()
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        unsigned char b = bytes[i]
+        if (i > 0) {
+            out.Append(" ")
+        }
+        out.PushByte(Digit(b >> 4))
+        out.PushByte(Digit(b & 15))
+    }
+    print(out.AsStr())
+}
+function Digit(unsigned char v) -> unsigned char {
+    if (v < 10) {
+        return 48 + v
+    }
+    return 55 + v
+}
+
+function Mistake(string_view bytes) {
+    try {
+        Small s = try binary.Read<Small>(bytes)
+        print("read")
+    } catch (binary.ReadError e) {
+        print(binary.Describe(e).AsStr())
+    }
+}
+
+// `bytes` with byte `at` set to `v`.
+function With(string_view bytes, unsigned long at, unsigned char v) -> string {
+    string out = string()
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        if (i == at) {
+            out.PushByte(v)
+        } else {
+            out.PushByte(bytes[i])
+        }
+    }
+    return out
+}
+
+function Run() {
+    print("-- the form")
+    Small small = Small()
+    small.t = string("hé")
+    string b = binary.Write(small)
+    // 4F 4B 42 01 start; 01 bool; FE FF short -2; 03 00.. length 3; 68 C3 A9 "hé"; 05 00.. Kind.B as 8 bytes
+    Hex(b.AsStr())
+    print("-- every kind, read back equal")
+    Save s = Save()
+    s.name = string("héllo 😀")
+    s.items.Push(Inner())
+    s.items.Push(Inner { s = 7, u = 1, f = -2.0 })
+    s.m.Set(string("x"), -5)
+    s.opt = Optional<long>.Has(123456789012)
+    s.cache = 1
+    string bytes = binary.Write(s)
+    print(bytes.Length())
+    try {
+        Save t = try binary.Read<Save>(bytes.AsStr())
+        print(t.cache)        // 99: a skipped field keeps its starting value
+        t.cache = 1
+        print(t == s)         // true
+    } catch (binary.ReadError e) {
+        print(binary.Describe(e).AsStr())
+    }
+    print("-- every shorter prefix is a mistake, never a panic")
+    long fails = 0
+    for (unsigned long n = 0; n < bytes.Length(); n++) {
+        string part = string()
+        for (unsigned long i = 0; i < n; i++) {
+            part.PushByte(bytes.AsStr()[i])
+        }
+        try {
+            Save t = try binary.Read<Save>(part.AsStr())
+        } catch (binary.ReadError e) {
+            fails++
+        }
+    }
+    print(fails == bytes.Length() as long)
+    print("-- mistakes")
+    Mistake("")
+    Mistake("OKB")
+    Mistake(With(b.AsStr(), 0, 80).AsStr())
+    Mistake(With(b.AsStr(), 3, 2).AsStr())
+    Mistake(With(b.AsStr(), 4, 2).AsStr())
+    Mistake(With(b.AsStr(), 7, 200).AsStr())
+    Mistake(With(b.AsStr(), 14, 1).AsStr())
+    Mistake(With(b.AsStr(), 16, 255).AsStr())
+    Mistake(With(b.AsStr(), 18, 7).AsStr())
+    string longer = b.Copy()
+    longer.PushByte(0)
+    Mistake(longer.AsStr())
+    Mistake(b.AsStr())
+    string surrogate = string("OKB")
+    surrogate.PushByte(1)
+    surrogate.PushByte(0)
+    surrogate.PushByte(216)    // U+D800, a UTF-16 surrogate, as 4 bytes: 00 D8 00 00
+    surrogate.PushByte(0)
+    surrogate.PushByte(0)
+    try {
+        char c = try binary.Read<char>(surrogate.AsStr())
+        print(c)
+    } catch (binary.ReadError e) {
+        print(binary.Describe(e).AsStr())
+    }
+}
+
+long before = mem.LiveBlocks()
+Run()
+print(mem.LiveBlocks() - before)      // 0

@@ -1,0 +1,6 @@
+// OS2156 (round E5): a view of a new string that ends with its statement cannot be kept
+function Make() -> string {
+    return string("made")
+}
+string_view v = Make().AsStr()
+print(v)

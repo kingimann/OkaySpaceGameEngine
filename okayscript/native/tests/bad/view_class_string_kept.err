@@ -1,0 +1,1 @@
+bad/view_class_string_kept.okay:6:17: error OS2156: `v` would keep a view of a string inside a class object, which any holder of the object can change: keep a copy of the text (string(..)) instead

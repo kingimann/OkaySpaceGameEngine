@@ -65,7 +65,7 @@ program. Codes not in this list are not used.
 | OS2008 | missing return | `\`f\` can reach its end without returning a value` |
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
-| OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `interpolated strings are not in the language yet (stage 3)`; `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
+| OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
 | OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare bool values`; `\`foreach\` needs an array, a slice, a string_view or a dynamic, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
 | OS2014 | nothing to run, or a wrong `main` | `nothing to run: write statements at the top of the file, or a \`function main()\``; `\`main\` takes no parameters`; `\`main\` returns int or nothing`; `a top-level \`return\` gives the exit code: an int, found long` |
@@ -106,7 +106,7 @@ program. Codes not in this list are not used.
 | OS2060 | a module variable that needs cleanup | `a module variable cannot hold a List<int>: it needs cleanup ...` |
 | OS2061 | a `ref` result not inside a parameter | `\`x\` is a local: it ends when the function returns, so a \`ref\` result cannot point into it` |
 | OS2062 | not an interface it implements, unmet constraint, a bad `extend` | `expected Shape, found Rock, which does not implement it (write \`struct Rock : Shape\`)`; `\`Color\` is not an interface`; `only a struct or a class can be extended, not \`Color\`` |
-| OS2063 | interface method missing or of the wrong shape, a default body that reaches past its interface | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`function Area(this) -> double\``; `an interface method cannot return a \`ref\` place`; `a default body of Named sees only Named's methods, not \`label\` of the struct` |
+| OS2063 | interface method missing or of the wrong shape, a default body that reaches past its interface | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`function Area(this) -> double\``; `an interface method returns a \`ref\` place only in an interface whose methods take or give Self`; `a default body of Named sees only Named's methods, not \`label\` of the struct` |
 | OS2064 | a borrowing lambda kept too long | `this lambda borrows \`k\`: it can only be passed to a parameter or kept in a local variable, not kept longer (write \`own (..) => ..\` to keep copies)` |
 | OS2065 | an operator method misused | `\`P.Equals\` cannot be the \`==\` operator: it must return bool`; `\`as Tag\` would copy a value that needs cleanup` |
 | OS2066 | a default value misused | `\`b\` needs a default value too: the parameters with default values come last`; `a \`ref\` parameter cannot have a default value` |
@@ -150,6 +150,23 @@ program. Codes not in this list are not used.
 | OS2123 | `when T == type` outside a generic | `\`T\` is not a type parameter here: \`when T == float\` chooses by type only in a generic function or struct that has the type parameter \`T\`` |
 | OS2124 | an operation a type parameter's constraints do not give | `\`%\` on \`T\` needs \`T: math.Integer\``; `a number literal where a T is wanted needs \`T: math.Number\`` |
 | OS2125 | a struct that lists math.Number, math.Integer or math.Floating | `only the built-in number types are math.Number: Money cannot list it (a struct can be Ordered, with a method \`function Compare(this, Money other) -> int\`)` |
+| OS2130 | an attribute misused | `unknown attribute \`@fastest\`: the compiler's own are @packed and @align(n); a module declares others with \`attribute fastest\``; `\`@packed\` changes a struct's layout: it goes before a struct (not a class, a field or a function)`; `\`@align(n)\` takes one whole number, a power of two from 1 to 16`; `an attribute cannot stand before a statement` |
+| OS2131 | okay.meta misused | `\`f\` stands for a field while compiling, not a value: what it gives is f.name, f.index, f.Get(value), ...`; `meta.Fields walks the fields of a struct or class, not an E (an enum's cases: meta.Cases)`; `meta.Fields<T>() is walked while compiling: \`when foreach (f in meta.Fields<T>()) { ... }\``; `\`f.Get(v)\` reads a value of one case: v must be a parameter tested with \`if (c.Is(v))\` around this loop` |
+| OS2132 | a field (or a case's value) that cannot take part in what its type lists | `Equality's \`Equals\` is made field by field, and the field \`p\` (Plain) of Key cannot take part: \`==\` on Plain needs a method \`Equals\` ...`; `\`==\` on Item is made case by case, and the value \`p\` (Plain) of the case \`Thing\` of Item cannot take part: ...` |
+| OS2133 | math.Fieldwise on a struct whose fields are not all of its number type | `the field \`count\` of V is an int: math.Fieldwise<float> works on structs whose fields are all float` |
+| OS2134 | enum reflection on the wrong kind of enum | `\`Shape.Cases\` is for a plain enum; Shape's cases carry values (use meta.Cases<Shape> to walk them)`; `an array indexed by Code needs a plain enum whose cases are numbered 0, 1, 2 ... in order (Code sets other numbers)` |
+| OS2135 | a `T[E]` array indexed by something other than E | `float[Stat] is indexed by a value of Stat, not an int (write Stat.Case, or walk it with foreach)` |
+| OS2140 | a library refused a type while compiling (`meta.Refuse`): a field okay.json or okay.binary has no form for | `JSON has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list json.Fields (in the copy for the field \`onClick\` (() => int) of Button)`; `a string_view field cannot be read: it would point into the JSON text (make the field a string) (in the copy for the field \`text\` (string_view) of Name)` |
+| OS2141 | a word an attribute does not take | `\`@json\` takes the words skip, required, names and strict, not \`skp\`` |
+| OS2150 | an interpolation hole whose value has no text form, or no value | `` `{p}` is a Point, which has no text form: a hole takes numbers, bool, char, string_view, string, enums, arrays of those and types with Text ... `` |
+| OS2151 | an interpolated string written wrongly: format marks not in the set, an empty hole, a hole with no `}`, more than one value in a hole | `` `>8` is not a format: the format marks are, in this order: x or X (hex), + ..., 0 ..., a width, .N ... `` |
+| OS2152 | a format mark that does not fit the value | `` `x` writes a whole number in hex, and `{d}` is a double `` |
+| OS2153 | an okay.text name from before round E5 | `` `find` is now `Find`: okay.text's names, like every name of the library (round E5) `` |
+| OS2154 | an interpolated string where a value is needed while compiling (a module variable's or constant's value) | `an interpolated string is made while the program runs: it cannot be a module variable's or a constant's value` |
+| OS2155 | a view of a string used after the string changed, moved or was lent to be changed (also in the next round of a loop, while a `foreach` walks it, or in a call that changes it) | `` `v` looks into `s`, which was changed, moved or lent to be changed on line 5: a view cannot be used after its string changes ... `` |
+| OS2156 | a view kept longer than its string (a shallower variable, the caller's place, a class object, a module variable, a new string of the statement, a string inside a class object) | `` `v` lives longer than `s` (declared in a block inside), so it would keep a view of it after it ends ... `` |
+| OS2157 | a function returns a view of its own string, or of a new one | `` this returns a view of `s`, which ends with this function: return a string (string(..)) instead ... `` |
+| OS2158 | a function value that looks into a local string given away with `own` | `` this function value looks into `s` and is given away (`own`): it could run after that changed ... `` |
 
 ## Common mistakes and fixes
 
@@ -1638,6 +1655,87 @@ function main() {}
 
 Fix for OS2124: `function Odd<T: math.Integer>(T x) -> bool` (a float has no `%`).
 
+### OS2130 to OS2135: attributes, okay.meta, made methods and enum reflection (round E3)
+
+Round E3 (2026-12-05; native compiler only) added attributes (`@packed`, `@align(n)`, declared ones), okay.meta (a type's
+fields and cases walked while compiling), the methods okay.core's Equality, Hashing, Ordered, Copying and Text make from
+a type's fields, `math.Fieldwise`, and enum reflection (`e.Name()`, `E.Count`, `E.Cases()`, `E.FromValue(n)`, `T[E]`).
+Their refusals:
+
+- **OS2130**: an attribute nobody declared (declare it with `attribute name`), `@packed`/`@align` anywhere but before a
+  struct, `@align` with something other than a power of two from 1 to 16, an attribute before a statement or `extend`.
+- **OS2131**: okay.meta misused: the loop's name used as a value (use `f.name`, `f.Get(v)` ...), `meta.Fields` of a
+  type that is not a struct (an enum: `meta.Cases`), `meta.Fields<T>()` outside `when foreach`, `f.Get(v)` over a case's
+  values where nothing tested `c.Is(v)`.
+- **OS2132**: a struct lists Equality (or Hashing, Ordered, Copying, Text), and one of its fields has a type without that
+  method: give that type the interface too, or write the method by hand. The error is at the field. The same for `==`,
+  Hash, Compare, Copy or print of an enum with values, at the case's value.
+- **OS2133**: `math.Fieldwise<T>` on a struct with a field that is not a T.
+- **OS2134**: `E.Cases()` or `E.FromValue(n)` on an enum whose cases carry values; `T[E]` with an E whose cases are not
+  numbered 0, 1, 2 ... in order.
+- **OS2135**: a `T[E]` array indexed by a number: index it with `E.Case`, or walk it with `foreach`.
+
+```okayscript error=OS2132
+struct Plain {
+    int x
+}
+struct Key : Equality {
+    int id
+    Plain p
+}
+print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
+```
+
+Fix for OS2132: `struct Plain : Equality { int x }` (Plain gets its own `Equals`), or write `Key`'s `Equals` by hand.
+
+```okayscript error=OS2135
+enum Stat { Health, Mana }
+float[Stat] s = [1.0, 2.0]
+print(s[0])
+```
+
+Fix for OS2135: `print(s[Stat.Health])`.
+
+### OS2140 and OS2141: a type a library does not take, a word an attribute does not take (round E4)
+
+Round E4 (2026-12-05; native compiler only) added typed JSON and binary ([okay.json](Standard-Library-Reference#okayjson),
+[okay.binary](Standard-Library-Reference#okaybinary)), written field by field while compiling.
+
+- **OS2140**: a library's generic code reached `meta.Refuse("why")` for a type it does not take. From okay.json and
+  okay.binary it is shown at the field and names it: a field whose type JSON (or the binary form) has no form for (a
+  function value, a class, a pointer, an enum with values, a `Map` whose keys are not `string`, a `dynamic` in binary), or
+  a `string_view` field read from text. Fix: give the field a type the module takes (`string` for text, a struct that
+  lists `json.Fields`, a plain enum), or mark it `@json(skip)` / `@binary(skip)`.
+- **OS2141**: an attribute that lists the words it takes (`attribute json(skip, required, names, strict)`) was given
+  another word, often a misspelling. Fix: one of the listed words.
+
+```okayscript error=OS2140
+import okay.json
+
+struct Button : json.Fields {
+    string label
+    () => int onClick
+}
+
+print(json.Write(Button { label = string("ok"), onClick = () => 1 }))
+```
+
+Fix for OS2140: `@json(skip) () => int onClick` (the field is neither written nor read), or keep the action out of the
+saved struct.
+
+```okayscript error=OS2141
+import okay.json
+
+struct Cookie : json.Fields {
+    string name
+    @json(skp) bool persistent = false
+}
+
+print(json.Write(Cookie()))
+```
+
+Fix for OS2141: `@json(skip)`.
+
 ```okayscript error=OS2122
 module ordvalue
 
@@ -1647,6 +1745,80 @@ function main() {
 ```
 
 Fix for OS2122: take the value as a type parameter, `function Show<T: Ordered>(T o)`.
+
+### OS2150 to OS2154: interpolated strings and okay.text's names (round E5)
+
+Round E5 (2026-12-05; native compiler) added interpolated strings with our own format marks ([Language
+Reference](Language-Reference#interpolated-strings)) and okay.text's text tools.
+
+- **OS2150**: a hole's value has no text form (a struct that does not list `Text`, a pointer, a function value), or no
+  value (a call of a function that returns nothing). Fix: list `Text` on the struct (`struct Point : Text`), or write
+  the fields you want (`{p.x},{p.y}`).
+- **OS2151**: the interpolated string is written wrongly: format marks outside our set (`{n:>8}`: write `{n:8}`), an
+  empty hole (`{}`: write `{{` for a brace), a hole with no `}`, or two values in one hole.
+- **OS2152**: a format mark that does not fit the value: `x`/`X` takes whole numbers, `.N` float and double, `+` and
+  `0` numbers. Fix: cast (`{d as long:x}`) or drop the mark.
+- **OS2153**: `find`, `startsWith` and `endsWith` are now `Find`, `StartsWith` and `EndsWith` (the migration tool's
+  `--text-tools` step renames them).
+- **OS2154**: `$"..."` is made while the program runs; a module variable's or constant's value is worked out while
+  compiling. Fix: make the string in a function.
+
+```okayscript error=OS2150
+struct Point {
+    long x
+    long y
+}
+Point p = Point(1, 2)
+print($"at {p}")
+```
+
+Fix for OS2150: `struct Point : Text { ... }` (then `at Point { x = 1, y = 2 }`), or `$"at {p.x},{p.y}"`.
+
+```okayscript error=OS2152
+double d = 1.5
+print($"{d:x}")
+```
+
+Fix for OS2152: `{d:.3}` for digits after the point, or `{math.Bits(d):x}` for the bits.
+
+### OS2155 to OS2158: the view rule (round E5)
+
+A `string_view` taken from a `string` points into its bytes ([Memory Management](Memory-Management#views-of-strings)).
+
+- **OS2155**: the view is used after its string changed, moved or was lent with `ref`; or it is read in a loop whose
+  string changes in it; or the string changes while a `foreach` walks it (or its `Split` pieces); or one call is given
+  the view and lent the string to change. Fix: take the view again after the change (`v = s.AsStr()`), take it inside
+  the loop, collect the changes and make them after the loop, or keep a copy (`string(v)`).
+- **OS2156**: the view would outlive its string: kept in a variable declared outside the string's block, in the
+  caller's place (`ref` parameter, `this`) when the string is this function's own, in a class object or a module
+  variable, or taken from a new string of the statement (`Make().AsStr()`) or from a string inside a class object.
+  Fix: keep a `string` (a copy) there instead, or keep the string in a variable as long as the view.
+- **OS2157**: the function returns a view of its own string or of a new one. Fix: return a `string`, or take the text
+  as a parameter and return a view of that.
+- **OS2158**: a function value that looks into a local string is given away with `own` (it could run later). Fix:
+  capture a copy (`string(v)`).
+
+```okayscript error=OS2155
+string s = string("x")
+string_view v = s.AsStr()
+for (int i = 0; i < 3; i++) {
+    print(v)
+    s.Append("y")
+}
+```
+
+Fix for OS2155: take the view inside the loop (`string_view v = s.AsStr()` as the loop's first line), or append to
+another string.
+
+```okayscript error=OS2156
+function Make() -> string {
+    return string("made")
+}
+string_view v = Make().AsStr()
+print(v)
+```
+
+Fix for OS2156: `string m = Make()` then `string_view v = m.AsStr()`, or keep the string: `string v = Make()`.
 
 ## Runtime panics
 

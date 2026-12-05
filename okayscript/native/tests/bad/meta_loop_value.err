@@ -1,0 +1,1 @@
+bad/meta_loop_value.okay:8:15: error OS2131: `f` stands for a field while compiling, not a value: what it gives is f.name, f.index, f.Get(value), f.Has(@attribute), f.Argument(@attribute, i), f.HasText(@attribute) and f.TextArgument(@attribute, fallback) (in the copy for the field `x` (int) of P)

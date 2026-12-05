@@ -277,8 +277,8 @@ foreach (c in s) {
     chars++
 }
 print(chars)
-print(s.find("ll"))
-print(s.startsWith("hé"))
+print(s.Find("ll"))
+print(s.StartsWith("hé"))
 ```
 
 ```output

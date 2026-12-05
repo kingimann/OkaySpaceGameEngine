@@ -1,0 +1,1 @@
+bad/meta_fields_of_enum.okay:5:29: error OS2131: meta.Fields walks the fields of a struct or class, not an E (an enum's cases: meta.Cases)

@@ -1,1 +1,1 @@
-okay/collections.okay:360:27: error OS2010: P has no method `Hash` (in Map<P, int>.Set, used at bad/hash_of_struct_without_method.okay:11:7)
+okay/collections.okay:414:27: error OS2010: P has no method `Hash` (in Map<P, int>.Set, used at bad/hash_of_struct_without_method.okay:11:7)

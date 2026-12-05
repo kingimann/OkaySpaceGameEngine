@@ -1,0 +1,193 @@
+// Round E4: okay.json, typed JSON made from the fields (design note 68). Every kind of field written and read back
+// equal (Equality), the attributes (@json("key"), skip, required, strict, names), the owner's default for reading (a
+// missing key keeps the field's starting value; a value of the wrong kind or out of range is a mistake with its line,
+// column and place; unknown keys are passed over), dynamic fields, and no memory left. Expected output worked out by
+// hand from RFC 8259 and the rules in okay/json.okay.
+import okay.json
+import okay.mem
+
+enum Level { Low, Mid, High }
+@json(names) enum Mood { Calm, Busy }
+
+struct Inner : json.Fields, Equality, Copying {
+    int a = 1
+    string b
+}
+
+struct All : json.Fields, Equality, Copying {
+    bool flag
+    signed char i8 = -128
+    short i16 = 32767
+    int i32 = -2147483648
+    long i64 = -9223372036854775807 - 1
+    unsigned char u8 = 255
+    unsigned short u16 = 65535
+    unsigned int u32 = 4294967295
+    unsigned long u64 = 18446744073709551615
+    float f32 = 0.1
+    double f64 = -0.0
+    char letter = '€'
+    string text
+    List<long> numbers
+    List<Inner> inners
+    Map<string, int> counts
+    long? maybe
+    Inner? nested
+    Level level = Level.High
+    Mood mood = Mood.Busy
+    Inner inner
+    @json("other name") long renamed = 5
+    @json(skip) long cache = 77
+    dynamic extra
+}
+
+function Show(string_view what, string text) {
+    print(what)
+    print(text.AsStr())
+}
+
+function ReadAll(string_view text) {
+    try {
+        All v = try json.Read<All>(text)
+        print(json.Write(v).AsStr())
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+}
+
+struct Strict : json.Fields {
+    long a
+}
+@json(strict) struct StrictToo : json.Fields {
+    long a
+}
+struct Needs : json.Fields {
+    @json(required) long id
+    string name
+}
+
+function Strictness(string_view text) {
+    try {
+        Strict s = try json.Read<Strict>(text)
+        print(s.a)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+    try {
+        StrictToo s = try json.Read<StrictToo>(text)
+        print(s.a)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+}
+
+function Required(string_view text) {
+    try {
+        Needs n = try json.Read<Needs>(text)
+        print(n.id)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+}
+
+function Run() {
+    print("-- starting values")
+    All a = All()
+    Show("written", json.Write(a))
+    print("-- every kind, written and read back equal")
+    a.flag = true
+    a.f32 = 3.5
+    a.f64 = 1.0e300
+    a.text = string("quote \" backslash \\ tab \t newline \n bell \u{7} é 😀")
+    a.numbers.Push(0)
+    a.numbers.Push(-42)
+    a.inners.Push(Inner { a = 2, b = string("x") })
+    a.inners.Push(Inner())
+    a.counts.Set(string("one"), 1)
+    a.maybe = Optional<long>.Has(7)
+    a.nested = Optional<Inner>.Has(Inner { a = 3, b = string("y") })
+    a.level = Level.Low
+    a.mood = Mood.Calm
+    a.inner.b = string("in")
+    a.renamed = 6
+    a.cache = 1
+    a.extra = ParseJson("[1, \"two\", {\"three\": 3.5}, null, true]") catch dynamic()
+    string text = json.Write(a)
+    Show("written", text.Copy())
+    try {
+        All b = try json.Read<All>(text.AsStr())
+        print(b.cache)                      // 77: a skipped field keeps its starting value
+        b.cache = 1
+        print(b == a)                       // true
+        print(json.Write(b) == text)        // true
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+    print("-- other types at the top")
+    Show("list", json.Write(a.numbers))
+    try {
+        List<Inner> l = try json.Read<List<Inner>>("[{\"a\":9},{\"b\":\"z\"}]")
+        Show("list read", json.Write(l))
+        long n = try json.Read<long>("  -12  ")
+        print(n)
+        string s = try json.Read<string>("\"\\u00e9\\ud83d\\ude00\"")
+        print(s.AsStr())
+        Mood m = try json.Read<Mood>("\"Busy\"")
+        print(m)
+        double d = try json.Read<double>("1e2")
+        print(d)
+        double w = try json.Read<double>("3")
+        print(w)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+    print("-- missing keys keep their starting values, unknown keys are passed over")
+    ReadAll("{}")
+    ReadAll(" { \"i16\" : 5 , \"nobody\" : {\"deep\": [1, 2, {\"x\": null}]}, \"also\": \"text\" } ")
+    print("-- mistakes")
+    ReadAll("{\"flag\": 1}")
+    ReadAll("{\"i8\": -129}")
+    ReadAll("{\"u8\": 256}")
+    ReadAll("{\"u16\": -1}")
+    ReadAll("{\"i32\": 2147483648}")
+    ReadAll("{\"u64\": 18446744073709551616}")
+    ReadAll("{\"i64\": 1.5}")
+    ReadAll("{\"i64\": 1e3}")
+    ReadAll("{\"f32\": 1e39}")
+    ReadAll("{\"f64\": 1e400}")
+    ReadAll("{\"letter\": \"ab\"}")
+    ReadAll("{\"letter\": \"\"}")
+    ReadAll("{\"text\": 5}")
+    ReadAll("{\"numbers\": [1, \"2\"]}")
+    ReadAll("{\"numbers\": {}}")
+    ReadAll("{\"inners\": [{}, {\"a\": true}]}")
+    ReadAll("{\"counts\": {\"x\": 1, \"x\": 2}}")
+    ReadAll("{\"counts\": []}")
+    ReadAll("{\"maybe\": \"no\"}")
+    ReadAll("{\"level\": 3}")
+    ReadAll("{\"level\": \"High\"}")
+    ReadAll("{\"mood\": \"Sleepy\"}")
+    ReadAll("{\"mood\": 1}")
+    ReadAll("{\"inner\": {\"a\": 1, \"a\": 2}}")
+    ReadAll("{\"cache\": 1, \"cache\": 2}")
+    ReadAll("{\"other name\": null}")
+    ReadAll("{\"extra\": [1,]}")
+    ReadAll("[]")
+    ReadAll("{} {}")
+    ReadAll("{\"flag\": true,\n  \"inner\": {\n    \"b\": nul}}")
+    print("-- null for a T?, any value for a dynamic")
+    ReadAll("{\"maybe\": null, \"nested\": null, \"extra\": {\"k\": [false]}}")
+    print("-- strict and required")
+    Strictness("{\"a\": 1}")
+    Strictness("{\"a\": 1, \"b\": 2}")
+    Required("{\"id\": 4}")
+    Required("{\"name\": \"x\"}")
+    print("-- floats that JSON cannot write")
+    double nan = 0.0 / 0.0
+    Show("nan", json.Write(nan))
+    Show("infinity", json.Write(1.0 / 0.0))
+}
+
+long before = mem.LiveBlocks()
+Run()
+print(mem.LiveBlocks() - before)      // 0

@@ -1,0 +1,1 @@
+bad/enum_cases_with_values.okay:3:17: error OS2134: `Shape.Cases` is for a plain enum; Shape's cases carry values (use meta.Cases<Shape> to walk them)

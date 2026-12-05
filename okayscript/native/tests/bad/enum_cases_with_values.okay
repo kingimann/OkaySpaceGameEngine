@@ -1,0 +1,3 @@
+// Round E3: E.Cases() is the list of a plain enum's cases; these cases carry values.
+enum Shape { Circle(double r), Empty }
+var all = Shape.Cases()

@@ -1,0 +1,1 @@
+bad/json_attr_word.okay:7:11: error OS2141: `@json` takes the words skip, required, names and strict, not `skp`

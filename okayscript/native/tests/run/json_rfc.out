@@ -1,0 +1,107 @@
+-- valid
+{"d":[0.0,-0.0,0.5,-1.25e-10,100.0,2500.0,1e-7,5e-324,1.7976931348623157e308,1.2345678901234568e29],"w":[0,-1,9223372036854775807,-9223372036854775808]}
+{"s":["","\"\\/\b\f\n\r\t","Aé€😀","héllo € 😀","\u0000"]}
+Aé€😀
+1
+{"v":[true,false,null,{"a":{"b":[]}},"x",1,1.5]}
+{"top":[1,{"k":null}]}
+-- invalid
+line 1, column 1: expected an object, found the end of the text
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found an array
+line 1, column 16, at other[1]: expected `,` or `]`
+line 1, column 12, at v[1]: expected `,` or `]`
+line 1, column 1: expected an object, found an array
+line 1, column 14, at other[0]: expected `,` or `]`
+line 1, column 10, at v[0]: expected `,` or `]`
+line 1, column 1: expected an object, found an array
+line 1, column 14, at other[1]: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 10, at v[1]: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 6: expected `:` after the key
+line 1, column 16, at other: expected `:` after the key
+line 1, column 12, at v: expected `:` after the key
+line 1, column 2: expected a key in quotes
+line 1, column 12, at other: expected a key in quotes
+line 1, column 8, at v: expected a key in quotes
+line 1, column 9: expected a key in quotes
+line 1, column 19, at other: expected a key in quotes
+line 1, column 15, at v: expected a key in quotes
+line 1, column 1: expected an object, found an array
+line 1, column 13, at other[0]: a number cannot start with 0 followed by more digits
+line 1, column 9, at v[0]: a number cannot start with 0 followed by more digits
+line 1, column 1: expected an object, found an array
+line 1, column 14, at other[0]: expected a digit after `.`
+line 1, column 10, at v[0]: expected a digit after `.`
+line 1, column 1: expected an object, found a number
+line 1, column 12, at other: expected a digit after `-`
+line 1, column 8, at v: expected a digit after `-`
+line 1, column 1: expected an object, found a number
+line 1, column 14, at other: expected a digit in the exponent
+line 1, column 10, at v: expected a digit in the exponent
+line 1, column 1: expected an object, found text that is not JSON
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found text that is not JSON
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found a string
+line 1, column 16, at other: this string has no closing quote
+line 1, column 12, at v: this string has no closing quote
+line 1, column 1: expected an object, found a string
+line 1, column 14, at other: an unknown escape (one of \" \\ \/ \b \f \n \r \t \uXXXX)
+line 1, column 10, at v: an unknown escape (one of \" \\ \/ \b \f \n \r \t \uXXXX)
+line 1, column 1: expected an object, found a string
+line 1, column 12, at other: a \u escape of a high surrogate without a low surrogate after it
+line 1, column 8, at v: a \u escape of a high surrogate without a low surrogate after it
+line 1, column 1: expected an object, found a string
+line 1, column 12, at other: a \u escape of a low surrogate without a high surrogate before it
+line 1, column 8, at v: a \u escape of a low surrogate without a high surrogate before it
+line 1, column 1: expected an object, found a string
+line 1, column 12, at other: a \u escape of a high surrogate without a low surrogate after it
+line 1, column 8, at v: a \u escape of a high surrogate without a low surrogate after it
+line 1, column 1: expected an object, found a string
+line 1, column 16, at other: \u needs four hex digits
+line 1, column 12, at v: \u needs four hex digits
+line 1, column 1: expected an object, found a string
+line 1, column 13, at other: a control character in a string must be written as an escape (\n, \t, \u0001, ...)
+line 1, column 9, at v: a control character in a string must be written as an escape (\n, \t, \u0001, ...)
+line 1, column 8: this key is already in the object (keys must be different)
+line 1, column 18, at other: this key is already in the object (keys must be different)
+line 1, column 14, at v: this key is already in the object (keys must be different)
+line 1, column 1: expected an object, found text that is not JSON
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found text that is not JSON
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found a number
+line 1, column 11, at other: this number is too large for a double
+line 1, column 7, at v: this number is too large for a double
+line 3, column 7: expected `:` after the key
+line 3, column 7, at other: expected `:` after the key
+line 3, column 7, at v: expected `:` after the key
+-- not UTF-8, and the texts that once panicked
+line 1, column 1: expected an object, found text that is not JSON
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found text that is not JSON
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found text that is not JSON
+line 1, column 11, at other: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 7, at v: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found an array
+line 1, column 13, at other[0]: the text is not valid UTF-8
+line 1, column 9, at v[0]: the text is not valid UTF-8
+line 1, column 4: the text is not valid UTF-8
+line 1, column 14, at other: the text is not valid UTF-8
+line 1, column 10, at v: the text is not valid UTF-8
+line 1, column 1: expected an object, found a string
+line 1, column 12, at other: the text is not valid UTF-8
+line 1, column 8, at v: the text is not valid UTF-8
+-- nesting
+refused
+read 511 deep
+true
+0

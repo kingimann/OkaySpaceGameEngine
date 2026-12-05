@@ -1,0 +1,9 @@
+// Round E4: a string_view field can be written but not read: it would point into the JSON text.
+import okay.json
+
+struct Name : json.Fields {
+    string_view text
+}
+
+Name n = json.Read<Name>("{\"text\": \"x\"}") catch Name { text = "" }
+print(n.text)

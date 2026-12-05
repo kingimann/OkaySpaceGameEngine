@@ -30,7 +30,7 @@ const char* TokName(Tok t) {
         case Tok::Dot: return "'.'"; case Tok::PercentEq: return "'%='"; case Tok::BitAnd: return "'&'";
         case Tok::BitOr: return "'|'"; case Tok::BitXor: return "'^'"; case Tok::Arrow: return "'=>'";
         case Tok::BitNot: return "'~'"; case Tok::Shl: return "'<<'"; case Tok::Shr: return "'>>'"; case Tok::Is: return "'is'";
-        case Tok::ResultArrow: return "'->'";
+        case Tok::ResultArrow: return "'->'"; case Tok::At: return "'@'";
     }
     return "token";
 }
@@ -150,6 +150,88 @@ Token Lexer::CharLiteral() {
     if (AtEnd() || Peek() != '\'') throw ScriptError("unterminated character literal", sl, sc);
     Advance();   // closing quote
     return {Tok::String, s, 0, m_line};
+}
+
+std::vector<InterpPiece> SplitInterpolation(const std::string& tpl, bool rawEscapes) {
+    std::vector<InterpPiece> out;
+    InterpPiece lit;
+    auto flush = [&]() {
+        if (!lit.text.empty()) out.push_back(lit);
+        lit = InterpPiece();
+    };
+    for (std::size_t i = 0; i < tpl.size(); ++i) {
+        const char c = tpl[i];
+        if (lit.text.empty()) lit.at = i;
+        if (rawEscapes && c == '\\' && i + 1 < tpl.size()) {
+            lit.text += c;
+            lit.text += tpl[++i];
+            if (tpl[i] == 'u' && i + 1 < tpl.size() && tpl[i + 1] == '{')  // \u{263A}: its braces are not a hole
+                while (++i < tpl.size()) {
+                    lit.text += tpl[i];
+                    if (tpl[i] == '}') break;
+                }
+            continue;
+        }
+        if ((c == '{' || c == '}') && i + 1 < tpl.size() && tpl[i + 1] == c) {
+            lit.text += c;
+            ++i;
+            continue;
+        }
+        if (c != '{') {
+            lit.text += c;
+            continue;
+        }
+        flush();
+        InterpPiece hole;
+        hole.hole = true;
+        hole.at = i + 1;
+        hole.closed = false;
+        int depth = 1;
+        char quote = 0;
+        for (++i; i < tpl.size(); ++i) {
+            const char h = tpl[i];
+            if (quote) {
+                if (h == '\\' && i + 1 < tpl.size()) {  // an escape: both bytes stay, the second one is not the quote
+                    hole.text += h;
+                    hole.text += tpl[++i];
+                    continue;
+                }
+                if (h == quote) quote = 0;
+            } else if (h == '"' || h == '\'') {
+                quote = h;
+            } else if (h == '{') {
+                ++depth;
+            } else if (h == '}' && --depth == 0) {
+                hole.closed = true;
+                break;
+            }
+            hole.text += h;
+        }
+        // the marks: after the first ':' outside brackets and quotes, unless a `?` comes first
+        int nest = 0;
+        char q = 0;
+        for (std::size_t k = 0; k < hole.text.size(); ++k) {
+            const char ch = hole.text[k];
+            if (q) {
+                if (ch == '\\') ++k;
+                else if (ch == q) q = 0;
+                continue;
+            }
+            if (ch == '"' || ch == '\'') q = ch;
+            else if (ch == '(' || ch == '[' || ch == '{') ++nest;
+            else if (ch == ')' || ch == ']' || ch == '}') --nest;
+            else if (ch == '?' && nest == 0) break;
+            else if (ch == ':' && nest == 0) {
+                hole.marks = hole.text.substr(k + 1);
+                hole.hasMarks = true;
+                hole.text.resize(k);
+                break;
+            }
+        }
+        out.push_back(std::move(hole));
+    }
+    flush();
+    return out;
 }
 
 // C#-style interpolated string: $"Score: {score}". The raw inner text (with
@@ -286,6 +368,7 @@ Token Lexer::Operator() {
         case '>': { auto t = two('=', Tok::Ge); return t.type != Tok::End ? t : Token{Tok::Gt, "", 0, m_line}; }
         case '&': if (Peek() == '&') { Advance(); return {Tok::And, "", 0, m_line}; } return {Tok::BitAnd, "", 0, m_line};
         case '|': if (Peek() == '|') { Advance(); return {Tok::Or, "", 0, m_line}; } return {Tok::BitOr, "", 0, m_line};
+        case '@': if (m_attributes) return {Tok::At, "", 0, m_line}; break;
     }
     throw ScriptError(std::string("unexpected character '") + c + "'", sl, sc);
 }

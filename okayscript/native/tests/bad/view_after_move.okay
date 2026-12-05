@@ -1,0 +1,6 @@
+// OS2155 (round E5): moving the string out ends the views of it
+string s = string("hi")
+string_view v = s.AsStr()
+string t = s
+print(v)
+print(t)

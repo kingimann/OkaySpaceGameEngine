@@ -1,0 +1,42 @@
+// Round E3: what an enum tells about itself: e.Name(), E.Count, E.Cases(), E.FromValue(n) (an E?, None when n is no
+// case's number), print(e); and `==`, Hash, Compare, Copy and print of an enum with values (case first, then values).
+enum Color { Red, Green, Blue }
+enum Code : unsigned char { Ok = 0, Moved = 30, Missing = 44 }
+enum Token { Number(long n), Word(string w), End }
+
+print(Color.Green.Name())             // Green
+print(Color.Count)                    // 3
+foreach (c in Color.Cases()) {
+    print(c)
+}
+print(Code.Count)                     // 3
+print(Code.Missing)                   // Missing
+match (Code.FromValue(30)) {
+    Has(x) => print(x)                // Moved
+    None => print("none")
+}
+print(Code.FromValue(31) is None)     // true
+Code? found = Code.FromValue(44)
+print(found)                          // Has(Missing)
+long total = 0
+foreach (c in Code.Cases()) {
+    total += c as long
+}
+print(total)                          // 74
+// enums with values
+Token a = Token.Word(string("hi"))
+Token b = Token.Word(string("hi"))
+Token n = Token.Number(5)
+print(a == b)                         // true
+print(a != n)                         // true
+print(a.Hash() == b.Hash())           // true
+print(n.Compare(a))                   // -1: Number is before Word
+print(Token.Number(5).Compare(Token.Number(9)))   // -1: then the values
+Token c = a.Copy()
+print(c)                              // Word(hi)
+print(Token.End)                      // End
+print(n.Name())                       // Number
+long? some = 5
+long? none = None
+print(some == none)                   // false
+print(some == 5)                      // true

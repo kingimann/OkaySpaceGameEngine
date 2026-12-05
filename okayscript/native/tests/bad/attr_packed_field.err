@@ -1,0 +1,1 @@
+bad/attr_packed_field.okay:3:5: error OS2130: `@packed` changes a struct's layout: it goes before a struct (not a class, a field or a function)

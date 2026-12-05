@@ -1,0 +1,4 @@
+// Round E3: @align takes a power of two from 1 to 16.
+@align(24) struct P {
+    int x
+}

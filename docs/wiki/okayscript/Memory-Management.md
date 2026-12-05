@@ -19,6 +19,7 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 - [Parameter modes: read, ref and own](#parameter-modes-read-ref-and-own)
 - [Exclusive change](#exclusive-change)
 - [ref results](#ref-results)
+- [Views of strings](#views-of-strings)
 - [Module variables](#module-variables)
 - [The heap: okay.mem](#the-heap-okaymem)
 - [Box](#box)
@@ -42,7 +43,7 @@ by the script VM (`okayscript file.okay`) manage memory for you and are describe
 | Integer overflow | debug builds: a panic; `--release`: wraps | **Implemented** |
 | Use after free of a class object | prevented by counts, pins and a run-time "busy" check | **Implemented** |
 | Data races between threads | compile time (see [Multithreading and Async](Multithreading-and-Async)) | **Implemented** |
-| A `string_view` taken from a `string` used after the `string` changed | not checked | **Incomplete** |
+| A `string_view` taken from a `string` used after the `string` changed, or kept longer than it | compile time: OS2155 to OS2158 (the view rule, round E5) | **Implemented** |
 | Anything done through raw pointers in `unsafe` | not checked | by design |
 | Stack overflow | linux-x64: a panic with a message (exit code 70), on `main` and on spawned threads; linux-arm64 and windows-x64: the process is killed by the system, no message | **Incomplete** (linux-x64 done) |
 
@@ -482,6 +483,66 @@ main.okay:5:12: error OS2061: `x` is a local: it ends when the function returns,
                ^
 ```
 
+## Views of strings
+
+**Status: Implemented** (round E5, design note 69, owner default 9; native compiler, all three targets).
+
+A `string_view` taken from a `string` (`s.AsStr()`, `s.Slice(a, b)`, `s.Trim()`, the pieces of `s.Split(",")`, or `s`
+itself where a `string_view` is wanted) points into the string's bytes. When the string grows its bytes may move to a
+new block, and when it ends they are freed, so the compiler checks **the view rule**:
+
+1. **A view cannot be used after its string changes.** Changing the string (`Append`, `Clear`, `=`, any `ref this`
+   method), moving it, lending it with `ref`, or calling a lambda that captures it, ends every view of it: reading the
+   view again is OS2155, until it is set again (`v = s.AsStr()`). In a loop, a view read in the loop whose string
+   changes in it is OS2155 too (the next round would read it), and so is changing a string while a `foreach` walks it
+   or its `Split` pieces.
+2. **A view cannot be kept longer than its string** (OS2156): not in a variable declared outside the block of the
+   string, not in the caller's places (a `ref` parameter, `this`) when the string is this function's own, not in a
+   class object or a module variable (they can outlive any text), not when the string is a new value of the statement
+   (`Make().AsStr()`), and not from a string inside a class object (any holder of the object can change it).
+3. **A function returns only views of what its caller gave it** (OS2157): a `string_view` parameter, a string
+   parameter (not given with `own`), a field of `this`. A view of its own local string, or of a new string, is refused.
+4. **A call cannot be given a view of a string it is also lent to change** (OS2155), and a function value that looks
+   into a local string cannot be given away with `own` (OS2158).
+
+Values that hold views follow the same rule: a struct or enum with a `string_view` field, `List<string_view>`, an
+`Optional`, a lambda that captured a view. A call that returns a view is taken to look into every string and view it was
+given (`First(s)` looks into `s`): simple and safe, though sometimes stricter than needed. Copy the text
+(`string(v)`) to keep it past a change. A slice of an array (`T[]`) is not under this rule yet.
+
+```okayscript run
+string s = string("hello world")
+string_view first = s.AsStr()[..5]
+print(first)
+s.Append("!")
+first = s.AsStr()[..5]   // taken again after the change
+print(first)
+string kept = string(first)   // a copy of its own: no rule to follow
+s.Clear()
+print(kept)
+```
+
+```output
+hello
+hello
+hello
+```
+
+```okayscript error=OS2155
+string s = string("hello")
+string_view v = s.AsStr()
+s.Append(" world")
+print(v)
+```
+
+```okayscript error=OS2157
+function Name() -> string_view {
+    string s = string("local")
+    return s.AsStr()
+}
+print(Name())
+```
+
 ## Module variables
 
 **Status: Implemented** on all three targets.
@@ -865,11 +926,11 @@ would have (the exit code is not changed). Release builds count nothing and prin
 
 ```okayscript run
 class Person {
-    string_view name
+    string name
     Person? friend
 
     constructor(string_view n) {
-        name = n
+        name = string(n)   // its own copy: a class object cannot keep a view (the view rule)
     }
 }
 
@@ -963,9 +1024,8 @@ panic: stack overflow: the calls went too deep (does a function call itself with
 
 These are real gaps. Code that runs into them compiles and may misbehave.
 
-- **A `string_view` taken from a `string`** (`AsStr()`, `Slice()`) points into the `string`'s bytes. Keeping it after the
-  `string` changes or ends is a use after free. The compiler does not check it yet (design note 22.6). Use the `string_view`
-  inside the statement, or while the `string` is surely unchanged.
+- **A slice (`T[]`) taken from an array** is not under the view rule (only text views are, round E5); keep it while the
+  array is there.
 - **Raw pointer code** is trusted, including a copy of a value that needs cleanup out of memory.
 - **A `sync.Guard` taken from a temporary Mutex**, or kept while its Mutex variable is replaced in the same function,
   points at freed memory (design note 30.6).
@@ -985,7 +1045,6 @@ Not in the compiler today; each is described in the design note `docs/scripting/
   such option.
 - **`volatile` reads and writes and CPU instructions (`okay.arch`)** inside `unsafe` (section 3.1 rule 7). `volatile` is
   not a word of the language today.
-- **Checked borrows of a `string_view` from a `string`** (section 22.6).
 - **A message for stack overflow** (section 3.2 plans a guard page reported by the panic handler; today the process
   just ends with a segmentation fault).
 

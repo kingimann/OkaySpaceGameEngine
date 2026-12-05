@@ -1,0 +1,1 @@
+bad/enum_array_numbers.okay:3:7: error OS2134: an array indexed by Code needs a plain enum whose cases are numbered 0, 1, 2 ... in order (Code sets other numbers)

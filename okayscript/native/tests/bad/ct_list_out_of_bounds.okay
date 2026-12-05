@@ -1,0 +1,8 @@
+// Round E3: a List used while compiling is checked as it is when the program runs.
+function Third() -> long {
+    List<long> l = List<long>()
+    l.Push(1)
+    l.Push(2)
+    return l[2]
+}
+const long K = Third()

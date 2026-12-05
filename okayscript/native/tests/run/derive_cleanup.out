@@ -1,0 +1,5 @@
+Doc { title = a, lines = [one, two], note = Has(n) }
+Doc { title = ab, lines = [one!, two], note = Has(n) }
+false
+true
+0

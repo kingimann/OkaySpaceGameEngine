@@ -1,0 +1,6 @@
+// Round E3: meta.Fields is walked while compiling, with `when foreach`.
+import okay.meta
+struct P {
+    int x
+}
+var fields = meta.Fields<P>()

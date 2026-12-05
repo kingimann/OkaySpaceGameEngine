@@ -1,0 +1,85 @@
+// Round E3 (X26): what runs while compiling grows: a module constant may be a call (`const long K = Sq(5)`, then an
+// array size), and the call may use match, enums (with values), methods, `if` and `match` as values, T?, and a List
+// or a string inside it (okay.mem's memory, checked block by block; only numbers, arrays and structs of them may be
+// the result). The values below are worked out while compiling: the program only prints them.
+enum Op { Add, Sub, Mul }
+enum Shape { Circle(int r), Square(int side), Nothing }
+
+struct Acc {
+    long total
+    function Add(ref this, long v) {
+        total += v
+    }
+    function Twice(this) -> long {
+        return total * 2
+    }
+}
+
+function Sq(long x) -> long { return x * x }
+function Apply(Op op, long a, long b) -> long {
+    return match (op) {
+        Add => a + b
+        Sub => a - b
+        Mul => a * b
+    }
+}
+function Area(Shape s) -> long {
+    match (s) {
+        Circle(r) => { return 3 * r * r }
+        Square(side) => { return side * side }
+        Nothing => { return 0 }
+    }
+}
+function SumList(long n) -> long {
+    List<long> l = List<long>()
+    for (long i = 1; i <= n; i++) {
+        l.Push(i * i)
+    }
+    long t = 0
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        t += l[i]
+    }
+    return t
+}
+function TextLength() -> long {
+    string s = string("abc")
+    s.Append($"defg{-123}")
+    return s.Length() as long
+}
+function UseAcc() -> long {
+    Acc a = Acc { total = 1 }
+    a.Add(4)
+    a.Add(5)
+    return a.Twice()
+}
+function Pick(long? x) -> long {
+    return x ?? 7
+}
+function Table() -> long[4] {
+    long[4] t
+    for (int i = 0; i < 4; i++) {
+        t[i] = Apply(Op.Mul, i as long, 10) + Area(Shape.Square(i))
+    }
+    return t
+}
+
+const long K = Sq(5)
+const long A = Apply(Op.Sub, 10, 3)
+const long R = Area(Shape.Circle(2))
+const long L = SumList(10)
+const long T = TextLength()
+const long U = UseAcc()
+const long P1 = Pick(None)
+const long P2 = Pick(3)
+long[4] table = Table()
+long[K] sized
+print(K)                  // 25
+print(A)                  // 7
+print(R)                  // 12: 3 * 2 * 2
+print(L)                  // 385: 1 + 4 + ... + 100
+print(T)                  // 11: abc defg -123
+print(U)                  // 20: (1 + 4 + 5) * 2
+print(P1)                 // 7
+print(P2)                 // 3
+print(table[3])           // 39: 3 * 10 + 3 * 3
+print(sized.length)       // 25: the constant as an array size

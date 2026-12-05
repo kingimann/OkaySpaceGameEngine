@@ -1,0 +1,9 @@
+// Round E3: meta.Fields walks a struct's fields; an enum's cases are meta.Cases.
+import okay.meta
+enum E { A, B }
+function F() {
+    when foreach (f in meta.Fields<E>()) {
+        print(f.name)
+    }
+}
+F()

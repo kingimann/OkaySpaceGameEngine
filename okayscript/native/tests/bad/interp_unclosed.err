@@ -1,0 +1,1 @@
+bad/interp_unclosed.okay:3:13: error OS2151: this `{` starts a hole with no `}`: close it, or write `{{` for a brace

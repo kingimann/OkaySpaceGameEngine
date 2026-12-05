@@ -19,7 +19,10 @@ enum class Tok {
     // List<List<int>>): the parser joins two touching '<' or '>' into one. Is: `value is Type`.
     BitNot, Shl, Shr, Is,
     // Added 2026-12-05: '->' before a function's result type (`function Add(int a, int b) -> int`).
-    ResultArrow
+    ResultArrow,
+    // Added 2026-12-05 (native compiler only, round E3): '@' before an attribute's name (`@packed`, `@align(16)`). The
+    // script VM's lexer never makes it ('@' there is still an unexpected character), so its bytecode is unchanged.
+    At
 };
 
 struct Token {

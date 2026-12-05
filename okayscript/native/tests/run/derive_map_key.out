@@ -1,0 +1,6 @@
+20
+AssetKey { package = core, path = tex/a.png, version = 1 }
+zeta
+true
+[AssetKey { package = core, path = tex/a.png, version = 1 }, AssetKey { package = core, path = tex/a.png, version = 2 }, AssetKey { package = zeta, path = b, version = 1 }]
+false

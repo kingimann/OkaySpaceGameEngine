@@ -1,0 +1,1 @@
+bad/view_ref_param_kept.okay:7:11: error OS2156: `h.v` would keep a view of `s`, a `ref` parameter its caller goes on changing: keep a copy of the text (string(..)) instead

@@ -1,0 +1,9 @@
+// OS2156 (round E5): a class object can outlive any text, so it cannot keep a view of its caller's text
+class Label {
+    string_view text
+    constructor(string_view t) {
+        text = t
+    }
+}
+Label l = Label("hi")
+print(l.text)

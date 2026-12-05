@@ -1,0 +1,1 @@
+bad/derive_field_without.okay:7:11: error OS2132: Equality's `Equals` is made field by field, and the field `p` (Plain) of Key cannot take part: `==` on Plain needs a method `Equals` (operators on structs are methods with fixed names: Plus, Minus, Times, Divide, Remainder, Negate, Equals, Compare, Get and At) (give that type the same interface, or write the method by hand)

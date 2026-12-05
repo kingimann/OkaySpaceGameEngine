@@ -36,6 +36,8 @@ struct Type {
     // 16 bytes, `count` lanes of `elem`; indexed, copied and laid out like the array it is, with its own operators and
     // methods that work on all lanes at once.
     bool simd = false;
+    // Array: `T[E]` (round E3, design note 67): one element per case of the plain enum E, indexed by E's values.
+    const Type* indexEnum = nullptr;
     int structId = -1;           // Struct
     // Struct of a `class` (design note 38): the value is one word, the address of the object on the heap (a 16-byte
     // header: the strong count, the weak count and the busy word; then the fields). Weak: a `weak` field's reference to
@@ -154,7 +156,16 @@ struct VarInfo {
     // A name a `match` or `is` pattern gives that points into the local variable lentFrom (round E1): it cannot be
     // used after that variable is changed, moved or lent with `ref` (what it pointed at may be gone).
     int lentFrom = -1;
+    // The view rule (round E5, design note 69): the variables whose bytes this value may look into (a string_view, or a
+    // value that holds one), kRootShared for a string inside a class object, kRootTemp for a new string of a statement;
+    // when one of them changes, moves or is lent with `ref`, this variable cannot be read again until it is set again.
+    std::vector<int> viewRoots;
+    int depth = 0;                  // how many scopes deep it was declared (a view cannot be kept in a shallower one)
+    std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
 };
+constexpr int kRootTemp = -10;    // a new string that ends with its statement
+constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
+constexpr int kRootCaller = -12;  // what a parameter's views look into: the caller's, unchanged while this function runs
 
 struct FuncInfo {
     std::string name;
@@ -168,6 +179,11 @@ struct FuncInfo {
     bool isUnsafe = false;
     std::vector<ParamMode> modes;  // per parameter
     int methodOf = -1;             // a method: the struct's index (params[0] is `this`)
+    // Round E5, the view rule: its body has been checked, and whether it keeps a view its caller gave it in a place of
+    // the caller's (a `ref` parameter, `this`, memory behind a pointer). A call of one that does not lets the caller's
+    // `ref` places keep nothing new.
+    bool viewsChecked = false;
+    bool keepsViews = false;
     int defaultOf = -1;            // a method made from an interface's default body: the interface (sees only its methods)
     std::string display;           // as messages print it: f, Vec2.Length, Max<int>
     // Generics: a generic function is a template that is never checked or lowered itself; each distinct list of type
@@ -176,6 +192,12 @@ struct FuncInfo {
     std::map<std::string, const Type*> tbind;
     std::shared_ptr<FuncDecl> ownDecl;
     std::string usedAt;            // an instance: "file:line:col" of the first use (for messages)
+    // round E4: an instance first used in a copy okay.meta made for one field (or in an instance that was): that field,
+    // so a meta.Refuse in it is shown at the field ("the field `x` (T) of S"), in its file, not inside the library.
+    std::string originText;
+    int originFile = -1;
+    int originLine = 0;
+    int originCol = 0;
     // `ref T f(..)` (design note 3.1 rule 4): the result is the address of a place inside a parameter. It may be
     // changed through when the function has a `ref` parameter (refChangeable), else it is only read.
     bool refResult = false;

@@ -1,0 +1,1 @@
+bad/meta_case_get_unguarded.okay:8:23: error OS2131: `f.Get(v)` reads a value of one case: v must be a parameter tested with `if (c.Is(v))` around this loop (in the copy for the value `r` (double) of the case `Circle` of Shape)

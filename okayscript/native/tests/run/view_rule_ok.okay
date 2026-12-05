@@ -1,0 +1,115 @@
+// The view rule (round E5): what it must allow. A view is used while its string is there and unchanged, taken again
+// after a change, kept in variables, lists and structs that do not outlive the string, returned when it looks into
+// what the caller gave, and a string is read as a view where one is wanted (X28). Expected output worked out by hand.
+import okay.collections
+import okay.text
+
+struct Token {
+    string_view text
+    long at
+}
+struct Log {
+    string out
+    function Add(ref this, string_view what) {     // reads the view, keeps a copy of the bytes: keeps no view
+        out.Append(what)
+    }
+}
+struct Word {
+    string text
+    long uses
+}
+struct Doc {
+    string name
+    function Name(this) -> string_view {        // a view of a field of `this`: the caller's
+        return name.AsStr()
+    }
+}
+class Note {
+    string body = string("note body")
+    function Body(this) -> string_view {        // a class object's text, through `this`
+        return body.AsStr()
+    }
+}
+
+function First(string_view s) -> string_view {     // a view of a view the caller gave
+    return s[..1]
+}
+function Longer(string_view a, string_view b) -> string_view {
+    return if (a.length >= b.length) a else b
+}
+function Words(string_view s, ref List<string_view> out) {  // views of the caller's text, kept in the caller's list
+    foreach (w in s.Split(" ")) {
+        out.Push(w)
+    }
+}
+function Tokens(string_view src) -> List<Token> {
+    List<Token> all = List<Token>()
+    long at = 0
+    foreach (w in src.Split(",")) {
+        all.Push(Token(w.Trim(), at))
+        at++
+    }
+    return all
+}
+function Fill(ref string out, string_view what) {
+    out.Append(what)
+}
+
+string s = string("hello world")
+string_view v = s.AsStr()
+print(v)
+s.Append("!")
+v = s.AsStr()                                   // taken again after the change: usable
+print(v)
+string_view head = First(s)                     // a string where a string_view is wanted (X28)
+string other = string("other")
+other.Append(" text")                           // another string changes: the views of s stay
+print($"{head} {v.length} {other}")
+List<string_view> words = List<string_view>()
+Words(s, ref words)
+print(words.Length())
+print(words.Get(1))
+List<Token> toks = Tokens("a, bb ,ccc")
+for (unsigned long i = 0; i < toks.Length(); i++) {
+    print($"{toks.Get(i).at}:{toks.Get(i).text}")
+}
+Doc d = Doc(string("report"))
+string_view name = d.Name()
+print(name)
+print(Longer(name, s))
+Note n = Note()
+print(n.Body())                                 // a class object's text used in the statement
+string_view outer = ""
+string kept = string("kept")
+if (true) {
+    outer = kept.AsStr()                        // the string lives as long as the variable
+}
+print(outer)
+string buf = string()
+Fill(ref buf, v)                                // a view of s while buf changes
+Fill(ref buf, " / ")
+Fill(ref buf, kept)
+print(buf)
+long count = 0
+foreach (c in s) {                              // walking the string, changing another one
+    buf.PushByte(46)
+    count++
+}
+print(count)
+for (int i = 0; i < 2; i++) {
+    string_view again = s.AsStr()               // taken inside the loop: every round has its own
+    print(again.length)
+    s.Append("?")
+}
+print(s)
+Word w = Word(string("counted"), 0)
+string_view wv = w.text.AsStr()
+w.uses += 1                                     // a part with no text changes: the view of w.text stays good
+print($"{wv} {w.uses}")
+Log log = Log(string())
+string note = string("first")
+log.Add(note)
+note.Append(" and more")                        // log keeps no view of note: it stays usable
+log.Add(" | ")
+log.Add(note)
+print(log.out)

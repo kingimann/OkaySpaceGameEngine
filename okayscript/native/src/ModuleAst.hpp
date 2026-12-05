@@ -19,6 +19,9 @@ struct FuncDecl;
 struct Stmt;
 struct Pattern;
 
+struct Attribute;  // below Expr
+using Attributes = std::vector<std::shared_ptr<Attribute>>;
+
 struct TypeRef {
     enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
     std::string name;               // Named: int, bool, Vec2, ...
@@ -61,7 +64,27 @@ enum class ExprKind {
     Coalesce,   // kids[0] ?? kids[1]: the value inside a `T?`, or kids[1] (only worked out when kids[0] is None)
     With,       // kids[0] with { fieldNames[i] = kids[1 + i] }: a copy of kids[0] (moved when it needs cleanup) with
                 // those fields changed
+    // Round E3 (2026-12-05):
+    AttrRef,    // `@name` or `@name(args)` as an argument of okay.meta's queries (`f.Has(@json)`): `attr` holds it
+    // Round E5 (2026-12-05):
+    Interp,     // $"text {hole} text {hole:marks}": kids are the holes, fieldNames the texts around them (one more than
+                // the holes), `marks` each hole's format marks. Checked into `stmt`, a block of appends into the hidden
+                // string variable `var` (the value), or written straight into a string by `s.Append($"..")`
 };
+
+// A hole's format marks (round E5, X7, owner default 10): our own short set, in this order:
+// [x|X] hex digits (lower or upper case; a width is the digit count, filled with zeros), [+] a sign on positive
+// numbers too, [0] fill a width with zeros (after the sign), [width] at least this many bytes (spaces on the left),
+// [.N] N digits after the point (float and double). `{id:x16}`, `{hp:+}`, `{n:08}`, `{t:.3}`, `{v:+10.2}`.
+struct FormatMarks {
+    char hex = 0;        // 'x', 'X' or 0
+    bool plus = false;
+    bool zero = false;
+    int width = 0;       // 0: none
+    int decimals = -1;   // -1: none
+};
+// Read `text` (what follows the hole's ':') into `out`; "" or what is wrong with it.
+std::string ReadFormatMarks(const std::string& text, FormatMarks& out);
 
 struct Expr {
     ExprKind kind = ExprKind::Int;
@@ -126,6 +149,30 @@ struct Expr {
     std::shared_ptr<Pattern> pattern;  // IsType written `x is Case(..)`: the pattern tested on an enum value
     int errFrom = -1;                  // filled by the checker: a `try` call whose error becomes case errFrom of errTo
     const Type* errTo = nullptr;       // (an enum case written `Case(from E e)`)
+    // Round E3 (okay.meta, design note 67).
+    std::shared_ptr<Attribute> attr;   // AttrRef
+    bool metaField = false;  // Field made by a `when foreach` over meta.Fields: it may read a field in a default body
+    int caseField = -1;      // Field made by `f.Get(v)` over a case's fields: v is an enum, read as case caseField
+    int caseMake = -1;       // Call (or Field) made by `c.Make(..)`: the case caseMake of the enum `made`
+    // Round E5 (interpolation).
+    std::vector<FormatMarks> marks;  // Interp: per hole
+};
+
+// `@name` or `@name(args)` before a declaration (design note 1.4 `attribute`; round E3, design note 67): read by the
+// compiler (`@packed`, `@align(16)` change a struct's layout) and by okay.meta (`f.Has(@name)`); otherwise it changes
+// nothing. `name` may be qualified (`@lib.name`). An argument is a constant or a plain word (kept as a Name).
+struct Attribute {
+    std::string name;
+    int line = 0;
+    int col = 0;
+    std::vector<std::unique_ptr<Expr>> args;
+    // Filled by the checker: which attribute it is (kAttrPacked, kAttrAlign, or an index into the declared ones), and
+    // each argument's constant (a word: its text, isWord set).
+    mutable int resolved = -1;
+    mutable std::vector<std::string> words;    // per argument: the word, or "" for a constant
+    mutable std::vector<__int128> values;      // per argument: a whole number's or bool's value
+    mutable std::vector<std::string> texts;    // per argument: a string literal's bytes
+    mutable std::vector<int> argKinds;         // per argument: 0 word, 1 whole number, 2 bool, 3 text, 4 float
 };
 
 enum class StmtKind {
@@ -143,6 +190,10 @@ enum class StmtKind {
     // (Binary "==" / "!=" with kids[0] the parameter's Name and `type` the type; "&&", "||", "!"; Bool for a build
     // constant). elseS is another TypeChoice, a Block or null. The checker replaces it by the chosen block.
     TypeChoice,
+    // `when foreach (name in meta.Fields<T>()) loop` (round E3, okay.meta): a loop the checker unrolls while compiling,
+    // one copy of `loop` per field (or per case, meta.Cases<E>(); per value of a case, c.Fields()), in place of the
+    // statement. name is the loop's name, expr what it walks.
+    FieldLoop,
 };
 
 // A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
@@ -195,6 +246,11 @@ struct Stmt {
     int dynItems = -1, dynCount = -1;
     std::vector<MatchArm> arms;  // Match
     std::unique_ptr<Expr> choice;  // TypeChoice: the condition
+    // FieldLoop over `c.Fields()` (the values of one case), set when the case loop around it is unrolled: the enum, the
+    // case, and the names the code around it has tested to hold that case (`if (c.Is(v))`), which f.Get(v) may read.
+    const Type* walkType = nullptr;
+    int walkCase = -1;
+    std::vector<std::string> walkGuards;
 };
 
 struct MatchArm {
@@ -255,6 +311,7 @@ struct FuncDecl {
     // The `main` the parser makes from the top-level statements of a program file (design note 65): its body is those
     // statements in written order; its position is the first statement's.
     bool generated = false;
+    Attributes attrs;  // round E3
 };
 
 struct FieldDecl {
@@ -271,6 +328,7 @@ struct FieldDecl {
     // An enum case's value written `from E e` (`Parse(from ParseError e)`): in a function that throws this enum, the
     // error E of a `try` call becomes this case (expressiveness round E1, X14).
     bool isFrom = false;
+    Attributes attrs;  // round E3: `@name` before the field
 };
 
 struct StructDecl {
@@ -286,6 +344,7 @@ struct StructDecl {
     // `shareable class` counts with atomic operations so the object may be used by several threads.
     bool isClass = false;
     bool isShareable = false;
+    Attributes attrs;  // round E3: `@packed`, `@align(16)`, declared ones
 };
 
 // `interface Shape { float Area(this) void Grow(ref this, float by) }` (design note 2.3, section 29): methods without bodies
@@ -298,6 +357,7 @@ struct InterfaceDecl {
     std::vector<TypeParam> typeParams;  // `interface Container<T>`: a template; each list of type arguments is one interface
     std::shared_ptr<TypeRef> base;  // `interface Solid : Shape`: the interface it extends (its methods come first)
     std::vector<FuncDecl> methods;  // a body is the method's default (design note 2.3)
+    Attributes attrs;  // round E3
 };
 
 // `extend Circle : Shape { methods }` (design note 2.3): methods and interfaces added to a struct or class declared
@@ -318,6 +378,7 @@ struct VariantDecl {
     int col = 0;
     std::vector<FieldDecl> fields;
     std::unique_ptr<Expr> value;  // plain enums only: the case's number
+    Attributes attrs;  // round E3
 };
 
 struct EnumDecl {
@@ -328,6 +389,7 @@ struct EnumDecl {
     std::unique_ptr<TypeRef> base;  // `enum E : unsigned char`: the type of the number that tells the cases apart (int if none)
     std::vector<VariantDecl> variants;
     std::vector<TypeParam> typeParams;
+    Attributes attrs;  // round E3
 };
 
 // The library's modules are `okay.<name>`, the file okayscript/okay/<name>.okay (inside the compiler, StdFiles.hpp),
@@ -361,6 +423,20 @@ struct GlobalDecl {
     int col = 0;
     std::unique_ptr<TypeRef> type;  // null: from the value
     std::unique_ptr<Expr> init;     // null: a variable starts as zero
+    Attributes attrs;  // round E3
+};
+
+// `attribute name` (round E3, design note 67): an attribute this module declares, so `@name` may be written before a
+// declaration and okay.meta can ask for it (`f.Has(@name)`). `public`: other modules may use it too.
+struct AttributeDecl {
+    std::string name;
+    // `attribute json(skip, required)` (round E4): the plain words it takes; a word not listed is refused (OS2141). With
+    // no list, any word is taken.
+    std::vector<std::string> words;
+    bool wordsListed = false;
+    int line = 0;
+    int col = 0;
+    bool isPublic = false;
 };
 
 struct ModuleFile {
@@ -375,6 +451,7 @@ struct ModuleFile {
     std::vector<ExtendDecl> extends;
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
+    std::vector<AttributeDecl> attributes;  // round E3
     bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
     // A program file (design note 65): the file given to build/run/check without a `module` line. Its top-level
     // statements became the generated `main` (generatedMain); topVars are the variables those statements declare (locals

@@ -1,0 +1,7 @@
+// OS2155 (round E5): a list that holds views of a string cannot be read after the string changed
+import okay.collections
+string s = string("abc")
+List<string_view> parts = List<string_view>()
+parts.Push(s.AsStr())
+s.Append("def")
+print(parts.Get(0))

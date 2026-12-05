@@ -122,9 +122,9 @@ Declarations after the statements that use them, a top-level `return`, and clean
 
 ```okayscript run exit=2
 class Door {
-    string_view name
+    string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
     constructor(string_view n) {
-        name = n
+        name = string(n)
     }
     destructor() {
         print("closing")
@@ -269,7 +269,8 @@ Words with a meaning in module files:
 | `threadlocal` | a module variable with one copy per thread |
 | `extern`, `export` | `extern "C"`, `export "C"`: C interop |
 | `extend` | `extend T : I { methods }`: [adds methods and interfaces](Structures-and-Objects#extend-adding-methods-and-interfaces-to-a-type) to a struct or class declared elsewhere |
-| `when` | `when os == linux { .. }`: a [choice made while compiling](Functions-and-Control-Flow#when-choices-made-while-compiling); not reserved (only at the start of an item or statement) |
+| `when` | `when os == linux { .. }`: a [choice made while compiling](Functions-and-Control-Flow#when-choices-made-while-compiling); not reserved (only at the start of an item or statement). `when foreach (f in meta.Fields<T>()) { .. }`: a loop unrolled while compiling, one copy per field or case ([okay.meta](Standard-Library-Reference#okaymeta), round E3) |
+| `attribute`, `@` | `attribute name` declares an attribute; `@name`, `@name(args)` before a declaration ([Attributes](#attributes), round E3); `attribute` is not reserved (only before a name at the top level) |
 | `true`, `false` | the two `bool` values |
 | `function` | starts every named function and method: `function Name(params) -> R { .. }` (since 2026-12-05; the old form `R Name(..)` is OS2101) |
 | `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
@@ -334,7 +335,8 @@ Escapes in normal strings and character literals:
 | `\u{X...}` | the Unicode character with that hexadecimal number (1 to 8 hex digits) |
 
 Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`). A string literal has type `string_view`.
-Interpolated strings (`$"n = {n}"`) are **Planned** (OS2011).
+A `string` is read as its `string_view` wherever a `string_view` is wanted (round E5, X28), under the view rule
+([Memory Management](Memory-Management#views-of-strings)).
 
 ```okayscript run
 module literals
@@ -362,6 +364,55 @@ tab	here "quoted" A
 no\escapes
 two
 lines
+```
+
+### Interpolated strings
+
+**Status: Implemented** (round E5, X7, 2026-12-05; native compiler, all three targets; the script VM reads `$"..."`
+with its own `format`). `$"text {value} text"` is a new `string` made of the text and the values of its holes, in
+order. `$"""..."""` is the same over several lines, with no escapes. A hole holds one expression of any type with a text
+form: whole numbers, `float`, `double`, `bool` (`true`/`false`), `char`, `string_view`, `string`, enums (`Rock`,
+`Hit(3)`), arrays and `List` (`[1, 2]`), and structs that list `Text` ([Structures and
+Objects](Structures-and-Objects)); anything else is OS2150. `{{` and `}}` write one brace.
+
+A hole may end with format marks after a `:`, our own short set, in this order (owner default 10):
+
+| Mark | Meaning | Example | Gives |
+|---|---|---|---|
+| `x`, `X` | hex digits of a whole number (its bits at its own width), lower or upper case; a width after it is the digit count, filled with zeros | `{255:x}`, `{-1 as int:x}`, `{42:X8}` | `ff`, `ffffffff`, `0000002A` |
+| `+` | a `+` before positive numbers too | `{5:+}` | `+5` |
+| `0` | fill the width with zeros, after the sign (numbers) | `{-5:06}` | `-00005` |
+| a width | at least this many characters, spaces on the left (any value) | `{"ab":5}` | `   ab` |
+| `.N` | exactly N digits after the point (`float`, `double`; at most 30), rounded from the exact binary value with ties to the even digit, as C's `printf("%.Nf")` | `{2.675:.2}`, `{0.5:.0}` | `2.67`, `0` |
+
+A mark that does not fit the value (`x` on a double, `.2` on a long, `+` on text) is OS2152; one that is not in the
+set is OS2151.
+
+**What it compiles to.** `s.Append($"...")`, written as a statement on a string `s` in a variable or a field, appends
+each piece straight into `s`: the same calls as writing them by hand (a literal piece is `Append` of the text, one byte
+is `PushByte`, a number `AppendI64`/`AppendU64`, a `double` `AppendF64` ...), and the same machine code, checked by the
+test `tests/same_code/interp_append`. Anywhere else, `$"..."` makes one new `string` and appends into it. Pieces are
+appended in order, so a hole sees what the pieces before it wrote.
+
+```okayscript run
+long hp = -7
+string name = string("ship")
+double t = 2.675
+print($"{name}: hp={hp} alive={hp > 0} hex={255:x} t={t:.2} [{hp:5}] [{hp:+04}] {{braces}}")
+string line = string()
+for (int i = 0; i < 3; i++) {
+    line.Append($"{i}:{i * i} ")
+}
+print(line)
+print($"""two
+lines {hp}""")
+```
+
+```output
+ship: hp=-7 alive=false hex=ff t=2.67 [   -7] [-007] {braces}
+0:0 1:1 2:4 
+two
+lines -7
 ```
 
 ## Types
@@ -574,7 +625,7 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
-| `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]` | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
+| `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
 of whole numbers or chars (`'a'..='z'` with its high end, `0..10` without; round E1), or a case of an enum, with
@@ -735,6 +786,18 @@ with a type (`==`, `!=`), joined with `&&`, `||`, `!` and brackets; the build co
 `debug` may be mixed in. When the generic is checked against its constraints alone the blocks are not checked (each
 copy checks its own). OS2123: `when T == float` where `T` is not a type parameter.
 
+Since round E4 (2026-12-05) a condition can also ask (okay.json and okay.binary are written with these):
+
+- `T == List`, `T == Map`, `T == Optional`: a generic type's name alone means any of its instances (`List<int>`,
+  `List<string>` ...); the instance's own type argument comes through a call such as `WriteList(ref out, v)` with a
+  parameter `List<E> v`.
+- `T == enum`: T is a plain enum (cases with no values).
+- `T : I`: T meets the interface or the constraint I: `T : math.Integer`, `T : math.Floating`, `T : Ordered`, or an
+  interface a struct lists (`T : json.Fields`). `!(T : I)` is the opposite.
+
+With `meta.Refuse("why")` ([okay.meta](Standard-Library-Reference#okaymeta)) in the last block, a generic says which
+types it does not take, with its own message (OS2140).
+
 ```okayscript run
 module constraints
 import okay.math
@@ -879,11 +942,11 @@ Status: **Implemented**. These need no import.
 
 | Function | What it does |
 |---|---|
-| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline; `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
+| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
 | `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
 | `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
-| `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, or a struct with `function Hash() -> unsigned long` |
+| `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, a float (round E3), or anything with `x.Hash()`: a struct with `function Hash(this) -> unsigned long`, an array, an enum with values |
 | `Equal(a, b)` | equality for map keys: numbers, `string_view`, or a struct with `Equals` |
 | `CheckIndex(i, n)` | panics with "index out of bounds" unless `i < n` |
 | `CleanupAt(p)` | in `unsafe`: runs the cleanup of the value `p` points at |
@@ -916,10 +979,56 @@ print(x)
 
 ## Attributes
 
-Status: **Planned**. Attributes such as `@packed`, `@align(16)`, `@c_layout` or `@section(".x")` are in the design
-(`docs/scripting/okayscript_systems_design.md`, section 1.4) but not in the compiler: `@` outside a verbatim string
-is OS1001 (`unexpected character '@'`). Struct layout today is always "fields in order, each at its natural
-alignment", which is also the C layout.
+Status: **Implemented** (round E3, 2026-12-05) on linux-x64, linux-arm64 and windows-x64; not in the script VM.
+
+`@name` or `@name(arguments)` stands before a declaration: a struct, class, enum, enum case, interface, function,
+method, constant, field or module variable (in a program file also before a top-level declaration). An argument is a
+constant (a number, a text, `true` or `false`) or a plain word (`@json(skip)`). An attribute before anything else (a
+statement, `extend`, `import`) is OS2130.
+
+- **The compiler's own:** `@packed` before a struct lays its fields side by side with no padding (alignment 1);
+  `@align(n)` (a power of two from 1 to 16) gives a struct at least that alignment, its size rounded up to it. Both only
+  go before a struct (not a class); a `@packed` struct cannot hold a value of `okay.sync` (atomics need alignment).
+  Unaligned fields are read and written by the normal instructions (x86-64 and ARM64 allow it for ordinary memory).
+- **Declared ones:** `attribute name` (with `public` for other modules) declares an attribute a module uses; the compiler
+  changes nothing for it, and [okay.meta](Standard-Library-Reference#okaymeta) can ask for it (`f.Has(@name)`,
+  `f.Argument(@name, 0)`, `meta.Has<T>(@name)`). `@alias.name` names one of another module; an unqualified name is
+  looked up in the module, then in the modules it imports (two of them declaring it is OS2130).
+- **Words an attribute takes** (round E4): `attribute json(skip, required, names, strict)` lists the plain words it takes;
+  any other word written with it (`@json(skp)`) is OS2141, so a misspelt word is a mistake, not ignored. An attribute
+  declared without a list takes any word.
+- **`@zeroable`** (the compiler's, round E4) before a struct that has a constructor says that zero bytes are a value of
+  it too, so a struct holding one can start as zeros (`T()`). `string` has it: its zero is the empty text.
+- An unknown attribute, wrong arguments or a misplaced one is OS2130.
+
+```okayscript run
+attribute unit
+
+@packed struct Header {
+    unsigned char tag
+    long size
+}
+@align(16) struct Slot {
+    int value
+}
+struct Reading {
+    @unit("C") double temperature
+}
+
+print(SizeOf<Header>())
+print(SizeOf<Slot>())
+Header h = Header { tag = 1, size = 42 }
+print(h.size)
+```
+
+```output
+9
+16
+42
+```
+
+`@c_layout` and `@section(".x")` from design note 1.4 are not added: every struct already has the C layout, and
+nothing places code in sections of its own yet (**Planned**).
 
 ## What the compiler refuses
 
@@ -943,6 +1052,14 @@ Every refusal is an error with a code; the compile stops at the first one and ex
   ends with the branch, the removed `math.Wrapping*` calls.
 - **OS2110 to OS2113**: program files and module files (`main` and top-level statements both, a statement in a module
   file, a function that uses a top-level variable, top-level statements in an object).
+- **OS2120 to OS2125** (round E2): generic maths (an old `...F32` name, `Self` misplaced, a constraint-only interface as
+  a value's type, `when T == type` outside a generic, an operation a constraint does not give, a struct listing a number
+  constraint).
+- **OS2130 to OS2135** (round E3): attributes, `okay.meta` misused, a field that cannot take part in what a type lists
+  (Equality, Hashing, Ordered, Copying, Text; `==` on an enum with values), `math.Fieldwise` on mixed fields, enum
+  reflection on the wrong kind of enum, a `T[E]` array indexed by a number.
+- **OS2140, OS2141** (round E4): a library refused a type (`meta.Refuse`: a field okay.json or okay.binary has no form
+  for), a word an attribute does not take.
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:

@@ -1,0 +1,3 @@
+// OS2152 (round E5): `.N` sets the digits after the point of a float or double
+long n = 3
+print($"{n:.2}")

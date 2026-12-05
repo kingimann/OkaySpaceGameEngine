@@ -1,0 +1,3 @@
+// OS2153 (round E5): okay.text's names start with a capital letter, like the rest of the library
+string_view s = "hello"
+print(s.find("l"))

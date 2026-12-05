@@ -1,0 +1,6 @@
+// OS2155 (round E5, the view rule): a view of a string cannot be used after the string changed (Append may move
+// its bytes to a bigger block, so the view would point at freed memory)
+string s = string("hello")
+string_view v = s.AsStr()
+s.Append(" world")
+print(v)

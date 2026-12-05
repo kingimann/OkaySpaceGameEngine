@@ -1,0 +1,24 @@
+// Round E3: the struct-key program of the expressiveness plan (its baseline, assetkey_today, wrote Init, Equals, Hash,
+// Compare, Copy and a text function by hand, 86 lines). A struct that lists the interfaces is a Map key, sorts, copies
+// and prints with no method written.
+struct AssetKey : Equality, Hashing, Ordered, Copying, Text {
+    string package
+    string path
+    int version
+}
+
+Map<AssetKey, long> sizes = Map<AssetKey, long>()
+sizes.Set(AssetKey(string("core"), string("tex/a.png"), 2), 10)
+sizes.Set(AssetKey(string("core"), string("tex/a.png"), 1), 20)
+print(sizes.Get(AssetKey(string("core"), string("tex/a.png"), 1)))     // 20
+List<AssetKey> keys = List<AssetKey>()
+keys.Push(AssetKey(string("zeta"), string("b"), 1))
+keys.Push(AssetKey(string("core"), string("tex/a.png"), 2))
+keys.Push(AssetKey(string("core"), string("tex/a.png"), 1))
+keys.Sort()                                                             // package, then path, then version
+print(keys[0])                                                          // AssetKey { package = core, ... version = 1 }
+print(keys[2].package.AsStr())                                          // zeta
+AssetKey k = keys[2].Copy()
+print(k == keys[2])                                                     // true
+print(keys)                                                             // a List prints its items
+print(sizes.Has(k))                                                     // false

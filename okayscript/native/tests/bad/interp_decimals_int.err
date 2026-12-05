@@ -1,0 +1,1 @@
+bad/interp_decimals_int.okay:3:10: error OS2152: `.2` sets the digits after the point of a float or double, and `{n}` is a long

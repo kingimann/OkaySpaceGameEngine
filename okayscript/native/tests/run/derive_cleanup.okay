@@ -1,0 +1,28 @@
+// Round E3: Copying's made Copy gives every field that owns something a copy of its own (strings, Lists, T?), and
+// everything is cleaned up: no block of memory is left when the values end.
+import okay.mem
+
+struct Doc : Copying, Equality, Text {
+    string title
+    List<string> lines
+    string? note
+}
+
+function Run() {
+    Doc a = Doc { title = string("a"), lines = List<string>(), note = None }
+    a.lines.Push(string("one"))
+    a.lines.Push(string("two"))
+    a.note = string("n")
+    Doc b = a.Copy()
+    b.lines[0].Append("!")
+    b.title.Append("b")
+    print(a)
+    print(b)
+    print(a == b)
+    Doc c = b.Copy()
+    print(c == b)
+}
+
+long before = mem.LiveBlocks()
+Run()
+print(mem.LiveBlocks() - before)      // 0

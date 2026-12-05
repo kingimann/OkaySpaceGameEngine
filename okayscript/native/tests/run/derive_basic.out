@@ -1,0 +1,23 @@
+All { i = 1, u = 5, d = 1.5, s = text, v = view, inner = Inner { a = 0.25, b = true, c = x }, arr = [1, 2, 1], list = [1, 7], opt = Has(1), color = Green, shape = Rect(2.0, 3.0) }
+true
+true
+false
+true
+false
+-1
+1
+true
+1
+2
+text!
+false
+false
+true
+true
+true
+false
+true
+Loose { id = 1, ignored = 2 }
+true
+0
+Unit { }

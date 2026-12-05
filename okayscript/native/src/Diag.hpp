@@ -49,6 +49,13 @@ namespace native {
 //   OS2154 interpolation where a value is needed while compiling   OS2155 a view used after its string changed
 //   OS2156 a view kept longer than its string   OS2157 a returned view of the function's own string   OS2158 a
 //   function value with a view given away with `own`
+//   Round E6 (queries): OS2160 a method's own type parameters or a generic `extend` misused (an interface method with
+//   type parameters, `extend List<long>`, an interface value passed on as its second base)   OS2161 `ref` misused (a
+//   new value, a class object's field, `foreach (ref ..)` over text), a range kept as a value, a slice in a class
+//   OS2162 a tuple misused (an item by name, the wrong count, more than 4 items)   OS2163 foreach names that do not fit
+//   (a Map with one, a range with an index, a query's two values)   OS2164 a lambda in a query that is not one
+//   expression or takes the wrong number of values   OS2165 a query misused (a view kept, Reversed later, Iterate
+//   without an end, at module level)
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

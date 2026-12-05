@@ -6,7 +6,7 @@ import okay.sync
 sync.Atomic<long> done
 
 function Work(long n) {
-    for (long i = 0; i < n; i++) {
+    for i in 0..n {
         done.Add(1, sync.Order.Relaxed)
     }
 }

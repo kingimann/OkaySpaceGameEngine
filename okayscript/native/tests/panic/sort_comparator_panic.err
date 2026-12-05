@@ -1,6 +1,6 @@
 panic: index out of bounds (index 4, length 4)
   at main.lambda (panic/sort_comparator_panic.okay:12:13)
-  at okay.collections.OrderByFunction<int>.Before (okay/collections.okay:228:26)
-  at okay.collections.SortItems<int,OrderByFunction<int>> (okay/collections.okay:274:26)
+  at okay.collections.OrderByFunction<int,(int,int)=>bool>.Before (okay/collections.okay:228:26)
+  at okay.collections.SortItems<int,OrderByFunction<int,(int,int)=>bool>> (okay/collections.okay:274:26)
   at okay.collections.List<int>.SortBy (okay/collections.okay:126:13)
   at main (panic/sort_comparator_panic.okay:10:8)

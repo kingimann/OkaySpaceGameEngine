@@ -124,7 +124,12 @@ stmt       = ( type | "var" ) ident [ "=" expr ]
            | "do" stmt "while" "(" expr ")"                       // the body runs at least once
            | "when" cond block { "else" "when" cond block } [ "else" block ]
            | "for" "(" [ stmt ] ";" [ expr ] ";" [ stmt ] ")" stmt
-           | "foreach" "(" [ "var" ] ident [ "," [ "var" ] ident ] "in" expr ")" stmt   // arrays, slices, string_view
+           | "for" ident "in" expr ".." expr stmt                 // round E6: a range, end not included
+           | "foreach" "(" [ "ref" ] [ "var" ] ident [ "," [ "ref" ] [ "var" ] ident ] "in" expr ")" stmt
+                                                     // arrays, slices, string_view, List, Map (key, value), ranges,
+                                                     // walks with Next(), queries; `ref`: change the item in place
+           | "ref" ( "var" | type ) ident "=" place                // round E6: a name for a place
+           | "var" "(" ident { "," ident } ")" "=" expr            // round E6: take a tuple apart
            | "switch" "(" expr ")" "{" { "case" expr ":" { stmt } } [ "default" ":" { stmt } ] "}"
            | "match" "(" expr ")" "{" { pattern [ "if" expr ] "=>" ( stmt | block ) } "}"
            | "break" | "continue" | "return" [ expr ] | "throw" expr
@@ -185,6 +190,9 @@ string escapes `\n \t \" \\ \u{...}`.
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
 | Visibility | functions, types and globals are private to their module unless `public` (OS2030) |
 | `match` | must cover every case or have `_`; a guard `if cond` is allowed |
+| Queries (round E6) | `xs.Keep((x) => x > 3).Convert((x) => x * 2).Total()`, `units.CountOf((u) => u.hp > 0)`, `foreach (i, x in xs.Indexed())`, `names.SortedBy((n) => n.Length())`, `items.Grouped((i) => i.kind)`, `words.Joined(", ")`, `(0..n).Convert(..)`, `Iterate(1, (x) => x * 2).First(10)`: compiled into the hand-written loop (no cost); a lambda in a query is one expression (OS2164); a view is walked where written (`var v = xs.Keep(..)` is OS2165: end it with `.ToList()`) |
+| Generics with lambdas (round E6) | a lambda given to a generic (or to a `(T) => R` parameter) gets its own copy of the function, called directly; `F: (T) => R` type parameters; methods with their own type parameters `function Map<U>(this, (T) => U f)`; `extend List<T> { .. }` for every List; `interface C : A, B` |
+| Tuples, `ref` locals, slices (round E6) | `-> (long, long)`, `var (q, r) = DivMod(a, b)` (no `.0`: OS2162); `ref var x = list.At(i)` names the item (ended when the List changes, OS2059); a slice can be a struct field and a result (of what the caller gave), `list.Items()` is a `T[]` |
 | `switch` | integers, chars, enums; no fall-through; `case` values are constants |
 
 ## The mistakes that cost the most (with error codes)
@@ -192,22 +200,23 @@ string escapes `\n \t \" \\ \u{...}`.
 The checker stops at the **first** mistake: fix it and check again. Each block below is refused with exactly the code
 shown; the `text` block under it is the real first line of the compiler's message (file named `main.okay`).
 
-**1. `foreach` over a `List`** (it works on arrays, slices and `string_view` only). Use an index loop.
+**1. Changing a List while `foreach` walks it** (round E6 made `foreach` over a List and a Map work; the List is lent
+for the loop). Collect the changes and make them after the loop, or walk an index loop.
 
-```okayscript error=OS2012
+```okayscript error=OS2006
 module m
 
 function main() {
     List<long> l = List<long>()
     l.Push(1)
     foreach (v in l) {
-        print(v)
+        l.Push(v)
     }
 }
 ```
 
 ```text
-main.okay:6:19: error OS2012: `foreach` needs an array, a slice, a string_view or a dynamic, found List<long>
+main.okay:7:9: error OS2006: `l` is walked by the `foreach` on line 6: it cannot be changed inside that loop (its items would move)
 ```
 
 **2. `for (x in xs)`** does not exist; the C-style `for` takes three parts. Write `foreach (x in xs)`.
@@ -463,12 +472,14 @@ More idioms, each shown working on another page:
 
 Writing these gives an error; the compiler names a later stage for some of them.
 
-- `for (x in xs)` (use `foreach`), `foreach` over `List` or `Map` (use an index or `Slots()`/`Filled()`/`KeyAt()`).
+- `for (x in xs)` (use `foreach (x in xs)`; `for i in a..b` is for ranges), `.0`/`.1` on a tuple (OS2162), a query
+  view kept in a variable (OS2165), a lambda with statements inside a query (OS2164).
 - `defer`, `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
   is the way, round E5), `s.find`/`startsWith`/`endsWith` (now `Find`, `StartsWith`, `EndsWith`, OS2153).
-- `async`, `await` (OS2011, "not in the language yet"); `extend` of a generic type, an interface with two
-  bases, a method with its own type parameters (OS2011). (`do`-`while`, `when`, `extend`, interface default bodies and
-  generic interfaces do exist since 2026-12-03.)
+- `async`, `await` (OS2011, "not in the language yet"); an interface method with its own type parameters and
+  `extend List<long>` for one instance (OS2160). (`do`-`while`, `when`, `extend`, interface default bodies and generic
+  interfaces exist since 2026-12-03; `extend List<T>`, interfaces with several bases and methods with their own type
+  parameters since round E6.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.
 - `const` generic parameters (`<const unsigned long N>`), template specialization.
 - Throwing from a constructor, a destructor, `export "C"`/`extern "C"` functions, C function pointers or a function started with

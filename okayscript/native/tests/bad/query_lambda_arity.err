@@ -1,0 +1,1 @@
+bad/query_lambda_arity.okay:3:15: error OS2164: this lambda takes 2 values, and `Keep` gives it 1

@@ -1,0 +1,1 @@
+bad/foreach_ref_text.okay:3:19: error OS2161: `foreach (ref ..)` changes items in place: it walks a List, a Map, an array or a slice, found string_view

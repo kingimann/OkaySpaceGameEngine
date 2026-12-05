@@ -49,7 +49,7 @@ struct MapStore {
     function Find(this, string_view key) -> long {
         unsigned long n = keys.Length()
         if (room == 0) {
-            for (unsigned long i = 0; i < n; i++) {
+            for i in 0..n {
                 if (keys.Get(i).AsStr() == key) {
                     return i as long
                 }
@@ -113,12 +113,12 @@ struct MapStore {
         }
         unsafe {
             slots = Alloc(next * 4) as ptr<unsigned int>
-            for (unsigned long z = 0; z < next; z++) {
+            for z in 0..next {
                 slots[z] = 0
             }
         }
         room = next
-        for (unsigned long i = 0; i < n; i++) {
+        for i in 0..n {
             Place(i)
         }
     }
@@ -366,7 +366,7 @@ public struct dynamic : json.Fields {
                 unsigned long n = from[0].Length()
                 ptr<List<dynamic>> to = out.whole as ptr<List<dynamic>>
                 to[0].Reserve(n)
-                for (unsigned long i = 0; i < n; i++) {
+                for i in 0..n {
                     to[0].Push(from[0].items[i].Copy())
                 }
             }
@@ -378,7 +378,7 @@ public struct dynamic : json.Fields {
                 ptr<MapStore> from = whole as ptr<MapStore>
                 ptr<MapStore> to = out.whole as ptr<MapStore>
                 unsigned long n = from[0].keys.Length()
-                for (unsigned long i = 0; i < n; i++) {
+                for i in 0..n {
                     to[0].Append(string(from[0].keys.Get(i).AsStr()), from[0].values.items[i].Copy())
                 }
             }
@@ -404,7 +404,7 @@ public struct dynamic : json.Fields {
             if (n != other.Count()) {
                 return false
             }
-            for (unsigned long i = 0; i < n; i++) {
+            for i in 0..n {
                 if (!Get(i as long).Equals(other.Get(i as long))) {
                     return false
                 }
@@ -416,7 +416,7 @@ public struct dynamic : json.Fields {
             if (n != other.Count()) {
                 return false
             }
-            for (unsigned long i = 0; i < n; i++) {
+            for i in 0..n {
                 string_view key = KeyAt(i)
                 if (!other.Has(key)) {
                     return false
@@ -544,7 +544,7 @@ public struct dynamic : json.Fields {
             unsafe {
                 ptr<List<dynamic>> l = whole as ptr<List<dynamic>>
                 unsigned long n = l[0].count
-                for (unsigned long i = 0; i < n; i++) {
+                for i in 0..n {
                     if (i > 0) {
                         out.PushByte(44)
                     }
@@ -558,7 +558,7 @@ public struct dynamic : json.Fields {
             unsafe {
                 ptr<MapStore> m = whole as ptr<MapStore>
                 unsigned long n = m[0].keys.Length()
-                for (unsigned long i = 0; i < n; i++) {
+                for i in 0..n {
                     if (i > 0) {
                         out.PushByte(44)
                     }
@@ -722,7 +722,7 @@ function CompareText(string_view a, string_view b) -> int {
     if (b.length < n) {
         n = b.length
     }
-    for (unsigned long i = 0; i < n; i++) {
+    for i in 0..n {
         if (a[i] != b[i]) {
             return Sign3(a[i] < b[i], true)
         }

@@ -1,0 +1,1 @@
+bad/slice_in_class.okay:3:12: error OS2161: a class object cannot hold a slice: it may outlive the items the slice looks into (a struct can; or keep a List)

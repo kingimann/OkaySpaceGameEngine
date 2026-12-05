@@ -1,8 +1,0 @@
-module b20
-
-struct S {
-    int[] items
-}
-
-function main() {
-}

@@ -196,7 +196,8 @@ Status: **Implemented**.
 - A function with a result must return on every path: if its end can be reached, it is OS2008. A path that ends in
   `panic(..)`, an endless loop with no `break`, or a `match` whose every arm returns, counts as not reaching the end.
 - A result can be any type: a number, a struct (copied out), a `string` or `List` (moved out), an enum, a `T?`.
-  Returning a slice is **Planned** (OS2011, "stage 5: borrows").
+  A slice can be returned when it looks into what the caller gave (round E6; a slice of the function's own array is
+  OS2157, [Arrays and Collections](Arrays-and-Collections#slices-t)).
 
 ```okayscript error=OS2008
 module noreturn
@@ -265,6 +266,10 @@ it is used with (monomorphization), so a generic call costs the same as a normal
   (`>` on `bool` in `Max<bool>`: OS2012).
 - **Constraints** `T: Shape` or `T: Shape + Named` say which interfaces a type argument must implement; then the body
   may call the interfaces' methods on `T`, and a type that does not implement them is OS2062.
+- A type parameter can be a function, `F: (T) => R`; a lambda given for it, or for a parameter of a function type, gets
+  a copy of the function made for it, in which it is called directly and inlined (round E6, [Language
+  Reference](Language-Reference#function-type-parameters-and-lambda-copies)). A lambda's parameter types may be left out
+  where the generic says them (`Fold(xs, 0 as long, (acc, x) => acc + x)`).
 - `const` type parameters (`<const N>`) are **Planned** (OS2011). A generic function cannot be used as a function
   value (wrap a call in a lambda).
 
@@ -411,6 +416,9 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
   `--` or a call.
 - `while (true)` and `for (;;)` without `break` never end, and the compiler knows it (code after them is not "missing
   a return").
+- `for i in a..b statement` (round E6): `i` takes the whole numbers from `a` up to, not including, `b`, which is worked
+  out once before the loop; `i` is read only in the body and has the ends' type (int for two literals). It compiles to
+  the `for (init; condition; step)` loop with the end in a variable, and never steps past `b`.
 
 ```okayscript run
 for (int i = 0; i < 3; i++) {
@@ -429,6 +437,9 @@ for (;;) {
     }
 }
 print(n)
+for i in 5..8 {
+    print(i * 2)
+}
 ```
 
 ```output
@@ -437,6 +448,9 @@ print(n)
 2
 1
 12
+10
+12
+14
 ```
 
 ## do-while
@@ -525,8 +539,9 @@ nowhile.okay:8:5: error OS1002: expected `while (condition)` after the body of `
 
 ## foreach
 
-Status: **Implemented** for arrays, slices and `string_view`. **Incomplete**: `foreach` over `List`, `Map` or other
-structs is refused (OS2012); use an index loop (`for (unsigned long i = 0; i < list.Length(); i++)`).
+Status: **Implemented** for arrays, slices, `string_view`, `List`, `Map` (`foreach (key, value in map)`), a range
+(`foreach (i in 0..n)`), a struct with `Next() -> T?` (round E5) and [queries](Arrays-and-Collections#queries) (round
+E6). `foreach (ref x in xs)` changes each item in place (a List, an array or a slice; round E6).
 
 - `foreach (x in e)` gives each item; `foreach (i, x in e)` also its index (an `unsigned long`; for a `string_view` the byte offset of
   each character). `var` may be written before either name.

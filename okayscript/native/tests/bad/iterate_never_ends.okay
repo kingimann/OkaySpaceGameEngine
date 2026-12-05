@@ -1,0 +1,2 @@
+// Round E6: Iterate never ends without First(n) or a result that stops.
+print(Iterate(1 as long, (x) => x * 2).Total())

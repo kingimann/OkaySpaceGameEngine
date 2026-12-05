@@ -65,7 +65,7 @@ print(total)
     int inner = 7               // a block of its own: its names end with it
     print(inner)
 }
-for (int i = 0; i < 2; i++) {
+for i in 0..2 {
     print(i)
 }
 print("three")

@@ -1,0 +1,1 @@
+bad/function_constraint_unmet.okay:2:22: error OS2062: `F` of Twice is a function (long) => long, found (long) => bool (used at bad/function_constraint_unmet.okay:8:7)

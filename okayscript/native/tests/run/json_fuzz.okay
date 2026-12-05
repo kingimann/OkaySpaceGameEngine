@@ -85,7 +85,7 @@ function Damage(ref Random rng, string_view seed, ref List<string> pieces) -> st
     string s = string()
     s.Append(seed)
     unsigned long times = 1 + rng.Below(4)
-    for (unsigned long t = 0; t < times; t++) {
+    for t in 0..times {
         unsigned long n = s.Length()
         unsigned long kind = rng.Below(8)
         string next = string()
@@ -117,7 +117,7 @@ function Damage(ref Random rng, string_view seed, ref List<string> pieces) -> st
         } else if (kind == 5 && n > 1) {   // two bytes swapped
             unsigned long i = rng.Below(n)
             unsigned long j = rng.Below(n)
-            for (unsigned long k = 0; k < n; k++) {
+            for k in 0..n {
                 unsigned long from = if (k == i) j else if (k == j) i else k
                 next.PushByte(s.AsStr()[from])
             }
@@ -231,7 +231,7 @@ function Run() {
         if (round % 10 == 0) {  // bytes at random
             string noise = string()
             unsigned long n = rng.Below(64)
-            for (unsigned long k = 0; k < n; k++) {
+            for k in 0..n {
                 noise.PushByte(rng.Below(256) as unsigned char)
             }
             TryJson(noise.AsStr(), ref j)

@@ -1,0 +1,2 @@
+// Round E6: `var (a, b)` names each item of the tuple.
+var (a, b) = (1, 2, 3)

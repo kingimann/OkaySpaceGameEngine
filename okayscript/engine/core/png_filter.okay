@@ -66,7 +66,7 @@ function Filtered(unsigned long f, unsigned long x, unsigned long a, unsigned lo
 // stride filtered bytes, h * (stride + 1) bytes in all.
 export "C" function okay_png_filter(ptr<unsigned char> pixels, unsigned long stride, unsigned long h, unsigned long bpp, ptr<unsigned char> raw) {
     unsafe {
-        for (unsigned long y = 0; y < h; y++) {
+        for y in 0..h {
             ptr<unsigned char> cur = pixels + y * stride
             ptr<unsigned char> up = cur - stride   // read only when y > 0
             unsigned long s0 = 0
@@ -74,7 +74,7 @@ export "C" function okay_png_filter(ptr<unsigned char> pixels, unsigned long str
             unsigned long s2 = 0
             unsigned long s3 = 0
             unsigned long s4 = 0
-            for (unsigned long i = 0; i < stride; i++) {
+            for i in 0..stride {
                 unsigned long x = cur[i] as unsigned long
                 unsigned long a = 0
                 unsigned long b = 0
@@ -113,7 +113,7 @@ export "C" function okay_png_filter(ptr<unsigned char> pixels, unsigned long str
             }
             ptr<unsigned char> dst = raw + y * (stride + 1)
             dst[0] = best as unsigned char
-            for (unsigned long i = 0; i < stride; i++) {
+            for i in 0..stride {
                 unsigned long a = 0
                 unsigned long b = 0
                 unsigned long c = 0
@@ -165,7 +165,7 @@ export "C" function okay_png_unfilter(int ft, ptr<unsigned char> cur, ptr<unsign
             if (n > stride) {
                 n = stride
             }
-            for (unsigned long i = 0; i < n; i++) {
+            for i in 0..n {
                 cur[i] = ((cur[i] as unsigned long + (prev[i] as unsigned long >> 1)) & 255) as unsigned char
             }
             for (unsigned long i = n; i < stride; i++) {

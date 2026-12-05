@@ -1,0 +1,6 @@
+// Round E6: other references may end or change a class object: no `ref` into one.
+class Node {
+    long v
+}
+Node n = Node { v = 1 }
+ref var x = n.v

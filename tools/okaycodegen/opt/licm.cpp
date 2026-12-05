@@ -2,7 +2,8 @@
 //
 // A loop is found from a back edge t -> h where h dominates t (dominators from cfg.cpp); its blocks are those that reach t
 // without passing h. An instruction in it moves to the block before h (the preheader) when
-//   - it only writes its register, and cannot fault (opt::pureOp: no Load, no Div or Mod, no Call; no float code),
+//   - it only writes its register, and cannot fault (opt::pureOp: no Load, no Div or Mod but by a constant other than 0
+//     and -1, no Call; no float code),
 //   - every register it reads is set nowhere in the loop, or only by an instruction that moves too,
 //   - its register is set by this instruction alone in the loop, and is not live at the top of h (so no path reads
 //     the register's old value, and no path can leave the loop without having run the instruction first, so running it

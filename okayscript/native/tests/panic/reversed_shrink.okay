@@ -1,0 +1,11 @@
+// Round E6: Reversed() reads a List by index; a body that takes items out runs past the end, which is a panic, not a
+// read of freed memory.
+List<long> xs = List<long>()
+xs.Push(1)
+xs.Push(2)
+xs.Push(3)
+foreach (x in xs.Reversed()) {
+    print(x)
+    xs.Pop()
+    xs.Pop()
+}

@@ -6,7 +6,7 @@ import okay.sync
 sync.Mutex<long> total
 
 function Add(long n, long step) {
-    for (long i = 0; i < n; i++) {
+    for i in 0..n {
         var g = total.Lock()
         g.At() += step
     }

@@ -1,8 +1,0 @@
-module b14
-
-function first(int[] s) -> int[] {
-    return s
-}
-
-function main() {
-}

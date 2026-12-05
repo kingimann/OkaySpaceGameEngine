@@ -21,8 +21,8 @@ function Digit(string_view s) -> long throws ParseError {
 
 function ApplyAll(List<string_view> items, (string_view) => long throws ParseError f) -> long throws ParseError {
     long total = 0
-    for (unsigned long i = 0; i < items.Length(); i++) {
-        total += try f(items.Get(i))
+    foreach (item in items) {
+        total += try f(item)
     }
     return total
 }

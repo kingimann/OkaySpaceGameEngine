@@ -17,7 +17,7 @@ function Part(unsigned long first, unsigned long end) -> List<unsigned long> {
         out.Push(0)
     }
     unsigned long sum = 0
-    for (unsigned long i = first; i < end; i++) {
+    for i in first..end {
         unsigned long v = Value(i)
         sum = sum + (v & 0xFFFF)
         out.At(1 + (v >> 56)) += 1
@@ -39,9 +39,9 @@ function main() {
     while (hs.Length() > 0) {
         List<unsigned long> r = hs.Pop().Join()
         sum = sum + r.Get(0)
-        for (unsigned long b = 0; b < 256; b++) {
-            weighted = weighted + b * r.Get(1 + b)
-            count = count + r.Get(1 + b)
+        foreach (b, c in r.Items()[1..]) {  // round E6: the buckets, read in place
+            weighted = weighted + b * c
+            count = count + c
         }
     }
     print(sum)

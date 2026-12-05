@@ -637,6 +637,14 @@ private:
             }
             --depth_;
             Expect(Tok::RParen);
+            if (!Is(Tok::Arrow) && !cFunc && ty->args.size() >= 2) {
+                // `(T, U)`: a tuple type (round E6, X18), okay.core's Tuple2<T, U> (up to four items)
+                if (ty->args.size() > 4)
+                    Fail("OS2162", ty->line, ty->col, "a tuple has at most 4 items: use a struct, whose fields have names");
+                ty->kind = TypeRef::Kind::Named;
+                ty->name = "$tuple";
+                return TypeTail(std::move(ty), dims);
+            }
             if (!Is(Tok::Arrow)) Expected("'=>' (a function type is written `(T, U) => R`)");
             Next();
             if (IsWord("void")) Next();
@@ -659,6 +667,10 @@ private:
             ty->name = word;
             if (Is(Tok::Lt) && Peek().line == ty->line) TypeArgs(ty->args);
         }
+        return TypeTail(std::move(ty), dims);
+    }
+    // What may follow a type's name: `?` (optional) and array or slice dimensions.
+    std::unique_ptr<TypeRef> TypeTail(std::unique_ptr<TypeRef> ty, bool dims) {
         if (Is(Tok::Question) && Peek().line == ty->line) {  // `T?`: okay.core's Optional<T> (design note 2.1)
             Next();
             auto opt = std::make_unique<TypeRef>();
@@ -1141,7 +1153,7 @@ private:
         if (f.name == "Init" || f.name == "Cleanup") OldSpecial(t_[pos_ - 1], f.name);
         if (f.name == "constructor" || f.name == "destructor")
             Fail("OS2101", f.line, f.col, "a " + f.name + " is written without `function`: `" + f.name + "(...) { ... }`");
-        if (Is(Tok::Lt)) Fail("OS2011", Peek().line, Peek().column, "a method cannot have type parameters of its own yet");
+        if (Is(Tok::Lt)) f.typeParams = TypeParams();  // round E6 (X10): a method's own type parameters
         FuncRest(f, bodyless);
         return f;
     }
@@ -1188,8 +1200,10 @@ private:
         if (Is(Tok::Colon)) {  // the interface it extends
             Next();
             d.base = std::shared_ptr<TypeRef>(Type(false).release());
-            if (Is(Tok::Comma))
-                Fail("OS2011", Peek().line, Peek().column, "an interface that extends more than one other is not in the language yet");
+            while (Is(Tok::Comma)) {  // `interface C : A, B` (round E6, X11)
+                Next();
+                d.moreBases.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+            }
         }
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
@@ -1198,6 +1212,10 @@ private:
             if (AtSpecial())
                 Fail("OS2046", Peek().line, Peek().column, "an interface has no " + Peek().text + ": the types that implement it do");
             FuncDecl f = Method(true, false, true);
+            if (!f.typeParams.empty())  // round E6: a call through an interface value cannot pick a copy
+                Fail("OS2160", f.line, f.col, "an interface method cannot have type parameters of its own: a call through "
+                                              "an interface value would not know which copy to run (make it a function, "
+                                              "or a method of the types themselves)");
             f.attrs = std::move(ma);
             // a `ref` result only in an interface that is a constraint (its methods take or give Self): the checker
             d.methods.push_back(std::move(f));
@@ -1349,7 +1367,7 @@ private:
     }
     bool StartsDeclaration() const {
         if (StartsCFuncType()) return true;  // `extern "C" (int) => int f = ...` (design note 41)
-        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens();  // `(int) => int f = ...`
+        if (Is(Tok::LParen) && !noLambda_) return ArrowAfterParens() || TupleTypeAhead();  // `(int) => int f = ...`
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
             return false;
@@ -1367,8 +1385,8 @@ private:
                 else if (k == Tok::Gt) {
                     if (--depth == 0) break;
                 } else if (!(k == Tok::Ident || k == Tok::Comma || k == Tok::LBracket || k == Tok::RBracket ||
-                             k == Tok::Number)) {
-                    return false;
+                             k == Tok::Number || k == Tok::LParen || k == Tok::RParen || k == Tok::Question)) {
+                    return false;  // (round E6: a tuple type `(int, int)` as a type argument)
                 }
             }
             ++o;
@@ -1392,6 +1410,29 @@ private:
     // `var x = e`, `T x = e`, `T x`; with `terminated` the statement's end is consumed.
     StmtP DeclStatement(const Token& at, bool terminated) {
         StmtP s = NewStmt(StmtKind::VarDecl, at);
+        if (IsWord("ref") && (Peek(1).type == Tok::Var || Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen)) {
+            Next();  // `ref var x = place`, `ref T x = place` (round E6, X21): x names the place itself
+            s->byRef = true;
+        }
+        if (Is(Tok::Var) && Peek(1).type == Tok::LParen) {  // `var (a, b) = tuple` (round E6, X18)
+            Next();
+            Next();
+            s->nameLine = Peek().line;
+            s->nameCol = Peek().column;
+            for (;;) {
+                s->names.push_back(ExpectPlainIdent("a name for an item (or `_`)"));
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            Expect(Tok::RParen);
+            if (s->names.size() < 2) Fail("OS1002", s->nameLine, s->nameCol, "`var (a, b) = ..` takes a tuple apart: name two items or more");
+            s->name = s->names[0];
+            if (!Is(Tok::Assign)) Expected("'=' (`var (a, b) = ..` takes the items of a tuple)");
+            Next();
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Var)) Next();
         else s->declType = Type();
         s->nameLine = Peek().line;
@@ -1580,6 +1621,9 @@ private:
             return s;
         }
         if (Is(Tok::Var) || StartsDeclaration()) return DeclStatement(at, true);
+        if (IsWord("ref") && (Peek(1).type == Tok::Var || (Peek(1).type == Tok::Ident && Peek(2).type != Tok::Dot &&
+                                                            Peek(2).type != Tok::LParen && Peek(2).type != Tok::Assign)))
+            return DeclStatement(at, true);  // `ref var x = ..`, `ref T x = ..` (round E6)
         return SimpleStatement(at, true);
     }
 
@@ -1605,6 +1649,22 @@ private:
     // for (init; condition; step) body: each of the three may be left out; `init` may declare a variable (it lives
     // inside the loop only).
     StmtP ForStatement(const Token& at) {
+        if (Peek(1).type == Tok::Ident && Peek(2).type == Tok::In) {
+            // `for i in a..b body` (round E6, syntax plan point 6): the whole numbers from a up to, not including, b
+            StmtP s = NewStmt(StmtKind::ForEach, at);
+            Next();
+            s->nameLine = Peek().line;
+            s->nameCol = Peek().column;
+            s->name = ExpectPlainIdent("a name for the number");
+            Next();  // in
+            ++depth_;
+            ExprP lo = Expression();
+            if (!IsRange()) Expected("`..` (`for i in a..b`; a collection is walked with `foreach (x in xs)`)");
+            s->expr = RangeRest(std::move(lo));
+            --depth_;
+            s->loop = Statement();
+            return s;
+        }
         StmtP s = NewStmt(StmtKind::For, at);
         Next();
         Expect(Tok::LParen);
@@ -1630,6 +1690,10 @@ private:
         Next();
         Expect(Tok::LParen);
         ++depth_;
+        if (IsWord("ref") && Peek(1).type == Tok::Ident && Peek(2).type == Tok::In) {  // `foreach (ref x in xs)` (round E6)
+            Next();
+            s->byRef = true;
+        }
         if (Is(Tok::Var)) Next();
         s->nameLine = Peek().line;
         s->nameCol = Peek().column;
@@ -1639,6 +1703,10 @@ private:
             s->idxName = s->name;
             s->idxLine = s->nameLine;
             s->idxCol = s->nameCol;
+            if (IsWord("ref") && Peek(1).type == Tok::Ident && Peek(2).type == Tok::In) {  // `foreach (k, ref v in map)`
+                Next();
+                s->byRef = true;
+            }
             if (Is(Tok::Var)) Next();
             s->nameLine = Peek().line;
             s->nameCol = Peek().column;
@@ -1646,6 +1714,7 @@ private:
         }
         Expect(Tok::In);
         s->expr = Expression();
+        if (IsRange()) s->expr = RangeRest(std::move(s->expr));  // `foreach (i in 0..n)` (round E6)
         --depth_;
         Expect(Tok::RParen);
         s->loop = Statement();
@@ -2057,6 +2126,44 @@ private:
         return Postfix(Primary());
     }
 
+    // `lo .. hi` after lo was read (round E6): a range.
+    ExprP RangeRest(ExprP lo) {
+        const Token& dot = Next();
+        Next();
+        ExprP r = NewExpr(ExprKind::Range, dot.line, dot.column);
+        r->kids.push_back(std::move(lo));
+        if (Is(Tok::Assign))
+            Fail("OS2011", Peek().line, Peek().column, "`..=` is for `match` patterns; a range to walk is written `a..b` "
+                                                       "(b not included): write `a..b + 1`");
+        r->kids.push_back(Expression());
+        return r;
+    }
+    // `(T, U) name =` or `(T, U)[] name`: a declaration of a tuple type (round E6); the `)` that closes is followed by a
+    // name and then `=`, the statement's end, or `[`.
+    bool TupleTypeAhead() const {
+        int depth = 0, o = 0;
+        bool comma = false;
+        for (;; ++o) {
+            Tok k = Peek(o).type;
+            if (k == Tok::End) return false;
+            if (k == Tok::LParen) ++depth;
+            else if (k == Tok::RParen) {
+                if (--depth == 0) break;
+            } else if (k == Tok::Comma) {
+                comma = comma || depth == 1;
+            } else if (!(k == Tok::Ident || k == Tok::Lt || k == Tok::Gt || k == Tok::LBracket || k == Tok::RBracket ||
+                         k == Tok::Number || k == Tok::Question)) {
+                return false;  // only type words between the parentheses
+            }
+        }
+        if (!comma) return false;
+        ++o;
+        if (Peek(o).type == Tok::Question) ++o;
+        if (Peek(o).type == Tok::LBracket) return true;
+        return Peek(o).type == Tok::Ident && Peek(o).line == Peek().line &&
+               (Peek(o + 1).type == Tok::Assign || Peek(o + 1).line != Peek(o).line || Peek(o + 1).type == Tok::RBrace ||
+                Peek(o + 1).type == Tok::Semicolon);
+    }
     // `..` is two '.' tokens side by side (the lexer has no token for it).
     bool IsRange() const {
         return Peek().type == Tok::Dot && Peek(1).type == Tok::Dot && Peek(1).line == Peek().line &&
@@ -2310,6 +2417,16 @@ private:
             Next();
             ++depth_;
             ExprP e = Expression();
+            if (IsRange()) e = RangeRest(std::move(e));  // `(0..n)`: a range, as a query's source (round E6)
+            if (Is(Tok::Comma)) {  // `(a, b)`: a tuple (round E6, X18)
+                ExprP t = NewExpr(ExprKind::Tuple, at.line, at.column);
+                t->kids.push_back(std::move(e));
+                while (Is(Tok::Comma)) {
+                    Next();
+                    t->kids.push_back(Expression());
+                }
+                e = std::move(t);
+            }
             --depth_;
             Expect(Tok::RParen);
             e->parens = true;
@@ -2601,15 +2718,19 @@ std::vector<Token> SplitRanges(std::vector<Token> in) {
             if (c < '0' || c > '9') return false;
         return true;
     };
-    for (const Token& tk : in) {
+    auto numberDots = [&](const std::string& left, const Token& tk, int col) {  // `left` and the range's two dots
+        if (!left.empty()) out.push_back(number(left, tk, col));
+        out.push_back(dot(tk, col + static_cast<int>(left.size())));
+        out.push_back(dot(tk, col + static_cast<int>(left.size()) + 1));
+    };
+    for (std::size_t ti = 0; ti < in.size(); ++ti) {
+        const Token& tk = in[ti];
         std::size_t two = tk.type == Tok::Number ? tk.text.find("..") : std::string::npos;
         if (two != std::string::npos && !tk.suffix && !tk.isLong && digits(tk.text.substr(0, two)) &&
             digits(tk.text.substr(two + 2))) {
             std::string left = tk.text.substr(0, two), right = tk.text.substr(two + 2);
             int col = tk.column;
-            if (!left.empty()) out.push_back(number(left, tk, col));
-            out.push_back(dot(tk, col + static_cast<int>(left.size())));
-            out.push_back(dot(tk, col + static_cast<int>(left.size()) + 1));
+            numberDots(left, tk, col);
             if (!right.empty()) out.push_back(number(right, tk, col + static_cast<int>(left.size()) + 2));
             continue;
         }

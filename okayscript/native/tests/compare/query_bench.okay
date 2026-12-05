@@ -1,0 +1,46 @@
+module query_bench
+
+// Comparative test (round E6, design note 70): the same work as query_bench.cpp (loops written by hand in C++), same
+// checksums. Queries over a List of 10,000,000 numbers (a sawtooth, i * 7919 mod 1,000,000: with random numbers
+// every filter's branch is a coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, for a
+// loop written by hand as much as for a query; design note 70.5), 5 rounds: Keep + Total, CountOf, Convert + Keep
+// + Total, Any, a generic function given a lambda (X12: its copy for the lambda calls it directly), and Grouped over the
+// first 1,000,000. Each query compiles to the loop written by hand (tests/same_code/queries.okay shows the IR is the
+// same). Our own code.
+
+// A generic function given a lambda (X12): one copy per lambda, which calls it directly (and inlines it).
+function CountWhere<T>(List<T> items, (T) => bool keep) -> unsigned long {
+    unsigned long n = 0
+    foreach (x in items) {
+        if (keep(x)) {
+            n++
+        }
+    }
+    return n
+}
+
+function main() {
+    unsigned long n = 10000000
+    List<long> xs = List<long>()
+    xs.Reserve(n)
+    for (unsigned long i = 0; i < n; i++) {
+        xs.Push(((i *% 7919) % 1000000) as long)
+    }
+    long check = 0
+    for (long round = 0; round < 5; round++) {
+        long limit = 500000 + round
+        check +%= xs.Keep((x) => x > limit).Total()
+        check +%= xs.CountOf((x) => x % 3 == round % 3) as long
+        check +%= xs.Convert((x) => x * 3 + round).Keep((x) => x % 7 == 0).Total()
+        if (xs.Any((x) => x == 999999 - round)) {
+            check +%= 1
+        }
+        check +%= CountWhere(xs, (x) => x < limit / 2) as long
+    }
+    print(check)
+    List<long> part = xs.First(1000000).ToList()
+    Map<long, List<long>> groups = part.Grouped((x) => x % 16)
+    print(groups.Length())
+    print(groups[3].Length())
+    print(groups[5].Total())
+}

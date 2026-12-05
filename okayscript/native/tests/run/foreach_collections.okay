@@ -1,0 +1,53 @@
+// Round E6 (syntax plan point 5, X21): foreach over a List and a Map, read in place; `foreach (ref x in ..)`
+// changes the items. Design note 70.
+List<long> xs = List<long>()
+for i in 0..5 {
+    xs.Push(i as long * 10)
+}
+long total = 0
+foreach (x in xs) {
+    total += x
+}
+print(total)
+foreach (i, x in xs) {
+    if (i == 3) {
+        print(x)
+    }
+}
+foreach (ref x in xs) {
+    x += 1
+}
+print(xs[4])
+List<string> names = List<string>()
+names.Push(string("ann"))
+names.Push(string("bob"))
+foreach (n in names) {
+    print(n)
+}
+foreach (ref n in names) {
+    n.Append("!")
+}
+print(names[1])
+Map<string_view, int> ages = Map<string_view, int>()
+ages.Set("ann", 31)
+ages.Set("bob", 40)
+ages.Set("cy", 22)
+int sum = 0
+int count = 0
+foreach (name, age in ages) {
+    sum += age
+    count++
+}
+print(sum)
+print(count)
+foreach (name, ref age in ages) {
+    age += 1
+}
+print(ages["cy"])
+Map<int, List<long>> groups = Map<int, List<long>>()
+groups.Set(1, List<long>())
+groups.At(1).Push(7)
+foreach (k, g in groups) {
+    print(g.Length())
+}
+print(LiveBlocks() > 0)

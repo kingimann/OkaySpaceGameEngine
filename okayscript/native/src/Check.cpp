@@ -239,6 +239,9 @@ std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
     c->walkType = s->walkType;
     c->walkCase = s->walkCase;
     c->walkGuards = s->walkGuards;
+    c->names = s->names;  // round E6
+    c->rangeVar = s->rangeVar;
+    c->byRef = s->byRef;
     return c;
 }
 FuncDecl CloneFunc(const FuncDecl& f) {
@@ -267,7 +270,10 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.isMethod = f.isMethod;
     c.thisMode = f.thisMode;
     c.attrs = f.attrs;
-    return c;  // type parameters are not copied: an instance has none
+    // type parameters are not copied (an instance has none), except a method's own (round E6): a generic struct's
+    // instance copies its methods, and a method with type parameters stays a template there (InstFunc drops them)
+    if (f.isMethod) c.typeParams = f.typeParams;
+    return c;
 }
 std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
     std::vector<FieldDecl> out;
@@ -413,7 +419,7 @@ public:
         // arguments are the type parameters themselves, which have only what their interfaces give (never compiled)
         for (std::size_t i = 0, n = P.funcs.size(); i < n; ++i) {
             const FuncInfo& f = P.funcs[i];
-            if (!f.isGeneric) continue;
+            if (!f.isGeneric || f.methodOf >= 0) continue;  // round E6: a generic method is checked in each copy
             bool constrained = false;
             for (const TypeParam& tp : f.decl->typeParams) constrained = constrained || !tp.constraints.empty();
             if (!constrained) continue;
@@ -657,6 +663,90 @@ private:
         types[key] = r;
         return r;
     }
+    // ---- round E6 (X12): lambda specialization
+    // The type of the lambda (or named function) `fnId` where the function type `plain` is wanted: one per function.
+    std::map<int, const Type*> lambdaTypes_;
+    int lambdaInsts_ = 0;
+    const Type* LambdaTypeOf(int fnId, const Type* plain, bool env) {
+        auto it = lambdaTypes_.find(fnId);
+        if (it != lambdaTypes_.end()) return it->second;
+        auto t = std::make_unique<Type>(*plain);
+        t->lambdaFn = fnId;
+        t->fnEnv = env;
+        t->plainFn = plain;
+        t->cleanup = -1;
+        const Type* r = t.get();
+        P.typeStore.push_back(std::move(t));
+        lambdaTypes_[fnId] = r;
+        return r;
+    }
+    // The lambda type of the argument `a` given where the plain function type `pt` is wanted: a lambda written there (not
+    // `own`), a function named there, or a value that already has a lambda type of pt; else null.
+    const Type* LambdaTypeFor(const Expr& a, const Type* pt) {
+        if (!a.ty || pt->kind != Type::Kind::Func || pt->plainFn) return nullptr;
+        if (a.ty->plainFn == pt) return a.ty;
+        if (a.ty != pt) return nullptr;
+        if (a.kind == ExprKind::Lambda && !a.owning && a.callee >= 0) return LambdaTypeOf(a.callee, pt, true);
+        if (a.kind == ExprKind::Name && a.builtin == kFuncName && a.callee >= 0) return LambdaTypeOf(a.callee, pt, false);
+        return nullptr;
+    }
+    // Whether a copy of g can be made for the lambdas it is given: a body of this program's own, kept unchecked.
+    static bool Specializable(const FuncInfo& g) {
+        return g.pristine && !g.isGeneric && !g.isExtern && !g.cAbi && !g.isLambda && g.classDropOf < 0 && g.closureOf < 0 &&
+               g.boxDropOf < 0 && !g.decl->cExport;
+    }
+    // A call of g (`first`: 1 for a method, whose arguments start after `this`) whose arguments of a function type are
+    // lambdas (or named functions, or values of a lambda type) calls a copy of g made for them, in which each call of
+    // such a parameter is a direct call that OkayCodegen can inline: `Count(xs, (x) => x > 3)` costs what the loop
+    // written by hand costs. One copy per function and list of lambdas; g itself stays for function values.
+    std::map<std::pair<int, std::vector<std::pair<int, const Type*>>>, int> specials_;
+    int Specialize(Expr& e, int idx, std::size_t first) {
+        const FuncInfo& g0 = P.funcs[static_cast<std::size_t>(idx)];
+        if (!Specializable(g0) || e.spawn) return idx;
+        std::vector<std::pair<int, const Type*>> over;
+        for (std::size_t i = 0; i + 1 < e.kids.size() && first + i < g0.params.size(); ++i) {
+            const std::size_t p = first + i;
+            if (g0.modes[p] != ParamMode::Read) continue;
+            Expr& a = *e.kids[i + 1];
+            if (a.defaultArg) continue;
+            if (const Type* lt = LambdaTypeFor(a, g0.params[p])) {
+                over.push_back({static_cast<int>(p), lt});
+                a.ty = lt;
+            }
+        }
+        if (over.empty()) return idx;
+        auto key = std::make_pair(idx, over);
+        auto it = specials_.find(key);
+        if (it != specials_.end()) return it->second;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(idx)];
+        auto decl = std::make_shared<FuncDecl>(CloneFunc(*g.pristine));
+        decl->typeParams.clear();
+        FuncInfo fi;
+        fi.name = g.name;
+        fi.display = g.display;
+        fi.module = g.module;
+        fi.file = g.file;
+        fi.decl = decl.get();
+        fi.ownDecl = decl;
+        fi.isUnsafe = g.isUnsafe;
+        fi.tbind = g.tbind;
+        fi.methodOf = g.methodOf;
+        fi.defaultOf = g.defaultOf;
+        fi.usedAt = g.usedAt.empty() ? Where(e) : g.usedAt;
+        fi.originText = g.originText;
+        fi.originFile = g.originFile;
+        fi.originLine = g.originLine;
+        fi.originCol = g.originCol;
+        fi.paramOverride = over;
+        fi.specialOf = idx;
+        fi.symbol = UniqueSymbol(g.symbol + "$" + std::to_string(specials_.size() + 1));
+        int id = static_cast<int>(P.funcs.size());
+        P.funcs.push_back(std::move(fi));
+        specials_[key] = id;
+        FuncInfo& f = P.funcs[static_cast<std::size_t>(id)];
+        InFile(f.file, [&] { InInstance(f, [&] { Signature(f); }); });
+        return id;
+    }
     // What a C function pointer's parameters and result may be (design note 41): values that travel in one register of
     // either class on every target. Structs are not yet (an AAPCS64 HFA or x8 result needs a stub per call site).
     static bool CPointerValue(const Type* t) {
@@ -798,6 +888,10 @@ private:
             return PtrTo(Resolve(*r.elem, ms));
         }
         std::string n = r.name;
+        if (n.size() > 5 && n.compare(0, 5, "$type") == 0) {  // a type the checker named in code it made (round E6)
+            auto t = typeRefs_.find(n);
+            if (t != typeRefs_.end()) return t->second;
+        }
         if (bind && r.args.empty()) {  // a type parameter of the generic instance being worked on
             auto b = bind->find(n);
             if (b != bind->end()) return b->second;
@@ -841,6 +935,20 @@ private:
                 for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
                 return InstIface(ii, args);
             }
+        }
+        if (n == "$tuple") {  // `(T, U)` (round E6, X18): okay.core's Tuple2<T, U> .. Tuple4
+            std::vector<const Type*> args;
+            for (const auto& ta : r.args) {
+                const Type* a = Resolve(*ta, ms);
+                if (a == voidT) Fail("OS2002", ta->line, ta->col, "a tuple's item cannot be void");
+                args.push_back(a);
+            }
+            const ModScope& core = ScopeOf("okay.core");
+            auto t = core.structs.find("Tuple" + std::to_string(args.size()));
+            if (t == core.structs.end()) Fail("OS2001", r.line, r.col, "okay.core has no tuple of " + std::to_string(args.size()));
+            instLine_ = r.line;
+            instCol_ = r.col;
+            return InstStruct(t->second, args);
         }
         // the module's own names first (an `enum List` of the module hides the library's List), then the prelude's
         int sid = -1, eid = -1;
@@ -983,6 +1091,33 @@ private:
                 ii.owner.push_back(bi.owner[k]);
             }
         }
+        for (const auto& mr : ii.decl->moreBases) {  // round E6 (X11): the methods of B and later bases, after A's
+            const Type* bt = Resolve(*mr, ms);
+            if (bt->kind != Type::Kind::Iface) Fail("OS2062", mr->line, mr->col, "`" + bt->name + "` is not an interface");
+            IfaceInfo& bi = P.ifaces[static_cast<std::size_t>(bt->ifaceId)];
+            InFile(ScopeOf(bi.module).file, [&] { IfaceMethods(bi); });
+            if (bt->ifaceId == ii.base || std::find(ii.moreBases.begin(), ii.moreBases.end(), bt->ifaceId) != ii.moreBases.end())
+                Fail("OS2004", mr->line, mr->col, ii.name + " already extends " + bi.name);
+            ii.moreBases.push_back(bt->ifaceId);
+            for (std::size_t k = 0; k < bi.methods.size(); ++k) {
+                FuncInfo g = bi.methods[k];
+                if (!names.insert(g.name).second) {
+                    // the same method reached twice (a base both share) is one method; two different ones are refused
+                    bool same = false;
+                    for (const FuncInfo& h : ii.methods)
+                        if (h.name == g.name && h.params.size() == g.params.size() && h.result == g.result &&
+                            std::equal(h.params.begin() + 1, h.params.end(), g.params.begin() + 1))
+                            same = true;
+                    if (!same)
+                        Fail("OS2004", mr->line, mr->col, ii.name + " gets two methods `" + g.name + "` of different shapes "
+                                                              "from its bases");
+                    continue;
+                }
+                g.params[0] = ii.type;
+                ii.methods.push_back(std::move(g));
+                ii.owner.push_back(bi.owner[k]);
+            }
+        }
         const int self = ii.type->ifaceId;
         for (const FuncDecl& md : ii.decl->methods) {
             if (!names.insert(md.name).second)
@@ -1026,11 +1161,29 @@ private:
                      "that is never the type of a value)");
         ii.state = 2;
     }
-    // Whether interface a is b or extends it (directly or through others).
+    // Whether interface a is b or extends it through first bases (a value of a is then a value of b: the vtable of a
+    // starts with b's methods).
     bool IfaceIs(int a, int b) const {
         for (int i = a; i >= 0; i = P.ifaces[static_cast<std::size_t>(i)].base)
             if (i == b) return true;
         return false;
+    }
+    // Whether interface a is b or extends it through any of its bases (round E6, X11: `interface C : A, B`).
+    bool IfaceExtends(int a, int b) const {
+        if (a == b) return true;
+        const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(a)];
+        if (ii.base >= 0 && IfaceExtends(ii.base, b)) return true;
+        for (int m : ii.moreBases)
+            if (IfaceExtends(m, b)) return true;
+        return false;
+    }
+    // Every interface a extends, a itself first.
+    void IfaceAll(int a, std::vector<int>& out) const {
+        if (std::find(out.begin(), out.end(), a) != out.end()) return;
+        out.push_back(a);
+        const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(a)];
+        if (ii.base >= 0) IfaceAll(ii.base, out);
+        for (int m : ii.moreBases) IfaceAll(m, out);
     }
     // The constraints the built-in types meet (round E2, design note 66), declared in the library as interfaces and
     // known here by name: core.Ordered (< <= > >= and Compare: every number, char, string_view, and a struct with
@@ -1059,11 +1212,14 @@ private:
     // Number, a Number is Ordered: the interfaces extend each other in the library).
     bool ParamMeets(const Type* t, int k) const {
         if (!t || t->kind != Type::Kind::Param) return false;
-        for (int b : t->bounds)
-            for (int i = b; i >= 0; i = P.ifaces[static_cast<std::size_t>(i)].base)
+        for (int b : t->bounds) {
+            std::vector<int> all;
+            IfaceAll(b, all);
+            for (int i : all)
                 if (BuiltinIface(i) == k || (k == kNumber && (BuiltinIface(i) == kInteger || BuiltinIface(i) == kFloating)) ||
                     (k == kOrdered && BuiltinIface(i) >= kNumber))
                     return true;
+        }
         return false;
     }
     // What `op` on the type parameter t needs (OS2124 when its constraints do not give it).
@@ -1107,14 +1263,20 @@ private:
     // the interfaces.
     void DeclareExtends(const ModScope& ms, const ModuleFile& file) {
         for (const ExtendDecl& ed : file.extends) {
-            if (!ed.target->args.empty() || ed.target->kind != TypeRef::Kind::Named)
-                Fail("OS2011", ed.line, ed.col, "extending a generic type is not in the language yet");
+            if (ed.target->kind == TypeRef::Kind::Named && !ed.target->args.empty()) {  // `extend List<T>` (round E6, X11)
+                GenericExtend(ms, ed);
+                continue;
+            }
+            if (ed.target->kind != TypeRef::Kind::Named)
+                Fail("OS2062", ed.line, ed.col, "only a struct or a class can be extended");
             const Type* t = Resolve(*ed.target, ms);
             if (t->kind != Type::Kind::Struct)
                 Fail("OS2062", ed.line, ed.col, "only a struct or a class can be extended, not `" + t->name + "`");
             StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             if (si.isGeneric || si.templ >= 0)
-                Fail("OS2011", ed.line, ed.col, "extending a generic type is not in the language yet");
+                Fail("OS2160", ed.line, ed.col, "a generic type is extended for every type argument: `extend " +
+                                                    (si.templ >= 0 ? P.structs[static_cast<std::size_t>(si.templ)].name : si.name) +
+                                                    "<T> { .. }`");
             const int sid = t->structId;
             for (const FuncDecl& md : ed.methods) {
                 if (md.name == "Init" || md.name == "Cleanup")
@@ -1124,6 +1286,70 @@ private:
             }
             for (const auto& r : ed.implements) P.structs[static_cast<std::size_t>(sid)].extendImplements.push_back({r, ms.name});
         }
+    }
+    // `extend List<T> { methods }` (round E6, X11): every instance of the generic type, those made already and those
+    // made later, gets the methods, read with T as its type argument and checked in the module that wrote the extend
+    // (only when a call uses them, as an instance's own methods are).
+    struct GenericExt {
+        int templ = -1;
+        const ExtendDecl* decl = nullptr;
+        std::string module;
+        std::vector<std::string> names;
+    };
+    std::vector<GenericExt> genericExts_;
+    void GenericExtend(const ModScope& ms, const ExtendDecl& ed) {
+        const TypeRef& r = *ed.target;
+        const int sid = FindNamed(r.name, ms, kFindStruct, r.line, r.col);
+        if (sid < 0) Fail("OS2062", ed.line, ed.col, "only a struct or a class can be extended, not `" + r.name + "`");
+        const StructInfo& tp = P.structs[static_cast<std::size_t>(sid)];
+        if (!tp.isGeneric) Fail("OS2056", r.line, r.col, "`" + tp.name + "` takes no type arguments");
+        if (r.args.size() != tp.decl->typeParams.size())
+            Fail("OS2056", r.line, r.col, "`" + tp.name + "` takes " + Plural(tp.decl->typeParams.size(), "type argument") +
+                                              ", got " + std::to_string(r.args.size()));
+        GenericExt ge;
+        ge.templ = sid;
+        ge.decl = &ed;
+        ge.module = ms.name;
+        for (const auto& a : r.args) {
+            if (a->kind != TypeRef::Kind::Named || !a->args.empty() ||
+                std::find(ge.names.begin(), ge.names.end(), a->name) != ge.names.end())
+                Fail("OS2160", a->line, a->col, "`extend " + tp.name + "<..>` names a type parameter for each of " + tp.name +
+                                                    "'s (`extend " + tp.name + "<" + ParamList(tp.decl->typeParams) +
+                                                    ">`): one copy of the methods serves every instance");
+            if (IsTypeWord(a->name, ms))
+                Fail("OS2160", a->line, a->col, "`extend " + tp.name + "<" + a->name + ">`: an extend names type parameters "
+                                                    "(`extend " + tp.name + "<" + ParamList(tp.decl->typeParams) + ">`), and its "
+                                                    "methods serve every instance; `" + a->name + "` is a type");
+            ge.names.push_back(a->name);
+        }
+        for (const FuncDecl& md : ed.methods)
+            if (md.name == "Init" || md.name == "Cleanup")
+                Fail("OS2046", md.line, md.col, "the " + MemberWord(md.name) + " belongs in the declaration of " + tp.name +
+                                                    ", not in `extend`");
+        genericExts_.push_back(ge);
+        for (std::size_t i = 0; i < P.structs.size(); ++i)
+            if (P.structs[i].templ == sid) ApplyGenericExt(static_cast<int>(i), genericExts_.back());
+    }
+    // Whether `n` names a type where it is written (a built-in type, or a struct, enum or interface in sight).
+    bool IsTypeWord(const std::string& n, const ModScope& ms) {
+        static const char* const words[] = {"int", "long", "short", "char", "bool", "float", "double", "string_view",
+                                            "signed char", "unsigned char", "unsigned short", "unsigned int", "unsigned long"};
+        for (const char* w : words)
+            if (n == w) return true;
+        if (VecType(n)) return true;
+        return ms.structs.count(n) || ms.enums.count(n) || ms.ifaces.count(n) ||
+               FindNamed(n, ms, kFindStruct, 0, 0) >= 0 || FindNamed(n, ms, kFindEnum, 0, 0) >= 0;
+    }
+    void ApplyGenericExt(int id, const GenericExt& ge) {
+        StructInfo& si = P.structs[static_cast<std::size_t>(id)];
+        std::map<std::string, const Type*> b;
+        for (std::size_t k = 0; k < ge.names.size() && k < si.targs.size(); ++k) b[ge.names[k]] = si.targs[k];
+        const ModScope& ms = ScopeOf(ge.module);
+        for (const FuncDecl& md : ge.decl->methods) {
+            P.structs[static_cast<std::size_t>(id)].defaultDecls.push_back(std::make_shared<FuncDecl>(CloneFunc(md)));
+            InFile(ms.file, [&] { DeclareMethod(id, *P.structs[static_cast<std::size_t>(id)].defaultDecls.back(), ms, &b); });
+        }
+        for (const auto& r : ge.decl->implements) P.structs[static_cast<std::size_t>(id)].extendImplements.push_back({r, ms.name});
     }
     // A generic struct's instances each implement the interfaces (the template itself is never laid out); the
     // interface names are read with the instance's type arguments.
@@ -1198,9 +1424,12 @@ private:
             si.implements.push_back(it->ifaceId);
         });
         // implementing Solid (which extends Shape) is implementing Shape too: Shape's methods are among Solid's
-        for (std::size_t i = 0, n = si.implements.size(); i < n; ++i)
-            for (int b = P.ifaces[static_cast<std::size_t>(si.implements[i])].base; b >= 0; b = P.ifaces[static_cast<std::size_t>(b)].base)
+        for (std::size_t i = 0, n = si.implements.size(); i < n; ++i) {
+            std::vector<int> all;  // round E6: every base, also the second and later ones
+            IfaceAll(si.implements[i], all);
+            for (int b : all)
                 if (std::find(si.implements.begin(), si.implements.end(), b) == si.implements.end()) si.implements.push_back(b);
+        }
     }
     static std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
     static std::string Shape(const FuncInfo& want, const std::string& self) {
@@ -1222,7 +1451,7 @@ private:
         }
         if (t->kind == Type::Kind::Param)
             for (int i : t->bounds)
-                if (IfaceIs(i, iface)) return true;
+                if (IfaceExtends(i, iface)) return true;
         return false;
     }
     // A type parameter as a generic body is checked against its constraints.
@@ -1248,13 +1477,29 @@ private:
             const std::map<std::string, const Type*>* v;
             ~Restore() { r = v; }
         } restore{bind, savedBind};
+        std::vector<const Type*> out(made.begin(), made.end());
         for (std::size_t i = 0; i < tps.size(); ++i) {
-            for (const auto& c : tps[i].constraints) made[i]->bounds.push_back(Constraint(*c, ms)->ifaceId);
+            for (const auto& c : tps[i].constraints) {
+                if (c->kind == TypeRef::Kind::Func) {  // round E6: `F: (T) => bool` is checked as that function type
+                    out[i] = Resolve(*c, ms);
+                    continue;
+                }
+                made[i]->bounds.push_back(Constraint(*c, ms)->ifaceId);
+            }
             // round E2: a value of a built-in constraint (Ordered, math.Number ...) is read as copied with nothing to
             // clean up; an instance whose type does own something (string) is checked as itself (InstFunc)
             if (ParamMeets(made[i], kOrdered)) made[i]->cleanup = 0;
         }
-        return std::vector<const Type*>(made.begin(), made.end());
+        return out;
+    }
+    // Round E6 (X12): the function type a type parameter is constrained to (`F: (T) => bool`), when `pr` names one.
+    static const TypeRef* FuncConstraint(const TypeRef& pr, const std::vector<TypeParam>& tps) {
+        if (pr.kind != TypeRef::Kind::Named || !pr.args.empty()) return nullptr;
+        for (const TypeParam& tp : tps)
+            if (tp.name == pr.name)
+                for (const auto& c : tp.constraints)
+                    if (c->kind == TypeRef::Kind::Func) return c.get();
+        return nullptr;
     }
     const Type* Constraint(const TypeRef& r, const ModScope& ms) {
         const Type* it = Resolve(r, ms);
@@ -1264,8 +1509,10 @@ private:
     }
     // The type arguments of a generic meet its constraints: each implements the interfaces its parameter lists.
     void NeedConstraints(const std::vector<TypeParam>& tps, const std::vector<const Type*>& args, const std::string& module,
-                         const std::string& what, const std::string& at) {
-        const std::map<std::string, const Type*> b = Bindings(tps, args);  // a constraint may name the other parameters
+                         const std::string& what, const std::string& at,
+                         const std::map<std::string, const Type*>* outer = nullptr) {
+        std::map<std::string, const Type*> b = Bindings(tps, args);  // a constraint may name the other parameters
+        if (outer) b.insert(outer->begin(), outer->end());  // round E6: and a method's struct's (`F: (T) => bool`)
         const auto* savedBind = bind;
         struct Restore {
             const std::map<std::string, const Type*>*& r;
@@ -1276,6 +1523,16 @@ private:
             for (const auto& c : tps[i].constraints) {
                 const Type* it = nullptr;
                 bind = &b;
+                if (c->kind == TypeRef::Kind::Func) {  // round E6: a function of this shape (a lambda's own type fits)
+                    InFile(ScopeOf(module).file, [&] { it = Resolve(*c, ScopeOf(module)); });
+                    bind = savedBind;
+                    if (args[i] != it && args[i]->plainFn != it) {
+                        std::string msg = "`" + tps[i].name + "` of " + what + " is a function " + it->name + ", found " +
+                                          args[i]->name + (at.empty() ? "" : " (used at " + at + ")");
+                        InFile(ScopeOf(module).file, [&] { Fail("OS2062", c->line, c->col, msg); });
+                    }
+                    continue;
+                }
                 InFile(ScopeOf(module).file, [&] { it = Constraint(*c, ScopeOf(module)); });
                 bind = savedBind;
                 if (!HasIface(args[i], it->ifaceId)) {
@@ -1332,6 +1589,7 @@ private:
         decl->col = tp.decl->col;
         decl->isPublic = tp.decl->isPublic;
         decl->base = tp.decl->base;
+        decl->moreBases = tp.decl->moreBases;
         for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
         IfaceInfo ii;
         ii.name = tp.name + "<" + ArgNames(args) + ">";
@@ -1377,6 +1635,7 @@ private:
         decl->attrs = tp.decl->attrs;
         StructInfo si;
         si.name = tp.name + "<" + ArgNames(args) + ">";
+        if (tp.module == "okay.core" && tp.name.compare(0, 5, "Tuple") == 0) si.name = "(" + ArgNames(args) + ")";  // round E6
         si.module = tp.module;
         si.decl = decl.get();
         si.ownDecl = decl;
@@ -1403,6 +1662,8 @@ private:
         const ModScope& ms = ScopeOf(P.structs[static_cast<std::size_t>(id)].module);
         Layout(id);
         for (const FuncDecl& md : P.structs[static_cast<std::size_t>(id)].ownDecl->methods) DeclareMethod(id, md, ms);
+        for (const GenericExt& ge : genericExts_)  // round E6: `extend Template<T> { .. }`
+            if (ge.templ == templ) ApplyGenericExt(id, ge);
         // an instance made once signatures are known checks its interfaces now; earlier ones wait for Run's pass
         if (signaturesDone) InFile(ms.file, [&] { Implements(id); });
         return P.structs[static_cast<std::size_t>(id)].type;
@@ -1459,18 +1720,34 @@ private:
         auto it = funcInst.find(key);
         if (it != funcInst.end()) return it->second;
         const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
-        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at);
+        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at, &tp.tbind);
         auto decl = std::make_shared<FuncDecl>(CloneFunc(*tp.decl));
+        decl->typeParams.clear();
         FuncInfo fi;
         fi.name = tp.name;
-        fi.display = tp.name + "<" + ArgNames(args) + ">";
+        // round E6: a lambda's own type is not named (`Twice<long>`, not `Twice<long, (long) => long>`); the symbol of
+        // such an instance ends in `$n`, which a panic's trace leaves out, as for the copies Specialize makes
+        std::vector<const Type*> shown;
+        bool lambdaArg = false;
+        for (const Type* a : args) {
+            if (a->plainFn) lambdaArg = true;
+            else shown.push_back(a);
+        }
+        const std::string targsShown = shown.empty() ? "" : "<" + ArgNames(shown) + ">";
+        fi.display = tp.name + targsShown;
         fi.module = tp.module;
         fi.file = tp.file;
         fi.decl = decl.get();
         fi.ownDecl = decl;
         fi.isUnsafe = tp.isUnsafe;
         fi.tbind = Bindings(tp.decl->typeParams, args);
-        fi.symbol = UniqueSymbol(tp.module + "." + fi.display);
+        if (tp.methodOf >= 0) {  // round E6 (X10): a method's own type parameters, beside its struct's (and Self)
+            fi.methodOf = tp.methodOf;
+            fi.display = tp.display + targsShown;
+            fi.defaultOf = tp.defaultOf;
+            for (const auto& b : tp.tbind) fi.tbind.insert(b);
+        }
+        fi.symbol = UniqueSymbol(tp.module + "." + fi.display + (lambdaArg ? "$" + std::to_string(++lambdaInsts_) : ""));
         fi.usedAt = at;
         if (!metaItems_.empty()) {  // round E4: made for one field of a meta loop
             std::string module;
@@ -1748,11 +2025,13 @@ private:
             for (const auto& b : *ifaceBind) fi.tbind[b.first] = b.second;
         fi.tbind["Self"] = si.type;  // `Self` in a method (also an interface's default body): this type (round E2)
         fi.lazy = (si.templ >= 0 || ifaceBind) && md.name != "Cleanup";
+        fi.isGeneric = !md.typeParams.empty();  // round E6 (X10): a method with type parameters of its own is a template
         fi.symbol = UniqueSymbol(ms.name + "." + fi.display);
         int idx = static_cast<int>(P.funcs.size());
         si.methods[md.name] = idx;
+        const bool generic = fi.isGeneric;
         P.funcs.push_back(std::move(fi));
-        if (signaturesDone) InFile(ms.file, [&] { Signature(P.funcs[static_cast<std::size_t>(idx)]); });
+        if (signaturesDone && !generic) InFile(ms.file, [&] { Signature(P.funcs[static_cast<std::size_t>(idx)]); });
         return idx;
     }
     // Instances of generics are named after their type arguments, which can repeat across modules (two `Vec2`s): a
@@ -1891,6 +2170,11 @@ private:
     const Type* LambdaExpr(Expr& e, const Type* want) {
         FuncDecl& d = *e.lambda;
         const Type* wf = want && want->kind == Type::Kind::Func ? want : nullptr;
+        const std::vector<const Type*>* hint = wf ? nullptr : lambdaHint_;  // round E6: types from a generic's parameter
+        lambdaHint_ = nullptr;
+        if (hint && hint->size() != d.params.size())
+            FailAt("OS2002", e, "expected a function of " + Plural(hint->size(), "parameter") + ", found a lambda with " +
+                                    Plural(d.params.size(), "parameter"));
         if (wf && wf->fparams.size() != d.params.size())
             FailAt("OS2002", e, "expected " + wf->name + ", found a lambda with " + Plural(d.params.size(), "parameter"));
         FuncInfo* outer = Outermost();
@@ -1912,7 +2196,7 @@ private:
         }
         for (std::size_t i = 0; i < d.params.size(); ++i) {
             const Param& p = d.params[i];
-            const Type* t = p.type ? Resolve(*p.type, *mod) : wf ? wf->fparams[i] : nullptr;
+            const Type* t = p.type ? Resolve(*p.type, *mod) : wf ? wf->fparams[i] : hint ? (*hint)[i] : nullptr;
             if (!t) Fail("OS2002", p.line, p.col, "the type of `" + p.name + "` is not known here: write it (`int " + p.name + "`)");
             if (wf && t != wf->fparams[i])
                 Fail("OS2002", p.line, p.col, "expected " + wf->fparams[i]->name + " for `" + p.name + "`, found " + t->name);
@@ -2694,8 +2978,9 @@ private:
                 ft = WeakOf(ft);
             }
             if (si.module != "okay.sync") GuardStays(ft, "a field of " + si.name, fd.line, fd.col);
-            if (ContainsSlice(ft))
-                Fail("OS2011", fd.line, fd.col, "a slice as a struct field is not in the language yet (stage 5: borrows)");
+            if (ContainsSlice(ft) && si.isClass)  // round E6 (X22): a struct may hold a slice (the view rule follows it)
+                Fail("OS2161", fd.line, fd.col, "a class object cannot hold a slice: it may outlive the items the slice looks "
+                                                "into (a struct can; or keep a List)");
             if (si.isShareable) {
                 // every field of a shareable class is reached by several threads at once (design note 38)
                 std::string why;
@@ -2948,9 +3233,9 @@ private:
         if (f.refResult && f.cAbi)
             Fail("OS2040", f.decl->line, f.decl->col, "a `ref` result cannot cross the C boundary: return a pointer");
         if (f.cAbi && f.result != voidT) NeedCType(f.result, f.decl->result->line, f.decl->result->col);
-        if (ContainsSlice(f.result))
-            Fail("OS2011", f.decl->result->line, f.decl->result->col,
-                 "returning a slice is not in the language yet (stage 5: borrows)");
+        if (ContainsSlice(f.result) && f.cAbi)  // round E6 (X22): a slice result is a view, checked by the view rule
+            Fail("OS2041", f.decl->result->line, f.decl->result->col,
+                 "a slice cannot cross the C boundary as a result: return a pointer and a length");
         f.error = nullptr;
         if (f.decl->errorType) {  // `throws E` (design note 35)
             const TypeRef& er = *f.decl->errorType;
@@ -3001,6 +3286,18 @@ private:
         }
         f.refChangeable = false;
         for (ParamMode m : f.modes) f.refChangeable = f.refChangeable || m == ParamMode::Ref;
+        // round E6 (X12): a copy made for lambdas takes their own types; a function that takes a function value keeps its
+        // declaration unchecked, for such copies
+        for (const auto& o : f.paramOverride) {
+            f.params[static_cast<std::size_t>(o.first)] = o.second;
+            f.vars[static_cast<std::size_t>(o.first)].type = o.second;
+        }
+        if (!f.pristine && f.decl && f.decl->body && !f.checked && !f.isLambda)
+            for (std::size_t i = 0; i < f.params.size(); ++i)
+                if (f.params[i]->kind == Type::Kind::Func && !f.params[i]->plainFn && f.modes[i] == ParamMode::Read) {
+                    f.pristine = std::make_shared<FuncDecl>(CloneFunc(*f.decl));
+                    break;
+                }
     }
 
     // ---- bodies
@@ -3212,6 +3509,14 @@ private:
             --unsafeDepth;
             return;
         case StmtKind::VarDecl: {
+            if (!s.names.empty()) {  // `var (a, b) = tuple` (round E6, X18)
+                Destructure(s);
+                return;
+            }
+            if (s.byRef) {  // `ref var x = place` (round E6, X21)
+                RefLocal(s);
+                return;
+            }
             CheckNewName(s.name, s.nameLine, s.nameCol);
             const Type* t = nullptr;
             if (s.declType) {
@@ -3235,6 +3540,7 @@ private:
             }
             if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
             s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
+            if (s.rangeVar) fn->vars[static_cast<std::size_t>(s.var)].readOnly = true;  // a query's item (round E6)
             if (keepsBorrow) fn->vars[static_cast<std::size_t>(s.var)].borrowingClosure = true;
             if (keepsBorrow)  // round E5: calling it may change what it captures
                 for (const auto& k : s.expr->kids)
@@ -3401,6 +3707,10 @@ private:
         case StmtKind::For: {
             scopes.emplace_back();
             if (s.init) Statement(*s.init);
+            // `for i in a..b` (round E6): i is read only in the body (the step alone moves it)
+            VarInfo* rangeVar = s.rangeVar && s.init && s.init->var >= 0 ? &fn->vars[static_cast<std::size_t>(s.init->var)] : nullptr;
+            const std::size_t rangeIdx = rangeVar ? static_cast<std::size_t>(s.init->var) : 0;
+            if (rangeVar) rangeVar->readOnly = true;
             ViewLoop viewLoop(*this);
             if (s.expr) Condition(*s.expr);
             bool forever = !s.expr || (s.expr->isConst && s.expr->value != 0);
@@ -3412,7 +3722,9 @@ private:
             loops.pop_back();
             // The step runs after the body and after every `continue`.
             for (const Flow& c : ctx.continues) flow = Merge(flow, c);
+            if (rangeVar) fn->vars[rangeIdx].readOnly = false;
             if (s.step) Statement(*s.step);
+            if (rangeVar) fn->vars[rangeIdx].readOnly = true;
             LoopMoves(before, flow, outer);
             ViewLoopEnd(before, flow, outer, s);
             flow = before;
@@ -3422,6 +3734,11 @@ private:
             return;
         }
         case StmtKind::ForEach: {
+            if (s.expr->kind == ExprKind::Range) {  // `for i in a..b`, `foreach (i in a..b)` (round E6)
+                RangeLoop(s);
+                return;
+            }
+            if (QueryLoop(s)) return;  // `foreach (x in xs.Keep(..))`: one loop (round E6, X9)
             const Type* ct = Check(*s.expr, nullptr);
             const bool dyn = IsDynamic(ct);
             if (dyn) {  // the items of a dynamic list or the values of a map, in order (design note 62)
@@ -3439,13 +3756,28 @@ private:
                 s.expr = std::move(view);
                 Statement(s);
                 return;
+            } else if (CollectionKind(ct)) {  // round E6: okay.collections' List (its items) and Map (key and value)
+                s.collKind = CollectionKind(ct);
+                if (s.collKind == 2 && s.idxName.empty())
+                    Fail("OS2163", s.nameLine, s.nameCol, "a Map gives a key and a value: write `foreach (key, value in " +
+                                                              std::string(s.expr->kind == ExprKind::Name ? s.expr->text : "map") + ")`");
             } else if (ct != strT && ct->kind != Type::Kind::Array && ct->kind != Type::Kind::Slice)
-                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view, a string, a dynamic or a "
-                                          "struct with Next() (such as text.Split), found " + ct->name);
+                FailAt("OS2012", *s.expr, "`foreach` needs an array, a slice, a string_view, a string, a List, a Map, a "
+                                          "dynamic or a struct with Next() (such as text.Split), found " + ct->name);
+            if (s.byRef) {  // `foreach (ref x in xs)` (round E6, X21): x is each item in place, to change
+                if (dyn || ct == strT || IsTextString(ct))
+                    FailAt("OS2161", *s.expr, "`foreach (ref ..)` changes items in place: it walks a List, a Map, an array "
+                                              "or a slice, found " + ct->name);
+                if (ct->kind != Type::Kind::Slice && !IsTemporary(*s.expr)) {
+                    int root = Changeable(*s.expr);
+                    if (root >= 0 && s.expr->kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
+                    ChangedPlace(*s.expr, root, s.expr->line, s.expr->col);
+                }
+            }
             Consume(*s.expr, false);
             // The dynamic being walked cannot change inside the loop (its items would move): its variable is frozen.
             int frozen = -1;
-            if (dyn) {
+            if (dyn || s.collKind) {  // a List or Map walked in place cannot change in the loop either (round E6)
                 const Expr* root = s.expr.get();
                 while (true) {
                     if (root->kind == ExprKind::Field && !root->kids.empty()) root = root->kids[0].get();
@@ -3474,14 +3806,22 @@ private:
             scopes.emplace_back();
             if (!s.idxName.empty()) {
                 CheckNewName(s.idxName, s.idxLine, s.idxCol);
-                s.idxVar = NewVar(s.idxName, u64, s.idxLine, true);
+                const Type* it = s.collKind == 2 ? CollectionArg(ct, 0) : u64;  // a Map's key
+                s.idxVar = NewVar(s.idxName, it, s.idxLine, true);
+                if (s.collKind == 2) fn->vars[static_cast<std::size_t>(s.idxVar)].borrowed = true;
                 MarkSet(s.idxVar);
             }
             CheckNewName(s.name, s.nameLine, s.nameCol);
             if (s.name == s.idxName)
                 Fail("OS2004", s.nameLine, s.nameCol, "`" + s.name + "` is already defined (line " +
                                                           std::to_string(s.idxLine) + ")");
-            s.var = NewVar(s.name, ct == strT ? charT : dyn ? ct : ct->elem, s.nameLine, true);  // a str: its chars, decoded from UTF-8
+            const Type* itemT = ct == strT ? charT : dyn ? ct : s.collKind == 1 ? CollectionArg(ct, 0)
+                                : s.collKind == 2 ? CollectionArg(ct, 1) : ct->elem;  // a str: its chars, decoded from UTF-8
+            s.var = NewVar(s.name, itemT, s.nameLine, true);
+            if (s.byRef) {
+                fn->vars[static_cast<std::size_t>(s.var)].isRef = true;
+                fn->vars[static_cast<std::size_t>(s.var)].readOnly = false;
+            }
             fn->vars[static_cast<std::size_t>(s.var)].borrowed = true;
             MarkSet(s.var);
             Flow before = flow;
@@ -4018,7 +4358,12 @@ private:
         if (vi.ownCopy)
             Fail("OS2006", line, col, "`" + vi.name + "` is the copy an `own` lambda keeps: it can be read, not changed (a "
                                       "lambda without `own` borrows it and can change it)");
-        if (vi.readOnly) Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed");
+        if (vi.readOnly && vi.refLocal)  // round E6
+            Fail("OS2006", line, col, "`" + vi.name + "` names a place that can only be read (a `Get`, `[ ]` or a variable "
+                                      "this function cannot change): take the place with `At` on a variable it can change");
+        if (vi.readOnly)
+            Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed" +
+                                          (vi.isRef ? std::string("") : std::string(" (`foreach (ref x in xs)` changes the items in place)")));
         if (vi.frozenAt)
             Fail("OS2006", line, col, "`" + vi.name + "` is walked by the `foreach` on line " + std::to_string(vi.frozenAt) +
                                       ": it cannot be changed inside that loop (its items would move)");
@@ -4028,6 +4373,7 @@ private:
     // of its element type is wanted (the slice looks at the array; nothing is copied).
     void Require(Expr& e, const Type* from, const Type* to) {
         if (from == to) return;
+        if (from->plainFn && from->plainFn == to) return;  // round E6: a lambda's own type is laid out as its function type
         if (IsDynamic(to)) {  // a value where a dynamic is wanted becomes one (design note 62)
             ToDynamic(e, from);
             return;
@@ -4071,6 +4417,10 @@ private:
         }
         if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceIs(from->ifaceId, to->ifaceId))
             return;  // a Solid value is a Shape value as it is: its vtable starts with Shape's methods, in Shape's order
+        if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceExtends(from->ifaceId, to->ifaceId))
+            FailAt("OS2160", e, "a " + from->name + " value can be passed on as its first base only (its table of "
+                                "methods starts with that one's): make the " + to->name + " from the struct itself, or list " +
+                                to->name + " first after `:`");
         if (to->kind == Type::Kind::Iface && (from->kind == Type::Kind::Struct || from->kind == Type::Kind::Param) &&
             HasIface(from, to->ifaceId)) {  // a struct seen as an interface it implements
             int l = 0, c = 0;
@@ -4808,8 +5158,9 @@ private:
                 if (!vi.viewRoots.empty())  // round E5: a view whose string changed since
                     Fail("OS2155", e.line, e.col, "`" + e.text + "` looks into " + RootNames(vi.viewRoots) + ", which was changed, "
                                                       "moved or lent to be changed on line " + std::to_string(MovedAt(v).first) +
-                                                      ": a view cannot be used after its string changes (its bytes may have "
-                                                      "moved); " + (vi.type == strT ? "take the view again, or keep a copy "
+                                                      ": a view cannot be used after " + (HoldsSlice(vi.type) ? "its List changes (its items may "
+                                                      "have moved); " : "its string changes (its bytes may have moved); ") +
+                                                      (vi.type == strT ? "take the view again, or keep a copy "
                                                       "with string(" + e.text + ")" : "set it again after the change"));
                 if (vi.lentFrom >= 0)  // round E1: a pattern's name into a variable changed since
                     Fail("OS2059", e.line, e.col, "`" + e.text + "` points into `" + fn->vars[static_cast<std::size_t>(vi.lentFrom)].name +
@@ -4843,6 +5194,9 @@ private:
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
             const Type* bt = Check(base, nullptr);
             Consume(base, false);
+            if (e.qual != "$tuple" && IsTuple(bt) && mod->name != "okay.core")  // round E6 (owner default 12): no `.0`, no item names
+                Fail("OS2162", e.line, e.col, "a tuple's items have no names: take it apart with `var (a, b) = ..`, or use a "
+                                              "struct, whose fields have names");
             if ((bt->kind == Type::Kind::Array || bt->kind == Type::Kind::Slice) && e.text == "length") {
                 e.isLength = true;
                 if (bt->kind == Type::Kind::Array) {
@@ -4926,6 +5280,18 @@ private:
         }
         case ExprKind::Slice: {
             const Type* bt = Check(*e.kids[0], nullptr);
+            if (bt->kind == Type::Kind::Ptr) {  // round E6 (X22): `p[a..b]` in unsafe code, the slice of b - a items at p + a
+                if (unsafeDepth == 0)
+                    Fail("OS2009", e.line, e.col, "a slice of a pointer (`p[a..b]`) needs an `unsafe` block: nothing checks "
+                                                  "that the items are there");
+                if (!e.kids[1] || !e.kids[2])
+                    Fail("OS2012", e.line, e.col, "a slice of a pointer names both ends (`p[0..n]`): a pointer has no length");
+                for (int k = 1; k <= 2; ++k) {
+                    const Type* it = Check(*e.kids[static_cast<std::size_t>(k)], IsLiteralConst(*e.kids[static_cast<std::size_t>(k)]) ? u64 : nullptr);
+                    if (!it->IsInt()) FailAt("OS2002", *e.kids[static_cast<std::size_t>(k)], "expected an integer, found " + it->name);
+                }
+                return SliceOf(bt->elem);
+            }
             if (bt != strT && bt->kind != Type::Kind::Array && bt->kind != Type::Kind::Slice)
                 Fail("OS2012", e.line, e.col, "`[a..b]` needs an array, a slice or a string_view, found " + bt->name);
             i128 lo = 0, hi = 0;
@@ -4980,6 +5346,12 @@ private:
         case ExprKind::Coalesce: return CoalesceValue(e, want);
         case ExprKind::With: return WithValue(e);
         case ExprKind::Interp: return InterpValue(e);
+        case ExprKind::Tuple: return TupleValue(e, want);
+        case ExprKind::Range:
+            FailAt("OS2161", e, "a range is walked, not kept: `for i in a..b`, `foreach (i in a..b)`, or the start of a "
+                                "query (`(a..b).Convert(..)`)");
+        case ExprKind::Query: return e.ty;  // checked where it was made
+        case ExprKind::AttrRef: break;
         case ExprKind::Leave:
             FailAt("OS2105", e, "`" + LeaveWord(e) + "` gives no value: it can stand as a branch of an `if` or an arm of a "
                                 "`match` used as a value, after `??`, or after `catch`");
@@ -5386,6 +5758,8 @@ private:
             Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
+        if (QueryViewOp(callee.text) || QueryResultOp(callee.text))  // a query (round E6, X9): one loop
+            if (const Type* q = QueryValue(e)) return q;
         Expr& base = *callee.kids[0];
         const std::string& member = callee.text;
         if (EnumInfo* en = EnumOfName(base)) {
@@ -5517,7 +5891,15 @@ private:
                     if (const Type* r = TextMethod(e, member, bt, callee)) return r;
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
-            const FuncInfo& g = P.funcs[static_cast<std::size_t>(m->second)];
+            int mid = m->second;
+            std::vector<const Type*> pre;
+            if (P.funcs[static_cast<std::size_t>(mid)].isGeneric) {  // round E6 (X10): a method's own type parameters
+                mid = GenericCall(e, mid, callee, P.funcs[static_cast<std::size_t>(mid)].display, pre, true);
+            } else if (!callee.typeArgs.empty()) {
+                Fail("OS2056", callee.line, callee.col, "`" + P.funcs[static_cast<std::size_t>(mid)].display +
+                                                            "` takes no type arguments");
+            }
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(mid)];
             if (g.isUnsafe && unsafeDepth == 0)
                 Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
             if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
@@ -5535,12 +5917,13 @@ private:
                 }
             }
             e.thisMode = static_cast<int>(mode);
-            Args(e, g, 1, callee);
+            Args(e, g, 1, callee, pre.empty() ? nullptr : &pre);
             Consume(base, mode == ParamMode::Own);
             ExclusiveCheck(e, mode == ParamMode::Ref ? &base : nullptr);
             ViewCallCheck(e, g, 1);
-            e.callee = m->second;
-            return g.result;
+            mid = Specialize(e, mid, 1);  // round E6 (X12)
+            e.callee = mid;
+            return P.funcs[static_cast<std::size_t>(mid)].result;
         }
         Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
     }
@@ -5716,6 +6099,7 @@ private:
                e.kind == ExprKind::IfExpr || e.kind == ExprKind::MatchExpr || e.kind == ExprKind::Coalesce ||
                e.kind == ExprKind::With ||  // round E1: a new value made of the branch's or the fields' values
                e.kind == ExprKind::Interp ||  // round E5: $"..", a new string
+               e.kind == ExprKind::Query ||   // round E6: a query's result, a new value
                e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName) ||
                e.weakField ||  // a `weak` field read is a new `T?` (design note 38)
                (e.kind == ExprKind::Cast && e.ty && e.ty->kind == Type::Kind::Enum && e.ty->payload);  // `x as C`: a new C?
@@ -6903,7 +7287,8 @@ private:
     // arguments checked on the way are left in `pre`.
     std::vector<const Type*> TypeArgsOf(Expr& e, const Expr& callee, const std::vector<TypeParam>& tps,
                                         const std::vector<const TypeRef*>& params, std::size_t first,
-                                        const ModScope& gms, const std::string& shown, std::vector<const Type*>& pre) {
+                                        const ModScope& gms, const std::string& shown, std::vector<const Type*>& pre,
+                                        const std::map<std::string, const Type*>* outer = nullptr) {
         std::size_t nargs = e.kids.size() - 1;
         pre.assign(nargs, nullptr);
         std::vector<const Type*> targs;
@@ -6921,9 +7306,52 @@ private:
                 Expr& arg = *e.kids[i + 1];
                 if (pre[i] || (pass == 0 && IsAnyLiteral(arg))) continue;
                 const TypeRef& pr = *params[first + i];
+                const TypeRef* fc = FuncConstraint(pr, tps);
+                if (UntypedLambda(arg) && (pr.kind == TypeRef::Kind::Func || fc)) continue;  // after the others (below)
                 if (pass == 1 && !(pr.kind == TypeRef::Kind::Named && pr.args.empty() && !got.count(pr.name))) continue;
                 pre[i] = Check(arg, nullptr);
+                if (fc) {  // `F: (T) => R` given a lambda or a function: F is its own type (a copy per lambda, X12)
+                    Unify(*fc, pre[i], tps, gms, got);
+                    if (const Type* lt = LambdaTypeFor(arg, pre[i])) pre[i] = arg.ty = lt;
+                }
                 Unify(pr, pre[i], tps, gms, got);
+            }
+        }
+        // round E6: a lambda whose parameter types are left out (`(x) => x > 3`) gets them from the parameter's function
+        // type once the other arguments have told what its type parameters are; its result then tells the rest
+        // (`Convert((x) => x * 2.0)` makes U a double). Left to right, so one lambda's result can serve the next.
+        for (std::size_t i = 0; i < nargs && first + i < params.size(); ++i) {
+            Expr& arg = *e.kids[i + 1];
+            const TypeRef* fc = FuncConstraint(*params[first + i], tps);
+            const TypeRef& pr = fc ? *fc : *params[first + i];
+            if (pre[i] || !UntypedLambda(arg) || pr.kind != TypeRef::Kind::Func) continue;
+            std::map<std::string, const Type*> b = outer ? *outer : std::map<std::string, const Type*>{};
+            for (const auto& g : got) b[g.first] = g.second;
+            std::vector<const Type*> hint;
+            bool known = true;
+            for (const auto& a : pr.args) {
+                if (MentionsUnbound(*a, tps, got)) {
+                    known = false;
+                    break;
+                }
+                const auto* saved = bind;
+                bind = &b;
+                try {
+                    hint.push_back(Resolve(*a, gms));
+                } catch (...) {
+                    bind = saved;
+                    throw;
+                }
+                bind = saved;
+            }
+            if (!known) continue;  // left for OS2053 below
+            lambdaHint_ = &hint;
+            pre[i] = Check(arg, nullptr);
+            lambdaHint_ = nullptr;
+            Unify(pr, pre[i], tps, gms, got);
+            if (fc) {
+                if (const Type* lt = LambdaTypeFor(arg, pre[i])) pre[i] = arg.ty = lt;
+                Unify(*params[first + i], pre[i], tps, gms, got);
             }
         }
         for (const TypeParam& tp : tps) {
@@ -6936,19 +7364,44 @@ private:
         return targs;
     }
 
+    // A lambda with a parameter whose type is left out (round E6: worked out from the parameter it is given to).
+    static bool UntypedLambda(const Expr& e) {
+        if (e.kind != ExprKind::Lambda || !e.lambda) return false;
+        for (const Param& p : e.lambda->params)
+            if (!p.type) return true;
+        return false;
+    }
+    // Whether `t` names a type parameter of `tps` that `got` has not worked out yet.
+    static bool MentionsUnbound(const TypeRef& t, const std::vector<TypeParam>& tps, const std::map<std::string, const Type*>& got) {
+        if (t.kind == TypeRef::Kind::Named && t.args.empty())
+            for (const TypeParam& tp : tps)
+                if (tp.name == t.name && !got.count(tp.name)) return true;
+        if (t.elem && MentionsUnbound(*t.elem, tps, got)) return true;
+        for (const auto& a : t.args)
+            if (a && MentionsUnbound(*a, tps, got)) return true;
+        return false;
+    }
+    const std::vector<const Type*>* lambdaHint_ = nullptr;  // round E6: the parameter types an untyped lambda gets
+
+    // The instance of the generic function (or, round E6, generic method: `method`, whose struct's type parameters are
+    // bound already) that a call uses: the arguments counted, the type arguments written or worked out from them (the
+    // arguments checked on the way are left in `pre`).
+    int GenericCall(Expr& e, int idx, const Expr& callee, const std::string& shown, std::vector<const Type*>& pre, bool method) {
+        const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
+        const std::size_t nargs = e.kids.size() - 1;
+        if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
+            Fail("OS2005", callee.line, callee.col, "`" + shown + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
+        std::vector<const TypeRef*> params;
+        for (const Param& p : tp.decl->params) params.push_back(p.type.get());
+        std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module),
+                                                    method ? tp.display : tp.name, pre, method ? &tp.tbind : nullptr);
+        return InstFunc(idx, targs, Where(callee));
+    }
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
         std::size_t nargs = e.kids.size() - 1;
         std::vector<const Type*> pre;
         if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {
-            const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
-            if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
-                Fail("OS2005", callee.line, callee.col,
-                     "`" + name + "` takes " + ArgCount(tp, 0) + ", got " + std::to_string(nargs));
-            std::vector<const TypeRef*> params;
-            for (const Param& p : tp.decl->params) params.push_back(p.type.get());
-            std::vector<const Type*> targs =
-                TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
-            idx = InstFunc(idx, targs, Where(callee));
+            idx = GenericCall(e, idx, callee, name, pre, false);
         } else if (!callee.typeArgs.empty()) {
             Fail("OS2056", callee.line, callee.col, "`" + name + "` takes no type arguments");
         }
@@ -6963,8 +7416,9 @@ private:
         Args(e, g, 0, callee, &pre);
         ExclusiveCheck(e, nullptr);
         ViewCallCheck(e, g, 0);
+        idx = Specialize(e, idx, 0);  // round E6 (X12)
         e.callee = idx;
-        return g.result;
+        return P.funcs[static_cast<std::size_t>(idx)].result;
     }
 
     const Type* Cast(Expr& e) {
@@ -8147,7 +8601,7 @@ private:
         case Type::Kind::Str:
         case Type::Kind::Func:
         case Type::Kind::Iface: r = true; break;
-        case Type::Kind::Slice:
+        case Type::Kind::Slice: r = true; break;  // round E6 (X22): a slice is a view of items it does not own
         case Type::Kind::Array:
         case Type::Kind::Ptr: r = SeesText(t->elem, depth + 1); break;
         case Type::Kind::Struct:
@@ -8252,6 +8706,7 @@ private:
     // What a call's result may look into: every string it was lent (not given with `own`), the roots of every view it
     // was given, and shared memory when it was given a class object.
     void CallArgRoots(const Expr& e, std::vector<int>& out, bool placesOnly = false) {
+        const bool sliceOut = e.ty && HoldsSlice(e.ty);  // round E6 (X22): a slice result looks into items
         if (!placesOnly && (e.builtin == kCallValue || e.builtin == kCallCValue))  // a function value: what it captured
             ViewRoots(*e.kids[0], out);
         std::vector<const Expr*> args;
@@ -8272,15 +8727,63 @@ private:
             if (object && e.ty && (e.ty->isClass || e.ty->kind == Type::Kind::Iface || e.ty->kind == Type::Kind::Func))
                 continue;  // an object in, an object out (`Shape t = Bigger(c)`): a reference, not a view of its text
             if (!placesOnly && SeesText(a.ty)) ViewRoots(a, out);
-            if (!own && OwnsText(a.ty)) {
+            if (!own && (OwnsText(a.ty) || (sliceOut && OwnsItems(a.ty)))) {
                 if (object) AddRoot(out, kRootShared);
                 PlaceRoots(a, out);
             }
         }
     }
+    // Round E6 (X22): whether a value of type t holds a slice (a view of items); and whether it owns items a slice
+    // could look into (an array, a List or Map, a pointer's memory, or a struct holding one).
+    bool HoldsSlice(const Type* t, int depth = 0) const {
+        if (!t || depth > 16) return false;
+        if (t->kind == Type::Kind::Slice) return true;
+        if (t->kind == Type::Kind::Array) return HoldsSlice(t->elem, depth + 1);
+        if (t->kind == Type::Kind::Struct && !t->isClass)
+            for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (HoldsSlice(f.type, depth + 1)) return true;
+        if (t->kind == Type::Kind::Enum)
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& f : v.fields)
+                    if (HoldsSlice(f.type, depth + 1)) return true;
+        return false;
+    }
+    bool OwnsItems(const Type* t, int depth = 0) const {
+        if (!t || depth > 16) return false;
+        if (t->kind == Type::Kind::Array || t->kind == Type::Kind::Ptr || t->isClass) return true;
+        if (t->kind == Type::Kind::Struct)
+            for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (OwnsItems(f.type, depth + 1)) return true;
+        return false;
+    }
+    // Whether the bytes of the variable v can move or end while v lives (a string, a List, a Map, a pointer's memory,
+    // an object): then a change of v ends the views of it. An array's own items stay where they are (round E6).
+    bool BytesMove(int v) {
+        if (v < 0 || !fn || static_cast<std::size_t>(v) >= fn->vars.size()) return true;
+        const Type* t = fn->vars[static_cast<std::size_t>(v)].type;
+        return OwnsText(t) || MovesItems(t);
+    }
+    bool MovesItems(const Type* t, int depth = 0) const {
+        if (!t || depth > 16) return false;
+        if (t->kind == Type::Kind::Ptr || t->isClass || t->kind == Type::Kind::Iface || t->kind == Type::Kind::Param) return true;
+        if (t->kind == Type::Kind::Array) return MovesItems(t->elem, depth + 1);
+        if (t->kind == Type::Kind::Struct)
+            for (const FieldInfo& f : P.structs[static_cast<std::size_t>(t->structId)].fields)
+                if (MovesItems(f.type, depth + 1)) return true;
+        if (t->kind == Type::Kind::Enum)
+            for (const VariantInfo& vi : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& f : vi.fields)
+                    if (MovesItems(f.type, depth + 1)) return true;
+        return false;
+    }
     // What the value `e` (of a type that can hold a view) may look into.
     void ViewRoots(const Expr& e, std::vector<int>& out) {
         if (!e.ty) return;
+        if (e.toSlice) {  // round E6 (X22): an array used as a slice looks into the array
+            if (e.kind == ExprKind::ArrayLit || (IsTemporary(e) && !NeedsCleanup(e.ty))) AddRoot(out, kRootFrame);
+            else PlaceRoots(e, out);
+            return;
+        }
         switch (e.kind) {
         case ExprKind::Name:
             if (e.var >= 0 && e.global < 0 && SeesText(e.ty)) {
@@ -8300,7 +8803,10 @@ private:
             ViewRoots(*e.kids[0], out);
             return;
         case ExprKind::Slice:
-            if (e.kids[0]->ty && e.kids[0]->ty->kind == Type::Kind::Str) ViewRoots(*e.kids[0], out);
+            if (e.kids[0]->ty && (e.kids[0]->ty->kind == Type::Kind::Str || e.kids[0]->ty->kind == Type::Kind::Slice))
+                ViewRoots(*e.kids[0], out);
+            else if (e.kids[0]->ty && e.kids[0]->ty->kind == Type::Kind::Array)  // round E6: a slice of an array
+                PlaceRoots(*e.kids[0], out);
             return;
         case ExprKind::Cast:
             ViewRoots(*e.kids[0], out);
@@ -8321,6 +8827,10 @@ private:
             CallArgRoots(e, out);
             if (e.orElse) ViewRoots(*e.orElse, out);
             return;
+        case ExprKind::Query:  // round E6: what its hidden variable was set to look into
+            if (e.var >= 0)
+                for (int r : fn->vars[static_cast<std::size_t>(e.var)].viewRoots) AddRoot(out, r);
+            return;
         default:
             return;
         }
@@ -8331,6 +8841,7 @@ private:
             std::string n = r == kRootTemp     ? "a new string"
                             : r == kRootShared ? "a string inside a class object"
                             : r == kRootCaller ? "the caller's text"
+                            : r == kRootFrame  ? "an array made here"
                                                : "`" + fn->vars[static_cast<std::size_t>(r)].name + "`";
             if (r >= 0 && fn->vars[static_cast<std::size_t>(r)].name.compare(0, 1, "$") == 0) continue;  // a hidden one
             names += (names.empty() ? "" : ", ") + n;
@@ -8373,38 +8884,48 @@ private:
     // module variable or other memory; `shared`: inside a class object).
     void KeepView(const std::vector<int>& roots, int target, bool shared, const Expr& at, const std::string& what) {
         if (roots.empty() || !fn) return;
+        const bool sl = at.ty && HoldsSlice(at.ty) && !(at.ty == strT);  // round E6: a slice's words
+        const std::string news = sl ? "a new List or array" : "a new string";
+        const std::string keep = sl ? "keep the items in a List of its own (`.ToList()`) instead" : "keep a copy of the text (string(..)) instead";
         if (target == -2 || (target >= 0 && Outside(target)))  // the caller's place: this function keeps what it gave
             for (int r : roots)
                 if (r == kRootCaller || (r >= 0 && r != target && Outside(r))) fn->keepsViews = true;
         if (target == -2) return;
         for (int r : roots)
             if (r == kRootTemp)
-                FailAt("OS2156", at, what + " would keep a view of a new string that ends with this statement: keep the "
-                                       "string in a variable first, or a copy of the text (string(..))");
+                FailAt("OS2156", at, what + " would keep a view of " + news + " that ends with this statement: keep " +
+                                       (sl ? std::string("it in a variable first, or a List of the items (`.ToList()`)")
+                                           : std::string("the string in a variable first, or a copy of the text (string(..))")));
         for (int r : roots)
             if (r == kRootShared)
                 FailAt("OS2156", at, what + " would keep a view of a string inside a class object, which any holder of the "
-                                       "object can change: keep a copy of the text (string(..)) instead");
+                                       "object can change: " + keep);
         if (target < 0 || shared)
             FailAt("OS2156", at, what + " would keep a view of " + RootNames(roots) + " in " +
                                      (shared ? "a class object" : "a module variable") +
-                                     ", which can outlive it: keep a copy of the text (string(..)) instead");
+                                     ", which can outlive it: " + keep);
         VarInfo& tv = fn->vars[static_cast<std::size_t>(target)];
         for (int r : roots) {
             if (r >= 0 && r != target && Outside(target)) {
                 const VarInfo& rv = fn->vars[static_cast<std::size_t>(r)];
                 if (rv.isParam && rv.mode == ParamMode::Ref && !SeesText(rv.type))  // a call lends it to be filled
                     FailAt("OS2156", at, what + " would keep a view of `" + rv.name + "`, a `ref` parameter its caller "
-                                           "goes on changing: keep a copy of the text (string(..)) instead");
+                                           "goes on changing: " + keep);
+            }
+            if (r == kRootFrame) {  // round E6: lives as long as this function
+                if (Outside(target))
+                    FailAt("OS2156", at, what + " belongs to this function's caller and would keep a view of an array made "
+                                           "here, which ends with this function: " + keep);
+                continue;
             }
             if (r == target || r == kRootCaller || OutsideForReturn(r)) continue;
             const VarInfo& rv = fn->vars[static_cast<std::size_t>(r)];
             if (Outside(target))
                 FailAt("OS2156", at, what + " belongs to this function's caller and would keep a view of `" + rv.name +
-                                       "`, which ends with this function: keep a copy of the text (string(..)) instead");
+                                       "`, which ends with this function: " + keep);
             if (rv.depth > tv.depth)
                 FailAt("OS2156", at, what + " lives longer than `" + rv.name + "` (declared in a block inside), so it would "
-                                       "keep a view of it after it ends: keep a copy of the text (string(..)) instead");
+                                       "keep a view of it after it ends: " + keep);
         }
         for (int r : roots)
             if (r != target) AddRoot(tv.viewRoots, r);
@@ -8413,19 +8934,27 @@ private:
     void ReturnView(const Expr& e) {
         std::vector<int> roots;
         ViewRoots(e, roots);
+        const bool sl = e.ty && HoldsSlice(e.ty);  // round E6: a slice's words
         for (int r : roots) {
             if (r == kRootShared || r == kRootCaller) continue;  // the caller's (an object it gave is shared there)
+            if (r == kRootFrame)
+                FailAt("OS2157", e, "this returns a view of an array made here, which ends with this function: return a List "
+                                    "(`.ToList()`) instead");
             if (r == kRootTemp)
-                FailAt("OS2157", e, "this returns a view of a new string that ends with this statement: return a string "
-                                    "(string(..)) instead");
+                FailAt("OS2157", e, sl ? "this returns a view of a new List or array that ends with this statement: return "
+                                         "a List (`.ToList()`) instead"
+                                       : "this returns a view of a new string that ends with this statement: return a string "
+                                         "(string(..)) instead");
             if (!OutsideForReturn(r))
                 FailAt("OS2157", e, "this returns a view of `" + fn->vars[static_cast<std::size_t>(r)].name + "`, which ends "
-                                    "with this function: return a string (string(..)) instead, or take the text as a parameter");
+                                    "with this function: " + (sl ? std::string("return a List (`.ToList()`) instead, or take the items as a parameter")
+                                                                 : std::string("return a string (string(..)) instead, or take the text as a parameter")));
         }
     }
     // v changed, moved or was lent with `ref`: the variables that look into it cannot be read until they are set again.
     void StaleViews(int v, int line, int col) {
         if (v < 0 || !fn) return;
+        if (!BytesMove(v)) return;  // round E6: an array's items stay where they are when it changes
         for (std::size_t i = 0; i < fn->vars.size(); ++i) {
             const auto& r = fn->vars[i].viewRoots;
             if (static_cast<int>(i) != v && std::find(r.begin(), r.end(), v) != r.end()) MarkMoved(static_cast<int>(i), line, col);
@@ -8501,7 +9030,7 @@ private:
                 for (int c : fn->vars[static_cast<std::size_t>(a.var)].closureCaps) changed.push_back(c);
             for (int c : changed)
                 for (std::size_t j = 0; j < args.size(); ++j)
-                    if (j != i && std::find(roots[j].begin(), roots[j].end(), c) != roots[j].end())
+                    if (j != i && BytesMove(c) && std::find(roots[j].begin(), roots[j].end(), c) != roots[j].end())
                         FailAt("OS2155", *args[j].e, "this view looks into `" + fn->vars[static_cast<std::size_t>(c)].name +
                                                          "`, which the same call may change (its bytes may move): copy the "
                                                          "text first (string(..))");
@@ -8550,6 +9079,1201 @@ private:
         callee.kids.clear();
         e.kids.insert(e.kids.begin() + 1, std::move(recv));
         return Call(e);
+    }
+    // ---- round E6: ranges. `for i in a..b body` is `{ T $end = b  for (T i = a; i < $end; i++) body }` with i read
+    // only in the body; T is the type of the ends (int when both are literals that fit, else the type the other end
+    // has). b is worked out once, before the loop; `i < $end` before each turn, so i never steps past b (no overflow).
+    const Type* RangeType(Expr& r) {
+        Expr& lo = *r.kids[0];
+        Expr& hi = *r.kids[1];
+        const Type* ht = nullptr;
+        const Type* lt = nullptr;
+        if (!IsAnyLiteral(hi)) {
+            ht = Check(hi, nullptr);
+            hi.prechecked = true;
+        }
+        if (!IsAnyLiteral(lo)) {
+            lt = Check(lo, ht);
+            lo.prechecked = true;
+        }
+        const Type* t = lt ? lt : ht;
+        if (!t) {
+            i128 a = Eval(lo, i64), b = Eval(hi, i64);
+            t = Fits(a, i32) && Fits(b, i32) ? i32 : i64;
+        }
+        if (lt && ht && lt != ht)
+            FailAt("OS2002", r, "the two ends of a range have different types (" + lt->name + " and " + ht->name +
+                                    "): convert one with `as`");
+        if (!t->IsInt()) FailAt("OS2002", r, "a range walks whole numbers, found " + t->name);
+        return t;
+    }
+    std::unique_ptr<Expr> NameNode(const std::string& name, int line, int col) {
+        auto n = std::make_unique<Expr>(MakeNode(ExprKind::Name, line, col));
+        n->text = name;
+        return n;
+    }
+    std::unique_ptr<TypeRef> TypeRefOf(const Type* t, int line, int col) {
+        auto r = std::make_unique<TypeRef>();
+        r->name = "$type" + std::to_string(typeRefs_.size());
+        r->line = line;
+        r->col = col;
+        typeRefs_[r->name] = t;
+        return r;
+    }
+    std::map<std::string, const Type*> typeRefs_;  // the types the checker names in code it makes (`$typeN`)
+    void RangeLoop(Stmt& s) {
+        Expr& r = *s.expr;
+        if (!s.idxName.empty())
+            Fail("OS2163", s.idxLine, s.idxCol, "a range gives one number per turn: `for " + s.name + " in a..b`");
+        if (s.byRef) Fail("OS2161", s.line, s.col, "a range's numbers are values: leave `ref` out");
+        const Type* t = RangeType(r);
+        const int line = s.line, col = s.col;
+        auto block = std::make_unique<Stmt>();
+        block->kind = StmtKind::Block;
+        block->line = line;
+        block->col = col;
+        std::unique_ptr<Expr> end;
+        if (IsAnyLiteral(*r.kids[1])) {
+            end = std::move(r.kids[1]);
+        } else {
+            const std::string en = "$end" + std::to_string(++interpCount_);
+            auto d = std::make_unique<Stmt>();
+            d->kind = StmtKind::VarDecl;
+            d->line = line;
+            d->col = col;
+            d->name = en;
+            d->nameLine = line;
+            d->nameCol = col;
+            d->declType = TypeRefOf(t, line, col);
+            d->expr = std::move(r.kids[1]);
+            block->body.push_back(std::move(d));
+            end = NameNode(en, line, col);
+        }
+        auto loop = std::make_unique<Stmt>();
+        loop->kind = StmtKind::For;
+        loop->line = line;
+        loop->col = col;
+        loop->rangeVar = true;
+        loop->init = std::make_unique<Stmt>();
+        loop->init->kind = StmtKind::VarDecl;
+        loop->init->line = s.nameLine;
+        loop->init->col = s.nameCol;
+        loop->init->name = s.name;
+        loop->init->nameLine = s.nameLine;
+        loop->init->nameCol = s.nameCol;
+        loop->init->declType = TypeRefOf(t, line, col);
+        loop->init->expr = std::move(r.kids[0]);
+        loop->expr = std::make_unique<Expr>(MakeNode(ExprKind::Binary, r.line, r.col));
+        loop->expr->op = "<";
+        loop->expr->kids.push_back(NameNode(s.name, r.line, r.col));
+        loop->expr->kids.push_back(std::move(end));
+        loop->step = std::make_unique<Stmt>();
+        loop->step->kind = StmtKind::IncDec;
+        loop->step->line = line;
+        loop->step->col = col;
+        loop->step->op = "++";
+        loop->step->opLine = line;
+        loop->step->opCol = col;
+        loop->step->target = NameNode(s.name, line, col);
+        loop->loop = std::move(s.loop);
+        block->body.push_back(std::move(loop));
+        s = std::move(*block);
+        Statement(s);
+    }
+    // ---- round E6 (X21): `ref var x = place` and `ref T x = place`: x is the place itself, not a copy (as a `ref`
+    // parameter is). The place must already exist: a variable, a field or an item of one, an item of an array or slice,
+    // or a call with a `ref` result (`list.At(i)`, `list[i]`, `map.At(key)`). Like a `match` name, x points into its
+    // variable: changing, moving or lending that variable with `ref` ends x (it cannot be read again), so x never sees
+    // memory that moved. x can be changed when the place can (`At`, a changeable variable); else it is read only.
+    void RefLocal(Stmt& s) {
+        CheckNewName(s.name, s.nameLine, s.nameCol);
+        Expr& place = *s.expr;
+        const Type* want = s.declType ? Resolve(*s.declType, *mod) : nullptr;
+        const Type* t = Check(place, nullptr);
+        if (want && want != t)
+            FailAt("OS2002", place, "`ref " + want->name + " " + s.name + "` names a place of type " + t->name +
+                                        ": the type of a `ref` local is the place's own");
+        const Expr* root = &place;
+        while (root->kind == ExprKind::Field ||
+               (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Array))
+            root = root->kids[0].get();
+        bool changeable = false;
+        int lent = -1;
+        auto varCanChange = [&](int v) {
+            const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+            return !vi.readOnly && (!vi.isParam || vi.mode != ParamMode::Read || (vi.isRef && vi.refLocal));
+        };
+        if (root->kind == ExprKind::Name && root->var >= 0 && root->global < 0 && root->builtin == 0) {
+            lent = root->var;
+            changeable = varCanChange(lent) && !(root != &place && root->ty && root->ty->isClass);
+            if (place.kind == ExprKind::Field) {
+                for (const Expr* f = &place; f->kind == ExprKind::Field; f = f->kids[0].get())
+                    if (f->kids[0]->ty && f->kids[0]->ty->isClass)
+                        FailAt("OS2161", place, "`ref` cannot name a field of a class object (other references may end "
+                                                "or change it): copy the value, or name the object");
+            }
+        } else if (root->kind == ExprKind::Call && root->refPlace) {
+            const Expr* recv = root->kids[0]->kind == ExprKind::Field && !root->kids[0]->kids.empty() ? root->kids[0]->kids[0].get() : nullptr;
+            lent = recv ? RootVar(recv) : -1;
+            if (recv && recv->ty && recv->ty->isClass)
+                FailAt("OS2161", place, "`ref` cannot name an item of a class object (other references may change it)");
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(root->callee)];
+            if (g.refChangeable) changeable = true;
+            else if (root->fromIndex && recv && lent >= 0 && varCanChange(lent) && !s.rangeVar) {
+                Changeable(*root);  // `ref var x = list[i]`: list.At(i), so x can change the item
+                changeable = true;
+            }
+            if (lent < 0 && recv && recv->kind != ExprKind::Name)
+                FailAt("OS2161", place, "`ref` names a place inside a variable: call this on a variable (`ref var x = items.At(i)`)");
+        } else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Slice) {
+            lent = RootVar(root->kids[0].get());
+            changeable = true;  // a slice's items can be changed through it
+        } else if (root->kind == ExprKind::Unary && root->op == "*") {
+            changeable = true;  // unsafe code's own memory
+        } else if (root->kind == ExprKind::Name && root->global >= 0) {
+            changeable = true;
+        } else {
+            FailAt("OS2161", place, "`ref` names a place that already exists (a variable, a field, an item, or a call with "
+                                    "a `ref` result such as `items.At(i)`), not a new value: write `var " + s.name + " = ..`");
+        }
+        if (root->kind == ExprKind::Name && root->var >= 0 && !t->IsAggregate())
+            fn->vars[static_cast<std::size_t>(root->var)].addrTaken = true;  // its address is taken
+        s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
+        VarInfo& v = fn->vars[static_cast<std::size_t>(s.var)];
+        v.isRef = true;
+        v.refLocal = true;
+        v.borrowed = true;
+        v.readOnly = !changeable || s.rangeVar;
+        v.lentFrom = lent;
+        if (SeesText(t)) {  // round E5, the view rule: what the place looks into
+            std::vector<int> roots;
+            ViewRoots(place, roots);
+            v.viewRoots = roots;
+        }
+        MarkSet(s.var);
+    }
+    // ---- round E6 (X18): `var (a, b) = value` takes a tuple apart: `var $t = value`, then each name is a copy of its
+    // item (a `ref` into $t for an item that owns something, which $t keeps and cleans up). `_` skips an item.
+    bool IsTuple(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->isClass) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        return si.templ >= 0 && si.module == "okay.core" && P.structs[static_cast<std::size_t>(si.templ)].name.compare(0, 5, "Tuple") == 0;
+    }
+    void Destructure(Stmt& s) {
+        const int line = s.line, col = s.col;
+        auto hold = std::make_unique<Stmt>();
+        hold->kind = StmtKind::VarDecl;
+        hold->line = line;
+        hold->col = col;
+        hold->name = "$tuple" + std::to_string(++interpCount_);
+        hold->nameLine = s.nameLine;
+        hold->nameCol = s.nameCol;
+        hold->expr = std::move(s.expr);
+        Statement(*hold);
+        const Type* t = fn->vars[static_cast<std::size_t>(hold->var)].type;
+        if (!IsTuple(t))
+            Fail("OS2162", s.nameLine, s.nameCol, "`var (" + s.names[0] + ", ..) = ..` takes a tuple apart, found " + t->name);
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        if (si.fields.size() != s.names.size())
+            Fail("OS2162", s.nameLine, s.nameCol, "this tuple " + t->name + " has " + Plural(si.fields.size(), "item") +
+                                                      ", and " + std::to_string(s.names.size()) + " names are given");
+        const std::string holder = hold->name;
+        s.body.push_back(std::move(hold));
+        for (std::size_t i = 0; i < s.names.size(); ++i) {
+            if (s.names[i] == "_") continue;
+            auto d = std::make_unique<Stmt>();
+            d->kind = StmtKind::VarDecl;
+            d->line = line;
+            d->col = col;
+            d->name = s.names[i];
+            d->nameLine = s.nameLine;
+            d->nameCol = s.nameCol;
+            d->byRef = NeedsCleanup(si.fields[i].type);
+            d->expr = std::make_unique<Expr>(MakeNode(ExprKind::Field, s.nameLine, s.nameCol));
+            d->expr->text = si.fields[i].name;
+            d->expr->qual = "$tuple";  // the compiler's own reading of an item
+            d->expr->kids.push_back(NameNode(holder, s.nameLine, s.nameCol));
+            Statement(*d);
+            s.body.push_back(std::move(d));
+        }
+        s.names.clear();
+        s.expr.reset();
+        s.var = -1;
+    }
+    // `(a, b)`: a value of the tuple type (A, B), made as okay.core's Tuple2 { item0 = a, item1 = b } (round E6, X18).
+    const Type* TupleType(const std::vector<const Type*>& items, int line, int col) {
+        TypeRef r;
+        r.kind = TypeRef::Kind::Named;
+        r.name = "$tuple";
+        r.line = line;
+        r.col = col;
+        for (const Type* t : items) r.args.push_back(TypeRefOf(t, line, col));
+        return Resolve(r, *mod);
+    }
+    const Type* TupleValue(Expr& e, const Type* want) {
+        if (e.kids.size() > 4)
+            Fail("OS2162", e.line, e.col, "a tuple has at most 4 items: use a struct, whose fields have names");
+        const StructInfo* ws = IsTuple(want) && P.structs[static_cast<std::size_t>(want->structId)].fields.size() == e.kids.size()
+                                   ? &P.structs[static_cast<std::size_t>(want->structId)] : nullptr;
+        std::vector<const Type*> items;
+        for (std::size_t i = 0; i < e.kids.size(); ++i) {
+            const Type* t = Check(*e.kids[i], ws ? ws->fields[i].type : nullptr);
+            if (t == voidT) FailAt("OS2002", *e.kids[i], "expected a value, found void");
+            e.kids[i]->prechecked = true;
+            items.push_back(ws ? ws->fields[i].type : t);
+        }
+        const Type* tt = TupleType(items, e.line, e.col);
+        e.kind = ExprKind::StructLit;
+        e.text = TypeRefOf(tt, e.line, e.col)->name;
+        for (std::size_t i = 0; i < e.kids.size(); ++i) {
+            e.fieldNames.push_back("item" + std::to_string(i));
+            e.fieldLines.push_back(e.kids[i]->line);
+            e.fieldCols.push_back(e.kids[i]->col);
+        }
+        return StructLit(e);
+    }
+    // ---- round E6 (X9): queries. `xs.Keep((x) => x > 3).Convert((x) => x * 2).Total()` and `foreach (x in
+    // xs.Keep(..))` are compiled into the one loop a person writes by hand (design note 70): the source's own loop
+    // (a List's, a Map's, an array's, a slice's, text's, a range's, a walk with Next(), or Iterate's), each lambda's
+    // body in place with its parameters reading the item, and the result built in a hidden variable. Nothing is stored
+    // between the steps and nothing is called through a function value, so a query costs what that loop costs; nothing
+    // is allocated until a step that makes a List, a Map or a string (ToList, Sorted, Unique, Grouped, Joined). The
+    // names are our own (owner default 4 of the expressiveness plan).
+    static bool QueryViewOp(const std::string& n) {
+        return n == "Keep" || n == "Convert" || n == "Indexed" || n == "First" || n == "After" || n == "Reversed" ||
+               n == "Paired";
+    }
+    static bool QueryResultOp(const std::string& n) {
+        return n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" || n == "FindFirst" ||
+               n == "IndexOf" || n == "Smallest" || n == "Largest" || n == "SmallestBy" || n == "LargestBy" ||
+               n == "ToList" || n == "Sorted" || n == "SortedBy" || n == "Unique" || n == "Grouped" || n == "Joined";
+    }
+    struct QStep {
+        std::string op;
+        Expr* call = nullptr;
+        std::size_t args() const { return call->kids.size() - 1; }
+        Expr& arg(std::size_t i) const { return *call->kids[i + 1]; }
+    };
+    // The item a step works on: one name (or two: an index or a key, then the value), its types where known, and
+    // whether its variable owns its value (a Convert's result) or only lends it (the source's items).
+    struct QItem {
+        std::vector<std::string> names;
+        std::vector<const Type*> types;
+        bool owned = false;
+    };
+    enum QKind { kQList = 1, kQMap, kQArray, kQSlice, kQText, kQWalk, kQRange, kQIterate };
+    struct QSource {
+        int kind = 0;
+        Expr* expr = nullptr;
+        std::unique_ptr<Expr>* slot = nullptr;  // what owns the source in the chain (it moves into the loop)
+        std::vector<const Type*> items;
+    };
+    int queryCount_ = 0;
+    std::string QName(const char* what) { return std::string("$") + what + std::to_string(++queryCount_); }
+    // `top` is a chain of query steps on a source: the steps, first to last, and the source.
+    static bool QueryChain(Expr& top, std::vector<QStep>& steps, Expr*& src) {
+        Expr* cur = &top;
+        while (cur->kind == ExprKind::Call && cur->kids[0]->kind == ExprKind::Field && !cur->kids[0]->kids.empty() &&
+               (QueryViewOp(cur->kids[0]->text) || QueryResultOp(cur->kids[0]->text)) && !cur->tryKind && !cur->spawn &&
+               cur->kids[0]->typeArgs.empty()) {
+            QStep st;
+            st.op = cur->kids[0]->text;
+            st.call = cur;
+            steps.insert(steps.begin(), st);
+            cur = cur->kids[0]->kids[0].get();
+        }
+        src = cur;
+        // a result in the middle (`xs.Sorted().First(3)`) is a value: the query starts after it, from it
+        for (std::size_t k = steps.size(); k-- > 1;)
+            if (QueryResultOp(steps[k - 1].op)) {
+                src = steps[k - 1].call;
+                steps.erase(steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>(k));
+                break;
+            }
+        return !steps.empty();
+    }
+    // What a query walks, checked; false (and the source left checked, for the call's own check) when it is not a
+    // source a query knows, or a type of the program's own that has a method of the first step's name.
+    bool QuerySourceOf(Expr& src, const std::string& first, QSource& out) {
+        out.expr = &src;
+        if (src.kind == ExprKind::Range) {
+            out.kind = kQRange;
+            out.items = {RangeType(src)};
+            return true;
+        }
+        if (src.kind == ExprKind::Call && src.kids[0]->kind == ExprKind::Name && src.kids[0]->text == "Iterate" &&
+            src.kids[0]->qual.empty() && Lookup("Iterate") == -1 && !mod->funcs.count("Iterate")) {
+            if (src.kids.size() != 3)
+                Fail("OS2005", src.line, src.col, "`Iterate(start, step)` takes 2 arguments, got " + std::to_string(src.kids.size() - 1));
+            const Type* t = Check(*src.kids[1], nullptr);
+            src.kids[1]->prechecked = true;
+            if (t == voidT) FailAt("OS2002", *src.kids[1], "expected a value, found void");
+            out.kind = kQIterate;
+            out.items = {t};
+            return true;
+        }
+        const Type* t = Check(src, nullptr);
+        src.prechecked = true;
+        src.ty = t;
+        if (const int ck = CollectionKind(t)) {
+            if (P.structs[static_cast<std::size_t>(t->structId)].methods.count(first)) return false;
+            out.kind = ck == 1 ? kQList : kQMap;
+            out.items = ck == 1 ? std::vector<const Type*>{CollectionArg(t, 0)}
+                                : std::vector<const Type*>{CollectionArg(t, 0), CollectionArg(t, 1)};
+            return true;
+        }
+        if ((t->kind == Type::Kind::Array && !t->simd) || t->kind == Type::Kind::Slice) {  // a SIMD vector has its own
+            out.kind = t->kind == Type::Kind::Array ? kQArray : kQSlice;
+            out.items = {t->elem};
+            return true;
+        }
+        if (t == strT || IsTextString(t)) {
+            if (IsTextString(t) && P.structs[static_cast<std::size_t>(t->structId)].methods.count(first)) return false;
+            if (ScopeOf("okay.text").funcs.count(first)) return false;  // okay.text's own (`s.CountOf("ab")`)
+            out.kind = kQText;
+            out.items = {charT};
+            return true;
+        }
+        if (t->kind == Type::Kind::Struct && !t->isClass) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto nx = si.methods.find("Next");
+            if (nx == si.methods.end() || si.methods.count(first)) return false;
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(nx->second)];
+            if (!g.result || !OptElem(g.result)) return false;
+            out.kind = kQWalk;
+            out.items = {OptElem(g.result)};
+            return true;
+        }
+        return false;
+    }
+    // ---- code the query is made of (each node at the step's position, so a message points at the step)
+    static std::unique_ptr<Stmt> QStmt(StmtKind k, const Expr& at) {
+        auto s = std::make_unique<Stmt>();
+        s->kind = k;
+        s->line = at.line;
+        s->col = at.col;
+        s->nameLine = at.line;
+        s->nameCol = at.col;
+        s->opLine = at.line;
+        s->opCol = at.col;
+        return s;
+    }
+    std::unique_ptr<Stmt> QDecl(const std::string& name, std::unique_ptr<Expr> init, const Type* t, const Expr& at) {
+        auto d = QStmt(StmtKind::VarDecl, at);
+        d->name = name;
+        if (t) d->declType = TypeRefOf(t, at.line, at.col);
+        d->expr = std::move(init);
+        return d;
+    }
+    static std::unique_ptr<Expr> QName(const std::string& n, const Expr& at) { return MetaLiteral(ExprKind::Name, at, n); }
+    static std::unique_ptr<Expr> QBin(const char* op, std::unique_ptr<Expr> a, std::unique_ptr<Expr> b, const Expr& at) {
+        auto e = MetaLiteral(ExprKind::Binary, at, "");
+        e->op = op;
+        e->kids.push_back(std::move(a));
+        e->kids.push_back(std::move(b));
+        return e;
+    }
+    static std::unique_ptr<Expr> QNot(std::unique_ptr<Expr> a, const Expr& at) {
+        auto e = MetaLiteral(ExprKind::Unary, at, "");
+        e->op = "!";
+        a->parens = true;
+        e->kids.push_back(std::move(a));
+        return e;
+    }
+    static std::unique_ptr<Expr> QBool(bool v, const Expr& at) {
+        auto e = MetaLiteral(ExprKind::Bool, at, "");
+        e->boolValue = v;
+        return e;
+    }
+    static std::unique_ptr<Expr> QCall(std::unique_ptr<Expr> recv, const std::string& m, std::vector<std::unique_ptr<Expr>> args,
+                                       const Expr& at) {
+        auto e = std::make_unique<Expr>(MakeNode(ExprKind::Call, at.line, at.col));
+        ToMethodCall(*e, std::move(recv), m, std::move(args));
+        return e;
+    }
+    std::unique_ptr<Stmt> QAssign(std::unique_ptr<Expr> target, const char* op, std::unique_ptr<Expr> v, const Expr& at) {
+        auto s = QStmt(StmtKind::Assign, at);
+        s->op = op;
+        s->target = std::move(target);
+        s->expr = std::move(v);
+        return s;
+    }
+    static std::unique_ptr<Stmt> QStep1(const std::string& name, const char* op, const Expr& at) {
+        auto s = QStmt(StmtKind::IncDec, at);
+        s->op = op;
+        s->target = QName(name, at);
+        return s;
+    }
+    static std::unique_ptr<Stmt> QExprStmt(std::unique_ptr<Expr> e, const Expr& at) {
+        auto s = QStmt(StmtKind::ExprStmt, at);
+        s->expr = std::move(e);
+        return s;
+    }
+    static std::unique_ptr<Stmt> QBlock(std::vector<std::unique_ptr<Stmt>> body, const Expr& at) {
+        auto b = QStmt(StmtKind::Block, at);
+        b->body = std::move(body);
+        return b;
+    }
+    static std::unique_ptr<Stmt> QIf(std::unique_ptr<Expr> cond, std::vector<std::unique_ptr<Stmt>> then,
+                                     std::vector<std::unique_ptr<Stmt>> els, bool hasElse, const Expr& at) {
+        auto s = QStmt(StmtKind::If, at);
+        s->expr = std::move(cond);
+        s->thenS = QBlock(std::move(then), at);
+        if (hasElse) s->elseS = QBlock(std::move(els), at);
+        return s;
+    }
+    // Rename the names of `e` (and of statements and lambdas inside it) that `ren` lists: a lambda's parameters
+    // become the item's names. A name cannot be declared twice in one function, so no inner name hides one of these.
+    static void QRename(Expr& e, const std::map<std::string, std::string>& ren) {
+        if (e.kind == ExprKind::Name && e.qual.empty()) {
+            auto it = ren.find(e.text);
+            if (it != ren.end()) e.text = it->second;
+        }
+        for (auto& k : e.kids)
+            if (k) QRename(*k, ren);
+        if (e.orElse) QRename(*e.orElse, ren);
+        if (e.lambda && e.lambda->body) QRenameStmt(*e.lambda->body, ren);
+        if (e.stmt) QRenameStmt(*e.stmt, ren);
+        if (e.pattern) QRenamePattern(*e.pattern, ren);
+    }
+    static void QRenamePattern(Pattern& p, const std::map<std::string, std::string>& ren) {
+        if (p.literal) QRename(*p.literal, ren);
+        if (p.high) QRename(*p.high, ren);
+        for (Pattern& sp : p.subs) QRenamePattern(sp, ren);
+    }
+    static void QRenameStmt(Stmt& s, const std::map<std::string, std::string>& ren) {
+        for (auto& b : s.body)
+            if (b) QRenameStmt(*b, ren);
+        for (Expr* e : {s.expr.get(), s.target.get(), s.choice.get()})
+            if (e) QRename(*e, ren);
+        for (Stmt* c : {s.thenS.get(), s.elseS.get(), s.loop.get(), s.init.get(), s.step.get()})
+            if (c) QRenameStmt(*c, ren);
+        for (auto& cv : s.caseValues)
+            for (auto& v : cv)
+                if (v) QRename(*v, ren);
+        for (MatchArm& a : s.arms) {
+            QRenamePattern(a.pattern, ren);
+            if (a.guard) QRename(*a.guard, ren);
+            if (a.body) QRenameStmt(*a.body, ren);
+        }
+    }
+    // The expression a lambda gives (`(x) => x > 3`, or `(x) => { return x > 3 }`); OS2164 for anything longer.
+    static const Expr& QLambdaValue(const Expr& lam, const QStep& st) {
+        const FuncDecl& d = *lam.lambda;
+        if (lam.owning)
+            FailAt("OS2164", lam, "a lambda in a query is used where it is written: leave `own` out");
+        if (!d.body || d.body->body.size() != 1 || d.body->body[0]->kind != StmtKind::Return || !d.body->body[0]->expr)
+            FailAt("OS2164", lam, "a lambda given to `" + st.op + "` is one expression (`(x) => x.hp > 0`): put longer "
+                                  "work in a function and call it there (`(x) => Worth(x)`)");
+        return *d.body->body[0]->expr;
+    }
+    // `f` applied to the item: a lambda's expression with its parameters reading the item's names (a typed parameter,
+    // or one parameter given a key and a value, gets a variable of its own, declared in `out`), or a call of a function
+    // value with the item.
+    std::unique_ptr<Expr> QApply(const Expr& f, const QItem& it, const QStep& st, std::vector<std::unique_ptr<Stmt>>& out,
+                                 const std::string& accName = "") {
+        std::vector<std::string> names = it.names;
+        if (!accName.empty()) names.insert(names.begin(), accName);  // Combine: the total so far, then the item
+        if (f.kind != ExprKind::Lambda) {
+            if (f.kind != ExprKind::Name && f.kind != ExprKind::Field)
+                FailAt("OS2164", f, "`" + st.op + "` takes a lambda, a function's name or a variable holding a function value");
+            auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, f.line, f.col));
+            call->kids.push_back(CloneExpr(&f));
+            for (const std::string& n : names) call->kids.push_back(QName(n, f));
+            return call;
+        }
+        const FuncDecl& d = *f.lambda;
+        auto body = CloneExpr(&QLambdaValue(f, st));
+        std::map<std::string, std::string> ren;
+        auto bind = [&](const Param& p, const std::string& name) {
+            if (!p.type) {
+                ren[p.name] = name;
+                return;
+            }
+            const std::string own = QName("p");  // a typed parameter: a variable of that type
+            auto decl = QDecl(own, QName(name, f), nullptr, f);
+            decl->declType = CloneType(p.type.get());
+            const Type* pt = Resolve(*p.type, *mod);
+            decl->byRef = NeedsCleanup(pt);
+            out.push_back(std::move(decl));
+            ren[p.name] = own;
+        };
+        if (d.params.size() == names.size()) {
+            for (std::size_t i = 0; i < names.size(); ++i) bind(d.params[i], names[i]);
+        } else if (accName.empty() && d.params.size() == 1 && names.size() > 1) {
+            const std::string t = QName("t");  // one parameter for a key and a value (or an index and an item): a tuple
+            auto tup = MetaLiteral(ExprKind::Tuple, f, "");
+            for (const std::string& n : names) tup->kids.push_back(QName(n, f));
+            out.push_back(QDecl(t, std::move(tup), nullptr, f));
+            bind(d.params[0], t);
+        } else {
+            FailAt("OS2164", f, "this lambda takes " + Plural(d.params.size(), "value") + ", and `" + st.op + "` gives it " +
+                                    std::to_string(names.size()) +
+                                    (names.size() == 2 && accName.empty() ? " (a key and a value, or an index and an item)" : ""));
+        }
+        QRename(*body, ren);
+        body->parens = true;
+        return body;
+    }
+    // The type `f` gives for an item of types `in` (worked out on a copy of the lambda, which is then forgotten: the
+    // query uses its expression in place).
+    const Type* QResultType(const Expr& f, const std::vector<const Type*>& in, const QStep& st, const Type* acc = nullptr) {
+        std::vector<const Type*> ps = in;
+        if (acc) ps.insert(ps.begin(), acc);
+        if (f.kind == ExprKind::Lambda) {
+            QLambdaValue(f, st);
+            if (!acc && f.lambda->params.size() == 1 && in.size() > 1) ps = {TupleType(in, f.line, f.col)};
+            if (f.lambda->params.size() != ps.size())
+                FailAt("OS2164", f, "this lambda takes " + Plural(f.lambda->params.size(), "value") + ", and `" + st.op +
+                                        "` gives it " + std::to_string(ps.size()));
+        }
+        auto c = CloneExpr(&f);
+        std::vector<char> taken;
+        for (const VarInfo& v : fn->vars) taken.push_back(v.addrTaken);
+        const std::size_t before = P.funcs.size();
+        const Type* ft = nullptr;
+        if (c->kind == ExprKind::Lambda) {
+            for (std::size_t i = 0; i < c->lambda->params.size(); ++i) c->lambda->params[i].type.reset();
+            lambdaHint_ = &ps;
+            ft = Check(*c, nullptr);
+            lambdaHint_ = nullptr;
+        } else {
+            ft = Check(*c, nullptr);
+        }
+        for (std::size_t i = 0; i < taken.size() && i < fn->vars.size(); ++i) fn->vars[i].addrTaken = taken[i] != 0;
+        for (std::size_t i = before; i < P.funcs.size(); ++i)
+            if (P.funcs[i].isLambda || P.funcs[i].closureOf >= 0) P.funcs[i].probe = true;  // never compiled
+        if (ft->kind != Type::Kind::Func)
+            FailAt("OS2164", f, "`" + st.op + "` takes a function, found " + ft->name);
+        return ft->fresult;
+    }
+    // The statements of one item going through steps[k..] and then `sink`.
+    using QSink = std::function<void(std::vector<std::unique_ptr<Stmt>>&, const QItem&)>;
+    struct QPlan {
+        std::vector<QStep> steps;
+        std::size_t end = 0;                              // the steps before it are views
+        std::vector<std::vector<std::string>> want;       // per stage: the names the final item should have
+        std::vector<std::unique_ptr<Stmt>> pre;           // before the loop
+    };
+    std::vector<std::string> QNames(const QPlan& q, std::size_t stage, std::size_t arity) {
+        if (q.want[stage].size() == arity) return q.want[stage];
+        std::vector<std::string> out;
+        for (std::size_t i = 0; i < arity; ++i) out.push_back(QName("q"));
+        return out;
+    }
+    std::unique_ptr<Expr> QCount(Expr& n, const char* what, QPlan& q, const Expr& at) {
+        if (IsAnyLiteral(n)) return CloneExpr(&n);
+        const std::string lim = QName(what);
+        q.pre.push_back(QDecl(lim, CloneExpr(&n), u64, at));
+        return QName(lim, at);
+    }
+    void QPipe(QPlan& q, std::size_t k, const QItem& it, std::vector<std::unique_ptr<Stmt>>& out, const QSink& sink) {
+        if (k == q.end) {
+            sink(out, it);
+            return;
+        }
+        const QStep& st = q.steps[k];
+        const Expr& at = *st.call->kids[0];
+        auto need = [&](std::size_t n) {
+            if (st.args() != n)
+                Fail("OS2005", at.line, at.col, "`" + st.op + "` takes " + Plural(n, "argument") + ", got " + std::to_string(st.args()));
+        };
+        if (st.op == "Keep") {
+            need(1);
+            auto cond = QApply(st.arg(0), it, st, out);
+            std::vector<std::unique_ptr<Stmt>> then;
+            QPipe(q, k + 1, it, then, sink);
+            out.push_back(QIf(std::move(cond), std::move(then), {}, false, at));
+        } else if (st.op == "Convert") {
+            need(1);
+            auto v = QApply(st.arg(0), it, st, out);
+            QItem next;
+            next.names = QNames(q, k + 1, 1);
+            next.owned = true;
+            auto d = QDecl(next.names[0], std::move(v), nullptr, at);
+            d->rangeVar = true;  // read only, as a foreach name is
+            out.push_back(std::move(d));
+            QPipe(q, k + 1, next, out, sink);
+        } else if (st.op == "Indexed") {
+            need(0);
+            const std::string cnt = QName("n");
+            auto zero = MetaLiteral(ExprKind::Int, at, "0");
+            q.pre.push_back(QDecl(cnt, std::move(zero), u64, at));
+            QItem next;
+            std::vector<std::string> nn = QNames(q, k + 1, it.names.size() + 1);
+            next.names = it.names;
+            next.names.insert(next.names.begin(), nn[0]);
+            next.owned = it.owned;
+            auto d = QDecl(nn[0], QName(cnt, at), nullptr, at);
+            d->rangeVar = true;
+            out.push_back(std::move(d));
+            out.push_back(QStep1(cnt, "++", at));
+            QPipe(q, k + 1, next, out, sink);
+        } else if (st.op == "First") {
+            need(1);
+            auto lim = QCount(st.arg(0), "limit", q, at);
+            const std::string took = QName("took");
+            q.pre.push_back(QDecl(took, MetaLiteral(ExprKind::Int, at, "0"), u64, at));
+            std::vector<std::unique_ptr<Stmt>> stop;
+            stop.push_back(QStmt(StmtKind::Break, at));
+            out.push_back(QIf(QBin("==", QName(took, at), std::move(lim), at), std::move(stop), {}, false, at));
+            out.push_back(QStep1(took, "++", at));
+            QPipe(q, k + 1, it, out, sink);
+        } else if (st.op == "After") {
+            need(1);
+            const std::string skip = QName("skip");
+            auto d = QDecl(skip, CloneExpr(&st.arg(0)), u64, at);
+            q.pre.push_back(std::move(d));
+            std::vector<std::unique_ptr<Stmt>> skipping, rest;
+            skipping.push_back(QStep1(skip, "--", at));
+            QPipe(q, k + 1, it, rest, sink);
+            out.push_back(QIf(QBin(">", QName(skip, at), MetaLiteral(ExprKind::Int, at, "0"), at), std::move(skipping),
+                              std::move(rest), true, at));
+        } else if (st.op == "Reversed") {
+            Fail("OS2165", at.line, at.col, "`Reversed()` walks a List, an array or a slice from its end: write it first, "
+                                            "right after the List, array or slice");
+        } else if (st.op == "Paired") {
+            need(1);
+            Expr& other = st.arg(0);
+            const Type* ot = Check(other, nullptr);
+            other.prechecked = true;
+            other.ty = ot;
+            QItem next = it;
+            std::vector<std::string> nn = QNames(q, k + 1, it.names.size() + 1);
+            const std::string o = nn.back();
+            next.names.push_back(o);
+            std::vector<std::unique_ptr<Stmt>> then;
+            if (CollectionKind(ot) == 1 || ot->kind == Type::Kind::Array || ot->kind == Type::Kind::Slice) {
+                if (!PlainPlace(other) && NeedsCleanup(ot))
+                    FailAt("OS2165", other, "`Paired` reads this List item by item while the query runs: give it a variable");
+                std::string place;
+                if (PlainPlace(other)) {
+                    place = "";
+                } else {
+                    place = QName("other");
+                    q.pre.push_back(QDecl(place, CloneExpr(&other), nullptr, at));
+                }
+                auto src = [&]() { return place.empty() ? CloneExpr(&other) : QName(place, at); };
+                const std::string pos = QName("at");
+                q.pre.push_back(QDecl(pos, MetaLiteral(ExprKind::Int, at, "0"), u64, at));
+                auto len = CollectionKind(ot) == 1 ? QCall(src(), "Length", {}, at) : [&] {
+                    auto f = std::make_unique<Expr>(MakeNode(ExprKind::Field, at.line, at.col));
+                    f->text = "length";
+                    f->kids.push_back(src());
+                    return f;
+                }();
+                std::vector<std::unique_ptr<Stmt>> stop;
+                stop.push_back(QStmt(StmtKind::Break, at));
+                out.push_back(QIf(QBin(">=", QName(pos, at), std::move(len), at), std::move(stop), {}, false, at));
+                auto ix = std::make_unique<Expr>(MakeNode(ExprKind::Index, at.line, at.col));
+                ix->kids.push_back(src());
+                ix->kids.push_back(QName(pos, at));
+                auto d = QDecl(o, std::move(ix), nullptr, at);
+                d->byRef = true;
+                d->rangeVar = true;  // read only
+                out.push_back(std::move(d));
+                out.push_back(QStep1(pos, "++", at));
+                QPipe(q, k + 1, next, out, sink);
+            } else if (ot->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(ot->structId)].methods.count("Next")) {
+                const std::string w = QName("walk");
+                q.pre.push_back(QDecl(w, CloneExpr(&other), nullptr, at));
+                auto test = MetaLiteral(ExprKind::IsType, at, "");
+                test->kids.push_back(QCall(QName(w, at), "Next", {}, at));
+                auto pat = std::make_shared<Pattern>();
+                pat->kind = Pattern::Kind::Variant;
+                pat->name = "Has";
+                pat->hasParens = true;
+                pat->line = at.line;
+                pat->col = at.col;
+                Pattern bindp;
+                bindp.kind = Pattern::Kind::Bind;
+                bindp.name = o;
+                bindp.line = at.line;
+                bindp.col = at.col;
+                pat->subs.push_back(std::move(bindp));
+                test->pattern = pat;
+                std::vector<std::unique_ptr<Stmt>> stop;
+                stop.push_back(QStmt(StmtKind::Break, at));
+                QPipe(q, k + 1, next, then, sink);
+                out.push_back(QIf(std::move(test), std::move(then), std::move(stop), true, at));
+            } else {
+                FailAt("OS2165", other, "`Paired` walks a List, an array, a slice or a walk with Next() beside the query, found " + ot->name);
+            }
+        }
+    }
+    // The types of the item after steps[0..q.end), worked out from the source's (lambdas on copies: QResultType).
+    std::vector<const Type*> QTypes(QPlan& q, const QSource& src) {
+        std::vector<const Type*> t = src.items;
+        for (std::size_t k = 0; k < q.end; ++k) {
+            const QStep& st = q.steps[k];
+            if (st.op == "Convert" && st.args() == 1) t = {QResultType(st.arg(0), t, st)};
+            else if (st.op == "Indexed") t.insert(t.begin(), u64);
+            else if (st.op == "Paired" && st.args() == 1) {
+                const Type* ot = Check(st.arg(0), nullptr);
+                st.arg(0).prechecked = true;
+                st.arg(0).ty = ot;
+                if (CollectionKind(ot) == 1) t.push_back(CollectionArg(ot, 0));
+                else if (ot->kind == Type::Kind::Array || ot->kind == Type::Kind::Slice) t.push_back(ot->elem);
+                else if (ot->kind == Type::Kind::Struct && P.structs[static_cast<std::size_t>(ot->structId)].methods.count("Next"))
+                    t.push_back(OptElem(P.funcs[static_cast<std::size_t>(P.structs[static_cast<std::size_t>(ot->structId)].methods.at("Next"))].result));
+            }
+        }
+        return t;
+    }
+    // The source's loop around the item's statements: a foreach (List, Map, array, slice, text, walk, range), a
+    // backwards index loop (Reversed), or Iterate's loop.
+    std::unique_ptr<Stmt> QLoop(QPlan& q, QSource& src, const QSink& sink, bool reversed, std::size_t first) {
+        const Expr& at = *src.expr;
+        std::vector<std::unique_ptr<Stmt>> body;
+        if (src.kind == kQIterate) {
+            Expr& call = *src.expr;
+            std::vector<std::string> nn = QNames(q, first, 1);
+            QItem it;
+            it.names = nn;
+            QStep st;
+            st.op = "Iterate";
+            st.call = &call;
+            std::vector<std::unique_ptr<Stmt>> pre;
+            auto next = QApply(*call.kids[2], it, st, pre);
+            if (!pre.empty())
+                FailAt("OS2164", *call.kids[2], "`Iterate`'s step takes the value without a type written: `(x) => x * 2`");
+            QPipe(q, first, it, body, sink);
+            auto loop = QStmt(StmtKind::For, at);
+            loop->rangeVar = true;
+            loop->init = QDecl(nn[0], std::move(call.kids[1]), nullptr, at);
+            loop->step = QAssign(QName(nn[0], at), "=", std::move(next), at);
+            loop->loop = QBlock(std::move(body), at);
+            return loop;
+        }
+        if (reversed) {
+            if (!(src.kind == kQList || src.kind == kQArray || src.kind == kQSlice))
+                FailAt("OS2165", at, "`Reversed()` walks a List, an array or a slice from its end");
+            if (!PlainPlace(at))
+                FailAt("OS2165", at, "`Reversed()` reads the items by index: give this value a variable first");
+            std::vector<std::string> nn = QNames(q, first, 1);
+            const std::string r = QName("r");
+            auto len = src.kind == kQList ? QCall(CloneExpr(&at), "Length", {}, at) : [&] {
+                auto f = std::make_unique<Expr>(MakeNode(ExprKind::Field, at.line, at.col));
+                f->text = "length";
+                f->kids.push_back(CloneExpr(&at));
+                return f;
+            }();
+            auto ix = std::make_unique<Expr>(MakeNode(ExprKind::Index, at.line, at.col));
+            ix->kids.push_back(CloneExpr(&at));
+            ix->kids.push_back(QBin("-", QName(r, at), MetaLiteral(ExprKind::Int, at, "1"), at));
+            auto d = QDecl(nn[0], std::move(ix), nullptr, at);
+            d->byRef = true;
+            d->rangeVar = true;  // read only, as a foreach name is
+            body.push_back(std::move(d));
+            QItem it;
+            it.names = nn;
+            QPipe(q, first, it, body, sink);
+            auto loop = QStmt(StmtKind::For, at);
+            loop->init = QDecl(r, std::move(len), u64, at);
+            loop->expr = QBin(">", QName(r, at), MetaLiteral(ExprKind::Int, at, "0"), at);
+            loop->step = QStep1(r, "--", at);
+            loop->loop = QBlock(std::move(body), at);
+            src.expr->prechecked = false;
+            return loop;
+        }
+        auto loop = QStmt(StmtKind::ForEach, at);
+        QItem it;
+        // `xs.Indexed()` first on a List, array or slice: the loop's own index
+        const bool ownIndex = first < q.end && q.steps[first].op == "Indexed" &&
+                              (src.kind == kQList || src.kind == kQArray || src.kind == kQSlice);
+        if (src.kind == kQMap || ownIndex) {
+            std::size_t stage = ownIndex ? first + 1 : first;
+            it.names = QNames(q, stage, 2);
+            loop->idxName = it.names[0];
+            loop->idxLine = at.line;
+            loop->idxCol = at.col;
+            loop->name = it.names[1];
+            if (ownIndex) ++first;
+        } else {
+            it.names = QNames(q, first, 1);
+            loop->name = it.names[0];
+        }
+        QPipe(q, first, it, body, sink);
+        loop->expr = std::move(*src.slot);
+        loop->loop = QBlock(std::move(body), at);
+        return loop;
+    }
+    // The names the final item should have (a foreach's), carried back through the steps that keep the item.
+    static void QWant(QPlan& q, const std::vector<std::string>& fin) {
+        q.want.assign(q.end + 1, {});
+        q.want[q.end] = fin;
+        for (std::size_t k = q.end; k-- > 0;) {
+            const std::string& op = q.steps[k].op;
+            const std::vector<std::string>& w = q.want[k + 1];
+            if (op == "Keep" || op == "First" || op == "After" || op == "Reversed") q.want[k] = w;
+            else if (op == "Indexed" && w.size() >= 2) q.want[k].assign(w.begin() + 1, w.end());
+            else if (op == "Paired" && w.size() >= 2) q.want[k].assign(w.begin(), w.end() - 1);
+        }
+    }
+    // `foreach (x in xs.Keep(..).Convert(..))`: the source's loop with the steps inside it and the body at the end.
+    bool QueryLoop(Stmt& s) {
+        if (s.expr->kind != ExprKind::Call) return false;
+        QPlan q;
+        Expr* srcE = nullptr;
+        if (!QueryChain(*s.expr, q.steps, srcE)) return false;
+        for (const QStep& st : q.steps)
+            if (!QueryViewOp(st.op)) return false;  // a result (`xs.Keep(..).ToList()`) is a value: walked as one
+        QSource src;
+        if (!QuerySourceOf(*srcE, q.steps[0].op, src)) return false;
+        src.slot = &q.steps[0].call->kids[0]->kids[0];
+        if (s.byRef)
+            Fail("OS2161", s.nameLine, s.nameCol, "a query's items are read: `foreach (ref ..)` changes the items of a "
+                                                  "List, Map, array or slice in place");
+        q.end = q.steps.size();
+        std::vector<std::string> fin;
+        if (!s.idxName.empty()) fin.push_back(s.idxName);
+        fin.push_back(s.name);
+        QWant(q, fin);
+        const bool reversed = q.steps[0].op == "Reversed";
+        if (reversed && q.steps[0].args() != 0)
+            Fail("OS2005", q.steps[0].call->kids[0]->line, q.steps[0].call->kids[0]->col, "`Reversed` takes no arguments");
+        const Expr at = MakeNode(ExprKind::Name, s.line, s.col);
+        QSink sink = [&](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+            if (it.names != fin)
+                Fail("OS2163", s.nameLine, s.nameCol,
+                     "this query gives " + Plural(it.names.size(), "value") + " per turn, and the foreach names " +
+                         std::to_string(fin.size()) +
+                         (it.names.size() == 2 ? " (write `foreach (a, b in ..)`)" : " (an index comes from `.Indexed()`)"));
+            out.push_back(std::move(s.loop));
+        };
+        std::vector<std::unique_ptr<Stmt>> all;
+        auto loop = QLoop(q, src, sink, reversed, reversed ? 1 : 0);
+        for (auto& p : q.pre) all.push_back(std::move(p));
+        all.push_back(std::move(loop));
+        auto block = QBlock(std::move(all), at);
+        s = std::move(*block);
+        Statement(s);
+        return true;
+    }
+    const Type* CollectionOf(const char* name, std::vector<const Type*> args, int line, int col) {
+        TypeRef r;
+        r.name = name;
+        r.line = line;
+        r.col = col;
+        for (const Type* a : args) r.args.push_back(TypeRefOf(a, line, col));
+        return Resolve(r, ScopeOf("okay.collections"));
+    }
+    std::unique_ptr<Expr> NewOf(const Type* t, const Expr& at) {  // `T()`, a new empty List or Map
+        auto c = std::make_unique<Expr>(MakeNode(ExprKind::Call, at.line, at.col));
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        auto callee = QName(P.structs[static_cast<std::size_t>(si.templ)].name, at);  // the prelude's List or Map
+        for (const Type* a : si.targs) callee->typeArgs.push_back(TypeRefOf(a, at.line, at.col));
+        c->kids.push_back(std::move(callee));
+        return c;
+    }
+    // The item as one value (a tuple for a key and a value), a copy when the item is only lent and owns something.
+    std::unique_ptr<Expr> QValue(const QItem& it, const Type* t, const Expr& at, bool own) {
+        std::unique_ptr<Expr> v;
+        if (it.names.size() == 1) {
+            v = QName(it.names[0], at);
+        } else {
+            v = MetaLiteral(ExprKind::Tuple, at, "");
+            for (const std::string& n : it.names) v->kids.push_back(QName(n, at));
+        }
+        if (own && !it.owned && NeedsCleanup(t)) v = QCall(std::move(v), "Copy", {}, at);
+        return v;
+    }
+    // A query that ends in a result (`xs.Keep(..).Total()`): its loop sets the hidden variable that is the value.
+    const Type* QueryValue(Expr& e) {
+        QPlan q;
+        Expr* srcE = nullptr;
+        if (!QueryChain(e, q.steps, srcE)) return nullptr;
+        for (std::size_t k = 0; k + 1 < q.steps.size(); ++k)
+            if (!QueryViewOp(q.steps[k].op)) return nullptr;
+        QSource src;
+        if (!QuerySourceOf(*srcE, q.steps[0].op, src)) return nullptr;
+        src.slot = &q.steps[0].call->kids[0]->kids[0];
+        const QStep last = q.steps.back();
+        const Expr& at = *last.call->kids[0];
+        if (QueryViewOp(last.op))
+            Fail("OS2165", at.line, at.col, "a query view is walked where it is written: walk it with `foreach (x in ..)`, or "
+                                            "end it with a result such as `.ToList()`, `.Total()` or `.CountOf()`");
+        if (!fn)
+            Fail("OS2165", at.line, at.col, "a query runs while the program runs: it cannot be the value of a module "
+                                            "variable or a constant");
+        q.end = q.steps.size() - 1;
+        QWant(q, {});
+        const bool reversed = q.steps[0].op == "Reversed";
+        if (src.kind == kQIterate) {
+            bool ends = last.op == "Any" || last.op == "All" || last.op == "FindFirst" || last.op == "IndexOf";
+            for (std::size_t k = 0; k < q.end; ++k) ends = ends || q.steps[k].op == "First";
+            if (!ends)
+                Fail("OS2165", at.line, at.col, "`Iterate` never ends: take `.First(n)` of it (or end with Any, All, FindFirst "
+                                                "or IndexOf, which stop at the first match)");
+        }
+        std::vector<const Type*> t = QTypes(q, src);
+        const Type* item = t.size() == 1 ? t[0] : TupleType(t, at.line, at.col);
+        const std::size_t n = last.args();
+        auto need = [&](std::size_t a, std::size_t b) {
+            if (n < a || n > b)
+                Fail("OS2005", at.line, at.col, "`" + last.op + "` takes " + (a == b ? Plural(a, "argument") : std::to_string(a) +
+                                                 " or " + Plural(b, "argument")) + ", got " + std::to_string(n));
+        };
+        const std::string& op = last.op;
+        const Type* R = nullptr;
+        const Type* keyT = nullptr;
+        if (op == "Total") {
+            need(0, 1);
+            R = n == 0 ? item : QResultType(last.arg(0), t, last);
+        } else if (op == "Combine") {
+            need(2, 2);
+            Expr& start = last.arg(0);
+            const Type* want = IsAnyLiteral(start) && t.size() == 1 && (item->IsInt() || item->IsFloat()) ? item : nullptr;
+            R = Check(start, want);
+            start.prechecked = true;
+            start.ty = R;
+        } else if (op == "CountOf") {
+            need(0, 1);
+            R = u64;
+        } else if (op == "Any" || op == "All") {
+            need(1, 1);
+            R = boolT;
+        } else if (op == "FindFirst" || op == "Smallest" || op == "Largest") {
+            need(op == "FindFirst" ? 1 : 0, op == "FindFirst" ? 1 : 0);
+            R = OptionalOf(item, at.line, at.col);
+        } else if (op == "SmallestBy" || op == "LargestBy") {
+            need(1, 1);
+            keyT = QResultType(last.arg(0), t, last);
+            R = OptionalOf(item, at.line, at.col);
+        } else if (op == "IndexOf") {
+            need(1, 1);
+            R = OptionalOf(u64, at.line, at.col);
+        } else if (op == "ToList" || op == "Sorted" || op == "Unique") {
+            need(0, 0);
+            R = CollectionOf("List", {item}, at.line, at.col);
+        } else if (op == "SortedBy") {
+            need(1, 1);
+            keyT = QResultType(last.arg(0), {item}, last);
+            R = CollectionOf("List", {item}, at.line, at.col);
+        } else if (op == "Grouped") {
+            need(1, 1);
+            keyT = QResultType(last.arg(0), t, last);
+            R = CollectionOf("Map", {keyT, CollectionOf("List", {item}, at.line, at.col)}, at.line, at.col);
+        } else if (op == "Joined") {
+            need(1, 1);
+            R = TextString();
+        }
+        if (R == voidT) FailAt("OS2165", at, "`" + op + "` needs a value from its function, which gives nothing");
+        scopes.emplace_back();
+        const std::string qv = "$query" + std::to_string(++queryCount_);
+        const int v = NewVar(qv, R, e.line, false, e.col);
+        MarkSet(v);
+        std::vector<std::unique_ptr<Stmt>> init, post;
+        auto stop = [&]() {
+            std::vector<std::unique_ptr<Stmt>> b;
+            b.push_back(QStmt(StmtKind::Break, at));
+            return b;
+        };
+        QSink sink;
+        if (op == "Total") {
+            sink = [&](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                auto val = n == 0 ? QValue(it, item, at, false) : QApply(last.arg(0), it, last, out);
+                out.push_back(QAssign(QName(qv, at), "+=", std::move(val), at));
+            };
+        } else if (op == "Combine") {
+            init.push_back(QAssign(QName(qv, at), "=", std::move(last.call->kids[1]), at));
+            sink = [&](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                out.push_back(QAssign(QName(qv, at), "=", QApply(last.arg(1), it, last, out, qv), at));
+            };
+        } else if (op == "CountOf") {
+            sink = [&](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                if (n == 0) {
+                    out.push_back(QStep1(qv, "++", at));
+                    return;
+                }
+                std::vector<std::unique_ptr<Stmt>> then;
+                then.push_back(QStep1(qv, "++", at));
+                auto cond = QApply(last.arg(0), it, last, out);
+                out.push_back(QIf(std::move(cond), std::move(then), {}, false, at));
+            };
+        } else if (op == "Any" || op == "All") {
+            if (op == "All") init.push_back(QAssign(QName(qv, at), "=", QBool(true, at), at));
+            sink = [&](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                auto cond = QApply(last.arg(0), it, last, out);
+                if (op == "All") cond = QNot(std::move(cond), at);
+                std::vector<std::unique_ptr<Stmt>> then;
+                then.push_back(QAssign(QName(qv, at), "=", QBool(op == "Any", at), at));
+                then.push_back(QStmt(StmtKind::Break, at));
+                out.push_back(QIf(std::move(cond), std::move(then), {}, false, at));
+            };
+        } else if (op == "FindFirst") {
+            sink = [&](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                auto cond = QApply(last.arg(0), it, last, out);
+                std::vector<std::unique_ptr<Stmt>> then;
+                then.push_back(QAssign(QName(qv, at), "=", QValue(it, item, at, true), at));
+                then.push_back(QStmt(StmtKind::Break, at));
+                out.push_back(QIf(std::move(cond), std::move(then), {}, false, at));
+            };
+        } else if (op == "IndexOf") {
+            const std::string want = QName("want"), cnt = QName("n");
+            init.push_back(QDecl(want, std::move(last.call->kids[1]), nullptr, at));
+            init.push_back(QDecl(cnt, MetaLiteral(ExprKind::Int, at, "0"), u64, at));
+            sink = [&, want, cnt](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                std::vector<std::unique_ptr<Stmt>> then;
+                then.push_back(QAssign(QName(qv, at), "=", QName(cnt, at), at));
+                then.push_back(QStmt(StmtKind::Break, at));
+                out.push_back(QIf(QBin("==", QValue(it, item, at, false), QName(want, at), at), std::move(then), {}, false, at));
+                out.push_back(QStep1(cnt, "++", at));
+            };
+        } else if (op == "Smallest" || op == "Largest" || op == "SmallestBy" || op == "LargestBy") {
+            const bool by = op == "SmallestBy" || op == "LargestBy";
+            const char* cmp = op == "Smallest" || op == "SmallestBy" ? "<" : ">";
+            const std::string bestKey = QName("bestKey");
+            if (by) init.push_back(QDecl(bestKey, QName("None", at), OptionalOf(keyT, at.line, at.col), at));
+            sink = [&, by, cmp, bestKey](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                const std::string b = QName("best"), k = QName("key");
+                const std::string holder = by ? bestKey : qv;
+                if (by) {
+                    auto kd = QDecl(k, QApply(last.arg(0), it, last, out), nullptr, at);
+                    out.push_back(std::move(kd));
+                }
+                auto take = [&]() {
+                    std::vector<std::unique_ptr<Stmt>> t2;
+                    t2.push_back(QAssign(QName(qv, at), "=", QValue(it, item, at, true), at));
+                    if (by) t2.push_back(QAssign(QName(bestKey, at), "=", QName(k, at), at));
+                    return t2;
+                };
+                auto test = MetaLiteral(ExprKind::IsType, at, "");
+                test->kids.push_back(QName(holder, at));
+                auto pat = std::make_shared<Pattern>();
+                pat->kind = Pattern::Kind::Variant;
+                pat->name = "Has";
+                pat->hasParens = true;
+                pat->line = at.line;
+                pat->col = at.col;
+                Pattern bp;
+                bp.kind = Pattern::Kind::Bind;
+                bp.name = b;
+                bp.line = at.line;
+                bp.col = at.col;
+                pat->subs.push_back(std::move(bp));
+                test->pattern = pat;
+                std::vector<std::unique_ptr<Stmt>> better;
+                better.push_back(QIf(QBin(cmp, by ? QName(k, at) : QValue(it, item, at, false), QName(b, at), at), take(), {}, false, at));
+                out.push_back(QIf(std::move(test), std::move(better), take(), true, at));
+            };
+        } else if (op == "ToList" || op == "Sorted" || op == "SortedBy") {
+            sink = [&](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                std::vector<std::unique_ptr<Expr>> a;
+                a.push_back(QValue(it, item, at, true));
+                out.push_back(QExprStmt(QCall(QName(qv, at), "Push", std::move(a), at), at));
+            };
+            if (op == "Sorted") post.push_back(QExprStmt(QCall(QName(qv, at), "Sort", {}, at), at));
+            if (op == "SortedBy") {
+                // `$q.SortBy(($a, $b) => key($a) < key($b))`: a lambda of its own (SortBy makes a copy of the sort for it)
+                QItem ia, ib;
+                ia.names = {QName("a")};
+                ib.names = {QName("b")};
+                std::vector<std::unique_ptr<Stmt>> extra;
+                auto ka = QApply(last.arg(0), ia, last, extra);
+                auto kb = QApply(last.arg(0), ib, last, extra);
+                if (!extra.empty()) FailAt("OS2164", last.arg(0), "`SortedBy`'s key takes the item without a type written: `(x) => x.score`");
+                auto lam = MetaLiteral(ExprKind::Lambda, at, "");
+                auto d = std::make_shared<FuncDecl>();
+                d->name = "lambda";
+                d->line = at.line;
+                d->col = at.col;
+                for (const std::string& pn : {ia.names[0], ib.names[0]}) {
+                    Param p;
+                    p.name = pn;
+                    p.line = at.line;
+                    p.col = at.col;
+                    d->params.push_back(std::move(p));
+                }
+                d->body = QStmt(StmtKind::Block, at);
+                auto ret = QStmt(StmtKind::Return, at);
+                ret->op = "=>";
+                ret->expr = QBin("<", std::move(ka), std::move(kb), at);
+                d->body->body.push_back(std::move(ret));
+                lam->lambda = d;
+                std::vector<std::unique_ptr<Expr>> a;
+                a.push_back(std::move(lam));
+                post.push_back(QExprStmt(QCall(QName(qv, at), "SortBy", std::move(a), at), at));
+            }
+        } else if (op == "Unique") {
+            const std::string seen = QName("seen");
+            const Type* mt = CollectionOf("Map", {item, boolT}, at.line, at.col);
+            init.push_back(QDecl(seen, NewOf(mt, at), mt, at));
+            sink = [&, seen](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                std::vector<std::unique_ptr<Expr>> h, sv, pv;
+                h.push_back(QValue(it, item, at, false));
+                auto key = QValue(it, item, at, false);
+                if (NeedsCleanup(item)) key = QCall(std::move(key), "Copy", {}, at);
+                sv.push_back(std::move(key));
+                sv.push_back(QBool(true, at));
+                pv.push_back(QValue(it, item, at, true));
+                std::vector<std::unique_ptr<Stmt>> then;
+                then.push_back(QExprStmt(QCall(QName(seen, at), "Set", std::move(sv), at), at));
+                then.push_back(QExprStmt(QCall(QName(qv, at), "Push", std::move(pv), at), at));
+                out.push_back(QIf(QNot(QCall(QName(seen, at), "Has", std::move(h), at), at), std::move(then), {}, false, at));
+            };
+        } else if (op == "Grouped") {
+            const Type* lt = CollectionOf("List", {item}, at.line, at.col);
+            sink = [&, lt](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                const std::string k = QName("key");
+                out.push_back(QDecl(k, QApply(last.arg(0), it, last, out), nullptr, at));
+                std::vector<std::unique_ptr<Expr>> h, sv, av, pv;
+                h.push_back(QName(k, at));
+                auto key = QName(k, at);
+                std::unique_ptr<Expr> setKey = NeedsCleanup(keyT) ? QCall(std::move(key), "Copy", {}, at) : std::move(key);
+                sv.push_back(std::move(setKey));
+                sv.push_back(NewOf(lt, at));
+                std::vector<std::unique_ptr<Stmt>> then;
+                then.push_back(QExprStmt(QCall(QName(qv, at), "Set", std::move(sv), at), at));
+                out.push_back(QIf(QNot(QCall(QName(qv, at), "Has", std::move(h), at), at), std::move(then), {}, false, at));
+                av.push_back(QName(k, at));
+                pv.push_back(QValue(it, item, at, true));
+                out.push_back(QExprStmt(QCall(QCall(QName(qv, at), "At", std::move(av), at), "Push", std::move(pv), at), at));
+            };
+        } else if (op == "Joined") {
+            const std::string sep = QName("sep"), more = QName("more");
+            init.push_back(QDecl(sep, std::move(last.call->kids[1]), strT, at));
+            init.push_back(QDecl(more, QBool(false, at), boolT, at));
+            sink = [&, sep, more](std::vector<std::unique_ptr<Stmt>>& out, const QItem& it) {
+                std::vector<std::unique_ptr<Expr>> sa, ia;
+                sa.push_back(QName(sep, at));
+                std::vector<std::unique_ptr<Stmt>> then;
+                then.push_back(QExprStmt(QCall(QName(qv, at), "Append", std::move(sa), at), at));
+                out.push_back(QIf(QName(more, at), std::move(then), {}, false, at));
+                out.push_back(QAssign(QName(more, at), "=", QBool(true, at), at));
+                auto hole = MetaLiteral(ExprKind::Interp, at, "");
+                hole->kids.push_back(QValue(it, item, at, false));
+                hole->fieldNames = {"", ""};
+                hole->marks.push_back(FormatMarks{});
+                ia.push_back(std::move(hole));
+                out.push_back(QExprStmt(QCall(QName(qv, at), "Append", std::move(ia), at), at));
+            };
+        }
+        std::vector<std::unique_ptr<Stmt>> all;
+        auto loop = QLoop(q, src, sink, reversed, reversed ? 1 : 0);
+        for (auto& x : init) all.push_back(std::move(x));
+        for (auto& x : q.pre) all.push_back(std::move(x));
+        all.push_back(std::move(loop));
+        for (auto& x : post) all.push_back(std::move(x));
+        auto block = QBlock(std::move(all), at);
+        Statement(*block);
+        scopes.pop_back();
+        e.kind = ExprKind::Query;
+        e.stmt = std::shared_ptr<Stmt>(std::move(block));
+        e.var = v;
+        e.kids.clear();
+        return R;
+    }
+    // Round E6: 1 for okay.collections' List<T>, 2 for its Map<K, V>, else 0; and their type arguments.
+    int CollectionKind(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->isClass) return 0;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        if (si.templ < 0 || si.module != "okay.collections") return 0;
+        const std::string& n = P.structs[static_cast<std::size_t>(si.templ)].name;
+        return n == "List" ? 1 : n == "Map" ? 2 : 0;
+    }
+    const Type* CollectionArg(const Type* t, std::size_t i) const {
+        return P.structs[static_cast<std::size_t>(t->structId)].targs[i];
     }
     // `foreach (x in walk)` where walk is a struct with `Next(ref this) -> T?` (round E5: okay.text's Pieces, what Split
     // and Lines give): `{ var $walk = walk  while ($walk.Next() is Has(x)) body }`.
@@ -9192,6 +10916,8 @@ private:
     // v's text stay good (round E5: `t.suffix = true` does not move the bytes of `t.text`).
     void ChangedPlace(const Expr& place, int v, int line, int col) {
         if (v < 0) return;
+        if (fn->vars[static_cast<std::size_t>(v)].refLocal && fn->vars[static_cast<std::size_t>(v)].lentFrom >= 0)
+            StaleViews(fn->vars[static_cast<std::size_t>(v)].lentFrom, line, col);  // round E6: changed through a `ref` local
         if (place.kind != ExprKind::Name && place.ty && !OwnsText(place.ty) && !SeesText(place.ty)) {
             for (std::size_t i = 0; i < fn->vars.size(); ++i)
                 if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
@@ -9538,7 +11264,9 @@ private:
     }
 
     const Type* StructLit(Expr& e) {
-        const StructInfo* found = FindStruct(e.text, *mod, e.line, e.col);
+        const StructInfo* found = e.text.compare(0, 5, "$type") == 0 && typeRefs_.count(e.text)  // made by the checker
+                                      ? &P.structs[static_cast<std::size_t>(typeRefs_.at(e.text)->structId)]
+                                      : FindStruct(e.text, *mod, e.line, e.col);
         if (!found) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
         if (found->isGeneric || !e.typeArgs.empty()) {
             if (found->isGeneric && e.typeArgs.empty())

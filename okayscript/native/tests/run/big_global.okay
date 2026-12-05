@@ -16,7 +16,7 @@ Grid grid
 // A large array lent with `ref`: only its address is passed.
 function Sum(ref long[300000] t, long count) -> long {
     long total = 0
-    for (long i = 0; i < count; i++) {
+    for i in 0..count {
         total += t[i]
     }
     return total

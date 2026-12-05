@@ -1,0 +1,72 @@
+// Round E6 (X9): queries over a List, an array, a slice, a range, a Map, text and a walk with Next(); each is compiled
+// into the loop written by hand (same_code/queries.okay). Design note 70; names: owner default 4.
+struct Unit {
+    string_view name
+    int hp
+    int team
+}
+
+List<long> xs = List<long>()
+for i in 0..10 {
+    xs.Push(i as long)
+}
+print(xs.Keep((x) => x > 3).Total())                         // 4+..+9 = 39
+print(xs.Convert((x) => x * 2).Keep((x) => x % 3 == 0).CountOf())  // 0, 6, 12, 18
+long limit = 5
+print(xs.CountOf((x) => x < limit))
+print(xs.Any((x) => x == 7))
+print(xs.All((x) => x >= 0))
+print(xs.FindFirst((x) => x * x > 20) ?? -1)
+print(xs.IndexOf(6) ?? 99)
+print(xs.IndexOf(60) ?? 99)
+print(xs.Smallest() ?? -1)
+print(xs.Largest() ?? -1)
+print(xs.Combine(100 as long, (acc, x) => acc + x))
+print(xs.Keep((x) => x % 2 == 0).ToList())
+print(xs.After(7).ToList())
+print(xs.First(3).ToList())
+print(xs.Reversed().First(3).ToList())
+print(xs.Convert((x) => 10 - x).Sorted())
+print(xs.Convert((x) => x % 4).Unique())
+print(xs.SmallestBy((x) => (x - 6) * (x - 6)) ?? -1)
+print(xs.LargestBy((x) => x % 7) ?? -1)
+print(xs.Keep((x) => x < 4).Convert((x) => $"n{x}").Joined(", "))
+foreach (i, x in xs.Keep((x) => x > 6).Indexed()) {
+    print(i * 100 + x as unsigned long)
+}
+foreach (y in xs.Keep((x) => x > 7).Convert((x) => x * x)) {
+    print(y)
+}
+print((0..5).Convert((i) => i * i).Total())
+print(Iterate(1 as long, (x) => x * 3).First(5).ToList())
+print(Iterate(1 as long, (x) => x * 2).FindFirst((x) => x > 1000) ?? 0)
+
+Unit[4] units = [Unit { name = "ann", hp = 3, team = 1 }, Unit { name = "bob", hp = 0, team = 1 },
+                 Unit { name = "cy", hp = 7, team = 2 }, Unit { name = "di", hp = 5, team = 2 }]
+print(units.CountOf((u) => u.hp > 0))
+print(units.Keep((u) => u.team == 2).Total((u) => u.hp))
+print((units.LargestBy((u) => u.hp) ?? units[0]).name)
+print(units.SortedBy((u) => u.hp).Convert((u) => u.name).ToList())
+var byTeam = units.Grouped((u) => u.team)
+print(byTeam[2].Length())
+print(units[1..].Convert((u) => u.name).Joined("+"))
+print(xs.Paired(units[..]).Convert((x, u) => x * u.hp as long).Total())
+
+Map<string_view, int> stock = Map<string_view, int>()
+stock.Set("apple", 3)
+stock.Set("pear", 0)
+stock.Set("fig", 12)
+print(stock.Total((k, v) => v))
+print(stock.CountOf((k, v) => v == 0))
+print(stock.Keep((k, v) => v > 2).Convert((k, v) => k).Sorted())
+
+string_view text = "the cat and the hat"
+print(text.Split(" ").CountOf((w) => w == "the"))
+print(text.Split(" ").Convert((w) => w.Length()).Largest() ?? 0)
+print(text.Keep((c) => c == 'a').CountOf())
+List<string> words = List<string>()
+words.Push(string("delta"))
+words.Push(string("alpha"))
+words.Push(string("charlie"))
+print(words.Keep((w) => w.Length() == 5).Sorted())
+print(words.Convert((w) => w.Length()).Total())

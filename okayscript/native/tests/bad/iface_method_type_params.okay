@@ -1,0 +1,4 @@
+// Round E6: a call through an interface value cannot pick a copy of a generic method.
+interface Shape {
+    function Grow<T>(this, T by) -> long
+}

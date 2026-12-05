@@ -1,0 +1,2 @@
+// Round E6: `ref` names a place that exists already.
+ref var x = 5

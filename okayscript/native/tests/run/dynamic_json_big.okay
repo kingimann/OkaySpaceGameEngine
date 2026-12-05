@@ -7,7 +7,7 @@ module dynamic_json_big
 
 function Deep(long levels, bool objects) {
     string text = string("")
-    for (long i = 0; i < levels; i++) {
+    for i in 0..levels {
         if (objects) {
             text.Append("{\"k\":")
         } else {
@@ -15,7 +15,7 @@ function Deep(long levels, bool objects) {
         }
     }
     text.Append("7")
-    for (long i = 0; i < levels; i++) {
+    for i in 0..levels {
         if (objects) {
             text.PushByte(125)
         } else {

@@ -1091,6 +1091,33 @@ private:
                 ii.owner.push_back(bi.owner[k]);
             }
         }
+        for (const auto& mr : ii.decl->moreBases) {  // round E6 (X11): the methods of B and later bases, after A's
+            const Type* bt = Resolve(*mr, ms);
+            if (bt->kind != Type::Kind::Iface) Fail("OS2062", mr->line, mr->col, "`" + bt->name + "` is not an interface");
+            IfaceInfo& bi = P.ifaces[static_cast<std::size_t>(bt->ifaceId)];
+            InFile(ScopeOf(bi.module).file, [&] { IfaceMethods(bi); });
+            if (bt->ifaceId == ii.base || std::find(ii.moreBases.begin(), ii.moreBases.end(), bt->ifaceId) != ii.moreBases.end())
+                Fail("OS2004", mr->line, mr->col, ii.name + " already extends " + bi.name);
+            ii.moreBases.push_back(bt->ifaceId);
+            for (std::size_t k = 0; k < bi.methods.size(); ++k) {
+                FuncInfo g = bi.methods[k];
+                if (!names.insert(g.name).second) {
+                    // the same method reached twice (a base both share) is one method; two different ones are refused
+                    bool same = false;
+                    for (const FuncInfo& h : ii.methods)
+                        if (h.name == g.name && h.params.size() == g.params.size() && h.result == g.result &&
+                            std::equal(h.params.begin() + 1, h.params.end(), g.params.begin() + 1))
+                            same = true;
+                    if (!same)
+                        Fail("OS2004", mr->line, mr->col, ii.name + " gets two methods `" + g.name + "` of different shapes "
+                                                              "from its bases");
+                    continue;
+                }
+                g.params[0] = ii.type;
+                ii.methods.push_back(std::move(g));
+                ii.owner.push_back(bi.owner[k]);
+            }
+        }
         const int self = ii.type->ifaceId;
         for (const FuncDecl& md : ii.decl->methods) {
             if (!names.insert(md.name).second)
@@ -1134,11 +1161,29 @@ private:
                      "that is never the type of a value)");
         ii.state = 2;
     }
-    // Whether interface a is b or extends it (directly or through others).
+    // Whether interface a is b or extends it through first bases (a value of a is then a value of b: the vtable of a
+    // starts with b's methods).
     bool IfaceIs(int a, int b) const {
         for (int i = a; i >= 0; i = P.ifaces[static_cast<std::size_t>(i)].base)
             if (i == b) return true;
         return false;
+    }
+    // Whether interface a is b or extends it through any of its bases (round E6, X11: `interface C : A, B`).
+    bool IfaceExtends(int a, int b) const {
+        if (a == b) return true;
+        const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(a)];
+        if (ii.base >= 0 && IfaceExtends(ii.base, b)) return true;
+        for (int m : ii.moreBases)
+            if (IfaceExtends(m, b)) return true;
+        return false;
+    }
+    // Every interface a extends, a itself first.
+    void IfaceAll(int a, std::vector<int>& out) const {
+        if (std::find(out.begin(), out.end(), a) != out.end()) return;
+        out.push_back(a);
+        const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(a)];
+        if (ii.base >= 0) IfaceAll(ii.base, out);
+        for (int m : ii.moreBases) IfaceAll(m, out);
     }
     // The constraints the built-in types meet (round E2, design note 66), declared in the library as interfaces and
     // known here by name: core.Ordered (< <= > >= and Compare: every number, char, string_view, and a struct with
@@ -1167,11 +1212,14 @@ private:
     // Number, a Number is Ordered: the interfaces extend each other in the library).
     bool ParamMeets(const Type* t, int k) const {
         if (!t || t->kind != Type::Kind::Param) return false;
-        for (int b : t->bounds)
-            for (int i = b; i >= 0; i = P.ifaces[static_cast<std::size_t>(i)].base)
+        for (int b : t->bounds) {
+            std::vector<int> all;
+            IfaceAll(b, all);
+            for (int i : all)
                 if (BuiltinIface(i) == k || (k == kNumber && (BuiltinIface(i) == kInteger || BuiltinIface(i) == kFloating)) ||
                     (k == kOrdered && BuiltinIface(i) >= kNumber))
                     return true;
+        }
         return false;
     }
     // What `op` on the type parameter t needs (OS2124 when its constraints do not give it).
@@ -1215,14 +1263,20 @@ private:
     // the interfaces.
     void DeclareExtends(const ModScope& ms, const ModuleFile& file) {
         for (const ExtendDecl& ed : file.extends) {
-            if (!ed.target->args.empty() || ed.target->kind != TypeRef::Kind::Named)
-                Fail("OS2011", ed.line, ed.col, "extending a generic type is not in the language yet");
+            if (ed.target->kind == TypeRef::Kind::Named && !ed.target->args.empty()) {  // `extend List<T>` (round E6, X11)
+                GenericExtend(ms, ed);
+                continue;
+            }
+            if (ed.target->kind != TypeRef::Kind::Named)
+                Fail("OS2062", ed.line, ed.col, "only a struct or a class can be extended");
             const Type* t = Resolve(*ed.target, ms);
             if (t->kind != Type::Kind::Struct)
                 Fail("OS2062", ed.line, ed.col, "only a struct or a class can be extended, not `" + t->name + "`");
             StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             if (si.isGeneric || si.templ >= 0)
-                Fail("OS2011", ed.line, ed.col, "extending a generic type is not in the language yet");
+                Fail("OS2160", ed.line, ed.col, "a generic type is extended for every type argument: `extend " +
+                                                    (si.templ >= 0 ? P.structs[static_cast<std::size_t>(si.templ)].name : si.name) +
+                                                    "<T> { .. }`");
             const int sid = t->structId;
             for (const FuncDecl& md : ed.methods) {
                 if (md.name == "Init" || md.name == "Cleanup")
@@ -1232,6 +1286,56 @@ private:
             }
             for (const auto& r : ed.implements) P.structs[static_cast<std::size_t>(sid)].extendImplements.push_back({r, ms.name});
         }
+    }
+    // `extend List<T> { methods }` (round E6, X11): every instance of the generic type, those made already and those
+    // made later, gets the methods, read with T as its type argument and checked in the module that wrote the extend
+    // (only when a call uses them, as an instance's own methods are).
+    struct GenericExt {
+        int templ = -1;
+        const ExtendDecl* decl = nullptr;
+        std::string module;
+        std::vector<std::string> names;
+    };
+    std::vector<GenericExt> genericExts_;
+    void GenericExtend(const ModScope& ms, const ExtendDecl& ed) {
+        const TypeRef& r = *ed.target;
+        const int sid = FindNamed(r.name, ms, kFindStruct, r.line, r.col);
+        if (sid < 0) Fail("OS2062", ed.line, ed.col, "only a struct or a class can be extended, not `" + r.name + "`");
+        const StructInfo& tp = P.structs[static_cast<std::size_t>(sid)];
+        if (!tp.isGeneric) Fail("OS2056", r.line, r.col, "`" + tp.name + "` takes no type arguments");
+        if (r.args.size() != tp.decl->typeParams.size())
+            Fail("OS2056", r.line, r.col, "`" + tp.name + "` takes " + Plural(tp.decl->typeParams.size(), "type argument") +
+                                              ", got " + std::to_string(r.args.size()));
+        GenericExt ge;
+        ge.templ = sid;
+        ge.decl = &ed;
+        ge.module = ms.name;
+        for (const auto& a : r.args) {
+            if (a->kind != TypeRef::Kind::Named || !a->args.empty() ||
+                std::find(ge.names.begin(), ge.names.end(), a->name) != ge.names.end())
+                Fail("OS2160", a->line, a->col, "`extend " + tp.name + "<..>` names a type parameter for each of " + tp.name +
+                                                    "'s (`extend " + tp.name + "<" + ParamList(tp.decl->typeParams) +
+                                                    ">`): one copy of the methods serves every instance");
+            ge.names.push_back(a->name);
+        }
+        for (const FuncDecl& md : ed.methods)
+            if (md.name == "Init" || md.name == "Cleanup")
+                Fail("OS2046", md.line, md.col, "the " + MemberWord(md.name) + " belongs in the declaration of " + tp.name +
+                                                    ", not in `extend`");
+        genericExts_.push_back(ge);
+        for (std::size_t i = 0; i < P.structs.size(); ++i)
+            if (P.structs[i].templ == sid) ApplyGenericExt(static_cast<int>(i), genericExts_.back());
+    }
+    void ApplyGenericExt(int id, const GenericExt& ge) {
+        StructInfo& si = P.structs[static_cast<std::size_t>(id)];
+        std::map<std::string, const Type*> b;
+        for (std::size_t k = 0; k < ge.names.size() && k < si.targs.size(); ++k) b[ge.names[k]] = si.targs[k];
+        const ModScope& ms = ScopeOf(ge.module);
+        for (const FuncDecl& md : ge.decl->methods) {
+            P.structs[static_cast<std::size_t>(id)].defaultDecls.push_back(std::make_shared<FuncDecl>(CloneFunc(md)));
+            InFile(ms.file, [&] { DeclareMethod(id, *P.structs[static_cast<std::size_t>(id)].defaultDecls.back(), ms, &b); });
+        }
+        for (const auto& r : ge.decl->implements) P.structs[static_cast<std::size_t>(id)].extendImplements.push_back({r, ms.name});
     }
     // A generic struct's instances each implement the interfaces (the template itself is never laid out); the
     // interface names are read with the instance's type arguments.
@@ -1306,9 +1410,12 @@ private:
             si.implements.push_back(it->ifaceId);
         });
         // implementing Solid (which extends Shape) is implementing Shape too: Shape's methods are among Solid's
-        for (std::size_t i = 0, n = si.implements.size(); i < n; ++i)
-            for (int b = P.ifaces[static_cast<std::size_t>(si.implements[i])].base; b >= 0; b = P.ifaces[static_cast<std::size_t>(b)].base)
+        for (std::size_t i = 0, n = si.implements.size(); i < n; ++i) {
+            std::vector<int> all;  // round E6: every base, also the second and later ones
+            IfaceAll(si.implements[i], all);
+            for (int b : all)
                 if (std::find(si.implements.begin(), si.implements.end(), b) == si.implements.end()) si.implements.push_back(b);
+        }
     }
     static std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
     static std::string Shape(const FuncInfo& want, const std::string& self) {
@@ -1330,7 +1437,7 @@ private:
         }
         if (t->kind == Type::Kind::Param)
             for (int i : t->bounds)
-                if (IfaceIs(i, iface)) return true;
+                if (IfaceExtends(i, iface)) return true;
         return false;
     }
     // A type parameter as a generic body is checked against its constraints.
@@ -1468,6 +1575,7 @@ private:
         decl->col = tp.decl->col;
         decl->isPublic = tp.decl->isPublic;
         decl->base = tp.decl->base;
+        decl->moreBases = tp.decl->moreBases;
         for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
         IfaceInfo ii;
         ii.name = tp.name + "<" + ArgNames(args) + ">";
@@ -1540,6 +1648,8 @@ private:
         const ModScope& ms = ScopeOf(P.structs[static_cast<std::size_t>(id)].module);
         Layout(id);
         for (const FuncDecl& md : P.structs[static_cast<std::size_t>(id)].ownDecl->methods) DeclareMethod(id, md, ms);
+        for (const GenericExt& ge : genericExts_)  // round E6: `extend Template<T> { .. }`
+            if (ge.templ == templ) ApplyGenericExt(id, ge);
         // an instance made once signatures are known checks its interfaces now; earlier ones wait for Run's pass
         if (signaturesDone) InFile(ms.file, [&] { Implements(id); });
         return P.structs[static_cast<std::size_t>(id)].type;
@@ -4292,6 +4402,10 @@ private:
         }
         if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceIs(from->ifaceId, to->ifaceId))
             return;  // a Solid value is a Shape value as it is: its vtable starts with Shape's methods, in Shape's order
+        if (to->kind == Type::Kind::Iface && from->kind == Type::Kind::Iface && IfaceExtends(from->ifaceId, to->ifaceId))
+            FailAt("OS2160", e, "a " + from->name + " value is a " + to->name + " only through its first base (its "
+                                "methods come first in the value's table): pass the struct itself, or list " + to->name +
+                                " first after `:`");
         if (to->kind == Type::Kind::Iface && (from->kind == Type::Kind::Struct || from->kind == Type::Kind::Param) &&
             HasIface(from, to->ifaceId)) {  // a struct seen as an interface it implements
             int l = 0, c = 0;
@@ -9204,7 +9318,7 @@ private:
                                 : std::vector<const Type*>{CollectionArg(t, 0), CollectionArg(t, 1)};
             return true;
         }
-        if (t->kind == Type::Kind::Array || t->kind == Type::Kind::Slice) {
+        if ((t->kind == Type::Kind::Array && !t->simd) || t->kind == Type::Kind::Slice) {  // a SIMD vector has its own
             out.kind = t->kind == Type::Kind::Array ? kQArray : kQSlice;
             out.items = {t->elem};
             return true;

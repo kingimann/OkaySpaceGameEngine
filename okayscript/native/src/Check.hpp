@@ -254,6 +254,7 @@ struct IfaceInfo {
     std::vector<FuncInfo> methods;  // the base interface's first, then its own: the vtable order
     std::vector<int> owner;         // per method: the interface that declares it (whose default body it is)
     int base = -1;                  // `interface Solid : Shape`: Shape
+    std::vector<int> moreBases;     // `interface C : A, B` (round E6): B and later ones (their methods follow A's)
     // `interface Container<T>`: the template (isGeneric, never used as a type) and its instances (templ, tbind, ownDecl)
     bool isGeneric = false;
     int templ = -1;

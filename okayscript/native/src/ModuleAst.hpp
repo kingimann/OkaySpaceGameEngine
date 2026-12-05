@@ -368,6 +368,7 @@ struct InterfaceDecl {
     bool isPublic = false;
     std::vector<TypeParam> typeParams;  // `interface Container<T>`: a template; each list of type arguments is one interface
     std::shared_ptr<TypeRef> base;  // `interface Solid : Shape`: the interface it extends (its methods come first)
+    std::vector<std::shared_ptr<TypeRef>> moreBases;  // `interface C : A, B` (round E6, X11): B and later ones
     std::vector<FuncDecl> methods;  // a body is the method's default (design note 2.3)
     Attributes attrs;  // round E3
 };

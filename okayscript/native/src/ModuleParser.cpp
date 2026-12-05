@@ -1200,8 +1200,10 @@ private:
         if (Is(Tok::Colon)) {  // the interface it extends
             Next();
             d.base = std::shared_ptr<TypeRef>(Type(false).release());
-            if (Is(Tok::Comma))
-                Fail("OS2011", Peek().line, Peek().column, "an interface that extends more than one other is not in the language yet");
+            while (Is(Tok::Comma)) {  // `interface C : A, B` (round E6, X11)
+                Next();
+                d.moreBases.push_back(std::shared_ptr<TypeRef>(Type(false).release()));
+            }
         }
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {

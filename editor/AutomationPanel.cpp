@@ -16,6 +16,7 @@
 //
 // Written from the editor's own ImGui-named calls (OkayUI underneath) and Chat.hpp's Markdown blocks. Our own code.
 #include "AutomationEditor.hpp"
+#include "okay/Automation/ChatLayout.hpp"
 
 #include "ClaudeConnect.hpp"
 #include "imgui.h"
@@ -94,185 +95,19 @@ void ForgetKeyCache() { Cache().keyCheckedAt = -1.0; }
 
 // ---- The transcript's layout cache -------------------------------------------------------------------------------------
 
-/// One piece of drawn text or a shape, at a position relative to the message body's top-left corner.
-struct Run {
-    enum Kind : unsigned char { Text, Bold, CodeSpan, Rect, Line, Dot };
-    Kind kind = Text;
-    float x = 0, y = 0, w = 0, h = 0;
-    std::string text;
-    ImU32 col = 0;
-};
-struct CodeBox { float y = 0, h = 0; int index = 0; };
-struct Layout {
+/// A message's laid-out text (okay/Automation/ChatLayout.hpp, measured with the editor's font) and what it was made for.
+struct Layout : ch::TextLayout {
     std::uint64_t revision = ~0ull;
-    float width = -1, scale = -1;
-    float height = 0;
-    float usedW = 0;            ///< the widest line (a short question gets a narrow bubble)
-    float endX = 0, endY = 0;   ///< where the text ends (the typing cursor goes there)
-    std::vector<Run> runs;
-    std::vector<CodeBox> code;
-    std::vector<std::string> codeText;
+    float scale = -1;
 };
 
-float TextW(const std::string& s, std::size_t b, std::size_t e, float fs) {
-    if (e <= b) return 0.0f;
-    return ImGui::CalcTextSize(s.c_str() + b, s.c_str() + e).x * fs;
-}
-std::size_t BackToCharStart(const std::string& s, std::size_t cut, std::size_t floor) {
-    while (cut > floor + 1 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    return cut;
-}
-/// The longest prefix of s[b, e) that fits in `room` (at least one character).
-std::size_t FitCut(const std::string& s, std::size_t b, std::size_t e, float room, float fs) {
-    std::size_t lo = b + 1, hi = e;   // binary search on the byte length
-    while (lo < hi) {
-        const std::size_t mid = (lo + hi + 1) / 2;
-        if (TextW(s, b, mid, fs) <= room) lo = mid; else hi = mid - 1;
-    }
-    std::size_t cut = BackToCharStart(s, lo, b);
-    if (cut <= b) cut = std::min(e, b + 1);
-    return cut;
-}
-
-/// Lay out one Markdown text: words flow and wrap at `width`; headings, lists, quotes, rules and code blocks get their
-/// own lines. Everything is measured here once; drawing only replays the runs.
-void LayoutMarkdown(const std::string& text, float width, float fs, Layout& L) {
-    L.runs.clear();
-    L.code.clear();
-    L.codeText.clear();
-    const float lh = ImGui::GetTextLineHeight() * fs;
-    const float gap = 4.0f * fs;
-    const float spaceW = std::max(2.0f, TextW(" ", 0, 1, fs));
-    float y = 0.0f, endX = 0.0f, endY = 0.0f, usedW = 0.0f;
-    auto flow = [&](const std::vector<ch::Span>& spans, float x0, ImU32 base) {
-        float x = x0;
-        bool lineHasWord = false;
-        for (const ch::Span& sp : spans) {
-            const ImU32 col = sp.code ? kCode : sp.bold ? kBold : sp.italic ? kItalic : base;
-            const Run::Kind kind = sp.code ? Run::CodeSpan : sp.bold ? Run::Bold : Run::Text;
-            const std::string& t = sp.text;
-            std::size_t i = 0;
-            while (i < t.size()) {
-                if (t[i] == ' ' || t[i] == '\n') {
-                    if (t[i] == '\n') { x = x0; y += lh; lineHasWord = false; }
-                    else if (lineHasWord) x += spaceW;
-                    ++i;
-                    continue;
-                }
-                std::size_t e = i;
-                while (e < t.size() && t[e] != ' ' && t[e] != '\n') ++e;
-                float w = TextW(t, i, e, fs);
-                if (lineHasWord && x + w > width) { x = x0; y += lh; lineHasWord = false; }
-                std::size_t b = i;
-                while (b < e) {   // a word longer than the line (a path, a URL) is cut where it fits
-                    std::size_t cut = e;
-                    w = TextW(t, b, cut, fs);
-                    if (x + w > width) { cut = FitCut(t, b, e, std::max(1.0f, width - x), fs); w = TextW(t, b, cut, fs); }
-                    Run r;
-                    r.kind = kind; r.x = x; r.y = y; r.w = w; r.h = lh; r.col = col;
-                    r.text = t.substr(b, cut - b);
-                    L.runs.push_back(std::move(r));
-                    x += w;
-                    usedW = std::max(usedW, x);
-                    lineHasWord = true;
-                    b = cut;
-                    if (b < e) { x = x0; y += lh; lineHasWord = false; }
-                }
-                i = e;
-            }
-        }
-        endX = x; endY = y;
-        y += lh;
-    };
-    const std::vector<ch::MdBlock> blocks = ch::ParseMarkdown(text);
-    int codeIndex = 0;
-    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
-        const ch::MdBlock& b = blocks[bi];
-        if (bi > 0) y += gap;
-        switch (b.kind) {
-        case ch::MdBlock::Kind::Heading: {
-            std::vector<ch::Span> spans = b.spans;
-            for (ch::Span& s : spans) s.bold = true;
-            flow(spans, 0.0f, kHeading);
-            if (b.level <= 2) { Run r; r.kind = Run::Line; r.x = 0; r.y = y + 1.0f; r.w = width; r.col = Rgba(80, 90, 110); L.runs.push_back(r); y += 3.0f; }
-            break;
-        }
-        case ch::MdBlock::Kind::Bullet: {
-            const float indent = (12.0f + 14.0f * (float)b.level) * fs;
-            Run d; d.kind = Run::Dot; d.x = indent - 7.0f * fs; d.y = y + lh * 0.5f; d.w = 2.2f * fs; d.col = kTextMuted;
-            L.runs.push_back(d);
-            flow(b.spans, indent, kText);
-            break;
-        }
-        case ch::MdBlock::Kind::Numbered: {
-            const float indent = (22.0f + 14.0f * (float)b.level) * fs;
-            Run m; m.kind = Run::Text; m.x = indent - TextW(b.marker, 0, b.marker.size(), fs) - 5.0f * fs; m.y = y; m.h = lh; m.col = kTextMuted; m.text = b.marker;
-            L.runs.push_back(m);
-            flow(b.spans, indent, kText);
-            break;
-        }
-        case ch::MdBlock::Kind::Quote: {
-            const float top = y;
-            flow(b.spans, 10.0f * fs, kItalic);
-            Run bar; bar.kind = Run::Rect; bar.x = 0; bar.y = top; bar.w = 3.0f * fs; bar.h = y - top; bar.col = kQuoteBar;
-            L.runs.push_back(bar);
-            break;
-        }
-        case ch::MdBlock::Kind::Rule: {
-            Run r; r.kind = Run::Line; r.x = 0; r.y = y + lh * 0.5f; r.w = width; r.col = Rgba(80, 85, 95);
-            L.runs.push_back(r);
-            y += lh;
-            break;
-        }
-        case ch::MdBlock::Kind::Code: {
-            // A box with a bar on top (its language, and a Copy code button drawn by DrawMessage), then the code, each
-            // line wrapped at the box's width.
-            const float pad = 6.0f * fs, barH = ImGui::GetFrameHeight();
-            const float top = y;
-            Run bg; bg.kind = Run::Rect; bg.x = 0; bg.y = top; bg.w = width; bg.col = kCodeBg;
-            const std::size_t bgIndex = L.runs.size();
-            L.runs.push_back(bg);
-            if (!b.lang.empty()) { Run lang; lang.kind = Run::Text; lang.x = pad; lang.y = top + (barH - lh) * 0.5f; lang.h = lh; lang.col = kTextMuted; lang.text = b.lang; L.runs.push_back(lang); }
-            y = top + barH;
-            const float inner = std::max(40.0f, width - 2.0f * pad);
-            const std::string& code = b.text;
-            std::size_t ls = 0;
-            while (true) {
-                std::size_t le = code.find('\n', ls);
-                if (le == std::string::npos) le = code.size();
-                std::string line = code.substr(ls, le - ls);
-                for (char& c : line) if (c == '\t') c = ' ';
-                std::size_t p = 0;
-                do {
-                    std::size_t cut = line.size();
-                    float w = TextW(line, p, cut, fs);
-                    if (w > inner) { cut = FitCut(line, p, line.size(), inner, fs); w = TextW(line, p, cut, fs); }
-                    if (cut > p) { Run r; r.kind = Run::Text; r.x = pad; r.y = y; r.w = w; r.h = lh; r.col = kCode; r.text = line.substr(p, cut - p); L.runs.push_back(std::move(r)); }
-                    endX = pad + w; endY = y;
-                    y += lh;
-                    p = cut;
-                } while (p < line.size());
-                if (le >= code.size()) break;
-                ls = le + 1;
-            }
-            y += pad;
-            L.runs[bgIndex].h = y - top;
-            usedW = width;
-            L.code.push_back({top, barH, codeIndex++});
-            L.codeText.push_back(b.text);
-            break;
-        }
-        case ch::MdBlock::Kind::Paragraph:
-        default:
-            flow(b.spans, 0.0f, kText);
-            break;
-        }
-    }
-    if (blocks.empty()) { endX = 0; endY = 0; y = lh; }
-    L.height = y;
-    L.usedW = usedW;
-    L.endX = endX;
-    L.endY = endY;
+void LayoutMessage(const std::string& text, float width, float fs, Layout& L) {
+    ch::LayoutMetrics m;
+    m.measure = [fs](const char* b, const char* e) { return ImGui::CalcTextSize(b, e).x * fs; };
+    m.lineHeight = ImGui::GetTextLineHeight() * fs;
+    m.barHeight = ImGui::GetFrameHeight();
+    m.scale = fs;
+    static_cast<ch::TextLayout&>(L) = ch::LayoutMarkdown(text, width, m);
 }
 
 struct View {
@@ -303,7 +138,7 @@ Layout& LayoutFor(const ch::Conversation& c, std::size_t i, float width, float f
     Layout& L = v.layouts[i];
     const ch::Message& m = c.messages[i];
     if (L.revision != m.revision || std::fabs(L.width - width) > 0.5f || L.scale != fs) {
-        LayoutMarkdown(m.text, width, fs, L);
+        LayoutMessage(m.text, width, fs, L);
         L.revision = m.revision;
         L.width = width;
         L.scale = fs;
@@ -361,26 +196,42 @@ Geo Measure(const EditorAgent& a, const ch::Message& m, const Layout& L, bool st
     return g;
 }
 
+ImU32 RunColor(ch::TextRun::Kind k) {
+    using K = ch::TextRun::Kind;
+    switch (k) {
+    case K::Bold: return kBold;
+    case K::Italic: return kItalic;
+    case K::CodeSpan: case K::CodeLine: return kCode;
+    case K::Heading: return kHeading;
+    case K::Marker: case K::Lang: case K::Dot: return kTextMuted;
+    case K::QuoteBar: return kQuoteBar;
+    case K::CodeBox: return kCodeBg;
+    case K::Rule: return Rgba(80, 88, 105);
+    default: return kText;
+    }
+}
+
 void DrawRuns(ImDrawList* dl, const Layout& L, ImVec2 o, float fs) {
+    using K = ch::TextRun::Kind;
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize() * fs;
-    for (const Run& r : L.runs) {
+    for (const ch::TextRun& r : L.runs) {
         const char* b = r.text.c_str();
         const char* e = b + r.text.size();
+        const ImU32 col = RunColor(r.kind);
         switch (r.kind) {
-        case Run::Rect: dl->AddRectFilled(ImVec2(o.x + r.x, o.y + r.y), ImVec2(o.x + r.x + r.w, o.y + r.y + r.h), r.col, 4.0f); break;
-        case Run::Line: dl->AddLine(ImVec2(o.x + r.x, o.y + r.y), ImVec2(o.x + r.x + r.w, o.y + r.y), r.col, 1.0f); break;
-        case Run::Dot: dl->AddCircleFilled(ImVec2(o.x + r.x, o.y + r.y), r.w, r.col); break;
-        case Run::CodeSpan:
+        case K::CodeBox: case K::QuoteBar: dl->AddRectFilled(ImVec2(o.x + r.x, o.y + r.y), ImVec2(o.x + r.x + r.w, o.y + r.y + r.h), col, 4.0f); break;
+        case K::Rule: dl->AddLine(ImVec2(o.x + r.x, o.y + r.y), ImVec2(o.x + r.x + r.w, o.y + r.y), col, 1.0f); break;
+        case K::Dot: dl->AddCircleFilled(ImVec2(o.x + r.x, o.y + r.y), r.w, col); break;
+        case K::CodeSpan:
             dl->AddRectFilled(ImVec2(o.x + r.x - 2.0f, o.y + r.y), ImVec2(o.x + r.x + r.w + 2.0f, o.y + r.y + r.h), kCodeBg, 3.0f);
-            dl->AddText(font, size, ImVec2(o.x + r.x, o.y + r.y), r.col, b, e);
+            dl->AddText(font, size, ImVec2(o.x + r.x, o.y + r.y), col, b, e);
             break;
-        case Run::Bold:   // no bold face in the editor's font: the word twice, a little apart
-            dl->AddText(font, size, ImVec2(o.x + r.x, o.y + r.y), r.col, b, e);
-            dl->AddText(font, size, ImVec2(o.x + r.x + 0.8f, o.y + r.y), r.col, b, e);
+        case K::Bold: case K::Heading:   // no bold face in the editor's font: the word twice, a little apart
+            dl->AddText(font, size, ImVec2(o.x + r.x, o.y + r.y), col, b, e);
+            dl->AddText(font, size, ImVec2(o.x + r.x + 0.8f, o.y + r.y), col, b, e);
             break;
-        case Run::Text:
-        default: dl->AddText(font, size, ImVec2(o.x + r.x, o.y + r.y), r.col, b, e); break;
+        default: dl->AddText(font, size, ImVec2(o.x + r.x, o.y + r.y), col, b, e); break;
         }
     }
 }
@@ -440,12 +291,12 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
         }
     }
     // Copy buttons on the code blocks.
-    for (const CodeBox& cb : L.code) {
+    for (std::size_t k = 0; k < L.code.size(); ++k) {
         const char* label = "Copy code";
         const float bw = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-        ImGui::SetCursorScreenPos(ImVec2(o.x + L.width - bw - 2.0f, o.y + cb.y + 1.0f));
-        ImGui::PushID(cb.index + 1000);
-        if (ImGui::SmallButton(label) && cb.index < (int)L.codeText.size()) ImGui::SetClipboardText(L.codeText[cb.index].c_str());
+        ImGui::SetCursorScreenPos(ImVec2(o.x + L.width - bw - 2.0f, o.y + L.code[k].y + 1.0f));
+        ImGui::PushID((int)k + 1000);
+        if (ImGui::SmallButton(label)) ImGui::SetClipboardText(L.code[k].text.c_str());
         ImGui::PopID();
     }
     float y = by + g.body;

@@ -7,6 +7,7 @@
 #include "test_framework.hpp"
 
 #include "okay/Automation/Chat.hpp"
+#include "okay/Automation/ChatLayout.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -16,6 +17,7 @@
 
 using namespace okay::automation::chat;
 namespace json = okay::json;
+namespace ch = okay::automation::chat;
 
 namespace {
 
@@ -331,6 +333,109 @@ void TestSettings() {
 
 }  // namespace
 
+// The chat window's layout model with a fixed-width "font" (8 px per character, 16 px lines), so every position can be
+// worked out by hand.
+ch::LayoutMetrics Mono() {
+    ch::LayoutMetrics m;
+    m.measure = [](const char* b, const char* e) {
+        int chars = 0;
+        for (const char* p = b; p < e; ++p) if ((static_cast<unsigned char>(*p) & 0xC0) != 0x80) ++chars;
+        return 8.0f * (float)chars;
+    };
+    m.lineHeight = 16.0f;
+    m.barHeight = 20.0f;
+    m.scale = 1.0f;
+    return m;
+}
+
+bool ValidUtf8Piece(const std::string& s) {
+    return s.empty() || ((static_cast<unsigned char>(s[0]) & 0xC0) != 0x80);
+}
+
+void TestLayout() {
+    TEST_STEP("layout");
+    using K = ch::TextRun::Kind;
+    const ch::LayoutMetrics m = Mono();
+    // One line: two words, a space between, a bubble only as wide as the text.
+    ch::TextLayout L = ch::LayoutMarkdown("hello world", 1000.0f, m);
+    CHECK(L.runs.size() == 2 && L.runs[0].text == "hello" && L.runs[1].text == "world");
+    CHECK_NEAR(L.runs[1].x, 48.0f, 1e-4);
+    CHECK_NEAR(L.usedW, 88.0f, 1e-4);
+    CHECK_NEAR(L.height, 16.0f, 1e-4);
+    CHECK_NEAR(L.endX, 88.0f, 1e-4);
+    CHECK_NEAR(L.endY, 0.0f, 1e-4);
+    // Wrapping: "aaa bbb" is 56 px and fits in 60; "ccc" goes to the next line.
+    L = ch::LayoutMarkdown("aaa bbb ccc", 60.0f, m);
+    CHECK(L.runs.size() == 3 && L.runs[2].text == "ccc");
+    CHECK_NEAR(L.runs[2].x, 0.0f, 1e-4);
+    CHECK_NEAR(L.runs[2].y, 16.0f, 1e-4);
+    CHECK_NEAR(L.height, 32.0f, 1e-4);
+    CHECK_NEAR(L.endY, 16.0f, 1e-4);
+    // A word longer than the line is cut where it fits (10 characters of 8 px in 80 px), and nothing is lost.
+    L = ch::LayoutMarkdown("abcdefghijklmnopqrstuvwxyz", 80.0f, m);
+    std::string joined;
+    bool fits = true;
+    for (const ch::TextRun& r : L.runs) { joined += r.text; fits &= r.x + r.w <= 80.0f + 1e-4f; }
+    CHECK(joined == "abcdefghijklmnopqrstuvwxyz" && fits && L.runs.size() == 3 && L.runs[0].text == "abcdefghij");
+    // Cuts never split a UTF-8 character (each e-acute is two bytes and one 8 px character).
+    L = ch::LayoutMarkdown("\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", 20.0f, m);
+    bool whole = true;
+    joined.clear();
+    for (const ch::TextRun& r : L.runs) { whole &= ValidUtf8Piece(r.text) && r.text.size() % 2 == 0; joined += r.text; }
+    CHECK(whole && L.runs.size() == 3 && joined.size() == 10);
+    // Every word of a long paragraph stays inside the width, at several widths; lines go down in order.
+    const std::string para = "The quick brown fox jumps over the lazy dog while a **bold** word and `code` and *slanted* text "
+                             "share the line with averyveryverylongwordthatneedscutting and more.";
+    for (float w : {50.0f, 97.0f, 160.0f, 333.0f}) {
+        L = ch::LayoutMarkdown(para, w, m);
+        bool inside = true, ordered = true;
+        float lastY = 0.0f;
+        for (const ch::TextRun& r : L.runs) { inside &= r.x >= 0.0f && r.x + r.w <= w + 1e-3f; ordered &= r.y >= lastY; lastY = r.y; }
+        CHECK(inside && ordered && L.height >= lastY + 16.0f - 1e-3f);
+    }
+    L = ch::LayoutMarkdown("a **bold** `x` *it*", 1000.0f, m);
+    CHECK(L.runs.size() == 4 && L.runs[1].kind == K::Bold && L.runs[2].kind == K::CodeSpan && L.runs[3].kind == K::Italic);
+    // A code block: its box, the language, its lines, the Copy button's place, and it fills the width.
+    L = ch::LayoutMarkdown("Here:\n\n```cpp\nint a = 1;\nreturn a;\n```", 200.0f, m);
+    int box = 0, lang = 0, lines = 0;
+    float boxH = 0.0f;
+    for (const ch::TextRun& r : L.runs) {
+        if (r.kind == K::CodeBox) { ++box; boxH = r.h; }
+        if (r.kind == K::Lang && r.text == "cpp") ++lang;
+        if (r.kind == K::CodeLine) ++lines;
+    }
+    CHECK(box == 1 && lang == 1 && lines == 2 && L.code.size() == 1 && L.code[0].text == "int a = 1;\nreturn a;" && L.code[0].lang == "cpp");
+    CHECK_NEAR(boxH, 20.0f + 2.0f * 16.0f + 6.0f, 1e-3);   // the bar, two lines, the padding
+    CHECK_NEAR(L.usedW, 200.0f, 1e-4);
+    CHECK_NEAR(L.endY, L.code[0].y + 20.0f + 16.0f, 1e-3);   // the cursor ends on the last code line
+    // A long code line wraps inside the box (200 - 2 * 6 padding = 188 px: 23 characters).
+    L = ch::LayoutMarkdown("```\n" + std::string(50, 'x') + "\n```", 200.0f, m);
+    lines = 0;
+    for (const ch::TextRun& r : L.runs) if (r.kind == K::CodeLine) { ++lines; CHECK(r.x + r.w <= 194.0f + 1e-3f); }
+    CHECK(lines == 3);
+    // Lists: bullets with a dot and indented text; numbers with their marker in front.
+    L = ch::LayoutMarkdown("- one\n- two\n\n1. first\n2. second", 400.0f, m);
+    int dots = 0, markers = 0;
+    for (const ch::TextRun& r : L.runs) {
+        if (r.kind == K::Dot) ++dots;
+        if (r.kind == K::Marker) ++markers;
+        if (r.text == "one") CHECK_NEAR(r.x, 12.0f, 1e-4);
+        if (r.text == "first") CHECK_NEAR(r.x, 22.0f, 1e-4);
+    }
+    CHECK(dots == 2 && markers == 2);
+    // A heading and a quote; nothing at all is one empty line.
+    L = ch::LayoutMarkdown("## Title\n\n> said", 400.0f, m);
+    bool heading = false, bar = false, rule = false;
+    for (const ch::TextRun& r : L.runs) { heading |= r.kind == K::Heading && r.text == "Title"; bar |= r.kind == K::QuoteBar; rule |= r.kind == K::Rule; }
+    CHECK(heading && bar && rule);
+    L = ch::LayoutMarkdown("", 400.0f, m);
+    CHECK(L.runs.empty());
+    CHECK_NEAR(L.height, 16.0f, 1e-4);
+    // Text still arriving: an open code fence is laid out as code already.
+    L = ch::LayoutMarkdown("```py\nprint(1)", 300.0f, m);
+    CHECK(L.code.size() == 1 && L.code[0].text == "print(1)");
+}
+
 int main() {
     RUN_SUITE("ai_chat");
     namespace fs = std::filesystem;
@@ -342,6 +447,7 @@ int main() {
     TestChats(dir / "chats");
     TestMarkdown();
     TestSettings();
+    TestLayout();
     std::error_code ec;
     fs::remove_all(dir, ec);
     TEST_MAIN_RESULT();

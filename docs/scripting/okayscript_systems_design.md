@@ -5784,7 +5784,7 @@ own design from general ideas (generated wrapper functions, scope-exit actions r
 other language's syntax for these or code. Error codes OS2180 to OS2186 (OS2182 not used).
 
 - **X27: `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }`.** The parser keeps the list (`ModuleFile::
-  exportLists`, `ExportList`/`ExportEntry`; `Vec3.Plus` is one token, split at the dot). The checker makes one
+  exportLists`, `ExportList`/`ExportListEntry`; `Vec3.Plus` is one token, split at the dot). The checker makes one
   `export "C"` function per entry (`Checker::ExportLists`, `ExportEntryFunc`) after every signature and interface
   default body is known, so `Vec3.Plus` from math.Fieldwise is found: a `FuncDecl` owned by its `FuncInfo`
   (`ownDecl`), its types named with `TypeRefOf` (the `$typeN` names the query code already uses), its C symbol checked

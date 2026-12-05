@@ -983,7 +983,7 @@ private:
         Next();
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
-            ExportEntry e;
+            ExportListEntry e;
             e.line = Peek().line;
             e.col = Peek().column;
             e.name = ExpectPlainIdent("the C name's end after the prefix");

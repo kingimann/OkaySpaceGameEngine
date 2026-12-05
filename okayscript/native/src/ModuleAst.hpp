@@ -458,7 +458,7 @@ struct AttributeDecl {
 // `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` (round E8, X27): one C function per entry, named the
 // prefix followed by the entry's name, that calls the target with C's parameters: a method's `this` comes first (a
 // pointer for `ref this`), a `ref` parameter is a pointer, a slice is a pointer and a length. The checker makes them.
-struct ExportEntry {
+struct ExportListEntry {
     std::string name;                 // after the prefix: `add` gives okay_vec3_add
     std::vector<std::string> target;  // `Dot` or `Vec3.Plus`: one or two names
     int line = 0;
@@ -469,7 +469,7 @@ struct ExportList {
     std::string prefix;
     int line = 0;
     int col = 0;
-    std::vector<ExportEntry> entries;
+    std::vector<ExportListEntry> entries;
 };
 
 struct ModuleFile {

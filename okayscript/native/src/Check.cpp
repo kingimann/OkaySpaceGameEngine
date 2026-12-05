@@ -2030,10 +2030,10 @@ private:
             if (!okPrefix)
                 Fail("OS2180", l.line, l.col, "the prefix \"" + l.prefix + "\" is not the start of a C name (letters, digits "
                                               "and '_', not a digit first)");
-            for (const ExportEntry& en : l.entries) ExportEntryFunc(ms, l, en);
+            for (const ExportListEntry& en : l.entries) ExportEntryFunc(ms, l, en);
         }
     }
-    void ExportEntryFunc(ModScope& ms, const ExportList& l, const ExportEntry& en) {
+    void ExportEntryFunc(ModScope& ms, const ExportList& l, const ExportListEntry& en) {
         const std::string cname = l.prefix + en.name;
         const std::string shown = en.target.size() == 1 ? en.target[0] : en.target[0] + "." + en.target[1];
         auto refuse = [&](const char* code, const std::string& why) {

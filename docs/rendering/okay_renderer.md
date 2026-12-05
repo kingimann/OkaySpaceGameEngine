@@ -132,6 +132,7 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 20 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
 | 21 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
 | 22+ | the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
 | last | the read-back copy | (device) |
 
 The colour pass is RGBA16F (linear light) when the post chain runs with the filmic tone curve, and multisampled when the
@@ -234,7 +235,9 @@ In this order, each behind a switch that is off until it matches the pictures, t
 |---|---|---|
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
-| Speed | - | on Mesa llvmpipe (a CPU rasterizer) 0.56-0.93 x the old GL renderer's frames per second (table below); not measured on a GPU |
+| Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Next lever: the sun's shadow filter (hardware compare) |
+| One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
+| Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
 ## Deleting the old backends (stage 3): the finish line
 
@@ -299,8 +302,8 @@ programs; both a present path instead of read-back.
 |---|---|---|
 | 1 | Vendor bgfx / bx / bimg as our fork, the OkayRenderer API, isolation lint, backend choice with the software fallback, `OKAY_RENDERER`, the C interface, the scene path, editor and player behind the switch, tests | **Done** (#1564) |
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
-| 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Not done: presenting without read-back, per-pass GPU timing (above). Windows never run |
-| 3 | The owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | not started |
+| 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
+| 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the WARP CI test, the deletion |
 
 ## Tests
 
@@ -310,27 +313,44 @@ programs; both a present path instead of read-back.
 | `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer and against the old OpenGL renderer's frame, the unlit colour exact, a red point light, the sun's shadow (on vs off), a picture, a transparent object; stage 2, each against the old OpenGL renderer's frame of the same scene: the procedural sky (mean difference 0.21), the whole post chain in HDR with bloom, grading, vignette, AO, depth of field and edge smoothing (0.11, 22 passes), MSAA x4 (0.00; partly covered edge pixels appear only with samples), particles inside the frame (0.14; the hidden puff stays hidden), spot and point light shadow tiles (0.99; 7 tiles; the floor behind the pillar darker), a rectangle area panel with a light mask on a spot (0.83), toon and gradient (1.41), a custom `.okayshader` surface (its property's colour exact), the frame statistics and the GPU frame timer | Linux with Xvfb (skips otherwise) |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 
-## Benchmark against the old OpenGL renderer (2026-12-05, stage 2, this machine)
+## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
 
 `OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --samples 4 --size 320x180 --warmup 5 --frames 60` under Xvfb
-(Mesa llvmpipe, a CPU rasterizer, a shared machine: times are rough), compared with `tests/render_bench/baseline/gl` by
-`compare_runs.py`. `--samples 4` because the old GL renderer's target of "1 sample" is a 4-sample renderbuffer on llvmpipe
-(`RenderbufferStorageMultisample` rounds up; checked in `okay_renderer_gl`): its baseline pictures are anti-aliased, and
-OkayRenderer takes the count as asked. Draw calls and triangles are equal in every scene.
+(Mesa llvmpipe, a CPU rasterizer, on a machine shared with other builds: times move by 2x between runs), compared with
+`tests/render_bench/baseline/gl` by `compare_runs.py`. `--samples 4` because the old GL renderer's target of "1 sample" is a
+4-sample renderbuffer on llvmpipe (`RenderbufferStorageMultisample` rounds up; checked in `okay_renderer_gl`): its baseline
+pictures are anti-aliased, and OkayRenderer takes the count as asked. Triangles are equal in every scene.
 
-| Scene | Picture vs old GL (mean abs, pixels off by > 8) | FPS old GL / OkayRenderer |
-|---|---|---|
-| simple | 0.00, 0.00 % close | 25.1 / 17.6 |
-| many_objects | 0.01, 0.03 % close | 3.4 / 3.1 |
-| many_lights | 0.00, 0.00 % close | 32.8 / 18.4 |
-| shadows | 0.00, 0.00 % close | 17.0 / 11.2 |
-| terrain | 0.00, 0.00 % close | 7.5 / 5.6 |
-| water | 0.00, 0.00 % close | 13.1 / 7.4 |
-| particles | 0.00, 0.00 % close | 13.5 / 10.0 |
-| post | 0.00, 0.00 % close | 17.3 / 10.6 |
-| sky_fog | 0.04, 0.02 % close | 19.8 / 11.9 |
+| Scene | Picture vs old GL (mean abs, pixels off by > 8) | Draws old GL / stage 2 / stage 3 (instanced draws, copies) | FPS old GL baseline / stage 2 / stage 3 | Paired run (old GL / stage 3, back to back) |
+|---|---|---|---|---|
+| simple | 0.00, 0.00 % close | 19 / 19 / 17 (2, 4) | 25.1 / 17.6 / 22.8 | 27.0 / 12.8 |
+| many_objects | 0.01, 0.03 % close | 5979 / 5979 / **29** (28, 5978) | 3.4 / 3.1 / 5.0 | 3.5 / 3.3 |
+| many_lights | 0.00, 0.00 % close | 396 / 396 / 396 (0: every object has its own material) | 32.8 / 18.4 / 34.2 | 28.2 / 24.5 |
+| shadows | 0.00, 0.00 % close | 325 / 325 / 33 (28, 320) | 17.0 / 11.2 / 17.3 | 17.9 / 11.8 |
+| terrain | 0.00, 0.00 % close | 228 / 228 / 8 (4, 224) | 7.5 / 5.6 / 8.9 | 4.6 / 6.5 |
+| water | 0.00, 0.00 % close | 66 / 66 / 13 (7, 60) | 13.1 / 7.4 / 12.6 | 7.7 / 13.2 |
+| particles | 0.00, 0.00 % close | 85 / 85 / 15 (3, 73) | 13.5 / 10.0 / 16.2 | 8.3 / 11.6 |
+| post | 0.00, 0.00 % close | 546 / 546 / 179 (12, 379) | 17.3 / 10.6 / 20.0 | 13.1 / 12.1 |
+| sky_fog | 0.03, 0.00 % close | 103 / 103 / 27 (6, 82) | 19.8 / 11.9 / 23.3 | 15.8 / 11.7 |
 
-Before stage 2 (stage 1's run, 1 sample): post and sky_fog were 66-70 off with 72-99 % of pixels different, particles 23 %,
-water 16 %, many_objects 19 %. Speed: OkayRenderer is slower on this CPU rasterizer (0.56-0.93 x); the frame is read back
-every time and the shadow filter makes four compares per tap where the GL renderer's hardware compare does one. Not
-measured on a GPU.
+What this says, honestly:
+
+- **Pictures:** unchanged by stage 3: all nine "close", the same mean differences as stage 2.
+- **Draws:** instancing and shared mesh entries cut them by 4x to 200x (`many_objects` 5979 -> 29).
+- **Speed:** the stage 3 run against the stored baseline is at least the old GL renderer on 7 of 9 scenes (not `simple`, 0.91 x;
+  not `water`, 0.96 x) and 1.3-1.9 x stage 2 everywhere. But a paired run (old GL then OkayRenderer, back to back, a few
+  minutes later) gives at least the old GL on 3 of 9 only: on this loaded 4-thread machine the noise is larger than the
+  difference. **Speed parity is not shown;** it needs a quiet machine or the owner's GPU. The biggest cost left in the
+  per-pass times is the sun's shadow cascades on the "GPU" (llvmpipe): `simple` 30 ms of 42, from the shadow filter (12
+  taps of four compares where the GL renderer's hardware compare does one); a hardware-compare sampler in the shader
+  language is the next lever.
+- **No read-back (`--present window`):** every scene drew into a window and was "close"; on llvmpipe it is no faster (the
+  CPU waits for the frame either way: two paired runs gave `simple` 12.3 / 14.8 and 12.7 / 13.7 fps, read-back / window,
+  `many_lights` 16.7 / 17.0 and 17.7 / 18.7). The gain is on a real GPU, where the read-back stalls the CPU; not measured.
+
+Per pass (stage 3 run, mean ms CPU / GPU): `simple` colour 13.3 / 11.1, shadows 1.1 / 29.6, read-back 27.6 / 0.8; `post`
+colour 39.1 / 14.9, post chain 7.1 / 7.1, shadows 0.8 / 26.1 (`results.json`, `pass_ms`).
+
+Stage 2's run (for the record): FPS 17.6, 3.1, 18.4, 11.2, 5.6, 7.4, 10.0, 10.6, 11.9 in the order above, every frame
+read back. Before stage 2 (stage 1's run, 1 sample): post and sky_fog were 66-70 off with 72-99 % of pixels different,
+particles 23 %, water 16 %, many_objects 19 %. Not measured on a GPU.

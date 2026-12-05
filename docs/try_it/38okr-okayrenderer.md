@@ -27,7 +27,8 @@ line is in `docs/rendering/okay_renderer.md`, "Deleting the old backends").
    (the time of each pass). `many_objects` draws far fewer than its 2000 objects: copies of one mesh with one material are
    one instanced draw. `bench-okr\results.json` has `instanced_draws`, `instances` and `pass_ms` per scene.
 2. `Tools\okay-render-bench.exe --renderer okayrenderer --present window --out bench-okr-window`. Expected: a window shows the
-   frames while they are measured (no read-back to the CPU); the fps is usually higher than step 1. `results.json` says
+   frames while they are measured (no read-back to the CPU). On a real graphics card the fps should be higher than step 1
+   (here, on a CPU-only OpenGL, it was about the same). `results.json` says
    `"presented_to_window": true` per scene and `presents` counts them.
 3. `Tools\okay-render-bench.exe --renderer d3d11 --out bench-d3d11` (the old Direct3D 11 renderer), then compare the two
    folders' pictures with `tools/render_bench/compare_runs.py bench-d3d11 bench-okr` from the source repository (Python

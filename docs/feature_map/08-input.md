@@ -11,7 +11,7 @@ dead zones, several controllers; in 2.849.0) and #574 (remap model for a Control
 
 ### 8.1 Keyboard and mouse
 - **System:** Input - Reads the keyboard, mouse, gamepads and touch screens, turns them into actions the player can rebind, and makes controllers rumble.
-  Home: `okayinput/`, `engine/include/okay/Input/`, `engine/src/Input/`. Entry: `okayinput/include/okay/Input/Input.hpp`. Also called: OkayInput, OkayInput Driver, keyboard, mouse, gamepad, GameInput, PlatformGamepad, rumble.
+  Home: `okayinput/`, `okayinputapp/`, `engine/include/okay/Input/`, `engine/src/Input/`. Entry: `okayinput/include/okay/Input/Input.hpp`. Also called: OkayInput, OkayInput.exe, OkayInput Driver, keyboard, mouse, gamepad, GameInput, PlatformGamepad, rumble.
 - **What:** Polled key and mouse-button state (held, pressed this frame, released this frame), mouse position, delta and wheel, typed text, and a WASD and arrows axis, all fed by the host each frame.
 - **Parts:**
   - 8.1.1 Keys - `Input/Input` - `GetKey`, `GetKeyDown`, `GetKeyUp`, `AnyKey`, `FirstKeyDown`, `KeyFromName`, `KeyName`; one `char` per key, synthetic codes for Shift, Ctrl and arrows

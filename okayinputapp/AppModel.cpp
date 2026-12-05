@@ -1,5 +1,6 @@
 // OkayInput.exe's model (AppModel.hpp). Our own code.
 #include "AppModel.hpp"
+#include "okay/Core/StringUtil.hpp"   // LowerAscii
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -29,10 +30,7 @@ bool WriteText(const std::string& path, const std::string& text) {
     f << text;
     return (bool)f.flush();
 }
-std::string Lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
+std::string Lower(const std::string& s) { return okay::str::LowerAscii(s); }
 } // namespace
 
 std::string AutostartCommand(const std::string& exePath) {

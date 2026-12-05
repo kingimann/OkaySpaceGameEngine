@@ -1,5 +1,6 @@
 // OkayInput.exe's operating-system parts (AppHost.hpp). Our own code.
 #include "AppHost.hpp"
+#include "okay/Core/Utf8.hpp"   // ToWide / FromWide for the Windows calls
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -51,20 +52,8 @@ static_assert(sysmsg::WtsConsoleDisconnect == WTS_CONSOLE_DISCONNECT && sysmsg::
 
 namespace {
 
-std::wstring Wide(const std::string& s) {
-    if (s.empty()) return std::wstring();
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-    std::wstring w((size_t)(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
-    return w;
-}
-std::string Narrow(const std::wstring& w) {
-    if (w.empty()) return std::string();
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-    std::string s((size_t)(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
-    return s;
-}
+std::wstring Wide(const std::string& s) { return okay::utf8::ToWide(s); }
+std::string Narrow(const std::wstring& w) { return okay::utf8::FromWide(w); }
 
 class Win32Output final : public OutputHost {
 public:

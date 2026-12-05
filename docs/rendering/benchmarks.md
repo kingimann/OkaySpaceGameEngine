@@ -60,6 +60,9 @@ main camera.
 | `memory` | process resident memory before and after, peak, and the renderer's own estimate of GPU texture and mesh memory | the GPU estimate on software |
 | `draw_calls`, `triangles`, `state_changes` (shader, material, texture, render target, constants set), `uploads`, `upload_bytes`, `readbacks` | from `RenderStatsCollector`, fed by the GPU renderers | software (it has no draw calls; it reports `meshes_drawn` and `meshes_culled` instead) |
 | `image`, `image_hash`, `image_mean_rgb`, `covered_fraction` | the last frame composited over one fixed background (26, 26, 31), as a PNG; FNV-1a hash of its bytes | `--no-images` |
+| `instanced_draws`, `instances` | draws that drew many copies of one mesh, and how many copies they drew | backends without instancing (only OkayRenderer counts them) |
+| `pass_ms` | mean time per pass (`shadows`, `colour`, `depth`, `post`, `present`, `readback`): CPU to submit, GPU from timer queries (`gpu_ms` null where the API did not answer) | backends without per-pass timing (only OkayRenderer: its device's profiler is on during the bench) |
+| `presented_to_window`, `presents` | `--present window`: the measured frames went to a window, no read-back (`present_not_available` says why not) | read-back runs (the default) |
 | `not_drawn_by_this_renderer` | what this renderer does not draw in this scene that another does (particles in-frame, procedural sky detail, ...) | - |
 
 ## How to run it
@@ -76,7 +79,9 @@ python3 tools/render_bench/compare_runs.py runs/software runs/gl --diff-dir runs
 
 Options: `--scenes simple,post` (some scenes), `--frames N`, `--warmup N`, `--size WxH`, `--out DIR`,
 `--examples DIR` (where the example scenes are; found next to the program or from the source tree otherwise),
-`--no-images`. Exit 0 = every scene ran; 1 = a scene failed; 77 = the renderer cannot start here (the message says why).
+`--no-images`, `--samples N` (MSAA asked of every renderer), `--present window|readback`: with `window` the measured frames
+are drawn into a window with no read-back to the CPU (OkayRenderer only: a bgfx swap chain; one more frame, not timed, is
+read back for the picture), so the times show what a game pays, not what the read-back costs. Exit 0 = every scene ran; 1 = a scene failed; 77 = the renderer cannot start here (the message says why).
 
 ### On the owner's Windows PC
 

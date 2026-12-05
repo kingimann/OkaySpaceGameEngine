@@ -59,6 +59,7 @@
 #include "okay/Render/D3D11Renderer.hpp" // optional GPU (Direct3D 11) 3D renderer (Windows)
 #include "okay/Render/D3D12Renderer.hpp" // optional GPU (Direct3D 12) 3D renderer (Windows, opt-in)
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"   // OkayRenderer (bgfx): the 3D frame first when OKAY_RENDERER is set
+#include "okay/Render/OkayRenderer/ShaderCache.hpp"    // SetRuntimeShaderCache: the game's precompiled programs
 #include "Splash.hpp"                   // branded boot loading frame (no black screen at launch)
 #include "okay/UI/UIRenderer.hpp"       // the in-game UI pass (engine)
 #include "okay/UI/TooltipPlace.hpp"
@@ -1423,6 +1424,16 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
         return okay::buildpipe::FindDataDir(gameDirArg.empty() ? pb->BasePath() : gameDirArg, PlayerExeStem(argv[0]));
     }();
     okay::Paths::SetStreamingAssetsDir(std::filesystem::is_directory(std::filesystem::u8path(baseDir) / "StreamingAssets") ? baseDir + "StreamingAssets/" : std::string());
+    // OkayRenderer's precompiled programs (the exporter's ShaderCache folder): read first, never written, so a shipped game
+    // compiles none of the programs it carries (docs/rendering/okay_renderer_shaders.md, "Export").
+    {
+        std::error_code sec;
+        const std::filesystem::path sc = std::filesystem::u8path(baseDir) / okay::okr::kProjectShaderCacheFolder;
+        if (std::filesystem::is_directory(sc, sec)) {
+            okay::okr::SetRuntimeShaderCache(sc.u8string(), true);
+            pb->Log("OkayRenderer: precompiled programs from " + sc.u8string());
+        }
+    }
 
     // Build settings (written by the editor's Build Settings) live in an optional
     // game.okayconfig beside the exe: window size/title/flags, the scene list (so
@@ -2163,10 +2174,23 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
 #endif
     }
     okay::okr::OkayRenderer* okRenderer = nullptr;
+    // OKAY_RENDERER_DIRECT=1 (Windows, Direct3D 11 painter; a trial, off by default until the owner has checked it): OkayRenderer
+    // starts on the painter's Direct3D 11 device and draws the 3D frame straight into the painter's texture, no read-back.
+    bool okDirect = false;
     {
         const okay::platform::GLCurrent prevGL = pb->CurrentGL();
         pb->ReleaseCurrent();                         // bgfx's OpenGL context and ours never current together
-        okRenderer = okay::okr::FromEnvironment();
+        okay::okr::DeviceOptions okHost;
+#if defined(_WIN32)
+        if (const char* e = std::getenv("OKAY_RENDERER_DIRECT"); e && e[0] == '1' && renderer && renderer->D3D11Device()) {
+            okHost.sharedDevice = renderer->D3D11Device();   // only ever handed to bgfx's Direct3D 11
+            okHost.sharedFor = okay::okr::Backend::Direct3D11;
+            okDirect = true;
+        }
+#endif
+        okRenderer = okay::okr::FromEnvironment(okHost);
+        if (!okRenderer || !okRenderer->GetDevice() || okRenderer->ActiveBackend() != okay::okr::Backend::Direct3D11) okDirect = false;
+        if (okDirect) pb->Log("OKAY_RENDERER_DIRECT=1: OkayRenderer draws the 3D frame straight into the painter's texture.");
         pb->RestoreGL(prevGL);
         if (okRenderer) {
             pb->Log(okRenderer->GetChoice().Summary().c_str());
@@ -2174,7 +2198,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                 glShared = false;
                 d3dShared = false;
             } else {
-                pb->Log("OkayRenderer has no GPU device here; the other renderers draw (OKAY_RENDERER=software forces the CPU).");
+                pb->Log("OkayRenderer has nothing to draw with (it always has its software backend: this is a bug).");
             }
         }
     }
@@ -3029,7 +3053,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                     if (mesh3DTex) renderer->DestroyTexture(mesh3DTex);
                     okay::platform::TextureDesc td;
                     td.width = vw; td.height = vh; td.streaming = true;
-                    td.target = d3dShared;   // Direct3D 11: a render-target view lets the renderer's last post pass write it directly
+                    td.target = d3dShared || okDirect;   // Direct3D 11: a render-target view lets the renderer write it directly
                     mesh3DTex = renderer->CreateTexture(td, nullptr);
                     mesh3DW = vw; mesh3DH = vh;
                 };
@@ -3077,6 +3101,30 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
                         pb->Log("OpenGL: drawing the 3D frame straight into the painter's texture failed; reading it back instead.");
                     }
                 }
+#if defined(_WIN32)
+                // OKAY_RENDERER_DIRECT=1: OkayRenderer on the painter's Direct3D 11 device, straight into mesh3DTex (no read-back).
+                if (!direct && !px && okRenderer && okDirect && !cpuNeedsPixels && okRenderer->GetDevice()) {
+                    ensureMesh3DTex();
+                    if (void* dst = mesh3DTex ? renderer->D3D11Texture(mesh3DTex) : nullptr) {   // the painter's queued draws go first
+                        const float clear0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        okay::okr::PresentTarget to;
+                        to.kind = okay::okr::PresentTarget::Kind::HostTexture;
+                        to.texture = (std::uint64_t)(std::uintptr_t)dst;
+                        okRenderer->SetDrawParticles(stackPlan.singleFullFrame);
+                        direct = okRenderer->PresentScene(scene, vp, camPos, vw, vh, clear0, to, ignore, 4);
+                        if (direct) renderer->D3D11TextureWritten(mesh3DTex);
+                    }
+                    if (direct) {
+                        static std::string okDirectLabel;
+                        okDirectLabel = okRenderer->FrameLabel() + ", no read-back";
+                        rendererUsed = okDirectLabel.c_str();
+                        gpuParticles = stackPlan.singleFullFrame;
+                    } else {   // read back from now on
+                        okDirect = false;
+                        pb->Log("OkayRenderer: drawing the 3D frame straight into the painter's texture failed; reading it back instead.");
+                    }
+                }
+#endif
                 if (!direct && !px && okRenderer) {   // OkayRenderer first when it is on (OKAY_RENDERER)
                     const float clear0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     const okay::platform::GLCurrent prevGL = pb->CurrentGL();

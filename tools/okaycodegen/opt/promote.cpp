@@ -8,14 +8,18 @@
 //     Local: OkayScript's borrows end when the call returns) and the call has no integer result that could be an
 //     address into the slot. Around such a call every field is stored to the slot before it and read back after it.
 // A field read before it is surely written also keeps the slot (and, without the promise, one handed to a call
-// unwritten). Anything else (the address stored as a value, compared, returned, given to a call without the promise, fields that
-// overlap with different widths) leaves the slot in memory. A Load becomes a Mov of the field's register narrowed to
+// unwritten). A narrower access inside an 8-byte field (an optional's 4-byte tag in the word a copy of the whole value
+// moves as 8 bytes) reads the field shifted and narrowed, and writes it by masking in the new bytes (little-endian, as
+// every target is); such a partial write needs the field surely written before it. Anything else (the address stored
+// as a value, compared, returned, given to a call without the promise, accesses that overlap any other way) leaves the
+// slot in memory. A Load becomes a Mov of the field's register narrowed to
 // the load's width (a narrowing Mov, as the load would have extended), a Store becomes a Mov into it; DCE then removes
 // the slot when nothing else needs it. Nothing reads memory that is not written in the original program, and every
 // value read is the one the original Load would have read, so the results are unchanged.
 #include "opt/opt.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 
 namespace okaycodegen {
@@ -30,7 +34,18 @@ struct Slot {
     bool noEscape = false; // calls do not keep its address
     bool bad = false;
     std::map<long long, int> fields;  // offset -> width
+    std::vector<std::pair<long long, int>> accesses;  // every (offset, width) read or written, before fields are made
 };
+
+// The field (offset, width) that holds the access (off, w), or fields.end(): a field holds the accesses with its offset
+// and width and, for an 8-byte integer field, narrower ones inside it (a 4-byte tag read out of a word that a copy of
+// the whole struct moved as 8 bytes).
+std::map<long long, int>::const_iterator fieldOf(const Slot& s, long long off) {
+    auto it = s.fields.upper_bound(off);
+    if (it == s.fields.begin()) return s.fields.end();
+    --it;
+    return off < it->first + it->second ? it : s.fields.end();
+}
 
 struct Derived {
     int slot = -1;
@@ -106,12 +121,7 @@ void promoteLocals(Function& f) {
             s.bad = true;
             return;
         }
-        auto it = s.fields.find(d.off);
-        if (it != s.fields.end()) {
-            if (it->second != width) s.bad = true;
-            return;
-        }
-        s.fields.emplace(d.off, width);
+        s.accesses.push_back({d.off, width});
     };
     // Every use of an address made from a slot.
     for (const Block& b : f.blocks)
@@ -152,6 +162,26 @@ void promoteLocals(Function& f) {
                 if (const Derived* d = derivedOf(o)) slots[static_cast<std::size_t>(d->slot)].bad = true;
             });
         }
+    // The fields: the widest access at each place, holding the narrower accesses inside an 8-byte one. Accesses that
+    // overlap any other way keep the slot in memory.
+    for (Slot& s : slots) {
+        if (s.bad || s.accesses.empty()) continue;
+        std::sort(s.accesses.begin(), s.accesses.end(), [](const std::pair<long long, int>& x, const std::pair<long long, int>& y) {
+            return x.first != y.first ? x.first < y.first : x.second > y.second;
+        });
+        long long at = -1, width = 0;
+        for (const auto& a : s.accesses) {
+            if (at >= 0 && a.first < at + width) {
+                const bool inside = a.first + a.second <= at + width;
+                const bool same = a.first == at && a.second == width;
+                if (!same && !(inside && width == 8 && a.second < 8)) s.bad = true;
+                continue;
+            }
+            at = a.first;
+            width = a.second;
+            s.fields.emplace(at, static_cast<int>(width));
+        }
+    }
     // Fields must not overlap.
     for (Slot& s : slots) {
         if (s.bad || s.fields.empty()) continue;
@@ -186,13 +216,22 @@ void promoteLocals(Function& f) {
         std::vector<unsigned> none(n, 0u);
         auto step = [&](const Inst& ins, std::vector<unsigned>& w, bool check) {
             if (vecStore(ins) || (ins.op == Inst::Op::Store && !ins.fp)) {
-                if (const Derived* d = derivedOf(ins.a))
-                    if (!slots[static_cast<std::size_t>(d->slot)].bad)
-                        w[static_cast<std::size_t>(d->slot)] |= 1u << bit[static_cast<std::size_t>(d->slot)].at(d->off);
+                if (const Derived* d = derivedOf(ins.a)) {
+                    const std::size_t si = static_cast<std::size_t>(d->slot);
+                    if (!slots[si].bad) {
+                        auto fd = fieldOf(slots[si], d->off);
+                        const unsigned m = 1u << bit[si].at(fd->first);
+                        // a store of part of a field keeps the rest of it: that part must have been written before
+                        const int sw = vecStore(ins) ? 16 : (ins.extra == 0 ? 8 : ins.extra);
+                        if (check && (fd->first != d->off || fd->second != sw) && !(w[si] & m)) slots[si].bad = true;
+                        w[si] |= m;
+                    }
+                }
             } else if (vecLoad(ins) || (ins.op == Inst::Op::Load && !ins.fp)) {
                 if (const Derived* d = derivedOf(ins.a)) {
                     const std::size_t si = static_cast<std::size_t>(d->slot);
-                    if (check && !slots[si].bad && !(w[si] & (1u << bit[si].at(d->off)))) slots[si].bad = true;
+                    if (check && !slots[si].bad && !(w[si] & (1u << bit[si].at(fieldOf(slots[si], d->off)->first))))
+                        slots[si].bad = true;
                 }
             } else if (ins.op == Inst::Op::Call) {
                 for (const Operand& o : ins.args)
@@ -267,10 +306,22 @@ void promoteLocals(Function& f) {
             }
             if (in.op == Inst::Op::Load && !in.fp && ok(derivedOf(in.a))) {
                 const Derived* d = derivedOf(in.a);
+                const auto fd = fieldOf(slots[static_cast<std::size_t>(d->slot)], d->off);
+                Operand from = Operand::vreg(fieldReg[static_cast<std::size_t>(d->slot)].at(fd->first));
+                if (d->off != fd->first) {  // a part further into a wider field: shift it down (little-endian targets)
+                    Inst sh;
+                    sh.op = Inst::Op::Shr;
+                    sh.dst = next++;
+                    sh.a = from;
+                    sh.b = Operand::number(8 * (d->off - fd->first));
+                    sh.pos = in.pos;
+                    out.push_back(sh);
+                    from = Operand::vreg(sh.dst);
+                }
                 Inst mv;
                 mv.op = Inst::Op::Mov;
                 mv.dst = in.dst;
-                mv.a = Operand::vreg(fieldReg[static_cast<std::size_t>(d->slot)].at(d->off));
+                mv.a = from;
                 mv.extra = in.extra == 0 ? 8 : in.extra;
                 mv.uns = in.uns;
                 mv.pos = in.pos;
@@ -279,12 +330,54 @@ void promoteLocals(Function& f) {
             }
             if (in.op == Inst::Op::Store && !in.fp && ok(derivedOf(in.a))) {
                 const Derived* d = derivedOf(in.a);
-                Inst mv;
-                mv.op = Inst::Op::Mov;
-                mv.dst = fieldReg[static_cast<std::size_t>(d->slot)].at(d->off);
-                mv.a = in.b;
-                mv.pos = in.pos;
-                out.push_back(mv);
+                const auto fd = fieldOf(slots[static_cast<std::size_t>(d->slot)], d->off);
+                const int field = fieldReg[static_cast<std::size_t>(d->slot)].at(fd->first);
+                const int width = in.extra == 0 ? 8 : in.extra;
+                if (d->off == fd->first && width == fd->second) {
+                    Inst mv;
+                    mv.op = Inst::Op::Mov;
+                    mv.dst = field;
+                    mv.a = in.b;
+                    mv.pos = in.pos;
+                    out.push_back(mv);
+                    continue;
+                }
+                // part of a wider field: field = (field & ~mask) | (zero-extended value << shift)
+                const int shift = static_cast<int>(8 * (d->off - fd->first));
+                const std::uint64_t mask = ((width >= 8 ? ~0ull : (1ull << (8 * width)) - 1ull)) << shift;
+                Inst z;
+                z.op = Inst::Op::Mov;
+                z.dst = next++;
+                z.a = in.b;
+                z.extra = width;
+                z.uns = true;
+                z.pos = in.pos;
+                out.push_back(z);
+                int part = z.dst;
+                if (shift > 0) {
+                    Inst sh;
+                    sh.op = Inst::Op::Shl;
+                    sh.dst = next++;
+                    sh.a = Operand::vreg(part);
+                    sh.b = Operand::number(shift);
+                    sh.pos = in.pos;
+                    out.push_back(sh);
+                    part = sh.dst;
+                }
+                Inst keep;
+                keep.op = Inst::Op::And;
+                keep.dst = next++;
+                keep.a = Operand::vreg(field);
+                keep.b = Operand::number(static_cast<std::int64_t>(~mask));
+                keep.pos = in.pos;
+                out.push_back(keep);
+                Inst join;
+                join.op = Inst::Op::Or;
+                join.dst = field;
+                join.a = Operand::vreg(keep.dst);
+                join.b = Operand::vreg(part);
+                join.pos = in.pos;
+                out.push_back(join);
                 continue;
             }
             if (in.op == Inst::Op::Call) {

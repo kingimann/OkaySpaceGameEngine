@@ -2,6 +2,7 @@
 #include "okay/Math/Vec3.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Ray.hpp"
+#include <cmath>
 
 namespace okay {
 
@@ -131,5 +132,17 @@ struct Bounds {
 };
 
 using AABB = Bounds;
+
+/// Grow the min/max box lo..hi so it holds the box blo..bhi moved by `m`: all 8 corners, so it is conservative under
+/// rotation. Start lo at +1e30 and hi at -1e30 for an empty box. The one copy of this loop: the renderers' scene,
+/// shadow and lighting boxes (ShadowSetup.hpp, LightingPresets.hpp, SoftwareRendererShadows.cpp) all call it. Same
+/// arithmetic as Bounds::Transform's corners, but on min/max corners, so the boxes come out bit for bit as before.
+inline void GrowByMovedBox(const Mat4& m, const Vec3& blo, const Vec3& bhi, Vec3& lo, Vec3& hi) {
+    for (int c = 0; c < 8; ++c) {
+        const Vec3 w = m.MultiplyPoint({(c & 1) ? bhi.x : blo.x, (c & 2) ? bhi.y : blo.y, (c & 4) ? bhi.z : blo.z});
+        lo.x = std::fmin(lo.x, w.x); lo.y = std::fmin(lo.y, w.y); lo.z = std::fmin(lo.z, w.z);
+        hi.x = std::fmax(hi.x, w.x); hi.y = std::fmax(hi.y, w.y); hi.z = std::fmax(hi.z, w.z);
+    }
+}
 
 } // namespace okay

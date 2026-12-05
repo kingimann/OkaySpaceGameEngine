@@ -2,6 +2,7 @@
 // Bodies of okay:: free functions moved out of engine/include/okay/Render/SoftwareRenderer.hpp (modularization plan M2);
 // the declarations (with their default arguments) stay in the header. The code is unchanged.
 #include "okay/Render/SoftwareRenderer.hpp"
+#include "okay/Math/Bounds.hpp"   // GrowByMovedBox
 
 namespace okay {
 
@@ -24,11 +25,7 @@ void RenderCascadeDepth(const Scene& scene, ShadowCascade& cas, bool cull) {
             // box and test the squared distance — skip casters wholly outside.
             Vec3 blo, bhi; mr->DisplayMesh().Bounds(blo, bhi);
             Vec3 wlo{1e30f, 1e30f, 1e30f}, whi{-1e30f, -1e30f, -1e30f};
-            for (int c = 0; c < 8; ++c) {
-                Vec3 w = model.MultiplyPoint({(c & 1) ? bhi.x : blo.x, (c & 2) ? bhi.y : blo.y, (c & 4) ? bhi.z : blo.z});
-                wlo.x = std::fmin(wlo.x, w.x); wlo.y = std::fmin(wlo.y, w.y); wlo.z = std::fmin(wlo.z, w.z);
-                whi.x = std::fmax(whi.x, w.x); whi.y = std::fmax(whi.y, w.y); whi.z = std::fmax(whi.z, w.z);
-            }
+            GrowByMovedBox(model, blo, bhi, wlo, whi);
             float qx = std::fmax(wlo.x, std::fmin(cas.center.x, whi.x)) - cas.center.x;
             float qy = std::fmax(wlo.y, std::fmin(cas.center.y, whi.y)) - cas.center.y;
             float qz = std::fmax(wlo.z, std::fmin(cas.center.z, whi.z)) - cas.center.z;
@@ -102,12 +99,8 @@ void RenderShadowMap(const Scene& scene, const Mat4& vp, const Vec3& eye) {
         auto* mr = visible(*go); if (!mr) continue;
         Mat4 model = go->transform->LocalToWorldMatrix();
         Vec3 blo, bhi; mr->DisplayMesh().Bounds(blo, bhi);
-        for (int c = 0; c < 8; ++c) {
-            Vec3 w = model.MultiplyPoint({(c & 1) ? bhi.x : blo.x, (c & 2) ? bhi.y : blo.y, (c & 4) ? bhi.z : blo.z});
-            lo.x = std::fmin(lo.x, w.x); lo.y = std::fmin(lo.y, w.y); lo.z = std::fmin(lo.z, w.z);
-            hi.x = std::fmax(hi.x, w.x); hi.y = std::fmax(hi.y, w.y); hi.z = std::fmax(hi.z, w.z);
-            any = true;
-        }
+        GrowByMovedBox(model, blo, bhi, lo, hi);
+        any = true;
     }
     if (!any) { sm.enabled = false; return; }
 
@@ -165,12 +158,8 @@ bool ComputeDirectionalShadowVP(const Scene& scene, const Mat4& camVp, const Vec
         if (!mr || !go->ActiveInHierarchy() || !mr->enabled || mr->wireframe) continue;
         Mat4 model = go->transform->LocalToWorldMatrix();
         Vec3 blo, bhi; mr->DisplayMesh().Bounds(blo, bhi);
-        for (int c = 0; c < 8; ++c) {
-            Vec3 w = model.MultiplyPoint({(c & 1) ? bhi.x : blo.x, (c & 2) ? bhi.y : blo.y, (c & 4) ? bhi.z : blo.z});
-            lo.x = std::fmin(lo.x, w.x); lo.y = std::fmin(lo.y, w.y); lo.z = std::fmin(lo.z, w.z);
-            hi.x = std::fmax(hi.x, w.x); hi.y = std::fmax(hi.y, w.y); hi.z = std::fmax(hi.z, w.z);
-            any = true;
-        }
+        GrowByMovedBox(model, blo, bhi, lo, hi);
+        any = true;
     }
     if (!any) return false;
 

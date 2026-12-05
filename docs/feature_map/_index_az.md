@@ -5234,7 +5234,6 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - RGB565 (2.13)
 - RGBA (36.1)
 - RHI (38.12)
-- RHI device (38.4.7)
 - ribbon (2.7)
 - rich presence (17.15)
 - Rich presence from a session (16.4.6)
@@ -6878,6 +6877,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - updraft (11.12)
 - upgrade project (25.3)
 - Upgrade report and loss check (25.3.6)
+- Upgrade tool: `okayscript migrate` (13.8.14)
 - upload (38.9)
 - Upload wrappers (18.8.2)
 - upload.sh (18.8)
@@ -7079,7 +7079,6 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - vsync (1.15, 37.1)
 - VT100 (17.1)
 - Vulkan (38.12, 38.13)
-- Vulkan backend (38.12.10)
 - Vulkan loader (17.21)
 
 **W**

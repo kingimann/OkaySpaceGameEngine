@@ -5,6 +5,7 @@
 
 #include "ir/build.hpp"
 #include "ir/ir.hpp"
+#include "opt/opt.hpp"
 #include "switch_programs.hpp"
 
 #include <cstdint>
@@ -1525,6 +1526,37 @@ void strengthTests() {
     check("strength: the same results", same, text(m));
 }
 
+// Unrolling by two (opt/unroll.cpp): a one-block loop counting i up to N (signed or unsigned) runs two bodies per
+// test in a copy; every start and end, including do-while starts at or past N, gives the original's result.
+void unrollTests() {
+    opt::setUnrollLoops(true);
+    for (int uns = 0; uns < 2; ++uns) {
+        Inst test = op(Op::Clt, 9, v(4), v(1));
+        test.uns = uns != 0;
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), op(Op::Mov, 4, v(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Mul, 5, v(4), n(3)), op(Op::Add, 2, v(2), v(5)),
+                                                    op(Op::Xor, 6, v(4), v(2)), op(Op::Add, 3, v(6), v(3)),
+                                                    op(Op::Mov, 7, v(6)), op(Op::Add, 4, v(4), n(1)), test, br(v(9), "loop", "done")}),
+                                     block("done", {op(Op::Mul, 8, v(2), n(7)), op(Op::Add, 8, v(8), v(3)),
+                                                    op(Op::Add, 8, v(8), v(7)), ret(v(8))})}));
+        Module before = m;
+        optimizeModule(m);
+        const std::string what = uns ? "unroll (unsigned)" : "unroll (signed)";
+        check(what + ": the loop gets a copy with two bodies", text(m).find(".x2") != std::string::npos, text(m));
+        bool same = true;
+        for (const auto& in : std::vector<std::vector<std::int64_t>>{
+                 {0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 100}, {0, 101}, {5, 3}, {-3, 4}, {-10, -7},
+                 {INT64_MAX - 4, INT64_MAX}, {INT64_MAX - 3, INT64_MAX}, {INT64_MIN, INT64_MIN + 5}, {7, 7}, {-1, 2},
+                 {INT64_MAX, INT64_MIN}, {-5, -5}, {-2, uns ? -1 : 0}})
+            if (!(runFunction(before, "f", in) == runFunction(m, "f", in))) {
+                same = false;
+                std::fprintf(stderr, "  %s: f(%lld, %lld) differs\n", what.c_str(), (long long)in[0], (long long)in[1]);
+            }
+        check(what + ": the same results for every start and end", same, text(m));
+    }
+    opt::setUnrollLoops(false);
+}
+
 void versionTests() {
     const std::vector<std::vector<std::int64_t>> inputs = {
         {10, 0, 10, 0},  {10, 0, 9, 0},   {10, 5, 20, 0},  {10, 5, 14, 0},   {10, -3, 100, 0}, {5, 0, 10, -2},
@@ -1579,7 +1611,9 @@ void versionTests() {
 }
 
 int main() {
+    opt::setUnrollLoops(false);  // the other tests check loop shapes; unrollTests turns it on for itself
     strengthTests();
+    unrollTests();
     versionTests();
     selectTests();
     switchTests();

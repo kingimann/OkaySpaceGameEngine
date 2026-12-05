@@ -173,6 +173,7 @@ static void optimizeMore(Module& m) {
         hoistInvariants(f);
         if (fingerprint(f) != before) scalarRounds(f);
         if (versionLoops(f)) scalarRounds(f);  // after code motion: the loop's bounds and lengths are then in front of it
+        if (unrollLoops(f)) scalarRounds(f);   // after versioning: the copy without checks is one block
     }
 }
 

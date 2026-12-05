@@ -112,6 +112,11 @@ bool convertToSelects(Function& f);
 // against a length, runs a copy without the checks when one test in front of it shows they all pass. Returns whether
 // it changed f.
 bool versionLoops(Function& f);
+// Unrolling by two (level 2): a one-block loop counting i up by 1 to N runs two bodies per test in a copy, behind a
+// test that there is room for two. Returns whether it changed f.
+bool unrollLoops(Function& f);
+// Off for tests of the other passes, whose loops' shapes they check (on by default).
+void setUnrollLoops(bool on);
 // Moves the blocks that end the program (a call with noReturn: a panic) after the rest, so the hot code runs
 // without jumping around them (the branch to one is then not taken). Run last: no pass after it.
 void placeColdBlocks(Function& f);

@@ -1,0 +1,1 @@
+bad/thread_gather_error_ignored.okay:9:16: error OS2090: `Gather<long, Bad>` can fail with Bad, and the error cannot be ignored: write `try Gather(..)` to pass it on, or `Gather(..) catch value` to use a value instead

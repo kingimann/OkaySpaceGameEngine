@@ -2809,9 +2809,8 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 
 ### 30.7 Not done, unverified
 
-- Not done: spawning closures and methods (closures arrived with section 29 while this stage was built; the entry
-  function of 30.1 is the one place they plug in, and the race walk does not follow calls through function values or
-  interface values yet);
+- Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
+  calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
   out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
@@ -5689,3 +5688,88 @@ from Granlund and Montgomery's paper); no other language's collection API, names
   the view rule), Granlund and Montgomery's paper for the division, and textbook loop fusion; our own code and names.
   The query step names are our own list (owner default 4), not another language's collection API. Possible IP
   conflicts: none found.
+
+## 71. Expressiveness round E7: structured threads (2026-12-05)
+
+The seventh round of the expressiveness plan (item X20) on top of round E6's lambda copies (X12). Native compiler
+(`okayscript/native/src/`) and the library (`okayscript/okay/thread.okay`). Owner default 11 of the plan taken: the
+structured calls run on OS threads now; `async` tasks are to reuse the `Scope` shape later. Our own design from general
+ideas (fork-join, a scope that joins what it started, borrowing checked by flow), extending section 30's threads and
+race check in place (rule 19d: one thread system; `ParallelFor` and its job struct are gone, `thread.Each` replaces
+them). Error codes OS2170 to OS2175.
+
+- **The calls.** `thread.Gather(count, (i) => value) -> List<R>` (results in order of i), `thread.Each(count, parts,
+  (first, end) => ..)` (ranges of nearly equal length, at least 1 part, no more than count), `thread.Scope((s) => {
+  s.Start(() => ..) .. })` (every task started has ended when Scope returns), and `spawn () => body`. All four are
+  library code: generic functions whose lambda parameter is a type parameter `F: (unsigned long) => R`, so each lambda
+  gets its own copy of the call (E6), and the thread runs a small trampoline (`RunIndex`, `RunRange`, `RunNothing`)
+  spawned with the lambda value as an argument; in the trampoline the call of the lambda is a direct call. The calling
+  thread runs the last task itself (n tasks start n - 1 threads).
+- **Spawning a lambda value.** `spawn` refused function values (they may borrow the frame that made them). It now
+  takes one only in okay.thread's `unsafe` code (Check.cpp `Spawn`): the checker has checked the lambda where the program
+  wrote it, and okay.thread joins the thread before that frame ends. A function type is not Transferable anywhere else
+  (`ThreadSafe` gave a wrong answer for it before: it fell through to the struct case).
+- **The race check, extended (ThreadLambda, CaptureAt).** The lambda given to Gather, Each, Start (and the Scope's own
+  lambda, which runs beside its tasks) is marked where it is checked (`taskArg_`, `LambdaFrame::task`); every name it
+  captures is **read only** (`VarInfo::threadShared`; nested lambdas inherit it; assignment, `ref` arguments, `ref this`
+  methods such as `Push`, `foreach (ref ..)` and moves are refused, OS2171) and must be **Shareable** (OS2172; a
+  `string_view` or slice is allowed there because what it looks into belongs to a caller that waits). A lambda given to
+  Start may not capture a variable of the Scope's lambda (or of a lambda inside it), `s` included (OS2173): that frame
+  ends before the Scope joins. Only a lambda written at the call or a function's name is taken (OS2170): a function
+  value in a variable may capture what nothing checked, and an `own` lambda's copies would be shared and cleaned up by
+  one thread. A Gather result must be Transferable (OS2175). The lambda (or named function) is a root of section 30's
+  walk for module variables (OS2084), so everything it can reach is searched. `Tasks` is neither Transferable nor
+  Shareable, has a destructor (so it cannot be copied out of the parameter it is lent as), and its only constructor is
+  in okay.thread.
+- **A Scope task's captures outlive the Scope's lambda.** A borrowing lambda's captures block (the addresses of what it
+  uses) is in the frame of the function that wrote it, here the Scope's lambda, which returns before the Scope joins.
+  The thread stress test found it (a task's count missing in one run of three on x86-64). `Tasks.Start` now copies the
+  block (`LambdaEnvSize<F>()`, a compile-time constant only okay.thread may ask for) into a block of its own that the
+  Scope frees after the join; the addresses in it point outside the Scope's lambda (OS2173), so they stay valid.
+- **Errors (owner's requirement: errors from threads go to the scope).** A lambda given to these calls may throw: its
+  error type is taken from its first `throw` or `try` (`FuncInfo::inferError`). The call then becomes the library's
+  `..Throwing` twin (`GatherThrowing<R, E, F>` and so on: a generic error type `throws E` is now allowed, checked per
+  instance; `Unify` binds E from a function type's `throws`). Each task's error waits in a slot of its own (an `E?`,
+  zeroed, written only by its task); after every thread has ended, the first error in task order is thrown and the
+  others cleaned up. For a Scope, a task that can fail passes its error type to the Scope's lambda as a `try` would
+  (only directly in that lambda, outside `try` blocks, one error type: OS2174), and the Scope's own error comes first.
+  Messages and traces show the name the program wrote (`Gather`), and calling a twin by name is refused (OS2170).
+- **Panics** in a task end the process with exit code 70 and the task's thread number and trace, as section 30 does
+  for any thread (`panic/thread_gather_panic`).
+- **Fixes found on the way.** A literal for a parameter of a named type of a generic function (`Gather(5, ..)`'s
+  `unsigned long count`) was checked as an `int` before the parameter's type was known (the old ParallelFor calls wrote
+  `1000000 as unsigned long`). A capture first made by a lambda inside a loop of another lambda read as "used before it
+  is set" after the loop (`IsSet`). The instance a generic is checked as, and functions of types that mention a type
+  parameter deeper down (`List<Handle<R>>`), are no longer compiled (`CheckOnly`; before, one failed to link).
+- **Tests.** run: `thread_gather`, `thread_scope_borrow`, `thread_errors`, `thread_spawn_lambda`,
+  `thread_race_allowed` (the cases the check must let through), `thread_scope_stress`, and `thread_parallel_sum` and
+  `thread_parallel_histogram` moved from ParallelFor to Each; panic: `thread_gather_panic`; bad (one per refusal, 26):
+  `thread_gather_write_capture`, `thread_gather_push_capture`, `thread_each_ref_capture`, `thread_nested_lambda_write`,
+  `thread_scope_write_capture`, `thread_scope_body_write`, `thread_scope_foreach_ref`, `thread_scope_local`,
+  `thread_scope_tasks_capture`, `thread_scope_inner_local`, `thread_scope_keep_tasks`, `thread_gather_function_value`,
+  `thread_gather_own_lambda`, `thread_gather_class_capture`, `thread_gather_pointer_capture`,
+  `thread_gather_view_result`, `thread_gather_global_race`, `thread_each_global_named`, `thread_scope_global_direct`,
+  `thread_start_error_in_try`, `thread_start_error_mismatch`, `thread_gather_error_ignored`,
+  `thread_spawn_lambda_class`, `thread_spawn_lambda_global`, `thread_spawn_lambda_pointer`, `thread_throwing_direct`.
+  Results (`build.sh --test`, this machine): run 286/286, bad 512/512 on each of linux-x64, linux-arm64 (simulator) and
+  windows-x64 (stand-ins); panic 69/70, 67/68, 67/68 in that run, the one failure being `thread_gather_panic`'s expected
+  trace naming an old library line, fixed and checked on the three targets; interop, selfhost, fs and command tests
+  pass. The thread stress test (every `run/thread_*.okay`, now 22 programs) run 100 times each per target: 6,600 runs,
+  0 failures (the run before the captures fix failed on `thread_scope_stress`).
+- **Speed (rule 2b).** The benchmark check: every count +0.00% except thread_sum, rewritten with Gather and
+  queries, 292,172,121 to 248,361,760 executed AArch64 instructions (-15.0%: a struct result with an array instead of a
+  List whose items were bounds-checked); `thread_scope_bench` added (3,000 rounds of a Gather of 4 tasks and a Scope of
+  2 tasks plus its own work; the C++ twin uses std::thread the same way). Wall clock (CPU seconds, best of 7, 4 cores
+  shared with other work): thread_sum 0.150 s against 0.199 s before the rewrite and 0.160 s for the C++ (0.90x to 1.05x
+  over runs); thread_scope_bench 1.08 to 1.12 s against 0.80 to 0.89 s (1.2x to 1.4x: each task is a new thread with
+  an mmap'd stack, where glibc keeps stacks for reuse); `run_compare.sh` over all 19 benchmarks, geometric mean 1.04.
+  Lines (scratchpad sloc.py: code lines / tokens): thread_sum 44 / 255 to 30 / 182 (the C++ 34 / 277; the plan's 28 /
+  166); thread_parallel_histogram 37 / 187 to 33 / 158; thread_parallel_sum 20 / 132 to 22 / 109.
+- **Not done:** a task that changes its own part of a borrowed List or slice (each task its range; today results go
+  through Gather, an Atomic or a Mutex); a pool of reusable threads (each task is a new OS thread; the new benchmark's
+  extra system time is the stack's mmap and munmap); `async` tasks on the Scope shape; `spawn` of a method or of a
+  function value in a variable. Unverified: real Windows and real ARM64 machines (the stand-ins and the simulator only).
+- **Written from** the design note's sections 29 (lambdas), 30 (threads and the race check), 35 and 50 (typed errors)
+  and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
+  twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
+  found.

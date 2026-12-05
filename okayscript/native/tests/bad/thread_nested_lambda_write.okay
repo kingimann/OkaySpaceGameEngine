@@ -1,0 +1,10 @@
+// Design note 71: a lambda inside a task borrows the task's read-only view of the local: it cannot change it either.
+import okay.thread
+long total = 0
+List<long> r = thread.Gather(2, (i) => {
+    var add = (long v) => {
+        total += v
+    }
+    add(i as long)
+    return 0
+})

@@ -14,18 +14,12 @@ function Value(unsigned long i) -> unsigned long {
     return x >> 60
 }
 
-struct HistJob {
-    unsigned char unused
-
-    function Run(this, unsigned long first, unsigned long end) {
-        for (unsigned long i = first; i < end; i++) {
+function main() {
+    thread.Each(400000, 6, (first, end) => {
+        for i in first..end {
             buckets[Value(i)].Add(1, sync.Order.Relaxed)
         }
-    }
-}
-
-function main() {
-    thread.ParallelFor(sync.Shared<HistJob>(HistJob()), 400000 as unsigned long, 6 as unsigned long)
+    })
     long[16] alone
     for (unsigned long i = 0; i < 400000; i++) {
         alone[Value(i)] += 1

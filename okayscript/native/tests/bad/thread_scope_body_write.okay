@@ -1,0 +1,7 @@
+// Design note 71: the Scope's own lambda runs beside its tasks, so it cannot change what they may read.
+import okay.thread
+long limit = 10
+thread.Scope((s) => {
+    s.Start(() => { print(limit) })
+    limit = 20
+})

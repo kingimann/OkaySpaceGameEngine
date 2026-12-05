@@ -384,16 +384,16 @@ Back to the [code index](../code_index.md). 13 headers, 718 names.
 - `CodeToken` struct, line 53: A coloured stretch [start, end) of one line (byte offsets). Stretches not covered by a token are drawn in the default colour.
 - `CodeLanguage` struct, line 61: The words and comment styles of a C-like language, for the built-in highlighter.
 - `CLikeLanguage` function, line 79: C and C++ words with "//" and block comments.
-- `OkayScriptLanguage` function, line 81: OkayScript: the keywords and built-in types the script editor knew, "//" and "#" line comments and block comments.
-- `MakeCLikeHighlighter` function, line 84: The built-in highlighter for a language: keywords, types, known words, function calls, members after '.', strings with
-- `CodePalette` struct, line 87: Colours for the editor. Packed 0xAABBGGRR like the rest of OkayUI (see RGBA).
-- `DefaultCodePalette` function, line 102: The Darcula-flavoured palette the script editor uses.
-- `DesignCodePalette` function, line 105: The code palette of the design in force (Style()): its surfaces, text, selection and accent; on a light scheme a light syntax
-- `CodeMarker` struct, line 109: An error (or warning) the caller wants shown: a mark in the gutter, a wash over the line and a wavy underline under the
-- `CodeMove` enum, line 117: Where the caret goes.
-- `CodeEdit` class, line 123
-- `TextBoxPalette` function, line 501: The palette of a plain text box (InputTextMultiline, the Crash Log's reports): the current theme's text on its field colour, no
-- `MakeTextBox` function, line 503: Make 'ed' a plain text box, as InputTextMultiline's: no line numbers, no breakpoint gutter, no highlighting or auto-indent, tabs kept.
+- `OkayScriptLanguage` function, line 91: OkayScript: the keywords and built-in types the script editor knew, "//" and "#" line comments and block comments.
+- `MakeCLikeHighlighter` function, line 94: The built-in highlighter for a language: keywords, types, known words, function calls, members after '.', strings with
+- `CodePalette` struct, line 97: Colours for the editor. Packed 0xAABBGGRR like the rest of OkayUI (see RGBA).
+- `DefaultCodePalette` function, line 112: The Darcula-flavoured palette the script editor uses.
+- `DesignCodePalette` function, line 115: The code palette of the design in force (Style()): its surfaces, text, selection and accent; on a light scheme a light syntax
+- `CodeMarker` struct, line 119: An error (or warning) the caller wants shown: a mark in the gutter, a wash over the line and a wavy underline under the
+- `CodeMove` enum, line 127: Where the caret goes.
+- `CodeEdit` class, line 133
+- `TextBoxPalette` function, line 511: The palette of a plain text box (InputTextMultiline, the Crash Log's reports): the current theme's text on its field colour, no
+- `MakeTextBox` function, line 513: Make 'ed' a plain text box, as InputTextMultiline's: no line numbers, no breakpoint gutter, no highlighting or auto-indent, tabs kept.
 
 ## `okayui/include/okay/UI/OkayUICompat.hpp`
 

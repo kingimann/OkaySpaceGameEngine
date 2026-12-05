@@ -104,6 +104,10 @@ int main(int argc, char** argv) {
         if (e.quit) quit = true;
     };
 
+#ifndef _WIN32
+    (void)menuState;   // only the tray (Windows) opens the menu
+    (void)apply;
+#endif
     okayuihost::platform::ProgramDesc desc;
     desc.tag = "okayinput";
     desc.window.title = "OkayInput";

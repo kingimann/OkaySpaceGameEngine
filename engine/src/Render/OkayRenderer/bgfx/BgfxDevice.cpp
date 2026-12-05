@@ -271,6 +271,10 @@ private:
 #endif
 };
 
+// DXGI's software adapter (WARP, "Microsoft Basic Render Driver"): Microsoft's vendor id and the adapter's device id.
+constexpr std::uint16_t kWarpVendor = 0x1414;
+constexpr std::uint16_t kWarpDevice = 0x008C;
+
 bool IsSampler(UniformType t) { return t == UniformType::Sampler || t == UniformType::ShadowSampler; }
 
 
@@ -287,6 +291,12 @@ public:
         m_shared = shared != nullptr;
         init.type = ToBgfx(want);
         init.vendorId = BGFX_PCI_ID_NONE;
+        // WARP (DeviceOptions::softwareAdapter): DXGI lists Windows' software adapter, the "Microsoft Basic Render Driver",
+        // as vendor 0x1414 device 0x008C (Microsoft's DXGI_ADAPTER_DESC documentation and the WARP guide). bgfx's Dxgi picks
+        // the adapter whose ids match, and Direct3D 11 / 12 created on that adapter run on WARP. (bgfx's own
+        // BGFX_PCI_ID_SOFTWARE_RASTERIZER matches no adapter and ends on adapter 0, a GPU when there is one.)
+        const bool warp = opt.softwareAdapter && (want == Backend::Direct3D11 || want == Backend::Direct3D12);
+        if (warp) { init.vendorId = kWarpVendor; init.deviceId = kWarpDevice; }
         init.fallback = false;                 // OkayRenderer chooses the next backend itself and records why
         init.swapChain.nwh = nullptr;          // headless: we draw into our own targets
         init.swapChain.width = 0;              // bgfx refuses a headless device with a back buffer size
@@ -315,7 +325,14 @@ public:
         char adapter[48];
         std::snprintf(adapter, sizeof adapter, "pci %04x:%04x", (unsigned)c->vendorId, (unsigned)c->deviceId);
         m_caps.adapter = adapter;
-        m_caps.softwareRasterizer = c->vendorId == BGFX_PCI_ID_SOFTWARE_RASTERIZER;
+        const bool onWarp = c->vendorId == kWarpVendor && c->deviceId == kWarpDevice;
+        m_caps.softwareRasterizer = c->vendorId == BGFX_PCI_ID_SOFTWARE_RASTERIZER || onWarp;
+        if (warp && !onWarp) {
+            Shutdown();
+            if (why) *why = std::string("asked for WARP (OKAY_RENDERER_ADAPTER=warp) but bgfx started on adapter ") + adapter;
+            return false;
+        }
+        if (onWarp) m_caps.adapter += " (WARP)";
         m_caps.homogeneousDepth = c->homogeneousDepth;
         m_caps.originBottomLeft = c->originBottomLeft;
         m_caps.index32 = (c->supported & BGFX_CAPS_INDEX32) != 0;

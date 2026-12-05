@@ -218,6 +218,11 @@ struct DeviceOptions {
     Backend sharedFor = Backend::Direct3D11;
     /// The native display for window targets on Linux (X11 Display*); null: the default display.
     void* nativeDisplay = nullptr;
+    /// Direct3D 11 / 12 only: start on Windows' software adapter, WARP (DXGI's "Microsoft Basic Render Driver", vendor
+    /// 0x1414, device 0x008C), even when a GPU is present. For CI and for comparing a GPU's pictures with a CPU rasterizer.
+    /// A device asked for WARP that gets another adapter refuses to start (the reason names the adapter it got).
+    /// OkayRenderer::Create sets it from OKAY_RENDERER_ADAPTER=warp. Other backends ignore it.
+    bool softwareAdapter = false;
 };
 
 /// The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).

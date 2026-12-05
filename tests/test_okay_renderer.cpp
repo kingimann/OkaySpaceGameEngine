@@ -211,6 +211,18 @@ int main() {
             SetEnv("OKAY_RENDERER", nullptr);
             CHECK(!LegacyRequested());
         }
+        {
+            // OKAY_RENDERER_ADAPTER=warp asks Direct3D for Windows' software adapter; it is said in the report and other
+            // backends ignore it (Noop starts as usual).
+            SetEnv("OKAY_RENDERER", "noop");
+            SetEnv("OKAY_RENDERER_ADAPTER", "warp");
+            auto r = OkayRenderer::Create(Config{});
+            CHECK(r->ActiveBackend() == Backend::Noop);
+            CHECK(r->GetChoice().Summary().find("WARP from OKAY_RENDERER_ADAPTER") != std::string::npos);
+            r.reset();
+            SetEnv("OKAY_RENDERER_ADAPTER", nullptr);
+            SetEnv("OKAY_RENDERER", nullptr);
+        }
     }
 
     {

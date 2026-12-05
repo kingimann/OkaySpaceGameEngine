@@ -7,6 +7,10 @@
 //   * the sun's shadow: the floor under a raised box is darker than open floor, and darker than with shadows off;
 //   * a texture; a transparent object blends.
 // Skips (77) without a display or when bgfx's OpenGL does not start here.
+//
+// Another backend: OKAY_RENDERER_TEST_BACKEND=d3d11|d3d12|vulkan runs the same checks on it (Windows CI: Direct3D 11 and
+// 12 on WARP with OKAY_RENDERER_ADAPTER=warp, the job "OkayRenderer on Windows (WARP)"). Then the backend must start
+// (exit 1 if not, never a skip), and the comparisons with the old OpenGL renderer run only where it can draw ($DISPLAY).
 #include "test_framework.hpp"
 #include "renderer_box_scene.hpp"
 #include "gl_test_context.hpp"
@@ -47,11 +51,24 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
 
 int main() {
     RUN_SUITE("okay_renderer_gl");
-    if (!std::getenv("DISPLAY")) { std::printf("SKIP: no $DISPLAY (run through tests/run_under_xvfb.sh)\n"); return 77; }
-    Config cfg; cfg.backend = Backend::OpenGL; cfg.readEnvironment = false; cfg.allowSoftwareFallback = false;
+    Backend want = Backend::OpenGL;
+    const char* named = std::getenv("OKAY_RENDERER_TEST_BACKEND");
+    if (named && *named && (!ParseBackend(named, want) || want == Backend::Auto || want == Backend::Software || want == Backend::Noop)) {
+        std::printf("FAIL: OKAY_RENDERER_TEST_BACKEND=%s is not a GPU backend\n", named);
+        return 1;
+    }
+    const bool asked = want != Backend::OpenGL;   // a backend named on purpose must run: no skip
+    if (!asked && !std::getenv("DISPLAY")) { std::printf("SKIP: no $DISPLAY (run through tests/run_under_xvfb.sh)\n"); return 77; }
+    Config cfg; cfg.backend = want; cfg.readEnvironment = false; cfg.allowSoftwareFallback = false;
+    if (const char* a = std::getenv("OKAY_RENDERER_ADAPTER")) cfg.device.softwareAdapter = std::strcmp(a, "warp") == 0;
     auto r = OkayRenderer::Create(cfg);
     std::printf("  %s\n", r->GetChoice().Summary().c_str());
-    if (r->ActiveBackend() != Backend::OpenGL) { std::printf("SKIP: bgfx's OpenGL backend did not start here\n"); return 77; }
+    if (r->ActiveBackend() != want) {
+        if (asked) { std::printf("FAIL: %s did not start\n", BackendName(want)); return 1; }
+        std::printf("SKIP: bgfx's OpenGL backend did not start here\n");
+        return 77;
+    }
+    const bool canOldGl = std::getenv("DISPLAY") != nullptr;   // the old GL renderer's reference frames (Xvfb)
     const Caps& caps = r->GetDevice()->GetCaps();
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
@@ -62,7 +79,7 @@ int main() {
     const float clear[4] = {0, 0, 0, 0};
     std::vector<std::uint8_t> okr = rhitest::Bytes(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear), b.W, b.H);
     CHECK(r->GpuFrames() == 1 && !r->FellBack());
-    rhitest::CheckAgainstSoftware(b, okr, "OkayRenderer OpenGL", shots, "okr_gl_box");
+    rhitest::CheckAgainstSoftware(b, okr, (std::string("OkayRenderer ") + BackendName(want)).c_str(), shots, "okr_gl_box");
     {   // the unlit box shows exactly its colour (no lighting, no tone mapping)
         const std::size_t at = b.Pixel(Vec3{0.0f, 0.0f, 0.6f});
         std::printf("  unlit box pixel: %d %d %d %d\n", okr[at], okr[at + 1], okr[at + 2], okr[at + 3]);
@@ -75,7 +92,7 @@ int main() {
     TEST_STEP("the same scene against the old OpenGL renderer (the reference picture)");
     {
         std::unique_ptr<platform::Window> win;
-        const int rc = gltest::OpenContext("okr-reference", 64, 64, win);
+        const int rc = canOldGl ? gltest::OpenContext("okr-reference", 64, 64, win) : 77;
         if (rc != 0) {
             std::printf("  (old OpenGL renderer not available here: %d; reference comparison not run)\n", rc);
         } else {
@@ -207,7 +224,7 @@ int main() {
 
     // ---- stage 2: the rest of the old renderers' look, each against the old OpenGL renderer's frame of the same scene ----
     std::unique_ptr<platform::Window> glWin;
-    const bool haveGl = gltest::OpenContext("okr-stage2", 64, 64, glWin) == 0;
+    const bool haveGl = canOldGl && gltest::OpenContext("okr-stage2", 64, 64, glWin) == 0;
     std::unique_ptr<GLRenderer> oldGl;
     if (haveGl) { oldGl.reset(new GLRenderer()); platform::Default()->ReleaseCurrent(); }
     else std::printf("  (old OpenGL renderer not available here: the stage-2 reference comparisons are not run)\n");

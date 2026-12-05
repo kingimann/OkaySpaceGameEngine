@@ -7,6 +7,7 @@
 > **Last checked:** 2026-11-29 (every page in the folder is listed; one-line descriptions of the history pages corrected).
 
 - [What is custom and what we build on](THIRD_PARTY.md): OkaySpace is mostly our own code. This page lists what we wrote, and the outside libraries and services we build on, with their licences.
+- [Duplicate work in OkayScript and rendering](duplicates_script_render.md): every place two copies do one job in OkayScript and the renderers, who uses each, what was deleted or merged on 2026-12-05, what stays and why, and the plan for one OkayScript front end.
 - [Unfinished features](UNFINISHED.md): everything that is not finished (hand-written).
 - [Roadmap: replacing the third-party libraries with our own code](own_code_roadmap.md): **Goal: removal.** Every third-party library in the build is to be replaced by our own code and then deleted from the repository, slowly.
 - [Camera upgrade](camera_upgrade.md): what the camera system had, what was added on branch `claude/camera-2` and what was checked (headless on Linux only).

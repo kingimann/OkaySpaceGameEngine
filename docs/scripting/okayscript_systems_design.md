@@ -152,6 +152,11 @@ Instead a tool helps: `okayscript migrate file.okay` (stage 12) infers what it c
 words, and lists each place that needs a person's choice. Module files and script files can live in one project; a
 script calls a module's exported functions through the native bridge (section 7).
 
+(2026-12-05: a different `okayscript migrate <project folder>` exists now, for the 2026-12 syntax changes, not for
+turning scripts into module files: it renames types, rewrites declarations and `std.` imports, with a dry run, a backup
+and refusals; see `docs/wiki/okayscript/Compiler-Commands-and-Options.md` and `okayscript/src/Migrate.cpp`. The
+script-to-module tool described above is still not built.)
+
 ### 1.2 What changes inside a module file
 
 | Topic | Script file (today, unchanged) | Module file |

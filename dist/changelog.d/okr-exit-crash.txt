@@ -1,0 +1,5 @@
+section: Fixes and new things
+---
+- Fixed: the editor could crash when you closed it, after the new
+  renderer (OkayRenderer) had drawn. Your work was already saved; the
+  crash was in the last step of closing. The player is fixed the same way.

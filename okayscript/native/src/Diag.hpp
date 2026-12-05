@@ -38,6 +38,10 @@ namespace native {
 //   an interface or a type's methods   OS2122 a constraint-only interface (its methods take Self; a built-in one) used
 //   as a value's type   OS2123 `when T == type` where T is not a type parameter   OS2124 an operation a type
 //   parameter's constraints do not give   OS2125 a struct that lists math.Number, math.Integer or math.Floating
+//   Round E3 (reflection): OS2130 an attribute misused (unknown, misplaced, wrong arguments)   OS2131 okay.meta misused
+//   OS2132 a field (or a case's value) that cannot take part in a method made from the fields (Equality ...)
+//   OS2133 math.Fieldwise on mixed fields   OS2134 enum reflection on the wrong kind of enum   OS2135 a T[E] array
+//   indexed by something other than E
 struct CompileError : std::runtime_error {
     std::string code;
     int line = 0;

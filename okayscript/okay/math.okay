@@ -1,4 +1,5 @@
 module okay.math
+import okay.meta
 
 // okay.math (design note 8): `import okay.math` and call these as `math.Name(...)`. Square root, rounding, remainders,
 // trigonometry, exponentials, logarithms and powers for double and float (docs/scripting/okayscript_systems_design.md
@@ -1404,3 +1405,69 @@ const double ATAN_C2 = -0.14285713557954405
 const double ATAN_C3 = 0.11110735708686849
 const double ATAN_C4 = -0.09002972363803509
 // ---- END GENERATED
+
+// ---- Fieldwise maths (round E3, design note 67): `struct Vec3 : math.Fieldwise<float> { float x float y float z }` gets
+// + - (Plus, Minus), * and / by a number (Times, Divide), unary - (Negate), and Scale, Min, Max, Abs, Clamp, AllAtLeast,
+// AllAtMost and v[i] (Get, At; the index checked), each made field by field while compiling (okay.meta), so each is
+// the code written by hand for those fields. Every field must be one number type T (OS2133). A method the struct writes
+// itself takes the place of the one here. The zero value is `Vec3()`; a value with every field s is `Vec3(s, s, s)`.
+public interface Fieldwise<T> {
+    function Plus(this, Self o) -> Self {
+        return meta.Make<Self>((f) => f.Get(this) + f.Get(o))
+    }
+    function Minus(this, Self o) -> Self {
+        return meta.Make<Self>((f) => f.Get(this) - f.Get(o))
+    }
+    function Times(this, T s) -> Self {
+        return meta.Make<Self>((f) => f.Get(this) * s)
+    }
+    function Divide(this, T s) -> Self {
+        return meta.Make<Self>((f) => f.Get(this) / s)
+    }
+    function Negate(this) -> Self {
+        return meta.Make<Self>((f) => -f.Get(this))
+    }
+    // field times field
+    function Scale(this, Self o) -> Self {
+        return meta.Make<Self>((f) => f.Get(this) * f.Get(o))
+    }
+    // okay.math's Min, Max, Abs and Clamp of each field
+    function Min(this, Self o) -> Self {
+        return meta.Make<Self>((f) => Min(f.Get(this), f.Get(o)))
+    }
+    function Max(this, Self o) -> Self {
+        return meta.Make<Self>((f) => Max(f.Get(this), f.Get(o)))
+    }
+    function Abs(this) -> Self {
+        return meta.Make<Self>((f) => Abs(f.Get(this)))
+    }
+    function Clamp(this, Self low, Self high) -> Self {
+        return meta.Make<Self>((f) => Clamp(f.Get(this), f.Get(low), f.Get(high)))
+    }
+    // every field at least (at most) the other's
+    function AllAtLeast(this, Self o) -> bool {
+        return meta.All<Self>((f) => f.Get(this) >= f.Get(o))
+    }
+    function AllAtMost(this, Self o) -> bool {
+        return meta.All<Self>((f) => f.Get(this) <= f.Get(o))
+    }
+    // v[i]: field i (0 is the first field); a panic when i is not one
+    function Get(this, unsigned long i) -> ref T {
+        CheckIndex(i, meta.Count<Self>())
+        when foreach (f in meta.Fields<Self>()) {
+            if (meta.Count<Self>() == f.index + 1 || i == f.index) {
+                return f.Get(this)
+            }
+        }
+        panic("no field")
+    }
+    function At(ref this, unsigned long i) -> ref T {
+        CheckIndex(i, meta.Count<Self>())
+        when foreach (f in meta.Fields<Self>()) {
+            if (meta.Count<Self>() == f.index + 1 || i == f.index) {
+                return f.Get(this)
+            }
+        }
+        panic("no field")
+    }
+}

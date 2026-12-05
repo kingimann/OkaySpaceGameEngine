@@ -17,7 +17,9 @@ import okay.math
 
 public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 
-public struct Vec3 {
+// math.Fieldwise (round E3): + - * / by a float, Abs, Clamp, AllAtLeast/AllAtMost and v[i], each the same IEEE 754
+// operations per component as written out.
+public struct Vec3 : math.Fieldwise<float> {
     float x
     float y
     float z
@@ -45,11 +47,6 @@ function MaxF(float a, float b) -> float {
 }
 
 function V(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
-function Axis(Vec3 v, int i) -> float {
-    if (i == 0) { return v.x }
-    if (i == 1) { return v.y }
-    return v.z
-}
 
 public struct Bounds {
     Vec3 center
@@ -61,30 +58,24 @@ public struct Bounds {
 
     public function Size(this) -> Vec3 {
         if (IsEmpty()) { return V(0.0, 0.0, 0.0) }
-        return V(extents.x * 2.0, extents.y * 2.0, extents.z * 2.0)
+        return extents * 2.0
     }
-    public function Min(this) -> Vec3 { return V(center.x - extents.x, center.y - extents.y, center.z - extents.z) }
-    public function Max(this) -> Vec3 { return V(center.x + extents.x, center.y + extents.y, center.z + extents.z) }
+    public function Min(this) -> Vec3 { return center - extents }
+    public function Max(this) -> Vec3 { return center + extents }
 
     public function SetMinMax(ref this, Vec3 mn, Vec3 mx) {
-        center = V((mn.x + mx.x) * 0.5, (mn.y + mx.y) * 0.5, (mn.z + mx.z) * 0.5)
-        extents = V(math.Abs(mx.x - mn.x) * 0.5, math.Abs(mx.y - mn.y) * 0.5, math.Abs(mx.z - mn.z) * 0.5)
+        center = (mn + mx) * 0.5
+        extents = (mx - mn).Abs() * 0.5
     }
 
     public function Contains(this, Vec3 p) -> bool {
         if (IsEmpty()) { return false }
-        Vec3 mn = Min()
-        Vec3 mx = Max()
-        return p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y && p.z >= mn.z && p.z <= mx.z
+        return p.AllAtLeast(Min()) && p.AllAtMost(Max())
     }
     // Inclusive: boxes that only touch count. Empty never intersects.
     public function Intersects(this, Bounds b) -> bool {
         if (IsEmpty() || b.IsEmpty()) { return false }
-        Vec3 amn = Min()
-        Vec3 amx = Max()
-        Vec3 bmn = b.Min()
-        Vec3 bmx = b.Max()
-        return amn.x <= bmx.x && amx.x >= bmn.x && amn.y <= bmx.y && amx.y >= bmn.y && amn.z <= bmx.z && amx.z >= bmn.z
+        return Min().AllAtMost(b.Max()) && Max().AllAtLeast(b.Min())
     }
     // Grow to take in a point. An empty box becomes that point.
     public function EncapsulatePoint(ref this, Vec3 p) {
@@ -113,16 +104,14 @@ public struct Bounds {
     // The size grows by `amount` (each side by half of it).
     public function ExpandBy(ref this, Vec3 amount) {
         if (IsEmpty()) { return }
-        extents = V(extents.x + amount.x * 0.5, extents.y + amount.y * 0.5, extents.z + amount.z * 0.5)
+        extents = extents + amount * 0.5
         if (IsEmpty()) { Clear() }
     }
 
     // The nearest point of the box (or inside it) to `p`. Empty: `p`.
     public function ClosestPoint(this, Vec3 p) -> Vec3 {
         if (IsEmpty()) { return p }
-        Vec3 mn = Min()
-        Vec3 mx = Max()
-        return V(math.Clamp(p.x, mn.x, mx.x), math.Clamp(p.y, mn.y, mx.y), math.Clamp(p.z, mn.z, mx.z))
+        return p.Clamp(Min(), Max())
     }
     // Squared distance from `p` to the box (0 inside). Empty: infinity.
     public function SqrDistance(this, Vec3 p) -> float {
@@ -141,17 +130,17 @@ public struct Bounds {
         Vec3 dir = ray.direction
         float len = math.Sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)  // Vec3::Normalized
         Vec3 d = V(0.0, 0.0, 0.0)
-        if (len > EPSILON) { d = V(dir.x / len, dir.y / len, dir.z / len) }
+        if (len > EPSILON) { d = dir / len }
         if (d.x * d.x + d.y * d.y + d.z * d.z < 0.5) { return false }  // zero direction
         Vec3 mn = Min()
         Vec3 mx = Max()
         float tmin = 0.0
         float tmax = maxDistance
-        for (int i = 0; i < 3; i++) {
-            float o = Axis(ray.origin, i)
-            float di = Axis(d, i)
-            float lo = Axis(mn, i)
-            float hi = Axis(mx, i)
+        for (unsigned long i = 0; i < 3; i++) {
+            float o = ray.origin[i]
+            float di = d[i]
+            float lo = mn[i]
+            float hi = mx[i]
             if (math.Abs(di) < 0.000000000001) {  // parallel to this slab: inside it or a miss
                 if (o < lo || o > hi) { return false }
                 continue

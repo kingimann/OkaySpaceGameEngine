@@ -1,0 +1,91 @@
+import okay.math
+// Round E3 (design note 67): a struct lists okay.core's Equality, Hashing, Ordered, Copying and Text, and each method
+// is made field by field while compiling. Every kind of field: numbers, floats (NaN), bool, char, text, a nested
+// struct that lists them too, an array, a List, a T?, plain enums and enums with values, and a class (identity).
+enum Color { Red, Green, Blue }
+enum Shape { Circle(double r), Rect(double w, double h), Empty }
+
+class Node {
+    int id
+}
+
+struct Inner : Equality, Hashing, Ordered, Copying, Text {
+    float a
+    bool b
+    char c
+}
+
+struct All : Equality, Hashing, Ordered, Copying, Text {
+    int i
+    unsigned long u
+    double d
+    string s
+    string_view v
+    Inner inner
+    int[3] arr
+    List<long> list
+    long? opt
+    Color color
+    Shape shape
+}
+
+function Make(int n, Shape shape) -> All {
+    List<long> l = List<long>()
+    l.Push(n as long)
+    l.Push(7)
+    return All {
+        i = n, u = 5, d = 1.5, s = string("text"), v = "view", inner = Inner { a = 0.25, b = true, c = 'x' },
+        arr = [1, 2, n], list = l, opt = n as long, color = Color.Green, shape = shape
+    }
+}
+
+All a = Make(1, Shape.Rect(2.0, 3.0))
+All b = Make(1, Shape.Rect(2.0, 3.0))
+All c = Make(2, Shape.Rect(2.0, 3.0))
+All d = Make(1, Shape.Circle(2.0))
+print(a)                              // Text: the shape of a struct literal
+print(a == b)                         // true
+print(a != c)                         // true: i and arr differ
+print(a == d)                         // false: another case of Shape
+print(a.Hash() == b.Hash())           // true: equal values hash the same
+print(a.Hash() == c.Hash())           // false (here)
+print(a.Compare(c))                   // -1: i is the first field that differs
+print(c.Compare(a))                   // 1
+print(a < c)                          // true: `<` is Compare below 0
+print(a.Compare(d))                   // 1: Rect comes after Circle (case order)
+All e = a.Copy()                      // a new string, a new List
+e.list.Push(9)
+e.s.Append("!")
+print(a.list.Length())                // 2: the copy owns its own List
+print(e.s.AsStr())                    // text!
+print(a == e)                         // false
+// floats: NaN is not equal to itself, as `==` says; 0.0 and -0.0 are equal and hash the same
+Inner n1 = Inner { a = math.NAN, b = false, c = 'a' }
+print(n1 == n1)                       // false
+Inner z1 = Inner { a = 0.0, b = false, c = 'a' }
+Inner z2 = Inner { a = -0.0, b = false, c = 'a' }
+print(z1 == z2)                       // true
+print(z1.Hash() == z2.Hash())         // true
+// a class field compares by identity (the same object)
+struct Holder : Equality {
+    Node node
+}
+Node shared = Node { id = 1 }
+Holder h1 = Holder { node = shared }
+Holder h2 = Holder { node = shared }
+Holder h3 = Holder { node = Node { id = 1 } }
+print(h1 == h2)                       // true
+print(h1 == h3)                       // false: another object
+// a method the struct writes itself takes the place of the made one
+struct Loose : Equality, Text {
+    int id
+    int ignored
+    function Equals(this, Loose o) -> bool { return id == o.id }
+}
+print(Loose { id = 1, ignored = 2 } == Loose { id = 1, ignored = 3 })   // true
+print(Loose { id = 1, ignored = 2 })
+// an empty struct
+struct Unit : Equality, Hashing, Ordered, Text {}
+print(Unit {} == Unit {})             // true
+print(Unit {}.Compare(Unit {}))       // 0
+print(Unit {})

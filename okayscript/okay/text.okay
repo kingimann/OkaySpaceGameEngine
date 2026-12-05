@@ -6,7 +6,7 @@ import okay.math
 //
 // A string_view taken from a string (AsStr, Slice) points into the string's bytes: it is good while the string is there and
 // unchanged. The compiler does not check that yet (section 22, "not done").
-public struct string : Ordered {
+public struct string : Ordered, Equality, Hashing, Copying, Text {
     ptr<unsigned char> bytes
     unsigned long count
     unsigned long room
@@ -125,6 +125,16 @@ public struct string : Ordered {
             count = count + n
         }
     }
+    // The shortest text that reads back as v (what `print` shows for a float; round E3).
+    public function AppendF32(ref this, float v) {
+        unsigned char[64] text
+        unsafe {
+            unsigned long n = FormatF32(v, &text[0])
+            Reserve(count + n)
+            CopyBytes(bytes + count, &text[0], n)
+            count = count + n
+        }
+    }
     // The text, as a string_view (see the note at the top: it points into this string).
     public function AsStr(this) -> string_view {
         string_view s = ""
@@ -151,6 +161,13 @@ public struct string : Ordered {
     }
     public function Hash(this) -> unsigned long {
         return HashStr(AsStr())
+    }
+    // okay.core's Copying and Text (round E3): a string of its own with the same bytes; the text itself.
+    public function Copy(this) -> string {
+        return string(AsStr())
+    }
+    public function AppendText(this, ref string out) {
+        out.Append(AsStr())
     }
     destructor() {
         unsafe {

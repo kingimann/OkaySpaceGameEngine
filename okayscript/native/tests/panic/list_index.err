@@ -1,3 +1,3 @@
 panic: index out of bounds (index 3, length 3)
-  at okay.collections.List<int>.Get (okay/collections.okay:89:9)
+  at okay.collections.List<int>.Get (okay/collections.okay:90:9)
   at main (panic/list_index.okay:11:13)

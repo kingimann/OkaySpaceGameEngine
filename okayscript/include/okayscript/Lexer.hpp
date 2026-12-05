@@ -14,6 +14,8 @@ class Lexer {
 public:
     /// `src` must outlive the Lexer (it is read in place).
     explicit Lexer(const std::string& src) : m_src(src) {}
+    /// `attributes`: '@' before a name is Tok::At (the native compiler's attributes, `@packed`); the VM's scripts have none.
+    Lexer(const std::string& src, bool attributes) : m_src(src), m_attributes(attributes) {}
 
     /// Every token in the source, ending with one Tok::End.
     std::vector<Token> Scan();
@@ -35,6 +37,7 @@ private:
     Token Operator();
 
     const std::string& m_src;
+    bool m_attributes = false;
     std::size_t m_pos = 0;
     int m_line = 1;
     int m_col = 1;

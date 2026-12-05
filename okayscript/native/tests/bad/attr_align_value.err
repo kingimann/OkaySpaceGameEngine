@@ -1,0 +1,1 @@
+bad/attr_align_value.okay:2:1: error OS2130: `@align(n)` takes one whole number, a power of two from 1 to 16 (the stack and the heap give at most 16)

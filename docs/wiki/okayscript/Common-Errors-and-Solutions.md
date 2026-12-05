@@ -106,7 +106,7 @@ program. Codes not in this list are not used.
 | OS2060 | a module variable that needs cleanup | `a module variable cannot hold a List<int>: it needs cleanup ...` |
 | OS2061 | a `ref` result not inside a parameter | `\`x\` is a local: it ends when the function returns, so a \`ref\` result cannot point into it` |
 | OS2062 | not an interface it implements, unmet constraint, a bad `extend` | `expected Shape, found Rock, which does not implement it (write \`struct Rock : Shape\`)`; `\`Color\` is not an interface`; `only a struct or a class can be extended, not \`Color\`` |
-| OS2063 | interface method missing or of the wrong shape, a default body that reaches past its interface | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`function Area(this) -> double\``; `an interface method cannot return a \`ref\` place`; `a default body of Named sees only Named's methods, not \`label\` of the struct` |
+| OS2063 | interface method missing or of the wrong shape, a default body that reaches past its interface | `Bad does not have \`Area\`, which Shape needs`; `\`Bad.Area\` does not match Shape.Area: it must be written \`function Area(this) -> double\``; `an interface method returns a \`ref\` place only in an interface whose methods take or give Self`; `a default body of Named sees only Named's methods, not \`label\` of the struct` |
 | OS2064 | a borrowing lambda kept too long | `this lambda borrows \`k\`: it can only be passed to a parameter or kept in a local variable, not kept longer (write \`own (..) => ..\` to keep copies)` |
 | OS2065 | an operator method misused | `\`P.Equals\` cannot be the \`==\` operator: it must return bool`; `\`as Tag\` would copy a value that needs cleanup` |
 | OS2066 | a default value misused | `\`b\` needs a default value too: the parameters with default values come last`; `a \`ref\` parameter cannot have a default value` |
@@ -150,6 +150,12 @@ program. Codes not in this list are not used.
 | OS2123 | `when T == type` outside a generic | `\`T\` is not a type parameter here: \`when T == float\` chooses by type only in a generic function or struct that has the type parameter \`T\`` |
 | OS2124 | an operation a type parameter's constraints do not give | `\`%\` on \`T\` needs \`T: math.Integer\``; `a number literal where a T is wanted needs \`T: math.Number\`` |
 | OS2125 | a struct that lists math.Number, math.Integer or math.Floating | `only the built-in number types are math.Number: Money cannot list it (a struct can be Ordered, with a method \`function Compare(this, Money other) -> int\`)` |
+| OS2130 | an attribute misused | `unknown attribute \`@fastest\`: the compiler's own are @packed and @align(n); a module declares others with \`attribute fastest\``; `\`@packed\` changes a struct's layout: it goes before a struct (not a class, a field or a function)`; `\`@align(n)\` takes one whole number, a power of two from 1 to 16`; `an attribute cannot stand before a statement` |
+| OS2131 | okay.meta misused | `\`f\` stands for a field while compiling, not a value: what it gives is f.name, f.index, f.Get(value), ...`; `meta.Fields walks the fields of a struct or class, not an E (an enum's cases: meta.Cases)`; `meta.Fields<T>() is walked while compiling: \`when foreach (f in meta.Fields<T>()) { ... }\``; `\`f.Get(v)\` reads a value of one case: v must be a parameter tested with \`if (c.Is(v))\` around this loop` |
+| OS2132 | a field (or a case's value) that cannot take part in what its type lists | `Equality's \`Equals\` is made field by field, and the field \`p\` (Plain) of Key cannot take part: \`==\` on Plain needs a method \`Equals\` ...`; `\`==\` on Item is made case by case, and the value \`p\` (Plain) of the case \`Thing\` of Item cannot take part: ...` |
+| OS2133 | math.Fieldwise on a struct whose fields are not all of its number type | `the field \`count\` of V is an int: math.Fieldwise<float> works on structs whose fields are all float` |
+| OS2134 | enum reflection on the wrong kind of enum | `\`Shape.Cases\` is for a plain enum; Shape's cases carry values (use meta.Cases<Shape> to walk them)`; `an array indexed by Code needs a plain enum whose cases are numbered 0, 1, 2 ... in order (Code sets other numbers)` |
+| OS2135 | a `T[E]` array indexed by something other than E | `float[Stat] is indexed by a value of Stat, not an int (write Stat.Case, or walk it with foreach)` |
 
 ## Common mistakes and fixes
 
@@ -1637,6 +1643,47 @@ function main() {}
 ```
 
 Fix for OS2124: `function Odd<T: math.Integer>(T x) -> bool` (a float has no `%`).
+
+### OS2130 to OS2135: attributes, okay.meta, made methods and enum reflection (round E3)
+
+Round E3 (2026-12-05; native compiler only) added attributes (`@packed`, `@align(n)`, declared ones), okay.meta (a type's
+fields and cases walked while compiling), the methods okay.core's Equality, Hashing, Ordered, Copying and Text make from
+a type's fields, `math.Fieldwise`, and enum reflection (`e.Name()`, `E.Count`, `E.Cases()`, `E.FromValue(n)`, `T[E]`).
+Their refusals:
+
+- **OS2130**: an attribute nobody declared (declare it with `attribute name`), `@packed`/`@align` anywhere but before a
+  struct, `@align` with something other than a power of two from 1 to 16, an attribute before a statement or `extend`.
+- **OS2131**: okay.meta misused: the loop's name used as a value (use `f.name`, `f.Get(v)` ...), `meta.Fields` of a
+  type that is not a struct (an enum: `meta.Cases`), `meta.Fields<T>()` outside `when foreach`, `f.Get(v)` over a case's
+  values where nothing tested `c.Is(v)`.
+- **OS2132**: a struct lists Equality (or Hashing, Ordered, Copying, Text), and one of its fields has a type without that
+  method: give that type the interface too, or write the method by hand. The error is at the field. The same for `==`,
+  Hash, Compare, Copy or print of an enum with values, at the case's value.
+- **OS2133**: `math.Fieldwise<T>` on a struct with a field that is not a T.
+- **OS2134**: `E.Cases()` or `E.FromValue(n)` on an enum whose cases carry values; `T[E]` with an E whose cases are not
+  numbered 0, 1, 2 ... in order.
+- **OS2135**: a `T[E]` array indexed by a number: index it with `E.Case`, or walk it with `foreach`.
+
+```okayscript error=OS2132
+struct Plain {
+    int x
+}
+struct Key : Equality {
+    int id
+    Plain p
+}
+print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
+```
+
+Fix for OS2132: `struct Plain : Equality { int x }` (Plain gets its own `Equals`), or write `Key`'s `Equals` by hand.
+
+```okayscript error=OS2135
+enum Stat { Health, Mana }
+float[Stat] s = [1.0, 2.0]
+print(s[0])
+```
+
+Fix for OS2135: `print(s[Stat.Health])`.
 
 ```okayscript error=OS2122
 module ordvalue

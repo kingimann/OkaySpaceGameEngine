@@ -28,6 +28,8 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [extend: adding methods and interfaces to a type](#extend-adding-methods-and-interfaces-to-a-type)
 - [is and as](#is-and-as)
 - [Operators](#operators)
+- [Made from the fields: Equality, Hashing, Ordered, Copying, Text](#made-from-the-fields-equality-hashing-ordered-copying-text)
+- [Fieldwise maths](#fieldwise-maths)
 - [Classes](#classes)
 - [Shareable classes](#shareable-classes)
 - [Visibility across modules: public](#visibility-across-modules-public)
@@ -379,7 +381,8 @@ true
 
 A struct's layout is the C layout for structs of numbers, bools and pointers, which is what
 [Native Library Interoperability](Native-Library-Interoperability) relies on. An array field (`int[3]`) is laid out
-inline. One array type may hold at most 1 MiB.
+inline. One array type may hold at most 1 MiB. `@packed` (no padding) and `@align(n)` change a struct's layout
+([Attributes](Language-Reference#attributes), round E3).
 
 ## Enums
 
@@ -394,6 +397,13 @@ OS2003.
   (OS2016): name a case.
 - `switch` works on plain enums (see [Functions and Control Flow](Functions-and-Control-Flow)).
 - A plain enum can start as zeros only if one case is 0 (OS2054 otherwise).
+- Round E3: `e.Name()` is the case's name (a `string_view`), `print(e)` writes it; `E.Count` is the number of cases (a
+  constant), `E.Cases()` an array of every case in order, `E.FromValue(n)` the case whose number is n as an `E?` (None
+  when no case has it: never a cast). `Cases` and `FromValue` are for plain enums (OS2134 otherwise). A plain enum
+  compares (`Compare`) and hashes as its number.
+- Round E3: `T[E]` is an array with one element per case of E, indexed by E's values (`stats[Stat.Mana]`); E's cases
+  must be numbered 0, 1, 2 ... in order (OS2134), an index that is a number is OS2135, and an array literal for it gives
+  every case. The index is still checked while running (a value made with `as` from a number could be out of range).
 
 ```okayscript run
 enum Color { Red, Green = 5, Blue }
@@ -424,14 +434,41 @@ true
 1
 ```
 
+```okayscript run
+enum Stat { Health, Mana, Speed }
+enum Code : unsigned char { Ok = 0, Moved = 30, Missing = 44 }
+
+float[Stat] base = [100.0, 50.0, 1.5]
+print(base[Stat.Mana])
+print(Stat.Count)
+foreach (s in Stat.Cases()) {
+    print(s.Name())
+}
+print(Code.FromValue(30))
+print(Code.FromValue(31))
+print(Code.Missing)
+```
+
+```output
+50.0
+3
+Health
+Mana
+Speed
+Has(Moved)
+None
+Missing
+```
+
 ## Enums with data
 
 **Status: Implemented.**
 
 A case may carry values: `Circle(double r)`. Such an enum is laid out as the tag (which case it is) followed by room for
-the largest case. Values are made with `Shape.Circle(2.0)`; a case with data must be given its values (OS2005). Enums
-with data cannot be compared with `==` (OS2012): use `match`. An enum that holds a value that needs cleanup needs
-cleanup itself. A recursive enum goes through `Box<T>` (see [Memory Management](Memory-Management#box)).
+the largest case. Values are made with `Shape.Circle(2.0)`; a case with data must be given its values (OS2005). Since round E3,
+`==`, `!=`, `Hash()`, `Compare` (case order, then the values), `Copy()`, `Name()` and `print` work on them case by
+case (okay.core's EnumEquals and the others, made with okay.meta for each enum; a value whose type has not got the
+method is OS2132). An enum that holds a value that needs cleanup needs cleanup itself. A recursive enum goes through `Box<T>` (see [Memory Management](Memory-Management#box)).
 
 Generic enums work the same way: `enum Maybe<T> { Some(T value), Nothing }`.
 
@@ -1270,6 +1307,113 @@ true
 On a struct that needs cleanup and on classes, operators are method calls like any other: operands are lent, and the
 result is a new value.
 
+## Made from the fields: Equality, Hashing, Ordered, Copying, Text
+
+**Status: Implemented** (round E3, 2026-12-05; design note section 67) on linux-x64, linux-arm64 and windows-x64; not
+in the script VM.
+
+A struct or class asks the compiler for the usual methods by listing okay.core's interfaces after its name (owner
+default 2 of the expressiveness plan: no new keyword). Each method is made field by field, in declaration order, while
+compiling (each interface's default body walks the fields with [okay.meta](Standard-Library-Reference#okaymeta)), so it
+is the method a person would write by hand for those fields, with the same machine code. A method the type writes
+itself takes the place of the one made.
+
+| Interface (okay.core, in the prelude) | Method made | What it does | Gives |
+|---|---|---|---|
+| `Equality` | `Equals(this, Self other) -> bool` | every field `==` (as `&&` would join them; a float NaN is not equal to itself) | `==`, `!=`, `Map` keys |
+| `Hashing` | `Hash(this) -> unsigned long` | each field's `Hash()`, mixed in order (`h * 31 + next`, wrapping) | `Map` keys |
+| `Ordered` | `Compare(this, Self other) -> int` | the first field that differs decides (round E2's constraint, now with a default body) | `<` `<=` `>` `>=`, `Sort`, `math.Min` |
+| `Copying` | `Copy(this) -> Self` | a value of its own: each field that owns something copied with its own `Copy` | deep copies |
+| `Text` | `AppendText(this, ref string out)` | `Name { field = value, ... }` | `print(x)`, text of Lists |
+
+Every value type has these methods too, so a field of any of them can take part: the numbers, `bool`, `char` and
+`string_view` (`x.Hash()`, `x.Compare(y)`, `x.Copy()` and `x.AppendText(ref s)` are built in; floats hash 0.0 and -0.0
+alike), `string`, arrays and `List` (item by item), `Map` (`==`, `Copy`, text), `T?` and every enum (the case, then
+its values: see [Enums](#enums)), a class reference (`==` is the same object unless the class has `Equals`). A struct
+with no cleanup copies as itself. A field whose type has not got the method (a struct that does not list the
+interface) is OS2132, shown at that field.
+
+```okayscript run
+struct AssetKey : Equality, Hashing, Ordered, Copying, Text {
+    string package
+    string path
+    int version
+}
+
+Map<AssetKey, long> sizes = Map<AssetKey, long>()
+sizes.Set(AssetKey(string("core"), string("tex/a.png"), 2), 10)
+sizes.Set(AssetKey(string("core"), string("tex/a.png"), 1), 20)
+print(sizes.Get(AssetKey(string("core"), string("tex/a.png"), 1)))
+List<AssetKey> keys = List<AssetKey>()
+keys.Push(AssetKey(string("zeta"), string("b"), 1))
+keys.Push(AssetKey(string("core"), string("tex/a.png"), 2))
+keys.Sort()
+print(keys[0])
+AssetKey k = keys[1].Copy()
+print(k == keys[1])
+```
+
+```output
+20
+AssetKey { package = core, path = tex/a.png, version = 2 }
+true
+```
+
+The same program with each method written by hand (Init, Equals, Hash, Compare, Copy and a text function) was 86
+lines; this one is 17. Measured (design note 67): the made methods compile to the same instructions as hand-written
+ones of the same fields (Equals, Hash, Compare, Copy and AppendText of three structs: the same IR on all three targets
+for 15 of 16, the 16th one instruction shorter; on x86-64 11 byte for byte the same, 4 differing only in the size of the
+stack frame, where the made code keeps one more local).
+
+```okayscript error=OS2132
+struct Plain {
+    int x
+}
+struct Key : Equality {
+    int id
+    Plain p
+}
+print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
+```
+
+## Fieldwise maths
+
+**Status: Implemented** (round E3) on all three targets; not in the script VM.
+
+`struct V : math.Fieldwise<T>` (every field of the one number type `T`, else OS2133) gets `+` and `-` (Plus, Minus),
+`*` and `/` by a `T` (Times, Divide), unary `-` (Negate), `Scale(other)` (field times field), `Min(other)`,
+`Max(other)`, `Abs()`, `Clamp(low, high)` (okay.math's functions per field), `AllAtLeast(other)`, `AllAtMost(other)`,
+and `v[i]` (Get, At; the index is checked, a panic past the last field). Each is made field by field while compiling.
+The zero value is `V()`; a value with every field `s` is `V(s, s, s)`. A method the struct writes takes the place of the
+made one (vec3.okay keeps its own approximate `Equals`, and its C++ rules for Min and Max).
+
+```okayscript run
+import okay.math
+
+struct V3 : math.Fieldwise<float>, Text {
+    float x
+    float y
+    float z
+}
+
+V3 a = V3(1.0, -2.0, 3.0)
+V3 b = V3(0.5, 4.0, -1.0)
+print(a + b * 2.0)
+print(-a)
+print(a.Max(b))
+print(a[1])
+a[2] = 7.0
+print(a.Clamp(V3(), V3(1.0, 1.0, 1.0)))
+```
+
+```output
+V3 { x = 2.0, y = 6.0, z = 1.0 }
+V3 { x = -1.0, y = 2.0, z = -3.0 }
+V3 { x = 1.0, y = 4.0, z = 3.0 }
+-2.0
+V3 { x = 1.0, y = 0.0, z = 1.0 }
+```
+
 ## Classes
 
 **Status: Implemented** (design note section 38).
@@ -1405,7 +1549,10 @@ are usable everywhere without an import or a module name.
 - `const` generic parameters.
 - Partial moves (moving one field out of a struct) are refused.
 - Access control on fields and methods (`public` is accepted there but not checked).
-- `@c_layout` and other attributes (design note 21.7); structs already use the C layout.
+- `@c_layout` and `@section` (design note 1.4); structs already use the C layout. `@packed`, `@align(n)` and declared
+  attributes are in (round E3).
+- A static method (a `Vec3.Zero()` without a value): write `Vec3()` for the zero value. The plan's `Fieldwise.Zero()`
+  and `All(s)` wait for it.
 
 ## Sources
 
@@ -1414,8 +1561,11 @@ are usable everywhere without an import or a module name.
   interfaces).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
-- Standard library: `okayscript/okay/core.okay` (`Optional<T>`).
+- Standard library: `okayscript/okay/core.okay` (`Optional<T>`; Equality, Hashing, Ordered, Copying, Text and the enum
+  and array helpers, round E3), `okayscript/okay/math.okay` (Fieldwise), `okayscript/okay/meta.okay`.
 - Tests: `okayscript/native/tests/run/` `structs_basic`, `field_starting_values`, `methods_basic`, `enum_match`,
   `enum_layout`, `generics_basic`, `interfaces`, `interface_default`, `interface_extends`, `generic_interface`,
-  `generic_implements`, `extend_local`, `extend_modules/`, `operators`, `operators_class`, `class_*`; `tests/bad/` for the
+  `generic_implements`, `extend_local`, `extend_modules/`, `operators`, `operators_class`, `class_*`; round E3:
+  `derive_basic`, `derive_map_key`, `derive_cleanup`, `fieldwise`, `enum_reflect`, `enum_array`, `print_text`,
+  `attributes`, `meta_fields`, `meta_cases`; `tests/bad/` for the
   refusals.

@@ -812,8 +812,10 @@ Fix: give it a value when it is declared (`int x = 0`), or add an `else` that se
 Status: **Implemented**.
 
 `const NAME = value` and `const T NAME = value`, at module level or inside a function. The value is worked out while
-compiling: literals, other constants, arithmetic, `SizeOf<T>()`. A constant cannot be assigned (OS2022) or lent with
-`ref` (OS2022), and a name cannot hide a module constant (OS2004).
+compiling: literals, other constants, arithmetic, `SizeOf<T>()`, and (round E3, module level) a call of the program's
+functions, run while compiling as a module variable's starting value is ([below](#starting-values-computed-while-compiling)):
+`const long K = Table(5)` is a constant like any other, so it can be an array size. A constant cannot be assigned
+(OS2022) or lent with `ref` (OS2022), and a name cannot hide a module constant (OS2004).
 
 - Without a type, a constant acts like a literal: `const N = 4` takes the type it is used as (so it can be an array
   size and a `long` and an `unsigned char` in different places).
@@ -928,11 +930,50 @@ function main() {
 755167117
 ```
 
+Round E3: a constant from a call, with a `List` and `match` inside it.
+
+```okayscript run
+enum Op { Add, Mul }
+
+function Apply(Op op, long a, long b) -> long {
+    return match (op) {
+        Add => a + b
+        Mul => a * b
+    }
+}
+function SumOfSquares(long n) -> long {
+    List<long> l = List<long>()
+    for (long i = 1; i <= n; i++) {
+        l.Push(Apply(Op.Mul, i, i))
+    }
+    long t = 0
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        t += l[i]
+    }
+    return t
+}
+
+const long K = SumOfSquares(10)
+int[K] cells
+print(K)
+print(cells.length)
+```
+
+```output
+385
+385
+```
+
 While compiling, the function may use locals, parameters, arrays, structs, loops, `switch`, other functions of the
-program (also recursive, up to 1,000 calls deep) and constants. The checks of a debug build apply. These are refused
-with OS2020, at the place they happen: reading another module variable, methods, `unsafe` code, functions that throw,
-`match`, lambdas, the heap (`List`, `string`, classes), a panic (the message is the one the program would print), and
-more than 20,000,000 steps. Only a whole call is run: `five() + 1` is still OS2020.
+program (also recursive, up to 1,000 calls deep) and constants; since round E3 also methods (`this` read or `ref`),
+`match` (statement and value), `if` as a value, enums with values and `T?` (`??`, `is`), `ref` results, and a `List`
+or a `string` inside the call (okay.mem's memory is a table of blocks while compiling: every read and write is checked
+against its block, at most 256 MiB). The checks of a debug build apply. These are refused with OS2020, at the place
+they happen (a mistake inside the library is shown at the call in the program's code, with the library's place after
+the message): reading another module variable, functions that throw, lambdas, interface values, classes, the OS
+(printing, files), a panic (the message is the one the program would print), more than 20,000,000 steps, and a result
+that holds memory made while compiling (a text, a pointer, a List: the program's data cannot point at it). Only a
+whole call is run: `five() + 1` is still OS2020.
 
 ```okayscript error=OS2020
 module forever

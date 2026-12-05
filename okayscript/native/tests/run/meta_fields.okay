@@ -1,0 +1,55 @@
+// Round E3: okay.meta. `when foreach (f in meta.Fields<T>())` makes one copy of its block per field, checked with
+// the field's own type; meta.Make, meta.All, meta.TypeName, meta.Count and attributes asked with Has and Argument.
+import okay.meta
+
+attribute note
+attribute unit
+
+struct Reading {
+    @unit("C") double temperature
+    @note(skip) long id
+    @unit("%") @note(shown, 3) float humidity
+}
+
+// every field's name, position, attributes and value
+function Show<T>(T v) {
+    print(meta.TypeName<T>())
+    print(meta.Count<T>())
+    when foreach (f in meta.Fields<T>()) {
+        print(f.name)
+        print(f.index)
+        if (f.Has(@unit)) {
+            print(f.Argument(@unit, 0))
+        }
+        print(f.Has(@note(skip)))
+        print(f.Get(v))
+    }
+}
+// a new T, each field from v's
+function Doubled<T>(T v) -> T {
+    return meta.Make<T>((f) => f.Get(v) + f.Get(v))
+}
+function AllPositive<T>(T v) -> bool {
+    return meta.All<T>((f) => f.Get(v) > 0)
+}
+// the number of fields that are not skipped, counted while compiling
+function Shown<T>() -> int {
+    int n = 0
+    when foreach (f in meta.Fields<T>()) {
+        if (!f.Has(@note(skip))) {
+            n++
+        }
+    }
+    return n
+}
+
+Reading r = Reading { temperature = 21.5, id = 7, humidity = 0.5 }
+Show(r)
+Reading d = Doubled(r)
+print(d.temperature)                  // 43.0
+print(d.id)                           // 14
+print(AllPositive(r))                 // true
+r.id = -1
+print(AllPositive(r))                 // false
+print(Shown<Reading>())               // 2
+print(meta.Has<Reading>(@note))       // false

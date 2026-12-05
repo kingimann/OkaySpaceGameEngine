@@ -269,7 +269,8 @@ Words with a meaning in module files:
 | `threadlocal` | a module variable with one copy per thread |
 | `extern`, `export` | `extern "C"`, `export "C"`: C interop |
 | `extend` | `extend T : I { methods }`: [adds methods and interfaces](Structures-and-Objects#extend-adding-methods-and-interfaces-to-a-type) to a struct or class declared elsewhere |
-| `when` | `when os == linux { .. }`: a [choice made while compiling](Functions-and-Control-Flow#when-choices-made-while-compiling); not reserved (only at the start of an item or statement) |
+| `when` | `when os == linux { .. }`: a [choice made while compiling](Functions-and-Control-Flow#when-choices-made-while-compiling); not reserved (only at the start of an item or statement). `when foreach (f in meta.Fields<T>()) { .. }`: a loop unrolled while compiling, one copy per field or case ([okay.meta](Standard-Library-Reference#okaymeta), round E3) |
+| `attribute`, `@` | `attribute name` declares an attribute; `@name`, `@name(args)` before a declaration ([Attributes](#attributes), round E3); `attribute` is not reserved (only before a name at the top level) |
 | `true`, `false` | the two `bool` values |
 | `function` | starts every named function and method: `function Name(params) -> R { .. }` (since 2026-12-05; the old form `R Name(..)` is OS2101) |
 | `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
@@ -879,11 +880,11 @@ Status: **Implemented**. These need no import.
 
 | Function | What it does |
 |---|---|
-| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline; `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
+| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
 | `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
 | `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
-| `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, or a struct with `function Hash() -> unsigned long` |
+| `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, a float (round E3), or anything with `x.Hash()`: a struct with `function Hash(this) -> unsigned long`, an array, an enum with values |
 | `Equal(a, b)` | equality for map keys: numbers, `string_view`, or a struct with `Equals` |
 | `CheckIndex(i, n)` | panics with "index out of bounds" unless `i < n` |
 | `CleanupAt(p)` | in `unsafe`: runs the cleanup of the value `p` points at |
@@ -916,10 +917,51 @@ print(x)
 
 ## Attributes
 
-Status: **Planned**. Attributes such as `@packed`, `@align(16)`, `@c_layout` or `@section(".x")` are in the design
-(`docs/scripting/okayscript_systems_design.md`, section 1.4) but not in the compiler: `@` outside a verbatim string
-is OS1001 (`unexpected character '@'`). Struct layout today is always "fields in order, each at its natural
-alignment", which is also the C layout.
+Status: **Implemented** (round E3, 2026-12-05) on linux-x64, linux-arm64 and windows-x64; not in the script VM.
+
+`@name` or `@name(arguments)` stands before a declaration: a struct, class, enum, enum case, interface, function,
+method, constant, field or module variable (in a program file also before a top-level declaration). An argument is a
+constant (a number, a text, `true` or `false`) or a plain word (`@json(skip)`). An attribute before anything else (a
+statement, `extend`, `import`) is OS2130.
+
+- **The compiler's own:** `@packed` before a struct lays its fields side by side with no padding (alignment 1);
+  `@align(n)` (a power of two from 1 to 16) gives a struct at least that alignment, its size rounded up to it. Both only
+  go before a struct (not a class); a `@packed` struct cannot hold a value of `okay.sync` (atomics need alignment).
+  Unaligned fields are read and written by the normal instructions (x86-64 and ARM64 allow it for ordinary memory).
+- **Declared ones:** `attribute name` (with `public` for other modules) declares an attribute a module uses; the compiler
+  changes nothing for it, and [okay.meta](Standard-Library-Reference#okaymeta) can ask for it (`f.Has(@name)`,
+  `f.Argument(@name, 0)`, `meta.Has<T>(@name)`). `@alias.name` names one of another module; an unqualified name is
+  looked up in the module, then in the modules it imports (two of them declaring it is OS2130).
+- An unknown attribute, wrong arguments or a misplaced one is OS2130.
+
+```okayscript run
+attribute unit
+
+@packed struct Header {
+    unsigned char tag
+    long size
+}
+@align(16) struct Slot {
+    int value
+}
+struct Reading {
+    @unit("C") double temperature
+}
+
+print(SizeOf<Header>())
+print(SizeOf<Slot>())
+Header h = Header { tag = 1, size = 42 }
+print(h.size)
+```
+
+```output
+9
+16
+42
+```
+
+`@c_layout` and `@section(".x")` from design note 1.4 are not added: every struct already has the C layout, and
+nothing places code in sections of its own yet (**Planned**).
 
 ## What the compiler refuses
 
@@ -943,6 +985,12 @@ Every refusal is an error with a code; the compile stops at the first one and ex
   ends with the branch, the removed `math.Wrapping*` calls.
 - **OS2110 to OS2113**: program files and module files (`main` and top-level statements both, a statement in a module
   file, a function that uses a top-level variable, top-level statements in an object).
+- **OS2120 to OS2125** (round E2): generic maths (an old `...F32` name, `Self` misplaced, a constraint-only interface as
+  a value's type, `when T == type` outside a generic, an operation a constraint does not give, a struct listing a number
+  constraint).
+- **OS2130 to OS2135** (round E3): attributes, `okay.meta` misused, a field that cannot take part in what a type lists
+  (Equality, Hashing, Ordered, Copying, Text; `==` on an enum with values), `math.Fieldwise` on mixed fields, enum
+  reflection on the wrong kind of enum, a `T[E]` array indexed by a number.
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:

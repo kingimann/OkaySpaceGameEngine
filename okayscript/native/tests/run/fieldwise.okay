@@ -1,0 +1,45 @@
+// Round E3: math.Fieldwise<T> makes a struct's maths field by field: + - (Plus, Minus), * and / by a number,
+// unary -, Scale, Min, Max, Abs, Clamp, AllAtLeast, AllAtMost and v[i] (Get, At). A method the struct writes itself
+// takes the place of the one made.
+import okay.math
+
+struct V3 : math.Fieldwise<float>, Text {
+    float x
+    float y
+    float z
+}
+struct Cell : math.Fieldwise<int>, Text {
+    int col
+    int row
+    // written here: a Cell's `-` only goes down to 0
+    function Minus(this, Cell o) -> Cell { return Cell(math.Max(col - o.col, 0), math.Max(row - o.row, 0)) }
+}
+
+V3 a = V3(1.0, -2.0, 3.0)
+V3 b = V3(0.5, 4.0, -1.0)
+print(a + b)
+print(a - b)
+print(a * 2.0)
+print(a / 2.0)
+print(-a)
+print(a.Scale(b))
+print(a.Min(b))
+print(a.Max(b))
+print(a.Abs())
+print(a.Clamp(V3(0.0, 0.0, 0.0), V3(1.0, 1.0, 1.0)))
+print(a.AllAtLeast(b))                           // false
+print(V3(1.0, 5.0, 0.0).AllAtLeast(b))           // true
+print(b.AllAtMost(V3(0.5, 4.0, 0.0)))            // true
+print(a[1])                                      // -2.0
+a[2] = 7.0
+print(a.z)                                       // 7.0
+V3 sum = V3()
+for (unsigned long i = 0; i < 3; i++) {
+    sum[i] = a[i] + b[i]
+}
+print(sum)
+Cell c = Cell(2, 5) + Cell(1, 1)
+print(c)                                         // Cell made by Plus
+print(Cell(2, 5) - Cell(3, 1))                   // the written Minus: col 0
+print(c * 3)
+print(c.Max(Cell(4, 0)))

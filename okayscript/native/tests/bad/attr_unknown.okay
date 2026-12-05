@@ -1,0 +1,4 @@
+// Round E3: an attribute nobody declared.
+@fastest struct P {
+    int x
+}

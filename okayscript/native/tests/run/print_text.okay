@@ -1,0 +1,28 @@
+// Round E3: `print` writes anything that has text: a struct that lists Text, an enum (its case, then its values), an
+// array, a List, a Map, a string and a T?, as AppendText writes them.
+struct Point : Text {
+    int x
+    int y
+}
+enum Pet { Cat(string name), Fish }
+
+print(Point { x = 1, y = -2 })
+print(Pet.Cat(string("Tom")))
+print(Pet.Fish)
+int[3] a = [1, 2, 3]
+print(a)
+List<Point> pts = List<Point>()
+pts.Push(Point { x = 0, y = 0 })
+pts.Push(Point { x = 5, y = 6 })
+print(pts)
+Map<string_view, int> m = Map<string_view, int>()
+m.Set("one", 1)
+print(m)
+print(string("text"))
+double? d = 2.5
+print(d)
+string s = string("")
+Point { x = 3, y = 4 }.AppendText(ref s)
+s.Append(" and ")
+a.AppendText(ref s)
+print(s.AsStr())

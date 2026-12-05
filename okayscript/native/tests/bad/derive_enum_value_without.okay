@@ -1,0 +1,6 @@
+// Round E3: `==` on an enum with values compares case by case; a value whose type has no `==` is OS2132 at that value.
+struct Plain {
+    int x
+}
+enum Item { Thing(Plain p), Nothing }
+print(Item.Nothing == Item.Nothing)

@@ -36,6 +36,8 @@ struct Type {
     // 16 bytes, `count` lanes of `elem`; indexed, copied and laid out like the array it is, with its own operators and
     // methods that work on all lanes at once.
     bool simd = false;
+    // Array: `T[E]` (round E3, design note 67): one element per case of the plain enum E, indexed by E's values.
+    const Type* indexEnum = nullptr;
     int structId = -1;           // Struct
     // Struct of a `class` (design note 38): the value is one word, the address of the object on the heap (a 16-byte
     // header: the strong count, the weak count and the busy word; then the fields). Weak: a `weak` field's reference to

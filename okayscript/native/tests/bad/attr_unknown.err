@@ -1,0 +1,1 @@
+bad/attr_unknown.okay:2:1: error OS2130: unknown attribute `@fastest`: the compiler's own are @packed and @align(n); a module declares others with `attribute fastest`

@@ -5262,3 +5262,107 @@ second spelling). Error codes OS2120 to OS2125.
 - Not done: the script VM; `Sign`, `Sorted2` and the Fieldwise maths of the plan (X4, round E3); a type choice in an
   interface's default body; `Self` in a field's type; `math.Min`/`Max`/`Clamp` on `string` values (they would move a
   borrowed value; use `string_view`).
+
+## 67. Expressiveness round E3: reflection (2026-12-05)
+
+The third round of the expressiveness plan (items X17, X2, X1, X4, X15, X26): attributes, `okay.meta`, the methods
+okay.core's interfaces make from a type's fields, Fieldwise maths, enum reflection and more that runs while compiling.
+Native compiler only (`okayscript/native/src/`, the library `okayscript/okay/`); the script VM has none of it. Our own
+design, from the language's rules (interfaces with default bodies, section 47; `when`, section 48; a generic checked
+per instance, section 2.2; the interpreter of section 57) and general compiler ideas (code made from a type's fields
+while compiling and unrolled before lowering, so the result is the code a person writes by hand); no other language's
+names (`derive`, `Debug`, `Clone`, `reflect`, `constexpr` are not used). Owner defaults of the plan taken: 2 (a type
+asks by listing interfaces after `:`, no new keyword), 3 (the five interfaces in the prelude), 7 (`@name`,
+`@name(args)`). Error codes OS2130 to OS2135.
+
+- **Ordering is `Ordered`.** Round E2 had already put `core.Ordered` (`Compare(this, Self other) -> int`) in the prelude
+  as the constraint of things that can be put in order. The plan's `Ordering` would have been a second interface for the
+  same method (rule 19e: one thing, one name), so `Ordered` got the default body instead: a struct that lists it without
+  writing Compare gets one made from its fields. The five interfaces are Equality, Hashing, Ordered, Copying and Text.
+- **Attributes.** The lexer makes `@` a token in module files only (`Lexer(src, attributes)`; the VM's scripts still
+  refuse `@`, so their bytecode and tests are unchanged; the self-hosted lexer does the same). `@name` / `@name(args)`
+  stands before a struct, class, enum, case, interface, function, method, constant, field or module variable
+  (ModuleAst `Attribute`, kept on each declaration and shared by generic instances); an argument is a constant or a
+  plain word. The checker resolves every attribute once after the declarations (`ResolveAttributes`): `@packed` and
+  `@align(n)` (1 to 16, a power of two: the stack and the heap align to 16) are the compiler's own and only go before a
+  struct, where `Layout` puts the fields with no padding (alignment 1) or raises the alignment; `attribute name`
+  declares the others, found in the module, then its imports and the prelude, `@alias.name` across modules. Unaligned
+  fields of a packed struct are read with the ordinary instructions (x86-64 and AArch64 allow it on normal memory; the
+  test runs on all three targets); a packed struct cannot hold an okay.sync value (atomics need alignment).
+- **okay.meta** (`okayscript/okay/meta.okay` holds only the text that says what each question is: the compiler answers
+  them). `when foreach (f in meta.Fields<T>()) { body }` is the statement `FieldLoop`: in a checked instance (T a real
+  type) the checker replaces it by one block per field, each a copy of the body in which the loop's name is replaced
+  (`SubstStmt`/`SubstExpr`): `f.name` becomes a text literal, `f.index` a number, `f.Get(v)` the field access `v.x`
+  (marked so that it may be written inside an interface's default body, which otherwise sees no fields: listing the
+  interface is the type's permission), `f.Has(@a)` true or false, `f.Argument(@a, i)` the attribute's argument. Each copy
+  is then checked like hand-written code with that field's type. An `if` whose condition the copy knows (`f.Has(@x)`,
+  `f.index == 0`) keeps only the branch taken, as `when` does. `meta.Cases<E>()` walks an enum's cases (`c.name`,
+  `c.index`, `c.value`, `c.count`, `c.Is(v)` a tag test made as an `is` pattern, `c.Make((f) => value)` the case made from
+  a value per field); `when foreach (f in c.Fields())` inside it walks one case's values, where `f.Get(v)` reads v's
+  value of that case: allowed only for a parameter that is only read and that an `if (c.Is(v))` around the loop tested,
+  so it never reads another case's bytes. `meta.Make<T>((f) => value)` is a struct literal with every field,
+  `meta.All<T>((f) => condition)` the conditions joined with `&&`, `meta.TypeName<T>()`, `meta.Count<T>()`,
+  `meta.Has<T>(@a)` constants. In a body checked once against its constraints (T only a type parameter) nothing is
+  unrolled: each instance does it. A mistake in a copy says which field it was for; in a copy the library makes for a
+  type (an interface's default body, okay.core's helpers for enums) it is OS2132, shown at the field's declaration.
+  Once a function that unrolled something is checked, its code is tidied (`Tidy`): an `if` on a constant keeps its
+  branch, what follows a `return` goes, a block that declares nothing joins its parent, and `s.Append("a")` then
+  `s.Append("b")` on one string variable become `s.Append("ab")`, so `Text`'s pieces are one text per field as by hand.
+- **The five interfaces** (`okayscript/okay/core.okay`, the prelude): Equality's Equals is `meta.All` of `==` per field;
+  Hashing's Hash starts at 0 and mixes `h *% 31 +% f.Get(this).Hash()` per field; Ordered's Compare compares field by
+  field, the last one returned as it is; Copying's Copy is `meta.Make` of each field's `Copy()`; Text's AppendText writes
+  `Name { a = 1, b = x }`. For a field of any type to take part, every value has these methods (`ValueMethod`): on the
+  numbers, bool, char and string_view `x.Hash()` (okay.collections' HashU64/HashStr, and new HashF32/HashF64 that hash
+  0.0 and -0.0 alike), `x.Compare(y)` (round E2's, now also bool and plain enums), `x.Copy()` (any value that owns nothing
+  is its own copy, also a struct that lists Copying), `x.AppendText(ref s)` (the string's AppendI64, AppendU64,
+  AppendF64, new AppendF32 with its own shortest-digits FormatF32, Push, Append); arrays go to okay.core's SliceEquals,
+  SliceHash, SliceCompare, SliceText; enums to EnumEquals, EnumHash, EnumCompare, EnumCopy, EnumText (written in OkayScript
+  with meta.Cases: the case first, then its values) and `e.Name()` (a `match` the compiler writes, a jump table or a few
+  compares). `==` and `!=` on arrays and on enums with values were OS2012 and now call those. `List` gained Equals, Hash,
+  Compare, Copy and AppendText, `Map` Equals, Copy and AppendText, `string` Copy and AppendText (it lists all five now).
+  `print(x)` takes anything with text through okay.core's `PrintText`.
+- **Fieldwise** (`math.Fieldwise<T>`, okay.math): default bodies for Plus, Minus, Times(T), Divide(T), Negate, Scale,
+  Min, Max, Abs, Clamp (okay.math's own per field), AllAtLeast, AllAtMost, and Get/At (`v[i]`, CheckIndex first). Two
+  small language changes came with it: an interface method may return a `ref` place when the interface takes or gives
+  Self (it is never a value, so no vtable call returns a place); and inside a method, a call `Min(a, b)` whose count of
+  arguments does not fit the type's own Min goes to a function of that name the module sees (so Fieldwise's Min can call
+  okay.math's). Every field must be the one number type T (OS2133). Not done: `Zero()` and `All(s)` of the plan (the
+  language has no static methods; `V()` is the zero value, `V(s, s, s)` the other).
+- **Enum reflection.** `E.Count` (a constant), `E.Cases()` (an array of the cases, plain enums), `E.FromValue(n)` (a
+  `match` on n giving `E?`, None for no case: never a cast), `e.Name()`, `print(e)`. `T[E]` is an array type with one
+  element per case of a plain enum numbered 0, 1, 2 ... (OS2134 otherwise), indexed only by E (OS2135); its literal
+  must give every case. The index is still checked while running (a value made with `as` could be out of range).
+- **More runs while compiling** (`CompileTime.cpp`, section 57 extended): a module `const` may be a call (`const long K =
+  F(5)`, then an array size): the functions it reaches are checked on demand first (`ConstFromCall`, the `ready`
+  callback). The interpreter now runs methods (this read or `ref`), `match` statements and values, `if` values, enums
+  with values and `T?` (`??`, `is` patterns), `ref` results (`list[i]`), `+% -% *%`, and the heap: memory is a table of
+  blocks (each local whose address is taken, each Alloc, each text literal), a pointer is the block number and an
+  offset, so every read and write is checked against its block, a freed block or a returned function's local is a
+  mistake at its place, and okay.mem's Alloc, Realloc, Free, CopyBytes and MoveBytes are done on the table (256 MiB at
+  most). A List or a string can be used inside the call; a result that still holds such memory is refused (the
+  program's data cannot point at it). A mistake inside the library is shown at the program's call, with the library's
+  place after it. Base64's decode tables are now made this way (no first-call check, and no thread can see them half
+  made).
+- **Same code as by hand.** Measured with `--asm` and `--ir` on a test program with three structs (int, int, double;
+  string, string, int; a nested struct of floats with bool, char and long), each written twice: with the five methods by
+  hand (field by field, `&&` for Equals, `h * 31 + next` from 0, the last field's Compare returned) and listing the
+  interfaces. Of the 16 method pairs (scratchpad `fncmp.py`: names mapped, offsets left out, virtual registers numbered
+  by first use), the IR is the same for 15 on linux-x64, linux-arm64 and windows-x64; the 16th (Hash of the nested
+  struct) is one instruction shorter made (the hand-written one needed `c as unsigned int as unsigned long`). On x86-64
+  11 are byte for byte the same, 4 the same instructions with a larger stack frame (the made code names one more local:
+  one `int c` per field in Compare, `h` where the hand-written Hash was one expression), and the made Hash of the nested
+  struct one instruction shorter. vec3.okay's Plus, Minus, Times, Divide and Negate through Fieldwise are the same x86-64 code and IR as its
+  hand-written ones; its C comparisons (and those of bounds and base64) still pass bit for bit on all targets.
+- **Counts** (scratchpad `sloc.py`, code lines / tokens, before and after): the plan's struct-key program
+  (`p/assetkey_today.okay` 86 / 400, its C++ 43 / 282) is 17 / 117 (`p/assetkey_e3.okay`, compiled and run, the same
+  three output lines); `engine/math/vec3.okay` 89 / 884 to 82 / 735, `engine/math/bounds.okay` 168 / 1,408 to 155 / 1,112,
+  `engine/core/base64.okay` 163 / 1,144 to 159 / 1,141 (all without C glue); the ten programs of the plan that have a C++
+  original 1,053 / 6,643 to 910 / 5,912 (C++ 889 / 7,064). The library grew: `okay/core.okay` 1,078 to 1,270 lines,
+  `okay/collections.okay` 426 to 547, `okay/math.okay` 1,181 to 1,238, `okay/text.okay` 476 to 491. The compiler grew by
+  about 2,000 lines (mostly Check.cpp and CompileTime.cpp).
+- **Speed.** The benchmark check: every count the same as before the round (raster_bench is 0.93% above its stored count
+  already at the start of the round, measured on the round's base commit). A new benchmark, `compare/derive_bench` (a
+  Map with 400,000 struct keys and a Sort of them, against std::unordered_map, std::sort and hand-written operators), is
+  in the baseline: 0.66x the C++ time here.
+- Not done: the script VM; field visibility (none exists yet, so meta sees every field); a choice by type inside a
+  default body; `@c_layout` and `@section`; lambdas, interface values, classes and errors while compiling.

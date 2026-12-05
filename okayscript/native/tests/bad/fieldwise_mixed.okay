@@ -1,0 +1,6 @@
+// Round E3: math.Fieldwise<float> works on structs whose fields are all float.
+import okay.math
+struct V : math.Fieldwise<float> {
+    float x
+    int count
+}

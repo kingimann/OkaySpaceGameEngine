@@ -2665,6 +2665,7 @@ private:
         pos_ = SrcPos{F.file, s.line, s.col};
         switch (s.kind) {
         case StmtKind::TypeChoice:  // the checker put the chosen block in its place (round E2): never reached
+        case StmtKind::FieldLoop:   // the checker put its copies in its place (round E3): never reached
             return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;

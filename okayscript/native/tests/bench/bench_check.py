@@ -42,6 +42,7 @@ NO_COUNTER = "skipped: no hardware counter"
 # once, so a benchmark edited without this table fails loudly instead of measuring something else.
 SCALE = {
     "crc_bench": [("round < 40;", "round < 2;")],
+    "derive_bench": [("unsigned long n = 400000", "unsigned long n = 40000")],
     "dispatch_bench": [("round < 2000;", "round < 100;"), ("15000000))\n    print(Fold(Step, 15000000))",
                                                           "750000))\n    print(Fold(Step, 750000))")],
     "json_bench": [("round < 30;", "round < 2;")],

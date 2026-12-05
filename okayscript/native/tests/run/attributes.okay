@@ -1,0 +1,44 @@
+// Round E3: attributes. The compiler's own: @packed (fields with no padding between them, alignment 1) and @align(n)
+// (alignment at least n, 1 to 16). Others are declared by a module (`attribute name`) and only read by okay.meta.
+import okay.meta
+
+attribute fast
+attribute label
+
+@packed struct Header {
+    unsigned char tag
+    long size
+    unsigned short flags
+}
+@align(16) struct Slot {
+    int value
+}
+@packed @align(4) struct Pair {
+    unsigned char a
+    int b
+}
+struct Normal {
+    unsigned char tag
+    long size
+    unsigned short flags
+}
+@label("plain enum") enum Mode { @label("off") Off, On }
+
+@fast function Sum(Header h) -> long {
+    return h.tag as long + h.size + h.flags as long
+}
+
+print(SizeOf<Header>())               // 11
+print(SizeOf<Normal>())               // 24
+print(SizeOf<Slot>())                 // 16
+print(SizeOf<Pair>())                 // 8
+Header h = Header { tag = 7, size = 1234567890123, flags = 65535 }
+Header[3] hs = [h, h, h]
+hs[1].size = -5
+print(hs[1].size)                     // -5 (an unaligned field read and written)
+print(hs[2].flags)                    // 65535
+print(Sum(hs[0]))                     // 1234567955665
+print(meta.Has<Mode>(@label))         // true
+print(meta.Has<Header>(@label))       // false
+Slot[2] slots = [Slot { value = 1 }, Slot { value = 2 }]
+print(slots[1].value)                 // 2

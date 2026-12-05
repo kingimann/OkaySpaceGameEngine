@@ -34,18 +34,17 @@ public function Chars(int alphabet) -> string_view {
     return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }
 
-// The value of each byte (-1: not in the alphabet), one table per alphabet, made on first use.
-signed char[256] stdTable
-signed char[256] urlTable
-bool tablesReady = false
-
-function MakeTables() {
+// The value of each byte (-1: not in the alphabet), one table per alphabet, made while compiling (design notes 57 and
+// 67: the tables are in the program's data; nothing is made at the first call, and no thread can see them half made).
+function Table(int alphabet) -> signed char[256] {
+    signed char[256] t
     for (unsigned int c = 0; c < 256; c++) {
-        stdTable[c] = Value(c as unsigned char, STANDARD) as signed char
-        urlTable[c] = Value(c as unsigned char, URL) as signed char
+        t[c] = Value(c as unsigned char, alphabet) as signed char
     }
-    tablesReady = true
+    return t
 }
+signed char[256] stdTable = Table(STANDARD)
+signed char[256] urlTable = Table(URL)
 
 // How many characters Encode writes for `n` bytes.
 public function EncodedLength(unsigned long n, bool pad) -> unsigned long {
@@ -93,9 +92,6 @@ public function DecodedLimit(unsigned long n) -> unsigned long { return n / 4 * 
 // Decode, skipping every character outside the alphabet; writes into `out` (room for DecodedLimit(n) bytes) and
 // returns how many bytes. Whole groups of four alphabet characters go through a fast path, as in the C++.
 public unsafe function DecodeLenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD) -> unsigned long {
-    if (!tablesReady) {
-        MakeTables()
-    }
     ptr<signed char> tab = &stdTable[0]
     if (alphabet == URL) {
         tab = &urlTable[0]

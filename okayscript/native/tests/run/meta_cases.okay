@@ -1,0 +1,42 @@
+// Round E3: `when foreach (c in meta.Cases<E>())` walks an enum's cases while compiling: c.name, c.index, c.value,
+// c.count, c.Is(v), c.Make(..), and `when foreach (f in c.Fields())` over the values of one case.
+import okay.meta
+
+enum Level { Low = 1, Mid = 5, High = 9 }
+enum Shape { Circle(double r), Rect(double w, double h), Empty }
+
+// the case's name and number, for any plain enum
+function Describe<E>(E v) {
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(v)) {
+            print(c.name)
+            print(c.value)
+        }
+    }
+}
+// every value of the case v holds, doubled into a new value of that case
+function Doubled<E>(E v) -> E {
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(v)) {
+            return c.Make((f) => f.Get(v) * 2.0)
+        }
+    }
+    panic("no case")
+}
+// how many values each case carries, and their names
+function Shapes<E>() {
+    when foreach (c in meta.Cases<E>()) {
+        print(c.index)
+        print(c.count)
+        when foreach (f in c.Fields()) {
+            print(f.name)
+        }
+    }
+}
+
+Describe(Level.Mid)
+Describe(Level.High)
+print(Doubled(Shape.Rect(1.5, 2.0)))
+print(Doubled(Shape.Empty))
+Shapes<Shape>()
+print(meta.Count<Shape>())

@@ -1,0 +1,1 @@
+bad/attr_before_statement.okay:3:5: error OS2130: an attribute cannot stand before a statement: it goes before a struct, class, enum, interface, function, constant, field or enum case

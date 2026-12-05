@@ -323,7 +323,8 @@ public:
     // A declaration word starts a declaration (it belongs to the file, as in a module file); anything else is a
     // statement of the generated `main`, in written order.
     bool AtDeclaration() const {
-        if (Is(Tok::Function)) return true;
+        if (Is(Tok::Function) || Is(Tok::At)) return true;
+        if (IsWord("attribute") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) return true;
         if ((IsWord("struct") || IsWord("class") || IsWord("enum") || IsWord("interface") || IsWord("extend") ||
              IsWord("threadlocal") || IsWord("const")) &&
             Peek(1).type == Tok::Ident)
@@ -478,6 +479,7 @@ private:
     };
     std::set<std::string> structs_;
     std::set<std::string> types_;
+    Attributes pending_;  // the attributes read before the item being read (round E3)
     bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads okay.dynamic)
     std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
@@ -816,6 +818,47 @@ private:
     }
 
     // enum Name [<T>] [: base] { Case, Case(T a, U b), Case = 5 }
+    // ---- attributes (round E3, design note 67): `@name`, `@lib.name`, `@name(arg, ...)`; an argument is an expression
+    // (the checker wants a constant) or a plain word.
+    std::shared_ptr<Attribute> OneAttribute() {
+        auto a = std::make_shared<Attribute>();
+        const Token& at = Next();  // @
+        a->line = at.line;
+        a->col = at.column;
+        if (!Is(Tok::Ident) || Peek().line != at.line || Peek().column != at.column + 1)
+            Fail("OS2130", at.line, at.column, "an attribute is `@` and a name right after it: `@packed`, `@align(16)`");
+        a->name = Next().text;
+        while (Is(Tok::Dot) && Peek(1).type == Tok::Ident) {
+            Next();
+            a->name += "." + Next().text;
+        }
+        if (Is(Tok::LParen) && Peek().line == at.line) {
+            Next();
+            ++depth_;
+            while (!Is(Tok::RParen)) {
+                a->args.push_back(Expression());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RParen);
+            if (a->args.empty()) Fail("OS2130", a->line, a->col, "`@" + a->name + "()` has no arguments: leave the ( ) out");
+        }
+        return a;
+    }
+    Attributes ReadAttributes() {
+        Attributes out;
+        while (Is(Tok::At)) out.push_back(OneAttribute());
+        return out;
+    }
+    // Attributes read before something that cannot take them (`extend`, `import`, a statement).
+    static void NoAttributes(const Attributes& a, const char* what) {
+        if (!a.empty())
+            Fail("OS2130", a[0]->line, a[0]->col, std::string("an attribute cannot stand before ") + what +
+                                                      ": it goes before a struct, class, enum, interface, function, "
+                                                      "constant, field or enum case");
+    }
+
     void Enum(ModuleFile& m, bool isPublic) {
         Next();  // enum
         EnumDecl en;
@@ -831,9 +874,12 @@ private:
         Expect(Tok::LBrace);
         int saved = depth_;
         depth_ = 1;  // the cases may be written over several lines
+        en.attrs = std::move(pending_);
+        pending_.clear();
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             VariantDecl v;
+            v.attrs = ReadAttributes();
             v.line = Peek().line;
             v.col = Peek().column;
             v.name = ExpectPlainIdent("a case name");
@@ -888,12 +934,18 @@ private:
     }
 
     void Item(ModuleFile& m, int c = -1) {
+        pending_ = ReadAttributes();
+        ItemAfterAttributes(m, c);
+        NoAttributes(pending_, "this");  // what took them cleared them
+    }
+    void ItemAfterAttributes(ModuleFile& m, int c) {
         bool isPublic = false;
         bool isUnsafe = false;
         if (c < 0) {
             // `extern "C" (T) => R name ...`: a module variable or function whose type is a C function pointer
             c = StartsCFuncType() ? 0 : CLinkage();
             if (c == 2 && Is(Tok::LBrace)) {
+                NoAttributes(pending_, "an `extern \"C\" { }` block (put them before each function in it)");
                 Next();
                 while (!Is(Tok::RBrace)) {
                     if (Is(Tok::End)) Expected("'}'");
@@ -909,6 +961,19 @@ private:
         if (IsWord("public")) {
             Next();
             isPublic = true;
+        }
+        if (IsWord("attribute") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
+            // `attribute name` (round E3): an attribute this module declares
+            NoAttributes(pending_, "an attribute's declaration");
+            Next();
+            AttributeDecl d;
+            d.isPublic = isPublic;
+            d.line = Peek().line;
+            d.col = Peek().column;
+            d.name = ExpectPlainIdent("an attribute name");
+            EndOfStatement();
+            m.attributes.push_back(std::move(d));
+            return;
         }
         if (IsWord("struct")) {
             Struct(m, isPublic);
@@ -930,6 +995,7 @@ private:
             return;
         }
         if (IsWord("extend") && Peek(1).type == Tok::Ident) {
+            NoAttributes(pending_, "`extend`");
             if (isPublic) Fail("OS1002", Peek().line, Peek().column, "`public` goes with the methods inside `extend`, not with `extend`");
             Extend(m);
             return;
@@ -951,6 +1017,8 @@ private:
             if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a constant");
             Next();
             GlobalDecl g;
+            g.attrs = std::move(pending_);
+            pending_.clear();
             g.isConst = true;
             g.isPublic = isPublic;
             if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) g.type = Type();
@@ -965,6 +1033,8 @@ private:
             return;
         }
         FuncDecl f;
+        f.attrs = std::move(pending_);
+        pending_.clear();
         f.isPublic = isPublic;
         f.isUnsafe = isUnsafe;
         f.cExport = c == 1;
@@ -1007,6 +1077,7 @@ private:
             if (isUnsafe) Fail("OS1002", f.line, f.col, "`unsafe` goes with a function, not a variable");
             if (!f.result && !isVar) Fail("OS1002", f.line, f.col, "a variable needs a type, or `var` and a value");
             GlobalDecl g;
+            g.attrs = std::move(f.attrs);
             g.isPublic = isPublic;
             g.isThreadLocal = isThreadLocal;
             g.type = std::move(f.result);
@@ -1070,6 +1141,8 @@ private:
     void Interface(ModuleFile& m, bool isPublic) {
         Next();  // interface
         InterfaceDecl d;
+        d.attrs = std::move(pending_);
+        pending_.clear();
         d.isPublic = isPublic;
         d.line = Peek().line;
         d.col = Peek().column;
@@ -1089,10 +1162,12 @@ private:
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
+            Attributes ma = ReadAttributes();
             if (AtSpecial())
                 Fail("OS2046", Peek().line, Peek().column, "an interface has no " + Peek().text + ": the types that implement it do");
             FuncDecl f = Method(true, false, true);
-            if (f.refResult) Fail("OS2063", f.line, f.col, "an interface method cannot return a `ref` place");
+            f.attrs = std::move(ma);
+            // a `ref` result only in an interface that is a constraint (its methods take or give Self): the checker
             d.methods.push_back(std::move(f));
         }
         Next();
@@ -1129,9 +1204,11 @@ private:
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
+            Attributes ma = ReadAttributes();
             const bool memberPublic = TakeWord("public");
             const bool memberUnsafe = TakeWord("unsafe");
             d.methods.push_back(AtSpecial() ? Special(memberPublic, memberUnsafe) : Method(memberPublic, memberUnsafe, false));
+            d.methods.back().attrs = std::move(ma);
         }
         Next();
         m.extends.push_back(std::move(d));
@@ -1140,6 +1217,8 @@ private:
     void Struct(ModuleFile& m, bool isPublic, bool isClass = false, bool isShareable = false) {
         Next();  // struct or class
         StructDecl s;
+        s.attrs = std::move(pending_);
+        pending_.clear();
         s.isPublic = isPublic;
         s.isClass = isClass;
         s.isShareable = isShareable;
@@ -1152,6 +1231,7 @@ private:
         Expect(Tok::LBrace);
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
+            Attributes ma = ReadAttributes();
             bool memberPublic = false, memberUnsafe = false;
             if (IsWord("public")) {
                 Next();
@@ -1168,13 +1248,16 @@ private:
             }
             if (!weak && AtSpecial()) {
                 s.methods.push_back(Special(memberPublic, memberUnsafe));
+                s.methods.back().attrs = std::move(ma);
                 continue;
             }
             if (!weak && (Is(Tok::Function) || IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
                 s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
+                s.methods.back().attrs = std::move(ma);
                 continue;
             }
             FieldDecl fd;
+            fd.attrs = std::move(ma);
             fd.isWeak = weak;
             const std::size_t start = pos_;
             fd.type = Type();
@@ -1355,6 +1438,27 @@ private:
         const Token& at = Peek();
         CheckLaterStage(at);
         if (Is(Tok::LBrace)) return Block();
+        if (Is(Tok::At))
+            Fail("OS2130", at.line, at.column, "an attribute cannot stand before a statement: it goes before a struct, "
+                                                "class, enum, interface, function, constant, field or enum case");
+        if (IsWord("when") && IsWord("foreach", 1) && Peek(2).type == Tok::LParen) {
+            // `when foreach (f in meta.Fields<T>()) { }` (round E3): unrolled while compiling, one copy per field
+            StmtP s = NewStmt(StmtKind::FieldLoop, at);
+            Next();
+            Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            s->nameLine = Peek().line;
+            s->nameCol = Peek().column;
+            s->name = ExpectPlainIdent("a name for each field");
+            Expect(Tok::In);
+            s->expr = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            if (!Is(Tok::LBrace)) Expected("'{' after `when foreach (...)`");
+            s->loop = Block();
+            return s;
+        }
         if (AtWhen() && WhenTestsType()) return TypeChoice();
         if (AtWhen()) {  // the chosen block, as a block of its own (its names end with it); an empty one if none is chosen
             StmtP kept = NewStmt(StmtKind::Block, at);
@@ -2091,6 +2195,11 @@ private:
 
     ExprP Primary() {
         const Token& at = Peek();
+        if (at.type == Tok::At) {  // `@name` / `@name(args)` given to an okay.meta query (round E3)
+            ExprP e = NewExpr(ExprKind::AttrRef, at.line, at.column);
+            e->attr = OneAttribute();
+            return e;
+        }
         if (at.type == Tok::If) {  // if (c) a else b as a value (round E1, X6)
             ExprP e = NewExpr(ExprKind::IfExpr, at.line, at.column);
             Next();
@@ -2521,7 +2630,7 @@ std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
 
 std::vector<Token> Lex(const std::string& source) {
     try {
-        Lexer lx(source);
+        Lexer lx(source, true);  // attributes (`@packed`, round E3)
         return FixLiterals(SplitRanges(lx.Scan()), source);
     } catch (const ScriptError& e) {
         Fail("OS1001", e.line, e.column, e.what());

@@ -30,7 +30,7 @@ const char* TokName(Tok t) {
         case Tok::Dot: return "'.'"; case Tok::PercentEq: return "'%='"; case Tok::BitAnd: return "'&'";
         case Tok::BitOr: return "'|'"; case Tok::BitXor: return "'^'"; case Tok::Arrow: return "'=>'";
         case Tok::BitNot: return "'~'"; case Tok::Shl: return "'<<'"; case Tok::Shr: return "'>>'"; case Tok::Is: return "'is'";
-        case Tok::ResultArrow: return "'->'";
+        case Tok::ResultArrow: return "'->'"; case Tok::At: return "'@'";
     }
     return "token";
 }
@@ -286,6 +286,7 @@ Token Lexer::Operator() {
         case '>': { auto t = two('=', Tok::Ge); return t.type != Tok::End ? t : Token{Tok::Gt, "", 0, m_line}; }
         case '&': if (Peek() == '&') { Advance(); return {Tok::And, "", 0, m_line}; } return {Tok::BitAnd, "", 0, m_line};
         case '|': if (Peek() == '|') { Advance(); return {Tok::Or, "", 0, m_line}; } return {Tok::BitOr, "", 0, m_line};
+        case '@': if (m_attributes) return {Tok::At, "", 0, m_line}; break;
     }
     throw ScriptError(std::string("unexpected character '") + c + "'", sl, sc);
 }

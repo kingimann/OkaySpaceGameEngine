@@ -1,0 +1,4 @@
+// Round E3: an attribute goes before a declaration, not a statement.
+function main() {
+    @packed print(1)
+}

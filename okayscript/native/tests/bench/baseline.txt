@@ -2,6 +2,7 @@
 # simulator, x86-64 user-space instructions from the CPU's counter (count_insns; - when not measured).
 # Rewritten only with --update-baseline, in a change that says why.
 crc_bench 170613340 -
+derive_bench 190664984 -
 dispatch_bench 121315458 -
 json_bench 605497282 -
 lexer_bench 68436555 -

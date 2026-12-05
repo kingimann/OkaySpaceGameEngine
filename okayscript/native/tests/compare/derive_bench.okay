@@ -1,0 +1,47 @@
+module derive_bench
+
+// Comparative test (round E3, design note 67): struct keys in a Map and a Sort of structs, with Equality, Hashing and
+// Ordered made from the fields while compiling. derive_bench.cpp does the same work with std::unordered_map,
+// std::sort and a hand-written operator==, std::hash specialization and operator<; the checksums must match.
+
+struct Key : Equality, Hashing, Ordered {
+    int a
+    int b
+    long c
+}
+
+function Step(unsigned long x) -> unsigned long {
+    // a linear congruential step (Knuth's MMIX constants), wrapping
+    return (x *% 6364136223846793005) +% 1442695040888963407
+}
+
+function main() {
+    unsigned long n = 400000
+    Map<Key, long> m = Map<Key, long>()
+    List<Key> keys = List<Key>()
+    unsigned long seed = 1
+    for (unsigned long i = 0; i < n; i++) {
+        seed = Step(seed)
+        Key k = Key(((seed >> 33) % 1000) as int, ((seed >> 43) % 500) as int, ((seed >> 53) % 50) as long)
+        keys.Push(k)
+        m.Set(k, i as long)
+    }
+    print(m.Length())
+    long found = 0
+    for (int round = 0; round < 4; round++) {
+        for (unsigned long i = 0; i < keys.Length(); i++) {
+            Key k = keys[i]
+            k.c = k.c + round as long
+            if (m.Has(k)) {
+                found +%= m.Get(k)
+            }
+        }
+    }
+    print(found)
+    keys.Sort()
+    long check = 0
+    for (unsigned long i = 0; i < keys.Length(); i++) {
+        check = check *% 31 +% (keys[i].a as long) *% 1000003 +% (keys[i].b as long) *% 1009 +% keys[i].c
+    }
+    print(check)
+}

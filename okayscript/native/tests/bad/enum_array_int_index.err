@@ -1,0 +1,1 @@
+bad/enum_array_int_index.okay:4:9: error OS2135: float[Stat] is indexed by a value of Stat, not an int (write Stat.Case, or walk it with foreach)

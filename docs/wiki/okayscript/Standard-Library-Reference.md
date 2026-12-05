@@ -23,6 +23,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.dynamic](#okaydynamic)
 - [okay.math](#okaymath)
+- [okay.meta](#okaymeta)
 - [okay.os](#okayos)
 - [okay.fs](#okayfs)
 - [okay.sync](#okaysync)
@@ -64,11 +65,12 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 
 | Function | What it does | Errors and panics |
 |---|---|---|
-| `print(x)` | writes `x` and a newline to standard output. `x` is a whole number, a float (the shortest text that reads back as the same value), a `char`, a `bool` (`true`/`false`) or a `string_view`. `print()` writes only a newline. A `string` is printed with `print(s.AsStr())`. | anything else is OS2002 |
+| `print(x)` | writes `x` and a newline to standard output. `x` is a whole number, a float (the shortest text that reads back as the same value), a `char`, a `bool` (`true`/`false`) or a `string_view`; since round E3 also anything with text: a `string`, an enum (its case's name, then its values), an array, a `List`, a `Map`, a `T?`, and a struct or class with `AppendText` (okay.core's Text), through okay.core's `PrintText`. `print()` writes only a newline. | anything else is OS2002 |
 | `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes a `string_view` literal only (OS2002). A function may end with it instead of `return`. | always panics |
 | `SizeOf<T>()` | the size of `T` in bytes (an `unsigned long` constant) | |
 | `NeedsCleanup<T>()` | `true` when `T` needs cleanup (a `bool` constant) | |
-| `Hash(x)` | an `unsigned long` hash of a whole number, `bool`, `char`, plain enum or `string_view` (okay.collections' `HashU64` / `HashStr`), or `x.Hash()` for a struct | OS2002 for other types |
+| `Hash(x)` | an `unsigned long` hash of a whole number, `bool`, `char`, plain enum or `string_view` (okay.collections' `HashU64` / `HashStr`), a float (`HashF32` / `HashF64`, round E3), or `x.Hash()` for a struct, an array or an enum with values | OS2002 for other types |
+| `x.Hash()`, `x.Compare(y)`, `x.Copy()`, `x.AppendText(ref s)`, `e.Name()` | round E3: what okay.core's Hashing, Ordered, Copying and Text give, built in for the numbers, `bool`, `char`, `string_view`, arrays (item by item) and enums (case, then values; a plain enum hashes and compares as its number); `Copy()` of any value that owns nothing is the value itself; `e.Name()` the case's name. A struct's own methods come first. | OS2010 where the type has none |
 | `Equal(a, b)` | `a == b`, or `a.Equals(b)` for a struct | |
 | `CheckIndex(unsigned long i, unsigned long n)` | panics with `index out of bounds (index i, length n)` unless `i < n` | panic |
 | `CleanupAt(p)` | **unsafe**: runs the cleanup of the value `p` points at | OS2009 outside `unsafe` |
@@ -159,7 +161,15 @@ Everything works on all three targets.
 | `Utf8Decode` | `function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. |
 | `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `function StrEq(string_view a, string_view b) -> bool` and so on | what `==`, `find`, `startsWith`, `endsWith` on `string_view` call |
 | `StrCompare` | `function StrCompare(string_view a, string_view b) -> int` | what `<`, `<=`, `>`, `>=` and `Compare` on text call: below 0, 0 or above 0, by bytes |
-| `Ordered` | `public interface Ordered { function Compare(this, Self other) -> int }` | the constraint of values that can be put in order (round E2): every number, `char`, `string_view` and `string`, and a struct that lists it with `Compare`; a constraint only, never the type of a value (OS2122). On numbers and `char`, `x.Compare(y)` is built in (a NaN gives 0) |
+| `Ordered` | `public interface Ordered { function Compare(this, Self other) -> int }` | the constraint of values that can be put in order (round E2): every number, `char`, `string_view` and `string`, and a struct that lists it; a constraint only, never the type of a value (OS2122). On numbers and `char`, `x.Compare(y)` is built in (a NaN gives 0). Round E3: a struct that lists it without writing Compare gets one made field by field (the first field that differs decides) |
+| `Equality` | `public interface Equality { function Equals(this, Self other) -> bool }` | round E3: listed by a struct or class, `Equals` is made field by field (`a == o.a && b == o.b ...`); gives `==`, `!=` and Map keys ([Structures and Objects](Structures-and-Objects#made-from-the-fields-equality-hashing-ordered-copying-text)) |
+| `Hashing` | `public interface Hashing { function Hash(this) -> unsigned long }` | round E3: `Hash` made from the fields' hashes in order (`h * 31 + next`, wrapping) |
+| `Copying` | `public interface Copying { function Copy(this) -> Self }` | round E3: `Copy` made field by field; each field that owns something gets its own copy |
+| `Text` | `public interface Text { function AppendText(this, ref string out) }` | round E3: `AppendText` made as `Name { field = value, ... }`; what `print` writes |
+| `PrintText` | `function PrintText<T>(T value)` | round E3: what `print(x)` calls for a value with text: its AppendText, then a newline |
+| `SliceEquals`, `SliceHash`, `SliceCompare`, `SliceText` | `function SliceEquals<T>(T[] a, T[] b) -> bool` and so on | round E3: what `==`, `Hash()`, `Compare` and `AppendText` on arrays call: item by item (text `[1, 2, 3]`) |
+| `EnumEquals`, `EnumHash`, `EnumCompare`, `EnumCopy`, `EnumText` | `function EnumEquals<E>(E a, E b) -> bool` and so on | round E3: what `==`, `Hash()`, `Compare`, `Copy()` and `AppendText` on an enum with values call: the case, then its values in order (text `Rect(2.0, 3.0)`), written with okay.meta's `meta.Cases` |
+| `FormatF32` | `unsafe function FormatF32(float v, ptr<unsigned char> out) -> unsigned long` | round E3: the shortest text of a `float` (as `print` shows it) into `out` (room for 64 bytes); returns its length |
 | `BigSet`, `BigMul`, `BigShl`, `BigMulPow10`, `BigCmp`, `BigAdd`, `BigSub`, `BigShr1`, `BigBitLength` | `unsafe`, on arrays of 32-bit limbs | **internal**: big-integer arithmetic for exact float printing and `ParseF64` |
 | `PanicSite` | `function PanicSite(ptr<unsigned long> site, long a, long b, long c)` | **internal**: what a failed check calls to print its panic |
 | `ClassLeakCheck` | `function ClassLeakCheck(ptr<unsigned long> sites)` | **internal**: the debug leak report at the end of `main` |
@@ -215,6 +225,7 @@ with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
 |---|---|---|---|
 | `HashU64` | `function HashU64(unsigned long x) -> unsigned long` | mixes 64 bits (shifts, xors, two odd multiplications; a bijection) | |
 | `HashStr` | `function HashStr(string_view s) -> unsigned long` | hashes the bytes of a `string_view` | |
+| `HashF64`, `HashF32` | `function HashF64(double x) -> unsigned long` | round E3: a float's bits mixed; 0.0 and -0.0 (which are `==`) hash the same | |
 | `List<T>` | `public struct List<T>` | growable array; `List<T>()` is empty | |
 | `Length` | `function Length(this) -> unsigned long` | item count | |
 | `Reserve` | `function Reserve(ref this, unsigned long need)` | room for at least `need` items | `out of memory` |
@@ -228,6 +239,7 @@ with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
 | `Swap` | `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | `index out of bounds` |
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |
 | `SortBy` | `function SortBy(ref this, (T, T) => bool before)` | in the order `before` gives (not stable) | |
+| `Equals`, `Hash`, `Compare`, `Copy`, `AppendText` | `function Equals(this, List<T> other) -> bool` and so on | round E3: item by item with the items' own; `Compare` is the first item that differs (a shorter List that is the start of the other comes first); text `[a, b]`. Each is checked only when used, so a List has it when its items do | |
 | `Map<K, V>` | `public struct Map<K, V>` | hash table; `Map<K, V>()` is empty | |
 | `Length` | `function Length(this) -> unsigned long` | key count | |
 | `Has` | `function Has(this, K key) -> bool` | is the key there | |
@@ -239,6 +251,7 @@ with its panics and examples: [Arrays and Collections](Arrays-and-Collections).
 | `Filled` | `function Filled(this, unsigned long slot) -> bool` | does slot hold an entry | `index out of bounds` |
 | `KeyAt` | `function KeyAt(this, unsigned long slot) -> ref K` | key in a filled slot | `this slot of the Map is empty` |
 | `ValueAt` | `function ValueAt(ref this, unsigned long slot) -> ref V` | value in a filled slot | `this slot of the Map is empty` |
+| `Equals`, `Copy`, `AppendText` | `function Equals(this, Map<K, V> other) -> bool` and so on | round E3: the same keys with equal values (any order); a copy of every key and value; text `{key: value, ...}` in slot order | |
 
 ## okay.text (prelude)
 
@@ -258,6 +271,8 @@ its bytes and is good only while the `string` exists and is not changed; the com
 | `PushByte` | `function PushByte(ref this, unsigned char b)` | adds one byte (may make the text invalid UTF-8) | |
 | `AppendI64`, `AppendU64` | `function AppendI64(ref this, long v)` | adds a whole number in decimal | |
 | `AppendF64` | `function AppendF64(ref this, double v)` | adds the shortest text that reads back as `v` (as `print` shows it) | |
+| `AppendF32` | `function AppendF32(ref this, float v)` | round E3: the same for a `float` | |
+| `Copy`, `AppendText` | `function Copy(this) -> string` | round E3: a `string` with its own copy of the bytes; appends the text (string lists Equality, Hashing, Ordered, Copying and Text) | |
 | `AppendBytes` | `unsafe function AppendBytes(ref this, ptr<unsigned char> p, unsigned long n)` | adds `n` bytes from `p` | |
 | `AppendUtf16` (method) | `unsafe function AppendUtf16(ref this, ptr<unsigned short> p, unsigned long n)` | adds `n` UTF-16 code units as UTF-8; a lone surrogate becomes U+FFFD | |
 | `AsStr` | `function AsStr(this) -> string_view` | the text as a `string_view` (points into the `string`) | |
@@ -412,6 +427,7 @@ target.
 | Name | Signature | What it does |
 |---|---|---|
 | `Number`, `Integer`, `Floating` | `interface Number : Ordered {}`, `interface Integer : Number {}`, `interface Floating : Number {}` | the constraints the built-in number types meet (only they: a struct cannot list them, OS2125) |
+| `Fieldwise<T>` | `public interface Fieldwise<T>` | round E3: `struct V : math.Fieldwise<float>` (every field one number type T, else OS2133) gets `+`, `-`, `*` and `/` by a T, unary `-`, `Scale`, `Min`, `Max`, `Abs`, `Clamp`, `AllAtLeast`, `AllAtMost` and `v[i]` (Get, At; checked), each made field by field ([Structures and Objects](Structures-and-Objects#fieldwise-maths)) |
 | `PI`, `TAU`, `E` | `const PI = 3.141592653589793` (no type) | π, 2π, e; like a literal, each takes the type where it is used (`float pi = math.PI` is the `float` nearest π), `double` when nothing decides |
 | `INF`, `NAN` | `const INF = 1.0 / 0.0` (no type) | positive infinity, a quiet NaN, in the type where they are used |
 | `Bits`, `FromBits` | `math.Bits(double) -> unsigned long`, `math.Bits(float) -> unsigned int`; `FromBits` the other way | the IEEE 754 bits of a `double` or `float`, and back; the width follows the argument's type (an integer literal given to `FromBits` is an `unsigned long`) |
@@ -478,6 +494,78 @@ true
 200
 f
 peach
+```
+
+## okay.meta
+
+File: `okayscript/okay/meta.okay` (its text says what each question does; the compiler answers them). Round E3
+(2026-12-05, design note 67), **Implemented** on all three targets; not in the script VM. `import okay.meta`, then
+`meta.Fields<T>()` and so on. Nothing here runs while the program runs: each question is worked out where it is
+written, so the code it gives is the code a person would write by hand for that type.
+
+| Question | What it gives | Errors |
+|---|---|---|
+| `when foreach (f in meta.Fields<T>()) { .. }` | one copy of the block per field of the struct or class T, in declaration order, each checked with that field's type | OS2131: not a struct; the name used as a value |
+| `f.name`, `f.index` | the field's name (a `string_view` constant) and position (0, 1, ...) | |
+| `f.Get(v)` | that field of `v` (`v.x`), a place to read or change; inside a default body of an interface the struct lists, too | |
+| `f.Has(@a)`, `f.Has(@a(word))` | whether the field has the attribute (with that argument among its arguments): a `bool` constant | OS2130: unknown attribute |
+| `f.Argument(@a, i)` | argument i of the field's `@a` (a constant; a word as its text) | OS2131: no such attribute or argument |
+| `when foreach (c in meta.Cases<E>()) { .. }` | one copy per case of the enum E | OS2131: not an enum |
+| `c.name`, `c.index`, `c.value`, `c.count` | the case's name, position, number (a plain enum's) and how many values it carries | |
+| `c.Is(v)` | whether `v` is that case (a tag test) | |
+| `when foreach (f in c.Fields()) { .. }` | one copy per value of the case; `f.Get(v)` reads v's value, where `if (c.Is(v))` around the loop tested a parameter v | OS2131: v not tested |
+| `c.Make((f) => value)`, `c.Make()` | the case, made from a value per field | |
+| `meta.Make<T>((f) => value)` | a T made field by field: `T { x = .., y = .. }` | OS2131: not a struct |
+| `meta.All<T>((f) => condition)` | every field's condition joined with `&&` (`true` for none) | |
+| `meta.TypeName<T>()`, `meta.Count<T>()` | T's name (a `string_view` constant); how many fields (an enum: cases), an `unsigned long` constant | |
+| `meta.Has<T>(@a)` | whether the type has the attribute (a `bool` constant) | |
+
+An `if` whose condition a copy answers by itself (`f.Has(@x)`, `f.index == 0`) keeps only the branch taken in that copy,
+as `when` does, so the other branch may use what only some fields have. A mistake in a copy names the field; in a copy
+the library makes for a type (Equality's Equals, `==` on an enum) it is shown at the field's declaration (OS2132). Inside
+a generic checked once against its constraints (T only a type parameter) nothing is unrolled: each instance does it.
+Fields have no visibility of their own yet, so meta sees every field (a type that does not list an interface is not
+given its methods, which is the opt-in the plan asks for).
+
+```okayscript run
+import okay.meta
+
+attribute unit
+
+struct Reading {
+    @unit("C") double temperature
+    long id
+}
+
+function Show<T>(T v) {
+    print(meta.TypeName<T>())
+    when foreach (f in meta.Fields<T>()) {
+        print(f.name)
+        if (f.Has(@unit)) {
+            print(f.Argument(@unit, 0))
+        }
+        print(f.Get(v))
+    }
+}
+function Doubled<T>(T v) -> T {
+    return meta.Make<T>((f) => f.Get(v) + f.Get(v))
+}
+
+Reading r = Reading { temperature = 21.5, id = 7 }
+Show(r)
+print(Doubled(r).id)
+print(meta.Count<Reading>())
+```
+
+```output
+Reading
+temperature
+C
+21.5
+id
+7
+14
+2
 ```
 
 ## okay.os

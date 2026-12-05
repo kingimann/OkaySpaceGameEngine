@@ -1,5 +1,6 @@
 module okay.collections
 import okay.math
+import okay.text
 
 // The standard collections (design note 8, section 22): List<T>, a growable array, and Map<K, V>, a hash map. Both
 // keep their items on the heap (okay.mem's Alloc/Realloc/Free) and own them: what a collection holds is cleaned up when
@@ -147,6 +148,69 @@ public struct List<T> {
         unsafe {
             SortItems(items, count, SortDepth(count), OrderByFunction<T> { before = &before as ptr<(T, T) => bool> })
         }
+    }
+    // ---- what okay.core's Equality, Hashing, Ordered, Copying and Text give (round E3): item by item, in order, with
+    // the items' own `==`, Hash, Compare, Copy and AppendText (each checked only when used: List<T> has them when T does).
+    public function Equals(this, List<T> other) -> bool {
+        if (count != other.count) {
+            return false
+        }
+        for (unsigned long i = 0; i < count; i++) {
+            unsafe {
+                if (items[i] != other.items[i]) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+    public function Hash(this) -> unsigned long {
+        unsigned long h = count
+        for (unsigned long i = 0; i < count; i++) {
+            unsafe {
+                h = h *% 31 +% items[i].Hash()
+            }
+        }
+        return h
+    }
+    // The first item that differs decides; a List that is the start of the other comes first.
+    public function Compare(this, List<T> other) -> int {
+        unsigned long n = count
+        if (other.count < n) {
+            n = other.count
+        }
+        for (unsigned long i = 0; i < n; i++) {
+            unsafe {
+                int c = items[i].Compare(other.items[i])
+                if (c != 0) {
+                    return c
+                }
+            }
+        }
+        return count.Compare(other.count)
+    }
+    public function Copy(this) -> List<T> {
+        List<T> out = List<T>()
+        out.Reserve(count)
+        for (unsigned long i = 0; i < count; i++) {
+            unsafe {
+                out.Push(items[i].Copy())
+            }
+        }
+        return out
+    }
+    // `[a, b, c]`
+    public function AppendText(this, ref string out) {
+        out.Append("[")
+        for (unsigned long i = 0; i < count; i++) {
+            if (i > 0) {
+                out.Append(", ")
+            }
+            unsafe {
+                items[i].AppendText(ref out)
+            }
+        }
+        out.Append("]")
     }
     destructor() {
         Clear()
@@ -461,6 +525,54 @@ public struct Map<K, V> {
             Free(oldVals as ptr<unsigned char>, oldRoom * SizeOf<V>())
         }
     }
+    // ---- okay.core's Equality, Copying and Text (round E3), with the keys' and values' own `==`, Copy and AppendText.
+    // Equal: the same keys, each with an equal value (in any order).
+    public function Equals(this, Map<K, V> other) -> bool {
+        if (count != other.count) {
+            return false
+        }
+        for (unsigned long s = 0; s < room; s++) {
+            unsafe {
+                if (state[s] == 1) {
+                    unsigned long at = other.Find(keys[s])
+                    if (at == other.room || vals[s] != other.vals[at]) {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+    public function Copy(this) -> Map<K, V> {
+        Map<K, V> out = Map<K, V>()
+        for (unsigned long s = 0; s < room; s++) {
+            unsafe {
+                if (state[s] == 1) {
+                    out.Set(keys[s].Copy(), vals[s].Copy())
+                }
+            }
+        }
+        return out
+    }
+    // `{key: value, ...}`, in the order of the slots
+    public function AppendText(this, ref string out) {
+        out.Append("{")
+        bool first = true
+        for (unsigned long s = 0; s < room; s++) {
+            unsafe {
+                if (state[s] == 1) {
+                    if (!first) {
+                        out.Append(", ")
+                    }
+                    first = false
+                    keys[s].AppendText(ref out)
+                    out.Append(": ")
+                    vals[s].AppendText(ref out)
+                }
+            }
+        }
+        out.Append("}")
+    }
     destructor() {
         unsafe {
             for (unsigned long s = 0; s < room; s++) {
@@ -480,4 +592,23 @@ public struct Map<K, V> {
         count = 0
         used = 0
     }
+}
+
+// A float's bits, mixed (what x.Hash() gives for a float or double, round E3). 0.0 and -0.0 are equal (`==`), so they
+// hash the same: x + 0.0 turns -0.0 into 0.0 and leaves every other value as it is.
+public function HashF64(double x) -> unsigned long {
+    var y = x + 0.0
+    unsigned long bits = 0
+    unsafe {
+        bits = (&y as ptr<unsigned long>)[0]
+    }
+    return HashU64(bits)
+}
+public function HashF32(float x) -> unsigned long {
+    var y = x + 0.0
+    unsigned int bits = 0
+    unsafe {
+        bits = (&y as ptr<unsigned int>)[0]
+    }
+    return HashU64(bits as unsigned long)
 }

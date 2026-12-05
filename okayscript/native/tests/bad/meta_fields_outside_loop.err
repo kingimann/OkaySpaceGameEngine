@@ -1,0 +1,1 @@
+bad/meta_fields_outside_loop.okay:6:19: error OS2131: meta.Fields<T>() is walked while compiling: `when foreach (f in meta.Fields<T>()) { ... }`

@@ -3,6 +3,7 @@ import okay.arch.linux_x64 as sys
 import okay.mem
 import okay.collections
 import okay.text
+import okay.meta
 
 // The prelude of every module file (design note 8): what `print` calls. Written in OkayScript itself and compiled with
 // each program; it needs no C library, only the write(2) and writev(2) system calls of okay.arch.linux_x64.
@@ -559,6 +560,27 @@ public unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned l
     long[1] kBox
     unsigned long n = ShortestDigits(f, e, -1074, 4503599627370496, &digits[0], &kBox[0])
     return FormatFloatText(out, negative, &digits[0], n, kBox[0]) - 1  // without its newline
+}
+// The same for a float (what okay.text's string.AppendF32 writes; round E3): its own shortest digits (binary32); a NaN,
+// an infinity and a zero have the text of the double of the same value.
+public unsafe function FormatF32(float v, ptr<unsigned char> out) -> unsigned long {
+    var x = v
+    unsigned int bits = (&x as ptr<unsigned int>)[0]
+    unsigned long ex = ((bits >> 23) & 255) as unsigned long
+    unsigned long fr = (bits & 8388607) as unsigned long
+    if (ex == 255 || (ex == 0 && fr == 0)) {
+        return FormatF64(v as double, out)
+    }
+    unsigned long f = fr + 8388608
+    long e = (ex as long) - 150
+    if (ex == 0) {
+        f = fr
+        e = -149
+    }
+    unsigned char[32] digits
+    long[1] kBox
+    unsigned long n = ShortestDigits(f, e, -149, 8388608, &digits[0], &kBox[0])
+    return FormatFloatText(out, (bits >> 31) != 0, &digits[0], n, kBox[0]) - 1
 }
 
 public function PrintF64(double v) {
@@ -1219,7 +1241,205 @@ public function MainError(ptr<unsigned long> site) {
 // 29: a < b is a.Compare(b) < 0). Self is the type that implements it, so Ordered is a constraint only, never the type of
 // a value (OS2122). On float and double a NaN is unordered: `<` is false both ways and Compare gives 0.
 public interface Ordered {
-    function Compare(this, Self other) -> int
+    // round E3: a struct that lists Ordered without writing Compare gets this one, field by field in declaration order
+    // (the first field that differs decides)
+    function Compare(this, Self other) -> int {
+        when foreach (f in meta.Fields<Self>()) {
+            if (meta.Count<Self>() == f.index + 1) {  // the last field decides alone
+                return f.Get(this).Compare(f.Get(other))
+            }
+            int c = f.Get(this).Compare(f.Get(other))
+            if (c != 0) {
+                return c
+            }
+        }
+        return 0
+    }
+}
+
+// ---- What a type can have made from its fields while compiling (round E3, design note 67; owner default 2 of the
+// expressiveness plan: a struct asks by listing the interface, `struct Key : Equality, Hashing, Ordered, Copying, Text`).
+// Each default body below walks the fields with okay.meta, so the method a struct gets is the one a person would write
+// field by field; a method the struct writes itself takes its place. Every value type has these methods too: the
+// numbers, bool, char, string_view and string, enums (case by case, then their values), arrays and List (item by item),
+// so a field of any of them can take part; a field whose type has not (a struct that does not list the interface) is
+// OS2132, which names the field.
+
+// `==` and `!=`: every field equal (floats as `==` compares them: NaN is not equal to itself).
+public interface Equality {
+    function Equals(this, Self other) -> bool {
+        return meta.All<Self>((f) => f.Get(this) == f.Get(other))
+    }
+}
+
+// Hash(), what a Map's keys need: the fields' hashes mixed in declaration order (h * 31 + next, wrapping).
+public interface Hashing {
+    function Hash(this) -> unsigned long {
+        unsigned long h = 0
+        when foreach (f in meta.Fields<Self>()) {
+            h = h *% 31 +% f.Get(this).Hash()
+        }
+        return h
+    }
+}
+
+// Copy(): a value of its own; each field that owns something is copied with its own Copy (a string gets new bytes).
+public interface Copying {
+    function Copy(this) -> Self {
+        return meta.Make<Self>((f) => f.Get(this).Copy())
+    }
+}
+
+// AppendText(ref out): `Name { field = value, ... }`, the shape of a struct literal; what `print` writes.
+public interface Text {
+    function AppendText(this, ref string out) {
+        out.Append(meta.TypeName<Self>())
+        out.Append(" {")
+        when foreach (f in meta.Fields<Self>()) {
+            if (f.index == 0) {
+                out.Append(" ")
+            } else {
+                out.Append(", ")
+            }
+            out.Append(f.name)
+            out.Append(" = ")
+            f.Get(this).AppendText(ref out)
+        }
+        out.Append(" }")
+    }
+}
+
+// `print(x)` of a value with Text (the compiler calls it for anything print has no direct helper for).
+public function PrintText<T>(T value) {
+    string s = string("")
+    value.AppendText(ref s)
+    PrintStr(s.AsStr())
+}
+
+// What arrays get (the compiler calls these for `a == b`, a.Hash(), a.Compare(b), a.AppendText(ref out)): item by item.
+public function SliceEquals<T>(T[] a, T[] b) -> bool {
+    if (a.length != b.length) {
+        return false
+    }
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (a[i] != b[i]) {
+            return false
+        }
+    }
+    return true
+}
+public function SliceHash<T>(T[] a) -> unsigned long {
+    unsigned long h = a.length
+    for (unsigned long i = 0; i < a.length; i++) {
+        h = h *% 31 +% a[i].Hash()
+    }
+    return h
+}
+public function SliceCompare<T>(T[] a, T[] b) -> int {
+    unsigned long n = a.length
+    if (b.length < n) {
+        n = b.length
+    }
+    for (unsigned long i = 0; i < n; i++) {
+        int c = a[i].Compare(b[i])
+        if (c != 0) {
+            return c
+        }
+    }
+    return a.length.Compare(b.length)
+}
+public function SliceText<T>(T[] a, ref string out) {
+    out.Append("[")
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (i > 0) {
+            out.Append(", ")
+        }
+        a[i].AppendText(ref out)
+    }
+    out.Append("]")
+}
+
+// What enums with values get (`a == b`, Hash, Compare, Copy, AppendText): the case first, then its values in order. A
+// plain enum compares and hashes as its number and is written as its case's name.
+public function EnumEquals<E>(E a, E b) -> bool {
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(a) && c.Is(b)) {
+            when foreach (f in c.Fields()) {
+                if (f.Get(a) != f.Get(b)) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    return false
+}
+public function EnumHash<E>(E v) -> unsigned long {
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(v)) {
+            unsigned long h = c.index
+            when foreach (f in c.Fields()) {
+                h = h *% 31 +% f.Get(v).Hash()
+            }
+            return h
+        }
+    }
+    return 0
+}
+public function EnumCompare<E>(E a, E b) -> int {
+    long ia = 0
+    long ib = 0
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(a)) {
+            ia = c.index
+        }
+        if (c.Is(b)) {
+            ib = c.index
+        }
+    }
+    if (ia != ib) {
+        return if (ia < ib) -1 else 1
+    }
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(a) && c.Is(b)) {
+            when foreach (f in c.Fields()) {
+                int r = f.Get(a).Compare(f.Get(b))
+                if (r != 0) {
+                    return r
+                }
+            }
+            return 0
+        }
+    }
+    return 0
+}
+public function EnumCopy<E>(E v) -> E {
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(v)) {
+            return c.Make((f) => f.Get(v).Copy())
+        }
+    }
+    panic("a value of no case")
+}
+// `Case` or `Case(value, value)`
+public function EnumText<E>(E v, ref string out) {
+    when foreach (c in meta.Cases<E>()) {
+        if (c.Is(v)) {
+            out.Append(c.name)
+            when foreach (f in c.Fields()) {
+                if (f.index == 0) {
+                    out.Append("(")
+                } else {
+                    out.Append(", ")
+                }
+                f.Get(v).AppendText(ref out)
+            }
+            if (c.count > 0) {
+                out.Append(")")
+            }
+            return
+        }
+    }
 }
 
 // ---- T? (design note 2.1, section 29): a value that may be missing. `x as Circle` on an interface value gives one.

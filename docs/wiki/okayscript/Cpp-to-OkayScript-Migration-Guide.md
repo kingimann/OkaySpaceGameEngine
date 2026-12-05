@@ -776,7 +776,7 @@ thread programs run on real Windows and ARM64 machines in the `okaycodegen-run` 
 | a bounded queue | `sync.Channel<T>(capacity)`: `Send`, `Receive(ref x)`, `Close` |
 | `std::shared_ptr` across threads | `sync.Shared<T>` (`Clone()` per thread, `Get()` to read) |
 | `thread_local` | `threadlocal` module variables |
-| an OpenMP-style parallel loop | `thread.ParallelFor(job, count, parts)` |
+| an OpenMP-style parallel loop | `thread.Each(count, parts, (first, end) => ..)` |
 
 ```okayscript run
 module counter

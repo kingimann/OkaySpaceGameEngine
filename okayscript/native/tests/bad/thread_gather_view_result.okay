@@ -1,0 +1,4 @@
+// Design note 71: a task's result comes back from another thread: a string_view result could point into what the
+// task made and dropped.
+import okay.thread
+List<string_view> r = thread.Gather(2, (i) => "x")

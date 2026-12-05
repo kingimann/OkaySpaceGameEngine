@@ -169,6 +169,7 @@ struct VarInfo {
     int depth = 0;                  // how many scopes deep it was declared (a view cannot be kept in a shallower one)
     std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
     bool refLocal = false;          // `ref var x = place` (round E6, X21): x is that place (lentFrom its variable)
+    bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
@@ -229,6 +230,7 @@ struct FuncInfo {
     // envKind 1: env holds the addresses of the names it borrows (8 bytes each, after the first word); 2: env is a heap
     // block that owns copies of them (at capOffsets). capVars are the variables in the body that stand for them.
     bool isLambda = false;
+    bool inferError = false;  // design note 71: a lambda given to okay.thread whose error type its `throw`s and `try`s say
     int envKind = 0;
     int envSize = 0;
     std::vector<int> capVars;
@@ -243,6 +245,7 @@ struct FuncInfo {
     std::vector<std::pair<int, const Type*>> paramOverride;
     int specialOf = -1;  // a copy made for lambdas: the function it was made from
     bool probe = false;  // a lambda checked only to learn its result type (a query's step): never compiled
+    bool templateCheck = false;  // design note 71: the instance a generic is checked as (against its constraints) only
 };
 
 // An interface (section 29). Each method is described by a FuncInfo that is never compiled (params[0] is the

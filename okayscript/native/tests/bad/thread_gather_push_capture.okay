@@ -1,0 +1,6 @@
+// Design note 71: changing a borrowed List through a `ref this` method (Push) is changing it.
+import okay.thread
+List<long> seen = List<long>()
+thread.Each(10, 2, (a, b) => {
+    seen.Push(a as long)
+})

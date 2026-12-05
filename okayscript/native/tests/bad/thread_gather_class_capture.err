@@ -1,0 +1,1 @@
+bad/thread_gather_class_capture.okay:7:33: error OS2172: the lambda given to thread.Gather uses `c`, which threads would read at the same time, and a Counter cannot be shared: Counter is a class whose reference count is not atomic: write `shareable class Counter` to use its objects from several threads

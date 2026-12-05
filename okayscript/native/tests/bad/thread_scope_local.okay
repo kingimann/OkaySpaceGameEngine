@@ -1,0 +1,7 @@
+// Design note 71: a task would keep a borrow of the Scope lambda's local past that lambda's end (the Scope waits for
+// its tasks only after its lambda has returned).
+import okay.thread
+thread.Scope((s) => {
+    long mine = 3
+    s.Start(() => { print(mine) })
+})

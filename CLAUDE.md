@@ -94,7 +94,10 @@ then this file gets updated. Keep this file short and true.
 5a. **Keep `STATUS.md` current.** (Owner, 2026-11-29: "your docs are very confusing as to what needs work ... make it more
    simple and straight forward and keep it updated".) `STATUS.md` at the repo root is the one short page the owner reads:
    what waits on the owner, what works, what is being built, what is not started, third-party code left, known problems.
-   Every PR that changes one of those updates its line and the "Last updated" line, in plain words, in the same PR.
+   Every PR that changes one of those updates its own line, in plain words, in the same PR. PRs do not touch the
+   "Last updated" line (owner, 2026-12-05: "update status as you go so there is no conflicts"): it stays short (date and
+   last merged PR, no description) and only the main session changes it, in its last main merge just before it merges
+   a PR, so two open PRs never edit the same line.
    Keep it under 200 lines; `scripts/check_status_page.py` (precheck and branch-lint) checks it.
 
 ## Pull requests and CI

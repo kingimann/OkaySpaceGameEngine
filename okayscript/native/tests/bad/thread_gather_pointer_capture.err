@@ -1,0 +1,1 @@
+bad/thread_gather_pointer_capture.okay:6:37: error OS2172: the lambda given to thread.Gather uses `p`, which threads would read at the same time, and a ptr<long> cannot be shared: a raw pointer (ptr<long>) is not checked across threads

@@ -301,6 +301,16 @@ then this file gets updated. Keep this file short and true.
     from it. Names come from our engine's own code and plain words. A removed name gives an error with its line and
     column that says what to use instead.
 
+19h. **bgfx, bx and bimg are allowed, as OkayRenderer's foundation.** (Owner rule, 2026-12-05: "I want to consolidate our
+    entire graphics architecture into one unified rendering system called OkayRenderer, built on bgfx... Use bgfx as our
+    single primary graphics abstraction layer. Integrate its source code into our dependency and build systems. Preserve
+    all required licenses and copyright notices... Maintain the ability to independently modify and maintain our own
+    fork. Do not integrate Diligent Engine or another competing rendering foundation.") They live in `third_party/bgfx/`
+    as a fork we maintain (`third_party/bgfx/README.okay.md`: the pinned commits, our changes, how to update), with their
+    licences kept and shipped. Only OkayRenderer's backend folder may include their headers (`scripts/branch_lint.py
+    bgfx`). This exception covers these three libraries and the 3rdparty folders listed in that README only; every other
+    part of 19a stays, and our OkayRenderer code is our own.
+
 ## Machine and agents
 
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only

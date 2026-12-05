@@ -80,6 +80,7 @@ EXCLUDE = (
     ("tests/export/", "export fixtures"),
     ("tools/okaycc/tests/progs", "programs the compiler compiles (test inputs, repeated on purpose)"),
     ("tools/okayms/stdinc/", "stand-in standard headers for the compiler"),
+    ("third_party/bgfx/", "bgfx, bx and bimg: OkayRenderer's foundation, a fork kept as upstream wrote it (CLAUDE.md rule 19h)"),
     ("scripts/dup_lint.py", "this guard: its rules spell out the telltales it looks for"),
     ("scripts/tests/test_dup_lint.py", "this guard's tests: they plant copies on purpose"),
 )

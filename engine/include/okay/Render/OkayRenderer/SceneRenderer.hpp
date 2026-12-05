@@ -1,0 +1,112 @@
+#pragma once
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer's scene path: a Scene drawn through an okr::Device (docs/rendering/okay_renderer.md, "Stage 1").
+//
+// Written only against Device.hpp: no graphics API and no bgfx here. Per frame:
+//   view 0..n-1  the sun's shadow cascades (PlanShadows, ShadowSetup.hpp), side by side in one depth atlas;
+//   view 4       the colour pass: every visible item (visibility::Build), opaque first, then transparent;
+//   view 5       the read-back copy (inside the device).
+// The lit material is the GL renderer's standard material (GLRendererShaders.cpp): base colour x vertex colour x picture,
+// hemisphere ambient, up to 16 directional / point / spot lights with the same attenuation and cone, Blinn-Phong highlights
+// tinted by metalness, sky reflection, emission, fog, the filmic (ACES) path and unlit materials.
+// Shaders: the engine programs assets/shaders/okr/lit.okayshader and shadow.okayshader, written once in our own language and
+// compiled for the device's backend (GLSL for OpenGL, SPIR-V for Vulkan, MSL for Metal, Direct3D bytecode on Windows;
+// docs/rendering/okay_renderer_shaders.md). With OKAY_SHADER_DIR set to a folder holding copies, an edited copy is built
+// again while the renderer runs and the new program replaces the old one (hot reload).
+// ---------------------------------------------------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Math/Mat4.hpp"
+#include "okay/Math/Vec3.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace okay {
+
+class Scene;
+class GameObject;
+class Mesh;
+
+namespace okr {
+
+class ShaderLibrary;
+
+/// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
+ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target);
+/// The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+VertexLayout SceneVertexLayout();
+constexpr int kSceneFloatsPerVertex = 15;
+
+/// One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+/// box-projected uv where it has no uv, a face tangent from the uv, face colour times vertex colour). 15 floats per vertex.
+void ExpandMesh(const Mesh& mesh, std::vector<float>& out);
+
+class SceneRenderer {
+public:
+    explicit SceneRenderer(Device& dev);
+    ~SceneRenderer();
+    /// Build the programs. False (with Error()) when the device cannot run them: no shader target for its backend
+    /// (Direct3D off Windows), or the driver refused them.
+    bool Init();
+    const std::string& Error() const { return m_error; }
+
+    /// Draw into the renderer's own w*h target and read it back into `rgbaTopDown` (w*h*4 bytes). False on failure.
+    bool Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
+                const GameObject* ignore, std::uint8_t* rgbaTopDown);
+
+    struct Stats {
+        std::uint32_t items = 0;           ///< visible items drawn in the colour pass
+        std::uint32_t shadowCasters = 0;   ///< draws in the shadow views
+        std::uint32_t cascades = 0;
+        std::uint32_t lights = 0;
+        std::uint32_t meshUploads = 0;     ///< static meshes uploaded this frame
+        std::uint32_t textures = 0;        ///< pictures on the device
+        std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
+    };
+    const Stats& LastStats() const { return m_stats; }
+
+private:
+    struct MeshEntry {
+        VertexBufferHandle vb;
+        std::uint32_t vertexCount = 0;
+        const void* vp = nullptr; std::size_t vn = 0;
+        const void* tp = nullptr; std::size_t tn = 0;
+        const void* np = nullptr; std::size_t nn = 0;
+        const void* up = nullptr; std::size_t un = 0;
+        std::uint64_t sampleHash = 0;
+        std::uint64_t lastUse = 0;
+    };
+    const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
+    TextureHandle TextureFor(const std::string& name);
+    bool EnsureTargets(int w, int h);
+    bool EnsureShadowAtlas(int w, int h);
+    void Uniform(const char* name, const float* v, std::uint16_t n = 1);
+    bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
+    void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
+
+    Device& m_dev;
+    std::string m_error;
+    ProgramHandle m_prog, m_shadowProg;
+    std::unordered_map<std::string, UniformHandle> m_u;         // the lit program's uniforms and samplers
+    std::unordered_map<std::string, std::uint8_t> m_stage;      // the lit program's texture stages by sampler name
+    UniformHandle m_uShadowDepthMvp;
+    ShaderTarget m_target = ShaderTarget::Glsl;
+    std::unique_ptr<ShaderLibrary> m_library;                   // OKAY_SHADER_DIR's copies (hot reload); null: embedded
+    int m_libId[2] = {-1, -1};
+    std::unordered_map<const Mesh*, MeshEntry> m_meshes;
+    std::unordered_map<std::string, TextureHandle> m_textures;
+    std::unordered_map<std::string, std::uint64_t> m_textureSerials;
+    TextureHandle m_white;
+    RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
+    int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
+    std::vector<float> m_scratch;
+    std::uint64_t m_frame = 0;
+    Stats m_stats;
+};
+
+} // namespace okr
+} // namespace okay

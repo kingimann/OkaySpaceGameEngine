@@ -218,16 +218,11 @@ void GLRenderer::DrawShadowCasters(const Scene& scene, const Mat4& lightVP, cons
     const Frustum lightFr = Frustum::FromVP(lightVP);   // only casters inside the light's view
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
-        if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) continue;
-        auto* mr = go->GetComponent<MeshRenderer>();
-        if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows) continue;
-        if (mr->color.a < 0.999f) continue;   // transparent meshes don't cast
-        const Mesh* lodMesh = visibility::Current().ShadowMesh(go, mr);
-        if (!lodMesh) continue;               // this camera's LOD dropped it
-        const Mesh& mesh = *lodMesh;
+        const MeshRenderer* mr = nullptr;
+        const Mesh* casterMesh = visibility::Current().ShadowCaster(go, ignore, lightFr, &mr);   // the shared caster rule
+        if (!casterMesh) continue;
+        const Mesh& mesh = *casterMesh;
         const auto& V = mesh.vertices; const auto& T = mesh.triangles;
-        if (V.empty() || T.size() < 3) continue;
-        if (CulledByFrustum(lightFr, go, mr)) continue;
         if (local) {
             Vec3 c; float r;
             if (ObjectWorldSphere(go, mr, c, r) && !CasterInLightRange(*local, c, r)) continue;

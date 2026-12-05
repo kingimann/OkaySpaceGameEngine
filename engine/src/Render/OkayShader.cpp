@@ -36,6 +36,7 @@ const char* TypeName(Type t) {
         case Type::Vec3: return "vec3";
         case Type::Vec4: return "vec4";
         case Type::Texture: return "texture";
+        case Type::Mat4: return "mat4";
     }
     return "?";
 }
@@ -45,6 +46,7 @@ int Width(Type t) {
         case Type::Vec2: return 2;
         case Type::Vec3: return 3;
         case Type::Vec4: return 4;
+        case Type::Mat4: return 16;
         default: return 0;
     }
 }
@@ -53,7 +55,8 @@ static Type VecOf(int n) { return n == 1 ? Type::Float : n == 2 ? Type::Vec2 : n
 
 std::string Diagnostic::ToString(const std::string& file) const {
     std::string s;
-    if (!file.empty()) s = file + ":";
+    if (!where.empty()) s = (file.empty() ? where : file + " (" + where + ")") + ":";
+    else if (!file.empty()) s = file + ":";
     s += std::to_string(line) + ":" + std::to_string(col) + ": error: " + message;
     return s;
 }
@@ -139,7 +142,7 @@ public:
                     for (const char* p : two)
                         if (m_s[m_i] == p[0] && m_s[m_i + 1] == p[1]) { t.text = p; Adv(); Adv(); got = true; break; }
                 if (!got) {
-                    if (!std::strchr("(){};.,=+-*/<>!?:", (char)c) || c == 0) {
+                    if (!std::strchr("(){};.,=+-*/<>!?:[]", (char)c) || c == 0) {
                         char buf[32];
                         if (c >= 32 && c < 127) std::snprintf(buf, sizeof buf, "'%c'", (char)c);
                         else std::snprintf(buf, sizeof buf, "byte 0x%02X", (unsigned)c);
@@ -189,14 +192,21 @@ private:
 // =====================================================================================
 // Syntax tree (node pools: no deep destructor recursion)
 // =====================================================================================
-enum class SymKind : std::uint8_t { Input, Output, Property, Texture, Local, LoopVar };
+// Program-only kinds (CompileProgram): Attribute (vertex input), Varying, Uniform (an engine value, maybe an array),
+// StageIn (fragcoord), StageOut (clip, color), Define (a read-only float with a fixed value).
+enum class SymKind : std::uint8_t { Input, Output, Property, Texture, Local, LoopVar, Attribute, Varying, Uniform, StageIn, StageOut, Define };
 struct Symbol {
     std::string name;
     SymKind kind = SymKind::Local;
     Type type = Type::Float;
-    int index = 0;      // input/output id, property / texture index, local id
+    int index = 0;      // input/output id, property / texture index, local id; StageOut: 0 clip, 1 color
     int slot = -1;      // CPU register
     int depth = 0;      // scope depth (locals)
+    int arrayLen = 0;   // Uniform: array length (0: one value)
+    int lo = 0, hi = 0; // LoopVar: the values it takes (lo .. hi - 1)
+    float value = 0.0f; // Define
+    bool predefined = false;   // Uniform: one of bgfx's own
+    bool fromSurface = false;  // declared by a surface spliced into a program
 };
 
 // Fixed inputs and outputs, in CPU slot order.
@@ -226,6 +236,7 @@ enum class Bi : std::uint8_t {
     // to float
     Length, Distance, Dot, Luminance,
     Cross, Noise, Hash, Sample,
+    SampleLod,   // programs only: sampleLevel(texture, uv, lod)
 };
 struct BiInfo { const char* name; Bi id; int args; };
 const BiInfo kBuiltins[] = {
@@ -239,13 +250,15 @@ const BiInfo kBuiltins[] = {
     {"clamp", Bi::Clamp, 3}, {"mix", Bi::Mix, 3}, {"smoothstep", Bi::Smoothstep, 3},
     {"length", Bi::Length, 1}, {"distance", Bi::Distance, 2}, {"dot", Bi::Dot, 2}, {"luminance", Bi::Luminance, 1},
     {"cross", Bi::Cross, 2}, {"noise", Bi::Noise, 1}, {"hash", Bi::Hash, 1}, {"sample", Bi::Sample, 2},
+    {"sampleLevel", Bi::SampleLod, 3},
 };
 const BiInfo* FindBuiltin(const std::string& n) {
     for (const BiInfo& b : kBuiltins) if (n == b.name) return &b;
     return nullptr;
 }
 
-enum class NK : std::uint8_t { Num, Bool, Var, Neg, Not, Bin, Cond, Call, Ctor, Swz };
+// Index: element of a uniform array (sym = the array, kids[0] = a Num or a loop-variable Var).
+enum class NK : std::uint8_t { Num, Bool, Var, Neg, Not, Bin, Cond, Call, Ctor, Swz, Index };
 struct Node {
     NK k = NK::Num;
     Type t = Type::Void;
@@ -280,9 +293,11 @@ struct Stmt {
 // =====================================================================================
 class Parser {
 public:
-    Parser(const std::vector<Token>& toks, Compiled& out) : m_t(toks), m_out(out) {
-        for (int i = 0; i < 5; ++i) AddSym(kInputs[i].name, SymKind::Input, kInputs[i].type, i);
-        for (int i = 0; i < 7; ++i) AddSym(kOutputs[i].name, SymKind::Output, kOutputs[i].type, i);
+    Parser(const std::vector<Token>& toks, Compiled& out, bool program = false) : m_t(&toks), m_out(out), m_program(program) {
+        if (!program) {
+            for (int i = 0; i < 5; ++i) AddSym(kInputs[i].name, SymKind::Input, kInputs[i].type, i);
+            for (int i = 0; i < 7; ++i) AddSym(kOutputs[i].name, SymKind::Output, kOutputs[i].type, i);
+        }
     }
 
     std::vector<Node> nodes;
@@ -309,15 +324,9 @@ public:
             } else if (IsWord("property")) {
                 ParseProperty();
             } else if (IsWord("texture")) {
-                Next();
-                const Token& n = Expect(Tk::Ident, "a texture name");
-                CheckNewName(n);
-                if ((int)m_out.textures.size() >= kMaxTextures) Error(n, "too many textures (at most " + std::to_string(kMaxTextures) + ")");
-                TextureSlot ts; ts.name = n.text;
-                if (IsP("=")) { Next(); ts.defaultPath = Expect(Tk::String, "a quoted picture path").text; }
-                ExpectP(";", "after the texture");
-                AddSym(n.text, SymKind::Texture, Type::Texture, (int)m_out.textures.size());
-                m_out.textures.push_back(ts);
+                ParseTexture(kMaxTextures);
+            } else if (IsWord("program") && Peek(1).kind == Tk::Punct && Peek(1).text == ";") {
+                Error(t, "this file is a program (vertex and fragment stages), not a surface; it is compiled with CompileProgram");
             } else if (IsWord("surface")) {
                 if (body >= 0) Error(t, "only one surface block is allowed");
                 Next();
@@ -330,19 +339,206 @@ public:
         if (body < 0) Error(Peek(), "the file has no surface block");
     }
 
+    // ---- programs (CompileProgram) ----
+    int vbody = -1, fbody = -1;          // the vertex and fragment blocks
+    std::vector<int> attrSyms, varySyms, uniformSyms;   // declared (uniforms: bgfx's own first, then the file's)
+    std::vector<int> used[3];            // symbols each stage reads or writes (index 1 vertex, 2 fragment), first use order
+    bool writesColor = false, writesClip = false, hasSurface = false, surfaceUnlit = false, surfaceWritesAlpha = false;
+
+    /// The whole program: `surf` is the surface to splice at `surface;` (null: none), `defines` the read-only names.
+    void ParseProgramFile(const std::vector<Token>* surf, const std::vector<std::pair<std::string, float>>& defines) {
+        // bgfx's own uniforms (bgfx.cpp's predefined list), usable without a declaration.
+        static const struct { const char* n; Type t; int len; } kPre[] = {
+            {"u_viewRect", Type::Vec4, 0}, {"u_viewTexel", Type::Vec4, 0}, {"u_view", Type::Mat4, 0}, {"u_invView", Type::Mat4, 0},
+            {"u_proj", Type::Mat4, 0}, {"u_invProj", Type::Mat4, 0}, {"u_viewProj", Type::Mat4, 0}, {"u_invViewProj", Type::Mat4, 0},
+            {"u_model", Type::Mat4, 32}, {"u_modelView", Type::Mat4, 0}, {"u_invModelView", Type::Mat4, 0},
+            {"u_modelViewProj", Type::Mat4, 0}, {"u_alphaRef4", Type::Vec4, 0},
+        };
+        for (const auto& u : kPre) {
+            const int sIdx = AddSym(u.n, SymKind::Uniform, u.t, (int)uniformSyms.size());
+            syms[(std::size_t)sIdx].arrayLen = u.len;
+            syms[(std::size_t)sIdx].predefined = true;
+            uniformSyms.push_back(sIdx);
+        }
+        AddSym("clip", SymKind::StageOut, Type::Vec4, 0);
+        AddSym("color", SymKind::StageOut, Type::Vec4, 1);
+        AddSym("fragcoord", SymKind::StageIn, Type::Vec4, 0);
+        const Token& at0 = Peek();
+        auto define = [&](const std::string& n, float v) {
+            bool okName = !n.empty() && n.size() <= 64 && (std::isalpha((unsigned char)n[0]) || n[0] == '_');
+            for (char c : n) if (!std::isalnum((unsigned char)c) && c != '_') okName = false;
+            if (!okName || IsKeyword(n) || FindBuiltin(n) || Lookup(n) >= 0) Error(at0, "define '" + n + "' is not a free name");
+            if (!std::isfinite(v)) Error(at0, "define '" + n + "' is not a finite number");
+            const int d = AddSym(n, SymKind::Define, Type::Float, 0);
+            syms[(std::size_t)d].value = v;
+        };
+        for (const auto& d : defines) define(d.first, d.second);
+        // The surface's own declarations come first (its properties and textures belong to the program).
+        if (surf) {
+            hasSurface = true;
+            const std::vector<Token>* save = m_t; const std::size_t saveP = m_p;
+            m_t = surf; m_p = 0; m_inSurface = true;
+            while (Peek().kind != Tk::End) {
+                const Token& t = Peek();
+                if (IsWord("shader")) { Next(); Expect(Tk::String, "a quoted shader name"); ExpectP(";", "after the shader name"); }
+                else if (IsWord("mode")) {
+                    Next();
+                    const Token& m = Expect(Tk::Ident, "lit or unlit");
+                    if (m.text == "unlit") surfaceUnlit = true; else if (m.text != "lit") Error(m, "unknown mode '" + m.text + "' (use lit or unlit)");
+                    ExpectP(";", "after the mode");
+                } else if (IsWord("property")) ParseProperty();
+                else if (IsWord("texture")) ParseTexture(kMaxTextures);
+                else if (IsWord("surface")) {
+                    if (m_surfBody != SIZE_MAX) Error(t, "only one surface block is allowed");
+                    Next();
+                    if (!IsP("{")) Error(Peek(), "expected '{' after surface");
+                    m_surfBody = m_p;
+                    int depth = 0;   // skip the block now; it is parsed where the program says `surface;`
+                    do {
+                        if (Peek().kind == Tk::End) Error(Peek(), "the surface block is never closed");
+                        if (IsP("{")) ++depth; else if (IsP("}")) --depth;
+                        Next();
+                    } while (depth > 0);
+                } else Error(t, "expected shader, mode, property, texture or surface, found " + Describe(t));
+            }
+            if (m_surfBody == SIZE_MAX) Error(Peek(), "the surface has no surface block");
+            m_surf = surf;
+            m_t = save; m_p = saveP; m_inSurface = false;
+        }
+        define("HAS_SURFACE", surf ? 1.0f : 0.0f);
+        define("SURFACE_UNLIT", surfaceUnlit ? 1.0f : 0.0f);
+        bool sawProgram = false;
+        while (Peek().kind != Tk::End) {
+            const Token& t = Peek();
+            if (IsWord("shader")) {
+                Next();
+                m_out.name = Expect(Tk::String, "a quoted shader name").text;
+                ExpectP(";", "after the shader name");
+            } else if (IsWord("program")) {
+                Next(); ExpectP(";", "after program");
+                if (sawProgram) Error(t, "'program;' is written once");
+                sawProgram = true;
+            } else if (IsWord("property")) {
+                ParseProperty();
+            } else if (IsWord("texture")) {
+                ParseTexture(kMaxProgramTextures);
+            } else if (IsWord("define")) {
+                // define NAME = number;  a default; ProgramOptions::defines overrides it.
+                Next();
+                const Token& n = Expect(Tk::Ident, "a define name");
+                ExpectP("=", "after the define name");
+                const float v = SignedNumber();
+                ExpectP(";", "after the define");
+                const int have = Lookup(n.text);
+                if (have >= 0 && syms[(std::size_t)have].kind == SymKind::Define) {
+                    if (n.text == "HAS_SURFACE" || n.text == "SURFACE_UNLIT") Error(n, "'" + n.text + "' is set by the compiler");
+                    bool fromOptions = false;
+                    for (const auto& d : defines) if (d.first == n.text) fromOptions = true;
+                    if (!fromOptions) Error(n, "define '" + n.text + "' is written twice");
+                } else {
+                    define(n.text, v);
+                }
+            } else if (IsWord("attribute")) {
+                Next();
+                const Token& tw = Expect(Tk::Ident, "an attribute type (float, vec2, vec3 or vec4)");
+                const Type ty = TypeFromWord(tw.text);
+                if (!IsNumeric(ty)) Error(tw, "an attribute is a float, vec2, vec3 or vec4, not '" + tw.text + "'");
+                const Token& n = Expect(Tk::Ident, "an attribute name");
+                if (!IsProgramAttributeName(n.text))
+                    Error(n, "'" + n.text + "' is not an attribute name (use bgfx's: a_position, a_normal, a_tangent, a_bitangent, a_color0..a_color3, a_indices, a_weight, a_texcoord0..a_texcoord7, or i_data0..i_data15 for per-instance data)");
+                if (n.text.compare(0, 6, "i_data") == 0 && ty != Type::Vec4) Error(tw, "per-instance data (" + n.text + ") is a vec4");
+                CheckNewName(n);
+                ExpectP(";", "after the attribute");
+                attrSyms.push_back(AddSym(n.text, SymKind::Attribute, ty, (int)attrSyms.size()));
+            } else if (IsWord("varying")) {
+                Next();
+                const Token& tw = Expect(Tk::Ident, "a varying type (float, vec2, vec3 or vec4)");
+                const Type ty = TypeFromWord(tw.text);
+                if (!IsNumeric(ty)) Error(tw, "a varying is a float, vec2, vec3 or vec4, not '" + tw.text + "'");
+                const Token& n = Expect(Tk::Ident, "a varying name");
+                CheckNewName(n);
+                if ((int)varySyms.size() >= kMaxVaryings) Error(n, "too many varyings (at most " + std::to_string(kMaxVaryings) + ")");
+                ExpectP(";", "after the varying");
+                varySyms.push_back(AddSym(n.text, SymKind::Varying, ty, (int)varySyms.size()));
+            } else if (IsWord("uniform")) {
+                Next();
+                const Token& tw = Expect(Tk::Ident, "a uniform type (vec4 or mat4)");
+                const Type ty = TypeFromWord(tw.text);
+                if (ty != Type::Vec4 && ty != Type::Mat4) Error(tw, "a uniform is a vec4 or a mat4 (bgfx's uniform types), not '" + tw.text + "'");
+                const Token& n = Expect(Tk::Ident, "a uniform name");
+                CheckNewName(n);
+                int len = 0;
+                if (IsP("[")) {
+                    Next();
+                    const Token& nt = Expect(Tk::Number, "the array length");
+                    if (nt.num != std::floor(nt.num) || nt.num < 1 || nt.num > 1024) Error(nt, "an array length is a whole number from 1 to 1024");
+                    len = (int)nt.num;
+                    ExpectP("]", "after the array length");
+                }
+                ExpectP(";", "after the uniform");
+                const int u = AddSym(n.text, SymKind::Uniform, ty, (int)uniformSyms.size());
+                syms[(std::size_t)u].arrayLen = len;
+                uniformSyms.push_back(u);
+            } else if (IsWord("vertex") || IsWord("fragment")) {
+                const bool vert = t.text == "vertex";
+                if ((vert ? vbody : fbody) >= 0) Error(t, std::string("only one ") + t.text + " block is allowed");
+                Next();
+                if (!IsP("{")) Error(Peek(), std::string("expected '{' after ") + t.text);
+                m_stage = vert ? 1 : 2;
+                const int b = ParseBlock();
+                (vert ? vbody : fbody) = b;
+                m_stage = 0;
+            } else if (IsWord("surface") || IsWord("mode")) {
+                Error(t, "'" + t.text + "' belongs in a surface file; a program splices a surface with the statement surface;");
+            } else {
+                Error(t, "expected shader, program, property, texture, attribute, varying, uniform, vertex or fragment, found " + Describe(t));
+            }
+        }
+        if (!sawProgram) Error(at0, "a program file says 'program;' (a file without it is a surface)");
+        if (vbody < 0) Error(Peek(), "the program has no vertex block");
+        if (fbody < 0) Error(Peek(), "the program has no fragment block");
+        if (!writesClip) Error(Peek(), "the vertex block never writes clip (the clip-space position)");
+    }
+
 private:
-    const std::vector<Token>& m_t;
+    const std::vector<Token>* m_t;
     Compiled& m_out;
     std::size_t m_p = 0;
     int m_depth = 0;
     int m_scope = 0;
     long m_loopProduct = 1;
+    bool m_program = false;
+    int m_stage = 0;                          // programs: 1 inside vertex { }, 2 inside fragment { }
+    bool m_inSurface = false;                 // parsing the spliced surface's text
+    const std::vector<Token>* m_surf = nullptr;
+    std::size_t m_surfBody = SIZE_MAX;        // where the surface's block starts in m_surf
+    bool m_surfSpliced = false;
+    int m_dead = 0;                           // > 0: inside a branch a constant condition never takes
+
+    void Use(int sym) {
+        if (m_stage <= 0 || m_dead > 0) return;
+        std::vector<int>& u = used[m_stage];
+        for (int x : u) if (x == sym) return;
+        u.push_back(sym);
+    }
+    void ParseTexture(int maxTextures) {
+        Next();
+        const Token& n = Expect(Tk::Ident, "a texture name");
+        CheckNewName(n);
+        if ((int)m_out.textures.size() >= maxTextures) Error(n, "too many textures (at most " + std::to_string(maxTextures) + ")");
+        TextureSlot ts; ts.name = n.text;
+        if (IsP("=")) { Next(); ts.defaultPath = Expect(Tk::String, "a quoted picture path").text; }
+        ExpectP(";", "after the texture");
+        AddSym(n.text, SymKind::Texture, Type::Texture, (int)m_out.textures.size());
+        m_out.textures.push_back(ts);
+    }
 
     // ---- tokens ----
-    const Token& Peek(int k = 0) const { std::size_t i = m_p + k; return i < m_t.size() ? m_t[i] : m_t.back(); }
-    const Token& Next() { const Token& t = Peek(); if (m_p < m_t.size() - 1) ++m_p; return t; }
+    const Token& Peek(int k = 0) const { std::size_t i = m_p + k; return i < m_t->size() ? (*m_t)[i] : m_t->back(); }
+    const Token& Next() { const Token& t = Peek(); if (m_p < m_t->size() - 1) ++m_p; return t; }
     bool IsP(const char* p) const { return Peek().kind == Tk::Punct && Peek().text == p; }
     bool IsWord(const char* w) const { return Peek().kind == Tk::Ident && Peek().text == w; }
+    bool IsP2(int k, const char* p) const { return Peek(k).kind == Tk::Punct && Peek(k).text == p; }
     static std::string Describe(const Token& t) {
         switch (t.kind) {
             case Tk::End: return "the end of the file";
@@ -354,12 +550,12 @@ private:
     }
     [[noreturn]] void Error(const Token& t, const std::string& msg) { Error(t.line, t.col, msg); }
     [[noreturn]] void Error(int line, int col, const std::string& msg) {
-        errs.insert(errs.begin(), Diagnostic{line, col, msg});   // a syntax error is reported first
+        errs.insert(errs.begin(), Diagnostic{line, col, msg, m_inSurface ? "surface" : ""});   // a syntax error is reported first
         throw Fail{};
     }
     // A type error: recorded, parsing goes on (more than one can be shown).
     void TypeError(int line, int col, const std::string& msg) {
-        if ((int)errs.size() < kMaxErrors) errs.push_back(Diagnostic{line, col, msg});
+        if ((int)errs.size() < kMaxErrors) errs.push_back(Diagnostic{line, col, msg, m_inSurface ? "surface" : ""});
     }
     const Token& Expect(Tk k, const char* what) {
         if (Peek().kind != k) Error(Peek(), std::string("expected ") + what + ", found " + Describe(Peek()));
@@ -379,17 +575,32 @@ private:
 
     // ---- names ----
     int AddSym(const std::string& n, SymKind k, Type t, int index) {
-        Symbol s; s.name = n; s.kind = k; s.type = t; s.index = index; s.depth = m_scope;
+        Symbol s; s.name = n; s.kind = k; s.type = t; s.index = index; s.depth = m_scope; s.fromSurface = m_inSurface;
         syms.push_back(s);
         return (int)syms.size() - 1;
     }
     int Lookup(const std::string& n) const {
         for (int i = (int)syms.size() - 1; i >= 0; --i)
-            if (syms[i].name == n && syms[i].depth >= 0) return i;
+            if (syms[i].name == n && syms[i].depth >= 0) {
+                // A spliced surface sees what a surface sees: its own names, the program's locals named like the surface
+                // inputs and outputs, and the defines; never the program's other locals, properties, textures, attributes,
+                // varyings, uniforms or stage values. The program in turn may reuse a surface property's or texture's name
+                // for a local of its own (CheckNewName): each side keeps its names, so any surface fits any program.
+                const Symbol& sy = syms[i];
+                if (m_inSurface && !sy.fromSurface) {
+                    if (sy.kind == SymKind::Define) return i;
+                    if (sy.kind != SymKind::Local) return -1;
+                    bool io = false;
+                    for (const Fixed& f : kInputs) if (sy.name == f.name) io = true;
+                    for (const Fixed& f : kOutputs) if (sy.name == f.name) io = true;
+                    if (!io) return -1;
+                }
+                return i;
+            }
         return -1;
     }
     static bool IsTypeWord(const std::string& w) {
-        return w == "float" || w == "vec2" || w == "vec3" || w == "vec4" || w == "bool";
+        return w == "float" || w == "vec2" || w == "vec3" || w == "vec4" || w == "bool" || w == "mat4";
     }
     static bool IsKeyword(const std::string& w) {
         // Only the words a statement or expression can start with; the top-level words
@@ -398,10 +609,11 @@ private:
         for (const char* x : k) if (w == x) return true;
         return IsTypeWord(w);
     }
-    void CheckNewName(const Token& n) {
+    void CheckNewName(const Token& n, bool local = false) {
         if (IsKeyword(n.text)) Error(n, "'" + n.text + "' is a keyword and cannot be a name");
         if (FindBuiltin(n.text)) Error(n, "'" + n.text + "' is a built-in function and cannot be a name");
         const int s = Lookup(n.text);
+        if (s >= 0 && local && m_program && !m_inSurface && syms[s].fromSurface) return;   // a program local shadows a surface name
         if (s >= 0) {
             const SymKind k = syms[s].kind;
             if (k == SymKind::Input || k == SymKind::Output) Error(n, "'" + n.text + "' is a surface input or output and cannot be declared");
@@ -414,6 +626,7 @@ private:
         if (w == "vec3") return Type::Vec3;
         if (w == "vec4") return Type::Vec4;
         if (w == "bool") return Type::Bool;
+        if (w == "mat4") return Type::Mat4;
         return Type::Void;
     }
 
@@ -435,8 +648,9 @@ private:
         }
         const Token& n = Expect(Tk::Ident, "a property name");
         CheckNewName(n);
-        if ((int)m_out.props.size() >= kMaxProperties)
-            Error(n, "too many properties (at most " + std::to_string(kMaxProperties) + ")");
+        const int maxProps = m_program ? kMaxProgramProperties : kMaxProperties;
+        if ((int)m_out.props.size() >= maxProps)
+            Error(n, "too many properties (at most " + std::to_string(maxProps) + ")");
         p.name = n.text;
         ExpectP("=", "after the property name (every property needs a default value)");
         const int w = Width(p.type);
@@ -502,8 +716,22 @@ private:
             if (t.text == "discard") {
                 Next();
                 ExpectP(";", "after discard");
-                m_out.usesDiscard = true;
+                if (m_program && m_stage != 2) Error(t, "discard is only in the fragment stage");
+                if (m_dead == 0) m_out.usesDiscard = true;
                 return NewStmt(SK::Discard, t);
+            }
+            if (m_program && t.text == "surface" && Peek(1).kind == Tk::Punct && Peek(1).text == ";") {
+                Next(); Next();
+                if (m_stage != 2) Error(t, "surface; splices a surface into the fragment stage only");
+                if (m_inSurface) Error(t, "a surface cannot splice a surface");
+                if (m_surfSpliced) Error(t, "surface; is written once");
+                m_surfSpliced = true;
+                if (!m_surf) return NewStmt(SK::Block, t);   // no surface: nothing
+                const std::vector<Token>* save = m_t; const std::size_t saveP = m_p;
+                m_t = m_surf; m_p = m_surfBody; m_inSurface = true;
+                const int b = ParseBlock();
+                m_t = save; m_p = saveP; m_inSurface = false;
+                return b;
             }
             if (IsTypeWord(t.text)) return ParseDecl();
             return ParseAssign();
@@ -514,8 +742,10 @@ private:
     int ParseDecl() {
         const Token& tw = Next();
         const Type ty = TypeFromWord(tw.text);
+        if (ty == Type::Mat4 && !m_program) Error(tw, "mat4 is only in programs");
+        if (ty == Type::Mat4 && !IsP2(1, "=")) Error(tw, "a mat4 variable needs a value (mat4 m = u_view;)");
         const Token& n = Expect(Tk::Ident, "a variable name");
-        CheckNewName(n);
+        CheckNewName(n, true);
         int init = -1;
         if (IsP("=")) {
             Next();
@@ -558,8 +788,18 @@ private:
         const int s = Lookup(n.text);
         if (s < 0) Error(n, "unknown name '" + n.text + "'");
         const Symbol& sy = syms[(std::size_t)s];
-        if (sy.kind == SymKind::Input || sy.kind == SymKind::Property || sy.kind == SymKind::LoopVar || sy.kind == SymKind::Texture)
+        if (sy.kind == SymKind::Input || sy.kind == SymKind::Property || sy.kind == SymKind::LoopVar || sy.kind == SymKind::Texture ||
+            sy.kind == SymKind::Attribute || sy.kind == SymKind::Uniform || sy.kind == SymKind::StageIn || sy.kind == SymKind::Define)
             Error(n, "'" + n.text + "' is read-only");
+        if (sy.kind == SymKind::Varying && m_stage != 1) Error(n, "varying '" + n.text + "' is written by the vertex stage and only read here");
+        if (sy.kind == SymKind::StageOut && sy.index == 0 && m_stage != 1) Error(n, "clip is written by the vertex stage");
+        if (sy.kind == SymKind::StageOut && sy.index == 1 && m_stage != 2) Error(n, "color is written by the fragment stage");
+        if (m_inSurface && sy.kind == SymKind::Local) {
+            for (const Fixed& f : kInputs) if (n.text == f.name) Error(n, "'" + n.text + "' is read-only");
+        }
+        if (sy.kind == SymKind::StageOut && m_dead == 0) (sy.index == 0 ? writesClip : writesColor) = true;
+        if (m_inSurface && m_dead == 0 && n.text == "alpha") surfaceWritesAlpha = true;
+        Use(s);
         const int id = NewStmt(SK::Assign, n);
         Type target = sy.type;
         if (IsP(".")) {
@@ -575,6 +815,7 @@ private:
         const Token& op = Peek();
         if (!(IsP("=") || IsP("+=") || IsP("-=") || IsP("*=") || IsP("/=")))
             Error(op, "expected '=' after '" + n.text + "', found " + Describe(op));
+        if (target == Type::Mat4 && op.text != "=") Error(op, "a mat4 is only assigned with '='");
         Next();
         const int e = ParseExpr();
         const Node& en = nodes[(std::size_t)e];
@@ -599,6 +840,20 @@ private:
         const Node& cn = nodes[(std::size_t)c];
         if (cn.t != Type::Bool && cn.t != Type::Void) TypeError(cn.line, cn.col, std::string("condition must be bool, not ") + TypeName(cn.t));
         ExpectP(")", "after the condition");
+        double cv = 0.0;
+        if (m_program && ConstEval(c, cv)) {
+            // A condition made of numbers and defines is decided now: the branch not taken is still checked, but it is
+            // not emitted and what it names is not counted as used (so `if (SKINNED > 0.5)` really removes the
+            // skinning attributes from a program built without SKINNED).
+            const bool take = cv != 0.0;
+            if (!take) ++m_dead;
+            const int a = ParseStatement();
+            if (!take) --m_dead;
+            int b = -1;
+            if (IsWord("else")) { Next(); if (take) ++m_dead; b = ParseStatement(); if (take) --m_dead; }
+            if (take) return a;
+            return b >= 0 ? b : NewStmt(SK::Block, t);
+        }
         const int id = NewStmt(SK::If, t);
         stmts[(std::size_t)id].expr = c;
         const int a = ParseStatement();
@@ -607,11 +862,41 @@ private:
         stmts[(std::size_t)id].a = a; stmts[(std::size_t)id].b = b;
         return id;
     }
+    // The value of an expression made only of numbers, true / false and defines (programs). False for anything else.
+    bool ConstEval(int n, double& v) const {
+        const Node& nd = nodes[(std::size_t)n];
+        double a = 0, b = 0, c = 0;
+        switch (nd.k) {
+            case NK::Num: case NK::Bool: v = nd.num; return true;
+            case NK::Var:
+                if (syms[(std::size_t)nd.sym].kind != SymKind::Define) return false;
+                v = syms[(std::size_t)nd.sym].value; return true;
+            case NK::Neg: if (!ConstEval(nd.kids[0], a)) return false; v = -a; return true;
+            case NK::Not: if (!ConstEval(nd.kids[0], a)) return false; v = a == 0.0 ? 1.0 : 0.0; return true;
+            case NK::Cond:
+                if (!ConstEval(nd.kids[0], c) || !ConstEval(nd.kids[1], a) || !ConstEval(nd.kids[2], b)) return false;
+                v = c != 0.0 ? a : b; return true;
+            case NK::Bin: {
+                if (nd.t != Type::Bool && nd.t != Type::Float) return false;
+                if (!ConstEval(nd.kids[0], a) || !ConstEval(nd.kids[1], b)) return false;
+                const std::string& o = nd.op;
+                const float fa = (float)a, fb = (float)b;   // compare as the GPU would (32-bit floats)
+                if (o == "+") v = fa + fb; else if (o == "-") v = fa - fb; else if (o == "*") v = fa * fb;
+                else if (o == "/") v = fb != 0.0f ? fa / fb : 0.0;
+                else if (o == "<") v = fa < fb; else if (o == ">") v = fa > fb; else if (o == "<=") v = fa <= fb;
+                else if (o == ">=") v = fa >= fb; else if (o == "==") v = fa == fb; else if (o == "!=") v = fa != fb;
+                else if (o == "&&") v = (a != 0.0) && (b != 0.0); else if (o == "||") v = (a != 0.0) || (b != 0.0);
+                else return false;
+                return true;
+            }
+            default: return false;
+        }
+    }
 
     int ParseFor() {
         const Token& t = Next();
         const Token& n = Expect(Tk::Ident, "a loop variable name");
-        CheckNewName(n);
+        CheckNewName(n, true);
         if (!IsWord("in")) Error(Peek(), "expected 'in' after the loop variable, found " + Describe(Peek()));
         Next();
         const Token& a = Expect(Tk::Number, "the first loop number");
@@ -628,6 +913,7 @@ private:
         const int id = NewStmt(SK::For, t);
         ++m_scope;
         const int s = AddSym(n.text, SymKind::LoopVar, Type::Float, (int)syms.size());
+        syms[(std::size_t)s].lo = (int)a.num; syms[(std::size_t)s].hi = (int)b.num;
         if (!IsP("{")) Error(Peek(), "expected '{' after the loop range");
         const int body0 = ParseBlock();
         syms[(std::size_t)s].depth = -1;
@@ -662,6 +948,7 @@ private:
                 ty = Type::Void;
             }
             if (T(a) == Type::Void || T(b) == Type::Void) ty = Type::Void;
+            if (ty == Type::Mat4) { TypeError(q.line, q.col, "?: cannot choose between mat4 values"); ty = Type::Void; }
             const int id = NewNode(NK::Cond, q, ty);
             Node& nd = nodes[(std::size_t)id];
             nd.kids[0] = c; nd.kids[1] = a; nd.kids[2] = b; nd.nk = 3;
@@ -686,7 +973,11 @@ private:
             else TypeError(op.line, op.col, "'" + o + "' compares two floats, not " + TypeName(ta) + " and " + TypeName(tb));
         } else {
             const char* verb = o == "+" ? "add" : o == "-" ? "subtract" : o == "*" ? "multiply" : "divide";
-            if (IsNumeric(ta) && IsNumeric(tb) && (ta == tb || ta == Type::Float || tb == Type::Float))
+            if (ta == Type::Mat4 || tb == Type::Mat4) {
+                if (o == "*" && ta == Type::Mat4 && (tb == Type::Vec4 || tb == Type::Mat4)) ty = tb;
+                else TypeError(op.line, op.col, std::string("cannot ") + verb + " " + TypeName(ta) + " and " + TypeName(tb) +
+                                                " (a mat4 multiplies a vec4 or a mat4 on its right)");
+            } else if (IsNumeric(ta) && IsNumeric(tb) && (ta == tb || ta == Type::Float || tb == Type::Float))
                 ty = ta == Type::Float ? tb : ta;
             else TypeError(op.line, op.col, std::string("cannot ") + verb + " " + TypeName(ta) + " and " + TypeName(tb));
         }
@@ -787,12 +1078,60 @@ private:
             return NewNode(NK::Num, t, Type::Void);
         }
         const Symbol& sy = syms[(std::size_t)s];
+        if (sy.kind == SymKind::Attribute && m_stage != 1)
+            Error(t, "attribute '" + t.text + "' is read in the vertex stage (hand it to the fragment stage in a varying)");
+        if (sy.kind == SymKind::StageIn && m_stage != 2) Error(t, "fragcoord is read in the fragment stage");
+        if (sy.kind == SymKind::StageOut && sy.index == 0 && m_stage != 1) Error(t, "clip belongs to the vertex stage");
+        if (sy.kind == SymKind::StageOut && sy.index == 1 && m_stage != 2) Error(t, "color belongs to the fragment stage");
+        Use(s);
+        if (sy.arrayLen > 0) return ParseIndex(t, s);
+        if (IsP("[")) Error(Peek(), "'" + t.text + "' is not an array");
         const int id = NewNode(NK::Var, t, sy.type);
         nodes[(std::size_t)id].sym = s;
         if (sy.kind == SymKind::Texture) {
             // Only sample(...) may name a texture: ParseCall marks its first argument.
             nodes[(std::size_t)id].t = Type::Texture;
         }
+        return id;
+    }
+    // name[i]: i is a whole number or a loop variable, and every value it can take is inside the array.
+    int ParseIndex(const Token& t, int arr) {
+        const Symbol& sy = syms[(std::size_t)arr];
+        if (!IsP("[")) Error(Peek(), "'" + t.text + "' is an array of " + std::to_string(sy.arrayLen) + ": write " + t.text + "[i]");
+        Next();
+        const Token& it = Peek();
+        const std::size_t at0 = m_p;
+        int idxNode = -1;
+        if (it.kind == Tk::Number && IsP2(1, "]")) {
+            Next();
+            if (it.num != std::floor(it.num) || it.num < 0 || it.num >= sy.arrayLen)
+                Error(it, "index " + it.text + " is outside " + t.text + " (0 to " + std::to_string(sy.arrayLen - 1) + ")");
+            idxNode = NewNode(NK::Num, it, Type::Float);
+            nodes[(std::size_t)idxNode].num = (float)it.num;
+        } else if (it.kind == Tk::Ident && IsP2(1, "]") && Lookup(it.text) >= 0 && syms[(std::size_t)Lookup(it.text)].kind == SymKind::LoopVar) {
+            Next();
+            const int ls = Lookup(it.text);
+            const Symbol& lv = syms[(std::size_t)ls];
+            if (lv.lo < 0 || lv.hi > sy.arrayLen)
+                Error(it, "loop variable '" + it.text + "' runs " + std::to_string(lv.lo) + ".." + std::to_string(lv.hi) + ", outside " + t.text +
+                          " (0 to " + std::to_string(sy.arrayLen - 1) + ")");
+            idxNode = NewNode(NK::Var, it, Type::Float);
+            nodes[(std::size_t)idxNode].sym = ls;
+        }
+        bool clamped = false;
+        if (idxNode < 0 || !IsP("]")) {
+            // Any other float expression (a bone index from an attribute): its whole part, clamped into the array on
+            // every backend, so no value can read outside it.
+            m_p = at0;
+            idxNode = ParseExpr();
+            if (T(idxNode) != Type::Float && T(idxNode) != Type::Void) TypeError(it.line, it.col, std::string("an array index is a float, not ") + TypeName(T(idxNode)));
+            clamped = true;
+        }
+        ExpectP("]", "after the array index");
+        const int id = NewNode(NK::Index, t, sy.type);
+        if (clamped) nodes[(std::size_t)id].op = "clamp";
+        nodes[(std::size_t)id].sym = arr;
+        nodes[(std::size_t)id].kids[0] = idxNode; nodes[(std::size_t)id].nk = 1;
         return id;
     }
     std::vector<int> ParseArgs() {
@@ -817,6 +1156,7 @@ private:
     }
     int ParseCall(const Token& fn) {
         const Type ctorT = TypeFromWord(fn.text);
+        if (ctorT == Type::Mat4) Error(fn, "mat4 values come from uniforms (mat4(...) is not written here)");
         if (ctorT != Type::Void && ctorT != Type::Bool) {
             std::vector<int> args = ParseArgs();
             RejectTextures(args, 0);
@@ -841,6 +1181,7 @@ private:
             return id;
         }
         const BiInfo* bi = FindBuiltin(fn.text);
+        if (bi && bi->id == Bi::SampleLod && !m_program) Error(fn, "sampleLevel is only in programs (a surface uses sample)");
         std::vector<int> args = ParseArgs();
         if (!bi) {
             TypeError(fn.line, fn.col, "unknown function '" + fn.text + "'");
@@ -852,12 +1193,14 @@ private:
             return NewNode(NK::Num, fn, Type::Void);
         }
         for (int a : args) if (T(a) == Type::Void) return NewNode(NK::Num, fn, Type::Void);
-        if (bi->id == Bi::Sample) {
+        const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod;
+        if (bi->id == Bi::Sample && m_program && m_stage != 2) Error(fn, "sample needs the fragment stage (the vertex stage uses sampleLevel(texture, uv, lod))");
+        if (sampling) {
             const Node& t0 = nodes[(std::size_t)args[0]];
-            if (t0.t != Type::Texture) { TypeError(t0.line, t0.col, "the first argument of sample must be a texture"); return NewNode(NK::Num, fn, Type::Void); }
+            if (t0.t != Type::Texture) { TypeError(t0.line, t0.col, "the first argument of " + std::string(bi->name) + " must be a texture"); return NewNode(NK::Num, fn, Type::Void); }
         }
-        RejectTextures(args, bi->id == Bi::Sample ? 1 : 0);
-        for (int a : args) if (T(a) == Type::Texture && bi->id != Bi::Sample) return NewNode(NK::Num, fn, Type::Void);
+        RejectTextures(args, sampling ? 1 : 0);
+        for (int a : args) if (T(a) == Type::Texture && !sampling) return NewNode(NK::Num, fn, Type::Void);
         Type ty = Type::Void, promote = Type::Void;
         std::vector<Type> at;
         for (int a : args) at.push_back(T(a));
@@ -904,6 +1247,9 @@ private:
             case Bi::Sample:
                 if (at[1] == Type::Vec2) { ty = Type::Vec4; promote = Type::Vec2; } else noVersion();
                 break;
+            case Bi::SampleLod:
+                if (at[1] == Type::Vec2 && at[2] == Type::Float) { ty = Type::Vec4; promote = Type::Vec2; } else noVersion();
+                break;
             default:   // one generic argument
                 if (G(at[0])) ty = promote = at[0]; else noVersion();
                 break;
@@ -929,6 +1275,98 @@ enum class Lang : std::uint8_t { Glsl, Hlsl, Msl };
 class Emitter {
 public:
     Emitter(const Parser& p, const Compiled& c, Lang lang, bool rhi = false) : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl), R(rhi) {}
+    /// A program stage (CompileProgram): `cp` holds the attributes, varyings and this stage's uniform layout.
+    Emitter(const Parser& p, const Compiled& c, Lang lang, const CompiledProgram& cp, Stage st)
+        : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl), R(false), m_cp(&cp), m_vert(st == Stage::Vertex) {}
+
+    // ---- a program stage (see OkayShader.hpp "Programs" and docs/rendering/okay_renderer_shaders.md) ----
+    std::string RunProgram() {
+        const CompiledProgram& cp = *m_cp;
+        const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
+        const bool G = !H && !M;
+        std::string o = "// generated from an .okayshader program (" + std::string(m_vert ? "vertex" : "fragment") + " stage)\n";
+        auto decl = [&](const ProgramUniform& u) {
+            const std::string ty = u.kind == ProgramUniform::Kind::Mat4 ? Ty(Type::Mat4) : Ty(Type::Vec4);
+            return ty + " " + u.name + (u.count > 1 || IsArrayUniform(u.name) ? "[" + std::to_string(u.count) + "]" : std::string());
+        };
+        if (G) {
+            // No #version: bgfx's OpenGL renderer writes `#version 430`, its OpenGL ES renderer `#version 300 es`.
+            o += "precision highp float;\n";
+            if (m_vert) {
+                for (const ProgramAttribute& a : cp.attributes) o += "in " + Ty(a.type) + " " + a.name + ";\n";
+                for (const ProgramVarying& v : cp.varyings) o += "out " + Ty(v.type) + " " + v.name + ";\n";
+            } else {
+                for (const ProgramVarying& v : cp.varyings) o += "in " + Ty(v.type) + " " + v.name + ";\n";
+                if (cp.writesColor) o += "out vec4 bgfx_FragColor;\n";
+            }
+            for (const ProgramUniform& u : L.uniforms)
+                o += u.kind == ProgramUniform::Kind::Sampler ? "uniform sampler2D " + u.name + ";\n" : "uniform " + decl(u) + ";\n";
+            o += Helpers();
+            o += "void main() {\n";
+        } else if (H) {
+            if (L.blockSize > 0) {
+                o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the HLSL emitter writes this text (not a pasted shader)
+                for (const ProgramUniform& u : L.uniforms)
+                    if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
+                o += "};\n";
+            }
+            for (const ProgramUniform& u : L.uniforms)
+                if (u.kind == ProgramUniform::Kind::Sampler)
+                    o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\nSamplerState " + u.name +
+                         "Sampler : register(s" + std::to_string(u.offset) + ");\n";
+            if (m_vert) {
+                o += "struct OkayVsIn {\n";
+                for (const ProgramAttribute& a : cp.attributes) o += "  " + Ty(a.type) + " " + a.name + " : " + HlslSemantic(a.name) + ";\n";
+                o += "};\n";
+            }
+            o += m_vert ? "struct OkayVsOut {\n  float4 gl_Position : SV_POSITION;\n" : "struct OkayPsIn {\n  float4 gl_FragCoord : SV_POSITION;\n";
+            for (std::size_t i = 0; i < cp.varyings.size(); ++i)
+                o += "  " + Ty(cp.varyings[i].type) + " " + cp.varyings[i].name + " : TEXCOORD" + std::to_string(i) + ";\n";
+            o += "};\n";
+            o += Helpers();
+            if (m_vert) o += "OkayVsOut main(OkayVsIn _in) {\n  OkayVsOut _out = (OkayVsOut)0;\n";
+            else if (cp.writesColor) o += "float4 main(OkayPsIn _in) : SV_TARGET0 {\n  float4 _color = float4(0.0, 0.0, 0.0, 0.0);\n";
+            else o += "void main(OkayPsIn _in) {\n";
+        } else {
+            o += "#include <metal_stdlib>\nusing namespace metal;\n";
+            if (L.blockSize > 0) {
+                o += "struct _Global {\n";
+                for (const ProgramUniform& u : L.uniforms) if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + ";\n";
+                o += "};\n";
+            }
+            if (m_vert) {
+                o += "struct xlatMtlMain_in {\n";
+                for (std::size_t i = 0; i < cp.attributes.size(); ++i)
+                    o += "  " + Ty(cp.attributes[i].type) + " " + cp.attributes[i].name + " [[attribute(" + std::to_string(i) + ")]];\n";
+                o += "};\nstruct xlatMtlMain_out {\n  float4 gl_Position [[position]];\n";
+                for (std::size_t i = 0; i < cp.varyings.size(); ++i)
+                    o += "  " + Ty(cp.varyings[i].type) + " " + cp.varyings[i].name + " [[user(locn" + std::to_string(i) + ")]];\n";
+                o += "};\n";
+            } else {
+                o += "struct xlatMtlMain_in {\n  float4 gl_FragCoord [[position]];\n";
+                for (std::size_t i = 0; i < cp.varyings.size(); ++i)
+                    o += "  " + Ty(cp.varyings[i].type) + " " + cp.varyings[i].name + " [[user(locn" + std::to_string(i) + ")]];\n";
+                o += "};\n";
+                if (cp.writesColor) o += "struct xlatMtlMain_out {\n  float4 bgfx_FragColor [[color(0)]];\n};\n";
+            }
+            o += Helpers();
+            const bool retOut = m_vert || cp.writesColor;
+            o += std::string(m_vert ? "vertex " : "fragment ") + (retOut ? "xlatMtlMain_out" : "void") + " xlatMtlMain(xlatMtlMain_in _in [[stage_in]]";
+            if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
+            for (const ProgramUniform& u : L.uniforms)
+                if (u.kind == ProgramUniform::Kind::Sampler)
+                    o += ", texture2d<float> " + u.name + " [[texture(" + std::to_string(u.offset) + ")]], sampler " + u.name + "Sampler [[sampler(" +
+                         std::to_string(u.offset) + ")]]";
+            o += ") {\n";
+            if (retOut) o += "  xlatMtlMain_out _out = {};\n";
+        }
+        const int body = m_vert ? P.vbody : P.fbody;
+        if (body >= 0) for (int st : P.stmts[(std::size_t)body].list) Stmt(st, 1, o);
+        if (H) o += m_vert ? "  return _out;\n" : cp.writesColor ? "  return _color;\n" : "";
+        if (M && (m_vert || cp.writesColor)) o += "  return _out;\n";
+        o += "}\n";
+        return o;
+    }
 
     std::string Run() {
         std::string o;
@@ -987,6 +1425,25 @@ private:
     bool M;   // MSL: float2/3/4 like HLSL, the GLSL names for most functions
     bool R;   // CompileOptions::rhiRegisters: RHI registers and one sampler per texture
     int m_loop = 0;
+    const CompiledProgram* m_cp = nullptr;   // a program stage (else a surface)
+    bool m_vert = false;
+    bool IsArrayUniform(const std::string& name) const {   // declared as an array (even of length 1)
+        for (int u : P.uniformSyms) if (P.syms[(std::size_t)u].name == name) return P.syms[(std::size_t)u].arrayLen > 0;
+        return false;
+    }
+    static std::string HlslSemantic(const std::string& a) {   // bgfx's Direct3D input layout (renderer_d3d11.cpp's attribute table)
+        if (a == "a_position") return "POSITION";
+        if (a == "a_normal") return "NORMAL";
+        if (a == "a_tangent") return "TANGENT";
+        if (a == "a_bitangent") return "BITANGENT";
+        if (a == "a_indices") return "BLENDINDICES";
+        if (a == "a_weight") return "BLENDWEIGHT";
+        if (a.compare(0, 7, "a_color") == 0) return "COLOR" + a.substr(7);
+        if (a.compare(0, 10, "a_texcoord") == 0) return "TEXCOORD" + a.substr(10);
+        // Per-instance data: bgfx's Direct3D renderers bind i_data<n> to TEXCOORD<31 - n> (BGFX_CONFIG_INSTANCE_DATA_FIRST_TEXCOORD).
+        if (a.compare(0, 6, "i_data") == 0) return "TEXCOORD" + std::to_string(31 - std::atoi(a.c_str() + 6));
+        return "TEXCOORD15";
+    }
 
     std::string Ty(Type t) const {
         switch (t) {
@@ -995,6 +1452,7 @@ private:
             case Type::Vec2: return H || M ? "float2" : "vec2";
             case Type::Vec3: return H || M ? "float3" : "vec3";
             case Type::Vec4: return H || M ? "float4" : "vec4";
+            case Type::Mat4: return H || M ? "float4x4" : "mat4";
             default: return "float";
         }
     }
@@ -1042,8 +1500,21 @@ private:
         switch (sy.kind) {
             case SymKind::Input: return kInputs[sy.index].glsl;
             case SymKind::Output: return kOutputs[sy.index].glsl;
-            case SymKind::Property: return "okp_" + sy.name;
-            case SymKind::Texture: return "okt_" + sy.name;
+            case SymKind::Property:
+                if (m_cp) {   // a vec4 uniform, read as the property's own type
+                    static const char* sw[] = {"", ".x", ".xy", ".xyz", ""};
+                    return std::string(M ? "_mtl_u." : "") + "okp_" + sy.name + sw[Width(sy.type)];
+                }
+                return "okp_" + sy.name;
+            case SymKind::Texture: return m_cp ? "s_" + sy.name : "okt_" + sy.name;
+            case SymKind::Attribute: return H || M ? "_in." + sy.name : sy.name;
+            case SymKind::Varying: return H || M ? (m_vert ? "_out." : "_in.") + sy.name : sy.name;
+            case SymKind::Uniform: return (M ? "_mtl_u." : "") + sy.name;
+            case SymKind::StageIn: return H || M ? "_in.gl_FragCoord" : "gl_FragCoord";
+            case SymKind::StageOut:
+                if (sy.index == 0) return H || M ? "_out.gl_Position" : "gl_Position";
+                return H ? "_color" : M ? "_out.bgfx_FragColor" : "bgfx_FragColor";
+            case SymKind::Define: return Num(sy.value);
             default: return "l_" + sy.name;
         }
     }
@@ -1061,7 +1532,17 @@ private:
             case NK::Var: return SymName(nd.sym);
             case NK::Neg: return "(-" + Expr(nd.kids[0]) + ")";
             case NK::Not: return "(!" + Expr(nd.kids[0]) + ")";
-            case NK::Bin: return "(" + Expr(nd.kids[0]) + " " + nd.op + " " + Expr(nd.kids[1]) + ")";
+            case NK::Bin:
+                if (H && P.nodes[(std::size_t)nd.kids[0]].t == Type::Mat4) return "mul(" + Expr(nd.kids[0]) + ", " + Expr(nd.kids[1]) + ")";
+                return "(" + Expr(nd.kids[0]) + " " + nd.op + " " + Expr(nd.kids[1]) + ")";
+            case NK::Index: {
+                const Node& ix = P.nodes[(std::size_t)nd.kids[0]];
+                std::string i;
+                if (nd.op == "clamp")   // any float: its whole part, kept inside the array
+                    i = "clamp(" + std::string(H ? "(int)(" : "int(") + Expr(nd.kids[0]) + "), 0, " + std::to_string(P.syms[(std::size_t)nd.sym].arrayLen - 1) + ")";
+                else i = ix.k == NK::Num ? std::to_string((int)ix.num) : (H ? "(int)(" : "int(") + SymName(ix.sym) + ")";
+                return SymName(nd.sym) + "[" + i + "]";
+            }
             case NK::Cond: return "(" + Expr(nd.kids[0]) + " ? " + Expr(nd.kids[1]) + " : " + Expr(nd.kids[2]) + ")";
             case NK::Swz: {
                 static const char xyzw[] = "xyzw";
@@ -1123,8 +1604,19 @@ private:
             case Bi::Cross: return f2("cross");
             case Bi::Noise: return nd.promote == Type::Vec2 ? f1("ok_noise2") : f1("ok_noise3");
             case Bi::Hash: return nd.promote == Type::Vec2 ? f1("ok_hash2") : f1("ok_hash3");
+            case Bi::SampleLod: {   // programs only; the level is a float (not widened like the coordinate)
+                const std::string tex = Expr(nd.kids[0]), lod = Expr(nd.kids[2]);
+                if (M) return tex + ".sample(" + tex + "Sampler, " + arg(1) + ", level(" + lod + "))";
+                if (H) return tex + "Texture.SampleLevel(" + tex + "Sampler, " + arg(1) + ", " + lod + ")";
+                return "textureLod(" + tex + ", " + arg(1) + ", " + lod + ")";
+            }
             case Bi::Sample: {
                 const std::string tex = Expr(nd.kids[0]);
+                if (m_cp) {
+                    if (M) return tex + ".sample(" + tex + "Sampler, " + arg(1) + ")";
+                    if (H) return tex + "Texture.Sample(" + tex + "Sampler, " + arg(1) + ")";
+                    return "texture(" + tex + ", " + arg(1) + ")";
+                }
                 const std::string samp = R ? "okS_" + P.syms[(std::size_t)P.nodes[(std::size_t)nd.kids[0]].sym].name : std::string("uSamp");
                 if (M) return tex + ".sample(" + samp + ", " + arg(1) + ")";
                 return H ? tex + ".Sample(" + samp + ", " + arg(1) + ")" : "texture2D(" + tex + ", " + arg(1) + ")";
@@ -1196,6 +1688,49 @@ private:
 class SpirvEmitter {
 public:
     SpirvEmitter(const Parser& p, const Compiled& c, bool surface) : P(p), C(c), S(surface), M(spirv::ExecModel::Fragment) {}
+    /// A program stage, with bgfx's Vulkan binding model (bgfx src/shader.h, renderer_vk.cpp): descriptor set 0; the
+    /// stage's uniform block at binding 0 (vertex) or 1 (fragment); texture stage t is a separate image at binding 2 + t
+    /// and its sampler at binding 18 + t; attribute i at location i; varying i at location i; colour at location 0.
+    SpirvEmitter(const Parser& p, const Compiled& c, const CompiledProgram& cp, Stage st)
+        : P(p), C(c), S(false), M(st == Stage::Vertex ? spirv::ExecModel::Vertex : spirv::ExecModel::Fragment), m_cp(&cp), m_vert(st == Stage::Vertex) {}
+
+    std::vector<std::uint32_t> RunProgram() {
+        using spirv::BlockMember; using spirv::MemberType;
+        const CompiledProgram& cp = *m_cp;
+        const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
+        std::vector<BlockMember> mem;
+        for (const ProgramUniform& u : L.uniforms) {
+            if (u.kind == ProgramUniform::Kind::Sampler) continue;
+            BlockMember bm{u.name, u.kind == ProgramUniform::Kind::Mat4 ? MemberType::Mat4 : MemberType::Vec4, (std::uint32_t)u.offset, 0};
+            if (u.count > 1 || IsArrayUniform(u.name)) bm.count = (std::uint32_t)u.count;
+            m_member[u.name] = (std::uint32_t)mem.size();
+            mem.push_back(bm);
+        }
+        if (!mem.empty()) m_ubo = M.UniformBlock(mem, 0, m_vert ? 0u : 1u, "_Global");
+        for (const ProgramUniform& u : L.uniforms) {
+            if (u.kind != ProgramUniform::Kind::Sampler) continue;
+            const std::uint32_t b = 2u + (std::uint32_t)u.offset;
+            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str()), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
+        }
+        if (m_vert) {
+            for (std::size_t i = 0; i < cp.attributes.size(); ++i)
+                m_attr[cp.attributes[i].name] = M.Input(Ty(cp.attributes[i].type), (int)i, cp.attributes[i].name.c_str());
+            for (std::size_t i = 0; i < cp.varyings.size(); ++i)
+                m_vary[cp.varyings[i].name] = M.Output(Ty(cp.varyings[i].type), (int)i, cp.varyings[i].name.c_str());
+            m_clip = M.BuiltInVar(spirv::Output, M.TVec(4), spirv::BuiltInPosition, "gl_Position");
+        } else {
+            for (std::size_t i = 0; i < cp.varyings.size(); ++i)
+                m_vary[cp.varyings[i].name] = M.Input(Ty(cp.varyings[i].type), (int)i, cp.varyings[i].name.c_str());
+            for (int sIdx : P.used[2])
+                if (P.syms[(std::size_t)sIdx].kind == SymKind::StageIn) m_fragCoord = M.BuiltInVar(spirv::Input, M.TVec(4), spirv::BuiltInFragCoord, "gl_FragCoord");
+            if (cp.writesColor) m_color = M.Output(M.TVec(4), 0, "bgfx_FragColor");
+        }
+        M.BeginMain();
+        const int body = m_vert ? P.vbody : P.fbody;
+        if (body >= 0) Stmt(body);
+        M.EndMain();
+        return M.Finish();
+    }
 
     std::vector<std::uint32_t> Run() {
         using spirv::BlockMember; using spirv::MemberType;
@@ -1269,8 +1804,23 @@ private:
     std::vector<spirv::Id> m_tex, m_prop;
     spirv::Id m_in[5] = {}, m_out[7] = {};
     std::unordered_map<int, spirv::Id> m_vars;   // local / loop symbol -> its Function variable
+    // Program stages.
+    const CompiledProgram* m_cp = nullptr;
+    bool m_vert = false;
+    std::unordered_map<std::string, std::uint32_t> m_member;      // uniform name -> block member
+    std::unordered_map<int, std::pair<spirv::Id, spirv::Id>> m_imgs;   // texture index -> image and sampler variables
+    std::unordered_map<std::string, spirv::Id> m_attr, m_vary;
+    spirv::Id m_clip = 0, m_color = 0, m_fragCoord = 0;
+    bool IsArrayUniform(const std::string& name) const {
+        for (int u : P.uniformSyms) if (P.syms[(std::size_t)u].name == name) return P.syms[(std::size_t)u].arrayLen > 0;
+        return false;
+    }
+    spirv::Id UniformValue(const std::string& name) {
+        auto it = m_member.find(name);
+        return it == m_member.end() || !m_ubo ? M.CFloat(0.0f) : M.Member(m_ubo, it->second);
+    }
 
-    spirv::Id Ty(Type t) { return t == Type::Bool ? M.TBool() : M.TVec(Width(t)); }
+    spirv::Id Ty(Type t) { return t == Type::Bool ? M.TBool() : t == Type::Mat4 ? M.TMat4() : M.TVec(Width(t)); }
     spirv::Id Scalar(float v, int n) { return M.Splat(M.CFloat(v), n); }   // v in every component (a float for n = 1)
     spirv::Id Widen(spirv::Id v, Type from, Type to) { return from == Type::Float && to != Type::Float ? M.Splat(v, Width(to)) : v; }
     spirv::Id Ext(spirv::Glsl g, spirv::Id rt, std::vector<spirv::Id> a) { return M.Ext(g, rt, a); }
@@ -1333,14 +1883,35 @@ private:
         switch (sy.kind) {
             case SymKind::Input: return m_in[sy.index];
             case SymKind::Output: return M.Load(m_out[sy.index]);
-            case SymKind::Property: return m_prop[(std::size_t)sy.index];
+            case SymKind::Property:
+                if (m_cp) {   // a vec4 member, read as the property's own type
+                    const spirv::Id v = UniformValue("okp_" + sy.name);
+                    const int w = Width(sy.type);
+                    if (w == 4) return v;
+                    if (w == 1) return M.Extract(v, 0);
+                    std::vector<std::uint32_t> c; for (int i = 0; i < w; ++i) c.push_back((std::uint32_t)i);
+                    return M.Shuffle(v, v, c);
+                }
+                return m_prop[(std::size_t)sy.index];
             case SymKind::Texture: return 0;
-            default: { auto it = m_vars.find(s); return it == m_vars.end() ? Scalar(0.0f, Width(sy.type)) : M.Load(it->second); }
+            case SymKind::Uniform: return UniformValue(sy.name);
+            case SymKind::Define: return M.CFloat(sy.value);
+            case SymKind::Attribute: { auto it = m_attr.find(sy.name); return it == m_attr.end() ? Scalar(0.0f, Width(sy.type)) : M.Load(it->second); }
+            case SymKind::Varying: { auto it = m_vary.find(sy.name); return it == m_vary.end() ? Scalar(0.0f, Width(sy.type)) : M.Load(it->second); }
+            case SymKind::StageIn: return m_fragCoord ? M.Load(m_fragCoord) : Scalar(0.0f, 4);
+            case SymKind::StageOut: { const spirv::Id v = sy.index == 0 ? m_clip : m_color; return v ? M.Load(v) : Scalar(0.0f, 4); }
+            default: {
+                auto it = m_vars.find(s);
+                if (it == m_vars.end()) return sy.type == Type::Mat4 ? M.Construct(M.TMat4(), std::vector<spirv::Id>(4, Scalar(0.0f, 4))) : Scalar(0.0f, Width(sy.type));
+                return M.Load(it->second);
+            }
         }
     }
     spirv::Id SymPtr(int s) {
         const Symbol& sy = P.syms[(std::size_t)s];
         if (sy.kind == SymKind::Output) return m_out[sy.index];
+        if (sy.kind == SymKind::Varying) { auto it = m_vary.find(sy.name); return it == m_vary.end() ? 0 : it->second; }
+        if (sy.kind == SymKind::StageOut) return sy.index == 0 ? m_clip : m_color;
         auto it = m_vars.find(s);
         return it == m_vars.end() ? 0 : it->second;
     }
@@ -1366,6 +1937,7 @@ private:
                 if (o == ">") return M.Cmp(spirv::OpFOrdGreaterThan, a, b);
                 if (o == "<=") return M.Cmp(spirv::OpFOrdLessThanEqual, a, b);
                 if (o == ">=") return M.Cmp(spirv::OpFOrdGreaterThanEqual, a, b);
+                if (ta == Type::Mat4) return tb == Type::Mat4 ? M.MatTimesMat(a, b) : M.MatTimesVec(a, b);
                 if (o == "*" && ta != tb) return ta == Type::Float ? Times(b, a) : Times(a, b);   // float * vector is commutative
                 const spirv::Id wa = Widen(a, ta, nd.t), wb = Widen(b, tb, nd.t);
                 const spirv::Op op = o == "+" ? spirv::OpFAdd : o == "-" ? spirv::OpFSub : o == "*" ? spirv::OpFMul : spirv::OpFDiv;
@@ -1388,6 +1960,16 @@ private:
                 return M.Construct(Ty(nd.t), parts);
             }
             case NK::Call: return Call(nd);
+            case NK::Index: {
+                const Node& ix = P.nodes[(std::size_t)nd.kids[0]];
+                spirv::Id i = 0;
+                if (nd.op == "clamp")
+                    i = M.Ext(spirv::GlslSClamp, M.TInt(), {M.FloatToInt(Expr(nd.kids[0])), M.CInt(0), M.CInt(P.syms[(std::size_t)nd.sym].arrayLen - 1)});
+                else i = ix.k == NK::Num ? M.CInt((std::int32_t)ix.num) : M.FloatToInt(SymValue(ix.sym));
+                auto it = m_member.find(P.syms[(std::size_t)nd.sym].name);
+                if (it == m_member.end() || !m_ubo) return Scalar(0.0f, 4);
+                return M.MemberElement(m_ubo, it->second, i);
+            }
         }
         return M.CFloat(0.0f);
     }
@@ -1446,9 +2028,15 @@ private:
             case Bi::Cross: return e2(spirv::GlslCross);
             case Bi::Noise: return Noise(arg(0), pw);
             case Bi::Hash: return M.Bin(spirv::OpFDiv, Cell(Ext(spirv::GlslFloor, rt, {arg(0)}), pw), M.CFloat(251.0f));
-            case Bi::Sample: {
+            case Bi::Sample: case Bi::SampleLod: {
                 const int slot = P.syms[(std::size_t)P.nodes[(std::size_t)nd.kids[0]].sym].index;
                 const spirv::Id uv = arg(1);
+                if (m_cp) {
+                    auto it = m_imgs.find(slot);
+                    if (it == m_imgs.end()) return Scalar(0.0f, 4);
+                    const spirv::Id lod = nd.bi == Bi::SampleLod ? Expr(nd.kids[2]) : 0;
+                    return M.SampleSeparate(it->second.first, it->second.second, uv, lod);
+                }
                 return M.Sample(m_tex[(std::size_t)slot], uv);
             }
             default: break;
@@ -1695,6 +2283,7 @@ private:
                 return d;
             }
             case NK::Call: return Call(nd);
+            case NK::Index: break;   // programs only (never in a surface)
         }
         return Const(0.0f, nd.line, nd.col);
     }
@@ -1868,6 +2457,111 @@ Compiled Compile(const std::string& source, const CompileOptions& options) {
     if (options.spirv || options.rhiRegisters) {
         out.spirvPass = SpirvEmitter(p, out, false).Run();
         out.spirvSurface = SpirvEmitter(p, out, true).Run();
+    }
+    out.ok = true;
+    return out;
+}
+
+bool IsProgramAttributeName(const std::string& n) {
+    static const char* k[] = {"a_position", "a_normal", "a_tangent", "a_bitangent", "a_color0", "a_color1", "a_color2", "a_color3",
+                              "a_indices", "a_weight", "a_texcoord0", "a_texcoord1", "a_texcoord2", "a_texcoord3", "a_texcoord4",
+                              "a_texcoord5", "a_texcoord6", "a_texcoord7"};
+    for (const char* x : k) if (n == x) return true;
+    for (int i = 0; i < 16; ++i) if (n == "i_data" + std::to_string(i)) return true;   // per-instance data (vec4)
+    return false;
+}
+
+std::string CompiledProgram::FirstError(const std::string& file) const {
+    return errors.empty() ? std::string() : errors[0].ToString(file);
+}
+
+CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& options) {
+    CompiledProgram out;
+    if (source.size() > kMaxSource) { out.errors.push_back({1, 1, "source is too big (at most 1 MB)", ""}); return out; }
+    if (options.surface.size() > kMaxSource) { out.errors.push_back({1, 1, "source is too big (at most 1 MB)", "surface"}); return out; }
+    std::vector<Token> toks, stoks;
+    Diagnostic lexErr;
+    if (!Lexer(source).Run(toks, lexErr)) { out.errors.push_back(lexErr); return out; }
+    const bool hasSurface = !options.surface.empty();
+    if (hasSurface && !Lexer(options.surface).Run(stoks, lexErr)) { lexErr.where = "surface"; out.errors.push_back(lexErr); return out; }
+    Compiled scratch;   // the parser's own record: name, properties, textures, discard
+    Parser p(toks, scratch, true);
+    try {
+        p.ParseProgramFile(hasSurface ? &stoks : nullptr, options.defines);
+    } catch (const Fail&) {
+    }
+    if (!p.errs.empty()) { out.errors = p.errs; return out; }
+    out.name = scratch.name;
+    out.props = scratch.props;
+    out.textures = scratch.textures;
+    out.usesDiscard = scratch.usesDiscard;
+    out.writesColor = p.writesColor;
+    out.hasSurface = p.hasSurface;
+    out.surfaceUnlit = p.surfaceUnlit;
+    out.surfaceWritesAlpha = p.surfaceWritesAlpha;
+    auto usedIn = [&](int stage, int sym) {
+        for (int x : p.used[stage]) if (x == sym) return true;
+        return false;
+    };
+    for (int a : p.attrSyms)
+        if (usedIn(1, a)) out.attributes.push_back({p.syms[(std::size_t)a].name, p.syms[(std::size_t)a].type});
+    for (int v : p.varySyms) out.varyings.push_back({p.syms[(std::size_t)v].name, p.syms[(std::size_t)v].type});
+    // Each stage's uniform block: bgfx's own uniforms, then the file's, then the properties; 16 bytes per vec4, 64 per
+    // mat4, in that order (every member starts on a 16-byte boundary, which is also std140's and Metal's layout of
+    // float4 / float4x4 and their arrays). Then the textures the stage samples.
+    for (int stage = 1; stage <= 2; ++stage) {
+        ProgramStage& L = stage == 1 ? out.vertex : out.fragment;
+        int off = 0;
+        for (int u : p.uniformSyms) {
+            const Symbol& sy = p.syms[(std::size_t)u];
+            if (!usedIn(stage, u)) continue;
+            ProgramUniform pu;
+            pu.name = sy.name;
+            pu.kind = sy.type == Type::Mat4 ? ProgramUniform::Kind::Mat4 : ProgramUniform::Kind::Vec4;
+            pu.count = sy.arrayLen > 0 ? sy.arrayLen : 1;
+            pu.predefined = sy.predefined;
+            pu.offset = off;
+            off += (sy.type == Type::Mat4 ? 64 : 16) * pu.count;
+            L.uniforms.push_back(pu);
+        }
+        for (std::size_t i = 0; i < p.syms.size(); ++i) {
+            const Symbol& sy = p.syms[i];
+            if (sy.kind != SymKind::Property || !usedIn(stage, (int)i)) continue;
+            ProgramUniform pu;
+            pu.name = "okp_" + sy.name;
+            pu.offset = off;
+            pu.index = sy.index;
+            off += 16;
+            L.uniforms.push_back(pu);
+        }
+        for (std::size_t i = 0; i < p.syms.size(); ++i) {
+            const Symbol& sy = p.syms[i];
+            if (sy.kind != SymKind::Texture || !usedIn(stage, (int)i)) continue;
+            ProgramUniform pu;
+            pu.name = "s_" + sy.name;
+            pu.kind = ProgramUniform::Kind::Sampler;
+            pu.offset = sy.index;
+            pu.index = sy.index;
+            L.uniforms.push_back(pu);
+        }
+        L.blockSize = off;
+        if (off > 65535) { out.errors.push_back({1, 1, "the uniform block is too big (bgfx keeps its size in 16 bits)", ""}); return out; }
+    }
+    for (int stage = 0; stage < 2; ++stage) {
+        const Stage st = stage == 0 ? Stage::Vertex : Stage::Fragment;
+        ProgramStage& L = stage == 0 ? out.vertex : out.fragment;
+        L.glsl = Emitter(p, scratch, Lang::Glsl, out, st).RunProgram();
+        L.hlsl = Emitter(p, scratch, Lang::Hlsl, out, st).RunProgram();
+        L.msl = Emitter(p, scratch, Lang::Msl, out, st).RunProgram();
+        if (options.spirv) {
+            L.spirv = SpirvEmitter(p, scratch, out, st).RunProgram();
+            const std::string bad = spirv::Validate(L.spirv);
+            if (!bad.empty()) {   // a compiler bug, never the file's fault: say so plainly
+                out.errors.push_back({1, 1, std::string("internal error: the ") + (stage == 0 ? "vertex" : "fragment") +
+                                                " SPIR-V module did not pass our checker: " + bad, ""});
+                return out;
+            }
+        }
     }
     out.ok = true;
     return out;

@@ -1,0 +1,215 @@
+#pragma once
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer: the engine-facing device API (docs/rendering/okay_renderer.md).
+//
+// Everything the engine and the editor draw with OkayRenderer goes through these plain types and the abstract Device.
+// No bgfx, bx or bimg type appears here: the one implementation that talks to bgfx lives in
+// engine/src/Render/OkayRenderer/bgfx/ and is the only code allowed to include their headers
+// (scripts/branch_lint.py bgfx fails otherwise). The C interface for other languages (OkayScript later) is
+// OkayRendererC.h, built on the same calls.
+//
+// Conventions (the engine's, so callers convert nothing):
+//   * matrices are column-major float[16] (okay::Mat4::m), clip space is OpenGL's (-w..w on all three axes);
+//     a device whose depth range is 0..w remaps it in the vertex stage (Caps::homogeneousDepth tells shaders which);
+//   * pictures given to and read from the device are RGBA8, rows top-down; render targets read back top-down too.
+// ---------------------------------------------------------------------------------------------------------------------
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace okay {
+namespace okr {
+
+/// The graphics API a device runs on. Auto is only a request ("pick for me"); a running device is never Auto.
+enum class Backend : std::uint8_t {
+    Auto,
+    Direct3D11,
+    Direct3D12,
+    Vulkan,
+    OpenGL,       ///< desktop OpenGL 4.3, or OpenGL ES 3.0 on the web and Android builds
+    Metal,
+    Software,     ///< our CPU software renderer (RenderMeshesSS): the emergency fallback, no Device
+    Noop,         ///< bgfx's Noop renderer: every call accepted, nothing drawn (API and logic tests)
+    Count
+};
+
+/// The shading language a device takes program sources in.
+enum class ShaderLanguage : std::uint8_t {
+    None,
+    Glsl430,      ///< GLSL 4.30 core without the #version line (OpenGL; also accepted by Noop)
+    Hlsl5,        ///< HLSL shader model 5 text, compiled at run time (Direct3D 11 and 12, Windows only)
+    SpirV,        ///< SPIR-V (Vulkan): not produced for OkayRenderer programs yet
+    Msl,          ///< Metal Shading Language (Metal): not produced for OkayRenderer programs yet
+};
+
+/// What the running device can do. Filled once after it starts.
+struct Caps {
+    Backend backend = Backend::Software;
+    std::string rendererName;               ///< "OpenGL", "Direct3D 11", "Noop", ...
+    std::string adapter;                    ///< vendor and device ids when the API reports them ("pci 10de:2484")
+    ShaderLanguage shaderLanguage = ShaderLanguage::None;
+    bool homogeneousDepth = true;           ///< clip z is -w..w (OpenGL); false: 0..w (Direct3D, Vulkan, Metal)
+    bool originBottomLeft = true;           ///< texture row 0 is the bottom of a rendered picture (OpenGL)
+    bool index32 = false;                   ///< 32-bit index buffers
+    bool softwareRasterizer = false;        ///< the API runs on a CPU rasterizer (Mesa llvmpipe, WARP)
+    std::uint32_t maxTextureSize = 0;
+    std::uint32_t maxViews = 0;
+    std::uint32_t maxTextureSamplers = 0;
+};
+
+/// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
+struct VertexBufferHandle { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+struct IndexBufferHandle  { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+struct TextureHandle      { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+struct RenderTargetHandle { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+struct ProgramHandle      { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+struct UniformHandle      { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+
+enum class Attrib : std::uint8_t { Position, Normal, Tangent, Color0, TexCoord0, TexCoord1, Count };
+
+/// One vertex stream: float attributes, packed in order.
+struct VertexLayout {
+    struct Element { Attrib attrib = Attrib::Position; std::uint8_t floats = 3; };
+    Element elements[8];
+    std::uint8_t count = 0;
+    VertexLayout& Add(Attrib a, std::uint8_t floats) { if (count < 8) elements[count++] = Element{a, floats}; return *this; }
+    std::uint32_t Stride() const { std::uint32_t s = 0; for (int i = 0; i < count; ++i) s += elements[i].floats * 4u; return s; }
+};
+
+enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F };
+
+/// Sampling of a texture stage.
+struct SamplerDesc {
+    bool linear = true;          ///< bilinear; false = nearest
+    bool clamp = false;          ///< clamp to edge; false = repeat
+    bool compareLessEqual = false;   ///< a depth texture sampled as a shadow map (hardware depth compare, 0 or 1 per tap)
+};
+
+struct TextureDesc {
+    int width = 0, height = 0;
+    TextureFormat format = TextureFormat::RGBA8;
+    SamplerDesc sampler;
+};
+
+/// An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
+struct RenderTargetDesc {
+    int width = 0, height = 0;
+    bool color = true;
+    TextureFormat colorFormat = TextureFormat::RGBA8;
+    bool depth = true;
+    TextureFormat depthFormat = TextureFormat::Depth24;
+    bool depthSampled = false;   ///< the depth buffer can be bound as a texture (RenderTargetDepth)
+    bool readBack = false;       ///< ReadRenderTarget works on it (a CPU copy is kept ready)
+};
+
+/// Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
+enum class UniformType : std::uint8_t { Vec4, Mat4, Sampler, ShadowSampler };
+
+struct UniformDecl {
+    std::string name;
+    UniformType type = UniformType::Vec4;
+    std::uint16_t count = 1;     ///< array length
+};
+
+/// Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+/// .okayshader program (ShaderCompile.hpp BuildProgram / ToProgramDesc). Every program reaches a device this way; there
+/// are no hand-written shader sources.
+struct ProgramBinary {
+    ShaderLanguage language = ShaderLanguage::None;
+    std::vector<std::uint8_t> vertex, fragment;
+};
+
+struct ProgramDesc {
+    std::string name;
+    std::vector<ProgramBinary> binaries;   ///< the device takes the one for its language
+    std::vector<UniformDecl> uniforms;     ///< every uniform and sampler either stage reads (okr::UniformsOf); not bgfx's own names
+};
+
+/// A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
+struct ViewDesc {
+    RenderTargetHandle target;
+    int x = 0, y = 0, width = 0, height = 0;
+    bool clearColor = false;
+    float clear[4] = {0, 0, 0, 0};
+    bool clearDepth = false;
+    float clearDepthValue = 1.0f;
+    bool sequential = true;      ///< draw in submit order (the scene sorts its items itself)
+};
+
+/// Fixed-function state of one draw.
+struct RenderState {
+    enum class Depth : std::uint8_t { Off, Less, LessEqual };
+    enum class Cull : std::uint8_t { None, Back, Front };   ///< counter-clockwise front faces
+    Depth depth = Depth::Less;
+    bool depthWrite = true;
+    bool colorWrite = true;
+    bool alphaWrite = true;
+    bool alphaBlend = false;     ///< src*a + dst*(1-a)
+    Cull cull = Cull::Back;
+};
+
+/// Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+struct FrameStats {
+    std::uint32_t draws = 0;
+    std::uint32_t views = 0;
+    std::uint64_t frame = 0;
+};
+
+/// The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+class Device {
+public:
+    virtual ~Device() = default;
+
+    virtual const Caps& GetCaps() const = 0;
+    /// Why the last call that returned an invalid handle or false failed; empty when it did not.
+    virtual const std::string& LastError() const = 0;
+    /// True after the API reported a fatal error (device lost, a shader the driver refused). Nothing more is drawn;
+    /// the owner (OkayRenderer) falls back to the software renderer.
+    virtual bool Failed() const = 0;
+
+    virtual VertexBufferHandle CreateVertexBuffer(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) = 0;
+    virtual IndexBufferHandle  CreateIndexBuffer(const std::uint32_t* indices, std::uint32_t count) = 0;
+    /// `rgba` is width*height RGBA8, rows top-down (row 0 is texture coordinate v = 0); null leaves it undefined.
+    virtual TextureHandle      CreateTexture(const TextureDesc& desc, const void* rgba) = 0;
+    virtual RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) = 0;
+    /// The colour or depth texture of a target, to sample in a later view.
+    virtual TextureHandle      RenderTargetColor(RenderTargetHandle rt) = 0;
+    virtual TextureHandle      RenderTargetDepth(RenderTargetHandle rt) = 0;
+    /// Invalid (with LastError) when the device has no source in its language or the driver refuses it.
+    virtual ProgramHandle      CreateProgram(const ProgramDesc& desc) = 0;
+    /// A uniform of `program` by name (as declared in its ProgramDesc).
+    virtual UniformHandle      FindUniform(ProgramHandle program, const std::string& name) = 0;
+
+    virtual void Destroy(VertexBufferHandle h) = 0;
+    virtual void Destroy(IndexBufferHandle h) = 0;
+    virtual void Destroy(TextureHandle h) = 0;
+    virtual void Destroy(RenderTargetHandle h) = 0;
+    virtual void Destroy(ProgramHandle h) = 0;
+
+    virtual void SetView(std::uint16_t view, const ViewDesc& desc) = 0;
+
+    // ---- one draw: set what it needs, then Submit (which clears the draw's settings) ----
+    virtual void SetUniform(UniformHandle u, const float* values, std::uint16_t count = 1) = 0;
+    virtual void SetTexture(std::uint8_t stage, UniformHandle sampler, TextureHandle tex, const SamplerDesc& s) = 0;
+    virtual void SetVertexBuffer(VertexBufferHandle vb) = 0;
+    /// Vertices for this draw only (copied now; gone after the frame). False when the frame's space ran out.
+    virtual bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) = 0;
+    virtual void SetIndexBuffer(IndexBufferHandle ib, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu) = 0;
+    virtual void SetState(const RenderState& s) = 0;
+    virtual void Submit(std::uint16_t view, ProgramHandle program) = 0;
+
+    /// Finish the frame: every view is drawn, in order.
+    virtual void Frame() = 0;
+    /// Copy a readBack target's colour into `rgbaTopDown` (width*height*4 bytes). Runs the frames this takes (one or two);
+    /// false when the target is not readable or the device failed.
+    virtual bool ReadRenderTarget(RenderTargetHandle rt, std::uint8_t* rgbaTopDown) = 0;
+    virtual FrameStats LastFrame() const = 0;
+};
+
+const char* BackendName(Backend b);
+/// "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+bool ParseBackend(const char* text, Backend& out);
+const char* ShaderLanguageName(ShaderLanguage l);
+
+} // namespace okr
+} // namespace okay

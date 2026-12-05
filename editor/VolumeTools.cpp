@@ -3,6 +3,7 @@
 // inspector and the menu rows. The geometry (what a volume contains, how a handle drag changes its size, what
 // a ground drag makes) is okay::VolumeGeometry, so what is drawn here is exactly the region the game tests.
 #include "VolumeTools.hpp"
+#include "SceneViewLines.hpp"   // kBoxEdges
 #include "ConsolePanel.hpp"     // ConsoleLog
 #include "okay/Audio/SpatialFx.hpp"
 #include "okay/Components/AudioSource.hpp"
@@ -141,8 +142,7 @@ void DrawRegion(const View& v, const Region& r, bool selected) {
             for (int i = 0; i < 8; ++i) c[i] = P((i & 1) ? 1.0f : -1.0f, (i & 2) ? 1.0f : -1.0f, (i & 4) ? 1.0f : -1.0f);
             static const int faces[6][4] = {{0, 1, 3, 2}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}};
             for (auto& f : faces) v.Fill({c[f[0]], c[f[1]], c[f[2]], c[f[3]]}, fill);
-            static const int e[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7}, {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-            for (auto& ed2 : e) v.Line(c[ed2[0]], c[ed2[1]], line, th);
+            for (auto& ed2 : kBoxEdges) v.Line(c[ed2[0]], c[ed2[1]], line, th);
             break;
         }
         case VolumeShape::Sphere: {
@@ -354,8 +354,7 @@ bool DrawVolumeOverlay(EditorState& ed, ImDrawList* dl, const Mat4& vp, const Ve
                 Vec3 c[8];
                 for (int i = 0; i < 8; ++i) c[i] = W((i & 1) ? 1.0f : -1.0f, (i & 2) ? 1.0f : -1.0f, (i & 4) ? 1.0f : -1.0f);
                 v.Fill({c[0], c[1], c[3], c[2]}, fill); v.Fill({c[4], c[5], c[7], c[6]}, fill);
-                static const int e[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7}, {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-                for (auto& ee : e) v.Line(c[ee[0]], c[ee[1]], line, 2.0f);
+                for (auto& ee : kBoxEdges) v.Line(c[ee[0]], c[ee[1]], line, 2.0f);
             } else {
                 std::vector<Vec3> top, bot;
                 for (int i = 0; i < 32; ++i) {

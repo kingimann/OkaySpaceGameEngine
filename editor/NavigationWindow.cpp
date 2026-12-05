@@ -480,8 +480,7 @@ void DrawNavigationOverlay(EditorState& ed, ImDrawList* dl, const Mat4& vp, ImVe
                 Vec3 cr[8];
                 for (int i = 0; i < 8; ++i)
                     cr[i] = c + q * Vec3{(i & 1) ? s.x : -s.x, (i & 2) ? s.y : -s.y, (i & 4) ? s.z : -s.z};
-                static const int e[12][2] = {{0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},{0,4},{1,5},{2,6},{3,7}};
-                for (auto& ed2 : e) v.Line(dl, cr[ed2[0]], cr[ed2[1]], col, 1.5f);
+                for (auto& ed2 : kBoxEdges) v.Line(dl, cr[ed2[0]], cr[ed2[1]], col, 1.5f);
                 v.Ring(dl, Vec3{c.x, live.minY + 0.03f, c.z}, o->Radius(), IM_COL32(255, 160, 60, 120), 1.0f);
             }
             // The hole it cuts in the navigation mesh: solid red while it is carved (Play), a faint outline

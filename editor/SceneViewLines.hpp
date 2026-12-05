@@ -10,6 +10,10 @@
 
 namespace oked {
 
+// The 12 edges of a box whose 8 corners are numbered by bits (bit 0: +x, bit 1: +y, bit 2: +z), as index pairs:
+// the -z face, the +z face, then the four edges between them.
+inline constexpr int kBoxEdges[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7}, {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+
 struct SceneViewLines {
     const okay::Mat4* vp; ImVec2 center, size;
     okay::Vec4 Clip(const okay::Vec3& p) const { return (*vp) * okay::Vec4{p, 1}; }

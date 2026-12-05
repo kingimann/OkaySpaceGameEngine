@@ -53,7 +53,8 @@ public:
     /// True while the window should stay open; false (and no frame drawn) once a Quit / WindowClose event arrived.
     bool Frame(const std::function<void()>& ui) {
         okay::platform::Event e; int guard = 0;
-        while (guard++ < 4096 && m_backend.PollEvent(e)) m_host.Feed(e);
+        while (guard++ < 4096 && m_backend.PollEvent(e))
+            if (!(m_observer && m_observer(e))) m_host.Feed(e);
         if (m_host.QuitRequested()) return false;
         m_host.BeginFrame(false, true, (double)m_backend.TicksMs() / 1000.0);
         if (m_host.TakeResized()) ++m_resizes;
@@ -90,12 +91,16 @@ public:
         if (flags & OkayUI::InputText_CharsDecimal) return okay::mobile::KeyboardKind::Number;
         return okay::mobile::KeyboardKind::Text;
     }
+    /// Sees every event before the OkayUI host does; returning true keeps it from the host (OkayInput.exe takes the controller
+    /// events, and the window's close when it hides to the tray instead).
+    void SetEventObserver(std::function<bool(const okay::platform::Event&)> f) { m_observer = std::move(f); }
     Host& GetHost() { return m_host; }
     bool TextInputOn() const { return m_textOn; }
     int Resizes() const { return m_resizes; }
 private:
     okay::platform::Backend& m_backend;
     Host m_host;
+    std::function<bool(const okay::platform::Event&)> m_observer;
     bool m_textOn = false;
     okay::mobile::KeyboardKind m_kind = okay::mobile::KeyboardKind::Text;   // the kind the open keyboard was shown with
     float m_kbHeight = 0.0f;   // the UICanvas::KeyboardHeight last given to OkayUI
@@ -112,6 +117,7 @@ struct ProgramHooks {
     std::function<std::string()> title;                                               ///< the window's title, set when it changes
     std::function<void()> stop;                                                       ///< at the end, before the frame loop and the painter go
     std::function<void(okay::platform::Window&)> window;                              ///< the program's window, once it is open (OkayConsole brings it forward)
+    std::function<bool(const okay::platform::Event&)> event;                          ///< every event first; true = not given to OkayUI
 };
 struct ProgramDesc {
     okay::platform::WindowDesc window;
@@ -143,6 +149,7 @@ inline int RunProgram(const ProgramDesc& desc, const ProgramHooks& hooks) {
     if (hooks.start && !hooks.start(*be, *painter)) code = 1;
     if (code == 0) {   // the frame loop (and its OkayUI host, which uses the painter) ends before the painter does
         FrameLoop loop(*be, *painter);
+        if (hooks.event) loop.SetEventObserver(hooks.event);
         std::string shownTitle;
         int frames = 0;
         while (!(hooks.wantsQuit && hooks.wantsQuit()) && (desc.maxFrames <= 0 || frames < desc.maxFrames) && loop.Frame([&] {

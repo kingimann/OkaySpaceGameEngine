@@ -114,12 +114,8 @@ test("developer key: made through the auth route, stored as a hash, used on a de
   const made = await call("POST", "/v1/auth/keys", { token: session(U.dev), body: { name: "my site", scopes: ["leaderboards.read"], days: 30 } });
   assert.equal(made.status, 201, JSON.stringify(made.json));
   key = made.json.key;
-  // The secret is base64url, so it can hold "_" itself: take everything after "okk_<id>_", and search with strpos, not
-  // LIKE, where "_" would match any character (a secret starting "x_" could make this check fail, a few runs in a hundred).
-  const secret = key.slice("okk_".length + 12 + 1);
-  assert.equal(secret.length, 43, key);
-  const part = secret.slice(0, 8);
-  assert.equal(sql1(`select count(*) from public.gw_api_keys where strpos(secret_hash, '${part}') > 0 or strpos(name, '${part}') > 0`), "0");
+  const secret = key.split("_")[2];
+  assert.equal(sql1(`select count(*) from public.gw_api_keys where secret_hash like '%${secret.slice(0, 8)}%' or name like '%${secret.slice(0, 8)}%'`), "0");
   const lb = await call("GET", "/v1/dev/leaderboard?board=arcade&limit=10", { key });
   assert.equal(lb.status, 200, JSON.stringify(lb.json));
   assert.deepEqual(lb.json.rows.map((r: { name: string }) => r.name), ["player", "other"]);

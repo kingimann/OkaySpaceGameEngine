@@ -411,16 +411,23 @@ struct Mesh {
                 cell = std::max(ext / std::max(1.0f, std::cbrt((float)p.size())), 1e-4f);
                 for (int i = 0; i < (int)p.size(); ++i) cells[Key((int)std::floor(p[i].x / cell), (int)std::floor(p[i].y / cell), (int)std::floor(p[i].z / cell))].push_back(i);
             }
+            // The points in the cells at Chebyshev distance exactly r from cell (cx, cy, cz): one new shell.
+            void Shell(int cx, int cy, int cz, int r, std::vector<int>& out) const {
+                out.clear();
+                for (int x = cx - r; x <= cx + r; ++x) for (int y = cy - r; y <= cy + r; ++y) for (int z = cz - r; z <= cz + r; ++z) {
+                    if (std::max({std::abs(x - cx), std::abs(y - cy), std::abs(z - cz)}) != r) continue;   // only the new shell
+                    auto it = cells.find(Key(x, y, z)); if (it == cells.end()) continue;
+                    out.insert(out.end(), it->second.begin(), it->second.end());
+                }
+            }
             std::vector<int> NearestK(const Vec3& q, int K) const {   // the K points nearest to q (fewer when there are fewer)
                 std::vector<std::pair<float, int>> got;
                 if (!pts || pts->empty()) return {};
+                std::vector<int> shell;
                 const int cx = (int)std::floor(q.x / cell), cy = (int)std::floor(q.y / cell), cz = (int)std::floor(q.z / cell);
                 for (int r = 0; r <= 8; ++r) {
-                    for (int x = cx - r; x <= cx + r; ++x) for (int y = cy - r; y <= cy + r; ++y) for (int z = cz - r; z <= cz + r; ++z) {
-                        if (std::max({std::abs(x - cx), std::abs(y - cy), std::abs(z - cz)}) != r) continue;
-                        auto it = cells.find(Key(x, y, z)); if (it == cells.end()) continue;
-                        for (int i : it->second) got.push_back({((*pts)[i] - q).SqrMagnitude(), i});
-                    }
+                    Shell(cx, cy, cz, r, shell);
+                    for (int i : shell) got.push_back({((*pts)[i] - q).SqrMagnitude(), i});
                     if ((int)got.size() >= K) { std::nth_element(got.begin(), got.begin() + (K - 1), got.end()); if (std::sqrt(got[(size_t)K - 1].first) <= (float)r * cell) break; }
                 }
                 std::sort(got.begin(), got.end());
@@ -431,12 +438,10 @@ struct Mesh {
                 if (!pts || pts->empty()) return -1;
                 const int cx = (int)std::floor(q.x / cell), cy = (int)std::floor(q.y / cell), cz = (int)std::floor(q.z / cell);
                 int best = -1; float bd = 1e30f;
+                std::vector<int> shell;
                 for (int r = 0; r <= 6; ++r) {
-                    for (int x = cx - r; x <= cx + r; ++x) for (int y = cy - r; y <= cy + r; ++y) for (int z = cz - r; z <= cz + r; ++z) {
-                        if (std::max({std::abs(x - cx), std::abs(y - cy), std::abs(z - cz)}) != r) continue;   // only the new shell
-                        auto it = cells.find(Key(x, y, z)); if (it == cells.end()) continue;
-                        for (int i : it->second) { const float d = ((*pts)[i] - q).SqrMagnitude(); if (d < bd) { bd = d; best = i; } }
-                    }
+                    Shell(cx, cy, cz, r, shell);
+                    for (int i : shell) { const float d = ((*pts)[i] - q).SqrMagnitude(); if (d < bd) { bd = d; best = i; } }
                     if (best >= 0 && std::sqrt(bd) <= (float)r * cell) break;
                 }
                 return best;
@@ -468,17 +473,22 @@ struct Mesh {
             Grid g; g.Build(oc);
             // The old face a new face grew from: of the few old faces whose middles are nearest, the one whose surface
             // is closest to the new face's middle (a face on a big flat triangle is not nearest by its middle alone).
+            // Barycentric weights of p's projection on triangle abc, clamped into the triangle (negative weights cut to 0,
+            // then scaled to sum 1; a flat triangle gives all weight to a).
+            auto clampedBary = [](const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, float& u, float& v, float& w) {
+                const Vec3 e0 = b - a, e1 = c - a, d = p - a;
+                const float d00 = Vec3::Dot(e0, e0), d01 = Vec3::Dot(e0, e1), d11 = Vec3::Dot(e1, e1), d20 = Vec3::Dot(d, e0), d21 = Vec3::Dot(d, e1);
+                const float den = d00 * d11 - d01 * d01;
+                v = 0; w = 0;
+                if (std::fabs(den) > 1e-20f) { v = (d11 * d20 - d01 * d21) / den; w = (d00 * d21 - d01 * d20) / den; }
+                u = std::max(1.0f - v - w, 0.0f); v = std::max(v, 0.0f); w = std::max(w, 0.0f);
+                const float sum = u + v + w; if (sum > 1e-12f) { u /= sum; v /= sum; w /= sum; } else { u = 1; v = w = 0; }
+            };
             auto distToOld = [&](int ot, const Vec3& p) {
                 const int i0 = old.triangles[(size_t)ot * 3], i1 = old.triangles[(size_t)ot * 3 + 1], i2 = old.triangles[(size_t)ot * 3 + 2];
                 if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= (int)old.vertices.size() || i1 >= (int)old.vertices.size() || i2 >= (int)old.vertices.size()) return 1e30f;
                 const Vec3 a = old.vertices[(size_t)i0], b = old.vertices[(size_t)i1], c = old.vertices[(size_t)i2];
-                const Vec3 e0 = b - a, e1 = c - a, d = p - a;
-                const float d00 = Vec3::Dot(e0, e0), d01 = Vec3::Dot(e0, e1), d11 = Vec3::Dot(e1, e1), d20 = Vec3::Dot(d, e0), d21 = Vec3::Dot(d, e1);
-                const float den = d00 * d11 - d01 * d01;
-                float v = 0, w = 0;
-                if (std::fabs(den) > 1e-20f) { v = (d11 * d20 - d01 * d21) / den; w = (d00 * d21 - d01 * d20) / den; }
-                float u = std::max(1.0f - v - w, 0.0f); v = std::max(v, 0.0f); w = std::max(w, 0.0f);
-                const float sum = u + v + w; if (sum > 1e-12f) { u /= sum; v /= sum; w /= sum; } else { u = 1; v = w = 0; }
+                float u, v, w; clampedBary(a, b, c, p, u, v, w);
                 return (a * u + b * v + c * w - p).SqrMagnitude();
             };
             auto parent = [&](const Vec3& p) {
@@ -501,14 +511,7 @@ struct Mesh {
                         Vec2 uv = old.cornerUVs[(size_t)src * 3];
                         if (okOld) {
                             const Vec3 a = old.vertices[(size_t)oi[0]], b = old.vertices[(size_t)oi[1]], c = old.vertices[(size_t)oi[2]];
-                            const Vec3 e0 = b - a, e1 = c - a, d = p - a;
-                            const float d00 = Vec3::Dot(e0, e0), d01 = Vec3::Dot(e0, e1), d11 = Vec3::Dot(e1, e1), d20 = Vec3::Dot(d, e0), d21 = Vec3::Dot(d, e1);
-                            const float den = d00 * d11 - d01 * d01;
-                            float v = 0, w = 0;
-                            if (std::fabs(den) > 1e-20f) { v = (d11 * d20 - d01 * d21) / den; w = (d00 * d21 - d01 * d20) / den; }
-                            float u = 1.0f - v - w;
-                            u = std::max(u, 0.0f); v = std::max(v, 0.0f); w = std::max(w, 0.0f);
-                            const float sum = u + v + w; if (sum > 1e-12f) { u /= sum; v /= sum; w /= sum; } else { u = 1; v = w = 0; }
+                            float u, v, w; clampedBary(a, b, c, p, u, v, w);
                             const Vec2 &ua = old.cornerUVs[(size_t)src * 3], &ub = old.cornerUVs[(size_t)src * 3 + 1], &uc = old.cornerUVs[(size_t)src * 3 + 2];
                             uv = Vec2{ua.x * u + ub.x * v + uc.x * w, ua.y * u + ub.y * v + uc.y * w};
                         }

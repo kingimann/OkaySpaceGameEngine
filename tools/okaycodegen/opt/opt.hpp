@@ -10,6 +10,9 @@
 //   licm.cpp    loop-invariant code motion
 //   promote.cpp scalar replacement of stack slots (their parts in registers)
 //   cse.cpp     redundancy elimination (common subexpressions, repeated loads, compares a branch decided)
+//   devirt.cpp  constant tables, direct and guarded calls through function addresses (round I1, docs/wiki/okayscript/Performance-and-Benchmarks.md)
+//   ctfe.cpp    calls with constant arguments worked out while compiling (round I1, docs/wiki/okayscript/Performance-and-Benchmarks.md)
+//   escape.cpp  heap blocks that never escape a function moved to its stack (round I1, docs/wiki/okayscript/Performance-and-Benchmarks.md)
 // The IR is not SSA (a register may be set twice), and the passes work on that form with explicit dataflow facts
 // instead of renaming; docs/scripting/okayscript_systems_design.md says why.
 // Written from: Aho, Lam, Sethi, Ullman, "Compilers" (dataflow analysis, loops, code motion); Cooper, Harvey,
@@ -96,6 +99,16 @@ void copyInvariantsIntoLoops(Function& f);
 void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
 void eliminateRedundancy(Function& f);  // common subexpressions, repeated loads, compares a branch decided
 void inlineCalls(Module& m);         // inlines small functions into their callers
+// Loads from read-only tables at fixed offsets become constants (or the symbol stored there), calls through a known
+// function address become direct calls, and a call through a vtable-shaped load gets guarded direct calls of the few
+// functions the module's tables hold at that offset (opt/devirt.cpp). inlineCalls runs it. True when it changed code.
+bool devirtualize(Module& m);
+// A call of a function of this module with constant integer arguments is run while compiling and replaced by its
+// result when the run is pure (opt/ctfe.cpp). inlineCalls runs it. True when it changed code.
+bool foldConstantCalls(Module& m);
+// A constant-size block of okay.mem.Alloc that never escapes f and is freed on every path becomes a stack slot
+// (opt/escape.cpp). One block per call; true when it moved one.
+bool blocksToStack(Function& f);
 // Moves the blocks that end the program (a call with noReturn: a panic) after the rest, so the hot code runs
 // without jumping around them (the branch to one is then not taken). Run last: no pass after it.
 void placeColdBlocks(Function& f);

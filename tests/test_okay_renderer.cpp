@@ -211,15 +211,13 @@ int main() {
             CHECK(!second);
             CHECK(why.find("another") != std::string::npos);
 
-            TEST_STEP("device calls: a program without a source for the device's language is refused with the reason");
-            ProgramDesc hlslOnly;
-            hlslOnly.name = "hlsl_only";
-            hlslOnly.sources.push_back({ShaderLanguage::Hlsl5, "x", "y"});
-            CHECK(!dev->CreateProgram(hlslOnly).Valid());
-            CHECK(dev->LastError().find("no GLSL 4.30 source") != std::string::npos);
-            ProgramDesc reserved;
-            reserved.name = "reserved";
-            reserved.sources.push_back({ShaderLanguage::Glsl430, "void main(){}", "void main(){}"});
+            TEST_STEP("device calls: a program without a build for the device's language is refused with the reason");
+            ProgramDesc spirvOnly;
+            spirvOnly.name = "spirv_only";
+            spirvOnly.binaries.push_back({ShaderLanguage::SpirV, {1}, {1}});
+            CHECK(!dev->CreateProgram(spirvOnly).Valid());
+            CHECK(dev->LastError().find("no GLSL 4.30 build") != std::string::npos);
+            ProgramDesc reserved = ToProgramDesc(BuildSceneProgram("shadow", ShaderTarget::Glsl));
             reserved.uniforms.push_back({"u_model", UniformType::Mat4, 1});
             CHECK(!dev->CreateProgram(reserved).Valid());
             CHECK(dev->LastError().find("keeps for itself") != std::string::npos);
@@ -240,13 +238,14 @@ int main() {
         const float tri[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
         okr_vertex_buffer vb = okr_create_vertex_buffer(c, &layout, tri, 3);
         CHECK(vb.id != 0xffff);
-        okr_uniform_decl ud{"u_tint", OKR_UNIFORM_VEC4, 1};
-        okr_source src{OKR_LANG_GLSL430, "void main() { gl_Position = vec4(a_position, 1.0); }",
-                       "void main() { bgfx_FragColor = u_tint; }"};
-        const std::uint8_t attribs[1] = {OKR_ATTRIB_POSITION};
-        okr_program_desc pd{"c_tri", &src, 1, &ud, 1, attribs, 1};
+        const char* tri_src = "program;\nattribute vec3 a_position;\nuniform vec4 u_tint;\n"
+                              "vertex { clip = vec4(a_position, 1.0); }\nfragment { color = u_tint; }\n";
+        okr_program_desc pd{"c_tri", tri_src, nullptr};
         okr_program p = okr_create_program(c, &pd);
         CHECK(p.id != 0xffff);
+        okr_program_desc broken{"c_broken", "program;\nvertex { }\nfragment { }\n", nullptr};
+        CHECK(okr_create_program(c, &broken).id == 0xffff);
+        CHECK(std::strstr(okr_last_error(c), "c_broken:") != nullptr);   // the source error, with its line and column
         okr_uniform tint = okr_find_uniform(c, p, "u_tint");
         CHECK(tint.id != 0xffff);
         okr_target_desc td{32, 32, 1, 1, 0, 1};

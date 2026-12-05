@@ -274,7 +274,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     // The shared runtime (design note 74): after optimizing, so what was inlined stays inlined.
     const std::string mark = SharedRuntimeMark(o.target, o.release, o.panicHook);
     if (o.emitRuntime) FinishRuntime(*p, m, systems, mark);
-    else if (o.sharedRuntime) SplitSystemObject(*p, m, mark);
+    else if (o.sharedRuntime) PartitionSystemObject(*p, m, mark);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     if (o.printAsm && o.target == Target::LinuxX64) std::cout << okaycodegen::x64::listing(m);
     std::string error;

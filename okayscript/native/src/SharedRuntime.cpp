@@ -130,7 +130,7 @@ void ListHiddenRefs(okaycodegen::Module& m, const std::map<std::string, Owner>& 
 // Give the shared symbols that `defines(owner module)` says this object defines a global, hidden binding (an
 // `export "C"` function of a system stays a plain global: the C or C++ program calls it), and take out the others.
 template <class Defines>
-void SplitShared(okaycodegen::Module& m, const std::map<std::string, Owner>& shared, Defines defines) {
+void PartitionShared(okaycodegen::Module& m, const std::map<std::string, Owner>& shared, Defines defines) {
     auto keep = [&](const std::string& name, bool& localSym, bool& hiddenSym) {
         auto it = shared.find(name);
         if (it == shared.end()) return true;  // a private copy: stays local
@@ -161,10 +161,10 @@ std::string SharedRuntimeMark(Target target, bool release, bool panicHook) {
     return mark;
 }
 
-void SplitSystemObject(const Program& p, okaycodegen::Module& m, const std::string& mark) {
+void PartitionSystemObject(const Program& p, okaycodegen::Module& m, const std::string& mark) {
     const std::map<std::string, Owner> shared = SharedSymbols(p, m);
     const std::string own = p.files[0]->name;
-    SplitShared(m, shared, [&](const std::string& module) { return module == own; });
+    PartitionShared(m, shared, [&](const std::string& module) { return module == own; });
     KeepReachable(m, [](const std::string&) { return false; });
     // The reference to the runtime's mark: a private word that holds its address.
     okaycodegen::Global ref;
@@ -195,7 +195,7 @@ void FinishRuntime(const Program& p, okaycodegen::Module& m, const std::set<std:
     std::map<std::string, Owner> shared = SharedSymbols(p, m);
     for (auto& s : shared) s.second.hidden = true;  // nothing here is the C or C++ program's to call
     const std::string root = p.files[0]->name;
-    SplitShared(m, shared, [&](const std::string& module) { return !systems.count(module) && module != root; });
+    PartitionShared(m, shared, [&](const std::string& module) { return !systems.count(module) && module != root; });
     // The systems' private copies (their generic instances, lambdas, strings) go too: nothing left uses them.
     KeepReachable(m, [](const std::string&) { return false; });
     okaycodegen::Global g;

@@ -34,7 +34,7 @@ std::string SharedRuntimeMark(Target target, bool release, bool panicHook);
 // --emit obj --shared-runtime, after optimizing `m` (lowered from `p`): take out what the runtime or another system's
 // object defines, make the own module's functions and data global and hidden, drop the private copies nothing uses any
 // more, and refer to the runtime's mark.
-void SplitSystemObject(const Program& p, okaycodegen::Module& m, const std::string& mark);
+void PartitionSystemObject(const Program& p, okaycodegen::Module& m, const std::string& mark);
 
 // --emit runtime, before optimizing `m` (lowered from CheckRuntimeSources' program `p`; `systems`: the modules of the
 // files named, each built to its own object): keep only the functions the systems reach (so the runtime is not every

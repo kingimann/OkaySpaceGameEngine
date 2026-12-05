@@ -27,11 +27,18 @@ for cpp in "${programs[@]}"; do
   if [[ -f "$base.only" ]] && ! grep -qw windows-x64 "$base.only"; then continue; fi
   interop_sources "$base" "$ROOT"
   objs=()
+  shared=()
+  (( shared_runtime )) && shared=(--shared-runtime)
   for src in "${sources[@]}"; do
     obj="$OUT/${name}_$(basename "$src" .okay).obj"
-    "$OK" build "$src" --target windows-x64 --emit obj "${flags[@]}" -o "$obj" --map "$obj.map"
+    "$OK" build "$src" --target windows-x64 --emit obj "${shared[@]}" "${flags[@]}" -o "$obj" --map "$obj.map"
     objs+=("$obj")
   done
+  if (( shared_runtime )); then  # interop/NAME.runtime: one runtime object for them all (design note 73)
+    obj="$OUT/${name}_okayscript_runtime.obj"
+    "$OK" build --emit runtime "${sources[@]}" --target windows-x64 "${flags[@]}" -o "$obj" --map "$obj.map"
+    objs+=("$obj")
+  fi
   "$CXX" -std=c++17 -O2 -Wall -static "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}"
   # interop/NAME.library: a DLL the program loads while it runs (okay.dylib, design note 60), beside it as NAME_lib.dll
   if [[ -f "$base.library" ]]; then

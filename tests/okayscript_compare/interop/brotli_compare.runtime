@@ -1,0 +1,1 @@
+# built against one shared OkayScript runtime, as the engine links it (design note 73)

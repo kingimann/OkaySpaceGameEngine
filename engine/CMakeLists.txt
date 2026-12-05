@@ -65,6 +65,9 @@ add_library(okay::js ALIAS okay_js)
 add_library(okay_okayscript_host STATIC src/Core/OkayScriptHost.cpp)
 target_include_directories(okay_okayscript_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(okay_okayscript_host PUBLIC cxx_std_17)
+# The one OkayScript runtime every system object below shares (design note 73): in the library they all link, so a
+# program that links okay_brotli, okay_engine or both has it once.
+okay_okayscript_runtime(okay_okayscript_host)
 
 # Brotli (RFC 7932): the engine's Brotli decoder, its own small library because of the 120 KB static dictionary it carries
 # (engine/src/Core/BrotliDictionary.inc, generated from the RFC by scripts/gen_brotli_dictionary.py). Standard library only.
@@ -878,8 +881,8 @@ endforeach()
 # versions, which stay as the fallback (-DOKAY_OKAYSCRIPT_<NAME>=OFF) until docs/status/okayscript_migration.md marks
 # them verified.
 okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/checksum.okay)
-# Inflate calls CRC-32 and Adler-32 through their C names (okay_crc32, okay_adler32): it needs the checksums system.
-okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay NEEDS CHECKSUMS)
+# Inflate imports engine.core.checksum (CRC-32 and Adler-32): with CHECKSUMS off, that module is in the runtime.
+okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay)
 okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
 
 add_library(okay::engine ALIAS okay_engine)

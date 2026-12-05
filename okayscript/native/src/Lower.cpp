@@ -500,9 +500,10 @@ public:
 
     Function Run() {
         f_.name = F.symbol;
-        // an object exports only its own `export "C"` functions (the standard library's stay local: each object has
-        // its own copy, as of every other library function)
-        f_.localSym = opt_.objectFile && (!F.cAbi || IsLibraryModule(F.module));
+        // an object exports only its own `export "C"` functions: the standard library's stay local (each object has
+        // its own copy, as of every other library function), and so do those of a module it imports (design note 73:
+        // that module's own object exports them)
+        f_.localSym = opt_.objectFile && (!F.cAbi || IsLibraryModule(F.module) || !OwnModule(P, F));
         // OkayScript has no volatile, and another thread's writes are seen only through okay.sync's calls (design note
         // 32): loads may be merged and moved out of loops.
         f_.plainLoads = true;
@@ -4579,7 +4580,7 @@ Function SpawnEntry(const Program& p, const FuncInfo& g) {
 std::vector<okaycodegen::x64::WindowsObjectOptions::Export> WindowsCExports(const Program& p) {
     std::vector<okaycodegen::x64::WindowsObjectOptions::Export> out;
     for (const FuncInfo& fi : p.funcs) {
-        if (!fi.cAbi || fi.isExtern || !fi.checked) continue;
+        if (!fi.cAbi || fi.isExtern || !fi.checked || !OwnModule(p, fi)) continue;
         CPlan plan = PlanMsCall(fi.params, fi.result);
         okaycodegen::x64::WindowsObjectOptions::Export e;
         e.name = fi.symbol;
@@ -4607,7 +4608,7 @@ std::vector<okaycodegen::arm64::CEdge> Arm64CEdges(const Program& p, const Modul
             e.hfaMembers = static_cast<int>(plan.result.pieces.size());
             e.hfaWidth = plan.result.pieces[0].width;
         }
-        if (!fi.isExtern) {
+        if (!fi.isExtern && OwnModule(p, fi)) {
             e.kind = okaycodegen::arm64::CEdge::Export;
             e.other = okaycodegen::x64::kExportBodyPrefix + fi.symbol;
             out.push_back(e);

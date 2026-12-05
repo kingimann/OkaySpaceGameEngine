@@ -591,6 +591,12 @@ The standard library needs no C library and no start code, so it works inside th
   host's `okayscript_panic(message, messageLength, file, fileLength, line, column)` (the host logs it or writes a
   crash report; if it returns, the process ends as before). Recovering from a panic is not done.
 - `os.Args()` is empty in an object on Linux (the host owns `main`).
+- **Several OkayScript objects in one program** each have their own standard library and heap, unless they are built
+  with `--shared-runtime` and linked with one `okayscript build --emit runtime` object: then they share one
+  `okay.core`, one heap (memory may be allocated in one object and freed in another) and may import each other's
+  modules. **Status: Implemented** (linux-x64; windows-x64 and linux-arm64 objects Experimental). How:
+  [Compiler Commands and Options](Compiler-Commands-and-Options#one-runtime-for-several-objects---emit-runtime-and---shared-runtime).
+  OkayEngine links its systems this way (`cmake/OkayScriptSystems.cmake`).
 - **Threads** and `threadlocal` are refused in objects (OS2087: the host's C library owns the thread pointer).
 - The leak report of class objects runs only at the end of an OkayScript `main`, so never in an object.
 
@@ -700,7 +706,8 @@ VM. Methods are exported with an `export "C"` list (round E8).
 
 `bash okayscript/native/tests/run_interop.sh build/okayscript` builds each `interop/NAME.okay` (and
 `NAME_*.okay`) as an object, links it with `interop/NAME.cpp` (`g++ -std=c++17 -O2`, linker warnings fatal) and
-compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). `OKAY_INTEROP_TARGET` picks the run:
+compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). With `NAME.runtime` the objects are built with
+`--shared-runtime` and linked with one `--emit runtime` object (the engine systems' comparisons do this too). `OKAY_INTEROP_TARGET` picks the run:
 `linux-x64` (default), `linux-x64-shared`, `windows-stand-ins`, `linux-arm64-okaycc` (our simulator), `linux-arm64`
 (a real ARM64 machine). `NAME.only` limits a program to some runs. The same runner also runs the ports compared
 with the engine's own C++ (`tests/okayscript_compare/interop/`, the `*_compare` programs): they include engine
@@ -716,6 +723,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
 | `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original (`tests/okayscript_compare/interop/`, like every `*_compare`) |
 | `panic_in_host` | a panic inside an object: message, position, exit code 70 |
+| `shared_runtime` | two systems built with `--shared-runtime` and one `--emit runtime` object: blocks freed by the other system both ways, one heap count, a direct call through `import` |
 | `throw_through` | a C++ exception through OkayScript frames |
 | `two_modules` | two OkayScript objects in one program, each with its own state |
 | `typed_errors` | errors caught inside exports and returned as values |

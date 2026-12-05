@@ -1,0 +1,63 @@
+module shared_runtime
+import okay.mem
+import okay.collections
+
+// Two OkayScript systems that share one runtime (design note 73): this one and shared_runtime_b.okay are compiled
+// separately with `--emit obj --shared-runtime`, and `okayscript build --emit runtime` writes the one standard library
+// both use (one okay.core, one okay.mem heap). A block either allocates may be freed by the other, and
+// shared_runtime_b imports this module and calls it directly, as one OkayScript module calls another. Our own code.
+
+unsigned long made = 0  // module state: one copy, in this object, that shared_runtime_b reads through its import
+
+// `n` bytes, each `fill`; whoever gets it owns it (any system of the program may free it).
+public unsafe function MakeBlock(unsigned long n, unsigned char fill) -> ptr<unsigned char> {
+    ptr<unsigned char> p = mem.Alloc(n)
+    for i in 0..n {
+        p[i] = fill
+    }
+    made += 1
+    return p
+}
+
+public function Made() -> unsigned long {
+    return made
+}
+
+// The sum of 1..n through a List<long> (a generic instance: each object that uses one has its own private copy).
+public function ListSum(long n) -> long {
+    var l = List<long>()
+    for (long i = 1; i <= n; i++) {
+        l.Push(i)
+    }
+    long s = 0
+    for (unsigned long k = 0; k < l.Length(); k++) {
+        s += l.Get(k)
+    }
+    return s
+}
+
+export "C" function okay_sr_a_make(unsigned long n, unsigned char fill) -> ptr<unsigned char> {
+    unsafe {
+        return MakeBlock(n, fill)
+    }
+}
+
+// Free a block that shared_runtime_b made (the one heap takes it back).
+export "C" function okay_sr_a_free(ptr<unsigned char> p, unsigned long n) -> unsigned long {
+    unsigned long s = 0
+    unsafe {
+        for i in 0..n {
+            s += p[i] as unsigned long
+        }
+        mem.Free(p, n)
+    }
+    return s
+}
+
+export "C" function okay_sr_a_live() -> long {
+    return mem.LiveBlocks()
+}
+
+export "C" function okay_sr_a_list(long n) -> long {
+    return ListSum(n)
+}

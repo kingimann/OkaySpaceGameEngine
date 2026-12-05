@@ -14,6 +14,8 @@ interop_programs() {
 # interop_sources BASE ROOT: the OkayScript side of BASE.cpp (BASE: the program's path without .cpp) in the array
 # `sources` (BASE.okay and BASE_*.okay if there, then the files listed in BASE.sources, paths from the repository root
 # ROOT, lines starting with # skipped) and its extra `okayscript build` options (BASE.flags) in the array `flags`.
+# shared_runtime=1 when BASE.runtime is there: each source is built with --shared-runtime and the program also links
+# the one runtime object `okayscript build --emit runtime <every source>` writes (design note 73).
 interop_sources() {
   local base="$1" f line
   sources=()
@@ -24,5 +26,7 @@ interop_sources() {
   fi
   flags=()
   if [[ -f "$base.flags" ]]; then read -r -a flags < "$base.flags"; fi
+  shared_runtime=0
+  [[ -f "$base.runtime" ]] && shared_runtime=1
   return 0
 }

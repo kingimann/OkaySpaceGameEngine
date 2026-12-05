@@ -159,15 +159,13 @@ void IndexCorners(const std::vector<float>& corners, int floatsPerVertex, std::v
     const std::size_t F = (std::size_t)floatsPerVertex, n = corners.size() / F;
     vertices.reserve(corners.size());
     indices.reserve(n);
-    // An open-addressed table of vertex numbers keyed by the bytes of the vertex (FNV-1a); equal bytes = one vertex.
+    // An open-addressed table of vertex numbers keyed by the bytes of the vertex (meshhash::Bytes); equal bytes = one vertex.
     std::size_t cap = 16;
     while (cap < n * 2) cap <<= 1;
     std::vector<std::uint32_t> slot(cap, 0xffffffffu);
     for (std::size_t c = 0; c < n; ++c) {
         const float* v = &corners[c * F];
-        std::uint64_t h = 1469598103934665603ull;
-        const unsigned char* b = reinterpret_cast<const unsigned char*>(v);
-        for (std::size_t k = 0; k < F * sizeof(float); ++k) { h ^= b[k]; h *= 1099511628211ull; }
+        const std::uint64_t h = meshhash::Bytes(v, F * sizeof(float));
         std::size_t at = (std::size_t)(h ^ (h >> 29)) & (cap - 1);
         std::uint32_t found = 0xffffffffu;
         while (slot[at] != 0xffffffffu) {
@@ -688,7 +686,7 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
     const bool instancing = m_instShadowProg.Valid();
     for (CasterBatch& b : m_casterBatches) b.models.clear();
     m_casterIndex.clear();
-    std::size_t used = 0;
+    std::size_t batchesUsed = 0;
     auto drawOne = [&](GameObject* go, const Mesh& mesh, const Mat4& casterModel) {
         const SkinnedMesh* skin = GpuSkin(go, mesh, false);
         if (skin ? !BindSkinned(*skin, mesh, &casterModel) : !BindDrawGeometry(go, mesh, false)) return;
@@ -715,7 +713,7 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
         auto it = m_casterIndex.find(e);
         std::size_t k;
         if (it == m_casterIndex.end()) {
-            k = used++;
+            k = batchesUsed++;
             if (k >= m_casterBatches.size()) m_casterBatches.emplace_back();
             m_casterBatches[k].entry = e;
             m_casterBatches[k].models.clear();
@@ -725,7 +723,7 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
         }
         m_casterBatches[k].models.insert(m_casterBatches[k].models.end(), casterModel.m, casterModel.m + 16);
     }
-    for (std::size_t k = 0; k < used; ++k) {
+    for (std::size_t k = 0; k < batchesUsed; ++k) {
         const CasterBatch& b = m_casterBatches[k];
         const std::uint32_t n = (std::uint32_t)(b.models.size() / 16);
         if (n == 0) continue;

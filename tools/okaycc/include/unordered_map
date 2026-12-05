@@ -35,7 +35,7 @@ public:
     unordered_map<K, V, H, E> &operator=(unordered_map<K, V, H, E> &&o) {
         if (this != &o) {
             __t.clear();
-            free(__t.__b);
+            ::operator delete(__t.__b);
             __t.takeFrom(o.__t);
         }
         return *this;

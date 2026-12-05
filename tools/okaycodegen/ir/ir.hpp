@@ -197,6 +197,9 @@ struct Function {
     int varFpNamed = 0;    // named float registers before "..."
     bool localSym = false;
     bool weakSym = false;  // an inline function: every file may define it, the linker keeps one
+    // A weak definition another object's strong one may replace (C's __attribute__((weak)), the default operator new):
+    // what runs is decided by the linker, so its body here is not inlined into a caller (opt/inline.cpp).
+    bool preemptible = false;
     // The front end's promise that memory is plain: no load is volatile, and no other thread writes what this function
     // reads except across a call. opt/cse.cpp may then merge loads, and opt/licm.cpp move them out of loops.
     bool plainLoads = false;

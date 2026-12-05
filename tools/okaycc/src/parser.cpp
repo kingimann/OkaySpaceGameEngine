@@ -565,7 +565,8 @@ private:
             isKwTok(t, "const") || isKwTok(t, "volatile") || isKwTok(t, "static") || isKwTok(t, "alignas") ||
             isKwTok(t, "unsigned") || isKwTok(t, "signed") || isKwTok(t, "bool") ||
             isKwTok(t, "typedef") || isKwTok(t, "constexpr") || isKwTok(t, "inline") || isKwTok(t, "auto") ||
-            isKwTok(t, "typename") || isKwTok(t, "decltype"))
+            isKwTok(t, "typename") || isKwTok(t, "decltype") ||
+            (t.kind == Tok::Ident && t.text == "__okay_weak"))  // __attribute__((weak)), a specifier here
             return true;
         if (t.kind == Tok::Ident && ctmpl_.count(t.text) && isLocalName(t.text)) return false;  // auto set = [&]..
         if (t.kind == Tok::Ident && ctmpl_.count(t.text)) {
@@ -2800,7 +2801,8 @@ private:
             cast->kids.push_back(eName("this", p));
             std::vector<std::unique_ptr<Expr>> a2;
             a2.push_back(std::move(cast));
-            body->stmts.push_back(sExpr(eCall(eName("free", p), std::move(a2), p), p));
+            // (operator delete, [expr.delete] p7: _ZdlPv, a program may replace it)
+            body->stmts.push_back(sExpr(eCall(eName("_ZdlPv", p), std::move(a2), p), p));
             decl->body = std::move(body);
             return decl;
         }
@@ -3478,7 +3480,8 @@ private:
             if (cookie) bytes = eBin("+", std::move(bytes), eInt(8, p), p);
             std::vector<std::unique_ptr<Expr>> margs;
             margs.push_back(std::move(bytes));
-            body->stmts.push_back(sExpr(eAssign(eName("raw", p), cast(charPtr(), eCall(eName("malloc", p), std::move(margs), p)), p), p));
+            // (operator new[], [expr.new] p11: _Znam, a program may replace it)
+            body->stmts.push_back(sExpr(eAssign(eName("raw", p), cast(charPtr(), eCall(eName("_Znam", p), std::move(margs), p)), p), p));
             if (cookie) body->stmts.push_back(sExpr(eAssign(deref(cast([&]() { auto lp = ty(Type::Kind::Pointer); lp->inner = longT(); return lp; }(), eName("raw", p))), eName("n", p), p), p));
             std::unique_ptr<Expr> base = eName("raw", p);
             if (cookie) base = eBin("+", std::move(base), eInt(8, p), p);
@@ -3511,7 +3514,7 @@ private:
                                        dtorCall(c.tag, eAddr(index("p", "i"), p), p)));
             std::vector<std::unique_ptr<Expr>> fargs;
             fargs.push_back(eBin("-", cast(charPtr(), eName("p", p)), eInt(8, p), p));
-            work->stmts.push_back(sExpr(eCall(eName("free", p), std::move(fargs), p), p));
+            work->stmts.push_back(sExpr(eCall(eName("_ZdaPv", p), std::move(fargs), p), p));  // operator delete[]
             auto guard = std::make_unique<Stmt>();
             guard->kind = Stmt::Kind::If;
             guard->line = p.line;
@@ -4692,6 +4695,18 @@ private:
                 else if (op == "[" && eatP("]")) op = "[]";
                 d.name += op;
             };
+            if (d.name == "operator" && !atEnd() && (isKw("new") || isKw("delete"))) {
+                // operator new, operator delete[] (a replacement of the global allocation functions,
+                // [replacement.functions], [new.delete]): named "operatornew" and the like; mangled
+                // nw, na, dl, da (Itanium C++ ABI 5.1.5).
+                d.name += cur().text;
+                advance();
+                if (isP("[") && nextIs("]")) {
+                    advance();
+                    advance();
+                    d.name += "[]";
+                }
+            }
             if (d.name == "operator" && !atEnd() && cur().kind == Tok::Punct) operatorSymbol();
             if (d.name == "operator" && !atEnd() && cur().kind == Tok::StringLit && cur().decoded.empty() &&
                 i_ + 1 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident) {
@@ -7659,9 +7674,13 @@ private:
             return;
         }
         bool ext = linkExtern_, st = anonNs_ > 0, td = false, inl = false, inlVar = instanceVar_, cexpr = false;
+        bool weak = false;
         linkExtern_ = false;
         for (;;) {
-            if (eatKw("extern")) ext = true;
+            if (cur().kind == Tok::Ident && cur().text == "__okay_weak") {
+                advance();
+                weak = true;
+            } else if (eatKw("extern")) ext = true;
             else if (eatKw("static")) st = true;
             else if (eatKw("typedef")) td = true;
             else if (eatKw("inline")) inl = inlVar = true;
@@ -7985,6 +8004,7 @@ private:
             auto decl = makeDecl(d, std::move(type), nullptr);
             decl->isStatic = st;
             decl->isInline = inl;
+            decl->isWeak = weak;
             if (false) {
                 // The globals declared so far are constructed first thing in main and destroyed
                 // when it returns, latest first.
@@ -8910,6 +8930,10 @@ private:
             for (std::size_t i = vars.size(); i-- > 0;) {
                 if (!kept && vars[i].kind == 0 && vars[i].count == 0 && vars[i].name == keep) {
                     kept = true;  // the returned object itself (see parseReturn)
+                    // With exceptions on, its unwinding record is popped all the same (its destructor
+                    // does not run: the object lives on as the result).
+                    if (eh_ && vars[i].guard.empty() && dtorCall(vars[i].tag, eAddr(eName(vars[i].name, p), p), p))
+                        out.push_back(sExpr(ehCall("__okay_eh_pop", {}, p), p));
                     continue;
                 }
                 if (vars[i].kind == 1) {
@@ -9975,7 +9999,7 @@ private:
                     if (vars[i].kind == 0 && vars[i].name == s->expr->text) {
                         found = true;
                         localObject = vars[i].count == 0 && vars[i].guard.empty();
-                        if (!eh_ && vars[i].count == 0 && vars[i].guard.empty() &&
+                        if (vars[i].count == 0 && vars[i].guard.empty() &&
                             (vars[i].tag == curRet_->tag || vars[i].tag == "\x03" "auto"))
                             nrvo = vars[i].name;
                     }
@@ -10622,7 +10646,7 @@ private:
                 auto pt = ty(Type::Kind::Pointer);
                 pt->inner = cloneType(*tyName);
                 cast->ty = std::move(pt);
-                cast->kids.push_back(eCall(eName("malloc", vp), std::move(a), vp));
+                cast->kids.push_back(eCall(eName("_Znam", vp), std::move(a), vp));  // operator new[]
                 return cast;
             }
             bool parenList = false;  // new T(a, b): the arguments go last to first, as a written call's (Round 43)
@@ -10671,7 +10695,7 @@ private:
             auto call = ex(Expr::Kind::Call, at);
             auto name = std::make_unique<Expr>();
             name->kind = Expr::Kind::Name;
-            name->text = "malloc";
+            name->text = "_Znwm";  // operator new(std::size_t) ([expr.new] p11; replaceable, lib/alloc.c)
             name->line = at.line;
             name->col = at.column;
             auto sz = ex(Expr::Kind::Unary, at);
@@ -10916,6 +10940,24 @@ private:
             return e;
         }
         if (isP("[")) return parseLambda();
+        if ((isP("::") && i_ + 2 < toks_.size() && toks_[i_ + 1].kind == Tok::Ident && toks_[i_ + 1].text == "operator" &&
+             (isKwTok(toks_[i_ + 2], "new") || isKwTok(toks_[i_ + 2], "delete"))) ||
+            (cur().kind == Tok::Ident && cur().text == "operator" && i_ + 1 < toks_.size() &&
+             (isKwTok(toks_[i_ + 1], "new") || isKwTok(toks_[i_ + 1], "delete")))) {
+            // operator new(n), ::operator delete(p): the allocation functions called by name
+            // ([expr.new] p11, [new.delete]); the name the declarator gives them ("operatornew").
+            eatP("::");
+            auto e = leafName(cur());
+            advance();
+            e->text = "operator" + cur().text;
+            advance();
+            if (isP("[") && nextIs("]")) {
+                advance();
+                advance();
+                e->text += "[]";
+            }
+            return e;
+        }
         if (cur().kind == Tok::Ident && nextIs("<") && !isLocalName(cur().text)) {
             // f<T>(..) in a member function of a class with a member function template f: this->f<T>(..)
             // ([class.mfct.non.static] p2, [temp.arg.explicit]).
@@ -11659,6 +11701,18 @@ static std::vector<Token> dropAttributesAndInlineNamespaces(const std::vector<To
                 i = k;
                 continue;
             }
+        }
+        if (word(in[i], "__attribute__") && i + 5 < in.size() && punct(in[i + 1], "(") && punct(in[i + 2], "(") &&
+            (word(in[i + 3], "weak") || word(in[i + 3], "__weak__")) && punct(in[i + 4], ")") && punct(in[i + 5], ")")) {
+            // __attribute__((weak)) before a function definition: a weak symbol, which a definition
+            // elsewhere replaces (the ELF gABI's STB_WEAK). Our C library's operator new and delete
+            // (lib/alloc.c) are written so; the parser reads the mark as a specifier.
+            Token w = in[i];
+            w.text = "__okay_weak";
+            w.kind = Tok::Ident;
+            out.push_back(w);
+            i += 5;
+            continue;
         }
         if (word(in[i], "__attribute__") && i + 2 < in.size() && punct(in[i + 1], "(") && punct(in[i + 2], "(")) {
             // GCC's __attribute__((a, b(..))), which code may write without testing __GNUC__: dropped

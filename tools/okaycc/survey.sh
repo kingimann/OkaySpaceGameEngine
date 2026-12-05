@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Survey: compile every engine/src/**/*.cpp alone with okay-cc --obj and record
+# Survey: compile every engine/src/**/*.cpp and okayinput/src/**/*.cpp alone with okay-cc --obj and record
 # the first error of each file. Not part of CI. Needs tools/okaycc/build.sh first.
 # Usage: tools/okaycc/survey.sh [result-file]      (default build/survey/result.txt)
 #        SURVEY_KEEP=dir tools/okaycc/survey.sh   (also keep the objects, for enginetests.sh)
@@ -24,11 +24,11 @@ import collections, json, os, re, subprocess, sys
 root, s, cc, inc = sys.argv[1:5]
 stub = os.path.join(s, 'stub')
 os.makedirs(stub, exist_ok=True)
-files = sorted(subprocess.check_output(['find', 'engine/src', '-name', '*.cpp'], cwd=root, text=True).split())
+files = sorted(subprocess.check_output(['find', 'engine/src', 'okayinput/src', '-name', '*.cpp'], cwd=root, text=True).split())
 needs = {}
 for f in files:
     for _ in range(120):
-        p = subprocess.run([cc, '--pp', '-I', 'engine/include', '-I', 'okayscript/include', '-I', inc, '-I', stub, f],
+        p = subprocess.run([cc, '--pp', '-I', 'engine/include', '-I', 'okayinput/include', '-I', 'okayscript/include', '-I', inc, '-I', stub, f],
                            cwd=root, capture_output=True, text=True)
         m = re.search(r'cannot find header "([^"]+)"', p.stderr)
         if not m:
@@ -81,7 +81,8 @@ one_shared() {
 }
 [[ -n "${SURVEY_KEEP:-}" ]] && mkdir -p "$SURVEY_KEEP" && export SURVEY_KEEP
 export -f one one_shared; export CC INC CPU MEM S SHARED_FILES; export ENGINC_S="${ENGINC[*]}"
-find engine/src -name '*.cpp' | sort | xargs -P "$JOBS" -I{} bash -c 'ENGINC=($ENGINC_S); one_shared "$1"' _ {} | sort -t'|' -k2,2 > "$OUT"
+# okayinput/src: the input library moved out of engine/ (#1494); okay_engine links it, so its files count too.
+find engine/src okayinput/src -name '*.cpp' | sort | xargs -P "$JOBS" -I{} bash -c 'ENGINC=($ENGINC_S); one_shared "$1"' _ {} | sort -t'|' -k2,2 > "$OUT"
 echo "total $(wc -l < "$OUT") ok $(grep -c '^OK' "$OUT")"
 echo "first missing headers:"
 grep '^ERR' "$OUT" | grep -o 'cannot find header "[^"]*"' | sort | uniq -c | sort -rn | head -15

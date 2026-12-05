@@ -2672,7 +2672,7 @@ private:
         std::vector<bool> done(e.kids.size(), false);
         if (e.argsRtl && e.kids.size() > 2) {
             std::size_t first = 1;
-            if (fnty && !fnty->params.empty() && fnty->params[0].name == "this") {
+            if (!e.objLast && fnty && !fnty->params.empty() && fnty->params[0].name == "this") {
                 if (e.kids[1]) early[1] = lowerExpr(*e.kids[1]);
                 done[1] = true;
                 first = 2;
@@ -3245,7 +3245,8 @@ private:
         fn_ = Function();
         fn_.name = d.asmName.empty() ? d.name : d.asmName;
         fn_.localSym = d.isStatic;
-        fn_.weakSym = d.isInline && !d.isStatic;
+        fn_.weakSym = (d.isInline || d.isWeak) && !d.isStatic;
+        fn_.preemptible = d.isWeak && !d.isStatic;
         fn_.params = d.type ? static_cast<int>(d.type->params.size()) : 0;
         nextReg_ = 0;
         scopes_.clear();

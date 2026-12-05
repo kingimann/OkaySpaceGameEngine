@@ -90,6 +90,7 @@ bool coldBlock(const Block& b) {
 }
 
 bool candidate(const Function& f, const std::set<std::string>& localData) {
+    if (f.preemptible) return false;  // another object's definition may be the one that runs
     if (f.weakSym && reachesLocalData(f, localData)) return false;
     if (!understood(f) || f.varIntNamed >= 0 || f.params > kMaxRegsPassed) return false;
     if (f.fpParams.size() > static_cast<std::size_t>(kMaxRegsPassed)) return false;

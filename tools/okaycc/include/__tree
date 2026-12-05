@@ -190,7 +190,7 @@ public:
         return nullptr;
     }
     node *newNode() {
-        node *x = (node *)malloc(sizeof(node));
+        node *x = (node *)::operator new(sizeof(node));
         x->l = nullptr;
         x->r = nullptr;
         x->p = nullptr;
@@ -277,7 +277,7 @@ public:
             y->l->p = y;
         }
         (&z->kv)->~value_type();
-        free(z);
+        ::operator delete(z);
         --__n;
         rebalance(from);
     }
@@ -294,7 +294,7 @@ public:
                     else up->r = nullptr;
                 }
                 (&x->kv)->~value_type();
-                free(x);
+                ::operator delete(x);
                 x = up;
             }
         }

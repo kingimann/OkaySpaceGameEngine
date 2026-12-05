@@ -268,3 +268,22 @@ char *calloc(int count, int size) {
     memset(p, 0, n);
     return p;
 }
+
+/* The global allocation and deallocation functions of C++ (ISO/IEC 14882 [new.delete.single],
+   [new.delete.array]) under their Itanium C++ ABI names (5.1.5: nw new, na new[], dl delete, da delete[];
+   m is std::size_t, Pv void *, RKSt9nothrow_t const std::nothrow_t &). new- and delete-expressions call
+   them. They are weak symbols: a program may replace any of them ([replacement.functions]) with a
+   definition of its own, which the linker takes instead. As the standard says for the default
+   versions, new[] calls new, the nothrow forms call the plain ones, delete[] calls delete and the
+   sized forms the unsized ones, so a program that replaces only operator new and operator delete
+   sees every allocation. A failed allocation gives a null pointer (no std::bad_alloc here). */
+__attribute__((weak)) char *_Znwm(unsigned long n) { return malloc((int)(n ? n : 1)); }
+__attribute__((weak)) char *_Znam(unsigned long n) { return _Znwm(n); }
+__attribute__((weak)) char *_ZnwmRKSt9nothrow_t(unsigned long n, char *tag) { return _Znwm(n); }
+__attribute__((weak)) char *_ZnamRKSt9nothrow_t(unsigned long n, char *tag) { return _Znam(n); }
+__attribute__((weak)) void _ZdlPv(char *p) { free(p); }
+__attribute__((weak)) void _ZdaPv(char *p) { _ZdlPv(p); }
+__attribute__((weak)) void _ZdlPvm(char *p, unsigned long n) { _ZdlPv(p); }
+__attribute__((weak)) void _ZdaPvm(char *p, unsigned long n) { _ZdaPv(p); }
+__attribute__((weak)) void _ZdlPvRKSt9nothrow_t(char *p, char *tag) { _ZdlPv(p); }
+__attribute__((weak)) void _ZdaPvRKSt9nothrow_t(char *p, char *tag) { _ZdaPv(p); }

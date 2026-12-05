@@ -80,7 +80,7 @@ std::string operatorCode(const std::string& op) {
         {"|=", "oR"}, {"^=", "eO"}, {"<<", "ls"}, {">>", "rs"}, {"<<=", "lS"}, {">>=", "rS"}, {"==", "eq"},
         {"!=", "ne"}, {"<", "lt"}, {">", "gt"}, {"<=", "le"}, {">=", "ge"}, {"!", "nt"}, {"&&", "aa"},
         {"||", "oo"}, {"++", "pp"}, {"--", "mm"}, {",", "cm"}, {"->", "pt"}, {"()", "cl"}, {"[]", "ix"},
-        {"~", "co"},
+        {"~", "co"}, {"new", "nw"}, {"new[]", "na"}, {"delete", "dl"}, {"delete[]", "da"},
     };
     for (const auto& row : kTable)
         if (op == row[0]) return row[1];

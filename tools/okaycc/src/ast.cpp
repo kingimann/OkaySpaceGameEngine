@@ -28,6 +28,7 @@ std::unique_ptr<Expr> cloneExpr(const Expr& e) {
     n->litUnsigned = e.litUnsigned;
     n->litRank = e.litRank;
     n->argsRtl = e.argsRtl;
+    n->objLast = e.objLast;
     n->line = e.line;
     n->col = e.col;
     n->file = e.file;

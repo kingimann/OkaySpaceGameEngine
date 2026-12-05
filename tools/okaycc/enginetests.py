@@ -91,6 +91,10 @@ def engine_headers(test, sources):
         if dep.startswith('engine/include/okay/') and dep.endswith('.hpp'):
             if 'engine/src/' + dep[len('engine/include/okay/'):-4] + '.cpp' in sources:
                 n += 1
+        elif dep.startswith('okayinput/include/okay/Input/') and dep.endswith('.hpp'):
+            # The input library's headers, as when they were engine headers (before #1494).
+            if 'okayinput/src/' + dep[len('okayinput/include/okay/Input/'):-4] + '.cpp' in sources:
+                n += 1
     return n
 
 
@@ -133,7 +137,9 @@ def main():
 
     # Engine objects: which source each is, and the symbols each defines.
     src_of = {}
-    for path in sorted(glob.glob(os.path.join(ROOT, 'engine', 'src', '**', '*.cpp'), recursive=True)):
+    # okayinput/src too: the input library moved out of engine/ (#1494) and okay_engine links it.
+    for path in sorted(glob.glob(os.path.join(ROOT, 'engine', 'src', '**', '*.cpp'), recursive=True) +
+                       glob.glob(os.path.join(ROOT, 'okayinput', 'src', '**', '*.cpp'), recursive=True)):
         rel = os.path.relpath(path, ROOT)
         src_of[rel.replace('/', '_') + '.o'] = rel
     index_path = os.path.join(out, 'index.json')

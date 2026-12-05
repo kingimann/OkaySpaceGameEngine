@@ -231,6 +231,14 @@ void rewind(FILE *f) {
     fseek(f, 0, 0);
     f->err = 0;
 }
+/* setvbuf and setbuf (ISO C 7.21.5.6, 7.21.5.5): our writes are never held back (fwrite is one write call,
+   printf writes at the end of each call), which every mode allows, so only the mode is checked: _IOFBF 0,
+   _IOLBF 1, _IONBF 2 (<cstdio>). */
+int setvbuf(FILE *f, char *buf, int mode, unsigned long size) {
+    if (f == 0 || mode < 0 || mode > 2) return -1;
+    return 0;
+}
+void setbuf(FILE *f, char *buf) {}
 int feof(FILE *f) { return f->eof; }
 int ferror(FILE *f) { return f->err; }
 void clearerr(FILE *f) {

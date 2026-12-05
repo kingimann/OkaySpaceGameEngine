@@ -1,5 +1,5 @@
 // <vector> for okay-cc (ISO/IEC 14882 [vector]). Our own header, minimal. The elements live in raw
-// memory from malloc and are built and destroyed one by one (placement new, p->~T()), so T needs no
+// memory from operator new and are built and destroyed one by one (placement new, p->~T()), so T needs no
 // default constructor; growing moves the elements into the new block. Iterators are pointers.
 #pragma once
 #include <cstddef>
@@ -11,7 +11,7 @@
 #include <__okay_minmax>
 namespace std {
 // The allocator argument (vector<T, A>, [vector.overview]) is accepted and not used: the elements
-// always live in malloc'd memory (okay-cc leaves out a template argument for a parameter named
+// always live in memory from operator new (okay-cc leaves out a template argument for a parameter named
 // __okay_drop..).
 template <typename T, typename __okay_drop_alloc = void>
 class vector {
@@ -66,7 +66,7 @@ public:
     }
     ~vector() {
         clear();
-        free(data_);
+        ::operator delete(data_);
     }
     vector<T> &operator=(const vector<T> &o) {
         if (this == &o) return *this;
@@ -79,7 +79,7 @@ public:
     vector<T> &operator=(vector<T> &&o) {
         if (this == &o) return *this;
         clear();
-        free(data_);
+        ::operator delete(data_);
         data_ = o.data_;
         size_ = o.size_;
         cap_ = o.cap_;
@@ -135,12 +135,12 @@ public:
 
     void reserve(unsigned long n) {
         if (n <= cap_) return;
-        T *grown = (T *)malloc(n * sizeof(T));
+        T *grown = (T *)::operator new(n * sizeof(T));
         for (unsigned long i = 0; i < size_; ++i) {
             new (grown + i) T(std::move(data_[i]));
             (data_ + i)->~T();
         }
-        free(data_);
+        ::operator delete(data_);
         data_ = grown;
         cap_ = n;
     }
@@ -170,12 +170,12 @@ public:
     template <typename... A>
     T &emplace_back(A &&...a) {
         if (size_ == cap_) {
-            T *spare = (T *)malloc(sizeof(T));
+            T *spare = (T *)::operator new(sizeof(T));
             new (spare) T(std::forward<A>(a)...);
             reserve(cap_ == 0 ? 4 : cap_ * 2);
             new (data_ + size_) T(std::move(*spare));
             spare->~T();
-            free(spare);
+            ::operator delete(spare);
         } else {
             new (data_ + size_) T(std::forward<A>(a)...);
         }

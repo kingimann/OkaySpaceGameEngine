@@ -16,7 +16,7 @@
 #include <utility>
 namespace std {
 
-// [default.allocator]: raw memory for n objects of T (from malloc here). Our containers do not take
+// [default.allocator]: raw memory for n objects of T (from operator new here). Our containers do not take
 // an allocator (std::vector<T, A> leaves A out), so this is for classes derived from it.
 template <typename T>
 struct allocator {
@@ -25,8 +25,8 @@ struct allocator {
     allocator() {}
     template <typename U>
     allocator(const allocator<U> &) {}
-    T *allocate(unsigned long n) { return (T *)malloc(n * sizeof(T)); }
-    void deallocate(T *p, unsigned long) { free(p); }
+    T *allocate(unsigned long n) { return (T *)::operator new(n * sizeof(T)); }
+    void deallocate(T *p, unsigned long) { ::operator delete(p); }
 };
 
 template <typename T>

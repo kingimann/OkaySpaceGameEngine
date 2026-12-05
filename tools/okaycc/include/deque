@@ -1,4 +1,4 @@
-// <deque> for okay-cc (ISO/IEC 14882 [deque]). Our own header: a ring buffer of raw memory (malloc),
+// <deque> for okay-cc (ISO/IEC 14882 [deque]). Our own header: a ring buffer of raw memory (operator new),
 // elements built and destroyed one by one (placement new, p->~T()). Element i of the deque is
 // slot (head + i) % capacity; growing moves the elements into a block twice as large, which, unlike
 // the standard deque, also moves the elements (references to them do not survive a push). The
@@ -95,7 +95,7 @@ public:
     }
     ~deque() {
         clear();
-        free(d_);
+        ::operator delete(d_);
     }
     deque<T> &operator=(const deque<T> &o) {
         if (this == &o) return *this;
@@ -107,7 +107,7 @@ public:
     deque<T> &operator=(deque<T> &&o) {
         if (this == &o) return *this;
         clear();
-        free(d_);
+        ::operator delete(d_);
         d_ = o.d_;
         cap_ = o.cap_;
         head_ = o.head_;
@@ -252,13 +252,13 @@ private:
         if (need <= cap_) return;
         unsigned long nc = cap_ ? cap_ * 2 : 8;
         while (nc < need) nc *= 2;
-        T *nd = (T *)malloc(nc * sizeof(T));
+        T *nd = (T *)::operator new(nc * sizeof(T));
         for (unsigned long k = 0; k < n_; ++k) {
             T *src = d_ + (head_ + k) % cap_;
             new (nd + k) T(std::move(*src));
             src->~T();
         }
-        free(d_);
+        ::operator delete(d_);
         d_ = nd;
         cap_ = nc;
         head_ = 0;

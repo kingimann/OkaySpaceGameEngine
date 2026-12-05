@@ -96,6 +96,11 @@ struct Expr {
     // does on x86-64 (the order is unspecified, [expr.call] p8; matching g++ makes programs whose
     // output depends on it print the same). Other calls (operators, braced lists) keep left to right.
     bool argsRtl = false;
+    // With argsRtl: an overloaded binary operator written a @ b and made a member call a.operator@(b):
+    // the right operand goes before the object too, as g++ does (unspecified, [expr.call] p8; C++17's
+    // left-first rule for << >> [] ->* and right-first for = and @= ([over.match.oper] p2,
+    // [expr.shift] p4, [expr.ass] p1) are kept: those never set this).
+    bool objLast = false;
     int line = 1;
     int col = 1;
     FileName file;
@@ -164,6 +169,7 @@ struct Decl {
     bool isStatic = false;
     bool staticMember = false;  // a static member function: no 'this'
     bool isInline = false;      // inline function or class-generated code: emitted as a weak symbol
+    bool isWeak = false;        // __attribute__((weak)): a weak symbol, always emitted
     bool fromInstance = false;  // a member function of a class template instance: checked and kept only if used
     std::string asmName;
     std::string methodTag;

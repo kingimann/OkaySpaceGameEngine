@@ -1,6 +1,6 @@
 // <cstdio> for okay-cc (ISO/IEC 14882 [cstdio.syn], ISO C 7.21). Our own header: the functions of
 // lib/printf.c (the formatting, snprintf), lib/stdio.c (files on Linux system calls) and lib/extra.c
-// (puts), sscanf and vsscanf (lib/stdio.c). Not declared yet: scanf and fscanf, tmpfile, setvbuf,
+// (puts), sscanf and vsscanf (lib/stdio.c). Not declared yet: scanf and fscanf, tmpfile,
 // fgetpos and fsetpos.
 #pragma once
 #include <stdarg.h>
@@ -9,6 +9,10 @@
 #define SEEK_CUR 1
 #define SEEK_END 2
 #define BUFSIZ 4096
+/* setvbuf's modes (ISO C 7.21.1 p3): full, line, no buffering. */
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
 #define FILENAME_MAX 4096
 extern "C" {
 typedef struct __okay_file FILE;
@@ -27,6 +31,8 @@ int vsscanf(const char *s, const char *fmt, va_list ap);
 int fprintf(FILE *f, const char *fmt, ...);
 int vfprintf(FILE *f, const char *fmt, va_list ap);
 FILE *fopen(const char *path, const char *mode);
+int setvbuf(FILE *f, char *buf, int mode, unsigned long size);
+void setbuf(FILE *f, char *buf);
 int fclose(FILE *f);
 unsigned long fread(void *p, unsigned long size, unsigned long count, FILE *f);
 unsigned long fwrite(const void *p, unsigned long size, unsigned long count, FILE *f);
@@ -59,6 +65,8 @@ extern "C" {
 extern FILE *stdin;
 extern FILE *stdout;
 extern FILE *stderr;
+int setvbuf(FILE *f, char *buf, int mode, unsigned long size);
+void setbuf(FILE *f, char *buf);
 int printf(const char *fmt, ...);
 int vprintf(const char *fmt, va_list ap);
 int snprintf(char *buf, unsigned long n, const char *fmt, ...);

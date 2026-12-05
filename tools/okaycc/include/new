@@ -2,7 +2,27 @@
 // (new (p) T(args)) is built into the compiler; new (std::nothrow) T is read as new T (the compiler
 // drops the "(std::nothrow)": its allocation gives a null pointer rather than throwing).
 #pragma once
+#include <exception>
 namespace std {
+// bad_alloc is in <exception> here; <new> is where the standard puts it ([new.badalloc]).
+class bad_array_new_length : public bad_alloc {
+public:
+    const char *what() const { return "std::bad_array_new_length"; }
+};
+// The alignment argument of the aligned allocation functions ([new.syn]).
+enum class align_val_t : unsigned long {};
+// The new handler ([new.handler], [set.new.handler], [get.new.handler]): one per program, null at the start.
+typedef void (*new_handler)();
+inline new_handler &__okay_new_handler() {
+    static new_handler h = nullptr;
+    return h;
+}
+inline new_handler set_new_handler(new_handler h) noexcept {
+    new_handler old = __okay_new_handler();
+    __okay_new_handler() = h;
+    return old;
+}
+inline new_handler get_new_handler() noexcept { return __okay_new_handler(); }
 struct nothrow_t {
     explicit nothrow_t() = default;
 };
@@ -14,3 +34,25 @@ constexpr T *launder(T *p) noexcept {
     return p;
 }
 }  // namespace std
+// The replaceable global allocation and deallocation functions ([new.delete.single], [new.delete.array]); our C
+// library defines them as weak symbols (lib/alloc.c), so a program may define its own ([replacement.functions]).
+void *operator new(unsigned long n);
+void *operator new[](unsigned long n);
+void *operator new(unsigned long n, const std::nothrow_t &) noexcept;
+void *operator new[](unsigned long n, const std::nothrow_t &) noexcept;
+void operator delete(void *p) noexcept;
+void operator delete[](void *p) noexcept;
+void operator delete(void *p, unsigned long n) noexcept;
+void operator delete[](void *p, unsigned long n) noexcept;
+void operator delete(void *p, const std::nothrow_t &) noexcept;
+void operator delete[](void *p, const std::nothrow_t &) noexcept;
+void *operator new(unsigned long n, std::align_val_t a);
+void *operator new[](unsigned long n, std::align_val_t a);
+void *operator new(unsigned long n, std::align_val_t a, const std::nothrow_t &) noexcept;
+void *operator new[](unsigned long n, std::align_val_t a, const std::nothrow_t &) noexcept;
+void operator delete(void *p, std::align_val_t a) noexcept;
+void operator delete[](void *p, std::align_val_t a) noexcept;
+void operator delete(void *p, unsigned long n, std::align_val_t a) noexcept;
+void operator delete[](void *p, unsigned long n, std::align_val_t a) noexcept;
+void operator delete(void *p, std::align_val_t a, const std::nothrow_t &) noexcept;
+void operator delete[](void *p, std::align_val_t a, const std::nothrow_t &) noexcept;

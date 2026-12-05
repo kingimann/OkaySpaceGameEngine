@@ -732,12 +732,21 @@ private:
                 b.type.mut()->params.push_back(std::move(a));
                 return b;
             }
-            if (e.text == "malloc" || e.text == "free") {
+            // (_Znwm, _Znam, _ZdlPv, _ZdaPv: the global operator new, new[], delete and delete[] that
+            // new- and delete-expressions call, [expr.new] p11, [expr.delete] p7; lib/alloc.c gives weak
+            // ones, which a program's own replace, [replacement.functions])
+            // (operator new(n) and the like called by name with no declaration in sight: the same functions)
+            if (e.text == "operatornew") e.text = "_Znwm";
+            else if (e.text == "operatornew[]") e.text = "_Znam";
+            else if (e.text == "operatordelete") e.text = "_ZdlPv";
+            else if (e.text == "operatordelete[]") e.text = "_ZdaPv";
+            if (e.text == "malloc" || e.text == "free" || e.text == "_Znwm" || e.text == "_Znam" || e.text == "_ZdlPv" ||
+                e.text == "_ZdaPv") {
                 ET b;
                 b.line = e.line;
                 b.col = e.col;
                 b.type = prim(Type::Kind::Function);
-                if (e.text == "malloc") {
+                if (e.text == "malloc" || e.text == "_Znwm" || e.text == "_Znam") {
                     b.type.mut()->inner = ptrTo(prim(Type::Kind::Void));
                     Param a;
                     a.type = prim(Type::Kind::Long);
@@ -1366,6 +1375,7 @@ private:
                 e.litUnsigned = k->litUnsigned;
                 e.litRank = k->litRank;
                 e.argsRtl = k->argsRtl;
+                e.objLast = k->objLast;
                 e.kids = std::move(k->kids);
                 e.ty = std::move(k->ty);
                 e.checked = std::move(k->checked);
@@ -2076,6 +2086,29 @@ private:
                 if (f.name == op && !f.mangled.empty() && f.type) opCands.push_back(&f);
             const Param* chosenOp = opCands.size() > 1 ? pickOverload(opCands, *last, 1) : (opCands.empty() ? nullptr : opCands[0]);
             const Type* opRet = chosenOp ? chosenOp->type->inner.get() : nullptr;
+            // f() @ g() with f()'s object kept in a hidden local: g() goes first, as on an lvalue
+            // (objLast). Its result is kept in a hidden local of its own before f() runs, when the
+            // operator takes it by reference or it is a number (no copy of an object is added).
+            std::unique_ptr<Expr> rhsFirst;
+            const bool rtlOp = (e.kind == Expr::Kind::Bin && operandsRtl(e.text)) || e.kind == Expr::Kind::Assign;
+            if (rtlOp && chosenOp && last->kids.size() == 2 && last->kids[1] && last->kids[1]->kind == Expr::Kind::Call &&
+                !holdsLambda(*last->kids[1]) && chosenOp->type && !chosenOp->type->params.empty()) {
+                const Type* pt = chosenOp->type->params.back().type.get();
+                ++quiet_;
+                ET rp = checkExpr(*last->kids[1]);
+                --quiet_;
+                const bool num = rp.type && (rp.type->kind == Type::Kind::Int || rp.type->kind == Type::Kind::Long ||
+                                             rp.type->kind == Type::Kind::Char || rp.type->kind == Type::Kind::Bool ||
+                                             rp.type->kind == Type::Kind::Double || rp.type->kind == Type::Kind::Float);
+                // (by value: only a class whose copy nobody sees, no destructor and no copy constructor)
+                const bool obj = rp.type && rp.type->kind == Type::Kind::Struct && pt &&
+                                 (pt->kind == Type::Kind::Reference || (!needsDtor(*rp.type) && !hasUserCopy(*rp.type)));
+                if (!rp.bad && !rp.lvalue && (num || obj)) {
+                    std::string rt = newTemp(*rp.type, e, true);
+                    rhsFirst = withFlag(eAssignNode(mkName(rt, e), std::move(last->kids[1]), e), e);
+                    last->kids[1] = mkName(rt, e);
+                }
+            }
             if (opRet && opRet->kind == Type::Kind::Struct) {
                 // An object result is kept in a hidden local too, so the whole expression is an
                 // address-bearing name like any other object.
@@ -2089,6 +2122,7 @@ private:
             if (refRet) last = eUnary("&", std::move(last), e);
             auto both = eCommaNode(std::move(assign), std::move(last), e);
             if (assignResult) both->kids.insert(both->kids.begin() + 1, std::move(assignResult));
+            if (rhsFirst) both->kids.insert(both->kids.begin(), std::move(rhsFirst));
             if (refRet) {
                 e.kind = Expr::Kind::Unary;
                 e.text = "*";
@@ -2116,10 +2150,20 @@ private:
             auto zero = mkE(Expr::Kind::Int, e);
             kids.push_back(std::move(zero));
         }
+        // a @ b as a.operator@(b): b first, then a, as g++ (operandsRtl); a = b and a @= b too (C++17:
+        // the right operand is sequenced before the left, [expr.ass] p1, [over.match.oper] p2).
+        const bool rtl = (e.kind == Expr::Kind::Bin && operandsRtl(e.text)) || e.kind == Expr::Kind::Assign;
         e.kids = std::move(kids);
         e.kind = Expr::Kind::Call;
         e.text.clear();
+        if (rtl) e.argsRtl = e.objLast = true;
         return true;
+    }
+    // The binary operators whose overloaded operands go right first, as g++ evaluates them on x86-64
+    // (unspecified, [expr.call] p8); not << and >>, whose left operand is sequenced first in C++17
+    // ([expr.shift] p4, [over.match.oper] p2), nor && || , ->*, which never become calls this way.
+    static bool operandsRtl(const std::string& op) {
+        return op != "<<" && op != ">>" && op != "&&" && op != "||" && op != "," && op != "->*";
     }
 
     // Non-member operators ([over.match.oper] p3, the non-member candidates; [basic.lookup.argdep]):
@@ -2133,6 +2177,8 @@ private:
     std::set<std::string> freeOps_;  // short names ("operator*") of every non-member operator seen
     // e (an operator expression) becomes the call callee(operands).
     bool toOperatorCall(Expr& e, const std::string& callee, std::size_t arity) {
+        // operator@(a, b): b first, as a written call's arguments (operandsRtl)
+        const bool rtl = arity == 2 && e.kind == Expr::Kind::Bin && operandsRtl(e.text);
         std::vector<std::unique_ptr<Expr>> kids;
         kids.push_back(mkName(callee, e));
         for (std::size_t i = 0; i < arity; ++i) kids.push_back(std::move(e.kids[i]));
@@ -2141,6 +2187,7 @@ private:
         e.ival = 0;
         e.kids = std::move(kids);
         e.checked.reset();
+        if (rtl) e.argsRtl = true;
         return true;
     }
     bool rewriteFreeOperator(Expr& e) {
@@ -2511,6 +2558,7 @@ private:
         self->litUnsigned = e.litUnsigned;
         self->litRank = e.litRank;
         self->argsRtl = e.argsRtl;
+        self->objLast = e.objLast;
         self->line = e.line;
         self->col = e.col;
         self->file = e.file;
@@ -5369,8 +5417,16 @@ private:
             if (a.bad || !a.type) return bad(e.line, e.col);
             const Type* cls = isPtr(*a.type) && a.type->inner ? canonOf(a.type->inner.get()) : nullptr;
             const Param* d1 = cls && cls->kind == Type::Kind::Struct ? findSpecial(cls, "<dtor>") : nullptr;
-            if (d1) c0.text = "__vdel_" + mangleNested(cls->tag);
-            else c0.text = "\x01" "delete";
+            if (d1) {
+                c0.text = "__vdel_" + mangleNested(cls->tag);
+            } else {
+                // no destructor to run: operator delete[] on the block
+                c0.text = "_ZdaPv";
+                auto cast = mkE(Expr::Kind::Cast, e);
+                cast->ty = ptrTo(prim(Type::Kind::Char));
+                cast->kids.push_back(std::move(e.kids[1]));
+                e.kids[1] = std::move(cast);
+            }
             return checkCall(e);
         } else if (c0.kind == Expr::Kind::Name && c0.text == "\x01" "delete" && e.kids.size() == 2 && e.kids[1]) {
             ET a = decay(checkExpr(*e.kids[1]));
@@ -5382,12 +5438,12 @@ private:
                 cast->ty = ptrTo(prim(Type::Kind::Char));
                 cast->kids.push_back(std::move(arg));
                 auto call = mkE(Expr::Kind::Call, at);
-                call->kids.push_back(mkName("free", at));
+                call->kids.push_back(mkName("_ZdlPv", at));
                 call->kids.push_back(std::move(cast));
                 return call;
             };
             if (!d1) {
-                c0.text = "free";
+                c0.text = "_ZdlPv";
                 auto cast = mkE(Expr::Kind::Cast, e);
                 cast->ty = ptrTo(prim(Type::Kind::Char));
                 cast->kids.push_back(std::move(e.kids[1]));
@@ -5913,6 +5969,7 @@ private:
             inner->text = e.text;
             inner->ival = 2;
             inner->argsRtl = e.argsRtl;
+            inner->objLast = e.objLast;
             inner->line = e.line;
             inner->col = e.col;
             inner->file = e.file;
@@ -6070,7 +6127,32 @@ private:
     // The first function of a name keeps it. A later one with other parameter types is an overload:
     // it gets the internal name name\x04k and the Itanium symbol, and a call picks among the set.
     std::map<std::string, std::vector<Param>> overloads_;
+    // The global operator new, new[], delete and delete[] ([new.delete]) get their Itanium C++ ABI names
+    // (5.1.5 nw na dl da, then the parameter types, std:: written St, 5.1.8): _Znwm, _ZdlPv, _ZnwmRKSt9nothrow_t.
+    // new- and delete-expressions call those names (lib/alloc.c has weak defaults), so a program's own
+    // definitions replace the defaults ([replacement.functions]).
+    static std::string allocSymbol(const std::string& name, const Type& fn) {
+        std::string code = name == "operatornew" ? "nw" : name == "operatornew[]" ? "na"
+                         : name == "operatordelete" ? "dl" : name == "operatordelete[]" ? "da" : "";
+        if (code.empty()) return std::string();
+        std::string params;
+        for (const Param& p : fn.params) params += p.type ? mangleType(*p.type) : "i";
+        for (const char* t : {"nothrow_t", "align_val_t", "destroying_delete_t"}) {
+            const std::string longForm = "N3std" + std::to_string(std::strlen(t)) + t + "E";
+            const std::string shortForm = "St" + std::to_string(std::strlen(t)) + t;
+            for (std::size_t at; (at = params.find(longForm)) != std::string::npos;) params.replace(at, longForm.size(), shortForm);
+        }
+        return "_Z" + code + (params.empty() ? "v" : params);
+    }
     void addFunction(Decl& d) {
+        const std::string declared = d.name;
+        addFunctionAs(d);
+        if (d.methodTag.empty() && d.type) {
+            const std::string sym = allocSymbol(declared, *d.type);
+            if (!sym.empty()) d.asmName = sym;
+        }
+    }
+    void addFunctionAs(Decl& d) {
         if (d.methodTag.empty()) {
             std::size_t cut = d.name.rfind("::");
             std::string shortN = cut == std::string::npos ? d.name : d.name.substr(cut + 2);
@@ -7589,6 +7671,11 @@ private:
             }
         } else if (d.init && d.init->kind == Expr::Kind::String && d.type->kind == Type::Kind::Array) {
             checkExpr(*d.init);
+        } else if (d.init && scopes_.size() == 1 && scalar(*d.type) && holdsLambda(*d.init) && dynamicInit(d)) {
+            // const bool g = [] { .. }(); at namespace scope: dynamic initialization, checked in the init
+            // function (finishDynamicInits), where the lambda's closure object is a local of that function
+            // ([expr.prim.lambda.closure] p2, [basic.start.dynamic]). Checked here, the closure became a
+            // hidden local of no function ("not lowered").
         } else if (d.init) {
             if (d.type->kind != Type::Kind::Struct) {
                 convertTo(*d.init, d.type.get());

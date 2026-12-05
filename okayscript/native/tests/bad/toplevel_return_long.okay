@@ -1,3 +1,3 @@
-// A top-level `return` gives the exit code, an int, not a long (design note 57).
+// A top-level `return` gives the exit code, an int, not a long (design note 65).
 long n = 3
 return n

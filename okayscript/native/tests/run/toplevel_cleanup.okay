@@ -1,4 +1,4 @@
-// Cleanup at the end of a program file's top-level code (design note 57): exactly as at the end of `main`, the
+// Cleanup at the end of a program file's top-level code (design note 65): exactly as at the end of `main`, the
 // top-level variables are cleaned up in the reverse order of their declarations, after the last statement.
 import okay.collections
 

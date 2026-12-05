@@ -1,4 +1,4 @@
-// `when` at the top level of a program file (design notes 48 and 57): its declarations belong to the file, its
+// `when` at the top level of a program file (design notes 48 and 65): its declarations belong to the file, its
 // statements run where the `when` is written, as a block of their own.
 print("start")
 when os == linux {

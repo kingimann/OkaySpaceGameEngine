@@ -53,7 +53,7 @@ function Name(T1 a) { ... }                 returns nothing
   values.
 - Calling with the wrong number of arguments is OS2005; an argument of the wrong type is OS2002.
 - Functions cannot be nested inside other functions; a lambda is the way to write a function inside one.
-- A program needs no `main` (design note 57): the statements at the top of a program file run in order, and a
+- A program needs no `main` (design note 65): the statements at the top of a program file run in order, and a
   top-level `return n` gives the exit code. An explicit `function main()` stays possible instead of top-level
   statements (both: OS2110). A function cannot use a variable of the top-level code (OS2112): pass it as a parameter.
   See [Language Reference](Language-Reference#program-files).
@@ -1188,7 +1188,7 @@ parse error
 would run happen first, then the program writes the error's case and the place it left from on standard error and
 ends with exit code **1** (a panic ends with 70). A `main` that throws and does not fail ends as any `main` does.
 
-The top-level code of a program file works the same way without writing `throws` (design note 57): it takes the type
+The top-level code of a program file works the same way without writing `throws` (design note 65): it takes the type
 of the first error that leaves it (a `try` call or a `throw` outside any `try { } catch` block), and a second error
 type is OS2092 (`the top-level code throws E`). The example below is such a program; written with `function main()
 -> int throws LoadError` around the same statements it behaves the same.

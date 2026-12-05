@@ -1,4 +1,4 @@
-// A top-level variable holding a lambda cannot be called from a function either (design note 57).
+// A top-level variable holding a lambda cannot be called from a function either (design note 65).
 var twice = (int x) => x * 2
 
 function Use() -> int {

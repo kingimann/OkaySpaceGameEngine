@@ -1,4 +1,4 @@
-// `throw` written in the top-level code (design note 57): the program ends through the error report, exit code 1.
+// `throw` written in the top-level code (design note 65): the program ends through the error report, exit code 1.
 enum Stop {
     Now,
 }

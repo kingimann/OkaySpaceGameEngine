@@ -273,7 +273,7 @@ struct Document {
     std::string uri;
     std::string path;
     std::string text;
-    // Checked by the native compiler: a module file, or a program file (no `module` line, design note 57) that is not
+    // Checked by the native compiler: a module file, or a program file (no `module` line, design note 65) that is not
     // an engine script; else the script VM's checks.
     bool native = false;
     // The last version that parsed (for symbols and names) and the last one that checked (types, hover, definition).
@@ -869,7 +869,7 @@ private:
     bool shutdown_ = false;
     std::map<std::string, std::unique_ptr<Document>> docs_;  // by URI
     std::string stdDir_;
-    // A file without a `module` line (design note 57): "auto" (a program, unless a project.okayproj in its folder or a
+    // A file without a `module` line (design note 65): "auto" (a program, unless a project.okayproj in its folder or a
     // folder above makes it an engine script), "program" or "script"; the client's initializationOptions.fileKind.
     std::string fileKind_ = "auto";
 

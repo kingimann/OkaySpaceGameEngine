@@ -1,4 +1,4 @@
-// run/bool_logic.okay as a program file (design note 57), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+// run/bool_logic.okay as a program file (design note 65), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
 function noisy(bool v, int tag) -> bool {
     print(tag)
     return v

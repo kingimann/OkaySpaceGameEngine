@@ -1,4 +1,4 @@
-// A program file (no `module` line) that imports a module (design note 57): the module holds declarations only, so
+// A program file (no `module` line) that imports a module (design note 65): the module holds declarations only, so
 // importing it runs nothing; its functions run only when called.
 import shapes
 import shapes as sh

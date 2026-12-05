@@ -1,4 +1,4 @@
-// run/err_thread.okay as a program file (design note 57), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+// run/err_thread.okay as a program file (design note 65), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
 import okay.thread
 import okay.sync
 

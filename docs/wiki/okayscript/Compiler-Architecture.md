@@ -104,7 +104,7 @@ the compiler's own stack (found by the fuzzer, `okayscript/native/tests/fuzz/`).
 inside it). It reads the module grammar (summary in [Language Reference](Language-Reference)) into the tree of
 `ModuleAst.hpp`. Some facts that shape the language:
 
-- The file given to build/run/check may be a **program file** (no `module` line, design note 57): the parser reads
+- The file given to build/run/check may be a **program file** (no `module` line, design note 65): the parser reads
   its top level as declarations (a line starting with a declaration word) and statements (anything else, read by the
   ordinary statement rule), and makes a `FuncDecl` named `main` (`generated`) whose body is the statements in written
   order; its result is `int` when a top-level `return` has a value. Imported files and `okay.core` are parsed as

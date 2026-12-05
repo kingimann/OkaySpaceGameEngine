@@ -303,7 +303,7 @@ def main():
     cleared = [s.diagnostics(mu), s.diagnostics(lu)]
     check("didClose clears diagnostics", cleared == [[], []], cleared)
 
-    # A program file (no `module` line, design note 57): the native compiler's checks, hover, definition and outline;
+    # A program file (no `module` line, design note 65): the native compiler's checks, hover, definition and outline;
     # the generated `main` is not in the outline.
     prog = text_of("program.okay")
     pu = uri_of("program.okay")

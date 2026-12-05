@@ -23,7 +23,7 @@
 # bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
 #                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
 # zero_cost/NAME.okay and zero_cost/explicit/NAME.okay: a program file and the same program with module + main, which
-#                  must compile to the same IR and (linux-x64) the same machine code (design note 57).
+#                  must compile to the same IR and (linux-x64) the same machine code (design note 65).
 # NAME.targets, if there, lists the targets a run/ or panic/ program is for (one per line); on any other target it is
 # skipped (the stack overflow panic, which only linux-x64 has).
 # A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
@@ -192,7 +192,7 @@ for base in $(programs bad); do
     pass=$((pass + 1))
   fi
 done
-# Zero cost of top-level statements (design note 57): zero_cost/NAME.okay (a program file) and zero_cost/explicit/
+# Zero cost of top-level statements (design note 65): zero_cost/NAME.okay (a program file) and zero_cost/explicit/
 # NAME.okay (the same program as `module NAME` + `function main()`) must give the same `--release --ir`, apart from the
 # source positions after each instruction; on linux-x64 also the same `--release --asm` listing of .text (the machine code).
 zc_pass=0

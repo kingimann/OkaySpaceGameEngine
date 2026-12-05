@@ -1,4 +1,4 @@
-// Lambdas written in the top-level code capture its variables by the usual closure rules (design note 57).
+// Lambdas written in the top-level code capture its variables by the usual closure rules (design note 65).
 function Apply((int) => int f, int x) -> int {
     return f(x)
 }

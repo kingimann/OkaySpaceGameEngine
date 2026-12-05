@@ -1,4 +1,4 @@
-// Top-level statements run in written order, with declarations mixed between them (design note 57). Each function,
+// Top-level statements run in written order, with declarations mixed between them (design note 65). Each function,
 // type and constant belongs to the file, so the statements above its declaration can use it too.
 print("one")
 int total = Sum(4)             // Sum is declared below

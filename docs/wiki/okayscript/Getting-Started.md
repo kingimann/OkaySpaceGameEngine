@@ -56,7 +56,7 @@ or call it with its full path. The rest of this page writes plain `okayscript`.
 
 ## The first program
 
-Status: **Implemented** (top-level statements, design note 57).
+Status: **Implemented** (top-level statements, design note 65).
 
 A program is a file of statements. They run from top to bottom; there is no `main` to write and no `module` line.
 This one line is a whole program:

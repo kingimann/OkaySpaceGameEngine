@@ -1,4 +1,4 @@
-// run/class_lambdas.okay as a program file (design note 57), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+// run/class_lambdas.okay as a program file (design note 65), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
 import okay.mem
 
 // Class references in lambdas, generic functions and generic containers (design note 38). A lambda that keeps a

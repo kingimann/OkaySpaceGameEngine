@@ -1,4 +1,4 @@
-// An object for a C or C++ program has no main of its own, so top-level statements would never run (design note 57).
+// An object for a C or C++ program has no main of its own, so top-level statements would never run (design note 65).
 export "C" function Add(int a, int b) -> int {
     return a + b
 }

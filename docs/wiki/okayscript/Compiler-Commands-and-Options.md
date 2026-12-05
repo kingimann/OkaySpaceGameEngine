@@ -29,7 +29,7 @@ below was run with the compiler built from this repository on 2026-12-04; output
 
 ## One program, two ways to run
 
-**Status: Implemented** (the commands decide since 2026-12-05, design note 57).
+**Status: Implemented** (the commands decide since 2026-12-05, design note 65).
 
 One command, `okayscript`, holds two different things. The **command** says which one runs a file, not the file:
 
@@ -189,7 +189,7 @@ program, gives 0. `os.Args()` includes the program's own path first.
 
 ## Program files and module files
 
-**Status: Implemented** (design note 57).
+**Status: Implemented** (design note 65).
 
 | The file you build | What runs |
 |---|---|

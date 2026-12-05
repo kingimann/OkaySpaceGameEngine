@@ -1,4 +1,4 @@
-// run/closures.okay as a program file (design note 57), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
+// run/closures.okay as a program file (design note 65), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
 // Function values and closures (design note 2.1, 23.4, section 29). A function type is written `(T, U) => R`; a
 // value is a function named on its own or a lambda. A lambda borrows the names it uses (it can change them, and it
 // cannot outlive them: it is passed to a parameter or kept in a local variable); `own (..) => ..` keeps copies (moved

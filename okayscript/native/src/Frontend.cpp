@@ -146,7 +146,7 @@ FrontendResult CheckSource(const std::string& path, const std::string& source, T
     files[1].source = core->text;
     for (std::size_t i = 0; i < 2; ++i) {
         try {
-            // files[0] may be a program file (no `module` line, design note 57); okay.core is a module file
+            // files[0] may be a program file (no `module` line, design note 65); okay.core is a module file
             files[i].tree = std::make_unique<ModuleFile>(
                 ParseModule(files[i].source, files[i].path, build, i == 0 ? FileRole::Program : FileRole::Module));
         } catch (const CompileError& e) {

@@ -1,4 +1,4 @@
-// The top-level code reads the program's arguments (design note 57: the generated `main` gets them as an explicit
+// The top-level code reads the program's arguments (design note 65: the generated `main` gets them as an explicit
 // `main` does): the program starts itself again with arguments and prints what the child got.
 import okay.os
 

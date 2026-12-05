@@ -115,7 +115,7 @@ keeps the benchmark check at or below its baseline (CLAUDE.md rule 2b).
 
 Details of E1: [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values),
 [Data Types and Variables](Data-Types-and-Variables#shorter-optionals),
-[Structures and Objects](Structures-and-Objects#made-from-the-fields-and-with), design note section 63.
+[Structures and Objects](Structures-and-Objects#made-from-the-fields-and-with), design note section 64.
 
 ## The stages
 

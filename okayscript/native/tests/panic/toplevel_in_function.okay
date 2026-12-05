@@ -1,4 +1,4 @@
-// A panic in a function called from the top-level code (design note 57): two frames, the function, then `main`.
+// A panic in a function called from the top-level code (design note 65): two frames, the function, then `main`.
 function Divide(int a, int b) -> int {
     return a / b
 }

@@ -1,4 +1,4 @@
-// A bare top-level `return` ends the program with exit code 0 (design note 57).
+// A bare top-level `return` ends the program with exit code 0 (design note 65).
 int n = 5
 print(n)
 if (n == 5) {

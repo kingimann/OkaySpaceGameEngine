@@ -55,7 +55,7 @@ Step 3, module names (owner, 2026-12-05: "instead of std.core can we do okay.cor
   ```okayscript error=OS2102 blocks. --text: step 3 only, on any text file (scripts, workflows, C++ compiler sources).
 
   A file without a `module` line is a script file for step 2, unless --native says the files are for the native
-  compiler (a program file, design note 57, has no `module` line either).
+  compiler (a program file, design note 65, has no `module` line either).
 
 Step 4, the wrapping operators (owner default of the expressiveness plan, round E1, 2026-12-05: one spelling):
 
@@ -68,7 +68,7 @@ Step 4, the wrapping operators (owner default of the expressiveness plan, round 
   error for the old calls) is left as it is: the tests of the refused calls.
 
 Step 5, opt-in with --toplevel (alone; owner, 2026-12-05: no mandatory `main` or `module` for a program, design note
-57): a program written as `module name` + `function main()` becomes a program file:
+65): a program written as `module name` + `function main()` becomes a program file:
 
     module add                                  function Add(int a, int b) -> int {
     function Add(int a, int b) -> int {             return a + b
@@ -801,7 +801,7 @@ def wrapping(text, kind="code"):
     return "\n".join(out)
 
 
-# ---- step 5: `module` + `main` to a program file (design note 57)
+# ---- step 5: `module` + `main` to a program file (design note 65)
 DECL_WORDS = {"module", "import", "function", "struct", "class", "shareable", "enum", "interface", "extend", "const",
               "public", "unsafe", "threadlocal", "extern", "export", "when", "else"}
 

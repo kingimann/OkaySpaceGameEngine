@@ -64,7 +64,7 @@ public:
                      "an imported file starts with `module <name>` (this file is imported as `" + importedAs +
                          "`); a file without `module` is a program and cannot be imported");
             if (role != FileRole::Program) Fail("OS1003", first.line, first.column, "a module file starts with `module name`");
-            m.isProgram = true;  // design note 57: a program file
+            m.isProgram = true;  // design note 65: a program file
         } else {
             Next();
             if (IsOldLibraryName(Peek().text)) Fail("OS2102", Peek().line, Peek().column, OldLibraryMessage(Peek().text, "module"));
@@ -207,7 +207,7 @@ public:
         Next();
     }
 
-    // ---- program files (design note 57): no `module` line; declarations and statements mixed at the top level.
+    // ---- program files (design note 65): no `module` line; declarations and statements mixed at the top level.
     // A declaration word starts a declaration (it belongs to the file, as in a module file); anything else is a
     // statement of the generated `main`, in written order.
     bool AtDeclaration() const {

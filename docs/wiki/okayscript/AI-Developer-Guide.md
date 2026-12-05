@@ -25,7 +25,7 @@ with the real compiler on 2026-12-04. When this page and the compiler disagree, 
 ## First: which OkayScript
 
 There are two languages under one name. Decide which one you are writing before anything else. Since 2026-12-05 the
-**command** decides, not the file (design note 57).
+**command** decides, not the file (design note 65).
 
 | | Native program or module (this wiki) | Script (engine game scripts) |
 |---|---|---|

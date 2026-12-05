@@ -1,4 +1,4 @@
-// An imported file must start with `module`: a file without it is a program and cannot be imported (design note 57).
+// An imported file must start with `module`: a file without it is a program and cannot be imported (design note 65).
 import helpers
 
 print(helpers.One())

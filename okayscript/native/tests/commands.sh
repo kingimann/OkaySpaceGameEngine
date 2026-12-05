@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The `okayscript` commands (design note 57): the command, not the file, says how a file runs.
+# The `okayscript` commands (design note 65): the command, not the file, says how a file runs.
 #   commands.sh <okayscript>
 # build, run and check compile natively; script (and the bare `okayscript file.okay`) runs the script VM, with its
 # limits and arguments passed on unchanged; a program file needs no `main` and no `module`. The same text gives the

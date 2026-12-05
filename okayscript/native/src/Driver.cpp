@@ -1,4 +1,4 @@
-// The `okayscript` command with the native compiler (design note 6.6, 10, 20 and 57). The command, not the file, says
+// The `okayscript` command with the native compiler (design note 6.6, 10, 20 and 65). The command, not the file, says
 // how a file runs:
 //   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
 //   okayscript run <file.okay> [args...]        compile natively and run
@@ -87,7 +87,7 @@ int Usage(const std::string& why) {
     return 64;
 }
 
-// `okayscript`, `okayscript --help`: what each command does (design note 57).
+// `okayscript`, `okayscript --help`: what each command does (design note 65).
 int Help(bool asked) {
     std::ostream& o = asked ? std::cout : std::cerr;
     o << "usage: okayscript <command> <file.okay> ...\n"

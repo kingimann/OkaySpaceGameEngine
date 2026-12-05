@@ -1,7 +1,7 @@
 # Working Code Examples
 
 Fourteen complete OkayScript programs, from a few lines to about a hundred, after the two shortest ones. Each one is
-a program file (no `module` line and no `main`: its top-level statements run in order, design note 57) that the wiki
+a program file (no `module` line and no `main`: its top-level statements run in order, design note 65) that the wiki
 checker compiles with `okayscript build` and runs; the output shown under it is what it printed. Copy one into a file
 (for example `example.okay`) and run it with `okayscript run example.okay`, or build it with `okayscript build
 example.okay -o example` and run `./example`. Every program works on linux-x64, linux-arm64 and windows-x64 (build

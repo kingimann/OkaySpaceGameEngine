@@ -5053,10 +5053,10 @@ The owner's syntax points 1 and 2 ("function Name(...) -> type", "constructor an
   lexer, the wiki, the scenes and the VM test strings in C++ were rewritten with it, the tests of refused forms kept
   (`okayscript-migrate: keep`, and `error=OS2100`/`error=OS2101` wiki blocks).
 
-## 63. Expressiveness round E1: expressions (2026-12-05)
+## 64. Expressiveness round E1: expressions (2026-12-05)
 
 The first round of the expressiveness plan (the owner's request of 2026-12-05: about half the code of C++ for the same
-work, with static types, native speed and safety kept). Numbered 63 because `claude2/work` already uses 57 to 62. Native
+work, with static types, native speed and safety kept). Numbered 64: sections 56 to 62 came from `claude2/work` and 63 is the function and constructor syntax (wave 2). Native
 compiler only (`okayscript/native/src/`): the script VM has none of it (its parser is a separate one). Our own design,
 from the language's own rules (statements, `match`, `Optional`, typed errors) and general compiler ideas; the owner
 defaults of the plan were taken (questions 1, 5, 13, 14). Error codes OS2103 to OS2109.
@@ -5107,14 +5107,14 @@ defaults of the plan were taken (questions 1, 5, 13, 14). Error codes OS2103 to 
   `Ident`/`OrEq`/`Operator`, and 44 `if (c) { return a } return b` shapes in `okay/math.okay`, `okay/os/*.okay` and
   `okay/thread.okay`. The benchmark check: every count the same except scene_bench, 0.47% fewer instructions.
 
-## 57. Top-level statements: no mandatory `main` or `module`; the command picks native or VM (2026-12-05)
+## 65. Top-level statements: no mandatory `main` or `module`; the command picks native or VM (2026-12-05)
 
 Owner, 2026-12-05: a program needs no `main()` and no `module` line; top-level statements run in written order and the
 entry point is made for them; declarations and statements mix; an explicit `main` stays optional and never clashes
 with a made one; `module` stays for reusable code; native or VM is chosen by the command (`build`, `run`, `script`,
 `check`), not by `module`; engine scripting is unchanged; imported modules never run a program's statements.
 `print("Hello World")` alone is a whole native program. Plan: the inspection of 2026-12-05 (fifteen decisions, taken as
-the safe defaults); the error codes are OS2110 to OS2113 (not the plan's OS2103 to OS2106, kept free for another round).
+the safe defaults); the error codes are OS2110 to OS2113 (not the plan's OS2103 to OS2106, which round E1, section 64, uses).
 
 - **Program file and module file** (`ModuleParser.cpp`, `ParseModule(.., FileRole)`, `ModuleFile.isProgram`). The
   file given to build/run/check (`FileRole::Program`, `Frontend.cpp` files[0]) without a `module` line is a program
@@ -5167,7 +5167,7 @@ the safe defaults); the error codes are OS2110 to OS2113 (not the plan's OS2103 
   `project.okayproj` in its folder or one above makes it an engine script, or the client says `fileKind` `program` or
   `script` (`initializationOptions`; VS Code setting `okayscript.fileKind`). The made `main` is not in the outline;
   hover on a top-level variable says so. VS Code extension 0.2.0: **OkayScript: Run as Script (VM)**.
-- **Migration** (`scripts/okayscript_migrate_types.py --toplevel`, opt-in step 4; `--native` makes step 2 read files
+- **Migration** (`scripts/okayscript_migrate_types.py --toplevel`, opt-in step 5 (step 4 is the wrapping operators of section 64); `--native` makes step 2 read files
   without `module` as module grammar): a module file with `function main()` at the top level, no module variables
   (other than `const`, `threadlocal`, `extern "C"`), not imported by a file given, becomes a program file (the
   `module` line goes, `main` is replaced by its body one level less indented). The wiki's single-file run and panic

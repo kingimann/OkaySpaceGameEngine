@@ -1,4 +1,4 @@
-// A top-level `return <int>` ends the program with that exit code (design note 57); cleanup runs first.
+// A top-level `return <int>` ends the program with that exit code (design note 65); cleanup runs first.
 class Tracked {
     destructor() {
         print("cleaned up")

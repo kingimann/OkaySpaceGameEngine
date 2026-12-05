@@ -1,4 +1,4 @@
-// The top-level code takes the type of the first error that leaves it (design note 57); a second type is refused.
+// The top-level code takes the type of the first error that leaves it (design note 65); a second type is refused.
 enum ReadError {
     Missing,
 }

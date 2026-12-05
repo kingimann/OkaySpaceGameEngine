@@ -362,7 +362,7 @@ public:
 
     void Run() {
         // An object for a C or C++ program (`--emit obj`) has no `main` of its own (the host's runs), so a program file's
-        // top-level statements would never run (design note 57).
+        // top-level statements would never run (design note 65).
         if (P.objectMode && P.files[0]->generatedMain)
             for (const FuncDecl& f : P.files[0]->funcs)
                 if (f.generated)
@@ -1664,7 +1664,7 @@ private:
     };
     // The function whose body is being checked, outside any lambda in it.
     FuncInfo* Outermost() const { return frames.empty() ? fn : frames.front().outside.fn; }
-    // An unknown `name` in a function that is a variable of the program's top-level code (design note 57): those are
+    // An unknown `name` in a function that is a variable of the program's top-level code (design note 65): those are
     // locals of the generated `main`, so a function cannot see them (OS2112). In the top-level code itself (or a lambda
     // there) the name is simply not declared yet, which stays OS2001.
     void TopLevelVariable(const std::string& name, int line, int col) {
@@ -2797,7 +2797,7 @@ private:
             CheckOutside(*d, f.params[i + off], f.module, &f.tbind);
         }
         BlockStmts(*f.decl->body);
-        // the generated `main` of a program file (design note 57) may end without `return`: the exit code is then 0
+        // the generated `main` of a program file (design note 65) may end without `return`: the exit code is then 0
         if (!flow.dead && f.result != voidT && !f.decl->generated)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
         fn = nullptr;
@@ -4382,7 +4382,7 @@ private:
         Consume(d, true);
     }
     // An error of type `err` from `what` (at line:col) goes to the innermost `try` block, or up to the caller.
-    // The generated `main` of a program file (design note 57) has no `throws`: it takes the type of the first error that
+    // The generated `main` of a program file (design note 65) has no `throws`: it takes the type of the first error that
     // leaves the top-level code, and ends through MainError like a `main` that throws (design note 51).
     bool TakesTopLevelError() const { return fn && fn->decl && fn->decl->generated && tries.empty() && !fn->error; }
     void PassError(const Type* err, int line, int col, const std::string& what, Expr* call = nullptr) {

@@ -365,7 +365,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> argsIn(argv + 1, argv + argc);
     if (argsIn.empty()) { Usage(std::cerr); return kUsage; }
     std::size_t at = 0;
-    if (argsIn[0] == "script") {  // `okayscript script f.okay`: the same as `okayscript f.okay` (design note 57)
+    if (argsIn[0] == "script") {  // `okayscript script f.okay`: the same as `okayscript f.okay` (design note 65)
         argsIn.erase(argsIn.begin());
         if (argsIn.empty()) { Usage(std::cerr); return kUsage; }
     } else if (argsIn[0] == "build" || argsIn[0] == "run" || argsIn[0] == "check" || argsIn[0] == "lsp") {

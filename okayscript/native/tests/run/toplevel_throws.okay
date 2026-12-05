@@ -1,4 +1,4 @@
-// An error that leaves the top-level code ends the program as from a `main` that throws (design notes 51 and 57):
+// An error that leaves the top-level code ends the program as from a `main` that throws (design notes 51 and 65):
 // the generated `main` takes the type of the error, values are cleaned up first, the error is named on standard
 // error and the exit code is 1. A caught one goes on as usual.
 enum LoadError {

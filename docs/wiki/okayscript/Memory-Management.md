@@ -74,7 +74,7 @@ calling it by hand is refused (OS2045). A value is cleaned up:
 - on `return`, `break` and `continue`, for the variables they leave;
 - on the error path of a [typed error](Functions-and-Control-Flow), exactly as on `return`.
 
-The variables of a program file's top-level code (design note 57) are locals of the program's `main`: they end in
+The variables of a program file's top-level code (design note 65) are locals of the program's `main`: they end in
 the reverse order of their declarations after the last statement, at a top-level `return`, or when an error leaves the
 top-level code; then the module variables of the imported modules that hold a class reference, then (in a debug
 build) the leak report. A panic ends the program without cleanup, as anywhere.

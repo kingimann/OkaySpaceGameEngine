@@ -33,7 +33,7 @@ Contents
 
 Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
 
-A source file is UTF-8 text. There are two kinds (design note 57):
+A source file is UTF-8 text. There are two kinds (design note 65):
 
 - A **program file** has no `module` line. It is the file given to `okayscript build`, `run` or `check`, and its
   top-level statements are the program ([Program files](#program-files)).
@@ -57,7 +57,7 @@ OS1002).
 
 ## Program files
 
-Status: **Implemented** (linux-x64, linux-arm64, windows-x64; design note 57).
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64; design note 65).
 
 A program file needs no `main` and no `module`. The owner's two examples are whole programs:
 

@@ -29,11 +29,12 @@ bool IsFile(const std::filesystem::path& p) {
 /// While it lives, the variables that would hand the person's API key (or another account's token) to a child program
 /// are not set; they come back afterwards. The child is started inside it (Child::Start copies the environment then).
 struct NoKeyInEnvironment {
-    static constexpr const char* kNames[] = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"};
-    std::string saved[2];
-    bool had[2] = {false, false};
+    static constexpr int kCount = 3;
+    static constexpr const char* kNames[kCount] = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OKAY_AI_API_KEY"};
+    std::string saved[kCount];
+    bool had[kCount] = {false, false, false};
     NoKeyInEnvironment() {
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < kCount; ++i) {
             const char* v = std::getenv(kNames[i]);
             had[i] = v != nullptr;
             if (v) saved[i] = v;
@@ -45,7 +46,7 @@ struct NoKeyInEnvironment {
         }
     }
     ~NoKeyInEnvironment() {
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < kCount; ++i) {
             if (!had[i]) continue;
 #if defined(_WIN32)
             _putenv_s(kNames[i], saved[i].c_str());

@@ -148,9 +148,53 @@ struct EditorAgent {
     /// Look for Claude Code (once, or again with `force`); the first time, a signed-in Claude Code becomes the backend
     /// (the owner's choice: the person's Claude plan first, an API key the other way).
     void CheckBackends(bool force = false);
-    /// Begin a run of `task` on `ed`. False with `error` (no key or no signed-in Claude Code, a run going on, an empty task).
+    /// The same check on a worker (it starts a program, which takes a second or two): the window calls this, so a frame
+    /// never waits on `claude auth status`. PollBackends (once a frame) takes the answer; checkingBackends() while it runs.
+    void CheckBackendsAsync();
+    void PollBackends();
+    bool checkingBackends() const { return m_check != nullptr; }
+    /// Begin a run of `task` on `ed` in a new chat. False with `error` (no key or no signed-in Claude Code, a run going on,
+    /// an empty task).
     bool Start(okay::editor::EditorState& ed, const std::string& task, std::string& error);
     bool Running() const { return agent && agent->Running(); }
+
+    // ---- The chat (the Connect to Claude window's AI Agent tab) ----
+    /// The chats (saved one file each in the per-user folder's ai_chats, when "Save history" is on) and the current one.
+    okay::automation::chat::ChatStore chats;
+    std::string runningChat;   ///< the chat the running (or last) reply belongs to
+    std::string agentChat;     ///< the chat whose conversation `agent` holds (its next message continues it)
+    /// Read the settings and the saved chats (once; the window calls it). The settings file is ai_chat_settings.txt.
+    void LoadChats();
+    /// Save the settings (model, limits, ask first, and the chat options); call after a change.
+    void SaveSettings() const;
+    /// Send `text` in the current chat (a new chat when there is none): Claude answers with the conversation so far.
+    bool Send(okay::editor::EditorState& ed, const std::string& text, std::string& error);
+    /// Send the last question of the current chat again (its answer is dropped).
+    bool Retry(okay::editor::EditorState& ed, std::string& error);
+    /// Take back the question at `userIndex` of the current chat and everything after it; its text comes back for the
+    /// input box (Edit and resend). The next Send goes on from the point before it.
+    bool EditMessage(std::size_t userIndex, std::string& text);
+    /// Start an empty chat and make it current.
+    void NewChat();
+    /// Copy the running reply into its chat (text as it streams, steps, tokens); at the end, save the chat. AgentFrame
+    /// calls it once a frame; it does work only when the agent's revision or state changed.
+    void SyncReply();
+    std::uint64_t syncedRevision = 0;
+    int syncedState = -1;
+    /// Where the chats and the settings go ("" = nowhere: the tests, or no per-user folder).
+    std::string chatFolder() const;
+    std::string settingsFile() const;
+    bool chatsLoaded = false;
+    bool backendChosen = false;   ///< the settings file named a backend (then a signed-in Claude Code does not take over)
+
+private:
+    bool Launch(okay::editor::EditorState& ed, okay::automation::chat::Conversation& c, const std::string& text, bool rebuild,
+                std::size_t userIndex, std::string& error);
+    struct BackendCheck;
+    std::shared_ptr<BackendCheck> m_check;
+    std::string m_pendingResume;   ///< Edit / Retry on Claude Code: the session to fork from on the next Send
+    bool m_rebuild = false;        ///< the next Send starts from the chat's messages (after an Edit)
+    bool m_forkNext = false;       ///< Claude Code: the next Send forks m_pendingResume instead of resuming the chat's session
 };
 EditorAgent& TheEditorAgent();
 /// Advance the editor's agent (once a frame; LinkFrame calls it), so a run goes on while the window is closed. Never waits.

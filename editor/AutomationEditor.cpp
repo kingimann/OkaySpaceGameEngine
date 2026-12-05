@@ -18,6 +18,7 @@
 #include "ModelingEasyOps.hpp"
 #include "okay/Scene/SceneTemplates.hpp"   // okay::Templates::AddThirdPersonPlayer (object.create's player:controller)
 #include "okay/Automation/Link.hpp"
+#include "okay/Core/Jobs.hpp"            // EngineJobs: the Claude Code check runs on a worker
 #include "okay/Automation/Mcp.hpp"
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/MeshRenderer.hpp"
@@ -33,10 +34,13 @@
 #include "okay/Scene/EnsureCamera.hpp"   // SceneLooks2D: object.kinds offers sprites in a 2D scene
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <map>
 #include <memory>
 
@@ -842,6 +846,11 @@ std::string LinkProject() { return TheLink().server.Running() ? TheLink().projec
 void LinkFrame(EditorState& ed) {
     Link& l = TheLink();
     const bool want = LinkFlag();
+    static bool openAsked = [] {   // OKAY_AI_CHAT_OPEN=1: open the Connect to Claude window at start (docs/try_it, screenshots)
+        const char* v = std::getenv("OKAY_AI_CHAT_OPEN");
+        return v && *v && *v != '0';
+    }();
+    if (openAsked) { PanelFlag() = true; openAsked = false; }
     if (want && !l.savedFlag) PanelFlag() = true;   // turned on: show what it is for and how to connect
     if (want != l.savedFlag || l.scripts != l.savedScripts) {   // remember the choices for the next start
         if (!okay::edtabs::UserFilesDir().empty())
@@ -860,43 +869,309 @@ void EditorAgent::CheckBackends(bool force) {
     const bool first = !claudeChecked;
     claudeChecked = true;
     claude = checkClaudeCode ? checkClaudeCode() : ClaudeCodeStatus();
-    if (first && claude.found && claude.signedIn) settings.backend = okay::automation::AgentBackend::ClaudeCode;
+    if (first && !backendChosen && claude.found && claude.signedIn) settings.backend = okay::automation::AgentBackend::ClaudeCode;
+}
+
+namespace {
+std::int64_t NowSeconds() {
+    return (std::int64_t)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+std::string EditorAgent::chatFolder() const {
+    const std::string& dir = okay::edtabs::UserFilesDir();
+    if (dir.empty() || !settings.chat.saveHistory) return std::string();
+    return (std::filesystem::u8path(dir) / "ai_chats").u8string();
+}
+
+std::string EditorAgent::settingsFile() const {
+    const std::string& dir = okay::edtabs::UserFilesDir();
+    return dir.empty() ? std::string() : (std::filesystem::u8path(dir) / "ai_chat_settings.txt").u8string();
+}
+
+void EditorAgent::LoadChats() {
+    if (chatsLoaded) return;
+    chatsLoaded = true;
+    // The settings: the chat's own options, then the agent's (model, limits, ask first), in one "key=value" file. The
+    // API key is never in it (it lives in its own protected file, AgentKeyFile).
+    const std::string sf = settingsFile();
+    if (!sf.empty()) {
+        std::ifstream f(std::filesystem::u8path(sf), std::ios::binary);
+        if (f) {
+            std::stringstream ss;
+            ss << f.rdbuf();
+            const std::string text = ss.str();
+            okay::automation::chat::LoadSettingsText(text, settings.chat);
+            std::istringstream in(text);
+            std::string line;
+            while (std::getline(in, line)) {
+                const std::size_t eq = line.find('=');
+                if (eq == std::string::npos) continue;
+                const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+                if (k == "model" && !v.empty() && v.size() < 96) settings.model = v;
+                else if (k == "ask_first") settings.askFirst = v != "0";
+                else if (k == "allow_scripts") settings.allowScripts = v == "1";
+                else if (k == "max_steps") settings.maxSteps = std::max(1, std::atoi(v.c_str()));
+                else if (k == "max_cost") settings.maxCostUsd = std::max(0.05, std::atof(v.c_str()));
+                else if (k == "max_output") settings.maxOutputTokens = std::min(128000, std::max(256, std::atoi(v.c_str())));
+                else if (k == "backend" && (v == "api" || v == "claude_code")) {   // the person's own choice beats the first-found default
+                    settings.backend = v == "api" ? okay::automation::AgentBackend::Api : okay::automation::AgentBackend::ClaudeCode;
+                    backendChosen = true;
+                }
+            }
+        }
+    }
+    chats.SetFolder(chatFolder());
+    chats.Load();
+}
+
+void EditorAgent::SaveSettings() const {
+    const std::string sf = settingsFile();
+    if (sf.empty()) return;
+    char cost[32];
+    std::snprintf(cost, sizeof cost, "%.2f", settings.maxCostUsd);
+    std::string text = okay::automation::chat::SaveSettingsText(settings.chat);
+    text += "model=" + settings.model + "\n";
+    text += std::string("ask_first=") + (settings.askFirst ? "1" : "0") + "\n";
+    text += std::string("allow_scripts=") + (settings.allowScripts ? "1" : "0") + "\n";
+    text += "max_steps=" + std::to_string(settings.maxSteps) + "\n";
+    text += std::string("max_cost=") + cost + "\n";
+    text += "max_output=" + std::to_string(settings.maxOutputTokens) + "\n";
+    text += std::string("backend=") + (settings.backend == okay::automation::AgentBackend::Api ? "api" : "claude_code") + "\n";
+    std::ofstream(std::filesystem::u8path(sf), std::ios::binary | std::ios::trunc) << text;
+}
+
+void EditorAgent::NewChat() {
+    if (Running()) return;
+    // An empty chat is reused instead of piling up.
+    if (okay::automation::chat::Conversation* c = chats.Current()) if (c->messages.empty()) return;
+    chats.New(NowSeconds());
+}
+
+struct EditorAgent::BackendCheck {
+    std::atomic<bool> done{false};
+    ClaudeCodeStatus result;
+};
+
+void EditorAgent::CheckBackendsAsync() {
+    if (m_check || !checkClaudeCode) return;
+    auto job = std::make_shared<BackendCheck>();
+    m_check = job;
+    auto check = checkClaudeCode;
+    okay::EngineJobs().Submit([job, check] { job->result = check(); job->done.store(true); },
+                              okay::JobOptions{okay::JobPriority::Normal, "Find Claude Code"});
+}
+
+void EditorAgent::PollBackends() {
+    if (!m_check || !m_check->done.load()) return;
+    const bool first = !claudeChecked;
+    claude = m_check->result;
+    claudeChecked = true;
+    m_check.reset();
+    if (first && !backendChosen && claude.found && claude.signedIn) settings.backend = okay::automation::AgentBackend::ClaudeCode;
 }
 
 bool EditorAgent::Start(EditorState& e, const std::string& task, std::string& error) {
     if (Running()) { error = "A run is going on; stop it first."; return false; }
-    if (settings.backend == okay::automation::AgentBackend::ClaudeCode) {
-        CheckBackends(true);
+    chats.New(NowSeconds());
+    return Send(e, task, error);
+}
+
+bool EditorAgent::Send(EditorState& e, const std::string& text, std::string& error) {
+    if (Running()) { error = "Claude is still answering; stop it first."; return false; }
+    std::string t = text;
+    while (!t.empty() && (t.back() == ' ' || t.back() == '\n' || t.back() == '\r')) t.pop_back();
+    if (t.empty()) { error = "Type a message first."; return false; }
+    okay::automation::chat::Conversation* c = chats.Current();
+    if (!c) c = &chats.New(NowSeconds());
+    const bool rebuild = m_rebuild || agentChat != c->id;
+    m_rebuild = false;
+    return Launch(e, *c, t, rebuild, c->messages.size(), error);
+}
+
+bool EditorAgent::Retry(EditorState& e, std::string& error) {
+    if (Running()) { error = "Claude is still answering; stop it first."; return false; }
+    okay::automation::chat::Conversation* c = chats.Current();
+    if (!c) { error = "There is nothing to retry."; return false; }
+    const std::size_t u = c->LastUserIndex();
+    if (u == static_cast<std::size_t>(-1)) { error = "There is nothing to retry."; return false; }
+    const std::string before = c->SessionBefore(u);
+    std::string question;
+    okay::automation::chat::PrepareRetry(*c, question);
+    m_pendingResume = before;
+    m_forkNext = true;
+    return Launch(e, *c, question, true, u, error);
+}
+
+bool EditorAgent::EditMessage(std::size_t userIndex, std::string& text) {
+    if (Running()) return false;
+    okay::automation::chat::Conversation* c = chats.Current();
+    if (!c) return false;
+    const std::string before = c->SessionBefore(userIndex);
+    if (!okay::automation::chat::PrepareEdit(*c, userIndex, text)) return false;
+    m_pendingResume = before;
+    m_forkNext = true;
+    m_rebuild = true;
+    c->updated = NowSeconds();
+    chats.Save(*c);
+    return true;
+}
+
+bool EditorAgent::Launch(EditorState& e, okay::automation::chat::Conversation& c, const std::string& text, bool rebuild,
+                         std::size_t userIndex, std::string& error) {
+    using okay::automation::AgentBackend;
+    namespace ch = okay::automation::chat;
+    const bool plan = settings.backend == AgentBackend::ClaudeCode;
+    okay::automation::AgentSettings st = settings;
+    st.askFirst = settings.askFirst && !c.allowAll;
+    std::string key;
+    if (plan) {
+        // `claude auth status` starts a program (a second or two): it ran when the window opened; it runs again here only
+        // when that found no signed-in Claude Code (not on every message, which froze the window each time).
+        if (!claudeChecked || !claude.found || !claude.signedIn) CheckBackends(true);
         if (!claude.found || !claude.signedIn) { error = claude.message; return false; }
-        if (okayProgram.empty()) { error = "The okay program (okay.exe) was not found beside the editor or in its Tools folder; Claude Code needs it to reach this editor."; return false; }
+        if (okayProgram.empty() && st.chat.toolMode != ch::ToolMode::ChatOnly) {
+            error = "The okay program (okay.exe) was not found beside the editor or in its Tools folder; Claude Code needs it to reach this editor.";
+            return false;
+        }
         EnsureEditorCommands();
-        // Claude Code reaches this editor through okay mcp and the Automation Link: it is turned on for the run.
-        if (!LinkFlag()) { LinkFlag() = true; okay::Log::Info("Automation Link turned on for the AI agent's Claude Code run."); }
-        if (!LinkPoll(e, true)) { error = "The Automation Link could not start: " + LinkStatus(); return false; }
-        if (!host || ed != &e) { host = std::make_unique<EditorHost>(e, "editor"); ed = &e; }
-        okay::automation::AgentSettings st = settings;
+        if (st.chat.toolMode != ch::ToolMode::ChatOnly) {
+            // Claude Code reaches this editor through okay mcp and the Automation Link: it is turned on for the run.
+            if (!LinkFlag()) { LinkFlag() = true; okay::Log::Info("Automation Link turned on for the AI agent's Claude Code run."); }
+            if (!LinkPoll(e, true)) { error = "The Automation Link could not start: " + LinkStatus(); return false; }
+        }
         st.claudeProgram = claude.program;
         st.okayProgram = okayProgram;
-        agent = std::make_unique<okay::automation::Agent>(okay::automation::Commands(), *host, st, makeProcess ? makeProcess() : nullptr, &gate);
-        if (!agent->Start(task)) { error = agent->error(); return false; }
-        okay::Log::Info("AI agent started on Claude Code (your Claude plan, ", settings.askFirst ? "asks before each change" : "auto", ").");
-        return true;
+    } else {
+        std::string source;
+        key = findKey ? findKey(&source) : std::string();
+        if (key.empty()) { error = "No API key: set OKAY_AI_API_KEY (or ANTHROPIC_API_KEY), or save a key for this user in Settings."; return false; }
+        EnsureEditorCommands();
     }
-    std::string source;
-    const std::string key = findKey ? findKey(&source) : std::string();
-    if (key.empty()) { error = "No API key: set ANTHROPIC_API_KEY, or save a key for this user above."; return false; }
-    EnsureEditorCommands();
     if (!host || ed != &e) { host = std::make_unique<EditorHost>(e, "editor"); ed = &e; }
-    agent = std::make_unique<okay::automation::Agent>(okay::automation::Commands(), *host, settings, makeTransport ? makeTransport() : nullptr, key);
-    if (!agent->Start(task)) { error = agent->error(); return false; }
-    okay::Log::Info("AI agent started (", settings.model, ", ", settings.askFirst ? "asks before each change" : "auto", ").");
+    // One agent per chat: a follow-up in the chat the agent already holds continues it (its exact history, or its Claude
+    // Code session); any other chat gets a new agent that starts from the chat's saved messages.
+    const bool sameBackend = agent && agent->onPlan() == plan;
+    const bool reuse = sameBackend && !rebuild && agentChat == c.id;
+    if (!reuse) {
+        if (plan) agent = std::make_unique<okay::automation::Agent>(okay::automation::Commands(), *host, st, makeProcess ? makeProcess() : nullptr, &gate);
+        else agent = std::make_unique<okay::automation::Agent>(okay::automation::Commands(), *host, st, makeTransport ? makeTransport() : nullptr, key);
+    } else {
+        okay::automation::AgentSettings& as = agent->settings();
+        const auto backend = as.backend;
+        as = st;
+        as.backend = backend;
+    }
+    const bool hasEarlier = userIndex > 0;
+    if (!reuse && hasEarlier) {
+        if (plan) {
+            // Retry / Edit: fork the session as it was before that message; a reopened chat: resume its session.
+            if (m_forkNext) agent->SetResume(m_pendingResume, true);
+            else agent->SetResume(c.claudeSession, false);
+        } else {
+            agent->SetHistory(c.TextHistory(userIndex));   // the chat's text turns up to here
+        }
+    }
+    m_pendingResume.clear();
+    m_forkNext = false;
+    const bool ok = (!reuse && !hasEarlier) ? agent->Start(text) : agent->Continue(text);
+    if (!ok) { error = agent->error(); return false; }
+    agentChat = c.id;
+    runningChat = c.id;
+    // The question and an empty reply that fills in as Claude answers.
+    const std::int64_t now = NowSeconds();
+    ch::Message q;
+    q.role = ch::Message::Role::User;
+    q.text = text;
+    q.time = now;
+    q.revision = 1;
+    if (plan) {
+        c.sessionBefore.erase(std::remove_if(c.sessionBefore.begin(), c.sessionBefore.end(),
+                                             [&](const std::pair<std::size_t, std::string>& b) { return b.first >= c.messages.size(); }),
+                              c.sessionBefore.end());
+        c.sessionBefore.emplace_back(c.messages.size(), hasEarlier ? c.claudeSession : std::string());
+    }
+    c.messages.push_back(std::move(q));
+    ch::Message r;
+    r.role = ch::Message::Role::Assistant;
+    r.time = now;
+    r.streaming = true;
+    r.model = settings.model;
+    r.onPlan = plan;
+    r.revision = 1;
+    c.messages.push_back(std::move(r));
+    if (!c.titleSet && c.LastUserIndex() == 0) c.title = ch::TitleFrom(text);
+    c.updated = now;
+    syncedRevision = 0;
+    syncedState = -1;
+    okay::Log::Info("AI chat: message sent (", plan ? std::string("Claude Code, your Claude plan") : settings.model, ", ",
+                    st.askFirst ? "asks before each change" : "auto", ").");
     return true;
+}
+
+void EditorAgent::SyncReply() {
+    namespace ch = okay::automation::chat;
+    using okay::automation::Agent;
+    using okay::automation::AgentStep;
+    if (!agent || runningChat.empty()) return;
+    ch::Conversation* c = chats.Find(runningChat);
+    if (!c || c->messages.empty() || c->messages.back().role != ch::Message::Role::Assistant) return;
+    ch::Message& m = c->messages.back();
+    const int state = (int)agent->state();
+    if (agent->revision() == syncedRevision && state == syncedState) return;   // nothing new: no work this frame
+    syncedRevision = agent->revision();
+    syncedState = state;
+    m.text = agent->replyText();
+    m.steps.clear();
+    for (const AgentStep& s : agent->steps()) {
+        ch::StepView v;
+        v.plain = s.plain;
+        v.command = s.command;
+        v.state = (int)s.state;
+        if (s.state == AgentStep::State::Failed) v.detail = s.result.error.message;
+        m.steps.push_back(std::move(v));
+    }
+    m.usage = agent->usage();
+    if (m.usage.Total() == 0 && agent->tokensUsed() > 0) { m.usage.input = agent->inputTokens(); m.usage.output = agent->outputTokens(); }
+    m.costUsd = agent->costUsd();
+    m.undoSteps = agent->undoSteps();
+    ++m.revision;
+    if (agent->allowedAll()) c->allowAll = true;
+    if (agent->Running()) return;
+    // The reply ended: keep the session for the next message, note a failure or a stop, and save the chat.
+    m.streaming = false;
+    if (!agent->sessionId().empty()) c->claudeSession = agent->sessionId();
+    if (agent->state() == Agent::State::Failed) {
+        m.failed = true;
+        if (m.text.empty()) m.text = agent->error();
+        else {
+            ch::Message n;
+            n.role = ch::Message::Role::Notice;
+            n.text = agent->error();
+            n.time = NowSeconds();
+            n.revision = 1;
+            c->messages.push_back(std::move(n));
+        }
+    } else if (agent->state() == Agent::State::Stopped) {
+        ch::Message n;
+        n.role = ch::Message::Role::Notice;
+        n.text = agent->error().empty() ? std::string("Stopped.") : agent->error();
+        n.time = NowSeconds();
+        n.revision = 1;
+        c->messages.push_back(std::move(n));
+    }
+    c->updated = NowSeconds();
+    if (settings.chat.saveHistory) {
+        if (chats.folder() != chatFolder()) chats.SetFolder(chatFolder());
+        chats.Save(*c);
+    }
 }
 
 void AgentFrame(EditorState& ed) {
     EditorAgent& a = TheEditorAgent();
-    if (!a.agent || a.ed != &ed || !a.agent->Running()) return;
-    a.agent->Tick();
+    if (!a.agent || a.ed != &ed) return;
+    if (a.agent->Running()) a.agent->Tick();
+    a.SyncReply();
 }
 
 void EnsureEditorCommands() {

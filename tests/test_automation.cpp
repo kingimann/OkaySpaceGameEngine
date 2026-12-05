@@ -1356,6 +1356,137 @@ void TestAgent(Driver& d) {
 }
 
 
+// ---- The chat (Connect to Claude > AI Agent): follow-ups, streaming, tool filtering, request size, the editor's chats -
+
+/// One SSE event as the Messages API streams it.
+std::string Sse(const char* name, const std::string& data) { return std::string("event: ") + name + "\ndata: " + data + "\n\n"; }
+
+void TestChatAgent(Driver& d) {
+    RUN_SUITE("AI chat: follow-up keeps the history, a streamed answer, chat only / look only tool lists, request sizes, the editor's chats (fake API)");
+    using automation::Agent;
+    namespace ch = automation::chat;
+    const std::string key = "sk-test-SECRET-456";
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+
+    // The request size: every tool (the old way, every request), fewer groups, look only, chat only. Printed for the report.
+    {
+        automation::AgentSettings st;
+        std::size_t sizes[4] = {0, 0, 0, 0};
+        std::size_t tools[4] = {0, 0, 0, 0};
+        const char* names[4] = {"all tools", "scene group only", "look only", "chat only"};
+        for (int k = 0; k < 4; ++k) {
+            st.chat = ch::ChatSettings();
+            if (k == 1) st.chat.toolGroups = ch::kGroupScene;
+            if (k == 2) st.chat.toolMode = ch::ToolMode::LookOnly;
+            if (k == 3) st.chat.toolMode = ch::ToolMode::ChatOnly;
+            Agent a(automation::Commands(), d.host, st, std::make_unique<FakeApi>(), key);
+            CHECK(a.Start("hello"));
+            const Value body = a.RequestBody();
+            sizes[k] = okay::json::Write(body).size();
+            tools[k] = body.Get("tools") ? body.Get("tools")->array.size() : 0;
+            a.Stop();
+            std::cout << "  request size, " << names[k] << ": " << sizes[k] << " bytes (about " << sizes[k] / 4 << " tokens), " << tools[k] << " tools\n";
+        }
+        CHECK(tools[0] > 100 && tools[1] < tools[0] && tools[2] < tools[0] && tools[3] == 0);
+        CHECK(sizes[3] * 20 < sizes[0]);   // chat only is a small fraction of the full tool list
+        // Look only: nothing that changes the scene is offered.
+        st.chat = ch::ChatSettings();
+        st.chat.toolMode = ch::ToolMode::LookOnly;
+        Agent look(automation::Commands(), d.host, st, std::make_unique<FakeApi>(), key);
+        CHECK(look.Start("hello"));
+        bool mutating = false, create = false;
+        for (const Value& t : look.RequestBody().Get("tools")->array) {
+            create |= t.Get("name")->string == "object_create";
+            for (const automation::Command* c : automation::Commands().List())
+                if (automation::McpServer::ToolName(c->name) == t.Get("name")->string && (c->flags & automation::flag::Mutates) && c->name.rfind("automation.", 0) != 0) mutating = true;
+        }
+        CHECK(!create && !mutating);
+        look.Stop();
+    }
+    // A follow-up in the same chat sends the history; the answer streams in as server-sent events.
+    {
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Hi! What shall we build?\"}", "end_turn", 300, 20)});
+        const std::string stream =
+            Sse("message_start", R"({"type":"message_start","message":{"id":"m2","type":"message","role":"assistant","content":[],"usage":{"input_tokens":400,"output_tokens":1,"cache_read_input_tokens":1000}}})") +
+            Sse("ping", R"({"type":"ping"})") +
+            Sse("content_block_start", R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})") +
+            Sse("content_block_delta", R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A **tower**"}})") +
+            Sse("content_block_delta", R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" of cubes."}})") +
+            Sse("content_block_stop", R"({"type":"content_block_stop","index":0})") +
+            Sse("message_delta", R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}})") +
+            Sse("message_stop", R"({"type":"message_stop"})");
+        f->replies.push_back({200, stream});
+        automation::AgentSettings st;
+        st.chat.toolMode = ch::ToolMode::ChatOnly;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("hello"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Done && a.replyText() == "Hi! What shall we build?");
+        CHECK(a.Continue("make something tall"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Done && a.replyText() == "A **tower** of cubes.");
+        CHECK(f->sent.size() == 2 && f->sent[1].stream);
+        const Value second = J(f->sent[1].body);
+        const Value& msgs = *second.Get("messages");
+        CHECK(msgs.array.size() == 3 && msgs.array[0].Get("role")->string == "user" && msgs.array[1].Get("role")->string == "assistant" &&
+              msgs.array[2].Get("role")->string == "user");
+        CHECK(!second.Get("tools") && second.Get("stream") && second.Get("stream")->boolean);
+        const ch::Usage u = a.usage();
+        CHECK(u.input == 400 && u.cacheRead == 1000 && u.output == 9);
+        CHECK(a.history().array.size() == 4);   // the answer is kept for the next follow-up
+    }
+    // The editor's chats: Send, a follow-up, Retry, Edit; the chat holds the bubbles and the usage.
+    {
+        oked::automation::EditorAgent& ea = oked::automation::TheEditorAgent();
+        ea.settings = automation::AgentSettings();
+        ea.settings.backend = automation::AgentBackend::Api;
+        ea.settings.chat.toolMode = ch::ToolMode::ChatOnly;
+        ea.findKey = [](std::string* s) { if (s) *s = "test"; return std::string("k"); };
+        std::vector<FakeApi*> made;
+        int n = 0;
+        ea.makeTransport = [&made, &n] {
+            auto f = std::make_unique<FakeApi>();
+            for (int i = 0; i < 4; ++i) f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"answer " + std::to_string(++n) + "\"}", "end_turn", 100, 10)});
+            made.push_back(f.get());
+            return std::unique_ptr<automation::AgentTransport>(std::move(f));
+        };
+        ea.chats = ch::ChatStore();
+        ea.agentChat.clear();
+        ea.NewChat();
+        std::string err;
+        auto settle = [&] { for (int i = 0; i < 50 && ea.Running(); ++i) oked::automation::AgentFrame(d.ed); oked::automation::AgentFrame(d.ed); };
+        CHECK(ea.Send(d.ed, "first question", err));
+        settle();
+        CHECK(ea.Send(d.ed, "second question", err));
+        settle();
+        ch::Conversation* c = ea.chats.Current();
+        CHECK(c && c->messages.size() == 4 && c->messages[1].text == "answer 1" && c->messages[3].text == "answer 2");
+        CHECK(c && c->title == "first question" && !c->messages[3].streaming && c->messages[3].usage.Total() == 110);
+        CHECK(made.size() == 1);   // the same agent went on: one conversation, the history sent again
+        CHECK(!made.empty() && J(made[0]->sent.back().body).Get("messages")->array.size() == 3);
+        // Retry: the last answer is dropped and asked for again from the history before it.
+        CHECK(ea.Retry(d.ed, err));
+        settle();
+        CHECK(c->messages.size() == 4 && c->messages[3].text == "answer 3");
+        // Edit the first question: it and everything after it go; its text comes back for the input box.
+        std::string text;
+        CHECK(ea.EditMessage(0, text) && text == "first question" && c->messages.empty());
+        CHECK(ea.Send(d.ed, "first question, again", err));
+        settle();
+        CHECK(c->messages.size() == 2 && c->messages[1].text == "answer 4");
+        CHECK(J(made.back()->sent.back().body).Get("messages")->array.size() == 1);   // nothing of the old chat went with it
+        ea.agent.reset();
+        ea.host.reset();
+        ea.ed = nullptr;
+        ea.chats = ch::ChatStore();
+        ea.agentChat.clear();
+        ea.settings = automation::AgentSettings();
+    }
+}
+
+
 // ---- The AI agent on Claude Code (the person's Claude plan), against a fake claude program --------------------------
 
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
@@ -1431,7 +1562,50 @@ void TestClaudeCodeBackend(Driver& d, const TempDir& tmp) {
     CHECK(ea.agent && ea.agent->steps().size() == 2 && ea.agent->steps()[0].state == automation::AgentStep::State::Done &&
           ea.agent->steps()[0].command == "object.create" && ea.agent->plan().find("1. Make a box") == 0 &&
           ea.agent->finalText() == "Made PlanBox and lifted it." && ea.agent->costUsd() == 0.0 && ea.agent->undoSteps() == 2);
+    // Claude Code repeats a message's usage on each of its blocks; counted once per message (and the result's total wins),
+    // the run is 750 in + 90 out. (Adding every event, as before, made it 1,070 plus the result.)
+    CHECK(ea.agent && ea.agent->tokensUsed() == 840);
+    if (ea.agent && ea.agent->tokensUsed() != 840) std::cout << "  (tokens counted: " << ea.agent->tokensUsed() << ")\n";
+    // The chat got the reply: the plan and the summary as one bubble, the two steps under it.
+    if (const automation::chat::Conversation* cc = ea.chats.Current()) {
+        CHECK(cc->messages.size() == 2 && cc->messages[1].steps.size() == 2 && cc->messages[1].text.find("Made PlanBox") != std::string::npos &&
+              cc->messages[1].onPlan && !cc->claudeSession.empty());
+    } else CHECK(false);
     CHECK(ea.agent && ea.agent->UndoRun() && !d.ed.scene().Find("PlanBox"));
+
+    // 1b. Only chat: no MCP server is given (no tool list), the text streams; a follow-up resumes the same session and a
+    // Retry forks it from the point before the last question.
+    {
+        const std::string logFile = tmp.Sub("fake_claude_args.txt");
+        SetEnv("FAKE_CLAUDE_LOG", logFile);
+        ea.settings.chat.toolMode = automation::chat::ToolMode::ChatOnly;
+        ea.NewChat();
+        CHECK(ea.Send(d.ed, "hello there", err));
+        CHECK(Frames(d, [&] { return !ea.Running(); }));
+        automation::chat::Conversation* cc = ea.chats.Current();
+        CHECK(cc && cc->messages.size() == 2 && cc->messages[1].text == "You asked: hello there");
+        const std::string session = cc ? cc->claudeSession : std::string();
+        CHECK(!session.empty());
+        CHECK(ea.Send(d.ed, "and again", err));
+        CHECK(Frames(d, [&] { return !ea.Running(); }));
+        CHECK(cc && cc->messages.size() == 4 && cc->messages[3].text == "You asked: and again (resumed " + session + ")");
+        CHECK(ea.Retry(d.ed, err));
+        CHECK(Frames(d, [&] { return !ea.Running(); }));
+        CHECK(cc && cc->messages.size() == 4 && cc->messages[3].text.find("You asked: and again (resumed ") == 0);
+        std::ifstream lf(logFile);
+        std::vector<Value> lines;
+        for (std::string line; std::getline(lf, line);) if (!line.empty()) lines.push_back(J(line));
+        auto has = [](const Value& v, const std::string& w) { for (const Value& x : v.array) if (x.string == w) return true; return false; };
+        auto after = [](const Value& v, const std::string& k) { for (std::size_t i = 0; i + 1 < v.array.size(); ++i) if (v.array[i].string == k) return v.array[i + 1].string; return std::string(); };
+        CHECK(lines.size() == 3);
+        if (lines.size() == 3) {
+            CHECK(!has(lines[0], "--resume") && after(lines[0], "--mcp-config").find("okayspace") == std::string::npos);
+            CHECK(after(lines[1], "--resume") == session && !has(lines[1], "--fork-session"));
+            CHECK(after(lines[2], "--resume") == session && has(lines[2], "--fork-session"));
+        }
+        SetEnv("FAKE_CLAUDE_LOG", "");
+        ea.settings.chat.toolMode = automation::chat::ToolMode::LookAndChange;
+    }
 
     // 2. Ask first: the link holds the call; the panel's Skip answers "not allowed" and nothing is made.
     SetEnv("FAKE_CLAUDE_MODE", "one");
@@ -1570,6 +1744,7 @@ int main() {
         TestMcpResourcesPrompts(d);
         TestSystemCommands(d, tmp);
         TestAgent(d);
+        TestChatAgent(d);
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
         TestClaudeCodeBackend(d, tmp);
 #endif

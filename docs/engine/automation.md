@@ -144,6 +144,28 @@ Windows) on an `EngineJobs` worker, so nothing waits; tests use a fake one.
   (`--ask` for y/n on the terminal, `--save`, `--json`, `--endpoint` for a test server). With no key the panel explains
   how to connect, and points at Claude Desktop / Claude Code through `okay mcp` as the other way.
 
+## AI chat (round 4)
+
+The AI Agent tab became a chat (owner, 2026-12: "the chat like a real ai chat", "the chat lags"). Guide:
+`docs/editor/ai_assistant.md`. In short:
+- `okay/Automation/Chat.hpp` (new, no window code, tested by `test_ai_chat`): `SseParser` (the WHATWG server-sent events
+  rules: fields, CR / LF / CRLF, comments, chunks split anywhere), `StreamAssembler` (the Messages API's stream events
+  into one message: text, `input_json_delta` tool inputs, thinking with its signature, usage, error events),
+  `UsageTally` (usage once per message id; a total replaces the sum), `Conversation` / `ChatStore` (one JSON file per
+  chat in the per-user `ai_chats/`, written to a temp file and renamed; ids checked so a file name cannot escape the
+  folder), `PrepareRetry` / `PrepareEdit`, `ParseMarkdown` (the CommonMark subset the window draws), `ChatSettings`
+  (reply length, instructions, temperature, effort, streaming, text size, send key, history, tool mode and groups).
+- `Agent`: `Continue` (a follow-up in the same conversation; a dangling tool_use gets error results first), `SetHistory`,
+  `SetResume`, `replyText`, `usage`, `revision`. The API path streams (`AgentHttpRequest::stream`, `okay::http::SendStream`,
+  `RequestOptions::onBodyData`; the bytes go to the agent through a SpinLock-guarded buffer) and offers only the tools
+  `ChatSettings::ToolAllowed` lets through (none in "Only chat"), with `eager_input_streaming`; a tool input that is not
+  JSON gets an `INVALID_JSON` error result. The Claude Code path adds `--include-partial-messages`, `--resume`,
+  `--fork-session`, gives no MCP server in "Only chat", and the link's `tools/list` / `tools/call` follow
+  `ApprovalGate::offer` for the run's session tag.
+- A shorter system prompt; a plan only for multi-step tasks; replies in Markdown.
+- `OKAY_AI_API_KEY` is read before `ANTHROPIC_API_KEY` and is also kept out of Claude Code's environment.
+- `OKAY_AI_CHAT_OPEN=1` opens the window when the editor starts.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |

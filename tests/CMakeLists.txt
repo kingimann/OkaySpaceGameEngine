@@ -3774,6 +3774,14 @@ if(TARGET okay_cli_lib)
     add_test(NAME okay_cli_run COMMAND test_okay_cli_run)
     set_tests_properties(okay_cli_run PROPERTIES TIMEOUT 120)
 endif()
+# The AI chat's model (okay/Automation/Chat.hpp, the Connect to Claude window's chat): server-sent events, the Messages API stream
+# put back together, token counts, chats saved and loaded, Markdown, settings, and the API key never saved. Built from Chat.cpp
+# alone (header-only JSON), so it needs no engine library.
+add_executable(test_ai_chat test_ai_chat.cpp ${PROJECT_SOURCE_DIR}/engine/src/Automation/Chat.cpp)
+target_include_directories(test_ai_chat PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+add_test(NAME ai_chat COMMAND test_ai_chat)
+set_tests_properties(ai_chat PROPERTIES TIMEOUT 60)
+
 # Automation (okay/Automation, editor/AutomationEditor.hpp, docs/engine/automation.md): the command table, its checks and errors, MCP
 # in process, the editor link, and each command group against the real system (scene text, undo, properties, bindings, physics, Play,
 # animation, modeling, UI layout, visual script files, screenshots, the log). tests/scripts/test_automation_mcp.py runs a real okay mcp.

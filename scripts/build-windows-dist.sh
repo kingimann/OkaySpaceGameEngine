@@ -215,6 +215,7 @@ modeling_tools
 node_playground
 obj_texture_paths
 okayscript_bytecode
+okayscript_old_project
 old_project
 own_readers
 own_wav

@@ -11,11 +11,13 @@
 > renderers) are in. The Direct3D 11 backend is compile-checked with MinGW only: unverified until it runs on Windows.
 > Round 3 (2026-12-03) added the Direct3D 12 device (compile-checked with MinGW only, unverified). Round 4 (2026-12-04) moved
 > the scene post chain onto the RHI (`rhi::PostChain`, one OkayShader source per effect; see "Round 4"). Round 5 (2026-12-04) added the
-> Vulkan device and our own SPIR-V output (see "Vulkan"; compiled, never run: no Vulkan driver here). WebGPU is a later round. Code: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`.
-> Tests: `rhi` (Software, headless; the HLSL rules as text), `rhi_gl` (OpenGL against Software, Xvfb), `rhi_d3d11` /
-> `rhi_d3d12` (Windows, WARP), `okayshader_spirv` (SPIR-V, headless), `rhi_vulkan` (where a Vulkan driver is installed; skips without one).
+> Vulkan device and our own SPIR-V output (see "Vulkan"; compiled, never run: no Vulkan driver here). **On 2026-12-05 the Direct3D 12 and
+> Vulkan devices were deleted**: no renderer used them, and OkayRenderer (bgfx) is the Direct3D 12 and Vulkan path
+> ([duplicates_script_render.md](../status/duplicates_script_render.md)); their sections below are history. WebGPU is a later round. Code: `engine/include/okay/Render/RHI/`, `engine/src/Render/RHI/`.
+> Tests: `rhi` (Software, headless; the HLSL rules as text), `rhi_gl` (OpenGL against Software, Xvfb), `rhi_d3d11`
+> (Windows, WARP), `okayshader_spirv` (SPIR-V, headless).
 >
-> **Last checked:** 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
+> **Last checked:** 2026-12-05 (the Direct3D 12 and Vulkan device deletion); 2026-11-29 (repo paths, code names in backticks, `OKAY_*` variables and links checked against the tree; the text itself was not re-checked).
 
 ## Why
 
@@ -29,7 +31,7 @@ at a time, each proved with a picture test, and each backend's own copy of that 
 
 | Object | What it is |
 |---|---|
-| `Device` | Makes and destroys every resource, answers `GetCaps()`, runs command lists (`Submit`), reads textures back. `CreateSoftwareDevice()`, `CreateOpenGLDevice()`, `CreateD3D11Device(ID3D11Device*)`, `CreateD3D12Device(ID3D12Device*, queue)`. |
+| `Device` | Makes and destroys every resource, answers `GetCaps()`, runs command lists (`Submit`), reads textures back. `CreateSoftwareDevice()`, `CreateOpenGLDevice()`, `CreateD3D11Device(ID3D11Device*)`. |
 | `SwapChain` | The picture shown in a window: `BackBuffer()` is a texture a render pass can draw into, `Present()` shows it. OpenGL: framebuffer 0 and a swap callback. Software: a texture the host reads. |
 | `Buffer` | Vertex or index bytes (`BufferUsage`), optional initial data, `UpdateBuffer`. |
 | `Texture` | 2D, `RGBA8`, `RGBA16F`, `RGBA32F` or `Depth`; sampled and/or a render target. Upload and read-back take rows bottom first. |
@@ -85,9 +87,9 @@ the tests check it returns to 0. Destroying a swap chain's back buffer alone doe
 | Software | Round 1, done | Runs the lists on the CPU: homogeneous clipping on all six planes, 8 sub-pixel bits, edge functions with a top-left tie rule (two triangles sharing an edge never both draw a pixel: a blended full-screen quad must not add its diagonal twice), perspective-correct varyings, depth, GL-style bilinear sampling (texel centres at (i + 0.5) / size), blending in float with the destination read as 8-bit or rounded to half floats. It is the reference picture for the other backends. The software renderer's own rasterizer (`TriangleSpan.hpp`) was not reused: its float edge test draws shared edges twice, right for its opaque passes, wrong for blending. |
 | OpenGL | Round 1, done | Shares `GLRenderer::LoadGL`'s entry points (no second loader; six optional ones were added). Buffer objects, 2D textures (sampler state applied when bound: GL 2.1 has no sampler objects), one program per shader with attribute locations bound by name, a cached framebuffer object per (colour, depth) pair, back buffer = framebuffer 0. Its own vertex array object when the context has them. `Submit` leaves GL in the state `GLRenderer` expects (no program, framebuffer 0, blend/depth/cull off, masks on, unit 0, the old vertex array object). `WrapGLTexture` lets an RHI pass draw into a texture the renderer made. Not yet: `glDrawElementsBaseVertex`, read-back of depth. |
 | Direct3D 11 | Round 2, written; unverified | `RHI/D3D11Device.cpp`. Runs on the D3D11 renderer's own `ID3D11Device` and immediate context (it keeps a reference; no second device, no loader: `D3DCompile` from d3dcompiler, already linked). Buffers: default usage, `UpdateSubresource`. Textures: the views their use needs (SRV, RTV, DSV; a sampled depth texture is typeless R24G8); RGBA16F converted to and from halves (`tex::FloatToHalf`). Samplers: state objects. Shaders: VS + PS compiled at `CreateShader` (vs_4_0 / ps_4_0) and one dynamic constant buffer, written with `Map(WRITE_DISCARD)` before a draw when the uniforms changed. Pipeline: input layout + blend, depth-stencil and rasterizer state objects (Direct3D 11 returns the same object for an identical description, so there is no cache of our own). Render pass: `OMSetRenderTargets` + clears; shader inputs of the last pass unbound first. `Submit` saves the context state it touches (input assembler, shaders, b0, t0-t7, s0-s7, targets, blend, depth, rasterizer, viewport) and puts it back. `WrapD3D11Texture` uses a renderer texture. Swap chains are off-screen textures for now (as on Software). Xbox (UWP) has no run-time compiler: `CreateShader` fails there until RHI shaders go into the shader bundle. Compiles with MinGW win32 (rule 21a); not run on Windows yet: `rhi_d3d11` (Windows only, WARP) runs it in the windows-tests workflow. |
-| Direct3D 12 | Round 3, written; unverified | `RHI/D3D12Device.cpp`, see "Direct3D 12" below. Compiles with MinGW; not run on Windows yet: `rhi_d3d12` (Windows only, WARP) runs it in the windows-tests workflow. |
+| Direct3D 12 | Deleted 2026-12-05 | Was `RHI/D3D12Device.cpp` (round 3); no renderer used it. OkayRenderer draws Direct3D 12 through bgfx. |
 | Metal | Written 2026-11-30, not compiled (no Mac; owner: iOS is not compiled) | `RHI/MetalDevice.mm` for iOS (`docs/platform/ios.md`). MSL in every `ShaderDesc` (`mslVertex` / `mslFragment`, checked on every platform by `ValidateMslDesc`; OkayShader emits MSL), shared-storage buffers and colour textures, a 3-frame uniform ring (256-byte offsets), one pipeline state per (pipeline, colour format, depth), `rhiClip` flips y like Direct3D (front faces clockwise), the swap chain's back buffer is a texture drawn the right way up into the CAMetalLayer drawable at `Present`. The Apple-free tables (`RHI/MetalTables.hpp`) are tested on Linux (`rhi_metal_tables`). |
-| Vulkan | Round 5, written; unverified | `RHI/VulkanDevice.cpp`, see "Vulkan" below. SPIR-V from OkayShader and `rhi::SpirvStage` (ours, never glslang: rule 19a), our own declarations of the API, memory from our own sub-allocator. Compiled on Linux and with MinGW; never run (no driver here). |
+| Vulkan | Deleted 2026-12-05 | Was `RHI/VulkanDevice.cpp` (round 5, never run); no renderer used it. OkayRenderer draws Vulkan through bgfx with SPIR-V from our own writer (`Spirv.cpp`, kept). `rhi::SpirvStage` and the passes' SPIR-V have no reader now: next to delete. |
 | WebGPU | Later | Close to Vulkan in shape; WGSL from OkayShader. Only if the web player comes back. |
 
 ## Shaders and OkayShader
@@ -359,6 +361,8 @@ two full-frame copies through the CPU per frame.
 
 ## Direct3D 12 (round 3, 2026-12-03, branch `local/render-d3d12`)
 
+> History: the RHI device described here was deleted on 2026-12-05 (unused). The Direct3D 12 *renderer* parts stay.
+
 - The RHI device, `RHI/D3D12Device.cpp` (`CreateD3D12Device(ID3D12Device*, ID3D12CommandQueue* or null)`). Same HLSL and rules as
   Direct3D 11, compiled as shader model 5.0. The pieces the two Direct3D devices share (HLSL compile, DXGI formats, blend and
   compare mappings, pixel conversions) moved to `RHI/D3DShared.hpp`, and the per-draw stream and index checks to
@@ -518,6 +522,8 @@ film grain or lens effect anywhere.
   which are not in a .cpp literal any more (the WARP tests compile them instead).
 
 ## Vulkan (round 5, 2026-12-04, branch `local/render-vulkan`)
+
+> History: this device was deleted on 2026-12-05 (unused; OkayRenderer draws Vulkan through bgfx).
 
 A native Vulkan device for the RHI, our own code end to end: no Khronos header, no loader library linked, no glslang, shaderc
 or SPIRV-Tools (rule 19a). Off unless Vulkan is present, and no renderer picks it yet: the player and the editor keep their

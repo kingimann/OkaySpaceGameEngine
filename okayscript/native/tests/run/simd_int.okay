@@ -9,49 +9,49 @@ import okay.math
 
 function Mix_i8x16(i8x16 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 16; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 16; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix_u8x16(u8x16 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 16; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 16; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix_i16x8(i16x8 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 8; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 8; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix_u16x8(u16x8 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 8; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 8; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix_i32x4(i32x4 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 4; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix_u32x4(u32x4 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 4; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix_i64x2(i64x2 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 2; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix_u64x2(u64x2 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 2; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 

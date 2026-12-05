@@ -1,1 +1,1 @@
-bad/toplevel_two_errors.okay:17:13: error OS2092: `Parse` gives an error ParseError, but the top-level code throws ReadError: an error changes type only where the code says how (`try { .. } catch (ParseError e) { throw .. }`)
+bad/toplevel_two_errors.okay:17:13: error OS2092: `Parse` gives an error ParseError, but the top-level code throws ReadError: an error changes type only where the code says how (`try { .. } catch (ParseError e) { throw .. }`, or a case of ReadError written `Case(from ParseError e)`)

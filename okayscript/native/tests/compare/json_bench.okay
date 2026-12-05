@@ -11,7 +11,7 @@ import okay.math
 function Fnv(string_view s) -> unsigned long {
     unsigned long h = 14695981039346656037
     for (unsigned long i = 0; i < s.length; i++) {
-        h = math.WrappingMul(h ^ (s[i] as unsigned long), 1099511628211)
+        h = (h ^ (s[i] as unsigned long)) *% 1099511628211
     }
     return h
 }
@@ -52,7 +52,7 @@ function main() {
         }
         string back = doc.ToJson()
         bytes = bytes + back.Length()
-        mix = math.WrappingAdd(math.WrappingMul(mix, 31), Fnv(back.AsStr()) ^ round)
+        mix = (mix *% 31) +% (Fnv(back.AsStr()) ^ round)
     }
     print(text.Length())
     print(ids)

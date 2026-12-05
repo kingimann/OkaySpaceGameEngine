@@ -17,9 +17,9 @@ const unsigned long GOLDEN = 0x9E3779B97F4A7C15   // 2^64 divided by the golden 
 
 // The SplitMix64 finalizer: a bijection that spreads every input bit over the output.
 function Mix(unsigned long z0) -> unsigned long {
-    unsigned long z = math.WrappingAdd(z0, GOLDEN)
-    z = math.WrappingMul(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
-    z = math.WrappingMul(z ^ (z >> 27), 0x94D049BB133111EB)
+    unsigned long z = z0 +% GOLDEN
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
     return z ^ (z >> 31)
 }
 
@@ -32,7 +32,7 @@ public function Fnv1a(string_view name) -> unsigned long {
 unsafe function FnvBytes(ptr<unsigned char> p, unsigned long n) -> unsigned long {
     unsigned long h = 0xCBF29CE484222325
     for (unsigned long i = 0; i < n; i++) {
-        h = math.WrappingMul(h ^ (p[i] as unsigned long), 0x100000001B3)
+        h = (h ^ (p[i] as unsigned long)) *% 0x100000001B3
     }
     return h
 }
@@ -69,17 +69,17 @@ public struct Rng {
         state = 0
         inc = (streamValue << 1) | 1
         NextUInt32()
-        state = math.WrappingAdd(state, seedValue)
+        state +%= seedValue
         NextUInt32()
     }
 
     // ---- raw output
     public function NextUInt32(ref this) -> unsigned int {
         unsigned long old = state
-        state = math.WrappingAdd(math.WrappingMul(old, MULT), inc)
+        state = (old *% MULT) +% inc
         unsigned int xorshifted = (((old >> 18) ^ old) >> 27) as unsigned int
         unsigned int rot = (old >> 59) as unsigned int
-        return (xorshifted >> rot) | (xorshifted << (math.WrappingSub(0 as unsigned int, rot) & 31))
+        return (xorshifted >> rot) | (xorshifted << ((0 as unsigned int -% rot) & 31))
     }
     public function NextUInt64(ref this) -> unsigned long {
         unsigned long hi = NextUInt32() as unsigned long
@@ -103,7 +103,7 @@ public struct Rng {
     // likely as the others.
     public function Below(ref this, unsigned int n) -> unsigned int {
         if (n <= 1) { return 0 }
-        unsigned int threshold = math.WrappingSub(0 as unsigned int, n) % n
+        unsigned int threshold = (0 as unsigned int -% n) % n
         while (true) {
             unsigned int r = NextUInt32()
             if (r >= threshold) { return r % n }
@@ -158,8 +158,8 @@ public struct Rng {
     // A new generator on its own stream, made from this one's seed and stream (not its position), so forking does not
     // change this one and gives the same result in any order.
     public function Fork(this, unsigned long id) -> Rng {
-        Rng r = Rng(Mix(seed ^ Mix(math.WrappingAdd(id, GOLDEN))),
-                    Mix(math.WrappingAdd(math.WrappingAdd(math.WrappingMul(stream, 0xD1342543DE82EF95), id), 1)))
+        Rng r = Rng(Mix(seed ^ Mix(id +% GOLDEN)),
+                    Mix(((stream *% 0xD1342543DE82EF95) +% id) +% 1))
         return r
     }
     public function ForkNamed(this, string_view name) -> Rng { return Fork(Fnv1a(name)) }
@@ -281,7 +281,7 @@ export "C" function okay_rng_set_state(ptr<Rng> r, ptr<unsigned char> text, unsi
 export "C" function okay_rng_bench(ptr<Rng> r, int n) -> unsigned int {
     unsigned int sum = 0
     unsafe {
-        for (int i = 0; i < n; i++) { sum = math.WrappingAdd(sum, r[0].NextUInt32()) }
+        for (int i = 0; i < n; i++) { sum = sum +% r[0].NextUInt32() }
     }
     return sum
 }

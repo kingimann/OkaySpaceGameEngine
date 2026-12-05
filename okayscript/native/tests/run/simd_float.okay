@@ -9,13 +9,13 @@ import okay.math
 
 function Mix32(i32x4 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 4; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 4; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 
 function Mix64(i64x2 v) -> unsigned long {
     unsigned long h = 0
-    for (int i = 0; i < 2; i++) { h = math.WrappingAdd(math.WrappingMul(h, 1000003), v[i] as unsigned long) }
+    for (int i = 0; i < 2; i++) { h = (h *% 1000003) +% v[i] as unsigned long }
     return h
 }
 

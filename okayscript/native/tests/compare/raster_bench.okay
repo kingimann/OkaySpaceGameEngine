@@ -189,23 +189,23 @@ function main() {
         for (int t = 0; t < 20000; t++) {
             float size = 12.0
             if (t % 8 == 0) { size = 160.0 }
-            seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+            seed = (seed *% 1664525) +% 1013904223
             float cx = (seed >> 8) as float * 0.0000000596046448 * 256.0
-            seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+            seed = (seed *% 1664525) +% 1013904223
             float cy = (seed >> 8) as float * 0.0000000596046448 * 256.0
             for (int k = 0; k < 3; k++) {
-                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                seed = (seed *% 1664525) +% 1013904223
                 sx[k] = cx + ((seed >> 8) as float * 0.0000000596046448 - 0.5) * size
-                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                seed = (seed *% 1664525) +% 1013904223
                 sy[k] = cy + ((seed >> 8) as float * 0.0000000596046448 - 0.5) * size
-                seed = math.WrappingAdd(math.WrappingMul(seed, 1664525), 1013904223)
+                seed = (seed *% 1664525) +% 1013904223
                 sz[k] = (seed >> 8) as float * 0.0000000596046448
             }
             RasterDepthTriangle(depthBuf, S, sx, sy, sz)
         }
         covered = 0
         for (int i = 0; i < S * S; i++) {
-            sum = math.WrappingAdd(sum, math.BitsF32(depthBuf[i]) as unsigned long)
+            sum +%= math.BitsF32(depthBuf[i]) as unsigned long
             if (depthBuf[i] < 1.0) { covered++ }
         }
     }

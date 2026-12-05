@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 74 headers, 749 names.
+Back to the [code index](../code_index.md). 74 headers, 758 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -411,11 +411,13 @@ Back to the [code index](../code_index.md). 74 headers, 749 names.
 - `ProgramDesc` struct, line 138
 - `ViewDesc` struct, line 145: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
 - `RenderState` struct, line 161: Fixed-function state of one draw.
-- `FrameStats` struct, line 181: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
-- `Device` class, line 200: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
-- `BackendName` function, line 261
-- `ParseBackend` function, line 263: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
-- `ShaderLanguageName` function, line 264
+- `ViewTiming` struct, line 181: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
+- `FrameStats` struct, line 188: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+- `DeviceOptions` struct, line 211: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+- `Device` class, line 224: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 295
+- `ParseBackend` function, line 297: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 298
 
 ## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
 
@@ -439,13 +441,16 @@ Back to the [code index](../code_index.md). 74 headers, 749 names.
 - `BackendCompiled` function, line 47: True when this build has the backend (compiled in for this OS). Software is always there.
 - `CheckCaps` function, line 50: The minimum a device must offer for the scene path. Empty when 'caps' are enough, else the reason.
 - `Config` struct, line 52
-- `Choice` struct, line 59: What Create decided and why.
-- `CreateBgfxDevice` function, line 71: Makes the bgfx device for one backend (engine/src/Render/OkayRenderer/bgfx/). Null with 'why' when it cannot start.
-- `OkayRenderer` class, line 73
-- `OnByDefault` function, line 131: Whether OkayRenderer draws when nobody asked (OKAY_RENDERER not set). See RendererWanted.
-- `RendererWanted` function, line 135: Whether the editor and the player draw through OkayRenderer: OKAY_RENDERER=legacy (also "old", "off", "0") keeps the old
-- `FromEnvironment` function, line 138: The renderer the editor and player share when RendererWanted() (made on first use, on the calling thread, which must
-- `ShutdownShared` function, line 140: Drop the shared renderer (program exit; tests).
+- `PresentTarget` struct, line 62: Where PresentScene shows a frame without reading it back.
+- `Choice` struct, line 73: What Create decided and why.
+- `CreateBgfxDevice` function, line 85: Makes the bgfx device for one backend (engine/src/Render/OkayRenderer/bgfx/). Null with 'why' when it cannot start.
+- `OkayRenderer` class, line 87
+- `OnByDefault` function, line 154: Whether OkayRenderer draws when nobody asked (OKAY_RENDERER not set). See RendererWanted.
+- `LegacyRequested` function, line 158: OKAY_RENDERER=legacy (also "old", "off", "0"): the old renderers (GLRenderer, D3D11Renderer, D3D12Renderer) were asked
+- `RendererWanted` function, line 161: Whether the editor and the player draw through OkayRenderer: always, except OKAY_RENDERER=legacy (a warning is logged
+- `EnvironmentConfig` function, line 164: The settings FromEnvironment makes its renderer with: the software backend is always allowed, so a GPU backend that
+- `FromEnvironment` function, line 169: The renderer the editor and player share when RendererWanted() (made on first use, on the calling thread, which must
+- `ShutdownShared` function, line 171: Drop the shared renderer (program exit; tests).
 
 ## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
 
@@ -454,10 +459,11 @@ Back to the [code index](../code_index.md). 74 headers, 749 names.
 
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 
-- `BuildSceneProgram` function, line 49: One of the scene's programs ("lit", "shadow") built for 'target' from the engine programs (EngineShaders.hpp).
-- `SceneVertexLayout` function, line 51: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
-- `ExpandMesh` function, line 58: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
-- `SceneRenderer` class, line 60
+- `BuildSceneProgram` function, line 61: One of the scene's programs ("lit", "shadow") built for 'target' from the engine programs (EngineShaders.hpp).
+- `SceneVertexLayout` function, line 63: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+- `ExpandMesh` function, line 70: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+- `PassOfView` function, line 82: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
+- `SceneRenderer` class, line 84
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp`
 
@@ -477,7 +483,9 @@ Back to the [code index](../code_index.md). 74 headers, 749 names.
 - `ProgramRequest` struct, line 37: A program to load: its file, an optional surface file spliced into it, and its defines.
 - `ShaderCache` class, line 43
 - `ReadRequest` function, line 73: Read a request's files and fill 'options' (the surface text and the defines). False and 'error' set when a file
-- `ShaderLibrary` class, line 81
+- `SetRuntimeShaderCache` function, line 84: The cache every BuildProgram call reads first (ShaderCompile.hpp): the player sets the game's shipped
+- `RuntimeShaderCache` function, line 85
+- `ShaderLibrary` class, line 87
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp`
 
@@ -485,12 +493,12 @@ Back to the [code index](../code_index.md). 74 headers, 749 names.
 - `ProgramBinaries` struct, line 36
 - `CanCompileTarget` function, line 48: Whether this machine can compile shaders for 'target' now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
 - `CompileHlsl` function, line 52: One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
-- `BuildProgram` function, line 58: The same from an already compiled program (no second compile).
-- `ShaderTargetFor` function, line 69: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
-- `UniformsOf` function, line 72: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
-- `LanguageOf` function, line 75: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
-- `ToProgramDesc` function, line 78: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
-- `BackendShadersAvailable` function, line 81: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
+- `BuildProgram` function, line 63: The same from an already compiled program (no second compile).
+- `ShaderTargetFor` function, line 74: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
+- `UniformsOf` function, line 77: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
+- `LanguageOf` function, line 80: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
+- `ToProgramDesc` function, line 83: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
+- `BackendShadersAvailable` function, line 86: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
@@ -524,6 +532,7 @@ Back to the [code index](../code_index.md). 74 headers, 749 names.
 - `ShaderFile` struct, line 291: Compiled shader of a file, cached. The file is checked again for changes at
 - `LoadShaderFile` function, line 296
 - `ClearShaderFileCache` function, line 298: Forget every cached file (tests; the editor after a project switch).
+- `ShaderFileWatch` class, line 303: Watches a folder's .okayshader files (the editor's project Assets): a file saved on disk is compiled again at once
 
 ## `engine/include/okay/Render/PostQualityMath.hpp`
 

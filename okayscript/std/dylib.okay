@@ -106,7 +106,13 @@ public Library Open(string_view path) throws LibraryError {
             h = LoadLibraryW(layer.Units(ref w))
         }
         if (h == 0) {
-            throw WindowsError(layer.LastErrorCode())
+            unsigned int code = layer.LastErrorCode()  // read first: the folder check below makes system calls too
+            // LoadLibraryW says 126 (ERROR_MOD_NOT_FOUND) for a folder as well; Linux's dlopen fails on it with its own
+            // words. Both are Failed, so a folder means the same on every system (it is there, but not a library).
+            if (code == 126 && fs.IsDir(path)) {
+                throw LibraryError.Failed(string("a folder, not a library"))
+            }
+            throw WindowsError(code)
         }
         return Library { handle = h }
     } else {

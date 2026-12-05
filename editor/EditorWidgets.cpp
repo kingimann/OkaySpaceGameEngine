@@ -17,27 +17,9 @@ ImVec4 AccentCol(float alpha) {
     const OkayUI::design::Rgba a = OkayUI::design::CurrentTokens().c.accent;   // the design's (or the person's) accent
     return ImVec4(a.r / 255.0f, a.g / 255.0f, a.b / 255.0f, alpha);
 }
-// A tasteful category tint for a component header, derived from its label — so the
-// Inspector groups visually by system (physics/render/audio/UI/animation/script)
-// while staying cohesive. Falls back to the theme accent.
-ImVec4 CategoryColor(const char* label) {
-    auto has = [&](const char* k) { return std::strstr(label, k) != nullptr; };
-    if (has("Collider") || has("Rigidbody") || has("Joint"))          return ImVec4(0.42f, 0.80f, 0.50f, 1.0f); // physics — green
-    if (has("Audio"))                                                 return ImVec4(0.95f, 0.62f, 0.30f, 1.0f); // audio — orange
-    if (has("Animat") || has("Clip Player") || has("IK") || has("Root Motion"))            return ImVec4(0.30f, 0.78f, 0.80f, 1.0f); // animation — teal
-    if (has("Script") || has("Visual Script"))                       return ImVec4(0.90f, 0.80f, 0.35f, 1.0f); // scripting — yellow
-    if (has("UI ") || has("Canvas") || has("Button") || has("Panel") || has("Slider") ||
-        has("Toggle") || has("Tabs") || has("Dropdown") || has("Scroll") || has("Layout") ||
-        has("Progress") || has("Rating") || has("Stepper") || has("Input Field") || has("Tooltip"))
-                                                                       return ImVec4(0.66f, 0.52f, 0.96f, 1.0f); // UI — violet
-    if (has("Renderer") || has("Sprite") || has("Mesh") || has("Text") || has("Particle") ||
-        has("Light") || has("Camera") || has("Tilemap") || has("Terrain") || has("Water"))
-                                                                       return ImVec4(0.42f, 0.66f, 0.98f, 1.0f); // rendering — blue
-    return AccentCol(1.0f);
-}
-// Icon family for a component header, matching CategoryColor's keywords:
-// 0 dot (default), 1 square (rendering), 2 circle (physics), 3 triangle
-// (animation), 4 diamond (scripts), 5 speaker (audio), 6 ring (UI).
+// Icon family for a component header, from keywords in its label (so the Inspector groups visually by system):
+// 0 dot (default), 1 square (rendering), 2 circle (physics), 3 triangle (animation), 4 diamond (scripts),
+// 5 speaker (audio), 6 ring (UI).
 int CategoryGlyph(const char* label) {
     auto has = [&](const char* k) { return std::strstr(label, k) != nullptr; };
     if (has("Collider") || has("Rigidbody") || has("Joint"))          return 2;
@@ -52,6 +34,19 @@ int CategoryGlyph(const char* label) {
         has("Light") || has("Camera") || has("Tilemap") || has("Terrain") || has("Water"))
                                                                        return 1;
     return 0;
+}
+// A tasteful category tint for a component header, by its CategoryGlyph family, while staying cohesive.
+// Falls back to the theme accent.
+ImVec4 CategoryColor(const char* label) {
+    switch (CategoryGlyph(label)) {
+        case 2: return ImVec4(0.42f, 0.80f, 0.50f, 1.0f);   // physics: green
+        case 5: return ImVec4(0.95f, 0.62f, 0.30f, 1.0f);   // audio: orange
+        case 3: return ImVec4(0.30f, 0.78f, 0.80f, 1.0f);   // animation: teal
+        case 4: return ImVec4(0.90f, 0.80f, 0.35f, 1.0f);   // scripting: yellow
+        case 6: return ImVec4(0.66f, 0.52f, 0.96f, 1.0f);   // UI: violet
+        case 1: return ImVec4(0.42f, 0.66f, 0.98f, 1.0f);   // rendering: blue
+        default: return AccentCol(1.0f);
+    }
 }
 
 // A button that shows an accent "pressed" look while `active` — for toolbar

@@ -74,31 +74,30 @@ EditorState::EditorState() : m_scene("Untitled") {
     StartDocument();   // an empty scene is nothing to save
 }
 
-bool EditorState::StartHost(std::uint16_t port) {
-    StopNetwork();
-    GameObject* go = m_scene.CreateGameObject("__Network");
-    go->transient = true;   // a preview session's plumbing: never saved into the scene
-    m_net = go->AddComponent<NetworkManager>();
-    m_net->SetLocalAvatar(go->transform, '@');
-    m_net->SetRemoteFactory([this](std::uint32_t id, char) {
-        GameObject* peer = m_scene.CreateGameObject("Peer" + std::to_string(id));
+// A preview session's network object (never saved into the scene): this editor is the '@' avatar, and each peer that
+// joins gets its own unsaved "Peer<id>" object.
+static NetworkManager* NewPreviewNetwork(Scene& scene) {
+    GameObject* go = scene.CreateGameObject("__Network");
+    go->transient = true;
+    NetworkManager* net = go->AddComponent<NetworkManager>();
+    net->SetLocalAvatar(go->transform, '@');
+    net->SetRemoteFactory([&scene](std::uint32_t id, char) {
+        GameObject* peer = scene.CreateGameObject("Peer" + std::to_string(id));
         peer->transient = true;
         return peer;
     });
+    return net;
+}
+
+bool EditorState::StartHost(std::uint16_t port) {
+    StopNetwork();
+    m_net = NewPreviewNetwork(m_scene);
     return m_net->StartServer(port);
 }
 
 bool EditorState::StartJoin(const std::string& host, std::uint16_t port) {
     StopNetwork();
-    GameObject* go = m_scene.CreateGameObject("__Network");
-    go->transient = true;   // a preview session's plumbing: never saved into the scene
-    m_net = go->AddComponent<NetworkManager>();
-    m_net->SetLocalAvatar(go->transform, '@');
-    m_net->SetRemoteFactory([this](std::uint32_t id, char) {
-        GameObject* peer = m_scene.CreateGameObject("Peer" + std::to_string(id));
-        peer->transient = true;
-        return peer;
-    });
+    m_net = NewPreviewNetwork(m_scene);
     return m_net->StartClient(host, port);
 }
 

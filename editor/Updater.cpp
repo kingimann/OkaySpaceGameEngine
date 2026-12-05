@@ -68,16 +68,22 @@ std::string SupabaseReleasesBase() {
     return okayversions::ReleasesBucketBase(e ? e : "", builtIn);
 }
 
+// A small text file (VERSION.txt, the version list) downloaded through a temporary file named
+// okayspace_<tag>_<pid>_<n>.txt, which is removed again.
+bool FetchText(const char* tag, const std::string& url, std::string& out) {
+    static unsigned n = 0;
+    std::error_code ec;
+    const fs::path tmp = fs::temp_directory_path(ec) / ("okayspace_" + std::string(tag) + "_" + std::to_string(okay::restart::CurrentPid()) + "_" + std::to_string(n++) + ".txt");
+    const bool got = Download(url, tmp);
+    if (got) { std::ifstream f(tmp, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); out = ss.str(); }
+    fs::remove(tmp, ec);
+    return got;
+}
+
 // The newest release in the bucket (its VERSION.txt), with the folder its files are in.
 okayversions::LatestRelease LatestRelease() {
-    static unsigned n = 0;
     return okayversions::ResolveLatestRelease(SupabaseReleasesBase(), [](const std::string& url, std::string& out) {
-        std::error_code ec;
-        const fs::path tmp = fs::temp_directory_path(ec) / ("okayspace_ver_" + std::to_string(okay::restart::CurrentPid()) + "_" + std::to_string(n++) + ".txt");
-        const bool got = Download(url, tmp);
-        if (got) { std::ifstream f(tmp, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); out = ss.str(); }
-        fs::remove(tmp, ec);
-        return got;
+        return FetchText("ver", url, out);
     });
 }
 
@@ -140,14 +146,8 @@ bool FetchVerified(const std::string& version, const std::string& asset, const f
         const fs::path self = okay::restart::CurrentExecutable();
         if (!self.empty()) src.floorFile = self.parent_path() / okayupdate::kFloorName;
     }
-    std::error_code ec;
-    static unsigned n = 0;
     const okayversions::Index index = okayversions::LoadIndex(src, [&](const std::string& url, std::string& out) {
-        const fs::path tmp = fs::temp_directory_path(ec) / ("okayspace_idx_" + std::to_string(okay::restart::CurrentPid()) + "_" + std::to_string(n++) + ".txt");
-        const bool got = Download(url, tmp);
-        if (got) { std::ifstream f(tmp, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); out = ss.str(); }
-        fs::remove(tmp, ec);
-        return got;
+        return FetchText("idx", url, out);
     });
     std::string v = okayver::NormalizeVersion(version);
     if (v.empty() || !index.Find(v)) v = index.ok ? index.latest : std::string();

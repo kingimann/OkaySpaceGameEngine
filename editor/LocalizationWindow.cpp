@@ -288,21 +288,27 @@ std::vector<std::pair<std::string, std::string>> StoryStrings(const EditorState&
 }
 
 // ---- Window sections -----------------------------------------------------------------------
+// The preview language combos' items: every language as "Name (code)", then "Pseudo-localized" (which remembers the
+// language it replaced). `cur` is the language now.
+void LanguageComboItems(const std::string& cur) {
+    for (const std::string& code : Localization::Languages()) {
+        const std::string item = Localization::LanguageName(code) + " (" + code + ")";
+        if (ImGui::Selectable(item.c_str(), code == cur)) Localization::SetLanguage(code);
+    }
+    ImGui::Separator();
+    if (ImGui::Selectable("Pseudo-localized", cur == Localization::kPseudo)) {
+        if (cur != Localization::kPseudo) s_prevLanguage = cur;
+        Localization::SetLanguage(Localization::kPseudo);
+    }
+}
+
 void PreviewCombo(const char* id, float width) {
     const std::string cur = Localization::Language();
     const std::string label = cur == Localization::kPseudo ? std::string("Pseudo-localized")
                             : Localization::LanguageName(cur) + " (" + cur + ")";
     ImGui::SetNextItemWidth(width);
     if (ImGui::BeginCombo(id, label.c_str())) {
-        for (const std::string& code : Localization::Languages()) {
-            const std::string item = Localization::LanguageName(code) + " (" + code + ")";
-            if (ImGui::Selectable(item.c_str(), code == cur)) Localization::SetLanguage(code);
-        }
-        ImGui::Separator();
-        if (ImGui::Selectable("Pseudo-localized", cur == Localization::kPseudo)) {
-            if (cur != Localization::kPseudo) s_prevLanguage = cur;
-            Localization::SetLanguage(Localization::kPseudo);
-        }
+        LanguageComboItems(cur);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("The default language with accented letters and about a third more length,\n"
                               "in [brackets]: text that is cut off, or that never went through the table, shows up.");
@@ -952,15 +958,7 @@ void DrawLanguageToolbar(EditorState& ed) {
     const float w = ImGui::CalcTextSize(label.c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
     ImGui::SetNextItemWidth(w);
     if (ImGui::BeginCombo("##toollang", label.c_str())) {
-        for (const std::string& code : Localization::Languages()) {
-            const std::string item = Localization::LanguageName(code) + " (" + code + ")";
-            if (ImGui::Selectable(item.c_str(), code == cur)) Localization::SetLanguage(code);
-        }
-        ImGui::Separator();
-        if (ImGui::Selectable("Pseudo-localized", cur == Localization::kPseudo)) {
-            if (cur != Localization::kPseudo) s_prevLanguage = cur;
-            Localization::SetLanguage(Localization::kPseudo);
-        }
+        LanguageComboItems(cur);
         if (ImGui::Selectable("Edit strings...")) g_showLocalization = true;
         ImGui::EndCombo();
     }

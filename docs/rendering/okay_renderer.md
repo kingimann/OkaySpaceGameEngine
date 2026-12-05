@@ -10,7 +10,7 @@
 > to the old OpenGL renderer's pictures (table below). **On by default** in the editor and the player, but only while its
 > GPU device works: when no device starts (or it fails), the old renderers draw as before. `OKAY_RENDERER=legacy` turns it
 > off; `OKAY_RENDERER=gl|d3d11|...|software` forces a backend (then the CPU renderer is the fallback). Tested here on
-> OpenGL only (Mesa llvmpipe under Xvfb). **Direct3D 11 / 12 have never run** (no Windows here): the owner's first Windows
+> OpenGL only (Mesa llvmpipe under Xvfb); the editor's Scene view and the player's frame there are the same as the old renderers'. **Direct3D 11 / 12 have never run** (no Windows here): the owner's first Windows
 > run is the real test. Nothing old was deleted (what deleting needs: the last section).
 >
 > **Last checked:** 2026-12-05.
@@ -219,7 +219,7 @@ programs; both a present path instead of read-back.
 | Test | What | Where it runs |
 |---|---|---|
 | `okay_renderer` | names and the request, the order per OS, `CheckCaps`, the shader container (written and read back), the scene programs built for GLSL, SPIR-V and MSL and the vertex layout, the software renderer requested (same picture as `RenderMeshesSS`), a backend the build lacks (refused with the reason, then software), the `OKAY_RENDERER` override and a bad value, the scene path end to end on Noop (items, cascades, casters, draws, no second upload), one device per process, a program without a build for the device's language refused, the C interface on Noop and on software | headless, every platform |
-| `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer and against the old OpenGL renderer's frame, the unlit colour exact, a red point light, the sun's shadow (on vs off), a picture, a transparent object; stage 2, each against the old OpenGL renderer's frame of the same scene: the procedural sky (mean difference 0.21), the whole post chain in HDR with bloom, grading, vignette, AO, depth of field and edge smoothing (0.11, 22 passes), MSAA x4 (0.00; partly covered edge pixels appear only with samples), particles inside the frame (0.14; the hidden puff stays hidden), spot and point light shadow tiles (0.99; 7 tiles; the floor behind the pillar darker), toon and gradient (1.41), a custom `.okayshader` surface (its property's colour exact), the frame statistics and the GPU frame timer | Linux with Xvfb (skips otherwise) |
+| `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer and against the old OpenGL renderer's frame, the unlit colour exact, a red point light, the sun's shadow (on vs off), a picture, a transparent object; stage 2, each against the old OpenGL renderer's frame of the same scene: the procedural sky (mean difference 0.21), the whole post chain in HDR with bloom, grading, vignette, AO, depth of field and edge smoothing (0.11, 22 passes), MSAA x4 (0.00; partly covered edge pixels appear only with samples), particles inside the frame (0.14; the hidden puff stays hidden), spot and point light shadow tiles (0.99; 7 tiles; the floor behind the pillar darker), a rectangle area panel with a light mask on a spot (0.83), toon and gradient (1.41), a custom `.okayshader` surface (its property's colour exact), the frame statistics and the GPU frame timer | Linux with Xvfb (skips otherwise) |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 2, this machine)

@@ -299,7 +299,7 @@ std::unique_ptr<OkayRenderer>& Shared() { static std::unique_ptr<OkayRenderer> r
 
 // Stage 2 (docs/rendering/okay_renderer.md, "On by default"): whether the editor and the player draw through OkayRenderer
 // when OKAY_RENDERER is not set. OKAY_RENDERER=legacy brings the old renderers back either way.
-constexpr bool kOnByDefault = false;
+constexpr bool kOnByDefault = true;
 
 bool OnByDefault() { return kOnByDefault; }
 

@@ -15,6 +15,7 @@
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -381,6 +382,44 @@ int main() {
         CHECK(Luma(on, pix(behind)) < Luma(off, pix(behind)) - 15.0f);
         compare("local shadows", on, ref, 4.0, 30);
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_local.png", rhitest::FlipRows(on.data(), SW, SH), SW, SH);
+    }
+
+    TEST_STEP("a rectangle area light and a light mask (cookie) on a spot light");
+    {
+        Scene s{"panels and masks"};
+        GameObject* floor = s.CreateGameObject("Floor");
+        auto* fr = floor->AddComponent<MeshRenderer>();
+        fr->mesh = Mesh::Cube(1.0f);
+        fr->color = Color::FromBytes(210, 210, 210);
+        floor->transform->localPosition = Vec3{0, -0.1f, 0};
+        floor->transform->localScale = Vec3{14, 0.2f, 14};
+        GameObject* spot = s.CreateGameObject("Masked spot");
+        auto* sl = spot->AddComponent<Light>();
+        sl->type = Light::Type::Spot; sl->spotAngle = 70.0f; sl->range = 12.0f; sl->intensity = 3.0f;
+        sl->cookie = "builtin:blinds"; sl->castShadows = false;
+        spot->transform->localPosition = Vec3{-2.0f, 4.0f, 0};
+        spot->transform->LookAt(Vec3{-2.0f, 0, 0}, Vec3{0, 0, 1});
+        GameObject* panel = s.CreateGameObject("Panel");
+        auto* al = panel->AddComponent<Light>();
+        al->type = Light::Type::Area; al->areaWidth = 2.0f; al->areaHeight = 1.0f; al->range = 8.0f; al->intensity = 2.0f;
+        al->color = Color::FromBytes(120, 160, 255); al->castShadows = false;
+        panel->transform->localPosition = Vec3{2.5f, 2.0f, 0};
+        panel->transform->LookAt(Vec3{2.5f, 0, 0}, Vec3{0, 0, 1});
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Vec3 eye{0, 8, 6};
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, clear), SW, SH);
+        // The blinds: stripes under the spot, so the floor there is not one brightness.
+        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
+            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * SW), y = (int)((0.5f - c.y / c.w * 0.5f) * SH);
+            return ((std::size_t)y * SW + (std::size_t)x) * 4; };
+        float lo = 1e9f, hi = -1e9f;
+        for (int k = 0; k < 24; ++k) { const float l = Luma(px, pix(Vec3{-2.0f, 0.0f, -1.2f + 0.1f * (float)k})); lo = std::min(lo, l); hi = std::max(hi, l); }
+        std::printf("  under the masked spot: luma %.1f .. %.1f\n", lo, hi);
+        CHECK(hi - lo > 20.0f);
+        compare("area panel and light mask", px, oldFrame(s, vp, eye, SW, SH, 1, false), 4.0, 30);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_masks.png", rhitest::FlipRows(px.data(), SW, SH), SW, SH);
     }
 
     TEST_STEP("shading modes and a custom .okayshader surface");

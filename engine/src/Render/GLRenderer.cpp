@@ -564,7 +564,7 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
                 g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                 g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                 g.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64 * 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-                m_cookieCount = st.size();
+                m_cookieCount = LightCookies::Store().size();
             }
             g.ActiveTexture(GL_TEXTURE0 + 8);
             g.BindTexture(GL_TEXTURE_2D, m_cookieTex);

@@ -844,6 +844,21 @@ add_executable(test_okayshader_render test_okayshader_render.cpp)
 target_link_libraries(test_okayshader_render PRIVATE okay::engine)
 target_compile_definitions(test_okayshader_render PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME okayshader_render COMMAND test_okayshader_render)
+# OkayRenderer's shader pipeline: .okayshader programs to bgfx shader binaries, SPIR-V checks, cache, hot reload
+# (docs/rendering/okay_renderer_shaders.md).
+add_executable(test_okr_shaders test_okr_shaders.cpp)
+target_link_libraries(test_okr_shaders PRIVATE okay::engine)
+target_compile_definitions(test_okr_shaders PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME okr_shaders COMMAND test_okr_shaders)
+# The same programs' GLSL on Mesa llvmpipe under Xvfb: compiled and linked as GLSL 4.30 and ESSL 3.00, three drawn and read
+# back; skips (77) without Xvfb or a GL 4.3 core context.
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    add_executable(test_okr_shaders_gl test_okr_shaders_gl.cpp)
+    target_link_libraries(test_okr_shaders_gl PRIVATE okay::engine okay::platform)
+    target_compile_definitions(test_okr_shaders_gl PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    add_test(NAME okr_shaders_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okr_shaders_gl>)
+    set_tests_properties(okr_shaders_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
 # Software vs OpenGL (Mesa llvmpipe on a private Xvfb display) on the same .okayshader surfaces; skips (77) without Xvfb.
 if(NOT WIN32 AND NOT EMSCRIPTEN)
     add_executable(test_okayshader_gl test_okayshader_gl.cpp)
@@ -863,6 +878,24 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     target_link_libraries(test_rhi_gl PRIVATE okay::engine okay::platform)
     add_test(NAME rhi_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_rhi_gl>)
     set_tests_properties(rhi_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
+# OkayRenderer (docs/rendering/okay_renderer.md): headless (backend choice, fallback, the override, the shader container, the
+# scene path on bgfx's Noop renderer, the software fallback, the C interface), then real pixels on bgfx's OpenGL under Xvfb.
+add_executable(test_okay_renderer test_okay_renderer.cpp)
+target_link_libraries(test_okay_renderer PRIVATE okay::engine)
+add_test(NAME okay_renderer COMMAND test_okay_renderer)
+set_tests_properties(okay_renderer PROPERTIES TIMEOUT 300)
+# Isolation: bgfx / bx / bimg headers only in OkayRenderer's backend folder (scripts/branch_lint.py bgfx, the whole tree).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME okay_renderer_isolation
+             COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/branch_lint.py bgfx --root ${PROJECT_SOURCE_DIR})
+endif()
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    add_executable(test_okay_renderer_gl test_okay_renderer_gl.cpp)
+    target_link_libraries(test_okay_renderer_gl PRIVATE okay::engine okay::platform)
+    add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
+    set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
 # Vulkan (docs/rendering/rhi.md "Vulkan"): the memory sub-allocator's bookkeeping everywhere, then the shared device checks where a
 # Vulkan driver is installed (Linux and Windows); without one it skips (77, "SKIP: no Vulkan ...").
@@ -1264,6 +1297,20 @@ if(NOT MSVC)
     target_compile_options(bench_frame PRIVATE -g)   # line numbers for callgrind / perf; no effect on speed
 endif()
 add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --warmup 1)
+# okay-render-bench (tools/render_bench, docs/rendering/benchmarks.md): the same fixed scenes, frames, camera path and size on
+# any renderer (--renderer software | gl | d3d11 | d3d12, and OkayRenderer once its adapter is added); writes results.json
+# (FPS, CPU / GPU frame ms, first frame, shader builds, memory, draw calls, state changes) and a picture per scene.
+# render_bench_smoke runs it briefly on the software renderer, checks the output is sane and compares the pictures with
+# the stored baseline (tests/render_bench/baseline/software).
+if(TARGET okay_render_bench)   # tools/render_bench/CMakeLists.txt
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME render_bench_smoke COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_render_bench.py
+                 $<TARGET_FILE:okay_render_bench> ${PROJECT_SOURCE_DIR}/tools/render_bench/compare_runs.py
+                 ${PROJECT_SOURCE_DIR}/tests/render_bench/baseline/software ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(render_bench_smoke PROPERTIES TIMEOUT 300)
+    endif()
+endif()
 # GPU frame benchmark (OpenGL on a hidden window; Mesa llvmpipe under Xvfb here): per scene draws, uploads, constants
 # set, program / material / texture switches, CPU ms and GPU ms (GL timestamp queries). The ctest below is the check:
 # a count above its line in tests/gpu_frame_bench_baseline.txt fails it (times are only reported). Skips (77) without

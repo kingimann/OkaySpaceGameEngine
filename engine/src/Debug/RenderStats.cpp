@@ -1,6 +1,7 @@
 #include "okay/Debug/RenderStats.hpp"
 #include "okay/Core/Profiler.hpp"
 
+#include <chrono>
 #include <cstdio>
 
 namespace okay {
@@ -148,6 +149,28 @@ void RenderStatsCollector::Reset() {
 void RenderStatsCollector::ApplyToProfiler(Profiler& p, int particles) const {
     GpuFrameStats s = Last();
     p.Stat3((int)s.instances, (int)s.triangles, particles);
+}
+
+namespace {
+std::atomic<std::uint64_t> g_shaderBuilds{0};
+std::atomic<std::int64_t> g_shaderBuildNs{0};
+std::int64_t NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+ShaderBuildTotals ShaderBuildsSoFar() {
+    ShaderBuildTotals t;
+    t.builds = g_shaderBuilds.load(std::memory_order_relaxed);
+    t.ms = (double)g_shaderBuildNs.load(std::memory_order_relaxed) / 1.0e6;
+    return t;
+}
+
+ShaderBuildScope::ShaderBuildScope() : m_startNs(NowNs()) {}
+
+ShaderBuildScope::~ShaderBuildScope() {
+    g_shaderBuildNs.fetch_add(NowNs() - m_startNs, std::memory_order_relaxed);
+    g_shaderBuilds.fetch_add(1, std::memory_order_relaxed);
 }
 
 } // namespace okay

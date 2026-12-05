@@ -1,0 +1,14 @@
+// OkayRenderer: fill the target with one colour at the far plane (a draw, for clearing part of a target or a
+// target bgfx's own view clear cannot reach). The vertex buffer holds clip-space corners (x, y in -1..1).
+shader "Okay/Clear";
+program;
+
+attribute vec2 a_position;
+uniform vec4 u_clearColor;
+
+vertex {
+    clip = vec4(a_position, 1.0, 1.0);   // z = w: the far plane in every backend's depth range
+}
+fragment {
+    color = u_clearColor;
+}

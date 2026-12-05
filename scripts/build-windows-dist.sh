@@ -140,6 +140,8 @@ done
 [ -f "$BUILD_DIR/okayscript/okayscript.exe" ] && cp "$BUILD_DIR/okayscript/okayscript.exe" "$OUT_DIR/Tools/"
 # okay-texture.exe: our texture tool (mips, atlas, compress to DDS); examples\texture shows how to use it.
 [ -f "$BUILD_DIR/bin/okay-texture.exe" ] && cp "$BUILD_DIR/bin/okay-texture.exe" "$OUT_DIR/Tools/"
+# okay-render-bench.exe: the renderer benchmark (docs/rendering/benchmarks.md): Tools\okay-render-bench.exe --renderer d3d11 --out bench-d3d11
+[ -f "$BUILD_DIR/bin/okay-render-bench.exe" ] && cp "$BUILD_DIR/bin/okay-render-bench.exe" "$OUT_DIR/Tools/"
 # OkayUI's standalone Direct3D 11 demo: a raw DX11 app rendering OkayUI.
 [ -f "$BUILD_DIR/bin/okayui_d3d11_demo.exe" ] && cp "$BUILD_DIR/bin/okayui_d3d11_demo.exe" "$OUT_DIR/Tools/"
 # OkayInstaller.exe beside the editor: the editor's File > Game Installer... builds a game's <Game>-Setup.exe on it (installer
@@ -164,6 +166,14 @@ printf '%s\n' "$OKAY_VER" > "$OUT_DIR/Tools/VERSION.txt"
 # beside the launcher and beside the editor, whose Build exports copy it into every game (editor/BuildGame.cpp).
 cp dist/THIRD_PARTY_NOTICES.txt "$OUT_DIR/"
 cp dist/THIRD_PARTY_NOTICES.txt "$OUT_DIR/Tools/"
+# OkayRenderer's foundation (bgfx, bx, bimg and the parts they carry; third_party/bgfx/README.okay.md): their own licence
+# files too, beside the notices (the notices quote them as items 11 and 12).
+mkdir -p "$OUT_DIR/Licenses"
+cp third_party/bgfx/bgfx/LICENSE "$OUT_DIR/Licenses/bgfx-LICENSE.txt"
+cp third_party/bgfx/bx/LICENSE "$OUT_DIR/Licenses/bx-LICENSE.txt"
+cp third_party/bgfx/bimg/LICENSE "$OUT_DIR/Licenses/bimg-LICENSE.txt"
+cp third_party/bgfx/bimg/3rdparty/astc-encoder/LICENSE.txt "$OUT_DIR/Licenses/astc-encoder-LICENSE.txt"
+cp third_party/bgfx/bgfx/3rdparty/directx-headers/LICENSE "$OUT_DIR/Licenses/DirectX-Headers-LICENSE.txt"
 # (docs/online/accounts.md is no longer copied in: docs are internal, and it names the GitHub repository settings.)
 
 # Starter texture pack (grass/dirt/stone/grid). Drop these into a project's Assets/

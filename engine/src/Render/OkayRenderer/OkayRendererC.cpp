@@ -1,0 +1,168 @@
+// OkayRenderer's C interface (okay/Render/OkayRenderer/OkayRendererC.h): a thin wrapper over okr::OkayRenderer and
+// okr::Device. On the software renderer (no device) every device call does nothing and returns none.
+#include "okay/Render/OkayRenderer/OkayRendererC.h"
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"
+
+#include <cstring>
+#include <string>
+
+using namespace okay::okr;
+
+struct okr_renderer {
+    std::unique_ptr<OkayRenderer> r;
+    std::string error;
+};
+
+namespace {
+Device* Dev(okr_renderer* r) { return r && r->r ? r->r->GetDevice() : nullptr; }
+const Device* Dev(const okr_renderer* r) { return r && r->r ? const_cast<OkayRenderer*>(r->r.get())->GetDevice() : nullptr; }
+VertexLayout Layout(const okr_vertex_layout* l) {
+    VertexLayout out;
+    if (!l) return out;
+    for (int i = 0; i < l->count && i < 8; ++i)
+        out.Add((Attrib)(l->attrib[i] < (std::uint8_t)Attrib::Count ? l->attrib[i] : 0), l->floats[i]);
+    return out;
+}
+SamplerDesc Sampler(int linear, int clamp, int compare) {
+    SamplerDesc s; s.linear = linear != 0; s.clamp = clamp != 0; s.compareLessEqual = compare != 0; return s;
+}
+} // namespace
+
+extern "C" {
+
+okr_renderer* okr_create(okr_backend want, char* why, uint32_t why_cap) {
+    Config cfg;
+    cfg.backend = (Backend)(want <= OKR_BACKEND_NOOP ? (int)want : 0);
+    cfg.readEnvironment = want == OKR_BACKEND_AUTO;
+    auto* r = new okr_renderer();
+    r->r = OkayRenderer::Create(cfg);
+    if (why && why_cap) {
+        const std::string s = r->r->GetChoice().Summary();
+        std::strncpy(why, s.c_str(), why_cap - 1);
+        why[why_cap - 1] = '\0';
+    }
+    return r;
+}
+
+void okr_destroy(okr_renderer* r) { delete r; }
+
+okr_backend okr_active_backend(const okr_renderer* r) { return r && r->r ? (okr_backend)r->r->ActiveBackend() : OKR_BACKEND_SOFTWARE; }
+
+int okr_get_caps(const okr_renderer* r, okr_caps* out) {
+    const Device* d = Dev(r);
+    if (!d || !out) return 0;
+    const Caps& c = d->GetCaps();
+    std::memset(out, 0, sizeof *out);
+    out->backend = (okr_backend)c.backend;
+    out->language = (okr_language)c.shaderLanguage;
+    out->homogeneous_depth = c.homogeneousDepth;
+    out->origin_bottom_left = c.originBottomLeft;
+    out->index32 = c.index32;
+    out->software_rasterizer = c.softwareRasterizer;
+    out->max_texture_size = c.maxTextureSize;
+    out->max_views = c.maxViews;
+    std::strncpy(out->renderer_name, c.rendererName.c_str(), sizeof out->renderer_name - 1);
+    return 1;
+}
+
+const char* okr_last_error(const okr_renderer* r) {
+    const Device* d = Dev(r);
+    return d ? d->LastError().c_str() : "";
+}
+
+okr_vertex_buffer okr_create_vertex_buffer(okr_renderer* r, const okr_vertex_layout* layout, const void* data, uint32_t n) {
+    Device* d = Dev(r);
+    return okr_vertex_buffer{d ? d->CreateVertexBuffer(Layout(layout), data, n).id : (std::uint16_t)0xffff};
+}
+okr_index_buffer okr_create_index_buffer(okr_renderer* r, const uint32_t* idx, uint32_t n) {
+    Device* d = Dev(r);
+    return okr_index_buffer{d ? d->CreateIndexBuffer(idx, n).id : (std::uint16_t)0xffff};
+}
+okr_texture okr_create_texture(okr_renderer* r, int32_t w, int32_t h, const void* rgba, int32_t linear, int32_t clamp) {
+    Device* d = Dev(r);
+    if (!d) return okr_texture{0xffff};
+    TextureDesc td; td.width = w; td.height = h; td.sampler = Sampler(linear, clamp, 0);
+    return okr_texture{d->CreateTexture(td, rgba).id};
+}
+okr_target okr_create_target(okr_renderer* r, const okr_target_desc* desc) {
+    Device* d = Dev(r);
+    if (!d || !desc) return okr_target{0xffff};
+    RenderTargetDesc rd;
+    rd.width = desc->width; rd.height = desc->height;
+    rd.color = desc->color != 0; rd.depth = desc->depth != 0; rd.depthSampled = desc->depth_sampled != 0; rd.readBack = desc->read_back != 0;
+    return okr_target{d->CreateRenderTarget(rd).id};
+}
+okr_texture okr_target_color(okr_renderer* r, okr_target t) {
+    Device* d = Dev(r);
+    return okr_texture{d ? d->RenderTargetColor(RenderTargetHandle{t.id}).id : (std::uint16_t)0xffff};
+}
+okr_program okr_create_program(okr_renderer* r, const okr_program_desc* desc) {
+    Device* d = Dev(r);
+    if (!d || !desc) return okr_program{0xffff};
+    ProgramDesc pd;
+    pd.name = desc->name ? desc->name : "okr_c_program";
+    for (uint32_t i = 0; i < desc->source_count; ++i) {
+        const okr_source& s = desc->sources[i];
+        pd.sources.push_back({(ShaderLanguage)s.language, s.vertex ? s.vertex : "", s.fragment ? s.fragment : ""});
+    }
+    for (uint32_t i = 0; i < desc->uniform_count; ++i) {
+        const okr_uniform_decl& u = desc->uniforms[i];
+        pd.uniforms.push_back({u.name ? u.name : "", (UniformType)u.type, u.count ? u.count : (std::uint16_t)1});
+    }
+    for (uint32_t i = 0; i < desc->attrib_count; ++i) pd.attribs.push_back((Attrib)desc->attribs[i]);
+    return okr_program{d->CreateProgram(pd).id};
+}
+okr_uniform okr_find_uniform(okr_renderer* r, okr_program p, const char* name) {
+    Device* d = Dev(r);
+    return okr_uniform{d && name ? d->FindUniform(ProgramHandle{p.id}, name).id : (std::uint16_t)0xffff};
+}
+void okr_destroy_vertex_buffer(okr_renderer* r, okr_vertex_buffer h) { if (Device* d = Dev(r)) d->Destroy(VertexBufferHandle{h.id}); }
+void okr_destroy_index_buffer(okr_renderer* r, okr_index_buffer h) { if (Device* d = Dev(r)) d->Destroy(IndexBufferHandle{h.id}); }
+void okr_destroy_texture(okr_renderer* r, okr_texture h) { if (Device* d = Dev(r)) d->Destroy(TextureHandle{h.id}); }
+void okr_destroy_target(okr_renderer* r, okr_target h) { if (Device* d = Dev(r)) d->Destroy(RenderTargetHandle{h.id}); }
+void okr_destroy_program(okr_renderer* r, okr_program h) { if (Device* d = Dev(r)) d->Destroy(ProgramHandle{h.id}); }
+
+void okr_set_view(okr_renderer* r, uint16_t view, const okr_view* v) {
+    Device* d = Dev(r);
+    if (!d || !v) return;
+    ViewDesc vd;
+    vd.target = RenderTargetHandle{v->target.id};
+    vd.x = v->x; vd.y = v->y; vd.width = v->width; vd.height = v->height;
+    vd.clearColor = v->clear_color != 0;
+    for (int i = 0; i < 4; ++i) vd.clear[i] = v->clear[i];
+    vd.clearDepth = v->clear_depth != 0;
+    vd.clearDepthValue = v->clear_depth_value;
+    d->SetView(view, vd);
+}
+void okr_set_uniform(okr_renderer* r, okr_uniform u, const float* v, uint16_t n) { if (Device* d = Dev(r)) d->SetUniform(UniformHandle{u.id}, v, n); }
+void okr_set_texture(okr_renderer* r, uint8_t stage, okr_uniform s, okr_texture t, int32_t linear, int32_t clamp, int32_t compare) {
+    if (Device* d = Dev(r)) d->SetTexture(stage, UniformHandle{s.id}, TextureHandle{t.id}, Sampler(linear, clamp, compare));
+}
+void okr_set_vertex_buffer(okr_renderer* r, okr_vertex_buffer vb) { if (Device* d = Dev(r)) d->SetVertexBuffer(VertexBufferHandle{vb.id}); }
+int okr_set_transient_vertices(okr_renderer* r, const okr_vertex_layout* l, const void* data, uint32_t n) {
+    Device* d = Dev(r);
+    return d && d->SetTransientVertices(Layout(l), data, n) ? 1 : 0;
+}
+void okr_set_index_buffer(okr_renderer* r, okr_index_buffer ib, uint32_t first, uint32_t count) {
+    if (Device* d = Dev(r)) d->SetIndexBuffer(IndexBufferHandle{ib.id}, first, count);
+}
+void okr_set_state(okr_renderer* r, const okr_state* s) {
+    Device* d = Dev(r);
+    if (!d || !s) return;
+    RenderState st;
+    st.depth = s->depth_test == 0 ? RenderState::Depth::Off : s->depth_test == 2 ? RenderState::Depth::LessEqual : RenderState::Depth::Less;
+    st.depthWrite = s->depth_write != 0;
+    st.colorWrite = st.alphaWrite = s->color_write != 0;
+    st.alphaBlend = s->alpha_blend != 0;
+    st.cull = s->cull == 1 ? RenderState::Cull::Back : s->cull == 2 ? RenderState::Cull::Front : RenderState::Cull::None;
+    d->SetState(st);
+}
+void okr_submit(okr_renderer* r, uint16_t view, okr_program p) { if (Device* d = Dev(r)) d->Submit(view, ProgramHandle{p.id}); }
+void okr_frame(okr_renderer* r) { if (Device* d = Dev(r)) d->Frame(); }
+int okr_read_target(okr_renderer* r, okr_target t, uint8_t* rgba) {
+    Device* d = Dev(r);
+    return d && d->ReadRenderTarget(RenderTargetHandle{t.id}, rgba) ? 1 : 0;
+}
+uint32_t okr_last_frame_draws(const okr_renderer* r) { const Device* d = Dev(r); return d ? d->LastFrame().draws : 0; }
+
+} // extern "C"

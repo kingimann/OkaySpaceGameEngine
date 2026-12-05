@@ -366,6 +366,17 @@ include(${CMAKE_SOURCE_DIR}/cmake/OkayModules.cmake)
 # Engine systems written in OkayScript, each with its C++ version kept as the fallback (docs/status/okayscript_migration.md).
 include(${CMAKE_SOURCE_DIR}/cmake/OkayScriptSystems.cmake)
 okay_modules_read()
+# OkayRenderer's foundation: bgfx, bx and bimg, our maintained fork (third_party/bgfx/README.okay.md). Off on the web,
+# Android and iOS builds until their settings are compiled and tried there (docs/rendering/okay_renderer.md).
+if(EMSCRIPTEN OR ANDROID OR OKAY_IOS OR APPLE)
+    set(_okay_bgfx_default OFF)
+else()
+    set(_okay_bgfx_default ON)
+endif()
+option(OKAY_RENDERER_BGFX "OkayRenderer's GPU backends (bgfx: Direct3D 11/12, Vulkan, OpenGL, Metal). OFF: OkayRenderer has the software renderer only" ${_okay_bgfx_default})
+if(OKAY_RENDERER_BGFX)
+    add_subdirectory(third_party/bgfx)
+endif()
 add_subdirectory(engine)
 # OkayInput's test tool okay-input-cli (stage 6): needs okay_platform, which engine/ makes.
 if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
@@ -563,6 +574,11 @@ endif()
 # ---- okay-texture: command line texture tool (mips, atlas, compress), no graphics deps -----
 if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
     add_subdirectory(tools/okaytexture)
+endif()
+
+# ---- okay-render-bench: the renderer benchmark (docs/rendering/benchmarks.md) -------------------------------------------
+if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)
+    add_subdirectory(tools/render_bench)
 endif()
 
 # ---- Xbox One Developer Mode export (experimental, OFF by default) -----

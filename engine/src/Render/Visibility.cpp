@@ -174,6 +174,19 @@ const Mesh* Frame::ShadowMesh(const GameObject* go, const MeshRenderer* mr) cons
     return mr ? &mr->DisplayMesh() : nullptr;
 }
 
+const Mesh* Frame::ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
+                                const MeshRenderer** mrOut) const {
+    if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
+    const auto* mr = go->GetComponent<MeshRenderer>();
+    if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows) return nullptr;
+    if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
+    const Mesh* mesh = ShadowMesh(go, mr);
+    if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw
+    if (CulledByFrustum(lightFr, go, mr)) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
 bool Frame::Visible(const GameObject* go) const {
     return ready && go && S().visible.count(go) != 0;
 }

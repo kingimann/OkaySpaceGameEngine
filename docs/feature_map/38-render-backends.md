@@ -231,15 +231,16 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
   - 38.11.2 Data layers - (#574) `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Debug/FrameHistory`, `Debug/MemoryTracker`, `Debug/DebugStatsOverlay`: GPU scopes with a CPU-fence fallback, per-frame render counters, a one-frame draw list, memory categories and an overlay text builder
   - 38.11.3 Renderer hooks - `Render/GLRenderer`, `Render/D3D11Renderer`, `Render/RHI/RHI` - `RenderFrameMarks` per frame with pass scopes (Shadows, Sky, Meshes, Post, Readback); draws, uploads and bytes, per-object constants, switches and read-backs counted; `TimestampGpuTimer` ring with `GLRenderer::HardwareTimer` (GL timestamp queries) and `D3D11Renderer::HardwareTimer` (compile-checked only)
   - 38.11.4 GPU frame benchmark - `tests/bench_gpu_frame.cpp` - four fixed scenes through the OpenGL renderer: counts, CPU ms, GPU ms; the `gpu_frame_bench` test gates the counts against `tests/gpu_frame_bench_baseline.txt`
+  - 38.11.5 Renderer benchmark (okay-render-bench) - `tools/render_bench/`, `Debug/RenderStats` - nine fixed scenes (simple, many objects, many lights, shadows, terrain, water, particles, post, sky and fog) with the same frames, camera path and size on any renderer by name (`--renderer software | gl | d3d11 | d3d12`, OkayRenderer through one adapter file): FPS, CPU and process CPU ms, GPU ms (timestamp queries, or "not available" with the reason), first frame, shader builds and their time (`ShaderBuildScope`), memory, draw calls and state changes, a picture per scene; `compare_runs.py` diffs two runs (numbers and pictures with a tolerance); baselines in `tests/render_bench/baseline/`; inventory and migration matrix in `docs/rendering/renderer_inventory.md`
 - **Code:** `Core/Profiler`, `Render/Culling`, `Debug/GpuTimer`, `Debug/RenderStats`, `Debug/DrawCallRecorder`, `Render/GLRenderer`, `Render/D3D11Renderer`
-- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `TimestampGpuTimer`, `RenderFrameMarks`, `GLRenderer::HardwareTimer`, `D3D11Renderer::HardwareTimer`, `DrawCallRecorder`
+- **API:** `Prof().Gpu`, `LastCullCounters`, `GpuTimer`, `GpuScope`, `TimestampGpuTimer`, `RenderFrameMarks`, `GLRenderer::HardwareTimer`, `D3D11Renderer::HardwareTimer`, `DrawCallRecorder`, `ShaderBuildsSoFar`, `ShaderBuildScope`, `renderbench::RenderBenchBackend`
 - **Editor:** Stats and Profiler windows (editor/main.cpp)
-- **Docs:** `docs/engine/debug_tools.md`, `docs/rendering/rhi.md` ("Upgrade round")
-- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`, `gpu_frame_bench`
+- **Docs:** `docs/engine/debug_tools.md`, `docs/rendering/rhi.md` ("Upgrade round"), `docs/rendering/benchmarks.md`, `docs/rendering/renderer_inventory.md`
+- **Tests:** `profiler`, `debug_gpu_stats`, `debug_draw_calls`, `gpu_frame_bench`, `render_bench_smoke`
 - **Status:** Partial - the OpenGL and Direct3D 11 renderers and the RHI feed the render stats and GPU timer scopes; GL timestamps run on Mesa llvmpipe here (software GL, not real GPU numbers); Direct3D 11 is compile-checked only; the editor and player do not show the hardware timer yet (their "GPU" number is still the synchronous render-time proxy)
 - **Open:** show `HardwareTimer` results in the editor Stats window and the player overlay; Direct3D 12 timer; run the Direct3D 11 timer on Windows; a frame debugger window (area 23)
 - **Related:** 1.10, 23, 38.9
-- **Words:** GPU timer, draw calls, frame debugger, render stats, GPU profiler, overdraw
+- **Words:** GPU timer, draw calls, frame debugger, render stats, GPU profiler, overdraw, render benchmark, okay-render-bench, renderer comparison, shader compile time
 - **Seen as:** cannot tell whether the CPU or GPU is the bottleneck
 - **Ask me like:** "Show draw calls and triangles per frame on a debug overlay"
 
@@ -270,3 +271,26 @@ Split out of 2.1 so each backend can be targeted ("fix shadows on Direct3D 11").
 - **Words:** RHI, rendering hardware interface, graphics API abstraction, render device, command list, command buffer, pipeline state, render pass, barrier, swap chain, Vulkan, SPIR-V, vkCreateInstance, descriptor set, sub-allocator
 - **Seen as:** a feature looks different on OpenGL and Direct3D; adding an effect means writing it four times
 - **Ask me like:** "Move the SSAO pass onto the RHI"; "Add a Direct3D 11 backend to the RHI"
+
+### 38.13 OkayRenderer (one rendering system on bgfx)
+- **System:** OkayRenderer - The one rendering system the engine and editor draw through, built on our fork of bgfx: it picks the graphics API for the machine (Direct3D 11 or 12, Vulkan, OpenGL, Metal) and falls back to the software renderer.
+  Home: `engine/include/okay/Render/OkayRenderer/`, `engine/src/Render/OkayRenderer/`. Entry: `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`. Also called: okay::okr, okr, OKAY_RENDERER, bgfx renderer, unified renderer, okr_renderer.
+- **What:** Stage 1 (2026-12-05) of consolidating every graphics backend onto bgfx. bgfx, bx and bimg are vendored as our fork in `third_party/bgfx/` (pinned commits, our own CMake, licences shipped); only the backend folder includes their headers (lint `bgfx`). The engine sees plain types: a `Device` (buffers, textures, render targets, programs, uniforms, views, draw state, read-back), a scene path (`SceneRenderer`: meshes, the standard lit material, directional / point / spot lights, the sun's shadow cascades, fog, camera) and a C interface for OkayScript and other languages. Off unless `OKAY_RENDERER` is set: the old renderers stay the default until OkayRenderer draws everything they do.
+- **Parts:**
+  - 38.13.1 Backend choice - `Render/OkayRenderer/OkayRenderer` - `OKAY_RENDERER=auto|d3d11|d3d12|vulkan|gl|metal|software|noop` (player: `--renderer NAME`), the order per OS (Windows: Direct3D 11, 12, Vulkan, OpenGL; Linux: OpenGL, Vulkan; Apple: Metal), capability checks, the scene program as the last check, the software renderer as the fallback, a one-line report of what was tried and why
+  - 38.13.2 Device - `Render/OkayRenderer/Device` - the engine-facing API: handles and plain structs, no bgfx type
+  - 38.13.3 bgfx backend - `Render/OkayRenderer/bgfx/BgfxDevice` - the only bgfx code: headless device (draws into its own targets, reads back), bgfx fatal errors caught (no abort), OpenGL context kept apart from the host's
+  - 38.13.4 Programs on the device - `Render/OkayRenderer/bgfx/BgfxDevice` - a program from GLSL 4.30 text (OpenGL, Noop) or HLSL compiled with `CompileHlsl` (Direct3D 11 / 12, Windows), or from containers the shader pipeline built (`ProgramDesc::binaries`: SPIR-V, MSL ...); the container itself is the shader pipeline's `WriteShaderBinary` (`Render/OkayRenderer/ShaderBinary`); no shaderc
+  - 38.13.5 Scene path - `Render/OkayRenderer/SceneRenderer`, `Render/OkayRenderer/SceneShaders` - visibility, the sun's cascades in one depth atlas, the colour pass with the GL renderer's standard material ported to GLSL 4.30 and HLSL 5, transparent objects blended
+  - 38.13.6 C interface - `Render/OkayRenderer/OkayRendererC` - `okr_create`, buffers, textures, targets, programs, views, draws, `okr_read_target`
+- **Code:** `Render/OkayRenderer/OkayRenderer`, `Render/OkayRenderer/SceneRenderer`, `Render/OkayRenderer/SceneShaders`, `Render/OkayRenderer/OkayRendererC`, `Render/OkayRenderer/bgfx/BgfxDevice`, `third_party/bgfx/CMakeLists.txt`
+- **API:** `okr::OkayRenderer::Create`, `okr::OkayRenderer::RenderScene`, `okr::FromEnvironment`, `okr::Device`, `okr::CreateBgfxDevice`, `okr::CandidateOrder`, `okr::CheckCaps`, `okr::SceneRenderer`, `okr_create`, `okr_submit`, `okr_read_target`
+- **Editor:** the Scene and Game views and camera stacks draw through it when `OKAY_RENDERER` is set (the overlay names it "OkayRenderer: ..."); the console shows its choice once
+- **Docs:** `docs/rendering/okay_renderer.md`, `third_party/bgfx/README.okay.md`
+- **Tests:** `okay_renderer` (headless: choice and fallback, the override, the container, the scene path on Noop, the C interface), `okay_renderer_gl` (OpenGL on Mesa under Xvfb: against the software renderer and the old GL renderer, lights, the sun's shadow, a picture, a transparent object), `okay_renderer_isolation` (no bgfx include outside the backend folder)
+- **Status:** Partial - stage 1: OpenGL draws and is tested here (Mesa llvmpipe); Direct3D 11 / 12 compile with MinGW but were never run; Vulkan and Metal start but have no scene program yet (no SPIR-V / MSL source), so they fall back; off by default
+- **Open:** run it on Windows (Direct3D 11 first); SPIR-V and MSL scene programs (with the `.okayshader` to bgfx path); normal / gloss / AO / metal-roughness / emission maps, the other shading modes, custom surfaces, spot and point shadows, area panels, light masks, the sky pass, the post chain, particles, GPU skinning, MSAA; no read-back (present into the view); then make it the default and delete the old backends one release later
+- **Related:** 38.1, 38.2, 38.3, 38.4, 38.5, 38.12, 2.1
+- **Words:** bgfx, bx, bimg, OkayRenderer, okr, OKAY_RENDERER, graphics backend, Direct3D 11, Direct3D 12, Vulkan, OpenGL, Metal, Noop, shader binary, DXBC, render target, read-back
+- **Seen as:** the 3D view draws with a different API than expected; OKAY_RENDERER does nothing; the overlay says "OkayRenderer: software"
+- **Ask me like:** "Draw the scene with OkayRenderer on Vulkan"; "Why did OkayRenderer fall back to software?"

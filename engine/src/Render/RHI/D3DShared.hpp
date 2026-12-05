@@ -9,6 +9,7 @@
 #if defined(_WIN32)
 
 #include "okay/Render/RHI/RHI.hpp"
+#include "okay/Debug/RenderStats.hpp"   // TimedShaderBuild: shader build count and time (tools/render_bench)
 #include "BackendTables.hpp"   // ToGpu / FromGpuRow / GpuBytesPerPixel
 
 #include <d3d11.h>
@@ -138,7 +139,7 @@ inline bool CompileStage(const std::string& body, const char* entry, const char*
                          std::vector<unsigned char>& out, std::string& error) {
     const std::string src = std::string(kHlslPrelude) + body;
     ID3DBlob* blob = nullptr; ID3DBlob* err = nullptr;
-    if (FAILED(D3DCompile(src.c_str(), (SIZE_T)src.size(), name, nullptr, nullptr, entry, profile, 0, 0, &blob, &err)) || !blob) {
+    if (FAILED(TimedShaderBuild([&] { return D3DCompile(src.c_str(), (SIZE_T)src.size(), name, nullptr, nullptr, entry, profile, 0, 0, &blob, &err); })) || !blob) {
         error = err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : std::string("unknown error");
         if (err) err->Release();
         if (blob) blob->Release();

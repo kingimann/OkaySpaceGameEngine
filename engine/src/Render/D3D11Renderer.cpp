@@ -141,7 +141,7 @@ bool CompileShader(const char* entry, const char* profile, ShaderCode& out) {
             ID3DBlob* blob = nullptr;
             ID3DBlob* err = nullptr;
             const SIZE_T n = (SIZE_T)std::strlen(kHLSL);
-            if (FAILED(D3DCompile(kHLSL, n, "okay3d", nullptr, nullptr, e, prof, 0, 0, &blob, &err))) {
+            if (FAILED(TimedShaderBuild([&] { return D3DCompile(kHLSL, n, "okay3d", nullptr, nullptr, e, prof, 0, 0, &blob, &err); }))) {
                 if (err) { error = (const char*)err->GetBufferPointer(); err->Release(); }
                 if (blob) blob->Release();
                 return false;
@@ -544,7 +544,7 @@ D3D11Renderer::Impl::CustomPS* D3D11Renderer::Impl::EnsureCustomPS(const std::st
     if (at == std::string::npos) { cp.failed = true; return nullptr; }
     src.insert(at, "#define OKAY_SURFACE 1\n" + c->hlsl);
     ID3DBlob* blob = nullptr; ID3DBlob* err = nullptr;
-    if (FAILED(D3DCompile(src.c_str(), (SIZE_T)src.size(), "okaycustom", nullptr, nullptr, "PSMain", "ps_4_0", 0, 0, &blob, &err))) {
+    if (FAILED(TimedShaderBuild([&] { return D3DCompile(src.c_str(), (SIZE_T)src.size(), "okaycustom", nullptr, nullptr, "PSMain", "ps_4_0", 0, 0, &blob, &err); }))) {
         Log::Error("[d3d11] custom shader ", path, " did not compile: ", err ? (const char*)err->GetBufferPointer() : "?");
         if (err) err->Release();
         if (blob) blob->Release();

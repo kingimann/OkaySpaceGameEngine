@@ -113,6 +113,7 @@
 #include "okay/Render/SkyStars.hpp"    // deterministic skybox star field
 #include "okay/Render/RendererFeatures.hpp"  // which lighting / post / fog / sky switches each renderer draws
 #include "okay/Render/GLRenderer.hpp"   // optional GPU (OpenGL) 3D renderer
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"   // OkayRenderer (bgfx): the 3D views first when OKAY_RENDERER is set
 #include "okay/Render/OkayShader.hpp"   // Custom shader fields (our own .okayshader language)
 #include "okay/Render/Culling.hpp"     // frustum culling toggle + drawn/culled counts (Stats)
 #include "okay/Render/D3D11Renderer.hpp" // optional GPU (Direct3D 11) 3D renderer (Windows)
@@ -1222,6 +1223,25 @@ static void ResetViewTextures(bool deviceLost) {
 // Direct3D 12, the software renderer and camera stacks (Render3DPassPixels) keep the CPU billboards.
 static bool g_view3DGpuParticles = false;
 
+// OkayRenderer for the 3D views when OKAY_RENDERER is set (docs/rendering/okay_renderer.md), made on first use on this thread;
+// null otherwise. Its choice (backend, and why others were refused) goes to the console once.
+static okay::okr::OkayRenderer* OkayRendererForViews() {
+    static bool asked = false;
+    static okay::okr::OkayRenderer* r = nullptr;
+    if (!asked) {
+        asked = true;
+        if (std::getenv("OKAY_RENDERER")) {
+            okay::platform::Backend* glb = okay::platform::Default();
+            const okay::platform::GLCurrent prevGL = glb->CurrentGL();
+            glb->ReleaseCurrent();
+            r = okay::okr::FromEnvironment();
+            glb->RestoreGL(prevGL);
+            if (r) ConsoleLog(r->GetChoice().Summary(), r->ActiveBackend() == okay::okr::Backend::Software ? 1 : 0);
+        }
+    }
+    return r;
+}
+
 // Render the scene's solid meshes (z-buffered) at w*h into the slot's texture;
 // transparent where nothing is drawn (so a grid/background shows through).
 okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& eye,
@@ -1292,7 +1312,19 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
     // RETRY — previously one bad spell disabled the GPU for the whole session,
     // silently leaving big scenes to the CPU rasterizer at 1 FPS.
     static std::uint32_t s_gpuRetryAt = 0;
-    if (g_gpuRender && okay::platform::TicksMs32() >= s_gpuRetryAt) {
+    // OkayRenderer (docs/rendering/okay_renderer.md): with OKAY_RENDERER set it draws the view first, on its own device
+    // (bgfx) or, when that cannot start, the software renderer. Without it the renderers below draw, as before.
+    if (okay::okr::OkayRenderer* okr = OkayRendererForViews()) {
+        OKAY_BREADCRUMB("Render3D:okayrenderer");
+        const float clear0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        okay::platform::Backend* glb = okay::platform::Default();
+        const okay::platform::GLCurrent prevGL = glb->CurrentGL();
+        glb->ReleaseCurrent();   // bgfx's OpenGL context and the painter's are never current together
+        px = okr->RenderScene(scene, vp, eye, rw, rh, clear0, ignore);
+        glb->RestoreGL(prevGL);
+        if (px) okay::FrameOverlay::RendererName() = okr->FrameLabel();
+    }
+    if (!px && g_gpuRender && okay::platform::TicksMs32() >= s_gpuRetryAt) {
 #if defined(_WIN32)
         // Zero-copy: render straight into the SDL texture the panel shows.
         // (The small Animation preview, slot 3, keeps the read-back path: it renders
@@ -1426,6 +1458,14 @@ const std::uint32_t* Render3DPassPixels(const Scene& scene, const okay::CameraPa
     const std::uint32_t* px = nullptr;
     const bool tryGpu = g_gpuRender;
     const int rw = pass.w, rh = pass.h;
+    if (okay::okr::OkayRenderer* okr = OkayRendererForViews()) {   // OKAY_RENDERER: as in Render3DTexture
+        const float clearP[4] = {pass.clearR, pass.clearG, pass.clearB, pass.clearA};
+        okay::platform::Backend* glb = okay::platform::Default();
+        const okay::platform::GLCurrent prevGL = glb->CurrentGL();
+        glb->ReleaseCurrent();
+        px = okr->RenderScene(scene, pass.vp, pass.eye, rw, rh, clearP, pass.ignore);
+        glb->RestoreGL(prevGL);
+    }
 #if defined(_WIN32)
     if (tryGpu && g_d3dReady && g_d3dRenderer) {
         g_d3dRenderer->SetReadbackStream(-1);
@@ -45661,7 +45701,7 @@ int main(int argc, char** argv) {
             if (g_gpuRender && g_glReady && g_glRenderer && g_glRenderer->SupportsGpuSkinning()) {
                 gpuSkin = true; maxJoints = g_glRenderer->GpuSkinJoints();
             }
-            okay::SkinnedMesh::GpuSkinning() = gpuSkin && !std::getenv("OKAY_CPU_SKINNING");
+            okay::SkinnedMesh::GpuSkinning() = gpuSkin && !std::getenv("OKAY_CPU_SKINNING") && !OkayRendererForViews();   // OkayRenderer skins on the CPU (stage 1)
             okay::SkinnedMesh::GpuMaxJoints() = maxJoints;
             static int s_skinWas = -1;   // say once when it changes
             const int now = okay::SkinnedMesh::GpuSkinning() ? 1 : 0;

@@ -1,4 +1,5 @@
 #include "okay/Render/GLRenderer.hpp"
+#include "okay/Debug/RenderStats.hpp"   // ShaderBuildScope: shader build count and time (tools/render_bench)
 #include "okay/Render/Lighting.hpp"
 #include "okay/Render/Culling.hpp"
 #include "okay/Render/MeshHash.hpp"
@@ -34,7 +35,7 @@ bool GLRenderer::EnsureProgram() {
     g.BindAttribLocation(m_prog, 4, "aTan");
     g.BindAttribLocation(m_prog, 5, "aJoints");
     g.BindAttribLocation(m_prog, 6, "aWeights");
-    g.LinkProgram(m_prog);
+    { ShaderBuildScope build; g.LinkProgram(m_prog); }
     GLint ok = 0; g.GetProgramiv(m_prog, GL_LINK_STATUS, &ok);
     g.DeleteShader(vs); g.DeleteShader(fs);
     if (!ok) { char log[512]; g.GetProgramInfoLog(m_prog, 512, nullptr, log); Log::Error("[gl] link: ", log); g.DeleteProgram(m_prog); m_prog = 0; return false; }
@@ -187,7 +188,7 @@ GLRenderer::CustomGL* GLRenderer::EnsureCustomProgram(const std::string& path) {
     g.AttachShader(cp.prog, vs); g.AttachShader(cp.prog, fs);
     const char* attrs[] = {"aPos", "aNormal", "aUV", "aColor", "aTan", "aJoints", "aWeights"};
     for (int i = 0; i < 7; ++i) g.BindAttribLocation(cp.prog, (GLuint)i, attrs[i]);
-    g.LinkProgram(cp.prog);
+    { ShaderBuildScope build; g.LinkProgram(cp.prog); }
     GLint ok = 0; g.GetProgramiv(cp.prog, GL_LINK_STATUS, &ok);
     g.DeleteShader(vs); g.DeleteShader(fs);
     if (!ok) {
@@ -313,7 +314,7 @@ bool GLRenderer::EnsureDepthProgram() {
     g.BindAttribLocation(m_depthProg, 0, "aPos");
     g.BindAttribLocation(m_depthProg, 5, "aJoints");
     g.BindAttribLocation(m_depthProg, 6, "aWeights");
-    g.LinkProgram(m_depthProg);
+    { ShaderBuildScope build; g.LinkProgram(m_depthProg); }
     GLint ok = 0; g.GetProgramiv(m_depthProg, GL_LINK_STATUS, &ok);
     g.DeleteShader(vs); g.DeleteShader(fs);
     if (!ok) { g.DeleteProgram(m_depthProg); m_depthProg = 0; return false; }
@@ -381,7 +382,7 @@ bool GLRenderer::EnsureSsaoProgs() {
     g.BindAttribLocation(prog, 0, "aPos");
     g.BindAttribLocation(prog, 5, "aJoints");
     g.BindAttribLocation(prog, 6, "aWeights");
-    g.LinkProgram(prog);
+    { ShaderBuildScope build; g.LinkProgram(prog); }
     GLint ok = 0; g.GetProgramiv(prog, GL_LINK_STATUS, &ok);
     g.DeleteShader(vs); g.DeleteShader(fs);
     if (!ok) { g.DeleteProgram(prog); return false; }

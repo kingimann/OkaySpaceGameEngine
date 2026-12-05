@@ -2148,7 +2148,7 @@ are unchanged and get the new passes.
 
 | File | Pass | Written from |
 |---|---|---|
-| `opt/scalar.cpp` | constant folding and propagation, copy propagation, algebra (`x+0`, `x*1`, `x*0`, `x-x`, `x==x`, multiply by 2^k is a shift, unsigned divide and modulo by 2^k are a shift and a mask); a branch that a known constant decides is not followed | Wegman and Zadeck 1991 (the idea), ISO C integer rules |
+| `opt/scalar.cpp` | constant folding and propagation, copy propagation, algebra (`x+0`, `x*1`, `x*0`, `x-x`, `x==x`, multiply by 2^k is a shift, unsigned divide and modulo by 2^k are a shift and a mask); a branch that a known constant decides is not followed; float operations on constants (`foldFloat`, round M1: one IEEE 754 operation at a time, never a NaN result or an out-of-range conversion, so the bits match both targets) | Wegman and Zadeck 1991 (the idea), ISO C integer rules, IEEE 754-2019 |
 | `opt/cfg.cpp` | graph, dominators, removal of unreachable blocks, branches on constants, jump threading, joining blocks that run in a row | Cooper, Harvey, Kennedy 2001 |
 | `opt/dce.cpp` | dead code from liveness (also removes a value that is overwritten before it is read) | Aho, Lam, Sethi, Ullman |
 | `opt/inline.cpp` | inlining of small direct calls (cost: instructions, a call inside counts 8; at most 14, or 26 with a constant argument) | textbook inlining |

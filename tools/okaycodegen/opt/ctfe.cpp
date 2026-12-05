@@ -1,14 +1,15 @@
 // Compile-time evaluation of calls (round I1, docs/wiki/okayscript/Performance-and-Benchmarks.md): a call of a function of this module whose arguments are all
-// integer constants is run here, by a small interpreter of the IR, and replaced by its result when the run shows it is
-// pure on that path: it only computes with integers, reads and writes its own stack slots (Local) and reads read-only
+// constants (integers, or float bits) is run here, by a small interpreter of the IR, and replaced by its result when the
+// run shows it is pure on that path: it only computes, reads and writes its own stack slots (Local) and reads read-only
 // globals (constant tables), and calls functions that do the same. Anything else on the path that actually runs (a
 // store or load elsewhere, a writable global, a call of a function from another file or one that never returns (a
-// panic), a float operation, a division that would trap, reading stack bytes never written, deep recursion, too many
+// panic), a float operation whose result the targets could write differently (opt/scalar.cpp's foldFloat: a NaN, a
+// conversion out of range), a division that would trap, reading stack bytes never written, deep recursion, too many
 // steps) abandons the run and the call stays, so a program that would panic, overflow-check or touch memory at run
 // time still does. Integer operations wrap as the IR's do (two's complement, ISO/IEC 9899's unsigned rules for the
 // unsigned forms); a checked overflow (the debug build) is a branch to a panic call, which abandons the run.
-// Floats are not folded: scalar.cpp does not fold them either, so no constant here can differ from the target's
-// rounding. Written from the IR's own definition (ir/ir.hpp); the idea of evaluating pure functions while compiling is
+// Float operations are computed by foldFloat, one IEEE 754 operation at a time (round M1), so a folded result has the
+// bits the target would compute. Written from the IR's own definition (ir/ir.hpp); the idea of evaluating pure functions while compiling is
 // the textbook one (partial evaluation; Jones, Gomard and Sestoft, "Partial Evaluation and Automatic Program
 // Generation", 1993). Our own code.
 #include "opt/opt.hpp"
@@ -92,13 +93,27 @@ struct Interp {
         return a;
     }
 
-    std::int64_t run(const Function& f, const std::vector<std::int64_t>& args, int depth) {
-        if (depth > kMaxDepth || !understood(f) || f.varIntNamed >= 0 || !f.fpParams.empty()) throw Abandon{};
+    // A float of `width` bytes as the interpreter keeps it: a float's 32 bits zero-extended, a double's 64.
+    static std::int64_t floatBits(std::int64_t v, int width) {
+        return width == 4 ? static_cast<std::int64_t>(static_cast<std::uint64_t>(v) & 0xffffffffull) : v;
+    }
+
+    std::int64_t run(const Function& f, const std::vector<std::int64_t>& args, const std::vector<std::int64_t>& fpArgs,
+                     int depth) {
+        if (depth > kMaxDepth || !understood(f) || f.varIntNamed >= 0 || fpArgs.size() != f.fpParams.size() ||
+            f.fpParamWidths.size() != f.fpParams.size())
+            throw Abandon{};
         std::vector<std::int64_t> r(static_cast<std::size_t>(registerCount(f)), 0);
         std::vector<char> set(r.size(), 0);
         for (std::size_t i = 0; i < args.size() && i < r.size(); ++i) {
             r[i] = args[i];
             set[i] = 1;
+        }
+        for (std::size_t i = 0; i < fpArgs.size(); ++i) {
+            const int reg = f.fpParams[i];
+            if (reg < 0 || reg >= static_cast<int>(r.size())) throw Abandon{};
+            r[static_cast<std::size_t>(reg)] = floatBits(fpArgs[i], f.fpParamWidths[i]);
+            set[static_cast<std::size_t>(reg)] = 1;
         }
         std::map<std::string, std::size_t> id;
         for (std::size_t i = 0; i < f.blocks.size(); ++i) id[f.blocks[i].name] = i;
@@ -126,13 +141,38 @@ struct Interp {
                 continue;
             }
             const Inst& in = b.code[ii++];
-            if (in.fp || in.op == Inst::Op::Vec) throw Abandon{};
+            if (in.op == Inst::Op::Vec) throw Abandon{};
             auto put = [&](std::int64_t v) {
                 if (in.dst < 0) return;
                 r[static_cast<std::size_t>(in.dst)] = v;
                 set[static_cast<std::size_t>(in.dst)] = 1;
             };
             const int width = in.extra == 0 ? 8 : in.extra;
+            if (in.fp && in.op != Inst::Op::Call) {
+                switch (in.op) {
+                case Inst::Op::Mov:
+                    if (width != 4 && width != 8) throw Abandon{};
+                    put(floatBits(val(in.a), width));
+                    break;
+                case Inst::Op::Load: put(load(val(in.a), width, true)); break;
+                case Inst::Op::GLoad: put(load(symbol(in.func), width, true)); break;
+                case Inst::Op::Store: store(val(in.a), val(in.b), width); break;
+                case Inst::Op::Ret:
+                    if (in.b.kind != Operand::Kind::None || in.a.kind == Operand::Kind::None) throw Abandon{};
+                    return floatBits(val(in.a), width);
+                default: {
+                    // one IEEE 754 operation on the operands' bits, when every target gives the same (foldFloat)
+                    Inst probe = in;
+                    if (probe.a.kind != Operand::Kind::None) probe.a = Operand::number(val(in.a));
+                    if (probe.b.kind == Operand::Kind::Reg) probe.b = Operand::number(val(in.b));
+                    std::int64_t v = 0;
+                    if (!foldFloat(probe, v)) throw Abandon{};
+                    put(v);
+                    break;
+                }
+                }
+                continue;
+            }
             switch (in.op) {
             case Inst::Op::Mov: put(fit(val(in.a), in.extra, in.uns)); break;
             case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::And: case Inst::Op::Or:
@@ -193,14 +233,16 @@ struct Interp {
             case Inst::Op::Store: store(val(in.a), val(in.b), width); break;
             case Inst::Op::GLoad: put(load(symbol(in.func), width, in.uns)); break;
             case Inst::Op::Call: {
-                if (in.func.empty() || in.noReturn || in.variadic || !in.memArgs.empty() || !in.fpArgs.empty() ||
-                    in.b.kind != Operand::Kind::None)
+                if (in.func.empty() || in.noReturn || in.variadic || !in.memArgs.empty() || in.b.kind != Operand::Kind::None)
                     throw Abandon{};
                 auto it = funcs.find(in.func);
-                if (it == funcs.end() || static_cast<int>(in.args.size()) != it->second->params) throw Abandon{};
-                std::vector<std::int64_t> a;
+                if (it == funcs.end() || static_cast<int>(in.args.size()) != it->second->params ||
+                    (in.dst >= 0 && in.fp != returnsFloat(*it->second)))
+                    throw Abandon{};
+                std::vector<std::int64_t> a, fa;
                 for (const Operand& o : in.args) a.push_back(val(o));
-                const std::int64_t v = run(*it->second, a, depth + 1);
+                for (const Operand& o : in.fpArgs) fa.push_back(val(o));
+                const std::int64_t v = run(*it->second, a, fa, depth + 1);
                 put(v);
                 break;
             }
@@ -226,23 +268,29 @@ bool foldConstantCalls(Module& m) {
         for (Block& b : f.blocks)
             for (Inst& in : b.code) {
                 if (budget <= 0) return changed;
-                if (in.op != Inst::Op::Call || in.func.empty() || in.dst < 0 || in.fp || in.noReturn || in.variadic ||
-                    !in.memArgs.empty() || !in.fpArgs.empty() || in.b.kind != Operand::Kind::None || in.func == f.name)
+                if (in.op != Inst::Op::Call || in.func.empty() || in.dst < 0 || in.noReturn || in.variadic ||
+                    !in.memArgs.empty() || in.b.kind != Operand::Kind::None || in.func == f.name)
                     continue;
                 auto it = funcs.find(in.func);
-                if (it == funcs.end() || static_cast<int>(in.args.size()) != it->second->params) continue;
-                std::vector<std::int64_t> args;
+                if (it == funcs.end() || static_cast<int>(in.args.size()) != it->second->params ||
+                    in.fp != returnsFloat(*it->second))
+                    continue;
+                std::vector<std::int64_t> args, fpArgs;
                 bool constant = true;
                 for (const Operand& o : in.args) {
                     constant = constant && o.kind == Operand::Kind::Imm;
                     args.push_back(o.imm);
+                }
+                for (const Operand& o : in.fpArgs) {
+                    constant = constant && o.kind == Operand::Kind::Imm;
+                    fpArgs.push_back(o.imm);
                 }
                 if (!constant) continue;
                 Interp ip(funcs, rodata);
                 ip.limit = std::min(kStepsPerSite, budget);
                 std::int64_t result = 0;
                 try {
-                    result = ip.run(*it->second, args, 0);
+                    result = ip.run(*it->second, args, fpArgs, 0);
                 } catch (const Abandon&) {
                     budget -= ip.steps;
                     continue;
@@ -253,7 +301,7 @@ bool foldConstantCalls(Module& m) {
                 mv.dst = in.dst;
                 mv.a = Operand::number(result);
                 mv.pos = in.pos;
-                in = mv;
+                in = mv;  // a float result is its bits, as the front end writes a float constant
                 changed = true;
             }
     }

@@ -94,6 +94,10 @@ bool dominates(const std::vector<int>& idom, int a, int b);
 // Each pass changes the function in place and keeps its meaning. run() repeats them until a round changes nothing.
 void simplifyCfg(Function& f);       // removes what cannot run, threads jumps, joins blocks that run in a row
 void foldAndPropagate(Function& f);  // constant folding and propagation, copy propagation, simple algebra
+// The constant result of a float instruction (fp: Add, Sub, Mul, Div, Sqrt, Xor, the compares, Cvt) whose operands are
+// constants, when every target gives the same bits: no NaN in or out, no float-to-integer conversion out of range
+// (opt/scalar.cpp). A compare gives 0 or 1, a float its bits (a float's zero-extended).
+bool foldFloat(const Inst& in, std::int64_t& out);
 void eliminateDead(Function& f);     // removes instructions whose result nobody reads
 void hoistInvariants(Function& f);   // loop-invariant code motion
 // Innermost loops read copies of the registers they only read (made in the block in front), so the allocator can keep

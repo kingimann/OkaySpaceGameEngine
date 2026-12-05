@@ -52,8 +52,13 @@ bool CanCompileTarget(ShaderTarget target, std::string* why = nullptr);
 bool CompileHlsl(const std::string& hlsl, oshader::Stage stage, std::vector<std::uint8_t>& out, std::string& error);
 
 /// Compile and wrap both stages. `file` names the source in error messages.
+/// With a runtime cache set (SetRuntimeShaderCache, ShaderCache.hpp: an exported game's precompiled programs) a hit there
+/// is used and nothing is compiled.
 ProgramBinaries BuildProgram(const std::string& source, const oshader::ProgramOptions& options, ShaderTarget target,
                              const std::string& file = std::string());
+/// BuildProgram without the runtime cache (what the caches themselves call on a miss).
+ProgramBinaries CompileProgramUncached(const std::string& source, const oshader::ProgramOptions& options, ShaderTarget target,
+                                       const std::string& file = std::string());
 /// The same from an already compiled program (no second compile).
 ProgramBinaries BuildProgram(const oshader::CompiledProgram& program, ShaderTarget target);
 

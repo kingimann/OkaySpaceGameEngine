@@ -16,6 +16,8 @@
 #include "WebRun.hpp"                // the web game folder's sizes (Build Settings > Web)
 #include "okay/Input/InputRuntime.hpp"   // kProjectAssetRef: the project's input asset ships with the game
 #include "okay/Input/PadRemap.hpp"       // padremap::kProjectRef: so does its controller remapping profile
+#include "okay/Render/OkayRenderer/SceneRenderer.hpp"   // PrecompileScenePrograms: the game ships its compiled programs
+#include "okay/Render/OkayRenderer/ShaderCache.hpp"
 #if defined(OKAY_XBOX_UWP_EXPORT)               // EXPERIMENTAL Xbox One Developer Mode (UWP) export: platform/xbox_uwp, docs/platform/xbox_uwp.md
 #include "XboxExport.hpp"
 #include "okay/Core/FileCopy.hpp"   // CopyFileOver: copy_file with overwrite_existing fails over an existing file on Windows (MinGW)
@@ -611,6 +613,28 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
     rp.dryRun = opt.dryRun;
     rp.layout = bp::LayoutName(plan.effective);
     rp.outputDir = dir.string();
+    // OkayRenderer's programs precompiled for the game's platform (docs/rendering/okay_renderer_shaders.md, "Export"):
+    // <data>/ShaderCache, which the player reads first (okr::SetRuntimeShaderCache), so it compiles nothing found there.
+    // Direct3D bytecode can only be made on Windows: a build made elsewhere ships without it and the game compiles
+    // what is missing when it starts.
+    if (!opt.dryRun) {
+        std::vector<std::string> custom;
+        for (const bp::ShippedAsset& a : walk.assets)
+            if (fs::path(a.src).extension() == ".okayshader") custom.push_back(a.src);
+        const fs::path cacheDir = data / okay::okr::kProjectShaderCacheFolder;
+        okay::okr::ShaderCache cache(cacheDir.string());
+        using okay::okr::ShaderTarget;
+        const std::vector<ShaderTarget> targets = windowsHost
+            ? std::vector<ShaderTarget>{ShaderTarget::Dxbc, ShaderTarget::Spirv, ShaderTarget::Glsl}
+            : std::vector<ShaderTarget>{ShaderTarget::Glsl, ShaderTarget::Spirv};
+        std::vector<std::string> errs, skipped;
+        okay::okr::PrecompileScenePrograms(cache, targets, custom, &errs, &skipped);
+        for (const std::string& e : errs) rp.Warn("Shader not precompiled: " + e);
+        for (const std::string& k : skipped) rp.Warn("Shaders for " + k + " (the game compiles them when it starts).");
+        std::error_code ce;
+        for (auto& e : fs::directory_iterator(cacheDir, ce))
+            if (e.is_regular_file(ce)) why[relRoot(e.path())] = "precompiled OkayRenderer program";
+    }
     {
         std::error_code te;
         for (auto& e : fs::recursive_directory_iterator(root, te)) {

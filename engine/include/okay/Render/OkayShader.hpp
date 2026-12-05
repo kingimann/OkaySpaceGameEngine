@@ -297,6 +297,32 @@ ShaderFile LoadShaderFile(const std::string& path, int recheckMs = 250);
 /// Forget every cached file (tests; the editor after a project switch).
 void ClearShaderFileCache();
 
+/// Watches a folder's .okayshader files (the editor's project Assets): a file saved on disk is compiled again at once
+/// (LoadShaderFile with no wait), so every renderer draws the new version at its next frame and the editor can say "reloaded"
+/// or show the error, even for a file no object uses yet. The first look only records what is there.
+class ShaderFileWatch {
+public:
+    struct Change {
+        std::string path;
+        bool ok = false;         ///< it compiled
+        bool removed = false;    ///< the file is gone
+        std::string error;       ///< the first error (Compiled::FirstError) when not ok
+    };
+    /// The folder to watch (searched with its sub-folders); empty turns the watch off. A new folder starts over.
+    void SetRoot(const std::string& dir);
+    const std::string& Root() const { return m_root; }
+    /// Look at the folder at most every `everyMs` milliseconds and return what changed since the last look.
+    std::vector<Change> Poll(int everyMs = 1000);
+    std::size_t Watched() const { return m_seen.size(); }
+
+private:
+    struct Seen { std::string path; std::int64_t mtime = 0; std::uint64_t size = 0; };
+    std::string m_root;
+    std::vector<Seen> m_seen;      // sorted by path
+    std::int64_t m_lastMs = -1;    // steady clock, ms
+    bool m_primed = false;
+};
+
 /// The colour drawn for a shader that does not compile (magenta).
 constexpr float kErrorColor[3] = {1.0f, 0.0f, 1.0f};
 

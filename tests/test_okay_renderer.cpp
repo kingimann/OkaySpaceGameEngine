@@ -74,7 +74,7 @@ int main() {
         CHECK(CheckCaps(c).empty());
         Caps small = c; small.maxTextureSize = 1024;
         CHECK(!CheckCaps(small).empty());
-        Caps views = c; views.maxViews = 4;
+        Caps views = c; views.maxViews = 32;   // the stage-2 frame uses up to 64 views
         CHECK(!CheckCaps(views).empty());
         Caps vk = c; vk.backend = Backend::Vulkan; vk.shaderLanguage = ShaderLanguage::SpirV;
         CHECK(CheckCaps(vk).empty());   // the scene programs compile to SPIR-V (assets/shaders/okr; never run here: no driver)
@@ -103,7 +103,7 @@ int main() {
         const ProgramBinaries lit = BuildSceneProgram("lit", ShaderTarget::Glsl);
         int samplers = 0;
         for (const UniformDecl& u : ToProgramDesc(lit).uniforms) samplers += u.type == UniformType::Sampler;
-        CHECK(samplers == 6);   // albedo, normal, metal-roughness, emissive, AO, the shadow atlas
+        CHECK(samplers == 9);   // albedo, normal, metal-roughness, emissive, AO, the sun and local shadow atlases, gloss, light masks
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
         Mesh cube = Mesh::Cube(1.0f);
@@ -166,8 +166,93 @@ int main() {
             CHECK(bad->GetChoice().Summary().find("glide3d") != std::string::npos);
             std::printf("  %s\n", bad->GetChoice().Summary().c_str());
         }
+        SetEnv("OKAY_RENDERER", "legacy");   // the old renderers, whatever the default
+        CHECK(!RendererWanted() && FromEnvironment() == nullptr);
+        SetEnv("OKAY_RENDERER", "OFF");
+        CHECK(!RendererWanted());
+        SetEnv("OKAY_RENDERER", "gl");
+        CHECK(RendererWanted());
         SetEnv("OKAY_RENDERER", nullptr);
-        CHECK(FromEnvironment() == nullptr);   // not set: the editor and player keep their old renderers
+        CHECK(RendererWanted() == OnByDefault());   // not set: the default decides
+        ShutdownShared();
+        // No legacy fallback (owner, 2026-12-05: "i just want our main renderer no fall back"): what the editor and the
+        // player get when no GPU backend starts is OkayRenderer's own software backend, drawing every frame, never
+        // "nothing" (which made the hosts draw with the old GL / Direct3D renderers).
+        TEST_STEP("a failed GPU start goes to OkayRenderer's software backend, never to the old renderers");
+        CHECK(EnvironmentConfig().allowSoftwareFallback);
+        {
+            Config ec = EnvironmentConfig();
+            ec.backend = CurrentOs() == Os::MacOS ? Backend::Direct3D12 : Backend::Metal;   // a backend this build lacks
+            ec.readEnvironment = false;
+            auto r = OkayRenderer::Create(ec);
+            CHECK(!r->GetDevice());
+            CHECK(r->ActiveBackend() == Backend::Software);
+            CHECK(r->Draws());
+            Scene empty{"empty"};
+            const float c0[4] = {0, 0, 0, 0};
+            CHECK(r->RenderScene(empty, Mat4::Identity(), Vec3{0, 0, 0}, 8, 8, c0) != nullptr);
+            CHECK(r->SoftwareFrames() == 1);
+        }
+        {
+            // The shared renderer the hosts use, asked for a backend that cannot start: it still draws (software).
+            SetEnv("OKAY_RENDERER", CurrentOs() == Os::MacOS ? "d3d12" : "metal");
+            ShutdownShared();
+            OkayRenderer* shared = FromEnvironment();
+            CHECK(shared != nullptr && shared->Draws());
+            if (shared) {
+                CHECK(shared->ActiveBackend() == Backend::Software);
+                Scene empty{"empty"};
+                const float c0[4] = {0, 0, 0, 0};
+                CHECK(shared->RenderScene(empty, Mat4::Identity(), Vec3{0, 0, 0}, 8, 8, c0) != nullptr);
+            }
+            ShutdownShared();
+            SetEnv("OKAY_RENDERER", "legacy");   // the temporary opt-in still works, and says so in the log
+            CHECK(LegacyRequested() && !RendererWanted() && FromEnvironment() == nullptr);
+            SetEnv("OKAY_RENDERER", nullptr);
+            CHECK(!LegacyRequested());
+        }
+    }
+
+    {
+        TEST_STEP("IndexCorners: equal corners share one vertex, the triangles stay the same");
+        // A quad as two triangles (6 corners, 2 repeated), 3 floats per corner.
+        const std::vector<float> corners = {0, 0, 0, 1, 0, 0, 1, 1, 0,   0, 0, 0, 1, 1, 0, 0, 1, 0};
+        std::vector<float> verts;
+        std::vector<std::uint32_t> idx;
+        IndexCorners(corners, 3, verts, idx);
+        CHECK(verts.size() == 4 * 3 && idx.size() == 6);
+        bool same = idx.size() == 6;
+        for (std::size_t i = 0; same && i < idx.size(); ++i)
+            for (int k = 0; k < 3; ++k) same = same && idx[i] * 3 + k < verts.size() && verts[idx[i] * 3 + k] == corners[i * 3 + k];
+        CHECK(same);
+        // Corners that differ in any float (here the last) stay apart.
+        const std::vector<float> apart = {0, 0, 0, 0, 0, 1e-7f};
+        IndexCorners(apart, 3, verts, idx);
+        CHECK(verts.size() == 6 && idx.size() == 2 && idx[0] != idx[1]);
+    }
+
+    {
+        TEST_STEP("ExpandMesh: projected uvs and the face tangent follow the old renderers' rules");
+        // A thin sliver without uvs: its projected uv deltas have a determinant of 1e-9 (above the 1e-12 this copy used, at
+        // most the old renderers' 1e-8), so the tangent is the first edge, (1e-4, 0, 2e-5) made unit length, not the +x the
+        // uv formula would give.
+        Mesh m;
+        m.vertices = {Vec3{0, 0, 0}, Vec3{1e-4f, 0, 2e-5f}, Vec3{0, 0, 1e-5f}};
+        m.triangles = {0, 1, 2};   // face normal along y: uvs = (x + 0.5, z + 0.5)
+        std::vector<float> out;
+        ExpandMesh(m, out);
+        CHECK(out.size() == 3 * 15);
+        if (out.size() == 3 * 15) {
+            CHECK(std::fabs(out[9] - 0.5f) < 1e-6f && std::fabs(out[10] - 0.5f) < 1e-6f);   // corner 0's projected uv
+            const float ex = 1e-4f / std::sqrt(1e-8f + 4e-10f), ez = 2e-5f / std::sqrt(1e-8f + 4e-10f);
+            CHECK(std::fabs(out[6] - ex) < 1e-3f && std::fabs(out[7]) < 1e-4f && std::fabs(out[8] - ez) < 1e-3f);   // tangent = edge 1
+        }
+        // The axis rule on a tie of the y and z components: y wins (x + 0.5, z + 0.5), as GLRenderer.
+        Mesh tie;
+        tie.vertices = {Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{0, 1, -1}};
+        tie.triangles = {0, 1, 2};
+        ExpandMesh(tie, out);
+        CHECK(out.size() == 3 * 15 && std::fabs(out[2 * 15 + 9] - 0.5f) < 1e-6f && std::fabs(out[2 * 15 + 10] - (-0.5f)) < 1e-6f);
     }
 
     const bool haveBgfx = BackendCompiled(Backend::Noop);
@@ -204,6 +289,36 @@ int main() {
             r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
+
+            TEST_STEP("instancing: copies of one mesh with one material are one draw (colour and shadows)");
+            {
+                Scene many{"many cubes"};
+                const Mesh cube = Mesh::Cube(0.5f);
+                for (int i = 0; i < 24; ++i) {
+                    GameObject* go = many.CreateGameObject("Cube");
+                    auto* mr = go->AddComponent<MeshRenderer>();
+                    mr->mesh = cube;
+                    mr->color = Color::FromBytes(90, 160, 220);
+                    go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 1.5f};
+                }
+                many.CreateGameObject("Sun")->AddComponent<Light>();
+                many.Start(); many.Update(0.0f);
+                ApplySceneLight(many);
+                const Vec3 eye{0, 6, 8};
+                const Mat4 vp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
+                if (sc) {
+                    const SceneRenderer::Stats& st = sc->LastStats();
+                    std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u\n",
+                                st.items, st.colorDraws, st.shadowDraws, st.instancedDraws, st.instances);
+                    CHECK(st.items == 24);
+                    CHECK(st.colorDraws == 1);                 // all 24 in one draw
+                    CHECK(st.instancedDraws >= 2);             // the colour pass and at least one cascade
+                    CHECK(st.instances >= 24 + 24);
+                    CHECK(st.shadowDraws >= 1 && st.shadowDraws <= st.cascades);   // at most one draw per cascade
+                }
+                CHECK(dev->LastFrame().draws < 24);
+            }
 
             TEST_STEP("one device per process");
             std::string why;

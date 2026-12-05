@@ -21,8 +21,10 @@
 #   adds the runtime object, written by `okayscript build --emit runtime <every system's file>`. The list of systems is
 #   read when the build files are generated (a target property each okay_okayscript_system call adds to), so systems
 #   added later in other folders are in it.
-# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay>)
-#   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay;
+# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay> [DEFAULT_OFF])
+#   DEFAULT_OFF: the system is built in only with -DOKAY_OKAYSCRIPT_<NAME>=ON (integrated and tested, but slower than
+#   its C++ version on a measured path, so the engine keeps the C++ until it is not: docs/status/okayscript_migration.md).
+#   Otherwise it <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay;
 #   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends; and
 #   --shared-runtime) for the build's target and adds it to <target>, which must link the host target; defines
 #   OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++ header calls the OkayScript functions instead of
@@ -126,11 +128,15 @@ function(okay_okayscript_runtime host)
 endfunction()
 
 function(okay_okayscript_system target)
-    cmake_parse_arguments(OKS "" "NAME;SOURCE" "" ${ARGN})
+    cmake_parse_arguments(OKS "DEFAULT_OFF" "NAME;SOURCE" "" ${ARGN})
     if(NOT OKS_NAME OR NOT OKS_SOURCE)
         message(FATAL_ERROR "okay_okayscript_system(${target}): NAME and SOURCE are required")
     endif()
-    option(OKAY_OKAYSCRIPT_${OKS_NAME} "Use the OkayScript version of ${OKS_NAME} (OFF: its C++ version)" ON)
+    set(_oks_default ON)
+    if(OKS_DEFAULT_OFF)
+        set(_oks_default OFF)
+    endif()
+    option(OKAY_OKAYSCRIPT_${OKS_NAME} "Use the OkayScript version of ${OKS_NAME} (OFF: its C++ version)" ${_oks_default})
     if(NOT OKAY_OKAYSCRIPT_TARGET OR NOT OKAY_OKAYSCRIPT_${OKS_NAME})
         return()
     endif()

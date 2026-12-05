@@ -116,7 +116,7 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_FIND_ROOT_PATH="/usr/x86_64-w64-mingw32" \
             -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX" -DOKAY_TEST_SHARD=${{ matrix.shard }}/3 \
-            -DOKAY_OKAYSCRIPT_SYSTEMS=ON 2>&1 | tee configure.log
+            -DOKAY_OKAYSCRIPT_SYSTEMS=ON -DOKAY_OKAYSCRIPT_UTF8=ON 2>&1 | tee configure.log
           # The engine systems written in OkayScript (cmake/OkayScriptSystems.cmake) must be compiled in: this run is
           # their real-Windows test (docs/status/okayscript_migration.md). The configure step builds the host
           # okayscript compiler only when bash and a host g++ are there; stop here if it turned them off.

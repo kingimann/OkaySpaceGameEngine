@@ -271,6 +271,13 @@ void CompareBase64() {
         b64::DecodeLenient(t, x, a);
         b64::DecodeLenientCpp(t.data(), t.size(), y, a);
         ok = ok && x == y;
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+        // The lenient decoder stays C++ in the engine (Base64.hpp: slower in OkayScript); its OkayScript version is
+        // still checked here, called directly.
+        std::vector<std::uint8_t> z(t.size() / 4 * 3 + 3);
+        z.resize(okay_base64_decode_lenient(t.data(), t.size(), z.data(), z.size(), static_cast<int>(a)));
+        ok = ok && y.size() >= z.size() && std::equal(z.begin(), z.end(), y.end() - static_cast<long>(z.size()));
+#endif
         x.assign(5, 1); y.assign(3, 2);   // the strict ones replace what was there
         const bool p1 = b64::DecodePadded(t, x, a), p2 = b64::DecodePaddedCpp(t.data(), t.size(), y, a);
         ok = ok && p1 == p2 && x == y;

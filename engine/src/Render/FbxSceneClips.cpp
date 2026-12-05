@@ -369,18 +369,7 @@ struct Animator : ClipSource {
             for (std::size_t k = 0; k <= samples; ++k) times.push_back(dur > 0 ? dur * (double)k / (double)samples : 0.0);
             if (dur <= 0) times.assign(1, 0.0);
             auto evalVec = [&](std::vector<NodeCN>& list, int which, const double base[3], double time, double out[3]) {
-                for (int k = 0; k < 3; ++k) out[k] = base[k];
-                bool first = true;
-                for (NodeCN& n : list) {
-                    if (n.which != which) continue;
-                    double lv[3];
-                    for (int k = 0; k < 3; ++k) lv[k] = n.cn->curve[k] ? n.cn->curve[k]->Eval(time + t0, n.hint[k]) : n.cn->def[k];
-                    const Layr& ly = layers[(std::size_t)n.layer];
-                    const double w = std::max(0.0, ly.weight) * 0.01;
-                    if (first) { for (int k = 0; k < 3; ++k) out[k] = lv[k]; first = false; }
-                    else if (ly.blendMode == 0) for (int k = 0; k < 3; ++k) out[k] += lv[k] * w;
-                    else for (int k = 0; k < 3; ++k) out[k] += (lv[k] - out[k]) * std::min(1.0, w);
-                }
+                EvalChannel(list, layers, which, base, time + t0, false, out);
             };
             for (auto& kv : perNode) {
                 NodeAnim na; na.node = kv.first;

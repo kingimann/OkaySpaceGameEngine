@@ -394,13 +394,14 @@ jobs:
           echo "SAN_TESTS=$TESTS" >> "$GITHUB_ENV"
           echo "$TESTS"
 
-      # Capped at 3 parallel jobs: with an unbounded -j the runner was shut down mid-link
+      # Capped at 2 parallel jobs: with an unbounded -j the runner was shut down mid-link
       # (out of memory) on most runs, because every sanitized test executable links the
-      # whole sanitized engine.
+      # whole sanitized engine; at 3, with the 8 GB swap above, it still lost the runner twice
+      # around step 489 of 778 (2026-12-05: one sanitized compile peaks at about 4.2 GB).
       - name: Build
         run: |
           ccache -z || true
-          cmake --build build-asan -j 3 --target $SAN_TESTS
+          cmake --build build-asan -j 2 --target $SAN_TESTS
 
       # Look for the hit rate here: it is the before/after measure for the cache.
       - name: Compiler cache statistics

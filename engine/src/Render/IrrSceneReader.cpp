@@ -250,14 +250,7 @@ static bool ReadIrrSceneImpl(std::string text, const std::string& baseDir, Impor
                         outTris += TriCount(sp.mesh);
                         if (outVerts > kMaxOutVerts || outTris > kMaxOutTris) return Fail(err, "over the budget of " + std::to_string(kMaxOutTris) + " triangles or " + std::to_string(kMaxOutVerts) + " vertices for the whole scene (spheres, and meshes counted once per node that uses them)");
                         if (out.parts.size() >= kMaxNodes) return Fail(err, "too many parts");
-                        ImportedPart q = sp;
-                        q.node = base + std::max(0, std::min(sp.node, (int)L.m.nodes.size() - 1));
-                        if (sp.material >= 0 && (std::size_t)sp.material < L.matMap.size()) {
-                            int& mm = L.matMap[(std::size_t)sp.material];
-                            if (mm < 0) { out.materials.push_back(L.m.materials[(std::size_t)sp.material]); mm = (int)out.materials.size() - 1; }
-                            q.material = mm;
-                        } else q.material = -1;
-                        out.parts.push_back(std::move(q));
+                        out.parts.push_back(detail::rc::PlacedPart(sp, L.m, base, L.matMap, out));
                     }
                     if (matAttrs >= 0) ++matOverrides;
                 }

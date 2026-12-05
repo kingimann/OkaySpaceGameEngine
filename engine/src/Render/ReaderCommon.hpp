@@ -363,6 +363,20 @@ inline Color ArgbToColor(std::uint32_t v) {
 // Corner k (0, 1, 2) of the triangle that starts at index t of `me.triangles`.
 inline const Vec3& TriCorner(const Mesh& me, std::size_t t, int k) { return me.vertices[(std::size_t)me.triangles[t + (std::size_t)k]]; }
 
+// A copy of part sp of a model placed in a scene (.irr, .lws) whose nodes were copied into the scene from index `base`
+// (m.nodes.size() of them). Its material moves into out.materials the first time a part uses it: matMap[i] is the output
+// index of m's material i, -1 while not copied yet. A part with no material (or one out of range) keeps -1.
+inline ImportedPart PlacedPart(const ImportedPart& sp, const ImportedModel& m, int base, std::vector<int>& matMap, ImportedModel& out) {
+    ImportedPart q = sp;
+    q.node = base + std::max(0, std::min(sp.node, (int)m.nodes.size() - 1));
+    if (sp.material >= 0 && (std::size_t)sp.material < matMap.size()) {
+        int& mm = matMap[(std::size_t)sp.material];
+        if (mm < 0) { out.materials.push_back(m.materials[(std::size_t)sp.material]); mm = (int)out.materials.size() - 1; }
+        q.material = mm;
+    } else q.material = -1;
+    return q;
+}
+
 } // namespace rc
 } // namespace detail
 } // namespace okay

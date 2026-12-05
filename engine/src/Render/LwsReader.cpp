@@ -461,14 +461,7 @@ static bool ReadLwsImpl(std::string text, const std::string& baseDir, ImportedMo
             placedBones += sp.bones.size();
             for (const ImportedBone& pb : sp.bones) placedBoneBytes += pb.name.size() + sizeof(ImportedBone);
             if (placedBones > kMaxPlacedBones || placedBoneBytes > kMaxPlacedBoneBytes) return Fail(err, "the skins of the placed objects hold more than " + std::to_string(kMaxPlacedBones) + " bone entries (or " + std::to_string(kMaxPlacedBoneBytes >> 20) + " MiB) in all (budget)");
-            ImportedPart q = sp;
-            q.node = base + std::max(0, std::min(sp.node, (int)L.m.nodes.size() - 1));
-            if (sp.material >= 0 && (std::size_t)sp.material < L.matMap.size()) {
-                int& mm = L.matMap[(std::size_t)sp.material];
-                if (mm < 0) { out.materials.push_back(L.m.materials[(std::size_t)sp.material]); mm = (int)out.materials.size() - 1; }
-                q.material = mm;
-            } else q.material = -1;
-            out.parts.push_back(std::move(q));
+            out.parts.push_back(detail::rc::PlacedPart(sp, L.m, base, L.matMap, out));
         }
     }
     if (out.parts.empty() && loader && !isMotion) return Fail(err, "the scene has no geometry (no object file could be read)" + (firstMissing.empty() ? std::string() : "; first that could not be read: " + firstMissing));

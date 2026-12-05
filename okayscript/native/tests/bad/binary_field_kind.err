@@ -1,0 +1,1 @@
+bad/binary_field_kind.okay:6:13: error OS2140: okay.binary has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list binary.Fields (in the copy for the field `extra` (dynamic) of Save)

@@ -1,0 +1,68 @@
+-- starting values
+written
+{"flag":false,"i8":-128,"i16":32767,"i32":-2147483648,"i64":-9223372036854775808,"u8":255,"u16":65535,"u32":4294967295,"u64":18446744073709551615,"f32":0.1,"f64":-0.0,"letter":"€","text":"","numbers":[],"inners":[],"counts":{},"maybe":null,"nested":null,"level":2,"mood":"Busy","inner":{"a":1,"b":""},"other name":5,"extra":null}
+-- every kind, written and read back equal
+written
+{"flag":true,"i8":-128,"i16":32767,"i32":-2147483648,"i64":-9223372036854775808,"u8":255,"u16":65535,"u32":4294967295,"u64":18446744073709551615,"f32":3.5,"f64":1e300,"letter":"€","text":"quote \" backslash \\ tab \t newline \n bell \u0007 é 😀","numbers":[0,-42],"inners":[{"a":2,"b":"x"},{"a":1,"b":""}],"counts":{"one":1},"maybe":7,"nested":{"a":3,"b":"y"},"level":0,"mood":"Calm","inner":{"a":1,"b":"in"},"other name":6,"extra":[1,"two",{"three":3.5},null,true]}
+77
+true
+true
+-- other types at the top
+list
+[0,-42]
+list read
+[{"a":9,"b":""},{"a":1,"b":"z"}]
+-12
+é😀
+Busy
+100.0
+3.0
+-- missing keys keep their starting values, unknown keys are passed over
+{"flag":false,"i8":-128,"i16":32767,"i32":-2147483648,"i64":-9223372036854775808,"u8":255,"u16":65535,"u32":4294967295,"u64":18446744073709551615,"f32":0.1,"f64":-0.0,"letter":"€","text":"","numbers":[],"inners":[],"counts":{},"maybe":null,"nested":null,"level":2,"mood":"Busy","inner":{"a":1,"b":""},"other name":5,"extra":null}
+{"flag":false,"i8":-128,"i16":5,"i32":-2147483648,"i64":-9223372036854775808,"u8":255,"u16":65535,"u32":4294967295,"u64":18446744073709551615,"f32":0.1,"f64":-0.0,"letter":"€","text":"","numbers":[],"inners":[],"counts":{},"maybe":null,"nested":null,"level":2,"mood":"Busy","inner":{"a":1,"b":""},"other name":5,"extra":null}
+-- mistakes
+line 1, column 10, at flag: expected true or false, found a number
+line 1, column 8, at i8: the number does not fit the field's type
+line 1, column 8, at u8: the number does not fit the field's type
+line 1, column 9, at u16: the number does not fit the field's type
+line 1, column 9, at i32: the number does not fit the field's type
+line 1, column 9, at u64: the number does not fit the field's type
+line 1, column 9, at i64: expected a whole number, found a number with a fraction or an exponent
+line 1, column 9, at i64: expected a whole number, found a number with a fraction or an exponent
+line 1, column 9, at f32: this number is too large for a float
+line 1, column 9, at f64: this number is too large for a double
+line 1, column 12, at letter: expected a string of one character
+line 1, column 12, at letter: expected a string of one character
+line 1, column 10, at text: expected a string, found a number
+line 1, column 17, at numbers[1]: expected a number, found a string
+line 1, column 13, at numbers: expected an array, found an object
+line 1, column 23, at inners[1].a: expected a number, found true or false
+line 1, column 21, at counts: this key is already in the object (keys must be different)
+line 1, column 12, at counts: expected an object, found an array
+line 1, column 11, at maybe: expected a number, found a string
+line 1, column 11, at level: no case of the enum has this number
+line 1, column 11, at level: expected a number, found a string
+line 1, column 10, at mood: no case of the enum has this name
+line 1, column 10, at mood: expected a string, found a number
+line 1, column 20, at inner: this key is already in the object (keys must be different)
+line 1, column 14: this key is already in the object (keys must be different)
+line 1, column 16, at other name: expected a number, found null
+line 1, column 14, at extra[1]: expected a value (an object, an array, a string, a number, true, false or null)
+line 1, column 1: expected an object, found an array
+line 1, column 4: there is more text after the JSON value
+line 3, column 10, at inner.b: expected a string, found text that is not JSON
+-- null for a T?, any value for a dynamic
+{"flag":false,"i8":-128,"i16":32767,"i32":-2147483648,"i64":-9223372036854775808,"u8":255,"u16":65535,"u32":4294967295,"u64":18446744073709551615,"f32":0.1,"f64":-0.0,"letter":"€","text":"","numbers":[],"inners":[],"counts":{},"maybe":null,"nested":null,"level":2,"mood":"Busy","inner":{"a":1,"b":""},"other name":5,"extra":{"k":[false]}}
+-- strict and required
+1
+1
+1
+line 1, column 10: no field has this key (the type says @json(strict))
+4
+line 1, column 1: a required key is missing (a field with @json(required))
+-- floats that JSON cannot write
+nan
+null
+infinity
+null
+0

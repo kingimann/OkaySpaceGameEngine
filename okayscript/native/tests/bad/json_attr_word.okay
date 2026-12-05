@@ -1,0 +1,10 @@
+// Round E4: an attribute that lists its words (okay.json's `attribute json(skip, required, names, strict)`) refuses
+// any other word, so a misspelt @json(skp) is a mistake instead of a field that is quietly written.
+import okay.json
+
+struct Cookie : json.Fields {
+    string name
+    @json(skp) bool persistent = false
+}
+
+print(json.Write(Cookie()))

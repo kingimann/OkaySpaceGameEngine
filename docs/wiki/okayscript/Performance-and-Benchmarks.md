@@ -51,8 +51,12 @@ alongside.
 
 `okayscript/native/tests/compare/`: each `NAME.okay` has a C++ twin `NAME.cpp` that does the same work and prints the
 same checksums (float results are printed as their bits, so "the same" means bit for bit). A twin that uses the
-engine's own C++ (`json_bench`, `raster_bench`) is `tests/okayscript_compare/bench/NAME.cpp` instead, because nothing
-under `okayscript/` includes an engine header; `run_compare.sh` looks in both places.
+engine's own C++ (`json_bench`, `json_typed_bench`, `raster_bench`) is `tests/okayscript_compare/bench/NAME.cpp`
+instead, because nothing under `okayscript/` includes an engine header; `run_compare.sh` looks in both places.
+`json_typed_bench` (round E4, 2026-12-05) reads json_bench's 300 KB document 30 times into typed values with okay.json
+and writes it back; its C++ twin reads with the engine's `Json.hpp` into a tree and fills the same structs by hand, as
+the engine's CookieStore does. Measured here: 0.127 s against 0.090 s (1.40x), and 0.187 s for the same work through
+`dynamic` (json_bench); most of the writing time on both sides of OkayScript is `AppendF64`'s shortest digits.
 
 | Benchmark | What it does |
 |---|---|

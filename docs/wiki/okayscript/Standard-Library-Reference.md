@@ -1,8 +1,8 @@
 # Standard Library Reference
 
 This page lists every public type, function, method and constant of the OkayScript standard library for compiled
-module files: the files in `okayscript/okay/` (`core`, `mem`, `collections`, `text`, `math`, `os`, `fs`, `sync`,
-`thread`, `os/cmdline`, and the per-system layer `os/linux` and `os/windows`), plus the compiler's built-in functions
+module files: the files in `okayscript/okay/` (`core`, `mem`, `collections`, `text`, `dynamic`, `json`, `binary`, `math`,
+`meta`, `os`, `fs`, `sync`, `thread`, `os/cmdline`, and the per-system layer `os/linux` and `os/windows`), plus the compiler's built-in functions
 and the low-level module `okay.arch.linux_x64`. For each it gives the signature, what it does, how it fails (an error
 value you must handle, or a panic that stops the program), and on which targets it works. Examples are compiled and
 run by the wiki checker.
@@ -22,6 +22,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.dynamic](#okaydynamic)
+- [okay.json](#okayjson)
+- [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
 - [okay.os](#okayos)
@@ -263,7 +265,7 @@ its bytes and is good only while the `string` exists and is not changed; the com
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
-| `string(s)` | `constructor(string_view s)` | a `string` holding a copy of `s` | `out of memory` |
+| `string(s)` | `constructor(string_view s = "")` | a `string` holding a copy of `s`; `string()` is the empty text. The struct is `@zeroable` (round E4): its zero bytes are the empty text, so a struct with `string` fields can start as zeros (`T()`) | `out of memory` |
 | `Length` | `function Length(this) -> unsigned long` | the number of bytes | |
 | `Reserve` | `function Reserve(ref this, unsigned long need)` | room for at least `need` bytes | |
 | `Append` | `function Append(ref this, string_view s)` | adds text | |
@@ -361,10 +363,11 @@ the names.
 | `LoopItems` | `unsafe function LoopItems(this) -> ptr<dynamic>` | internal: where `foreach` finds the items | panic for another kind |
 | `ToJson` | `function ToJson(this) -> string` | the value as JSON text on one line, keys in order; NaN and infinities as `null` | |
 | `AppendJson` | `function AppendJson(this, ref string out)` | the same text added to the end of `out` | |
-| `ParseJson` | `function ParseJson(string_view text) -> dynamic throws JsonError` | reads one JSON value (RFC 8259): whole numbers that fit a long as longs, other numbers as the nearest double, `\u` escapes and surrogate pairs decoded, UTF-8 checked, a key at most once per object, nesting at most 512 deep | `JsonError` |
+| `ParseJson` | `function ParseJson(string_view text) -> dynamic throws JsonError` | reads one JSON value (RFC 8259): whole numbers that fit a long as longs, other numbers as the nearest double, `\u` escapes and surrogate pairs decoded, UTF-8 checked, a key at most once per object, nesting at most 512 deep. Since round E4 it reads with [okay.json](#okayjson)'s Reader (one JSON reader in the library); text such as `tr€`, where a word or a number is followed by bytes that cut a character, was a panic and is now a `JsonError` | `JsonError` |
+| `WriteJson`, `ReadJson` | `function WriteJson(this, ref string out)`, `function ReadJson(ref this, ref json.Reader r) throws json.ReadError` | round E4: `dynamic` lists [json.Fields](#okayjson) with these two, so a `dynamic` field of a struct is written as its JSON text and read as any JSON value | `json.ReadError` |
 | `JsonError` | `public enum JsonError { Invalid(long line, long column, string_view reason) }` | where (line and column from 1; columns count characters) and what was wrong | |
 | `DescribeJsonError` | `function DescribeJsonError(JsonError e) -> string` | `"line L, column C: reason"` | |
-| `kJsonMaxDepth` | `public const long kJsonMaxDepth = 512` | the deepest nesting `ParseJson` reads | |
+| `kJsonMaxDepth` | `public const long kJsonMaxDepth = json.kMaxDepth` | the deepest nesting `ParseJson` reads (512) | |
 | `PrintDynamic` | `function PrintDynamic(dynamic d)` | internal: what `print(d)` calls (the JSON text and a newline) | |
 
 ```okayscript run
@@ -401,6 +404,160 @@ title
 true
 true
 0
+```
+
+## okay.json
+
+File: `okayscript/okay/json.okay`. Round E4 (2026-12-05, design note 68), **Implemented** on all three targets; not in
+the script VM. `import okay.json`. JSON text (RFC 8259) to and from typed values, made from a struct's fields while
+compiling (round E3's okay.meta): the writer appends the text field by field and the reader sets each field straight
+from the text, with no tree in between. It is also the one JSON reader of the library: okay.dynamic's `ParseJson`
+reads with its `Reader`.
+
+**Reading rules** (owner default 8 of the expressiveness plan): a key the text leaves out keeps the field's starting
+value; a value of the wrong kind, a whole number out of the field's range or an enum number or name no case has is a
+mistake (never a cast); a key no field has is passed over (checked as JSON all the same) unless the type says
+`@json(strict)`. Text from outside is untrusted: UTF-8 is checked, a key may appear once per object, nesting stops at
+512, and no input makes the reader panic or read outside the text (fuzzed: `tests/run/json_fuzz.okay`,
+`tests/fuzz/run_reader_fuzz.sh`).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Fields` | `public interface Fields { function WriteJson(this, ref string out); function ReadJson(ref this, ref Reader r) throws ReadError }` | a struct that lists it (`struct Cookie : json.Fields`) is written as an object of its fields (in declaration order) and read from one; both have default bodies made field by field; a method the struct writes takes the place of one | OS2140 at a field whose type has no JSON form |
+| `Write` | `function Write<T>(T value) -> string` | the JSON text of a value, with no spaces | |
+| `AppendTo` | `function AppendTo<T>(ref string out, T value)` | the same, added to the end of `out` | |
+| `Read` | `function Read<T>(string_view source) -> T throws ReadError` | the T the text holds (one value, white space around it allowed); a struct starts from `T()`, its fields' starting values | `ReadError` |
+| `ReadError` | `public enum ReadError { Invalid(long line, long column, string path, string_view reason) }` | where (line and column from 1; a column counts characters), the place in the document (`cookies[3].sameSite`; empty at the top) and what was wrong | |
+| `Describe` | `function Describe(ReadError e) -> string` | `"line L, column C, at path: reason"` | |
+| `kMaxDepth` | `public const long kMaxDepth = 512` | the deepest nesting read | |
+| `AppendQuoted` | `function AppendQuoted(ref string out, string_view s)` | `s` as a JSON string: quotes, `\"` `\\` and the control characters escaped | |
+| `WriteValue`, `ReadValue`, `WriteList`, `ReadList`, `WriteMap`, `ReadMap`, `WriteOptional`, `ReadOptional`, `ReadEnum`, `CloseObject` | | what the default bodies call per field: one generic per kind, chosen with `when T == ...` | |
+| `Reader` | `public struct Reader` (`Reader(text)`) | the JSON token reader: `SkipSpace`, `Word`, `Enter`, `ObjectStart`, `ObjectNext`, `Key`, `KeyString`, `ArrayStart`, `ArrayNext`, `Null`, `Bool`, `Whole`, `Unsigned`, `Double`, `NumberEnd`, `NumberValue`, `String`, `Text`, `TextInto`, `Skip`, `Fail`, `FailAt`, `Expected`; for code that reads JSON in its own way (okay.dynamic) | `ReadError` |
+
+What each type is in JSON:
+
+| Type | JSON | Reading |
+|---|---|---|
+| `bool` | `true`, `false` | |
+| whole numbers (`signed char` ... `unsigned long`) | a number with no fraction and no exponent | out of the type's range: a mistake |
+| `float`, `double` | a number, the shortest text that reads back the same | NaN and the infinities are written as `null` (JSON has no form for them), which reads back as a mistake; a number too large for the type: a mistake |
+| `char` | a string of one character | |
+| `string` | a string | |
+| `string_view` | a string | written only: reading one is refused while compiling (OS2140), it would point into the text |
+| `List<T>` | an array | |
+| `Map<string, T>` | an object | each key once; other key types: OS2140 |
+| `T?` | `null` or the value | |
+| a plain enum | its case's number; with `@json(names)` on the enum, its case's name | a number or name no case has: a mistake |
+| a struct that lists `json.Fields` | an object | |
+| `dynamic` | any value | |
+| anything else (a function value, a class, a pointer, an enum with values) | | OS2140 while compiling, shown at the field |
+
+Attributes (`attribute json(skip, required, names, strict)`; any other word is OS2141): on a field `@json("key")` (the key
+in the text), `@json(skip)` (neither written nor read; it keeps its starting value), `@json(required)` (a missing key is
+a mistake); on a struct `@json(strict)` (a key no field has is a mistake); on an enum `@json(names)`.
+
+```okayscript run
+import okay.json
+
+@json(names) enum Theme { Light, Dark }
+
+struct Window : json.Fields {
+    long width = 1280
+    long height = 720
+    bool vsync = true
+}
+struct Settings : json.Fields {
+    @json("player name") string name
+    Theme theme = Theme.Light
+    Window window
+    List<string> recent
+    long? seed
+    @json(skip) bool changed = false
+}
+
+Settings s = Settings()
+s.name = string("Ada")
+s.recent.Push(string("level1"))
+print(json.Write(s))
+
+try {
+    Settings t = try json.Read<Settings>("{\"player name\": \"Bo\", \"theme\": \"Dark\", \"window\": {\"width\": 1920}, \"extra\": 1}")
+    print(t.name)
+    print(t.theme)
+    print(t.window.width)
+    print(t.window.height)
+    Settings u = try json.Read<Settings>("{\"window\": {\"height\": \"tall\"}}")
+} catch (json.ReadError e) {
+    print(json.Describe(e))
+}
+```
+
+```output
+{"player name":"Ada","theme":"Light","window":{"width":1280,"height":720,"vsync":true},"recent":["level1"],"seed":null}
+Bo
+Dark
+1920
+720
+line 1, column 23, at window.height: expected a number, found a string
+```
+
+## okay.binary
+
+File: `okayscript/okay/binary.okay`. Round E4 (2026-12-05, design note 68), **Implemented** on all three targets; not in
+the script VM. `import okay.binary`. Values to and from our own compact binary form, made from the fields as okay.json
+does: for save files and messages a program writes and reads itself. The bytes carry no names, so the reader must use the
+same types as the writer; a struct that must change shape keeps a `version` field of its own.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Fields` | `public interface Fields { function WriteBinary(this, ref string out); function ReadBinary(ref this, ref Reader r) throws ReadError }` | a struct that lists it is written as its fields in declaration order (but `@binary(skip)` ones), nothing between them | OS2140 at a field with no binary form |
+| `Write` | `function Write<T>(T value) -> string` | the bytes (in a `string`, which okay.fs writes as they are), starting with `OKB` and the form's version | |
+| `AppendTo` | `function AppendTo<T>(ref string out, T value)` | the same, added to `out` | |
+| `Read` | `function Read<T>(string_view bytes) -> T throws ReadError` | the T the bytes hold; every byte must be used | `ReadError` |
+| `ReadError` | `public enum ReadError { Invalid(unsigned long offset, string_view reason) }` | the offset of the byte where reading stopped, and what was wrong | |
+| `Describe` | `function Describe(ReadError e) -> string` | `"byte N: reason"` | |
+| `kVersion`, `kMaxDepth` | `public const unsigned char kVersion = 1`, `public const long kMaxDepth = 512` | the form's version; the deepest nesting of lists and structs | |
+| `Reader`, `PutLittle`, `WriteValue`, `ReadValue` and the other per-kind functions | | what the default bodies call | |
+
+The form, all numbers little-endian: the start `4F 4B 42 01` ("OKB", version 1; another version is refused); `bool` one
+byte, 0 or 1; whole numbers their own size (1, 2, 4 or 8 bytes, two's complement); `float` and `double` their IEEE 754
+bits (4 or 8 bytes); `char` 4 bytes (at most U+10FFFF, no surrogate); `string` 8 bytes of length, then the UTF-8 bytes;
+`List<T>` 8 bytes of count, then the items; `Map<string, T>` 8 bytes of count, then each key and value (each key once);
+`T?` one byte 0 or 1, then the value; a plain enum 8 bytes, its case's number (a number no case has is a mistake); a
+struct its fields. Every length and count is checked against the bytes left before anything is made from it, UTF-8 is
+checked, and no input makes the reader panic or read outside the bytes.
+
+```okayscript run
+import okay.binary
+
+struct Save : binary.Fields {
+    long version = 1
+    string player
+    List<int> scores
+    @binary(skip) bool dirty = false
+}
+
+Save s = Save()
+s.player = string("Ada")
+s.scores.Push(120)
+s.scores.Push(95)
+string bytes = binary.Write(s)
+print(bytes.Length())
+try {
+    Save back = try binary.Read<Save>(bytes.AsStr())
+    print(back.player)
+    print(back.scores[1])
+    Save cut = try binary.Read<Save>(bytes.AsStr()[0..20])
+} catch (binary.ReadError e) {
+    print(binary.Describe(e))
+}
+```
+
+```output
+39
+Ada
+95
+byte 12: a length or count larger than the bytes left
 ```
 
 ## okay.math
@@ -510,6 +667,7 @@ written, so the code it gives is the code a person would write by hand for that 
 | `f.Get(v)` | that field of `v` (`v.x`), a place to read or change; inside a default body of an interface the struct lists, too | |
 | `f.Has(@a)`, `f.Has(@a(word))` | whether the field has the attribute (with that argument among its arguments): a `bool` constant | OS2130: unknown attribute |
 | `f.Argument(@a, i)` | argument i of the field's `@a` (a constant; a word as its text) | OS2131: no such attribute or argument |
+| `f.HasText(@a)`, `f.TextArgument(@a, fallback)` | round E4: whether the field's `@a` has an argument in quotes (a `bool` constant); that argument, or `fallback` when there is none (`f.TextArgument(@json, f.name)`: a field's JSON key) | |
 | `when foreach (c in meta.Cases<E>()) { .. }` | one copy per case of the enum E | OS2131: not an enum |
 | `c.name`, `c.index`, `c.value`, `c.count` | the case's name, position, number (a plain enum's) and how many values it carries | |
 | `c.Is(v)` | whether `v` is that case (a tag test) | |
@@ -519,6 +677,11 @@ written, so the code it gives is the code a person would write by hand for that 
 | `meta.All<T>((f) => condition)` | every field's condition joined with `&&` (`true` for none) | |
 | `meta.TypeName<T>()`, `meta.Count<T>()` | T's name (a `string_view` constant); how many fields (an enum: cases), an `unsigned long` constant | |
 | `meta.Has<T>(@a)` | whether the type has the attribute (a `bool` constant) | |
+| `meta.Refuse("why")` | round E4: stops the compile with OS2140 and the reason, where the code that holds it is kept: in the block of a `when T == ...` chain that holds for a type a library cannot take. Reached from a copy made for a field (also through the generic functions it calls), it is shown at that field | OS2140 |
+
+`meta.Count<T>()` (and the other constant questions) may size an array: `bool[meta.Count<T>()] seen` (round E4). To
+choose code by a type, use `when T == float`, `when T == List` (any List), `when T == enum` (a plain enum) or `when T :
+math.Integer` (T meets an interface or a constraint) in a generic ([Language Reference](Language-Reference#a-choice-by-type)).
 
 An `if` whose condition a copy answers by itself (`f.Has(@x)`, `f.index == 0`) keeps only the branch taken in that copy,
 as `when` does, so the other branch may use what only some fields have. A mistake in a copy names the field; in a copy
@@ -993,13 +1156,15 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 
 ## Sources
 
-- `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `math.okay`, `os.okay`, `fs.okay`,
+- `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
+  `math.okay`, `meta.okay`, `os.okay`, `fs.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
   `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `okay.arch.linux_x64`;
   `okayscript/native/src/Target.cpp` (the system-call table).
 - Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (okay.math), 28 (okay.os, okay.fs), 30
-  (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic).
+  (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic), 67 (okay.meta), 68 (okay.json,
+  okay.binary).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
-  `thread_*`, `parse_f64_exact`, `dynamic_*`), `okayscript/native/tests/math/` (the comparison with the C library).
+  `thread_*`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).

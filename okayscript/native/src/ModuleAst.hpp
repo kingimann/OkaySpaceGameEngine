@@ -410,6 +410,10 @@ struct GlobalDecl {
 // declaration and okay.meta can ask for it (`f.Has(@name)`). `public`: other modules may use it too.
 struct AttributeDecl {
     std::string name;
+    // `attribute json(skip, required)` (round E4): the plain words it takes; a word not listed is refused (OS2141). With
+    // no list, any word is taken.
+    std::vector<std::string> words;
+    bool wordsListed = false;
     int line = 0;
     int col = 0;
     bool isPublic = false;

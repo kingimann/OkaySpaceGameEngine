@@ -5371,3 +5371,111 @@ asks by listing interfaces after `:`, no new keyword), 3 (the five interfaces in
   in the baseline: 0.66x the C++ time here.
 - Not done: the script VM; field visibility (none exists yet, so meta sees every field); a choice by type inside a
   default body; `@c_layout` and `@section`; lambdas, interface values, classes and errors while compiling.
+
+## 68. Expressiveness round E4: serialization (2026-12-05)
+
+The fourth round of the expressiveness plan (item X16): typed JSON (`okay.json`) and our own binary form
+(`okay.binary`), made from a type's fields with round E3's okay.meta, and one JSON reader for the whole library. Native
+compiler only (`okayscript/native/src/`, the library `okayscript/okay/`); the script VM has none of it. Our own design,
+from RFC 8259 (JSON text: numbers section 6, strings and escapes section 7, UTF-8 section 8.1; Unicode 15 table 3-7
+for well-formed UTF-8) and general ideas (writing and reading a value field by field with code made while compiling,
+so no tree is built); no other library's names or API. Owner default 8 of the plan taken: a missing key keeps the
+field's starting value; a value of the wrong kind or an enum number out of range is a mistake; unknown keys are passed
+over; `@json(strict)` on a type refuses them. Error codes OS2140 and OS2141.
+
+- **One JSON reader (rule 19c).** c2's reader (`okay.dynamic`'s JsonReader) became `json.Reader` in
+  `okayscript/okay/json.okay`, the token reader both use: white space, `true`/`false`/`null`, numbers (`NumberEnd`,
+  `NumberValue`, and for typed fields `Whole`/`Unsigned` that read the digits straight into a number), strings (`TextInto`,
+  escapes, surrogate pairs, UTF-8), keys (`Key`: a key with no escapes is a view of the text, no copy), the steps of
+  objects and arrays (`ObjectStart`/`ObjectNext`, `ArrayStart`/`ArrayNext`), passing over a value (`Skip`, which checks it
+  all the same, keys once each), the depth limit (512) and every mistake. `ParseJson` builds its tree with the Reader's
+  pieces (`JsonValue`, `JsonArray`, `JsonObject` in okay.dynamic: the arrays and objects walked in line, as before, since
+  a call per step cost 1.3%), and turns a `json.ReadError` into its `JsonError` (unchanged for programs). `json_bench`:
+  -0.35% instructions (the Reader's loops keep the text and the place in locals).
+- **Mistakes, out of the way.** Every ReadError is made by one function (`Reader.Failure`, which calls itself once for
+  "expected X, found Y", so the inliner never copies it into the reading code): the line, the column (characters) and
+  the place in the document (`cookies[3].sameSite`), found by reading the text before the mistake again (`PathTo`: a
+  stack of the arrays and objects open there, with the key or position of each). Reading pays nothing for it.
+- **`json.Fields`** (an interface with two default bodies, as round E3's Equality): `WriteJson(this, ref string out)` is
+  `{`, then per field (but `@json(skip)` ones) the key text and `WriteValue(ref out, f.Get(this))` and `,`; the last `,`
+  becomes `}` (`CloseObject`). Round E3's tidying joins the constant pieces, so a field costs one append of `,"name":`.
+  `ReadJson(ref this, ref json.Reader r)` reads the keys of one object: per field (`when foreach`) one comparison of the
+  key with the field's key, then `ReadValue(ref r, ref f.Get(this))`; a bit per field (an array sized by
+  `meta.Count<Self>()`) refuses a key given twice; a key no field has is remembered (each once) and passed over with
+  `Skip`, or refused with `@json(strict)`; after the object, `@json(required)` fields must have been seen. A struct may
+  write either method itself: `dynamic` lists `json.Fields` with its own two (any JSON value), so a `dynamic` field
+  holds a part of the document whose shape is not known.
+- **What each type is** (`WriteValue<T>` and `ReadValue<T>`, one generic each, a `when` chain on T): bool; whole numbers
+  of any size (no fraction or exponent; the range of the field's type checked; `unsigned long` read to 2^64 - 1); float
+  and double (any number; one too large for a double, or for a float field, is a mistake; NaN and the infinities are
+  written as `null`, which reads back as a mistake); char (a string of one character); string (read into the field's
+  own buffer); string_view (written only: reading it is refused while compiling, it would point into the text);
+  `List<T>` (array), `Map<string, T>` (object, keys once each), `T?` (`null` or the value), plain enums (the case's number,
+  `@json(names)` on the enum: its name; a number or name no case has is a mistake, never a cast), structs that list
+  `json.Fields`. Anything else (a function value, a class, a pointer, an enum with values, a Map with other keys) stops
+  the compile with OS2140 at the field (below).
+- **`json.Write(v)`, `json.AppendTo(ref out, v)`, `json.Read<T>(text) throws json.ReadError`, `json.Describe(e)`** take any
+  of these types at the top (`json.Read<List<Record>>`). Read starts from `T()`: the fields' starting values.
+- **Field attributes.** `@json("key")` (the key in the text; `f.HasText(@json)` and `f.TextArgument(@json, f.name)`,
+  new okay.meta questions, give it while compiling, and such a key is written through `AppendQuoted`, so any text is
+  safe), `@json(skip)`, `@json(required)`; on a type `@json(strict)`; on an enum `@json(names)`. The module declares
+  `attribute json(skip, required, names, strict)`: **an attribute may list the words it takes** (new: ModuleAst
+  `AttributeDecl.words`), and any other word is OS2141 at the word, so a misspelt `@json(skp)` is a mistake, not a field
+  quietly written.
+- **`okay.binary`** (`okayscript/okay/binary.okay`), the same shape: `binary.Fields` (`WriteBinary`, `ReadBinary`),
+  `binary.Write(v) -> string` (the bytes, so okay.fs writes them as they are), `binary.AppendTo`, `binary.Read<T>(bytes)
+  throws binary.ReadError` (`Invalid(offset, reason)`), `binary.Describe`, `@binary(skip)`. **The form** (ours):
+  `4F 4B 42 01` ("OKB" and the form's version 1; another version is refused), then the value with no names: bool one byte
+  0 or 1; whole numbers their own size, little-endian, two's complement; float and double their IEEE 754 bits (4 or 8
+  bytes); char 4 bytes (a Unicode scalar value: at most U+10FFFF, no surrogate); string 8 bytes of length and the UTF-8
+  bytes; `List<T>` 8 bytes of count and the items; `Map<string, T>` 8 bytes of count and each key and value (keys once);
+  `T?` one byte 0 or 1, then the value; plain enums 8 bytes, the case's number; a struct its fields in declaration
+  order. Every length and count is checked against the bytes left before anything is made from it (a count can never
+  ask for more items than there are bytes), UTF-8 is checked (okay.core's Utf8Decode), nesting stops at 512, all bytes
+  must be used. A save file that must change shape keeps its own `long version` field.
+- **The language, extended in place (rule 19d).**
+  - `when` on a type parameter (round E2's choice by type) asks more: `T == List` (a generic type's name alone: any of
+    its instances; `T == Optional`, `T == Map`), `T == enum` (a plain enum), and `T : I` (T meets the interface or the
+    built-in constraint I: `T : math.Integer`, `T : math.Floating`, `T : Ordered`, `T : json.Fields`). As before, only
+    the block that holds is checked and compiled for each type. An earlier draft of this round added `meta.IsA`,
+    `meta.IsWhole` and an `if` that dropped branches; they were a second way to do what `when T == ...` does and were
+    taken out before the round was merged.
+  - `meta.Refuse("why")`: OS2140 where the block holding it is kept. Reached from a copy okay.meta made for a field
+    (directly, or through the generic functions that copy calls: each instance remembers the field it was first made
+    for, FuncInfo `originText`), the mistake is shown at the field: `JSON has no form for this type ... (in the copy
+    for the field `onClick` (() => int) of Button)`.
+  - `meta.Count<T>()` (and any okay.meta constant) may size an array.
+  - `ref f.Get(this)` keeps its `ref` when the copy is made (it was dropped, so a field could not be passed to be changed).
+  - `@zeroable` (the compiler's, before a struct with a constructor): zero bytes are a value of it. `string` has it (its
+    zero is the empty text; `string()` is the empty text too, the constructor's argument defaults to ""), so a struct with
+    `string` fields can start as zeros: `Cookie()`, `T()` in Read, `E()` for each item of a list.
+- **A panic fixed in c2's reader.** `ParseJson("tr€")` panicked (`string slice not on a character boundary`): the reader
+  compared `src[at..at+4]` with `true`, and the slice ended inside the `€`. The same for `null`, `false`, and a number
+  followed by a byte that continues a character. The reader no longer slices the text where it does not know a boundary:
+  words are compared byte by byte (`WordAt`), a continuation byte after a number is "not valid UTF-8", and the path of a
+  mistake copies the key byte by byte. Found by reading the code while splitting it; the fuzz test below would have found
+  it; run/json_rfc keeps the cases.
+- **Security (rule 2b).** No input makes a reader panic, read outside its input, or make something larger than the input
+  allows. `tests/run/json_fuzz.okay` (in the test run, 1,500 rounds: 4,953 JSON reads three ways and 1,651 binary reads;
+  inputs damaged by one to four mutations from our own xorshift numbers: bytes changed, put in, cut, repeated, swapped;
+  pieces that break readers put in; random bytes) is a debug build, so every index is checked. A value that is read is
+  written and read again and must be equal. `tests/fuzz/run_reader_fuzz.sh` runs it at 200,000 rounds for three seeds,
+  debug and `--release` (2,000,000 reads).
+- **Speed.** New `compare/json_typed_bench` (json_bench's document, 4,000 records, read 30 times into
+  `List<Record>` and written back; the C++ side reads with the engine's `okay/Core/Json.hpp` into a tree, fills the same
+  structs by hand and writes them by hand, as `CookieStore` does): 0.127 s against 0.090 s (1.40x C++), against 0.187 s
+  for the dynamic path (json_bench, same document and output); reading alone is 59 M instructions per round in the
+  AArch64 simulator against 92 M for ParseJson. Most of the writing is `AppendF64` (shortest digits), shared by both
+  paths. Added to the benchmark baseline. Every other benchmark count the same as the round's base commit, json_bench
+  -0.35% (the baseline file's lexer_bench and scene_bench were already 7.40% and 0.47% lower at the base commit and were
+  brought down to it).
+- **Counts** (scratchpad `sloc.py`, code lines / tokens): the plan's Cookie save and load (`p/cookies_today.okay` lines
+  26-120, the helpers, ToJson and FromJson over dynamic) 92 / 477; with okay.json (`p/cookies_e4.okay`, compiled and run,
+  the same output) 30 / 185; the C++ (`CookieStore::ToJson`/`FromJson`) 54 / 554. The plan's 18 needs E6's queries
+  (`Keep`, `First`) and E1's `catch return`, which the port does not use yet. The library: `okay/json.okay` 1,145 lines
+  (the reader moved from `okay/dynamic.okay`, 1,166 to 901), `okay/binary.okay` 347.
+- Not done: the script VM; JSON with spaces and new lines (pretty output); a compile-time check that two fields' JSON
+  keys differ (a second field with the same key is never read); binary versions beyond the form's own (a type's own
+  `version` field is the way).
+- **Written from** RFC 8259 and Unicode 15 table 3-7 (UTF-8), the design note's earlier sections; our own code and
+  names. Possible IP conflicts: none found.

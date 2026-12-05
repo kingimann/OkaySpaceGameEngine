@@ -7,7 +7,9 @@ module okay.meta
 //   when foreach (f in meta.Fields<T>()) { ... }   one copy of the block per field of the struct or class T, in the
 //       order they are declared. In it: f.name (the field's name, a string_view constant), f.index (0, 1, ...),
 //       f.Get(value) (that field of value, as `value.x` would be), f.Has(@name) and f.Has(@name(word)) (whether the
-//       field has that attribute), f.Argument(@name, i) (the attribute's argument i, a constant; a word as its text).
+//       field has that attribute), f.Argument(@name, i) (the attribute's argument i, a constant; a word as its text),
+//       f.HasText(@name) (whether it has an argument in quotes) and f.TextArgument(@name, fallback) (that argument, or
+//       fallback; round E4).
 //   when foreach (c in meta.Cases<E>()) { ... }    one copy per case of the enum E. In it: c.name, c.index, c.value
 //       (a plain enum's number), c.Is(v) (whether v is that case), c.Make((f) => value) (the case made from a value per
 //       field; c.Make() for a case without values), and `when foreach (f in c.Fields())` over the case's values, where
@@ -16,6 +18,11 @@ module okay.meta
 //   meta.TypeName<T>()           T's name, a string_view constant.
 //   meta.Count<T>()              how many fields T has (an enum: how many cases), an unsigned long constant.
 //   meta.Has<T>(@name)           whether the type T has that attribute (a bool constant).
+//   meta.Refuse("why")           round E4: a mistake (OS2140) with that reason where the code holding it is kept (in
+//       the block of a `when T == ...` that holds for a type the library does not take); reached from a copy made for
+//       a field, it is shown at the field.
+//   The constant questions (meta.Count<T>() ...) may size an array. To choose code by a type, a generic writes `when
+//   T == float`, `when T == List`, `when T == enum` or `when T : math.Integer` (round E2's choice by type).
 //
 // Each copy is checked with the real field's type, so an operation a field's type does not have is a mistake that names
 // the field (OS2132 when the copy is the library's, such as okay.core's Equality). Inside a generic body checked once

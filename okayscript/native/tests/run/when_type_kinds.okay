@@ -1,0 +1,80 @@
+// Round E4: `when` on a type parameter asks more (design note 68): `T == List` (any List, a generic type's name alone),
+// `T == enum` (a plain enum), `T : I` (T meets the interface or the constraint I: math.Integer, math.Floating, Ordered,
+// an interface a struct lists). As with `T == float`, only the block that holds is checked and compiled for each type.
+// Also okay.meta's Count as an array's size, and f.HasText / f.TextArgument of an attribute.
+import okay.math
+import okay.meta
+
+interface Named {
+    function Name(this) -> string_view
+}
+struct Dog : Named {
+    long legs = 4
+    function Name(this) -> string_view {
+        return "dog"
+    }
+}
+struct Rock {
+    long weight = 9
+}
+enum Color { Red, Green }
+enum Shape { Dot, Circle(double r) }
+
+attribute label
+
+struct Labeled {
+    @label("first name") string a
+    @label long b
+    long c
+}
+
+function What<T>(T v) -> string_view {
+    when T == List {
+        return "a List"
+    } else when T == Map {
+        return "a Map"
+    } else when T == Optional {
+        return "a T?"
+    } else when T == enum {
+        return v.Name()
+    } else when T : math.Integer {
+        return "a whole number"
+    } else when T : math.Floating {
+        return "a float or a double"
+    } else when T : Named {
+        return v.Name()
+    } else when T != bool && !(T : Ordered) {
+        return "something else"
+    } else {
+        return "ordered or bool"
+    }
+}
+
+function Keys<T>() {
+    when foreach (f in meta.Fields<T>()) {
+        if (f.HasText(@label)) {
+            print(f.TextArgument(@label, f.name))
+        } else {
+            print(f.TextArgument(@label, "no text"))
+        }
+    }
+}
+
+function Slots<T>() -> unsigned long {
+    bool[meta.Count<T>() * 2] seen
+    return seen.length
+}
+
+print(What(List<int>()))
+print(What(Map<string, long>()))
+print(What(Optional<long>.Has(3)))
+print(What(Color.Green))
+print(What(5 as unsigned char))
+print(What(2.5))
+print(What(Dog()))
+print(What(Rock()))
+print(What(Shape.Dot))
+print(What(true))
+print(What("text"))
+Keys<Labeled>()
+print(Slots<Labeled>())

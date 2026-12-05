@@ -1,0 +1,347 @@
+module okay.binary
+import okay.math
+import okay.meta
+
+// okay.binary (round E4, design note 68): values to and from our own compact binary form, made from the types' fields
+// while compiling, as okay.json does for JSON text. For save files and messages a program writes and reads itself: the
+// bytes carry no names, so a reader must use the same types as the writer (a struct with a `version` field of its
+// own can tell versions apart).
+//
+//   struct Save : binary.Fields { long version = 1 ... }
+//   binary.Write(value) -> string (the bytes), binary.AppendTo(ref out, value)
+//   binary.Read<T>(bytes) -> T throws binary.ReadError    the byte offset and what was wrong
+//
+// The form (all numbers little-endian):
+//   the start    4 bytes: "OKB" and the form's version, 1 (Read refuses any other)
+//   bool         1 byte, 0 or 1
+//   whole numbers  their own size (1, 2, 4 or 8 bytes), two's complement for the signed ones
+//   float, double  4 or 8 bytes, the IEEE 754 bits (math.Bits)
+//   char         4 bytes, the code point (a Unicode scalar value: at most U+10FFFF, no surrogate)
+//   string       8 bytes of length, then that many bytes of UTF-8
+//   List<T>      8 bytes of count, then the items
+//   Map<string, T>  8 bytes of count, then key and value, count times (each key once)
+//   T?           1 byte, 0 (none) or 1 (then the value)
+//   plain enums  8 bytes: the case's number (a number no case has is a mistake, never a cast)
+//   a struct that lists Fields: its fields in declaration order (but those with @binary(skip)), nothing between them
+// Input is untrusted: every length and count is checked against the bytes left before anything is made from it, UTF-8
+// is checked, lists and structs nest at most 512 deep, and no input makes the reader panic or read outside the bytes.
+// Our own design and code.
+
+public attribute binary(skip)
+
+public const unsigned char kVersion = 1
+public const long kMaxDepth = 512
+
+// What Read throws: the offset of the byte where reading stopped (from 0) and what was wrong.
+public enum ReadError {
+    Invalid(unsigned long offset, string_view reason)
+}
+
+// "byte N: reason".
+public function Describe(ReadError e) -> string {
+    string out = string()
+    match (e) {
+        Invalid(offset, reason) => {
+            out.Append("byte ")
+            out.AppendU64(offset)
+            out.Append(": ")
+            out.Append(reason)
+        }
+    }
+    return out
+}
+
+// ---- writing
+
+// The bytes of `value`, with the 4-byte start.
+public function Write<T>(T value) -> string {
+    string out = string()
+    AppendTo(ref out, value)
+    return out
+}
+// The same, added to the end of `out`.
+public function AppendTo<T>(ref string out, T value) {
+    out.Append("OKB")
+    out.PushByte(kVersion)
+    WriteValue(ref out, value)
+}
+
+// A struct written and read field by field, in declaration order.
+public interface Fields {
+    function WriteBinary(this, ref string out) {
+        when foreach (f in meta.Fields<Self>()) {
+            if (!f.Has(@binary(skip))) {
+                WriteValue(ref out, f.Get(this))
+            }
+        }
+    }
+    function ReadBinary(ref this, ref Reader r) throws ReadError {
+        try r.Enter()
+        when foreach (f in meta.Fields<Self>()) {
+            if (!f.Has(@binary(skip))) {
+                try ReadValue(ref r, ref f.Get(this))
+            }
+        }
+        r.depth--
+    }
+}
+
+// `n` bytes of `v`, the lowest first.
+public function PutLittle(ref string out, unsigned long v, unsigned long n) {
+    unsigned long x = v
+    for (unsigned long i = 0; i < n; i++) {
+        out.PushByte((x & 255) as unsigned char)
+        x = x >> 8
+    }
+}
+
+public function WriteValue<T>(ref string out, T v) {
+    when T == bool {
+        if (v) {
+            out.PushByte(1)
+        } else {
+            out.PushByte(0)
+        }
+    } else when T : math.Integer {
+        PutLittle(ref out, v as unsigned long, SizeOf<T>())
+    } else when T == double {
+        PutLittle(ref out, math.Bits(v), 8)
+    } else when T == float {
+        PutLittle(ref out, math.Bits(v) as unsigned long, 4)
+    } else when T == char {
+        PutLittle(ref out, (v as unsigned int) as unsigned long, 4)
+    } else when T == string {
+        PutLittle(ref out, v.Length(), 8)
+        out.Append(v.AsStr())
+    } else when T == string_view {
+        PutLittle(ref out, v.length, 8)
+        out.Append(v)
+    } else when T == List {
+        WriteList(ref out, v)
+    } else when T == Map {
+        WriteMap(ref out, v)
+    } else when T == Optional {
+        WriteOptional(ref out, v)
+    } else when T == enum {
+        PutLittle(ref out, (v as long) as unsigned long, 8)
+    } else when T : Fields {
+        v.WriteBinary(ref out)
+    } else {
+        meta.Refuse("okay.binary has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list binary.Fields")
+    }
+}
+public function WriteList<E>(ref string out, List<E> v) {
+    unsigned long n = v.Length()
+    PutLittle(ref out, n, 8)
+    for (unsigned long i = 0; i < n; i++) {
+        WriteValue(ref out, v.Get(i))
+    }
+}
+public function WriteMap<K, V>(ref string out, Map<K, V> v) {
+    when K != string {
+        meta.Refuse("okay.binary writes a Map only with string keys (Map<string, T>)")
+    } else {
+        PutLittle(ref out, v.Length(), 8)
+        unsigned long slots = v.Slots()
+        for (unsigned long s = 0; s < slots; s++) {
+            if (v.Filled(s)) {
+                WriteValue(ref out, v.KeyAt(s))
+                WriteValue(ref out, v.Get(v.KeyAt(s)))
+            }
+        }
+    }
+}
+public function WriteOptional<E>(ref string out, E? v) {
+    match (v) {
+        Has(x) => {
+            out.PushByte(1)
+            WriteValue(ref out, x)
+        }
+        None => out.PushByte(0)
+    }
+}
+
+// ---- reading
+
+// The T the bytes hold (after the 4-byte start); every byte must be used.
+public function Read<T>(string_view bytes) -> T throws ReadError {
+    Reader r = Reader(bytes)
+    if (bytes.length < 4 || bytes[0] != 79 || bytes[1] != 75 || bytes[2] != 66) {
+        throw r.Fail("these bytes do not start with OKB (they were not written by okay.binary)")
+    }
+    if (bytes[3] != kVersion) {
+        r.at = 3
+        throw r.Fail("the bytes are in another version of the form (this reader knows version 1)")
+    }
+    r.at = 4
+    T value = T()
+    try ReadValue(ref r, ref value)
+    if (r.at != bytes.length) {
+        throw r.Fail("there are more bytes after the value")
+    }
+    return value
+}
+
+// Where the reader is in the bytes, and how deep in lists and structs.
+public struct Reader {
+    string_view src
+    unsigned long at
+    long depth
+
+    public constructor(string_view bytes) {
+        src = bytes
+    }
+    public function Fail(this, string_view reason) -> ReadError {
+        return ReadError.Invalid(at, reason)
+    }
+    public function Enter(ref this) throws ReadError {
+        depth++
+        if (depth > kMaxDepth) {
+            throw Fail("lists and structs are nested more than 512 deep")
+        }
+    }
+    // `n` bytes (at most 8) as a little-endian number; fewer bytes left than that is a mistake.
+    public function Little(ref this, unsigned long n) -> unsigned long throws ReadError {
+        if (n > src.length - at) {
+            throw Fail("the bytes end in the middle of a value")
+        }
+        unsigned long v = 0
+        for (unsigned long i = 0; i < n; i++) {
+            v = v | ((src[at + i] as unsigned long) << (8 * i))
+        }
+        at += n
+        return v
+    }
+    // A count or a length: its 8 bytes, at most the bytes left after them (each item or byte takes at least one, and a
+    // count of items that take none is still held to it, so nothing is made bigger than the input allows).
+    public function Count(ref this) -> unsigned long throws ReadError {
+        unsigned long start = at
+        unsigned long n = try Little(8)
+        if (n > src.length - at) {
+            at = start
+            throw Fail("a length or count larger than the bytes left")
+        }
+        return n
+    }
+    // `n` bytes of UTF-8 text into `out` (read through the bytes' address: a slice of them could end inside a
+    // character, which is a panic, and the bytes are not trusted).
+    public function Text(ref this, ref string out) throws ReadError {
+        unsigned long start = at
+        unsigned long n = try Count()
+        unsigned long i = 0
+        unsafe {
+            ptr<unsigned char> p = src.Data() + at
+            while (i < n) {
+                unsigned int cp = 0
+                unsigned long w = Utf8Decode(p + i, n - i, &cp)
+                // U+FFFD comes back for broken bytes as well as for its own three bytes EF BF BD
+                if (cp == 65533 && !(w == 3 && p[i] == 239 && p[i + 1] == 191 && p[i + 2] == 189)) {
+                    at = start
+                    throw Fail("the text is not valid UTF-8")
+                }
+                i += w
+            }
+            out.AppendBytes(p, n)
+        }
+        at += n
+    }
+}
+
+public function ReadValue<T>(ref Reader r, ref T v) throws ReadError {
+    when T == bool {
+        unsigned long b = try r.Little(1)
+        if (b > 1) {
+            r.at--
+            throw r.Fail("a bool's byte is not 0 or 1")
+        }
+        v = b == 1
+    } else when T : math.Integer {
+        v = (try r.Little(SizeOf<T>())) as T
+    } else when T == double {
+        v = math.FromBits(try r.Little(8))
+    } else when T == float {
+        v = math.FromBits((try r.Little(4)) as unsigned int)
+    } else when T == char {
+        unsigned long c = try r.Little(4)
+        if (c > 1114111 || (c >= 55296 && c <= 57343)) {
+            r.at -= 4
+            throw r.Fail("not a character (above U+10FFFF, or a UTF-16 surrogate)")
+        }
+        v = (c as unsigned int) as char
+    } else when T == string {
+        v.Clear()
+        try r.Text(ref v)
+    } else when T == string_view {
+        meta.Refuse("a string_view field cannot be read: it would point into the bytes (make the field a string)")
+    } else when T == List {
+        try ReadList(ref r, ref v)
+    } else when T == Map {
+        try ReadMap(ref r, ref v)
+    } else when T == Optional {
+        try ReadOptional(ref r, ref v)
+    } else when T == enum {
+        try ReadEnum(ref r, ref v)
+    } else when T : Fields {
+        try v.ReadBinary(ref r)
+    } else {
+        meta.Refuse("okay.binary has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list binary.Fields")
+    }
+}
+public function ReadList<E>(ref Reader r, ref List<E> v) throws ReadError {
+    try r.Enter()
+    v.Clear()
+    unsigned long n = try r.Count()
+    for (unsigned long i = 0; i < n; i++) {
+        E item = E()
+        try ReadValue(ref r, ref item)
+        v.Push(item)
+    }
+    r.depth--
+}
+public function ReadMap<K, V>(ref Reader r, ref Map<K, V> v) throws ReadError {
+    when K != string {
+        meta.Refuse("okay.binary reads a Map only with string keys (Map<string, T>)")
+    } else {
+        try r.Enter()
+        v = Map<K, V>()
+        unsigned long n = try r.Count()
+        for (unsigned long i = 0; i < n; i++) {
+            unsigned long keyAt = r.at
+            string key = string()
+            try r.Text(ref key)
+            if (v.Has(key)) {
+                r.at = keyAt
+                throw r.Fail("this key is already in the map (keys must be different)")
+            }
+            V item = V()
+            try ReadValue(ref r, ref item)
+            v.Set(key, item)
+        }
+        r.depth--
+    }
+}
+public function ReadOptional<E>(ref Reader r, ref E? v) throws ReadError {
+    unsigned long tag = try r.Little(1)
+    if (tag == 0) {
+        v = Optional<E>.None
+        return
+    }
+    if (tag != 1) {
+        r.at--
+        throw r.Fail("an optional value's first byte is not 0 or 1")
+    }
+    E x = E()
+    try ReadValue(ref r, ref x)
+    v = Optional<E>.Has(x)
+}
+public function ReadEnum<E>(ref Reader r, ref E v) throws ReadError {
+    long n = (try r.Little(8)) as long
+    when foreach (c in meta.Cases<E>()) {
+        if (n == c.value) {
+            v = c.Make()
+            return
+        }
+    }
+    r.at -= 8
+    throw r.Fail("no case of the enum has this number")
+}

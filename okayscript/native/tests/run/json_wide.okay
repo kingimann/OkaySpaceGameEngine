@@ -1,0 +1,88 @@
+// Round E4: a json.Fields struct with more than 64 fields: the bits that refuse a key given twice and check @json(required)
+// fields span two words (fields 0-63 and 64-70).
+import okay.json
+struct Wide : json.Fields {
+    long f0 = 0
+    long f1 = 1
+    long f2 = 2
+    long f3 = 3
+    long f4 = 4
+    long f5 = 5
+    long f6 = 6
+    long f7 = 7
+    long f8 = 8
+    long f9 = 9
+    long f10 = 10
+    long f11 = 11
+    long f12 = 12
+    long f13 = 13
+    long f14 = 14
+    long f15 = 15
+    long f16 = 16
+    long f17 = 17
+    long f18 = 18
+    long f19 = 19
+    long f20 = 20
+    long f21 = 21
+    long f22 = 22
+    long f23 = 23
+    long f24 = 24
+    long f25 = 25
+    long f26 = 26
+    long f27 = 27
+    long f28 = 28
+    long f29 = 29
+    long f30 = 30
+    long f31 = 31
+    long f32 = 32
+    long f33 = 33
+    long f34 = 34
+    long f35 = 35
+    long f36 = 36
+    long f37 = 37
+    long f38 = 38
+    long f39 = 39
+    long f40 = 40
+    long f41 = 41
+    long f42 = 42
+    long f43 = 43
+    long f44 = 44
+    long f45 = 45
+    long f46 = 46
+    long f47 = 47
+    long f48 = 48
+    long f49 = 49
+    long f50 = 50
+    long f51 = 51
+    long f52 = 52
+    long f53 = 53
+    long f54 = 54
+    long f55 = 55
+    long f56 = 56
+    long f57 = 57
+    long f58 = 58
+    long f59 = 59
+    long f60 = 60
+    long f61 = 61
+    long f62 = 62
+    long f63 = 63
+    long f64 = 64
+    long f65 = 65
+    long f66 = 66
+    long f67 = 67
+    long f68 = 68
+    long f69 = 69
+    @json(required) long last
+}
+function T(string_view t) {
+    try {
+        Wide w = try json.Read<Wide>(t)
+        print(w.f69)
+    } catch (json.ReadError e) {
+        print(json.Describe(e))
+    }
+}
+T("{\"f69\": 5, \"last\": 1}")
+T("{\"f69\": 5, \"f69\": 6, \"last\": 1}")
+T("{\"f40\": 5, \"f40\": 6, \"last\": 1}")
+T("{\"f69\": 5}")

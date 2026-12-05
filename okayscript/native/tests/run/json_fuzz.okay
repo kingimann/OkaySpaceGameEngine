@@ -1,0 +1,257 @@
+// Round E4: the readers of okay.json, okay.dynamic and okay.binary fuzzed (rule 2b: text from outside is untrusted, and
+// no input may make a reader panic or read outside it). Thousands of inputs, made with our own xorshift numbers from
+// a fixed seed: valid documents damaged with one to four mutations (bytes flipped, inserted, cut, repeated, swapped;
+// tokens that tend to break readers put in: quotes, backslashes, \u escapes, bytes that are not UTF-8, huge numbers,
+// deep nesting; the text cut short) and bytes made at random. Each is read three ways (a typed struct, ParseJson, a
+// dynamic through json.Read) or as binary; an input is either read or refused with a ReadError, never a panic (this is
+// a debug build: every index is checked, so a read outside the text would be a panic and fail the test). When a read
+// works, the value is written and read again and must be equal (Equality), so the readers and the writers agree.
+// tests/fuzz/run_reader_fuzz.sh runs the same program with many more rounds. Output: the counts, worked out by
+// running (the test is that nothing panics and no round trip differs: `different` is 0).
+import okay.binary
+import okay.json
+import okay.mem
+
+const long kRounds = 1500
+
+enum Side { Left, Right }
+
+struct Entry : json.Fields, binary.Fields, Equality {
+    string name
+    long count = 0
+    double weight = 0.0
+    bool on = false
+    Side side = Side.Left
+    List<string> tags
+    long? limit
+    Map<string, int> extra
+}
+struct Doc : json.Fields, binary.Fields, Equality {
+    long version = 1
+    List<Entry> entries
+    @json("label text") string label
+    char mark = 'a'
+    unsigned char small = 0
+}
+
+struct Random {
+    unsigned long state
+
+    function Next(ref this) -> unsigned long {
+        unsigned long x = state
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        state = x
+        return x
+    }
+    function Below(ref this, unsigned long n) -> unsigned long {
+        return Next() % n
+    }
+}
+
+function Pieces() -> List<string> {
+    List<string> p = List<string>()
+    p.Push(string("\""))
+    p.Push(string("\\"))
+    p.Push(string("\\u"))
+    p.Push(string("\\ud800"))
+    p.Push(string("\\udc00"))
+    p.Push(string("{"))
+    p.Push(string("}"))
+    p.Push(string("["))
+    p.Push(string("]"))
+    p.Push(string(","))
+    p.Push(string(":"))
+    p.Push(string("null"))
+    p.Push(string("tru"))
+    p.Push(string("-"))
+    p.Push(string("-0"))
+    p.Push(string("1e999"))
+    p.Push(string("18446744073709551616"))
+    p.Push(string("0.0000000000000000000000001"))
+    p.Push(string("€"))
+    p.Push(string("😀"))
+    p.Push(string("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["))
+    p.Push(string("{\"a\":{\"a\":{\"a\":{\"a\":"))
+    p.Push(string("\"name\""))
+    p.Push(string("\"entries\""))
+    p.Push(string("\"side\":7"))
+    return p
+}
+
+// One to four mutations of `seed`.
+function Damage(ref Random rng, string_view seed, ref List<string> pieces) -> string {
+    string s = string()
+    s.Append(seed)
+    unsigned long times = 1 + rng.Below(4)
+    for (unsigned long t = 0; t < times; t++) {
+        unsigned long n = s.Length()
+        unsigned long kind = rng.Below(8)
+        string next = string()
+        unsigned long at = if (n == 0) 0 else rng.Below(n + 1)
+        if (kind == 0 && n > 0) {          // a byte changed to any byte
+            unsigned long i = rng.Below(n)
+            Copy(ref next, s.AsStr(), 0, i)
+            next.PushByte(rng.Below(256) as unsigned char)
+            Copy(ref next, s.AsStr(), i + 1, n)
+        } else if (kind == 1) {            // a byte put in
+            Copy(ref next, s.AsStr(), 0, at)
+            next.PushByte(rng.Below(256) as unsigned char)
+            Copy(ref next, s.AsStr(), at, n)
+        } else if (kind == 2 && n > 0) {   // some bytes cut
+            unsigned long i = rng.Below(n)
+            unsigned long k = 1 + rng.Below(8)
+            Copy(ref next, s.AsStr(), 0, i)
+            if (i + k < n) {
+                Copy(ref next, s.AsStr(), i + k, n)
+            }
+        } else if (kind == 3 && n > 0) {   // some bytes repeated
+            unsigned long i = rng.Below(n)
+            unsigned long k = 1 + rng.Below(16)
+            unsigned long e = if (i + k > n) n else i + k
+            Copy(ref next, s.AsStr(), 0, e)
+            Copy(ref next, s.AsStr(), i, n)
+        } else if (kind == 4) {            // the text cut short
+            Copy(ref next, s.AsStr(), 0, at)
+        } else if (kind == 5 && n > 1) {   // two bytes swapped
+            unsigned long i = rng.Below(n)
+            unsigned long j = rng.Below(n)
+            for (unsigned long k = 0; k < n; k++) {
+                unsigned long from = if (k == i) j else if (k == j) i else k
+                next.PushByte(s.AsStr()[from])
+            }
+        } else {                           // a piece that tends to break readers put in
+            Copy(ref next, s.AsStr(), 0, at)
+            next.Append(pieces.Get(rng.Below(pieces.Length())).AsStr())
+            Copy(ref next, s.AsStr(), at, n)
+        }
+        s = next
+    }
+    return s
+}
+// Bytes from..to of `s`, byte by byte (a slice of damaged text could end inside a character).
+function Copy(ref string out, string_view s, unsigned long from, unsigned long to) {
+    for (unsigned long i = from; i < to; i++) {
+        out.PushByte(s[i])
+    }
+}
+
+struct Counts {
+    long cases
+    long read
+    long refused
+    long different
+}
+
+function TryJson(string_view text, ref Counts c) {
+    c.cases++
+    try {
+        Doc d = try json.Read<Doc>(text)
+        c.read++
+        string again = json.Write(d)
+        Doc e = try json.Read<Doc>(again.AsStr())
+        if (!(e == d)) {
+            c.different++
+        }
+    } catch (json.ReadError e) {
+        c.refused++
+    }
+    c.cases++
+    try {
+        dynamic v = try ParseJson(text)
+        c.read++
+        string again = v.ToJson()
+        dynamic w = try ParseJson(again.AsStr())
+        if (!(w == v) && !Unequal(v)) {
+            c.different++
+        }
+    } catch (JsonError e) {
+        c.refused++
+    }
+    c.cases++
+    try {
+        dynamic v = try json.Read<dynamic>(text)
+        c.read++
+    } catch (json.ReadError e) {
+        c.refused++
+    }
+}
+// A NaN is not equal to itself, but JSON has none (a number too large is refused), so a value read from JSON is always
+// equal to itself; this only says so.
+function Unequal(dynamic v) -> bool {
+    return !(v == v)
+}
+
+function TryBinary(string_view bytes, ref Counts c) {
+    c.cases++
+    try {
+        Doc d = try binary.Read<Doc>(bytes)
+        c.read++
+        string again = binary.Write(d)
+        Doc e = try binary.Read<Doc>(again.AsStr())
+        bool same = e == d
+        // a damaged double can be a NaN, which is not equal to itself: compare the bytes instead
+        if (!same && again.AsStr() != binary.Write(e).AsStr()) {
+            c.different++
+        }
+    } catch (binary.ReadError e) {
+        c.refused++
+    }
+}
+
+function Run() {
+    Random rng = Random { state = 88172645463325252 }
+    List<string> pieces = Pieces()
+    Doc seed = Doc()
+    seed.label = string("seed \"one\" é")
+    for (long i = 0; i < 3; i++) {
+        Entry e = Entry()
+        e.name = string("entry")
+        e.name.AppendI64(i)
+        e.count = i * 1000 - 7
+        e.weight = (i as double) * 0.75 - 1.5
+        e.on = i % 2 == 0
+        e.side = if (i == 1) Side.Right else Side.Left
+        e.tags.Push(string("t\n"))
+        e.tags.Push(string("😀"))
+        e.limit = if (i == 2) Optional<long>.Has(9) else Optional<long>.None
+        e.extra.Set(string("k"), i as int)
+        seed.entries.Push(e)
+    }
+    string text = json.Write(seed)
+    string bytes = binary.Write(seed)
+    Counts j = Counts()
+    Counts b = Counts()
+    for (long round = 0; round < kRounds; round++) {
+        string damaged = Damage(ref rng, text.AsStr(), ref pieces)
+        TryJson(damaged.AsStr(), ref j)
+        string broken = Damage(ref rng, bytes.AsStr(), ref pieces)
+        TryBinary(broken.AsStr(), ref b)
+        if (round % 10 == 0) {  // bytes at random
+            string noise = string()
+            unsigned long n = rng.Below(64)
+            for (unsigned long k = 0; k < n; k++) {
+                noise.PushByte(rng.Below(256) as unsigned char)
+            }
+            TryJson(noise.AsStr(), ref j)
+            TryBinary(noise.AsStr(), ref b)
+        }
+    }
+    TryJson(text.AsStr(), ref j)
+    TryBinary(bytes.AsStr(), ref b)
+    print("json cases, read, refused, different:")
+    print(j.cases)
+    print(j.read)
+    print(j.refused)
+    print(j.different)
+    print("binary cases, read, refused, different:")
+    print(b.cases)
+    print(b.read)
+    print(b.refused)
+    print(b.different)
+}
+
+long before = mem.LiveBlocks()
+Run()
+print(mem.LiveBlocks() - before)      // 0

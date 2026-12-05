@@ -1,0 +1,160 @@
+// Round E4: RFC 8259 conformance of okay.json's reader, the one JSON reader of the library (okay.dynamic's ParseJson
+// reads with it too). Valid texts (section 2 white space, section 3 literals, section 6 numbers, section 7 strings with
+// every escape and surrogate pairs, section 8.1 UTF-8) read into typed values and into dynamic; then c2's invalid texts
+// of run/dynamic_json (the same mistakes, the same messages and places) each read three ways: as the whole document of
+// a typed struct, as the value of a key no field has (passed over, but checked all the same), and as a dynamic field.
+// Also the texts that once made ParseJson panic (a word or number followed by bytes that cut a character): now a
+// mistake. Expected output worked out by hand from RFC 8259.
+import okay.json
+import okay.mem
+
+struct Numbers : json.Fields {
+    List<double> d
+    List<long> w
+}
+struct Texts : json.Fields {
+    List<string> s
+}
+struct Wrap : json.Fields {
+    long known
+}
+struct Holder : json.Fields {
+    dynamic v
+}
+
+function Valid() {
+    print("-- valid")
+    try {
+        Numbers n = try json.Read<Numbers>(" \t\r\n{ \"d\" : [0, -0, 0.5, -1.25e-10, 1E2, 2.5E+3, 1e-7, 5e-324, 1.7976931348623157e308, 123456789012345678901234567890], \"w\": [0, -1, 9223372036854775807, -9223372036854775808] } \n")
+        print(json.Write(n).AsStr())
+        Texts t = try json.Read<Texts>("{\"s\": [\"\", \"\\\"\\\\\\/\\b\\f\\n\\r\\t\", \"\\u0041\\u00e9\\u20AC\\ud83d\\ude00\", \"héllo € 😀\", \"\\u0000\"]}")
+        print(json.Write(t).AsStr())
+        print(t.s.Get(2).AsStr())
+        print(t.s.Get(4).Length())
+        Holder h = try json.Read<Holder>("{\"v\": [true, false, null, {\"a\": {\"b\": []}}, \"x\", 1, 1.5]}")
+        print(json.Write(h).AsStr())
+        dynamic d = try json.Read<dynamic>("{\"top\": [1, {\"k\": null}]}")
+        print(d)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+}
+
+// The text as a document of Wrap, as the value of a key Wrap does not have, and as the value of Holder's dynamic field.
+function Three(string_view text) {
+    try {
+        Wrap w = try json.Read<Wrap>(text)
+        print(w.known)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+    string inside = string("{\"other\": ")
+    inside.Append(text)
+    inside.Append("}")
+    try {
+        Wrap w = try json.Read<Wrap>(inside.AsStr())
+        print(w.known)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+    string held = string("{\"v\": ")
+    held.Append(text)
+    held.Append("}")
+    try {
+        Holder h = try json.Read<Holder>(held.AsStr())
+        print(h.v)
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+}
+
+function Invalid() {
+    print("-- invalid")
+    Three("")
+    Three("[1, 2")
+    Three("[1 2]")
+    Three("[1,]")
+    Three("{\"a\" 1}")
+    Three("{a: 1}")
+    Three("{\"a\": 1,}")
+    Three("[01]")
+    Three("[1.]")
+    Three("-")
+    Three("1e+")
+    Three("+1")
+    Three(".5")
+    Three("\"abc")
+    Three("\"a\\qb\"")
+    Three("\"\\ud800\"")
+    Three("\"\\udc00\"")
+    Three("\"\\ud800\\u0041\"")
+    Three("\"\\u12g4\"")
+    Three("\"a\tb\"")
+    Three("{\"a\":1,\"a\":2}")
+    Three("tru")
+    Three("nul")
+    Three("1e400")
+    Three("{\n  \"a\": 1,\n  \"b\" 2\n}")
+    print("-- not UTF-8, and the texts that once panicked")
+    Three("tr€")
+    Three("nu€")
+    Three("fals€")
+    string bytes = string("[1")
+    bytes.PushByte(169)
+    bytes.Append("]")
+    Three(bytes.AsStr())
+    string key = string("{\"k")
+    key.PushByte(192)
+    key.Append("\": 1}")
+    Three(key.AsStr())
+    string text = string("\"")
+    text.PushByte(237)
+    text.PushByte(160)
+    text.PushByte(128)
+    text.Append("\"")
+    Three(text.AsStr())
+}
+
+function Deep() {
+    print("-- nesting")
+    string deep = string("")
+    for (int i = 0; i < 513; i++) {
+        deep.Append("[")
+    }
+    try {
+        Holder h = try json.Read<Holder>(deep.AsStr())
+        print("unexpected")
+    } catch (json.ReadError e) {
+        print("refused")
+    }
+    string ok = string("{\"v\": ")
+    for (int i = 0; i < 511; i++) {
+        ok.Append("[")
+    }
+    for (int i = 0; i < 511; i++) {
+        ok.Append("]")
+    }
+    ok.Append("}")
+    try {
+        Holder h = try json.Read<Holder>(ok.AsStr())
+        print("read 511 deep")
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr())
+    }
+    string over = string("{\"skipped\": ")
+    for (int i = 0; i < 600; i++) {
+        over.Append("{\"a\":")
+    }
+    try {
+        Wrap w = try json.Read<Wrap>(over.AsStr())
+        print("unexpected")
+    } catch (json.ReadError e) {
+        print(json.Describe(e).AsStr().length > 0)
+    }
+}
+
+long before = mem.LiveBlocks()
+Valid()
+Invalid()
+Deep()
+print(mem.LiveBlocks() - before)      // 0

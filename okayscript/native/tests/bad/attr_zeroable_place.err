@@ -1,0 +1,1 @@
+bad/attr_zeroable_place.okay:3:5: error OS2130: `@zeroable` takes no arguments and goes before a struct (it says that zero bytes are a value of it)

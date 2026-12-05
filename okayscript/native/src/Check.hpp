@@ -178,6 +178,12 @@ struct FuncInfo {
     std::map<std::string, const Type*> tbind;
     std::shared_ptr<FuncDecl> ownDecl;
     std::string usedAt;            // an instance: "file:line:col" of the first use (for messages)
+    // round E4: an instance first used in a copy okay.meta made for one field (or in an instance that was): that field,
+    // so a meta.Refuse in it is shown at the field ("the field `x` (T) of S"), in its file, not inside the library.
+    std::string originText;
+    int originFile = -1;
+    int originLine = 0;
+    int originCol = 0;
     // `ref T f(..)` (design note 3.1 rule 4): the result is the address of a place inside a parameter. It may be
     // changed through when the function has a `ref` parameter (refChangeable), else it is only read.
     bool refResult = false;

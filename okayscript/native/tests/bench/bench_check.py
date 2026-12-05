@@ -46,6 +46,7 @@ SCALE = {
     "dispatch_bench": [("round < 2000;", "round < 100;"), ("15000000))\n    print(Fold(Step, 15000000))",
                                                           "750000))\n    print(Fold(Step, 750000))")],
     "json_bench": [("round < 30;", "round < 2;")],
+    "json_typed_bench": [("round < 30;", "round < 2;")],
     "lexer_bench": [("src.Length() < 2000000", "src.Length() < 100000")],
     "list_bench": [("unsigned long n = 1000000", "unsigned long n = 100000")],
     "map_bench": [("unsigned long n = 1000000", "unsigned long n = 100000")],

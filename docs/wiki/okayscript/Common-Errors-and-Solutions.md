@@ -156,6 +156,8 @@ program. Codes not in this list are not used.
 | OS2133 | math.Fieldwise on a struct whose fields are not all of its number type | `the field \`count\` of V is an int: math.Fieldwise<float> works on structs whose fields are all float` |
 | OS2134 | enum reflection on the wrong kind of enum | `\`Shape.Cases\` is for a plain enum; Shape's cases carry values (use meta.Cases<Shape> to walk them)`; `an array indexed by Code needs a plain enum whose cases are numbered 0, 1, 2 ... in order (Code sets other numbers)` |
 | OS2135 | a `T[E]` array indexed by something other than E | `float[Stat] is indexed by a value of Stat, not an int (write Stat.Case, or walk it with foreach)` |
+| OS2140 | a library refused a type while compiling (`meta.Refuse`): a field okay.json or okay.binary has no form for | `JSON has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list json.Fields (in the copy for the field \`onClick\` (() => int) of Button)`; `a string_view field cannot be read: it would point into the JSON text (make the field a string) (in the copy for the field \`text\` (string_view) of Name)` |
+| OS2141 | a word an attribute does not take | `\`@json\` takes the words skip, required, names and strict, not \`skp\`` |
 
 ## Common mistakes and fixes
 
@@ -1684,6 +1686,46 @@ print(s[0])
 ```
 
 Fix for OS2135: `print(s[Stat.Health])`.
+
+### OS2140 and OS2141: a type a library does not take, a word an attribute does not take (round E4)
+
+Round E4 (2026-12-05; native compiler only) added typed JSON and binary ([okay.json](Standard-Library-Reference#okayjson),
+[okay.binary](Standard-Library-Reference#okaybinary)), written field by field while compiling.
+
+- **OS2140**: a library's generic code reached `meta.Refuse("why")` for a type it does not take. From okay.json and
+  okay.binary it is shown at the field and names it: a field whose type JSON (or the binary form) has no form for (a
+  function value, a class, a pointer, an enum with values, a `Map` whose keys are not `string`, a `dynamic` in binary), or
+  a `string_view` field read from text. Fix: give the field a type the module takes (`string` for text, a struct that
+  lists `json.Fields`, a plain enum), or mark it `@json(skip)` / `@binary(skip)`.
+- **OS2141**: an attribute that lists the words it takes (`attribute json(skip, required, names, strict)`) was given
+  another word, often a misspelling. Fix: one of the listed words.
+
+```okayscript error=OS2140
+import okay.json
+
+struct Button : json.Fields {
+    string label
+    () => int onClick
+}
+
+print(json.Write(Button { label = string("ok"), onClick = () => 1 }))
+```
+
+Fix for OS2140: `@json(skip) () => int onClick` (the field is neither written nor read), or keep the action out of the
+saved struct.
+
+```okayscript error=OS2141
+import okay.json
+
+struct Cookie : json.Fields {
+    string name
+    @json(skp) bool persistent = false
+}
+
+print(json.Write(Cookie()))
+```
+
+Fix for OS2141: `@json(skip)`.
 
 ```okayscript error=OS2122
 module ordvalue

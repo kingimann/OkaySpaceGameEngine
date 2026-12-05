@@ -1,0 +1,1145 @@
+module okay.json
+import okay.math
+import okay.meta
+import okay.text
+
+// okay.json (round E4, design note 68): JSON text (RFC 8259) to and from typed values, made from the types' fields while
+// compiling, and the one JSON reader of the library (okay.dynamic's ParseJson reads with it too, rule 19c).
+//
+//   struct Cookie : json.Fields { string name ... }   a struct that lists Fields is written and read field by field
+//   json.Write(value) -> string, json.AppendTo(ref out, value)
+//   json.Read<T>(text) -> T throws json.ReadError     line, column, the place in the document (`cookies[3].sameSite`)
+//                                                       and what was wrong
+//
+// What each type is in JSON: bool true/false; whole numbers (any size) a number with no fraction or exponent, checked
+// against the type's range when read; float and double a number (NaN and the infinities, which JSON cannot write, are
+// written as null, which reads back as a mistake); char a string of one character; string a string (string_view is
+// written, never read: it would point into the text); List<T> an array; Map<string, T> an object; T? null or the value;
+// a plain enum its number (`@json(names)` on the enum: its case's name), and a number or name no case has is a mistake,
+// never a cast; a struct that lists Fields an object; dynamic any JSON value. Anything else is refused while compiling
+// (OS2140, naming the field).
+//
+// Reading, the owner's default 8: a key the text does not have keeps the field's starting value; a value of the wrong
+// kind or out of range is a mistake; a key no field has is passed over (checked as JSON all the same), unless the struct
+// says `@json(strict)`. Field attributes: `@json("key")` (the key in the text), `@json(skip)` (neither written nor
+// read), `@json(required)` (a missing key is a mistake). Text from outside is untrusted: UTF-8 is checked, a key may
+// appear once per object, nesting is at most 512 deep, and no input makes the reader panic or read outside the text.
+// Our own code, written from RFC 8259 and the design note.
+
+public attribute json(skip, required, names, strict)
+
+// What Read throws: where (line and column from 1; a column counts characters), the place in the document (keys and
+// [positions] from the top, empty for the top value) and what was wrong.
+public enum ReadError {
+    Invalid(long line, long column, string path, string_view reason)
+}
+
+// Deeper nesting than this is refused: reading, copying, printing and cleaning up go one call deeper per level.
+public const long kMaxDepth = 512
+
+// "line L, column C, at path: reason" (without ", at path" for a mistake at the top).
+public function Describe(ReadError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(line, column, path, reason) => {
+            out.Append("line ")
+            out.AppendI64(line)
+            out.Append(", column ")
+            out.AppendI64(column)
+            if (path.Length() > 0) {
+                out.Append(", at ")
+                out.Append(path.AsStr())
+            }
+            out.Append(": ")
+            out.Append(reason)
+        }
+    }
+    return out
+}
+
+// ---- writing
+
+// The JSON text of `value`, with no spaces.
+public function Write<T>(T value) -> string {
+    string out = string("")
+    WriteValue(ref out, value)
+    return out
+}
+// The JSON text of `value` added to the end of `out`.
+public function AppendTo<T>(ref string out, T value) {
+    WriteValue(ref out, value)
+}
+
+// A struct written and read field by field. Each default body walks the fields with okay.meta, so the code a struct
+// gets is the code a person would write key by key; a struct may write either method itself instead (okay.dynamic does).
+public interface Fields {
+    // `{"key":value,...}`, the fields in declaration order (but those with @json(skip)).
+    function WriteJson(this, ref string out) {
+        out.Append("{")
+        when foreach (f in meta.Fields<Self>()) {
+            if (!f.Has(@json(skip))) {
+                if (f.HasText(@json)) {
+                    AppendQuoted(ref out, f.TextArgument(@json, f.name))
+                    out.Append(":")
+                } else {
+                    out.Append("\"")
+                    out.Append(f.name)
+                    out.Append("\":")
+                }
+                WriteValue(ref out, f.Get(this))
+                out.Append(",")
+            }
+        }
+        CloseObject(ref out)
+    }
+    // An object's keys into the fields they name; the fields it does not name keep their values.
+    function ReadJson(ref this, ref Reader r) throws ReadError {
+        unsigned long[(meta.Count<Self>() + 64) / 64] seen  // a bit per field: its key was read
+        for (unsigned long w = 0; w < seen.length; w++) {
+            seen[w] = 0
+        }
+        Map<string, bool> others = Map<string, bool>()  // the keys no field has (each may still appear only once)
+        r.SkipSpace()
+        unsigned long open = r.at
+        if (try r.ObjectStart()) {
+            bool more = true
+            while (more) {
+                r.SkipSpace()
+                unsigned long keyAt = r.at
+                string_view key = try r.Key()
+                when foreach (f in meta.Fields<Self>()) {
+                    if (!f.Has(@json(skip))) {
+                        if (key == f.TextArgument(@json, f.name)) {
+                            unsigned long bit = (1 as unsigned long) << (f.index % 64)
+                            if ((seen[f.index / 64] & bit) != 0) {
+                                throw r.FailAt(keyAt, "this key is already in the object (keys must be different)")
+                            }
+                            seen[f.index / 64] = seen[f.index / 64] | bit
+                            try ReadValue(ref r, ref f.Get(this))
+                            more = try r.ObjectNext()
+                            continue
+                        }
+                    }
+                }
+                if (meta.Has<Self>(@json(strict))) {
+                    throw r.FailAt(keyAt, "no field has this key (the type says @json(strict))")
+                }
+                string name = string(key)
+                if (others.Has(name)) {
+                    throw r.FailAt(keyAt, "this key is already in the object (keys must be different)")
+                }
+                others.Set(name, true)
+                try r.Skip()
+                more = try r.ObjectNext()
+            }
+        }
+        when foreach (f in meta.Fields<Self>()) {
+            if (f.Has(@json(required))) {
+                if ((seen[f.index / 64] & ((1 as unsigned long) << (f.index % 64))) == 0) {
+                    throw r.FailAt(open, "a required key is missing (a field with @json(required))")
+                }
+            }
+        }
+    }
+}
+
+// The last `,` written after a field becomes `}`; with no field there is only the `{`.
+public function CloseObject(ref string out) {
+    unsafe {
+        if (out.count > 0 && out.bytes[out.count - 1] == 44) {
+            out.bytes[out.count - 1] = 125
+            return
+        }
+    }
+    out.PushByte(125)
+}
+
+// One value of any type JSON has a form for (see the top of this file), added to `out`.
+public function WriteValue<T>(ref string out, T v) {
+    when T == bool {
+        if (v) {
+            out.Append("true")
+        } else {
+            out.Append("false")
+        }
+    } else when T == unsigned long {
+        out.AppendU64(v)
+    } else when T : math.Integer {
+        out.AppendI64(v as long)
+    } else when T == double {
+        if (math.IsFinite(v)) {
+            out.AppendF64(v)
+        } else {
+            out.Append("null")
+        }
+    } else when T == float {
+        if (math.IsFinite(v)) {
+            out.AppendF32(v)
+        } else {
+            out.Append("null")
+        }
+    } else when T == char {
+        string one = string("")
+        one.Push(v)
+        AppendQuoted(ref out, one.AsStr())
+    } else when T == string {
+        AppendQuoted(ref out, v.AsStr())
+    } else when T == string_view {
+        AppendQuoted(ref out, v)
+    } else when T == List {
+        WriteList(ref out, v)
+    } else when T == Map {
+        WriteMap(ref out, v)
+    } else when T == Optional {
+        WriteOptional(ref out, v)
+    } else when T == enum {
+        if (meta.Has<T>(@json(names))) {
+            AppendQuoted(ref out, v.Name())
+        } else {
+            out.AppendI64(v as long)
+        }
+    } else when T : Fields {
+        v.WriteJson(ref out)
+    } else {
+        meta.Refuse("JSON has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list json.Fields")
+    }
+}
+public function WriteList<E>(ref string out, List<E> v) {
+    out.PushByte(91)
+    unsigned long n = v.Length()
+    for (unsigned long i = 0; i < n; i++) {
+        if (i > 0) {
+            out.PushByte(44)
+        }
+        WriteValue(ref out, v.Get(i))
+    }
+    out.PushByte(93)
+}
+public function WriteMap<K, V>(ref string out, Map<K, V> v) {
+    when K != string {
+        meta.Refuse("a Map is a JSON object only with string keys (Map<string, T>)")
+    } else {
+        out.Append("{")
+        unsigned long slots = v.Slots()
+        for (unsigned long s = 0; s < slots; s++) {
+            if (v.Filled(s)) {
+                AppendQuoted(ref out, v.KeyAt(s).AsStr())
+                out.PushByte(58)
+                WriteValue(ref out, v.Get(v.KeyAt(s)))
+                out.PushByte(44)
+            }
+        }
+        CloseObject(ref out)
+    }
+}
+public function WriteOptional<E>(ref string out, E? v) {
+    match (v) {
+        Has(x) => WriteValue(ref out, x)
+        None => out.Append("null")
+    }
+}
+
+// `s` as a JSON string: in quotes, with `"`, `\` and the control characters U+0000 to U+001F escaped (RFC 8259
+// section 7); everything else is copied as it is (UTF-8).
+public function AppendQuoted(ref string out, string_view s) {
+    out.PushByte(34)
+    unsigned long run = 0  // where the bytes not yet copied start
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c >= 32 && c != 34 && c != 92) {
+            continue
+        }
+        unsafe {
+            out.AppendBytes(s.Data() + run, i - run)
+        }
+        run = i + 1
+        out.PushByte(92)
+        if (c == 34 || c == 92) {
+            out.PushByte(c)
+        } else if (c == 8) {
+            out.PushByte(98)    // \b
+        } else if (c == 12) {
+            out.PushByte(102)   // \f
+        } else if (c == 10) {
+            out.PushByte(110)   // \n
+        } else if (c == 13) {
+            out.PushByte(114)   // \r
+        } else if (c == 9) {
+            out.PushByte(116)   // \t
+        } else {
+            out.Append("u00")
+            out.PushByte(HexDigit((c >> 4) as unsigned int))
+            out.PushByte(HexDigit((c & 15) as unsigned int))
+        }
+    }
+    unsafe {
+        out.AppendBytes(s.Data() + run, s.length - run)
+    }
+    out.PushByte(34)
+}
+
+function HexDigit(unsigned int v) -> unsigned char {
+    if (v < 10) {
+        return (48 + v) as unsigned char
+    }
+    return (87 + v) as unsigned char  // a to f
+}
+
+// ---- reading
+
+// The T that the JSON text holds (one value, white space around it allowed). A struct starts at its fields' starting
+// values (T()), so the keys the text leaves out keep them.
+public function Read<T>(string_view source) -> T throws ReadError {
+    Reader r = Reader(source)
+    T value = T()
+    try ReadValue(ref r, ref value)
+    r.SkipSpace()
+    if (r.at < source.length) {
+        throw r.Fail("there is more text after the JSON value")
+    }
+    return value
+}
+
+// One value of the text into `v` (a struct's fields the text leaves out keep their values).
+public function ReadValue<T>(ref Reader r, ref T v) throws ReadError {
+    when T == bool {
+        v = try r.Bool()
+    } else when T == unsigned long {
+        v = try r.Unsigned()
+    } else when T : math.Integer {
+        r.SkipSpace()
+        unsigned long at = r.at
+        long n = try r.Whole()
+        if ((n as T) as long != n) {
+            throw r.FailAt(at, "the number does not fit the field's type")
+        }
+        v = n as T
+    } else when T == double {
+        v = try r.Double()
+    } else when T == float {
+        r.SkipSpace()
+        unsigned long at = r.at
+        double d = try r.Double()
+        float f = d as float
+        if (math.IsInf(f) && !math.IsInf(d)) {
+            throw r.FailAt(at, "this number is too large for a float")
+        }
+        v = f
+    } else when T == char {
+        r.SkipSpace()
+        unsigned long at = r.at
+        string one = string("")
+        try r.String(ref one)
+        unsigned int cp = 0
+        unsigned long n = 0
+        unsafe {
+            n = Utf8Decode(one.bytes, one.count, &cp)
+        }
+        if (one.count == 0 || n != one.count) {
+            throw r.FailAt(at, "expected a string of one character")
+        }
+        v = cp as char
+    } else when T == string {
+        v.Clear()
+        try r.String(ref v)
+    } else when T == string_view {
+        meta.Refuse("a string_view field cannot be read: it would point into the JSON text (make the field a string)")
+    } else when T == List {
+        try ReadList(ref r, ref v)
+    } else when T == Map {
+        try ReadMap(ref r, ref v)
+    } else when T == Optional {
+        try ReadOptional(ref r, ref v)
+    } else when T == enum {
+        try ReadEnum(ref r, ref v)
+    } else when T : Fields {
+        try v.ReadJson(ref r)
+    } else {
+        meta.Refuse("JSON has no form for this type: it takes bool, the numbers, char, string, List, Map<string, T>, T?, plain enums and structs that list json.Fields")
+    }
+}
+public function ReadList<E>(ref Reader r, ref List<E> v) throws ReadError {
+    v.Clear()
+    if (try r.ArrayStart()) {
+        bool more = true
+        while (more) {
+            E item = E()
+            try ReadValue(ref r, ref item)
+            v.Push(item)
+            more = try r.ArrayNext()
+        }
+    }
+}
+public function ReadMap<K, V>(ref Reader r, ref Map<K, V> v) throws ReadError {
+    when K != string {
+        meta.Refuse("a Map is a JSON object only with string keys (Map<string, T>)")
+    } else {
+        v = Map<K, V>()
+        if (try r.ObjectStart()) {
+            bool more = true
+            while (more) {
+                r.SkipSpace()
+                unsigned long keyAt = r.at
+                string key = try r.KeyString()
+                if (v.Has(key)) {
+                    throw r.FailAt(keyAt, "this key is already in the object (keys must be different)")
+                }
+                V item = V()
+                try ReadValue(ref r, ref item)
+                v.Set(key, item)
+                more = try r.ObjectNext()
+            }
+        }
+    }
+}
+public function ReadOptional<E>(ref Reader r, ref E? v) throws ReadError {
+    if (r.Null()) {
+        v = Optional<E>.None
+        return
+    }
+    E x = E()
+    try ReadValue(ref r, ref x)
+    v = Optional<E>.Has(x)
+}
+// A plain enum: its number (a case must have it), or with @json(names) on the enum its case's name.
+public function ReadEnum<E>(ref Reader r, ref E v) throws ReadError {
+    r.SkipSpace()
+    unsigned long at = r.at
+    if (meta.Has<E>(@json(names))) {
+        string name = string("")
+        try r.String(ref name)
+        when foreach (c in meta.Cases<E>()) {
+            if (name.AsStr() == c.name) {
+                v = c.Make()
+                return
+            }
+        }
+        throw r.FailAt(at, "no case of the enum has this name")
+    } else {
+        long n = try r.Whole()
+        when foreach (c in meta.Cases<E>()) {
+            if (n == c.value) {
+                v = c.Make()
+                return
+            }
+        }
+        throw r.FailAt(at, "no case of the enum has this number")
+    }
+}
+
+// The reader of JSON text: where it is in the text and how deep in arrays and objects. Every step checks the text
+// as RFC 8259 says and throws a ReadError at the first thing that is not JSON or not what the caller asked for; it
+// never reads outside the text. Used by Read above and by okay.dynamic's ParseJson.
+public struct Reader {
+    string_view src
+    unsigned long at
+    long depth
+    string scratch  // the text of a key that had escapes (Key)
+
+    public constructor(string_view text) {
+        src = text
+    }
+
+    // The mistake at the current place.
+    public function Fail(this, string_view reason) -> ReadError {
+        return Failure(at, reason, 0)
+    }
+    // The mistake at byte `where`.
+    public function FailAt(this, unsigned long where, string_view reason) -> ReadError {
+        return Failure(where, reason, 0)
+    }
+    // "expected <want>, found <what is here>" (want: 1 an object, 2 an array, 3 a string, 4 a number, 5 true or false).
+    public function Expected(this, long want) -> ReadError {
+        return Failure(at, "", want)
+    }
+    // Every mistake is made here, out of the way of the reading code (it calls itself, so it is never copied into a
+    // caller): its line, its column (counted in characters: UTF-8 lead bytes) and its place in the document, found by
+    // reading the text before it again, only when there is a mistake, so reading pays nothing for it.
+    function Failure(this, unsigned long where, string_view reason, long want) -> ReadError {
+        if (want > 0) {
+            return Failure(where, ExpectedText(want, KindAt(src, where)), 0)
+        }
+        long line = 1
+        long column = 1
+        unsigned long end = where
+        if (end > src.length) {
+            end = src.length
+        }
+        for (unsigned long i = 0; i < end; i++) {
+            unsigned char c = src[i]
+            if (c == 10) {
+                line++
+                column = 1
+            } else if ((c & 192) != 128) {
+                column++
+            }
+        }
+        return ReadError.Invalid(line, column, PathTo(src, end), reason)
+    }
+    // Space, tab, line feed and carriage return (RFC 8259 section 2: ws).
+    public function SkipSpace(ref this) {
+        string_view s = src
+        unsigned long i = at
+        while (i < s.length) {
+            unsigned char c = s[i]
+            if (c != 32 && c != 9 && c != 10 && c != 13) {
+                break
+            }
+            i++
+        }
+        at = i
+    }
+    // Whether the bytes at `at` are `w` (compared byte by byte: a slice of the text could end inside a character, which
+    // is a panic, and the text is not trusted).
+    public function Looking(this, string_view w) -> bool {
+        return WordAt(src, at, w)
+    }
+    public function Word(ref this, string_view w) throws ReadError {
+        if (!Looking(w)) {
+            throw Fail("expected a value (an object, an array, a string, a number, true, false or null)")
+        }
+        at += w.length
+    }
+    public function Enter(ref this) throws ReadError {
+        depth++
+        if (depth > kMaxDepth) {
+            throw Fail("arrays and objects are nested more than 512 deep")
+        }
+    }
+
+    // ---- objects and arrays, a step at a time: `if (try r.ObjectStart()) { do { key, value } while (try r.ObjectNext()) }`
+    // `{`: false for an empty object (its `}` read too).
+    public function ObjectStart(ref this) -> bool throws ReadError {
+        SkipSpace()
+        if (at >= src.length || src[at] != 123) {
+            throw Expected(1)
+        }
+        try Enter()
+        at++
+        SkipSpace()
+        if (at < src.length && src[at] == 125) {
+            at++
+            depth--
+            return false
+        }
+        return true
+    }
+    // After a value in an object: true at `,` (another key follows), false at `}` (read).
+    public function ObjectNext(ref this) -> bool throws ReadError {
+        SkipSpace()
+        if (at >= src.length) {
+            throw Fail("expected `,` or `}`, found the end of the text")
+        }
+        unsigned char c = src[at]
+        if (c == 44) {
+            at++
+            return true
+        }
+        if (c == 125) {
+            at++
+            depth--
+            return false
+        }
+        throw Fail("expected `,` or `}`")
+    }
+    // A key in quotes and its `:`. The text points into the JSON text, or, for a key written with escapes, into
+    // `scratch` (good until the next key).
+    public function Key(ref this) -> string_view throws ReadError {
+        SkipSpace()
+        if (at >= src.length || src[at] != 34) {
+            throw Fail("expected a key in quotes")
+        }
+        unsigned long start = at + 1
+        unsigned long i = start
+        while (i < src.length) {  // the usual key: plain characters, no escapes
+            unsigned char c = src[i]
+            if (c == 34 || c == 92 || c < 32 || c >= 128) {
+                break
+            }
+            i++
+        }
+        string_view key = ""
+        if (i < src.length && src[i] == 34) {
+            key = src[start..i]
+            at = i + 1
+        } else {
+            string text = string("")
+            try TextInto(ref text)
+            scratch = text
+            key = scratch.AsStr()
+        }
+        try Colon()
+        return key
+    }
+    // The same key as a string of its own (a Map's key, a dynamic map's key).
+    public function KeyString(ref this) -> string throws ReadError {
+        SkipSpace()
+        if (at >= src.length || src[at] != 34) {
+            throw Fail("expected a key in quotes")
+        }
+        string key = string("")
+        try TextInto(ref key)
+        try Colon()
+        return key
+    }
+    function Colon(ref this) throws ReadError {
+        SkipSpace()
+        if (at >= src.length || src[at] != 58) {
+            throw Fail("expected `:` after the key")
+        }
+        at++
+    }
+    // `[`: false for an empty array (its `]` read too).
+    public function ArrayStart(ref this) -> bool throws ReadError {
+        SkipSpace()
+        if (at >= src.length || src[at] != 91) {
+            throw Expected(2)
+        }
+        try Enter()
+        at++
+        SkipSpace()
+        if (at < src.length && src[at] == 93) {
+            at++
+            depth--
+            return false
+        }
+        return true
+    }
+    // After a value in an array: true at `,` (another value follows), false at `]` (read).
+    public function ArrayNext(ref this) -> bool throws ReadError {
+        SkipSpace()
+        if (at >= src.length) {
+            throw Fail("expected `,` or `]`, found the end of the text")
+        }
+        unsigned char c = src[at]
+        if (c == 44) {
+            at++
+            return true
+        }
+        if (c == 93) {
+            at++
+            depth--
+            return false
+        }
+        throw Fail("expected `,` or `]`")
+    }
+
+    // ---- values
+    // `null` (read): true; anything else is left for the caller.
+    public function Null(ref this) -> bool {
+        SkipSpace()
+        if (Looking("null")) {
+            at += 4
+            return true
+        }
+        return false
+    }
+    public function Bool(ref this) -> bool throws ReadError {
+        SkipSpace()
+        if (Looking("true")) {
+            at += 4
+            return true
+        }
+        if (Looking("false")) {
+            at += 5
+            return false
+        }
+        throw Expected(5)
+    }
+    // A number with no fraction and no exponent that fits a long.
+    public function Whole(ref this) -> long throws ReadError {
+        SkipSpace()
+        unsigned long start = at
+        bool negative = at < src.length && src[at] == 45
+        unsigned long magnitude = try Digits(start, negative)
+        if (negative) {
+            if (magnitude > 9223372036854775808) {
+                at = start
+                throw Fail("the number does not fit the field's type")
+            }
+            return 0 -% magnitude as long
+        }
+        if (magnitude > 9223372036854775807) {
+            at = start
+            throw Fail("the number does not fit the field's type")
+        }
+        return magnitude as long
+    }
+    // A number with no fraction, no exponent and no `-` that fits an unsigned long.
+    public function Unsigned(ref this) -> unsigned long throws ReadError {
+        SkipSpace()
+        unsigned long start = at
+        bool negative = at < src.length && src[at] == 45
+        unsigned long magnitude = try Digits(start, negative)
+        if (negative && magnitude != 0) {
+            at = start
+            throw Fail("the number does not fit the field's type")
+        }
+        return magnitude
+    }
+    // The digits of a whole number at `start` (after its `-`), as a number; a fraction, an exponent or more than an
+    // unsigned long holds is a mistake.
+    function Digits(ref this, unsigned long start, bool negative) -> unsigned long throws ReadError {
+        if (at >= src.length || (src[at] != 45 && (src[at] < 48 || src[at] > 57))) {
+            throw Expected(4)
+        }
+        bool whole = try NumberEnd()
+        if (!whole) {
+            at = start
+            throw Fail("expected a whole number, found a number with a fraction or an exponent")
+        }
+        unsigned long i = start
+        if (negative) {
+            i++
+        }
+        unsigned long v = 0
+        while (i < at) {
+            unsigned long d = (src[i] - 48) as unsigned long
+            if (v > 1844674407370955161 || (v == 1844674407370955161 && d > 5)) {
+                at = start
+                throw Fail("the number does not fit the field's type")
+            }
+            v = v * 10 + d
+            i++
+        }
+        return v
+    }
+    // Any number, as the nearest double (a whole number too). A number too large for a double is a mistake.
+    public function Double(ref this) -> double throws ReadError {
+        SkipSpace()
+        unsigned long start = at
+        if (at >= src.length || (src[at] != 45 && (src[at] < 48 || src[at] > 57))) {
+            throw Expected(4)
+        }
+        try NumberEnd()
+        return try NumberValue(start)
+    }
+    // The double the number src[start..at] holds (NumberEnd checked it).
+    public function NumberValue(ref this, unsigned long start) -> double throws ReadError {
+        string_view t = src[start..at]
+        if (t == "-0") {
+            return -0.0
+        }
+        double d = 0.0
+        int status = text.ParseF64Status(t, ref d)
+        if (status == 2 && math.IsInf(d)) {
+            at = start
+            throw Fail("this number is too large for a double")
+        }
+        return d
+    }
+    // Steps over a number (RFC 8259 section 6): -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?, `at` on its
+    // first character. True when it has no fraction and no exponent.
+    public function NumberEnd(ref this) -> bool throws ReadError {
+        if (src[at] == 45) {
+            at++
+        }
+        if (at >= src.length || src[at] < 48 || src[at] > 57) {
+            throw Fail("expected a digit after `-`")
+        }
+        if (src[at] == 48) {
+            at++
+            if (at < src.length && src[at] >= 48 && src[at] <= 57) {
+                throw Fail("a number cannot start with 0 followed by more digits")
+            }
+        } else {
+            SkipDigits()
+        }
+        bool whole = true
+        if (at < src.length && src[at] == 46) {
+            at++
+            if (at >= src.length || src[at] < 48 || src[at] > 57) {
+                throw Fail("expected a digit after `.`")
+            }
+            SkipDigits()
+            whole = false
+        }
+        if (at < src.length && (src[at] == 101 || src[at] == 69)) {
+            at++
+            if (at < src.length && (src[at] == 43 || src[at] == 45)) {
+                at++
+            }
+            if (at >= src.length || src[at] < 48 || src[at] > 57) {
+                throw Fail("expected a digit in the exponent")
+            }
+            SkipDigits()
+            whole = false
+        }
+        if (at < src.length && (src[at] & 192) == 128) {  // a UTF-8 continuation byte cannot follow a digit
+            throw Fail("the text is not valid UTF-8")
+        }
+        return whole
+    }
+    function SkipDigits(ref this) {
+        string_view s = src
+        unsigned long i = at
+        while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+            i++
+        }
+        at = i
+    }
+    // A string's text (escapes turned into characters) into `out`, after what is there.
+    public function String(ref this, ref string out) throws ReadError {
+        SkipSpace()
+        if (at >= src.length || src[at] != 34) {
+            throw Expected(3)
+        }
+        try TextInto(ref out)
+    }
+    // A string in quotes (RFC 8259 section 7), `at` on the opening quote: its text, escapes turned into characters.
+    public function Text(ref this) -> string throws ReadError {
+        string out = string("")
+        try TextInto(ref out)
+        return out
+    }
+    // The same, added to `out`. The bytes must be UTF-8 (section 8.1); control characters must be escaped; \u escapes
+    // of a UTF-16 surrogate pair make one character, and a surrogate without its pair is refused (UTF-8 cannot hold it).
+    public function TextInto(ref this, ref string out) throws ReadError {
+        string_view s = src  // the text and the place in locals: the loop runs once per character
+        unsigned long i = at + 1
+        unsigned long run = i
+        while (true) {
+            if (i >= s.length) {
+                at = i
+                throw Fail("this string has no closing quote")
+            }
+            unsigned char c = s[i]
+            if (c == 34 || c == 92) {
+                unsafe {
+                    out.AppendBytes(s.Data() + run, i - run)
+                }
+                i++
+                at = i
+                if (c == 34) {
+                    return
+                }
+                try Escape(ref out)
+                i = at
+                run = i
+            } else if (c < 32) {
+                at = i
+                throw Fail("a control character in a string must be written as an escape (\\n, \\t, \\u0001, ...)")
+            } else if (c < 128) {
+                i++
+            } else {
+                at = i
+                try Utf8()
+                i = at
+            }
+        }
+    }
+    // One UTF-8 character of 2 to 4 bytes at `at` (Unicode 15 table 3-7: no overlong forms, no surrogates, at most
+    // U+10FFFF), stepped over.
+    function Utf8(ref this) throws ReadError {
+        unsigned char c = src[at]
+        unsigned long n = 0
+        unsigned char lo = 128
+        unsigned char hi = 191
+        if (c >= 194 && c <= 223) {
+            n = 1
+        } else if (c == 224) {
+            n = 2
+            lo = 160
+        } else if ((c >= 225 && c <= 236) || c == 238 || c == 239) {
+            n = 2
+        } else if (c == 237) {
+            n = 2
+            hi = 159
+        } else if (c == 240) {
+            n = 3
+            lo = 144
+        } else if (c >= 241 && c <= 243) {
+            n = 3
+        } else if (c == 244) {
+            n = 3
+            hi = 143
+        } else {
+            throw Fail("the text is not valid UTF-8")
+        }
+        if (at + n >= src.length) {
+            throw Fail("the text is not valid UTF-8")
+        }
+        unsigned char second = src[at + 1]
+        if (second < lo || second > hi) {
+            throw Fail("the text is not valid UTF-8")
+        }
+        for (unsigned long k = 2; k <= n; k++) {
+            unsigned char b = src[at + k]
+            if (b < 128 || b > 191) {
+                throw Fail("the text is not valid UTF-8")
+            }
+        }
+        at += n + 1
+    }
+    // After a backslash: the escaped character, added to `out`.
+    function Escape(ref this, ref string out) throws ReadError {
+        if (at >= src.length) {
+            throw Fail("this string has no closing quote")
+        }
+        unsigned char c = src[at]
+        at++
+        if (c == 34 || c == 92 || c == 47) {
+            out.PushByte(c)
+        } else if (c == 98) {
+            out.PushByte(8)
+        } else if (c == 102) {
+            out.PushByte(12)
+        } else if (c == 110) {
+            out.PushByte(10)
+        } else if (c == 114) {
+            out.PushByte(13)
+        } else if (c == 116) {
+            out.PushByte(9)
+        } else if (c == 117) {
+            unsigned int u = try Hex4()
+            if (u >= 0xDC00 && u <= 0xDFFF) {
+                at -= 6
+                throw Fail("a \\u escape of a low surrogate without a high surrogate before it")
+            }
+            if (u >= 0xD800 && u <= 0xDBFF) {
+                if (at + 1 >= src.length || src[at] != 92 || src[at + 1] != 117) {
+                    at -= 6
+                    throw Fail("a \\u escape of a high surrogate without a low surrogate after it")
+                }
+                at += 2
+                unsigned int low = try Hex4()
+                if (low < 0xDC00 || low > 0xDFFF) {
+                    at -= 12
+                    throw Fail("a \\u escape of a high surrogate without a low surrogate after it")
+                }
+                u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00)
+            }
+            out.Push(u as char)
+        } else {
+            at--
+            throw Fail("an unknown escape (one of \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX)")
+        }
+    }
+    function Hex4(ref this) -> unsigned int throws ReadError {
+        if (at + 4 > src.length) {
+            throw Fail("\\u needs four hex digits")
+        }
+        unsigned int v = 0
+        for (unsigned long k = 0; k < 4; k++) {
+            unsigned char c = src[at + k]
+            unsigned int d = 0
+            if (c >= 48 && c <= 57) {
+                d = (c - 48) as unsigned int
+            } else if (c >= 97 && c <= 102) {
+                d = (c - 87) as unsigned int
+            } else if (c >= 65 && c <= 70) {
+                d = (c - 55) as unsigned int
+            } else {
+                at += k
+                throw Fail("\\u needs four hex digits")
+            }
+            v = v * 16 + d
+        }
+        at += 4
+        return v
+    }
+    // Steps over one value of any kind, checking it as JSON all the same (a key no field has, and its value).
+    public function Skip(ref this) throws ReadError {
+        SkipSpace()
+        switch (KindAt(src, at)) {
+        case 1: {
+            Map<string, bool> keys = Map<string, bool>()
+            if (try ObjectStart()) {
+                bool more = true
+                while (more) {
+                    SkipSpace()
+                    unsigned long keyAt = at
+                    string key = try KeyString()
+                    if (keys.Has(key)) {
+                        throw FailAt(keyAt, "this key is already in the object (keys must be different)")
+                    }
+                    keys.Set(key, true)
+                    try Skip()
+                    more = try ObjectNext()
+                }
+            }
+        }
+        case 2: {
+            if (try ArrayStart()) {
+                bool more = true
+                while (more) {
+                    try Skip()
+                    more = try ArrayNext()
+                }
+            }
+        }
+        case 3: {
+            string text = string("")
+            try TextInto(ref text)
+        }
+        case 4: {
+            unsigned long start = at
+            try NumberEnd()
+            try NumberValue(start)  // a number too large for a double is refused here too
+        }
+        case 5: {
+            if (src[at] == 116) {
+                try Word("true")
+            } else {
+                try Word("false")
+            }
+        }
+        case 6: try Word("null")
+        case 0: throw Fail("expected a value, found the end of the text")
+        default: throw Fail("expected a value (an object, an array, a string, a number, true, false or null)")
+        }
+    }
+}
+
+// What kind of value starts at byte `at` (for a mistake's text): 0 the end of the text, 1 an object, 2 an array, 3 a
+// string, 4 a number, 5 true or false, 6 null, 7 something that is not JSON.
+function KindAt(string_view src, unsigned long at) -> long {
+    if (at >= src.length) {
+        return 0
+    }
+    unsigned char c = src[at]
+    if (c == 123) {
+        return 1
+    }
+    if (c == 91) {
+        return 2
+    }
+    if (c == 34) {
+        return 3
+    }
+    if (c == 45 || (c >= 48 && c <= 57)) {
+        return 4
+    }
+    if ((c == 116 && WordAt(src, at, "true")) || (c == 102 && WordAt(src, at, "false"))) {
+        return 5
+    }
+    if (c == 110 && WordAt(src, at, "null")) {
+        return 6
+    }
+    return 7
+}
+function WordAt(string_view src, unsigned long at, string_view w) -> bool {
+    if (w.length > src.length - at) {
+        return false
+    }
+    for (unsigned long k = 0; k < w.length; k++) {
+        if (src[at + k] != w[k]) {
+            return false
+        }
+    }
+    return true
+}
+
+// "expected <want>, found <found>" (the kinds of KindAt; 7 is text that is not JSON: 0 the end, 1 an object, 2 an array, 3 a string, 4 a
+// number, 5 true or false, 6 null).
+function ExpectedText(long want, long found) -> string_view {
+    switch (want * 8 + found) {
+    case 8: return "expected an object, found the end of the text"
+    case 10: return "expected an object, found an array"
+    case 11: return "expected an object, found a string"
+    case 12: return "expected an object, found a number"
+    case 13: return "expected an object, found true or false"
+    case 14: return "expected an object, found null"
+    case 15: return "expected an object, found text that is not JSON"
+    case 16: return "expected an array, found the end of the text"
+    case 17: return "expected an array, found an object"
+    case 19: return "expected an array, found a string"
+    case 20: return "expected an array, found a number"
+    case 21: return "expected an array, found true or false"
+    case 22: return "expected an array, found null"
+    case 23: return "expected an array, found text that is not JSON"
+    case 24: return "expected a string, found the end of the text"
+    case 25: return "expected a string, found an object"
+    case 26: return "expected a string, found an array"
+    case 28: return "expected a string, found a number"
+    case 29: return "expected a string, found true or false"
+    case 30: return "expected a string, found null"
+    case 31: return "expected a string, found text that is not JSON"
+    case 32: return "expected a number, found the end of the text"
+    case 33: return "expected a number, found an object"
+    case 34: return "expected a number, found an array"
+    case 35: return "expected a number, found a string"
+    case 37: return "expected a number, found true or false"
+    case 38: return "expected a number, found null"
+    case 39: return "expected a number, found text that is not JSON"
+    case 40: return "expected true or false, found the end of the text"
+    case 41: return "expected true or false, found an object"
+    case 42: return "expected true or false, found an array"
+    case 43: return "expected true or false, found a string"
+    case 44: return "expected true or false, found a number"
+    case 46: return "expected true or false, found null"
+    case 47: return "expected true or false, found text that is not JSON"
+    default: return "expected a value (an object, an array, a string, a number, true, false or null)"
+    }
+}
+
+// The place in the document where byte `end` of `src` is: the keys and [positions] from the top value to the
+// innermost array or object around it (`cookies[3].sameSite`), read again from the start. The text before `end` was
+// read once already, but this only trusts its bytes as far as it needs: any text gives some path, never a panic.
+function PathTo(string_view src, unsigned long end) -> string {
+    List<PathLevel> levels = List<PathLevel>()
+    unsigned long i = 0
+    while (i < end && i < src.length) {
+        unsigned char c = src[i]
+        if (c == 34) {  // a string: a key when a `:` follows it inside an object
+            unsigned long j = i + 1
+            while (j < src.length && src[j] != 34) {
+                if (src[j] == 92) {
+                    j++
+                }
+                j++
+            }
+            if (j > src.length) {
+                j = src.length
+            }
+            unsigned long k = j + 1
+            while (k < src.length && (src[k] == 32 || src[k] == 9 || src[k] == 10 || src[k] == 13)) {
+                k++
+            }
+            unsigned long n = levels.Length()
+            if (n > 0 && !levels.Get(n - 1).isArray && k < src.length && src[k] == 58 && j < end) {
+                levels.At(n - 1).keyStart = i + 1
+                levels.At(n - 1).keyEnd = j
+                levels.At(n - 1).hasKey = true
+            }
+            i = j + 1
+            continue
+        }
+        if (c == 123 || c == 91) {
+            levels.Push(PathLevel { isArray = c == 91, index = 0, keyStart = 0, keyEnd = 0, hasKey = false })
+        } else if ((c == 125 || c == 93) && levels.Length() > 0) {
+            levels.Pop()
+        } else if (c == 44 && levels.Length() > 0) {
+            unsigned long n = levels.Length()
+            if (levels.Get(n - 1).isArray) {
+                levels.At(n - 1).index++
+            } else {
+                levels.At(n - 1).hasKey = false
+            }
+        }
+        i++
+    }
+    string out = string("")
+    for (unsigned long l = 0; l < levels.Length(); l++) {
+        if (levels.Get(l).isArray) {
+            out.PushByte(91)
+            out.AppendU64(levels.Get(l).index)
+            out.PushByte(93)
+        } else if (levels.Get(l).hasKey) {
+            if (out.Length() > 0) {
+                out.PushByte(46)
+            }
+            for (unsigned long b = levels.Get(l).keyStart; b < levels.Get(l).keyEnd; b++) {
+                out.PushByte(src[b])  // byte by byte: the key may be what was not valid UTF-8
+            }
+        }
+    }
+    return out
+}
+struct PathLevel {
+    bool isArray
+    unsigned long index
+    unsigned long keyStart
+    unsigned long keyEnd
+    bool hasKey
+}

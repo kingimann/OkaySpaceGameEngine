@@ -575,7 +575,7 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
-| `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]` | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
+| `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
 of whole numbers or chars (`'a'..='z'` with its high end, `0..10` without; round E1), or a case of an enum, with
@@ -735,6 +735,18 @@ checked nor compiled for it, so each block may do what only its own type can. A 
 with a type (`==`, `!=`), joined with `&&`, `||`, `!` and brackets; the build constants `os`, `arch`, `release`,
 `debug` may be mixed in. When the generic is checked against its constraints alone the blocks are not checked (each
 copy checks its own). OS2123: `when T == float` where `T` is not a type parameter.
+
+Since round E4 (2026-12-05) a condition can also ask (okay.json and okay.binary are written with these):
+
+- `T == List`, `T == Map`, `T == Optional`: a generic type's name alone means any of its instances (`List<int>`,
+  `List<string>` ...); the instance's own type argument comes through a call such as `WriteList(ref out, v)` with a
+  parameter `List<E> v`.
+- `T == enum`: T is a plain enum (cases with no values).
+- `T : I`: T meets the interface or the constraint I: `T : math.Integer`, `T : math.Floating`, `T : Ordered`, or an
+  interface a struct lists (`T : json.Fields`). `!(T : I)` is the opposite.
+
+With `meta.Refuse("why")` ([okay.meta](Standard-Library-Reference#okaymeta)) in the last block, a generic says which
+types it does not take, with its own message (OS2140).
 
 ```okayscript run
 module constraints
@@ -932,6 +944,11 @@ statement, `extend`, `import`) is OS2130.
   changes nothing for it, and [okay.meta](Standard-Library-Reference#okaymeta) can ask for it (`f.Has(@name)`,
   `f.Argument(@name, 0)`, `meta.Has<T>(@name)`). `@alias.name` names one of another module; an unqualified name is
   looked up in the module, then in the modules it imports (two of them declaring it is OS2130).
+- **Words an attribute takes** (round E4): `attribute json(skip, required, names, strict)` lists the plain words it takes;
+  any other word written with it (`@json(skp)`) is OS2141, so a misspelt word is a mistake, not ignored. An attribute
+  declared without a list takes any word.
+- **`@zeroable`** (the compiler's, round E4) before a struct that has a constructor says that zero bytes are a value of
+  it too, so a struct holding one can start as zeros (`T()`). `string` has it: its zero is the empty text.
 - An unknown attribute, wrong arguments or a misplaced one is OS2130.
 
 ```okayscript run
@@ -991,6 +1008,8 @@ Every refusal is an error with a code; the compile stops at the first one and ex
 - **OS2130 to OS2135** (round E3): attributes, `okay.meta` misused, a field that cannot take part in what a type lists
   (Equality, Hashing, Ordered, Copying, Text; `==` on an enum with values), `math.Fieldwise` on mixed fields, enum
   reflection on the wrong kind of enum, a `T[E]` array indexed by a number.
+- **OS2140, OS2141** (round E4): a library refused a type (`meta.Refuse`: a field okay.json or okay.binary has no form
+  for), a word an attribute does not take.
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:

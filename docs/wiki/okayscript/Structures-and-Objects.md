@@ -29,6 +29,7 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [is and as](#is-and-as)
 - [Operators](#operators)
 - [Made from the fields: Equality, Hashing, Ordered, Copying, Text](#made-from-the-fields-equality-hashing-ordered-copying-text)
+- [Saving and loading: JSON and binary from the fields](#saving-and-loading-json-and-binary-from-the-fields)
 - [Fieldwise maths](#fieldwise-maths)
 - [Classes](#classes)
 - [Shareable classes](#shareable-classes)
@@ -227,7 +228,8 @@ are refused (OS2004); give them different names, or use [default argument values
 
 - `T()` on a struct without a constructor makes a value from zeros and the field starting values. It is refused when
   the type cannot start as zeros (OS2054), for example a struct holding an interface value, a function value or a
-  class reference without `?`.
+  class reference without `?`. A struct with a constructor can start as zeros only when it says so with `@zeroable`
+  (round E4; `string` does: its zero is the empty text, so a struct with `string` fields can be made with `T()`).
 - `constructor(parameters) { ... }`, written in the struct or class, makes `T(args)` possible: the value starts from
   zeros and the starting values, then the constructor runs with the arguments. It has no `function` word, no result
   type and no `this` parameter: it always changes the value being made, as a method with `ref this` would (OS2101,
@@ -1374,6 +1376,59 @@ struct Key : Equality {
     Plain p
 }
 print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
+```
+
+## Saving and loading: JSON and binary from the fields
+
+**Status: Implemented** (round E4, 2026-12-05; design note section 68) on linux-x64, linux-arm64 and windows-x64; not
+in the script VM.
+
+A struct that lists `json.Fields` ([okay.json](Standard-Library-Reference#okayjson)) is written as a JSON object of its
+fields and read back from one; `binary.Fields` ([okay.binary](Standard-Library-Reference#okaybinary)) does the same in
+our own compact binary form. The two methods are made field by field while compiling (default bodies written with
+okay.meta, as Equality's are), so writing appends the text key by key and reading sets each field straight from the
+text, with no tree in between. A field of a type that has no form (a function value, a class, a pointer) stops the
+compile at that field (OS2140).
+
+- `json.Write(value)` gives the text; `json.Read<T>(text)` gives a T or throws `json.ReadError` with the line, the column
+  and the place in the document (`window.height`). A key the text leaves out keeps the field's starting value; a value
+  of the wrong kind or out of range is a mistake; a key no field has is passed over, unless the struct says
+  `@json(strict)`.
+- Field attributes: `@json("key")` (another key in the text), `@json(skip)`, `@json(required)`; `@json(names)` on an enum
+  writes its cases' names instead of their numbers. `@binary(skip)` for the binary form.
+- `T()` is where reading starts, so every field needs a starting value or a type that can start as zeros: numbers,
+  `bool`, `string` (round E4: `@zeroable`, its zero is the empty text), `List`, `Map`, `T?`, a plain enum with a case 0,
+  `dynamic`.
+
+```okayscript run
+import okay.json
+
+struct Point : json.Fields, Equality {
+    double x
+    double y
+}
+struct Path : json.Fields, Equality {
+    string name
+    List<Point> points
+    @json(required) long id
+}
+
+Path p = Path()
+p.name = string("route")
+p.id = 7
+p.points.Push(Point { x = 1.5, y = -2.0 })
+string text = json.Write(p)
+print(text)
+Path back = json.Read<Path>(text.AsStr()) catch Path()
+print(back == p)
+Path none = json.Read<Path>("{\"name\": \"no id\"}") catch Path()
+print(none.id)
+```
+
+```output
+{"name":"route","points":[{"x":1.5,"y":-2.0}],"id":7}
+true
+0
 ```
 
 ## Fieldwise maths

@@ -172,8 +172,10 @@ public:
     // ---- `when T == float { } else { }` (round E2, design note 66): a choice made per type a generic is used with.
     // The checker keeps the block of the first condition that holds for the instance it checks (the others are not
     // checked or compiled there), so one generic body can do what each type needs. A condition compares a type
-    // parameter of the function or struct with a type (`==`, `!=`), joined with `&&`, `||`, `!` and brackets; build
-    // constants (`os`, `arch`, `release`, `debug`) may be mixed in and are decided here.
+    // parameter of the function or struct with a type (`==`, `!=`; round E4: a generic type's name alone, `T == List`,
+    // is any of its instances, and `T == enum` a plain enum) or asks whether it meets an interface or a constraint
+    // (`T : json.Fields`, `T : math.Integer`, round E4), joined with `&&`, `||`, `!` and brackets; build constants (`os`,
+    // `arch`, `release`, `debug`) may be mixed in and are decided here.
     struct TypeScope {  // the type parameters of the generic being read, while its body is read
         Parser& p;
         std::size_t n;
@@ -193,7 +195,8 @@ public:
         for (int o = 1;; ++o) {
             const Token& tk = Peek(o);
             if (tk.type == Tok::LBrace || tk.type == Tok::End) return false;
-            if (IsTypeParamName(tk) && (Peek(o + 1).type == Tok::Eq || Peek(o + 1).type == Tok::Ne)) return true;
+            if (IsTypeParamName(tk) && (Peek(o + 1).type == Tok::Eq || Peek(o + 1).type == Tok::Ne || Peek(o + 1).type == Tok::Colon))
+                return true;
         }
     }
     ExprP ChoiceOr() {
@@ -241,9 +244,10 @@ public:
             return b;
         }
         Next();
-        if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after the type parameter `" + at.text + "`");
+        if (!Is(Tok::Eq) && !Is(Tok::Ne) && !Is(Tok::Colon)) Expected("`==`, `!=` or `:` after the type parameter `" + at.text + "`");
         ExprP t = NewExpr(ExprKind::Binary, at.line, at.column);
-        t->op = Is(Tok::Eq) ? "==" : "!=";
+        // round E4: `T : I` (T meets the interface or constraint I), `T == List` (any List), `T == enum` (a plain enum)
+        t->op = Is(Tok::Eq) ? "==" : Is(Tok::Ne) ? "!=" : ":";
         Next();
         ExprP name = NewExpr(ExprKind::Name, at.line, at.column);
         name->text = at.text;
@@ -971,6 +975,16 @@ private:
             d.line = Peek().line;
             d.col = Peek().column;
             d.name = ExpectPlainIdent("an attribute name");
+            if (Is(Tok::LParen) && Peek().line == d.line) {  // the words it takes (round E4)
+                Next();
+                d.wordsListed = true;
+                while (!Is(Tok::RParen)) {
+                    d.words.push_back(ExpectPlainIdent("a word the attribute takes"));
+                    if (!Is(Tok::Comma)) break;
+                    Next();
+                }
+                Expect(Tok::RParen);
+            }
             EndOfStatement();
             m.attributes.push_back(std::move(d));
             return;

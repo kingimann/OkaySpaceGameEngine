@@ -6,13 +6,15 @@ import okay.math
 //
 // A string_view taken from a string (AsStr, Slice) points into the string's bytes: it is good while the string is there and
 // unchanged. The compiler does not check that yet (section 22, "not done").
-public struct string : Ordered, Equality, Hashing, Copying, Text {
+// @zeroable (round E4): a string of zero bytes is the empty text, so a struct with a string field can start as zeros
+// (`Cookie()`), and `string()` is the empty text too.
+@zeroable public struct string : Ordered, Equality, Hashing, Copying, Text {
     ptr<unsigned char> bytes
     unsigned long count
     unsigned long room
 
-    // A string holding a copy of `s`.
-    public constructor(string_view s) {
+    // A string holding a copy of `s` (`string()`: the empty text).
+    public constructor(string_view s = "") {
         Append(s)
     }
     public function Length(this) -> unsigned long {

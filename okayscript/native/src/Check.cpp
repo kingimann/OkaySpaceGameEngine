@@ -733,6 +733,13 @@ private:
             if (op == ">>") return a >> static_cast<int>(b);
             break;
         }
+        case ExprKind::Call:
+            if (AsksMeta(e)) {  // round E4: `meta.Count<T>()`, answered while compiling
+                std::unique_ptr<Expr> c = CloneExpr(&e);
+                Check(*c, u64);
+                if (c->isConst) return c->value;
+            }
+            break;
         default: break;
         }
         FailAt("OS2020", e, "an array size is a whole number known while compiling: a literal, a `const`, or arithmetic on them");
@@ -1463,6 +1470,16 @@ private:
         fi.tbind = Bindings(tp.decl->typeParams, args);
         fi.symbol = UniqueSymbol(tp.module + "." + fi.display);
         fi.usedAt = at;
+        if (!metaItems_.empty()) {  // round E4: made for one field of a meta loop
+            std::string module;
+            DescribeMeta(metaItems_.back(), fi.originText, fi.originLine, fi.originCol, module);
+            fi.originFile = ScopeOf(module).file;
+        } else if (const FuncInfo* o = Outermost(); o && !o->originText.empty()) {
+            fi.originText = o->originText;
+            fi.originFile = o->originFile;
+            fi.originLine = o->originLine;
+            fi.originCol = o->originCol;
+        }
         int id = static_cast<int>(P.funcs.size());
         P.funcs.push_back(std::move(fi));
         funcInst[key] = id;
@@ -5680,7 +5697,7 @@ private:
                       "? for one that may be none";
                 return false;
             }
-            if (si.methods.count("Init")) {
+            if (si.methods.count("Init") && !FindAttr(si.decl->attrs, kAttrZeroable)) {
                 why = si.name + " is made by its constructor: write " + si.name + "(..) with the constructor's arguments";
                 return false;
             }
@@ -6993,9 +7010,32 @@ private:
         if (!bind || it == bind->end())
             Fail("OS2123", name.line, name.col, "`" + name.text + "` is not a type parameter of this generic, so `when` cannot "
                                                 "test it");
-        const Type* other = Resolve(*c.type, *mod);
-        if (it->second->kind == Type::Kind::Param && it->second != other) return -1;
-        return (it->second == other) == (c.op == "==") ? 1 : 0;
+        const Type* t = it->second;
+        if (c.op == ":") {  // round E4: T meets the interface or the built-in constraint (math.Integer, Ordered ...)
+            const Type* in = Constraint(*c.type, *mod);
+            if (t->kind == Type::Kind::Param) return -1;
+            if (t->kind == Type::Kind::Struct) Implements(t->structId);
+            return HasIface(t, in->ifaceId) ? 1 : 0;
+        }
+        const TypeRef& u = *c.type;
+        if (u.kind == TypeRef::Kind::Named && u.args.empty() && u.name == "enum") {  // round E4: a plain enum
+            if (t->kind == Type::Kind::Param) return -1;
+            return t->IsPlainEnum() == (c.op == "==") ? 1 : 0;
+        }
+        if (u.kind == TypeRef::Kind::Named && u.args.empty()) {  // round E4: a generic type's name alone: any instance
+            const int sid = FindNamed(u.name, *mod, kFindStruct, u.line, u.col);
+            const int eid = sid < 0 ? FindNamed(u.name, *mod, kFindEnum, u.line, u.col) : -1;
+            if (sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].isGeneric : eid >= 0 && P.enums[static_cast<std::size_t>(eid)].isGeneric) {
+                if (t->kind == Type::Kind::Param) return -1;
+                bool v = false;
+                if (sid >= 0 && t->kind == Type::Kind::Struct) v = P.structs[static_cast<std::size_t>(t->structId)].templ == sid;
+                if (eid >= 0 && t->kind == Type::Kind::Enum) v = P.enums[static_cast<std::size_t>(t->enumId)].templ == eid;
+                return v == (c.op == "==") ? 1 : 0;
+            }
+        }
+        const Type* other = Resolve(u, *mod);
+        if (t->kind == Type::Kind::Param && t != other) return -1;
+        return (t == other) == (c.op == "==") ? 1 : 0;
     }
     // The block of the first condition that holds is kept in place of the statement, and checked (and later compiled)
     // as a block of its own; the others are neither, so each may use what only its own type has.
@@ -7045,8 +7085,13 @@ private:
     struct AttrInfo {
         std::string name, module;
         bool isPublic = false;
+        bool wordsListed = false;  // round E4: `attribute json(skip, required)`, the plain words it takes
+        std::vector<std::string> words;
     };
     static constexpr int kAttrPacked = -10, kAttrAlign = -11;
+    // round E4: `@zeroable` before a struct with a constructor: all-zero bytes are a value of it too (string's is the empty
+    // text), so a struct holding one can start as zeros (`Cookie()`, what okay.json's reader starts from)
+    static constexpr int kAttrZeroable = -12;
     std::vector<AttrInfo> attrInfos_;
 
     void DeclareAttributes(ModScope& ms, const ModuleFile& file) {
@@ -7055,7 +7100,7 @@ private:
                 Fail("OS2130", d.line, d.col, "`@" + d.name + "` is the compiler's own attribute: choose another name");
             if (ms.attrs.count(d.name)) Fail("OS2004", d.line, d.col, "the attribute `" + d.name + "` is already declared");
             ms.attrs[d.name] = static_cast<int>(attrInfos_.size());
-            attrInfos_.push_back(AttrInfo{d.name, ms.name, d.isPublic});
+            attrInfos_.push_back(AttrInfo{d.name, ms.name, d.isPublic, d.wordsListed, d.words});
         }
     }
     // What `@name` stands for where the module `ms` writes it: the compiler's own, the module's, a public one of an
@@ -7063,6 +7108,7 @@ private:
     int FindAttribute(const std::string& name, const ModScope& ms, int line, int col) {
         if (name == "packed") return kAttrPacked;
         if (name == "align") return kAttrAlign;
+        if (name == "zeroable") return kAttrZeroable;
         auto visible = [&](const ModScope& o, const std::string& plain) {
             auto f = o.attrs.find(plain);
             if (f == o.attrs.end()) return -1;
@@ -7126,6 +7172,20 @@ private:
             }
         }
         mod = savedMod;
+        if (a.resolved >= 0) {  // round E4: a declared attribute that lists its words takes only those
+            const AttrInfo& info = attrInfos_[static_cast<std::size_t>(a.resolved)];
+            if (info.wordsListed)
+                for (std::size_t i = 0; i < a.args.size(); ++i) {
+                    if (a.argKinds[i] != 0 || std::find(info.words.begin(), info.words.end(), a.words[i]) != info.words.end()) continue;
+                    std::string list;
+                    for (std::size_t k = 0; k < info.words.size(); ++k)
+                        list += (k == 0 ? "" : k + 1 == info.words.size() ? " and " : ", ") + info.words[k];
+                    FailAt("OS2141", *a.args[i], "`@" + a.name + "` takes the words " + list + ", not `" + a.words[i] + "`");
+                }
+        }
+        if (a.resolved == kAttrZeroable && (!onStruct || !a.args.empty()))
+            Fail("OS2130", a.line, a.col, "`@zeroable` takes no arguments and goes before a struct (it says that zero bytes "
+                                          "are a value of it)");
         if (a.resolved == kAttrPacked || a.resolved == kAttrAlign) {
             if (!onStruct)
                 Fail("OS2130", a.line, a.col, "`@" + a.name + "` changes a struct's layout: it goes before a struct (not a class, "
@@ -7269,9 +7329,20 @@ private:
         int index = 0;                // the field, the case, or the value in the case
         int caseIndex = -1;           // kind 2: its case
     };
+    std::vector<MetaItem> metaItems_;  // round E4: the copies being checked now (innermost last)
     bool IsMetaAlias(const Expr& base) const {
         return base.kind == ExprKind::Name && base.qual.empty() && IsImportAlias(base.text) &&
                mod->imports.at(base.text) == "okay.meta";
+    }
+    // Whether an expression asks okay.meta a question (`meta.Count<T>()`, round E4: an array's size may be one).
+    bool AsksMeta(const Expr& e) const {
+        if (e.kind == ExprKind::Call && !e.kids.empty() && e.kids[0]->kind == ExprKind::Field && !e.kids[0]->kids.empty() &&
+            IsMetaAlias(*e.kids[0]->kids[0]))
+            return true;
+        if (e.kind != ExprKind::Unary && e.kind != ExprKind::Binary) return false;
+        for (const auto& k : e.kids)
+            if (k && AsksMeta(*k)) return true;
+        return false;
     }
     const FieldDecl& MetaFieldDecl(const MetaItem& it) const {
         if (it.kind == 0) return P.structs[static_cast<std::size_t>(it.owner->structId)].decl->fields[static_cast<std::size_t>(it.index)];
@@ -7337,7 +7408,8 @@ private:
     [[noreturn]] void MetaUse(const Expr& e, const std::string& name, const MetaItem& it) {
         const char* uses = it.kind == 1 ? "c.name, c.index, c.value, c.count, c.Is(v), c.Fields() (with `when foreach`) and "
                                           "c.Make((f) => value)"
-                                        : "f.name, f.index, f.Get(value), f.Has(@attribute) and f.Argument(@attribute, i)";
+                                        : "f.name, f.index, f.Get(value), f.Has(@attribute), f.Argument(@attribute, i), f.HasText(@attribute) and "
+                                          "f.TextArgument(@attribute, fallback)";
         FailAt("OS2131", e, "`" + name + "` stands for " + (it.kind == 1 ? "a case" : "a field") +
                                 " while compiling, not a value: what it gives is " + uses);
     }
@@ -7372,6 +7444,7 @@ private:
             for (std::size_t i = 1; i < e.kids.size(); ++i) SubstExpr(e.kids[i], name, it, guards);
             if (member == "Get" && it.kind != 1 && nargs == 1) {
                 std::unique_ptr<Expr> f = MetaLiteral(ExprKind::Field, e, MetaName(it));
+                f->refArg = e.refArg;  // `ref f.Get(v)`: the field is lent to be changed (round E4)
                 f->kids.push_back(std::move(e.kids[1]));
                 if (it.kind == 0) {
                     f->metaField = true;
@@ -7407,6 +7480,29 @@ private:
                                             "` (ask with " + name + ".Has(@" + want.name + ") first)");
                 if (a->argKinds[k] == 0) p = MetaLiteral(ExprKind::Str, e, a->words[k]);
                 else p = CloneExpr(a->args[k].get());
+                return;
+            }
+            if (member == "HasText" && nargs == 1) {  // round E4: whether the attribute has an argument in quotes
+                const Attribute& want = MetaAttrArg(*e.kids[1]);
+                bool v = false;
+                if (const Attribute* a = FindAttr(MetaAttrs(it), want.resolved))
+                    for (std::size_t k = 0; k < a->args.size(); ++k) v = v || a->argKinds[k] == 3;
+                auto b = MetaLiteral(ExprKind::Bool, e, "");
+                b->boolValue = v;
+                p = std::move(b);
+                return;
+            }
+            if (member == "TextArgument" && nargs == 2) {  // round E4: the attribute's first argument in quotes, or the fallback
+                const Attribute& want = MetaAttrArg(*e.kids[1]);
+                if (const Attribute* a = FindAttr(MetaAttrs(it), want.resolved)) {
+                    for (std::size_t k = 0; k < a->args.size(); ++k) {
+                        if (a->argKinds[k] == 3 && a->args[k]) {
+                            p = CloneExpr(a->args[k].get());
+                            return;
+                        }
+                    }
+                }
+                p = std::move(e.kids[2]);
                 return;
             }
             if (it.kind == 1 && member == "Is" && nargs == 1) {
@@ -7566,12 +7662,25 @@ private:
     // A mistake in one copy: say which field (or case) it was made for. In code okay.core and the library make for a
     // type (Equality's Equals, `==` on an enum), the mistake is the type's: it is shown at the field's declaration.
     [[noreturn]] void MetaMistake(CompileError& err, const MetaItem& it) {
-        if (err.code == "OS2132") throw err;
+        if (err.code == "OS2132" || err.code == "OS2140") throw err;
         const FuncInfo* o = Outermost();
         const bool library = o && IsLibraryModule(o->module);
         std::string what;
         int line = 0, col = 0;
         std::string module;
+        DescribeMeta(it, what, line, col, module);
+        if (!library) {
+            const std::string was = err.what();
+            if (was.find(" (in the copy for ") != std::string::npos) throw err;
+            CompileError again(err.code, err.line, err.col, was + " (in the copy for " + what + ")");
+            again.file = err.file;
+            throw again;
+        }
+        MetaMistakeLibrary(err, it, what, line, col, module, o);
+    }
+    // What one copy of a meta loop was made for, and where that is declared: "the field `x` (int) of P", "the case `A` of
+    // E", "the value `v` (T) of the case `A` of E".
+    void DescribeMeta(const MetaItem& it, std::string& what, int& line, int& col, std::string& module) {
         if (it.kind == 0) {
             const StructInfo& si = P.structs[static_cast<std::size_t>(it.owner->structId)];
             const FieldDecl& fd = si.decl->fields[static_cast<std::size_t>(it.index)];
@@ -7596,13 +7705,9 @@ private:
             }
             module = en.module;
         }
-        if (!library) {
-            const std::string was = err.what();
-            if (was.find(" (in the copy for ") != std::string::npos) throw err;
-            CompileError again(err.code, err.line, err.col, was + " (in the copy for " + what + ")");
-            again.file = err.file;
-            throw again;
-        }
+    }
+    [[noreturn]] void MetaMistakeLibrary(CompileError& err, const MetaItem& it, const std::string& what, int line, int col,
+                                         const std::string& module, const FuncInfo* o) {
         // what the library makes: an interface's default body, or okay.core's helper for `==` (and the others) on an enum
         std::string made = o->defaultOf >= 0 ? P.ifaces[static_cast<std::size_t>(o->defaultOf)].name + "'s `" + o->name + "`"
                                              : "`" + o->display + "`";
@@ -7685,11 +7790,14 @@ private:
         ++unrolled_;
         scopes.emplace_back();
         for (std::size_t i = 0; i < s.body.size(); ++i) {
+            metaItems_.push_back(items[i]);
             try {
                 Statement(*s.body[i]);
             } catch (CompileError& err) {
+                metaItems_.pop_back();
                 MetaMistake(err, items[i]);
             }
+            metaItems_.pop_back();
         }
         scopes.pop_back();
     }
@@ -7700,6 +7808,7 @@ private:
         if (member == "Fields" || member == "Cases")
             Fail("OS2131", callee.line, callee.col, "meta." + member + "<T>() is walked while compiling: `when foreach (f in meta." + member +
                                                         "<T>()) { ... }`");
+        if (member == "Refuse") return MetaRefuse(e, callee);  // round E4
         if (callee.typeArgs.size() != 1)
             Fail("OS2056", callee.line, callee.col, "`meta." + member + "` takes one type argument: meta." + member + "<T>(..)");
         const Type* t = Resolve(*callee.typeArgs[0], *mod);
@@ -7831,7 +7940,30 @@ private:
             return si.type;
         }
         Fail("OS2001", callee.line, callee.col, "`meta." + member + "` is not in okay.meta (it has Fields, Cases, Make, All, "
-                                                "TypeName, Count and Has)");
+                                                "TypeName, Count, Has and Refuse)");
+    }
+    // round E4: meta.Refuse("why"): a mistake (OS2140) where the code that holds it is kept, so a library's generic code
+    // can say which types it does not take. In a block a `when T == ...` drops for the type, it is never seen.
+    const Type* MetaRefuse(Expr& e, Expr& callee) {
+        if (!callee.typeArgs.empty() || e.kids.size() != 2 || e.kids[1]->kind != ExprKind::Str)
+            Fail("OS2005", callee.line, callee.col, "write it meta.Refuse(\"why\"), the reason written in quotes");
+        // shown at the field the copy was made for, when the refusal is reached from one (the library's generic code
+        // called from a default body: the program's field is what has to change, not the library)
+        std::string what, module;
+        int line = 0, col = 0, file = -1;
+        if (!metaItems_.empty()) {
+            DescribeMeta(metaItems_.back(), what, line, col, module);
+            file = ScopeOf(module).file;
+        } else if (const FuncInfo* o = Outermost(); o && !o->originText.empty()) {
+            what = o->originText;
+            line = o->originLine;
+            col = o->originCol;
+            file = o->originFile;
+        }
+        if (what.empty()) Fail("OS2140", callee.line, callee.col, e.kids[1]->text);
+        CompileError err("OS2140", line, col, e.kids[1]->text + " (in the copy for " + what + ")");
+        err.file = file;
+        throw err;
     }
     // `f.Get(v)` over the values of a case: the value of that case in v (the loop's `if (c.Is(v))` made sure it is one).
     const Type* CaseFieldRead(Expr& e) {

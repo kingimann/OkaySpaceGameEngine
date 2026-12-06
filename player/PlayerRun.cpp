@@ -13,6 +13,7 @@
 
 #include <Okay.hpp>
 #include "PlatformClipboard.hpp"     // OS clipboard for games (through okay::platform)
+#include "okay/Animation/AnimationLogic.hpp"
 #include "okay/Components/SettingsScreen.hpp"
 #include "okay/Components/CaptionOverlay.hpp"
 #include "PlatformDisplays.hpp"        // monitor list and display modes through okay::platform
@@ -1236,6 +1237,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     const bool headless = opts && opts->headless;
     okay::ownstack::Startup("none");   // OKAY_OWN_STACK=1 sets the own-backend switches; logs which parts are ours (docs/status/own_stack_rollout.md)
     okay::Log::Info("[okay] modules: ", okay::ModuleRegistry::Get().Summary());   // engine modules in this player (docs/engine/modular_engine.md)
+    okay::Log::Info("[anim] animation math: ", okay::animlogic::ImplementationName());   // OkayScript or C++ (AnimationLogic.hpp)
     // The window, events, input and GL context go through okay::platform (our own backend: X11 / Win32 on the desktop,
     // the browser page on the web; see docs/platform/platform_layer.md).
     okay::platform::Backend* pb = okay::platform::Default();

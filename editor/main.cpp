@@ -10,6 +10,7 @@
 #include "EditorState.hpp"
 #include "EditorPerf.hpp"            // frame-time maths, idle throttle, viewport scale, performance mode (tests/test_editor_perf.cpp)
 #include "okay/Core/Memory.hpp"       // the memory report (OKAY_MEMORY_REPORT=1 prints it at exit)
+#include "okay/Animation/AnimationLogic.hpp"   // the "[anim] animation math" start-up line: OkayScript or C++
 #include "SaveBeforePrompt.hpp"         // the Save-before-Play/Stop/Open prompt's order: stop first, then save (#888)
 #include "ObjectRef.hpp"         // GUID-held object references that survive undo / scene rebuilds
 #include "okay/Render/TextureCacheFiles.hpp"   // InvalidateTextureCacheForFile: a changed picture is shown changed
@@ -44986,6 +44987,7 @@ int main(int argc, char** argv) {
 
     ConsoleLog("Welcome to OkaySpace v" OKAY_ENGINE_VERSION
                ". Choose a 2D or 3D project to begin.");
+    Log::Info("[anim] animation math: ", okay::animlogic::ImplementationName());   // OkayScript or C++ (AnimationLogic.hpp)
 
     // Automatically check for a newer build at startup, in the background so it
     // never blocks the editor. The result is picked up in the main loop and, if

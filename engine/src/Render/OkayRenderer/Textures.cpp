@@ -9,6 +9,7 @@
 // streaming reuses the texture streaming planner (tex::StreamPlanner). Our own code.
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Optimize/MipBudget.hpp"   // FullMipCount
 #include "okay/Core/Log.hpp"
 #include "okay/Render/GpuTexture.hpp"
 #include "okay/Render/Mesh.hpp"
@@ -42,13 +43,6 @@ std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h) {
         default: return 0;   // depth formats are render targets only
     }
     return bytes > 0xffffffffull ? 0u : (std::uint32_t)bytes;
-}
-
-int FullMipCount(int w, int h) {
-    if (w <= 0 || h <= 0) return 0;
-    int n = 1;
-    while (w > 1 || h > 1) { w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; ++n; }
-    return n;
 }
 
 // ---- DDS pictures on the device ---------------------------------------------------------------------------------------
@@ -101,7 +95,7 @@ bool PlanDdsUpload(const tex::DdsImage& img, const Caps& caps, int baseMip, Text
     for (gputex::Level& lv : plan.levels) u.levels.push_back(std::move(lv.bytes));
     // A chain that stops before 1 x 1: the rest made from its last level (our mip filter; our BC encoder when it is
     // compressed), since a device texture has one level or all of them.
-    const int full = FullMipCount(u.width, u.height);
+    const int full = optimize::FullMipCount(u.width, u.height);
     if ((int)u.levels.size() > full) u.levels.resize((std::size_t)full);
     // (Also when only one level is left from `baseMip` on: the file had a chain, so the texture keeps one.)
     if ((u.levels.size() > 1 || have > 1) && (int)u.levels.size() < full) {
@@ -337,7 +331,7 @@ bool TextureStreamer::Make(Entry& e, int mip) {
         d.width = c[(std::size_t)mip].Width(); d.height = c[(std::size_t)mip].Height();
         d.sampler = sd;
         // The asset's chain is complete down to 1 x 1 (or one level): any tail of it is too.
-        if ((int)lv.size() != FullMipCount(d.width, d.height)) lv.resize(1);
+        if ((int)lv.size() != optimize::FullMipCount(d.width, d.height)) lv.resize(1);
         t = m_dev.CreateTextureLevels(d, lv.data(), (int)lv.size());
         onDevice = (int)lv.size();
     }

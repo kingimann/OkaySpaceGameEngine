@@ -331,7 +331,7 @@ old OpenGL and Direct3D 11 renderers upload a .dds picture's BC levels as they a
   colour format from its levels (one, or the whole chain), 2D or cube. `Caps::textureFormats` (sampled natively),
   `emulatedFormats` (bgfx decodes them to RGBA8 on the CPU when the texture is made: its fallback for an API without the
   format) and `cubeFormats`; `TextureFormatUsable`. A block format whose top level is not a multiple of 4 is refused on
-  every backend (Direct3D would); `TextureLevelBytes`, `FullMipCount`.
+  every backend (Direct3D would); `TextureLevelBytes`; the chain length is `optimize::FullMipCount` (Optimize/MipBudget.hpp, reused).
 - **DDS pictures in the scene** (`Textures.hpp`, `PlanDdsUpload`): the same data the OpenGL renderer uploads
   (`gputex::Source`: a .dds file, or the compressed copy a picture's `compress` import setting asks for) and the same rule
   (`gputex::PlanUpload`: compressed where the device samples it natively and the size is a multiple of 4, else every

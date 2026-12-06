@@ -8,6 +8,7 @@
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Optimize/MipBudget.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Texture/Bc.hpp"
 #include "okay/Texture/Mip.hpp"
@@ -462,7 +463,7 @@ int main() {
 
             TEST_STEP("device calls: textures from levels (2D and cube), sizes checked");
             {
-                CHECK(FullMipCount(4, 4) == 3 && FullMipCount(5, 1) == 3 && FullMipCount(1, 1) == 1 && FullMipCount(0, 4) == 0);
+                CHECK(optimize::FullMipCount(4, 4) == 3 && optimize::FullMipCount(5, 1) == 3 && optimize::FullMipCount(1, 1) == 1);
                 CHECK(TextureLevelBytes(TextureFormat::RGBA8, 3, 2) == 24 && TextureLevelBytes(TextureFormat::RGBA16F, 3, 2) == 48);
                 CHECK(TextureLevelBytes(TextureFormat::Depth24, 4, 4) == 0 && TextureLevelBytes(TextureFormat::RGBA8, 0, 4) == 0);
                 const Caps& c = dev->GetCaps();

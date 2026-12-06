@@ -105,8 +105,6 @@ struct TextureLevel {
 /// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding); a block format 8 or 16 per
 /// 4 x 4 block, edge blocks whole (a 1 x 1 level is one block). 0 for depth formats or a bad size.
 std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h);
-/// Levels of a complete chain from w x h down to 1 x 1 (each level half the one before, rounded down, at least 1).
-int FullMipCount(int w, int h);
 /// True for BC1 ... BC7.
 inline bool IsBlockFormat(TextureFormat f) { return f >= TextureFormat::BC1 && f <= TextureFormat::BC7; }
 inline bool TextureFormatNative(const Caps& c, TextureFormat f) { return ((c.textureFormats >> (unsigned)f) & 1u) != 0; }
@@ -284,7 +282,7 @@ public:
     /// `rgba` is width*height RGBA8, rows top-down (row 0 is texture coordinate v = 0); null leaves it undefined.
     virtual TextureHandle      CreateTexture(const TextureDesc& desc, const void* rgba) = 0;
     /// A texture from its levels in any colour format, 2D or cube (desc.cube): `levelCount` levels per face, 1 or the
-    /// complete chain (FullMipCount), largest first; a cube's faces one after the other (face 0's levels, then face
+    /// complete chain (optimize::FullMipCount, Optimize/MipBudget.hpp), largest first; a cube's faces one after the other (face 0's levels, then face
     /// 1's ...), so `levels` holds levelCount (2D) or 6 * levelCount (cube) entries, each exactly TextureLevelBytes long.
     /// desc.mipLevels / mipCount are not used. Invalid (LastError) for a wrong count or size, a cube that is not square,
     /// a format the device cannot take (TextureFormatUsable), or a block format whose top level is not a multiple of 4 on

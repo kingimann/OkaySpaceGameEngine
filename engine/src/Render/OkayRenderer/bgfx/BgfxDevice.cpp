@@ -17,6 +17,7 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Render/OkayRenderer/ShaderBinary.hpp"
+#include "okay/Optimize/MipBudget.hpp"   // FullMipCount
 
 #include <bgfx/bgfx.h>
 #include <bx/allocator.h>
@@ -480,7 +481,7 @@ public:
         if (IsBlockFormat(d.format) && (d.width % 4 != 0 || d.height % 4 != 0)) {
             m_error = "a block-compressed texture's size must be a multiple of 4"; return {};
         }
-        const int full = FullMipCount(d.width, d.height);
+        const int full = optimize::FullMipCount(d.width, d.height);
         if (!levels || (levelCount != 1 && levelCount != full)) {
             m_error = "a texture needs 1 level or the complete chain (" + std::to_string(full) + ")"; return {};
         }

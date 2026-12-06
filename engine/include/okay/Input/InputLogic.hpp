@@ -30,11 +30,11 @@ namespace inputlogic {
 // ---- Key numbers ----
 // okay::platform::Key (USB HID usage ids, keyboard page).
 namespace hid {
-enum : int {   // dup-allow: the numbers of okay::platform::Key written out so this header needs no engine header; PlatformKeys.hpp static_asserts they match
+enum : int {
     Unknown = 0, A = 4, N1 = 30, N0 = 39, Return = 40, Escape = 41, Backspace = 42, Tab = 43, Space = 44,
     Minus = 45, Equals = 46, LeftBracket = 47, RightBracket = 48, Backslash = 49, Semicolon = 51, Apostrophe = 52,
     Grave = 53, Comma = 54, Period = 55, Slash = 56, CapsLock = 57, F1 = 58, PrintScreen = 70, ScrollLock = 71,
-    Pause = 72, Insert = 73, Home = 74, PageUp = 75, Delete = 76, End = 77, PageDown = 78, Right = 79, Left = 80,
+    Pause = 72, Insert = 73, Home = 74, PageUp = 75, Delete = 76, End = 77, PageDown = 78, Right = 79, Left = 80,   // dup-allow: okay::platform::Key's numbers, so this header needs no engine header (PlatformKeys.hpp static_asserts them)
     Down = 81, Up = 82, NumLock = 83, KpDivide = 84, KpMultiply = 85, KpMinus = 86, KpPlus = 87, KpEnter = 88,
     Kp1 = 89, Kp0 = 98, KpPeriod = 99, Application = 101, LCtrl = 224, LShift = 225, LAlt = 226, LGui = 227,
     RCtrl = 228, RShift = 229, RAlt = 230, RGui = 231,

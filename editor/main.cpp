@@ -2093,8 +2093,8 @@ GameObject* g_hoverBone = nullptr;   // bone under the cursor (picked before mes
 // of the meshes they're inside).
 struct SkelDraw { ImVec2 q[4]; ImVec2 head; bool shape; ImU32 fill, edge; float thick, dot; };
 static std::vector<SkelDraw> g_skelDraw;
-// Look-at cone / label and foot rays, queued with the gizmos and drawn after
-// the scene image so the character mesh does not cover them.
+// Look-at cone / label and foot rays, and the light and camera gizmo shapes,
+// queued with the gizmos and drawn after the scene image so meshes do not cover them.
 struct IkOverlay {
     int kind = 0;   // 0 line, 1 text, 2 marker
     okay::Vec3 a{}, b{};
@@ -38719,6 +38719,52 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
     // and place them even though they don't render a mesh.
     // Light and camera icons drawn this frame, so a click on one selects it (before the mesh under it).
     std::vector<std::pair<GameObject*, oked::gizmo::IconHit>> gizmoIcons;
+    // The icons to paint after the scene image (type -1 = camera, else the Light::Type).
+    struct GizmoIconDraw { ImVec2 s; ImU32 col; int type; bool sel; float k; };
+    std::vector<GizmoIconDraw> gizmoIconDraws;
+    // A fixed-size camera glyph (body + lens) centered at screen point `s`.
+    // `k` scales the icon (oked::gizmo::IconScale: a little bigger near, smaller far).
+    auto paintCameraIcon = [&](ImVec2 s, ImU32 col, bool sel, float k = 1.0f) {
+        float bw = 11.0f * k, bh = 8.0f * k;         // body half-size
+        ImVec2 a(s.x - bw, s.y - bh), b(s.x + bw * 0.4f, s.y + bh);
+        if (sel) dl->AddRectFilled(ImVec2(a.x-2,a.y-2), ImVec2(b.x+2,b.y+2), IM_COL32(255,220,90,60), 2.0f);
+        dl->AddRectFilled(a, b, IM_COL32(30, 34, 42, 220), 2.0f);
+        dl->AddRect(a, b, col, 2.0f, 0, 1.6f);
+        ImVec2 lp[3] = { ImVec2(b.x, s.y - 5 * k), ImVec2(b.x + 7 * k, s.y - 8 * k), ImVec2(b.x + 7 * k, s.y + 8 * k) };
+        dl->AddTriangleFilled(lp[0], lp[1], lp[2], IM_COL32(30, 34, 42, 220));
+        dl->AddTriangle(lp[0], lp[1], lp[2], col, 1.4f);
+    };
+    // A fixed-size light glyph whose shape hints at the light type.
+    auto paintLightIcon = [&](ImVec2 s, ImU32 col, int type, bool sel, float k = 1.0f) {
+        float r = 6.0f * k;
+        if (sel) dl->AddCircleFilled(s, r + 4.0f * k, IM_COL32(255, 220, 90, 60));
+        if (type == (int)Light::Type::Directional) {   // sun: filled disc + 8 rays
+            dl->AddCircleFilled(s, r, col, 16);
+            for (int q = 0; q < 8; ++q) {
+                float a = q / 8.0f * 6.2831853f;
+                ImVec2 d(Mathf::Cos(a), Mathf::Sin(a));
+                dl->AddLine(ImVec2(s.x + d.x * (r + 2 * k), s.y + d.y * (r + 2 * k)),
+                            ImVec2(s.x + d.x * (r + 6 * k), s.y + d.y * (r + 6 * k)), col, 1.6f);
+            }
+        } else if (type == (int)Light::Type::Spot) {   // spotlight: bulb + downward cone
+            dl->AddCircleFilled(s, r, col, 16);
+            dl->AddTriangleFilled(ImVec2(s.x - r, s.y + r), ImVec2(s.x + r, s.y + r),
+                                  ImVec2(s.x, s.y + r + 8 * k), IM_COL32(((col>>0)&0xFF),((col>>8)&0xFF),((col>>16)&0xFF),90));
+        } else if (type == (int)Light::Type::Area) {    // area: a lit panel with a short beam
+            const float hw = r * 1.1f, hh = r * 0.75f;
+            dl->AddRectFilled(ImVec2(s.x - hw, s.y - hh), ImVec2(s.x + hw, s.y + hh), IM_COL32(30, 34, 42, 220), 1.5f);
+            dl->AddRect(ImVec2(s.x - hw, s.y - hh), ImVec2(s.x + hw, s.y + hh), col, 1.5f, 0, 1.8f);
+            for (int q = -1; q <= 1; ++q)
+                dl->AddLine(ImVec2(s.x + q * hw * 0.6f, s.y + hh + 1.5f * k), ImVec2(s.x + q * hw * 0.6f, s.y + hh + 5.5f * k), col, 1.4f);
+        } else {                                        // point: hollow bulb + base
+            dl->AddCircleFilled(s, r, IM_COL32(30, 34, 42, 220), 16);
+            dl->AddCircle(s, r, col, 16, 1.8f);
+            dl->AddLine(ImVec2(s.x - 3 * k, s.y + r + 1), ImVec2(s.x + 3 * k, s.y + r + 1), col, 1.6f);
+        }
+    };
+    // The overlay queues are rebuilt every frame: with Gizmos off they must not keep last frame's lines.
+    g_skelDraw.clear();
+    g_ikOverlay.clear();
     if (!gameView && g_showGizmos) {
         auto line = [&](const Vec3& a, const Vec3& b, ImU32 col, float th = 1.5f) {
             clipLine(vp * Vec4{a, 1}, vp * Vec4{b, 1}, col, th);   // near-clipped
@@ -38753,46 +38799,10 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
             out = projClip(cs);
             return true;
         };
-        // A fixed-size camera glyph (body + lens) centered at screen point `s`.
-        // `k` scales the icon (oked::gizmo::IconScale: a little bigger near, smaller far).
-        auto cameraIcon = [&](ImVec2 s, ImU32 col, bool sel, float k = 1.0f) {
-            float bw = 11.0f * k, bh = 8.0f * k;         // body half-size
-            ImVec2 a(s.x - bw, s.y - bh), b(s.x + bw * 0.4f, s.y + bh);
-            if (sel) dl->AddRectFilled(ImVec2(a.x-2,a.y-2), ImVec2(b.x+2,b.y+2), IM_COL32(255,220,90,60), 2.0f);
-            dl->AddRectFilled(a, b, IM_COL32(30, 34, 42, 220), 2.0f);
-            dl->AddRect(a, b, col, 2.0f, 0, 1.6f);
-            ImVec2 lp[3] = { ImVec2(b.x, s.y - 5 * k), ImVec2(b.x + 7 * k, s.y - 8 * k), ImVec2(b.x + 7 * k, s.y + 8 * k) };
-            dl->AddTriangleFilled(lp[0], lp[1], lp[2], IM_COL32(30, 34, 42, 220));
-            dl->AddTriangle(lp[0], lp[1], lp[2], col, 1.4f);
-        };
-        // A fixed-size light glyph whose shape hints at the light type.
-        auto lightIcon = [&](ImVec2 s, ImU32 col, int type, bool sel, float k = 1.0f) {
-            float r = 6.0f * k;
-            if (sel) dl->AddCircleFilled(s, r + 4.0f * k, IM_COL32(255, 220, 90, 60));
-            if (type == (int)Light::Type::Directional) {   // sun: filled disc + 8 rays
-                dl->AddCircleFilled(s, r, col, 16);
-                for (int q = 0; q < 8; ++q) {
-                    float a = q / 8.0f * 6.2831853f;
-                    ImVec2 d(Mathf::Cos(a), Mathf::Sin(a));
-                    dl->AddLine(ImVec2(s.x + d.x * (r + 2 * k), s.y + d.y * (r + 2 * k)),
-                                ImVec2(s.x + d.x * (r + 6 * k), s.y + d.y * (r + 6 * k)), col, 1.6f);
-                }
-            } else if (type == (int)Light::Type::Spot) {   // spotlight: bulb + downward cone
-                dl->AddCircleFilled(s, r, col, 16);
-                dl->AddTriangleFilled(ImVec2(s.x - r, s.y + r), ImVec2(s.x + r, s.y + r),
-                                      ImVec2(s.x, s.y + r + 8 * k), IM_COL32(((col>>0)&0xFF),((col>>8)&0xFF),((col>>16)&0xFF),90));
-            } else if (type == (int)Light::Type::Area) {    // area: a lit panel with a short beam
-                const float hw = r * 1.1f, hh = r * 0.75f;
-                dl->AddRectFilled(ImVec2(s.x - hw, s.y - hh), ImVec2(s.x + hw, s.y + hh), IM_COL32(30, 34, 42, 220), 1.5f);
-                dl->AddRect(ImVec2(s.x - hw, s.y - hh), ImVec2(s.x + hw, s.y + hh), col, 1.5f, 0, 1.8f);
-                for (int q = -1; q <= 1; ++q)
-                    dl->AddLine(ImVec2(s.x + q * hw * 0.6f, s.y + hh + 1.5f * k), ImVec2(s.x + q * hw * 0.6f, s.y + hh + 5.5f * k), col, 1.4f);
-            } else {                                        // point: hollow bulb + base
-                dl->AddCircleFilled(s, r, IM_COL32(30, 34, 42, 220), 16);
-                dl->AddCircle(s, r, col, 16, 1.8f);
-                dl->AddLine(ImVec2(s.x - 3 * k, s.y + r + 1), ImVec2(s.x + 3 * k, s.y + r + 1), col, 1.6f);
-            }
-        };
+        // Light and camera icons are queued and painted after the scene image (with the other overlays), so a mesh
+        // in front of or behind one on screen does not cover it, and a click on a visible icon is what selects it.
+        auto cameraIcon = [&](ImVec2 sc, ImU32 col, bool sel, float k = 1.0f) { gizmoIconDraws.push_back({sc, col, -1, sel, k}); };
+        auto lightIcon = [&](ImVec2 sc, ImU32 col, int type, bool sel, float k = 1.0f) { gizmoIconDraws.push_back({sc, col, type, sel, k}); };
         // A small name label under an icon.
         auto iconLabel = [&](ImVec2 s, const char* nm, ImU32 col) {
             if (!g_view.showNames) return;
@@ -38803,8 +38813,6 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
         // tapered bone with a joint at its head. Bones under the cursor highlight
         // and are picked before meshes (the mesh box covers the whole character).
         g_hoverBone = nullptr;
-        g_skelDraw.clear();
-        g_ikOverlay.clear();
         if (g_skeletonMode > 0 && g_showGizmos) {
             auto topOf = [](Transform* t) { while (t && t->Parent()) t = t->Parent(); return t; };
             Transform* selTop = ed.selected() ? topOf(ed.selected()->transform) : nullptr;
@@ -39065,8 +39073,8 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 const ImU32 dim = selc ? IM_COL32(255, 220, 90, 150) : IM_COL32(120, 200, 255, 70);
                 const oked::gizmo::Frame cf = CameraGizmoFrame(*camc);
                 const oked::gizmo::Lens lens = CameraGizmoLens(*camc);
-                for (const oked::gizmo::Seg& sg : oked::gizmo::CameraFrustum(cf, lens))
-                    line(sg.a, sg.b, sg.strong ? (selc ? col : dim) : dim, selc ? 1.5f : 1.0f);
+                for (const oked::gizmo::Seg& sg : oked::gizmo::CameraFrustum(cf, lens))   // on top of the meshes, like the icons
+                    QueueIkLine(sg.a, sg.b, sg.strong ? (selc ? col : dim) : dim, selc ? 1.5f : 1.0f);
                 ImVec2 sp;   // billboard icon + name at the camera's position
                 if (project(p, sp)) {
                     const float k = oked::gizmo::IconScale((p - eye).Magnitude());
@@ -39190,8 +39198,8 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 const ImU32 dim = IM_COL32(cr, cg, cb, sell ? 140 : 60);
                 const oked::gizmo::Frame lf = LightGizmoFrame(*t);
                 const oked::gizmo::LightShape ls = LightGizmoShape(*lt);
-                for (const oked::gizmo::Seg& sg : oked::gizmo::LightGizmo(lf, ls, &eye))
-                    line(sg.a, sg.b, sg.strong ? col : dim, sell ? 1.6f : 1.0f);
+                for (const oked::gizmo::Seg& sg : oked::gizmo::LightGizmo(lf, ls, &eye))   // on top of the meshes, like the icons
+                    QueueIkLine(sg.a, sg.b, sg.strong ? col : dim, sell ? 1.6f : 1.0f);
                 ImVec2 sp;   // billboard icon + name at the light's position
                 if (project(p, sp)) {
                     const float k = oked::gizmo::IconScale((p - eye).Magnitude());
@@ -39456,6 +39464,10 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 dl->AddLine(ImVec2(s.x - o.th - 3.0f, s.y), ImVec2(s.x + o.th + 3.0f, s.y), o.col, 1.4f);
                 dl->AddLine(ImVec2(s.x, s.y - o.th - 3.0f), ImVec2(s.x, s.y + o.th + 3.0f), o.col, 1.4f);
             }
+        }
+        for (const GizmoIconDraw& gi : gizmoIconDraws) {   // light and camera icons, over their own lines
+            if (gi.type < 0) paintCameraIcon(gi.s, gi.col, gi.sel, gi.k);
+            else paintLightIcon(gi.s, gi.col, gi.type, gi.sel, gi.k);
         }
     }
     // Banner so an "empty" viewport is never a mystery.

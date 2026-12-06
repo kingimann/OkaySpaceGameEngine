@@ -567,6 +567,30 @@ Fixed on the way (in the merged stage 4 part 3 code): a static mesh could be tak
 object got a freed one's address in the frames after (a scene replaced by another), so it lost its index buffer and the
 GPU caster culling left it out; a change now counts towards "animated" only when the mesh keeps its arrays.
 
+**Ambient occlusion by horizons** (`assets/shaders/okr/gtao.okayshader`, `PostPasses::RecordAo`; item 5 of the plan
+below, built). The post chain's ambient occlusion (and the one without the chain, `SSAOEnabled`) is now horizon based, in
+the manner of ground-truth ambient occlusion (Jimenez, Wu, Pesce, Jarabo 2016), our own code from the paper's slice
+integral: per pixel two slices through the view direction (turned per pixel by interleaved gradient noise and per frame by
+the golden ratio), six steps on each side through the motion pass's full-size distances, the highest horizon per side
+(samples past 70 % of the radius fade out, none past it), and the share of the cosine-weighted hemisphere above the normal
+(the motion pass's normals, projected into the slice) the horizons leave open, in closed form. Then a temporal pass: the
+history (per view, like TAA's) read where the pixel was last frame, clamped to this frame's 3 x 3 neighbourhood, dropped
+outside the picture or where the distance there differs by more than 10 % (another surface: no halo behind moving
+objects), weight 0.9; then a 3 x 3 blur that keeps to one surface and the strength / power, multiplied onto the frame. It
+needs the motion pass (and its normals), which now runs whenever AO is on. **Applied to the whole frame, not the ambient
+term alone:** the frame is already lit when the post chain runs; occluding only the ambient and indirect light needs lit
+to read this picture for its ambient term (the PBR / IBL work owns lit's lighting: a picture `ao` sampled by screen
+position, with the strength applied there and not here). The old depth-only SSAO surface (`rhi::PostSources` "ao") is
+what the old renderers still run; OkayRenderer uses it only with `OKAY_AO=legacy` (`ScreenSettings::aoHorizon` false), for
+like-for-like comparisons with their pictures, and both go when the old renderers are deleted.
+
+Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, 96 x 72, a floor, a back wall and a box, radius 0.6): open floor
+0.99 of the frame without AO, the floor at the wall 0.85, the wall's foot 0.88; frame 15 against frame 16 of a still view
+mean 0.14 (settled); a box sliding 1.5 pixels a frame leaves no pixel darker by more than 25 than a settled frame of the
+same place. The bench's `post` scene (320 x 180, its AO on): 21.6 fps with the old SSAO, 9.0 with the horizons (every pixel
+at full size, 2 x 2 x 6 distance reads plus the reconstruction: the costliest effect here); its picture moves (mean 3.4:
+darker contacts), so `check_backend.py` compares with `OKAY_AO=legacy`. Not measured on a GPU.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -586,7 +610,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 4. **Screen-space reflections** (a first version is built: stage 4 part 6, off by default). From the linear depth and a normal / roughness picture written by the colour pass (a
    second render target): a ray march in screen space with a hierarchical depth step, fading at the screen edges and with
    roughness, mixed with the sky reflection the material already has. Off on the software renderer.
-5. **Better ambient occlusion.** Replace the current 8-tap AO with a horizon-based estimate (several directions, a few
+5. **Better ambient occlusion** (built: "Ambient occlusion by horizons" above). Replace the current 8-tap AO with a horizon-based estimate (several directions, a few
    steps each, from the depth and normal pictures), a bilateral blur that respects depth edges, and a temporal pass when
    there is a velocity picture. Pictures compared against the current AO in the bench `post` scene before it becomes the
    default.
@@ -685,6 +709,7 @@ programs; both a present path instead of read-back.
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 | `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
 | Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |
+| Ambient occlusion by horizons | `okay_renderer_gl`: a corner darker than open floor (0.85 vs 0.99), a still frame settles (frame 15 vs 16 mean 0.14), no halo behind a sliding box, `OKAY_AO=legacy` still runs the old SSAO. `okr_shaders*`: gtao in every target | Linux with Xvfb |
 | Volumetric fog | `okr_shaders`: both compute passes (a compare texture in a compute program) in every target, SPIR-V and MSL checked. `okay_renderer_gl`: the grid without light scattering against lit's analytic fog (mean 0.06), the sun's shafts under a roof (46.9 vs 160.2), a point light's glow | headless; Linux with Xvfb |
 | Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |

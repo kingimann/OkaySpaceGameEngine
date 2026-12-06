@@ -1145,6 +1145,80 @@ int main() {
         sc->Screen() = keep;
     }
 
+    TEST_STEP("ambient occlusion by horizons: a corner darker than open floor, a still frame settles, no halo behind a moving box");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const float sky[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const int AW = 96, AH = 72;
+        Scene s{"ao"};
+        AddLightFloor(s, 20.0f);
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* wr = wall->AddComponent<MeshRenderer>();
+        wr->mesh = Mesh::Cube(1.0f); wr->color = Color::FromBytes(220, 220, 220);
+        wall->transform->localPosition = Vec3{0, 2.0f, -2.0f};
+        wall->transform->localScale = Vec3{20.0f, 4.0f, 0.2f};
+        GameObject* box = s.CreateGameObject("Box");
+        auto* br = box->AddComponent<MeshRenderer>();
+        br->mesh = Mesh::Cube(1.0f); br->color = Color::FromBytes(200, 80, 60);
+        box->transform->localPosition = Vec3{-2.5f, 0.5f, 0.5f};
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = true;
+        s.renderSettings.post.ssaoRadius = 0.6f;
+        s.renderSettings.post.ssaoIntensity = 1.0f;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Vec3 eye{0, 2.2f, 4.0f};
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)AW / (float)AH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.3f, -1.0f}, Vec3{0, 1, 0});
+        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
+            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * AW), y = (int)((0.5f - c.y / c.w * 0.5f) * AH);
+            return ((std::size_t)y * AW + (std::size_t)x) * 4; };
+        auto frames = [&](int n) { std::vector<std::uint8_t> px; for (int f = 0; f < n; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, AW, AH, sky), AW, AH); return px; };
+        s.renderSettings.post.ssao = false;
+        const std::vector<std::uint8_t> noAo = frames(1);
+        s.renderSettings.post.ssao = true;
+        sc->Screen().aoHorizon = true;
+        std::vector<std::uint8_t> a15 = frames(15), a16 = frames(1);
+        CHECK(sc->LastStats().aoHorizon);
+        const std::size_t corner = pix(Vec3{1.0f, 0.02f, -1.85f}), open = pix(Vec3{1.5f, 0.02f, 1.6f}), wallLow = pix(Vec3{1.0f, 0.15f, -1.9f});
+        auto ratio = [&](const std::vector<std::uint8_t>& a, std::size_t at) { return Luma(a, at) / std::max(Luma(noAo, at), 1.0f); };
+        const float rc = ratio(a16, corner), ro = ratio(a16, open), rw = ratio(a16, wallLow);
+        int bigS = 0;
+        const double settle = MeanAbs(a15, a16, &bigS);
+        std::printf("  horizon AO: corner %.2f, wall foot %.2f, open floor %.2f of the frame without AO; frame 15 vs 16: mean %.2f (%d off by > 40)\n",
+                    rc, rw, ro, settle, bigS);
+        if (shots) {   // the occlusion as a picture: the frame with AO over the frame without
+            std::vector<std::uint8_t> q(a16.size(), 255);
+            for (std::size_t i = 0; i < q.size(); i += 4) {
+                const float v = std::min(255.0f, 255.0f * Luma(a16, i) / std::max(Luma(noAo, i), 1.0f));
+                q[i] = q[i + 1] = q[i + 2] = (std::uint8_t)v;
+            }
+            rhitest::SaveUpright(std::string(shots) + "/okr_gtao_ratio.png", rhitest::FlipRows(q.data(), AW, AH), AW, AH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gtao.png", rhitest::FlipRows(a16.data(), AW, AH), AW, AH);
+        }
+        CHECK(ro > 0.93f);              // open floor: almost nothing occluded
+        CHECK(rc < ro - 0.1f);          // the corner where floor meets wall: darker
+        CHECK(settle < 0.6 && bigS == 0);   // a still frame has settled
+        // The old SSAO (OKAY_AO=legacy) still runs where asked.
+        sc->Screen().aoHorizon = false;
+        frames(1);
+        CHECK(!sc->LastStats().aoHorizon);
+        sc->Screen().aoHorizon = true;
+        // The box slides along the floor; then the frame against a settled frame of the box where it stopped: the floor
+        // it left must not stay darkened (history from the box's place is dropped by its distance).
+        for (int f = 0; f < 16; ++f) { box->transform->localPosition = Vec3{-2.5f + 0.12f * (float)f, 0.5f, 0.5f}; frames(1); }
+        const std::vector<std::uint8_t> moving = frames(1);
+        // A settled frame at the end position: a new camera slot is not possible here, so the same scene drawn 24 more frames still.
+        const std::vector<std::uint8_t> settled = frames(24);
+        int halo = 0;
+        for (std::size_t i = 0; i < moving.size(); i += 4) {
+            const float m = Luma(moving, i), st = Luma(settled, i);
+            halo += (st - m) > 25.0f;
+        }
+        std::printf("  a moving box: %d pixels darker by more than 25 than the settled frame (of %d)\n", halo, AW * AH);
+        CHECK(halo <= AW * AH / 200);
+        sc->Screen() = keep;
+    }
+
     TEST_STEP("volumetric fog: the froxel grid matches the analytic fog without lights; the sun's shadow makes shafts");
     {
         SceneRenderer* sc = r->Scene3D();

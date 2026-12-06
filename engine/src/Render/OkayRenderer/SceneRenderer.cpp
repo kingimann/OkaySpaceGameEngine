@@ -274,6 +274,7 @@ SceneRenderer::ScreenSettings::ScreenSettings() {
     if (const char* a = std::getenv("OKAY_ANTIALIAS")) ParseAntiAliasing(a, antiAliasing);
     if (const char* v = std::getenv("OKAY_SSR")) ssr.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');   // 0 / off
     if (const char* v = std::getenv("OKAY_VOLUMETRIC_FOG")) fog.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');
+    if (const char* v = std::getenv("OKAY_AO")) aoHorizon = !(v[0] == 'l' || v[0] == 'L' || v[0] == 'o' || v[0] == 'O' || v[0] == '0');   // legacy / old
 }
 
 SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) { m_streamer.reset(new TextureStreamer(dev)); }
@@ -823,6 +824,7 @@ int SceneRenderer::PickViewSlot(const Mat4& vp, int w, int h) {
     for (int i = 1; i < ScreenEffects::kViews; ++i) if (m_views[i].lastFrame < m_views[old].lastFrame) old = i;
     m_views[old] = ViewState{};
     m_screenFx.ResetHistory(old);
+    m_post.ResetAoHistory(old);
     return old;
 }
 
@@ -1865,7 +1867,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     // ---- screen effects before the chain: the motion (and surface) pass, screen-space reflections ----------------------
     std::uint16_t postView = kPostView;
-    const bool screenFx = (taaOn || ssrOn) &&
+    // Ambient occlusion by horizons (PostPasses, gtao.okayshader) needs the motion pass's distances and normals.
+    const bool aoWanted = chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled();
+    const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
+    const bool needSurface = ssrOn || aoHorizon;
+    const bool screenFx = (taaOn || ssrOn || aoHorizon) &&
         ensure(m_screenTried, m_screenOk, "screen effects", [&](std::string& why) {
             bool k = m_screenFx.Init(m_dev);
             if (!k) { why = m_screenFx.Error(); return false; }
@@ -1876,13 +1882,22 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 if (m_skinProg.Valid()) m_motionSkinProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"SKINNED", 1.0f}});
             }
             return k;
-        }) && m_screenFx.EnsureTargets(w, h, ssrOn);
+        }) && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
         m_viewSlot = PickViewSlot(vp, w, h);
         DrawMotion(postView++, 0, cvp, vp, eye, w, h);
-        m_stats.screenPasses += 1;
+        m_stats.screenPasses += needSurface ? 2 : 1;
+        if (needSurface) DrawMotion(postView++, 1, cvp, vp, eye, w, h);
+        if (aoHorizon) {
+            pt.motion = m_dev.RenderTargetColor(m_screenFx.Motion());
+            pt.surface = m_dev.RenderTargetColor(m_screenFx.Surface());
+            pt.invViewProj = vp.Inverse();
+            pt.eye = eye;
+            pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
+            pt.slot = m_viewSlot;
+            pt.frameNumber = m_frame;
+        }
         if (ssrOn) {
-            DrawMotion(postView++, 1, cvp, vp, eye, w, h);
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
             // lit's sky gradient (EnvSky) in the frame's light: linear when the frame is (the HDR chain), else as lit adds it.
             auto col = [&](const Vec3& c, float* out) {
@@ -1895,7 +1910,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
                                                              m_screenSettings.ssr, start, top, hor, bot, sky.enabled);
-            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 3; }
+            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 2; }
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }
     }
@@ -1961,6 +1976,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         postEnd = end;
         m_stats.postChain = true;
         m_stats.postPasses = (std::uint32_t)m_post.LastPasses();
+        m_stats.aoHorizon = m_post.LastAoHorizon();
         readFrom = m_out;
     } else {
         // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the
@@ -1972,6 +1988,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             if (wantAo && withDepth()) {
                 view = m_post.ApplyAo(view, pt, SSAORadius(), SSAOStrength(), 1.0f, ssao::kFar);
                 m_stats.postPasses += (std::uint32_t)m_post.LastPasses();
+                m_stats.aoHorizon = m_post.LastAoHorizon();
             }
             if (wantBloom) {
                 view = m_post.ApplyBloom(view, pt, BloomThreshold(), BloomIntensity());

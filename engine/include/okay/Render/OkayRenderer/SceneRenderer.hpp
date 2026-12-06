@@ -146,6 +146,7 @@ public:
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
+        bool aoHorizon = false;                ///< the ambient occlusion was the horizon-based one this frame
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
@@ -186,6 +187,9 @@ public:
         TaaSettings taa;
         SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
         VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
+        /// Ambient occlusion by horizons with normals (gtao.okayshader) where AO is on; false (OKAY_AO=legacy): the old
+        /// depth-only SSAO surface the old renderers share, kept until they are deleted (like-for-like bench comparisons).
+        bool aoHorizon = true;
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }

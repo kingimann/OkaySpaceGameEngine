@@ -13,6 +13,7 @@
 //      Precompile over the engine programs
 //   7. hot reload: an edit swaps the program, a broken edit keeps the last good one, a surface edit rebuilds the host
 #include "test_framework.hpp"
+#include "okr_engine_programs.hpp"
 #include "okay/Render/OkayShader.hpp"
 #include "okay/Render/Spirv.hpp"
 #include "okay/Render/OkayRenderer/ShaderBinary.hpp"
@@ -51,7 +52,7 @@ void WriteFile(const std::string& path, const std::string& text) {
     f << text;
 }
 const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
-const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog_atlas", "volfog_apply"};
+const std::vector<std::string> kPrograms = okrtest::EnginePrograms();
 
 int g_modules = 0, g_containers = 0, g_programs = 0;
 

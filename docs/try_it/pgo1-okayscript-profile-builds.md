@@ -32,12 +32,15 @@ branch. Open a Command Prompt in the folder where you unpacked the release (the 
    small sieve expect about the same time: it has one hot loop and little branching. Programs that branch a lot gain
    more (the JSON benchmarks about 12%, see the wiki page Performance and Benchmarks); some are a little slower
    (particles about 6%).
-5. A stale profile: change `5000000` to `4000000` in `primes.okay` and repeat step 3 with the old profile. You should
-   see a line `... functions match, ... changed since the training run and are built without it (...)` that names the
-   changed function, and the program still builds and prints `primes below 4000000: 283146`.
-6. A missing profile: `--profile-use nothing.profile` prints `... is not used: ...` and builds as without one.
+5. A stale profile: change every `5000000` in `primes.okay` to `4000000` and repeat step 3 with the old profile. You
+   should see `okayscript: warning: profile primes-gen.exe.profile: 174 functions match, 1 changed since the training
+   run and are built without it (main)` (`main` is the file's top-level code; the count of matching functions may
+   differ a little between versions), and the program still builds and prints `primes below 4000000: 283146` and
+   `done`.
+6. A missing profile: `--profile-use nothing.profile` prints
+   `okayscript: warning: profile nothing.profile is not used: it can't be read` and builds as without one.
 
-Verified here (Linux): the same steps with the Linux compiler, and on windows-x64 through the kernel32 stand-ins
+Verified here (Linux): steps 1 to 3, 5 and 6 with the Linux compiler (the same file names and messages), and on windows-x64 through the kernel32 stand-ins
 (`okayscript/native/tests/profile.sh`, 25 checks: the profile written by CreateFileW and WriteFile, read back, the
 same output). Unverified: all of the above on a real Windows machine; that Notepad shows the head as described.
 Guide: `docs/wiki/okayscript/Compiler-Commands-and-Options.md` ("Profile-guided builds"); design note P in

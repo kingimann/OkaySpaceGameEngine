@@ -1,4 +1,5 @@
 #include "okay/Combat/WeaponDefinition.hpp"
+#include "okay/Combat/CombatLogic.hpp"
 #include "okay/Components/Equipment.hpp"
 #include "okay/Components/NPCController.hpp"
 #include "okay/Components/Stats.hpp"
@@ -45,30 +46,8 @@ std::string ReadQuoted(std::istream& in) {
     return out;
 }
 
-float Finite(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
-
-void Sanitize(WeaponDefinition& w) {
-    w.damage = std::max(0.0f, Finite(w.damage, 0.0f));
-    w.range = std::max(0.0f, Finite(w.range, 0.0f));
-    w.knockback = std::max(0.0f, Finite(w.knockback, 0.0f));
-    w.swingTime = std::max(0.0f, Finite(w.swingTime, 0.0f));
-    w.arc = std::max(0.0f, std::min(360.0f, Finite(w.arc, 120.0f)));
-    w.hitStart = std::max(0.0f, Finite(w.hitStart, 0.0f));
-    w.hitEnd = std::max(0.0f, Finite(w.hitEnd, 0.0f));
-    w.combo = std::max(1, std::min(w.combo, 20));
-    w.comboWindow = std::max(0.0f, Finite(w.comboWindow, 0.0f));
-    w.comboScale = Finite(w.comboScale, 0.0f);
-    w.hitboxWidth = std::max(0.0f, Finite(w.hitboxWidth, 0.0f));
-    w.hitboxHeight = std::max(0.0f, Finite(w.hitboxHeight, 0.0f));
-    w.hitboxDepth = std::max(0.0f, Finite(w.hitboxDepth, 0.0f));
-    w.fireRate = std::max(0.0f, Finite(w.fireRate, 0.0f));
-    w.magazine = std::max(0, std::min(w.magazine, 100000));
-    if (w.ammo < -1) w.ammo = -1;
-    w.ammo = std::min(w.ammo, 1000000);
-    w.reload = std::max(0.0f, Finite(w.reload, 0.0f));
-    w.spread = std::max(0.0f, Finite(w.spread, 0.0f));
-    w.projectileSpeed = std::max(0.0f, Finite(w.projectileSpeed, 0.0f));
-}
+// The numbers' clean-up is combatlogic::Sanitize (Combat/CombatLogic.hpp), shared with the OkayScript comparison test.
+void Sanitize(WeaponDefinition& w) { combatlogic::Sanitize(w); }
 
 std::map<std::string, WeaponBook>& Cache() {
     static std::map<std::string, WeaponBook> cache;
@@ -258,12 +237,10 @@ std::vector<std::string> WeaponBook::Issues() const {
     const bool itemsKnown = !ItemDatabase::Get().Items().empty();
     for (const auto& w : m_weapons) {
         const std::string who = w.DisplayName();
-        if (w.kind == WeaponKind::Melee && w.swingTime > 0.0f && w.hitEnd <= w.hitStart)
-            out.push_back(who + ": the hit window closes before it opens, so this swing can never land.");
-        if (w.kind == WeaponKind::Gun && !(w.fireRate > 0.0f))
-            out.push_back(who + ": shots per second is 0, so this gun cannot fire.");
-        if (w.kind == WeaponKind::Gun && w.magazine > 0 && !(w.reload > 0.0f) && w.ammo == 0)
-            out.push_back(who + ": it has no spare rounds and a reload time of 0.");
+        const int bits = combatlogic::WeaponIssues(w, w.kind == WeaponKind::Gun);
+        if (bits & 1) out.push_back(who + ": the hit window closes before it opens, so this swing can never land.");
+        if (bits & 2) out.push_back(who + ": shots per second is 0, so this gun cannot fire.");
+        if (bits & 4) out.push_back(who + ": it has no spare rounds and a reload time of 0.");
         if (!w.item.empty() && itemsKnown && !ItemDatabase::Get().Find(w.item))
             out.push_back(who + ": item \"" + w.item + "\" is not in the item list.");
     }

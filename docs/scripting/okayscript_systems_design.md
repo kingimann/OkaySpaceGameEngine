@@ -6493,3 +6493,54 @@ The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmes
 **Written from** our own C++ (`NavMesh::Finalize`, `BuildGrid`, `Contains`, `Raycast` in `engine/src/AI/NavMesh.cpp`,
 the same float operations in the same order and the same constants), the general counting sort, and plain geometry
 (where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.
+
+## 82. Gameplay port: inventory rules and combat maths (2026-12-06)
+
+The fourth group of comparative ports (section 59, docs/status/okayscript_migration.md row "Gameplay (inventory,
+combat)"): the engine's inventory rules and combat maths in OkayScript, beside the C++, which stays the engine's code.
+
+- **First, one C++ text the engine and the test share.** The rules were mixed with engine calls (the item database,
+  instance data, events, network notices, the scene). They moved, unchanged, into two headers that use only the
+  standard library: `engine/include/okay/Inventory/InventoryLogic.hpp` (templates over any inventory type: Count,
+  TotalWeight, WeightFit, CanAdd, AddRaw, RemoveRaw, Add, AddPartial, Remove, Exchange, and InventoryOps's Move,
+  Split, QuickMove, Transfer, TransferAll, TransferMatching, SortByName, Drop, Craft, Wear, Repair) and
+  `engine/include/okay/Combat/CombatLogic.hpp` (SaneDamage, the Health Stat's and Survival Stats' hit, healing,
+  resistance, WeaponBook's clean-up and number checks, the Melee Attacker's swing, combo, damage and reach, the Ranged
+  Weapon's magazine, reload and fire timing). `okay::Inventory`, `InventoryOps`, `ItemDatabase::StackLimit`,
+  `HealthStat`, `SurvivalStats`, `WeaponBook`, `MeleeAttacker` and `RangedWeapon` call them with their own data; the
+  events, network notices and scene walks stay where they were and happen at the same points. The comparison tests use
+  the same templates on plain data, so what is compared is the engine's own text. The engine's own tests pass with the moved
+  C++ (Release build, Linux): inventory core, ops, moves, durability, persist and craft, gameplay, use, equipment, grid
+  inventory, NPC crafting, weapons, damage, survival and death lock (14 programs, 881 checks, 0 failures).
+- **The ports.** `okayscript/engine/gameplay/inventory.okay` works on the caller's slot buffer through pointers (two
+  bags may be the same buffer, as in the C++), with items and instance data as numbers and their facts in tables (stack
+  size, weight, definition or none, display-name rank; empty, unique, stacks at all). `combat.okay` is plain functions
+  on small structs laid out as CombatLogic.hpp's. Both were written from the C++ above: the same tests in the same
+  order, the same IEEE 754 single-precision operations, std::max/min and Mathf::Max/Min kept apart (they differ for NaN
+  and signed zero), and wrapping adds (`+%=`) where the C++ sums can pass INT_MAX.
+- **Results.** `tests/okayscript_compare/interop/inventory_compare.cpp`: 64,256 cases (every operation on random bags
+  with random item and data facts: full bags, weight limits at the edge, counts near INT_MAX, zero and negative counts
+  and amounts, bad slots, moves inside one bag), bags compared slot for slot with the events they fired: 0
+  differences. `combat_compare.cpp`: 254,000 cases and call sequences with NaN, infinities, signed zeros and edges on
+  the cone and box: 0 differences, floats bit for bit (a NaN's sign is not compared). Both run on linux-x64, as a
+  shared library and as windows-x64 code through the stand-ins. Changing one comparison in either port makes the tests
+  fail (checked by hand for eleven such changes).
+- **Speed** (measured, not worked on): through the C boundary against inlined C++, `--release`, a loaded machine:
+  inventory move + shift-click + sort 2.7x the C++ time, a hit's damage 1.9x, the reach test 3.2x.
+- **Language gaps found** (not worked around in the compiler; each has a workaround here):
+  1. `List.SortBy` is not stable, and there is no stable sort. SortByName needs std::stable_sort's order: the port sorts
+     by (name rank, first place).
+  2. A call that changes a `List` cannot read that list in its arguments: `split.Push(Sorted { order =
+     split.Length() as long })` is OS2049. The port reads the length first.
+  3. No C++ `std::string` or `std::vector` at the C boundary: the engine's item ids and instance data have to become
+     numbers and its slots a plain buffer before an OkayScript inventory can run in the engine.
+  4. No bit-exact C library `cosf`: `okay.math`'s Cos is our own and can differ in the last bit, so the cone's cosine
+     is computed by the caller (as in the C++, once per test).
+- **C++ problems found and kept** (the port does the same, so the engine does not change): QuickMove, TransferAll,
+  TransferMatching and Craft add counts in `int` and can pass INT_MAX (undefined in C++; wraps in practice, and
+  QuickMove then reports "no room" after moving items); SortByName splits every packed stack by its stack size before
+  it checks the room, so a stack of two billion with a stack size of 1 builds two billion slots (the test keeps its
+  counts below 5000).
+- **Not done:** the grid bag (GridInventory, the grid moves, ToGrid and FromGrid), Use (it walks the scene), loot
+  tables, recipes, equipment, weapon file reading and writing; running the OkayScript side in the engine (a CMake
+  switch like `OKAY_OKAYSCRIPT_INPUT`); a Windows run.

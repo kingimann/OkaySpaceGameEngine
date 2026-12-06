@@ -4,6 +4,7 @@
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Inventory/InventoryEvents.hpp"
 #include "okay/Inventory/ItemDatabase.hpp"
+#include "okay/Inventory/InventoryLogic.hpp"
 #include <cmath>
 #include <functional>
 #include <map>
@@ -53,31 +54,34 @@ public:
     static bool Empty(const Slot& s) { return s.item.empty() || s.count <= 0; }
     /// Can stack `b` merge into `a`? Same item and the same instance data.
     static bool Stackable(const Slot& a, const Slot& b) { return a.item == b.item && a.data.StacksWith(b.data); }
+    /// What the shared rules (Inventory/InventoryLogic.hpp) ask of a slot and an item.
+    static bool Unique(const Slot& s) { return s.data.uid != 0; }
+    static bool PlainData(const Slot& s) { return s.data.Empty(); }
+    static bool NoItem(const std::string& item) { return item.empty(); }
+    static void Fill(Slot& s, const std::string& item, int n) { s.item = item; s.count = n; s.data = ItemInstanceData{}; }
+    /// The item definition's weight per item; false (and `out` unchanged) when the item has no definition.
+    bool ItemWeight(const std::string& item, float& out) const {
+        const ItemDefinition* d = ItemDatabase::Get().Find(item);
+        if (!d) return false;
+        out = d->weight;
+        return true;
+    }
     /// Per-stack limit for `item` here: the smaller of maxStack and the item's own
     /// stack size (INT_MAX when neither is set, so counts never overflow).
     long long StackCap(const std::string& item) const {
         const int lim = ItemDatabase::Get().StackLimit(item, maxStack);
         return lim > 0 ? lim : 2147483647LL;
     }
-    int SlotsUsed() const { int n = 0; for (const auto& s : slots) if (!Empty(s)) ++n; return n; }
+    int SlotsUsed() const { return invlogic::SlotsUsed(*this); }
     bool IsFull() const { return SlotsUsed() >= capacity; }
 
     /// How many of `item` are held, across stacks (an item may span several once maxStack splits it). Summed in 64
     /// bits and held at INT_MAX: two full stacks used to overflow the int and read negative (#888 F8).
-    int Count(const std::string& item) const {
-        long long total = 0;
-        for (const auto& s : slots) if (!Empty(s) && s.item == item && s.count > 0) total += s.count;
-        return total > 2147483647LL ? 2147483647 : (int)total;
-    }
+    int Count(const std::string& item) const { return invlogic::Count(*this, item); }
     bool Has(const std::string& item, int n = 1) const { return Count(item) >= n; }
 
     /// Weight carried: each stack's count × its item definition's weight.
-    float TotalWeight() const {
-        float w = wornWeight;
-        for (const auto& s : slots)
-            if (!Empty(s)) if (const ItemDefinition* d = ItemDatabase::Get().Find(s.item)) w += d->weight * s.count;
-        return w;
-    }
+    float TotalWeight() const { return invlogic::TotalWeight(*this); }
     bool OverWeight() const { return weightLimit > 0.0f && TotalWeight() > weightLimit + 1e-4f; }
     /// What a controller multiplies its speed by (1 unless slowWhenOverWeight and over).
     float SpeedFactor() const { return slowWhenOverWeight && OverWeight() ? overWeightSpeed : 1.0f; }
@@ -88,70 +92,22 @@ public:
     }
 
     /// How many of `n` items the enforced weight limit still lets in (n when not enforced).
-    int WeightFit(const std::string& item, int n) const {
-        if (n <= 0) return 0;
-        if (!enforceWeight || weightLimit <= 0.0f) return n;
-        const ItemDefinition* d = ItemDatabase::Get().Find(item);
-        const float each = d ? d->weight : 0.0f;
-        if (!(each > 0.0f)) return n;
-        const float room = weightLimit + 1e-4f - TotalWeight();
-        if (!(room > 0.0f)) return 0;
-        const float fit = std::floor(room / each);
-        return fit < (float)n ? (int)fit : n;
-    }
+    int WeightFit(const std::string& item, int n) const { return invlogic::WeightFit(*this, item, n); }
 
     /// How many of `n` items would fit right now (a dry run; nothing changes).
-    int CanAdd(const std::string& item, int n) const {
-        if (n <= 0 || item.empty()) return 0;
-        n = WeightFit(item, n);
-        if (n <= 0) return 0;
-        const long long cap = StackCap(item);
-        long long need = n, fit = 0;
-        for (const auto& s : slots) {                 // room in existing plain stacks
-            if (need <= 0) break;
-            if (Empty(s) || s.item != item || !s.data.Empty()) continue;
-            long long room = cap - s.count; if (room <= 0) continue;
-            long long t = need < room ? need : room; fit += t; need -= t;
-        }
-        int used = SlotsUsed(), holes = 0;
-        for (const auto& s : slots) if (Empty(s)) ++holes;
-        while (need > 0) {                            // then holes, then new slots up to capacity
-            if (holes > 0) --holes;
-            else if (used >= capacity) break;
-            ++used;
-            long long put = need < cap ? need : cap; fit += put; need -= put;
-        }
-        return (int)fit;
-    }
+    int CanAdd(const std::string& item, int n) const { return invlogic::CanAdd(*this, item, n); }
 
     /// Add as many of `n` as fit (tops up existing stacks, then holes / new slots,
     /// splitting by maxStack). Returns the LEFTOVER that didn't fit (0 = all added).
-    int AddPartial(const std::string& item, int n) {
-        int leftover = AddRaw(item, n);
-        if (leftover != n) NotifyChanged();
-        if (leftover > 0) NotifyFull(item, leftover);
-        return leftover < 0 ? 0 : leftover;
-    }
+    int AddPartial(const std::string& item, int n) { return invlogic::AddPartial(*this, item, n); }
 
     /// Add `n` of an item — all or nothing: if they don't all fit, nothing changes
     /// and it returns false. (AddPartial adds what fits and reports the rest.)
-    bool Add(const std::string& item, int n = 1) {
-        if (n <= 0 || item.empty()) return false;
-        const int fits = CanAdd(item, n);
-        if (fits < n) { NotifyFull(item, n - fits); return false; }
-        AddRaw(item, n);
-        NotifyChanged();
-        return true;
-    }
+    bool Add(const std::string& item, int n = 1) { return invlogic::Add(*this, item, n); }
 
     /// Remove up to `n` of an item; the slot becomes an empty hole when it drains
     /// (positions stay stable). Returns true if the full amount was removed.
-    bool Remove(const std::string& item, int n = 1) {
-        if (n <= 0) return false;
-        int need = RemoveRaw(item, n);
-        if (need != n) NotifyChanged();
-        return need <= 0;
-    }
+    bool Remove(const std::string& item, int n = 1) { return invlogic::Remove(*this, item, n); }
 
     struct Stack { std::string item; int count = 0; };
     /// A recipe's inputs as Stacks, with repeated items summed ({wood,1},{wood,1}
@@ -170,15 +126,7 @@ public:
     /// Atomically remove `take` and add `give` (crafting, trades): either every
     /// removal and addition succeeds, or nothing changes and it returns false.
     /// Repeated items in a list are summed (two "wood x1" lines need 2 wood).
-    bool Exchange(const std::vector<Stack>& take, const std::vector<Stack>& give) {
-        const std::vector<Slot> saved = slots;
-        bool ok = true;
-        for (const auto& t : take) if (t.count > 0 && RemoveRaw(t.item, t.count) > 0) { ok = false; break; }
-        if (ok) for (const auto& g : give) if (g.count > 0 && AddRaw(g.item, g.count) > 0) { ok = false; break; }
-        if (!ok) { slots = saved; return false; }
-        NotifyChanged();
-        return true;
-    }
+    bool Exchange(const std::vector<Stack>& take, const std::vector<Stack>& give) { return invlogic::Exchange(*this, take, give); }
 
     void Clear() { slots.clear(); NotifyChanged(); }
 
@@ -232,43 +180,6 @@ private:
         out.clear();
         for (const auto& s : slots) if (!Empty(s)) out[s.item] += s.count;
         m_counted = true;
-    }
-
-    /// Add up to `n` without notifying; returns the leftover that didn't fit.
-    int AddRaw(const std::string& item, int n) {
-        if (n <= 0 || item.empty()) return n < 0 ? 0 : n;
-        const int blocked = n - WeightFit(item, n);   // over the enforced weight limit: stays out
-        n -= blocked;
-        const long long cap = StackCap(item);
-        for (auto& s : slots) {                     // 1) top up existing plain stacks
-            if (n <= 0) break;
-            if (Empty(s) || s.item != item || !s.data.Empty()) continue;
-            long long room = cap - s.count; if (room <= 0) continue;
-            int add = (long long)n < room ? n : (int)room;
-            s.count += add; n -= add;
-        }
-        while (n > 0) {                             // 2) holes, then new slots, split by cap
-            int put = (long long)n > cap ? (int)cap : n;
-            Slot* dst = nullptr;
-            for (auto& s : slots) if (Empty(s)) { dst = &s; break; }   // reuse a hole
-            if (!dst) {
-                if (IsFull()) break;
-                slots.push_back(Slot{}); dst = &slots.back();
-            }
-            dst->item = item; dst->count = put; dst->data = ItemInstanceData{}; n -= put;
-        }
-        return n + blocked;
-    }
-    /// Remove up to `n` without notifying; returns how many were still missing.
-    int RemoveRaw(const std::string& item, int n) {
-        for (auto& s : slots) {                     // drain across stacks (holes stay put)
-            if (n <= 0) break;
-            if (Empty(s) || s.item != item) continue;
-            int take = s.count < n ? s.count : n;
-            s.count -= take; n -= take;
-            if (s.count <= 0) s = Slot{};
-        }
-        return n;
     }
 };
 

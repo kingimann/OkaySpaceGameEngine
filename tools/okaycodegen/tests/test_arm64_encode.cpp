@@ -117,6 +117,7 @@ int main() {
     enc("ldr x0, [x1], #16 (post)", [](Image& im) { ldrIndexed(im, X0, X1, 16, 8, false); }, 0xF8410420);  // mode 01
     enc("str x0, [sp, #-16]! (pre)", [](Image& im) { strIndexed(im, X0, Sp, -16, 8, true); }, 0xF81F0FE0);  // mode 11
     enc("ldr x0, [x29, x17]", [](Image& im) { ldrR(im, X0, X29, X17, 8); }, 0xF8716BA0);  // option 011 S0
+    enc("ldr x0, [x1, x2, lsl #3]", [](Image& im) { ldrR(im, X0, X1, X2, 8, true); }, 0xF8627820);  // S1 (round F2)
     enc("ldrsw x17, [x16, x0, lsl #2]", [](Image& im) { ldrswIndex(im, X17, X16, X0); }, 0xB8A07A11);  // size 10 opc 10 S1
     enc("str w0, [x1, x2]", [](Image& im) { strR(im, X0, X1, X2, 4); }, 0xB8226820);
     enc("stp x29, x30, [sp, #-16]!", [](Image& im) { stp(im, X29, X30, Sp, -16, 1); }, 0xA9BF7BFD);  // type 011 pre, imm7=-2

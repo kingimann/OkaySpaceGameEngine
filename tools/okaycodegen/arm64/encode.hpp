@@ -104,8 +104,8 @@ void ldur(Image& im, int rt, int rn, int imm9, int size);
 void stur(Image& im, int rt, int rn, int imm9, int size);
 void ldrIndexed(Image& im, int rt, int rn, int imm9, int size, bool pre);  // post-index when !pre
 void strIndexed(Image& im, int rt, int rn, int imm9, int size, bool pre);
-void ldrR(Image& im, int rt, int rn, int rm, int size);  // [rn, rm]
-void strR(Image& im, int rt, int rn, int rm, int size);
+void ldrR(Image& im, int rt, int rn, int rm, int size, bool scaled = false);  // [rn, rm] (scaled: [rn, rm, lsl #log2(size)])
+void strR(Image& im, int rt, int rn, int rm, int size, bool scaled = false);
 void ldrswIndex(Image& im, int rt, int rn, int rm);  // LDRSW rt, [rn, rm, LSL #2]: a 32-bit entry, sign-extended
 // Pairs of 64-bit (or 32-bit) registers; mode 0 signed offset, 1 pre-index, 2 post-index.
 void ldp(Image& im, int rt, int rt2, int rn, int offset, int mode = 0, bool is64 = true);
@@ -154,8 +154,8 @@ void nop(Image& im);
 // Scalar floating point and SIMD&FP registers 0..31 (d = double when `dbl`, else single).
 void ldrF(Image& im, int ft, int rn, int offset, int size);  // size 4, 8 or 16 (Q)
 void strF(Image& im, int ft, int rn, int offset, int size);
-void ldrFR(Image& im, int ft, int rn, int rm, int size);
-void strFR(Image& im, int ft, int rn, int rm, int size);
+void ldrFR(Image& im, int ft, int rn, int rm, int size, bool scaled = false);
+void strFR(Image& im, int ft, int rn, int rm, int size, bool scaled = false);
 void fadd(Image& im, int fd, int fn, int fm, bool dbl);
 void fsub(Image& im, int fd, int fn, int fm, bool dbl);
 void fmul(Image& im, int fd, int fn, int fm, bool dbl);

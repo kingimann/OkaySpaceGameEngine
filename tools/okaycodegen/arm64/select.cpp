@@ -37,6 +37,11 @@ std::vector<int> curVecSlot;  // the jump tables of the function being selected 
 // (csel with the compare's condition), as x64/select.cpp does with cmovcc. selCond: each such select's condition.
 std::set<const Inst*> curFusedCmp;
 std::map<const Inst*, int> curSelCond;
+// Round F2 (AArch64 parity): a Br right after the integer compare it reads (and nothing else reads): the compare leaves
+// its flags and the branch is b.cond (Arm ARM C6.2 B.cond). curBrCond: each such branch's condition. curNext: the
+// block that follows a block's last instruction in the layout, so a jump to it is left out (it falls through).
+std::map<const Inst*, int> curBrCond;
+std::map<const Inst*, std::string> curNext;
 
 int homeOf(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->home.size())) return -1;
@@ -140,6 +145,18 @@ void storeValue(Image& im, int v, int rs) {
     else frameMem(im, true, rs, slotDisp(v), 8);
 }
 
+// Round F2: the register an integer operand is read from: its home when it has one (no copy), else scratch, loaded.
+int srcReg(Image& im, const Operand& o, int scratch) {
+    if (o.kind == Operand::Kind::Reg && homeOf(o.reg) >= 0) return kPhys[homeOf(o.reg)];
+    loadTo(im, scratch, o);
+    return scratch;
+}
+// The register an integer result is computed into: its home, else x0 (then finish writes it where the value lives).
+int dstReg(int v) { return homeOf(v) >= 0 ? kPhys[homeOf(v)] : X0; }
+void finish(Image& im, int v, int rd) {
+    if (homeOf(v) < 0) storeValue(im, v, rd);
+}
+
 // Narrow or widen the value in rd to `width` bytes, signed or unsigned (the IR's Mov with extra).
 void extend(Image& im, int rd, int width, bool uns) {
     switch (width) {
@@ -233,24 +250,24 @@ void spillSlot(Image& im, int v, bool store) {
 }
 
 void emitBinary(Image& im, const Inst& in) {
-    loadTo(im, X0, in.a);
+    const int ra = srcReg(im, in.a, X0), rd = dstReg(in.dst);
     bool addSub = in.op == Inst::Op::Add || in.op == Inst::Op::Sub;
     if (in.b.kind == Operand::Kind::Imm && addSub && in.b.imm >= -4095 && in.b.imm <= 4095) {
         bool subtract = (in.op == Inst::Op::Sub) != (in.b.imm < 0);
         auto mag = static_cast<unsigned>(in.b.imm < 0 ? -in.b.imm : in.b.imm);
-        if (subtract) subImm(im, X0, X0, mag);
-        else addImm(im, X0, X0, mag);
+        if (subtract) subImm(im, rd, ra, mag);
+        else addImm(im, rd, ra, mag);
     } else {
-        loadTo(im, X1, in.b);
+        const int rb = srcReg(im, in.b, X1);
         switch (in.op) {
-        case Inst::Op::Sub: subReg(im, X0, X0, X1); break;
-        case Inst::Op::And: andReg(im, X0, X0, X1); break;
-        case Inst::Op::Or: orrReg(im, X0, X0, X1); break;
-        case Inst::Op::Xor: eorReg(im, X0, X0, X1); break;
-        default: addReg(im, X0, X0, X1); break;
+        case Inst::Op::Sub: subReg(im, rd, ra, rb); break;
+        case Inst::Op::And: andReg(im, rd, ra, rb); break;
+        case Inst::Op::Or: orrReg(im, rd, ra, rb); break;
+        case Inst::Op::Xor: eorReg(im, rd, ra, rb); break;
+        default: addReg(im, rd, ra, rb); break;
         }
     }
-    storeValue(im, in.dst, X0);
+    finish(im, in.dst, rd);
 }
 
 // The Linux arm64 system call: syscall(number, a, b, c, d, e, f) arrives in x0-x6; the kernel
@@ -512,9 +529,22 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             storeFp(im, acc, in.dst, 8);
             break;
         }
-        loadTo(im, X0, in.a);
-        extend(im, X0, in.extra, in.uns);
-        storeValue(im, in.dst, X0);
+        {
+            const int rd = dstReg(in.dst);
+            if (in.a.kind == Operand::Kind::Imm) {
+                movImm(im, rd, in.a.imm);
+                extend(im, rd, in.extra, in.uns);
+            } else {
+                const int ra = srcReg(im, in.a, X0);
+                switch (in.extra) {
+                case 1: if (in.uns) uxtb(im, rd, ra); else sxtb(im, rd, ra); break;
+                case 2: if (in.uns) uxth(im, rd, ra); else sxth(im, rd, ra); break;
+                case 4: if (in.uns) movReg(im, rd, ra, false); else sxtw(im, rd, ra); break;
+                default: if (rd != ra) movReg(im, rd, ra); break;
+                }
+            }
+            finish(im, in.dst, rd);
+        }
         break;
     case Inst::Op::Add:
     case Inst::Op::Sub:
@@ -523,41 +553,47 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     case Inst::Op::Xor:
         emitBinary(im, in);
         break;
-    case Inst::Op::Mul:
-        loadTo(im, X0, in.a);
-        loadTo(im, X1, in.b);
-        mul(im, X0, X0, X1);
-        storeValue(im, in.dst, X0);
+    case Inst::Op::Mul: {
+        const int ra = srcReg(im, in.a, X0), rb = srcReg(im, in.b, X1), rd = dstReg(in.dst);
+        mul(im, rd, ra, rb);
+        finish(im, in.dst, rd);
         break;
+    }
     case Inst::Op::Shl:
-    case Inst::Op::Shr:
-        loadTo(im, X0, in.a);
-        loadTo(im, X1, in.b);
-        if (in.op == Inst::Op::Shl) lslv(im, X0, X0, X1);
-        else if (in.arith) asrv(im, X0, X0, X1);
-        else lsrv(im, X0, X0, X1);
-        storeValue(im, in.dst, X0);
+    case Inst::Op::Shr: {
+        const int ra = srcReg(im, in.a, X0), rd = dstReg(in.dst);
+        if (in.b.kind == Operand::Kind::Imm) {  // the count taken mod 64, as LSLV/LSRV/ASRV take it
+            const auto sh = static_cast<unsigned>(in.b.imm & 63);
+            if (in.op == Inst::Op::Shl) lslImm(im, rd, ra, sh);
+            else if (in.arith) asrImm(im, rd, ra, sh);
+            else lsrImm(im, rd, ra, sh);
+        } else {
+            const int rb = srcReg(im, in.b, X1);
+            if (in.op == Inst::Op::Shl) lslv(im, rd, ra, rb);
+            else if (in.arith) asrv(im, rd, ra, rb);
+            else lsrv(im, rd, ra, rb);
+        }
+        finish(im, in.dst, rd);
         break;
+    }
     case Inst::Op::Div:
-    case Inst::Op::Mod:
-        loadTo(im, X0, in.a);
-        loadTo(im, X1, in.b);
-        if (in.uns) udiv(im, X2, X0, X1);
-        else sdiv(im, X2, X0, X1);
-        if (in.op == Inst::Op::Mod) msub(im, X0, X2, X1, X0);  // a - (a / b) * b
-        else movReg(im, X0, X2);
-        storeValue(im, in.dst, X0);
+    case Inst::Op::Mod: {
+        const int ra = srcReg(im, in.a, X0), rb = srcReg(im, in.b, X1), rd = dstReg(in.dst);
+        const int q = in.op == Inst::Op::Div ? rd : X2;
+        if (in.uns) udiv(im, q, ra, rb);
+        else sdiv(im, q, ra, rb);
+        if (in.op == Inst::Op::Mod) msub(im, rd, X2, rb, ra);  // a - (a / b) * b
+        finish(im, in.dst, rd);
         break;
+    }
     case Inst::Op::Neg:
-        loadTo(im, X0, in.a);
-        negReg(im, X0, X0);
-        storeValue(im, in.dst, X0);
+    case Inst::Op::Not: {
+        const int ra = srcReg(im, in.a, X0), rd = dstReg(in.dst);
+        if (in.op == Inst::Op::Neg) negReg(im, rd, ra);
+        else mvnReg(im, rd, ra);
+        finish(im, in.dst, rd);
         break;
-    case Inst::Op::Not:
-        loadTo(im, X0, in.a);
-        mvnReg(im, X0, X0);
-        storeValue(im, in.dst, X0);
-        break;
+    }
     case Inst::Op::Ceq:
     case Inst::Op::Cne:
     case Inst::Op::Clt:
@@ -576,11 +612,17 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             }
             break;
         }
-        loadTo(im, X0, in.a);
-        loadTo(im, X1, in.b);
-        cmpReg(im, X0, X1);
-        cset(im, X0, condFor(in.op, in.uns));
-        storeValue(im, in.dst, X0);
+        {
+            const int ra = srcReg(im, in.a, X0);
+            if (in.b.kind == Operand::Kind::Imm && in.b.imm >= 0 && in.b.imm <= 4095) {
+                cmpImm(im, ra, static_cast<unsigned>(in.b.imm));
+            } else {
+                cmpReg(im, ra, srcReg(im, in.b, X1));
+            }
+            const int rd = dstReg(in.dst);
+            cset(im, rd, condFor(in.op, in.uns));
+            finish(im, in.dst, rd);
+        }
         break;
     case Inst::Op::Select: {
         // dst = a != 0 ? b : args[0]: cmp a, #0; csel (Arm ARM C6.2 CSEL). A value with an integer home is read there.
@@ -611,16 +653,40 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         }
         break;
     }
-    case Inst::Op::Jmp:
-        b(im, blockLabel(f.name, in.label));
+    case Inst::Op::Jmp: {
+        auto nx = curNext.find(&in);
+        if (nx == curNext.end() || nx->second != in.label) b(im, blockLabel(f.name, in.label));  // else it falls through
         break;
-    case Inst::Op::Br:
-        // A conditional branch reaches only 1 MiB, a plain one 128 MiB: skip over one plain branch.
-        loadTo(im, X0, in.a);
-        cbzRel(im, X0, 2);
-        b(im, blockLabel(f.name, in.label));
-        b(im, blockLabel(f.name, in.label2));
+    }
+    case Inst::Op::Br: {
+        // A conditional branch reaches only 1 MiB, a plain one 128 MiB: a conditional one only skips over one plain
+        // branch. The branch to the block that comes next is left out (it falls through).
+        auto nx = curNext.find(&in);
+        const std::string next = nx == curNext.end() ? std::string() : nx->second;
+        auto fused = curBrCond.find(&in);
+        if (fused != curBrCond.end()) {
+            const int cond = fused->second;  // the flags of the compare right before
+            if (next == in.label2) {
+                bCondRel(im, cond ^ 1, 2);  // the opposite condition (Arm ARM C1.2.4: the low bit flips it)
+                b(im, blockLabel(f.name, in.label));
+            } else {
+                bCondRel(im, cond, 2);
+                b(im, blockLabel(f.name, in.label2));
+                if (next != in.label) b(im, blockLabel(f.name, in.label));
+            }
+            break;
+        }
+        const int rc = srcReg(im, in.a, X0);
+        if (next == in.label2) {
+            cbzRel(im, rc, 2);
+            b(im, blockLabel(f.name, in.label));
+        } else {
+            cbnzRel(im, rc, 2);
+            b(im, blockLabel(f.name, in.label2));
+            if (next != in.label) b(im, blockLabel(f.name, in.label));
+        }
         break;
+    }
     case Inst::Op::Switch: {
         // cmp idx, n; b.lo over; b default; adr x16, table; ldrsw x17, [x16, idx, lsl #2]; add x16, x16, x17; br x16;
         // table: the blocks' offsets from the table (no relocation, as on x86-64).
@@ -683,26 +749,50 @@ void emitMemory(Image& im, const Inst& in, int localOff) {
         storeValue(im, in.dst, X0);
         break;
     case Inst::Op::Load: {
-        loadTo(im, X0, in.a);
         int size = in.extra == 0 ? 8 : in.extra;
-        if (fpHome(in.dst) >= 0 && (size == 4 || size == 8)) {
-            ldrF(im, fpHome(in.dst), X0, 0, size);  // a float value straight into its V home
+        if (in.scale > 0 && !in.args.empty()) {  // [base, index] or [base, index, lsl #s] (foldAddressesArm)
+            const int rb = srcReg(im, in.a, X16), ri = srcReg(im, in.args[0], X17);
+            if (fpHome(in.dst) >= 0 && (size == 4 || size == 8)) {
+                ldrFR(im, fpHome(in.dst), rb, ri, size, in.scale > 1);
+                break;
+            }
+            const int rd = dstReg(in.dst);
+            ldrR(im, rd, rb, ri, size, in.scale > 1);  // 8 bytes or zero-extending (only those are folded)
+            finish(im, in.dst, rd);
             break;
         }
-        if (size == 8 || in.uns) ldr(im, X0, X0, 0, size);
-        else ldrs(im, X0, X0, 0, size);
-        storeValue(im, in.dst, X0);
+        const int ra = srcReg(im, in.a, X0);
+        if (fpHome(in.dst) >= 0 && (size == 4 || size == 8)) {
+            ldrF(im, fpHome(in.dst), ra, 0, size);  // a float value straight into its V home
+            break;
+        }
+        const int rd = dstReg(in.dst);
+        if (size == 8 || in.uns) ldr(im, rd, ra, 0, size);
+        else ldrs(im, rd, ra, 0, size);
+        finish(im, in.dst, rd);
         break;
     }
-    case Inst::Op::Store:
-        loadTo(im, X0, in.a);
-        if (fpHome(in.b) >= 0 && (in.extra == 4 || in.extra == 8)) {
-            strF(im, fpHome(in.b), X0, 0, in.extra);
+    case Inst::Op::Store: {
+        if (in.scale > 0 && !in.args.empty()) {  // [base, index] or [base, index, lsl #s] (foldAddressesArm)
+            const int size = in.extra == 0 ? 8 : in.extra;
+            const bool fpValue = fpHome(in.b) >= 0 && (size == 4 || size == 8);
+            // the value first: a far stack slot is read through x17, which then holds the index
+            const int rv = fpValue ? fpHome(in.b)
+                           : in.b.kind == Operand::Kind::Imm && in.b.imm == 0 ? static_cast<int>(Zr) : srcReg(im, in.b, X1);
+            const int rb = srcReg(im, in.a, X16), ri = srcReg(im, in.args[0], X17);
+            if (fpValue) strFR(im, rv, rb, ri, size, in.scale > 1);
+            else strR(im, rv, rb, ri, size, in.scale > 1);
             break;
         }
-        loadTo(im, X1, in.b);
-        arm64::str(im, X1, X0, 0, in.extra == 0 ? 8 : in.extra);
+        const int ra = srcReg(im, in.a, X0);
+        if (fpHome(in.b) >= 0 && (in.extra == 4 || in.extra == 8)) {
+            strF(im, fpHome(in.b), ra, 0, in.extra);
+            break;
+        }
+        const int rv = in.b.kind == Operand::Kind::Imm && in.b.imm == 0 ? static_cast<int>(Zr) : srcReg(im, in.b, X1);
+        arm64::str(im, rv, ra, 0, in.extra == 0 ? 8 : in.extra);
         break;
+    }
     case Inst::Op::GLoad: {
         int size = in.extra == 0 ? 8 : in.extra;
         adrp(im, X16, in.func);
@@ -720,9 +810,92 @@ void emitMemory(Image& im, const Inst& in, int localOff) {
     }
 }
 
+// Round F2 (AArch64 parity): address folding. A Load or Store whose address register was set once, just before it in
+// the same block, by "a = b + i" or "a = b + (i << log2(size))", and read nowhere else, reads b and i itself: the
+// register-offset form [b, i] or [b, i, lsl #s] (Arm ARM C6.2 LDR (register), STR (register)). The add and the shift
+// go. As on x86-64 (x64/select.cpp foldAddresses) this rewrites selection's own copy of the function before registers
+// are assigned, so b and i stay live up to the access: the access gets a = b, args[0] = i and scale = 1 or the size.
+// Nothing between the add and the access may set b or i, call (a call writes caller-saved homes to their slots), or be a
+// vector operation. Sign-extending narrow loads keep their own form.
+void foldAddressesArm(Function& f) {
+    std::map<int, int> defs, uses;
+    for (const Block& blk : f.blocks)
+        for (const Inst& in : blk.code) {
+            if (in.dst >= 0) ++defs[in.dst];
+            auto use = [&](const Operand& o) {
+                if (o.kind == Operand::Kind::Reg) ++uses[o.reg];
+            };
+            use(in.a);
+            use(in.b);
+            for (const Operand& o : in.args) use(o);
+            for (const Operand& o : in.memArgs) use(o);
+            for (const Operand& o : in.fpArgs) use(o);
+        }
+    auto single = [&](int r) { return r >= f.params && defs[r] == 1 && uses[r] == 1; };
+    for (Block& blk : f.blocks) {
+        std::set<std::size_t> gone;
+        for (std::size_t k = 0; k < blk.code.size(); ++k) {
+            Inst& m = blk.code[k];
+            if ((m.op != Inst::Op::Load && m.op != Inst::Op::Store) || m.a.kind != Operand::Kind::Reg || m.scale > 0 ||
+                !m.args.empty() || !single(m.a.reg))
+                continue;
+            const int size = m.extra == 0 ? 8 : m.extra;
+            if (size != 1 && size != 2 && size != 4 && size != 8) continue;
+            if (m.op == Inst::Op::Load && size != 8 && !m.uns) continue;  // a sign-extending load: not folded
+            std::size_t j = k;
+            while (j > 0 && blk.code[j - 1].dst != m.a.reg) --j;
+            if (j == 0 || gone.count(j - 1)) continue;
+            const Inst& add = blk.code[j - 1];
+            if (add.op != Inst::Op::Add || add.fp || add.low32 || add.a.kind != Operand::Kind::Reg ||
+                add.b.kind != Operand::Kind::Reg)
+                continue;
+            int lg = 0;
+            while ((1 << lg) < size) ++lg;
+            Operand base = add.a, index = add.b;
+            bool scaled = false;
+            std::size_t from = j - 1, shlAt = 0;
+            for (int side = 0; side < 2 && !scaled && lg > 0; ++side) {
+                const Operand x = side ? add.a : add.b;  // the shifted one, if any
+                if (!single(x.reg)) continue;
+                std::size_t i = j - 1;
+                while (i > 0 && blk.code[i - 1].dst != x.reg) --i;
+                if (i == 0 || gone.count(i - 1)) continue;
+                const Inst& sh = blk.code[i - 1];
+                if (sh.op != Inst::Op::Shl || sh.fp || sh.low32 || sh.a.kind != Operand::Kind::Reg ||
+                    sh.b.kind != Operand::Kind::Imm || sh.b.imm != lg)
+                    continue;
+                base = side ? add.b : add.a;
+                index = sh.a;
+                scaled = true;
+                from = i - 1;
+                shlAt = i - 1;
+            }
+            bool clean = base.reg != m.a.reg && index.reg != m.a.reg;
+            for (std::size_t t = from + 1; t < k && clean; ++t) {
+                const Inst& x = blk.code[t];
+                if (t == j - 1) continue;
+                if (x.op == Inst::Op::Call || x.op == Inst::Op::Vec || x.dst == base.reg || x.dst == index.reg) clean = false;
+            }
+            if (!clean) continue;
+            gone.insert(j - 1);
+            if (scaled) gone.insert(shlAt);
+            m.a = base;
+            m.args = {index};
+            m.scale = scaled ? size : 1;
+        }
+        if (gone.empty()) continue;
+        std::vector<Inst> kept;
+        for (std::size_t k = 0; k < blk.code.size(); ++k)
+            if (!gone.count(k)) kept.push_back(blk.code[k]);
+        blk.code = std::move(kept);
+    }
+}
+
 }  // namespace
 
-void selectFunction(Image& im, const Function& f) {
+void selectFunction(Image& im, const Function& original) {
+    Function f = original;
+    foldAddressesArm(f);
     im.arch = Arch::Arm64;
     FloatPool pool;
     pool.callee = kFpCallee;
@@ -732,6 +905,10 @@ void selectFunction(Image& im, const Function& f) {
     curHomes = &homes;
     curFusedCmp.clear();
     curSelCond.clear();
+    curBrCond.clear();
+    curNext.clear();
+    for (std::size_t bi = 0; bi + 1 < f.blocks.size(); ++bi)
+        if (!f.blocks[bi].code.empty()) curNext[&f.blocks[bi].code.back()] = f.blocks[bi + 1].name;
     {
         std::map<int, int> uses;
         for (const Block& blk : f.blocks)
@@ -756,6 +933,12 @@ void selectFunction(Image& im, const Function& f) {
                        blk.code[k].a.kind == Operand::Kind::Reg && blk.code[k].a.reg == c.dst)
                     ++k;
                 const int n = static_cast<int>(k - i - 1);
+                if (n == 0 && blk.code[i + 1].op == Inst::Op::Br && blk.code[i + 1].a.kind == Operand::Kind::Reg &&
+                    blk.code[i + 1].a.reg == c.dst && uses[c.dst] == 1) {
+                    curFusedCmp.insert(&c);  // cmp; b.cond
+                    curBrCond[&blk.code[i + 1]] = condFor(c.op, c.uns);
+                    continue;
+                }
                 if (n == 0 || uses[c.dst] != n) continue;
                 curFusedCmp.insert(&c);
                 for (std::size_t j = i + 1; j < k; ++j) curSelCond[&blk.code[j]] = condFor(c.op, c.uns);

@@ -288,16 +288,16 @@ void strIndexed(Image& im, int rt, int rn, int imm9, int size, bool pre) {
     if (sz < 0 || imm9 < -256 || imm9 > 255) return bad(im, "bad indexed store");
     lsUnscaled(im, sz, 0, 0, rt, rn, imm9, pre ? 3 : 1);
 }
-void ldrR(Image& im, int rt, int rn, int rm, int size) {
+void ldrR(Image& im, int rt, int rn, int rm, int size, bool scaled) {
     int sz = sizeLog(size);
     if (sz < 0) return bad(im, "bad access size");
-    lsRegister(im, sz, 0, 1, rt, rn, rm);
+    lsRegister(im, sz, 0, 1, rt, rn, rm, scaled);
 }
 void ldrswIndex(Image& im, int rt, int rn, int rm) { lsRegister(im, 2, 0, 2, rt, rn, rm, true); }
-void strR(Image& im, int rt, int rn, int rm, int size) {
+void strR(Image& im, int rt, int rn, int rm, int size, bool scaled) {
     int sz = sizeLog(size);
     if (sz < 0) return bad(im, "bad access size");
-    lsRegister(im, sz, 0, 0, rt, rn, rm);
+    lsRegister(im, sz, 0, 0, rt, rn, rm, scaled);
 }
 void ldp(Image& im, int rt, int rt2, int rn, int offset, int mode, bool is64) { pair(im, 1, rt, rt2, rn, offset, mode, is64); }
 void stp(Image& im, int rt, int rt2, int rn, int offset, int mode, bool is64) { pair(im, 0, rt, rt2, rn, offset, mode, is64); }
@@ -425,15 +425,15 @@ void strF(Image& im, int ft, int rn, int offset, int size) {
     if (!fpForm(size, sz, lo, so)) return bad(im, "bad access size");
     lsOffset(im, sz, 1, so, ft, rn, offset, size);
 }
-void ldrFR(Image& im, int ft, int rn, int rm, int size) {
+void ldrFR(Image& im, int ft, int rn, int rm, int size, bool scaled) {
     int sz = 0, lo = 0, so = 0;
     if (!fpForm(size, sz, lo, so)) return bad(im, "bad access size");
-    lsRegister(im, sz, 1, lo, ft, rn, rm);
+    lsRegister(im, sz, 1, lo, ft, rn, rm, scaled);
 }
-void strFR(Image& im, int ft, int rn, int rm, int size) {
+void strFR(Image& im, int ft, int rn, int rm, int size, bool scaled) {
     int sz = 0, lo = 0, so = 0;
     if (!fpForm(size, sz, lo, so)) return bad(im, "bad access size");
-    lsRegister(im, sz, 1, so, ft, rn, rm);
+    lsRegister(im, sz, 1, so, ft, rn, rm, scaled);
 }
 void fadd(Image& im, int fd, int fn, int fm, bool dbl) { fp2(im, 2, fd, fn, fm, dbl); }
 void fsub(Image& im, int fd, int fn, int fm, bool dbl) { fp2(im, 3, fd, fn, fm, dbl); }

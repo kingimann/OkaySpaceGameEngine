@@ -1,0 +1,17 @@
+module ctor_field_unset
+import okay.fs
+
+// Design note 22.1: a File field cannot start as zeros, so the constructor must set it on every path.
+struct Log {
+    fs.File file
+
+    constructor(bool open) {
+        if (open) {
+            file = fs.Open("x") catch fs.File()
+        }
+    }
+}
+
+function main() {
+    var l = Log(true)
+}

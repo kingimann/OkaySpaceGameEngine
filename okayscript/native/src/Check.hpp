@@ -170,6 +170,7 @@ struct VarInfo {
     std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
     bool refLocal = false;          // `ref var x = place` (round E6, X21): x is that place (lentFrom its variable)
     bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
+    bool ctorField = false;         // hidden: a constructor's field that cannot start as zeros holds a value (Stmt::fieldSetVar)
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
@@ -408,6 +409,7 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
+bool TypeHoldsLock(const Program& p, const Type* t);  // design note 22.1: never copied (okay.sync state)
 // The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
 std::string MemberWord(const std::string& name);
 // Visibility (owner point 3, design note 75). A struct, or the template a generic struct's instance was made from (the

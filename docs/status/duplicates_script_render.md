@@ -181,7 +181,10 @@ was read side by side. **Switched (the same engine call and the same edge cases)
 | `Mathf.Clamp(value, low, high)` | `Okay.Math.clamp` | parameter names and help text are the entry's now (`low, high` for `min, max`) |
 | `Mathf.Lerp(a, b, t)` | `Okay.Math.lerp` | the old body was `Mathf::Lerp` written out |
 | `Time.unscaledDeltaTime` | `Okay.Time.real_delta` | |
-| `Time.timeScale` (reading) | `Okay.Time.scale` | setting it stays hand-written (see the differences) |
+| `Time.timeScale` (reading) | `Okay.Time.scale` | |
+| `Time.timeScale = x` (setting) | `Okay.Time.set_scale` | branch 2. Visible: the error is now "the time scale must be 0 or more" (was "timeScale can't be negative"), and NaN or infinity is refused (was taken) |
+| `GameObject.Find(name)` / `FindWithTag(tag)` | `Okay.Objects.find` / `find_tagged` | branch 2. Visible: `Find("Base/Turret")` finds a child by its path; an object switched off through its parent is not found; with no scene the call is an error (was null). Checked in `test_okayscript_object_refs` |
+| `Time.HitStop(seconds, scale)` | `Okay.Time.hit_stop` | branch 2. Visible: `scale` may be left out (0, a freeze frame), and a negative number counts as 0 |
 | `Input.mousePosition` | `Okay.Input.mouse_position` | |
 
 **Differences found (kept hand-written, decide before they become one):**
@@ -191,12 +194,9 @@ was read side by side. **Switched (the same engine call and the same edge cases)
 | `Debug.Log` / `LogWarning` / `LogError` | `Okay.log` / `warn` / `error` | typed writes `[script] ` before the message and prints values its own way (`ValueToString`); the entry writes the text alone |
 | `Time.deltaTime` | `Okay.Time.delta` | typed reads the delta its host passed into the call; the entry reads the running script's delta, else the engine clock's (fixed step inside FixedUpdate). The same in a normal frame, not proven for every host |
 | `Time.fixedDeltaTime` | `Okay.Time.step_delta` | the host's value against `Time::FixedDeltaTime()` |
-| `Time.timeScale = x` | `Okay.Time.set_scale` | error text ("timeScale can't be negative" against "the time scale must be 0 or more"); the entry also refuses NaN and infinity |
-| `Time.HitStop(seconds, scale)` | `Okay.Time.hit_stop(seconds, scale = 0)` | the entry clamps negative numbers to 0 and `scale` may be left out |
 | `Time.PushPause`, `PopPause`, `IsPausedBy`, `SlowMotion`, `RampTimeScale`, `paused`, `sessionTime`... | none | missing from the API (`okay_api.json` names `set_scale`/`scale` as what to use, not as the same job) |
 | `Input.GetMouseButton` / `Down` / `Up` | `Okay.Input.mouse_held` / `pressed` / `released` | typed allows buttons 0-2 with its own error; the entry allows 0-4, another error text, and the button may be left out |
 | `Input.GetAxis("Horizontal")` | `Okay.Input.action_direction` | different shape: typed gives one number for an axis name, the entry a vector for an action |
-| `GameObject.Find` / `FindWithTag` | `Okay.Objects.find` / `find_tagged` | the entry also finds "Parent/Child" paths and only objects switched on in the hierarchy, and is an error when the script has no scene (typed gives null) |
 | `Transform.Translate(v)` | `Okay.Transform.move_by` | typed moves relative to the parent, the entry in world space: different for a child of a turned or scaled parent |
 | `Transform.Rotate`, `LookAt`, `eulerAngles`; `GameObject.name`, `tag`, `active` and the other members on a reference | `Okay.Transform.turn_by`, `face`, `rotation`; `Okay.Objects.name`... | the same engine data, but a member on a reference against a function with a target argument, and other error text for a null or destroyed reference ("This reference is null..." against the entry's). Needs the receiver passed as the target before they can share code |
 | `Mathf.Abs`, `Sqrt`, `Sin`, `Min`, `MoveTowards`... | none | language maths: `okay_api.json` says "Okay.Math or the language's own maths"; they belong in the language library, not the engine API |
@@ -206,7 +206,18 @@ have entries for the same jobs: `key` / `key_down` / `key_up` (Input.GetKey...) 
 `key_pressed` / `key_released` (an unknown key is false in the first, an error in the second), `save_game`,
 `load_game`, `has_save`, `delete_save`, `save_label`, `play_time` against `Okay.Save.*`, `set_group_volume` /
 `group_volume` against `Okay.Audio.*`, `time` / `frame_count` against `Okay.Time.since_start` / `frame`, `add_force`
-against `Okay.Physics.push`. One of each pair should go (the registry's, once the old names become aliases).
+against `Okay.Physics.push`. One of each pair should go (the registry's, once the old names become aliases). **Branch 2:** `key` / `key_down` /
+`key_up`, `set_group_volume` / `group_volume` and `time` / `frame_count` now call the OkayEngine API's own functions
+(`okayapi::InputKeyHeld`... in `ScriptApiCore.cpp`); the registry's copies of the code (`KeyArg`, `GroupArg`) are
+deleted, so each job has one body. Visible change: an unknown key name in `key("...")` is now an error (OkayScript
+logs it once as a warning and reads false) instead of a silent false. Then the rest of the pairs: `save_game`, `load_game`, `has_save` (and `save_exists`), `delete_save`, `save_label`,
+`play_time` now run `Okay.Save.save` / `load` / `exists` / `erase` / `label` / `play_time`, and `add_force`,
+`add_impulse`, `add_torque` run `Okay.Physics.push` / `kick` / `twist` on the script's own object. The registry's own
+bodies (`SceneOf`, `Push`) are deleted. Visible changes: a slot name that is not a safe file name (`"../x"`) is an
+error instead of false; an object with both a 2D and a 3D body is now pushed through the 3D one (the API's order; the
+registry took the 2D one first); the "no Rigidbody" message is the API's. **`Debug.Log` stays as it is**: the typed
+one writes `[script] ` before the message and prints vectors and lists its own way, `Okay.log` writes the text alone.
+Making them one changes every Console line a script writes, so it is left for the owner to choose which form wins.
 
 In C# scripts the old names (`Debug.Log`, `Time.deltaTime`, `Input.GetKey`, `Mathf.*`) are already refused with the
 new name (`FindRemovedApiUses`); the typed table keeps them for "okayscript-next" scripts only.
@@ -230,6 +241,25 @@ plus 125 `alias(...)` second names (all **remove** once scripts use one name). T
 calls read from the source; each "same" row is checked when it becomes an alias. No built-in was deleted. The large
 "missing" count is the real size of step 5: the OkayEngine API has to grow (networking 236, UI 102, gameplay 97,
 world 93, input 85, physics 83, tween 83...) before the VM's own copies can go.
+
+### Step 5, area 1: mouse and hit stop (branch `claude2/okayscript-one-front-2`)
+
+Seven hand-written VM built-ins are deleted and their names are now `alias("name", "Okay.X.y")`: they call the shared
+OkayEngine API function itself. Each was checked by running it, not by name: `tests/test_script_vm_aliases.cpp` feeds
+the mouse (buttons up, down, held, released, the wheel) and runs the old name and the `Okay.*` name in the same frame,
+and compares both with the engine's own answer; hit stop is checked through `Time::HitStopActive()`.
+
+| Old built-in | Now | Visible change |
+|---|---|---|
+| `mouse(b)`, `mouse_held(b)` | `Okay.Input.mouse_held` | a button outside 0-4 warns once (it read false silently); still reads false |
+| `mouse_down(b)` | `Okay.Input.mouse_pressed` | the same |
+| `mouse_up(b)` | `Okay.Input.mouse_released` | the same |
+| `mouse_wheel()` (written twice, in `OkayScriptVM_Gameplay.cpp` and `_Input.cpp`) | `Okay.Input.mouse_wheel` | none |
+| `hit_stop(seconds, scale)` | `Okay.Time.hit_stop` | `hit_stop()` with no length warns once (did nothing silently); negative numbers count as 0 (the engine already ignored them) |
+
+Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a
+yes/no), `mouse_x` / `mouse_y` (one number each; the API gives a vector), `slow_motion` (arguments the other way round).
+The coverage page now lists the done aliases at the top (1,221 built-ins left: same 86, component 166).
 
 ### Tests
 

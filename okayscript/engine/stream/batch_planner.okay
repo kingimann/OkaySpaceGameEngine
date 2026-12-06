@@ -1,0 +1,467 @@
+module batch_planner
+import okay.math
+
+// The engine's draw call batch planner (engine/src/Optimize/BatchPlanner.cpp: PlanBatches with its statistics, and
+// DrawOrder) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 85;
+// docs/status/okayscript_migration.md, "Streaming and optimization"). The C++ stays the engine's code; nothing in the
+// engine calls this yet. MergeStaticMeshes and BuildMergedMeshes are not ported: they build Mesh objects (corner UVs,
+// smooth normals, a matrix inverse), which are not ported.
+//
+// Written from our own C++ (the same float operations in the same order, the same constants and rules) and general
+// methods: grouping by a sorted key (the C++ walks a std::map of (state, material, mesh), then one of (state, material);
+// here the items are sorted by that key and then by input position, which is the same walk), Morton order (each of three
+// 10-bit coordinates spread to every third bit and interleaved), and a sort by (state, material, mesh, distance, first
+// item) for opaque batches and (distance far first, first item) for transparent ones. Every sort ends on a unique
+// number, so its order is total and any sort algorithm gives it. No outside source. Our own code. Its C interface is
+// batch_planner_c.okay; tests/okayscript_compare/interop/optimize_compare.cpp checks it against the C++.
+
+public const int SINGLE = 0          // BatchKind::Single
+public const int INSTANCED = 1       // BatchKind::Instanced
+public const int STATIC_MERGED = 2   // BatchKind::StaticMerged
+
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+public struct Bounds {
+    public Vec3 center
+    public Vec3 extents
+}
+
+// okay::optimize::DrawItem without its transform (the planner does not read it).
+public struct DrawItem {
+    public unsigned long stateKey
+    public int id
+    public int meshId
+    public int materialId
+    public bool isStatic
+    public bool transparent
+    public bool skinned
+    public Bounds bounds
+    public int vertexCount
+    public int triangleCount
+}
+
+// okay::optimize::BatchOptions.
+public struct BatchOptions {
+    public bool enableInstancing = true
+    public int minInstances = 2
+    public int maxInstancesPerBatch = 1024
+    public bool mergeStatic = true
+    public int staticVertexBudget = 65535
+    public int minMergeItems = 2
+    public int staticInstancingThreshold = 8
+    public Vec3 cameraPosition
+    public float shaderChangeCost = 4.0
+    public float materialChangeCost = 2.0
+    public float meshChangeCost = 1.0
+}
+
+// okay::optimize::Batch: its items are items[first .. first + count] of the plan's list.
+public struct Batch {
+    public unsigned long stateKey
+    public int kind
+    public int meshId
+    public int materialId
+    public bool transparent
+    public int first
+    public int count
+    public int vertexCount
+    public int triangleCount
+    public Bounds bounds
+}
+
+// okay::optimize::BatchStats, the StateChanges written out.
+public struct BatchStats {
+    public long triangles
+    public int items
+    public int drawCallsBefore
+    public int drawCallsAfter
+    public int singleBatches
+    public int instancedBatches
+    public int mergedBatches
+    public int instancedItems
+    public int mergedItems
+    public int shaderBefore
+    public int materialBefore
+    public int meshBefore
+    public int shaderAfter
+    public int materialAfter
+    public int meshAfter
+    public float costBefore
+    public float costAfter
+}
+
+public struct BatchPlan {
+    public List<Batch> batches   // in draw order
+    public List<int> items       // every batch's input indices, batch after batch
+    public BatchStats stats
+}
+
+function MaxI(int a, int b) -> int {
+    if (a < b) { return b }
+    return a
+}
+// std::min / std::max on floats: the first unless the second wins strictly.
+function MinF(float a, float b) -> float {
+    if (b < a) { return b }
+    return a
+}
+function MaxF(float a, float b) -> float {
+    if (a < b) { return b }
+    return a
+}
+
+function Part1By2(unsigned int v) -> unsigned int {
+    unsigned int x = v & 1023
+    x = (x | (x << 16)) & 4278190335    // 0xff0000ff
+    x = (x | (x << 8)) & 50393103       // 0x0300f00f
+    x = (x | (x << 4)) & 51130563       // 0x030c30c3
+    x = (x | (x << 2)) & 153391689      // 0x09249249
+    return x
+}
+function Quant(float v) -> unsigned int { return MinF(1023.0, MaxF(0.0, v * 1023.0)) as unsigned int }
+function Morton(Vec3 p, Vec3 lo, Vec3 inv) -> unsigned int {
+    return Part1By2(Quant((p.x - lo.x) * inv.x)) | (Part1By2(Quant((p.y - lo.y) * inv.y)) << 1) |
+           (Part1By2(Quant((p.z - lo.z) * inv.z)) << 2)
+}
+
+// MakeBatch: a batch of items idx (already in the plan's item list from `first`).
+function MakeBatch(int kind, List<int> idx, DrawItem[] items, int first) -> Batch {
+    DrawItem f = items[idx[0] as unsigned long]
+    int meshId = f.meshId
+    if (kind == STATIC_MERGED) { meshId = -1 }
+    float lx = f.bounds.center.x - f.bounds.extents.x
+    float ly = f.bounds.center.y - f.bounds.extents.y
+    float lz = f.bounds.center.z - f.bounds.extents.z
+    float hx = f.bounds.center.x + f.bounds.extents.x
+    float hy = f.bounds.center.y + f.bounds.extents.y
+    float hz = f.bounds.center.z + f.bounds.extents.z
+    int tris = 0
+    int verts = 0
+    foreach (i in idx) {
+        DrawItem it = items[i as unsigned long]
+        tris = tris + it.triangleCount
+        if (kind == STATIC_MERGED) { verts = verts + it.vertexCount }
+        lx = MinF(lx, it.bounds.center.x - it.bounds.extents.x)
+        ly = MinF(ly, it.bounds.center.y - it.bounds.extents.y)
+        lz = MinF(lz, it.bounds.center.z - it.bounds.extents.z)
+        hx = MaxF(hx, it.bounds.center.x + it.bounds.extents.x)
+        hy = MaxF(hy, it.bounds.center.y + it.bounds.extents.y)
+        hz = MaxF(hz, it.bounds.center.z + it.bounds.extents.z)
+    }
+    if (kind != STATIC_MERGED) { verts = f.vertexCount }
+    // Bounds::SetMinMax: centre (mn + mx) * 0.5, extents |mx - mn| * 0.5.
+    var b = Bounds { center = Vec3 { x = (lx + hx) * 0.5, y = (ly + hy) * 0.5, z = (lz + hz) * 0.5 },
+                     extents = Vec3 { x = math.Abs(hx - lx) * 0.5, y = math.Abs(hy - ly) * 0.5, z = math.Abs(hz - lz) * 0.5 } }
+    return Batch { stateKey = f.stateKey, kind = kind, meshId = meshId, materialId = f.materialId,
+                   transparent = f.transparent, first = first, count = idx.Length() as int, vertexCount = verts,
+                   triangleCount = tris, bounds = b }
+}
+
+// Batches are built into these, then ordered.
+struct Building {
+    internal List<Batch> batches
+    internal List<int> items
+}
+function Emit(ref Building out, int kind, List<int> idx, DrawItem[] items) {
+    int first = out.items.Length() as int
+    foreach (i in idx) { out.items.Push(i) }
+    out.batches.Push(MakeBatch(kind, idx, items, first))
+}
+function EmitSingles(ref Building out, List<int> idx, DrawItem[] items) {
+    foreach (i in idx) {
+        var one = List<int>()
+        one.Push(i)
+        Emit(ref out, SINGLE, one, items)
+    }
+}
+function EmitInstanced(ref Building out, List<int> idx, DrawItem[] items, int maxInst) {
+    unsigned long m = maxInst as unsigned long
+    for (unsigned long s = 0; s < idx.Length(); s = s + m) {
+        unsigned long e = s + m
+        if (idx.Length() < e) { e = idx.Length() }
+        var chunk = List<int>()
+        for (unsigned long k = s; k < e; k++) { chunk.Push(idx[k]) }
+        if (chunk.Length() >= 2) { Emit(ref out, INSTANCED, chunk, items) } else { EmitSingles(ref out, chunk, items) }
+    }
+}
+
+// The submit order key (OrderKey): first is the input index that breaks ties.
+public struct OrderKey {
+    public unsigned long state
+    public int material
+    public int mesh
+    public float dist2
+    public int first
+}
+public function OpaqueBefore(OrderKey a, OrderKey b) -> bool {
+    if (a.state != b.state) { return a.state < b.state }
+    if (a.material != b.material) { return a.material < b.material }
+    if (a.mesh != b.mesh) { return a.mesh < b.mesh }
+    if (a.dist2 != b.dist2) { return a.dist2 < b.dist2 }   // front to back
+    return a.first < b.first
+}
+public function BlendedBefore(OrderKey a, OrderKey b) -> bool {
+    if (a.dist2 != b.dist2) { return a.dist2 > b.dist2 }   // back to front
+    return a.first < b.first
+}
+function Dist2(Vec3 c, Vec3 cam) -> float {
+    float x = c.x - cam.x
+    float y = c.y - cam.y
+    float z = c.z - cam.z
+    return x * x + y * y + z * z
+}
+
+// A batch with its order key, for sorting.
+struct Keyed {
+    internal OrderKey key
+    internal unsigned long batch
+}
+function KeyedOpaque(Keyed a, Keyed b) -> bool { return OpaqueBefore(a.key, b.key) }
+function KeyedBlended(Keyed a, Keyed b) -> bool { return BlendedBefore(a.key, b.key) }
+
+// An item with its group key (state, material, mesh), sorted as the C++ std::map walks them; then by input position.
+struct Grouped {
+    internal unsigned long state
+    internal int material
+    internal int mesh
+    internal int index
+    internal unsigned int morton
+}
+function GroupBefore(Grouped a, Grouped b) -> bool {
+    if (a.state != b.state) { return a.state < b.state }
+    if (a.material != b.material) { return a.material < b.material }
+    if (a.mesh != b.mesh) { return a.mesh < b.mesh }
+    return a.index < b.index
+}
+// (state, material) groups keep the order they were filled in (mesh order); `mesh` holds that position here.
+function MortonBefore(Grouped a, Grouped b) -> bool {
+    if (a.morton != b.morton) { return a.morton < b.morton }
+    return a.index < b.index
+}
+
+function Changes(List<OrderKey> seq, ref int shader, ref int material, ref int mesh) {
+    shader = 0
+    material = 0
+    mesh = 0
+    for (unsigned long i = 0; i < seq.Length(); i++) {
+        if (i == 0 || seq[i].state != seq[i - 1].state) { shader++ }
+        if (i == 0 || seq[i].material != seq[i - 1].material) { material++ }
+        if (i == 0 || seq[i].mesh != seq[i - 1].mesh) { mesh++ }
+    }
+}
+
+// The static items of one (state, material) merge group, in Morton order, packed under the vertex budget.
+function MergeGroup(ref Building out, List<int> cand, DrawItem[] items, BatchOptions opt) {
+    Vec3 lo = items[cand[0] as unsigned long].bounds.center
+    Vec3 hi = lo
+    foreach (i in cand) {
+        Vec3 c = items[i as unsigned long].bounds.center
+        lo = Vec3 { x = MinF(lo.x, c.x), y = MinF(lo.y, c.y), z = MinF(lo.z, c.z) }
+        hi = Vec3 { x = MaxF(hi.x, c.x), y = MaxF(hi.y, c.y), z = MaxF(hi.z, c.z) }
+    }
+    Vec3 ext = Vec3 { x = hi.x - lo.x, y = hi.y - lo.y, z = hi.z - lo.z }
+    var inv = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+    if (ext.x > 0.000000001) { inv.x = 1.0 / ext.x }
+    if (ext.y > 0.000000001) { inv.y = 1.0 / ext.y }
+    if (ext.z > 0.000000001) { inv.z = 1.0 / ext.z }
+    var order = List<Grouped>()
+    foreach (i in cand) {
+        order.Push(Grouped { state = 0, material = 0, mesh = 0, index = i,
+                             morton = Morton(items[i as unsigned long].bounds.center, lo, inv) })
+    }
+    order.SortBy(MortonBefore)
+    var cur = List<int>()
+    int curVerts = 0
+    int budget = MaxI(opt.staticVertexBudget, 1)
+    int minMerge = MaxI(opt.minMergeItems, 2)
+    foreach (o in order) {
+        int v = items[o.index as unsigned long].vertexCount
+        if (v > budget) {
+            var one = List<int>()
+            one.Push(o.index)
+            EmitSingles(ref out, one, items)
+            continue
+        }
+        if (cur.Length() > 0 && curVerts + v > budget) {
+            if ((cur.Length() as int) >= minMerge) { Emit(ref out, STATIC_MERGED, cur, items) } else { EmitSingles(ref out, cur, items) }
+            cur.Clear()
+            curVerts = 0
+        }
+        cur.Push(o.index)
+        curVerts = curVerts + v
+    }
+    if ((cur.Length() as int) >= minMerge) { Emit(ref out, STATIC_MERGED, cur, items) } else { EmitSingles(ref out, cur, items) }
+}
+
+public function PlanBatches(DrawItem[] items, BatchOptions opt) -> BatchPlan {
+    int n = items.length as int
+    int minInst = MaxI(opt.minInstances, 2)
+    int maxInst = MaxI(opt.maxInstancesPerBatch, 1)
+    var opaque = Building { batches = List<Batch>(), items = List<int>() }
+    long triangles = 0
+    var groups = List<Grouped>()
+    var transparentItems = List<int>()
+    for (int i = 0; i < n; i++) {
+        DrawItem it = items[i as unsigned long]
+        triangles = triangles + (it.triangleCount as long)
+        if (it.transparent) {
+            transparentItems.Push(i)
+        } else if (it.skinned) {
+            var one = List<int>()
+            one.Push(i)
+            Emit(ref opaque, SINGLE, one, items)
+        } else {
+            groups.Push(Grouped { state = it.stateKey, material = it.materialId, mesh = it.meshId, index = i, morton = 0 })
+        }
+    }
+    groups.SortBy(GroupBefore)
+
+    // Each (state, material, mesh) group: its dynamic items instanced or single, its static items instanced, kept for
+    // merging, or single.
+    var merge = List<Grouped>()   // static items to merge: (state, material), the order they came in, the item
+    unsigned long g = 0
+    while (g < groups.Length()) {
+        unsigned long e = g
+        while (e < groups.Length() && groups[e].state == groups[g].state && groups[e].material == groups[g].material &&
+               groups[e].mesh == groups[g].mesh) { e++ }
+        var dyn = List<int>()
+        var stat = List<int>()
+        for (unsigned long k = g; k < e; k++) {
+            int i = groups[k].index
+            if (items[i as unsigned long].isStatic) { stat.Push(i) } else { dyn.Push(i) }
+        }
+        if (opt.enableInstancing && (dyn.Length() as int) >= minInst) {
+            EmitInstanced(ref opaque, dyn, items, maxInst)
+        } else {
+            EmitSingles(ref opaque, dyn, items)
+        }
+        if (stat.Length() > 0) {
+            int count = stat.Length() as int
+            bool instance = opt.enableInstancing && count >= minInst &&
+                            (!opt.mergeStatic || count >= MaxI(opt.staticInstancingThreshold, minInst))
+            if (instance) {
+                EmitInstanced(ref opaque, stat, items, maxInst)
+            } else if (opt.mergeStatic) {
+                foreach (i in stat) {
+                    int pos = merge.Length() as int
+                    merge.Push(Grouped { state = groups[g].state, material = groups[g].material,
+                                         mesh = pos, index = i, morton = 0 })
+                }
+            } else {
+                EmitSingles(ref opaque, stat, items)
+            }
+        }
+        g = e
+    }
+    // The merge groups by (state, material); within one, the order they were added (`mesh` holds it).
+    merge.SortBy(GroupBefore)
+    unsigned long m = 0
+    while (m < merge.Length()) {
+        unsigned long e = m
+        while (e < merge.Length() && merge[e].state == merge[m].state && merge[e].material == merge[m].material) { e++ }
+        var cand = List<int>()
+        for (unsigned long k = m; k < e; k++) { cand.Push(merge[k].index) }
+        MergeGroup(ref opaque, cand, items, opt)
+        m = e
+    }
+
+    // Order: opaque batches by state, material, mesh, front to back; transparent items last, back to front.
+    Vec3 cam = opt.cameraPosition
+    var keyed = List<Keyed>()
+    for (unsigned long b = 0; b < opaque.batches.Length(); b++) {
+        Batch bt = opaque.batches[b]
+        keyed.Push(Keyed { key = OrderKey { state = bt.stateKey, material = bt.materialId, mesh = bt.meshId,
+                                            dist2 = Dist2(bt.bounds.center, cam), first = opaque.items[bt.first as unsigned long] },
+                           batch = b })
+    }
+    keyed.SortBy(KeyedOpaque)
+    var blended = Building { batches = List<Batch>(), items = List<int>() }
+    foreach (i in transparentItems) {
+        var one = List<int>()
+        one.Push(i)
+        Emit(ref blended, SINGLE, one, items)
+    }
+    var bkeyed = List<Keyed>()
+    for (unsigned long b = 0; b < blended.batches.Length(); b++) {
+        Batch bt = blended.batches[b]
+        bkeyed.Push(Keyed { key = OrderKey { state = bt.stateKey, material = bt.materialId, mesh = bt.meshId,
+                                             dist2 = Dist2(bt.bounds.center, cam), first = blended.items[bt.first as unsigned long] },
+                            batch = b })
+    }
+    bkeyed.SortBy(KeyedBlended)
+
+    var plan = BatchPlan { batches = List<Batch>(), items = List<int>(), stats = BatchStats() }
+    foreach (k in keyed) {
+        Batch bt = opaque.batches[k.batch]
+        int first = plan.items.Length() as int
+        for (int q = 0; q < bt.count; q++) { plan.items.Push(opaque.items[(bt.first + q) as unsigned long]) }
+        bt.first = first
+        plan.batches.Push(bt)
+    }
+    foreach (k in bkeyed) {
+        Batch bt = blended.batches[k.batch]
+        int first = plan.items.Length() as int
+        for (int q = 0; q < bt.count; q++) { plan.items.Push(blended.items[(bt.first + q) as unsigned long]) }
+        bt.first = first
+        plan.batches.Push(bt)
+    }
+
+    // Statistics.
+    plan.stats.items = n
+    plan.stats.drawCallsBefore = n
+    plan.stats.triangles = triangles
+    plan.stats.drawCallsAfter = plan.batches.Length() as int
+    var before = List<OrderKey>()
+    foreach (it in items) {
+        before.Push(OrderKey { state = it.stateKey, material = it.materialId, mesh = it.meshId, dist2 = 0.0, first = 0 })
+    }
+    var after = List<OrderKey>()
+    int mergedSeq = 0
+    for (unsigned long bi = 0; bi < plan.batches.Length(); bi++) {
+        Batch bt = plan.batches[bi]
+        int mesh = bt.meshId
+        if (bt.kind == SINGLE) {
+            plan.stats.singleBatches++
+        } else if (bt.kind == INSTANCED) {
+            plan.stats.instancedBatches++
+            plan.stats.instancedItems = plan.stats.instancedItems + bt.count
+        } else {
+            plan.stats.mergedBatches++
+            plan.stats.mergedItems = plan.stats.mergedItems + bt.count
+            mesh = -2 - mergedSeq
+            mergedSeq++
+        }
+        after.Push(OrderKey { state = bt.stateKey, material = bt.materialId, mesh = mesh, dist2 = 0.0, first = 0 })
+    }
+    Changes(before, ref plan.stats.shaderBefore, ref plan.stats.materialBefore, ref plan.stats.meshBefore)
+    Changes(after, ref plan.stats.shaderAfter, ref plan.stats.materialAfter, ref plan.stats.meshAfter)
+    plan.stats.costBefore = (plan.stats.shaderBefore as float) * opt.shaderChangeCost +
+                            (plan.stats.materialBefore as float) * opt.materialChangeCost +
+                            (plan.stats.meshBefore as float) * opt.meshChangeCost
+    plan.stats.costAfter = (plan.stats.shaderAfter as float) * opt.shaderChangeCost +
+                           (plan.stats.materialAfter as float) * opt.materialChangeCost +
+                           (plan.stats.meshAfter as float) * opt.meshChangeCost
+    return plan
+}
+
+// The order to submit single items in: opaque by state, material, mesh, front to back (or as given with
+// keepOpaqueOrder); transparent last, back to front; ties keep the input order.
+public function DrawOrder(DrawItem[] items, Vec3 cam, bool keepOpaqueOrder) -> List<int> {
+    var opaque = List<OrderKey>()
+    var blended = List<OrderKey>()
+    for (unsigned long i = 0; i < items.length; i++) {
+        DrawItem it = items[i]
+        var k = OrderKey { state = it.stateKey, material = it.materialId, mesh = it.meshId,
+                           dist2 = Dist2(it.bounds.center, cam), first = i as int }
+        if (it.transparent) { blended.Push(k) } else { opaque.Push(k) }
+    }
+    if (!keepOpaqueOrder) { opaque.SortBy(OpaqueBefore) }
+    blended.SortBy(BlendedBefore)
+    var order = List<int>()
+    foreach (k in opaque) { order.Push(k.first) }
+    foreach (k in blended) { order.Push(k.first) }
+    return order
+}

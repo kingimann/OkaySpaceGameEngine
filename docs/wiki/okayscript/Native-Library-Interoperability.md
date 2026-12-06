@@ -728,6 +728,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `perception_compare` | the port of the engine's sight and hearing check: structs with `bool` fields passed and returned by value; where the C library's `acosf` rounding decides, compared with a correctly rounded acos (design note 80) |
 | `shared_runtime` | two systems built with `--shared-runtime` and one `--emit runtime` object: blocks freed by the other system both ways, one heap count, a direct call through `import` |
 | `stream_compare` | the ports of the engine's streaming cell grid, LOD choice and mip budget: a grid behind a `uint64_t` handle whose hooks are one C function pointer kept in a struct field and called back with a `user` number; three C interfaces linked into one program; where the C library's `tanf` decides, the C++ is run again with a correctly rounded tangent (design note 84) |
+| `optimize_compare` | the ports of the engine's portal visibility, software occlusion buffer and draw call batch planner: a portal world and an occlusion buffer behind `uint64_t` handles; matrices, planes, boxes and draw items passed as C structs by value and as slices; results read back into caller arrays (every plane, every pixel's depth, every batch); three C interfaces linked into one program (design note 85) |
 | `throw_through` | a C++ exception through OkayScript frames |
 | `two_modules` | two OkayScript objects in one program, each with its own state |
 | `typed_errors` | errors caught inside exports and returned as values |

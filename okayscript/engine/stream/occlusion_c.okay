@@ -1,0 +1,95 @@
+module occlusion_c
+import okay.mem
+import occlusion as oc
+
+// The C interface of occlusion.okay (docs/scripting/okayscript_systems_design.md sections 21 and 85; an `export "C"`
+// list), in its own file for the reasons grid_path_c.okay gives. A buffer is a handle; Vec3, Bounds, Mat4 and
+// OcclusionStats have the C++ layout; a mesh crosses as its vertices and its triangle indices. ToAscii writes its text
+// into the caller's bytes and returns its length. Our own code.
+
+function Create(int w, int h) -> unsigned long {
+    unsafe {
+        ptr<oc.Buffer> p = mem.Alloc(SizeOf<oc.Buffer>()) as ptr<oc.Buffer>
+        *p = oc.NewBuffer(w, h)
+        return p as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<oc.Buffer> p = h as ptr<oc.Buffer>
+        oc.Buffer b = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<oc.Buffer>())
+    }
+}
+function Resize(unsigned long h, int w, int hh) {
+    unsafe { oc.Resize(ref *(h as ptr<oc.Buffer>), w, hh) }
+}
+function Clear(unsigned long h) {
+    unsafe { oc.Clear(ref *(h as ptr<oc.Buffer>)) }
+}
+function SetViewProjection(unsigned long h, oc.Mat4 vp) {
+    unsafe { (*(h as ptr<oc.Buffer>)).vp = vp }
+}
+function SetDepthBias(unsigned long h, float b) {
+    unsafe { oc.SetDepthBias(ref *(h as ptr<oc.Buffer>), b) }
+}
+function Triangle(unsigned long h, oc.Vec3 a, oc.Vec3 b, oc.Vec3 c) {
+    unsafe { oc.RasterizeTriangle(ref *(h as ptr<oc.Buffer>), a, b, c) }
+}
+function Quad(unsigned long h, oc.Vec3 a, oc.Vec3 b, oc.Vec3 c, oc.Vec3 d) {
+    unsafe { oc.RasterizeQuad(ref *(h as ptr<oc.Buffer>), a, b, c, d) }
+}
+function Box(unsigned long h, oc.Bounds box, oc.Mat4 model) {
+    unsafe { oc.RasterizeBox(ref *(h as ptr<oc.Buffer>), box, model) }
+}
+function Mesh(unsigned long h, oc.Vec3[] vertices, int[] triangles, oc.Mat4 model, bool cull) {
+    unsafe { oc.RasterizeMesh(ref *(h as ptr<oc.Buffer>), vertices, triangles, model, cull) }
+}
+function Test(unsigned long h, oc.Bounds box) -> int {
+    unsafe { return oc.Test(ref *(h as ptr<oc.Buffer>), box) }
+}
+function InverseDepthAt(unsigned long h, int x, int y) -> float {
+    unsafe { return oc.InverseDepthAt(*(h as ptr<oc.Buffer>), x, y) }
+}
+function Coverage(unsigned long h) -> float {
+    unsafe { return oc.Coverage(*(h as ptr<oc.Buffer>)) }
+}
+function GetStats(unsigned long h, ref oc.Stats s) {
+    unsafe { s = (*(h as ptr<oc.Buffer>)).stats }
+}
+function Depths(unsigned long h, float[] out) -> unsigned long {
+    unsafe {
+        ptr<oc.Buffer> p = h as ptr<oc.Buffer>
+        unsigned long n = (*p).inv.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*p).inv[i] }
+        return n
+    }
+}
+function ToAscii(unsigned long h, int columns, int rows, unsigned char[] out) -> unsigned long {
+    unsafe {
+        string s = oc.ToAscii(*(h as ptr<oc.Buffer>), columns, rows)
+        string_view v = s
+        for (unsigned long i = 0; i < v.length && i < out.length; i++) { out[i] = v.Data()[i] }
+        return v.length
+    }
+}
+
+export "C" "okay_occlusion_" {
+    create = Create
+    destroy = Destroy
+    resize = Resize
+    clear = Clear
+    set_view_projection = SetViewProjection
+    set_depth_bias = SetDepthBias
+    triangle = Triangle
+    quad = Quad
+    box = Box
+    mesh = Mesh
+    test = Test
+    inverse_depth_at = InverseDepthAt
+    coverage = Coverage
+    stats = GetStats
+    depths = Depths
+    to_ascii = ToAscii
+}

@@ -6548,3 +6548,60 @@ running its C++; nothing calls the OkayScript copies yet.
 constants, the same order of hook calls), plain geometry (the distance from a point to an axis-aligned box, an object's
 height on screen under a perspective view), binary search over a sorted list, and the general binary min-heap. Our own
 code. Possible IP conflicts: none found.
+
+## 85. Comparative ports: portal visibility, the occlusion buffer and the batch planner (2026-12-06)
+
+The next pieces of "Streaming and optimization" (`docs/status/okayscript_migration.md`), ported the way of section 84:
+written again in OkayScript beside the C++, linked into one C++ test program with the C++ original
+(`tests/okayscript_compare/interop/optimize_compare.cpp`), run on the same inputs. The engine keeps running its C++;
+nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/stream/`) | C++ original | What is compared (`optimize_compare`) |
+|---|---|---|
+| `portal_cells.okay` (C interface `portal_cells_c.okay`) | all of `PortalCells.cpp` (237 lines): `ConvexRegion` and its three tests, `ClipPolygon`, cells and portals, `FindCell`, `ComputeVisibility`, `CellVisible`, `BoundsVisible` | the six planes of 30,000 matrices (cameras, arbitrary, degenerate) and the region tests and polygon clipping on random regions and polygons; 600 random worlds (1 to 51 box rooms, doors between neighbours, some closed, odd outlines, bad cell ids, an overlapping smaller room) x 25 eyes (in rooms, in doorways, just inside and just outside a doorway's edge, outside every room) with random cameras and walk limits: the cell, the four counters, the visible cells, every region's planes per cell in order, `CellVisible`, `BoundsVisible`, `FindCell` |
+| `occlusion.okay` (C interface `occlusion_c.okay`) | all of `OcclusionBuffer.cpp` (266 lines) but `SetCamera` (it builds the matrix with `Mat4::Perspective` and `LookAt`; the caller sets the matrix) | 1,500 buffers (1 x 1 to 320 x 200) with random cameras and depth bias (negative too): after every one of about 9,200 occluders (triangles, quads, boxes with rotated, scaled, mirrored and projective model matrices, meshes with bad indices, culled and not) every pixel's depth bits and the counters; then 60,000 `Test` boxes (in front, behind, half behind the camera, off screen, tiny, huge), the drawn boxes tested again (the depth bias decides), `Coverage`, `InverseDepthAt` in and out of range, the text picture; `Resize` (to zero and negative too) and `Clear` between rounds |
+| `batch_planner.okay` (C interface `batch_planner_c.okay`) | `PlanBatches` with its statistics, and `DrawOrder` (`BatchPlanner.cpp` lines 1 to 206 of 285); not `MergeStaticMeshes` or `BuildMergedMeshes` (they build `Mesh` objects, not ported) | 6,000 plans of 0 to 300 items (few or many states, materials and meshes; static, transparent, skinned; inside-out boxes now and then) under random options (limits below 1 too): every batch's kind, mesh, material, state, transparency, items in order, counts and bounds bits, every statistic; `DrawOrder` with and without `keepOpaqueOrder` |
+
+- **Visibility regions.** The C++ result keeps a `std::vector<std::vector<ConvexRegion>>`: per cell, the narrowed view
+  regions it is seen through. The port keeps all planes in one list and the regions as (cell, first plane, count) in
+  the order the walk finds them; the regions of one cell come in the C++'s order. The walk's queue nodes keep their
+  path (the cells already passed, to stop loops) as a slice of one shared list instead of a vector each. A cell's
+  portals are found by walking all portals in id order and keeping those that touch it, which is the order of the
+  C++'s per-cell id list (a portal joins two different cells, so it is never listed twice). The planes are pushed in
+  the C++'s order: the side planes through the eye and each clipped edge, then the "beyond the portal" plane, then the
+  far plane.
+- **The occlusion buffer's numbers.** Clip space is computed in double from the float matrix, the screen position in
+  double, the 1/256-pixel fixed point rounded half away from zero (`math.Round`, which is `llround`'s rule), the edge
+  functions in whole numbers with the top-left rule, and the stored value is the float of the farthest 1/w in the
+  pixel, as in the C++. The test compares every pixel's bits after every occluder, so an error in one triangle's
+  coverage cannot hide behind later ones.
+- **The batch planner's maps.** The C++ groups items in a `std::map` keyed by (state, material, mesh) and its merge
+  candidates in one keyed by (state, material), each holding the items in input order. The port sorts the item
+  positions by (key, position), which walks them in the same order. Morton order sorts (code, position); the opaque
+  and transparent sorts end on the batch's first item. Every sort ends on a unique number, so its order is total and
+  any sort algorithm gives it.
+- **Results.** 0 differences on every line, as objects and as a shared library, debug and `--release`, and as Windows
+  code through the stand-ins. Mutations: 17 planted bugs were tried one at a time, 16 made the test fail (the
+  doorway distance, the inside-polygon tolerance, the box test's corner choice, the visit and depth limits, the
+  edge-on portal limit; the depth bias left out, the negative bias not clamped, the raster spread, the box test's
+  pixel margin, the text picture's half-covered rule; Morton ties, the mesh change count, the instancing minimum,
+  the union's `|max - min|`, a missing 1/extent). The one that did not, the inside-polygon test's positive
+  tolerance, cannot change an answer: with the polygon's own normal every inside point is on the positive side of
+  every edge, so only the negative count decides.
+- **Not timed.** No speed work was done.
+- **The example.** `examples/okayscript_stream/optimize_demo.okay` (shipped; the release copies the three ports beside
+  it, `scripts/build-windows-dist.sh`) walks four rooms with a door opened and closed, draws a wall into a 48 x 16
+  occlusion buffer and prints it, tests five boxes, and plans eight draw items into three batches;
+  `okayscript/native/tests/shipped_examples.sh` checks its output (`optimize_demo.out`), debug, `--release` and Windows
+  code through the stand-ins.
+- **Language gaps found** (listed in the tracker row): none new. Two borrow rules needed a local first: a list's own
+  length or field cannot be read inside the arguments of that list's `Push` (OS2049), and a struct's other fields
+  cannot be changed while a `foreach` walks one of its lists (OS2006); both are the rules working as designed. No
+  ordered map (again, section 84).
+
+**Written from** our own C++ (the functions named above: the same float operations in the same precision and order,
+the same constants, the same order of pushes and visits) and general methods: the six planes of a view-projection
+matrix (row 4 plus or minus rows 1 to 3), clipping a convex polygon against one plane after another (keep the inside
+points, add each crossing), Newell's polygon normal, a breadth-first walk with a visit budget, edge functions over a
+pixel grid, Morton codes (three 10-bit coordinates spread to every third bit), sorting by a compound key. Our own code.
+Possible IP conflicts: none found.

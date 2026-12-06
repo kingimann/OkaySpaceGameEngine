@@ -1,0 +1,438 @@
+module occlusion
+import okay.math
+
+// The engine's CPU software occlusion buffer (engine/src/Optimize/OcclusionBuffer.cpp: Resize, Clear, the clipping
+// against the near plane and the guard band, the triangle fill, RasterizeTriangle, RasterizeQuad, RasterizeBox with and
+// without a model matrix, RasterizeMesh, Test, InverseDepthAt, Coverage, ToAscii) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 85; docs/status/okayscript_migration.md, "Streaming and
+// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet. SetCamera is not ported (it
+// builds the matrix with Mat4::Perspective and LookAt, which are not ported); the caller sets the view-projection.
+//
+// Written from our own C++ (the same operations in the same precision and order: clip space in double from the float
+// matrix, the screen position, the 1/256-pixel fixed point rounded half away from zero as llround does, whole-number edge
+// functions with the top-left tie rule, the farthest 1/w in the pixel stored as a float; the same constants) and the
+// general methods: clipping a polygon against one plane after another (keep the inside points, add each crossing), a
+// fan of triangles, edge functions over a pixel grid. No outside source. Our own code. Its C interface is
+// occlusion_c.okay; tests/okayscript_compare/interop/optimize_compare.cpp checks it against the C++.
+
+public const int VISIBLE = 0        // OcclusionResult::Visible
+public const int OCCLUDED = 1       // OcclusionResult::Occluded
+public const int OFF_SCREEN = 2     // OcclusionResult::OffScreen
+public const int NEAR_CLIPPED = 3   // OcclusionResult::NearClipped
+
+const double FIXED = 256.0      // kFixed: 1/256 pixel
+const double GUARD = 4.0        // kGuard
+const double MIN_W = 0.000001   // kMinW
+
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+public struct Bounds {
+    public Vec3 center
+    public Vec3 extents
+}
+public struct Mat4 {
+    public float[16] m
+}
+
+// okay::optimize::OcclusionStats, laid out the same.
+public struct Stats {
+    public int trianglesIn
+    public int trianglesRasterized
+    public long pixelsWritten
+    public int queries
+    public int occluded
+}
+
+struct ClipV {
+    internal double x
+    internal double y
+    internal double z
+    internal double w
+}
+
+public struct Buffer {
+    public int w
+    public int h
+    public List<float> inv     // per pixel: the farthest 1/w of the nearest occluder; 0 = nothing
+    public Mat4 vp
+    public float bias = 0.002
+    public Stats stats
+}
+
+function MaxI(int a, int b) -> int {
+    if (a < b) { return b }
+    return a
+}
+function MinI(int a, int b) -> int {
+    if (b < a) { return b }
+    return a
+}
+function MinL(long a, long b) -> long {
+    if (b < a) { return b }
+    return a
+}
+function MaxL(long a, long b) -> long {
+    if (a < b) { return b }
+    return a
+}
+function MinD(double a, double b) -> double {
+    if (b < a) { return b }
+    return a
+}
+function MaxD(double a, double b) -> double {
+    if (a < b) { return b }
+    return a
+}
+
+function ZeroStats() -> Stats {
+    return Stats { trianglesIn = 0, trianglesRasterized = 0, pixelsWritten = 0, queries = 0, occluded = 0 }
+}
+public function Identity() -> Mat4 {
+    var m = Mat4()
+    m.m[0] = 1.0
+    m.m[5] = 1.0
+    m.m[10] = 1.0
+    m.m[15] = 1.0
+    return m
+}
+
+public function NewBuffer(int width, int height) -> Buffer {
+    var b = Buffer { w = 0, h = 0, inv = List<float>(), vp = Identity(), stats = ZeroStats() }
+    Resize(ref b, width, height)
+    return b
+}
+
+public function Resize(ref Buffer b, int width, int height) {
+    b.w = MaxI(width, 1)
+    b.h = MaxI(height, 1)
+    b.inv.Clear()
+    unsigned long n = (b.w as unsigned long) * (b.h as unsigned long)
+    b.inv.Reserve(n)
+    for (unsigned long i = 0; i < n; i++) { b.inv.Push(0.0) }
+    b.stats = ZeroStats()
+}
+
+// Forget every occluder and the counters; the camera stays.
+public function Clear(ref Buffer b) {
+    for (unsigned long i = 0; i < b.inv.Length(); i++) { b.inv[i] = 0.0 }
+    b.stats = ZeroStats()
+}
+
+public function SetDepthBias(ref Buffer b, float relative) {
+    b.bias = relative
+    if (relative < 0.0) { b.bias = 0.0 }
+}
+
+// clip = vp * (p, 1), in double from the float matrix (the C++'s float * double products).
+function ToClip(Mat4 vp, Vec3 p) -> ClipV {
+    double x = p.x as double
+    double y = p.y as double
+    double z = p.z as double
+    return ClipV { x = (vp.m[0] as double) * x + (vp.m[4] as double) * y + (vp.m[8] as double) * z + (vp.m[12] as double),
+                   y = (vp.m[1] as double) * x + (vp.m[5] as double) * y + (vp.m[9] as double) * z + (vp.m[13] as double),
+                   z = (vp.m[2] as double) * x + (vp.m[6] as double) * y + (vp.m[10] as double) * z + (vp.m[14] as double),
+                   w = (vp.m[3] as double) * x + (vp.m[7] as double) * y + (vp.m[11] as double) * z + (vp.m[15] as double) }
+}
+
+// The clip planes (kPlanes): a*x + b*y + c*z + d*w >= 0 is inside. Near, then the guard band left, right, bottom, top.
+function PlaneDist(int k, ClipV v) -> double {
+    if (k == 0) { return 0.0 * v.x + 0.0 * v.y + 1.0 * v.z + 1.0 * v.w }
+    if (k == 1) { return 1.0 * v.x + 0.0 * v.y + 0.0 * v.z + GUARD * v.w }
+    if (k == 2) { return -1.0 * v.x + 0.0 * v.y + 0.0 * v.z + GUARD * v.w }
+    if (k == 3) { return 0.0 * v.x + 1.0 * v.y + 0.0 * v.z + GUARD * v.w }
+    return 0.0 * v.x + -1.0 * v.y + 0.0 * v.z + GUARD * v.w
+}
+
+function Llround(double v) -> long { return math.Round(v) as long }
+
+// FillTriangle: one screen triangle (pixels, and 1/w at each corner) into the buffer.
+function FillTriangle(ref Buffer b, double[3] sx, double[3] sy, double[3] iw) {
+    long[3] X = [Llround(sx[0] * FIXED), Llround(sx[1] * FIXED), Llround(sx[2] * FIXED)]
+    long[3] Y = [Llround(sy[0] * FIXED), Llround(sy[1] * FIXED), Llround(sy[2] * FIXED)]
+    long area = (X[1] - X[0]) * (Y[2] - Y[0]) - (Y[1] - Y[0]) * (X[2] - X[0])
+    if (area == 0) { return }
+    double w0 = iw[0]
+    double w1 = iw[1]
+    double w2 = iw[2]
+    if (area < 0) {   // make it counter-clockwise: double sided
+        long t = X[1]
+        X[1] = X[2]
+        X[2] = t
+        t = Y[1]
+        Y[1] = Y[2]
+        Y[2] = t
+        double tw = w1
+        w1 = w2
+        w2 = tw
+        area = -area
+    }
+    b.stats.trianglesRasterized++
+    long minX = MinL(MinL(X[0], X[1]), X[2])
+    long maxX = MaxL(MaxL(X[0], X[1]), X[2])
+    long minY = MinL(MinL(Y[0], Y[1]), Y[2])
+    long maxY = MaxL(MaxL(Y[0], Y[1]), Y[2])
+    int x0 = MaxI(0, math.Floor((minX as double) / FIXED - 0.5) as int)
+    int x1 = MinI(b.w - 1, math.Ceil((maxX as double) / FIXED) as int)
+    int y0 = MaxI(0, math.Floor((minY as double) / FIXED - 0.5) as int)
+    int y1 = MinI(b.h - 1, math.Ceil((maxY as double) / FIXED) as int)
+    if (x0 > x1 || y0 > y1) { return }
+    // Edge e is opposite corner e: e0 = (v1, v2), e1 = (v2, v0), e2 = (v0, v1).
+    int[3] ia = [1, 2, 0]
+    int[3] ib = [2, 0, 1]
+    long[3] dx = [0, 0, 0]
+    long[3] dy = [0, 0, 0]
+    bool[3] inclusive = [false, false, false]
+    for e in 0..3 {
+        dx[e] = X[ib[e]] - X[ia[e]]
+        dy[e] = Y[ib[e]] - Y[ia[e]]
+        inclusive[e] = dy[e] > 0 || (dy[e] == 0 && dx[e] < 0)   // top-left tie rule
+    }
+    double invArea = 1.0 / (area as double)
+    // Gradient of 1/w per pixel.
+    double gx = 0.0
+    double gy = 0.0
+    double[3] wv = [w0, w1, w2]
+    for e in 0..3 {
+        gx = gx + wv[e] * (-(dy[e] as double)) * invArea * FIXED
+        gy = gy + wv[e] * (dx[e] as double) * invArea * FIXED
+    }
+    double halfSpread = 0.5 * (math.Abs(gx) + math.Abs(gy))
+    double minW = MinD(MinD(w0, w1), w2)
+    for (int y = y0; y <= y1; y++) {
+        long py = (y as long) * 256 + 128
+        for (int x = x0; x <= x1; x++) {
+            long px = (x as long) * 256 + 128
+            long[3] ev = [0, 0, 0]
+            bool inside = true
+            for k in 0..3 {
+                ev[k] = dx[k] * (py - Y[ia[k]]) - dy[k] * (px - X[ia[k]])
+                if (ev[k] < 0 || (ev[k] == 0 && !inclusive[k])) {
+                    inside = false
+                    break
+                }
+            }
+            if (!inside) { continue }
+            double centre = (w0 * (ev[0] as double) + w1 * (ev[1] as double) + w2 * (ev[2] as double)) * invArea
+            // The lower bound of 1/w over the pixel: the farthest the occluder is in this pixel.
+            double farthest = MaxD(centre - halfSpread, minW)
+            unsigned long at = (y as unsigned long) * (b.w as unsigned long) + (x as unsigned long)
+            float f = farthest as float
+            if (f > b.inv[at]) {
+                b.inv[at] = f
+                b.stats.pixelsWritten++
+            }
+        }
+    }
+}
+
+// Clip a polygon against the near plane and the guard band, then fill each triangle of its fan.
+function RasterClipped(ref Buffer b, ClipV[3] v, bool cullBack) {
+    var cur = List<ClipV>()
+    for i in 0..3 { cur.Push(v[i]) }
+    for k in 0..5 {
+        var out = List<ClipV>()
+        unsigned long na = cur.Length()
+        for (unsigned long i = 0; i < na; i++) {
+            ClipV c = cur[i]
+            ClipV n = cur[(i + 1) % na]
+            double dc = PlaneDist(k, c)
+            double dn = PlaneDist(k, n)
+            if (dc >= 0.0) { out.Push(c) }
+            if ((dc >= 0.0) != (dn >= 0.0)) {
+                double t = dc / (dc - dn)
+                out.Push(ClipV { x = c.x + (n.x - c.x) * t, y = c.y + (n.y - c.y) * t, z = c.z + (n.z - c.z) * t,
+                                 w = c.w + (n.w - c.w) * t })
+            }
+        }
+        cur = out
+        if (cur.Length() < 3) { return }
+    }
+    foreach (q in cur) {
+        if (q.w < MIN_W) { return }
+    }
+    unsigned long na = cur.Length()
+    var sx = List<double>()
+    var sy = List<double>()
+    var iw = List<double>()
+    foreach (q in cur) {
+        double inv = 1.0 / q.w
+        sx.Push((q.x * inv * 0.5 + 0.5) * (b.w as double))
+        sy.Push((q.y * inv * 0.5 + 0.5) * (b.h as double))
+        iw.Push(inv)
+    }
+    for (unsigned long i = 1; i + 1 < na; i++) {
+        double[3] tx = [sx[0], sx[i], sx[i + 1]]
+        double[3] ty = [sy[0], sy[i], sy[i + 1]]
+        double[3] tw = [iw[0], iw[i], iw[i + 1]]
+        if (cullBack) {
+            double area = (tx[1] - tx[0]) * (ty[2] - ty[0]) - (ty[1] - ty[0]) * (tx[2] - tx[0])
+            if (area <= 0.0) { continue }
+        }
+        FillTriangle(ref b, tx, ty, tw)
+    }
+}
+
+public function RasterizeTriangle(ref Buffer b, Vec3 p0, Vec3 p1, Vec3 p2) {
+    b.stats.trianglesIn++
+    ClipV[3] v = [ToClip(b.vp, p0), ToClip(b.vp, p1), ToClip(b.vp, p2)]
+    RasterClipped(ref b, v, false)
+}
+
+public function RasterizeQuad(ref Buffer b, Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3) {
+    RasterizeTriangle(ref b, p0, p1, p2)
+    RasterizeTriangle(ref b, p0, p2, p3)
+}
+
+// Mat4::MultiplyPoint: (m * (p, 1)) in float, divided by w unless w is 1 or within 1e-6 of 0.
+public function MultiplyPoint(Mat4 m, Vec3 p) -> Vec3 {
+    float x = m.m[0] * p.x + m.m[4] * p.y + m.m[8] * p.z + m.m[12] * 1.0
+    float y = m.m[1] * p.x + m.m[5] * p.y + m.m[9] * p.z + m.m[13] * 1.0
+    float z = m.m[2] * p.x + m.m[6] * p.y + m.m[10] * p.z + m.m[14] * 1.0
+    float w = m.m[3] * p.x + m.m[7] * p.y + m.m[11] * p.z + m.m[15] * 1.0
+    if (math.Abs(w) > 0.000001 && w != 1.0) {
+        float s = 1.0 / w
+        return Vec3 { x = x * s, y = y * s, z = z * s }
+    }
+    return Vec3 { x = x, y = y, z = z }
+}
+
+// A solid box in local space under `model` (the six faces as quads).
+public function RasterizeBox(ref Buffer b, Bounds box, Mat4 model) {
+    Vec3 mn = Vec3 { x = box.center.x - box.extents.x, y = box.center.y - box.extents.y, z = box.center.z - box.extents.z }
+    Vec3 mx = Vec3 { x = box.center.x + box.extents.x, y = box.center.y + box.extents.y, z = box.center.z + box.extents.z }
+    var c = List<Vec3>()
+    for i in 0..8 {
+        float px = mn.x
+        if ((i & 1) != 0) { px = mx.x }
+        float py = mn.y
+        if ((i & 2) != 0) { py = mx.y }
+        float pz = mn.z
+        if ((i & 4) != 0) { pz = mx.z }
+        c.Push(MultiplyPoint(model, Vec3 { x = px, y = py, z = pz }))
+    }
+    int[24] faces = [0, 1, 3, 2, 4, 6, 7, 5, 0, 2, 6, 4, 1, 5, 7, 3, 0, 4, 5, 1, 2, 3, 7, 6]
+    for f in 0..6 {
+        RasterizeQuad(ref b, c[faces[f * 4] as unsigned long], c[faces[f * 4 + 1] as unsigned long],
+                      c[faces[f * 4 + 2] as unsigned long], c[faces[f * 4 + 3] as unsigned long])
+    }
+}
+
+// Every triangle of a mesh (vertices, three indices per triangle) under `model`; triangles naming a missing vertex
+// are skipped.
+public function RasterizeMesh(ref Buffer b, Vec3[] vertices, int[] triangles, Mat4 model, bool cullBackfaces) {
+    int nv = vertices.length as int
+    var world = List<Vec3>()
+    foreach (v in vertices) { world.Push(MultiplyPoint(model, v)) }
+    unsigned long nt = triangles.length / 3
+    for (unsigned long t = 0; t < nt; t++) {
+        int i = triangles[t * 3]
+        int j = triangles[t * 3 + 1]
+        int k = triangles[t * 3 + 2]
+        if (i < 0 || j < 0 || k < 0 || i >= nv || j >= nv || k >= nv) { continue }
+        b.stats.trianglesIn++
+        ClipV[3] v = [ToClip(b.vp, world[i as unsigned long]), ToClip(b.vp, world[j as unsigned long]),
+                      ToClip(b.vp, world[k as unsigned long])]
+        RasterClipped(ref b, v, cullBackfaces)
+    }
+}
+
+// Is the box hidden behind the occluders (OCCLUDED), off the screen, touching the near plane, or visible?
+public function Test(ref Buffer b, Bounds box) -> int {
+    b.stats.queries++
+    Vec3 mn = Vec3 { x = box.center.x - box.extents.x, y = box.center.y - box.extents.y, z = box.center.z - box.extents.z }
+    Vec3 mx = Vec3 { x = box.center.x + box.extents.x, y = box.center.y + box.extents.y, z = box.center.z + box.extents.z }
+    double[8] sx = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    double[8] sy = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    double[8] iw = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    int behind = 0
+    for i in 0..8 {
+        float px = mn.x
+        if ((i & 1) != 0) { px = mx.x }
+        float py = mn.y
+        if ((i & 2) != 0) { py = mx.y }
+        float pz = mn.z
+        if ((i & 4) != 0) { pz = mx.z }
+        ClipV c = ToClip(b.vp, Vec3 { x = px, y = py, z = pz })
+        if (c.z + c.w < 0.0 || c.w < MIN_W) {
+            behind++
+            continue
+        }
+        double inv = 1.0 / c.w
+        sx[i] = (c.x * inv * 0.5 + 0.5) * (b.w as double)
+        sy[i] = (c.y * inv * 0.5 + 0.5) * (b.h as double)
+        iw[i] = inv
+    }
+    if (behind == 8) { return OFF_SCREEN }
+    if (behind > 0) { return NEAR_CLIPPED }
+    double lx = sx[0]
+    double hx = sx[0]
+    double ly = sy[0]
+    double hy = sy[0]
+    double nearest = iw[0]
+    for i in 1..8 {
+        lx = MinD(lx, sx[i])
+        hx = MaxD(hx, sx[i])
+        ly = MinD(ly, sy[i])
+        hy = MaxD(hy, sy[i])
+        nearest = MaxD(nearest, iw[i])   // the largest 1/w: the box's nearest point
+    }
+    if (hx < 0.0 || hy < 0.0 || lx > (b.w as double) || ly > (b.h as double)) { return OFF_SCREEN }
+    int x0 = MaxI(0, (math.Floor(lx) as int) - 1)
+    int x1 = MinI(b.w - 1, (math.Ceil(hx) as int) + 1)
+    int y0 = MaxI(0, (math.Floor(ly) as int) - 1)
+    int y1 = MinI(b.h - 1, (math.Ceil(hy) as int) + 1)
+    // Hidden only if every pixel holds an occluder clearly nearer than the box's nearest point.
+    float needed = (nearest * (1.0 + (b.bias as double))) as float
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            if (!(b.inv[(y as unsigned long) * (b.w as unsigned long) + (x as unsigned long)] > needed)) { return VISIBLE }
+        }
+    }
+    b.stats.occluded++
+    return OCCLUDED
+}
+
+// The stored 1/w of a pixel: 0 for nothing there (or outside the buffer), larger for nearer.
+public function InverseDepthAt(Buffer b, int x, int y) -> float {
+    if (x < 0 || y < 0 || x >= b.w || y >= b.h) { return 0.0 }
+    return b.inv[(y as unsigned long) * (b.w as unsigned long) + (x as unsigned long)]
+}
+
+// The fraction of pixels covered.
+public function Coverage(Buffer b) -> float {
+    if (b.inv.Length() == 0) { return 0.0 }
+    unsigned long n = 0
+    foreach (f in b.inv) {
+        if (f > 0.0) { n++ }
+    }
+    return (n as float) / (b.inv.Length() as float)
+}
+
+// A text picture of the buffer, top row first: '#' where at least half the pixels of a block are covered.
+public function ToAscii(Buffer b, int columnsIn, int rowsIn) -> string {
+    int columns = MaxI(1, MinI(columnsIn, b.w))
+    int rows = MaxI(1, MinI(rowsIn, b.h))
+    string s = string()
+    for (int r = rows - 1; r >= 0; r--) {
+        for (int c = 0; c < columns; c++) {
+            int x0 = c * b.w / columns
+            int x1 = MaxI(x0 + 1, (c + 1) * b.w / columns)
+            int y0 = r * b.h / rows
+            int y1 = MaxI(y0 + 1, (r + 1) * b.h / rows)
+            int hit = 0
+            int total = 0
+            for (int y = y0; y < y1; y++) {
+                for (int x = x0; x < x1; x++) {
+                    total++
+                    if (InverseDepthAt(b, x, y) > 0.0) { hit++ }
+                }
+            }
+            if (hit * 2 >= total) { s.Append("#") } else { s.Append(".") }
+        }
+        s.Append("\n")
+    }
+    return s
+}

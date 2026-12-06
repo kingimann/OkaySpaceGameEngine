@@ -1,0 +1,26 @@
+module batch_planner_c
+import batch_planner as bp
+
+// The C interface of batch_planner.okay (docs/scripting/okayscript_systems_design.md sections 21 and 85; an
+// `export "C"` list), in its own file for the reasons grid_path_c.okay gives. DrawItem, BatchOptions, Batch and
+// BatchStats are this port's own C layouts (the C++ DrawItem also holds a transform the planner does not read, and a
+// Batch its own vector of items): a plan comes back as its batches, every batch's items one after the other, and the
+// statistics; the counts returned are the full lengths (only `room` of them copied). Our own code.
+
+function Plan(bp.DrawItem[] items, bp.BatchOptions opt, bp.Batch[] batches, int[] order, ref bp.BatchStats stats) -> long {
+    bp.BatchPlan p = bp.PlanBatches(items, opt)
+    for (unsigned long i = 0; i < p.batches.Length() && i < batches.length; i++) { batches[i] = p.batches[i] }
+    for (unsigned long i = 0; i < p.items.Length() && i < order.length; i++) { order[i] = p.items[i] }
+    stats = p.stats
+    return p.batches.Length() as long
+}
+function DrawOrder(bp.DrawItem[] items, bp.Vec3 cam, bool keepOpaqueOrder, int[] out) -> unsigned long {
+    List<int> o = bp.DrawOrder(items, cam, keepOpaqueOrder)
+    for (unsigned long i = 0; i < o.Length() && i < out.length; i++) { out[i] = o[i] }
+    return o.Length()
+}
+
+export "C" "okay_batch_" {
+    plan = Plan
+    draw_order = DrawOrder
+}

@@ -1,0 +1,395 @@
+module portal_cells
+import okay.math
+
+// The engine's portal and cell visibility (engine/src/Optimize/PortalCells.cpp: ConvexRegion with FromViewProjection,
+// ContainsPoint, IntersectsBounds and IntersectsSphere, ClipPolygon, PortalVisibility's CellVisible and BoundsVisible,
+// and PortalCells: AddCell, AddPortal, AddPortalRect, SetPortalOpen, FindCell, ComputeVisibility) in OkayScript, a
+// comparative port (docs/scripting/okayscript_systems_design.md section 85; docs/status/okayscript_migration.md,
+// "Streaming and optimization"). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same float operations in the same order, the same constants: 1e-12 for a plane's
+// length, 1e-5 for the inside-polygon side test, 0.15 for "standing in the doorway", 1e-9 for a degenerate normal, 1e-3
+// for "the eye in the portal's plane") and plain geometry: a polygon's normal by Newell's method (the sum over its edges
+// of (a.y - b.y)(a.z + b.z) and its two rotations), clipping a convex polygon one plane at a time (keep the points on
+// the inside, add the crossing point of each edge that changes side), the six planes of a view-projection matrix (the
+// fourth row plus or minus each of the first three), and a breadth-first walk over the portals that narrows the view
+// at each one with planes through the eye and the clipped outline's edges. No outside source. Our own code.
+//
+// Where the C++ keeps a vector per node, per cell and per region, this keeps flat Lists and (start, count) ranges into
+// them: the planes of every region in `planes`, every node's cell path in `paths`, the portal outlines in `corners`.
+// The C++ copies a region where it reuses its parent's; here the range is shared, which is the same planes. Its C
+// interface is portal_cells_c.okay; tests/okayscript_compare/interop/optimize_compare.cpp checks it against the C++.
+
+// okay::Vec3.
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+
+// okay::Bounds: centre and half size; any negative extent is an empty box.
+public struct Bounds {
+    public Vec3 center
+    public Vec3 extents
+}
+
+// okay::Mat4: 16 floats, column after column.
+public struct Mat4 {
+    public float[16] m
+}
+
+// okay::optimize::VisPlane: inward unit normal, inside means Distance >= 0.
+public struct VisPlane {
+    public Vec3 n
+    public float d
+}
+
+const float DOORWAY = 0.15   // kDoorway
+
+function V(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
+function Add(Vec3 a, Vec3 b) -> Vec3 { return V(a.x + b.x, a.y + b.y, a.z + b.z) }
+function Sub(Vec3 a, Vec3 b) -> Vec3 { return V(a.x - b.x, a.y - b.y, a.z - b.z) }
+function Scale(Vec3 a, float s) -> Vec3 { return V(a.x * s, a.y * s, a.z * s) }
+function Neg(Vec3 a) -> Vec3 { return V(-a.x, -a.y, -a.z) }
+function Dot(Vec3 a, Vec3 b) -> float { return a.x * b.x + a.y * b.y + a.z * b.z }
+function Cross(Vec3 a, Vec3 b) -> Vec3 {
+    return V(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+function Magnitude(Vec3 a) -> float { return math.Sqrt(a.x * a.x + a.y * a.y + a.z * a.z) }
+
+public function Distance(VisPlane p, Vec3 q) -> float { return Dot(p.n, q) + p.d }
+
+function Normalize(float a, float b, float c, float d) -> VisPlane {
+    float l = math.Sqrt(a * a + b * b + c * c)
+    if (l > 0.000000000001) { return VisPlane { n = V(a / l, b / l, c / l), d = d / l } }
+    return VisPlane { n = V(0.0, 0.0, 0.0), d = 1.0 }   // degenerate plane that accepts everything
+}
+
+// Left, right, bottom, top, near, far (clip = vp * p): the fourth row plus or minus each of the first three.
+public function FromViewProjection(Mat4 m, ref List<VisPlane> out) {
+    for k in 0..3 {
+        for s in 0..2 {
+            float sg = 1.0
+            if (s == 1) { sg = -1.0 }
+            out.Push(Normalize(m.m[3] + sg * m.m[k], m.m[7] + sg * m.m[4 + k], m.m[11] + sg * m.m[8 + k],
+                               m.m[15] + sg * m.m[12 + k]))
+        }
+    }
+}
+
+public function ContainsPoint(VisPlane[] planes, Vec3 p) -> bool {
+    foreach (pl in planes) {
+        if (Distance(pl, p) < 0.0) { return false }
+    }
+    return true
+}
+
+// Conservative: false only when the box is wholly outside one plane (its corner farthest along the normal is out).
+public function IntersectsBounds(VisPlane[] planes, Bounds b) -> bool {
+    foreach (pl in planes) {
+        float px = b.center.x - b.extents.x
+        if (pl.n.x >= 0.0) { px = b.center.x + b.extents.x }
+        float py = b.center.y - b.extents.y
+        if (pl.n.y >= 0.0) { py = b.center.y + b.extents.y }
+        float pz = b.center.z - b.extents.z
+        if (pl.n.z >= 0.0) { pz = b.center.z + b.extents.z }
+        if (Distance(pl, V(px, py, pz)) < 0.0) { return false }
+    }
+    return true
+}
+
+public function IntersectsSphere(VisPlane[] planes, Vec3 c, float r) -> bool {
+    foreach (pl in planes) {
+        if (Distance(pl, c) < -r) { return false }
+    }
+    return true
+}
+
+// The part of a convex polygon inside every plane (empty when it is wholly outside one).
+public function ClipPolygon(Vec3[] polygon, VisPlane[] planes) -> List<Vec3> {
+    var cur = List<Vec3>()
+    foreach (p in polygon) { cur.Push(p) }
+    foreach (pl in planes) {
+        if (cur.Length() == 0) { break }
+        var out = List<Vec3>()
+        unsigned long n = cur.Length()
+        for (unsigned long i = 0; i < n; i++) {
+            Vec3 a = cur[i]
+            Vec3 b = cur[(i + 1) % n]
+            float dc = Distance(pl, a)
+            float dn = Distance(pl, b)
+            if (dc >= 0.0) { out.Push(a) }
+            if ((dc >= 0.0) != (dn >= 0.0)) {
+                float t = dc / (dc - dn)
+                out.Push(Add(a, Scale(Sub(b, a), t)))
+            }
+        }
+        cur = out
+    }
+    return cur
+}
+
+// Newell's normal of a polygon (not normalised); zero for a degenerate outline.
+function PolygonNormal(Vec3[] poly) -> Vec3 {
+    float nx = 0.0
+    float ny = 0.0
+    float nz = 0.0
+    unsigned long c = poly.length
+    for (unsigned long i = 0; i < c; i++) {
+        Vec3 a = poly[i]
+        Vec3 b = poly[(i + 1) % c]
+        nx = nx + (a.y - b.y) * (a.z + b.z)
+        ny = ny + (a.z - b.z) * (a.x + b.x)
+        nz = nz + (a.x - b.x) * (a.y + b.y)
+    }
+    return V(nx, ny, nz)
+}
+
+// p (on the polygon's plane) inside the convex polygon: no edge has it clearly on the other side.
+function InsidePolygon(Vec3[] poly, Vec3 unitNormal, Vec3 p) -> bool {
+    int pos = 0
+    int neg = 0
+    unsigned long c = poly.length
+    for (unsigned long i = 0; i < c; i++) {
+        Vec3 a = poly[i]
+        Vec3 b = poly[(i + 1) % c]
+        float s = Dot(unitNormal, Cross(Sub(b, a), Sub(p, a)))
+        if (s > 0.00001) { pos++ } else if (s < -0.00001) { neg++ }
+    }
+    return pos == 0 || neg == 0
+}
+
+public function BoxContains(Bounds b, Vec3 p) -> bool {
+    if (b.extents.x < 0.0 || b.extents.y < 0.0 || b.extents.z < 0.0) { return false }
+    Vec3 mn = Sub(b.center, b.extents)
+    Vec3 mx = Add(b.center, b.extents)
+    return p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y && p.z >= mn.z && p.z <= mx.z
+}
+
+public struct Portal {
+    public int cellA
+    public int cellB
+    public unsigned long first     // its outline: corners[first .. first + count]
+    public unsigned long count
+    public bool open
+}
+
+// okay::optimize::PortalCells (names are not kept: nothing here reads them).
+public struct World {
+    public List<Bounds> cells
+    public List<Portal> portals
+    public List<Vec3> corners
+}
+
+public function NewWorld() -> World {
+    return World { cells = List<Bounds>(), portals = List<Portal>(), corners = List<Vec3>() }
+}
+
+public function AddCell(ref World w, Bounds b) -> int {
+    w.cells.Push(b)
+    return (w.cells.Length() as int) - 1
+}
+
+public function AddPortal(ref World w, int cellA, int cellB, Vec3[] polygon, bool open) -> int {
+    int n = w.cells.Length() as int
+    if (cellA < 0 || cellB < 0 || cellA >= n || cellB >= n || cellA == cellB || polygon.length < 3) { return -1 }
+    unsigned long first = w.corners.Length()
+    foreach (p in polygon) { w.corners.Push(p) }
+    w.portals.Push(Portal { cellA = cellA, cellB = cellB, first = first, count = polygon.length, open = open })
+    return (w.portals.Length() as int) - 1
+}
+
+public function AddPortalRect(ref World w, int cellA, int cellB, Vec3 c, Vec3 hu, Vec3 hv, bool open) -> int {
+    Vec3[4] q = [Sub(Sub(c, hu), hv), Sub(Add(c, hu), hv), Add(Add(c, hu), hv), Add(Sub(c, hu), hv)]
+    return AddPortal(ref w, cellA, cellB, q, open)
+}
+
+public function SetPortalOpen(ref World w, int portal, bool open) {
+    if (portal >= 0 && portal < (w.portals.Length() as int)) { w.portals[portal as unsigned long].open = open }
+}
+
+// The cell containing p: the smallest when cells overlap, the lowest id on a tie; -1 for none.
+public function FindCell(World w, Vec3 p) -> int {
+    int best = -1
+    float bestVol = 0.0
+    for (unsigned long i = 0; i < w.cells.Length(); i++) {
+        if (!BoxContains(w.cells[i], p)) { continue }
+        Vec3 e = w.cells[i].extents
+        float vol = e.x * e.y * e.z
+        if (best < 0 || vol < bestVol) {
+            best = i as int
+            bestVol = vol
+        }
+    }
+    return best
+}
+
+// A region: planes[first .. first + count].
+public struct Region {
+    public unsigned long first
+    public unsigned long count
+}
+
+// One region a cell is seen through (PortalVisibility::regions[cell], in the order they were found).
+public struct SeenThrough {
+    public int cell
+    public Region region
+}
+
+struct Node {
+    internal int cell
+    internal int fromPortal
+    internal int depth
+    internal Region region
+    internal unsigned long pathFirst
+    internal unsigned long pathCount
+}
+
+// okay::optimize::PortalVisibility.
+public struct Visibility {
+    public int cameraCell
+    public bool cameraOutside
+    public List<int> visibleCells
+    public List<VisPlane> planes
+    public List<SeenThrough> regions
+    public int portalsTested
+    public int portalsPassed
+    public int nodesVisited
+    public bool truncated
+}
+
+public function CellVisible(Visibility v, int cell) -> bool {
+    foreach (c in v.visibleCells) {
+        if (c == cell) { return true }
+    }
+    return false
+}
+
+// `bounds` (in `cell`) inside one of the narrowed views that cell is seen through.
+public function BoundsVisible(Visibility v, int cellCount, int cell, Bounds bounds) -> bool {
+    if (v.cameraOutside) { return true }
+    if (cell < 0 || cell >= cellCount) { return false }
+    foreach (s in v.regions) {
+        if (s.cell == cell && IntersectsBounds(v.planes.Items()[s.region.first..s.region.first + s.region.count], bounds)) {
+            return true
+        }
+    }
+    return false
+}
+
+function Push(ref List<VisPlane> planes, ref Region r, VisPlane p) {
+    planes.Push(p)
+    r.count = r.count + 1
+}
+
+// Walk the portals from the eye's cell, at most maxDepth portals deep and maxVisits nodes in all.
+public function ComputeVisibility(World w, Vec3 eye, Mat4 viewProj, int maxDepth, int maxVisits) -> Visibility {
+    var out = Visibility { cameraCell = -1, cameraOutside = false, visibleCells = List<int>(), planes = List<VisPlane>(),
+                           regions = List<SeenThrough>(), portalsTested = 0, portalsPassed = 0, nodesVisited = 0,
+                           truncated = false }
+    out.cameraCell = FindCell(w, eye)
+    if (out.cameraCell < 0) {
+        out.cameraOutside = true
+        return out
+    }
+    FromViewProjection(viewProj, ref out.planes)
+    var frustum = Region { first = 0, count = 6 }
+    VisPlane farPlane = out.planes[5]
+    unsigned long nc = w.cells.Length()
+    var seen = List<bool>()
+    seen.Reserve(nc)
+    for (unsigned long i = 0; i < nc; i++) { seen.Push(false) }
+    var paths = List<int>()
+    var queue = List<Node>()
+    paths.Push(out.cameraCell)
+    queue.Push(Node { cell = out.cameraCell, fromPortal = -1, depth = 0, region = frustum, pathFirst = 0, pathCount = 1 })
+    seen[out.cameraCell as unsigned long] = true
+    int camCell = out.cameraCell
+    out.regions.Push(SeenThrough { cell = camCell, region = frustum })
+    for (unsigned long head = 0; head < queue.Length(); head++) {
+        if (out.nodesVisited >= maxVisits) {
+            out.truncated = true
+            break
+        }
+        out.nodesVisited++
+        Node node = queue[head]
+        if (node.depth >= maxDepth) { continue }
+        for (unsigned long pi = 0; pi < w.portals.Length(); pi++) {
+            Portal portal = w.portals[pi]
+            if (portal.cellA != node.cell && portal.cellB != node.cell) { continue }   // the cell's own portals, in id order
+            int pid = pi as int
+            if (pid == node.fromPortal) { continue }
+            if (!portal.open) { continue }
+            int other = portal.cellA
+            if (portal.cellA == node.cell) { other = portal.cellB }
+            bool looped = false
+            for (unsigned long k = 0; k < node.pathCount; k++) {
+                if (paths[node.pathFirst + k] == other) { looped = true }
+            }
+            if (looped) { continue }   // no loops
+            out.portalsTested++
+            Vec3[] poly = w.corners.Items()[portal.first..portal.first + portal.count]
+            Vec3 rawN = PolygonNormal(poly)
+            float rawL = Magnitude(rawN)
+            if (rawL < 0.000000001) { continue }
+            Vec3 rawUnit = Scale(rawN, 1.0 / rawL)
+            float eyeDist = Dot(rawUnit, Sub(eye, poly[0]))
+            Region next = node.region
+            if (math.Abs(eyeDist) <= DOORWAY && InsidePolygon(poly, rawUnit, Sub(eye, Scale(rawUnit, eyeDist)))) {
+                next = node.region   // standing in the doorway: nothing to narrow
+            } else {
+                List<Vec3> clipped = ClipPolygon(poly, out.planes.Items()[node.region.first..node.region.first + node.region.count])
+                if (clipped.Length() < 3) { continue }
+                Vec3 pn = PolygonNormal(clipped.Items())
+                float pnl = Magnitude(pn)
+                if (pnl < 0.000000001) { continue }   // edge-on or empty
+                Vec3 unit = Scale(pn, 1.0 / pnl)
+                float dist = Dot(unit, Sub(eye, clipped[0]))
+                if (math.Abs(dist) > 0.001) {
+                    next = Region { first = out.planes.Length(), count = 0 }
+                    // Side planes through the eye and every edge of the clipped outline.
+                    Vec3 centroid = V(0.0, 0.0, 0.0)
+                    foreach (v in clipped) { centroid = Add(centroid, v) }
+                    centroid = Scale(centroid, 1.0 / (clipped.Length() as float))
+                    unsigned long cn = clipped.Length()
+                    for (unsigned long i = 0; i < cn; i++) {
+                        Vec3 a = Sub(clipped[i], eye)
+                        Vec3 b = Sub(clipped[(i + 1) % cn], eye)
+                        Vec3 n = Cross(a, b)
+                        float l = Magnitude(n)
+                        if (l < 0.000000001) { continue }   // eye on this edge's line: no narrowing from it
+                        n = Scale(n, 1.0 / l)
+                        var pl = VisPlane { n = n, d = -Dot(n, eye) }
+                        if (Distance(pl, centroid) < 0.0) {
+                            pl.n = Neg(pl.n)
+                            pl.d = -pl.d
+                        }
+                        Push(ref out.planes, ref next, pl)
+                    }
+                    // Only what is beyond the portal counts.
+                    var beyond = VisPlane { n = unit, d = -Dot(unit, clipped[0]) }
+                    if (Distance(beyond, eye) > 0.0) {
+                        beyond.n = Neg(beyond.n)
+                        beyond.d = -beyond.d
+                    }
+                    Push(ref out.planes, ref next, beyond)
+                    Push(ref out.planes, ref next, farPlane)
+                } else {
+                    next = node.region   // eye in the portal's plane: no narrowing
+                }
+            }
+            out.portalsPassed++
+            out.regions.Push(SeenThrough { cell = other, region = next })
+            seen[other as unsigned long] = true
+            unsigned long pf = paths.Length()
+            for (unsigned long k = 0; k < node.pathCount; k++) { paths.Push(paths[node.pathFirst + k]) }
+            paths.Push(other)
+            queue.Push(Node { cell = other, fromPortal = pid, depth = node.depth + 1, region = next, pathFirst = pf,
+                              pathCount = node.pathCount + 1 })
+        }
+    }
+    for (unsigned long i = 0; i < nc; i++) {
+        if (seen[i]) { out.visibleCells.Push(i as int) }
+    }
+    return out
+}

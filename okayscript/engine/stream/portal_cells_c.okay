@@ -1,0 +1,140 @@
+module portal_cells_c
+import okay.mem
+import portal_cells as pc
+
+// The C interface of portal_cells.okay (docs/scripting/okayscript_systems_design.md sections 21 and 85; an `export "C"`
+// list), in its own file for the reasons grid_path_c.okay gives. Vec3, Bounds, Mat4 and VisPlane have the C++ layout. A
+// world is a handle (a pc.World and its last visibility on the heap); a region crosses as an array of planes.
+//   region functions:  from_view_projection(Mat4, VisPlane* out6), contains_point, intersects_bounds,
+//                      intersects_sphere (planes, count, ...), clip_polygon(poly, n, planes, n, out, room) -> count
+//   the world:         create, destroy, add_cell, add_portal, add_portal_rect, set_open, find_cell
+//   a walk:            compute(h, eye, vp, maxDepth, maxVisits, Summary*) then visible_cells(h, out, room),
+//                      region_count(h), region(h, k, int* cell, VisPlane* out, room) -> plane count,
+//                      cell_visible(h, cell), bounds_visible(h, cell, Bounds)
+// Our own code.
+
+// PortalVisibility's numbers.
+public struct Summary {
+    public int cameraCell
+    public bool cameraOutside
+    public int portalsTested
+    public int portalsPassed
+    public int nodesVisited
+    public bool truncated
+    public int visibleCount
+    public int regionCount
+}
+
+public struct Kept {
+    public pc.World world
+    public pc.Visibility vis
+}
+
+function EmptyVis() -> pc.Visibility {
+    return pc.Visibility { cameraCell = -1, cameraOutside = false, visibleCells = List<int>(),
+                           planes = List<pc.VisPlane>(), regions = List<pc.SeenThrough>(), portalsTested = 0,
+                           portalsPassed = 0, nodesVisited = 0, truncated = false }
+}
+
+function FromViewProjection(pc.Mat4 m, pc.VisPlane[] out) {
+    var l = List<pc.VisPlane>()
+    pc.FromViewProjection(m, ref l)
+    for (unsigned long i = 0; i < l.Length() && i < out.length; i++) { out[i] = l[i] }
+}
+function ContainsPoint(pc.VisPlane[] planes, pc.Vec3 p) -> bool { return pc.ContainsPoint(planes, p) }
+function IntersectsBounds(pc.VisPlane[] planes, pc.Bounds b) -> bool { return pc.IntersectsBounds(planes, b) }
+function IntersectsSphere(pc.VisPlane[] planes, pc.Vec3 c, float r) -> bool { return pc.IntersectsSphere(planes, c, r) }
+function ClipPolygon(pc.Vec3[] poly, pc.VisPlane[] planes, pc.Vec3[] out) -> unsigned long {
+    List<pc.Vec3> c = pc.ClipPolygon(poly, planes)
+    for (unsigned long i = 0; i < c.Length() && i < out.length; i++) { out[i] = c[i] }
+    return c.Length()
+}
+
+function Create() -> unsigned long {
+    unsafe {
+        ptr<Kept> h = mem.Alloc(SizeOf<Kept>()) as ptr<Kept>
+        *h = Kept { world = pc.NewWorld(), vis = EmptyVis() }
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Kept> p = h as ptr<Kept>
+        Kept k = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Kept>())
+    }
+}
+function AddCell(unsigned long h, pc.Bounds b) -> int {
+    unsafe { return pc.AddCell(ref (*(h as ptr<Kept>)).world, b) }
+}
+function AddPortal(unsigned long h, int a, int b, pc.Vec3[] poly, bool open) -> int {
+    unsafe { return pc.AddPortal(ref (*(h as ptr<Kept>)).world, a, b, poly, open) }
+}
+function AddPortalRect(unsigned long h, int a, int b, pc.Vec3 c, pc.Vec3 hu, pc.Vec3 hv, bool open) -> int {
+    unsafe { return pc.AddPortalRect(ref (*(h as ptr<Kept>)).world, a, b, c, hu, hv, open) }
+}
+function SetOpen(unsigned long h, int portal, bool open) {
+    unsafe { pc.SetPortalOpen(ref (*(h as ptr<Kept>)).world, portal, open) }
+}
+function FindCell(unsigned long h, pc.Vec3 p) -> int {
+    unsafe { return pc.FindCell((*(h as ptr<Kept>)).world, p) }
+}
+function Compute(unsigned long h, pc.Vec3 eye, pc.Mat4 vp, int maxDepth, int maxVisits, ref Summary s) {
+    unsafe {
+        ptr<Kept> k = h as ptr<Kept>
+        (*k).vis = pc.ComputeVisibility((*k).world, eye, vp, maxDepth, maxVisits)
+        s = Summary { cameraCell = (*k).vis.cameraCell, cameraOutside = (*k).vis.cameraOutside,
+                      portalsTested = (*k).vis.portalsTested, portalsPassed = (*k).vis.portalsPassed,
+                      nodesVisited = (*k).vis.nodesVisited, truncated = (*k).vis.truncated,
+                      visibleCount = (*k).vis.visibleCells.Length() as int,
+                      regionCount = (*k).vis.regions.Length() as int }
+    }
+}
+function VisibleCells(unsigned long h, int[] out) -> unsigned long {
+    unsafe {
+        ptr<Kept> k = h as ptr<Kept>
+        unsigned long n = (*k).vis.visibleCells.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*k).vis.visibleCells[i] }
+        return n
+    }
+}
+// The k-th region found (in the C++'s per-cell order when read cell by cell): its cell and planes.
+function RegionAt(unsigned long h, unsigned long r, ref int cell, pc.VisPlane[] out) -> unsigned long {
+    unsafe {
+        ptr<Kept> k = h as ptr<Kept>
+        pc.SeenThrough s = (*k).vis.regions[r]
+        cell = s.cell
+        for (unsigned long i = 0; i < s.region.count && i < out.length; i++) { out[i] = (*k).vis.planes[s.region.first + i] }
+        return s.region.count
+    }
+}
+function CellVisible(unsigned long h, int cell) -> bool {
+    unsafe { return pc.CellVisible((*(h as ptr<Kept>)).vis, cell) }
+}
+function BoundsVisible(unsigned long h, int cell, pc.Bounds b) -> bool {
+    unsafe {
+        ptr<Kept> k = h as ptr<Kept>
+        return pc.BoundsVisible((*k).vis, (*k).world.cells.Length() as int, cell, b)
+    }
+}
+
+export "C" "okay_portal_" {
+    from_view_projection = FromViewProjection
+    contains_point = ContainsPoint
+    intersects_bounds = IntersectsBounds
+    intersects_sphere = IntersectsSphere
+    clip_polygon = ClipPolygon
+    create = Create
+    destroy = Destroy
+    add_cell = AddCell
+    add_portal = AddPortal
+    add_portal_rect = AddPortalRect
+    set_open = SetOpen
+    find_cell = FindCell
+    compute = Compute
+    visible_cells = VisibleCells
+    region_at = RegionAt
+    cell_visible = CellVisible
+    bounds_visible = BoundsVisible
+}

@@ -26,8 +26,9 @@ for src in "$EX"/*.okay; do
 done
 echo "shipped examples (examples/okayscript_native): $pass passed, $fail failed"
 # The demos that import engine ports (examples/okayscript_ai, docs/try_it/osai-*.md; examples/okayscript_stream,
-# docs/try_it.md "osstream"): the release copies the ports beside the demo (scripts/build-windows-dist.sh); laid out the
-# same way here. Each must print its .out exactly, debug, --release and as Windows code through the stand-ins.
+# docs/try_it.md "osstream" and "osoptimize"): the release copies the ports beside the demo
+# (scripts/build-windows-dist.sh); laid out the same way here. Each must print its .out exactly, debug, --release and
+# as Windows code through the stand-ins.
 #   port_demo <examples folder> <demo name> <okayscript/engine folder> <port module>...
 port_demo() {
   local dir="$1" demo="$2" ports="$3" src flags ok=0
@@ -48,4 +49,5 @@ port_demo() {
 }
 port_demo okayscript_ai path_demo ai grid_path perception navmesh
 port_demo okayscript_stream stream_demo stream streaming_grid lod mip_budget
+port_demo okayscript_stream optimize_demo stream portal_cells occlusion batch_planner
 [[ "$fail" == 0 ]]

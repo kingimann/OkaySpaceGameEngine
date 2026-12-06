@@ -1,0 +1,112 @@
+// The engine's portal visibility, software occlusion buffer and draw call batch planner, written in OkayScript: ports of
+// the C++ okay::optimize::PortalCells, OcclusionBuffer and PlanBatches (okayscript/engine/stream/portal_cells.okay,
+// occlusion.okay and batch_planner.okay in the source tree; the release puts copies beside this file,
+// scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_stream\optimize_demo.okay   (it prints optimize_demo.out)
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/optimize_compare.cpp checks that both
+// give the same answers on many thousands of cases. Our own code.
+import portal_cells as pc
+import occlusion as oc
+import batch_planner as bp
+
+// A camera at `eye` looking down -z with a 90 degree view (so the perspective's focal factor is 1), `aspect` wide per
+// unit of height, near 0.1, far 100: the perspective matrix times a move by -eye, column after column.
+function CameraM(float ex, float ey, float ez, float aspect) -> float[16] {
+    float n = 0.1
+    float f = 100.0
+    float a = (f + n) / (n - f)
+    float b = (2.0 * f * n) / (n - f)
+    return [1.0 / aspect, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, a, -1.0,
+            -ex / aspect, -ey, -a * ez + b, ez]
+}
+
+function PV(float x, float y, float z) -> pc.Vec3 { return pc.Vec3 { x = x, y = y, z = z } }
+function Room(float x, float z) -> pc.Bounds {
+    return pc.Bounds { center = PV(x, 1.5, z), extents = PV(5.0, 1.5, 5.0) }
+}
+
+function ShowVisibility(string_view what, pc.Visibility v) {
+    var s = $"{what}: in cell {v.cameraCell}, sees cells"
+    foreach (c in v.visibleCells) { s = $"{s} {c}" }
+    if (v.cameraOutside) { s = $"{s} none listed (the eye is in no room, so a renderer draws everything)" }
+    print($"{s}; {v.portalsTested} doors tested, {v.portalsPassed} passed, {v.regions.Length()} view regions")
+}
+
+print("Portal visibility: rooms 0, 1, 2 in a row going north (-z), room 3 off to the east of room 0")
+var world = pc.NewWorld()
+pc.AddCell(ref world, Room(0.0, -5.0))
+pc.AddCell(ref world, Room(0.0, -15.0))
+pc.AddCell(ref world, Room(0.0, -25.0))
+pc.AddCell(ref world, Room(10.0, -5.0))
+// Doors 1 unit wide each side and 1 unit high each side of their centre.
+int door01 = pc.AddPortalRect(ref world, 0, 1, PV(0.0, 1.5, -10.0), PV(1.0, 0.0, 0.0), PV(0.0, 1.0, 0.0), true)
+pc.AddPortalRect(ref world, 1, 2, PV(0.0, 1.5, -20.0), PV(1.0, 0.0, 0.0), PV(0.0, 1.0, 0.0), true)
+pc.AddPortalRect(ref world, 0, 3, PV(5.0, 1.5, -5.0), PV(0.0, 0.0, 1.0), PV(0.0, 1.0, 0.0), true)
+pc.Mat4 look = pc.Mat4 { m = CameraM(0.0, 1.5, -1.0, 1.0) }
+pc.Visibility v = pc.ComputeVisibility(world, PV(0.0, 1.5, -1.0), look, 32, 4096)
+ShowVisibility("looking north from (0, 1.5, -1)", v)
+pc.Bounds crate = pc.Bounds { center = PV(0.0, 1.0, -25.0), extents = PV(0.5, 0.5, 0.5) }
+pc.Bounds hidden = pc.Bounds { center = PV(4.0, 1.0, -25.0), extents = PV(0.5, 0.5, 0.5) }
+print($"  a crate in room 2 behind the doors: {pc.BoundsVisible(v, 4, 2, crate)}; one in room 2's corner: {pc.BoundsVisible(v, 4, 2, hidden)}")
+pc.SetPortalOpen(ref world, door01, false)
+ShowVisibility("door 0-1 closed", pc.ComputeVisibility(world, PV(0.0, 1.5, -1.0), look, 32, 4096))
+pc.SetPortalOpen(ref world, door01, true)
+pc.Mat4 inDoor = pc.Mat4 { m = CameraM(0.0, 1.5, -10.05, 1.0) }
+ShowVisibility("standing in door 0-1", pc.ComputeVisibility(world, PV(0.0, 1.5, -10.05), inDoor, 32, 4096))
+ShowVisibility("outside every room", pc.ComputeVisibility(world, PV(0.0, 1.5, 20.0), look, 32, 4096))
+
+print("")
+print("Occlusion buffer, 48 x 16 pixels: a wall 6 wide and 4 high, 5 units in front of the camera")
+function OV(float x, float y, float z) -> oc.Vec3 { return oc.Vec3 { x = x, y = y, z = z } }
+function Box(float x, float y, float z, float half) -> oc.Bounds {
+    return oc.Bounds { center = OV(x, y, z), extents = OV(half, half, half) }
+}
+function Answer(int r) -> string_view {
+    if (r == oc.OCCLUDED) { return "occluded" }
+    if (r == oc.OFF_SCREEN) { return "off screen" }
+    if (r == oc.NEAR_CLIPPED) { return "at the near plane (kept)" }
+    return "visible"
+}
+var buf = oc.NewBuffer(48, 16)
+buf.vp = oc.Mat4 { m = CameraM(0.0, 0.0, 0.0, 3.0) }
+oc.RasterizeQuad(ref buf, OV(-3.0, -2.0, -5.0), OV(3.0, -2.0, -5.0), OV(3.0, 2.0, -5.0), OV(-3.0, 2.0, -5.0))
+print(oc.ToAscii(buf, 48, 16))
+print($"covered {oc.Coverage(buf) * 100.0:.1}% of the pixels, {buf.stats.pixelsWritten} pixels written")
+print($"  a box behind the wall: {Answer(oc.Test(ref buf, Box(0.0, 0.0, -10.0, 0.5)))}")
+print($"  a box beside it: {Answer(oc.Test(ref buf, Box(6.0, 0.0, -10.0, 0.5)))}")
+print($"  a box in front of the wall: {Answer(oc.Test(ref buf, Box(0.0, 0.0, -3.0, 0.5)))}")
+print($"  a box behind the camera: {Answer(oc.Test(ref buf, Box(0.0, 0.0, 5.0, 0.5)))}")
+print($"  a box around the camera: {Answer(oc.Test(ref buf, Box(0.0, 0.0, 0.0, 0.5)))}")
+
+print("")
+print("Batch planner: 4 moving crates (one mesh), 3 static rocks (one material), 1 window (transparent)")
+function BV(float x, float y, float z) -> bp.Vec3 { return bp.Vec3 { x = x, y = y, z = z } }
+function Item(int id, int mesh, int material, bool isStatic, bool transparent, float x) -> bp.DrawItem {
+    return bp.DrawItem { stateKey = 1, id = id, meshId = mesh, materialId = material, isStatic = isStatic,
+                         transparent = transparent, skinned = false,
+                         bounds = bp.Bounds { center = BV(x, 0.0, 0.0), extents = BV(0.5, 0.5, 0.5) },
+                         vertexCount = 24, triangleCount = 12 }
+}
+var items = List<bp.DrawItem>()
+items.Push(Item(10, 1, 1, false, false, 1.0))
+items.Push(Item(11, 5, 2, true, false, 2.0))
+items.Push(Item(12, 1, 1, false, false, 3.0))
+items.Push(Item(13, 6, 2, true, false, 4.0))
+items.Push(Item(14, 9, 3, false, true, 5.0))
+items.Push(Item(15, 1, 1, false, false, 6.0))
+items.Push(Item(16, 7, 2, true, false, 7.0))
+items.Push(Item(17, 1, 1, false, false, 8.0))
+bp.BatchPlan plan = bp.PlanBatches(items.Items(), bp.BatchOptions { cameraPosition = BV(0.0, 0.0, 0.0) })
+for (unsigned long i = 0; i < plan.batches.Length(); i++) {
+    bp.Batch b = plan.batches[i]
+    var kind = "single"
+    if (b.kind == bp.INSTANCED) { kind = "instanced" }
+    if (b.kind == bp.STATIC_MERGED) { kind = "merged" }
+    var s = $"  batch {i}: {kind}, mesh {b.meshId}, material {b.materialId}, {b.triangleCount} triangles, items"
+    for (int k = 0; k < b.count; k++) { s = $"{s} {plan.items[(b.first + k) as unsigned long]}" }
+    print(s)
+}
+bp.BatchStats st = plan.stats
+print($"draw calls {st.drawCallsBefore} -> {st.drawCallsAfter}; material changes {st.materialBefore} -> {st.materialAfter}; mesh changes {st.meshBefore} -> {st.meshAfter}; cost {st.costBefore:.1} -> {st.costAfter:.1}")

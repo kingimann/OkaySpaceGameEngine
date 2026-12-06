@@ -1,0 +1,9 @@
+portal pieces (FromViewProjection, ContainsPoint, IntersectsBounds, IntersectsSphere, ClipPolygon): 30000 compared, 0 differ
+portal worlds: 15000 views, 30621 visible cells, 31511 regions, 192466 planes, 2118 eyes outside every cell, 1778 near a doorway, 379 walks cut short
+portal worlds: 600 compared, 0 differ
+occlusion: 9205 occluders, 60000 tests (13017 occluded, 16118 visible, 24281 off screen, 6584 at the near plane), 5574 tests of drawn boxes, 10042871 covered pixels
+occlusion rounds: 1500 compared, 0 differ
+batch plans: 599779 batches (518656 single, 48945 instanced, 32178 merged)
+batch plans: 6000 compared, 0 differ
+draw orders: 12000 compared, 0 differ
+identical

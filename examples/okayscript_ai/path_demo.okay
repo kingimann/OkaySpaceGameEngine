@@ -108,3 +108,18 @@ print($"Through the middle of each rectangle: {count} corners")
 for k in 0..count {
     print($"  ({way[k].x}, {way[k].z})")
 }
+
+// The same corridor kept as a mesh (nm.Build does what the engine's NavMesh::Finalize does: the bounds and centres,
+// the links grouped per rectangle, the lookup grid), then queried more than once without building anything again: a path,
+// and three straight-line checks (nm.Raycast: false when the line reaches its end, true when a wall stops it).
+var kept = nm.Build(corners, rects, portals)
+count = nm.PathInto(ref kept, V(0.5, 0.5), V(4.5, 4.5), true, false, everyArea, noEdges[0..0], way, legs)
+print($"Kept mesh, the same path: {count} corners")
+nm.Vec3 hit = V(0.0, 0.0)
+int last = -1
+bool blocked = nm.Raycast(ref kept, V(0.5, 0.5), V(4.5, 0.5), ref hit, ref last)
+print($"Line along A into B: blocked {blocked}, ends at ({hit.x}, {hit.z}) in rectangle {last}")
+blocked = nm.Raycast(ref kept, V(4.5, 0.5), V(4.5, 4.5), ref hit, ref last)
+print($"Line from B up C: blocked {blocked}, ends at ({hit.x}, {hit.z}) in rectangle {last}")
+blocked = nm.Raycast(ref kept, V(0.5, 0.5), V(4.5, 4.5), ref hit, ref last)
+print($"Line across the corner: blocked {blocked}, stops at ({hit.x}, {hit.z}) in rectangle {last}")

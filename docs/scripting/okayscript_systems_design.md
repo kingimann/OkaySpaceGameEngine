@@ -6232,3 +6232,47 @@ The engine keeps running its C++; nothing calls the OkayScript copies yet.
 general string-pulling idea (a funnel from the apex to the portal ends that narrows and drops a corner where its sides
 cross), following our C++'s steps. Our own code. Possible
 IP conflicts: none found.
+
+## 81. A kept navmesh, Finalize and Raycast (2026-12-06)
+
+The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmesh.okay`, `navmesh_c.okay`).
+
+- **A kept mesh.** `navmesh.Mesh` holds what `okay::NavMesh` holds between queries: the vertices, polygons and links
+  (as `List`s, copied in), the mesh bounds, the lookup grid, and the search's scratch lists (`g`, `parent`,
+  `parentLink`, the epoch stamps that make old entries count as unseen so nothing is cleared per query, `closed`,
+  the `PolysNear` marks with their own stamp, the open list, the near-polygon, path, funnel and corner lists). Every
+  query takes it by `ref` and reuses the lists. `Build(vertices, polys, links)` makes one from the arrays before
+  `Finalize`; `FromFinalized` from arrays `Finalize` filled in (the round-1 interface uses it once per call).
+- **The handle.** `okay_navmesh_create` allocates one `Mesh` with `okay.mem.Alloc`, stores `Build`'s result into it
+  (`*p = value`) and returns its address as a `uint64_t`; `okay_navmesh_destroy` moves the `Mesh` out (so its lists
+  are cleaned up when the function ends) and frees the block. `path`, `nearest` and `raycast` pass `ref *p` to the
+  port; `polys`, `links` and `bounds` copy the finalized arrays out for the test. `create` refuses (returns 0) arrays
+  `Finalize` would read out of range: a corner that names no vertex, a link from no polygon. A handle of 0 is a mesh
+  with nothing on it.
+- **Finalize.** Per polygon its bounds (start at 1e30 / -1e30, `std::min` / `std::max` over the four corners, NaN
+  handled the same way) and centre (`+= v * 0.25`, in corner order); the links grouped by `from` with a counting sort,
+  which is stable as `std::stable_sort` is (links of one polygon keep their order); `firstLink` / `linkCount`; the mesh
+  bounds; the grid; the scratch sizes. The fields `Finalize` fills in are given rubbish in the test, so a port that
+  read them would differ. The area sums for random points are not ported (random points are not).
+- **Raycast.** From the start snapped onto the mesh, leave each rectangle by the side the line crosses first (the
+  smallest crossing parameter of the sides it moves toward, `kEps` on the direction), clamp a negative parameter to 0,
+  and go on through a link on that side (both ends within 1e-3 of it) whose span holds the crossing point (1e-3 to
+  spare), nudged 1e-5 of the direction past it; stop at a side with no such link, when the end is inside the rectangle
+  (with `kEps`), or after polygons + 2 steps. One difference by design: a link leading to no polygon makes the C++
+  read past its array; the port stops there as at a wall (the test meshes have none).
+- **Tests** (`navmesh_compare`): `Finalize` on 400 meshes (39,428 links), polygons, links and bounds byte for byte;
+  10,000 paths through the handle and through the round-1 interface; 20,000 nearest-polygon queries through both;
+  40,000 raycasts (random, along x, along z, of no length, ending up to 200 units off the mesh): the same answer, hit
+  point bits and last polygon. 0 differences, debug and `--release`, as objects, as a shared library and as Windows
+  code through the stand-ins. Mutations seen failing: the 1e-5 nudge made 1e-4, 4,275 raycasts; the clamp of a
+  negative parameter dropped, 81 raycasts; the centre summed then scaled, 398 meshes.
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, machine loaded by other builds): paths on the kept mesh 2.1x
+  (`--release`) to 3.5x (debug) the C++ time (was 11.5x to 37x with the grid built per call), raycasts 1.7x to 2.6x,
+  create (copy in, Finalize, grid, scratch) 7.2x to 8.2x the C++ copy-and-Finalize. The round-1 interface now copies
+  the arrays into a `Mesh` per call, 22x to 33x. No other speed work was done.
+- **Gap found:** no library type for one value on the heap that C owns through a handle (`Box<T>` has no way to give
+  up its pointer and take it back); the port writes `Alloc`, `*p = value`, a move out and `Free` by hand.
+
+**Written from** our own C++ (`NavMesh::Finalize`, `BuildGrid`, `Contains`, `Raycast` in `engine/src/AI/NavMesh.cpp`,
+the same float operations in the same order and the same constants), the general counting sort, and plain geometry
+(where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.

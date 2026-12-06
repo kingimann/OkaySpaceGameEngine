@@ -51,6 +51,7 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     Image im;
     std::size_t entry = 0;
     std::vector<std::string> inits, finis;
+    im.debugTypes = m.debugTypes;  // for .debug_info (obj/debug_info.hpp); the selector records the functions
     if (!selectAll(im, m, error) || !beginStart(im, error, entry, inits, finis)) return {};
     // x19 = argc ([sp]), x20 = argv (sp + 8), x21 = envp (argv + (argc + 1) * 8); x29 = 0 ends the frame chain.
     movReg(im, X29, Zr);

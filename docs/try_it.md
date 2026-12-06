@@ -123,6 +123,7 @@ release job or the installer build for this change.
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
 | osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
+| osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
@@ -2824,6 +2825,34 @@ What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` f
 simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
 `ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
 ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
+
+## osport-gameplay. Inventory and combat in OkayScript, compared with the C++ (branch `claude2/okayscript-port-gameplay`)
+
+What it is: the engine's inventory rules (stacking, splitting, slot and weight limits, moves, shift-click, chest
+transfers, sorting, crafting, wear and repair) and combat maths (damage after armor and resistance, healing, weapon
+clean-up, melee combo, timing and reach, gun magazine and reload) written a second time in OkayScript
+(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 82 of
+`docs/scripting/okayscript_systems_design.md` has the details.
+
+How to try it on Windows (needs the source and MinGW's g++, for example from MSYS2; it is not part of a release):
+1. In the source folder, use the Windows `okayscript.exe` (`Tools\okayscript.exe` of a test build, or
+   `okayscript/native/build.sh --windows`).
+2. `okayscript.exe build okayscript\engine\gameplay\inventory.okay --target windows-x64 --emit obj -o inv.o`
+3. `x86_64-w64-mingw32-g++ -std=c++17 -O2 -ffp-contract=off -I engine\include -I okayscript\native\tests\interop
+   -I tests\okayscript_compare\interop tests\okayscript_compare\interop\inventory_compare.cpp inv.o -static -o inv.exe`
+4. `inv.exe`. You should see one line per operation ending in `0 differ` and the last line `identical` (the same text as
+   `tests\okayscript_compare\interop\inventory_compare.out`). Run `set OKAY_INTEROP_TIMING=1` first to also see the
+   times of both sides.
+5. The same with `combat.okay` and `combat_compare.cpp` (expected text: `combat_compare.out`).
+
+In the game nothing should look different: pick up, drag, split, shift-click, sort and craft in a bag, hit and get hit,
+swing a melee weapon, reload a gun. Those paths now go through the moved C++ (`Inventory/InventoryLogic.hpp`,
+`Combat/CombatLogic.hpp`), which the engine's own tests check.
+
+What was run: on Linux, both comparisons (64,256 inventory and 254,000 combat cases, 0 differences) as linux-x64 code,
+as a shared library and as windows-x64 code through our stand-ins of the Windows calls; steps 2 and 3 were run with
+MinGW on Linux and made both `.exe` files (not run there). Unverified: a real Windows PC (GitHub's `okaycodegen-run`
+Windows job runs these programs once the branch is in a PR), and the game itself on Windows.
 
 ## ostools. OkayScript tools: fmt, rename, debugger variables, profile (branch `claude2/okayscript-tools`, not merged or released yet)
 

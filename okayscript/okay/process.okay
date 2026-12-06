@@ -1,0 +1,345 @@
+module okay.process
+import okay.arch.linux_x64 as sys
+import okay.os.layer as layer
+import okay.os as os
+import okay.async as async
+
+// Programs that run beside this one (design note 73.7): Start one without waiting for it, write to its standard input,
+// read its standard output and error as they come, wait for it (with a time limit, or from async code with
+// `await p.WaitAsync()`), or end it with Kill. okay.os.Run and RunCapture (and RunIn, RunCaptureIn) are the simple
+// "run and wait" forms; this is the one for programs that keep running.
+// The same on linux-x64, linux-arm64 and windows-x64; the work is done by okay.os.layer (Spawn, ChildTryEnd,
+// ChildWaitEnd, ChildKill, ChildRelease in okay/os/linux.okay and okay/os/windows.okay).
+// Linux: clone and execve with pipes on the program's descriptors 0 to 2; a pidfd (Linux 5.3 and later) to wait with a
+// time limit and to send the kill (it cannot reach another process). Windows: CreateProcessW with anonymous pipes,
+// WaitForSingleObject, TerminateProcess.
+// The async calls (ReadAsync, ReadErrorAsync, WriteAsync, WaitAsync) run the blocking call on okay.async's blocking
+// pool (async.Offload): a task that waits holds a pool thread, not a worker, on every system (pipes and process
+// handles are not sockets, so the net reactor cannot watch them on Windows; one way on both systems keeps them alike).
+// A failure is an os.IoError (design note 35). Our own code, written from design note 73 and the OS pages named in the
+// two layer files.
+
+// What Start pipes to this program (the others are this program's own standard handles).
+public const long kInput = 1   // write to its standard input (Write, WriteAsync, CloseInput)
+public const long kOutput = 2  // read its standard output (Read, ReadAsync)
+public const long kError = 4   // read its standard error (ReadError, ReadErrorAsync)
+
+// The state a Process and its running async calls share, on the heap (80 bytes), freed by the last of them:
+//   [0] lock word, [4] ended (1: reaped, the exit code is at [16]), [8] how many hold it, [16] the exit code,
+//   [24] the process id, [32] what to wait with (Linux: a pidfd or -1; Windows: the process handle),
+//   [40] its standard input's write end, [48] its output's read end, [56] its error's read end (-1: none)
+const unsigned long kStateSize = 80
+
+// A started program. A Process that ends does not stop the program: it lets go of the pipes (the program then reads
+// the end of its input) and of the handle; on Linux a program nobody waited for stays a zombie until this one ends.
+public struct Process {
+    internal unsigned long state
+
+    public constructor() {
+        state = 0
+    }
+    // Whether Start made it.
+    public function IsStarted(this) -> bool {
+        return state != 0
+    }
+    // The program's process id.
+    public function Id(this) -> long {
+        unsafe {
+            return if (state == 0) -1 else Word(state, 24)
+        }
+    }
+
+    // All of `data` to its standard input (Start with kInput); NotOpen when it was not piped or CloseInput closed it,
+    // PipeClosed when the program closed its end.
+    public function Write(this, string_view data) throws os.IoError {
+        try os.Checked(WriteAllTo(state, data))
+    }
+    // Close its standard input: the program reads the end of it. Closing it twice does nothing.
+    public function CloseInput(this) {
+        unsafe {
+            if (state != 0) {
+                async.LockWord(state as ptr<unsigned int>)
+                long fd = Word(state, 40)
+                SetWord(state, 40, -1)
+                async.UnlockWord(state as ptr<unsigned int>)
+                if (fd >= 0) {
+                    layer.Close(fd)
+                }
+            }
+        }
+    }
+    // Up to `max` bytes of its standard output appended to `out` (Start with kOutput): how many, 0 when the program has
+    // closed it (usually: it ended). Waits until some come.
+    public function Read(this, ref string out, unsigned long max) -> unsigned long throws os.IoError {
+        return try os.Checked(ReadFrom(state, 48, ref out, max)) as unsigned long
+    }
+    // The same from its standard error (Start with kError).
+    public function ReadError(this, ref string out, unsigned long max) -> unsigned long throws os.IoError {
+        return try os.Checked(ReadFrom(state, 56, ref out, max)) as unsigned long
+    }
+
+    // Wait until the program ends: its exit code (0 to 255 on Linux, 128 + the signal when a signal ended it; a 32-bit
+    // code on Windows).
+    public function Wait(this) -> long throws os.IoError {
+        try os.Checked(WaitState(state, -1))
+        unsafe {
+            return Word(state, 16)
+        }
+    }
+    // Wait at most `ms` milliseconds (0: just look): true and its exit code in `code` when it has ended, false when it
+    // still runs.
+    public function WaitTimeout(this, long ms, ref long code) -> bool throws os.IoError {
+        long r = try os.Checked(WaitState(state, if (ms < 0) 0 else ms))
+        if (r == 0) {
+            return false
+        }
+        unsafe {
+            code = Word(state, 16)
+        }
+        return true
+    }
+    // Whether it has ended (its exit code is then what Wait gives at once).
+    public function Done(this) -> bool throws os.IoError {
+        return try os.Checked(TryEnd(state)) == 1
+    }
+    // End it now (Linux SIGKILL; Windows TerminateProcess): its exit code is then 137 on every system. A program that
+    // has ended already is not an error.
+    public function Kill(this) throws os.IoError {
+        if (state == 0) {
+            throw os.IoError.NotOpen
+        }
+        long r = 0
+        unsafe {
+            async.LockWord(state as ptr<unsigned int>)
+            if (sys.AtomicLoad((state + 4) as ptr<unsigned int>) == 0) {
+                r = layer.ChildKill(Word(state, 24), Word(state, 32))
+            }
+            async.UnlockWord(state as ptr<unsigned int>)
+        }
+        if (r < 0 && try os.Checked(TryEnd(state)) == 0) {
+            try os.Checked(r)
+        }
+    }
+
+    // A task giving its exit code once it has ended: `try await p.WaitAsync()`.
+    public function WaitAsync(this) -> async.TaskThrows<long, os.IoError> {
+        return WaitOn(Hold(state))
+    }
+    // A task giving up to `max` bytes of its standard output ("" when it has closed it).
+    public function ReadAsync(this, unsigned long max) -> async.TaskThrows<string, os.IoError> {
+        return ReadOn(Hold(state), 48, max)
+    }
+    // A task giving up to `max` bytes of its standard error ("" when it has closed it).
+    public function ReadErrorAsync(this, unsigned long max) -> async.TaskThrows<string, os.IoError> {
+        return ReadOn(Hold(state), 56, max)
+    }
+    // A task that writes all of `data` (copied into it) to its standard input.
+    public function WriteAsync(this, string_view data) -> async.TaskThrows<async.Nothing, os.IoError> {
+        return WriteOn(Hold(state), string(data))
+    }
+
+    destructor() {
+        if (state != 0) {
+            Release(state)
+            state = 0
+        }
+    }
+}
+
+// Start `program` with `args` and do not wait for it. `pipes`: kInput, kOutput and kError joined with `|` (0: the
+// program shares this one's standard handles). The program is found as okay.os.Run finds it; NotFound when there is
+// none.
+public function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError {
+    long[5] ids
+    long r = 0
+    unsafe {
+        r = layer.Spawn(program, args, pipes, &ids[0])
+    }
+    try os.Checked(r)
+    Process p = Process()
+    unsafe {
+        ptr<unsigned char> b = Alloc(kStateSize)
+        for (unsigned long i = 0; i < kStateSize; i++) {
+            b[i] = 0
+        }
+        p.state = b as unsigned long
+        SetWord(p.state, 8, 1)
+        for (unsigned long k = 0; k < 5; k++) {
+            SetWord(p.state, 24 + 8 * k, ids[k])
+        }
+    }
+    return p
+}
+
+// ---- the shared state
+
+unsafe function Word(unsigned long st, unsigned long at) -> long {
+    return ((st + at) as ptr<long>)[0]
+}
+
+unsafe function SetWord(unsigned long st, unsigned long at, long v) {
+    ((st + at) as ptr<long>)[0] = v
+}
+
+// One more holder (an async call); the state.
+function Hold(unsigned long st) -> unsigned long {
+    if (st != 0) {
+        unsafe {
+            sys.AtomicAdd((st + 8) as ptr<unsigned long>, 1)
+        }
+    }
+    return st
+}
+
+// One holder less; the last closes the pipes, gives back the wait handle and frees the state.
+function Release(unsigned long st) {
+    if (st == 0) {
+        return
+    }
+    unsafe {
+        if (sys.AtomicAdd((st + 8) as ptr<unsigned long>, 18446744073709551615) != 1) {
+            return
+        }
+        for (unsigned long at = 40; at <= 56; at = at + 8) {
+            if (Word(st, at) >= 0) {
+                layer.Close(Word(st, at))
+            }
+        }
+        layer.ChildRelease(Word(st, 32))
+        Free(st as ptr<unsigned char>, kStateSize)
+    }
+}
+
+// Reap it if it has ended (under the lock, so Kill never reaches a process number given back): 1 (the code is at
+// [16]), 0 while it runs, or the error.
+function TryEnd(unsigned long st) -> long {
+    if (st == 0) {
+        return -9
+    }
+    long r = 0
+    unsafe {
+        async.LockWord(st as ptr<unsigned int>)
+        if (sys.AtomicLoad((st + 4) as ptr<unsigned int>) != 0) {
+            r = 1
+        } else {
+            long code = 0
+            r = layer.ChildTryEnd(Word(st, 24), Word(st, 32), ref code)
+            if (r == 1) {
+                SetWord(st, 16, code)
+                sys.AtomicStore((st + 4) as ptr<unsigned int>, 1)
+            }
+        }
+        async.UnlockWord(st as ptr<unsigned int>)
+    }
+    return r
+}
+
+// Wait at most `ms` milliseconds (less than 0: no limit) for it to end: 1 (the code is at [16]), 0 when the time ran
+// out, or the error.
+function WaitState(unsigned long st, long ms) -> long {
+    long start = os.MonotonicNs()
+    long rounds = 0
+    while (true) {
+        long r = TryEnd(st)
+        if (r != 0) {
+            return r
+        }
+        long left = -1
+        if (ms >= 0) {
+            left = ms - (os.MonotonicNs() - start) / 1000000
+            if (left <= 0) {
+                return 0
+            }
+        }
+        long w = 0
+        unsafe {
+            w = layer.ChildWaitEnd(Word(st, 32), left, rounds)
+        }
+        if (w < 0) {
+            return w
+        }
+        rounds++
+    }
+    return 0
+}
+
+// The pipe end at `at` (48 output, 56 error), or -9 (EBADF: NotOpen) when there is none.
+function PipeAt(unsigned long st, unsigned long at) -> long {
+    if (st == 0) {
+        return -9
+    }
+    unsafe {
+        long fd = Word(st, at)
+        return if (fd < 0) -9 else fd
+    }
+}
+
+function ReadFrom(unsigned long st, unsigned long at, ref string out, unsigned long max) -> long {
+    long fd = PipeAt(st, at)
+    if (fd < 0) {
+        return fd
+    }
+    out.Reserve(out.Length() + max)
+    unsafe {
+        ptr<unsigned char> end = out.AsStr().Data() + out.Length()
+        long n = layer.Read(fd, end, max)
+        if (n > 0) {
+            out.AppendBytes(end, n as unsigned long)
+        }
+        return n
+    }
+    return 0
+}
+
+function WriteAllTo(unsigned long st, string_view data) -> long {
+    long fd = PipeAt(st, 40)
+    if (fd < 0) {
+        return fd
+    }
+    unsigned long done = 0
+    while (done < data.length) {
+        long n = 0
+        unsafe {
+            n = layer.Write(fd, data.Data() + done, data.length - done)
+        }
+        if (n < 0) {
+            return n
+        }
+        if (n == 0) {
+            return -5
+        }
+        done = done + n as unsigned long
+    }
+    return 0
+}
+
+// The async calls: the blocking call on the pool, then the holder let go, then the result or the error.
+async function WaitOn(unsigned long st) -> long throws os.IoError {
+    await async.Offload()
+    long r = WaitState(st, -1)
+    long code = 0
+    if (r == 1) {
+        unsafe {
+            code = Word(st, 16)
+        }
+    }
+    Release(st)
+    try os.Checked(r)
+    return code
+}
+
+async function ReadOn(unsigned long st, unsigned long at, unsigned long max) -> string throws os.IoError {
+    await async.Offload()
+    string out = string("")
+    long r = ReadFrom(st, at, ref out, max)
+    Release(st)
+    try os.Checked(r)
+    return out
+}
+
+async function WriteOn(unsigned long st, own string data) throws os.IoError {
+    await async.Offload()
+    long r = WriteAllTo(st, data.AsStr())
+    Release(st)
+    try os.Checked(r)
+}

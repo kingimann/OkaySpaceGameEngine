@@ -973,7 +973,7 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     const bool modal = modalOpen();
     shortcuts(modal);
     followCustomNodes(false);
-    vsed::VsEditState& s = st();
+    vsed::VsEditState& s = st();   // only until the panels are drawn: they can close this tab (see VsTrackUndo below)
     if (UI::GetTime() - lastCheckAt > 0.25) { lastCheckAt = UI::GetTime(); checkNow(); }   // checked again only when the graph changed
     if (s.refuseTime > 0) s.refuseTime -= UI::GetIO().DeltaTime > 0 ? UI::GetIO().DeltaTime : 1.0f / 60.0f;
     vsed::VsDebugView& dv = vsed::DebugView();
@@ -1015,7 +1015,9 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     if (saveAsBox) drawSaveAsBox(X, Y, W, H);
     if (renameBox) drawRenameBox(X, Y, W, H);
     if (promptOpen) drawPrompt(X, Y, W, H);
-    vsed::VsTrackUndo(s, !UI::IsMouseDown(0) && !UI::IsAnyItemActive());
+    // The tab on screen now, not `s`: the tab strip, the menus or the save prompt above may have closed the tab this frame started
+    // with (its x, a middle click, Don't Save), and `s` then points at freed memory (crash 9189c5556c2cf192, v2.904.0.781).
+    vsed::VsTrackUndo(st(), !UI::IsMouseDown(0) && !UI::IsAnyItemActive());
     wantsKeys = canvasFocused || UI::WantsTextInput() || modalOpen() || !keyWait.empty();
 }
 

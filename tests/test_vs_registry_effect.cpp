@@ -79,6 +79,9 @@ static const char* kKnownSilentBindings[] = {
     "Okay.Objects.KeepAcrossLoads/0", "Okay.Objects.SetLayer/1", "Okay.Objects.SetParent/1", "Okay.Physics.Twist/1",
     "Okay.Save.SetSetting/2", "Okay.Store.Erase/1", "Okay.Store.Set/2", "Okay.Store.SetGlobal/2", "Okay.UI.SetImage/1",
     "Okay.UI.Show/0",
+    // Stopping a dialogue when none runs is no mistake (like Okay.Audio.Stop on a silent source); the probe's scene has
+    // no Dialogue Runner. tests/test_script_vm_aliases.cpp and the dialogue tests cover a running one.
+    "Okay.Story.StopDialogue/0",
     "Rigidbody.AddTorque/1", "Input.DefineAction/3", "Input.DefineDirection/3", "Audio.SaveSettings/0",
     // Drawing between steps does not move the saved pose. With one step per frame the
     // drawn pose and the physics pose are the same, so the snapshot does not change.
@@ -141,7 +144,10 @@ static std::string Snapshot(Scene& s) {
         if (auto* c = g->GetComponent<Camera>()) { std::snprintf(b, sizeof b, "C%.2f,%.2f,%.2f,%.2f", c->zoom, c->fieldOfView, c->dutch, c->ShakeTrauma()); out += b; }
         if (auto* sr = g->GetComponent<SpriteRenderer>()) { std::snprintf(b, sizeof b, "S%.2f,%.2f,%.2f,%.2f,%d", sr->color.r, sr->color.g, sr->color.b, sr->color.a, (int)sr->enabled); out += b; }
         if (auto* mr = g->GetComponent<MeshRenderer>()) { std::snprintf(b, sizeof b, "M%.2f,%.2f,%.2f,%d", mr->color.r, mr->color.g, mr->color.b, (int)mr->enabled); out += b; }
-        if (auto* q = g->GetComponent<QuestLog>()) for (const auto& id : q->Ids()) out += id + QuestStatusName(q->Status(id));
+        if (auto* q = g->GetComponent<QuestLog>()) {
+            for (const auto& id : q->Ids()) out += id + QuestStatusName(q->Status(id));
+            out += q->journalOpen ? "journal|" : "";   // the journal window shown or hidden
+        }
         if (auto* sm = g->GetComponent<AnimStateMachine>()) {
             std::snprintf(b, sizeof b, "AN%s", sm->Current().c_str()); out += b;
             for (const char* k : {"Other", "dead", "hitDir", "hitHeavy", "dodgeDir", "sitting", "sitType", "hanging", "divePending", "shimmy"}) {
@@ -352,6 +358,13 @@ static std::vector<Fix> BuildFixes() {
     { Fix x{"AnimTrigger"}; x.setup = [](Scene&, GameObject* me) { me->AddComponent<Character>(); }; add(x); }
     { Fix x{"SetPostEffect"}; x.arg = "exposure"; x.pinN = "2"; add(x); }
     { Fix x{"IkHand"}; add(x); }
+    {
+        // A toggle run every frame for an even number of frames ends where it began: show the journal once, at start.
+        Fix x{"Okay.Story.ToggleJournal/0"};
+        x.graph = "node 1 OnStart\nentry OnStart 1\nnode 2 Okay.Story.ToggleJournal/0\nexec 1 0 2\n";
+        x.base = "node 1 OnStart\nentry OnStart 1\n";
+        add(x);
+    }
     {
         Fix x{"SetLinePoints"};
         x.graph = "node 1 OnUpdate\nentry OnUpdate 1\nnode 20 AllWithTag tag\nnode 2 SetLinePoints\ndata 2 0 20 0\nexec 1 0 2\n";

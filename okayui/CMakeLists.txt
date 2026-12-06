@@ -137,7 +137,7 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     endif()
     # Build Settings > Android (editor/AndroidBuildPage.cpp, editor/AndroidBuild.cpp over platform/android): no SDK, then a stand-in SDK.
     if(TARGET okay::engine)
-        okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+        okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ../editor/EditorWidgets.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)   # EditorWidgets: oked::UiPx
         target_include_directories(test_okayui_port_android PRIVATE ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
         target_link_libraries(test_okayui_port_android PRIVATE okay::engine)
     endif()

@@ -57,6 +57,12 @@
   are sized from the text's line height (`GetTextLineHeight() + 8`, `+ 16`), so they grow with the text. Nothing clear to fix from
   the code; its first window size (1180 x 760) is only the first size.
 
+## Batch 4: on `claude2/editor-ui-4`
+
+| # | Where | Problem | Fix | Test |
+|---|---|---|---|---|
+| 13 | `okayui/tests/test_okayui_port_console.cpp`, `test_okayui_port_scenemanager.cpp`, `test_okayui_port_android.cpp`, `okayui/CMakeLists.txt` | Batch 3's `oked::UiPx` (in `editor/EditorWidgets.cpp`) reads `g_uiScaleAll`, which only `main.cpp` defines. The three port tests link `EditorWidgets.cpp` (or, for Android, use `UiPx` without linking it) and do not have `main.cpp`, so they would stop linking (`nm` on `EditorWidgets.o` shows `U oked::g_uiScaleAll`). | Each test defines `g_uiScaleAll = 1.0f` beside its other stand-ins for `main.cpp`; the Android test also links `EditorWidgets.cpp`. At 1.0 the sizes are the old ones, so the pictures (goldens) do not change. | the three tests themselves (compiled here, not linked: the UI library was not built on this machine; CI links and runs them) |
+
 ## Open: found, not fixed yet
 
 | # | Where | Problem | Size |

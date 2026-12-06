@@ -1,0 +1,4 @@
+// a property has accessors with bodies; one without them is a field
+struct Rect {
+    public double Width { get; set; }
+}

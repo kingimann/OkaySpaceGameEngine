@@ -1,0 +1,16 @@
+// Members (owner points 3, 8, 9; design note 75): private to the class's own code unless `public` (or `internal`, the
+// whole script file), properties with `get`/`set` (an accessor may be less visible), and named arguments.
+class Meter {
+    int raw = 0                 // private: Meter's own code, on any Meter
+    internal int reads = 0      // the whole script
+    public constructor(int start, int step = 1) { raw = start * step }
+    public int Value { get { reads += 1; return raw } private set { raw = value } }
+    public int Double { get => raw * 2 }
+    public function Add(int amount, int times = 1) { Value = Value + amount * times }
+    public function Bigger(Meter other) -> bool { return raw > other.raw }
+}
+var a = new Meter(step: 3, start: 2)
+var b = new Meter(5)
+a.Add(times: 2, amount: 4)
+print(a.Value, a.Double, a.Bigger(b), a.reads)
+a.Value = 1

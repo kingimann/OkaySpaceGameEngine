@@ -3,8 +3,8 @@ module str_structs_globals
 string_view greeting = "hello"
 
 struct Named {
-    string_view name
-    unsigned long id
+    public string_view name
+    public unsigned long id
 }
 
 function pick(Named n) -> string_view {

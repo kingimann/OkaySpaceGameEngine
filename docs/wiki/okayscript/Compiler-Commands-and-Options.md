@@ -51,7 +51,7 @@ usage: okayscript <command> <file.okay> ...
   build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]
                        [--map <file>] [--no-opt] [--emit exe|obj])
   run    <file.okay>   compile natively and run it ([args...])
-  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])
+  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])
   script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])
   lsp                  the language server for editors
 A program file needs no `main` and no `module`: its top-level statements run in written order.
@@ -149,15 +149,20 @@ Hello, world!
 ## okayscript check
 
 ```text
-okayscript check <file.okay> [--target <t>] [--emit exe|obj]
+okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--visibility-list]
 ```
 
 Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct, 2 with the
 first mistake. `--target` matters: some programs are correct for one target only (a raw system call that Windows does
 not have, `extern "C"` outside an object, a `when os == windows` branch). `--emit obj` checks it as an object for C
-or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` takes no other option and always
-reads the program as a debug build (`when debug` is true): `okayscript check x.okay --release` is a usage error
-(exit 64).
+or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` always reads the program as a debug
+build (`when debug` is true): `okayscript check x.okay --release` is a usage error (exit 64).
+
+`--visibility-list` (for the migration tool, design note 75): instead of stopping at a member used where it is not
+visible (OS2190) or an interface method implemented without `public` (OS2192), `check` writes one line per
+declaration that needs a wider word, `file:line:col: public` (or `internal`), on standard output, and goes on.
+`okayscript migrate` (step 9, below) and `scripts/okayscript_migrate_types.py --visibility` read it and write the
+words.
 
 ```okayscript check
 print("Hello, world!")
@@ -752,7 +757,7 @@ in the older OkayScript syntax to today's:
 
 ```text
 okayscript migrate <project folder> [--apply] [--check] [--diff] [--native] [--no-loops] [--no-appends]
-                   [--skip-refused] [--backup <folder>]
+                   [--no-visibility] [--skip-refused] [--backup <folder>]
 okayscript migrate --rules                    print the rules (old name = new name)
 okayscript migrate --convert <file> [--native]   print one file after the rules (no checks, nothing written)
 ```
@@ -765,6 +770,14 @@ okayscript migrate --convert <file> [--native]   print one file after the rules 
   module's own copies of Clamp, Min, Max and Abs; in module files also runs of appends (one `s.Append($"..")`) and index
   loops (`foreach`, `for i in 0..n`). `--native`: every `.okay` file is a native file (also program files with no
   `module` line); without it a file with no `module` line is a script for the VM, which has no ranges.
+- Step 9, visibility (design note 75): a member with no visibility word is private to its type, so older code that uses
+  one outside its type is refused (OS2190; OS2192 for an interface method). In the native compiler's `okayscript`, each
+  native file is checked with `--visibility-list` (every file read as it will be after the other steps) and `public` is
+  written before each declaration the list names, in the project's own files (a wider word replaces `internal` or
+  `private`, never the reverse; the standard library is never edited). The VM-only `okayscript` (the script runner alone, as
+  CMake builds it) cannot do this step: its report says so in a `note:` line when the project has native files, and the
+  compiler's OS2190 message names the declaration and the word. `--no-visibility` skips the step. VM scripts are not
+  covered (the VM checks visibility when the script runs).
 - Without `--apply` it only reports: one line per file to upgrade with what changes in it (`--diff`: each changed
   line). With `--apply` every file it changes is first copied to `<folder>/.okayscript-backup/<date-time>/` (same
   relative paths, and `MIGRATE.txt` listing them); then each file is written. A second run finds nothing to do.

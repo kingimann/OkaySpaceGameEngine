@@ -8,7 +8,7 @@ module ctor_field_first_set
 struct Res {
     long id
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
     destructor() {
@@ -18,9 +18,9 @@ struct Res {
 
 struct One {
     long n
-    Res r
+    public Res r
 
-    constructor(long i) {
+    public constructor(long i) {
         n = i
         r = Res(i)          // the first set: nothing to clean up
     }
@@ -29,7 +29,7 @@ struct One {
 struct Branchy {
     Res r
 
-    constructor(bool b) {
+    public constructor(bool b) {
         if (b) {
             r = Res(1)
         } else {
@@ -42,7 +42,7 @@ struct Branchy {
 struct Maybe {
     Res r
 
-    constructor(bool b) {
+    public constructor(bool b) {
         if (b) {
             r = Res(10)
         }
@@ -53,7 +53,7 @@ struct Maybe {
 struct Looped {
     Res r
 
-    constructor(long n) {
+    public constructor(long n) {
         r = Res(100)
         for i in 0..n {
             r = Res(101 + i)

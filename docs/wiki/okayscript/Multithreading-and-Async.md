@@ -625,16 +625,16 @@ import okay.thread
 import okay.sync
 
 shareable class Stats {
-    sync.Atomic<long> hits
-    sync.Mutex<List<long>> seen
+    public sync.Atomic<long> hits
+    public sync.Mutex<List<long>> seen
     long limit
 
-    constructor(long l) {
+    public constructor(long l) {
         limit = l
         hits = sync.Atomic<long>(0)
         seen = sync.Mutex<List<long>>(List<long>())
     }
-    function Record(long v) {
+    public function Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()

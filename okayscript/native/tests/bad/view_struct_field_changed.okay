@@ -1,6 +1,6 @@
 // OS2155 (round E5): a view of a field of a struct ends when the struct changes
 struct Named {
-    string name
+    public string name
 }
 Named n = Named(string("abc"))
 string_view v = n.name.AsStr()

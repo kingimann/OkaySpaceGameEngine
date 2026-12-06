@@ -3,31 +3,31 @@ module operators
 // Equals (== and !=), Compare (< <= > >=), and Get / At for `x[i]` (At where the place is changed).
 
 struct V2 {
-    float x
-    float y
-    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
-    function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
-    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
-    function Divide(this, float s) -> V2 { return V2 { x = x / s, y = y / s } }
-    function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
-    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
+    public float x
+    public float y
+    public function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    public function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
+    public function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    public function Divide(this, float s) -> V2 { return V2 { x = x / s, y = y / s } }
+    public function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
+    public function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
 // A whole number of cents, ordered by Compare.
 struct Money {
-    long cents
-    function Compare(this, Money o) -> int {
+    public long cents
+    public function Compare(this, Money o) -> int {
         if (cents < o.cents) return -1
         if (cents > o.cents) return 1
         return 0
     }
-    function Remainder(this, long n) -> Money { return Money { cents = cents % n } }
+    public function Remainder(this, long n) -> Money { return Money { cents = cents % n } }
 }
 
 // Three numbers with [ ] to read and to change.
 struct Triple {
-    int[3] v
-    function Get(this, unsigned long i) -> ref int { return v[i] }
+    public int[3] v
+    public function Get(this, unsigned long i) -> ref int { return v[i] }
     function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 

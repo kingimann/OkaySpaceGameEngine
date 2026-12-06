@@ -1,0 +1,1 @@
+bad/vis_interface_impl.okay:7:5: error OS2192: `Square.Area` is Shape's `Area`, which anyone holding a Shape may call: write `public` before it (add `public` before its declaration, bad/vis_interface_impl.okay:7:5)

@@ -5,9 +5,9 @@ module simd_memory
 // lanes, many vectors alive at once (more than the registers: some wait in memory) and vectors alive across calls.
 
 struct Particle {
-    f32x4 pos
-    f32x4 vel
-    int id
+    public f32x4 pos
+    public f32x4 vel
+    public int id
 }
 
 f32x4 gravity = f32x4(0.0, -1.0, 0.0, 0.0)

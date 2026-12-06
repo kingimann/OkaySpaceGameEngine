@@ -6,7 +6,7 @@ interface Named {
     }
 }
 struct Tag : Named {
-    string_view label
+    public string_view label
 }
 function main() {
     Tag t = Tag { label = "x" }

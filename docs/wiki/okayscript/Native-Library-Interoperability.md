@@ -55,13 +55,13 @@ program, and is the same file that is built as an object in the next section:
 
 ```okayscript run
 struct Vec2 {
-    double x
-    double y
+    public double x
+    public double y
 }
 
 struct Box2 {
-    Vec2 min
-    Vec2 max
+    public Vec2 min
+    public Vec2 max
 }
 
 export "C" function okay_box_area(Box2 b) -> double {
@@ -137,14 +137,14 @@ not apply: C passes every parameter.
 
 ```okayscript run
 struct Counter {
-    long total
-    long steps
+    public long total
+    public long steps
 
-    function Add(ref this, long by) {
+    public function Add(ref this, long by) {
         total += by
         steps += 1
     }
-    function Average(this) -> long { return if (steps == 0) 0 else total / steps }
+    public function Average(this) -> long { return if (steps == 0) 0 else total / steps }
 }
 
 function Sum(long[] items) -> long {
@@ -483,8 +483,8 @@ export "C" function okay_square(long x) -> long {
 }
 
 struct Step {
-    long bias
-    extern "C" (long) => long f
+    public long bias
+    public extern "C" (long) => long f
 }
 
 extern "C" (long) => long chosen = okay_square

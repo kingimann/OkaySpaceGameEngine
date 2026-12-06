@@ -8,7 +8,7 @@ class Ship {
     public string name;
     public int fuel = 100;
     static int built = 0;
-    constructor(string n) { name = n; built++; }
+    public constructor(string n) { name = n; built++; }
     public function Fly(int distance) -> int { fuel -= distance * 2; return fuel; }
     public function ToString() -> string { return name + " (fuel " + fuel + ")"; }
 }

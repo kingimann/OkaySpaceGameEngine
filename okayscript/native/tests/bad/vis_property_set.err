@@ -1,0 +1,1 @@
+bad/vis_property_set.okay:6:3: error OS2190: setting the property `Hp` is private to Player: only Player's own code may use it (add `internal` before its declaration, bad/vis_property_set.okay:3:33, to use it anywhere in module `vis_property_set`, or `public` for every module)

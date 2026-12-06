@@ -26,21 +26,21 @@ public enum Tok : unsigned char {
 }
 
 public struct Token {
-    Tok kind
-    string text      // a name's or number's text, a string's bytes after its escapes; empty for the rest
-    double number       // a number's value (std::stod of its text); a character literal's code point (LexModule)
-    int line
-    int column
-    bool suffix      // a number written with a C# suffix (5f, 2d)
-    bool isLong      // a number with the suffix L; in LexModule also a character literal
+    public Tok kind
+    public string text      // a name's or number's text, a string's bytes after its escapes; empty for the rest
+    public double number       // a number's value (std::stod of its text); a character literal's code point (LexModule)
+    public int line
+    public int column
+    public bool suffix      // a number written with a C# suffix (5f, 2d)
+    public bool isLong      // a number with the suffix L; in LexModule also a character literal
 }
 
 // The first mistake: `code` is "" from Scan and "OS1001" from LexModule.
 public struct LexError {
-    string code
-    string message
-    int line
-    int column
+    public string code
+    public string message
+    public int line
+    public int column
 }
 
 public function NewToken(Tok kind, int line) -> Token {
@@ -204,10 +204,10 @@ struct Scanner {
     unsigned long pos
     int line
     int col
-    string message   // the error, when a function returned false
-    int errLine
-    int errCol
-    bool attributes  // '@' before a name is Tok.At (LexModule; round E3): the C++ Lexer's `attributes`
+    public string message   // the error, when a function returned false
+    public int errLine
+    public int errCol
+    public bool attributes  // '@' before a name is Tok.At (LexModule; round E3): the C++ Lexer's `attributes`
 
     public constructor(string_view source) {
         src = source
@@ -549,7 +549,7 @@ struct Scanner {
     }
 
     // Every token, ending with one End; false at the first mistake.
-    function Scan(ref this, ref List<Token> out) -> bool {
+    public function Scan(ref this, ref List<Token> out) -> bool {
         while (!AtEnd()) {
             SkipTrivia()
             if (AtEnd()) {

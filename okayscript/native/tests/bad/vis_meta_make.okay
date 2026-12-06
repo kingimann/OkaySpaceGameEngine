@@ -1,0 +1,13 @@
+// meta.Make sets every field: outside the type, a private field cannot be set
+import okay.meta
+
+struct Hidden {
+    public long a
+    long b
+}
+
+function Zero<T>() -> T {
+    return meta.Make<T>((f) => 0)
+}
+
+var h = Zero<Hidden>()

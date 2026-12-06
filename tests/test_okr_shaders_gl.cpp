@@ -6,6 +6,7 @@
 // that uses a uniform array in a loop, a mat4 and a clamped index, and the lit program with one directional light.
 // Exit 77 (skipped) without a display or a GL 4.3 core context.
 #include "test_framework.hpp"
+#include "okr_engine_programs.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/Render/OkayShader.hpp"
 #include "okay/Render/RHI/PostChain.hpp"
@@ -194,7 +195,7 @@ int main() {
     };
     struct Case { std::string what; oshader::CompiledProgram p; };
     std::vector<Case> cases;
-    for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow"}) cases.push_back({n, compile(n, "", {})});
+    for (const std::string& n : okrtest::EnginePrograms()) cases.push_back({n, compile(n, "", {})});
     cases.push_back({"lit skinned", compile("lit", "", {{"SKINNED", 1.0f}})});
     for (const char* e : {"lava", "rim_glow", "dissolve"})
         cases.push_back({std::string("lit + ") + e, compile("lit", ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/shaders/" + e + ".okayshader"), {})});

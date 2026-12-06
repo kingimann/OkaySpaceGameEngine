@@ -72,6 +72,26 @@ fragment {
   stage that never writes it is depth-only, like the shadow pass).
 - **New types and calls:** `mat4` (from uniforms; `mat4 * vec4`, `mat4 * mat4`), `sampleLevel(texture, uv, lod)`
   (both stages; `sample` stays fragment-only).
+- **Compute programs:** `compute(x, y, z) { }` (the workgroup size, y and z default to 1) instead of the vertex and
+  fragment blocks; no attributes or varyings. `buffer <name> read|write|readwrite;` declares an array of vec4,
+  read as `name[i]` and written as `name[i] = value;` (a float index, its whole part; keeping it inside the buffer is
+  the program's job, as in every shading language); `indirect <name>;` an array of draw commands written with
+  `drawIndexedIndirect(name, slot, indexCount, instanceCount, firstIndex, baseVertex, firstInstance)` or
+  `drawIndirect(name, slot, vertexCount, instanceCount, firstVertex, firstInstance)` (32 bytes each, bgfx's stride, the
+  layout of OpenGL's, Direct3D's and Vulkan's indirect arguments); `globalId` is the invocation's place in the dispatch
+  (vec3). `addInstance(name, command)` adds one instance to a command atomically and returns the count before (the new
+  copy's place; many invocations may add to one command at once). Uniforms and textures (`sampleLevel`) as in the other stages. Buffer stages follow the texture stages
+  (bgfx shares the numbers). Per target: GLSL `layout(local_size_x ...) in;` and std430 storage blocks at binding =
+  stage; HLSL `[numthreads]`, `Buffer` / `RWBuffer` at t / u = stage, `SV_DispatchThreadID`; MSL a `kernel` with device
+  pointers at buffer(stage + 1) and the workgroup size in the container (bgfx's Metal renderer reads it before the
+  code); SPIR-V the GLCompute model with LocalSize, `GlobalInvocationId`, BufferBlock structs holding a runtime array
+  (ArrayStride 16, NonWritable / NonReadable by access) at set 0, binding 2 + stage, and in the Vulkan container one
+  table entry per buffer (bgfx's type End, regCount 7 = storage buffer). Containers are kind 'C'; the shader cache keeps
+  them with their buffers. Our SPIR-V checker knows the new pieces (runtime arrays, BufferBlock, the unsigned
+  conversions, `OpIMul`, `OpBitcast` between integers, GLCompute and LocalSize). Written from the GLSL 4.30 and ESSL
+  3.10 specifications (compute shaders, shader storage blocks), Microsoft's HLSL reference (compute shaders, typed
+  buffers), Apple's MSL specification (kernel functions, device address space), the SPIR-V specification (sections on
+  GLCompute, BufferBlock, OpTypeRuntimeArray) and bgfx's renderers for its binding numbers.
 - **Compare textures (shadow maps):** `texture shadowMap compare;` declares a depth texture read with the hardware depth
   compare; `sampleCompare(shadowMap, uv, depth)` gives a float: the share of the 2 x 2 nearest texels whose stored depth
   passes the sampler's compare (the renderer binds it with less-or-equal), blended bilinearly; level 0, so any stage.
@@ -83,6 +103,14 @@ fragment {
   GLSL 4.30 and ESSL 3.00 specifications (shadow samplers, `textureLod`), Microsoft's HLSL reference
   (`SamplerComparisonState`, `SampleCmpLevelZero`), Apple's MSL specification (depth textures, `sample_compare`) and the
   SPIR-V specification (`OpTypeImage` Depth, `OpImageSampleDrefExplicitLod`).
+- **Cube textures:** `texture env cube;` declares a cube texture (six square faces, `okr::Device::CreateTextureLevels` with
+  `TextureDesc::cube`), read with a direction: `sample(env, dir)` (fragment stage) and `sampleLevel(env, dir, lod)` (any
+  stage) with a `vec3` `dir`; a 2D texture still takes a `vec2`, and `sampleCompare` does not take a cube. Programs only.
+  Per target: GLSL `samplerCube` with `texture` / `textureLod`; HLSL `TextureCube` with `Sample` / `SampleLevel`; MSL
+  `texturecube<float>` with `sample(s, dir)` / `level(lod)`; SPIR-V an image of Dim Cube (3), sampled with a 3-component
+  coordinate (our checker refuses anything else). The container's `texDimension` is 4 (cube) instead of 2, which bgfx
+  compares between the two stages and uses for the Direct3D and Vulkan views. Written from the same specifications
+  (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube) and bgfx's container layout.
 - **Array indexes are safe by construction:** a whole number or a loop variable is checked against the array when
   compiling; any other float (a bone index from an attribute) is truncated and clamped into the array on every backend.
 - **Defines and dead branches:** an `if` whose condition is only numbers and defines is decided when compiling. The branch
@@ -169,8 +197,10 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
 - **Export:** `okr::Precompile(cache, programs, targets)` builds every program for every target this machine can make,
   so the game ships the folder and needs no compiler; Direct3D entries must be made on Windows. **Wired** (stage 3): the
   exporter (`editor/BuildGame.cpp`) calls `okr::PrecompileScenePrograms` into the game's `data/ShaderCache` folder:
-  `lit` and `shadow` with their `SKINNED` and `INSTANCED` variants, `sky`, `particles`, `lineardepth` and `contactshadow`
-  (with `SKINNED`), every post pass, the present copy, and `lit` with every `.okayshader` file in the project's Assets
+  every program file of `assets/shaders/okr` with the variants the renderer makes (`lit` and `shadow` with `SKINNED` and
+  `INSTANCED`; `lineardepth`, `contactshadow` and `motion` with `SKINNED`; `gtao` and `motion` per `MODE`; the compute
+  passes `volfog` per `MODE` and `cull` per `RESET`; `clear`, `ui`, `shadow_cutout` too), every post pass, the present copy,
+  `lit` with the engine surfaces `terrain` and `water`, and `lit` with every `.okayshader` file in the project's Assets
   (and its `SKINNED` variant). Targets: Direct3D bytecode, SPIR-V and GLSL when the editor runs on Windows; GLSL and
   SPIR-V elsewhere (Direct3D is listed as skipped in the build report). The player sets that folder as the **runtime
   cache** (`okr::SetRuntimeShaderCache(dir, readOnly = true)`): every `BuildProgram` call reads it first, so a shipped game
@@ -190,7 +220,7 @@ spliced into. OkayRenderer calls `Poll` once a frame.
 **Stage 3 (wired):**
 
 - **The pass programs and the variants** reload too: with `OKAY_SHADER_DIR` set, `SceneRenderer` looks at the stamps of
-  `sky`, `post`, `particles`, `lineardepth` and `contactshadow` every 250 ms and builds the passes again when one changed;
+  `sky`, `post`, `particles`, `lineardepth`, `contactshadow`, `motion`, `taa`, `ssr` and the volumetric fog's three every 250 ms and builds the passes again when one changed;
   when `lit` or `shadow` is swapped, their `SKINNED` and `INSTANCED` variants (and the custom surfaces spliced into `lit`)
   are built again from the new text at the next frame.
 - **The editor watches the project's `.okayshader` files** (`oshader::ShaderFileWatch`, once a second, `Assets` and its

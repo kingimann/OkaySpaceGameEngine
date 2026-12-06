@@ -1,0 +1,86 @@
+// OkayRenderer: the opaque meshes' per-pixel data for temporal anti-aliasing and screen-space reflections, drawn in its
+// own pass after the colour pass (the shading language has one colour output, so this is a second geometry pass rather
+// than a second target of the colour pass; lit.okayshader is not touched).
+//   MODE 0 (motion): rg = how far the surface moved on screen since the last frame, in picture units (current minus
+//                    previous, the post passes' uv with v = 0 at the bottom); b = the distance from the camera; a = 1.
+//                    Rasterized with the frame's jittered matrix (so its pixels line up with the colour pass), the motion
+//                    computed without the jitter.
+//   MODE 1 (surface): rgb = the world normal, a = the roughness its gloss implies, for the screen-space reflections (the
+//                    blur of a rough surface's reflection) and the ambient occlusion (the normal).
+//   MODE 2 (reflection weight): what lit.okayshader multiplies its sky reflection by, so SSR can put what it hits in
+//                    place of the sky term: rgb = f0 x kk, a = kk, with lit's own rule (kk = reflK + (1 - reflK)(1 - n.v)^5,
+//                    reflK = max(reflectivity, metalness), f0 = mix(1, base colour, metalness)), times a fade by the
+//                    roughness its gloss implies (a rough surface's reflection is blurred, and only the roughest fade). Geometric normal; no gloss, normal or
+//                    metal-roughness maps, no albedo picture (u_mBase is the material colour): an approximation of lit there.
+// Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices;
+// its last-frame position from the same four of last frame's joint matrices, u_mPrevJoints, so an animated arm has its
+// own motion and TAA does not smear it). DEFORMED (1: a mesh deformed on the CPU, a CPU-skinned rig: each vertex also
+// carries its world position of last frame, a_texcoord1, which the renderer kept).
+// Written from the usual definition of screen-space motion vectors (the clip position under this and the last frame's
+// matrices, divided by w), our own code.
+shader "Okay/Motion";
+program;
+define MODE = 0;
+define SKINNED = 0;
+define DEFORMED = 0;
+
+attribute vec3 a_position;
+attribute vec3 a_normal;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
+attribute vec3 a_texcoord1;    // DEFORMED: the vertex's world position last frame
+varying vec4 v_cur;
+varying vec4 v_prev;
+varying vec3 v_world;
+varying vec3 v_normal;
+
+uniform mat4 u_mJitViewProj;   // this frame's jittered view-projection, device clip space (what rasterizes)
+uniform mat4 u_mViewProj;      // this frame's view-projection without the jitter, OpenGL clip space
+uniform mat4 u_mPrevViewProj;  // the last frame's, without the jitter
+uniform mat4 u_mModel;         // object -> world (not used when SKINNED)
+uniform mat4 u_mPrevFromCur;   // world now -> world last frame (the object's motion: last model x inverse of this model)
+uniform vec4 u_mEye;           // xyz camera position
+uniform vec4 u_mMat;           // x reflK (0: none, unlit), y the roughness fade, z metalness, w the roughness
+uniform vec4 u_mBase;          // MODE 2: rgb the material colour in the frame's light (linear when lit works linearly)
+uniform mat4 u_mPrevJoints[32]; // SKINNED: last frame's joint matrices (object -> world), as u_model's this frame
+
+vertex {
+    vec4 p = vec4(a_position, 1.0);
+    vec4 world = u_mModel * p;
+    vec4 n = u_mModel * vec4(a_normal, 0.0);
+    if (SKINNED > 0.5) {
+        world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+              + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+        vec4 q = vec4(a_normal, 0.0);
+        n = (u_model[a_indices.x] * q) * a_weight.x + (u_model[a_indices.y] * q) * a_weight.y
+          + (u_model[a_indices.z] * q) * a_weight.z + (u_model[a_indices.w] * q) * a_weight.w;
+    }
+    v_world = world.xyz;
+    v_normal = n.xyz;
+    v_cur = u_mViewProj * world;
+    v_prev = u_mPrevViewProj * (u_mPrevFromCur * world);
+    if (SKINNED > 0.5) {
+        vec4 pw = (u_mPrevJoints[a_indices.x] * p) * a_weight.x + (u_mPrevJoints[a_indices.y] * p) * a_weight.y
+                + (u_mPrevJoints[a_indices.z] * p) * a_weight.z + (u_mPrevJoints[a_indices.w] * p) * a_weight.w;
+        v_prev = u_mPrevViewProj * pw;
+    }
+    if (DEFORMED > 0.5) v_prev = u_mPrevViewProj * vec4(a_texcoord1, 1.0);
+    clip = u_mJitViewProj * world;
+}
+fragment {
+    if (MODE < 0.5) {
+        vec2 cur = v_cur.xy / v_cur.w;
+        vec2 prev = v_prev.xy / v_prev.w;
+        color = vec4((cur - prev) * 0.5, length(v_world - u_mEye.xyz), 1.0);
+    } else if (MODE < 1.5) {
+        color = vec4(normalize(v_normal), u_mMat.w);
+    } else {
+        vec3 n = normalize(v_normal);
+        vec3 v = normalize(u_mEye.xyz - v_world);
+        float ndv = max(abs(dot(n, v)), 0.0);
+        float kk = 0.0;
+        if (u_mMat.x > 0.0) kk = (u_mMat.x + (1.0 - u_mMat.x) * pow(1.0 - ndv, 5.0)) * u_mMat.y;
+        vec3 f0 = mix(vec3(1.0), u_mBase.rgb, u_mMat.z);
+        color = vec4(f0 * kk, kk);
+    }
+}

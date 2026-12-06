@@ -1,0 +1,163 @@
+// OkayRenderer: volumetric fog and light shafts in a froxel grid (VolumetricFog.hpp). The camera's view is cut into a grid
+// of cells (froxels: u_vfGrid.x across, .y up, .z deep, the depth slices spaced exponentially from u_vfRange.x to .y).
+//   MODE 0 (scatter), one invocation per cell: the fog's density at the cell's centre (the scene's fog: linear -> a
+//          density that leaves 2 % at the end distance and nothing before the start, exponential, or height fog thinning
+//          above its height), and the light it scatters towards the camera: the fog colour (so a frame with no lights
+//          looks like the analytic fog), the sun through its shadow cascades (light shafts: a cell in a shadow scatters
+//          none of the sun) with a Henyey-Greenstein phase, and the point / spot lights in range through their shadow
+//          tiles where they cast shadows. Writes (light, density).
+//   MODE 1 (integrate), one invocation per column: front to back through the slices, transmittance T *= exp(-density x
+//          length) and light L += T x scattered x (1 - exp(-density x length)) (each slice's light weighted by what the
+//          fog in front lets through); writes (L, T) at each slice's far edge and the cell's place in the atlas picture.
+// The post chain's apply pass (volfog_apply.okayshader) reads them by distance. Written from the usual definition of
+// single scattering in a participating medium (Beer-Lambert extinction, in-scattering integrated along the view ray) and
+// the Henyey-Greenstein phase function (1 - g^2) / (1 + g^2 - 2 g cos)^1.5, normalised to 1 for isotropic; our own code.
+shader "Okay/VolumetricFog";
+program;
+define MODE = 0;
+
+uniform vec4 u_vfGrid;        // x columns, y rows, z slices, w atlas tiles across
+uniform vec4 u_vfRange;       // x near, y far (the slices' distances), z log(far / near)
+uniform mat4 u_vfInvViewProj; // the camera's inverse view-projection (OpenGL clip space, no jitter)
+uniform vec4 u_vfEye;         // xyz the camera
+uniform vec4 u_vfFog;         // rgb the fog colour (the frame's light), w the mode (0 linear, 1 exponential, 2 height)
+uniform vec4 u_vfFogParams;   // x start, y end, z density, w strength of the lights' scattering
+uniform vec4 u_vfFogHeight;   // x the height, y the falloff
+uniform vec4 u_vfSun;         // xyz towards the sun, w 1 when there is one
+uniform vec4 u_vfSunColor;    // rgb colour x intensity, w the phase's g
+uniform vec4 u_vfShadow;      // x 1 with the cascades, y cascades
+uniform mat4 u_vfCascade[4];  // world -> a cascade's (u, v, depth)
+uniform vec4 u_vfCascadeSphere[4];
+uniform vec4 u_vfLightCount;  // x local lights in use (0..8)
+uniform vec4 u_vfLightPos[8]; // xyz position, w type (1 point, 2 spot)
+uniform vec4 u_vfLightDir[8]; // xyz the way a spot points, w range
+uniform vec4 u_vfLightColor[8];
+uniform vec4 u_vfLightCone[8]; // x cos(outer), y cos(inner)
+uniform vec4 u_vfLocalShadow[8]; // per light: x its first shadow tile (-1: none), y tiles (1 a spot, 6 a point light), z strength
+uniform mat4 u_vfLocalMatrix[16]; // per tile: world -> the tile's (u, v, depth), 0..1 inside it
+uniform vec4 u_vfLocalAtlas;  // x 1 with the local shadow atlas, y 1 when texture rows start at the bottom
+texture shadowMap compare;
+texture localShadowMap compare;
+buffer cells readwrite;       // per cell (light rgb, density); MODE 1 reads it
+buffer result write;          // MODE 1: per cell 2 vec4: (L rgb, T), (atlas x, atlas y, 0, 0)
+
+compute(64) {
+    float i = globalId.x;
+    float cols = u_vfGrid.x;
+    float rows = u_vfGrid.y;
+    float slices = u_vfGrid.z;
+    if (MODE < 0.5) {
+        if (i < cols * rows * slices) {
+            float s = floor(i / (cols * rows));
+            float rem = i - s * cols * rows;
+            float y = floor(rem / cols);
+            float x = rem - y * cols;
+            vec2 ndc = vec2((x + 0.5) / cols, (y + 0.5) / rows) * 2.0 - 1.0;
+            vec4 a = u_vfInvViewProj * vec4(ndc, -1.0, 1.0);
+            vec4 b = u_vfInvViewProj * vec4(ndc, 1.0, 1.0);
+            vec3 dir = normalize(b.xyz / b.w - a.xyz / a.w);
+            float dist = u_vfRange.x * exp(u_vfRange.z * (s + 0.5) / slices);
+            vec3 p = u_vfEye.xyz + dir * dist;
+            // The fog's density here.
+            float dens = 0.0;
+            if (u_vfFog.w < 0.5) {
+                if (dist > u_vfFogParams.x) dens = 3.912 / max(u_vfFogParams.y - u_vfFogParams.x, 0.001);
+            } else if (u_vfFog.w < 1.5) {
+                dens = u_vfFogParams.z;
+            } else {
+                dens = u_vfFogParams.z * exp(-max(p.y - u_vfFogHeight.x, 0.0) * u_vfFogHeight.y);
+            }
+            vec3 light = u_vfFog.rgb;
+            // The sun, through its cascades.
+            if (u_vfSun.w > 0.5) {
+                float lit = 1.0;
+                if (u_vfShadow.x > 0.5) {
+                    float pick = -1.0;
+                    for c in 0..4 {
+                        vec4 sph = u_vfCascadeSphere[c];
+                        if (pick < 0.0 && c < u_vfShadow.y && distance(p, sph.xyz) < sph.w) pick = c;
+                    }
+                    for c in 0..4 {
+                        if (c == pick) {
+                            vec3 q = (u_vfCascade[c] * vec4(p, 1.0)).xyz;
+                            if (q.z < 1.0 && q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0)
+                                lit = sampleCompare(shadowMap, vec2((c + q.x) / u_vfShadow.y, q.y), q.z);
+                        }
+                    }
+                }
+                float g = u_vfSunColor.w;
+                float cosT = dot(dir, u_vfSun.xyz);
+                float ph = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosT, 0.0001), 1.5);
+                light = light + u_vfSunColor.rgb * (lit * ph * u_vfFogParams.w);
+            }
+            // The point and spot lights in range (no shadows).
+            for k in 0..8 {
+                if (k < u_vfLightCount.x) {
+                    vec4 lp = u_vfLightPos[k];
+                    vec4 ld = u_vfLightDir[k];
+                    vec3 toL = lp.xyz - p;
+                    float d = length(toL);
+                    float rr = max(ld.w, 0.0001);
+                    float f = clamp(1.0 - (d / rr) * (d / rr), 0.0, 1.0);
+                    float att = f * f / (1.0 + d * d);
+                    if (lp.w > 1.5) {
+                        vec4 cone = u_vfLightCone[k];
+                        float cs = dot(normalize(ld.xyz), -toL / max(d, 0.0001));
+                        att = att * smoothstep(cone.x, max(cone.y, cone.x + 0.0001), cs);
+                    }
+                    // Its shadow tile (the renderer's local atlas, 4 x 4 tiles): a spot's one tile, or the cube face of a
+                    // point light the cell lies on (+x, -x, +y, -y, +z, -z, the order the tiles are made in).
+                    vec4 lsh = u_vfLocalShadow[k];
+                    if (u_vfLocalAtlas.x > 0.5 && lsh.x > -0.5 && att > 0.0) {
+                        float tile = lsh.x;
+                        if (lsh.y > 1.5) {
+                            vec3 fv = p - lp.xyz;
+                            vec3 fa = abs(fv);
+                            float face = fa.x >= fa.y && fa.x >= fa.z ? (fv.x > 0.0 ? 0.0 : 1.0)
+                                       : fa.y >= fa.z ? (fv.y > 0.0 ? 2.0 : 3.0) : (fv.z > 0.0 ? 4.0 : 5.0);
+                            tile = tile + face;
+                        }
+                        vec4 sc = u_vfLocalMatrix[tile] * vec4(p, 1.0);
+                        if (sc.w > 0.00001) {
+                            vec3 lq = sc.xyz / sc.w;
+                            if (lq.x >= 0.0 && lq.x <= 1.0 && lq.y >= 0.0 && lq.y <= 1.0 && lq.z < 1.0) {
+                                float col = mod(tile, 4.0);
+                                float row = floor(tile / 4.0 + 0.01);
+                                vec2 org = vec2(col, u_vfLocalAtlas.y > 0.5 ? 3.0 - row : row) * 0.25;
+                                float seen = sampleCompare(localShadowMap, org + lq.xy * 0.25, lq.z);
+                                att = att * mix(1.0, seen, clamp(lsh.z, 0.0, 1.0));
+                            }
+                        }
+                    }
+                    light = light + u_vfLightColor[k].rgb * (att * u_vfFogParams.w);
+                }
+            }
+            cells[i] = vec4(light, dens);
+        }
+    } else {
+        if (i < cols * rows) {
+            float y = floor(i / cols);
+            float x = i - y * cols;
+            float tiles = u_vfGrid.w;
+            vec3 L = vec3(0.0);
+            float T = 1.0;
+            float prevD = 0.0;
+            for s in 0..64 {
+                if (s < slices) {
+                    float far = u_vfRange.x * exp(u_vfRange.z * (s + 1.0) / slices);
+                    float len = far - prevD;
+                    prevD = far;
+                    vec4 cell = cells[s * cols * rows + i];
+                    float ts = exp(-cell.w * len);
+                    L = L + cell.rgb * (T * (1.0 - ts));
+                    T = T * ts;
+                    float tx = mod(s, tiles);
+                    float ty = floor(s / tiles);
+                    float at = (s * cols * rows + i) * 2.0;
+                    result[at] = vec4(L, T);
+                    result[at + 1.0] = vec4(tx * cols + x, ty * rows + y, 0.0, 0.0);
+                }
+            }
+        }
+    }
+}

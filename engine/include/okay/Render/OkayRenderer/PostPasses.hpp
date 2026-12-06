@@ -10,6 +10,8 @@
 #include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/RHI/PostChain.hpp"
+#include "okay/Math/Mat4.hpp"
+#include "okay/Math/Vec3.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -28,6 +30,15 @@ struct PostTargets {
     TextureHandle depth;           ///< linear depth (r + g / 255 of the distance / far), may be invalid (no AO, no DoF)
     int dw = 0, dh = 0;
     RenderTargetHandle out;
+    // ---- horizon-based ambient occlusion (gtao.okayshader), used when `motion` and `surface` are given; else the old
+    // depth-only SSAO surface (rhi::PostSources' "ao", kept while the old renderers use it; OKAY_AO=legacy) ----
+    TextureHandle motion;          ///< the motion pass's motion and distance (motion.okayshader MODE 0), w x h
+    TextureHandle surface;         ///< its normals (MODE 1)
+    Mat4 invViewProj;              ///< the camera without the jitter, OpenGL clip space, inverted
+    Vec3 eye;
+    float focalHalf = 1.0f;        ///< 1 / (2 tan(fovY / 2)): world size to picture heights at distance 1
+    int slot = 0;                  ///< the view's history (ScreenEffects::kViews)
+    std::uint64_t frameNumber = 0; ///< turns the slices from frame to frame
 };
 
 class PostPasses {
@@ -53,6 +64,10 @@ public:
 
     /// Passes (views) submitted by the last call.
     int LastPasses() const { return m_lastPasses; }
+    /// Forget a view's occlusion history (a new camera took the slot).
+    void ResetAoHistory(int slot);
+    /// The horizon-based occlusion ran in the last call (else the old SSAO, or none).
+    bool LastAoHorizon() const { return m_lastHorizon; }
 
 private:
     struct Set;
@@ -61,7 +76,11 @@ private:
     struct Bind { const char* name; TextureHandle tex; bool nearest; };
     void Pass(std::uint16_t& view, RenderTargetHandle dst, int w, int h, int prog, std::initializer_list<Bind> tex,
               RenderState::Blend blend = RenderState::Blend::None);
+    void PassOn(std::uint16_t& view, RenderTargetHandle dst, int w, int h, PassProgram& p, RenderState::Blend blend);
     void RecordAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power, float depthFar);
+    bool RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power);
+    PassProgram m_gtao[3];   // gtao.okayshader MODE 0 / 1 / 2 (invalid: the old SSAO only)
+    bool m_lastHorizon = false;
     TextureHandle Color(RenderTargetHandle rt) const;
 
     Device* m_dev = nullptr;

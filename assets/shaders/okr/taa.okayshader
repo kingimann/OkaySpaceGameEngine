@@ -1,0 +1,97 @@
+// OkayRenderer: the temporal anti-aliasing resolve (ScreenEffects.hpp). Each frame is drawn with a different sub-pixel
+// offset (a Halton sequence); this pass blends the new frame into the history of the earlier ones:
+//   1. the history is read where this pixel was last frame, through a Catmull-Rom filter (its motion from motion.okayshader; the motion of the
+//      nearest surface in the 3 x 3 neighbourhood, so edges follow the object in front);
+//   2. the history colour is clamped into the box of the 3 x 3 neighbourhood's colours in YCoCg (luma and two chroma
+//      axes; the mean plus or minus 1.25 standard deviations, inside the min and max), so a colour that is not in the
+//      new frame any more (what was behind a moving object) cannot stay: no ghosts; fast motion keeps less history;
+//   3. a history that comes from outside the picture, or the first frame, is not used;
+//   4. the new frame is sharpened a little before it is blended in (`u_taa2.x`, an unsharp mask of the 4 neighbours),
+//      against the softening the blending brings.
+// Written from the general description of temporal anti-aliasing (jittered frames accumulated by reprojection with a
+// neighbourhood clamp) and the YCoCg transform (Y = R/4 + G/2 + B/4, Co = R/2 - B/2, Cg = -R/4 + G/2 - B/4), our own code.
+shader "Okay/TAA";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top (the post host's rule)
+uniform vec4 u_taa;      // xy one texel, z the history's weight (0: no history), w unused
+uniform vec4 u_taa2;     // x sharpen (0..1)
+texture cur;
+texture hist;
+texture motion;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 t = u_taa.xy;
+    vec2 uv = v_uv;
+    // The texture coordinate of a picture point (v = 0 at the bottom) on this device.
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec4 c = sampleLevel(cur, fl + uv * one, 0.0);
+    vec3 mn = vec3(1000000.0);
+    vec3 mx = vec3(-1000000.0);
+    vec3 sum4 = vec3(0.0);
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
+    vec2 vel = vec2(0.0);
+    float nearest = 1000000.0;
+    for i in 0..9 {
+        float fi = i;
+        vec2 o = vec2(mod(fi, 3.0) - 1.0, floor(fi / 3.0) - 1.0);
+        vec2 q = uv + o * t;
+        vec3 s = sampleLevel(cur, fl + q * one, 0.0).rgb;
+        vec3 y = vec3(dot(s, vec3(0.25, 0.5, 0.25)), dot(s, vec3(0.5, 0.0, -0.5)), dot(s, vec3(-0.25, 0.5, -0.25)));
+        mn = min(mn, y);
+        mx = max(mx, y);
+        m1 = m1 + y;
+        m2 = m2 + y * y;
+        if (abs(o.x) + abs(o.y) > 0.5 && abs(o.x) + abs(o.y) < 1.5) sum4 = sum4 + s;
+        vec4 m = sampleLevel(motion, fl + q * one, 0.0);
+        if (m.a > 0.5 && m.b < nearest) { nearest = m.b; vel = m.rg; }
+    }
+    vec3 sharp = max(c.rgb + (c.rgb - sum4 * 0.25) * u_taa2.x, vec3(0.0));
+    vec2 prev = uv - vel;
+    float w = u_taa.z;
+    if (prev.x < 0.0 || prev.x > 1.0 || prev.y < 0.0 || prev.y > 1.0) w = 0.0;
+    // Fast motion keeps less history (each reprojection softens a little): down to half the weight at 16 pixels a frame.
+    w = w * clamp(1.0 - length(vel / t) / 32.0, 0.5, 1.0);
+    // The history at `prev` through a Catmull-Rom filter (the cubic convolution kernel with a = -0.5), nine bilinear
+    // reads: the two middle taps of each axis merged into one read between them. Sharper than one bilinear read, so a
+    // moving picture does not soften frame after frame.
+    vec2 size = vec2(1.0) / t;
+    vec2 sp = prev * size;
+    vec2 p1 = floor(sp - 0.5) + 0.5;
+    vec2 f = sp - p1;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 q0 = (p1 - 1.0) * t;
+    vec2 q12 = (p1 + w2 / w12) * t;
+    vec2 q3 = (p1 + 2.0) * t;
+    vec3 h = sampleLevel(hist, fl + vec2(q0.x, q0.y) * one, 0.0).rgb * (w0.x * w0.y)
+           + sampleLevel(hist, fl + vec2(q12.x, q0.y) * one, 0.0).rgb * (w12.x * w0.y)
+           + sampleLevel(hist, fl + vec2(q3.x, q0.y) * one, 0.0).rgb * (w3.x * w0.y)
+           + sampleLevel(hist, fl + vec2(q0.x, q12.y) * one, 0.0).rgb * (w0.x * w12.y)
+           + sampleLevel(hist, fl + vec2(q12.x, q12.y) * one, 0.0).rgb * (w12.x * w12.y)
+           + sampleLevel(hist, fl + vec2(q3.x, q12.y) * one, 0.0).rgb * (w3.x * w12.y)
+           + sampleLevel(hist, fl + vec2(q0.x, q3.y) * one, 0.0).rgb * (w0.x * w3.y)
+           + sampleLevel(hist, fl + vec2(q12.x, q3.y) * one, 0.0).rgb * (w12.x * w3.y)
+           + sampleLevel(hist, fl + vec2(q3.x, q3.y) * one, 0.0).rgb * (w3.x * w3.y);
+    h = max(h, vec3(0.0));
+    vec3 hy = vec3(dot(h, vec3(0.25, 0.5, 0.25)), dot(h, vec3(0.5, 0.0, -0.5)), dot(h, vec3(-0.25, 0.5, -0.25)));
+    // Variance clipping: the box is the neighbourhood's mean plus or minus 1.25 standard deviations (inside its min and
+    // max), tighter than min / max where a thin object and the background share the neighbourhood.
+    vec3 mean = m1 / 9.0;
+    vec3 sd = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
+    hy = clamp(hy, max(mn, mean - sd * 1.25), min(mx, mean + sd * 1.25));
+    // Back from YCoCg: R = Y + Co - Cg, G = Y + Cg, B = Y - Co - Cg.
+    vec3 hc = vec3(hy.x + hy.y - hy.z, hy.x + hy.z, hy.x - hy.y - hy.z);
+    color = vec4(mix(sharp, hc, w), c.a);
+}

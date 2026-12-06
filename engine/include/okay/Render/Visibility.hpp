@@ -51,6 +51,9 @@ struct Frame {
     /// every GPU renderer's shadow pass uses (GLRenderer, OkayRenderer); `mrOut` receives the MeshRenderer.
     const Mesh* ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
                              const MeshRenderer** mrOut = nullptr) const;
+    /// ShadowCaster without the light's frustum test: the mesh `go` casts into any shadow view (a GPU pass tests the
+    /// frusta itself, OkayRenderer's culling of the sun's casters).
+    const Mesh* ShadowCasterAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut = nullptr) const;
     /// False when this camera should not draw the object (mask, frustum, occlusion, LOD).
     bool Visible(const GameObject* go) const;
     /// LOD (or display) mesh for a visible object. Null when not visible.

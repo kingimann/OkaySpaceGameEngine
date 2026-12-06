@@ -227,17 +227,15 @@ struct HookLog {
     uint32_t refuse = 0;    // 1 in `refuse` loads refused (0: never)
     uint32_t keep = 0;      // 1 in `keep` keepLoaded asks answered yes (0: never)
 };
-uint64_t Mix(uint64_t v) {
-    v ^= v >> 31;
-    v *= 0x9E3779B97F4A7C15ULL;
-    v ^= v >> 29;
-    v *= 0xBF58476D1CE4E5B9ULL;
-    return v ^ (v >> 32);
+// The answer's number: compare_util's xorshift64* started from the call (x, y, z, which hook) and the frame.
+uint64_t CallNumber(int kind, int x, int y, int z, uint64_t tick) {
+    InputRandom r((uint64_t(uint32_t(x)) << 32 | uint32_t(y)) ^ (uint64_t(uint32_t(z)) << 20) ^ (tick << 3) ^ uint64_t(kind) ^ 1);
+    r.Next();
+    return r.Next();
 }
 bool Answer(HookLog& log, int kind, int x, int y, int z, const std::string& asset) {
     log.calls.push_back({kind, x, y, z, asset});
-    const uint64_t k = Mix((uint64_t(uint32_t(x)) << 32 | uint32_t(y)) ^ Mix(uint64_t(uint32_t(z)) * 7 + log.tick) ^
-                           uint64_t(kind) * 0x100000001B3ULL);
+    const uint64_t k = CallNumber(kind, x, y, z, log.tick);
     if (kind == 0) return log.refuse == 0 || k % log.refuse != 0;
     if (kind == 3) return log.keep != 0 && k % log.keep == 0;
     return false;

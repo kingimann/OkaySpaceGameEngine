@@ -6401,7 +6401,7 @@ running its C++; nothing calls the OkayScript copies yet.
 - **The mip heap.** The C++ demotes from a `std::priority_queue` of (score, index), the smallest score first, the
   smaller index on a tie. A texture has at most one entry at a time, so all entries differ and every correct heap pops
   the same sequence; the port's binary heap keeps that order. Textures copied within one plan give equal scores, so
-  the tie rule is tested (reversing it changes 1,221 of 20,000 plans).
+  the tie rule is tested (reversing it changes 1,218 of 20,000 plans).
 - **The C library's tanf and log2f.** The C++ calls `std::tan` and `std::log2` on floats; glibc 2.39's `tanf` is one
   unit off in its last bit for about 5% of view angles (measured: 53,995 of 1,000,000 fields of view between 20 and
   120 degrees), while `math.Tan` and `math.Log2` compute in double and round once. The test includes the engine's
@@ -6410,8 +6410,8 @@ running its C++; nothing calls the OkayScript copies yet.
   28,039 LOD answers needed that, none of the mips; the count goes to standard error only with
   `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
 - **Results.** 0 differences on every line, as objects and as a shared library, debug and `--release`, and as Windows
-  code through the stand-ins. Mutations seen failing: the wanted cells' tie order 364 of 400 worlds, eviction's strict
-  `>` made `>=` 49 worlds, the LOD hysteresis `>=` made `>` 1,167 groups, the mip heap's tie order 1,221 plans.
+  code through the stand-ins. Mutations seen failing: the wanted cells' tie order 370 of 400 worlds, eviction's strict
+  `>` made `>=` 54 worlds, the LOD hysteresis `>=` made `>` 1,167 groups, the mip heap's tie order 1,218 plans.
 - **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): one update of a 64 x 64 world with a
   circling viewer 2.9x (`--release`) to 5.2x (debug) the C++ time; `PlanMips` of 500 textures 2.1x to 6.8x. No speed
   work was done.

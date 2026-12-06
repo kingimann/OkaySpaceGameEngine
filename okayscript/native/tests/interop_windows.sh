@@ -34,7 +34,7 @@ for cpp in "${programs[@]}"; do
     "$OK" build "$src" --target windows-x64 --emit obj "${shared[@]}" "${flags[@]}" -o "$obj" --map "$obj.map"
     objs+=("$obj")
   done
-  if (( shared_runtime )); then  # interop/NAME.runtime: one runtime object for them all (design note 75)
+  if (( shared_runtime )); then  # interop/NAME.runtime: one runtime object for them all (design note 78)
     obj="$OUT/${name}_okayscript_runtime.obj"
     "$OK" build --emit runtime "${sources[@]}" --target windows-x64 "${flags[@]}" -o "$obj" --map "$obj.map"
     objs+=("$obj")

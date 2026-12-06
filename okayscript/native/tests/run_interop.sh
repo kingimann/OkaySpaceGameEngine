@@ -24,7 +24,7 @@
 #   OKAY_INTEROP_TARGET=linux-arm64         each object built with `--target linux-arm64`, the C++ side compiled and
 #                                           linked by an AArch64 g++ (OKAY_ARM64_CXX, default g++; only on an ARM64
 #                                           machine, where the program then runs: okaycodegen-run's ARM64 job).
-# interop/NAME.runtime: the program's objects share one OkayScript runtime (design note 75): each source is built with
+# interop/NAME.runtime: the program's objects share one OkayScript runtime (design note 78): each source is built with
 # --shared-runtime and one more object, NAME_okayscript_runtime.o, with `--emit runtime` and every source.
 #                                           Elsewhere, with OKAY_INTEROP_KEEP, it only builds and keeps the objects.
 #   OKAY_INTEROP_TARGET=linux-arm64-okaycc  the C++ side compiled by okay-cc --target arm64 (OKAY_CC, default

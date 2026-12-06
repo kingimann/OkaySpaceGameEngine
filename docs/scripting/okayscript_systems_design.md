@@ -6115,7 +6115,7 @@ named arguments and its properties; no second system.
   The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
   conflicts: none found.
 
-## 75. One OkayScript runtime per program, and `engine.*` imports (2026-12-05)
+## 78. One OkayScript runtime per program, and `engine.*` imports (2026-12-05)
 
 Capability C1 of the engine migration (`docs/status/okayscript_migration.md`). Until now every engine system object
 (`--emit obj`: checksum, inflate, deflate, brotli) carried its own copy of the standard library: its own okay.core,

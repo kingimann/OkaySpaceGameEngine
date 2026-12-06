@@ -476,13 +476,41 @@ struct BuiltinAliasFn {
         if (it != table->end()) (*table)[from] = it->second;
     }
 };
+// aliasTargetFirst("from", "Okay.Area.fn"): an old name that takes the object first, as fn(widget, x, y), for a shared
+// function that takes it last, as fn(x, y, widget). The call moves the first argument to the object's place, filling
+// left-out optional arguments in between with their defaults, so both names run the same shared code.
+struct TargetFirstCall {
+    std::function<Value(std::vector<Value>&)> to;
+    std::shared_ptr<const ScriptApiEntry> entry;
+    Value operator()(std::vector<Value>& a) const {
+        if (a.empty() || entry->params.empty()) return to(a);
+        const std::size_t before = entry->params.size() - 1;   // the arguments ahead of the object
+        std::vector<Value> r(a.begin() + 1, a.end());
+        if (r.size() > before) r.resize(before);                // the old built-ins ignored extra arguments
+        while (r.size() < before) {
+            const ScriptApiParam& p = entry->params[r.size()];
+            if (!p.optional) return to(r);                     // reports the missing argument
+            r.push_back(p.def);
+        }
+        r.push_back(a[0]);
+        return to(r);
+    }
+};
+struct BuiltinTargetFirstFn {
+    BuiltinTable* table;
+    void operator()(const char* from, const char* to) const {
+        auto it = table->find(to);
+        const ScriptApiEntry* e = FindScriptApi(to);
+        if (it != table->end() && e) (*table)[from] = TargetFirstCall{it->second, std::make_shared<const ScriptApiEntry>(*e)};
+    }
+};
 template <class T> struct HostAnimFn {
     HostObjectFn self;
     T* operator()() const { return FindAnimComponent<T>(self()); }
 };
 struct BuiltinCtx {
     explicit BuiltinCtx(Runtime& r)
-        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins},
+        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins}, aliasTargetFirst{&r.builtins},
           selfObj{&r}, charSelf{HostObjectFn{&r}}, modelSelf{HostObjectFn{&r}}, smSelf{HostObjectFn{&r}} {}
     BuiltinTable& b;
     HostTransformFn tf;
@@ -490,6 +518,7 @@ struct BuiltinCtx {
     HostSceneFn sceneOf;
     FindNamedFn findNamed;
     BuiltinAliasFn alias;
+    BuiltinTargetFirstFn aliasTargetFirst;
     HostObjectFn selfObj;
     HostAnimFn<Character> charSelf;
     HostAnimFn<ModelAnimator> modelSelf;

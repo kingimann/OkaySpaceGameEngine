@@ -283,6 +283,7 @@ add_library(okay_engine
     src/Scripting/OkayApi_World.cpp
     src/Scripting/OkayApi_Physics.cpp
     src/Scripting/OkayApi_Media.cpp
+    src/Scripting/OkayApi_Widgets.cpp
     src/Scripting/OkayApi_Services.cpp
     src/Scripting/ScriptBindings.cpp
     src/Scripting/ScriptBindingsGenerated.cpp

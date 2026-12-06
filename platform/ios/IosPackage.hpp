@@ -22,6 +22,7 @@
 // APPNOTE (an .ipa is a zip with a Payload folder). No other project's code.
 #include "IosInfoPlist.hpp"
 #include "okay/Core/BuildPipeline.hpp"
+#include "okay/Core/FileCopy.hpp"   // okay::CopyFileOver (MinGW-safe copy over an existing file)
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Math/ColorSpace.hpp"
 #include "../../shared/AppIcon.hpp"   // okay::AppIconRgba: the OkaySpace app logo, drawn at each icon size
@@ -171,7 +172,7 @@ inline bool WriteBundleFolder(const std::vector<BundleFile>& files, const std::s
         fs::create_directories(p.parent_path(), ec);
         if (ec) { error = "cannot make " + p.parent_path().u8string() + ": " + ec.message(); return false; }
         if (!f.source.empty()) {
-            fs::copy_file(fs::u8path(f.source), p, fs::copy_options::overwrite_existing, ec);
+            okay::CopyFileOver(fs::u8path(f.source), p, ec);
             if (ec) { error = "cannot copy " + f.source + ": " + ec.message(); return false; }
         } else {
             std::ofstream o(p, std::ios::binary | std::ios::trunc);

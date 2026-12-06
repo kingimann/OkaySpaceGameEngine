@@ -64,7 +64,7 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 // What a target's executable writer (x64/linux_elf.hpp, arm64/linux_elf.hpp, x64/windows_pe.hpp) adds beyond the code:
 //  - always: a module global named kTraceGlobal (obj/image.hpp) is filled in with the trace table.
 //  - debugLine: a DWARF 5 .debug_line section with the same rows, for outside debuggers (writeDebugLine; ELF only); and,
-//    when the selector recorded them (Image::debugFuncs, x86-64), .debug_abbrev and .debug_info with the functions, their
+//    when the selector recorded them (Image::debugFuncs, x86-64 and AArch64), .debug_abbrev and .debug_info with the functions, their
 //    variables and the types (obj/debug_info.hpp).
 //  - unwindTables: .eh_frame (obj/eh_frame.hpp, the same rules as in an object) and .eh_frame_hdr (its sorted search
 //    table) loaded after the payload, with a PT_GNU_EH_FRAME program header, so debuggers and profilers (gdb, perf) walk

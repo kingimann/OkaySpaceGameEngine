@@ -5,8 +5,8 @@ import okay.math
 // LodGroupScreenHeight, SelectLodByHeight, SelectLod, LodSwitchDistance, SelectLodByDistance; and LodScreenHeightFor and
 // LodDistanceFor from engine/src/Optimize/MeshSimplify.cpp) in OkayScript, a comparative port
 // (docs/scripting/okayscript_systems_design.md section 84; docs/status/okayscript_migration.md, "Streaming and
-// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet. MakeLodGroup is not ported: it
-// reads a LodChain from the mesh simplifier, which is not ported.
+// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet. MakeLodGroup, which reads a
+// LodChain from the mesh simplifier, is in mesh_simplify.okay (section 87).
 //
 // Written from our own C++ (the same float operations in the same order, the same constants) and plain perspective
 // geometry: an object `size` tall at `distance` covers size / (2 * distance * tan(fovY / 2)) of the screen's height.
@@ -81,7 +81,7 @@ public function Level(float screenHeight, int meshIndex) -> LodLevel {
     return LodLevel { screenHeight = screenHeight, meshIndex = meshIndex, triangles = 0, name = string() }
 }
 
-function HalfFovTan(float fovYDeg) -> float { return math.Tan(MaxF(fovYDeg, 0.001) * 0.5 * DEG_TO_RAD) }
+public function HalfFovTan(float fovYDeg) -> float { return math.Tan(MaxF(fovYDeg, 0.001) * 0.5 * DEG_TO_RAD) }
 
 // Screen-relative height of an object `size` tall at `distance`.
 public function LodScreenHeightFor(float size, float distance, float fovYDeg) -> float {

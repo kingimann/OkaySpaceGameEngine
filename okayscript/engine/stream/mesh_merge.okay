@@ -1,0 +1,132 @@
+module mesh_merge
+import math3d as m3
+import mesh as ms
+import batch_planner as bp
+
+// The engine's static mesh merge (engine/src/Optimize/BatchPlanner.cpp: MergeStaticMeshes and BuildMergedMeshes) in
+// OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 87; docs/status/
+// okayscript_migration.md, "Streaming and optimization"). The C++ stays the engine's code.
+//
+// The C++ takes mesh pointers and a lookup function from mesh id to mesh; here an input names a mesh by its place in a
+// list of meshes (-1 for none), and BuildMergedMeshes looks a draw item's mesh id up in that list (an id outside it is
+// no mesh). DrawItem's transform, which batch_planner.okay leaves out, comes as a list beside the items.
+//
+// Written from our own C++ (the same steps and float operations in the same order) and the general methods: points
+// moved by the model matrix, normals by its inverse transposed and made unit, triangles turned around when the matrix
+// mirrors (its 3 x 3 part has a negative determinant). No outside source. Our own code. Its C interface is
+// mesh_c.okay; tests/okayscript_compare/interop/mesh_compare.cpp checks it against the C++.
+
+public struct MergeInput {
+    public int mesh            // index into the meshes, or -1 for none
+    public m3.Mat4 transform
+}
+
+public struct MergeResult {
+    public ms.Mesh mesh
+    public List<int> firstVertex     // per input: first vertex in the merged mesh (-1 if skipped)
+    public List<int> firstTriangle   // per input: first triangle (-1 if skipped)
+    public int skipped               // inputs with no mesh or an empty one
+    public int batchIndex            // BuildMergedMeshes: the plan batch this mesh replaces
+}
+
+function Usable(ms.Mesh[] meshes, int i) -> bool {
+    if (i < 0 || (i as unsigned long) >= meshes.length) { return false }
+    return meshes[i as unsigned long].vertices.Length() > 0 && meshes[i as unsigned long].triangles.Length() >= 3
+}
+
+public function MergeStaticMeshes(MergeInput[] inputs, ms.Mesh[] meshes) -> MergeResult {
+    var r = MergeResult { mesh = ms.NewMesh(), firstVertex = List<int>(), firstTriangle = List<int>(), skipped = 0,
+                          batchIndex = -1 }
+    r.mesh.name.Append("Merged")
+    bool anyUV = false
+    bool anyNormals = false
+    bool anyColors = false
+    foreach (inp in inputs) {
+        r.firstVertex.Push(-1)
+        r.firstTriangle.Push(-1)
+        if (!Usable(meshes, inp.mesh)) { continue }
+        unsigned long mi = inp.mesh as unsigned long
+        anyUV = anyUV || ms.HasUVs(meshes[mi]) || ms.HasCornerUVs(meshes[mi])
+        anyNormals = anyNormals || ms.HasNormals(meshes[mi])
+        anyColors = anyColors || ms.HasFaceColors(meshes[mi])
+    }
+    for (unsigned long k = 0; k < inputs.length; k++) {
+        MergeInput inp = inputs[k]
+        if (!Usable(meshes, inp.mesh)) {
+            r.skipped++
+            continue
+        }
+        ms.Mesh src = ms.SplitCornerUVs(meshes[inp.mesh as unsigned long])
+        if (anyNormals && !ms.HasNormals(src)) { ms.ComputeSmoothNormals(ref src) }
+        m3.Mat4 M = inp.transform
+        m3.Vec3 a = m3.V3(M.m[0], M.m[1], M.m[2])
+        m3.Vec3 b = m3.V3(M.m[4], M.m[5], M.m[6])
+        m3.Vec3 c = m3.V3(M.m[8], M.m[9], M.m[10])
+        bool mirrored = m3.Dot(a, m3.Cross(b, c)) < 0.0
+        m3.Mat4 NM = m3.Transpose(m3.Inverse(M))
+        int base = r.mesh.vertices.Length() as int
+        int nv = src.vertices.Length() as int
+        r.firstVertex[k] = base
+        r.firstTriangle[k] = ms.TriangleCount(r.mesh)
+        bool srcUV = ms.HasUVs(src)
+        for (unsigned long i = 0; i < src.vertices.Length(); i++) {
+            r.mesh.vertices.Push(m3.MultiplyPoint(M, src.vertices[i]))
+            if (anyUV) {
+                if (srcUV) { r.mesh.uvs.Push(src.uvs[i]) } else { r.mesh.uvs.Push(m3.V2(0.0, 0.0)) }
+            }
+            if (anyNormals) { r.mesh.normals.Push(m3.UnitOrUp(m3.MultiplyVector(NM, src.normals[i]))) }
+        }
+        int nt = ms.TriangleCount(src)
+        bool srcColors = ms.HasFaceColors(src)
+        for (int t = 0; t < nt; t++) {
+            unsigned long b3 = (t * 3) as unsigned long
+            int i0 = src.triangles[b3]
+            int i1 = src.triangles[b3 + 1]
+            int i2 = src.triangles[b3 + 2]
+            if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nv || i1 >= nv || i2 >= nv) {
+                // a degenerate stand-in keeps the triangle count in step with the colours
+                i0 = 0
+                i1 = 0
+                i2 = 0
+            }
+            if (mirrored) {
+                int sw = i1
+                i1 = i2
+                i2 = sw
+            }
+            r.mesh.triangles.Push(base + i0)
+            r.mesh.triangles.Push(base + i1)
+            r.mesh.triangles.Push(base + i2)
+            if (anyColors) {
+                if (srcColors) {
+                    r.mesh.triColors.Push(src.triColors[t as unsigned long])
+                } else {
+                    r.mesh.triColors.Push(ms.Color { r = 1.0, g = 1.0, b = 1.0, a = 1.0 })
+                }
+            }
+        }
+    }
+    return r
+}
+
+// BuildMergedMeshes: one merged mesh per StaticMerged batch of the plan, named "Merged_<batch>".
+public function BuildMergedMeshes(bp.BatchPlan plan, bp.DrawItem[] items, m3.Mat4[] transforms, ms.Mesh[] meshes)
+        -> List<MergeResult> {
+    var out = List<MergeResult>()
+    for (unsigned long b = 0; b < plan.batches.Length(); b++) {
+        bp.Batch batch = plan.batches[b]
+        if (batch.kind != bp.STATIC_MERGED) { continue }
+        var inputs = List<MergeInput>()
+        for (int k = 0; k < batch.count; k++) {
+            unsigned long i = plan.items[(batch.first + k) as unsigned long] as unsigned long
+            int id = items[i].meshId
+            if (id < 0 || (id as unsigned long) >= meshes.length) { id = -1 }
+            inputs.Push(MergeInput { mesh = id, transform = transforms[i] })
+        }
+        MergeResult r = MergeStaticMeshes(inputs.Items(), meshes)
+        r.mesh.name = $"Merged_{b}"
+        r.batchIndex = b as int
+        out.Push(r)
+    }
+    return out
+}

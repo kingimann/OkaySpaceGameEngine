@@ -1,0 +1,329 @@
+module mesh_c
+import okay.mem
+import math3d as m3
+import mesh as ms
+import mesh_simplify as sim
+import mesh_merge as mm
+import batch_planner as bp
+import lod
+
+// The C interface of math3d.okay, mesh.okay, mesh_simplify.okay and mesh_merge.okay (docs/scripting/
+// okayscript_systems_design.md sections 21 and 87; an `export "C"` list), in its own file for the reasons
+// grid_path_c.okay gives. A mesh crosses as CMesh: a pointer and a count for each of its lists and its name. The tools
+// that make meshes return an Out handle; its meshes, skins and merge numbers are read back one at a time into the
+// caller's arrays. Matrices are 16 floats column after column, as okay::Mat4. Our own code.
+
+public struct CMesh {
+    public ptr<unsigned char> name
+    public unsigned long nameLen
+    public ptr<m3.Vec3> vertices
+    public unsigned long vertexCount
+    public ptr<int> triangles
+    public unsigned long indexCount
+    public ptr<m3.Vec2> uvs
+    public unsigned long uvCount
+    public ptr<m3.Vec2> cornerUVs
+    public unsigned long cornerUVCount
+    public ptr<m3.Vec3> normals
+    public unsigned long normalCount
+    public ptr<ms.Color> triColors
+    public unsigned long triColorCount
+    public float autoSmoothAngle
+}
+
+// The sizes of an output mesh, to make room before copying it out.
+public struct CSizes {
+    public unsigned long nameLen
+    public unsigned long vertexCount
+    public unsigned long indexCount
+    public unsigned long uvCount
+    public unsigned long cornerUVCount
+    public unsigned long normalCount
+    public unsigned long triColorCount
+    public float autoSmoothAngle
+}
+
+public struct CSimplifyInfo {
+    public int trianglesBefore
+    public int trianglesAfter
+    public int verticesBefore
+    public int verticesAfter
+    public int collapses
+    public float error
+    public bool reachedTarget
+    public bool skinned
+    public bool skinSupported
+}
+
+public struct CLevel {
+    public float ratio
+    public int triangles
+    public float error
+    public float switchDistance
+    public float switchScreenHeight
+    public bool reachedTarget
+}
+
+public struct CChainInfo {
+    public float objectSize
+    public bool skinSupported
+    public float groupSize
+    public float groupCull
+}
+
+public struct CLodLevel {
+    public float screenHeight
+    public int meshIndex
+    public int triangles
+}
+
+public struct CMergeInput {
+    public int mesh
+    public m3.Mat4 transform
+}
+
+public struct CMergeInfo {
+    public int batchIndex
+    public int skipped
+    public unsigned long inputs
+}
+
+// What a tool made: meshes, their skins, and for merges the per-input numbers.
+struct Out {
+    internal List<ms.Mesh> meshes
+    internal List<sim.SkinData> skins
+    internal List<List<int>> firstVertex
+    internal List<List<int>> firstTriangle
+    internal List<int> skipped
+    internal List<int> batchIndex
+    internal string note
+}
+
+function NewOut() -> Out {
+    return Out { meshes = List<ms.Mesh>(), skins = List<sim.SkinData>(), firstVertex = List<List<int>>(),
+                 firstTriangle = List<List<int>>(), skipped = List<int>(), batchIndex = List<int>(), note = string() }
+}
+
+function Keep(own Out o) -> unsigned long {
+    unsafe {
+        ptr<Out> p = mem.Alloc(SizeOf<Out>()) as ptr<Out>
+        *p = o
+        return p as unsigned long
+    }
+}
+
+function FromC(CMesh c) -> ms.Mesh {
+    var m = ms.NewMesh()
+    unsafe {
+        if (c.nameLen > 0) { m.name.AppendBytes(c.name, c.nameLen) }
+        for (unsigned long i = 0; i < c.vertexCount; i++) { m.vertices.Push(c.vertices[i]) }
+        for (unsigned long i = 0; i < c.indexCount; i++) { m.triangles.Push(c.triangles[i]) }
+        for (unsigned long i = 0; i < c.uvCount; i++) { m.uvs.Push(c.uvs[i]) }
+        for (unsigned long i = 0; i < c.cornerUVCount; i++) { m.cornerUVs.Push(c.cornerUVs[i]) }
+        for (unsigned long i = 0; i < c.normalCount; i++) { m.normals.Push(c.normals[i]) }
+        for (unsigned long i = 0; i < c.triColorCount; i++) { m.triColors.Push(c.triColors[i]) }
+    }
+    m.autoSmoothAngle = c.autoSmoothAngle
+    return m
+}
+
+function Skin(sim.Joints[] joints, sim.Weights[] weights) -> sim.SkinData {
+    var s = sim.NoSkin()
+    foreach (j in joints) { s.joints.Push(j) }
+    foreach (w in weights) { s.weights.Push(w) }
+    return s
+}
+
+// ---- math3d
+function Perspective(float fov, float aspect, float zNear, float zFar, ref m3.Mat4 out) { out = m3.Perspective(fov, aspect, zNear, zFar) }
+function LookAt(m3.Vec3 eye, m3.Vec3 center, m3.Vec3 up, ref m3.Mat4 out) { out = m3.LookAt(eye, center, up) }
+function Multiply(m3.Mat4 a, m3.Mat4 b, ref m3.Mat4 out) { out = m3.Multiply(a, b) }
+function Inverse(m3.Mat4 a, ref m3.Mat4 out) { out = m3.Inverse(a) }
+function Transpose(m3.Mat4 a, ref m3.Mat4 out) { out = m3.Transpose(a) }
+function MultiplyPoint(m3.Mat4 a, m3.Vec3 p) -> m3.Vec3 { return m3.MultiplyPoint(a, p) }
+function MultiplyVector(m3.Mat4 a, m3.Vec3 v) -> m3.Vec3 { return m3.MultiplyVector(a, v) }
+function Normalized(m3.Vec3 v) -> m3.Vec3 { return m3.Normalized(v) }
+
+// ---- mesh tools
+function SplitCornerUVs(CMesh c) -> unsigned long {
+    var o = NewOut()
+    o.meshes.Push(ms.SplitCornerUVs(FromC(c)))
+    return Keep(o)
+}
+
+function SmoothNormals(CMesh c) -> unsigned long {
+    var o = NewOut()
+    var m = FromC(c)
+    ms.ComputeSmoothNormals(ref m)
+    o.meshes.Push(m)
+    return Keep(o)
+}
+
+function SurfaceArea(CMesh c) -> float { return sim.MeshSurfaceArea(FromC(c)) }
+
+function Simplify(CMesh c, sim.Options opt, sim.Joints[] joints, sim.Weights[] weights, ref CSimplifyInfo info)
+        -> unsigned long {
+    sim.Result r = sim.SimplifyMesh(FromC(c), opt, Skin(joints, weights))
+    info = CSimplifyInfo { trianglesBefore = r.trianglesBefore, trianglesAfter = r.trianglesAfter,
+                           verticesBefore = r.verticesBefore, verticesAfter = r.verticesAfter, collapses = r.collapses,
+                           error = r.error, reachedTarget = r.reachedTarget, skinned = r.skinned,
+                           skinSupported = r.skinSupported }
+    var o = NewOut()
+    o.meshes.Push(ms.CopyMesh(r.mesh))
+    o.skins.Push(sim.SkinData { joints = r.skin.joints.Copy(), weights = r.skin.weights.Copy() })
+    o.note.Append(r.note)
+    return Keep(o)
+}
+
+// GenerateLodChain, then MakeLodGroup(chain, cull): levels into `levels`, the group's levels into `group`.
+function LodChain(CMesh c, float[] ratios, sim.ChainOptions opt, sim.Joints[] joints, sim.Weights[] weights,
+                  float cull, ref CChainInfo info, CLevel[] levels, CLodLevel[] group) -> unsigned long {
+    sim.Chain chain = sim.GenerateLodChain(FromC(c), ratios, opt, Skin(joints, weights))
+    lod.LodGroup g = sim.MakeLodGroup(chain, cull)
+    info = CChainInfo { objectSize = chain.objectSize, skinSupported = chain.skinSupported, groupSize = g.size,
+                        groupCull = g.cullScreenHeight }
+    var o = NewOut()
+    for (unsigned long i = 0; i < chain.levels.Length(); i++) {
+        if (i < levels.length) {
+            levels[i] = CLevel { ratio = chain.levels[i].ratio, triangles = chain.levels[i].triangles,
+                                 error = chain.levels[i].error, switchDistance = chain.levels[i].switchDistance,
+                                 switchScreenHeight = chain.levels[i].switchScreenHeight,
+                                 reachedTarget = chain.levels[i].reachedTarget }
+        }
+        o.meshes.Push(ms.CopyMesh(chain.levels[i].mesh))
+        o.skins.Push(sim.SkinData { joints = chain.levels[i].skin.joints.Copy(), weights = chain.levels[i].skin.weights.Copy() })
+    }
+    for (unsigned long i = 0; i < g.levels.Length() && i < group.length; i++) {
+        group[i] = CLodLevel { screenHeight = g.levels[i].screenHeight, meshIndex = g.levels[i].meshIndex,
+                               triangles = g.levels[i].triangles }
+        o.meshes.Push(ms.NewMesh())   // the group level's name, read back like a mesh name
+        o.meshes.At(o.meshes.Length() - 1).name.Append(g.levels[i].name)
+    }
+    return Keep(o)
+}
+
+function Meshes(CMesh[] cs) -> List<ms.Mesh> {
+    var l = List<ms.Mesh>()
+    foreach (c in cs) { l.Push(FromC(c)) }
+    return l
+}
+
+function AddMerge(ref Out o, mm.MergeResult r) {
+    o.meshes.Push(ms.CopyMesh(r.mesh))
+    o.firstVertex.Push(r.firstVertex.Copy())
+    o.firstTriangle.Push(r.firstTriangle.Copy())
+    o.skipped.Push(r.skipped)
+    o.batchIndex.Push(r.batchIndex)
+}
+
+function Merge(CMesh[] cs, CMergeInput[] inputs) -> unsigned long {
+    List<ms.Mesh> meshes = Meshes(cs)
+    var ins = List<mm.MergeInput>()
+    foreach (i in inputs) { ins.Push(mm.MergeInput { mesh = i.mesh, transform = i.transform }) }
+    var o = NewOut()
+    AddMerge(ref o, mm.MergeStaticMeshes(ins.Items(), meshes.Items()))
+    return Keep(o)
+}
+
+function BuildMerged(bp.DrawItem[] items, bp.BatchOptions opt, m3.Mat4[] transforms, CMesh[] cs) -> unsigned long {
+    List<ms.Mesh> meshes = Meshes(cs)
+    bp.BatchPlan plan = bp.PlanBatches(items, opt)
+    List<mm.MergeResult> rs = mm.BuildMergedMeshes(plan, items, transforms, meshes.Items())
+    var o = NewOut()
+    foreach (r in rs) { AddMerge(ref o, r) }
+    return Keep(o)
+}
+
+// ---- reading an Out
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Out> p = h as ptr<Out>
+        Out o = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Out>())
+    }
+}
+
+function MeshCount(unsigned long h) -> unsigned long {
+    unsafe { return (*(h as ptr<Out>)).meshes.Length() }
+}
+
+function Sizes(unsigned long h, unsigned long i, ref CSizes s) {
+    unsafe {
+        ptr<Out> p = h as ptr<Out>
+        string_view name = (*p).meshes[i].name
+        s = CSizes { nameLen = name.length, vertexCount = (*p).meshes[i].vertices.Length(),
+                     indexCount = (*p).meshes[i].triangles.Length(), uvCount = (*p).meshes[i].uvs.Length(),
+                     cornerUVCount = (*p).meshes[i].cornerUVs.Length(), normalCount = (*p).meshes[i].normals.Length(),
+                     triColorCount = (*p).meshes[i].triColors.Length(), autoSmoothAngle = (*p).meshes[i].autoSmoothAngle }
+    }
+}
+
+function CopyMesh(unsigned long h, unsigned long i, unsigned char[] name, m3.Vec3[] vertices, int[] triangles,
+                  m3.Vec2[] uvs, m3.Vec2[] cornerUVs, m3.Vec3[] normals, ms.Color[] triColors) {
+    unsafe {
+        ptr<Out> p = h as ptr<Out>
+        string_view nm = (*p).meshes[i].name
+        for (unsigned long k = 0; k < nm.length && k < name.length; k++) { name[k] = nm[k] as unsigned char }
+        for (unsigned long k = 0; k < (*p).meshes[i].vertices.Length() && k < vertices.length; k++) { vertices[k] = (*p).meshes[i].vertices[k] }
+        for (unsigned long k = 0; k < (*p).meshes[i].triangles.Length() && k < triangles.length; k++) { triangles[k] = (*p).meshes[i].triangles[k] }
+        for (unsigned long k = 0; k < (*p).meshes[i].uvs.Length() && k < uvs.length; k++) { uvs[k] = (*p).meshes[i].uvs[k] }
+        for (unsigned long k = 0; k < (*p).meshes[i].cornerUVs.Length() && k < cornerUVs.length; k++) { cornerUVs[k] = (*p).meshes[i].cornerUVs[k] }
+        for (unsigned long k = 0; k < (*p).meshes[i].normals.Length() && k < normals.length; k++) { normals[k] = (*p).meshes[i].normals[k] }
+        for (unsigned long k = 0; k < (*p).meshes[i].triColors.Length() && k < triColors.length; k++) { triColors[k] = (*p).meshes[i].triColors[k] }
+    }
+}
+
+// Skin i (when the tool made skins): its joints and weights; returns how many vertices it has.
+function CopySkin(unsigned long h, unsigned long i, sim.Joints[] joints, sim.Weights[] weights) -> unsigned long {
+    unsafe {
+        ptr<Out> p = h as ptr<Out>
+        if (i >= (*p).skins.Length()) { return 0 }
+        for (unsigned long k = 0; k < (*p).skins[i].joints.Length() && k < joints.length; k++) { joints[k] = (*p).skins[i].joints[k] }
+        for (unsigned long k = 0; k < (*p).skins[i].weights.Length() && k < weights.length; k++) { weights[k] = (*p).skins[i].weights[k] }
+        return (*p).skins[i].joints.Length()
+    }
+}
+
+function MergeInfo(unsigned long h, unsigned long i, ref CMergeInfo info, int[] firstVertex, int[] firstTriangle) {
+    unsafe {
+        ptr<Out> p = h as ptr<Out>
+        info = CMergeInfo { batchIndex = (*p).batchIndex[i], skipped = (*p).skipped[i],
+                            inputs = (*p).firstVertex[i].Length() }
+        for (unsigned long k = 0; k < (*p).firstVertex[i].Length() && k < firstVertex.length; k++) { firstVertex[k] = (*p).firstVertex[i][k] }
+        for (unsigned long k = 0; k < (*p).firstTriangle[i].Length() && k < firstTriangle.length; k++) { firstTriangle[k] = (*p).firstTriangle[i][k] }
+    }
+}
+
+function Note(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe {
+        string_view n = (*(h as ptr<Out>)).note
+        for (unsigned long k = 0; k < n.length && k < out.length; k++) { out[k] = n[k] as unsigned char }
+        return n.length
+    }
+}
+
+export "C" "okay_mesh_" {
+    perspective = Perspective
+    look_at = LookAt
+    multiply = Multiply
+    inverse = Inverse
+    transpose = Transpose
+    multiply_point = MultiplyPoint
+    multiply_vector = MultiplyVector
+    normalized = Normalized
+    split_corner_uvs = SplitCornerUVs
+    smooth_normals = SmoothNormals
+    surface_area = SurfaceArea
+    simplify = Simplify
+    lod_chain = LodChain
+    merge = Merge
+    build_merged = BuildMerged
+    destroy = Destroy
+    mesh_count = MeshCount
+    sizes = Sizes
+    copy_mesh = CopyMesh
+    copy_skin = CopySkin
+    merge_info = MergeInfo
+    note = Note
+}

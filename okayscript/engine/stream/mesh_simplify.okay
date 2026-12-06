@@ -1,0 +1,1180 @@
+module mesh_simplify
+import okay.math
+import math3d as m3
+import mesh as ms
+import lod
+
+// The engine's mesh simplifier and LOD chain builder (engine/src/Optimize/MeshSimplify.cpp: SimplifyMesh,
+// GenerateLodChain, MeshSurfaceArea; and MakeLodGroup from LodGroup.cpp) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 87; docs/status/okayscript_migration.md, "Streaming and
+// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same steps, tests, constants and float and double operations in the same order) and the
+// general methods: quadric error metrics for edge collapse (Garland and Heckbert, 1997: a plane's squared distance as a
+// symmetric 4 x 4 matrix, summed per vertex, the collapse cost the sum evaluated at the new place, the best place from
+// the 3 x 3 system by Cramer's rule), the closest point on a triangle in barycentric coordinates (by Voronoi regions,
+// as in Ericson's "Real-Time Collision Detection", chapter 5, written from the description), the link condition for a
+// safe collapse, union-find for the bow-tie test, and a binary min-heap. Where the C++ uses hash maps (welding, edges)
+// only lookups matter; where it uses std::map or a stable sort, the order is made total here. No outside source. Our
+// own code. Its C interface is mesh_c.okay; tests/okayscript_compare/interop/mesh_compare.cpp checks it.
+//
+// A skin with corner UVs: Build splits the corners into new vertices first and then reads the skin at those new
+// vertices, past its end. The C++ reads past its array there (undefined behaviour); this port stops with an index
+// error. The comparison never gives a skinned mesh corner UVs (design note 87).
+
+public const int SKIN_PRESERVE = 0   // SkinPolicy::Preserve
+public const int SKIN_REFUSE = 1     // SkinPolicy::Refuse
+
+public struct Joints {
+    public int[4] j
+}
+public struct Weights {
+    public float[4] w
+}
+// okay::optimize::SkinData: four joints and weights per vertex.
+public struct SkinData {
+    public List<Joints> joints
+    public List<Weights> weights
+}
+
+public function NoSkin() -> SkinData { return SkinData { joints = List<Joints>(), weights = List<Weights>() } }
+function SkinMatches(SkinData s, ms.Mesh m) -> bool {
+    return s.joints.Length() == m.vertices.Length() && s.weights.Length() == m.vertices.Length()
+}
+
+// okay::optimize::SimplifyOptions; the skin goes beside it (SimplifyMesh's `skin`, empty for none).
+public struct Options {
+    public float targetRatio = 0.5
+    public int targetTriangles = -1
+    public float maxError = -1.0
+    public float boundaryWeight = 32.0
+    public float seamWeight = 8.0
+    public float uvWeight = 0.02
+    public bool lockBoundary = false
+    public bool lockSeams = false
+    public bool optimalPosition = true
+    public float weldTolerance = 0.00001
+    public float minNormalDot = 0.25
+    public int minTriangles = 2
+    public int skinPolicy = 0
+    public float skinTolerance = 0.25
+}
+
+public struct Result {
+    public ms.Mesh mesh
+    public SkinData skin
+    public int trianglesBefore
+    public int trianglesAfter
+    public int verticesBefore
+    public int verticesAfter
+    public int collapses
+    public float error
+    public bool reachedTarget
+    public bool skinned
+    public bool skinSupported
+    public string note
+}
+
+// ---------------------------------------------------------------- small math (double)
+struct D3 {
+    internal double x
+    internal double y
+    internal double z
+}
+function D(double x, double y, double z) -> D3 { return D3 { x = x, y = y, z = z } }
+function DAdd(D3 a, D3 b) -> D3 { return D(a.x + b.x, a.y + b.y, a.z + b.z) }
+function DSub(D3 a, D3 b) -> D3 { return D(a.x - b.x, a.y - b.y, a.z - b.z) }
+function DMul(D3 a, double s) -> D3 { return D(a.x * s, a.y * s, a.z * s) }
+function DDot(D3 a, D3 b) -> double { return a.x * b.x + a.y * b.y + a.z * b.z }
+function DCross(D3 a, D3 b) -> D3 { return D(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+function Len2(D3 a) -> double { return DDot(a, a) }
+function Len(D3 a) -> double { return math.Sqrt(DDot(a, a)) }
+function FromVec(m3.Vec3 v) -> D3 { return D(v.x as double, v.y as double, v.z as double) }
+
+// std::max / std::min: the first unless the second wins strictly.
+function MaxD(double a, double b) -> double {
+    if (a < b) { return b }
+    return a
+}
+function MaxF(float a, float b) -> float {
+    if (a < b) { return b }
+    return a
+}
+function MinF(float a, float b) -> float {
+    if (b < a) { return b }
+    return a
+}
+function MaxI(int a, int b) -> int {
+    if (a < b) { return b }
+    return a
+}
+
+// A symmetric 4 x 4 error quadric: c = {a2 ab ac ad b2 bc bd c2 cd d2}.
+struct Quadric {
+    internal double[10] c
+}
+function AddPlane(ref Quadric q, double a, double b, double cc, double d, double w) {
+    q.c[0] = q.c[0] + w * a * a
+    q.c[1] = q.c[1] + w * a * b
+    q.c[2] = q.c[2] + w * a * cc
+    q.c[3] = q.c[3] + w * a * d
+    q.c[4] = q.c[4] + w * b * b
+    q.c[5] = q.c[5] + w * b * cc
+    q.c[6] = q.c[6] + w * b * d
+    q.c[7] = q.c[7] + w * cc * cc
+    q.c[8] = q.c[8] + w * cc * d
+    q.c[9] = q.c[9] + w * d * d
+}
+function QAdd(Quadric a, Quadric b) -> Quadric {
+    var r = a
+    for (int i = 0; i < 10; i++) { r.c[i] = r.c[i] + b.c[i] }
+    return r
+}
+function Eval(Quadric q, D3 p) -> double {
+    double[10] c = q.c
+    double e = c[0] * p.x * p.x + 2.0 * c[1] * p.x * p.y + 2.0 * c[2] * p.x * p.z + 2.0 * c[3] * p.x +
+               c[4] * p.y * p.y + 2.0 * c[5] * p.y * p.z + 2.0 * c[6] * p.y +
+               c[7] * p.z * p.z + 2.0 * c[8] * p.z + c[9]
+    if (e < 0.0) { return 0.0 }
+    return e
+}
+// The point with the least error, by Cramer's rule; false when the system is (nearly) singular.
+function Optimum(Quadric q, ref D3 out) -> bool {
+    double a = q.c[0]
+    double b = q.c[1]
+    double cc = q.c[2]
+    double d = q.c[4]
+    double e = q.c[5]
+    double f = q.c[7]
+    double det = a * (d * f - e * e) - b * (b * f - e * cc) + cc * (b * e - d * cc)
+    double tr = a + d + f
+    if (tr <= 0.0 || math.Abs(det) < 0.000000001 * tr * tr * tr) { return false }
+    double r0 = -q.c[3]
+    double r1 = -q.c[6]
+    double r2 = -q.c[8]
+    double inv = 1.0 / det
+    out.x = (r0 * (d * f - e * e) - b * (r1 * f - e * r2) + cc * (r1 * e - d * r2)) * inv
+    out.y = (a * (r1 * f - e * r2) - r0 * (b * f - e * cc) + cc * (b * r2 - r1 * cc)) * inv
+    out.z = (a * (d * r2 - r1 * e) - b * (b * r2 - r1 * cc) + r0 * (b * e - d * cc)) * inv
+    return true
+}
+
+struct Bary {
+    internal double u
+    internal double v
+    internal double w
+    internal double dist2
+}
+function Done(D3 p, D3 a, D3 b, D3 c, double bu, double bv, double bw) -> Bary {
+    D3 q = DAdd(DAdd(DMul(a, bu), DMul(b, bv)), DMul(c, bw))
+    return Bary { u = bu, v = bv, w = bw, dist2 = Len2(DSub(p, q)) }
+}
+// The point of triangle abc closest to p, as barycentric weights, by which Voronoi region of the triangle p is in.
+function ClosestBary(D3 p, D3 a, D3 b, D3 c) -> Bary {
+    D3 ab = DSub(b, a)
+    D3 ac = DSub(c, a)
+    D3 ap = DSub(p, a)
+    double d1 = DDot(ab, ap)
+    double d2 = DDot(ac, ap)
+    if (d1 <= 0.0 && d2 <= 0.0) { return Done(p, a, b, c, 1.0, 0.0, 0.0) }
+    D3 bp = DSub(p, b)
+    double d3 = DDot(ab, bp)
+    double d4 = DDot(ac, bp)
+    if (d3 >= 0.0 && d4 <= d3) { return Done(p, a, b, c, 0.0, 1.0, 0.0) }
+    double vc = d1 * d4 - d3 * d2
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        double t = d1 / (d1 - d3)
+        return Done(p, a, b, c, 1.0 - t, t, 0.0)
+    }
+    D3 cp = DSub(p, c)
+    double d5 = DDot(ab, cp)
+    double d6 = DDot(ac, cp)
+    if (d6 >= 0.0 && d5 <= d6) { return Done(p, a, b, c, 0.0, 0.0, 1.0) }
+    double vb = d5 * d2 - d1 * d6
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        double t = d2 / (d2 - d6)
+        return Done(p, a, b, c, 1.0 - t, 0.0, t)
+    }
+    double va = d3 * d6 - d5 * d4
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+        double t = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        return Done(p, a, b, c, 0.0, 1.0 - t, t)
+    }
+    double den = 1.0 / (va + vb + vc)
+    return Done(p, a, b, c, 1.0 - (vb + vc) * den, vb * den, vc * den)
+}
+
+// ---------------------------------------------------------------- mesh state
+// A corner's attributes: position id, UV, normal, skin.
+struct Wedge {
+    internal int pos
+    internal m3.Vec2 uv
+    internal m3.Vec3 n
+    internal int[4] sj
+    internal float[4] sw
+}
+function NewWedge(int pos) -> Wedge {
+    return Wedge { pos = pos, uv = m3.V2(0.0, 0.0), n = m3.V3(0.0, 0.0, 0.0), sj = [0, 0, 0, 0], sw = [0.0, 0.0, 0.0, 0.0] }
+}
+
+struct Tri {
+    internal int[3] v
+    internal int[3] w
+    internal int src
+    internal bool alive
+}
+function Corner(Tri t, int vert) -> int {
+    if (t.v[0] == vert) { return 0 }
+    if (t.v[1] == vert) { return 1 }
+    if (t.v[2] == vert) { return 2 }
+    return -1
+}
+
+function EdgeKey(int aIn, int bIn) -> unsigned long {
+    int a = aIn
+    int b = bIn
+    if (a > b) {
+        a = bIn
+        b = aIn
+    }
+    return (((a as unsigned int) as unsigned long) << 32) | ((b as unsigned int) as unsigned long)
+}
+
+function WeightOf(int[4] j, float[4] w, int joint) -> float {
+    float s = 0.0
+    for (int i = 0; i < 4; i++) {
+        if (j[i] == joint && w[i] > 0.0) { s = s + w[i] }
+    }
+    return s
+}
+function SkinDiff(int[4] ja, float[4] wa, int[4] jb, float[4] wb) -> float {
+    float worst = 0.0
+    for (int i = 0; i < 4; i++) {
+        if (wa[i] > 0.0) { worst = MaxF(worst, math.Abs(wa[i] - WeightOf(jb, wb, ja[i]))) }
+        if (wb[i] > 0.0) { worst = MaxF(worst, math.Abs(wb[i] - WeightOf(ja, wa, jb[i]))) }
+    }
+    return worst
+}
+
+struct Candidate {
+    internal bool valid
+    internal int from
+    internal int to
+    internal D3 pos
+    internal bool optimal
+    internal double cost
+    internal double dist2
+    internal int removed
+}
+function NoCandidate() -> Candidate {
+    return Candidate { valid = false, from = -1, to = -1, pos = D(0.0, 0.0, 0.0), optimal = false, cost = 0.0,
+                       dist2 = 0.0, removed = 0 }
+}
+
+// The heap of edges to collapse: the cheapest first, then the smaller a, then the smaller b (the C++'s HeapGreater).
+struct Entry {
+    internal double cost
+    internal int a
+    internal int b
+    internal unsigned int sa
+    internal unsigned int sb
+}
+function EntryBefore(Entry x, Entry y) -> bool {
+    if (x.cost != y.cost) { return x.cost < y.cost }
+    if (x.a != y.a) { return x.a < y.a }
+    return x.b < y.b
+}
+function HeapPush(ref List<Entry> h, Entry e) {
+    h.Push(e)
+    unsigned long i = h.Length() - 1
+    while (i > 0) {
+        unsigned long up = (i - 1) / 2
+        if (!EntryBefore(h[i], h[up])) { break }
+        h.Swap(i, up)
+        i = up
+    }
+}
+function HeapPop(ref List<Entry> h) -> Entry {
+    Entry top = h[0]
+    Entry last = h.Pop()
+    unsigned long n = h.Length()
+    if (n == 0) { return top }
+    h[0] = last
+    unsigned long i = 0
+    while (true) {
+        unsigned long l = 2 * i + 1
+        if (l >= n) { break }
+        unsigned long best = l
+        if (l + 1 < n && EntryBefore(h[l + 1], h[l])) { best = l + 1 }
+        if (!EntryBefore(h[best], h[i])) { break }
+        h.Swap(i, best)
+        i = best
+    }
+    return top
+}
+
+struct EdgeInfo {
+    internal int n
+    internal int t0
+    internal int t1
+}
+
+const float UV_TOL = 0.0001        // kUvTol
+const float NORMAL_DOT = 0.9999    // kNormalDot
+
+struct S {
+    internal Options opt
+    internal bool hasSkin
+    internal List<D3> P
+    internal List<bool> pAlive
+    internal List<bool> border
+    internal List<bool> seamV
+    internal List<bool> locked
+    internal List<Quadric> Q
+    internal List<double> W
+    internal List<unsigned int> stamp
+    internal List<List<int>> vTris
+    internal List<Wedge> wedges
+    internal List<Tri> tris
+    internal bool hasUV
+    internal bool hasNormals
+    internal bool closed
+    internal int alive
+    internal int initialTris
+    internal int collapses
+    internal double maxErr
+    internal double diag
+}
+
+function SameWedge(S s, Wedge a, Wedge b) -> bool {
+    if (s.hasUV && (math.Abs(a.uv.x - b.uv.x) > UV_TOL || math.Abs(a.uv.y - b.uv.y) > UV_TOL)) { return false }
+    if (s.hasNormals && m3.Dot(a.n, b.n) < NORMAL_DOT) { return false }
+    if (s.hasSkin && SkinDiff(a.sj, a.sw, b.sj, b.sw) > 0.001) { return false }
+    return true
+}
+
+function NewState(Options opt, bool hasSkin) -> S {
+    return S { opt = opt, hasSkin = hasSkin, P = List<D3>(), pAlive = List<bool>(), border = List<bool>(),
+               seamV = List<bool>(), locked = List<bool>(), Q = List<Quadric>(), W = List<double>(),
+               stamp = List<unsigned int>(), vTris = List<List<int>>(), wedges = List<Wedge>(), tris = List<Tri>(),
+               hasUV = false, hasNormals = false, closed = true, alive = 0, initialTris = 0, collapses = 0,
+               maxErr = 0.0, diag = 1.0 }
+}
+
+// Union-find with path halving (the bow-tie test).
+function FindRoot(ref List<int> comp, int xIn) -> int {
+    int x = xIn
+    while (comp[x as unsigned long] != x) {
+        comp[x as unsigned long] = comp[comp[x as unsigned long] as unsigned long]
+        x = comp[x as unsigned long]
+    }
+    return x
+}
+
+function Build(ref S s, ms.Mesh inMesh, SkinData skin) {
+    ms.Mesh src = ms.SplitCornerUVs(inMesh)
+    s.hasUV = ms.HasUVs(src)
+    s.hasNormals = ms.HasNormals(src)
+    unsigned long nv = src.vertices.Length()
+    // The bounding box gives the weld grid.
+    m3.Vec3 lo = m3.V3(0.0, 0.0, 0.0)
+    if (nv > 0) { lo = src.vertices[0] }
+    m3.Vec3 hi = lo
+    foreach (v in src.vertices) {
+        lo = m3.V3(MinF(lo.x, v.x), MinF(lo.y, v.y), MinF(lo.z, v.z))
+        hi = m3.V3(MaxF(hi.x, v.x), MaxF(hi.y, v.y), MaxF(hi.z, v.z))
+    }
+    s.diag = MaxD(m3.Magnitude(m3.Sub(hi, lo)) as double, 0.000000001)
+    double cell = MaxD(s.diag * (MaxF(s.opt.weldTolerance, 0.000000001) as double), 0.000000000001)
+    var weld = Map<string, int>()
+    var posOf = List<int>()
+    foreach (v in src.vertices) {
+        string key = $"{math.Round((v.x as double) / cell) as long}:{math.Round((v.y as double) / cell) as long}:{math.Round((v.z as double) / cell) as long}"
+        int id = s.P.Length() as int
+        if (weld.Has(key)) {
+            id = weld.Get(key)
+        } else {
+            weld.Set(key, id)
+            s.P.Push(FromVec(v))
+        }
+        posOf.Push(id)
+    }
+    unsigned long np = s.P.Length()
+    var wedgesAt = List<List<int>>()
+    for (unsigned long i = 0; i < np; i++) {
+        s.pAlive.Push(true)
+        s.border.Push(false)
+        s.seamV.Push(false)
+        s.locked.Push(false)
+        s.Q.Push(Quadric())
+        s.W.Push(0.0)
+        s.stamp.Push(0)
+        s.vTris.Push(List<int>())
+        wedgesAt.Push(List<int>())
+    }
+
+    double areaEps = 0.00000000000001 * s.diag * s.diag
+    int srcTris = (src.triangles.Length() / 3) as int
+    for (int t = 0; t < srcTris; t++) {
+        unsigned long b3 = (t * 3) as unsigned long
+        int i0 = src.triangles[b3]
+        int i1 = src.triangles[b3 + 1]
+        int i2 = src.triangles[b3 + 2]
+        int n = nv as int
+        if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= n || i1 >= n || i2 >= n) { continue }
+        int p0 = posOf[i0 as unsigned long]
+        int p1 = posOf[i1 as unsigned long]
+        int p2 = posOf[i2 as unsigned long]
+        if (p0 == p1 || p1 == p2 || p0 == p2) { continue }   // collapsed by the weld
+        D3 q0 = s.P[p0 as unsigned long]
+        if (Len(DCross(DSub(s.P[p1 as unsigned long], q0), DSub(s.P[p2 as unsigned long], q0))) <= areaEps) { continue }
+        var tr = Tri { v = [p0, p1, p2], w = [0, 0, 0], src = t, alive = true }
+        int[3] ii = [i0, i1, i2]
+        for (int k = 0; k < 3; k++) {
+            var w = NewWedge(tr.v[k])
+            unsigned long vi = ii[k] as unsigned long
+            if (s.hasUV) { w.uv = src.uvs[vi] }
+            if (s.hasNormals) { w.n = src.normals[vi] }
+            if (s.hasSkin) {
+                w.sj = skin.joints[vi].j
+                w.sw = skin.weights[vi].w
+            }
+            int found = -1
+            unsigned long pk = tr.v[k] as unsigned long
+            foreach (wid in wedgesAt[pk]) {
+                if (SameWedge(s, s.wedges[wid as unsigned long], w)) {
+                    found = wid
+                    break
+                }
+            }
+            if (found < 0) {
+                found = s.wedges.Length() as int
+                s.wedges.Push(w)
+                wedgesAt.At(pk).Push(found)
+            }
+            tr.w[k] = found
+        }
+        int id = s.tris.Length() as int
+        s.tris.Push(tr)
+        for (int k = 0; k < 3; k++) { s.vTris.At(tr.v[k] as unsigned long).Push(id) }
+    }
+    s.alive = s.tris.Length() as int
+    s.initialTris = s.alive
+
+    // Edge classes: border (one triangle), seam (two whose corner attributes differ), non-manifold (more).
+    var edges = Map<unsigned long, EdgeInfo>()
+    unsigned long nt = s.tris.Length()
+    for (unsigned long t = 0; t < nt; t++) {
+        for (int k = 0; k < 3; k++) {
+            unsigned long key = EdgeKey(s.tris[t].v[k], s.tris[t].v[(k + 1) % 3])
+            if (!edges.Has(key)) { edges.Set(key, EdgeInfo { n = 0, t0 = -1, t1 = -1 }) }
+            if (edges.Get(key).n == 0) { edges.At(key).t0 = t as int }
+            if (edges.Get(key).n == 1) { edges.At(key).t1 = t as int }
+            edges.At(key).n += 1
+        }
+    }
+    for (unsigned long t = 0; t < nt; t++) {
+        Tri tr = s.tris[t]
+        D3 nrm = DCross(DSub(s.P[tr.v[1] as unsigned long], s.P[tr.v[0] as unsigned long]),
+                        DSub(s.P[tr.v[2] as unsigned long], s.P[tr.v[0] as unsigned long]))
+        double twice = Len(nrm)
+        D3 unit = DMul(nrm, 1.0 / twice)
+        double area = 0.5 * twice
+        for (int k = 0; k < 3; k++) {
+            unsigned long a = tr.v[k] as unsigned long
+            double d = -DDot(unit, s.P[a])
+            AddPlane(ref s.Q.At(a), unit.x, unit.y, unit.z, d, area)
+            s.W[a] = s.W[a] + area
+        }
+        for (int k = 0; k < 3; k++) {
+            int a = tr.v[k]
+            int b = tr.v[(k + 1) % 3]
+            EdgeInfo e = edges.Get(EdgeKey(a, b))
+            double weight = 0.0
+            if (e.n == 1) {
+                s.border[a as unsigned long] = true
+                s.border[b as unsigned long] = true
+                s.closed = false
+                weight = s.opt.boundaryWeight as double
+            } else if (e.n == 2) {
+                int other = e.t1
+                if (e.t0 != (t as int)) { other = e.t0 }
+                Tri o = s.tris[other as unsigned long]
+                int ca = Corner(o, a)
+                int cb = Corner(o, b)
+                bool mismatch = tr.w[k] != o.w[ca] || tr.w[(k + 1) % 3] != o.w[cb]
+                if (mismatch) {
+                    s.seamV[a as unsigned long] = true
+                    s.seamV[b as unsigned long] = true
+                    weight = s.opt.seamWeight as double
+                }
+            } else {
+                s.locked[a as unsigned long] = true
+                s.locked[b as unsigned long] = true
+            }
+            if (weight > 0.0) {
+                D3 ed = DSub(s.P[b as unsigned long], s.P[a as unsigned long])
+                D3 m = DCross(ed, unit)
+                double ml = Len(m)
+                if (ml > 1e-30) {
+                    D3 mu = DMul(m, 1.0 / ml)
+                    double dd = -DDot(mu, s.P[a as unsigned long])
+                    double w = weight * Len2(ed)
+                    AddPlane(ref s.Q.At(a as unsigned long), mu.x, mu.y, mu.z, dd, w)
+                    AddPlane(ref s.Q.At(b as unsigned long), mu.x, mu.y, mu.z, dd, w)
+                }
+            }
+        }
+    }
+    // A vertex whose triangles do not make one connected fan (a bow tie) stays put.
+    for (unsigned long v = 0; v < np; v++) {
+        unsigned long cnt = s.vTris[v].Length()
+        if (cnt < 2) { continue }
+        var ts = s.vTris[v].Copy()
+        var comp = List<int>()
+        for (unsigned long i = 0; i < cnt; i++) { comp.Push(i as int) }
+        for (unsigned long i = 0; i < cnt; i++) {
+            for (unsigned long j = i + 1; j < cnt; j++) {
+                Tri ti = s.tris[ts[i] as unsigned long]
+                Tri tj = s.tris[ts[j] as unsigned long]
+                int shared = 0
+                for (int a = 0; a < 3; a++) {
+                    for (int b = 0; b < 3; b++) {
+                        if (ti.v[a] == tj.v[b]) { shared++ }
+                    }
+                }
+                if (shared >= 2) {
+                    int rj = FindRoot(ref comp, j as int)   // the C++ evaluates the right side of = first
+                    int ri = FindRoot(ref comp, i as int)
+                    comp[ri as unsigned long] = rj
+                }
+            }
+        }
+        int roots = 0
+        for (unsigned long i = 0; i < cnt; i++) {
+            if (FindRoot(ref comp, i as int) == (i as int)) { roots++ }
+        }
+        if (roots > 1) { s.locked[v] = true }
+    }
+}
+
+// Drop the dead triangles and those that no longer have v as a corner from v's list.
+function Compact(ref S s, int v) {
+    var keep = List<int>()
+    foreach (t in s.vTris[v as unsigned long]) {
+        Tri tr = s.tris[t as unsigned long]
+        if (tr.alive && Corner(tr, v) >= 0) { keep.Push(t) }
+    }
+    s.vTris[v as unsigned long] = keep
+}
+
+function SortUnique(ref List<int> l) {
+    l.Sort()
+    var out = List<int>()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        if (i == 0 || l[i] != l[i - 1]) { out.Push(l[i]) }
+    }
+    l = out
+}
+
+function Neighbors(ref S s, int v) -> List<int> {
+    Compact(ref s, v)
+    var out = List<int>()
+    foreach (t in s.vTris[v as unsigned long]) {
+        for (int k = 0; k < 3; k++) {
+            int o = s.tris[t as unsigned long].v[k]
+            if (o != v) { out.Push(o) }
+        }
+    }
+    SortUnique(ref out)
+    return out
+}
+
+function WedgesOf(S s, int v) -> List<int> {
+    var out = List<int>()
+    foreach (t in s.vTris[v as unsigned long]) {
+        Tri tr = s.tris[t as unsigned long]
+        int c = Corner(tr, v)
+        if (c >= 0 && tr.alive) { out.Push(tr.w[c]) }
+    }
+    SortUnique(ref out)
+    return out
+}
+
+struct Pair {
+    internal int first
+    internal int second
+}
+
+// Each wedge of `from` mapped to the wedge of `to` across the edge; false when the collapse would tear or merge a UV
+// seam or hard edge, or blend skins too far apart. uvDelta2: the largest squared UV move.
+function BuildWedgeMap(S s, int from, int to, int[3] E, int ne, ref List<Pair> map, ref double uvDelta2) -> bool {
+    map.Clear()
+    uvDelta2 = 0.0
+    for (int i = 0; i < ne; i++) {
+        Tri t = s.tris[E[i] as unsigned long]
+        int wf = t.w[Corner(t, from)]
+        int wt = t.w[Corner(t, to)]
+        bool seen = false
+        foreach (m in map) {
+            if (m.first == wf) {
+                if (m.second != wt) { return false }
+                seen = true
+            } else if (m.second == wt) {
+                return false   // two source wedges onto one: would merge a seam
+            }
+        }
+        if (!seen) { map.Push(Pair { first = wf, second = wt }) }
+    }
+    List<int> mine = WedgesOf(s, from)
+    foreach (w in mine) {
+        bool ok = false
+        foreach (m in map) {
+            if (m.first == w) {
+                ok = true
+                break
+            }
+        }
+        if (!ok) { return false }
+    }
+    foreach (m in map) {
+        Wedge a = s.wedges[m.first as unsigned long]
+        Wedge b = s.wedges[m.second as unsigned long]
+        if (s.hasSkin && SkinDiff(a.sj, a.sw, b.sj, b.sw) > s.opt.skinTolerance) { return false }
+        if (s.hasUV) {
+            double dx = (a.uv.x - b.uv.x) as double
+            double dy = (a.uv.y - b.uv.y) as double
+            uvDelta2 = MaxD(uvDelta2, dx * dx + dy * dy)
+        }
+    }
+    return true
+}
+
+function FlipOk(S s, int t, int a, int b, D3 wpos) -> bool {
+    Tri tr = s.tris[t as unsigned long]
+    D3 o0 = s.P[tr.v[0] as unsigned long]
+    D3 o1 = s.P[tr.v[1] as unsigned long]
+    D3 o2 = s.P[tr.v[2] as unsigned long]
+    D3 n0p = o0
+    D3 n1p = o1
+    D3 n2p = o2
+    if (tr.v[0] == a || tr.v[0] == b) { n0p = wpos }
+    if (tr.v[1] == a || tr.v[1] == b) { n1p = wpos }
+    if (tr.v[2] == a || tr.v[2] == b) { n2p = wpos }
+    D3 n0 = DCross(DSub(o1, o0), DSub(o2, o0))
+    D3 n1 = DCross(DSub(n1p, n0p), DSub(n2p, n0p))
+    double l0 = Len(n0)
+    double l1 = Len(n1)
+    if (l0 < 1e-30) { return true }
+    if (l1 <= 0.0001 * l0) { return false }
+    return DDot(n0, n1) >= (s.opt.minNormalDot as double) * l0 * l1
+}
+
+function SameList(List<int> a, List<int> b) -> bool {
+    if (a.Length() != b.Length()) { return false }
+    for (unsigned long i = 0; i < a.Length(); i++) {
+        if (a[i] != b[i]) { return false }
+    }
+    return true
+}
+
+function Consider(ref S s, ref Candidate best, int from, int to, int[3] E, int ne, Quadric q, double wsum,
+                  double uvScale) {
+    if (s.border[from as unsigned long]) {
+        if (ne != 1 || !s.border[to as unsigned long] || s.opt.lockBoundary) { return }
+    }
+    if (s.opt.lockSeams && s.seamV[from as unsigned long]) { return }
+    var map = List<Pair>()
+    double uv2 = 0.0
+    if (!BuildWedgeMap(s, from, to, E, ne, ref map, ref uv2)) { return }
+    D3 pos = s.P[to as unsigned long]
+    foreach (t in s.vTris[from as unsigned long]) {
+        if (t == E[0] || (ne == 2 && t == E[1])) { continue }
+        if (!FlipOk(s, t, from, from, pos)) { return }
+    }
+    double err = Eval(q, pos)
+    double cost = err + uvScale * uv2
+    if (!best.valid || cost < best.cost) {
+        best = Candidate { valid = true, from = from, to = to, pos = pos, optimal = false, cost = cost,
+                           dist2 = err / wsum, removed = ne }
+    }
+}
+
+function MinInt(int a, int b) -> int {
+    if (b < a) { return b }
+    return a
+}
+
+function Evaluate(ref S s, int a, int b) -> Candidate {
+    var best = NoCandidate()
+    Compact(ref s, a)
+    Compact(ref s, b)
+    int[3] E = [0, 0, 0]
+    int ne = 0
+    foreach (t in s.vTris[a as unsigned long]) {
+        if (Corner(s.tris[t as unsigned long], b) >= 0) {
+            if (ne < 3) { E[ne] = t }
+            ne++
+        }
+    }
+    if (ne < 1 || ne > 2 || s.locked[a as unsigned long] || s.locked[b as unsigned long]) { return best }
+    // The link condition: the common neighbours of a and b are exactly the apexes of the edge's triangles.
+    List<int> na = Neighbors(ref s, a)
+    List<int> nb = Neighbors(ref s, b)
+    var common = List<int>()
+    unsigned long i = 0
+    unsigned long j = 0
+    while (i < na.Length() && j < nb.Length()) {
+        if (na[i] < nb[j]) {
+            i++
+        } else if (nb[j] < na[i]) {
+            j++
+        } else {
+            common.Push(na[i])
+            i++
+            j++
+        }
+    }
+    var apex = List<int>()
+    for (int e = 0; e < ne; e++) {
+        for (int k = 0; k < 3; k++) {
+            int v = s.tris[E[e] as unsigned long].v[k]
+            if (v != a && v != b) { apex.Push(v) }
+        }
+    }
+    apex.Sort()
+    if (ne == 2 && apex[0] == apex[1]) { return best }
+    if (!SameList(common, apex)) { return best }
+
+    Quadric q = QAdd(s.Q[a as unsigned long], s.Q[b as unsigned long])
+    double wsum = MaxD(s.W[a as unsigned long] + s.W[b as unsigned long], 1e-30)
+    double uvScale = (s.opt.uvWeight as double) * s.diag * s.diag * wsum
+    int hi = a
+    int lo = b
+    if (a < b) {
+        hi = b
+        lo = a
+    }
+    Consider(ref s, ref best, hi, lo, E, ne, q, wsum, uvScale)
+    Consider(ref s, ref best, lo, hi, E, ne, q, wsum, uvScale)
+    // A better place for interior vertices with one wedge each.
+    if (s.opt.optimalPosition && best.valid && !s.border[a as unsigned long] && !s.border[b as unsigned long] &&
+        !s.seamV[a as unsigned long] && !s.seamV[b as unsigned long]) {
+        D3 w = D(0.0, 0.0, 0.0)
+        if (Optimum(q, ref w)) {
+            D3 pa = s.P[a as unsigned long]
+            D3 pb = s.P[b as unsigned long]
+            double el = Len(DSub(pa, pb))
+            D3 mid = DMul(DAdd(pa, pb), 0.5)
+            if (Len(DSub(w, mid)) <= 1.5 * el) {
+                double err = Eval(q, w)
+                List<int> wa = WedgesOf(s, a)
+                List<int> wb = WedgesOf(s, b)
+                if (wa.Length() == 1 && wb.Length() == 1 && err < best.cost * (1.0 - 0.000001) - 1e-18) {
+                    bool ok = true
+                    for (int side = 0; side < 2 && ok; side++) {
+                        int v = a
+                        if (side == 1) { v = b }
+                        foreach (t in s.vTris[v as unsigned long]) {
+                            if (t == E[0] || (ne == 2 && t == E[1])) { continue }
+                            if (!FlipOk(s, t, v, v, w)) {
+                                ok = false
+                                break
+                            }
+                        }
+                    }
+                    if (ok) {
+                        Wedge xa = s.wedges[wa[0] as unsigned long]
+                        Wedge xb = s.wedges[wb[0] as unsigned long]
+                        double uv2 = 0.0
+                        if (s.hasUV) {
+                            uv2 = ((xa.uv.x - xb.uv.x) * (xa.uv.x - xb.uv.x) + (xa.uv.y - xb.uv.y) * (xa.uv.y - xb.uv.y)) as double
+                        }
+                        bool skinOk = !s.hasSkin || SkinDiff(xa.sj, xa.sw, xb.sj, xb.sw) <= s.opt.skinTolerance
+                        double cost = err + uvScale * uv2
+                        if (skinOk && cost < best.cost) {
+                            best.from = hi
+                            best.to = lo
+                            best.pos = w
+                            best.optimal = true
+                            best.cost = cost
+                            best.dist2 = err / wsum
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return best
+}
+
+struct JointWeight {
+    internal int joint
+    internal float weight
+}
+function HeavierFirst(JointWeight x, JointWeight y) -> bool {
+    if (x.weight != y.weight) { return x.weight > y.weight }
+    return x.joint < y.joint   // std::map's key order, kept by the C++'s stable sort
+}
+
+// The surface's attributes at p, interpolated in the closest triangle around the edge.
+function AttributesAt(S s, int a, int b, D3 p, int toVertex) -> Wedge {
+    double bestD = 1e300
+    var out = NewWedge(toVertex)
+    for (int side = 0; side < 2; side++) {
+        int v = a
+        if (side == 1) { v = b }
+        foreach (t in s.vTris[v as unsigned long]) {
+            Tri tr = s.tris[t as unsigned long]
+            if (!tr.alive) { continue }
+            Bary bc = ClosestBary(p, s.P[tr.v[0] as unsigned long], s.P[tr.v[1] as unsigned long], s.P[tr.v[2] as unsigned long])
+            if (bc.dist2 >= bestD) { continue }
+            bestD = bc.dist2
+            double[3] bw = [bc.u, bc.v, bc.w]
+            var acc = NewWedge(toVertex)
+            var n = m3.V3(0.0, 0.0, 0.0)
+            var uv = m3.V2(0.0, 0.0)
+            var wt = List<JointWeight>()
+            for (int k = 0; k < 3; k++) {
+                Wedge wk = s.wedges[tr.w[k] as unsigned long]
+                float f = bw[k] as float
+                uv = m3.V2(uv.x + wk.uv.x * f, uv.y + wk.uv.y * f)
+                n = m3.Add(n, m3.Scale(wk.n, f))
+                if (s.hasSkin) {
+                    for (int q = 0; q < 4; q++) {
+                        if (wk.sw[q] > 0.0) {
+                            float add = wk.sw[q] * f
+                            bool found = false
+                            for (unsigned long x = 0; x < wt.Length(); x++) {
+                                if (wt[x].joint == wk.sj[q]) {
+                                    wt.At(x).weight = wt[x].weight + add
+                                    found = true
+                                    break
+                                }
+                            }
+                            if (!found) { wt.Push(JointWeight { joint = wk.sj[q], weight = 0.0 + add }) }
+                        }
+                    }
+                }
+            }
+            acc.uv = uv
+            acc.n = n
+            if (s.hasSkin) {
+                wt.SortBy(HeavierFirst)
+                float sum = 0.0
+                for (int q = 0; q < 4 && (q as unsigned long) < wt.Length(); q++) {
+                    acc.sj[q] = wt[q as unsigned long].joint
+                    acc.sw[q] = wt[q as unsigned long].weight
+                    sum = sum + wt[q as unsigned long].weight
+                }
+                if (sum > 0.0) {
+                    for (int q = 0; q < 4; q++) { acc.sw[q] = acc.sw[q] / sum }
+                }
+            }
+            out = acc
+        }
+    }
+    return out
+}
+
+function Apply(ref S s, Candidate c) {
+    int from = c.from
+    int to = c.to
+    int[3] E = [0, 0, 0]
+    int ne = 0
+    foreach (t in s.vTris[from as unsigned long]) {
+        Tri tr = s.tris[t as unsigned long]
+        if (tr.alive && Corner(tr, to) >= 0) {
+            if (ne < 3) { E[ne] = t }
+            ne++
+        }
+    }
+    var map = List<Pair>()
+    double uv2 = 0.0
+    BuildWedgeMap(s, from, to, E, ne, ref map, ref uv2)
+    var optimalAttr = NewWedge(0)
+    var toWedges = List<int>()
+    if (c.optimal) {
+        toWedges = WedgesOf(s, to)
+        optimalAttr = AttributesAt(s, from, to, c.pos, to)
+    }
+    for (int i = 0; i < ne; i++) {
+        s.tris.At(E[i] as unsigned long).alive = false
+        s.alive--
+    }
+    List<int> fromTris = s.vTris[from as unsigned long].Copy()
+    foreach (t in fromTris) {
+        Tri tr = s.tris[t as unsigned long]
+        if (!tr.alive) { continue }
+        int k = Corner(tr, from)
+        if (k < 0) { continue }
+        int mapped = tr.w[k]
+        foreach (m in map) {
+            if (m.first == tr.w[k]) {
+                mapped = m.second
+                break
+            }
+        }
+        s.tris.At(t as unsigned long).v[k] = to
+        s.tris.At(t as unsigned long).w[k] = mapped
+        s.vTris.At(to as unsigned long).Push(t)
+    }
+    if (c.optimal) {
+        s.P[to as unsigned long] = c.pos
+        if (toWedges.Length() > 0) { s.wedges[toWedges[0] as unsigned long] = optimalAttr }
+    }
+    s.Q[to as unsigned long] = QAdd(s.Q[to as unsigned long], s.Q[from as unsigned long])
+    s.W[to as unsigned long] = s.W[to as unsigned long] + s.W[from as unsigned long]
+    s.pAlive[from as unsigned long] = false
+    s.vTris.At(from as unsigned long).Clear()
+    s.stamp[to as unsigned long] = s.stamp[to as unsigned long] + 1
+}
+
+function PushEdge(ref S s, ref List<Entry> heap, int a, int b) {
+    Candidate c = Evaluate(ref s, a, b)
+    if (c.valid) {
+        HeapPush(ref heap, Entry { cost = c.cost, a = a, b = b, sa = s.stamp[a as unsigned long], sb = s.stamp[b as unsigned long] })
+    }
+}
+
+function Run(ref S s, int targetTris) {
+    int floorTris = MaxI(s.opt.minTriangles, 1)
+    if (s.closed) { floorTris = MaxI(s.opt.minTriangles, 4) }
+    var heap = List<Entry>()
+    var seen = Map<unsigned long, bool>()
+    unsigned long nt = s.tris.Length()
+    for (unsigned long t = 0; t < nt; t++) {
+        for (int k = 0; k < 3; k++) {
+            int a = s.tris[t].v[k]
+            int b = s.tris[t].v[(k + 1) % 3]
+            unsigned long key = EdgeKey(a, b)
+            if (seen.Has(key)) { continue }
+            seen.Set(key, true)
+            PushEdge(ref s, ref heap, MinInt(a, b), MaxI(a, b))
+        }
+    }
+    while (s.alive > targetTris && heap.Length() > 0) {
+        Entry e = HeapPop(ref heap)
+        unsigned long ea = e.a as unsigned long
+        unsigned long eb = e.b as unsigned long
+        if (!s.pAlive[ea] || !s.pAlive[eb] || s.stamp[ea] != e.sa || s.stamp[eb] != e.sb) { continue }
+        Candidate c = Evaluate(ref s, e.a, e.b)
+        if (!c.valid) { continue }
+        if (c.cost > e.cost * (1.0 + 0.000000001) + 1e-18) {   // stale: the cheaper direction is no longer allowed
+            HeapPush(ref heap, Entry { cost = c.cost, a = e.a, b = e.b, sa = s.stamp[ea], sb = s.stamp[eb] })
+            continue
+        }
+        if (s.alive - c.removed < floorTris) { continue }
+        double err = math.Sqrt(c.dist2)
+        if (s.opt.maxError >= 0.0 && err > (s.opt.maxError as double)) { continue }
+        Apply(ref s, c)
+        s.collapses++
+        s.maxErr = MaxD(s.maxErr, err)
+        int to = c.to
+        List<int> nb = Neighbors(ref s, to)
+        foreach (n in nb) { PushEdge(ref s, ref heap, MinInt(to, n), MaxI(to, n)) }
+    }
+}
+
+function Emit(S s, ms.Mesh src, ref Result r) {
+    var out = ms.NewMesh()
+    out.name = src.name.Copy()
+    out.autoSmoothAngle = src.autoSmoothAngle
+    bool colours = ms.HasFaceColors(src)
+    var remap = List<int>()
+    for (unsigned long i = 0; i < s.wedges.Length(); i++) { remap.Push(-1) }
+    foreach (t in s.tris) {
+        if (!t.alive) { continue }
+        for (int k = 0; k < 3; k++) {
+            unsigned long wid = t.w[k] as unsigned long
+            if (remap[wid] < 0) {
+                remap[wid] = out.vertices.Length() as int
+                Wedge w = s.wedges[wid]
+                D3 p = s.P[w.pos as unsigned long]
+                out.vertices.Push(m3.V3(p.x as float, p.y as float, p.z as float))
+                if (s.hasUV) { out.uvs.Push(w.uv) }
+                if (s.hasNormals) { out.normals.Push(m3.UnitOrUp(w.n)) }
+                if (s.hasSkin) {
+                    r.skin.joints.Push(Joints { j = w.sj })
+                    r.skin.weights.Push(Weights { w = w.sw })
+                }
+            }
+            out.triangles.Push(remap[wid])
+        }
+        if (colours) { out.triColors.Push(src.triColors[t.src as unsigned long]) }
+    }
+    r.mesh = out
+    r.collapses = s.collapses
+    r.error = s.maxErr as float
+}
+
+function CopySkin(SkinData s) -> SkinData { return SkinData { joints = s.joints.Copy(), weights = s.weights.Copy() } }
+
+function Unchanged(ms.Mesh m, SkinData skin, ref Result r, string_view why) {
+    r.mesh = ms.CopyMesh(m)
+    if (r.skinned && SkinMatches(skin, m)) { r.skin = CopySkin(skin) }
+    r.trianglesAfter = r.trianglesBefore
+    r.verticesAfter = r.verticesBefore
+    r.note = string()
+    r.note.Append(why)
+}
+
+// SimplifyMesh: collapse edges, cheapest first, until the target triangle count (or the error limit) is reached.
+public function SimplifyMesh(ms.Mesh m, Options opt, SkinData skin) -> Result {
+    var r = Result { mesh = ms.NewMesh(), skin = NoSkin(), trianglesBefore = ms.TriangleCount(m),
+                     trianglesAfter = 0, verticesBefore = m.vertices.Length() as int, verticesAfter = 0, collapses = 0,
+                     error = 0.0, reachedTarget = false, skinned = skin.joints.Length() > 0, skinSupported = true,
+                     note = string() }
+    if (r.skinned) {
+        if (opt.skinPolicy == SKIN_REFUSE) {
+            r.skinSupported = false
+            Unchanged(m, skin, ref r, "skinned meshes are not supported by this policy (SkinPolicy::Refuse)")
+            return r
+        }
+        if (!SkinMatches(skin, m)) {
+            r.skinSupported = false
+            Unchanged(m, skin, ref r, "skin data does not match the mesh vertex count")
+            return r
+        }
+    }
+    int target = opt.targetTriangles
+    if (target < 0) {
+        target = math.Floor((r.trianglesBefore as double) * (MaxF(opt.targetRatio, 0.0) as double) + 0.5) as int
+    }
+    if (target >= r.trianglesBefore && opt.maxError < 0.0) {
+        Unchanged(m, skin, ref r, "")
+        r.reachedTarget = true
+        return r
+    }
+    if (m.triangles.Length() < 3) {
+        Unchanged(m, skin, ref r, "")
+        r.reachedTarget = true
+        return r
+    }
+    if (opt.maxError >= 0.0 && opt.targetTriangles < 0 && opt.targetRatio >= 1.0) { target = 0 }   // error-driven
+    var s = NewState(opt, r.skinned)
+    Build(ref s, m, skin)
+    Run(ref s, target)
+    Emit(s, m, ref r)
+    r.trianglesAfter = ms.TriangleCount(r.mesh)
+    r.verticesAfter = r.mesh.vertices.Length() as int
+    r.reachedTarget = r.trianglesAfter <= MaxI(target, 0) || (opt.maxError >= 0.0 && target == 0)
+    return r
+}
+
+// MeshSurfaceArea: half the cross product's length per triangle, summed in double.
+public function MeshSurfaceArea(ms.Mesh m) -> float {
+    double a = 0.0
+    int n = ms.TriangleCount(m)
+    int nv = m.vertices.Length() as int
+    for (int t = 0; t < n; t++) {
+        unsigned long b = (t * 3) as unsigned long
+        int i = m.triangles[b]
+        int j = m.triangles[b + 1]
+        int k = m.triangles[b + 2]
+        if (i < 0 || j < 0 || k < 0 || i >= nv || j >= nv || k >= nv) { continue }
+        D3 pi = FromVec(m.vertices[i as unsigned long])
+        a = a + 0.5 * Len(DCross(DSub(FromVec(m.vertices[j as unsigned long]), pi), DSub(FromVec(m.vertices[k as unsigned long]), pi)))
+    }
+    return a as float
+}
+
+// okay::optimize::LodChainOptions.
+public struct ChainOptions {
+    public Options base
+    public float fovYDeg = 60.0
+    public float viewportHeightPx = 1080.0
+    public float pixelError = 1.0
+    public float objectSize = -1.0
+}
+
+public struct Level {
+    public ms.Mesh mesh
+    public SkinData skin
+    public float ratio
+    public int triangles
+    public float error
+    public float switchDistance
+    public float switchScreenHeight
+    public bool reachedTarget
+}
+
+public struct Chain {
+    public List<Level> levels
+    public float objectSize
+    public bool skinSupported
+}
+
+// GenerateLodChain: one simplified level per ratio; a level never has more triangles than the one before; each level's
+// switch distance is where its error projects below pixelError pixels, at least 1.25 times the previous plus 5% of the
+// object's size.
+public function GenerateLodChain(ms.Mesh m, float[] ratios, ChainOptions opt, SkinData skin) -> Chain {
+    var chain = Chain { levels = List<Level>(), objectSize = 0.0, skinSupported = true }
+    m3.Vec3 lo = m3.V3(0.0, 0.0, 0.0)
+    if (m.vertices.Length() > 0) { lo = m.vertices[0] }
+    m3.Vec3 hi = lo
+    foreach (v in m.vertices) {
+        lo = m3.V3(MinF(lo.x, v.x), MinF(lo.y, v.y), MinF(lo.z, v.z))
+        hi = m3.V3(MaxF(hi.x, v.x), MaxF(hi.y, v.y), MaxF(hi.z, v.z))
+    }
+    chain.objectSize = m3.Magnitude(m3.Sub(hi, lo))
+    if (opt.objectSize > 0.0) { chain.objectSize = opt.objectSize }
+    float tanHalf = lod.HalfFovTan(opt.fovYDeg)
+    float pxPerUnit = opt.viewportHeightPx / (2.0 * MaxF(tanHalf, 0.000001))
+    float pxErr = MaxF(opt.pixelError, 0.001)
+    for (unsigned long i = 0; i < ratios.length; i++) {
+        Options so = opt.base
+        so.targetRatio = MinF(MaxF(ratios[i], 0.0), 1.0)
+        so.targetTriangles = -1
+        Result r = SimplifyMesh(m, so, skin)
+        if (r.skinned && !r.skinSupported) { chain.skinSupported = false }
+        var lv = Level { mesh = ms.NewMesh(), skin = NoSkin(), ratio = ratios[i], triangles = 0, error = 0.0,
+                         switchDistance = 0.0, switchScreenHeight = 1.0, reachedTarget = true }
+        unsigned long last = 0
+        if (i > 0) { last = i - 1 }   // the level above (chain.levels.back() in the C++)
+        if (i > 0 && r.trianglesAfter > chain.levels[last].triangles) {
+            // never let a level grow past the one above it
+            lv.mesh = ms.CopyMesh(chain.levels[last].mesh)
+            lv.skin = CopySkin(chain.levels[last].skin)
+            lv.triangles = chain.levels[last].triangles
+            lv.error = chain.levels[last].error
+            lv.reachedTarget = false
+        } else {
+            lv.mesh = ms.CopyMesh(r.mesh)
+            lv.skin = CopySkin(r.skin)
+            lv.triangles = r.trianglesAfter
+            lv.error = r.error
+            lv.reachedTarget = r.reachedTarget
+        }
+        string_view base = m.name
+        if (base.length == 0) { base = "Mesh" }
+        lv.mesh.name = $"{base}_LOD{i}"
+        if (i > 0) {
+            float prev = chain.levels[last].switchDistance
+            float d = lv.error * pxPerUnit / pxErr
+            float minD = prev * 1.25 + 0.05 * chain.objectSize
+            if (d < minD) { d = minD }
+            lv.switchDistance = d
+            lv.switchScreenHeight = MinF(1.0, lod.LodScreenHeightFor(chain.objectSize, d, opt.fovYDeg))
+        }
+        chain.levels.Push(lv)
+    }
+    return chain
+}
+
+// MakeLodGroup (LodGroup.cpp): a LodGroup whose level i leaves at the next level's switch height, the last at the cull
+// height.
+public function MakeLodGroup(Chain chain, float cullScreenHeight) -> lod.LodGroup {
+    var g = lod.NewGroup()
+    g.size = 1.0
+    if (chain.objectSize > 0.0) { g.size = chain.objectSize }
+    g.cullScreenHeight = MaxF(cullScreenHeight, 0.0)
+    unsigned long n = chain.levels.Length()
+    for (unsigned long i = 0; i < n; i++) {
+        float h = g.cullScreenHeight
+        if (i + 1 < n) { h = chain.levels[i + 1].switchScreenHeight }
+        g.levels.Push(lod.LodLevel { screenHeight = h, meshIndex = i as int, triangles = chain.levels[i].triangles,
+                                     name = chain.levels[i].mesh.name.Copy() })
+    }
+    return g
+}

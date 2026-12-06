@@ -6650,3 +6650,80 @@ The scene report (`SceneOptimizationReport.cpp`, 361 lines, all of it) ported th
 sentences) and general methods: hash maps for distinct counts and grouping, a sweep along one axis over boxes sorted by
 their lower end, exact decimal rounding of a binary double, JSON string escapes (RFC 8259). Our own code. Possible IP
 conflicts: none found.
+
+## 87. Comparative ports: mesh simplification, LOD chains, static mesh merge and the camera matrices (2026-12-06)
+
+The rest of `engine/src/Optimize` that needs a mesh, ported the way of sections 84 to 86: the mesh simplifier
+(`MeshSimplify.cpp`, 755 lines: `SimplifyMesh`, `GenerateLodChain`, `MeshSurfaceArea`), `MakeLodGroup` (`LodGroup.cpp`),
+the static mesh merge (`BatchPlanner.cpp`: `MergeStaticMeshes`, `BuildMergedMeshes`, the last 79 lines) and
+`OcclusionBuffer::SetCamera`, with what they use from the headers: the `Mat4` product, `Inverse`, `Transpose`,
+`MultiplyPoint`, `MultiplyVector`, `Perspective` and `LookAt`, `Vec3::Normalized`, and the parts of `Mesh` they read and
+write (`SplitCornerUVs`, `ComputeSmoothNormals`, the `Has...` tests). New files in `okayscript/engine/stream/`:
+`math3d.okay` (vectors and matrices), `mesh.okay` (the mesh), `mesh_simplify.okay`, `mesh_merge.okay` and one C
+interface for all four, `mesh_c.okay`; `occlusion.okay` gained `SetCamera`, `occlusion_c.okay` `set_camera` and
+`view_projection`; `lod.okay`'s `HalfFovTan` became public for the LOD chain. Compared by
+`tests/okayscript_compare/interop/mesh_compare.cpp`. The engine keeps running its C++.
+
+- **What crosses the C line.** A mesh is one C struct of pointer and count pairs (positions, triangle indices, UVs,
+  corner UVs, normals, triangle colours, the name's bytes) and the auto-smooth angle. A skin is two arrays (four joint
+  numbers, four weights per vertex). The simplifier's options cross as `SimplifyOptions` without the skin pointer (the
+  policy as an int). Every tool that makes meshes returns a handle holding them; the test asks each mesh's sizes, makes
+  room and copies it out. A merge input names its mesh by its place in the mesh list (-1 for none), where the C++ holds
+  a pointer; `BuildMergedMeshes` takes the draw items, the batch options and the transforms (the port's `DrawItem` has
+  no transform), plans the batches and merges them.
+- **Hash maps and the heap.** The C++ welds positions and finds edges with `std::unordered_map` and groups corner UVs
+  and smooth-normal positions with `std::map`; only lookups are used, so the port uses `Map` with text or 64-bit keys
+  that hold the same rounded numbers. The collapse queue is the C++'s `std::priority_queue` ordered by (cost, a, b), a
+  total order, so any correct heap pops the same sequence: the port has its own binary heap (as `mip_budget.okay` does;
+  the library has none). The joint weights at a new place are summed per joint in a `std::map` and sorted stably by
+  weight: the port sorts by weight, then joint number (the map's order kept by the stable sort).
+- **Exact numbers.** Every quadric is ten doubles summed in the C++'s order; the best place is the 3 x 3 system by
+  Cramer's rule with the C++'s singular test; `std::llround` and `lround` are `math.Round` (halves away from zero)
+  turned to whole numbers; `Perspective` takes the tangent of `fovY * Deg2Rad * 0.5` with `Deg2Rad` written so that it
+  is the same float (`0x1.1df46ap-6`). `Inverse` expands the cofactors term by term in the C++'s order and returns the
+  identity when `!(|det| > 1e-9 * bound)`. `LookAt` falls back to another up axis (z, or x when looking along z)
+  when the view is within 0.9999 of `up`, and with no direction keeps a zero forward vector, as the C++. `ComputeSmoothNormals` makes the normals unit in place,
+  vertex by vertex, so a vertex whose group's first vertex came earlier reads that vertex's normal after it was made
+  unit; the port does the same (a planted bug that makes them all at once is caught).
+- **Two places where the C++ reads past an array (not fixed here; reported).** `ComputeSmoothNormals` does not check
+  triangle indices; the port skips triangles with a bad index, and the test gives it only meshes with good ones (or
+  normals, so it is not called). The simplifier splits corner UVs into new vertices before reading the skin, then reads
+  the skin at the new vertices, past its end, when a skinned mesh has corner UVs that differ; the port stops with an
+  index error there, and the test gives no skinned mesh corner UVs. Both are engine bugs to fix in the C++.
+- **The C library's tangent.** `Perspective`, `SetCamera` and the LOD chain's switch heights use `tanf`, which glibc
+  does not round correctly for every angle. The test runs the C++ again with a correctly rounded tangent where the
+  first answer differs (`rounded_libm.hpp`, shared with `stream_compare`); with `OKAY_INTEROP_TIMING=1` it prints how
+  often (2,212 times over the 40,000 matrix rounds and 300 chains).
+- **Results.** 40,000 matrix rounds (random, scaled, tiny, singular and nearly singular matrices; views along and
+  against `up`, with no direction, with a z up; fields of view from 0.01 to 179 degrees): product, `Inverse`,
+  `Transpose`, `MultiplyPoint`, `MultiplyVector`, `Normalized`, `LookAt`, `Perspective` and `SetCamera`, 0 differences.
+  1,500 `SplitCornerUVs` and `ComputeSmoothNormals` cases; 1,500 meshes simplified (grids with bumps, UV spheres with
+  their seam and poles, cubes with split faces, triangle soups with near and exact duplicate points, bow ties,
+  non-manifold edges, zero-area and bad triangles; UVs with steps near the 1e-4 tolerance, corner UVs split in x, y or
+  by 1e-6, normals, colours, skins of the right and wrong size under both policies; random options), about 300,000
+  triangles to 188,000 in about 55,000 collapses: every mesh, skin, count, error bit and note, 0 differences; 300 LOD
+  chains (773 levels) with their switch distances and the LOD group, 0 differences; 800 `MergeStaticMeshes` (random,
+  mirrored and singular matrices, missing, empty and broken meshes) and 400 `BuildMergedMeshes` from planned batches
+  (1,672 merged meshes), 0 differences. As objects and as a shared library, debug and `--release`, and as Windows code
+  through the stand-ins. 25 of 25 planted bugs caught: the `Inverse` threshold, the `LookAt` fallback, division in
+  `Normalized`, the w division in `MultiplyPoint`, the heap's tie order, a quadric term, the link condition, the
+  optimal place's distance limit and singular test, the joint order, weld rounding, the UV tolerance, the LOD distance
+  factor, the LOD group's thresholds, the chain's skin flag, the mirrored swap and its test at zero, the normal matrix
+  order, the bad-triangle stand-in, corner UVs counted as UVs, the batch index, `SplitCornerUVs`' y test, the
+  smooth-normal grid, normals made unit in place, and `SetCamera`'s product order. Four first tries could not change
+  an answer (dividing by w = 1, a second same-apex test, smooth normals computed and not used, the smooth-normal grid
+  with no points between 1/2048 and 1/1024 apart); the test was given inputs that reach the last two, and the others
+  were replaced.
+- **The example.** `optimize_demo.okay` (section 85) now simplifies a bumpy grid, builds its LOD chain and group,
+  merges it twice (once mirrored) and sets the occlusion buffer's camera with `SetCamera`.
+- **Language gaps found:** none new. Known ones met again: no priority queue in the library (a heap written in the
+  port); `math.Tan` cannot match glibc's `tanf` bit for bit; items that need cleanup (meshes, strings, Lists) cannot be
+  copied out of a List (OS2058, as designed: fields are read in place or the item copied with a function); `in` is a
+  keyword, so it cannot name a loop variable.
+
+**Written from** our own C++ (the same steps, checks, constants and float and double operations in the same order) and
+general methods: quadric error metrics for edge collapse (Garland and Heckbert, 1997), the 3 x 3 linear system by
+Cramer's rule, the closest point on a triangle by Voronoi regions (described in Ericson, "Real-Time Collision
+Detection", chapter 5; written from the description), the link condition for a safe edge collapse, union-find, a binary
+heap, the inverse transpose for normals, the perspective and look-at matrices of plain projective geometry, and
+cofactor expansion for a 4 x 4 inverse. Our own code. Possible IP conflicts: none found.

@@ -285,10 +285,13 @@ cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okay
    "$OUT_DIR/examples/okayscript_ai/"
 # examples/okayscript_stream/stream_demo.okay imports the engine's OkayScript ports of the streaming grid, LOD choice and
 # mip budget the same way (docs/try_it.md, "osstream"), and optimize_demo.okay those of portal visibility, the occlusion
-# buffer, the batch planner and the scene report ("osoptimize"); not their *_c.okay C interfaces.
+# buffer, the batch planner, the scene report, the mesh simplifier and the static mesh merge with the matrix and mesh
+# modules they import ("osoptimize"); not their *_c.okay C interfaces.
 cp okayscript/engine/stream/streaming_grid.okay okayscript/engine/stream/lod.okay okayscript/engine/stream/mip_budget.okay \
    okayscript/engine/stream/portal_cells.okay okayscript/engine/stream/occlusion.okay \
    okayscript/engine/stream/batch_planner.okay okayscript/engine/stream/scene_report.okay \
+   okayscript/engine/stream/math3d.okay okayscript/engine/stream/mesh.okay \
+   okayscript/engine/stream/mesh_simplify.okay okayscript/engine/stream/mesh_merge.okay \
    "$OUT_DIR/examples/okayscript_stream/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"

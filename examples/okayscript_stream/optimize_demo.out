@@ -67,3 +67,22 @@ Scene optimization report
   e.g. pebble0, pebble1, pebble2, pebble3, pebble4, pebble5, pebble6, pebble7, ... (60 total)
   fix: Merge static ones with MergeStaticMeshes / PlanBatches, and instance repeated meshes.
 
+
+Mesh simplification: a 16 x 16 grid with a gentle bump (512 triangles), kept to a quarter
+  512 -> 128 triangles, 289 -> 77 vertices, 212 edge collapses, error 0.0135, target reached: true
+  surface area 16.235 -> 16.239
+  with the border locked: 128 triangles, target reached: true
+LOD chain at 100%, 50%, 25% and 10%, for a 1080-pixel-high 60 degree view, and the LOD group made from it
+  hill_LOD0: 512 triangles, error 0.0000, used from 0.00 units (100.0% of the screen high)
+  hill_LOD1: 256 triangles, error 0.0046, used from 4.27 units (100.0% of the screen high)
+  hill_LOD2: 128 triangles, error 0.0135, used from 12.67 units (38.8% of the screen high)
+  hill_LOD3: 50 triangles, error 0.0204, used from 19.05 units (25.8% of the screen high)
+  group level hill_LOD0: mesh 0, leave below 100.00% of the screen
+  group level hill_LOD1: mesh 1, leave below 38.79% of the screen
+  group level hill_LOD2: mesh 2, leave below 25.80% of the screen
+  group level hill_LOD3: mesh 3, leave below 1.00% of the screen
+Static merge: the hill twice, once moved 5 to the right and once mirrored (its triangles are turned around)
+  Merged: 154 vertices, 256 triangles, 0 normals (the hill has none), 1 input skipped (no mesh)
+  first triangle of copy 1: 0 1 2; of the mirrored copy: 77 79 78
+SetCamera: the occlusion buffer's camera from an eye, a target and a 60 degree view (Perspective times LookAt)
+  the same wall now covers 25.0% of the pixels; the box behind it is occluded

@@ -1,0 +1,141 @@
+module mesh
+import okay.math
+import math3d as m3
+
+// The parts of the engine's Mesh (engine/include/okay/Render/Mesh.hpp) that the mesh simplifier and the static mesh
+// merge read and write: positions, triangles, per-vertex UVs and normals, UVs per triangle corner, colours per
+// triangle, the name and the auto-smooth angle; TriangleCount, HasUVs, HasNormals, HasCornerUVs, HasFaceColors,
+// SplitCornerUVs and ComputeSmoothNormals. A comparative port (docs/scripting/okayscript_systems_design.md section 87);
+// the engine keeps its C++ Mesh. Vertex colours, slots, creases, seams and hidden triangles are not carried.
+//
+// Written from our own C++ (the same tests, keys, float operations and order) and the general methods (splitting a
+// vertex for each distinct corner UV, area-weighted smooth normals shared by vertices at the same rounded place). The
+// C++ keeps its keys in std::map; only lookups are used, so a hash map with the same keys gives the same answers. Our
+// own code.
+
+public struct Color {
+    public float r
+    public float g
+    public float b
+    public float a
+}
+
+public struct Mesh {
+    public string name
+    public List<m3.Vec3> vertices
+    public List<int> triangles        // 3 indices per triangle
+    public List<m3.Vec2> uvs          // per vertex, or empty
+    public List<m3.Vec2> cornerUVs    // per triangle corner, or empty
+    public List<m3.Vec3> normals      // per vertex, or empty
+    public List<Color> triColors      // per triangle, or empty
+    public float autoSmoothAngle
+}
+
+public function NewMesh() -> Mesh {
+    return Mesh { name = string(), vertices = List<m3.Vec3>(), triangles = List<int>(), uvs = List<m3.Vec2>(),
+                  cornerUVs = List<m3.Vec2>(), normals = List<m3.Vec3>(), triColors = List<Color>(),
+                  autoSmoothAngle = 0.0 }
+}
+
+public function CopyMesh(Mesh s) -> Mesh {
+    return Mesh { name = s.name.Copy(), vertices = s.vertices.Copy(), triangles = s.triangles.Copy(), uvs = s.uvs.Copy(),
+                  cornerUVs = s.cornerUVs.Copy(), normals = s.normals.Copy(), triColors = s.triColors.Copy(),
+                  autoSmoothAngle = s.autoSmoothAngle }
+}
+
+public function TriangleCount(Mesh m) -> int { return (m.triangles.Length() / 3) as int }
+public function HasNormals(Mesh m) -> bool { return m.normals.Length() == m.vertices.Length() && m.vertices.Length() > 0 }
+public function HasUVs(Mesh m) -> bool { return m.uvs.Length() == m.vertices.Length() && m.uvs.Length() > 0 }
+public function HasCornerUVs(Mesh m) -> bool {
+    return m.cornerUVs.Length() > 0 && m.cornerUVs.Length() == m.triangles.Length()
+}
+public function HasFaceColors(Mesh m) -> bool {
+    return (m.triColors.Length() as int) == TriangleCount(m) && m.triColors.Length() > 0
+}
+
+// lround: to the nearest whole number, halves away from zero.
+function Lround(float v) -> long { return math.Round(v as double) as long }
+
+// Mesh::SplitCornerUVs: each vertex takes the UV of its first corner; a corner whose UV differs (by more than 1e-6) gets
+// a copy of the vertex, one copy per (vertex, UV rounded to 1e-6), in the order the corners come.
+public function SplitCornerUVs(Mesh src) -> Mesh {
+    Mesh m = CopyMesh(src)
+    if (!HasCornerUVs(src)) { return m }
+    m.cornerUVs.Clear()
+    unsigned long nv = src.vertices.Length()
+    bool nrm = HasNormals(src)
+    var seen = List<bool>()
+    m.uvs.Clear()
+    for (unsigned long i = 0; i < nv; i++) {
+        seen.Push(false)
+        m.uvs.Push(m3.V2(0.0, 0.0))
+    }
+    for (unsigned long i = 0; i < src.triangles.Length(); i++) {
+        int v = src.triangles[i]
+        if (v >= 0 && (v as unsigned long) < nv && !seen[v as unsigned long]) {
+            seen[v as unsigned long] = true
+            m.uvs[v as unsigned long] = src.cornerUVs[i]
+        }
+    }
+    var copy = Map<string, int>()
+    for (unsigned long i = 0; i < src.triangles.Length(); i++) {
+        int v = src.triangles[i]
+        if (v < 0 || (v as unsigned long) >= nv) { continue }
+        m3.Vec2 t = src.cornerUVs[i]
+        m3.Vec2 have = m.uvs[v as unsigned long]
+        if (math.Abs(t.x - have.x) <= 0.000001 && math.Abs(t.y - have.y) <= 0.000001) { continue }
+        string key = $"{v}:{Lround(t.x * 1000000.0)}:{Lround(t.y * 1000000.0)}"
+        int id = m.vertices.Length() as int
+        if (copy.Has(key)) {
+            id = copy.Get(key)
+        } else {
+            m.vertices.Push(src.vertices[v as unsigned long])
+            m.uvs.Push(t)
+            if (nrm) { m.normals.Push(src.normals[v as unsigned long]) }
+            copy.Set(key, id)
+        }
+        m.triangles[i] = id
+    }
+    return m
+}
+
+// Mesh::ComputeSmoothNormals: area-weighted face normals summed per group of vertices at the same place (rounded to
+// 1/2048), then made unit (straight up when shorter than 1e-8) in place, vertex by vertex: as in the C++, a vertex
+// whose group's first vertex came earlier reads that vertex's normal after it was made unit. Triangles with an index out of range are skipped (the
+// C++ does not check; the comparison never gives it such a mesh).
+public function ComputeSmoothNormals(ref Mesh m) {
+    m.autoSmoothAngle = 0.0
+    unsigned long nv = m.vertices.Length()
+    var sum = List<m3.Vec3>()
+    var grp = List<int>()
+    var rep = Map<string, int>()
+    for (unsigned long i = 0; i < nv; i++) {
+        sum.Push(m3.V3(0.0, 0.0, 0.0))
+        m3.Vec3 p = m.vertices[i]
+        string key = $"{Lround(p.x * 2048.0) as int}:{Lround(p.y * 2048.0) as int}:{Lround(p.z * 2048.0) as int}"
+        if (rep.Has(key)) {
+            grp.Push(rep.Get(key))
+        } else {
+            rep.Set(key, i as int)
+            grp.Push(i as int)
+        }
+    }
+    for (unsigned long i = 0; i + 2 < m.triangles.Length(); i = i + 3) {
+        int a = m.triangles[i]
+        int b = m.triangles[i + 1]
+        int c = m.triangles[i + 2]
+        if (a < 0 || b < 0 || c < 0 || (a as unsigned long) >= nv || (b as unsigned long) >= nv || (c as unsigned long) >= nv) {
+            continue
+        }
+        m3.Vec3 pa = m.vertices[a as unsigned long]
+        m3.Vec3 fn = m3.Cross(m3.Sub(m.vertices[b as unsigned long], pa), m3.Sub(m.vertices[c as unsigned long], pa))
+        unsigned long ga = grp[a as unsigned long] as unsigned long
+        unsigned long gb = grp[b as unsigned long] as unsigned long
+        unsigned long gc = grp[c as unsigned long] as unsigned long
+        sum[ga] = m3.Add(sum[ga], fn)
+        sum[gb] = m3.Add(sum[gb], fn)
+        sum[gc] = m3.Add(sum[gc], fn)
+    }
+    for (unsigned long i = 0; i < nv; i++) { sum[i] = m3.UnitOrUp(sum[grp[i] as unsigned long]) }
+    m.normals = sum
+}

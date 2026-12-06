@@ -1,0 +1,176 @@
+module math3d
+import okay.math
+
+// The engine's float vector and 4 x 4 matrix operations that the mesh tools and the occlusion camera use
+// (engine/include/okay/Math/Vec2.hpp, Vec3.hpp, Mat4.hpp: Normalized, Magnitude, Dot, Cross, the matrix product,
+// MultiplyPoint, MultiplyVector, Inverse, Transpose, Perspective, LookAt, Identity), in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 87; docs/status/okayscript_migration.md, "Streaming and
+// optimization"). The C++ stays the engine's code.
+//
+// Written from our own C++ headers (the same float operations in the same order: a product's sums start at 0 and add
+// the four terms one by one; the inverse is the cofactor expansion term by term with a relative singularity test; the
+// same constants) and the general methods (a right-handed look-at view, the OpenGL-style perspective matrix stored
+// column after column). math.Tan computes in double and rounds once, so Perspective is correctly rounded; the C
+// library's tanf is not always (the comparison test checks such cases against a correctly rounded C++ run). Our own
+// code. Its C interface is math3d_c.okay; tests/okayscript_compare/interop/mesh_compare.cpp checks it against the C++.
+
+public const float EPSILON = 0.000001                  // Mathf::Epsilon
+public const float DEG2RAD = 0.0174532925199432957692  // Mathf::Deg2Rad (PI / 180 in float)
+
+public struct Vec2 {
+    public float x
+    public float y
+}
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+// A 4 x 4 matrix, column after column (m[col * 4 + row]), as okay::Mat4.
+public struct Mat4 {
+    public float[16] m
+}
+
+public function V2(float x, float y) -> Vec2 { return Vec2 { x = x, y = y } }
+public function V3(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
+public function Add(Vec3 a, Vec3 b) -> Vec3 { return V3(a.x + b.x, a.y + b.y, a.z + b.z) }
+public function Sub(Vec3 a, Vec3 b) -> Vec3 { return V3(a.x - b.x, a.y - b.y, a.z - b.z) }
+public function Scale(Vec3 a, float s) -> Vec3 { return V3(a.x * s, a.y * s, a.z * s) }
+public function Dot(Vec3 a, Vec3 b) -> float { return a.x * b.x + a.y * b.y + a.z * b.z }
+public function Cross(Vec3 a, Vec3 b) -> Vec3 {
+    return V3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+public function Magnitude(Vec3 a) -> float { return math.Sqrt(a.x * a.x + a.y * a.y + a.z * a.z) }
+// Vec3::Normalized: divided by its length (each part by m, not times 1/m), or zero when the length is at most 1e-6.
+public function Normalized(Vec3 a) -> Vec3 {
+    float m = Magnitude(a)
+    if (m > EPSILON) { return V3(a.x / m, a.y / m, a.z / m) }
+    return V3(0.0, 0.0, 0.0)
+}
+// The unit normal the mesh tools use: times 1/m when the length passes 1e-8, else straight up.
+public function UnitOrUp(Vec3 n) -> Vec3 {
+    float m = Magnitude(n)
+    if (m > 0.00000001) { return Scale(n, 1.0 / m) }
+    return V3(0.0, 1.0, 0.0)
+}
+
+public function Identity() -> Mat4 {
+    var r = Mat4()
+    r.m[0] = 1.0
+    r.m[5] = 1.0
+    r.m[10] = 1.0
+    r.m[15] = 1.0
+    return r
+}
+
+// Mat4::operator*: column c, row r of the result is the sum over k of a(k, r) * b(c, k), added from 0 in that order.
+public function Multiply(Mat4 a, Mat4 b) -> Mat4 {
+    var r = Mat4()
+    for (int c = 0; c < 4; c++) {
+        for (int row = 0; row < 4; row++) {
+            float sum = 0.0
+            for (int k = 0; k < 4; k++) { sum = sum + a.m[k * 4 + row] * b.m[c * 4 + k] }
+            r.m[c * 4 + row] = sum
+        }
+    }
+    return r
+}
+
+// Mat4::MultiplyPoint: (m * (p, 1)), divided by w unless w is 1 or within 1e-6 of 0 (times 1/w).
+public function MultiplyPoint(Mat4 m, Vec3 p) -> Vec3 {
+    float x = m.m[0] * p.x + m.m[4] * p.y + m.m[8] * p.z + m.m[12] * 1.0
+    float y = m.m[1] * p.x + m.m[5] * p.y + m.m[9] * p.z + m.m[13] * 1.0
+    float z = m.m[2] * p.x + m.m[6] * p.y + m.m[10] * p.z + m.m[14] * 1.0
+    float w = m.m[3] * p.x + m.m[7] * p.y + m.m[11] * p.z + m.m[15] * 1.0
+    if (math.Abs(w) > EPSILON && w != 1.0) {
+        float s = 1.0 / w
+        return V3(x * s, y * s, z * s)
+    }
+    return V3(x, y, z)
+}
+
+// Mat4::MultiplyVector: (m * (v, 0)), no divide.
+public function MultiplyVector(Mat4 m, Vec3 v) -> Vec3 {
+    float x = m.m[0] * v.x + m.m[4] * v.y + m.m[8] * v.z + m.m[12] * 0.0
+    float y = m.m[1] * v.x + m.m[5] * v.y + m.m[9] * v.z + m.m[13] * 0.0
+    float z = m.m[2] * v.x + m.m[6] * v.y + m.m[10] * v.z + m.m[14] * 0.0
+    return V3(x, y, z)
+}
+
+public function Transpose(Mat4 a) -> Mat4 {
+    var r = Mat4()
+    for (int c = 0; c < 4; c++) {
+        for (int row = 0; row < 4; row++) { r.m[c * 4 + row] = a.m[row * 4 + c] }
+    }
+    return r
+}
+
+// Mat4::Inverse: the cofactors term by term, the determinant from the first row, identity when |det| is not above
+// 1e-9 times the product of the column lengths (a NaN fails that test too).
+public function Inverse(Mat4 m) -> Mat4 {
+    float[16] a = m.m
+    var out = Mat4()
+    out.m[0] = a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10]
+    out.m[4] = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] - a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10]
+    out.m[8] = a[4]*a[9]*a[15] - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] + a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9]
+    out.m[12] = -a[4]*a[9]*a[14] + a[4]*a[10]*a[13] + a[8]*a[5]*a[14] - a[8]*a[6]*a[13] - a[12]*a[5]*a[10] + a[12]*a[6]*a[9]
+    out.m[1] = -a[1]*a[10]*a[15] + a[1]*a[11]*a[14] + a[9]*a[2]*a[15] - a[9]*a[3]*a[14] - a[13]*a[2]*a[11] + a[13]*a[3]*a[10]
+    out.m[5] = a[0]*a[10]*a[15] - a[0]*a[11]*a[14] - a[8]*a[2]*a[15] + a[8]*a[3]*a[14] + a[12]*a[2]*a[11] - a[12]*a[3]*a[10]
+    out.m[9] = -a[0]*a[9]*a[15] + a[0]*a[11]*a[13] + a[8]*a[1]*a[15] - a[8]*a[3]*a[13] - a[12]*a[1]*a[11] + a[12]*a[3]*a[9]
+    out.m[13] = a[0]*a[9]*a[14] - a[0]*a[10]*a[13] - a[8]*a[1]*a[14] + a[8]*a[2]*a[13] + a[12]*a[1]*a[10] - a[12]*a[2]*a[9]
+    out.m[2] = a[1]*a[6]*a[15] - a[1]*a[7]*a[14] - a[5]*a[2]*a[15] + a[5]*a[3]*a[14] + a[13]*a[2]*a[7] - a[13]*a[3]*a[6]
+    out.m[6] = -a[0]*a[6]*a[15] + a[0]*a[7]*a[14] + a[4]*a[2]*a[15] - a[4]*a[3]*a[14] - a[12]*a[2]*a[7] + a[12]*a[3]*a[6]
+    out.m[10] = a[0]*a[5]*a[15] - a[0]*a[7]*a[13] - a[4]*a[1]*a[15] + a[4]*a[3]*a[13] + a[12]*a[1]*a[7] - a[12]*a[3]*a[5]
+    out.m[14] = -a[0]*a[5]*a[14] + a[0]*a[6]*a[13] + a[4]*a[1]*a[14] - a[4]*a[2]*a[13] - a[12]*a[1]*a[6] + a[12]*a[2]*a[5]
+    out.m[3] = -a[1]*a[6]*a[11] + a[1]*a[7]*a[10] + a[5]*a[2]*a[11] - a[5]*a[3]*a[10] - a[9]*a[2]*a[7] + a[9]*a[3]*a[6]
+    out.m[7] = a[0]*a[6]*a[11] - a[0]*a[7]*a[10] - a[4]*a[2]*a[11] + a[4]*a[3]*a[10] + a[8]*a[2]*a[7] - a[8]*a[3]*a[6]
+    out.m[11] = -a[0]*a[5]*a[11] + a[0]*a[7]*a[9] + a[4]*a[1]*a[11] - a[4]*a[3]*a[9] - a[8]*a[1]*a[7] + a[8]*a[3]*a[5]
+    out.m[15] = a[0]*a[5]*a[10] - a[0]*a[6]*a[9] - a[4]*a[1]*a[10] + a[4]*a[2]*a[9] + a[8]*a[1]*a[6] - a[8]*a[2]*a[5]
+    float det = a[0] * out.m[0] + a[1] * out.m[4] + a[2] * out.m[8] + a[3] * out.m[12]
+    float bound = 1.0
+    for (int c = 0; c < 4; c++) {
+        int i = c * 4
+        bound = bound * math.Sqrt(a[i] * a[i] + a[i + 1] * a[i + 1] + a[i + 2] * a[i + 2] + a[i + 3] * a[i + 3])
+    }
+    if (!(math.Abs(det) > 0.000000001 * bound)) { return Identity() }
+    float invDet = 1.0 / det
+    for (int i = 0; i < 16; i++) { out.m[i] = out.m[i] * invDet }
+    return out
+}
+
+// Mat4::Perspective: f = 1 / tan(fov * Deg2Rad * 0.5), the OpenGL-style projection.
+public function Perspective(float fovDeg, float aspect, float zNear, float zFar) -> Mat4 {
+    float f = 1.0 / math.Tan(fovDeg * DEG2RAD * 0.5)
+    var r = Mat4()
+    r.m[0] = f / aspect
+    r.m[5] = f
+    r.m[10] = (zFar + zNear) / (zNear - zFar)
+    r.m[11] = -1.0
+    r.m[14] = (2.0 * zFar * zNear) / (zNear - zFar)
+    return r
+}
+
+// Mat4::LookAt: a right-handed view; when the view is (nearly) along `up`, z or x up is used instead.
+public function LookAt(Vec3 eye, Vec3 center, Vec3 up) -> Mat4 {
+    Vec3 f = Normalized(Sub(center, eye))
+    Vec3 upn = Normalized(up)
+    if (math.Abs(Dot(f, upn)) > 0.9999) {
+        if (math.Abs(f.z) < 0.9) { upn = V3(0.0, 0.0, 1.0) } else { upn = V3(1.0, 0.0, 0.0) }
+    }
+    Vec3 s = Normalized(Cross(f, upn))
+    Vec3 u = Cross(s, f)
+    var r = Identity()
+    r.m[0] = s.x
+    r.m[4] = s.y
+    r.m[8] = s.z
+    r.m[1] = u.x
+    r.m[5] = u.y
+    r.m[9] = u.z
+    r.m[2] = -f.x
+    r.m[6] = -f.y
+    r.m[10] = -f.z
+    r.m[12] = -Dot(s, eye)
+    r.m[13] = -Dot(u, eye)
+    r.m[14] = Dot(f, eye)
+    return r
+}

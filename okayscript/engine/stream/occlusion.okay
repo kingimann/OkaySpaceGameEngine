@@ -1,12 +1,13 @@
 module occlusion
 import okay.math
+import math3d as m3
 
 // The engine's CPU software occlusion buffer (engine/src/Optimize/OcclusionBuffer.cpp: Resize, Clear, the clipping
 // against the near plane and the guard band, the triangle fill, RasterizeTriangle, RasterizeQuad, RasterizeBox with and
 // without a model matrix, RasterizeMesh, Test, InverseDepthAt, Coverage, ToAscii) in OkayScript, a comparative port
 // (docs/scripting/okayscript_systems_design.md section 85; docs/status/okayscript_migration.md, "Streaming and
-// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet. SetCamera is not ported (it
-// builds the matrix with Mat4::Perspective and LookAt, which are not ported); the caller sets the view-projection.
+// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet. SetCamera builds its matrix
+// with math3d.okay's Perspective and LookAt (section 87).
 //
 // Written from our own C++ (the same operations in the same precision and order: clip space in double from the float
 // matrix, the screen position, the 1/256-pixel fixed point rounded half away from zero as llround does, whole-number edge
@@ -119,6 +120,14 @@ public function Resize(ref Buffer b, int width, int height) {
 public function Clear(ref Buffer b) {
     for (unsigned long i = 0; i < b.inv.Length(); i++) { b.inv[i] = 0.0 }
     b.stats = ZeroStats()
+}
+
+// OcclusionBuffer::SetCamera: the view-projection Perspective(fov, aspect, near, far) * LookAt(eye, target, up).
+public function SetCamera(ref Buffer b, Vec3 eye, Vec3 target, Vec3 up, float fovYDeg, float aspect, float nearPlane,
+                          float farPlane) {
+    m3.Mat4 view = m3.LookAt(m3.V3(eye.x, eye.y, eye.z), m3.V3(target.x, target.y, target.z), m3.V3(up.x, up.y, up.z))
+    m3.Mat4 vp = m3.Multiply(m3.Perspective(fovYDeg, aspect, nearPlane, farPlane), view)
+    b.vp = Mat4 { m = vp.m }
 }
 
 public function SetDepthBias(ref Buffer b, float relative) {

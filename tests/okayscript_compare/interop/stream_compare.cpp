@@ -32,15 +32,7 @@
 #include "okay/Optimize/StreamingGrid.hpp"
 
 // The C library's tangent and base-2 logarithm, or with g_roundedLibm the correctly rounded ones (see the top).
-bool g_roundedLibm = false;
-namespace std {
-inline float OkayTestTan(float x) { return ::g_roundedLibm ? float(std::tan(double(x))) : std::tan(x); }
-inline double OkayTestTan(double x) { return std::tan(x); }
-inline float OkayTestLog2(float x) { return ::g_roundedLibm ? float(std::log2(double(x))) : std::log2(x); }
-inline double OkayTestLog2(double x) { return std::log2(x); }
-}  // namespace std
-#define tan OkayTestTan
-#define log2 OkayTestLog2
+#include "rounded_libm.hpp"
 #include "../../../engine/src/Optimize/StreamingGrid.cpp"
 #include "../../../engine/src/Optimize/LodGroup.cpp"
 #include "../../../engine/src/Optimize/MeshSimplify.cpp"   // LodScreenHeightFor, LodDistanceFor

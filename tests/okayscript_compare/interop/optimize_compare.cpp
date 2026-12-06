@@ -48,22 +48,7 @@ struct PortalSummary {
     bool truncated;
     int32_t visibleCount, regionCount;
 };
-// batch_planner.okay's own layouts.
-struct CDrawItem {
-    uint64_t stateKey;
-    int32_t id, meshId, materialId;
-    bool isStatic, transparent, skinned;
-    Bounds bounds;
-    int32_t vertexCount, triangleCount;
-};
-struct CBatchOptions {
-    bool enableInstancing;
-    int32_t minInstances, maxInstancesPerBatch;
-    bool mergeStatic;
-    int32_t staticVertexBudget, minMergeItems, staticInstancingThreshold;
-    Vec3 cameraPosition;
-    float shaderChangeCost, materialChangeCost, meshChangeCost;
-};
+#include "batch_planner_c.hpp"   // CDrawItem, CBatchOptions
 struct CBatch {
     uint64_t stateKey;
     int32_t kind, meshId, materialId;

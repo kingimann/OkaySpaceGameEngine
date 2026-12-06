@@ -1,14 +1,22 @@
-// The engine's portal visibility, software occlusion buffer, draw call batch planner and scene optimization report,
-// written in OkayScript: ports of the C++ okay::optimize::PortalCells, OcclusionBuffer, PlanBatches and AnalyzeScene
-// (okayscript/engine/stream/portal_cells.okay, occlusion.okay, batch_planner.okay and scene_report.okay in the source
-// tree; the release puts copies beside this file, scripts/build-windows-dist.sh).
+// The engine's portal visibility, software occlusion buffer, draw call batch planner, scene optimization report, mesh
+// simplifier with its LOD chain and LOD group, and static mesh merge, written in OkayScript: ports of the C++
+// okay::optimize::PortalCells, OcclusionBuffer (with SetCamera), PlanBatches, AnalyzeScene, SimplifyMesh,
+// GenerateLodChain, MakeLodGroup and MergeStaticMeshes (okayscript/engine/stream/portal_cells.okay, occlusion.okay,
+// batch_planner.okay, scene_report.okay, mesh_simplify.okay, mesh_merge.okay, with math3d.okay, mesh.okay and lod.okay,
+// in the source tree; the release puts copies beside this file, scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_stream\optimize_demo.okay   (it prints optimize_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/optimize_compare.cpp checks that both
-// give the same answers on many thousands of cases (scene_report_compare.cpp for the report). Our own code.
+// give the same answers on many thousands of cases (scene_report_compare.cpp for the report, mesh_compare.cpp for the
+// meshes, matrices and SetCamera). Our own code.
 import portal_cells as pc
 import occlusion as oc
 import batch_planner as bp
 import scene_report as sr
+import math3d as m3
+import mesh as ms
+import mesh_simplify as sim
+import mesh_merge as mm
+import lod
 
 // A camera at `eye` looking down -z with a 90 degree view (so the perspective's focal factor is 1), `aspect` wide per
 // unit of height, near 0.1, far 100: the perspective matrix times a move by -eye, column after column.
@@ -151,3 +159,66 @@ scene.materials.Push(Mat(3, "smoke", "particle", "soft"))
 scene.materials.Push(Mat(4, "stone copy", "lit", "grey"))
 sr.Report report = sr.AnalyzeScene(scene, sr.Settings {})
 print(sr.ToText(report))
+
+print("")
+print("Mesh simplification: a 16 x 16 grid with a gentle bump (512 triangles), kept to a quarter")
+function GridMesh(int n) -> ms.Mesh {
+    var m = ms.NewMesh()
+    m.name.Append("hill")
+    for (int z = 0; z <= n; z++) {
+        for (int x = 0; x <= n; x++) {
+            float fx = (x as float) / (n as float) * 4.0 - 2.0
+            float fz = (z as float) / (n as float) * 4.0 - 2.0
+            m.vertices.Push(m3.V3(fx, 0.5 / (1.0 + fx * fx + fz * fz), fz))
+            m.uvs.Push(m3.V2((x as float) / (n as float), (z as float) / (n as float)))
+        }
+    }
+    for (int z = 0; z < n; z++) {
+        for (int x = 0; x < n; x++) {
+            int a = z * (n + 1) + x
+            int c = a + n + 1
+            m.triangles.Push(a)
+            m.triangles.Push(c)
+            m.triangles.Push(a + 1)
+            m.triangles.Push(a + 1)
+            m.triangles.Push(c)
+            m.triangles.Push(c + 1)
+        }
+    }
+    return m
+}
+ms.Mesh hill = GridMesh(16)
+sim.Result quarter = sim.SimplifyMesh(hill, sim.Options { targetRatio = 0.25 }, sim.NoSkin())
+print($"  {quarter.trianglesBefore} -> {quarter.trianglesAfter} triangles, {quarter.verticesBefore} -> {quarter.verticesAfter} vertices, {quarter.collapses} edge collapses, error {quarter.error:.4}, target reached: {quarter.reachedTarget}")
+print($"  surface area {sim.MeshSurfaceArea(hill):.3} -> {sim.MeshSurfaceArea(quarter.mesh):.3}")
+sim.Result locked = sim.SimplifyMesh(hill, sim.Options { targetRatio = 0.25, lockBoundary = true }, sim.NoSkin())
+print($"  with the border locked: {locked.trianglesAfter} triangles, target reached: {locked.reachedTarget}")
+
+print("LOD chain at 100%, 50%, 25% and 10%, for a 1080-pixel-high 60 degree view, and the LOD group made from it")
+sim.Chain chain = sim.GenerateLodChain(hill, [1.0, 0.5, 0.25, 0.1], sim.ChainOptions { base = sim.Options {} }, sim.NoSkin())
+foreach (lv in chain.levels) {
+    print($"  {lv.mesh.name}: {lv.triangles} triangles, error {lv.error:.4}, used from {lv.switchDistance:.2} units ({lv.switchScreenHeight * 100.0:.1}% of the screen high)")
+}
+lod.LodGroup group = sim.MakeLodGroup(chain, 0.01)
+foreach (gl in group.levels) {
+    print($"  group level {gl.name}: mesh {gl.meshIndex}, leave below {gl.screenHeight * 100.0:.2}% of the screen")
+}
+
+print("Static merge: the hill twice, once moved 5 to the right and once mirrored (its triangles are turned around)")
+m3.Mat4 right = m3.Identity()
+right.m[12] = 5.0
+m3.Mat4 mirror = m3.Identity()
+mirror.m[0] = -1.0
+var meshes = List<ms.Mesh>()
+meshes.Push(ms.CopyMesh(quarter.mesh))
+mm.MergeResult merged = mm.MergeStaticMeshes([mm.MergeInput { mesh = 0, transform = right },
+                                              mm.MergeInput { mesh = 0, transform = mirror },
+                                              mm.MergeInput { mesh = -1, transform = right }], meshes.Items())
+print($"  {merged.mesh.name}: {merged.mesh.vertices.Length()} vertices, {ms.TriangleCount(merged.mesh)} triangles, {merged.mesh.normals.Length()} normals (the hill has none), {merged.skipped} input skipped (no mesh)")
+print($"  first triangle of copy 1: {merged.mesh.triangles[0]} {merged.mesh.triangles[1]} {merged.mesh.triangles[2]}; of the mirrored copy: {merged.mesh.triangles[(merged.firstTriangle[1] * 3) as unsigned long]} {merged.mesh.triangles[(merged.firstTriangle[1] * 3 + 1) as unsigned long]} {merged.mesh.triangles[(merged.firstTriangle[1] * 3 + 2) as unsigned long]}")
+
+print("SetCamera: the occlusion buffer's camera from an eye, a target and a 60 degree view (Perspective times LookAt)")
+var cam = oc.NewBuffer(48, 16)
+oc.SetCamera(ref cam, OV(0.0, 0.0, 0.0), OV(0.0, 0.0, -1.0), OV(0.0, 1.0, 0.0), 60.0, 3.0, 0.1, 100.0)
+oc.RasterizeQuad(ref cam, OV(-3.0, -2.0, -5.0), OV(3.0, -2.0, -5.0), OV(3.0, 2.0, -5.0), OV(-3.0, 2.0, -5.0))
+print($"  the same wall now covers {oc.Coverage(cam) * 100.0:.1}% of the pixels; the box behind it is {Answer(oc.Test(ref cam, Box(0.0, 0.0, -10.0, 0.5)))}")

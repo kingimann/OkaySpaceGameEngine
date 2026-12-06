@@ -31,6 +31,13 @@ function Clear(unsigned long h) {
 function SetViewProjection(unsigned long h, oc.Mat4 vp) {
     unsafe { (*(h as ptr<oc.Buffer>)).vp = vp }
 }
+function SetCamera(unsigned long h, oc.Vec3 eye, oc.Vec3 target, oc.Vec3 up, float fovYDeg, float aspect, float nearPlane,
+                   float farPlane) {
+    unsafe { oc.SetCamera(ref *(h as ptr<oc.Buffer>), eye, target, up, fovYDeg, aspect, nearPlane, farPlane) }
+}
+function ViewProjection(unsigned long h, ref oc.Mat4 out) {
+    unsafe { out = (*(h as ptr<oc.Buffer>)).vp }
+}
 function SetDepthBias(unsigned long h, float b) {
     unsafe { oc.SetDepthBias(ref *(h as ptr<oc.Buffer>), b) }
 }
@@ -81,6 +88,8 @@ export "C" "okay_occlusion_" {
     resize = Resize
     clear = Clear
     set_view_projection = SetViewProjection
+    set_camera = SetCamera
+    view_projection = ViewProjection
     set_depth_bias = SetDepthBias
     triangle = Triangle
     quad = Quad

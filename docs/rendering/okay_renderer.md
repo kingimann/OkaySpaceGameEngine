@@ -266,7 +266,7 @@ maps, no clears, a tiny picture) and sampling the call stacks found three causes
 - **One clear per shadow tile.** Each cascade and each local tile was its own view with its own clear, a scissored clear
   that llvmpipe cannot turn into a fast clear. Now every shadow view covers its whole atlas with a scissor on its tile
   (`ViewDesc::scissor*`, new), only the first clears, and the tile's projection is folded into the draw
-  (`TileClip`: x' = x / cols + (2 col + 1) / cols - 1, y' likewise from the top), so each draw lands on the pixels the
+  (`AtlasTileClip`: x' = x / cols + (2 col + 1) / cols - 1, y' likewise from the top), so each draw lands on the pixels the
   tile's own viewport gave it. Removing the clears entirely took `simple` from 29 to 14 ms in a test run.
 - **Animated meshes.** A mesh that changes every frame (the water scene's waves) was hashed, expanded, de-duplicated
   (`IndexCorners`) and uploaded again each frame: a tenth of that scene's frame. After 3 changing frames in a row it

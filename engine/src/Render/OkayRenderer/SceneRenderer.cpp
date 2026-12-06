@@ -60,7 +60,7 @@ Mat4 DeviceClip(const Caps& caps) {
 // from the top. With the view covering the whole atlas and a scissor on the tile, a draw lands on exactly the pixels the
 // tile's own viewport gave it, and the atlas can be cleared once instead of once per tile (stage 4 part 3: per-tile
 // clears were about half the frame on Mesa llvmpipe, which turns only a whole-surface clear into a fast clear).
-Mat4 TileClip(int col, int row, int cols, int rows) {
+Mat4 AtlasTileClip(int col, int row, int cols, int rows) {
     Mat4 t;
     t.at(0, 0) = 1.0f / (float)cols;
     t.at(1, 1) = 1.0f / (float)rows;
@@ -1074,7 +1074,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
                 v.clearDepth = c == 0;
                 m_dev.SetView((std::uint16_t)c, v);
-                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, TileClip(c, 0, plan.cascades, 1) * toDevice, nullptr);
+                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice, nullptr);
             }
             m_stats.cascades = (std::uint32_t)plan.cascades;
         }
@@ -1097,7 +1097,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     v.clearDepth = m_stats.localShadowTiles == 0;
                     m_dev.SetView(view, v);
                     ++m_stats.localShadowTiles;
-                    DrawCasters(view, scene, ignore, ls.vp[f], TileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
+                    DrawCasters(view, scene, ignore, ls.vp[f], AtlasTileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
                 }
             }
         }

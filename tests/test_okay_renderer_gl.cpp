@@ -33,6 +33,16 @@ using namespace okay::okr;
 
 namespace {
 
+// A light grey floor slab, 0.2 thick, its top at y = 0, `size` across (the shadow scenes below).
+void AddLightFloor(Scene& s, float size) {
+    GameObject* floor = s.CreateGameObject("Floor");
+    auto* fr = floor->AddComponent<MeshRenderer>();
+    fr->mesh = Mesh::Cube(1.0f);
+    fr->color = Color::FromBytes(220, 220, 220);
+    floor->transform->localPosition = Vec3{0, -0.1f, 0};
+    floor->transform->localScale = Vec3{size, 0.2f, size};
+}
+
 double MeanAbs(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int* bigDiffs) {
     double sum = 0; int n = 0; int big = 0;
     for (std::size_t i = 0; i + 3 < a.size() && i + 3 < b.size(); i += 4) {
@@ -156,12 +166,7 @@ int main() {
     TEST_STEP("the sun's shadow: the floor under a raised box is darker");
     {
         Scene s{"shadow"};
-        GameObject* floor = s.CreateGameObject("Floor");
-        auto* fr = floor->AddComponent<MeshRenderer>();
-        fr->mesh = Mesh::Cube(1.0f);
-        fr->color = Color::FromBytes(220, 220, 220);
-        floor->transform->localPosition = Vec3{0, -0.1f, 0};
-        floor->transform->localScale = Vec3{12, 0.2f, 12};
+        AddLightFloor(s, 12.0f);
         GameObject* box = s.CreateGameObject("Box");
         box->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
         box->transform->localPosition = Vec3{0, 1.5f, 0};
@@ -362,12 +367,7 @@ int main() {
     TEST_STEP("spot and point light shadows (the local shadow tiles)");
     {
         Scene s{"local shadows"};
-        GameObject* floor = s.CreateGameObject("Floor");
-        auto* fr = floor->AddComponent<MeshRenderer>();
-        fr->mesh = Mesh::Cube(1.0f);
-        fr->color = Color::FromBytes(220, 220, 220);
-        floor->transform->localPosition = Vec3{0, -0.1f, 0};
-        floor->transform->localScale = Vec3{14, 0.2f, 14};
+        AddLightFloor(s, 14.0f);
         GameObject* pillar = s.CreateGameObject("Pillar");
         pillar->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
         pillar->transform->localPosition = Vec3{0, 1.0f, 0};
@@ -488,12 +488,7 @@ int main() {
     TEST_STEP("shadow casters with an LOD Group draw one level coarser (visibility::ShadowLodBias)");
     {
         Scene s{"lod shadows"};
-        GameObject* floor = s.CreateGameObject("Floor");
-        auto* fr = floor->AddComponent<MeshRenderer>();
-        fr->mesh = Mesh::Cube(1.0f);
-        fr->color = Color::FromBytes(220, 220, 220);
-        floor->transform->localPosition = Vec3{0, -0.1f, 0};
-        floor->transform->localScale = Vec3{24, 0.2f, 24};
+        AddLightFloor(s, 24.0f);
         const Mesh ball = Mesh::Sphere(0.45f, 24);
         for (int i = 0; i < 144; ++i) {
             GameObject* go = s.CreateGameObject("Ball");

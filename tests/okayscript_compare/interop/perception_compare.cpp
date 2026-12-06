@@ -140,8 +140,15 @@ int main() {
         }
         inside += b ? 1 : 0;   // OkayScript's answer (the C++ one depends on the C library's acosf)
     }
+    // The count is not part of the expected output: the edge-of-cone inputs are made with the C library's atan2, cos
+    // and sin, so the inputs (and this count) differ a little between Linux and Windows. Both sides must still agree on
+    // every case; the count is only checked to be in a sensible range, and printed with OKAY_INTEROP_TIMING=1.
+    if (TimingWanted()) std::fprintf(stderr, "targets inside the cone: %d of %d\n", inside, kCount);
+    if (inside < kCount / 2 || inside > kCount * 3 / 4) {
+        std::printf("targets inside the cone: %d of %d, outside the expected 50%% to 75%%\n", inside, kCount);
+        ++bad;
+    }
     ReportCount("sight cone", kCount, bad);
-    std::printf("targets inside the cone: %d of %d\n", inside, kCount);
 
     bad = 0;
     for (int i = 0; i < kCount; ++i) {

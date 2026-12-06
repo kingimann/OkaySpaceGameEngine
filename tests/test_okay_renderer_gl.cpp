@@ -21,6 +21,7 @@
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Texture/Bc.hpp"
@@ -1174,6 +1175,88 @@ int main() {
         CHECK(half > off + 60 && half <= mirror);  // a half-rough floor: the cube's reflection is there ...
         CHECK(edgeHalf > edgeMirror);              // ... and blurred
         CHECK(rough < half && rough > off);        // the roughest: faint and blurred, mostly lit's sky
+        sc->Screen() = keep;
+    }
+
+    TEST_STEP("TAA on a GPU-skinned arm: last frame's joints give the arm its own motion, no ghost behind it");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const bool gpuWas = SkinnedMesh::GpuSkinning();
+        SkinnedMesh::GpuSkinning() = true;
+        Scene s{"arm"};
+        GameObject* meshGo = s.CreateGameObject("Arm");
+        auto* mr = meshGo->AddComponent<MeshRenderer>();
+        mr->unlit = true;
+        mr->color = Color::FromBytes(240, 240, 240);
+        auto* sm = meshGo->AddComponent<SkinnedMesh>();
+        // Two boxes, 0..1 and 1..2 along x, 0.3 thick: the first on joint 0 (still), the second on joint 1 (the elbow at x 1).
+        const Mesh unit = Mesh::Cube(1.0f);
+        for (int part = 0; part < 2; ++part) {
+            const int base = (int)sm->bind.vertices.size();
+            for (std::size_t v = 0; v < unit.vertices.size(); ++v) {
+                const Vec3 u = unit.vertices[v];
+                sm->bind.vertices.push_back(Vec3{u.x + 0.5f + (float)part, u.y * 0.3f, u.z * 0.3f});
+                if (v < unit.normals.size()) sm->bind.normals.push_back(unit.normals[v]);
+                if (v < unit.uvs.size()) sm->bind.uvs.push_back(unit.uvs[v]);
+                sm->jointIdx.push_back({part, 0, 0, 0});
+                sm->jointWt.push_back({1.0f, 0.0f, 0.0f, 0.0f});
+            }
+            for (int t : unit.triangles) sm->bind.triangles.push_back(base + t);
+        }
+        GameObject* j0 = s.CreateGameObject("Shoulder");
+        GameObject* j1 = s.CreateGameObject("Elbow");
+        j1->transform->localPosition = Vec3{1.0f, 0, 0};
+        sm->joints = {j0->transform, j1->transform};
+        sm->inverseBind = {Mat4::Identity(), Mat4::Translate(Vec3{-1.0f, 0, 0})};
+        mr->mesh = sm->bind;
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* wr = wall->AddComponent<MeshRenderer>();
+        wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(10, 10, 10);
+        wall->transform->localPosition = Vec3{0, 0, -3.0f};
+        wall->transform->localScale = Vec3{40.0f, 40.0f, 1.0f};
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        CHECK(sm->UsesGpuSkinning());
+        const int SW2 = 96, SH2 = 72;
+        const Vec3 eye{1.0f, 0.5f, 4.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)SW2 / (float)SH2, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{1.0f, 0.5f, 0}, Vec3{0, 1, 0});
+        const float blackBg[4] = {0, 0, 0, 1};
+        auto pose = [&](int f) { j1->transform->localRotation = Quat::Euler(0.0f, 0.0f, 5.0f * (float)f); s.Update(0.0f); };
+        auto ghosts = [&](int* worst) {
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
+            std::vector<std::uint8_t> taa;
+            for (int f = 0; f < 14; ++f) {
+                pose(f);
+                taa = rhitest::Bytes(r->RenderScene(s, vp, eye, SW2, SH2, blackBg), SW2, SH2);
+            }
+            sc->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(s, vp, eye, SW2, SH2, blackBg), SW2, SH2);
+            // The arm itself: how far the TAA frame is from the frame without anti-aliasing where the arm is (a wrong motion
+            // would blend in history from beside it).
+            double armErr = 0; int armN = 0;
+            for (std::size_t i = 0; i < ref.size(); i += 4) if (ref[i] > 200) { armErr += std::abs((int)taa[i] - (int)ref[i]); ++armN; }
+            std::printf("  on the arm (%d pixels): mean difference from the frame without AA %.2f\n", armN, armN ? armErr / armN : 0.0);
+            CHECK(armN > 50 && armErr / std::max(armN, 1) < 12.0);   // 9.6 with last frame's joints; 13.7 when they were left out
+            int n = 0; *worst = 0;
+            for (int y = 2; y < SH2 - 2; ++y)
+                for (int x = 2; x < SW2 - 2; ++x) {
+                    bool near = false;   // pixels within 2 of the arm in the reference are its edge, not a ghost
+                    for (int dy = -2; dy <= 2 && !near; ++dy)
+                        for (int dx = -2; dx <= 2 && !near; ++dx) near = ref[((std::size_t)(y + dy) * SW2 + (std::size_t)(x + dx)) * 4] > 40;
+                    if (near) continue;
+                    const int v = taa[((std::size_t)y * SW2 + (std::size_t)x) * 4];
+                    *worst = std::max(*worst, v);
+                    n += v > 40;
+                }
+            return n;
+        };
+        int worst = 0;
+        const int g = ghosts(&worst);
+        std::printf("  a skinned arm swinging 5 degrees a frame under TAA: %d background pixels brighter than 40 away from it (brightest %d)\n", g, worst);
+        CHECK(sc->LastStats().samples == 1);
+        CHECK(g <= SW2 * SH2 / 400);
+        SkinnedMesh::GpuSkinning() = gpuWas;
         sc->Screen() = keep;
     }
 

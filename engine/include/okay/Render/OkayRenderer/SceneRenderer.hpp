@@ -322,6 +322,8 @@ private:
         int w = 0, h = 0;
         std::uint64_t lastFrame = 0;   // 0: free
         std::unordered_map<const GameObject*, PrevModel> models;
+        struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
+        std::unordered_map<const GameObject*, PrevJoints> joints;
     };
     ViewState m_views[ScreenEffects::kViews];
     int m_viewSlot = 0;

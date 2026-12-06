@@ -871,6 +871,16 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
             if (pm != vs.models.end() && pm->second.frame == vs.lastFrame) prevFromCur = pm->second.model * it.model.Inverse();
             vs.models[go] = PrevModel{it.model, m_frame};
         }
+        if (pp == &m_motionSkinProg[mode]) {
+            // GPU skinned: BindSkinned left this frame's joint matrices (object -> world) in m_jointScratch; last frame's
+            // come from this view's record (none or another rig: this frame's, so the skin has no motion of its own).
+            const std::size_t n = std::min<std::size_t>(m_jointScratch.size() / 16, 32);
+            const ViewState::PrevJoints* pj = nullptr;
+            auto f = vs.joints.find(go);
+            if (f != vs.joints.end() && f->second.frame == vs.lastFrame && f->second.m.size() == m_jointScratch.size()) pj = &f->second;
+            prog.Uniform("u_mPrevJoints", pj ? pj->m.data() : m_jointScratch.data(), (std::uint16_t)n);
+            if (mode == 0) { ViewState::PrevJoints& rec = vs.joints[go]; rec.m = m_jointScratch; rec.frame = m_frame; }
+        }
         prog.Uniform("u_mJitViewProj", jit.m);
         prog.Uniform("u_mViewProj", vp.m);
         prog.Uniform("u_mPrevViewProj", prevVp.m);
@@ -2012,6 +2022,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if ((m_frame % 300u) == 0u)
             for (auto it = vs.models.begin(); it != vs.models.end();)
                 it = m_frame - it->second.frame > 300u ? vs.models.erase(it) : std::next(it);
+        if ((m_frame % 300u) == 0u)
+            for (auto it = vs.joints.begin(); it != vs.joints.end();)
+                it = m_frame - it->second.frame > 300u ? vs.joints.erase(it) : std::next(it);
     }
 
     picture = readFrom;

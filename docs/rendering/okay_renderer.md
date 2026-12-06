@@ -394,7 +394,10 @@ fought).
   surface's screen motion (this frame's position under this frame's matrices minus its position under the last frame's
   view-projection and the object's last model matrix, both without the jitter), its distance from the camera, and it is
   rasterized with the jittered matrix so its pixels line up with the frame. Static, moving and camera-moving surfaces are
-  exact; skinned meshes get the object's motion only (last frame's joints are not kept). Transparent objects and the sky
+  exact; GPU-skinned meshes keep last frame's joint matrices per view (`ViewState::joints`, `u_mPrevJoints`), so an
+  animated limb has its own motion: an arm swinging 5 degrees a frame under TAA is 9.6 away from its frame without
+  anti-aliasing (13.7 when the joints were left out in a trial run) and leaves no ghost; CPU-skinned meshes (dual
+  quaternion, big rigs) still get the object's motion only. Transparent objects and the sky
   have none (zero).
 - **Jitter.** `Halton(index, base)` (the radical inverse, ours), `TaaJitter`: bases 2 and 3 over 8 frames, -0.5..0.5
   pixel; `JitterMatrix` moves clip x / y by a multiple of w, put in front of the colour pass's view-projection (the sky,

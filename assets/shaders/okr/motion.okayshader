@@ -12,8 +12,9 @@
 //                    reflK = max(reflectivity, metalness), f0 = mix(1, base colour, metalness)), times a fade by the
 //                    roughness its gloss implies (a rough surface's reflection is blurred, and only the roughest fade). Geometric normal; no gloss, normal or
 //                    metal-roughness maps, no albedo picture (u_mBase is the material colour): an approximation of lit there.
-// Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices).
-// The previous position of a skinned vertex follows the object's motion only (last frame's joints are not kept).
+// Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices;
+// its last-frame position from the same four of last frame's joint matrices, u_mPrevJoints, so an animated arm has its
+// own motion and TAA does not smear it).
 // Written from the usual definition of screen-space motion vectors (the clip position under this and the last frame's
 // matrices, divided by w), our own code.
 shader "Okay/Motion";
@@ -38,6 +39,7 @@ uniform mat4 u_mPrevFromCur;   // world now -> world last frame (the object's mo
 uniform vec4 u_mEye;           // xyz camera position
 uniform vec4 u_mMat;           // x reflK (0: none, unlit), y the roughness fade, z metalness, w the roughness
 uniform vec4 u_mBase;          // MODE 2: rgb the material colour in the frame's light (linear when lit works linearly)
+uniform mat4 u_mPrevJoints[32]; // SKINNED: last frame's joint matrices (object -> world), as u_model's this frame
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -54,6 +56,11 @@ vertex {
     v_normal = n.xyz;
     v_cur = u_mViewProj * world;
     v_prev = u_mPrevViewProj * (u_mPrevFromCur * world);
+    if (SKINNED > 0.5) {
+        vec4 pw = (u_mPrevJoints[a_indices.x] * p) * a_weight.x + (u_mPrevJoints[a_indices.y] * p) * a_weight.y
+                + (u_mPrevJoints[a_indices.z] * p) * a_weight.z + (u_mPrevJoints[a_indices.w] * p) * a_weight.w;
+        v_prev = u_mPrevViewProj * pw;
+    }
     clip = u_mJitViewProj * world;
 }
 fragment {

@@ -41,4 +41,20 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
     echo "FAIL shipped example okayscript_ai/path_demo ($flags): output differs from path_demo.out"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path_demo.out"
+# examples/okayscript_audio (docs/try_it/osaudio-*.md): the same for the audio ports (WAV decoder, spatial effects,
+# mixer arithmetic), which the release copies beside the demo.
+AU="$(cd "$EX/../okayscript_audio" && pwd)"
+mkdir -p "$W/audio"
+cp "$AU"/*.okay "$W/audio/"
+for f in wav spatial_fx mixer_math; do cp "$EX/../../okayscript/engine/audio/$f.okay" "$W/audio/"; done
+au_pass=0
+for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+  # shellcheck disable=SC2086
+  if ! "$OK" build $flags "$W/audio/audio_demo.okay" -o "$W/audio/audio_demo" > "$W/err" 2>&1; then
+    echo "FAIL shipped example okayscript_audio/audio_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+  fi
+  if "$W/audio/audio_demo" | cmp -s - "$AU/audio_demo.out"; then pass=$((pass + 1)); au_pass=$((au_pass + 1)); else
+    echo "FAIL shipped example okayscript_audio/audio_demo ($flags): output differs from audio_demo.out"; fail=$((fail + 1)); fi
+done
+echo "shipped examples (examples/okayscript_audio): $au_pass of 3 builds print audio_demo.out"
 [[ "$fail" == 0 ]]

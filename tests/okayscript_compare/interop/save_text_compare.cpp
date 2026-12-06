@@ -65,28 +65,6 @@ namespace {
 
 InputRandom rnd(0xBB67AE8584CAA73BULL);
 
-// A text out of one of the okay_save_* functions that fill a buffer (called twice: the length, then the bytes).
-template <class F>
-std::string Out(F f) {
-    const uint64_t n = f(nullptr, 0);
-    std::string s(n, '\0');
-    if (n) f(&s[0], n);
-    return s;
-}
-
-bool SameText(const std::string& a, const std::string& b, const char* what, int i) {
-    if (a == b) return true;
-    static int shown = 0;
-    if (shown++ < 10) {
-        size_t k = 0;
-        while (k < a.size() && k < b.size() && a[k] == b[k]) ++k;
-        const size_t from = k > 30 ? k - 30 : 0;
-        std::printf("  %s #%d: differ at byte %zu (C++ %zu bytes, OkayScript %zu)\n    C++:        [%s]\n    OkayScript: [%s]\n",
-                    what, i, k, a.size(), b.size(), a.substr(from, 70).c_str(), b.substr(from, 70).c_str());
-    }
-    return false;
-}
-
 // ---- random texts
 
 std::string Bytes(int maxLen, const char* alphabet) {
@@ -150,9 +128,9 @@ int CompareText(int& count) {
     for (int i = 0; i < 40000; ++i, ++count) {
         const std::string s = EscapeText();
         const bool key = rnd.Below(2) == 0;
-        bool ok = SameText(savefmt::Escape(s, key), Out([&](char* o, uint64_t r) { return okay_save_escape(s.data(), s.size(), key, o, r); }),
+        bool ok = SameTextShown(savefmt::Escape(s, key), BufferText([&](char* o, uint64_t r) { return okay_save_escape(s.data(), s.size(), key, o, r); }),
                            "Escape", i);
-        ok = SameText(savefmt::Unescape(s), Out([&](char* o, uint64_t r) { return okay_save_unescape(s.data(), s.size(), o, r); }),
+        ok = SameTextShown(savefmt::Unescape(s), BufferText([&](char* o, uint64_t r) { return okay_save_unescape(s.data(), s.size(), o, r); }),
                       "Unescape", i) && ok;
         const size_t sep = savefmt::FindSeparator(s);
         ok = SameIntShown(sep == std::string::npos ? -1 : (long long)sep, okay_save_find_separator(s.data(), s.size()),
@@ -169,7 +147,7 @@ int CompareNumbers(int& count) {
     for (int i = 0; i < 60000; ++i, ++count) {
         const float f = RandomFloat();
         const std::string ft = savefmt::FormatFloat(f);
-        bool ok = SameText(ft, Out([&](char* o, uint64_t r) { return okay_save_format_float(f, o, r); }), "FormatFloat", i);
+        bool ok = SameTextShown(ft, BufferText([&](char* o, uint64_t r) { return okay_save_format_float(f, o, r); }), "FormatFloat", i);
         const std::string t = rnd.Below(3) == 0 ? ft : NumberText();
         float a = 12.5f, b = 12.5f;
         const bool ra = savefmt::TryParseFloat(t, a), rb = okay_save_try_parse_float(t.data(), t.size(), &b);
@@ -241,7 +219,7 @@ uint64_t BuildStore(SaveFile& sf) {
 }
 
 std::string TextOf(uint64_t h) {
-    return Out([&](char* o, uint64_t r) { return okay_save_text(h, o, r); });
+    return BufferText([&](char* o, uint64_t r) { return okay_save_text(h, o, r); });
 }
 
 int CompareStores(int& count, std::vector<std::string>& texts) {
@@ -250,7 +228,7 @@ int CompareStores(int& count, std::vector<std::string>& texts) {
         SaveFile sf;
         const uint64_t h = BuildStore(sf);
         const std::string text = savefmt::SaveText(sf.Raw());
-        bool ok = SameText(text, TextOf(h), "SaveText", i);
+        bool ok = SameTextShown(text, TextOf(h), "SaveText", i);
         ok = SameIntShown((long long)sf.Count(), (long long)okay_save_count(h), "Count", i) && ok;
         std::vector<std::string> keys = sf.Keys();
         for (int q = 0; q < 6; ++q) keys.push_back(Key());
@@ -265,8 +243,8 @@ int CompareStores(int& count, std::vector<std::string>& texts) {
             ok = SameFloat(sf.GetFloat(k, df), okay_save_get_float(h, k.data(), k.size(), df), "GetFloat", i, true) && ok;
             ok = SameIntShown(sf.GetInt(k, di), okay_save_get_int(h, k.data(), k.size(), di), "GetInt", i) && ok;
             ok = SameIntShown(sf.GetBool(k, db), okay_save_get_bool(h, k.data(), k.size(), db), "GetBool", i) && ok;
-            ok = SameText(sf.GetString(k, ds),
-                          Out([&](char* o, uint64_t r) { return okay_save_get_string(h, k.data(), k.size(), ds.data(), ds.size(), o, r); }),
+            ok = SameTextShown(sf.GetString(k, ds),
+                          BufferText([&](char* o, uint64_t r) { return okay_save_get_string(h, k.data(), k.size(), ds.data(), ds.size(), o, r); }),
                           "GetString", i) && ok;
             ok = SameVec3(sf.GetVec3(k, dv), okay_save_get_vec3(h, k.data(), k.size(), dv), "GetVec3", i, true) && ok;
             ok = SameIntShown(sf.Has(k), okay_save_has(h, k.data(), k.size()), "Has", i) && ok;
@@ -296,10 +274,10 @@ void CompareRead(const std::string& text, const char* what, int i, ReadCounts& c
     const std::string whyB(buf, std::min<uint64_t>(whyLen, sizeof buf));
     bool same = SameIntShown(ok, okB, what, i);
     if (same && ok) {
-        same = SameText(savefmt::SaveText(m), TextOf(h), what, i) && SameIntShown((long long)m.size(), (long long)okay_save_count(h), what, i);
+        same = SameTextShown(savefmt::SaveText(m), TextOf(h), what, i) && SameIntShown((long long)m.size(), (long long)okay_save_count(h), what, i);
     } else if (same) {
         ++c.refused;
-        same = SameText(why, whyB, what, i);
+        same = SameTextShown(why, whyB, what, i);
     }
     okay_save_destroy(h);
     if (!same) ++c.bad;

@@ -50,37 +50,6 @@ namespace {
 
 InputRandom rnd(0x3C6EF372FE94F82BULL);
 
-// A text out of one of the okay_imp_* functions that fill a buffer (called twice: the length, then the bytes).
-template <class F>
-std::string Out(F f) {
-    const uint64_t n = f(nullptr, 0);
-    std::string s(n, '\0');
-    if (n) f(&s[0], n);
-    return s;
-}
-
-std::string Shown(const std::string& s) {
-    std::string o;
-    for (unsigned char c : s) {
-        if (c >= 32 && c < 127) o += char(c);
-        else { char b[8]; std::snprintf(b, sizeof b, "\\x%02x", c); o += b; }
-    }
-    return o;
-}
-
-bool SameText(const std::string& a, const std::string& b, const char* what, int i) {
-    if (a == b) return true;
-    static int shown = 0;
-    if (shown++ < 10) {
-        size_t k = 0;
-        while (k < a.size() && k < b.size() && a[k] == b[k]) ++k;
-        const size_t from = k > 40 ? k - 40 : 0;
-        std::printf("  %s #%d: differ at byte %zu (C++ %zu bytes, OkayScript %zu)\n    C++:        [%s]\n    OkayScript: [%s]\n",
-                    what, i, k, a.size(), b.size(), Shown(a.substr(from, 90)).c_str(), Shown(b.substr(from, 90)).c_str());
-    }
-    return false;
-}
-
 // ---- the items both sides write (import_settings_c.okay's "<length>:<bytes>")
 
 void Item(std::string& out, const std::string& s) { out += std::to_string(s.size()) + ":" + s; }
@@ -267,18 +236,18 @@ int CompareKinds(int& count) {
     for (int k = -3; k <= 25; ++k) {
         ++count;
         const std::string a = okay::AssetTypeName(AssetType(k));
-        const std::string b = Out([&](char* o, uint64_t r) { return okay_imp_type_name(k, o, r); });
-        bool same = SameText(a, b, "AssetTypeName", k);
+        const std::string b = BufferText([&](char* o, uint64_t r) { return okay_imp_type_name(k, o, r); });
+        bool same = SameTextShown(a, b, "AssetTypeName", k);
         same = SameIntShown(ImportSettings::CurrentVersion(AssetType(k)), okay_imp_current_version(k), "CurrentVersion", k) && same;
         std::string ea;
         std::vector<std::string> list = okay::ExtensionsOfType(AssetType(k));
         TextItems(ea, list);
-        const std::string eb = Out([&](char* o, uint64_t r) { return okay_imp_extensions_of_type(k, o, r); });
-        same = SameText(ea, eb, "ExtensionsOfType", k) && same;
+        const std::string eb = BufferText([&](char* o, uint64_t r) { return okay_imp_extensions_of_type(k, o, r); });
+        same = SameTextShown(ea, eb, "ExtensionsOfType", k) && same;
         std::string da;
         Report(da, ImportSettings::Defaults(AssetType(k)));
-        const std::string db = Out([&](char* o, uint64_t r) { return okay_imp_defaults(k, o, r); });
-        same = SameText(da, db, "Defaults", k) && same;
+        const std::string db = BufferText([&](char* o, uint64_t r) { return okay_imp_defaults(k, o, r); });
+        same = SameTextShown(da, db, "Defaults", k) && same;
         if (!same) ++bad;
     }
     static const char* const parts[] = {"png", "PNG", "jpeg", "okaymesh", "okayClip", "bvh", "MJS", "otf", "ttf", "json",
@@ -301,11 +270,11 @@ int CompareKinds(int& count) {
         same = SameIntShown(int(okay::AssetTypeFromExtension(s)), okay_imp_type_from_extension(s.data(), s.size()), "AssetTypeFromExtension", i) && same;
         same = SameIntShown(int(okay::AssetTypeFromPath(s)), okay_imp_type_from_path(s.data(), s.size()), "AssetTypeFromPath", i) && same;
         const std::string ea = okay::AssetExtension(s);
-        const std::string eb = Out([&](char* o, uint64_t r) { return okay_imp_extension(s.data(), s.size(), o, r); });
-        same = SameText(ea, eb, "AssetExtension", i) && same;
+        const std::string eb = BufferText([&](char* o, uint64_t r) { return okay_imp_extension(s.data(), s.size(), o, r); });
+        same = SameTextShown(ea, eb, "AssetExtension", i) && same;
         const std::string fa = okay::AssetFileName(s);
-        const std::string fb = Out([&](char* o, uint64_t r) { return okay_imp_file_name(s.data(), s.size(), o, r); });
-        same = SameText(fa, fb, "AssetFileName", i) && same;
+        const std::string fb = BufferText([&](char* o, uint64_t r) { return okay_imp_file_name(s.data(), s.size(), o, r); });
+        same = SameTextShown(fa, fb, "AssetFileName", i) && same;
         if (!same) ++bad;
     }
     return bad;
@@ -319,11 +288,11 @@ bool SameFromPairs(int kind, int version, const ImportSettings::Pairs& p, const 
     Report(a, s);
     TextItems(a, notes);
     const std::string enc = Encode(p);
-    const std::string b = Out([&](char* o, uint64_t r) {
+    const std::string b = BufferText([&](char* o, uint64_t r) {
         return okay_imp_from_pairs(kind, version, enc.data(), enc.size(), o, r);
     });
     if (result) *result = s;
-    return SameText(a, b, what, i);
+    return SameTextShown(a, b, what, i);
 }
 
 int CompareFromPairs(int& count, int& roundTrips) {
@@ -362,12 +331,12 @@ int CompareMigrate(int& count) {
         PairItems(a, ImportSettings::Migrate(AssetType(kind), from, p, &notes));
         TextItems(a, notes);
         const std::string enc = Encode(p);
-        const std::string b = Out([&](char* o, uint64_t r) { return okay_imp_migrate(kind, from, enc.data(), enc.size(), o, r); });
-        bool same = SameText(a, b, "Migrate", i);
+        const std::string b = BufferText([&](char* o, uint64_t r) { return okay_imp_migrate(kind, from, enc.data(), enc.size(), o, r); });
+        bool same = SameTextShown(a, b, "Migrate", i);
         std::string oa;
         PairItems(oa, ImportSettings::AcceptOlderKeys(AssetType(kind), p));
-        const std::string ob = Out([&](char* o, uint64_t r) { return okay_imp_accept_older(kind, enc.data(), enc.size(), o, r); });
-        same = SameText(oa, ob, "AcceptOlderKeys", i) && same;
+        const std::string ob = BufferText([&](char* o, uint64_t r) { return okay_imp_accept_older(kind, enc.data(), enc.size(), o, r); });
+        same = SameTextShown(oa, ob, "AcceptOlderKeys", i) && same;
         if (!same) ++bad;
     }
     return bad;

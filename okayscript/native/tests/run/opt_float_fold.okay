@@ -1,0 +1,50 @@
+module opt_float_fold
+
+// Float constant folding (round M1, OkayCodegen's opt/scalar.cpp foldFloat and opt/ctfe.cpp): calls and expressions
+// whose float operands are constants are worked out while compiling, with the same IEEE 754 bits the program would
+// compute (round to nearest even, subnormals kept, -0 kept). A NaN result and a float-to-integer conversion out of
+// range are left for run time. The output is the same with and without the optimizer (--no-opt).
+
+function Poly(double x) -> double {
+    return x * x * 0.5 + x / 3.0 - 1.0
+}
+
+function Halves(double x, long n) -> double {
+    double v = x
+    for (long i = 0; i < n; i++) {
+        v = v * 0.5
+    }
+    return v
+}
+
+function Mix(float a, float b) -> float {
+    return a * b + a / b
+}
+
+function Trunc(double x) -> long {
+    return x as long
+}
+
+function Ratio(double a, double b) -> double {
+    return a / b
+}
+
+function main() {
+    print(Poly(1.7))
+    print(Poly(-0.0))
+    print(Halves(1.0, 1074))  // the smallest subnormal
+    print(Halves(1.0, 1075))  // half of it: rounds to even, 0
+    print(Mix(0.1 as float, 3.0 as float))
+    print(Trunc(-3.99))
+    print(Trunc(1e19))        // out of range: saturates at run time
+    print(Trunc(0.0 / 0.0))   // a NaN: 0
+    print(Ratio(1.0, 0.0))
+    print(Ratio(-1.0, 0.0))
+    print(Ratio(0.0, 0.0))
+    print(Ratio(-0.0, 5.0))
+    print((9007199254740993 as double) as long)
+    print(0.1 + 0.2)
+    double third = 1.0 / 3.0
+    print(third * 3.0 == 1.0)
+    print(third < 0.33333334)
+}

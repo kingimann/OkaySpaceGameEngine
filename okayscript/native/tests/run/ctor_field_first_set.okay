@@ -1,0 +1,89 @@
+module ctor_field_first_set
+
+// Design note 22.1, "Fields a constructor sets": `T(args)` starts as zeros and then runs the constructor. A field whose
+// type needs cleanup and has a constructor (Res here, okay.fs's File in real code) holds no value until the constructor
+// sets it, so its first `=` cleans up nothing. Before this was fixed, every constructor below first cleaned up a zero
+// Res ("drop 0"); for an fs.File field that closed handle 0, standard input on Linux. Later `=`, moves and the end of
+// the value still clean up each value exactly once. The expected lines were worked out by hand.
+struct Res {
+    long id
+
+    constructor(long i) {
+        id = i
+    }
+    destructor() {
+        print($"drop {id}")
+    }
+}
+
+struct One {
+    long n
+    Res r
+
+    constructor(long i) {
+        n = i
+        r = Res(i)          // the first set: nothing to clean up
+    }
+}
+
+struct Branchy {
+    Res r
+
+    constructor(bool b) {
+        if (b) {
+            r = Res(1)
+        } else {
+            r = Res(2)
+        }
+        r = Res(3)          // set on every path before: 1 or 2 is cleaned up
+    }
+}
+
+struct Maybe {
+    Res r
+
+    constructor(bool b) {
+        if (b) {
+            r = Res(10)
+        }
+        r = Res(11)         // set on one path only: 10 is cleaned up when it was set, nothing otherwise
+    }
+}
+
+struct Looped {
+    Res r
+
+    constructor(long n) {
+        r = Res(100)
+        for i in 0..n {
+            r = Res(101 + i)
+        }
+    }
+}
+
+function main() {
+    {
+        var a = One(7)
+        print("made One")
+    }                       // drop 7
+    {
+        var b = Branchy(true)
+        print("made Branchy")
+    }                       // (drop 1 when made) drop 3
+    {
+        var c = Maybe(true)
+        print("made Maybe(true)")
+    }
+    {
+        var d = Maybe(false)
+        print("made Maybe(false)")
+    }
+    {
+        var e = Looped(2)
+        print("made Looped")
+    }
+    var f = One(8)
+    var g = f               // a move: 8 is cleaned up once, by g
+    g.r = Res(9)            // drop 8
+    print("end")
+}                           // drop 9

@@ -256,6 +256,10 @@ struct Stmt {
 
     int var = -1;     // VarDecl, ForEach (the item): filled by the checker
     int idxVar = -1;  // ForEach (the index)
+    // Assign in a constructor to a field that needs cleanup and cannot start as zeros (`file = fs.Open(..)`), where the
+    // checker cannot prove the field was set before: the hidden variable that says whether it holds a value yet, so the
+    // old value is cleaned up only when there is one (design note 22.1, "Fields a constructor sets"). -1 otherwise.
+    int fieldSetVar = -1;
     // ForEach over a dynamic list or map (design note 62), filled by the checker: okay.dynamic's LoopItems and Count
     int dynItems = -1, dynCount = -1;
     // ForEach over okay.collections' List (1: its items, in place) or Map (2: idxVar the key, var the value, slot by

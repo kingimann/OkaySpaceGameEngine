@@ -1,0 +1,18 @@
+module ctor_field_read_first
+import okay.fs
+
+// Design note 22.1: the zero bytes of a File field are not a File: reading it before the constructor sets it is refused.
+struct Log {
+    fs.File file
+
+    constructor() {
+        if (file.IsOpen()) {
+            print("open")
+        }
+        file = fs.File()
+    }
+}
+
+function main() {
+    var l = Log()
+}

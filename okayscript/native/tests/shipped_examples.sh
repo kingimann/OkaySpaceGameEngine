@@ -66,8 +66,8 @@ ported_demo okayscript_ai path_demo . okayscript/engine/ai/grid_path.okay okaysc
   okayscript/engine/ai/navmesh.okay
 # examples/okayscript_core (docs/try_it/oscore-*.md, oscore2-*.md): the Core ports in engine/core beside the demos (`import
 # engine.core.text_util` finds engine/core/text_util.okay there): text_demo the text helpers and the CSS colour reader,
-# assets_demo the save-file text and the import settings.
+# assets_demo the save-file text, the import settings and data assets.
 ported_demo okayscript_core text_demo engine/core okayscript/engine/core/text_util.okay okayscript/engine/core/css_color.okay
 ported_demo okayscript_core assets_demo engine/core okayscript/engine/core/save_text.okay \
-  okayscript/engine/core/import_settings.okay okayscript/engine/core/cxx_stream.okay
+  okayscript/engine/core/import_settings.okay okayscript/engine/core/cxx_stream.okay okayscript/engine/core/data_asset.okay
 [[ "$fail" == 0 ]]

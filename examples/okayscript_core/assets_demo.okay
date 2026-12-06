@@ -1,11 +1,13 @@
-// The engine's save-file text and asset import settings, written in OkayScript: ports of the C++ SaveFile text
-// (okay::savefmt) and ImportSettings (okayscript/engine/core/save_text.okay, import_settings.okay and cxx_stream.okay in
-// the source tree; the release puts copies in engine\core beside this file, scripts/build-windows-dist.sh).
+// The engine's save-file text, asset import settings and data assets, written in OkayScript: ports of the C++ SaveFile
+// text (okay::savefmt), ImportSettings and DataAsset (okayscript/engine/core/save_text.okay, import_settings.okay,
+// data_asset.okay and cxx_stream.okay in the source tree; the release puts copies in engine\core beside this file,
+// scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay   (it prints assets_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/save_text_compare.cpp and
-// import_settings_compare.cpp check that both give the same answers on many thousands of cases. Our own code.
+// import_settings_compare.cpp and data_asset_compare.cpp check that both give the same answers on many thousands of cases. Our own code.
 import engine.core.save_text as st
 import engine.core.import_settings as imp
+import engine.core.data_asset as da
 
 function ShowSettings(imp.Settings s, List<string> notes) {
     print(s.Describe())
@@ -103,4 +105,30 @@ function main() {
     a.Push(imp.MakePair("loadMode", "stream"))
     a.Push(imp.MakePair("quality", "1.5"))
     ShowSettings(imp.FromPairs(imp.AUDIO, 3, a, ref notes3), notes3)
+
+    print("")
+
+    // A data asset (an .okaydata file): written, read back, and numbers read from its text.
+    var goblin = da.NewDataAsset()
+    goblin.Set("name", "Goblin")
+    goblin.Set("hp", "30")
+    goblin.Set("speed", "3.5 m/s")
+    goblin.Set("note", " two\nlines ")
+    string file = goblin.ToText()
+    print("The .okaydata file's text:")
+    print(file)
+    var read = da.NewDataAsset()
+    read.FromText(file.AsStr())
+    var l5 = string()
+    l5.Append("Read back: ")
+    l5.AppendU64(read.fields.Length())
+    l5.Append(" fields, hp ")
+    l5.AppendI64(read.GetInt("hp", 0))
+    l5.Append(", speed as a number ")
+    l5.AppendF64(read.GetNumber("speed", 0.0))
+    double strict = -1.0
+    bool okSpeed = read.TryGetNumber("speed", ref strict)
+    l5.Append(", strictly a number: ")
+    l5.Append(if (okSpeed) "yes" else "no")
+    print(l5)
 }

@@ -17,6 +17,8 @@ import engine.core.import_settings as is
 //   uint64_t okay_imp_migrate(int32_t kind, int32_t from, const char* pairs, uint64_t n, char* out, uint64_t room)
 //            the pairs' count, the pairs, the notes' count, the notes
 //   uint64_t okay_imp_accept_older(int32_t kind, const char* pairs, uint64_t n, char* out, uint64_t room)
+//   uint64_t okay_imp_parse_meta(const char* text, uint64_t n, const char* kindName, uint64_t nn, int32_t version,
+//                                char* out, uint64_t room)   ParseMetaBlock from `version`: found, version, the pairs
 //   bool     okay_imp_same_as(int32_t kindA, int32_t verA, const char* a, uint64_t na,
 //                             int32_t kindB, int32_t verB, const char* b, uint64_t nb)   FromPairs of both, SameAs
 // A report is the items: kind, version, fromNewerVersion, the texture block (srgb, filter, wrap, maxSize, mipmaps,
@@ -186,7 +188,21 @@ function SameAsC(int kindA, int verA, unsigned char[] a, int kindB, int verB, un
     return sa.SameAs(sb)
 }
 
+function ParseMetaC(unsigned char[] text, unsigned char[] kindName, int version, unsigned char[] out) -> unsigned long {
+    string t = Bytes(text)
+    string k = Bytes(kindName)
+    int v = version
+    var pairs = List<is.Pair>()
+    bool found = is.ParseMetaBlock(t.AsStr(), k.AsStr(), ref v, ref pairs)
+    var o = string()
+    Num(ref o, if (found) 1 else 0)
+    Num(ref o, v)
+    PairItems(ref o, pairs)
+    return CopyOut(o.AsStr(), out)
+}
+
 export "C" "okay_imp_" {
+    parse_meta = ParseMetaC
     type_name = TypeNameC
     type_from_name = TypeFromNameC
     type_from_extension = TypeFromExtensionC

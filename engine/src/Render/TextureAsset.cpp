@@ -79,7 +79,7 @@ TextureSettings ReadTextureSettings(const std::string& path) {
     std::ifstream in(path + ".okaymeta", std::ios::binary);
     if (!in) return s;
     // The `importer texture` block's `set <key> <value>` lines; later lines win, like ReadImportSetting. Values are
-    // unescaped (the asset database writes them through savefmt::Escape), as ImportSidecar.cpp's ParseBlock does.
+    // unescaped (the asset database writes them through savefmt::Escape), as ParseMetaBlock (ImportSettings.cpp) does.
     std::string line;
     bool texture = false;
     while (std::getline(in, line)) {

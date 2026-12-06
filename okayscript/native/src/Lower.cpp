@@ -1873,6 +1873,7 @@ private:
     // The thread's block (okay.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
     // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
     Operand ThreadPointer() {
+        if (opt_.standIns) return CallNamed("syscall", {I(186)});  // gettid: the stand-ins' threads share fs 0
         if (!P.usesThreads || opt_.objectFile) return I(0);
         return CallNamed(opt_.target == Target::WindowsX64 ? "__okay_os_tp_get" : "__okay_tp_get", {});
     }

@@ -6138,12 +6138,85 @@ OS2209 (async) and OS2220 to OS2224 (events).
   Run on linux-x64, linux-arm64 (the simulator) and windows-x64 (stand-ins).
 - VM: `tests/okayscript_cli/async_events`, `async_unawaited_error`, `await_plain_function`, `await_not_task`,
   `async_yield`, `emit_not_event` (each also from bytecode), and `okayscript/tests/test_language.cpp`.
-- **Not done:** async methods; `await` inside a larger expression in compiled code; I/O that suspends a task (epoll,
-  I/O completion ports) and the echo server exit test of stage 14; timers finer than the 1 ms poll; stopping the
-  workers; events as module-level variables in module files.
+- **Not done:** async methods; `await` inside a larger expression in compiled code; I/O completion ports (73.7 uses
+  readiness and a blocking pool instead); timers finer than the 1 ms poll; stopping the workers; events as
+  module-level variables in module files.
   Unverified: real Windows and real ARM64 machines (stand-ins and the simulator only).
 - **Possible IP conflicts:** none found. The words `async`, `await`, `event` and `emit` and the observer pattern are
   common to many languages; the design and code here are our own.
+
+### 73.7 Async I/O: sockets, files and programs (2026-12-06)
+
+What async code can wait on besides another task and a delay, in `okay.async`, `okay.net`, `okay.process` and the two
+OS layers. Our own code, written from this note, the Linux man pages (epoll(7), recv(2) MSG_DONTWAIT, pidfd_open(2),
+pidfd_send_signal(2), wait4(2), ppoll(2)) and Microsoft's pages (WSAPoll, ioctlsocket FIONBIO, CreatePipe,
+CreateProcessW, WaitForSingleObject, TerminateProcess). No TLS: encryption stays with libsodium (CLAUDE.md rule 18),
+so an encrypted connection is not part of this.
+
+- **Tasks made by hand.** A task block with no code (`[0]` 0) is ended by whoever made it: it puts the result at 64
+  and calls `async.Complete` (public now, with `LockWord`/`UnlockWord`; `async.TaskOf<T>(block)` wraps the block). A
+  timer is one (`[8]` 0); so is a readiness wait of okay.net; an **Offload** task has `[8]` 1.
+- **Sockets: the reactor (okay.net).** `net.WhenReady(handle, interest)` is a hand-made `Task<int>` whose result is
+  the Event flags (1 readable, 2 writable, 4 hangup, 8 failed) or a negative error number when the socket cannot be
+  watched. Parking puts the block on a pending list under a lock word and wakes the reactor through its Poller's
+  Waker; the reactor is one thread, started with the first parked task, that owns a `net.Poller` (epoll on Linux,
+  WSAPoll on Windows: Add and Change belong to the waiting thread there, hence the hand-over). It keeps the parked
+  blocks in a list through `[40]` and the watched sockets with their interest in two Lists; after each wait it ends
+  the blocks whose socket is ready (a reader on 1, 4 or 8; a writer on 2, 4 or 8) and then adds, changes or removes
+  the socket so the Poller watches exactly what the remaining blocks want (a socket nobody waits for is not watched,
+  so a level-triggered Poller cannot spin). A socket number that Linux dropped from epoll on close and that comes back
+  as a new socket is handled (Change gives ENOENT: Add). EPOLLRDHUP is asked for only with reading, so a waiting
+  writer is not woken again and again by the other end's half-close. Cost: one pass over the parked blocks per ready
+  socket, fine for hundreds of connections; a table by socket would be the next step for many thousands.
+- **The socket calls.** `TcpStream.ReadAsync(max) -> TaskThrows<string, NetError>` ("" at the end),
+  `WriteAsync(data) -> TaskThrows<Nothing, NetError>`, `TcpListener.AcceptAsync() -> TaskThrows<TcpStream,
+  NetError>` and `net.ConnectAsync(Address) -> TaskThrows<TcpStream, NetError>`. Each is a method (async methods are
+  not in the language, OS2201) that starts an `async function` taking the socket's number: try the call without
+  waiting; on EAGAIN `await Ready(h, interest)` and try again. Linux reads and writes with `MSG_DONTWAIT`, so the
+  socket's mode is not touched; Winsock has no such flag, so the Windows layer's `RecvNow`/`SendNow` make the socket
+  non-blocking (FIONBIO). AcceptAsync makes the listener non-blocking on both, ConnectAsync connects non-blocking and
+  gives back a blocking stream. The blocking calls stay right after that: `Read`, `Write` and `Accept` meeting
+  EAGAIN on a socket the program did not make non-blocking (a new `nonBlocking` field of TcpStream) wait for readiness
+  and try again. The socket's timeout does not bound the async calls. Windows before 10 version 2004: WSAPoll does not
+  report a refused connect, so ConnectAsync would wait on there (unverified). No UDP async calls yet.
+- **Files: the blocking pool (okay.async).** epoll refuses regular files, and a completion port backend for Windows
+  is not done, so files use `await async.Offload()`: AwaitReady sees an Offload task, makes the awaiting task its
+  waiter and puts the Offload block on the pool's queue; a pool thread ends it and runs the waiting task's resume
+  function itself, so the code after the await runs on the pool thread until the task's next `await` (whose end puts
+  it back on the workers) or its end. The pool starts with the first Offload and grows by one thread when a job finds
+  none free, up to 64 (then jobs queue); its threads run until the program ends. Waited for with `Wait()` (no task)
+  an Offload ends at once. `async.ReadFile(path) -> TaskThrows<string, IoError>`, `WriteFile(path, data)` and
+  `AppendFile(path, data)` are okay.fs's ReadAll, WriteAll and Append after an Offload. They live in okay.async
+  because okay.fs importing okay.async would put the scheduler in every program that reads a file (30 to 40 KB more).
+- **Programs (okay.process, a new module).** `process.Start(program, args, pipes) -> Process` with `kInput`, `kOutput`,
+  `kError`; `Write`, `CloseInput`, `Read`, `ReadError`, `Wait`, `WaitTimeout(ms, ref code) -> bool`, `Done`, `Kill`,
+  `Id`, and the async `WaitAsync`, `ReadAsync`, `ReadErrorAsync`, `WriteAsync` (on the blocking pool on both systems:
+  pipes and process handles are not sockets, so WSAPoll cannot watch them). The Process and its running async calls
+  share a heap block (lock word, ended flag, holders count, exit code, process id, wait handle, three pipe ends); the
+  last holder closes the pipes and frees it. Reaping and Kill happen under the lock, so Kill never reaches a process
+  number that was given back. Linux: clone + execve with dup3 of the pipe ends onto 0 to 2 (as Run); a pidfd
+  (`pidfd_open`, Linux 5.3) to wait with a time limit (ppoll) and to send SIGKILL (`pidfd_send_signal`); without one
+  (older kernels, the simulator) the wait asks wait4 with WNOHANG every 1 to 10 ms. Windows: CreatePipe,
+  CreateProcessW with STARTF_USESTDHANDLES, WaitForSingleObject, GetExitCodeProcess, TerminateProcess with code 137 so
+  a killed program's code is the same as on Linux (128 + 9). The layer functions are new names (Spawn, ChildTryEnd,
+  ChildWaitEnd, ChildKill, ChildRelease); `layer.Run`'s signature is unchanged, so `claude2/okayscript-stdlib-gaps`
+  (RunIn, RunCaptureIn, a folder for Run) merges beside it; a `StartIn(folder, ...)` can follow that branch.
+- **Tests and tools.** `tests/run/async_net` (three clients of a server task, a 1 MB write against a slow reader, a
+  refused connect, blocking calls after async ones, a closed socket), `async_files` (thirty tasks writing, appending
+  and reading back; a missing file; 70 Offload tasks that sleep while 100 quick tasks finish), `async_process` (a
+  WaitTimeout, Kill and its 137, output and error read, four children fed and read by tasks at once, NotOpen,
+  NotFound) and `thread_async_echo` (twenty clients, five round trips each; a thread program, so
+  `tests/thread_stress.sh` repeats it), all on linux-x64, linux-arm64 (simulator) and windows-x64 (stand-ins). The
+  shipped example `examples/okayscript_async/async_echo_server.okay` (with `async_echo_client.okay`) runs in its demo
+  form in `tests/shipped_examples.sh`. Tool changes: the AArch64 simulator answers a ppoll or epoll wait with no time
+  limit, and a blocking recvfrom or accept with nothing waiting, by giving the turn to the other simulated threads and
+  asking again (`Machine::callAgain`), since all of them run on one host thread; the kernel32 stand-ins gained
+  TerminateProcess and WaitForSingleObject with a time limit, and their own heap now takes its lock (the stand-ins are
+  called from the program's threads at once: `LowerOptions::standIns` makes their thread pointer gettid, and their
+  `heapShared` starts at 1; before, two threads in CreateProcessW could break that heap).
+- **Not done:** an I/O completion port backend on Windows and io_uring on Linux (files and programs hold a pool thread
+  while they wait); timeouts on the async socket calls; UDP async calls; TLS (see above); cancelling a parked task.
+  Unverified: real Windows (WSAPoll, FIONBIO, the process calls) and real ARM64 machines.
 
 ## Stage 12 tools: `fmt`, rename, DWARF types and variables, `profile` (2026-12-05, location lists 2026-12-06)
 

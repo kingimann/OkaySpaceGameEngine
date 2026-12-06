@@ -1,3 +1,4 @@
 vorbis repository files: 31 files, 434 decodes (62 whole, 372 of damaged copies; 153 decoded, 281 refused, 68 truncated, 0 chained; 1529210 samples), 0 missing, 0 differ
 vorbis repository streams: 122 opened, 3060 calls, 2932663 samples
+vorbis repository copies damaged past the headers: 372 decodes (324 decoded, 48 refused, 18 truncated; 4827873 samples), 324 streams (6480 calls, 9892139 samples), 0 differ
 identical

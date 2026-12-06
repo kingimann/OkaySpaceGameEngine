@@ -88,6 +88,18 @@ inline int CompareBarkMaps(InputRandom& r, int count, int& compared) {
     return bad;
 }
 
+// The Ogg CRC-32 (polynomial 0x04C11DB7, no reflection, zero start), one bit at a time.
+// Not okay::ImageWrite::Crc32: that is the reflected zlib CRC. The tests keep their own so a wrong decoder table shows
+// (vorbis_compare.cpp's writer pages, vorbis_files_compare.cpp's damaged pages made valid again).
+inline uint32_t OggCrc(const unsigned char* p, size_t n) {
+    uint32_t crc = 0;
+    for (size_t i = 0; i < n; ++i) {
+        crc ^= uint32_t(p[i]) << 24;
+        for (int k = 0; k < 8; ++k) crc = (crc & 0x80000000u) != 0 ? (crc << 1) ^ 0x04C11DB7u : crc << 1;  // dup-allow: Ogg's unreflected CRC
+    }
+    return crc;
+}
+
 struct Counts {
     int files = 0, decoded = 0, refused = 0, truncated = 0, chained = 0, bad = 0;
     long long samples = 0;

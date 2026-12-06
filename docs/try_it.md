@@ -2617,9 +2617,15 @@ module files for the native compiler (`Tools\stats.okay`, `Tools\report.okay`).
    Before the upgrade the scene's script did not run: the Console said `` `i32` is not a type in OkayScript any more:
    write `int` ``.
 
-With the native compiler (`okayscript` built by `okayscript/native/build.sh`, not in the release yet), each upgraded
-module file is also checked by the compiler, and `okayscript run Tools\report.okay` in the upgraded copy prints
-`count=3 sum=15` and `0`, `1`, `2`.
+With the native compiler (the release's `Tools\okayscript.exe` from #1581 on, or `okayscript` built by
+`okayscript/native/build.sh`), each upgraded
+module file is also checked by the compiler, `public` is written before the members of `Limits` in
+`Tools\stats.okay` (report.okay reads them; members are private to their type since 2026-12; the report lists
+`visibility words` for that file), and `okayscript run Tools\report.okay` in the upgraded copy prints `count=3 sum=15`,
+an empty line, `2` and `0`, `1`, `2`. An `okayscript.exe` without the native compiler (a release built when the
+compiler could not be built) does not write the words: its report has a line
+`note: this program has no native compiler, so members used outside their type were not made public ...`.
+Unverified on Windows: this step was run on Linux only.
 
 Verified on Linux: the command on the example and on 771 OkayScript files of the repository as they were on
 2026-12-03 gives, byte for byte, what `scripts/okayscript_migrate_types.py` gives (607 upgraded; the 2 refused are

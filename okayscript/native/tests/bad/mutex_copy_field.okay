@@ -1,0 +1,12 @@
+module mutex_copy_field
+import okay.sync
+
+// Design note 22.1: a Mutex cannot be copied out of a field (or a module variable).
+struct Bank {
+    internal sync.Mutex<long> money
+}
+
+function main() {
+    Bank b = Bank { money = sync.Mutex<long>(10) }
+    var m = b.money
+}

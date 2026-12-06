@@ -8,6 +8,7 @@
 // JUMP26 282, CALL26 283, LDST16 284, LDST32 285, LDST64 286 (OkayCodegen stage 13 part A).
 #include "obj/elf.hpp"
 
+#include "obj/debug_info.hpp"
 #include "obj/eh_frame.hpp"
 
 #include <algorithm>
@@ -508,6 +509,23 @@ std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entry
         s.name = ".debug_line";
         s.bytes = writeDebugLine(im.lines, files, codeEnd, executablePayloadAddress());
         extras.push_back(std::move(s));
+    }
+    if (options.debugLine && !im.lines.empty() && !im.debugFuncs.empty()) {
+        // the types, functions and variables (obj/debug_info.hpp); their compile unit names .debug_line at offset 0
+        DebugInfoSections d = writeDebugInfo(im, files, codeEnd, executablePayloadAddress());
+        ElfExtraSection a, i;
+        a.name = ".debug_abbrev";
+        a.bytes = std::move(d.abbrev);
+        i.name = ".debug_info";
+        i.bytes = std::move(d.info);
+        extras.push_back(std::move(a));
+        extras.push_back(std::move(i));
+        if (!d.loclists.empty()) {
+            ElfExtraSection l;
+            l.name = ".debug_loclists";
+            l.bytes = std::move(d.loclists);
+            extras.push_back(std::move(l));
+        }
     }
     if (!options.unwindTables || im.frames.empty()) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
     EhFrame eh = ehFrame(im);

@@ -195,6 +195,34 @@ struct Block {
     std::vector<Inst> code;
 };
 
+// Debug information for outside debuggers (DWARF .debug_info, obj/debug_info.hpp): the types of the source language and
+// the named variables of each function, filled by a front end. Nothing here changes the code: a selector only reads it
+// to say where each variable lives. Written from the DWARF 5 standard (sections 5.1 to 5.7: base, structure, union,
+// enumeration, array and pointer types; 4.1: variables and parameters).
+struct DebugType {
+    enum class Kind { Base, Struct, Union, Enum, Array, Pointer } kind = Kind::Base;
+    std::string name;
+    int size = 0;
+    int encoding = 0;  // Base: a DW_ATE_ value (DWARF 5 table 7.11)
+    int elem = -1;     // Array, Pointer: the element's type (-1: void); Enum: the type of its values
+    long long count = 0;  // Array: the number of elements
+    struct Member {
+        std::string name;
+        int type = -1;
+        int offset = 0;
+    };
+    std::vector<Member> members;  // Struct, Union
+    std::vector<std::pair<std::string, std::int64_t>> enumerators;  // Enum
+};
+struct DebugVar {
+    std::string name;
+    int type = -1;          // index into Module::debugTypes
+    int reg = -1;           // the value that holds it
+    bool indirect = false;  // `reg` holds the variable's address (a struct, an array, a `ref` parameter ...)
+    bool param = false;
+    int line = 0;
+};
+
 struct Function {
     std::string name;
     int params = 0;      // integer-class parameters that arrive in registers (vregs 0..params-1)
@@ -211,6 +239,11 @@ struct Function {
     std::vector<int> fpParams;       // vreg that receives float parameter register 0, 1, ...
     std::vector<int> fpParamWidths;  // 4 or 8 for each of those
     std::vector<Block> blocks;
+    // For debuggers only (DebugVar above): the source's name of the function and its variables.
+    std::string debugName;
+    int debugFile = -1;
+    int debugLine = 0;
+    std::vector<DebugVar> debugVars;
 };
 
 struct Global {
@@ -236,6 +269,7 @@ struct Module {
     // with hiddenSym (OkayScript's shared runtime, design note 78). An ELF object lists them as undefined STV_HIDDEN
     // symbols and reaches their data directly instead of through the GOT.
     std::vector<std::string> hiddenRefs;
+    std::vector<DebugType> debugTypes;  // the types DebugVar::type indexes (for debuggers only)
 };
 
 // The IR as text (okay-cc --ir). With positions, each instruction that has one ends
@@ -289,6 +323,9 @@ struct RegHomes {
     std::vector<int> fsaved;  // callee-saved float indexes the prologue must preserve
     std::vector<char> vec;    // 1 for a register that holds a 16-byte vector (vectorRegs): spilled and kept whole
     FloatPool pool;
+    // Each value's live interval in the function's instructions counted from 0 in block order (-2: never used): its
+    // home register holds it only there (debug information, obj/debug_info.hpp).
+    std::vector<int> liveBegin, liveEnd;
     bool calleeSavedFloat(int index) const { return index >= 0 && index < pool.callee; }
 };
 RegHomes assignRegs(const Function& f, FloatPool pool = FloatPool());

@@ -319,8 +319,18 @@ With `--release` (as run): `panic: index out of bounds (index 9, length 4)` then
 
 Debug information: Linux programs carry DWARF `.debug_line` (address to line), checked against the trace table by
 `tests/check_dwarf.cpp`, and `.eh_frame` with `.eh_frame_hdr`, so gdb and perf can walk the stack through OkayScript
-frames. There is no DWARF type or variable information yet, so a debugger shows addresses and lines but not local
-variables (design note stage 12, **Planned**). Windows programs have no `.pdata` yet (objects do).
+frames. Since 2026-12-05 (stage 12) linux-x64 programs also carry `.debug_info` and `.debug_abbrev` (DWARF 5): one
+compile unit with the program's types (numbers, `bool`, `char`, structs, classes as pointers to their objects, plain
+enums, enums with data as a union of the tag and one struct per case, arrays, `ptr<T>`, `string_view` and slices as
+`{data, length}`, `List` and `string` as the structs they are) and one subprogram per function with its parameters and
+local variables and where each lives (`DebugTypes.cpp` makes the types; OkayCodegen's x86-64 selector records the
+places, `obj/debug_info.cpp` writes the sections). A value in a register is described by a location list
+(`.debug_loclists`) with one range, its live interval from the register allocator, so after its last use gdb shows
+`<optimized out>` rather than whatever the register holds next; a value in memory has one place for the whole function,
+so read before it is set it shows an old value; one the optimizer folded away shows `<optimized out>`. gdb
+shows `info args`, `info locals` and `print` of structs, arrays and enums (tested by `tests/gdb/run_gdb.sh`).
+linux-arm64 programs have the line table only; Windows programs have no debug information (that needs PDB files, not
+started) and no `.pdata` yet (objects do).
 
 ## 11. The language server
 

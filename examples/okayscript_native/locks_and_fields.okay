@@ -1,0 +1,63 @@
+// Two compiler fixes of 2026-12-06 (design note 22.1), shown in one program. Build and run it:
+//   Tools\okayscript.exe run examples\okayscript_native\locks_and_fields.okay
+// and compare with locks_and_fields.expected.txt next to it.
+import okay.thread
+import okay.sync
+
+// 1. A Mutex given to a function is the caller's own one (lent), not a copy. Before the fix, Bump locked a copy, the
+//    adds were lost and this printed "total 0" twice.
+function Bump(sync.Mutex<long> m, long step) {
+    var g = m.Lock()
+    g.At() += step
+}
+
+function AddMany(sync.Mutex<long> m, long n) {
+    for i in 0..n {
+        Bump(m, 1)
+    }
+}
+
+// 2. A field made by a constructor (here Res, in real code an okay.fs File) holds no value until the constructor
+//    sets it, so the first `=` cleans up nothing. Before the fix this printed "cleanup 0" first (for a File field:
+//    handle 0, standard input, was closed).
+struct Res {
+    long id
+
+    public constructor(long i) {
+        id = i
+    }
+    destructor() {
+        print($"cleanup {id}")
+    }
+}
+
+struct Holder {
+    public Res r
+
+    public constructor(long i) {
+        r = Res(i)
+    }
+}
+
+sync.Mutex<long> m = sync.Mutex<long>(0)
+Bump(m, 5)
+Bump(m, 6)
+{
+    var g = m.Lock()
+    print($"total {g.Get()}")
+}
+thread.Scope((t) => {
+    t.Start(() => AddMany(m, 10000))
+    t.Start(() => AddMany(m, 10000))
+})
+{
+    var g = m.Lock()
+    print($"total {g.Get()}")
+}
+{
+    var h = Holder(1)
+    print("made a Holder")
+    h.r = Res(2)
+    print("replaced its Res")
+}
+print("done")

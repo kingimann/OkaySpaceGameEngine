@@ -1,0 +1,22 @@
+module class_field_unset
+
+// A class field that refers to another object has no zero value (design note 38): the constructor must set it. Here
+// it does not. Until 2026-12-06 the program stopped with a panic when the object was made; now the checker refuses it
+// (design note 22.1, "Fields a constructor sets", OS2250).
+class Part {
+    long n
+}
+
+class Machine {
+    Part main
+    long size
+    constructor(long s) {
+        size = s
+    }
+}
+
+function main() {
+    print(1)
+    Machine m = Machine(3)
+    print(m.size)
+}

@@ -1,0 +1,166 @@
+module engine.core.countdown_c
+import okay.text
+import engine.core.countdown as cd
+
+// The C interface of countdown.okay (docs/scripting/okayscript_systems_design.md section 88), in its own file (OS2040).
+//   uint64_t okay_countdown_run(const uint8_t* ops, uint64_t n, uint8_t* out, uint64_t room)
+// runs a list of operations on one Countdown and one Cooldown and writes, after each, one line with every answer
+// (floats as their bits in hex); it writes as much as fits and returns the whole length. An operation is a letter and
+// its argument: a float is 4 bytes (its bits, low byte first), a flag 1 byte, a saved record a mask byte, four floats,
+// a 4-byte state, a flag and two floats. Countdown: a new, b f started, S f Start, R Restart, X Stop, P Pause, U Resume,
+// E f Extend, T f Tick, C Consume, L rec Load. Cooldown: n new, o f with a duration, D f SetDuration, u TryUse,
+// g Trigger, r Reset, d f Reduce, p flag SetPaused, t f Tick, l rec Load. Our own code.
+
+struct Reader {
+    internal unsigned char[] ops
+    internal unsigned long at
+}
+
+function U32(ref Reader r) -> unsigned int {
+    unsigned int v = 0
+    for k in 0..4 {
+        unsigned int b = 0
+        if (r.at < r.ops.length) { b = r.ops[r.at] as unsigned int }
+        r.at = r.at + 1
+        unsigned int shift = (8 * k) as unsigned int
+        v = v | (b << shift)
+    }
+    return v
+}
+
+function Byte(ref Reader r) -> unsigned char {
+    unsigned char b = 0
+    if (r.at < r.ops.length) { b = r.ops[r.at] }
+    r.at = r.at + 1
+    return b
+}
+
+function FromBits(unsigned int b) -> float {
+    unsigned int x = b
+    unsafe {
+        return (&x as ptr<float>)[0]
+    }
+}
+
+function BitsOf(float f) -> unsigned int {
+    float x = f
+    unsafe {
+        return (&x as ptr<unsigned int>)[0]
+    }
+}
+
+function F32(ref Reader r) -> float { return FromBits(U32(ref r)) }
+
+function Record(ref Reader r) -> cd.Saved {
+    cd.Saved s = cd.NoFields()
+    unsigned char mask = Byte(ref r)
+    s.hasDuration = (mask & 1) != 0
+    s.hasRemaining = (mask & 2) != 0
+    s.hasState = (mask & 4) != 0
+    s.hasPaused = (mask & 8) != 0
+    s.hasOvershoot = (mask & 16) != 0
+    s.hasCredit = (mask & 32) != 0
+    s.duration = F32(ref r)
+    s.remaining = F32(ref r)
+    s.overshoot = F32(ref r)
+    s.credit = F32(ref r)
+    s.state = U32(ref r) as int
+    s.paused = Byte(ref r) != 0
+    return s
+}
+
+function Flag(bool b, ref string out) {
+    if (b) { out.PushByte(49) } else { out.PushByte(48) }
+}
+
+function Hex(float f, ref string out) {
+    out.PushByte(32)
+    out.AppendHex(BitsOf(f) as unsigned long)
+}
+
+function DumpSaved(cd.Saved s, ref string out) {
+    out.Append(" [")
+    if (s.hasDuration) { Hex(s.duration, ref out) }
+    if (s.hasRemaining) { Hex(s.remaining, ref out) }
+    if (s.hasState) {
+        out.PushByte(32)
+        out.AppendI64(s.state as long)
+    }
+    if (s.hasPaused) {
+        out.PushByte(32)
+        Flag(s.paused, ref out)
+    }
+    if (s.hasOvershoot) { Hex(s.overshoot, ref out) }
+    if (s.hasCredit) {
+        out.Append(" c")
+        Hex(s.credit, ref out)
+    }
+    out.Append(" ]")
+}
+
+function Run(unsigned char[] ops, unsigned char[] out) -> unsigned long {
+    Reader r = Reader { ops = ops, at = 0 }
+    cd.Countdown c = cd.Countdown()
+    cd.Cooldown w = cd.Cooldown()
+    string s = string()
+    while (r.at < ops.length) {
+        unsigned char op = Byte(ref r)
+        int result = 2
+        if (op == 97) { c = cd.Countdown() }
+        else if (op == 98) { c = cd.StartedCountdown(F32(ref r)) }
+        else if (op == 83) { c.Start(F32(ref r)) }
+        else if (op == 82) { c.Restart() }
+        else if (op == 88) { c.Stop() }
+        else if (op == 80) { c.Pause() }
+        else if (op == 85) { c.Resume() }
+        else if (op == 69) { c.Extend(F32(ref r)) }
+        else if (op == 84) { if (c.Tick(F32(ref r))) { result = 1 } else { result = 0 } }
+        else if (op == 67) { if (c.Consume()) { result = 1 } else { result = 0 } }
+        else if (op == 76) { c.Load(Record(ref r)) }
+        else if (op == 110) { w = cd.Cooldown() }
+        else if (op == 111) { w = cd.CooldownOf(F32(ref r)) }
+        else if (op == 68) { w.SetDuration(F32(ref r)) }
+        else if (op == 117) { if (w.TryUse()) { result = 1 } else { result = 0 } }
+        else if (op == 103) { w.Trigger() }
+        else if (op == 114) { w.Reset() }
+        else if (op == 100) { w.Reduce(F32(ref r)) }
+        else if (op == 112) { w.SetPaused(Byte(ref r) != 0) }
+        else if (op == 116) { w.Tick(F32(ref r)) }
+        else if (op == 108) { w.Load(Record(ref r)) }
+        else { result = 3 }
+        s.AppendI64(result as long)
+        s.PushByte(32)
+        Flag(c.Done(), ref s)
+        Flag(c.Active(), ref s)
+        Flag(c.Running(), ref s)
+        Flag(c.Paused(), ref s)
+        s.AppendI64(c.State() as long)
+        Hex(c.Duration(), ref s)
+        Hex(c.Remaining(), ref s)
+        Hex(c.Elapsed(), ref s)
+        Hex(c.Progress(), ref s)
+        Hex(c.Overshoot(), ref s)
+        DumpSaved(c.Save(), ref s)
+        s.Append(" | ")
+        Flag(w.Ready(), ref s)
+        Flag(w.Paused(), ref s)
+        Hex(w.Duration(), ref s)
+        Hex(w.Remaining(), ref s)
+        Hex(w.Progress(), ref s)
+        DumpSaved(w.Save(), ref s)
+        s.PushByte(10)
+    }
+    unsigned long n = s.Length()
+    unsigned long fits = n
+    if (fits > out.length) { fits = out.length }
+    if (fits > 0) {
+        unsafe {
+            CopyBytes(out.Data(), s.AsStr().Data(), fits)
+        }
+    }
+    return n
+}
+
+export "C" "okay_countdown_" {
+    run = Run
+}

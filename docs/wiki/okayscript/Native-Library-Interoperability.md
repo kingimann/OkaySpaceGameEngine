@@ -721,6 +721,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
 | `command_line_compare` | the port of the engine's command-line parser: a whole parser driven through one call (declarations and arguments in, a dump of every getter out), and its strtol/strtod readers alone; found a C++ bug (a NUL inside a number value) (design note 87) |
+| `countdown_compare` | the port of the engine's Countdown and Cooldown timers: lists of operations run on both, every answer and the saved fields compared as bits after each (design note 88) |
 | `css_color_compare` | the port of the engine's CSS colour reader: a 4-byte struct (`Rgba`) written through a `ref` parameter, left as it was on false; generated, damaged and random inputs and the declaration values and words of repository HTML (design note 86) |
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
 | `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |

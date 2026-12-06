@@ -6742,3 +6742,27 @@ order), RFC 8259 (JSON), the C++ standard's description of `to_chars`/`from_char
 fixed/scientific choice), the C standard's description of `strtof`, `strtod` and `strtol` (including hex floats with a
 binary exponent), and IEEE 754 binary32/binary64 rounding (round half to even). The tie rules were worked out with
 tests against the C++ library, not taken from its code. Our own code. Possible IP conflicts: none found.
+
+## 88. Comparative port: the Countdown and Cooldown timers (2026-12-06)
+
+| Port (`okayscript/engine/core/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `countdown.okay` (C interface `countdown_c.okay`) | `okay::Countdown` and `okay::Cooldown` (`Core/Countdown.hpp`: start, restart, stop, pause, resume, extend, tick, consume, use, trigger, reset, reduce, every getter, Save and Load) | `countdown_compare` | 30,000 generated lists of up to 40 operations on one countdown and one cooldown, with every kind of number (0, -0, frames at 30/60/144 fps, huge, past the cap, subnormal, infinities, NaNs, any bits), saves with any fields missing and any state number, unknown operations and arguments cut short; 20 long runs (3,000 ticks each at five frame rates, countdowns of 0.25 s to a week, a cooldown held down): after every operation, every answer and the saved fields, floats as bits |
+
+- **Same bits.** The C++ keeps time in `double` and reads and writes `float` (a float cannot take a frame off a long
+  timer). The port keeps the same fields and puts every cast where the C++ has one, so each answer has the same bits.
+- **Saves.** The C++ `Save`/`Load` are templates over the save framework's writer and reader (`Core/SaveFramework.hpp`,
+  ported on `claude2/okayscript-port-core-assets`). Here `Save` returns a `Saved` record of the same fields and `Load`
+  takes one, with a flag per field (a field an older save never wrote leaves the timer as it was). The test's C++
+  side gives the real `Save`/`Load` a small writer and reader over the same record.
+- **Planted bugs** (each seen failing, then put back): the cooldown keeping an old frame's credit: 1,310 lists; a
+  loaded countdown paused while not running: 3,923; `Extend` not lengthening the duration: 4,660; a tick of 0 or -0
+  counted: 549; reaching 0 exactly not finishing: 3,536.
+- **Demo:** `examples/okayscript_core/timers_demo.okay` (a fuse, a jump buffer, held fire at 30, 60 and 144 fps giving
+  40 shots in 10 s each, a day-long countdown keeping time, bad numbers, a save and load). The release copies
+  `countdown.okay` beside it; `shipped_examples.sh` now builds the three core demos three ways each (9 of 9).
+- **Not ported:** `Tween.hpp` (`okay::Tweener`): it is tied to the scene (game objects, the tween manager, shared
+  pointers, callbacks, the property system) and is not a pure part; it waits for those.
+
+**Written from** our own C++ (`Countdown.hpp`: the same steps and the same float and double operations in the same
+order). Our own code. Possible IP conflicts: none found.

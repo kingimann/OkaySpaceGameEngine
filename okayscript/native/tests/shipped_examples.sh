@@ -49,5 +49,5 @@ port_demo() {
 }
 port_demo okayscript_ai path_demo ai grid_path perception navmesh
 port_demo okayscript_stream stream_demo stream streaming_grid lod mip_budget
-port_demo okayscript_stream optimize_demo stream portal_cells occlusion batch_planner
+port_demo okayscript_stream optimize_demo stream portal_cells occlusion batch_planner scene_report
 [[ "$fail" == 0 ]]

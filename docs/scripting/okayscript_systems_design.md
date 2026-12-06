@@ -6605,3 +6605,48 @@ matrix (row 4 plus or minus rows 1 to 3), clipping a convex polygon against one 
 points, add each crossing), Newell's polygon normal, a breadth-first walk with a visit budget, edge functions over a
 pixel grid, Morton codes (three 10-bit coordinates spread to every third bit), sorting by a compound key. Our own code.
 Possible IP conflicts: none found.
+
+## 86. Comparative port: the scene optimization report (2026-12-06)
+
+The scene report (`SceneOptimizationReport.cpp`, 361 lines, all of it) ported the way of sections 84 and 85:
+`okayscript/engine/stream/scene_report.okay`, its C interface `scene_report_c.okay`, compared by
+`tests/okayscript_compare/interop/scene_report_compare.cpp`. The engine keeps running its C++.
+
+- **What crosses the C line.** The scene is three arrays: objects, all their textures one object after another (each
+  object names its first texture and how many), and materials; every name is a pointer and a length, so names may hold
+  any bytes. `OptSettings` (fifteen four-byte fields) and `SceneStats` cross with the C++ layout. The report stays a
+  handle; the test reads every finding (kind, severity, impact, object list), the counts, the first finding of each
+  kind, and the text and JSON reports.
+- **Sets and maps.** The C++ counts distinct texture names with a `std::set<std::string>`, the tiny objects' materials
+  with a `std::set<int>`, groups materials by (shader, signature) in a `std::map` and counts objects per material id in
+  another. Only sizes and lookups are used, never the walking order (the duplicate groups are sorted afterwards by a
+  total order: objects, then first material), so the port uses `Map` (a hash map). A (shader, signature) key is the
+  shader's length, a colon, the shader and the signature, so two different pairs never share a key (a shader may
+  hold any bytes, a zero byte too; the test has such shaders). An unnamed texture adds its bytes every time and is
+  not counted as a distinct texture: the C++ tests the empty name before inserting.
+- **The final order.** The C++ sorts the findings with `std::stable_sort` by (severity, impact, kind). The port sorts
+  by the same keys and then by the position the finding was made at, which is what "stable" means; two duplicate
+  material findings with equal impact keep their order.
+- **Numbers in the text.** `%.1f` and `%.2f` of a double are exact decimal roundings with ties to even, which is what
+  `string.AppendFixed` does; whole numbers print as `std::to_string` does. The JSON escapes are the C++'s (`\"`,
+  `\\`, `\n`, `\r`, `\t`, other bytes below 32 as `\u00xx` in lower-case hex; bytes from 127 up pass unchanged).
+- **The overlap sweep.** Transparent boxes are sorted by (lower x, index) and swept along x with the C++'s
+  4,000,000-step limit, checked only when an outer step starts. The test builds one scene of 6,713 boxes that all
+  overlap, where the count reaches exactly 4,000,000 at the end of the 625th box, so stopping one step early or late
+  shows.
+- **Results.** 2,000 random scenes (0 to 6,713 objects; names with quotes, backslashes, control bytes and UTF-8;
+  shared, unnamed and very wide textures; repeated material ids and (shader, signature) pairs; touching unit boxes;
+  piles past the sweep limit) under random settings: 11,361 findings, 0 differences in statistics, findings, counts,
+  text and JSON, as objects and as a shared library, debug and `--release`, and as Windows code through the
+  stand-ins. 17 of 17 planted bugs caught (the mip factor, the listing limit, the 2^20 cap of the wanted size, the
+  stable order, the tiny threshold, `screenPixels > 0`, the 64-pixel floor, the five-group limit, four names, the
+  sweep limit by one step and by a million, touching boxes in x and in z, the control-byte escape and its hex case,
+  unnamed textures, the impact order).
+- **The example.** `optimize_demo.okay` (section 85) ends with a small scene and prints its report.
+- **Language gaps found:** none. Items that need cleanup (strings, Lists) cannot be copied out of a List (OS2058, as
+  designed): the port reads them in place with `foreach` or by index.
+
+**Written from** our own C++ (the same checks, thresholds, float and double operations in the same order and the same
+sentences) and general methods: hash maps for distinct counts and grouping, a sweep along one axis over boxes sorted by
+their lower end, exact decimal rounding of a binary double, JSON string escapes (RFC 8259). Our own code. Possible IP
+conflicts: none found.

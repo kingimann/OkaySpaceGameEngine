@@ -1,0 +1,157 @@
+module scene_report_c
+import okay.mem
+import scene_report as sr
+
+// The C interface of scene_report.okay (docs/scripting/okayscript_systems_design.md sections 21 and 86; an `export "C"`
+// list), in its own file for the reasons grid_path_c.okay gives. The scene crosses as three arrays: the objects, all
+// their textures one object after another (each object names its first texture and how many), and the materials; a
+// name is a pointer and a length. Settings and SceneStats have the C++ layout. The report is a handle: its findings
+// are read one at a time, and its text and JSON are written into the caller's bytes. Our own code.
+
+public struct CTexture {
+    public ptr<unsigned char> name
+    public unsigned long nameLen
+    public int width
+    public int height
+    public float bytesPerPixel
+    public bool mipmaps
+}
+
+public struct CObject {
+    public ptr<unsigned char> name
+    public unsigned long nameLen
+    public int triangles
+    public int materialId
+    public int meshId
+    public sr.Bounds bounds
+    public bool isStatic
+    public bool transparent
+    public bool skinned
+    public bool hasLod
+    public float screenPixels
+    public unsigned long firstTexture
+    public unsigned long textureCount
+}
+
+public struct CMaterial {
+    public int id
+    public ptr<unsigned char> name
+    public unsigned long nameLen
+    public ptr<unsigned char> shader
+    public unsigned long shaderLen
+    public ptr<unsigned char> signature
+    public unsigned long signatureLen
+}
+
+public struct CFinding {
+    public int kind
+    public int severity
+    public float impact
+    public unsigned long objectCount
+    public unsigned long listedCount
+}
+
+function Text(ptr<unsigned char> p, unsigned long n) -> string {
+    string s = string()
+    if (n > 0) { unsafe { s.AppendBytes(p, n) } }
+    return s
+}
+
+function CopyOut(string_view s, unsigned char[] out) -> unsigned long {
+    for (unsigned long i = 0; i < s.length && i < out.length; i++) { out[i] = s[i] as unsigned char }
+    return s.length
+}
+
+function Analyze(CObject[] objects, CTexture[] textures, CMaterial[] materials, sr.Settings set) -> unsigned long {
+    var scene = sr.Scene { objects = List<sr.Object>(), materials = List<sr.Material>() }
+    foreach (o in objects) {
+        var tex = List<sr.Texture>()
+        for (unsigned long k = 0; k < o.textureCount; k++) {
+            CTexture t = textures[o.firstTexture + k]
+            tex.Push(sr.Texture { name = Text(t.name, t.nameLen), width = t.width, height = t.height,
+                                  bytesPerPixel = t.bytesPerPixel, mipmaps = t.mipmaps })
+        }
+        scene.objects.Push(sr.Object { name = Text(o.name, o.nameLen), triangles = o.triangles, materialId = o.materialId,
+                                       meshId = o.meshId, bounds = o.bounds, isStatic = o.isStatic,
+                                       transparent = o.transparent, skinned = o.skinned, hasLod = o.hasLod,
+                                       screenPixels = o.screenPixels, textures = tex })
+    }
+    foreach (m in materials) {
+        scene.materials.Push(sr.Material { id = m.id, name = Text(m.name, m.nameLen), shader = Text(m.shader, m.shaderLen),
+                                           signature = Text(m.signature, m.signatureLen) })
+    }
+    unsafe {
+        ptr<sr.Report> p = mem.Alloc(SizeOf<sr.Report>()) as ptr<sr.Report>
+        *p = sr.AnalyzeScene(scene, set)
+        return p as unsigned long
+    }
+}
+
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<sr.Report> p = h as ptr<sr.Report>
+        sr.Report r = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<sr.Report>())
+    }
+}
+
+function GetStats(unsigned long h, ref sr.Stats s) {
+    unsafe { s = (*(h as ptr<sr.Report>)).stats }
+}
+
+function FindingCount(unsigned long h) -> unsigned long {
+    unsafe { return (*(h as ptr<sr.Report>)).findings.Length() }
+}
+
+// Finding i: its numbers into `out`, its object indices into `objects`.
+function GetFinding(unsigned long h, unsigned long i, ref CFinding out, int[] objects) {
+    unsafe {
+        ptr<sr.Report> p = h as ptr<sr.Report>
+        out = CFinding { kind = (*p).findings[i].kind, severity = (*p).findings[i].severity,
+                         impact = (*p).findings[i].impact, objectCount = (*p).findings[i].objects.Length(),
+                         listedCount = (*p).findings[i].listed.Length() }
+        for (unsigned long k = 0; k < (*p).findings[i].objects.Length() && k < objects.length; k++) {
+            objects[k] = (*p).findings[i].objects[k]
+        }
+    }
+}
+
+function CountOf(unsigned long h, int severity) -> int {
+    unsafe { return sr.Count(*(h as ptr<sr.Report>), severity) }
+}
+
+function FindKind(unsigned long h, int kind) -> long {
+    unsafe { return sr.Find(*(h as ptr<sr.Report>), kind) }
+}
+
+function ToText(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe {
+        string s = sr.ToText(*(h as ptr<sr.Report>))
+        return CopyOut(s, out)
+    }
+}
+
+function ToJson(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe {
+        string s = sr.ToJson(*(h as ptr<sr.Report>))
+        return CopyOut(s, out)
+    }
+}
+
+function SeverityName(int s, unsigned char[] out) -> unsigned long { return CopyOut(sr.SeverityName(s), out) }
+function KindName(int k, unsigned char[] out) -> unsigned long { return CopyOut(sr.FindingKindName(k), out) }
+
+export "C" "okay_report_" {
+    analyze = Analyze
+    destroy = Destroy
+    stats = GetStats
+    finding_count = FindingCount
+    finding = GetFinding
+    count = CountOf
+    find = FindKind
+    text = ToText
+    json = ToJson
+    severity_name = SeverityName
+    kind_name = KindName
+}

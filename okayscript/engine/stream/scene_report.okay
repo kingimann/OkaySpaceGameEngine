@@ -1,0 +1,602 @@
+module scene_report
+import okay.math
+
+// The engine's scene optimization report (engine/src/Optimize/SceneOptimizationReport.cpp: AnalyzeScene with its seven
+// checks, the report's Count, Get, ToText and ToJson, SeverityName, FindingKindName) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 86; docs/status/okayscript_migration.md, "Streaming and
+// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same checks, thresholds, float and double operations in the same order, the same
+// sentences) and general methods: counting distinct names and ids with a hash map (the C++ uses std::set and std::map;
+// only their sizes and lookups matter, never their order), grouping by a key, a sort by (lower x, index) with a sweep
+// along x for overlapping boxes, sorting findings by (severity, impact, kind, position), which is the C++'s stable sort
+// written as a total order, "%.1f"/"%.2f" as exact decimal rounding of the double (okay.text's AppendFixed), JSON string
+// escapes. No outside source. Our own code. Its C interface is scene_report_c.okay;
+// tests/okayscript_compare/interop/scene_report_compare.cpp checks it against the C++.
+
+public const int INFO = 0       // Severity::Info
+public const int WARNING = 1    // Severity::Warning
+public const int CRITICAL = 2   // Severity::Critical
+
+public const int TINY_DRAW_CALLS = 0             // FindingKind::TinyDrawCalls
+public const int HUGE_TEXTURE_SMALL_OBJECT = 1   // FindingKind::HugeTextureSmallObject
+public const int HIGH_POLY_NO_LOD = 2            // FindingKind::HighPolyNoLod
+public const int DUPLICATE_MATERIALS = 3         // FindingKind::DuplicateMaterials
+public const int OVERDRAW_RISK = 4               // FindingKind::OverdrawRisk
+public const int TOO_MANY_DRAW_CALLS = 5         // FindingKind::TooManyDrawCalls
+public const int TEXTURE_MEMORY = 6              // FindingKind::TextureMemory
+
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+public struct Bounds {
+    public Vec3 center
+    public Vec3 extents
+}
+
+// okay::optimize::OptTexture.
+public struct Texture {
+    public string name
+    public int width
+    public int height
+    public float bytesPerPixel
+    public bool mipmaps
+}
+
+public function TextureBytes(Texture t) -> float {
+    float mip = 1.0
+    if (t.mipmaps) { mip = 1.3333 }
+    return (t.width as float) * (t.height as float) * t.bytesPerPixel * mip
+}
+
+// okay::optimize::OptMaterial.
+public struct Material {
+    public int id
+    public string name
+    public string shader
+    public string signature
+}
+
+// okay::optimize::OptObject.
+public struct Object {
+    public string name
+    public int triangles
+    public int materialId
+    public int meshId
+    public Bounds bounds
+    public bool isStatic
+    public bool transparent
+    public bool skinned
+    public bool hasLod
+    public float screenPixels
+    public List<Texture> textures
+}
+
+public struct Scene {
+    public List<Object> objects
+    public List<Material> materials
+}
+
+// okay::optimize::OptSettings, the same fields in the same order (all four bytes, so the same C layout).
+public struct Settings {
+    public int tinyTriangleLimit = 100
+    public int tinyWarnCount = 100
+    public int tinyCriticalCount = 500
+    public int highPolyTriangles = 20000
+    public int highPolyCritical = 100000
+    public int hugeTextureSize = 1024
+    public float recommendedTexelsPerUnit = 256.0
+    public float hugeTextureRatio = 4.0
+    public float wasteWarnMB = 8.0
+    public float wasteCriticalMB = 64.0
+    public int overdrawLayers = 6
+    public int overdrawCritical = 16
+    public int drawCallBudget = 2000
+    public float textureBudgetMB = 1024.0
+    public int maxListed = 8
+}
+
+public struct Finding {
+    public int kind
+    public int severity
+    public string title
+    public string detail
+    public string suggestion
+    public List<int> objects
+    public List<string> listed
+    public float impact
+    internal unsigned long made   // the position it was made at: the last key of the final order (the C++ sort is stable)
+}
+
+// okay::optimize::SceneStats.
+public struct Stats {
+    public int objects
+    public int staticObjects
+    public int transparentObjects
+    public long triangles
+    public int materials
+    public int uniqueTextures
+    public float textureMB
+    public int estimatedDrawCalls
+}
+
+public struct Report {
+    public Stats stats
+    public List<Finding> findings   // worst first
+}
+
+public function SeverityName(int s) -> string_view {
+    if (s == WARNING) { return "warning" }
+    if (s == CRITICAL) { return "critical" }
+    return "info"
+}
+
+public function FindingKindName(int k) -> string_view {
+    if (k == TINY_DRAW_CALLS) { return "tiny_draw_calls" }
+    if (k == HUGE_TEXTURE_SMALL_OBJECT) { return "huge_texture_small_object" }
+    if (k == HIGH_POLY_NO_LOD) { return "high_poly_no_lod" }
+    if (k == DUPLICATE_MATERIALS) { return "duplicate_materials" }
+    if (k == OVERDRAW_RISK) { return "overdraw_risk" }
+    if (k == TOO_MANY_DRAW_CALLS) { return "too_many_draw_calls" }
+    if (k == TEXTURE_MEMORY) { return "texture_memory" }
+    return "unknown"
+}
+
+public function Count(Report r, int severity) -> int {
+    int n = 0
+    foreach (f in r.findings) {
+        if (f.severity == severity) { n++ }
+    }
+    return n
+}
+
+// The position of the first finding of that kind, or -1 (OptimizationReport::Get; Has is Find(..) >= 0).
+public function Find(Report r, int kind) -> long {
+    for (unsigned long i = 0; i < r.findings.Length(); i++) {
+        if (r.findings[i].kind == kind) { return i as long }
+    }
+    return -1
+}
+
+// "%.1f" and "%.2f" of a double: exact decimal rounding, ties to even, as the C library prints.
+function Fixed(double v, unsigned long decimals) -> string {
+    string s = string()
+    s.AppendFixed(v, decimals)
+    return s
+}
+
+function NameOf(Scene s, int i) -> string {
+    string_view n = s.objects[i as unsigned long].name
+    if (n.length == 0) { return $"#{i}" }
+    string out = string()
+    out.Append(n)
+    return out
+}
+
+function ListNames(ref Finding f, Scene s, int maxListed) {
+    for (unsigned long k = 0; k < f.objects.Length(); k++) {
+        if ((f.listed.Length() as int) >= maxListed) { break }
+        int index = f.objects[k]
+        f.listed.Push(NameOf(s, index))
+    }
+}
+
+// std::max on floats: the first unless the second is strictly bigger.
+function MaxF(float a, float b) -> float {
+    if (a < b) { return b }
+    return a
+}
+function MaxI(int a, int b) -> int {
+    if (a < b) { return b }
+    return a
+}
+
+function LargestExtent(Bounds b) -> float { return MaxF(b.extents.x, MaxF(b.extents.y, b.extents.z)) * 2.0 }
+
+function NextPow2(int v) -> int {
+    int p = 1
+    while (p < v && p < 1048576) { p = p << 1 }
+    return p
+}
+
+function NewFinding(int kind) -> Finding {
+    return Finding { kind = kind, severity = INFO, title = string(), detail = string(), suggestion = string(),
+                     objects = List<int>(), listed = List<string>(), impact = 0.0, made = 0 }
+}
+
+// One transparent object's box for the overdraw sweep.
+struct Span {
+    internal float lo0
+    internal float lo1
+    internal float lo2
+    internal float hi0
+    internal float hi1
+    internal float hi2
+    internal int index
+}
+function SpanBefore(Span a, Span b) -> bool {
+    if (a.lo0 != b.lo0) { return a.lo0 < b.lo0 }
+    return a.index < b.index
+}
+
+struct Layered {
+    internal int layers
+    internal int index
+}
+function LayeredBefore(Layered a, Layered b) -> bool {
+    if (a.layers != b.layers) { return a.layers > b.layers }
+    return a.index < b.index
+}
+
+// A group of identical materials (same shader and signature): their indices in the scene, in order.
+struct Group {
+    internal List<int> mats
+    internal int objects
+}
+function GroupBefore(Group a, Group b) -> bool {
+    if (a.objects != b.objects) { return a.objects > b.objects }
+    return a.mats[0] < b.mats[0]
+}
+
+// The final order: the C++'s stable sort by (severity, impact, kind), with the position the finding was made at as the
+// last key, which is what "stable" means.
+function FindingBefore(Finding a, Finding b) -> bool {
+    if (a.severity != b.severity) { return a.severity > b.severity }
+    if (a.impact != b.impact) { return a.impact > b.impact }
+    if (a.kind != b.kind) { return a.kind < b.kind }
+    return a.made < b.made
+}
+
+// The (shader, signature) key of a material: the shader's length first, so no two different pairs give one key.
+function MaterialKey(Material m) -> string {
+    string_view sh = m.shader
+    string k = $"{sh.length}:"
+    k.Append(sh)
+    k.Append(m.signature)
+    return k
+}
+
+function TinyDrawCalls(Scene scene, Settings set, ref List<Finding> out) {
+    var f = NewFinding(TINY_DRAW_CALLS)
+    int tinyStatic = 0
+    var tinyMaterials = Map<int, bool>()
+    int next = 0
+    foreach (o in scene.objects) {
+        int i = next   // this object's index
+        next++
+        if (o.triangles > 0 && o.triangles <= set.tinyTriangleLimit && !o.transparent) {
+            f.objects.Push(i)
+            if (o.isStatic) { tinyStatic++ }
+            tinyMaterials.Set(o.materialId, true)
+        }
+    }
+    int count = f.objects.Length() as int
+    if (count >= set.tinyWarnCount / 2 && count > 0) {
+        f.severity = INFO
+        if (count >= set.tinyWarnCount) { f.severity = WARNING }
+        if (count >= set.tinyCriticalCount) { f.severity = CRITICAL }
+        f.title = $"{count} tiny draw calls"
+        f.detail = $"{count} objects have {set.tinyTriangleLimit} triangles or fewer, so each draw call costs far more than the geometry it draws. {tinyStatic} of them are static and use {tinyMaterials.Length()} material(s)."
+        f.suggestion.Append("Merge static ones with MergeStaticMeshes / PlanBatches, and instance repeated meshes.")
+        f.impact = count as float
+        ListNames(ref f, scene, set.maxListed)
+        out.Push(f)
+    }
+}
+
+function HugeTextures(Scene scene, Settings set, ref List<Finding> out) {
+    var f = NewFinding(HUGE_TEXTURE_SMALL_OBJECT)
+    double wasted = 0.0
+    int next = 0
+    foreach (o in scene.objects) {
+        int i = next   // this object's index
+        next++
+        if (o.textures.Length() == 0) { continue }
+        float useful = LargestExtent(o.bounds) * set.recommendedTexelsPerUnit
+        if (o.screenPixels > 0.0) { useful = o.screenPixels }
+        if (useful <= 0.0) { continue }
+        bool flagged = false
+        foreach (t in o.textures) {
+            int dim = MaxI(t.width, t.height)
+            if (dim < set.hugeTextureSize) { continue }
+            int wanted = MaxI(NextPow2(math.Ceil(useful as double) as int), 64)
+            if ((dim as float) < set.hugeTextureRatio * (wanted as float)) { continue }
+            float scale = (wanted as float) / (dim as float)
+            wasted = wasted + (TextureBytes(t) as double) * (1.0 - (scale as double) * (scale as double))
+            flagged = true
+        }
+        if (flagged) { f.objects.Push(i) }
+    }
+    if (f.objects.Length() > 0) {
+        double mb = wasted / (1024.0 * 1024.0)
+        f.severity = INFO
+        if (mb >= (set.wasteWarnMB as double)) { f.severity = WARNING }
+        if (mb >= (set.wasteCriticalMB as double)) { f.severity = CRITICAL }
+        f.title.Append("Huge textures on small objects")
+        f.detail = $"{f.objects.Length()} object(s) use textures far larger than they can show on screen, wasting about {Fixed(mb, 1)} MB."
+        f.suggestion.Append("Lower the import size or cap the mip level (MipBudget) for these textures.")
+        f.impact = mb as float
+        ListNames(ref f, scene, set.maxListed)
+        out.Push(f)
+    }
+}
+
+function HighPoly(Scene scene, Settings set, ref List<Finding> out) {
+    var f = NewFinding(HIGH_POLY_NO_LOD)
+    long tris = 0
+    int worst = 0
+    int next = 0
+    foreach (o in scene.objects) {
+        int i = next   // this object's index
+        next++
+        if (o.triangles >= set.highPolyTriangles && !o.hasLod) {
+            f.objects.Push(i)
+            tris = tris + (o.triangles as long)
+            worst = MaxI(worst, o.triangles)
+        }
+    }
+    if (f.objects.Length() > 0) {
+        f.severity = WARNING
+        if (worst >= set.highPolyCritical) { f.severity = CRITICAL }
+        f.title.Append("High-poly objects without LOD")
+        f.detail = $"{f.objects.Length()} object(s) have {set.highPolyTriangles} triangles or more and no LOD chain ({tris} triangles together, the densest has {worst})."
+        f.suggestion.Append("Run GenerateLodChain on them and use a LodGroup so distant copies draw far fewer triangles.")
+        f.impact = (tris as float) / 1000.0
+        ListNames(ref f, scene, set.maxListed)
+        out.Push(f)
+    }
+}
+
+function DuplicateMaterials(Scene scene, Settings set, ref List<Finding> out) {
+    if (scene.materials.Length() == 0) { return }
+    // (shader, signature) -> group; the groups keep their materials in scene order.
+    var groupOf = Map<string, int>()
+    var groups = List<Group>()
+    for (unsigned long i = 0; i < scene.materials.Length(); i++) {
+        string key = MaterialKey(scene.materials[i])
+        if (groupOf.Has(key)) {
+            int g = groupOf.Get(key)
+            groups.At(g as unsigned long).mats.Push(i as int)
+        } else {
+            int g = groups.Length() as int
+            var mats = List<int>()
+            mats.Push(i as int)
+            groups.Push(Group { mats = mats, objects = 0 })
+            groupOf.Set(key, g)
+        }
+    }
+    // material id -> objects using it
+    var usage = Map<int, int>()
+    foreach (o in scene.objects) {
+        if (usage.Has(o.materialId)) { usage.At(o.materialId) += 1 } else { usage.Set(o.materialId, 1) }
+    }
+    var dup = List<Group>()
+    for (unsigned long gi = 0; gi < groups.Length(); gi++) {
+        if (groups[gi].mats.Length() < 2) { continue }
+        int objects = 0
+        foreach (m in groups[gi].mats) {
+            int id = scene.materials[m as unsigned long].id
+            if (usage.Has(id)) { objects = objects + usage.Get(id) }
+        }
+        dup.Push(Group { mats = groups[gi].mats.Copy(), objects = objects })
+    }
+    dup.SortBy(GroupBefore)
+    int shown = 0
+    foreach (g in dup) {
+        if (shown >= 5) { break }
+        shown++
+        var f = NewFinding(DUPLICATE_MATERIALS)
+        f.severity = INFO
+        if (g.mats.Length() >= 4 || g.objects >= 20) { f.severity = WARNING }
+        string names = string()
+        for (unsigned long k = 0; k < g.mats.Length() && k < 4; k++) {
+            if (k > 0) { names.Append(", ") }
+            unsigned long mi = g.mats[k] as unsigned long
+            string_view mn = scene.materials[mi].name
+            if (mn.length == 0) { names.Append($"#{scene.materials[mi].id}") } else { names.Append(mn) }
+        }
+        if (g.mats.Length() > 4) { names.Append(", ...") }
+        f.title = $"{g.mats.Length()} identical materials"
+        f.detail = $"Materials {names} share the same shader and settings but are separate, so objects using them cannot be batched together ({g.objects} object(s) affected)."
+        f.suggestion.Append("Point the objects at one shared material.")
+        f.impact = g.objects as float
+        for (unsigned long i = 0; i < scene.objects.Length(); i++) {
+            int mid = scene.objects[i].materialId
+            foreach (m in g.mats) {
+                if (mid == scene.materials[m as unsigned long].id) {
+                    f.objects.Push(i as int)
+                    break
+                }
+            }
+        }
+        ListNames(ref f, scene, set.maxListed)
+        out.Push(f)
+    }
+}
+
+function Overdraw(Scene scene, Settings set, ref List<Finding> out) {
+    var ts = List<Span>()
+    int next = 0
+    foreach (o in scene.objects) {
+        int i = next   // this object's index
+        next++
+        if (!o.transparent) { continue }
+        Bounds b = o.bounds
+        ts.Push(Span { lo0 = b.center.x - b.extents.x, lo1 = b.center.y - b.extents.y, lo2 = b.center.z - b.extents.z,
+                       hi0 = b.center.x + b.extents.x, hi1 = b.center.y + b.extents.y, hi2 = b.center.z + b.extents.z,
+                       index = i })
+    }
+    ts.SortBy(SpanBefore)
+    unsigned long nt = ts.Length()
+    var layers = List<int>()
+    for (unsigned long i = 0; i < nt; i++) { layers.Push(1) }
+    long ops = 0
+    for (unsigned long i = 0; i < nt && ops < 4000000; i++) {
+        Span a = ts[i]
+        for (unsigned long j = i + 1; j < nt && ts[j].lo0 <= a.hi0; j++) {
+            Span b = ts[j]
+            if (b.lo1 <= a.hi1 && b.hi1 >= a.lo1 && b.lo2 <= a.hi2 && b.hi2 >= a.lo2) {
+                layers[i] = layers[i] + 1
+                layers[j] = layers[j] + 1
+            }
+            ops++
+        }
+    }
+    int worst = 0
+    var flagged = List<Layered>()
+    for (unsigned long i = 0; i < nt; i++) {
+        worst = MaxI(worst, layers[i])
+        if (layers[i] >= set.overdrawLayers) { flagged.Push(Layered { layers = layers[i], index = ts[i].index }) }
+    }
+    if (flagged.Length() == 0) { return }
+    flagged.SortBy(LayeredBefore)
+    var f = NewFinding(OVERDRAW_RISK)
+    f.severity = WARNING
+    if (worst >= set.overdrawCritical) { f.severity = CRITICAL }
+    foreach (p in flagged) { f.objects.Push(p.index) }
+    f.title.Append("Overdraw risk from overlapping transparent objects")
+    f.detail = $"{flagged.Length()} transparent object(s) overlap {set.overdrawLayers} or more others; up to {worst} layers deep. Every layer is shaded again for each pixel it covers."
+    f.suggestion.Append("Use alpha cutout instead of blending, merge or remove overlapping quads, or shrink the quads to the visible shape.")
+    f.impact = worst as float
+    ListNames(ref f, scene, set.maxListed)
+    out.Push(f)
+}
+
+public function AnalyzeScene(Scene scene, Settings set) -> Report {
+    int n = scene.objects.Length() as int
+    var st = Stats { objects = n, staticObjects = 0, transparentObjects = 0, triangles = 0,
+                     materials = scene.materials.Length() as int, uniqueTextures = 0, textureMB = 0.0,
+                     estimatedDrawCalls = n }
+    var seenTex = Map<string, bool>()
+    double texBytes = 0.0
+    foreach (o in scene.objects) {
+        st.triangles = st.triangles + (o.triangles as long)
+        if (o.isStatic) { st.staticObjects++ }
+        if (o.transparent) { st.transparentObjects++ }
+        foreach (t in o.textures) {
+            string_view tn = t.name
+            if (tn.length == 0) {
+                // a texture without a name counts every time and is not one of the distinct names
+                texBytes = texBytes + (TextureBytes(t) as double)
+            } else if (!seenTex.Has(t.name)) {
+                seenTex.Set(t.name.Copy(), true)
+                texBytes = texBytes + (TextureBytes(t) as double)
+            }
+        }
+    }
+    st.uniqueTextures = seenTex.Length() as int   // the empty name is never inserted (the C++ tests it first)
+    st.textureMB = (texBytes / (1024.0 * 1024.0)) as float
+
+    var found = List<Finding>()
+    TinyDrawCalls(scene, set, ref found)
+    HugeTextures(scene, set, ref found)
+    HighPoly(scene, set, ref found)
+    DuplicateMaterials(scene, set, ref found)
+    Overdraw(scene, set, ref found)
+    if (n > set.drawCallBudget) {
+        var f = NewFinding(TOO_MANY_DRAW_CALLS)
+        f.severity = WARNING
+        if (n > set.drawCallBudget * 2) { f.severity = CRITICAL }
+        f.title = $"{n} objects exceed the draw call budget"
+        f.detail = $"The scene has {n} renderers against a budget of {set.drawCallBudget} draw calls; without batching each is one draw call."
+        f.suggestion.Append("Batch static objects (PlanBatches), instance repeated meshes, and cull what cannot be seen.")
+        f.impact = (n - set.drawCallBudget) as float
+        found.Push(f)
+    }
+    if (st.textureMB > set.textureBudgetMB) {
+        var f = NewFinding(TEXTURE_MEMORY)
+        f.severity = WARNING
+        if (st.textureMB > set.textureBudgetMB * 2.0) { f.severity = CRITICAL }
+        f.title.Append("Texture memory over budget")
+        f.detail = $"The scene's textures take about {Fixed(st.textureMB as double, 1)} MB against a budget of {Fixed(set.textureBudgetMB as double, 1)} MB."
+        f.suggestion.Append("Plan a mip budget (PlanMips), compress textures and lower the size of textures on small objects.")
+        f.impact = st.textureMB - set.textureBudgetMB
+        found.Push(f)
+    }
+
+    for (unsigned long i = 0; i < found.Length(); i++) { found.At(i).made = i }
+    found.SortBy(FindingBefore)
+    var rep = Report { stats = st, findings = found }
+    return rep
+}
+
+function AppendJsonString(ref string o, string_view s) {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i] as unsigned char
+        if (c == 34) {
+            o.Append("\\\"")
+        } else if (c == 92) {
+            o.Append("\\\\")
+        } else if (c == 10) {
+            o.Append("\\n")
+        } else if (c == 13) {
+            o.Append("\\r")
+        } else if (c == 9) {
+            o.Append("\\t")
+        } else if (c < 32) {
+            o.Append("\\u")
+            o.AppendHex(c as unsigned long, 4)
+        } else {
+            o.PushByte(c)
+        }
+    }
+}
+
+public function ToText(Report r) -> string {
+    Stats st = r.stats
+    string s = string()
+    s.Append("Scene optimization report\n")
+    s.Append($"  objects {st.objects} ({st.staticObjects} static, {st.transparentObjects} transparent), {st.triangles} triangles, {st.materials} materials, {st.uniqueTextures} textures ({Fixed(st.textureMB as double, 1)} MB), ~{st.estimatedDrawCalls} draw calls\n")
+    s.Append($"  findings: {Count(r, CRITICAL)} critical, {Count(r, WARNING)} warning, {Count(r, INFO)} info\n")
+    if (r.findings.Length() == 0) { s.Append("  nothing to fix.\n") }
+    foreach (f in r.findings) {
+        string_view tag = "INFO"
+        if (f.severity == WARNING) { tag = "WARNING" }
+        if (f.severity == CRITICAL) { tag = "CRITICAL" }
+        s.Append($"\n[{tag}] {f.title}\n")
+        s.Append($"  {f.detail}\n")
+        if (f.listed.Length() > 0) {
+            s.Append("  e.g. ")
+            for (unsigned long i = 0; i < f.listed.Length(); i++) {
+                if (i > 0) { s.Append(", ") }
+                s.Append(f.listed[i])
+            }
+            if (f.objects.Length() > f.listed.Length()) { s.Append($", ... ({f.objects.Length()} total)") }
+            s.Append("\n")
+        }
+        s.Append($"  fix: {f.suggestion}\n")
+    }
+    return s
+}
+
+public function ToJson(Report r) -> string {
+    Stats st = r.stats
+    string j = string()
+    j.Append($"{{\"stats\":{{\"objects\":{st.objects},\"staticObjects\":{st.staticObjects},\"transparentObjects\":{st.transparentObjects},\"triangles\":{st.triangles},\"materials\":{st.materials},\"uniqueTextures\":{st.uniqueTextures},\"textureMB\":{Fixed(st.textureMB as double, 2)},\"estimatedDrawCalls\":{st.estimatedDrawCalls}}}")
+    j.Append($",\"counts\":{{\"critical\":{Count(r, CRITICAL)},\"warning\":{Count(r, WARNING)},\"info\":{Count(r, INFO)}}}")
+    j.Append(",\"findings\":[")
+    bool first = true
+    foreach (f in r.findings) {
+        if (!first) { j.Append(",") }
+        first = false
+        j.Append($"{{\"kind\":\"{FindingKindName(f.kind)}\",\"severity\":\"{SeverityName(f.severity)}\"")
+        j.Append(",\"title\":\"")
+        AppendJsonString(ref j, f.title)
+        j.Append("\",\"detail\":\"")
+        AppendJsonString(ref j, f.detail)
+        j.Append("\",\"suggestion\":\"")
+        AppendJsonString(ref j, f.suggestion)
+        j.Append($"\",\"impact\":{Fixed(f.impact as double, 2)},\"objectCount\":{f.objects.Length()},\"objects\":[")
+        for (unsigned long k = 0; k < f.listed.Length(); k++) {
+            if (k > 0) { j.Append(",") }
+            j.Append("\"")
+            AppendJsonString(ref j, f.listed[k])
+            j.Append("\"")
+        }
+        j.Append("]}")
+    }
+    j.Append("]}")
+    return j
+}

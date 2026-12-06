@@ -1,0 +1,4 @@
+scene reports: 11361 findings (tiny 211, huge textures 1865, high poly 1845, duplicate materials 5404, overdraw 741, draw calls 83, texture memory 1212; 4528 critical, 4255 warning, 2578 info), 325632 objects named in them
+scene reports (statistics, findings, counts, text, JSON): 2000 compared, 0 differ
+severity and kind names: 12 compared, 0 differ
+identical

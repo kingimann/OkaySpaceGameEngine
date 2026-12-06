@@ -35,3 +35,35 @@ Batch planner: 4 moving crates (one mesh), 3 static rocks (one material), 1 wind
   batch 1: merged, mesh -1, material 2, 36 triangles, items 1 3 6
   batch 2: single, mesh 9, material 3, 12 triangles, items 4
 draw calls 8 -> 3; material changes 8 -> 3; mesh changes 8 -> 3; cost 28.0 -> 13.0
+
+Scene optimization report: 60 pebbles of 12 triangles, a 250,000-triangle statue without LOD, a 4096 texture on
+a 10 cm coin, two copies of one material, and 8 smoke quads on top of each other
+Scene optimization report
+  objects 70 (70 static, 8 transparent), 251136 triangles, 5 materials, 1 textures (85.3 MB), ~70 draw calls
+  findings: 2 critical, 2 warning, 1 info
+
+[CRITICAL] High-poly objects without LOD
+  1 object(s) have 20000 triangles or more and no LOD chain (250000 triangles together, the densest has 250000).
+  e.g. statue
+  fix: Run GenerateLodChain on them and use a LodGroup so distant copies draw far fewer triangles.
+
+[CRITICAL] Huge textures on small objects
+  1 object(s) use textures far larger than they can show on screen, wasting about 85.3 MB.
+  e.g. coin
+  fix: Lower the import size or cap the mip level (MipBudget) for these textures.
+
+[WARNING] 2 identical materials
+  Materials stone, stone copy share the same shader and settings but are separate, so objects using them cannot be batched together (60 object(s) affected).
+  e.g. pebble0, pebble1, pebble2, pebble3, pebble4, pebble5, pebble6, pebble7, ... (60 total)
+  fix: Point the objects at one shared material.
+
+[WARNING] Overdraw risk from overlapping transparent objects
+  8 transparent object(s) overlap 6 or more others; up to 8 layers deep. Every layer is shaded again for each pixel it covers.
+  e.g. smoke0, smoke1, smoke2, smoke3, smoke4, smoke5, smoke6, smoke7
+  fix: Use alpha cutout instead of blending, merge or remove overlapping quads, or shrink the quads to the visible shape.
+
+[INFO] 60 tiny draw calls
+  60 objects have 100 triangles or fewer, so each draw call costs far more than the geometry it draws. 60 of them are static and use 1 material(s).
+  e.g. pebble0, pebble1, pebble2, pebble3, pebble4, pebble5, pebble6, pebble7, ... (60 total)
+  fix: Merge static ones with MergeStaticMeshes / PlanBatches, and instance repeated meshes.
+

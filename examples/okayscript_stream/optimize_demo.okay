@@ -1,13 +1,14 @@
-// The engine's portal visibility, software occlusion buffer and draw call batch planner, written in OkayScript: ports of
-// the C++ okay::optimize::PortalCells, OcclusionBuffer and PlanBatches (okayscript/engine/stream/portal_cells.okay,
-// occlusion.okay and batch_planner.okay in the source tree; the release puts copies beside this file,
-// scripts/build-windows-dist.sh).
+// The engine's portal visibility, software occlusion buffer, draw call batch planner and scene optimization report,
+// written in OkayScript: ports of the C++ okay::optimize::PortalCells, OcclusionBuffer, PlanBatches and AnalyzeScene
+// (okayscript/engine/stream/portal_cells.okay, occlusion.okay, batch_planner.okay and scene_report.okay in the source
+// tree; the release puts copies beside this file, scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_stream\optimize_demo.okay   (it prints optimize_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/optimize_compare.cpp checks that both
-// give the same answers on many thousands of cases. Our own code.
+// give the same answers on many thousands of cases (scene_report_compare.cpp for the report). Our own code.
 import portal_cells as pc
 import occlusion as oc
 import batch_planner as bp
+import scene_report as sr
 
 // A camera at `eye` looking down -z with a 90 degree view (so the perspective's focal factor is 1), `aspect` wide per
 // unit of height, near 0.1, far 100: the perspective matrix times a move by -eye, column after column.
@@ -110,3 +111,43 @@ for (unsigned long i = 0; i < plan.batches.Length(); i++) {
 }
 bp.BatchStats st = plan.stats
 print($"draw calls {st.drawCallsBefore} -> {st.drawCallsAfter}; material changes {st.materialBefore} -> {st.materialAfter}; mesh changes {st.meshBefore} -> {st.meshAfter}; cost {st.costBefore:.1} -> {st.costAfter:.1}")
+
+print("")
+print("Scene optimization report: 60 pebbles of 12 triangles, a 250,000-triangle statue without LOD, a 4096 texture on")
+print("a 10 cm coin, two copies of one material, and 8 smoke quads on top of each other")
+function SV(float x, float y, float z) -> sr.Vec3 { return sr.Vec3 { x = x, y = y, z = z } }
+function Thing(string_view name, int triangles, int material, float x, float size) -> sr.Object {
+    string n = string()
+    n.Append(name)
+    return sr.Object { name = n, triangles = triangles, materialId = material, meshId = 0,
+                       bounds = sr.Bounds { center = SV(x, 0.0, 0.0), extents = SV(size, size, size) },
+                       isStatic = true, transparent = false, skinned = false, hasLod = false, screenPixels = -1.0,
+                       textures = List<sr.Texture>() }
+}
+function Mat(int id, string_view name, string_view shader, string_view signature) -> sr.Material {
+    string n = string()
+    n.Append(name)
+    string sh = string()
+    sh.Append(shader)
+    string sg = string()
+    sg.Append(signature)
+    return sr.Material { id = id, name = n, shader = sh, signature = sg }
+}
+var scene = sr.Scene { objects = List<sr.Object>(), materials = List<sr.Material>() }
+for (int i = 0; i < 60; i++) { scene.objects.Push(Thing($"pebble{i}", 12, 0, (i as float) * 2.0, 0.1)) }
+scene.objects.Push(Thing("statue", 250000, 1, 0.0, 2.0))
+var coin = Thing("coin", 400, 2, 5.0, 0.05)
+coin.textures.Push(sr.Texture { name = $"coin_albedo", width = 4096, height = 4096, bytesPerPixel = 4.0, mipmaps = true })
+scene.objects.Push(coin)
+for (int i = 0; i < 8; i++) {
+    var smoke = Thing($"smoke{i}", 2, 3, 20.0 + (i as float) * 0.1, 1.0)
+    smoke.transparent = true
+    scene.objects.Push(smoke)
+}
+scene.materials.Push(Mat(0, "stone", "lit", "grey"))
+scene.materials.Push(Mat(1, "marble", "lit", "white"))
+scene.materials.Push(Mat(2, "gold", "lit", "shiny"))
+scene.materials.Push(Mat(3, "smoke", "particle", "soft"))
+scene.materials.Push(Mat(4, "stone copy", "lit", "grey"))
+sr.Report report = sr.AnalyzeScene(scene, sr.Settings {})
+print(sr.ToText(report))

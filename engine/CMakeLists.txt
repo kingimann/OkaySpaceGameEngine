@@ -945,6 +945,9 @@ okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/
 # Inflate imports engine.core.checksum (CRC-32 and Adler-32): with CHECKSUMS off, that module is in the runtime.
 okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay)
 okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
+# The input glue's decisions (engine/include/okay/Input/InputLogic.hpp): TapHold, the physical-key glue, the touch
+# controls and game input; the scene walks and OkayInput calls stay C++.
+okay_okayscript_system(okay_engine NAME INPUT SOURCE okayscript/engine/input/input.okay)
 
 add_library(okay::engine ALIAS okay_engine)
 

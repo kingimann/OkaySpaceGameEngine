@@ -83,7 +83,7 @@ def main():
         # only detected / not detected, Android is managed by the Android tools (no sdks.json).
         rc, out = run(["--sdks", "--targets", "all"])
         check("Web: 1 thing to do." in out and "Xbox (Developer Mode): 2 things to do." in out, "web and xbox summaries")
-        check("Microsoft GDK" in out and "Not detected" in out and "Official page: https://github.com/microsoft/GDK" in out, "the GDK row")
+        check("Microsoft GDK" in out and "Not detected" in out and "Official page: https://learn.microsoft.com/gaming/gdk/" in out, "the GDK row")
         check("Android: Managed by the Android tools." in out and "not written sdks.json" in out, "no sdks.json: managed")
 
         rc, out = run(["--sdks", "--targets", "all", "--json"])

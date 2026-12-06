@@ -1,7 +1,7 @@
 #pragma once
 // Sending crash reports (docs/online/crash_reports.md): the part of the launcher that, on its next look after a crash, turns each new report
-// into one scrubbed row for the Supabase table `crash_reports` (docs/sql/crash_reports.sql), and the fallback that builds a prefilled
-// "new issue" web address for a person to submit themselves.
+// into one scrubbed row for the Supabase table `crash_reports` (docs/sql/crash_reports.sql), our own server. Only the team reads that
+// table (insert-only for the programs: no one with the public key can read it back). Nothing here talks to or names any other service.
 //
 // Pure logic, header only, standard C++17 and no threads or locks (CLAUDE.md rule 21a). The network is an injected Transport, the clock
 // is a parameter, the files are read and written through two functions at the bottom, so tests/test_crash_upload.cpp runs every case
@@ -10,7 +10,7 @@
 // What it guarantees:
 //   * Nothing is sent unless sending is on (Enabled): the Settings switch is ON by default (owner's choice, 2026-11-15) and
 //     OKAY_CRASH_UPLOAD=0 turns it off whatever the switch says. Because it is on by default, the person is told once, in plain words and before
-//     the first report leaves the computer, what is sent, that it becomes a PUBLIC GitHub issue and how to turn it off (NextStep, NoticeText);
+//     the first report leaves the computer, what is sent, that it goes to the OkaySpace team's own server and how to turn it off (NextStep, NoticeText);
 //     Settings shows the same words (DisclosureLine).
 //   * What is sent is the SCRUBBED report (shared/CrashScrub.hpp) plus a few columns taken from it, at most 64 KB, and never anything
 //     but those fields (BuildPayload is the only place a body is made).
@@ -64,13 +64,13 @@ inline bool Enabled(bool settingOn, const char* envValue) { return settingOn && 
 inline std::string StatusLine(bool settingOn, const char* envValue) {
     if (EnvDisabled(envValue)) return "Off: the environment variable OKAY_CRASH_UPLOAD is 0.";
     if (!settingOn) return "Off: you turned it off. Reports stay on this computer.";
-    return "On: new crash reports are sent soon after they happen and become public bug reports that anyone can read. Reports from before it was switched on, or from while it was off, stay on this computer.";
+    return "On: new crash reports are sent to the OkaySpace team's own server soon after they happen. Reports from before it was switched on, or from while it was off, stay on this computer.";
 }
 // What is sent and where it ends up, in plain words: shown next to the switch in Settings and again in the one-time notice.
 inline const char* DisclosureLine() {
     return "Sends a cleaned copy of the crash report: the editor version, your Windows version, CPU, memory and graphics card, the scene's file name "
-           "and whether it was playing, the last 200 Console lines, the steps it took and the crash location. It is published as a PUBLIC bug report "
-           "on the project's issue tracker, so anyone can read it. Your name, folders, email, computer name and IP address are removed from the report first; the server "
+           "and whether it was playing, the last 200 Console lines, the steps it took and the crash location. It goes to the OkaySpace team's own server, "
+           "where only the team can read it; it is not published. Your name, folders, email, computer name and IP address are removed from the report first; the server "
            "that receives it still sees the network address your connection comes from, as any website does.";
 }
 inline const char* NoticeTitle() { return "Crash reports are sent automatically"; }
@@ -501,83 +501,6 @@ inline Result Run(const std::vector<Report>& reports, Ledger& ledger, const Tran
     }
     return res;
 }
-
-// ---- An issue draft (made into an issue on the server side) -------------------------------------------------------------------------------------
-inline std::string PercentEncode(const std::string& s) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string o;
-    for (unsigned char c : s) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
-        else { o += '%'; o += hex[c >> 4]; o += hex[c & 15]; }
-    }
-    return o;
-}
-
-// A title is plain text on GitHub (no markdown), but "@name" and "#12" still turn into links and pings in other places it is shown, so they go,
-// with line breaks and control characters. Cut to `cap` bytes at a character boundary.
-inline std::string TitleText(const std::string& s, std::size_t cap) {
-    std::string o;
-    for (unsigned char c : s) {
-        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
-        if (c < 0x20 || c == '@' || c == '#') continue;
-        if (c == ' ' && (o.empty() || o.back() == ' ')) continue;
-        o += (char)c;
-    }
-    while (!o.empty() && o.back() == ' ') o.pop_back();
-    if (o.size() > cap) { o.resize(cap); while (!o.empty() && ((unsigned char)o.back() & 0xC0) == 0x80) o.pop_back(); if (!o.empty() && (unsigned char)o.back() >= 0xC0) o.pop_back(); o += "..."; }
-    return o;
-}
-// A value inside a table cell: one line in a code span (so @mentions, #links, HTML and markdown do nothing), no backtick or pipe that could end it.
-inline std::string CodeCell(const std::string& s, std::size_t cap) {
-    std::string t = TitleText(s, cap);
-    for (char& c : t) if (c == '`') c = '\''; else if (c == '|') c = '/';
-    return "`" + t + "`";
-}
-
-struct IssueDraft { std::string title, body; bool trimmed = false; };
-
-// A readable GitHub issue from a report: a short title, the facts in a table, the backtrace and the last Console lines in code blocks,
-// the signature as a hidden marker (the server-side script uses it to find the same crash), and a "how to reproduce" stub.
-// `maxConsole` limits the Console lines kept (the caller lowers it until the web address fits).
-inline IssueDraft MakeIssueDraft(const Report& original, const ScrubContext& ctx, std::size_t maxConsole = 30) {
-    const Report r = ParseOne(Scrub(original.text, ctx));   // everything below is from the scrubbed text
-    IssueDraft d;
-    const std::string top = TopFrame(r);
-    d.title = "Crash: " + TitleText(ExceptionName(r.exception), 40) + (top.empty() ? "" : " in " + TitleText(top, 60)) + " (v" + TitleText(r.version.empty() ? "?" : r.version, 20) + ")";
-    if (d.title.size() > 110) d.title = d.title.substr(0, 107) + "...";
-    std::string b;
-    b += "<!-- okay-crash-signature: " + (original.signature.empty() ? Signature(original) : original.signature) + " -->\n";
-    b += "Sent from the launcher's Crash reports page. The text was cleaned of names, folders and addresses first.\n\n";
-    b += "| | |\n|---|---|\n";
-    auto row = [&](const char* k, const std::string& v) { if (!v.empty()) b += std::string("| ") + k + " | " + CodeCell(v, 160) + " |\n"; };
-    row("Version", r.version); row("Build", r.build); row("When", r.when); row("Last step", r.lastStep); row("Exception", r.exception);
-    row("OS", r.os); row("CPU", r.Info("CPU")); row("RAM", r.Info("RAM")); row("GPU", r.Info("GPU")); row("UI backend", r.Info("UI backend"));
-    row("Mode", r.Info("Mode")); row("Scene", r.Info("Scene")); row("Objects", r.Info("Objects")); row("Uptime", r.Info("Uptime"));
-    row("Own code", r.Info("Own code"));
-    auto fence = [](const std::vector<std::string>& lines, std::size_t from) {
-        std::string body;
-        for (std::size_t i = from; i < lines.size(); ++i) body += lines[i] + "\n";
-        std::size_t longest = 0, run = 0;
-        for (char c : body) { run = c == '`' ? run + 1 : 0; longest = std::max(longest, run); }
-        const std::string f(std::max<std::size_t>(3, longest + 1), '`');
-        return f + "text\n" + body + f + "\n";
-    };
-    b += "\n### Backtrace\n" + fence(r.backtrace, 0);
-    if (!r.breadcrumbs.empty()) b += "\n### Last steps\n" + fence(r.breadcrumbs, r.breadcrumbs.size() > 12 ? r.breadcrumbs.size() - 12 : 0);
-    if (!r.console.empty() && maxConsole == 0) d.trimmed = true;
-    if (!r.console.empty() && maxConsole > 0) {
-        const std::size_t from = r.console.size() > maxConsole ? r.console.size() - maxConsole : 0;
-        if (from > 0) d.trimmed = true;
-        b += "\n### Console (last " + std::to_string(r.console.size() - from) + " lines)\n" + fence(r.console, from);
-    }
-    b += "\n### How to reproduce\n_Please fill in: what you were doing, and whether it happens every time._\n\n1. \n2. \n3. \n";
-    b += "\n### Full report\n_The launcher copied the whole cleaned report to your clipboard: paste it here._\n";
-    d.body = LimitLines(b, 400);
-    return d;
-}
-
-// (The "report it yourself on GitHub" web address was removed: the programs never open GitHub (owner decision 2026-11-20).
-// The draft above stays for the automatic upload path; crash-issues.yml makes issues on the server side.)
 
 } // namespace upload
 } // namespace okaycrash

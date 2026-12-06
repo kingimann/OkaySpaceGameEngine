@@ -943,11 +943,38 @@ static void TestHelpers() {
     CHECK(Get(root, "a/b.txt") == "x");
 }
 
+// The launcher's "Back up to my account" and the app's "Back up now" share these (okay/Platform/ProjectSync.hpp).
+static void TestBackUpHelpers() {
+    RUN_SUITE("back up: link and sync, words, device name");
+    FakeCloud cloud;
+    Device pc(cloud, 1);
+    const fs::path a = Dir("backup_a");
+    Put(a, "Assets/Scenes/Main.okayscene", "scene\n");
+    auto s = Sync(pc, a, "pc");
+    CHECK(s.LinkedProject().empty());
+    ps::Report r = s.LinkAndSync("");   // the first time: a cloud project is made (named "Project" when no name is given)
+    CHECK(r.ok && r.uploaded == 1 && !s.LinkedProject().empty());
+    CHECK(cloud.projects.size() == 1 && cloud.projects.begin()->second.name == "Project");
+    CHECK(ps::ReportWords(r) == "Synced: 1 file backed up.");
+    const std::string pid = s.LinkedProject();
+    r = s.LinkAndSync("Another name");   // linked already: no second project
+    CHECK(r.ok && s.LinkedProject() == pid && cloud.projects.size() == 1 && ps::ReportWords(r) == "Up to date.");
+    ps::Report bad; bad.error = "Sign in to sync.";
+    CHECK(ps::ReportWords(bad) == "Sign in to sync.");
+    ps::Report many; many.ok = true; many.uploaded = 2; many.downloaded = 1; many.conflicts = {"x.conflict-pc.png"}; many.skipped = {"big.bin", "b2"};
+    CHECK(ps::ReportWords(many) == "Synced: 2 files backed up, 1 file brought down. 1 file was changed on two devices: both copies are kept, "
+                                   "choose which to keep. 2 files were left out (too big or a name the server can't store).");
+    const fs::path data = Dir("backup_data");
+    const std::string w = ps::CloudDeviceName(data);
+    CHECK(w.size() == 7 && w.rfind("pc-", 0) == 0 && ps::CloudDeviceName(data) == w);   // made once, then kept (cloud_device.txt)
+}
+
 int main() {
     g_tmp = fs::temp_directory_path() / ("okay_mobile_backend_test_" + okay::account::detail::RandomHex(4));
     fs::create_directories(g_tmp);
     TestPlan();
     TestSyncTwoDevices();
+    TestBackUpHelpers();
     TestOfflineAndResume();
     TestStaleAndBadDownloads();
     TestSceneMerge();

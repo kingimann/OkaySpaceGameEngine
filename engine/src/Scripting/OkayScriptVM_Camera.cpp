@@ -236,12 +236,7 @@ void OkayScriptVM::Impl::RegisterCameraRigBuiltins(BuiltinCtx& c) {
             return Value{best};
         };
         // Drive sibling components on this GameObject.
-        b["set_text"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go())
-                if (auto* tr = g->GetComponent<TextRenderer>())
-                    tr->text = a.empty() ? std::string{} : a[0].AsString();
-            return Value{};
-        };
+        c.alias("set_text", "Okay.UI.set_text");   // the shared one: also a button's or toggle's label
         b["set_color"] = [go](std::vector<Value>& a) {
             // Accept either set_color(r, g, b[, a]) or a single Color/Vector3
             // value: set_color(Color.red) / set_color(myColor [, alpha]).

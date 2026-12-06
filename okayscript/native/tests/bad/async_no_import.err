@@ -1,0 +1,1 @@
+bad/async_no_import.okay:5:9: error OS2200: calling an `async function` needs `import okay.async` (its Task is the value of the call)

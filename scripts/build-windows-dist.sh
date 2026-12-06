@@ -231,6 +231,7 @@ modeling
 modeling_tools
 node_playground
 obj_texture_paths
+okayscript_async
 okayscript_bytecode
 okayscript_native
 okayscript_old_project

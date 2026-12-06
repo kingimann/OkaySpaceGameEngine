@@ -1,0 +1,5 @@
+// emit raises an event, not a function.
+function Show(n) {
+    print(n)
+}
+emit Show(3)

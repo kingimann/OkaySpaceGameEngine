@@ -338,10 +338,10 @@ these runs); see [What is still slow](#what-is-still-slow-and-why).
 
 From design note 32.3, 34.4 and 39 and the [Faster Than C++](Faster-Than-Cpp) plan:
 
-- **matmul**: since round F1 (2026-12-05) its inner loop has no bounds checks (loop versioning) and runs in about
-  1.27x the C++ `-O2` time (best of 7; was 1.47x); the rest is addressing work (`base + (k*n + j) * 8` recomputed per
-  element) and float loads that are not folded into the multiply. `g++ -O3` vectorizes the loop and is about 1.8x
-  faster than us. See [Faster Than C++](Faster-Than-Cpp) M3, M5 and B1.
+- **matmul**: since round F2 (2026-12-06) its inner loop has no bounds checks, its addresses step without a multiply,
+  its loads are folded into the float multiply and add, and it runs two elements per test: about 1.0x the C++ `-O2`
+  time (was 1.27x after F1, 1.47x before). `g++ -O3` and clang vectorize the loop and are 1.5 to 2x faster than us.
+  See [Faster Than C++](Faster-Than-Cpp) B1 and M10.
 - **query**: since round F1 a small `if` in a loop is a conditional move (no mispredictions on random data), but on
   well-predicted data it does about 10% more instructions than the branch did; a quiet-machine timing is still due.
 - **dispatch**: three `Shape` implementations, so the interface calls stay indirect (round I1 tests at most two

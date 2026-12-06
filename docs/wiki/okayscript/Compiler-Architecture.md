@@ -213,9 +213,11 @@ build, **level 2** for `--release`, **none** for `--no-opt`.
 | `cse.cpp` | redundancy elimination over the dominator tree: repeated computations and loads, a compare a branch already decided (a bounds check after a loop test of the same index disappears), store-to-load forwarding, value ranges (drops `table[k & 63]`'s bounds check) | 1 |
 | `dce.cpp` | dead code removal from liveness | 1 |
 | `inline.cpp` | inlining of small functions and leaves called in loops (an inlined call has no frame in a panic trace) | 2 |
-| `licm.cpp` | loop-invariant code motion (loads too, when the loop writes no memory); copies of read-only values into innermost loops so they stay in registers; constants too wide for a 32-bit immediate put in a register in front of innermost loops | 2 |
+| `licm.cpp` | loop-invariant code motion (loads too, when the loop writes no memory); copies of read-only values into innermost loops so they stay in registers; constants too wide for a 32-bit immediate put in a register in front of innermost loops; float copies and arithmetic too (round F2: IEEE 754 gives the same bits anywhere) | 2 |
 | `select.cpp` | if-conversion: a small `if`, `if`/`else` or two returning sides of integer work becomes `select` (CMOVcc on x86-64, CSEL on AArch64), after Allen, Kennedy, Porterfield and Warren (1983) | 2 |
 | `version.cpp` | loop versioning: a loop counting up by 1 gets a copy without bounds checks, picked by one test in front of the loop that proves every check would pass (after ABCD, Bodik, Gupta and Sarkar 2000) | 2 |
+| `unroll.cpp` | unrolling by two: a one-block loop counting up by 1 runs two bodies per test in a copy, behind a guard that there is room for two (round F2; Muchnick 17.4.3, Allen and Kennedy 8.4) | 2 |
+| `strength.cpp` | strength reduction of addresses: `base + ((x + i) << s)` in an innermost loop becomes `p + (i << s)` with `p` made in front of the loop (round F2; Cocke and Kennedy 1977), run after rotation, before cold-block placement | 2 |
 
 Level 1 runs `promote`, then up to 8 rounds of block clean-up, propagation, redundancy elimination and dead code
 until nothing changes, then loop rotation and cold-block placement. Level 2 adds two rounds of inlining with the
@@ -234,7 +236,8 @@ interpreter before and after optimization), and every OkayScript test program mu
   the loop depth), register hints so a copy takes its source's register, and no save/restore of a value that is dead
   after a call.
 - **x86-64** (`x64/select.cpp`, `x64/encode.cpp`): each IR operation becomes x86-64 instructions, encoded by our own
-  encoder (REX, ModRM, SIB, SSE). Addressing modes `[base + index*scale + disp]` are folded in; division by a
+  encoder (REX, ModRM, SIB, SSE). Addressing modes `[base + index*scale + disp]` are folded in; a float load read once by a later float add, subtract,
+  multiply or divide becomes that instruction's memory operand (round F2); division by a
   constant becomes a multiply by a "magic" number and a shift; floats live in xmm registers; float constants sit in a
   pool after each function, read RIP-relative; dense `switch`es become a `jmp` through a table of 32-bit offsets.
   Calling conventions: System V AMD64 (`x64/abi_sysv.cpp`) and Microsoft x64 (`x64/abi_win64.cpp`).

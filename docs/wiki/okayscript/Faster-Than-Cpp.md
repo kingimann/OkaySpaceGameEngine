@@ -11,6 +11,7 @@ risk. It also says what is done, with measurements. The measurements themselves,
 - [The goal, exactly](#the-goal-exactly)
 - [Where we stand](#where-we-stand)
 - [Done in round F1](#done-in-round-f1)
+- [Done in round F2](#done-in-round-f2)
 - [Where OkayScript can beat C++](#where-okayscript-can-beat-c)
 - [Where OkayScript must at least match C++](#where-okayscript-must-at-least-match-c)
 - [The order of the work](#the-order-of-the-work)
@@ -119,6 +120,74 @@ every possible turn, all run in the IR interpreter before and after), `tests/sel
 x86-64 (System V and Windows x64 conventions, `test_win64_exec`) and in the AArch64 simulator
 (`test_arm64_programs`), and the random-program differential test, which now produces selects too.
 
+## Done in round F2
+
+Round F2 (branch `claude2/okayscript-faster-2`, 2026-12-05 and 06), on top of round F1 and of round I1 (inlining,
+devirtualization; merged from main). Each item was written from the sources named, in our own words and code (CLAUDE.md
+rule 19a).
+
+**F2.1 Addresses without the multiply (strength reduction, M3).** In an innermost loop, the address of a list item
+`base + ((x + i) << s)` (base the list's items, x a row's start such as `k * n`, both unchanged in the loop) becomes
+`p + (i << s)` with `p = base + (x << s)` made once in front of the loop. Exact in wrapping 64-bit arithmetic; done only
+where the intermediate values have no other reader (liveness). x86-64 then folds `p + i*8` into the load or store
+itself. File: `tools/okaycodegen/opt/strength.cpp`. Written from Aho, Lam, Sethi and Ullman, "Compilers" (2nd ed., 9.8
+and 9.1.7) and Cocke and Kennedy, "An Algorithm for Reduction of Operator Strength" (CACM 1977).
+
+**F2.2 Float operations that read memory (M5), and float invariants out of loops.** On x86-64 a float load read once,
+by an add, subtract, multiply or divide later in the same block with nothing in between that stores, calls or changes
+the address, is folded into that instruction (`mulsd xmm, [rbx + r12*8]`), with a base + index*scale operand (Intel SDM
+vol. 2). Loop-invariant code motion now also moves float copies, adds, subtracts, multiplies, divides and sign flips
+(IEEE 754 gives the same bits wherever they run, and nothing traps with exceptions masked). Files: `x64/select.cpp`
+(`planFloatLoads`), `x64/encode.cpp`, `opt/licm.cpp`. matmul's inner loop went from 11 to 8 instructions.
+
+**F2.3 Unrolling by two (M7).** A one-block loop that counts `i` up by 1 to `N` (the shape rotation and versioning
+leave, so most counted loops once their checks are gone) gets a copy that runs two bodies per test. A guard in front
+(`i < N` and `N - i >u 1`) picks the copy; its own test is one compare with `N - 1`; when one body is left, the loop as
+written runs it. Every body runs with the same `i`, in the same order, as before (the guard's arithmetic is checked at
+the largest and smallest values in the tests). Both bodies' turn-local registers get new names, so the address folding
+and memory operands above still apply (without that, the first version was slower: thread_sum 3.5x). File:
+`tools/okaycodegen/opt/unroll.cpp`. Written from Muchnick, "Advanced Compiler Design and Implementation" (17.4.3) and
+Allen and Kennedy (2001, 8.4); the guard is ours.
+
+Tests: `tools/okaycodegen/tests/test_opt.cpp` (strength reduction checked by results and by the loops no longer
+reading base or x; unrolling for signed and unsigned loops over 19 start and end pairs, including the largest and
+smallest values), `tests/test_win64_exec.cpp` (the float memory operands run natively, System V and Windows x64), and
+the full `okayscript/native/build.sh --test` on all three targets.
+
+Measured after F2.1 to F2.3, merged with main (round I1), 2026-12-06, `run_compare.sh`, best of 5, load average about
+18 on 4 cores (single ratios move by 10 to 20%). AArch64 instruction counts against the baseline on main (which has I1
+but not F1, so the change is F1 and F2 together): every benchmark down or equal.
+
+| Benchmark | -O2 | -O3 | -O3 -march=native | clang -O3 | AArch64 instructions, main | F1 + F2 | change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| crc_bench | 0.97 | 0.98 | 0.98 | 1.03 | 170,613,245 | 145,961,794 | -14.45% |
+| derive_bench | 0.71 | 0.62 | 0.86 | 0.66 | 186,619,950 | 184,567,471 | -1.10% |
+| dispatch_bench | 0.88 | 0.72 | 0.60 | 0.89 | 76,905,387 | 70,122,696 | -8.82% |
+| json_bench | 1.23 | 1.08 | 1.22 | 1.03 | 582,672,410 | 573,549,035 | -1.57% |
+| json_typed_bench | 1.40 | 1.28 | 1.11 | 1.19 | 507,105,794 | 496,160,343 | -2.16% |
+| lexer_bench | 1.04 | 1.09 | 1.06 | 1.02 | 63,314,213 | 62,038,698 | -2.01% |
+| list_bench | 1.21 | 1.17 | 1.21 | 1.21 | 64,747,118 | 62,972,916 | -2.74% |
+| map_bench | 0.34 | 0.30 | 0.33 | 0.40 | 159,271,885 | 155,129,959 | -2.60% |
+| matmul_bench | 1.01 | 1.51 | 1.98 | 1.71 | 497,498,758 | 269,649,363 | -45.80% |
+| noise_bench | 1.04 | 1.00 | differs | 1.19 | 188,935,922 | 188,935,922 | +0.00% |
+| particles_bench | 1.20 | 1.20 | differs | 1.24 | 208,428,632 | 199,870,006 | -4.11% |
+| query_bench | 1.04 | 1.05 | 1.46 | 1.22 | 701,965,005 | 683,576,403 | -2.62% |
+| raster_bench | 1.29 | 1.29 | differs | 1.27 | 41,882,342 | 41,716,260 | -0.40% |
+| scene_bench | 0.77 | 0.65 | 0.69 | 0.68 | 36,155,034 | 35,234,993 | -2.54% |
+| string_bench | 0.83 | 0.77 | 0.80 | 0.77 | 89,775,997 | 86,237,347 | -3.94% |
+| text_bench | 1.58 | 1.59 | 1.64 | 1.67 | 42,543,401 | 41,857,718 | -1.61% |
+| thread_scope_bench | 1.25 | 1.27 | 1.67 | 0.95 | 387,133,350 | 303,150,235 | -21.69% |
+| thread_sum | 0.77 | 0.75 | 0.90 | 0.94 | 248,361,767 | 208,315,217 | -16.12% |
+| vec3_bench | 0.82 | 0.83 | differs | 0.87 | 27,684,856 | 27,684,856 | +0.00% |
+| **geometric mean** | **0.97** | **0.95** | 1.01 (15) | **1.00** | | | |
+
+**What this says.** matmul is now even with `g++ -O2` (1.01, was 1.27 after F1 and 1.47 before); against `-O3` and
+clang it is still 1.5 to 2x behind because they vectorize it (the vectorize round's work). The geometric mean is 0.97
+against `-O2` and 0.95 against `-O3`: still above the owner's 0.90. Side by side with the compiler before F2.3 (best of
+7, interleaved), unrolling moved matmul 0.050 to 0.046 s and query 0.560 to 0.542 s and left the others within noise
+(crc, thread_sum, string, particles, raster). The slowest are still text (1.6), json_typed (1.4), raster (1.3), list,
+particles and thread_scope (1.2).
+
 ## Where OkayScript can beat C++
 
 These are advantages a C++ compiler cannot take, because C++ does not promise what OkayScript promises. Each needs
@@ -145,11 +214,11 @@ above are eaten by plain code quality.
 |---|---|---|---|---|---|
 | M1 | select / conditional move lowering | **Done** (F1.1), x86-64 and AArch64 | branchy loops on random data from about 3x toward 1x (expected; not timed); on predictable data up to 10% more instructions | query, lexer, json | low |
 | M2 | bounds-check removal by range analysis and loop versioning | **Done** (F1.2) for loops counting up by 1 and for indexes with a known range; not yet for loops counting down, by steps other than 1, or `while` loops | matmul 1.47 to about 1.27 (measured) | matmul, thread_sum, raster, crc | low |
-| M3 | induction variables and strength reduction: `base + (k*n + j) * 8` as a pointer that steps by 8 | Planned | 2 instructions per access in matmul, raster | matmul, raster, particles | medium |
+| M3 | induction variables and strength reduction: `base + (k*n + j) * 8` as a pointer that steps by 8 | **Done** (F2.1) for `base + ((x + i) << s)` in innermost loops | 2 instructions per access in matmul, raster | matmul, raster, particles | medium |
 | M4 | constants and invariants out of loops | **Done** for wide constants (F1.3); loop-invariant code motion was already there | thread_sum's 2 moves per turn | thread_sum, crc, text, json (FNV-1a) | low |
-| M5 | float operations reading memory directly (`addsd xmm, [mem]`) and read-modify-write (`add [mem], 1`) | Planned | 1 instruction per use | matmul, particles, thread_sum | low |
+| M5 | float operations reading memory directly (`addsd xmm, [mem]`) and read-modify-write (`add [mem], 1`) | **Done** (F2.2) for float loads on x86-64; read-modify-write not yet | 1 instruction per use | matmul, particles, thread_sum | low |
 | M6 | register allocation: fewer two-address copies (`movaps` before `mulsd`), live-range splitting in big functions (`main` of a benchmark spills its list pointers) | Planned | 5 to 10% on float loops | particles, matmul, raster | medium |
-| M7 | loop unrolling (by 2 or 4, with the remainder loop) | Planned, after M3 | 5 to 15% on short loop bodies | crc, query, lexer | low |
+| M7 | loop unrolling (by 2 or 4, with the remainder loop) | **Done** (F2.3) by 2 for one-block counted loops | 5 to 15% on short loop bodies | crc, query, lexer | low |
 | M8 | `x % c == 0` without a division (the multiply-by-inverse test of Granlund and Montgomery, 1994) | Planned | about 4 instructions per test | query | low |
 | M9 | AArch64 parity: compare fused with branch (`cmp; b.cond`), registers used in place instead of through x0-x2, addressing modes, division by a constant | Planned | AArch64 counts about 20 to 30% lower; no effect on the x86-64 times | all (AArch64) | low |
 | M10 | auto-vectorization of simple loops (the `-O2` of GCC 12 and later vectorizes "very cheap" loops) | Planned, with B1 | see B1 | matmul, crc, query | high |
@@ -158,10 +227,11 @@ above are eaten by plain code quality.
 
 1. **F1 (this round, done):** M1, M2, M4 and the x86-64 peepholes. They are small, safe and move the benchmarks that
    were furthest from C++.
-2. **F2:** M3 (strength reduction) and M5 (memory operands): matmul, raster and particles, the float loops.
+2. **F2 (done, see above):** M3 (strength reduction), M5 (memory operands) and M7 (unrolling): matmul, the float
+   loops.
 3. **F3:** B8 (the library's byte searches with the SIMD types) and M8: text, json, query.
 4. **F4:** B2 (inlining a lambda through `SortBy` and the queries): list.
-5. **F5:** M6 (allocation quality) and M7 (unrolling).
+5. **F5:** M6 (allocation quality); M7 (unrolling) came early, in F2.
 6. **F6:** B1 and M10 (vectorization without alias tests), then B4 and B5. These are the items that can put
    OkayScript clearly ahead of C++ at `-O2`, and they are the largest.
 7. **Later:** B6 (profiles) and M9 (AArch64 parity, which moves the instruction counts but not the x86-64 times).
@@ -207,12 +277,14 @@ of this page: `bash okayscript/native/tests/compare/run_compare.sh`, and `CXXOPT
 ## Sources
 
 - The passes: `tools/okaycodegen/opt/select.cpp` (F1.1), `opt/version.cpp` (F1.2), `opt/licm.cpp` (F1.3),
+  `opt/strength.cpp` (F2.1), `opt/unroll.cpp` (F2.3), `x64/select.cpp` `planFloatLoads` (F2.2),
   `x64/select.cpp` and `arm64/select.cpp` (selection), `x64/encode.cpp` (CMOVcc, LEA).
 - Papers and books: Allen, Kennedy, Porterfield, Warren, "Conversion of Control Dependence to Data Dependence" (POPL
   1983); Bodik, Gupta, Sarkar, "ABCD: Eliminating Array Bounds Checks on Demand" (PLDI 2000); Allen and Kennedy,
   "Optimizing Compilers for Modern Architectures" (2001); Aho, Lam, Sethi, Ullman, "Compilers" (2nd ed.); Cousot and
   Cousot, "Abstract Interpretation" (POPL 1977); Larsen and Amarasinghe, "Exploiting Superword Level Parallelism with
   Multimedia Instruction Sets" (PLDI 2000); Granlund and Montgomery, "Division by Invariant Integers using
-  Multiplication" (PLDI 1994); Intel 64 and IA-32 Architectures Software Developer's Manual vol. 2; Arm Architecture
+  Multiplication" (PLDI 1994); Cocke and Kennedy, "An Algorithm for Reduction of Operator Strength" (CACM 1977);
+  Muchnick, "Advanced Compiler Design and Implementation" (1997); Intel 64 and IA-32 Architectures Software Developer's Manual vol. 2; Arm Architecture
   Reference Manual for A-profile.
 - The measurements: [Performance and Benchmarks](Performance-and-Benchmarks).

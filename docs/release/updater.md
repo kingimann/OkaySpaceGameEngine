@@ -62,7 +62,10 @@ Test builds (an opt-in feed for the owner): `shared/TestBuild.hpp`, `LoadDevInde
    * Every check writes one line to `okay_update.log`: `update check: vX has no changed program files; nothing to download`,
      `update check: vX changes 2 program files: OkayEngine.exe, OkaySpace.exe`, or `update check: vX could not be compared (...); asking as before`.
    * A program that a release left unchanged keeps its old label inside the file. It is not reported as "another version" when its bytes
-     are the published file of the installed version (the launcher's mismatch check and Repair skip it).
+     are the published file of the installed version (the launcher's mismatch check and Repair skip it). What the update check found is
+     written to `okay_same_programs.txt` beside the launcher (version, name, size, SHA-256; `okayupdater::DropRecordedSame`), so the
+     Versions page does not ask for a Repair for it either; the installed file is still checked, so one changed or damaged since is reported.
+   * The copy of the current editor kept in `Versions/` is only made when the update replaces the editor or the player.
    * **Limit today:** every program carries the version it was built for (its version resource), so a build with a new version number
      has new bytes in every program and is still downloaded. This check saves the download only when a published build's programs are
      byte for byte the installed ones. The other half, not starting a test build for changes that do not touch the engine, is

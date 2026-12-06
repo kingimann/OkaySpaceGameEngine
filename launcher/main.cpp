@@ -837,19 +837,60 @@ static void MoveLabelForward(const std::string& version, const UpdateTarget& tar
 }
 // The programs in `progs` that are another version by their own label but byte for byte the published file of `version`: a release that
 // left a program unchanged ships it with its old label, and downloading it again would change nothing. They are taken out.
+// What was found is written to okayupdater::kSameProgramsFile, so the Versions page (which has no release list at hand) does not ask for a
+// Repair for them either (SamePrograms, okayupdater::DropRecordedSame).
 static void DropPublishedSame(std::vector<std::pair<std::string, std::string>>& progs, const okayversions::Index& index, const std::string& version) {
-    if (progs.empty() || !index.ok) return;
+    if (progs.empty() || !index.ok || index.fallback || index.signatureRefused) return;   // (only a checked list: ChangedPrograms' rule)
     const okayversions::Entry* e = index.Find(version);
     if (!e) return;
     std::vector<std::pair<std::string, std::string>> keep;
+    std::vector<okayupdater::SameProgram> same;
     for (const auto& p : progs) {
         const auto it = e->files.find(p.first);
         const std::string found = FindExe({p.first.c_str()});
-        const bool same = it != e->files.end() && !found.empty() && okaychanged::UsableChecksum(it->second.sha256) &&
-                          okayupdater::ProgramFileState(found, {p.first, it->second.size, it->second.sha256}) == okaychanged::InstalledFile::Same;
-        if (!same) keep.push_back(p);
+        const bool isSame = it != e->files.end() && !found.empty() && okaychanged::UsableChecksum(it->second.sha256) &&
+                            okayupdater::ProgramFileState(found, {p.first, it->second.size, it->second.sha256}) == okaychanged::InstalledFile::Same;
+        if (isSame) same.push_back({version, p.first, it->second.size, it->second.sha256});
+        else keep.push_back(p);
     }
     progs.swap(keep);
+    if (!same.empty()) {
+        std::string err;
+        if (!okayproj::WriteTextAtomic((fs::path(g_exeDir) / okayupdater::kSameProgramsFile).string(), okayupdater::FormatSamePrograms(same), &err))
+            okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", "could not record the unchanged programs: " + err);
+    }
+}
+// The Versions page's look: `progs` without the ones kSameProgramsFile lists for `version` whose file is still the same. Asked every second, so
+// the file's answer is kept by its size and time, and an installed program is hashed again only when its size or time changed.
+static void DropSameOnRecord(std::vector<std::pair<std::string, std::string>>& progs, const std::string& version) {
+    if (progs.empty()) return;
+    const fs::path file = fs::path(g_exeDir) / okayupdater::kSameProgramsFile;
+    struct Read { std::uintmax_t size = 0; fs::file_time_type when{}; std::vector<okayupdater::SameProgram> records; };
+    thread_local Read read;
+    std::error_code ec, ec2;
+    const std::uintmax_t size = fs::file_size(file, ec);
+    const fs::file_time_type when = fs::last_write_time(file, ec2);
+    if (ec || ec2) return;   // no record: every mismatch stands
+    if (size != read.size || when != read.when) {
+        std::ifstream f(file, std::ios::binary);
+        std::stringstream ss; ss << f.rdbuf();
+        read.size = size; read.when = when; read.records = okayupdater::ParseSamePrograms(ss.str());
+    }
+    struct Seen { std::uintmax_t size = 0; fs::file_time_type when{}; okaychanged::InstalledFile state = okaychanged::InstalledFile::Missing; };
+    thread_local std::map<std::string, Seen> seen;   // by path and published SHA-256
+    okayupdater::DropRecordedSame(progs, read.records, version, [&](const okaychanged::Published& p) {
+        const std::string path = FindExe({p.name.c_str()});
+        if (path.empty()) return okaychanged::InstalledFile::Missing;
+        std::error_code e1, e2;
+        const std::uintmax_t s = fs::file_size(path, e1);
+        const fs::file_time_type w = fs::last_write_time(path, e2);
+        if (e1 || e2) return okaychanged::InstalledFile::Unreadable;
+        Seen& c = seen[path + "|" + p.sha256];
+        if (c.size != s || c.when != w || c.state == okaychanged::InstalledFile::Missing) {
+            c.size = s; c.when = w; c.state = okayupdater::ProgramFileState(path, p);
+        }
+        return c.state;
+    });
 }
 
 // What an update check found, for the main thread (the periodic look below, or RunUpdateCheck when it does not install): the version, a test
@@ -1071,6 +1112,8 @@ int RunUpdateCheck(void*) {
         okay::restart::AppendLog(dir / "okay_update.log", okaychanged::DecisionLogLine(latest, changes));
         if (changes.verdict == okaychanged::Verdict::NothingChanged) {
             MoveLabelForward(latest, target, vindex);
+            auto unchanged = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
+            DropPublishedSame(unchanged, vindex, latest);   // records them: the Versions page then asks for no Repair
             SetUpVers(latest, latest);
             SetUpMsg("Nothing to download: " + okay::testbuild::DisplayVersion(latest) + " has no changed program files, so you already have it.");
             SetUpStep("Nothing to download", 1, 1);
@@ -1089,7 +1132,8 @@ int RunUpdateCheck(void*) {
     // Keep the editor this update replaces, so projects made with it can still be opened (Versions page). Never blocks the update.
     std::string keepNote;
     bool keptNow = false;
-    if (newer && g_upSettings.keepPrevious > 0) {
+    // (Not when this update leaves the editor and the player as they are: the copy would be the same programs again.)
+    if (newer && g_upSettings.keepPrevious > 0 && (wanted("OkayEngine.exe") || wanted("OkaySpacePlayer.exe"))) {
         SetUpMsg("Keeping v" + local + " so you can still open projects made with it...");
         SetUpStep("Keeping the current editor (v" + local + ")", 0, kSteps);
         const okayversions::Result kr = okayversions::KeepCurrent(dir, local, okayversions::FindCurrentInstall(dir), g_upSettings.keepPrevious, okayversions::kRequireSdl);
@@ -1413,6 +1457,8 @@ static int UpdatePollWorker(void*) {
         if (d.verdict == okaychanged::Verdict::NothingChanged) {   // (logged only then: the poll runs every 5 minutes; the real check logs every verdict)
             okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okaychanged::DecisionLogLine(target.version, d));
             MoveLabelForward(target.version, target, idx);
+            auto unchanged = okayupdater::MismatchedPrograms(target.version, InstalledProgramVersions());
+            DropPublishedSame(unchanged, idx, target.version);   // records them: the Versions page then asks for no Repair
             okayupdater::Offer none;   // (Nothing: the main thread compares with the moved label and shows nothing)
             PostFound(target.version, std::string(), none, false);
             g_upPollBusy = false;
@@ -12193,7 +12239,9 @@ static const okayversionsui::Host& VersionsHost() {
         { const UpState us = GetState(); h.updateBusy = us == Up_Checking || us == Up_Downloading; }
         h.editorRunning = EditorRunning();
         h.runningEditorVersion = g_editorStartedVersion;
-        h.programsNote = okayupdater::MismatchSentence(h.currentVersion, okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions()));
+        auto mismatched = okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions());
+        DropSameOnRecord(mismatched, h.currentVersion);   // (a program a release left unchanged keeps its old label: no Repair for it)
+        h.programsNote = okayupdater::MismatchSentence(h.currentVersion, mismatched);
         // Tool programs missing from this install (OkayConsole after an install made before it shipped): Repair gets the ones this version has.
         // (A development build has no version and nothing published to repair from: no note.)
         if (const std::string miss = okayver::NormalizeVersion(h.currentVersion).empty() ? std::string()

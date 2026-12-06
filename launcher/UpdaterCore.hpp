@@ -443,4 +443,60 @@ inline okaychanged::Decision ChangedPrograms(const okayversions::Index& index, c
     });
 }
 
+// A program a release left unchanged keeps its old label inside the file (ProgramVersion), so after an update that did not download it, or a
+// quiet label move, it looks like "another version" (MismatchedPrograms) and the Versions page would ask for a Repair for ever. When the
+// update check finds such a program byte for byte the published file of the installed version, the launcher writes it to kSameProgramsFile
+// (beside the launcher; one line each: version, name, size, SHA-256, separated by tabs). DropRecordedSame reads it back without the release
+// list, and still checks the installed file, so a program changed or damaged since is reported again. A damaged record hides nothing.
+inline constexpr const char* kSameProgramsFile = "okay_same_programs.txt";
+struct SameProgram {
+    std::string version;       ///< the installed version this was checked for
+    std::string name;          ///< "OkayEngine.exe"
+    std::uint64_t size = 0;
+    std::string sha256;        ///< the published SHA-256 the installed file matched
+};
+inline std::string FormatSamePrograms(const std::vector<SameProgram>& records) {
+    std::string out;
+    for (const SameProgram& r : records) out += r.version + "\t" + r.name + "\t" + std::to_string(r.size) + "\t" + r.sha256 + "\n";
+    return out;
+}
+inline std::vector<SameProgram> ParseSamePrograms(const std::string& text) {
+    std::vector<SameProgram> out;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::vector<std::string> f;
+        for (std::size_t s = 0;;) {
+            const std::size_t tab = line.find('\t', s);
+            f.push_back(line.substr(s, tab == std::string::npos ? std::string::npos : tab - s));
+            if (tab == std::string::npos) break;
+            s = tab + 1;
+        }
+        if (f.size() != 4 || okayver::NormalizeVersion(f[0]).empty() || f[1].empty() || !okaychanged::UsableChecksum(f[3]) || f[2].empty() ||
+            f[2].size() > 19 || f[2].find_first_not_of("0123456789") != std::string::npos)
+            continue;
+        out.push_back({f[0], f[1], std::stoull(f[2]), f[3]});
+    }
+    return out;
+}
+/// Take out of `progs` ({name, its own label}) each program `records` lists for the `installed` version whose file `look` still finds the same.
+inline void DropRecordedSame(std::vector<std::pair<std::string, std::string>>& progs, const std::vector<SameProgram>& records,
+                             const std::string& installed, const std::function<okaychanged::InstalledFile(const okaychanged::Published&)>& look) {
+    const std::string want = okayver::NormalizeVersion(installed);
+    if (progs.empty() || want.empty() || !look) return;
+    std::vector<std::pair<std::string, std::string>> keep;
+    for (const auto& p : progs) {
+        bool same = false;
+        for (const SameProgram& r : records)
+            if (!same && r.name == p.first && okayver::NormalizeVersion(r.version) == want)
+                same = look({r.name, r.size, r.sha256}) == okaychanged::InstalledFile::Same;
+        if (!same) keep.push_back(p);
+    }
+    progs.swap(keep);
+}
+
 }  // namespace okayupdater

@@ -2171,5 +2171,32 @@ int main() {
         }
     }
 
+    // A program a release left unchanged keeps its old label inside the file. After an update that did not download it (or a quiet label move)
+    // the Versions page must not say "needs a repair" for it for ever: the launcher writes what it checked (okayupdater::kSameProgramsFile)
+    // and okayupdater::DropRecordedSame reads it back, still checking the file's size and SHA-256.
+    {
+        TempDir t;
+        Put(t.path / "OkayEngine.exe", "editor bytes");
+        const std::vector<std::pair<std::string, std::string>> labels = {{"OkayEngine.exe", "2.909.0"}, {"OkaySpacePlayer.exe", "2.910.0"}};
+        const auto mism = okayupdater::MismatchedPrograms("2.910.0", labels);
+        CHECK(mism.size() == 1);
+        const std::vector<okayupdater::SameProgram> rec = {{"2.910.0", "OkayEngine.exe", 12, Sha("editor bytes")}};
+        const auto back = okayupdater::ParseSamePrograms(okayupdater::FormatSamePrograms(rec));
+        CHECK(back.size() == 1 && back[0].version == "2.910.0" && back[0].name == "OkayEngine.exe" && back[0].size == 12 &&
+              back[0].sha256 == Sha("editor bytes"));
+        auto look = [&](const okaychanged::Published& p) { return okayupdater::ProgramFileState(t.path / p.name, p); };
+        auto m = mism;
+        okayupdater::DropRecordedSame(m, back, "v2.910.0", look);
+        CHECK(m.empty());                                   // byte for byte the published editor of 2.910.0: not a mismatch
+        m = mism;
+        okayupdater::DropRecordedSame(m, back, "2.911.0", look);
+        CHECK(m.size() == 1);                               // a record for another version does not count
+        Put(t.path / "OkayEngine.exe", "editor bytes, damaged");
+        m = mism;
+        okayupdater::DropRecordedSame(m, back, "2.910.0", look);
+        CHECK(m.size() == 1);                               // the file changed since: the mismatch is said again
+        CHECK(okayupdater::ParseSamePrograms("garbage\n2.910.0\tOkayEngine.exe\t12\tnot-a-checksum\n\t\t\t\n").empty());   // never hides one
+    }
+
     TEST_MAIN_RESULT();
 }

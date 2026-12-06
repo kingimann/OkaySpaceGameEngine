@@ -117,6 +117,24 @@ gdb.write("okayscript debug: OkayScript printers loaded (string, string_view, Li
 )PY";
 }
 
+std::string QuoteWindowsArgument(const std::string& q) {
+    std::string out = "\"";
+    std::size_t slashes = 0;
+    for (char c : q) {
+        if (c == '\\') {
+            ++slashes;
+            continue;
+        }
+        if (c == '"') out.append(slashes * 2 + 1, '\\');
+        else out.append(slashes, '\\');
+        slashes = 0;
+        out += c;
+    }
+    out.append(slashes * 2, '\\');
+    out += '"';
+    return out;
+}
+
 std::string AbsolutePath(const std::string& path) {
     if (path.empty()) return path;
 #ifdef _WIN32
@@ -315,26 +333,9 @@ int Launch(DebugPlan& plan) {
         return 69;
     }
     std::cerr << "okayscript debug: " << Shown(argv) << "\n";
-    // _spawnv joins the arguments into one command line: each is quoted (CommandLineToArgvW's rules: backslashes
-    // before a quote doubled, a quote escaped).
+    // _spawnv joins the arguments into one command line: each is quoted (QuoteWindowsArgument).
     std::vector<std::string> quoted;
-    for (const std::string& q : argv) {
-        std::string out = "\"";
-        std::size_t slashes = 0;
-        for (char c : q) {
-            if (c == '\\') {
-                ++slashes;
-                continue;
-            }
-            if (c == '"') out.append(slashes * 2 + 1, '\\');
-            else out.append(slashes, '\\');
-            slashes = 0;
-            out += c;
-        }
-        out.append(slashes * 2, '\\');
-        out += '"';
-        quoted.push_back(out);
-    }
+    for (const std::string& q : argv) quoted.push_back(QuoteWindowsArgument(q));
     std::vector<const char*> args;
     for (const std::string& q : quoted) args.push_back(q.c_str());
     args.push_back(nullptr);

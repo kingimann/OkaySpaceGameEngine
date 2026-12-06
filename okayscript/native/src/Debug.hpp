@@ -44,6 +44,10 @@ int LaunchDebugger(DebugPlan& plan);
 // The gdb pretty printers for OkayScript's types, as Python source (also used by the tests).
 const char* GdbPrinters();
 
+// One argument quoted for a Windows command line (_spawnv joins its arguments into one), by CommandLineToArgvW's rules
+// as Microsoft Learn documents them: the argument in quotes, backslashes before a quote doubled, a quote escaped.
+std::string QuoteWindowsArgument(const std::string& argument);
+
 // An absolute path for `path` (the current folder in front of a relative one).
 std::string AbsolutePath(const std::string& path);
 

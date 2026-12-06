@@ -340,28 +340,10 @@ int RunExecutable(const std::vector<unsigned char>& exe, std::vector<std::string
         std::cerr << "okayscript: can't write a temporary executable\n";
         return 73;
     }
-    // _spawnv joins the arguments into one command line; each is quoted so spaces survive (the rules of
-    // CommandLineToArgvW: backslashes before a quote are doubled, a quote is escaped).
+    // _spawnv joins the arguments into one command line; each is quoted so spaces survive (QuoteWindowsArgument).
     std::vector<std::string> quoted;
-    quoted.push_back(path);
-    for (const std::string& a : runArgs) quoted.push_back(a);
-    for (std::string& q : quoted) {
-        std::string out = "\"";
-        std::size_t slashes = 0;
-        for (char c : q) {
-            if (c == '\\') {
-                ++slashes;
-                continue;
-            }
-            if (c == '"') out.append(slashes * 2 + 1, '\\');
-            else out.append(slashes, '\\');
-            slashes = 0;
-            out += c;
-        }
-        out.append(slashes * 2, '\\');
-        out += '"';
-        q = out;
-    }
+    quoted.push_back(QuoteWindowsArgument(path));
+    for (const std::string& a : runArgs) quoted.push_back(QuoteWindowsArgument(a));
     std::vector<const char*> args;
     for (const std::string& q : quoted) args.push_back(q.c_str());
     args.push_back(nullptr);

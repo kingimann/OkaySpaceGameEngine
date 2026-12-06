@@ -323,6 +323,56 @@ OpenGL on llvmpipe): 96,816 triangles per frame with the camera's levels, 54,360
 23-28 ms per frame in three runs; picture mean difference 0.87 (17 of 19,200 pixels off by more than 40, at shadow
 edges). The nine bench scenes have no LOD Group, so their pictures and times do not change (`check_backend.py` PASS).
 
+**Part 5: textures (compressed, cube, streamed).** The one place OkayRenderer was behind the renderers it replaces: the
+old OpenGL and Direct3D 11 renderers upload a .dds picture's BC levels as they are, OkayRenderer took RGBA8 only.
+
+- **Formats in `okr::Device`** (its texture block in `Device.hpp`): `TextureFormat` gains BC1, BC2, BC3, BC4, BC5, BC6H
+  (unsigned half floats, bgfx's BC6HU) and BC7; `Device::CreateTextureLevels(desc, levels, count)` makes a texture of any
+  colour format from its levels (one, or the whole chain), 2D or cube. `Caps::textureFormats` (sampled natively),
+  `emulatedFormats` (bgfx decodes them to RGBA8 on the CPU when the texture is made: its fallback for an API without the
+  format) and `cubeFormats`; `TextureFormatUsable`. A block format whose top level is not a multiple of 4 is refused on
+  every backend (Direct3D would); `TextureLevelBytes`, `FullMipCount`.
+- **DDS pictures in the scene** (`Textures.hpp`, `PlanDdsUpload`): the same data the OpenGL renderer uploads
+  (`gputex::Source`: a .dds file, or the compressed copy a picture's `compress` import setting asks for) and the same rule
+  (`gputex::PlanUpload`: compressed where the device samples it natively and the size is a multiple of 4, else every
+  level decoded on the CPU by our own decoder). No second DDS loader. A file whose chain stops early gets its last levels
+  made from its smallest (our mip filter, our BC encoder), since a bgfx texture has one level or all of them.
+- **Cube textures:** six faces (+X, -X, +Y, -Y, +Z, -Z, rows from t = 0), each with its levels; `texture env cube;` and
+  `sample` / `sampleLevel` with a direction in `.okayshader` programs for every target
+  (`docs/rendering/okay_renderer_shaders.md`). For the PBR / IBL work (environment and irradiance maps).
+- **Partial mip residency** (`okr::TextureStreamer`, used by `SceneRenderer` for every picture it draws): each frame every
+  picture a visible object uses is given to the texture streaming planner (`tex::StreamPlanner`, Texture/Stream.hpp, which
+  extends `optimize::PlanMips`) with the object's box (the point nearest the camera, its longest side) and how often the
+  picture repeats across it (the mesh's UV extent times the larger `tiling`; world units for triplanar). The planner picks
+  the base level from the on-screen size, keeps the total under a budget (512 MB, `OKAY_TEXTURE_STREAM_MB`) and holds finer
+  levels back beyond an upload cap per frame (32 MB, `OKAY_TEXTURE_STREAM_UPLOAD_MB`; a picture with nothing on the device
+  is never held back, so frame one is complete). A safety margin of one level sharper than the estimate (`mipBias -1`).
+  The picture is made again from its kept CPU levels when its base level changes: bgfx cannot start sampling a texture at
+  a later level, so a texture of the smaller size with the rest of the chain replaces it. A picture no visible object used
+  for 300 frames is planned as unseen (only its smallest levels); a picture asked for only by name (particles, a custom
+  surface's own pictures) stays whole. On by default; `OKAY_TEXTURE_STREAMING=0` turns it off. Stats:
+  `SceneRenderer::Stats::streamedTextures`, `compressedTextures`, `textureRemakes`.
+
+Measured here (Mesa llvmpipe under Xvfb, `okay_renderer_gl`): every format BC1-BC5, BC6H and BC7 is native on llvmpipe
+(none emulated); each solid block samples as our own decoder's colour (BC7 exactly). A 64 x 64 BC1 / BC3 .dds on a box
+stays compressed on the device and draws with a mean difference of 1.91 (no pixel off by more than 40) from the same top
+level decoded on the CPU and uploaded as RGBA8, 2.90 from the uncompressed picture, and 2.15 from the old OpenGL renderer's
+frame of the same file (2.16 for the RGBA8 picture: the renderers' usual difference). Streaming: a 256 x 256 picture on a
+1-unit box 60 units away is resident from level 6 only, and the frame is the same as with every level (mean 0.00); at 1.5
+units level 0 is back in one frame; an upload cap of one byte holds the second picture back a frame; a 64 KB budget keeps
+it from level 2. Direct3D 11 / 12, Vulkan and Metal: compiled or written only, never run (the WARP job will run the same
+pixel checks). Not measured on a GPU. Not done: the C interface (`OkayRendererC.h`) has no compressed or cube textures
+yet; .dds files with BC6H, BC7 or cube faces are not read (the DDS reader refuses them).
+
+**Geometry streaming (plan, not built).** What exists: `WorldStreamer` (a grid of cell prefabs loaded and unloaded around a
+target, decided by `optimize::StreamingGrid`, made a few objects a frame through the asset streamer), and OkayRenderer
+uploads a mesh the first time it draws it and forgets meshes not drawn for 300 frames. So cells already stream through
+OkayRenderer; what is missing, in this order: (1) an upload cap per frame for meshes, like the texture cap (a cell's
+meshes now all go up in the frame they first show); (2) uploading a loaded cell's meshes and pictures before they are
+visible (the streamer knows the cells in flight), so the cap never shows as pop-in; (3) dropping by a memory budget
+instead of only by age; (4) the LOD levels of item 3 of part 4 streamed like mip levels (coarsest first). Each needs the
+cell-load hook from `WorldStreamer` into `SceneRenderer`; not started.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -359,6 +409,8 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
+| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |
+| Compressed / cube textures from files beyond BC1-BC5 2D (.dds BC6H, BC7, cube faces); the C interface's textures | - | the device takes them; the DDS reader and `OkayRendererC.h` do not yet |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
 ## Deleting the old backends (stage 3): the finish line
@@ -426,7 +478,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
-| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started. Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming planned only |
 
 ## Tests
 
@@ -436,6 +488,7 @@ programs; both a present path instead of read-back.
 | `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer and against the old OpenGL renderer's frame, the unlit colour exact, a red point light, the sun's shadow (on vs off), a picture, a transparent object; stage 2, each against the old OpenGL renderer's frame of the same scene: the procedural sky (mean difference 0.21), the whole post chain in HDR with bloom, grading, vignette, AO, depth of field and edge smoothing (0.11, 22 passes), MSAA x4 (0.00; partly covered edge pixels appear only with samples), particles inside the frame (0.14; the hidden puff stays hidden), spot and point light shadow tiles (0.99; 7 tiles; the floor behind the pillar darker), a rectangle area panel with a light mask on a spot (0.83), toon and gradient (1.41), a custom `.okayshader` surface (its property's colour exact), the frame statistics and the GPU frame timer | Linux with Xvfb (skips otherwise) |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 | `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
+| Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)

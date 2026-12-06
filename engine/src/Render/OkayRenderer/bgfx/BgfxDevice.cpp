@@ -142,12 +142,21 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
             return bgfx::TextureFormat::D24S8;
         }
         case TextureFormat::Depth32F: return bgfx::TextureFormat::D32F;
+        case TextureFormat::BC1:      return bgfx::TextureFormat::BC1;
+        case TextureFormat::BC2:      return bgfx::TextureFormat::BC2;
+        case TextureFormat::BC3:      return bgfx::TextureFormat::BC3;
+        case TextureFormat::BC4:      return bgfx::TextureFormat::BC4;
+        case TextureFormat::BC5:      return bgfx::TextureFormat::BC5;
+        case TextureFormat::BC6H:     return bgfx::TextureFormat::BC6HU;   // unsigned half floats (DXGI BC6H_UF16)
+        case TextureFormat::BC7:      return bgfx::TextureFormat::BC7;
     }
     return bgfx::TextureFormat::RGBA8;
 }
 
 // The colour formats a texture can have (Caps::textureFormats, CreateTextureLevels).
-constexpr TextureFormat kColorFormats[] = {TextureFormat::RGBA8, TextureFormat::RGBA16F};
+constexpr TextureFormat kColorFormats[] = {TextureFormat::RGBA8, TextureFormat::RGBA16F, TextureFormat::BC1, TextureFormat::BC2,
+                                           TextureFormat::BC3, TextureFormat::BC4, TextureFormat::BC5, TextureFormat::BC6H,
+                                           TextureFormat::BC7};
 
 std::uint64_t SamplerFlags(const SamplerDesc& s) {
     std::uint64_t f = BGFX_SAMPLER_NONE;
@@ -467,6 +476,9 @@ public:
         if (!TextureFormatUsable(m_caps, d.format, d.cube)) {
             m_error = std::string(m_caps.rendererName) + " cannot make " + (d.cube ? "cube " : "") + "textures of this format";
             return {};
+        }
+        if (IsBlockFormat(d.format) && (d.width % 4 != 0 || d.height % 4 != 0)) {
+            m_error = "a block-compressed texture's size must be a multiple of 4"; return {};
         }
         const int full = FullMipCount(d.width, d.height);
         if (!levels || (levelCount != 1 && levelCount != full)) {

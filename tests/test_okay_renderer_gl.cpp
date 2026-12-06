@@ -21,6 +21,12 @@
 #include "okay/Render/Visibility.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Texture/Bc.hpp"
+#include "okay/Texture/Dds.hpp"
+#include "okay/Texture/Mip.hpp"
+#include "okay/Texture/Texture.hpp"
+#include <fstream>
 
 #include <algorithm>
 #include <chrono>
@@ -90,6 +96,26 @@ std::vector<std::uint8_t> Probe(Device& dev, const std::string& program, okr::Te
     if (!dev.ReadRenderTarget(rt, out.data())) { std::printf("  probe read-back: %s\n", dev.LastError().c_str()); out.clear(); }
     dev.Destroy(vb); dev.Destroy(rt); dev.Destroy(prog);
     return out;
+}
+
+// Bits written lowest first into a 16-byte block (the BC7 block's bit order).
+struct BlockBits {
+    std::uint8_t b[16] = {};
+    int at = 0;
+    void Put(std::uint32_t v, int n) { for (int i = 0; i < n; ++i, ++at) if ((v >> i) & 1u) b[at / 8] |= (std::uint8_t)(1u << (at % 8)); }
+};
+
+// A solid BC7 block in mode 6 (written from the BC7 block layout: mode bits 0000001, then 7-bit R0 R1 G0 G1 B0 B1 A0 A1,
+// one p-bit per endpoint, then sixteen indices of 4 bits, 3 for the first): both endpoints (c >> 1, p 1), so every
+// index gives the colour (r, g, b, a) exactly; each channel must be odd.
+void SolidBc7(int r, int g, int b, int a, std::uint8_t out[16]) {
+    BlockBits w;
+    w.Put(1u << 6, 7);
+    for (int c : {r, r, g, g, b, b, a, a}) w.Put((std::uint32_t)(c >> 1), 7);
+    w.Put(1, 1); w.Put(1, 1);
+    w.Put(0, 3);
+    for (int i = 1; i < 16; ++i) w.Put(0, 4);
+    std::memcpy(out, w.b, 16);
 }
 
 bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
@@ -677,6 +703,227 @@ int main() {
         const std::vector<std::uint8_t> px = hdr.Valid() ? Probe(dev, prog2, hdr, sd, 0.0f, 2) : std::vector<std::uint8_t>();
         CHECK(px.size() == 8 && Near(&px[0], 255, 128, 0, 2) && Near(&px[4], 0, 255, 128, 2));
         dev.Destroy(hdr);
+    }
+
+    TEST_STEP("block-compressed textures on the device: BC1-BC5, BC6H and BC7 blocks sampled as their colours");
+    {
+        Device& dev = *r->GetDevice();
+        const Caps& c = dev.GetCaps();
+        const std::string prog2 =
+            "program;\nattribute vec2 a_position;\ntexture tex;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment { color = sampleLevel(tex, vec2(0.375, 0.375), u_lod.x); }\n";
+        SamplerDesc sd; sd.linear = false; sd.clamp = true;
+        // One 4 x 4 level (one block) each: a solid colour from our own encoder, compared with our own decoder's colour.
+        std::vector<std::uint8_t> solid(64);
+        for (int i = 0; i < 16; ++i) { solid[i * 4] = 200; solid[i * 4 + 1] = 120; solid[i * 4 + 2] = 40; solid[i * 4 + 3] = 255; }
+        struct Case { TextureFormat f; tex::BcFormat bc; const char* name; };
+        const Case cases[] = {{TextureFormat::BC1, tex::BcFormat::BC1, "BC1"}, {TextureFormat::BC2, tex::BcFormat::BC2, "BC2"},
+                              {TextureFormat::BC3, tex::BcFormat::BC3, "BC3"}, {TextureFormat::BC4, tex::BcFormat::BC4, "BC4"},
+                              {TextureFormat::BC5, tex::BcFormat::BC5, "BC5"}};
+        for (const Case& k : cases) {
+            const bool native = TextureFormatNative(c, k.f), usable = TextureFormatUsable(c, k.f);
+            std::printf("  %s: %s\n", k.name, native ? "native" : usable ? "decoded by bgfx" : "not on this device");
+            if (c.backend == Backend::OpenGL) CHECK(native);   // Mesa samples S3TC and RGTC
+            if (!usable) continue;
+            const std::vector<std::uint8_t> block = tex::EncodeBc(solid.data(), 4, 4, k.bc);
+            const std::vector<std::uint8_t> want = tex::DecodeBc(block.data(), block.size(), 4, 4, k.bc);
+            TextureDesc td; td.width = td.height = 4; td.format = k.f;
+            const TextureLevel lv{block.data(), (std::uint32_t)block.size()};
+            const okr::TextureHandle t = dev.CreateTextureLevels(td, &lv, 1);
+            CHECK(t.Valid());
+            const std::vector<std::uint8_t> px = t.Valid() ? Probe(dev, prog2, t, sd, 0.0f, 1) : std::vector<std::uint8_t>();
+            if (px.size() == 4) std::printf("    sampled %d %d %d, our decoder %d %d %d\n", px[0], px[1], px[2], want[0], want[1], want[2]);
+            CHECK(px.size() == 4 && Near(px.data(), want[0], want[1], want[2], 3));
+            dev.Destroy(t);
+        }
+        {   // BC7: a mode-6 block of one colour
+            std::uint8_t block[16];
+            SolidBc7(201, 101, 51, 255, block);
+            const bool usable = TextureFormatUsable(c, TextureFormat::BC7);
+            std::printf("  BC7: %s\n", TextureFormatNative(c, TextureFormat::BC7) ? "native" : usable ? "decoded by bgfx" : "not on this device");
+            if (usable) {
+                TextureDesc td; td.width = td.height = 4; td.format = TextureFormat::BC7;
+                const TextureLevel lv{block, 16};
+                const okr::TextureHandle t = dev.CreateTextureLevels(td, &lv, 1);
+                CHECK(t.Valid());
+                const std::vector<std::uint8_t> px = t.Valid() ? Probe(dev, prog2, t, sd, 0.0f, 1) : std::vector<std::uint8_t>();
+                if (px.size() == 4) std::printf("    sampled %d %d %d\n", px[0], px[1], px[2]);
+                CHECK(px.size() == 4 && Near(px.data(), 201, 101, 51, 1));
+                dev.Destroy(t);
+            }
+        }
+        {   // BC6H: an all-zero block (mode 0, every endpoint 0) is black
+            const std::uint8_t block[16] = {};
+            const bool usable = TextureFormatUsable(c, TextureFormat::BC6H);
+            std::printf("  BC6H: %s\n", TextureFormatNative(c, TextureFormat::BC6H) ? "native" : usable ? "decoded by bgfx" : "not on this device");
+            if (usable) {
+                TextureDesc td; td.width = td.height = 4; td.format = TextureFormat::BC6H;
+                const TextureLevel lv{block, 16};
+                const okr::TextureHandle t = dev.CreateTextureLevels(td, &lv, 1);
+                CHECK(t.Valid());
+                const std::vector<std::uint8_t> px = t.Valid() ? Probe(dev, prog2, t, sd, 0.0f, 1) : std::vector<std::uint8_t>();
+                CHECK(px.size() == 4 && Near(px.data(), 0, 0, 0, 1));
+                dev.Destroy(t);
+            }
+        }
+        // A block format whose size is not a multiple of 4 is refused (Direct3D would): such a picture goes up decoded.
+        std::vector<std::uint8_t> six(32);
+        TextureDesc bad; bad.width = 6; bad.height = 4; bad.format = TextureFormat::BC1;
+        const TextureLevel bl{six.data(), 16};
+        CHECK(!dev.CreateTextureLevels(bad, &bl, 1).Valid() && dev.LastError().find("multiple of 4") != std::string::npos);
+    }
+
+    TEST_STEP("DDS pictures in the scene: BC1 and BC3 draw close to their RGBA8 version, compressed on the device");
+    {
+        // 64 x 64: a colour gradient with a soft checker; its BC chain from our own encoder, written as .dds files.
+        const int N = 64;
+        std::vector<std::uint8_t> base((std::size_t)N * N * 4);
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x) {
+                std::uint8_t* p = &base[((std::size_t)y * N + x) * 4];
+                const int chk = ((x / 8) + (y / 8)) % 2 ? 40 : 0;
+                p[0] = (std::uint8_t)(x * 4); p[1] = (std::uint8_t)(y * 3 + chk); p[2] = (std::uint8_t)(200 - chk); p[3] = 255;
+            }
+        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+        SceneRenderer* sc = r->Scene3D();
+        CHECK(sc != nullptr);
+        for (tex::BcFormat bc : {tex::BcFormat::BC1, tex::BcFormat::BC3}) {
+            if (!sc) break;
+            tex::DdsImage dds;
+            dds.format = tex::DdsFormatFromBc(bc);
+            dds.width = dds.height = N;
+            const std::vector<std::vector<std::uint8_t>> chain = tex::GenerateMipsRGBA8(base.data(), N, N);
+            for (std::size_t l = 0; l < chain.size(); ++l) {
+                int w = 0, h = 0;
+                tex::MipSize(N, N, (int)l, &w, &h);
+                dds.mips.push_back(tex::EncodeBc(chain[l].data(), w, h, bc));
+            }
+            const std::string path = dir + "/okr_tex_" + tex::BcName(bc) + ".dds";
+            const std::vector<std::uint8_t> file = tex::WriteDds(dds);
+            { std::ofstream f(path, std::ios::binary); f.write((const char*)file.data(), (std::streamsize)file.size()); }
+            // The reference: the same compressed top level decoded by our own decoder, as an RGBA8 picture.
+            const std::vector<std::uint8_t> dec = tex::DecodeBc(dds.mips[0].data(), dds.mips[0].size(), N, N, bc);
+            Image ref(N, N);
+            std::memcpy(ref.Data(), dec.data(), dec.size());
+            const std::string refName = std::string("@okr_tex_ref_") + tex::BcName(bc);
+            RegisterTexture(refName, ref);
+            Image orig(N, N);
+            std::memcpy(orig.Data(), base.data(), base.size());
+            RegisterTexture("@okr_tex_orig", orig);
+            auto frame = [&](const std::string& picture) {
+                Scene s{"dds"};
+                GameObject* q = s.CreateGameObject("Box");
+                auto* mr = q->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(2.0f);
+                mr->unlit = true;
+                mr->texture = picture;
+                const Vec3 eye{0, 0, 3.2f};
+                const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                s.Start(); s.Update(0.0f);
+                ApplySceneLight(s);
+                return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+            };
+            const std::vector<std::uint8_t> a = frame(path), b = frame(refName), o = frame("@okr_tex_orig");
+            int big = 0, bigO = 0;
+            const double mean = MeanAbs(a, b, &big), meanO = MeanAbs(a, o, &bigO);
+            std::printf("  %s: device texture %s; against the CPU-decoded RGBA8 picture mean %.2f (%d off by > 40); against the"
+                        " uncompressed picture mean %.2f\n", tex::BcName(bc), sc->Textures().Describe(path).c_str(), mean, big, meanO);
+            CHECK(sc->Textures().Describe(path) == tex::DdsFormatName(dds.format));   // compressed on the device, not decoded
+            // The reference's mip chain is built from its decoded top level, the file's from the original picture, so
+            // the levels below the top differ a little: no pixel far off, a small mean.
+            CHECK(mean < 2.5 && big == 0);
+            CHECK(meanO < 6.0);
+            if (oldGl) {   // and against the old OpenGL renderer's upload of the same file
+                Scene s{"dds-old"};
+                GameObject* q = s.CreateGameObject("Box");
+                auto* mr = q->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(2.0f); mr->unlit = true; mr->texture = path;
+                const Vec3 eye{0, 0, 3.2f};
+                const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const std::vector<std::uint8_t> old = oldFrame(s, vp, eye, 64, 64, 1, false);
+                mr->texture = refName;   // the two renderers' usual difference on this scene, with an RGBA8 picture
+                const std::vector<std::uint8_t> oldRef = oldFrame(s, vp, eye, 64, 64, 1, false);
+                if (!old.empty() && !oldRef.empty()) {
+                    int bigRef = 0;
+                    const double m = MeanAbs(a, old, &big), base = MeanAbs(b, oldRef, &bigRef);
+                    std::printf("    against the old OpenGL renderer's frame of the .dds: mean %.2f (%d off by > 40); of the RGBA8"
+                                " picture: %.2f (%d)\n", m, big, base, bigRef);
+                    CHECK(m < base + 1.0 && big <= bigRef + 8);   // the box edges differ between the two renderers in both
+                }
+            }
+            std::remove(path.c_str());
+        }
+    }
+
+    TEST_STEP("texture streaming: far away only the small levels are on the device, close up the finer ones stream in");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const int N = 256;
+        Image img(N, N);
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x) img.SetPixel(x, y, ((x / 16) + (y / 16)) % 2 ? Color::FromBytes(230, 230, 230) : Color::FromBytes(30, 60, 200));
+        RegisterTexture("@okr_stream", img);
+        Scene s{"stream"};
+        GameObject* q = s.CreateGameObject("Box");
+        auto* mr = q->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Cube(1.0f);
+        mr->unlit = true;
+        mr->texture = "@okr_stream";
+        RegisterTexture("@okr_stream2", img);   // a second picture beside it: the upload cap lets one load a frame through
+        GameObject* q2 = s.CreateGameObject("Box2");
+        auto* mr2 = q2->AddComponent<MeshRenderer>();
+        mr2->mesh = Mesh::Cube(1.0f);
+        mr2->unlit = true;
+        mr2->texture = "@okr_stream2";
+        q2->transform->localPosition = Vec3{1.2f, 0, 0};
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        auto at = [&](float dist) {
+            const Vec3 eye{0, 0, dist};
+            const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+        };
+        TextureStreamer& ts = sc->Textures();
+        const std::vector<std::uint8_t> far = at(60.0f);
+        const int farMip = ts.ResidentMip("@okr_stream");
+        std::printf("  60 units away: resident from level %d (%u streamed)\n", farMip, sc->LastStats().streamedTextures);
+        CHECK(farMip >= 4);
+        CHECK(sc->LastStats().streamedTextures >= 1);
+        // The same far frame with every level on the device: the dropped levels were never sampled.
+        ts.GetSettings().on = false;
+        const std::vector<std::uint8_t> farWhole = at(60.0f);
+        CHECK(ts.ResidentMip("@okr_stream") == 0);
+        int big = 0;
+        const double mean = MeanAbs(far, farWhole, &big);
+        std::printf("  far frame streamed vs whole: mean %.2f, %d pixels off by > 40\n", mean, big);
+        CHECK(mean < 1.0 && big == 0);
+        ts.GetSettings().on = true;
+        at(60.0f);
+        CHECK(ts.ResidentMip("@okr_stream") == farMip);
+        // Closer with an upload cap of one byte: the most visible picture's finer levels go up (one load always does),
+        // the other's wait a frame (it keeps its small levels), then come.
+        const int farMip2 = ts.ResidentMip("@okr_stream2");
+        const float cap = ts.GetSettings().plan.uploadBytesPerFrame;
+        ts.GetSettings().plan.uploadBytesPerFrame = 1.0f;
+        at(1.5f);
+        std::printf("  1.5 units away, upload cap 1 byte: levels %d and %d (were %d and %d), %u held back\n", ts.ResidentMip("@okr_stream"),
+                    ts.ResidentMip("@okr_stream2"), farMip, farMip2, ts.LastStats().deferred);
+        CHECK(ts.ResidentMip("@okr_stream") == 0);
+        CHECK(ts.ResidentMip("@okr_stream2") == farMip2);
+        CHECK(ts.LastStats().deferred >= 1);
+        ts.GetSettings().plan.uploadBytesPerFrame = cap;
+        at(1.5f);
+        std::printf("  next frame, cap back: levels %d and %d\n", ts.ResidentMip("@okr_stream"), ts.ResidentMip("@okr_stream2"));
+        CHECK(ts.ResidentMip("@okr_stream") == 0);
+        CHECK(ts.ResidentMip("@okr_stream2") >= 0 && ts.ResidentMip("@okr_stream2") < farMip2);
+        // A small budget holds it back again (the planner drops levels until it fits).
+        const float budget = ts.GetSettings().plan.budgetBytes;
+        ts.GetSettings().plan.budgetBytes = 64.0f * 1024.0f;
+        at(1.5f);
+        std::printf("  with a 64 KB budget: resident from level %d (over budget: %s)\n", ts.ResidentMip("@okr_stream"), ts.LastStats().overBudget ? "yes" : "no");
+        CHECK(ts.ResidentMip("@okr_stream") >= 1);
+        ts.GetSettings().plan.budgetBytes = budget;
     }
 
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }

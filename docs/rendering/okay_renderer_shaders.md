@@ -83,6 +83,14 @@ fragment {
   GLSL 4.30 and ESSL 3.00 specifications (shadow samplers, `textureLod`), Microsoft's HLSL reference
   (`SamplerComparisonState`, `SampleCmpLevelZero`), Apple's MSL specification (depth textures, `sample_compare`) and the
   SPIR-V specification (`OpTypeImage` Depth, `OpImageSampleDrefExplicitLod`).
+- **Cube textures:** `texture env cube;` declares a cube texture (six square faces, `okr::Device::CreateTextureLevels` with
+  `TextureDesc::cube`), read with a direction: `sample(env, dir)` (fragment stage) and `sampleLevel(env, dir, lod)` (any
+  stage) with a `vec3` `dir`; a 2D texture still takes a `vec2`, and `sampleCompare` does not take a cube. Programs only.
+  Per target: GLSL `samplerCube` with `texture` / `textureLod`; HLSL `TextureCube` with `Sample` / `SampleLevel`; MSL
+  `texturecube<float>` with `sample(s, dir)` / `level(lod)`; SPIR-V an image of Dim Cube (3), sampled with a 3-component
+  coordinate (our checker refuses anything else). The container's `texDimension` is 4 (cube) instead of 2, which bgfx
+  compares between the two stages and uses for the Direct3D and Vulkan views. Written from the same specifications
+  (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube) and bgfx's container layout.
 - **Array indexes are safe by construction:** a whole number or a loop variable is checked against the array when
   compiling; any other float (a bone index from an attribute) is truncated and clamped into the array on every backend.
 - **Defines and dead branches:** an `if` whose condition is only numbers and defines is decided when compiling. The branch

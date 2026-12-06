@@ -263,11 +263,11 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
     return stored;
 }
 
-SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) {}
+SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) { m_streamer.reset(new TextureStreamer(dev)); }
 
 SceneRenderer::~SceneRenderer() {
     for (auto& kv : m_meshes) { m_dev.Destroy(kv.second.vb); m_dev.Destroy(kv.second.ib); }
-    for (auto& kv : m_textures) m_dev.Destroy(kv.second);
+    m_streamer->Clear();
     m_sky.Destroy();
     m_post.Destroy();
     m_particles.Destroy();
@@ -897,46 +897,12 @@ void SceneRenderer::DropLinkEntry(MeshLink& l) {
     l.key = 0;
 }
 
-TextureHandle SceneRenderer::TextureFor(const std::string& name) {
-    if (name.empty()) return {};
-    const TextureAsset* a = textures::ForRender(name);
-    if (!a || !a->image.Valid()) return {};
-    auto it = m_textures.find(name);
-    if (it != m_textures.end() && m_textureSerials[name] == a->serial) return it->second;
-    if (it != m_textures.end()) m_dev.Destroy(it->second);
-    // The asset's own levels (our gamma-correct chain, as the GL renderer uploads; just level 0 with Mipmaps off) and its
-    // import Filter / Wrap / Mipmaps settings, kept for the samplers (SamplerFor).
-    std::vector<Image> scratch;
-    const std::vector<Image>& levels = a->UploadLevels(scratch);
-    std::vector<const void*> ptrs;
-    for (const Image& lv : levels) ptrs.push_back(lv.Data());
-    TextureDesc td;
-    td.width = a->image.Width(); td.height = a->image.Height();
-    td.mipLevels = ptrs.data();
-    td.mipCount = (int)ptrs.size();
-    const TextureHandle t = m_dev.CreateTexture(td, a->image.Data());
-    m_textures[name] = t;
-    m_textureSerials[name] = a->serial;
-    TextureSampling ts = TextureSamplingOf(*a);
-    if (levels.size() < 2) ts.mipmaps = false;
-    if (t.Valid()) m_textureSampling[t.id] = ts;
-    return t;
-}
+// A picture on the device at the level the streamer planned (DDS pictures compressed where the device samples them).
+TextureHandle SceneRenderer::TextureFor(const std::string& name) { return m_streamer->Get(name); }
 
 // The sampler of a picture: its import Filter (point, bilinear, trilinear), Wrap and anisotropy (the GL renderer's
 // ApplyTextureSampling); `pixel` (a material's Pixel filter) makes it crisp whatever the picture says.
-SamplerDesc SceneRenderer::SamplerFor(TextureHandle t, bool pixel) const {
-    SamplerDesc s;
-    auto it = m_textureSampling.find(t.id);
-    const TextureSampling ts = it != m_textureSampling.end() ? it->second : TextureSampling{};
-    const bool point = pixel || ts.filter == TextureSampling::Point;
-    s.linear = !point;
-    s.clamp = ts.wrap == TextureSampling::Clamp;
-    s.mirror = ts.wrap == TextureSampling::Mirror;
-    s.mipNearest = ts.filter == TextureSampling::Bilinear;
-    s.anisotropic = !point && ts.mipmaps && ts.anisotropy > 1;
-    return s;
-}
+SamplerDesc SceneRenderer::SamplerFor(TextureHandle t, bool pixel) const { return m_streamer->SamplerFor(t, pixel); }
 
 bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
                            const GameObject* ignore, std::uint8_t* rgbaTopDown, int samples) {
@@ -1042,6 +1008,21 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     for (const visibility::Item& it : vis.items)
         if (it.mr && it.mesh && it.mr->shader == MeshRenderer::Shader::Custom)
             CustomFor(it.mr->customShader, it.go && GpuSkin(it.go, *it.mesh, it.batched) != nullptr);
+
+    // Texture streaming: every picture a visible object uses, with the object's box and how often the picture repeats
+    // across it; the planner picks each picture's base level (TextureStreamer, before any picture is bound this frame).
+    m_streamer->BeginFrame(vp, eye, h);
+    for (const visibility::Item& it : vis.items) {
+        const MeshRenderer* mr = it.mr;
+        if (!mr) continue;
+        const Vec3 size = it.box.Size();
+        const float longest = std::max(size.x, std::max(size.y, size.z));
+        const float uv = m_streamer->UvScale(it.mesh, mr->tiling.x, mr->tiling.y, mr->triplanar, longest);
+        for (const std::string* n : {&mr->texture, &mr->normalMap, &mr->specularMap, &mr->aoMap, &mr->metallicRoughnessMap, &mr->emissiveMap})
+            if (!n->empty()) m_streamer->Use(*n, it.box, uv);
+        for (const std::string& n : mr->slotTextures) if (!n.empty()) m_streamer->Use(n, it.box, uv);
+    }
+    m_streamer->Plan();
 
     // ---- the lights: the gathered list, or the global sun when the scene has none (as the GL renderer does) ----------
     std::vector<LightSample> lights = SceneLights::List();
@@ -1496,7 +1477,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             ++m_stats.contactShadows;
         }
     }
-    m_stats.textures = (std::uint32_t)m_textures.size();
+    {
+        const TextureStreamer::Stats& ts = m_streamer->LastStats();
+        m_stats.textures = ts.textures;
+        m_stats.streamedTextures = ts.partial;
+        m_stats.compressedTextures = ts.compressed;
+        m_stats.textureRemakes = ts.remade;
+    }
 
     // ---- particles inside the frame (after the meshes, depth-tested against them) -------------------------------------
     if (m_drawParticles) {

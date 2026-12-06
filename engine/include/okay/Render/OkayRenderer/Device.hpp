@@ -90,7 +90,11 @@ struct VertexLayout {
     std::uint32_t Stride() const { std::uint32_t s = 0; for (int i = 0; i < count; ++i) s += elements[i].floats * 4u; return s; }
 };
 
-enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F };
+/// Colour, depth and block-compressed formats. The block formats (4 x 4 texels a block, CreateTextureLevels only):
+/// BC1 (RGB + 1-bit alpha, 8 bytes a block), BC2 (explicit 4-bit alpha, 16), BC3 (interpolated alpha, 16), BC4 (one
+/// channel, read as red, 8), BC5 (two channels, red and green, 16), BC6H (unsigned half-float RGB, HDR, 16), BC7 (RGBA,
+/// 16). Which ones a device has: Caps::textureFormats / emulatedFormats (TextureFormatUsable).
+enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F, BC1, BC2, BC3, BC4, BC5, BC6H, BC7 };
 
 // ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
 /// One level of one face for CreateTextureLevels: its bytes in the texture's format (TextureLevelBytes).
@@ -98,10 +102,13 @@ struct TextureLevel {
     const void* data = nullptr;
     std::uint32_t bytes = 0;
 };
-/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding). 0 for depth formats or a bad size.
+/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding); a block format 8 or 16 per
+/// 4 x 4 block, edge blocks whole (a 1 x 1 level is one block). 0 for depth formats or a bad size.
 std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h);
 /// Levels of a complete chain from w x h down to 1 x 1 (each level half the one before, rounded down, at least 1).
 int FullMipCount(int w, int h);
+/// True for BC1 ... BC7.
+inline bool IsBlockFormat(TextureFormat f) { return f >= TextureFormat::BC1 && f <= TextureFormat::BC7; }
 inline bool TextureFormatNative(const Caps& c, TextureFormat f) { return ((c.textureFormats >> (unsigned)f) & 1u) != 0; }
 /// The device takes `f` at all (natively or decoded at creation); `cube`: as a cube texture.
 inline bool TextureFormatUsable(const Caps& c, TextureFormat f, bool cube = false) {
@@ -280,7 +287,8 @@ public:
     /// complete chain (FullMipCount), largest first; a cube's faces one after the other (face 0's levels, then face
     /// 1's ...), so `levels` holds levelCount (2D) or 6 * levelCount (cube) entries, each exactly TextureLevelBytes long.
     /// desc.mipLevels / mipCount are not used. Invalid (LastError) for a wrong count or size, a cube that is not square,
-    /// or a format the device cannot take (TextureFormatUsable).
+    /// a format the device cannot take (TextureFormatUsable), or a block format whose top level is not a multiple of 4 on
+    /// both sides (Direct3D refuses those; decode such a picture to RGBA8).
     virtual TextureHandle      CreateTextureLevels(const TextureDesc& desc, const TextureLevel* levels, int levelCount) = 0;
     virtual RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) = 0;
     /// The colour or depth texture of a target, to sample in a later view.

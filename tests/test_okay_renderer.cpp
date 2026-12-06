@@ -7,6 +7,11 @@
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Render/SoftwareRenderer.hpp"
+#include "okay/Texture/Bc.hpp"
+#include "okay/Texture/Mip.hpp"
+#include "okay/Texture/Texture.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -305,6 +310,51 @@ int main() {
             r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
+
+            TEST_STEP("texture streaming (Noop): a far picture keeps its small levels, close up level 0; a DDS plan's chain");
+            if (sc) {
+                Image img(128, 128);
+                for (int y = 0; y < 128; ++y) for (int x = 0; x < 128; ++x) img.SetPixel(x, y, Color::FromBytes((std::uint8_t)x, (std::uint8_t)y, 90));
+                RegisterTexture("@okr_noop_stream", img);
+                Scene s{"stream"};
+                GameObject* q = s.CreateGameObject("Box");
+                auto* mr = q->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(1.0f);
+                mr->texture = "@okr_noop_stream";
+                s.Start(); s.Update(0.0f);
+                auto at = [&](float dist) {
+                    const Vec3 eye{0, 0, dist};
+                    const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                    r->RenderScene(s, vp, eye, 64, 64, clear);
+                };
+                at(80.0f);
+                const int far = sc->Textures().ResidentMip("@okr_noop_stream");
+                at(1.5f);
+                const int nearMip = sc->Textures().ResidentMip("@okr_noop_stream");
+                std::printf("  resident level far %d, near %d\n", far, nearMip);
+                CHECK(far >= 4 && nearMip == 0);
+                // The tiling counts: a picture repeated 8 times across the box needs finer levels at the same distance.
+                CHECK(sc->Textures().UvScale(&mr->mesh, 8.0f, 1.0f, false, 1.0f) > 7.9f);
+                // A DDS whose chain stops at 4 x 4 gets its last levels made (BC1, 16 x 16: 5 levels, 3 in the file).
+                tex::DdsImage d;
+                d.format = tex::DdsFormat::BC1; d.width = d.height = 16;
+                std::vector<std::uint8_t> px(16 * 16 * 4, 128);
+                const auto chain = tex::GenerateMipsRGBA8(px.data(), 16, 16);
+                for (int l = 0; l < 3; ++l) { int w = 0, h = 0; tex::MipSize(16, 16, l, &w, &h); d.mips.push_back(tex::EncodeBc(chain[(std::size_t)l].data(), w, h, tex::BcFormat::BC1)); }
+                TextureUpload up;
+                std::string why;
+                CHECK(PlanDdsUpload(d, dev->GetCaps(), 0, &up, &why));
+                CHECK(up.compressed && up.format == TextureFormat::BC1 && up.levels.size() == 5 && up.madeLevels == 2);
+                CHECK(CreateUploadTexture(*dev, up, SamplerDesc()).Valid());
+                // From level 2 (4 x 4) on: still compressed; from level 1 of a 12 x 12 picture (6 x 6): decoded to RGBA8.
+                CHECK(PlanDdsUpload(d, dev->GetCaps(), 2, &up, &why) && up.width == 4 && up.compressed && up.levels.size() == 3);
+                tex::DdsImage odd;
+                odd.format = tex::DdsFormat::BC1; odd.width = odd.height = 12;
+                for (int l = 0; l < 4; ++l) { int w = 0, h = 0; tex::MipSize(12, 12, l, &w, &h); odd.mips.push_back(tex::EncodeBc(px.data(), w, h, tex::BcFormat::BC1)); }
+                CHECK(PlanDdsUpload(odd, dev->GetCaps(), 1, &up, &why) && up.width == 6 && !up.compressed && up.format == TextureFormat::RGBA8);
+                CHECK(up.levels.size() == 3 && up.levels[0].size() == 6u * 6u * 4u);
+                r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);   // the box scene's frame again for the steps below
+            }
 
             TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
             {

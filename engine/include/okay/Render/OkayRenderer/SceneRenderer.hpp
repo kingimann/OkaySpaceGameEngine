@@ -23,6 +23,7 @@
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
+#include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -130,8 +131,13 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        std::uint32_t streamedTextures = 0;    ///< pictures resident from a level below their top (TextureStreamer)
+        std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
+        std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
     };
     const Stats& LastStats() const { return m_stats; }
+    /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
+    TextureStreamer& Textures() { return *m_streamer; }
 
 private:
     struct MeshEntry {
@@ -175,7 +181,7 @@ private:
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
-    std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
+    std::unique_ptr<TextureStreamer> m_streamer;   // the pictures (made in the constructor)
     static TextureHandle TextureForCb(void* self, const std::string& name);
     bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
     /// The frame up to its finished picture (every view submitted, nothing run yet). The picture's target in `picture`.
@@ -252,8 +258,6 @@ private:
     int m_libId[2] = {-1, -1};
     std::unordered_map<const Mesh*, MeshLink> m_meshLinks;      // per mesh object
     std::unordered_map<std::uint64_t, MeshEntry> m_meshes;      // per content (MeshFull); node addresses stay put
-    std::unordered_map<std::string, TextureHandle> m_textures;
-    std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
     RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;

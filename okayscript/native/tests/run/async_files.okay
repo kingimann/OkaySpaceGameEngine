@@ -1,0 +1,88 @@
+module async_files
+import okay.async
+import okay.os
+import okay.fs
+
+// Files from async code (design note 73.7): async.ReadFile, WriteFile and AppendFile run okay.fs on okay.async's
+// blocking pool (async.Offload), so the workers go on meanwhile. Thirty tasks each write, append to and read back a
+// file of their own at once; then a missing file's error; then Offload in a function of our own (the code after it runs
+// on a pool thread; a Delay awaited after it brings the task back to the workers).
+
+async function RoundTrip(own string path, long i) -> long throws os.IoError {
+    try await async.WriteFile(path.AsStr(), $"file {i}:")
+    for (long k = 0; k < 3; k++) {
+        try await async.AppendFile(path.AsStr(), $" {k}")
+    }
+    string back = try await async.ReadFile(path.AsStr())
+    string want = $"file {i}: 0 1 2"
+    if (back.AsStr() != want.AsStr()) {
+        print($"task {i} read back {back}")
+    }
+    return back.Length() as long
+}
+
+async function Slow(long ms) -> long {
+    await async.Offload()
+    os.SleepMs(ms)        // blocks a pool thread, not a worker
+    await async.Delay(1)  // back on the workers
+    return ms
+}
+
+async function Quick() -> long {
+    await async.Delay(1)
+    return 1
+}
+
+function main() {
+    string dir = string("")
+    os.Env("OKAY_TEST_DIR", ref dir)
+    if (dir.Length() == 0) {
+        dir.Append(".")
+    }
+    List<async.TaskThrows<long, os.IoError>> tasks = List<async.TaskThrows<long, os.IoError>>()
+    for (long i = 0; i < 30; i++) {
+        tasks.Push(RoundTrip(fs.Join(dir.AsStr(), $"async_{i}.txt"), i))
+    }
+    long total = 0
+    while (tasks.Length() > 0) {
+        var t = tasks.Pop()
+        total += t.Wait() catch -1000
+    }
+    print($"bytes read back: {total}")
+
+    var missing = async.ReadFile(fs.Join(dir.AsStr(), "no/such/file.txt").AsStr())
+    try {
+        string s = try missing.Wait()
+        print("read a missing file")
+    } catch (os.IoError e) {
+        print($"missing: {os.ErrorText(e)}")
+    }
+
+    // more blocking tasks than workers: the quick ones still finish while the slow ones sleep on the pool
+    List<async.Task<long>> slow = List<async.Task<long>>()
+    for (long i = 0; i < 70; i++) {
+        slow.Push(Slow(50))
+    }
+    long quick = 0
+    for (long i = 0; i < 100; i++) {
+        var q = Quick()
+        quick += q.Wait()
+    }
+    print($"quick tasks while slow ones block: {quick}")
+    long slept = 0
+    while (slow.Length() > 0) {
+        var s = slow.Pop()
+        slept += s.Wait()
+    }
+    print($"slow tasks: {slept}")
+    var direct = async.Offload()
+    direct.Wait()  // waited for outside async code: ends at once
+    for (long i = 0; i < 30; i++) {
+        try {
+            try fs.Remove(fs.Join(dir.AsStr(), $"async_{i}.txt").AsStr())
+        } catch (os.IoError e) {
+            print($"remove: {os.ErrorText(e)}")
+        }
+    }
+    print("done")
+}

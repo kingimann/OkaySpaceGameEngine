@@ -360,68 +360,23 @@ void OkayScriptVM::Impl::RegisterStoryBuiltins(BuiltinCtx& c) {
         //   no name = this object's runner), dialogue_active(), set_story(name, value),
         //   get_story(name), story_flag(name) / set_story_flag(name, on), start_quest(id),
         //   complete_objective(id, index), fail_quest(id), quest_state(id), quest_active(id).
-        b["start_dialogue"] = [sceneOf, go](std::vector<Value>& a) {
-            DialogueRunner* r = nullptr;
-            if (a.empty() || a[0].AsString().empty()) { if (GameObject* g = go()) r = g->GetComponent<DialogueRunner>(); }
-            if (!r && !a.empty()) r = DialogueRunner::FindByName(sceneOf(), a[0].AsString());
-            if (!r) { Log::Warning("[script] start_dialogue: no Dialogue Runner named ", a.empty() ? std::string() : a[0].AsString()); return Value{false}; }
-            return Value{r->StartDialogue(a.size() > 1 ? SafeInt(a[1].AsFloat()) : -1)};
-        };
-        b["stop_dialogue"]   = [sceneOf](std::vector<Value>&) { if (DialogueRunner* r = DialogueRunner::ActiveIn(sceneOf())) r->Stop(); return Value{}; };
-        b["dialogue_active"] = [sceneOf](std::vector<Value>&) { return Value{DialogueRunner::ActiveIn(sceneOf()) != nullptr}; };
-        b["set_story"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (StoryState* st = StoryState::Get(sceneOf(), true)) st->Set(a[0].AsString(), a[1]);
-            return Value{};
-        };
-        b["get_story"] = [sceneOf](std::vector<Value>& a) {
-            StoryState* st = StoryState::Get(sceneOf(), false);
-            return (st && !a.empty()) ? Value{st->Get(a[0].AsString())} : Value{};
-        };
-        b["has_story"] = [sceneOf](std::vector<Value>& a) {
-            StoryState* st = StoryState::Get(sceneOf(), false);
-            return Value{st && !a.empty() && st->Has(a[0].AsString())};
-        };
-        b["set_story_flag"] = [sceneOf](std::vector<Value>& a) {
-            if (!a.empty()) if (StoryState* st = StoryState::Get(sceneOf(), true)) st->SetFlag(a[0].AsString(), a.size() < 2 || a[1].AsBool());
-            return Value{};
-        };
-        b["story_flag"] = [sceneOf](std::vector<Value>& a) {
-            StoryState* st = StoryState::Get(sceneOf(), false);
-            return Value{st && !a.empty() && st->HasFlag(a[0].AsString())};
-        };
-        b["start_quest"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), true);
-            return Value{q && q->StartQuest(a[0].AsString())};
-        };
-        b["complete_objective"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), true);
-            return Value{q && q->CompleteObjective(a[0].AsString(), a.size() > 1 ? SafeInt(a[1].AsFloat()) : 0)};
-        };
-        b["add_quest_progress"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), true);
-            return Value{q && q->AddProgress(a[0].AsString(), a.size() > 1 ? SafeInt(a[1].AsFloat()) : 0, a.size() > 2 ? SafeInt(a[2].AsFloat()) : 1)};
-        };
-        b["complete_quest"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), false);
-            return Value{q && q->CompleteQuest(a[0].AsString())};
-        };
-        b["fail_quest"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), false);
-            return Value{q && q->FailQuest(a[0].AsString())};
-        };
-        b["quest_state"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), false);
-            return Value{std::string(q ? q->StatusName(a[0].AsString()) : "inactive")};
-        };
-        b["quest_active"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), false);
-            return Value{q && q->IsActive(a[0].AsString())};
-        };
-        b["quest_completed"] = [sceneOf](std::vector<Value>& a) {
-            QuestLog* q = a.empty() ? nullptr : QuestLog::Get(sceneOf(), false);
-            return Value{q && q->IsCompleted(a[0].AsString())};
-        };
-        b["toggle_journal"] = [sceneOf](std::vector<Value>&) { if (QuestLog* q = QuestLog::Get(sceneOf(), false)) q->ToggleJournal(); return Value{}; };
+        c.alias("start_dialogue", "Okay.Story.start_dialogue");
+        c.alias("stop_dialogue", "Okay.Story.stop_dialogue");
+        c.alias("dialogue_active", "Okay.Story.dialogue_active");
+        c.alias("set_story", "Okay.Story.set_value");
+        c.alias("get_story", "Okay.Story.value");
+        c.alias("has_story", "Okay.Story.has_value");
+        c.alias("set_story_flag", "Okay.Story.set_flag");
+        c.alias("story_flag", "Okay.Story.flag");
+        c.alias("start_quest", "Okay.Story.start_quest");
+        c.alias("complete_objective", "Okay.Story.complete_objective");
+        c.alias("add_quest_progress", "Okay.Story.add_quest_progress");
+        c.alias("complete_quest", "Okay.Story.complete_quest");
+        c.alias("fail_quest", "Okay.Story.fail_quest");
+        c.alias("quest_state", "Okay.Story.quest_state");
+        c.alias("quest_active", "Okay.Story.quest_active");
+        c.alias("quest_completed", "Okay.Story.quest_completed");
+        c.alias("toggle_journal", "Okay.Story.toggle_journal");
         // The scene's look (docs/rendering/rendering.md): post_set("bloom", 1) / post_set("tonemap", "filmic"),
         // fog_set(on [, "#rrggbb"] [, start, end] [, mode [, density]]), weather_set("rain" [, intensity]),
         // time_of_day([hours]) on the scene's DayNightCycle.

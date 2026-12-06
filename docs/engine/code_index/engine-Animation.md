@@ -2,11 +2,11 @@
 
 # Code index: engine-Animation
 
-Back to the [code index](../code_index.md). 14 headers, 134 names.
+Back to the [code index](../code_index.md). 15 headers, 181 names.
 
 ## `engine/include/okay/Animation/AnimationClip.hpp`
 
-- `AnimationClip` class, line 17: A named set of animation tracks (one curve per property)
+- `AnimationClip` class, line 18: A named set of animation tracks (one curve per property)
 
 ## `engine/include/okay/Animation/AnimationCurve.hpp`
 
@@ -14,29 +14,79 @@ Back to the [code index](../code_index.md). 14 headers, 134 names.
 
 ## `engine/include/okay/Animation/AnimationLogic.hpp`
 
-- `Keyframe` struct, line 30: A single keyframe (time in seconds, value).
-- `CurveWrap` enum, line 38: AnimationCurve::Wrap as a number (Clamp, Loop, PingPong).
-- `Clampf` function, line 41
-- `Repeat` function, line 43: Mathf::Repeat and Mathf::PingPong.
-- `PingPong` function, line 47
-- `WrapTime` function, line 53: t brought into the curve's range by its wrap mode (unchanged when the keys span no time).
-- `FirstNotBefore` function, line 67: The first key in [from, n) whose time is not before t (n when there is none), by halving.
-- `CurveLocateCpp` function, line 83: AnimationCurve::Locate: keys i and i+1 around t (wrapped) and the fraction u between them; false with fewer than two
-- `CurveTangentCpp` function, line 96: The slope at key m from its two neighbouring secants (one is sRight); 0 at the curve's ends, at a peak or valley.
-- `CurveEvaluateCpp` function, line 111: AnimationCurve::Evaluate: linear between keys, or the monotone cubic Hermite (Fritsch-Butland tangents).
-- `CurveReduceCpp` function, line 135: AnimationCurve::Reduce's choice: the indices of the keys a linear curve keeps (each key the straight line between
-- `UseOkayScript` function, line 187
-- `SetUseOkayScript` function, line 197: Tests: run one version or the other from now on.
-- `ImplementationName` function, line 204: Which version of the animation math this program runs, as the player logs it at start-up ("[anim] ...").
-- `CurveLocate` function, line 223
-- `CurveEvaluate` function, line 229
-- `CurveReduce` function, line 235
+- `Keyframe` struct, line 32: A single keyframe (time in seconds, value).
+- `CurveWrap` enum, line 40: AnimationCurve::Wrap as a number (Clamp, Loop, PingPong).
+- `Clampf` function, line 43
+- `Repeat` function, line 45: Mathf::Repeat and Mathf::PingPong.
+- `PingPong` function, line 49
+- `WrapTime` function, line 55: t brought into the curve's range by its wrap mode (unchanged when the keys span no time).
+- `FirstNotBefore` function, line 69: The first key in [from, n) whose time is not before t (n when there is none), by halving.
+- `CurveLocateCpp` function, line 85: AnimationCurve::Locate: keys i and i+1 around t (wrapped) and the fraction u between them; false with fewer than two
+- `CurveTangentCpp` function, line 98: The slope at key m from its two neighbouring secants (one is sRight); 0 at the curve's ends, at a peak or valley.
+- `CurveEvaluateCpp` function, line 113: AnimationCurve::Evaluate: linear between keys, or the monotone cubic Hermite (Fritsch-Butland tangents).
+- `CurveReduceCpp` function, line 137: AnimationCurve::Reduce's choice: the indices of the keys a linear curve keeps (each key the straight line between
+- `UseOkayScript` function, line 189
+- `SetUseOkayScript` function, line 199: Tests: run one version or the other from now on.
+- `ImplementationName` function, line 206: Which version of the animation math this program runs, as the player logs it at start-up ("[anim] ...").
+- `CurveLocate` function, line 225
+- `CurveEvaluate` function, line 231
+- `CurveReduce` function, line 237
 
 ## `engine/include/okay/Animation/ClipGraph.hpp`
 
 - `Build` function, line 22: Replace 'sm''s states with the locomotion graph for 'ma''s clips. Returns how
 - `InsertLocomotion` function, line 152: Put this model's locomotion blend into 'sm' without removing the other states.
 - `Ensure` function, line 213: The model's base-layer Animator: the one already on 'go', else a new one built
+
+## `engine/include/okay/Animation/ClipGraphLogic.hpp`
+
+- `Point2` struct, line 41: A blend-tree motion's place: its threshold (1D) or the point (threshold, posY) in 2D.
+- `IkKey` struct, line 43: One key of an IK weight curve: normalized clip time and weight (AnimStateMachine::State::IkKey).
+- `Trs` struct, line 45: One bone's local transform.
+- `PoseAccum` struct, line 52: One bone's running weighted sum while many clips are blended (ModelAnimator::PoseWeighted). 'ref': the first
+- `CondKind` enum, line 62: AnimStateMachine::Cond as a number (only the ones decided by a parameter's value are here).
+- `QNormalized` function, line 70: Quat::Normalized.
+- `SlerpCpp` function, line 76: Quat::Slerp, with the transcendental functions from OKAY_CLIPGRAPH_MATH.
+- `KeyQuatCpp` function, line 95: A unit quaternion from four raw key values (zero length -> identity).
+- `TrackQuatCpp` function, line 101: The per-component quaternion track's value made unit length (a zero length keeps x, y, z and sets w to 1).
+- `SlerpShortCpp` function, line 110: Spherical interpolation from a to b by u along the shorter arc, in double. Written from the definition: with
+- `QuatAngleCpp` function, line 125: Angle in radians between two unit quaternions (as rotations).
+- `ReduceQuatCpp` function, line 132: Greedy reduction of a linear quaternion rotation (n >= 3 keys, tolRad > 0): extend each kept segment while the
+- `Weights2DCpp` function, line 159: 2D blend weights (freeform cartesian, gradient band): every motion gets a weight from where p sits relative to
+- `PickMotionsCpp` function, line 188: Which two motions (indices, in threshold order with ties kept in index order) a 1D blend value falls between,
+- `SampleIkCurveCpp` function, line 207: An IK weight curve at a normalized time (past 1 on a loop). No keys: 'scale'; otherwise the keys (0..1 over the
+- `MatchRateCpp` function, line 227: A speed-matched tree's playback rate: the wanted speed over the speed its weighted motions move at (their
+- `ExitTimeReachedCpp` function, line 238: Whether a transition's exit time has come: a looping state tests the place in its current loop (an exit time
+- `RoundHalfAwayInt` function, line 246: A float rounded to the nearest int, halves away from zero, as std::lround is specified. Done here rather than by
+- `CondHoldsCpp` function, line 255: A transition condition decided by a parameter's value: 'f' the float parameter (ints are it rounded), 'b' the
+- `LayerClipTimeCpp` function, line 268: A layer motion's time in a clip of length 'len' > 0: wrapped into [0, len) when it loops, clamped otherwise.
+- `LayerPhaseCpp` function, line 272: A layer blend tree's shared phase after 'dt' seconds at 'rate' over a cycle of 'cycle' seconds.
+- `AdvanceBlendPhaseCpp` function, line 280: The shared phase of a blend after a step: looping trees wrap so the feet stay in step; a one-shot stops at its
+- `DirectionalPickCpp` function, line 291: The directional locomotion blend (ModelAnimator::DirectionalBlendStep): the gradient-band weight of each of the
+- `KeepPairOrderCpp` function, line 331: The two winners trade places when their weights cross; the blend is "how much of b", so a swap would turn 0.49
+- `CrossfadeCpp` function, line 338: One bone of a two-clip crossfade: position and scale lerped, rotation the shorter-arc normalised lerp, by bw.
+- `PoseAccumAddCpp` function, line 352: Add one clip's sample of a bone, weight wk > 0, to its running sum. The first sample's rotation is the reference
+- `PoseAccumApplyCpp` function, line 372: Land a bone's blended sum on its current transform 'cur': the average itself at amount ~1, a move towards it
+- `GatherPoints` function, line 450: The motions as a plain array for the OkayScript version (that path only).
+- `KeyQuat` function, line 457
+- `TrackQuat` function, line 461
+- `SlerpShort` function, line 465
+- `QuatAngle` function, line 469
+- `ReduceQuat` function, line 473
+- `Weights2D` function, line 478
+- `PickMotions` function, line 483
+- `SampleIkCurve` function, line 487
+- `MatchRate` function, line 492
+- `ExitTimeReached` function, line 496
+- `CondHolds` function, line 500
+- `LayerClipTime` function, line 504
+- `LayerPhase` function, line 508
+- `AdvanceBlendPhase` function, line 512
+- `DirectionalPick` function, line 517
+- `KeepPairOrder` function, line 522
+- `Crossfade` function, line 526
+- `PoseAccumAdd` function, line 530
+- `PoseAccumApply` function, line 534
 
 ## `engine/include/okay/Animation/ClipPresets.hpp`
 

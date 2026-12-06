@@ -2039,10 +2039,10 @@ the value it replaces.
 import okay.fs
 
 struct Log {
-    fs.File file
-    long lines
+    public fs.File file
+    public long lines
 
-    constructor(string_view path, bool open) {
+    public constructor(string_view path, bool open) {
         lines = 0
         if (open) {
             file = fs.Create(path) catch fs.File()
@@ -2061,10 +2061,10 @@ Fix: set the field on every path (`else { file = fs.File() }`), or give it a sta
 import okay.fs
 
 struct Log {
-    internal fs.File file
-    long lines
+    public fs.File file
+    public long lines
 
-    internal constructor(string_view path, bool open) {
+    public constructor(string_view path, bool open) {
         lines = 0
         if (open) {
             file = fs.Create(path) catch fs.File()

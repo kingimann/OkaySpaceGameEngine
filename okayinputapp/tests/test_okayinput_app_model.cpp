@@ -196,7 +196,8 @@ void Profiles() {
         CHECK(!m.NewProfile("default", &err));   // the same name in another case
         CHECK(m.NewProfile("Racing game", &err));
         CHECK(m.Profiles().size() == 2 && m.ProfileName() == "Racing game");
-        CHECK(m.ProfilePath() == fs::u8path(dir + "profiles/Racing game.okayremap").u8string());
+        // Compared as paths, not strings: on Windows the model builds it with \ and the expected text has /.
+        CHECK(fs::u8path(m.ProfilePath()) == fs::u8path(dir + "profiles/Racing game.okayremap"));
         CHECK(ReadAll(dir + "okayinput.cfg").find("profile=Racing game") != std::string::npos);
         CHECK(ValidProfileName("Game_1.v2") && !ValidProfileName("trail.") && !ValidProfileName(std::string(61, 'a')));
         // Edit with the remapping editor (what the window's Controllers tab does) and save.

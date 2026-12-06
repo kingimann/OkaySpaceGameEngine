@@ -1,0 +1,8 @@
+section: OkayScript
+---
+- The engine's input code (which key a letter is on, the keys and mouse
+  buttons a game reads, the on-screen joystick, pad and buttons, the use,
+  pickup and lean keys, tap or hold) is now also written in OkayScript. The
+  C++ version still runs by default; set OKAY_OKAYSCRIPT_INPUT=1 before
+  starting the editor or the player to run the OkayScript one. Everything
+  should behave exactly as before; the log says which one runs.

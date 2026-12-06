@@ -48,9 +48,12 @@ V TransformSetPosition(GameObject* self, Args& a);
 V TransformMoveBy(GameObject* self, Args& a);
 V TransformLocalPosition(GameObject* self, Args& a);
 V TransformSetLocalPosition(GameObject* self, Args& a);
+V TransformMoveLocalBy(GameObject* self, Args& a);
 V TransformRotation(GameObject* self, Args& a);
 V TransformSetRotation(GameObject* self, Args& a);
 V TransformTurnBy(GameObject* self, Args& a);
+V TransformLocalRotation(GameObject* self, Args& a);
+V TransformSetLocalRotation(GameObject* self, Args& a);
 V TransformScale(GameObject* self, Args& a);
 V TransformSetScale(GameObject* self, Args& a);
 V TransformForward(GameObject* self, Args& a);
@@ -113,6 +116,9 @@ V AudioOneShot(GameObject* self, Args& a);
 V AudioOneShotAt(GameObject* self, Args& a);
 V AudioSetGroupVolume(GameObject* self, Args& a);
 V AudioGroupVolume(GameObject* self, Args& a);
+V AudioSetMasterVolume(GameObject* self, Args& a);
+V AudioMasterVolume(GameObject* self, Args& a);
+V AudioSetMuted(GameObject* self, Args& a);
 V AnimationSetNumber(GameObject* self, Args& a);
 V AnimationNumber(GameObject* self, Args& a);
 V AnimationSetFlag(GameObject* self, Args& a);
@@ -340,6 +346,9 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Transform", "set_local_position", {P("position", T::Vector3), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&TransformSetLocalPosition), false,
         "Place the object relative to its parent.",
         "Transform::localPosition"));
+    out.push_back(Entry("Transform", "move_local_by", {P("offset", T::Vector3), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&TransformMoveLocalBy), false,
+        "Move the object by an offset relative to its parent (in its parent's units).",
+        "Transform::Translate"));
     out.push_back(Entry("Transform", "rotation", {Opt("target", T::Object, DefaultTarget())}, T::Vector3, static_cast<ScriptApiFnPtr>(&TransformRotation), true,
         "The object's turn in the world as degrees around X, Y and Z.",
         "Transform::Rotation, Quat::ToEulerDegrees"));
@@ -349,6 +358,12 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Transform", "turn_by", {P("degrees", T::Vector3), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&TransformTurnBy), false,
         "Turn the object further by degrees around its own X, Y and Z.",
         "Transform::localRotation"));
+    out.push_back(Entry("Transform", "local_rotation", {Opt("target", T::Object, DefaultTarget())}, T::Vector3, static_cast<ScriptApiFnPtr>(&TransformLocalRotation), true,
+        "The object's turn relative to its parent as degrees around X, Y and Z.",
+        "Transform::LocalEulerAngles"));
+    out.push_back(Entry("Transform", "set_local_rotation", {P("degrees", T::Vector3), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&TransformSetLocalRotation), false,
+        "Turn the object to degrees around X, Y and Z relative to its parent.",
+        "Transform::localRotation, Quat::Euler"));
     out.push_back(Entry("Transform", "scale", {Opt("target", T::Object, DefaultTarget())}, T::Vector3, static_cast<ScriptApiFnPtr>(&TransformScale), true,
         "The object's size relative to its parent.",
         "Transform::localScale"));
@@ -535,6 +550,15 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Audio", "group_volume", {P("group", T::String)}, T::Float, static_cast<ScriptApiFnPtr>(&AudioGroupVolume), true,
         "One mixer group's volume.",
         "AudioMixer::groupVolume"));
+    out.push_back(Entry("Audio", "set_master_volume", {P("volume", T::Float)}, T::Void, static_cast<ScriptApiFnPtr>(&AudioSetMasterVolume), false,
+        "The volume of every sound together, 0 to 1 (an options menu's main slider).",
+        "AudioMixer::masterVolume"));
+    out.push_back(Entry("Audio", "master_volume", {}, T::Float, static_cast<ScriptApiFnPtr>(&AudioMasterVolume), true,
+        "The volume of every sound together, 0 to 1.",
+        "AudioMixer::masterVolume"));
+    out.push_back(Entry("Audio", "set_muted", {Opt("on", T::Bool, V(true))}, T::Void, static_cast<ScriptApiFnPtr>(&AudioSetMuted), false,
+        "Mute or unmute every sound (the mixer's mute switch).",
+        "AudioMixer::muted"));
     out.push_back(Entry("Animation", "set_number", {P("parameter", T::String), P("value", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&AnimationSetNumber), false,
         "Set a number parameter of the object's animation state machine.",
         "AnimStateMachine::SetFloat"));

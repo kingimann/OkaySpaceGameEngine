@@ -54,7 +54,12 @@ struct Inst {
         // A SIMD vector operation (design note 61): `vop` says which (VecOp below). A vector is 16 bytes in one register
         // of the float class; `extra` is the lane width in bytes (1, 2, 4 or 8), `fp` says the lanes are floats and `uns`
         // that integer lanes are unsigned.
-        Vec
+        Vec,
+        // A branch-free choice (the Faster-Than-Cpp plan, item S1): dst = (a != 0) ? b : args[0], all 8 bytes, integer
+        // registers (a float value's bits move as they are). Made by opt/select.cpp from a small if or if-else; the
+        // targets use a conditional move (x86-64 CMOVcc, Intel SDM vol. 2; AArch64 CSEL, Arm ARM C6.2). Pure: b and
+        // args[0] are both computed first, so neither may fault.
+        Select
     } op = Op::Mov;
     int dst = -1;
     int extra = 8;  // byte width for a load, store, or narrowing move

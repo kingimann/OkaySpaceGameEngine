@@ -8,6 +8,8 @@
 // the compiler writes (SitePool).
 #include "Lower.hpp"
 
+#include "DebugTypes.hpp"
+
 #include "arm64/abi_aapcs64.hpp"
 
 #include "x64/abi_sysv.hpp"
@@ -20,6 +22,7 @@
 #include "obj/image.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -641,6 +644,12 @@ public:
             if (F.modes[i] != ParamMode::Own || !TypeNeedsCleanup(P, F.params[i])) continue;
             Own(i, true);
         }
+        for (std::size_t v = 0; v < F.vars.size(); ++v) {
+            // a constructor's field that cannot start as zeros: false until its first `=` (Stmt::fieldSetVar)
+            if (!F.vars[v].ctorField) continue;
+            AllocVar(v);
+            SetVar(v, I(0));
+        }
         Stmts(*F.decl->body);
         if (!Terminated()) CleanTo(0, false);
         if (!Terminated()) LeakCheck();
@@ -651,7 +660,35 @@ public:
             else Ret(I(0), 8, false);  // not reached: the checker refused a function that can end without `return`
         }
         MarkEscapes();
+        DebugVariables();
         return std::move(f_);
+    }
+
+    // For debuggers (okaycodegen::DebugVar, ir/ir.hpp): the function's source name and place, and each named variable
+    // with the value that holds it (or its address); debugVarTypes[i] is debugVars[i]'s type, made into a debug type by
+    // LowerProgram (DebugTypes.hpp). Changes no code.
+    std::vector<const Type*> debugVarTypes;
+    void DebugVariables() {
+        f_.debugName = F.display.empty() ? F.symbol : F.display;
+        f_.debugFile = F.file;
+        f_.debugLine = F.decl ? F.decl->line : 0;
+        for (std::size_t i = 0; i < F.vars.size() && i < varReg_.size(); ++i) {
+            const VarInfo& v = F.vars[i];
+            if (v.name.empty() || !(std::isalpha(static_cast<unsigned char>(v.name[0])) || v.name[0] == '_')) continue;
+            okaycodegen::DebugVar d;
+            d.name = v.name;
+            d.param = i < F.params.size();
+            d.line = v.line;
+            if (i < byValReg_.size() && byValReg_[i] >= 0) {
+                d.reg = byValReg_[i];  // a class reference lent to read: the reference itself
+            } else {
+                d.reg = varReg_[i];
+                d.indirect = varMem_[i] != 0;
+            }
+            if (d.reg < 0) continue;
+            f_.debugVars.push_back(d);
+            debugVarTypes.push_back(v.type);
+        }
     }
 
 private:
@@ -3055,6 +3092,21 @@ private:
                 if (TypeNeedsCleanup(P, t)) {
                     // the old value ends here (design note 3.1 rule 1: overwrite); a variable whose value moved out, or
                     // that has none yet, has nothing to clean up; memory behind a raw pointer is unsafe code's to manage
+                    if (s.fieldSetVar >= 0) {
+                        // a constructor's field that cannot start as zeros, maybe not set yet (design note 22.1):
+                        // its zero bytes are no value, so only a value set on an earlier path is cleaned up
+                        const std::size_t hv = static_cast<std::size_t>(s.fieldSetVar);
+                        std::string yes = NewLabel(), done = NewLabel();
+                        Operand held = varMem_[hv] ? R(Load(R(varReg_[hv]), Width(F.vars[hv].type), true)) : R(varReg_[hv]);
+                        Branch(held, yes, done);
+                        StartBlock(yes);
+                        DropAt(addr, t);
+                        Jump(done);
+                        StartBlock(done);
+                        StoreValue(addr, v, t);
+                        SetVar(hv, I(1));
+                        return;
+                    }
                     int flag = target.kind == ExprKind::Name && target.global < 0 ? flagOf_[static_cast<std::size_t>(target.var)] : -1;
                     if (flag >= 0) {
                         std::string yes = NewLabel(), done = NewLabel();
@@ -4707,7 +4759,9 @@ private:
             Operand v = Value(arg);
             if (g.modes[first + i - 1] == ParamMode::Read && pt->IsAggregate() && RefersToStorage(arg)) LendOf(arg, false, lends);
             if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
-            if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
+            // A value that holds a lock (design note 22.1) is lent as itself: a copy would be a second lock.
+            const bool lent = g.modes[first + i - 1] == ParamMode::Read && TypeHoldsLock(P, pt);
+            if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice && !lent) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
                 // original while the call runs).
                 int copy = Local(pt->size);
@@ -4916,6 +4970,11 @@ std::vector<okaycodegen::arm64::CEdge> Arm64CEdges(const Program& p, const Modul
 Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options) {
     Module m;
     for (const auto& file : p.files) m.files.push_back(file->path);
+    // the variables' types for debuggers (DebugTypes.hpp), shared by every function of the module
+    DebugTypeTable debugTypes(p, m.debugTypes);
+    auto debugTypesOf = [&](okaycodegen::Function& f, const std::vector<const Type*>& types) {
+        for (std::size_t i = 0; i < f.debugVars.size() && i < types.size(); ++i) f.debugVars[i].type = debugTypes.Of(types[i]);
+    };
     StrPool strs;
     SitePool sites;
     ObjSitePool objSites;
@@ -4938,6 +4997,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         }
         FnLower fl(p, fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
         if (fi.decl && fi.decl->isAsync) {  // design note 73: what a call of it calls to make its task block
             m.funcs.push_back(AsyncStarter(p, fi, fl.FrameSize()));
@@ -4955,6 +5015,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (!referenced(fi->symbol)) continue;
         FnLower fl(p, *fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
         map.push_back(MapEntry{"func", fi->symbol, fi->module});
     }
     for (int callee : p.spawns) {

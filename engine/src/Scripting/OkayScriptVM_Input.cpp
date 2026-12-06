@@ -59,7 +59,6 @@ void OkayScriptVM::Impl::RegisterInputBuiltins(BuiltinCtx& c) {
         b["response_curve"] = [](std::vector<Value>& a) {   // (action, t 0..1) -> shaped value, to draw the curve
             return Value{a.size() < 2 ? 0.0f : InputActions::ShapeValue(a[1].AsFloat(), InputActions::GetResponse(a[0].AsString()))};
         };
-        b["mouse_wheel"] = [](std::vector<Value>&) { return Value{Input::MouseWheel()}; };
         // haptic("heartbeat", 0): a rumble pattern (tap, buzz, pulse, heartbeat, ramp, "ramp down") on a controller;
         // haptic_strength(0.5) scales every pattern (0 = vibration off), kept for the player.
         b["haptic"] = [](std::vector<Value>& a) { return Value{!a.empty() && InputHaptics::Play(a[0].AsString(), a.size() > 1 ? SafeInt(a[1].AsFloat()) : 0)}; };
@@ -251,12 +250,9 @@ void OkayScriptVM::Impl::RegisterInputBuiltins(BuiltinCtx& c) {
         };
         b["mouse_x"] = [](std::vector<Value>&) { return Value{Input::MousePosition().x}; };
         b["mouse_y"] = [](std::vector<Value>&) { return Value{Input::MousePosition().y}; };
-        b["mouse"] = [](std::vector<Value>& a) {
-            return Value{Input::GetMouseButton(a.empty() ? 0 : SafeInt(a[0].AsFloat()))};
-        };
-        b["mouse_held"] = [](std::vector<Value>& a) {
-            return Value{Input::GetMouseButton(a.empty() ? 0 : SafeInt(a[0].AsFloat()))};
-        };
+        // mouse / mouse_held / mouse_down are the shared Okay.Input functions (buttons 0 to 4; others warn once).
+        c.alias("mouse", "Okay.Input.mouse_held");
+        c.alias("mouse_held", "Okay.Input.mouse_held");
         b["move_towards"] = [](std::vector<Value>& a) {   // (current, target, maxDelta)
             float c = a.size() > 0 ? a[0].AsFloat() : 0.0f, t = a.size() > 1 ? a[1].AsFloat() : 0.0f, m = a.size() > 2 ? a[2].AsFloat() : 0.0f;
             return Value{std::fabs(t - c) <= m ? t : c + (t > c ? m : -m)};
@@ -270,9 +266,7 @@ void OkayScriptVM::Impl::RegisterInputBuiltins(BuiltinCtx& c) {
             char buf[64]; std::snprintf(buf, sizeof(buf), "%.*f", d, a.empty() ? 0.0f : a[0].AsFloat());
             return Value{std::string(buf)};
         };
-        b["mouse_down"] = [](std::vector<Value>& a) {
-            return Value{Input::GetMouseButtonDown(a.empty() ? 0 : SafeInt(a[0].AsFloat()))};
-        };
+        c.alias("mouse_down", "Okay.Input.mouse_pressed");
         b["gamepad_x"] = [](std::vector<Value>&) { return Value{Input::GamepadAxis().x}; };
         b["gamepad_y"] = [](std::vector<Value>&) { return Value{Input::GamepadAxis().y}; };
         b["gamepad"] = [](std::vector<Value>& a) {

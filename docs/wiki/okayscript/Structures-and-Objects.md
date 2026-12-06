@@ -243,6 +243,11 @@ are refused (OS2004); give them different names, or use [default argument values
   (OS2010), even one that could be zero.
 - A constructor cannot throw an error (OS2095): write a function that makes the value and throws. It is not called by
   hand (`p.constructor(..)` is OS2045).
+- A field whose type needs cleanup and cannot start as zeros (an `fs.File`, another struct with a constructor, a class
+  reference, a function value) holds no value until the constructor sets it. The constructor must set it on every
+  path, and must not read it or call a method of `this` before then (OS2250). Its first `=` cleans up nothing (the
+  zero bytes are not a value: an `fs.File` of zeros would be standard input); a later `=` cleans up the value it
+  replaces.
 - The old form, a method `void Init(ref this, ...)`, is OS2101 with what to write instead.
 - For built-in types, `int()` is 0, `bool()` is `false`, and so on.
 

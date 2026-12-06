@@ -1,0 +1,1 @@
+bad/class_field_unset.okay:13:5: error OS2250: the constructor of Machine can reach its end without setting `main`, which cannot start as zeros (a Part always refers to an object: give it one (Part(..)), or write Part? for one that may be none): set it on every path before then

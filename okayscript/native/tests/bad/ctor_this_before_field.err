@@ -1,0 +1,1 @@
+bad/ctor_this_before_field.okay:9:9: error OS2250: `this` is used before the constructor sets `file`, which cannot start as zeros (File is made by its constructor: write File(..) with the constructor's arguments): a method could read or clean up its zero bytes, so set it first

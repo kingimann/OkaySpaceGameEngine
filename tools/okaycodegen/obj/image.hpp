@@ -122,6 +122,30 @@ struct Image {
     // C++ exceptions, debuggers and profilers then walk through this code. Off by default (okay-cc's objects keep their
     // bytes); OkayScript's `--emit obj` turns it on.
     bool unwindTables = false;
+    // Debug information for outside debuggers (obj/debug_info.hpp, written into executables with .debug_line): each
+    // function's code range, its frame base and where each of its named variables lives, as DWARF 5 location
+    // expressions the target's selector writes (section 2.5, 2.6; empty: no location, a debugger shows "optimized out");
+    // and the types they name (Module::debugTypes). Only the x86-64 selector records them today. No bytes change.
+    struct DebugVarLoc {
+        std::string name;
+        int type = -1;
+        bool param = false;
+        int line = 0;
+        std::vector<unsigned char> loc;
+        std::size_t from = 0, to = 0;  // to > from: `loc` holds only in [from, to) of the code (a location list)
+    };
+    struct DebugFunc {
+        std::string name;
+        std::size_t start = 0, end = 0;
+        int file = -1;
+        int line = 0;
+        std::vector<unsigned char> frameBase;
+        std::vector<DebugVarLoc> vars;
+    };
+    std::vector<DebugFunc> debugFuncs;
+    std::vector<DebugType> debugTypes;
+    // Where each instruction of the function selectBlocks last selected starts in the code (in block order).
+    std::vector<std::size_t> instStarts;
 };
 
 // Bytes, little-endian.
@@ -162,11 +186,13 @@ template <class Homes, class Mem, class Other>
 void selectBlocks(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff, const Homes& homes,
                   Mem mem, Other other) {
     std::size_t localIndex = 0;
+    im.instStarts.clear();
     for (std::size_t bi = 0; bi < f.blocks.size(); ++bi) {
         const Block& b = f.blocks[bi];
         im.labels[blockLabel(f.name, b.name)] = im.bytes.size();
         for (std::size_t ii = 0; ii < b.code.size(); ++ii) {
             const Inst& in = b.code[ii];
+            im.instStarts.push_back(im.bytes.size());
             if (in.pos.line > 0 && (im.lines.empty() || im.lines.back().addr < start || im.lines.back().file != in.pos.file ||
                                     im.lines.back().line != in.pos.line || im.lines.back().col != in.pos.col)) {
                 Image::LineRow row;

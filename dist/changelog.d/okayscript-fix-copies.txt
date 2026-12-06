@@ -1,0 +1,9 @@
+section: Fixes and new things
+roadmap: OkayScript: a Mutex passed to a function is no longer copied; File fields in constructors fixed
+---
+- OkayScript (compiled programs): a Mutex, Atomic or Channel given to a
+  function is now the caller's own one, not a copy, so its lock really
+  protects the data. Copying one by `=` is now a move.
+- OkayScript: a constructor that sets an fs.File field (or another field
+  made by a constructor) no longer first closes handle 0 (standard
+  input). Such a field must be set on every path of the constructor.

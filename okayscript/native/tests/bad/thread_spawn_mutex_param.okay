@@ -1,0 +1,15 @@
+module thread_spawn_mutex_param
+import okay.thread
+import okay.sync
+
+// Design note 22.1: `spawn` cannot lend a Mutex to another thread through a plain parameter (it was copied before).
+function Add(sync.Mutex<long> m) {
+    var g = m.Lock()
+    g.At() += 1
+}
+
+function main() {
+    sync.Mutex<long> m = sync.Mutex<long>(0)
+    var h = spawn Add(m)
+    h.Join()
+}

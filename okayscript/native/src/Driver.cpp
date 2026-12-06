@@ -5,6 +5,8 @@
 //   okayscript check <file.okay> [--target <t>] [--emit exe|obj]  find mistakes without building
 //   okayscript script [limits] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
 //   okayscript lsp                      the language server for editors (Lsp.hpp, design note 31)
+//   okayscript fmt [--check] <files|folders>  one standard layout (Format.hpp)
+//   okayscript profile <file.okay> [args...]  compile, run and sample it; the busiest functions and lines (Profile.hpp)
 //   okayscript migrate <folder> [--apply]  upgrade a project's OkayScript (okayscript/src/Migrate.cpp, run by the VM
 //                                       command line; here its upgraded module files are also checked by this compiler)
 // Anything else goes to the VM command line (okayscript/cli/main.cpp) as before, so `okayscript file.okay` is the same
@@ -21,9 +23,11 @@
 // Our own code.
 #include "Check.hpp"
 #include "Diag.hpp"
+#include "Format.hpp"
 #include "Frontend.hpp"
 #include "Lower.hpp"
 #include "Lsp.hpp"
+#include "Profile.hpp"
 #include "StdFiles.hpp"
 #include "Target.hpp"
 #include "WindowsOs.hpp"
@@ -86,6 +90,8 @@ int Usage(const std::string& why) {
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
                  "       okayscript lsp\n"
+                 "       okayscript fmt [--check] <file.okay | folder>...\n"
+                 "       okayscript profile <file.okay> [args...]\n"
                  "       okayscript migrate <project folder> [--apply]   (okayscript migrate --help)\n"
                  "targets: " << TargetNames() << " (default " << TargetName(HostTarget()) << ")\n";
     return 64;
@@ -101,6 +107,8 @@ int Help(bool asked) {
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
          "  lsp                  the language server for editors\n"
+         "  fmt    <files|folder> format OkayScript files in place, one standard layout ([--check] changes nothing)\n"
+         "  profile <file.okay>  compile, run and sample it: the busiest functions and lines (Linux x86-64; [args...])\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
@@ -400,7 +408,7 @@ int NativeMain(int argc, char** argv) {
     o.command = argv[1];
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
-        if (o.command == "run" && !o.input.empty()) {
+        if ((o.command == "run" || o.command == "profile") && !o.input.empty()) {
             o.runArgs.push_back(a);
         } else if (a == "-o" && o.command == "build") {
             if (i + 1 >= argc) return Usage("-o needs a file name");
@@ -439,7 +447,7 @@ int NativeMain(int argc, char** argv) {
     if (o.input.empty()) return Usage("no source file");
     if (o.panicHook && !o.emitObj) return Usage("--panic-hook is for --emit obj (a program of ours handles its own panics)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
-    if (o.command == "run" && o.target != HostTarget())
+    if ((o.command == "run" || o.command == "profile") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +
                      " program with `okayscript build --target " + TargetName(o.target) + "` and run it there");
@@ -471,6 +479,7 @@ int NativeMain(int argc, char** argv) {
         }
         return 0;
     }
+    if (o.command == "profile") return ProfileExecutable(exe, o.runArgs);
     // run: write it to a private temporary file, run it, remove it.
     return RunExecutable(exe, o.runArgs);
 }
@@ -499,8 +508,9 @@ okayscript::migrate::ModuleCheck MigrateCheck(const std::string& path, const std
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) okayscript::migrate::SetModuleChecker(MigrateCheck);
     if (argc >= 2 && (std::strcmp(argv[1], "build") == 0 || std::strcmp(argv[1], "check") == 0 ||
-                      std::strcmp(argv[1], "run") == 0))
+                      std::strcmp(argv[1], "run") == 0 || std::strcmp(argv[1], "profile") == 0))
         return okayscript::native::NativeMain(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "fmt") == 0) return okayscript::native::FormatCommand(argc, argv);
     if (argc == 2 && std::strcmp(argv[1], "lsp") == 0) return okayscript::native::RunLanguageServer();
     if (argc == 1) return okayscript::native::Help(false);
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))

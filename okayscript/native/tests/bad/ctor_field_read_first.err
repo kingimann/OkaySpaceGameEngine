@@ -1,0 +1,1 @@
+bad/ctor_field_read_first.okay:9:13: error OS2250: `file` is used before the constructor sets it: it cannot start as zeros (File is made by its constructor: write File(..) with the constructor's arguments), so it holds no value yet

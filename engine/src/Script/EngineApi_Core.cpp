@@ -25,16 +25,9 @@ void Ctx::BindCore() {
         g.props.push_back(ro("transform", tTr,
             [trIdx](const Value& s, CallContext& c) { return MakeRef(Resolve(std::get<ObjRef>(s), c.loc), trIdx); },
             "The object's Transform (position, rotation, scale)."));
-        g.staticMethods.push_back(method("Find", {tString}, {"name"}, tGO,
-            [goIdx](const Value&, std::vector<Value>& a, CallContext& c) {
-                Scene* sc = c.self ? c.self->scene() : nullptr;
-                return sc ? MakeRef(sc->Find(S(a[0])), goIdx) : Value{};
-            }, "The first active object with this name, or null if there is none."));
-        g.staticMethods.push_back(method("FindWithTag", {tString}, {"tag"}, tGO,
-            [goIdx](const Value&, std::vector<Value>& a, CallContext& c) {
-                Scene* sc = c.self ? c.self->scene() : nullptr;
-                return sc ? MakeRef(sc->FindWithTag(S(a[0])), goIdx) : Value{};
-            }, "The first active object with this tag, or null if there is none."));
+        // The OkayEngine API's: Find also takes a "Parent/Child" path; both see only objects switched on in the hierarchy.
+        g.staticMethods.push_back(sharedMethod("Find", "Okay.Objects.find"));
+        g.staticMethods.push_back(sharedMethod("FindWithTag", "Okay.Objects.find_tagged"));
     }
     {
         ApiType& t = api.types[(std::size_t)api.transform];

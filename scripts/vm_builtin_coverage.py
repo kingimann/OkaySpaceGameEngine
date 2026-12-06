@@ -283,6 +283,15 @@ def render(rows, alias_rows, counts):
       " %(comps)d generated component classes. Plus %(aliases)d `alias(...)` second names (listed at the end): each is"
       " **remove** once scripts use one name." % counts)
     w("")
+    done = [r for r in alias_rows if r[1].startswith("Okay.")]
+    w("**Already aliases of the OkayEngine API: %d.** A built-in turned into `alias(\"name\", \"Okay.X.y\")` calls the"
+      " shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name." % len(done))
+    w("")
+    w("| Name | Now calls | Where |")
+    w("|---|---|---|")
+    for a, b, path, line in done:
+        w("| `%s` | `%s` | `%s:%d` |" % (a, b, path.split("/")[-1], line))
+    w("")
     w("## By file")
     w("")
     w("| File | " + " | ".join(MARKS) + " |")

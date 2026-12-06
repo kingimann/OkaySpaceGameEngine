@@ -97,7 +97,7 @@ release job or the installer build for this change.
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
 | ac-detect | OkayAntiCheat: signed rule packs, client detectors (memory patch, injection, memory handles), enforcement levels, developer tools only warned | `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt` (Tools folder), then open the log | New in this change; tested on Linux (real probes); the Windows probes are compile-checked only, never run on Windows |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
-| async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async` | New on `claude2/okayscript-async-events`, not merged or released; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
+| async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async`; the scene `examples\okayscript_async\hopper.okayscene` in the editor | Language merged (#1577), not released yet; the engine running script tasks each frame and the scene are new on `claude2/okayscript-async-2` (design note 74), not merged; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
 | audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
 | boat1 | Water waves, floating things and a boat to drive | `examples\boat\boat_lake.okayscene` (File > Open, Play), **GameObject > Vehicles > Boat**, Add Component > Physics 3D > Buoyancy and Gameplay > Boat Controller, Water Inspector > Style | New in this change; headless tests only, Windows and GPU not run |
 | bs2 | Build Settings: search, Game and Advanced pages, checks, history | Editor: File > Build Settings (Ctrl+B) | New in this change; the editor and player were compile-checked on Linux but not run on Windows |
@@ -116,6 +116,7 @@ release job or the installer build for this change.
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
+| osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
@@ -1747,7 +1748,7 @@ struck part, death goes limp and revive gets up. Scripts: `active_ragdoll("knock
 **Honest status.** Tested headless on Linux only (`ctest -R active_ragdoll`). Never run in a real editor window or on Windows.
 Its limbs do not collide with other moving bodies yet, and the get-up uses a helper force (see the guide).
 
-## async-events. OkayScript async/await and events (design note 73, branch `claude2/okayscript-async-events`, not merged or released yet)
+## async-events. OkayScript async/await and events (design note 73, merged in #1577, not released yet; the engine part, design note 74, on `claude2/okayscript-async-2`)
 
 OkayScript has two new language features, in compiled programs (`okayscript run`) and in scripts (`okayscript
 script`, the same VM the engine's scripts use):
@@ -1789,12 +1790,23 @@ Open a Command Prompt in the folder where you unpacked the release (the one with
    `event Moved(int x, int y)` and `emit Moved(1)`, then `Tools\okayscript.exe run bad.okay`. You should see
    `error OS2221: this event takes 2 arguments ..., got 1`.
 
+5. **In the engine: a cube that hops once a second.** Open the editor, **File > Open...**, paste
+   `<install folder>\examples\okayscript_async\hopper.okayscene`, press **Play**. The orange cube moves one unit to
+   the right every second, and turns round after every fourth hop. Each time it lands, the **Console** shows
+   `[script] landed: hop 1`, `landed: hop 2`, and so on. Its script is `examples\okayscript_async\hopper.okay`: an
+   `async function` that loops on `await delay(1000)` and an `event Landed` raised with `emit`.
+   - **Pause** the game: the cube stops, because `delay` counts game time. Resume, and it carries on.
+   - **Stop** Play: the task ends with the scene, and no more lines appear.
+   - **An error in a task:** add `throw "oops"` after the `emit Landed(hops)` line, save, press Play. After one second
+     the Console shows `OkayScript task: line 20: oops`, with the object's name (Hopper) and the file.
+
 Verified: all of the above on Linux with the same programs (the native test suite on linux-x64, on linux-arm64 in
 our simulator and on windows-x64 through stand-ins of the Windows calls; the VM tests `okayscript_cli_async_*`,
 `okayscript_lang_language`). Unverified: a real Windows PC, and that the release copies `examples\okayscript_async`
-(it is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`, not run here). Engine scripts: a task started by a
-script in a scene runs only as far as it can when the script loads (the engine does not run script tasks each frame
-yet).
+(it is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`, not run here). Step 5 is checked by the engine tests
+`test_scripting_examples` (the scene is loaded as an exported game and played for 2.5 seconds: two hops, two landings)
+and `test_okayscript_engine_lang` (pause, reload, an object destroyed with a task waiting, a task error in the Console
+with its line). The editor's Play button itself and the Console panel were not run here.
 
 ## Sound stays smooth at a low frame rate (bug fix)
 
@@ -2551,6 +2563,40 @@ Unverified: a whole release built with this change (the release job was not run)
 Windows, and Windows Defender's view of a freshly made `.exe` (unsigned programs can be held for a scan the first time).
 If the compiler ever fails to build for a release, the release keeps the script-only `okayscript.exe`, which says
 "`build` is not here" (the build log shows a warning "OkayScript compiler not shipped").
+
+## osnet. OkayScript networking (`okay.net`)
+
+What it is: OkayScript programs built with the native compiler can now open TCP connections, listen for them, send
+UDP datagrams, look up names and serve many connections from one thread with `net.Poller`. Guide: the wiki's
+Standard Library Reference, section `okay.net`.
+
+Where: the release (from the first release after this is merged) and the test build from the "Dev build" workflow.
+Both ship `Tools\okayscript.exe` with the native compiler and the example folder `examples\okayscript_net`.
+
+Steps on Windows:
+1. Open a Command Prompt in the folder where you unpacked the release or test build (the one with `OkaySpace.exe`).
+2. Run `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay`.
+   This compiles the example to a Windows program and runs it. The program starts a small echo server on this
+   computer (127.0.0.1 only), connects five clients to it, sends one UDP message between two sockets and looks up the
+   name `localhost`.
+3. The first time, **Windows Firewall may ask** whether to allow the program on networks. Everything stays on this
+   computer, so it works either way: Cancel is fine (Allow makes no difference here).
+4. You should see exactly these seven lines (the same as `examples\okayscript_net\net_echo.out`):
+   ```
+   echo: hello from client 0
+   echo: hello from client 1
+   echo: hello from client 2
+   echo: hello from client 3
+   echo: hello from client 4
+   udp: udp ping (from the sender: true)
+   localhost is 127.0.0.1
+   ```
+   If something fails, it prints `network error: ` and the reason instead (for example a refused connection).
+
+What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` for linux-x64, linux-arm64 (our
+simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
+`ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
+ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
 
 ## own-switch. One place to switch our own code on and off (all on by default)
 

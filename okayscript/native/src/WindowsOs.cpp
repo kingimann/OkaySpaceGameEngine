@@ -9,6 +9,8 @@
 #include "ir/build.hpp"
 #include "x64/windows_pe.hpp"
 
+#include <set>
+
 namespace okayscript {
 namespace native {
 namespace {
@@ -225,6 +227,17 @@ const std::vector<std::string>& WindowsImports(bool threads) {
         return all;
     }();
     return threads ? withThreads : names;
+}
+
+const char* WindowsImportDll(const std::string& name) {
+    // Winsock 2 (Microsoft's Winsock reference: each of these is exported by ws2_32.dll), what okay.net.layer's Windows
+    // file (okayscript/okay/net/windows.okay) declares.
+    static const std::set<std::string> winsock = {
+        "WSAStartup", "WSAGetLastError", "WSASocketW", "connect",     "bind",        "listen",
+        "accept",     "send",            "recv",       "sendto",      "recvfrom",    "closesocket",
+        "shutdown",   "setsockopt",      "getsockopt", "getsockname", "getpeername", "ioctlsocket",
+        "WSAPoll",    "select",          "GetAddrInfoW", "FreeAddrInfoW"};
+    return winsock.count(name) ? "ws2_32.dll" : "kernel32.dll";
 }
 
 }  // namespace native

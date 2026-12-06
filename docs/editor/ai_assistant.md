@@ -101,7 +101,7 @@ tokens are bytes / 4, a rough guide):
 | scene group only | 24,361 | 6,090 | 43 |
 | look only | 21,449 | 5,362 | 42 |
 | chat only | 1,283 | 320 | 0 |
-| tool search (the default now) | TS_BYTES | TS_TOKENS sent; about TS_LOADED loaded up front | 99 deferred + the search tool |
+| tool search (the default now) | not measured yet (WIP) | not measured yet; `ctest -R automation` prints it | 99 deferred + the search tool |
 
 These are one request each. A task that runs many steps sends one request per step, so the old cost grew with
 every step; Claude Code's own system prompt and tools are not in these numbers. Cache reads are shown apart in the token line, because

@@ -7,6 +7,7 @@
 #include <set>
 #include <system_error>
 
+#include "okay/Core/FileCopy.hpp"   // okay::CopyFileOver: MinGW copy_file with overwrite_existing fails over an existing file
 #include "okay/Core/Json.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Crypto/Sha256.hpp"
@@ -481,7 +482,7 @@ bool BuildGameInstaller(const GameBuildInput& in, GameBuildResult& out) {
         for (const FileEntry& f : out.manifest.files) {
             const fs::path to = tmp / RelPath(f.path);
             MakeDirs(to.parent_path(), ec);
-            fs::copy_file(SysPath(in.exportDir / RelPath(f.path)), SysPath(to), fs::copy_options::overwrite_existing, ec);
+            okay::CopyFileOver(SysPath(in.exportDir / RelPath(f.path)), SysPath(to), ec);
             if (ec) { okaylongpath::RemoveAll(tmp, ec); return Fail(out.error, "cannot copy " + f.path + " to the online folder: " + ec.message()); }
         }
         if (!WriteDurable(tmp / kManifestName, manifestText, why) || (!licence.empty() && !WriteDurable(tmp / kLicenceName, licence, why))) {

@@ -1,0 +1,1 @@
+bad/events_emit_no_call.okay:3:1: error OS2220: `emit` raises an event with its arguments in parentheses: `emit Died(5)`, `emit player.Hit(damage)`

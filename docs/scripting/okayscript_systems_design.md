@@ -5881,6 +5881,142 @@ other language's syntax for these or code. Error codes OS2180 to OS2186 (OS2182 
   57 (compile-time calls), 69 (the view rule) and 70 (slices as views); generated wrappers and scope-exit actions as
   general ideas; our own code, names and messages. Possible IP conflicts: none found.
 
+## 73. async, await and events (2026-12-05)
+
+Owner syntax points 10 (`async`/`await` with a real scheduler) and 11 (events: `event`, `emit`, subscribe and
+unsubscribe), in the native compiler (`okayscript/native/src/`, `okayscript/okay/async.okay`, `okayscript/okay/core.okay`)
+and in the script VM (`okayscript/src/`, `okayscript/include/okayscript/`). Our own design, written from general
+compiler texts (stackless coroutines lowered to a state machine, liveness of values across a suspension point), work
+queues and the observer pattern; no code, names or messages from another compiler or runtime. Error codes OS2200 to
+OS2209 (async) and OS2220 to OS2224 (events).
+
+### 73.1 Native async: the language
+
+- `async function F(params) -> T [throws E]` in a program or module file. A call gives `async.Task<T>`
+  (`async.TaskThrows<T, E>` when F throws); the body runs on okay.async's workers. `Task.Wait()` blocks the calling
+  thread and gives the result (consumes the task); `Done()` asks; the destructor of a task never awaited waits for it,
+  as a thread handle's does (a TaskThrows also cleans up an error nobody read).
+- `await t` only in an async function (OS2202), only as a whole statement, a variable's value, the right side of `=`,
+  or `return`'s value (OS2203): the suspension point is then always between statements, which keeps the lowering to
+  one shape. `try await t` and `await t catch v` work as for calls (section 35); `Case(from E)` too.
+- Parameters are values: no `ref`, `borrow`, view or `ref` result (OS2205); each parameter and the result must be
+  Transferable (OS2206), since the task may run on another thread. An async function is a root of the race walk
+  (section 30), as a spawned function is. Not as a function value or with `spawn` (OS2207); `try F()` on the call
+  (OS2208); a throwing task dropped unawaited (OS2209); no import of okay.async (OS2200); `main`, methods and C
+  functions cannot be async (OS2201).
+
+### 73.2 Native async: the lowering (Lower.cpp, FnLower::RunAsync and the functions after it)
+
+- The async function becomes `F.resume(block) -> bool` (true: ended) and a starter `__okay_async_new.F(args)` that
+  allocates the task block with `async.NewTask(size, code)`, copies the arguments in, and calls `async.Start`.
+- The block: a 64-byte header (0 resume code, 8 first env word, 16 state number, 20 done, 24 lock word, 28 failed, 32
+  the waiter, 40 the queue link, 48 the block size, 56 a timer's deadline), then the result, the error slot
+  (`64 + Round16(max(16, size of the result))`), the parameters, and every local variable of the body: `Local()` gives a
+  frame slot in the block instead of a stack slot, so locals keep their values across a suspension with no copying.
+- Each `await` is a numbered stop. Before it, the virtual registers live after it (from `opt::computeLiveness`, those
+  set outside block 0) are stored into the block; the task calls `async.AwaitReady(child, self)`; if the child has not
+  ended, the resume function returns false. The dispatch at the top switches on the state number to the restore code
+  of each stop, which loads the saved registers and jumps back. A 16-byte vector register is saved whole. An await
+  inside a loop makes the control flow irreducible; the optimizer's loop code is dominance-based and stays correct.
+- `return v` stores the result and ends; an error (`throw`, a failed `try`) stores the error word and sets failed. The
+  task then calls `async.Complete`, which wakes the waiter (a task: queued again; a thread in `Wait()`: woken by a futex).
+
+### 73.3 Native async: the scheduler (okay.async)
+
+- A first-in first-out run queue under a futex lock word; one worker thread per CPU (at least 2, at most 64), started
+  the first time a task is, detached (`thread.Detach`) and running until the program ends. A worker that blocks in
+  `Wait()` or in a dropped task's destructor while no worker is idle adds one worker, so blocked workers cannot stop
+  the queue. `AwaitReady` and `Complete` take the task's lock word, so a child that ends while its parent is suspending
+  cannot be missed.
+- Timers: `Delay(ms)` is a task with no code and a deadline, in a list sorted by deadline; one timer thread looks every
+  millisecond (Windows has no futex wait with a timeout in our stand-ins) and completes the tasks that are due.
+- This is the first thread pool in OkayScript: section 71's structured threads still start an OS thread per task.
+
+### 73.4 Native events
+
+- `event Died(string_view who, int hp)` in a struct or class, or as a local, declares a value of okay.core's
+  `Event<(string_view, int) => void>` that starts empty. Its parameters are read only (OS2222 on `ref`, `own`, `borrow`);
+  it has no result (OS2223).
+- `x.Died += handler` calls `Subscribe` and `x.Died -= handler` calls `Unsubscribe` (the most recently subscribed
+  handler that is the same function value). `Subscribe` gives a number for `Cancel(id)`; `Count()` and `Clear()` too.
+  A handler is kept, so a lambda that borrows names is refused (OS2064): write `own (..) => ..`. The event is named by
+  a name or fields of one (OS2224).
+- `emit x.Died(args)` (OS2220 if `x.Died` is not an event, OS2221 for the wrong number of arguments) is written out by
+  the checker (Check.cpp `Emit`) as: each argument once into a hidden variable (a name, a field of one or a constant is
+  used as it is), `n = x.Died.EmitBegin()`, then for i below n, `if (x.Died.EmitLive(i))` call the handler at
+  `EmitAt(i)`, then `EmitEnd()`.
+- **Order and removal during an emit.** Handlers run in the order they were subscribed. While an emit runs, nothing in
+  the event's arrays moves: a handler subscribed during it is past n and not called by it; a handler removed during it
+  has its number set to 0 and is not called if it has not run yet. When the outermost emit ends (a depth count), the
+  removed ones are cleaned up and the rest closed up. So a handler may remove itself, remove another, subscribe new
+  ones or emit the same event again.
+
+### 73.5 The script VM
+
+- **async.** `async function` (a modifier word the parser already skipped; now kept as `FunctionDecl::isAsync`) compiles
+  to a chunk flagged `async` (bytecode: bit 2 of the body-kind byte, which was 0 or 1). A call makes the frame as for a
+  generator (`NewGenerator`, shared with generators) and a task `{"__task": id}` queued on the runtime's scheduler.
+  `await e` is the call `__await(e)` compiled to `Op::Await`. In the async body, a task that has not ended stops the
+  body: the operand stack is saved as at a generator's `yield`, with the program counter on the Await itself, so when
+  the task is resumed the op runs again and finds the task ended. At the top level, `await t` and `t.wait()` run the
+  scheduler until t ends. Errors: a task that throws keeps the exception and `await` throws it again (so `try`/`catch`
+  works); one nobody awaited is thrown when the tasks are run (`RunTasks`). A limit (instruction count, memory) stops
+  the whole script, not one task. `delay(ms)` is a task with a deadline; when nothing is ready the scheduler sleeps
+  until the earliest one. `Interpreter::Run` runs the ready tasks at its end; `Interpreter::RunTasks(waitForDelays)` is
+  for hosts, and the `okayscript` command calls `RunTasks(true)` before it exits. `await` in a plain function or a
+  lambda is a syntax error; an async function cannot `yield`.
+- **Events.** The VM had `event Name` with `+=`, `-=` and raising by a call. New: `emit Name(args)` and `emit
+  obj.Name(args)` (the call `__emit(event, args)`, `Op::Emit`, which refuses a value that is not an event), and the same
+  removal rule as the native one: during an emit a removed handler is blanked out (not called if it has not run yet)
+  and erased when the outermost emit ends; one added is not called by it; `-=` removes the most recent equal handler
+  (it removed the first before). Raising by a call now goes through the same code. Global events (the host's
+  `FireSubs`, `RemoveSub`) follow the same rule.
+- New ops `Await` and `Emit` are numbered after `End`, so older files' ops keep their numbers; an older program refuses
+  a file that has them ("unknown op"). The bytecode language version stays 2.
+
+### 73.6 Tests and what is left
+
+- Native: `tests/run/async_basic`, `async_errors`, `async_tasks` (500 tasks, fib(20) fan-out), `async_values`,
+  `events_basic`, `events_order`; 18 `tests/bad/async_*` and 10 `tests/bad/events_*` (a bad test for every code).
+  Run on linux-x64, linux-arm64 (the simulator) and windows-x64 (stand-ins).
+- VM: `tests/okayscript_cli/async_events`, `async_unawaited_error`, `await_plain_function`, `await_not_task`,
+  `async_yield`, `emit_not_event` (each also from bytecode), and `okayscript/tests/test_language.cpp`.
+- **Not done:** async methods; `await` inside a larger expression in compiled code; I/O that suspends a task (epoll,
+  I/O completion ports) and the echo server exit test of stage 14; timers finer than the 1 ms poll; stopping the
+  workers; events as module-level variables in module files.
+  Unverified: real Windows and real ARM64 machines (stand-ins and the simulator only).
+- **Possible IP conflicts:** none found. The words `async`, `await`, `event` and `emit` and the observer pattern are
+  common to many languages; the design and code here are our own.
+
+## 74. Script tasks in the engine, once a frame (2026-12-05)
+
+Section 73 gave the script VM `async function`, `await` and `delay(ms)`, but the engine only ran a script's tasks as
+far as they could go when the script loaded. Now the engine runs them every frame.
+
+- **When.** `OkayScriptVM::CallUpdate` (each Script component's Update, the same in the player and in the editor's Play
+  mode) runs the script's tasks at its end: after `on_update`, the `after()`/`every()` timers and the coroutines, and
+  before the engine's LateUpdate pass (`on_late_update`). A task runs until it ends or stops at an `await` of something
+  not done yet. Tasks also run once at the end of `Load` (the ones the top level started) and at the end of `CallStart`
+  (the ones `on_start` started), so a task's first part does not wait a frame. A task started in an event handler runs
+  at the next of these points.
+- **Game time.** In the engine, `delay(ms)` counts game time, not wall-clock time: the runtime has a game clock
+  (`UseGameClock`, `AdvanceTaskClock`), which `CallUpdate` moves by the frame's scaled time before it runs the tasks. So
+  `await delay(1000)` ends after one second of game time, the delay stops while the game is paused (time scale 0), and
+  a slow-motion time scale slows it down. The command-line `okayscript script` keeps the steady clock.
+- **No waiting inside a frame.** With the game clock, a top-level `await` or `t.wait()` of a delay that has not ended
+  would have to stop the game. It is refused with an error that says to `await` it inside an async function.
+- **Stopping.** A script's tasks live in its runtime: when Play stops or the scene unloads, the Script component and
+  its VM go and the tasks with them; nothing more of them runs. Loading new source (hot reload, a pooled object
+  reused) drops the old program's tasks first (`StopTasks`), so a task never runs code that is no longer loaded.
+- **Errors.** A task error that nobody can await any more (the task value is gone) is reported once, in the Console, as
+  `OkayScript task: line N: message`, with the object and the file from the Script component's Console source, like any
+  other script error. A task whose value is still held keeps its error for the `await` that may come.
+- **Tests.** `tests/test_okayscript_engine_lang.cpp` part 4 (a cube moved one unit per second of game time, its event,
+  a pause, a task error with its line, a reload that ends the old tasks, an object destroyed with a task waiting, the
+  top-level wait refused) and `tests/test_scripting_examples.cpp` (the shipped scene `examples/okayscript_async/
+  hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
+- **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.
+
 ## P. Profile-guided builds, whole-program removal and code alignment (2026-12-05)
 
 Owner goal (2026-12-05): compiled OkayScript faster than fully optimized C++ with the same algorithms, without giving

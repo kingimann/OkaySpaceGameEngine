@@ -1,0 +1,6 @@
+// Design note 73: await is only inside an async function; elsewhere Wait() waits.
+import okay.async
+async function Work() -> long {
+    return 1
+}
+long x = await Work()

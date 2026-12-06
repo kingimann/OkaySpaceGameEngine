@@ -811,10 +811,8 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 
 **Status: Implemented** (design note 73, `docs/scripting/okayscript_systems_design.md`) on linux-x64, linux-arm64 and
 windows-x64 executables. Our own design, written from compiler texts on stackless coroutines and work queues, not from
-another compiler or runtime. Networking is in `okay.net`: blocking sockets with timeouts and `net.Poller`, the readiness
-poller (epoll on Linux, `WSAPoll` on Windows) ([Standard Library Reference](Standard-Library-Reference#okaynet)). Async
-code does not yet await socket readiness: a server serves many connections from one thread with a `Poller`, or uses a
-thread per connection.
+another compiler or runtime. Async code can also wait on sockets, files and other programs without holding a thread
+([Waiting on sockets, files and programs](#waiting-on-sockets-files-and-programs)).
 
 - `async function F(..) -> T` is a function whose call does not run it at once: the call gives a **task**,
   `async.Task<T>` (or `async.TaskThrows<T, E>` when F `throws E`), and F's body runs on one of `okay.async`'s worker
@@ -948,7 +946,143 @@ No C library and no OS thread per task.
 
 **Limits.** An async method (OS2201) and `await` inside an expression (OS2203) are not done. The timer thread looks
 every millisecond, so a delay ends up to about 1 ms late. The worker threads run until the program ends. A task that
-blocks a worker in another way (a `Mutex`, a `Channel` read, file I/O) holds that worker until it returns.
+blocks a worker in another way (a `Mutex`, a `Channel` read, a plain `fs.ReadAll`) holds that worker until it returns:
+use the async calls below, or `await async.Offload()` first.
+
+### Waiting on sockets, files and programs
+
+**Status: Implemented** 2026-12-06 (design note 73.7) on linux-x64, linux-arm64 and windows-x64 (tested in our
+simulator and with stand-ins of the Windows calls; not yet on a real Windows PC or ARM64 machine).
+
+- **Sockets** (`okay.net`): `s.ReadAsync(max)` gives up to `max` bytes as a `string` (`""` when the other end has
+  closed), `s.WriteAsync(data)` writes all of it, `listener.AcceptAsync()` gives the next connection and
+  `net.ConnectAsync(address)` a new one. Each gives a task (`TaskThrows<.., NetError>`); `try await` it. A task that
+  waits for a socket is parked with **one reactor thread** that waits on a `net.Poller` for all such sockets of the
+  program (epoll on Linux, `WSAPoll` on Windows) and puts the task back on the run queue when its socket is ready: a
+  thousand waiting connections cost no threads of their own. Blocking `Read`, `Write` and `Accept` still work on the
+  same socket afterwards.
+- **Files** (`okay.async`): `async.ReadFile(path)`, `async.WriteFile(path, data)` and `async.AppendFile(path, data)`.
+  Linux's epoll cannot watch ordinary files, so these run on okay.async's **blocking pool** (threads apart from the
+  workers, up to 64): the waiting task holds a pool thread, and the workers go on with other tasks.
+- **Your own blocking code**: `await async.Offload()` moves the rest of an async function onto the blocking pool until
+  its next `await` (which brings it back to the workers) or its end.
+- **Programs** (`okay.process`): `process.Start(program, args, process.kInput | process.kOutput)` starts a program
+  without waiting; `p.Write`, `p.CloseInput()`, `p.Read`, `p.ReadError`, `p.Wait()`, `p.WaitTimeout(ms, ref code)`,
+  `p.Kill()` (exit code 137 on every system), and the tasks `p.WaitAsync()`, `p.ReadAsync(max)`,
+  `p.ReadErrorAsync(max)`, `p.WriteAsync(data)` (on the blocking pool).
+
+An echo server and its clients in one program (each connection a task of its own):
+
+```okayscript run
+import okay.async
+import okay.net
+
+async function Serve(own net.TcpStream s) -> long throws net.NetError {
+    long bytes = 0
+    while (true) {
+        string got = try await s.ReadAsync(256)
+        if (got.Length() == 0) {
+            return bytes
+        }
+        bytes += got.Length() as long
+        try await s.WriteAsync(got.AsStr())
+    }
+    return bytes
+}
+
+async function Server(own net.TcpListener l, long clients) -> long throws net.NetError {
+    List<async.TaskThrows<long, net.NetError>> served = List<async.TaskThrows<long, net.NetError>>()
+    for (long i = 0; i < clients; i++) {
+        net.TcpStream s = try await l.AcceptAsync()
+        served.Push(Serve(s))
+    }
+    long total = 0
+    while (served.Length() > 0) {
+        var t = served.Pop()
+        long n = try await t
+        total += n
+    }
+    return total
+}
+
+async function Ask(net.Address at, own string text) -> string throws net.NetError {
+    net.TcpStream c = try await net.ConnectAsync(at)
+    try await c.WriteAsync(text.AsStr())
+    string back = try await c.ReadAsync(256)
+    return back
+}
+
+try {
+    net.TcpListener l = try net.Listen(net.Loopback4(0))
+    net.Address at = try l.LocalAddress()
+    var server = Server(l, 2)
+    var a = Ask(at, string("hello"))
+    var b = Ask(at, string("async world"))
+    print(try a.Wait())
+    print(try b.Wait())
+} catch (net.NetError e) {
+    print(net.ErrorText(e))
+}
+```
+
+```output
+hello
+async world
+```
+
+(The server task ends when both clients have closed; the program does not wait for it here. A complete server that
+stops on request is the shipped example `examples/okayscript_async/async_echo_server.okay`.)
+
+Files and a program from tasks:
+
+```okayscript run
+import okay.async
+import okay.os
+import okay.process
+
+async function Copy() -> long throws os.IoError {
+    try await async.WriteFile("async_wiki.txt", "line one\n")
+    try await async.AppendFile("async_wiki.txt", "line two\n")
+    string text = try await async.ReadFile("async_wiki.txt")
+    return text.Length() as long
+}
+
+async function Blocking() -> long {
+    await async.Offload()   // from here on a pool thread
+    os.SleepMs(5)           // blocks it, not a worker
+    return 5
+}
+
+var c = Copy()
+print(c.Wait() catch -1)
+var b = Blocking()
+print(b.Wait())
+try {
+    List<string> args = List<string>()
+    args.Push(string("-c"))
+    args.Push(string("echo from a child"))
+    process.Process p = try process.Start("sh", args, process.kOutput)
+    var out = p.ReadAsync(100)
+    print((try out.Wait()).AsStr().Trim())
+    var code = p.WaitAsync()
+    print(try code.Wait())
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+18
+5
+from a child
+0
+```
+
+**Limits.** No I/O completion ports (Windows) or io_uring (Linux) yet: files and programs hold a pool thread while
+they wait. The async socket calls have no time limit of their own (the socket's `SetTimeout` is for the blocking
+calls), there are no UDP async calls, and a parked task cannot be cancelled. On Windows before Windows 10 version 2004,
+`WSAPoll` does not report a refused connection, so `ConnectAsync` would keep waiting there. No TLS (encrypted
+connections): encryption stays with libsodium.
 
 ### async and await in the script VM
 
@@ -1036,7 +1170,8 @@ engine test `test_scripting_examples` plays the shipped scene.)
 - A structured task that changes its own part of a borrowed List or slice (each task its range): today results go
   through `Gather`, an `Atomic` or a `Mutex`.
 - `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan); async methods; `await` inside
-  a larger expression in compiled code; asynchronous file and network I/O (epoll, I/O completion ports).
+  a larger expression in compiled code; I/O completion ports and io_uring (async files and programs use a blocking
+  pool), timeouts and UDP for the async socket calls.
 - Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
   done.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).

@@ -3,6 +3,8 @@ import okay.net.layer as layer
 import okay.net.dns as dns
 import okay.os as os
 import okay.fs as fs
+import okay.async as async
+import okay.thread
 
 // Networking (stage 14): IPv4 and IPv6 addresses, TCP streams and listeners, UDP sockets, name lookup and a readiness
 // poller. The same on linux-x64, linux-arm64 and windows-x64: the work is done by okay.net.layer, one file per
@@ -15,7 +17,9 @@ import okay.fs as fs
 // Name lookup: Linux reads /etc/hosts, then asks the name servers of /etc/resolv.conf with DNS queries over UDP (TCP
 // when a reply is cut short), written here from RFC 1035 (okay.net.dns) — no C library resolver. Windows asks the
 // system (GetAddrInfoW). net.QueryDns asks one given server, on every system.
-// Async (async/await, the other half of stage 14) is not here yet: Poller is the readiness half an executor needs.
+// Async: ReadAsync, WriteAsync, AcceptAsync, ConnectAsync and ReceiveFromAsync give tasks that `await` waits for
+// without holding a thread: a task that would wait is parked with one reactor thread that waits on a Poller for every
+// such socket of the program (design note 73.7; at the end of this file).
 // Our own code, written from RFC 791 and RFC 4291 section 2.2 (address text), RFC 5952 (how IPv6 is written), RFC 3986
 // section 3.2.2 ("[v6]:port"), RFC 6761 section 6.3 (localhost), RFC 1035 (DNS), and the OS documentation named in the
 // two layer files.
@@ -582,6 +586,15 @@ function Await(long s, bool write, long ms) throws NetError {
     }
 }
 
+// A blocking call met WouldBlock on a socket an async call made non-blocking: wait for it (as long as `ms` allows; less
+// than 0: no limit), then the call is made again.
+function AwaitAgain(long s, bool write, long ms) throws NetError {
+    long r = try Checked(layer.WaitReady(s, write, ms))
+    if (r == 0) {
+        throw NetError.TimedOut
+    }
+}
+
 // ---- TCP
 
 // A TCP connection: the system's socket, closed when the TcpStream ends (or by Close). `handle` is -1 when nothing is
@@ -591,10 +604,12 @@ function Await(long s, bool write, long ms) throws NetError {
 public struct TcpStream {
     long handle
     long timeoutMs
+    bool nonBlocking  // SetNonBlocking(true): WouldBlock is thrown; else a socket an async call made non-blocking waits
 
     public constructor() {
         handle = -1
         timeoutMs = -1
+        nonBlocking = false
     }
     public function IsOpen(this) -> bool {
         return handle >= 0
@@ -616,12 +631,18 @@ public struct TcpStream {
         try Await(handle, false, timeoutMs)
         out.Reserve(out.Length() + max)
         long n = 0
-        unsafe {
-            ptr<unsigned char> end = out.AsStr().Data() + out.Length()
-            n = layer.Recv(handle, end, max)
-            if (n > 0) {
-                out.AppendBytes(end, n as unsigned long)  // the bytes are in place already: this counts them
+        while (true) {
+            unsafe {
+                ptr<unsigned char> end = out.AsStr().Data() + out.Length()
+                n = layer.Recv(handle, end, max)
+                if (n > 0) {
+                    out.AppendBytes(end, n as unsigned long)  // the bytes are in place already: this counts them
+                }
             }
+            if (n != -11 || nonBlocking) {
+                break
+            }
+            try AwaitAgain(handle, false, timeoutMs)  // an async call made it non-blocking (Windows): wait, as asked
         }
         return try Checked(n) as unsigned long
     }
@@ -648,9 +669,25 @@ public struct TcpStream {
             unsafe {
                 n = layer.Send(handle, data.Data() + done, data.length - done)
             }
+            if (n == -11 && !nonBlocking) {
+                try AwaitAgain(handle, true, timeoutMs)
+                continue
+            }
             try Checked(n)
             done = done + n as unsigned long
         }
+    }
+    // A task giving up to `max` bytes as a string ("" when the other end has closed its side): `try await
+    // s.ReadAsync(4096)` in an async function waits without holding a thread (design note 73.7). Linux reads with
+    // MSG_DONTWAIT; Windows makes the socket non-blocking (the blocking calls above still wait as asked). The socket's
+    // timeout does not apply. One ReadAsync and one WriteAsync at a time may wait on a socket.
+    public function ReadAsync(this, unsigned long max) -> async.TaskThrows<string, NetError> {
+        return ReadOn(handle, max)
+    }
+    // A task that writes all of `data` (copied into the task), waiting without a thread while the socket's buffer is
+    // full.
+    public function WriteAsync(this, string_view data) -> async.TaskThrows<async.Nothing, NetError> {
+        return WriteOn(handle, string(data))
     }
     // TCP_NODELAY: on, small writes go out at once (no Nagle wait); for request/response and game traffic.
     public function SetNoDelay(ref this, bool on) throws NetError {
@@ -659,6 +696,7 @@ public struct TcpStream {
     // Non-blocking: a Read or Write that would wait throws NetError.WouldBlock (use a Poller to know when to retry).
     public function SetNonBlocking(ref this, bool on) throws NetError {
         try Checked(layer.SetNonBlocking(handle, on))
+        nonBlocking = on
     }
     // No more writes from this side: the other end reads 0 (the end) once it has read what was sent.
     public function ShutdownWrite(ref this) throws NetError {
@@ -778,13 +816,29 @@ public struct TcpListener {
         unsigned char[128] sa
         long length = kAddressRoom
         TcpStream c = TcpStream()
-        unsafe {
-            c.handle = try Checked(layer.Accept(handle, &sa[0], ref length))
+        while (true) {
+            long r = 0
+            unsafe {
+                r = layer.Accept(handle, &sa[0], ref length)
+            }
+            if (r == -11 && !nonBlocking) {
+                try AwaitAgain(handle, false, timeoutMs)  // AcceptAsync made it non-blocking: wait, as asked
+                length = kAddressRoom
+                continue
+            }
+            c.handle = try Checked(r)
+            break
         }
-        if (nonBlocking) {
+        when os == windows {
             try Checked(layer.SetNonBlocking(c.handle, false))  // Windows' accepted sockets take the listener's mode
         }
         return c
+    }
+    // A task giving the next connection (blocking, as Accept's are): awaited, it waits without holding a thread. The
+    // listener is made non-blocking for it (a later Accept still waits as asked).
+    public function AcceptAsync(this) -> async.TaskThrows<TcpStream, NetError> {
+        layer.SetNonBlocking(handle, true)  // an error here comes back from the accept itself
+        return AcceptOn(handle)
     }
     // The address it listens on (with the port the system picked, when Listen was given port 0).
     public function LocalAddress(this) -> Address throws NetError {
@@ -1269,4 +1323,345 @@ function QueryTcp(string_view query, Address server, long ms, unsigned short id)
         throw NetError.BadReply
     }
     return r
+}
+
+// ---- async I/O (design note 73.7)
+// A task that would wait for a socket is parked with the reactor: one thread, started with the first such task, that
+// waits on a Poller for every socket some task waits for and ends those tasks when their socket is ready. The workers
+// go on with other tasks meanwhile, so a waiting task holds no thread. Parking is a list under a lock word that the
+// reactor takes over after a Wake (its Poller's Add and Change belong to the thread that waits, as on Windows); the
+// reactor keeps the sockets it watches in two Lists and the parked tasks in a linked list through their blocks, so
+// each wake costs a pass over the parked tasks (fine for the hundreds of connections a game server or tool has). A
+// socket is watched one-shot in effect: after its task is ended it is removed (or changed) until a task parks again.
+// Linux: epoll; Windows: WSAPoll (no completion port yet: its completions do not fit readiness, okay/net/windows.okay).
+// Our own code, written from design note 73 and the readiness model of epoll(7) and WSAPoll.
+
+unsigned int reactorLock = 0
+unsigned long reactorPending = 0   // tasks parked since the reactor last looked, linked through [40]
+long reactorState = 0              // 0 not started, 1 running, below 0 the error that stopped it from starting
+long reactorWake = -1              // its Waker: the handle and the 16 address bytes (Windows)
+unsigned long reactorWakeLo = 0
+unsigned long reactorWakeHi = 0
+
+// A task that ends when `handle` (a socket) is ready for `interest` (kReadable or kWritable, one of them): its result
+// is what is ready as Event's flags (1 readable, 2 writable, 4 hangup, 8 failed), or a negative Linux error number when
+// the socket could not be watched. The block: the header, the result at 64, the handle at 80, the interest at 88.
+public function WhenReady(long handle, int interest) -> async.Task<int> {
+    unsafe {
+        unsigned long b = async.NewTask(96, 0)
+        ((b + 80) as ptr<long>)[0] = handle
+        ((b + 88) as ptr<int>)[0] = interest
+        long r = Park(b)
+        if (r < 0) {
+            ((b + 64) as ptr<int>)[0] = r as int
+            async.Complete(b)
+        }
+        return async.TaskOf<int>(b)
+    }
+}
+
+// Hand block `b` to the reactor (started the first time): 0, or the error that keeps the reactor from starting.
+unsafe function Park(unsigned long b) -> long {
+    async.LockWord(&reactorLock)
+    if (reactorState == 0) {
+        reactorState = StartReactor()
+    }
+    long state = reactorState
+    if (state == 1) {
+        ((b + 40) as ptr<unsigned long>)[0] = reactorPending
+        reactorPending = b
+    }
+    async.UnlockWord(&reactorLock)
+    if (state != 1) {
+        return state
+    }
+    unsigned long[2] address
+    address[0] = reactorWakeLo
+    address[1] = reactorWakeHi
+    layer.WakeWith(reactorWake, &address[0] as ptr<unsigned char>)
+    return 0
+}
+
+// Open the reactor's Poller, keep its Waker and start its thread: 1, or the error. reactorLock is held.
+function StartReactor() -> long {
+    long r = layer.Start()
+    if (r < 0) {
+        return r
+    }
+    Poller p = Poller()
+    r = layer.PollerOpen(ref p.data)
+    if (r < 0) {
+        return r
+    }
+    p.open = true
+    Waker w = p.MakeWaker()
+    unsafe {
+        reactorWake = w.handle
+        reactorWakeLo = (&w.address[0] as ptr<unsigned long>)[0]
+        reactorWakeHi = (&w.address[8] as ptr<unsigned long>)[0]
+    }
+    unsafe {
+        thread.Detach(spawn Reactor(p))
+    }
+    return 1
+}
+
+// The reactor thread: take the newly parked tasks, watch their sockets, wait, end the tasks whose socket is ready.
+// Runs until the program ends.
+function Reactor(own Poller p) {
+    List<long> fds = List<long>()      // the sockets the Poller watches
+    List<int> watched = List<int>()    // and for what
+    List<Event> events = List<Event>()
+    unsigned long waiting = 0          // the parked tasks, linked through [40]
+    while (true) {
+        unsigned long taken = 0
+        unsafe {
+            async.LockWord(&reactorLock)
+            taken = reactorPending
+            reactorPending = 0
+            async.UnlockWord(&reactorLock)
+        }
+        while (taken != 0) {
+            unsigned long b = taken
+            long fd = 0
+            unsafe {
+                taken = ((b + 40) as ptr<unsigned long>)[0]
+                ((b + 40) as ptr<unsigned long>)[0] = waiting
+                fd = ((b + 80) as ptr<long>)[0]
+            }
+            waiting = Rewatch(ref p, ref fds, ref watched, b, fd)
+        }
+        long n = 0
+        unsigned long[96] tokens
+        unsigned int[96] flags
+        unsafe {
+            n = layer.PollerWait(ref p.data, &tokens[0], &flags[0], 96, -1)
+        }
+        if (n < 0) {
+            os.SleepMs(1)  // not expected (a wait on a good epoll or WSAPoll list fails only without memory)
+            continue
+        }
+        for (long i = 0; i < n; i++) {
+            long fd = tokens[i] as long
+            waiting = EndReady(waiting, fd, flags[i] as int)
+            waiting = Rewatch(ref p, ref fds, ref watched, waiting, fd)
+        }
+    }
+}
+
+// Does a task waiting for `interest` go on when its socket shows `f`? A reader on data, the other end's close or an
+// error; a writer on room, a hangup or an error.
+function Wakes(int interest, int f) -> bool {
+    if ((interest & 1) != 0) {
+        return (f & 13) != 0
+    }
+    return (f & 14) != 0
+}
+
+// End the parked tasks of `fd` that `f` lets go on (their result `f`); the list without them.
+function EndReady(unsigned long waiting, long fd, int f) -> unsigned long {
+    unsigned long head = waiting
+    unsafe {
+        unsigned long prev = 0
+        unsigned long b = waiting
+        while (b != 0) {
+            unsigned long next = ((b + 40) as ptr<unsigned long>)[0]
+            if (((b + 80) as ptr<long>)[0] == fd && Wakes(((b + 88) as ptr<int>)[0], f)) {
+                if (prev == 0) {
+                    head = next
+                } else {
+                    ((prev + 40) as ptr<unsigned long>)[0] = next
+                }
+                ((b + 64) as ptr<int>)[0] = f
+                async.Complete(b)  // b may be freed from here on
+            } else {
+                prev = b
+            }
+            b = next
+        }
+    }
+    return head
+}
+
+// Make what the Poller watches for `fd` match the parked tasks of `fd` (`waiting` is the list): add it, change it or
+// remove it. A socket it cannot watch (a closed one) ends its tasks with the error. The list as it is then.
+function Rewatch(ref Poller p, ref List<long> fds, ref List<int> watched, unsigned long waiting, long fd) -> unsigned long {
+    int want = 0
+    unsafe {
+        unsigned long b = waiting
+        while (b != 0) {
+            if (((b + 80) as ptr<long>)[0] == fd) {
+                want = want | ((b + 88) as ptr<int>)[0]
+            }
+            b = ((b + 40) as ptr<unsigned long>)[0]
+        }
+    }
+    long at = -1
+    for (unsigned long i = 0; i < fds.Length(); i++) {
+        if (fds.Get(i) == fd) {
+            at = i as long
+            break
+        }
+    }
+    unsigned long token = fd as unsigned long
+    long r = 0
+    if (want == 0) {
+        if (at >= 0) {
+            layer.PollerControl(ref p.data, 2, fd, token, 0)  // a closed socket is gone already (Linux): no matter
+            fds.Swap(at as unsigned long, fds.Length() - 1)
+            fds.Pop()
+            watched.Swap(at as unsigned long, watched.Length() - 1)
+            watched.Pop()
+        }
+        return waiting
+    }
+    if (at < 0) {
+        r = layer.PollerControl(ref p.data, 1, fd, token, want)
+        if (r == -17) {
+            r = layer.PollerControl(ref p.data, 3, fd, token, want)
+        }
+        if (r == 0) {
+            fds.Push(fd)
+            watched.Push(want)
+        }
+    } else if (watched.Get(at as unsigned long) != want) {
+        r = layer.PollerControl(ref p.data, 3, fd, token, want)
+        if (r == -2) {
+            // Linux dropped it when it was closed; this is a new socket with the same number
+            r = layer.PollerControl(ref p.data, 1, fd, token, want)
+        }
+        if (r == 0) {
+            watched.At(at as unsigned long) = want
+        }
+    }
+    if (r >= 0) {
+        return waiting
+    }
+    if (at >= 0) {
+        fds.Swap(at as unsigned long, fds.Length() - 1)
+        fds.Pop()
+        watched.Swap(at as unsigned long, watched.Length() - 1)
+        watched.Pop()
+    }
+    return EndAll(waiting, fd, r as int)
+}
+
+// End every parked task of `fd` with `result`; the list without them.
+function EndAll(unsigned long waiting, long fd, int result) -> unsigned long {
+    unsigned long head = waiting
+    unsafe {
+        unsigned long prev = 0
+        unsigned long b = waiting
+        while (b != 0) {
+            unsigned long next = ((b + 40) as ptr<unsigned long>)[0]
+            if (((b + 80) as ptr<long>)[0] == fd) {
+                if (prev == 0) {
+                    head = next
+                } else {
+                    ((prev + 40) as ptr<unsigned long>)[0] = next
+                }
+                ((b + 64) as ptr<int>)[0] = result
+                async.Complete(b)
+            } else {
+                prev = b
+            }
+            b = next
+        }
+    }
+    return head
+}
+
+// Wait in an async function until `h` is ready for `interest`; the error when it cannot be watched.
+async function Ready(long h, int interest) throws NetError {
+    int f = await WhenReady(h, interest)
+    if (f < 0) {
+        throw ErrorFromNumber(f as long)
+    }
+}
+
+// The tasks of TcpStream.ReadAsync and WriteAsync, TcpListener.AcceptAsync and ConnectAsync: try the call without
+// waiting; when it would wait (-11), park until the socket is ready and try again.
+async function ReadOn(long h, unsigned long max) -> string throws NetError {
+    while (true) {
+        string out = string("")
+        long n = 0
+        unsafe {
+            out.Reserve(max)
+            ptr<unsigned char> end = out.AsStr().Data()
+            n = layer.RecvNow(h, end, max)
+            if (n > 0) {
+                out.AppendBytes(end, n as unsigned long)
+            }
+        }
+        if (n != -11) {
+            try Checked(n)
+            return out
+        }
+        try await Ready(h, kReadable)
+    }
+    return string("")
+}
+
+async function WriteOn(long h, own string data) throws NetError {
+    unsigned long done = 0
+    while (done < data.Length()) {
+        long n = 0
+        unsafe {
+            n = layer.SendNow(h, data.AsStr().Data() + done, data.Length() - done)
+        }
+        if (n == -11) {
+            try await Ready(h, kWritable)
+            continue
+        }
+        try Checked(n)
+        done = done + n as unsigned long
+    }
+}
+
+async function AcceptOn(long l) -> TcpStream throws NetError {
+    while (true) {
+        unsigned char[128] sa
+        long length = kAddressRoom
+        long r = 0
+        unsafe {
+            r = layer.Accept(l, &sa[0], ref length)
+        }
+        if (r != -11) {
+            TcpStream c = TcpStream()
+            c.handle = try Checked(r)
+            when os == windows {
+                try Checked(layer.SetNonBlocking(c.handle, false))  // it took the listener's mode
+            }
+            return c
+        }
+        try await Ready(l, kReadable)
+    }
+    return TcpStream()
+}
+
+// A task giving a TCP connection to `to`: the attempt is started non-blocking (EINPROGRESS, or WSAEWOULDBLOCK on
+// Windows) and awaited without a thread; the stream it gives is blocking, as Connect's. No time limit of its own (Linux
+// gives up after about two minutes). Windows before Windows 10 version 2004: WSAPoll does not report a refused
+// connection, so the task would wait on (unverified there; ConnectTimeout uses select and has no such gap).
+public function ConnectAsync(Address to) -> async.TaskThrows<TcpStream, NetError> {
+    return ConnectOn(to)
+}
+
+async function ConnectOn(Address to) -> TcpStream throws NetError {
+    TcpStream c = TcpStream()
+    c.handle = try NewSocket(to, 1)
+    try Checked(layer.SetNonBlocking(c.handle, true))
+    unsigned char[128] sa
+    long r = 0
+    unsafe {
+        long length = ToSockaddr(to, &sa[0])
+        r = layer.Connect(c.handle, &sa[0], length)
+    }
+    if (r == -115 || r == -11) {
+        try await Ready(c.handle, kWritable)
+        r = layer.SocketError(c.handle)
+    }
+    try Checked(r)
+    try Checked(layer.SetNonBlocking(c.handle, false))
+    return c
 }

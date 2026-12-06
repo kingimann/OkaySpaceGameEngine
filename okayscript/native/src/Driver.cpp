@@ -167,11 +167,24 @@ int AddStandIns(okaycodegen::Module& m) {
     int rc = CheckOrReport("kernel32_standins.okay", StandInSource(), Target::LinuxX64, true, r);
     if (rc != 0) return rc;
     std::unique_ptr<Program> p = std::move(r.program);
+    // The program's threads (okay.async's workers and blocking pool, design note 73.7) call the stand-ins at the same
+    // time, and the stand-ins have a heap of their own (their okay.mem): it takes its lock from the start, and tells
+    // the threads apart by gettid (LowerOptions::standIns).
+    p->usesThreads = true;
     std::vector<MapEntry> map;
     LowerOptions lower;
     lower.objectFile = true;
+    lower.standIns = true;
     lower.target = Target::LinuxX64;
     okaycodegen::Module s = LowerProgram(*p, map, lower);
+    for (okaycodegen::Global& g : s.globals) {
+        const std::string want = "heapShared";
+        if (g.name.size() >= want.size() && g.name.compare(g.name.size() - want.size(), want.size(), want) == 0 &&
+            g.size >= 1) {
+            g.bytes.resize(static_cast<std::size_t>(g.size), 0);
+            g.bytes[0] = 1;  // okay.mem.ShareHeap() done already
+        }
+    }
     okaycodegen::optimizeModule(s, 1);
     std::set<std::string> own;
     for (const okaycodegen::Function& f : s.funcs) own.insert(f.name);

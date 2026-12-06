@@ -69,6 +69,10 @@ const std::vector<OsCall>& OsCalls() {
         {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},
         {"SIGALTSTACK", 131, 132, nullptr, 2, nullptr},
         {"KILL", 62, 129, nullptr, 2, nullptr},
+        // okay.process (design note 73.7): a descriptor that is readable when a child has ended, and a signal through it
+        // (Linux 5.3 and 5.1; both numbers are the same on x86-64 and arm64, the generic table's newer calls)
+        {"PIDFD_OPEN", 434, 434, nullptr, 2, nullptr},
+        {"PIDFD_SEND_SIGNAL", 424, 424, nullptr, 4, nullptr},
         // okay.net.layer's Linux file (okayscript/okay/net/linux.okay, stage 14): sockets, waiting for one (ppoll; arm64
         // has no poll), the non-blocking flag (fcntl), and the poller (epoll_create1, epoll_ctl, epoll_pwait: arm64 has
         // no epoll_wait; eventfd2 to wake it). Windows does these through ws2_32 in okay/net/windows.okay.

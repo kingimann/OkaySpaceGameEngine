@@ -2,6 +2,7 @@ module okay.async
 import okay.arch.linux_x64 as sys
 import okay.mem
 import okay.os
+import okay.fs
 import okay.thread
 
 // async and await (design note 73): the scheduler and the tasks it runs. Our own code, written from the design note
@@ -18,7 +19,8 @@ import okay.thread
 //
 // A task block: a 64-byte header, then the result (R), then the error slot (E, when F throws), then the task's frame
 // (F's arguments, its variables and the values the state machine keeps between steps):
-//   [0] the resume function and [8] 0 (a function value (unsigned long) => bool); 0 for a timer
+//   [0] the resume function and [8] 0 (a function value (unsigned long) => bool); 0 for a timer, a task made by hand
+//       (okay.net) and an Offload task (which has 1 at [8])
 //   [16] the state (the compiler's: where the resume function goes on from; 0 at the start)
 //   [20] done (0 running, 1 ended: the result or the error is there)
 //   [24] the lock word of [20] and [32]
@@ -134,6 +136,65 @@ public function Delay(long ms) -> Task<Nothing> {
     }
 }
 
+// ---- moving a task off the workers (design note 73.7)
+
+// A task that, awaited in an async function, moves the rest of that function to okay.async's blocking pool: the code
+// after `await async.Offload()` runs on a pool thread until the function's next `await` (a task it awaits puts it back
+// on the workers when it ends) or its end. For calls that block a thread (reading a file, waiting for a program): they
+// then hold a pool thread, not a worker. Waited for with Wait(), or dropped, it ends at once (the waiting thread is
+// not a worker's turn anyway). The pool starts with the first one and grows to at most 64 threads.
+public function Offload() -> Task<Nothing> {
+    unsafe {
+        unsigned long b = NewTask(kHeader + 16, 0)
+        ((b + 8) as ptr<unsigned long>)[0] = 1  // no code and a 1: an Offload task (a timer has 0)
+        return Task<Nothing> { block = b }
+    }
+}
+
+// ---- files without holding a worker (design note 73.7)
+// Linux's epoll refuses regular files (they are always "ready", and a read that waits for the disk blocks the thread),
+// and an I/O completion port backend for Windows is not done; so these run okay.fs on the blocking pool (Offload) on
+// every system: a waiting task holds a pool thread, not a worker, and the workers go on with other tasks.
+
+// A task giving the whole file at `path` (okay.fs.ReadAll). The path is copied into the task.
+public function ReadFile(string_view path) -> TaskThrows<string, os.IoError> {
+    return ReadFileOn(string(path))
+}
+
+// A task that writes `data` as the whole file at `path` (okay.fs.WriteAll: made if missing, emptied first).
+public function WriteFile(string_view path, string_view data) -> TaskThrows<Nothing, os.IoError> {
+    return PutFileOn(string(path), string(data), false)
+}
+
+// A task that adds `data` to the end of the file at `path` (okay.fs.Append: made if missing).
+public function AppendFile(string_view path, string_view data) -> TaskThrows<Nothing, os.IoError> {
+    return PutFileOn(string(path), string(data), true)
+}
+
+async function ReadFileOn(own string path) -> string throws os.IoError {
+    await Offload()
+    return try fs.ReadAll(path.AsStr())
+}
+
+async function PutFileOn(own string path, own string data, bool append) throws os.IoError {
+    await Offload()
+    if (append) {
+        try fs.Append(path.AsStr(), data.AsStr())
+    } else {
+        try fs.WriteAll(path.AsStr(), data.AsStr())
+    }
+}
+
+// A Task<T> over a block made by hand with NewTask (no code; whoever ends it puts a T at 64 and calls Complete). For
+// okay.net's readiness waits.
+public unsafe function TaskOf<T>(unsigned long block) -> Task<T> {
+    return Task<T> { block = block }
+}
+
+unsafe function IsHop(unsigned long block) -> bool {
+    return ((block as ptr<unsigned long>)[0] == 0) && (((block + 8) as ptr<unsigned long>)[0] == 1)
+}
+
 // ---- the scheduler's state (all of it is reached in unsafe code, under its lock word)
 unsigned int queueLock = 0
 unsigned int queueNotice = 0     // workers sleep on it while the queue is empty
@@ -146,6 +207,12 @@ unsigned int timerNotice = 0
 unsigned long timerHead = 0      // the timer list, by end time
 unsigned long timerThread = 0    // 1 once the timer thread has started
 threadlocal bool onWorker = false
+unsigned int poolLock = 0        // the blocking pool (Offload): its queue of Offload tasks, as the run queue's
+unsigned int poolNotice = 0
+unsigned long poolHead = 0
+unsigned long poolTail = 0
+unsigned long poolThreads = 0
+unsigned long poolIdle = 0
 
 // ---- what the compiler calls
 
@@ -182,7 +249,11 @@ public unsafe function AwaitReady(unsigned long child, unsigned long parent) -> 
         return true
     }
     ((child + 32) as ptr<unsigned long>)[0] = parent
+    bool hop = IsHop(child)
     UnlockWord((child + 24) as ptr<unsigned int>)
+    if (hop) {
+        PoolPush(child)  // a pool thread ends it and runs `parent` on from here (Offload)
+    }
     return false
 }
 
@@ -197,6 +268,10 @@ public unsafe function FreeTask(unsigned long block) {
 // function, or a Task that ends unawaited there) starts another worker first if none is free, so the tasks it waits for
 // still run.
 unsafe function BlockOn(unsigned long block) {
+    if (IsHop(block)) {
+        sys.AtomicStore((block + 20) as ptr<unsigned int>, 1)  // a thread that waits is off the workers already
+        return
+    }
     unsigned int park = 0
     LockWord((block + 24) as ptr<unsigned int>)
     if (sys.AtomicLoad((block + 20) as ptr<unsigned int>) != 0) {
@@ -220,7 +295,9 @@ unsafe function BlockOn(unsigned long block) {
 
 // The task of `block` has ended: mark it done and wake what waits for it (a task goes back on the run queue; a
 // thread is woken). The block may be freed by its owner as soon as the lock is let go, so it is not touched after.
-unsafe function Complete(unsigned long block) {
+// Public for tasks made by hand outside this module (okay.net's readiness waits, design note 73.7): their maker puts
+// the result at 64 first.
+public unsafe function Complete(unsigned long block) {
     LockWord((block + 24) as ptr<unsigned int>)
     sys.AtomicStore((block + 20) as ptr<unsigned int>, 1)
     unsigned long w = ((block + 32) as ptr<unsigned long>)[0]
@@ -312,6 +389,67 @@ function Worker() {
     }
 }
 
+// An Offload task (its waiter set) goes on the pool's queue; a pool thread is started when none is free (at most 64:
+// past that the queue waits for one).
+unsafe function PoolPush(unsigned long block) {
+    ((block + 40) as ptr<unsigned long>)[0] = 0
+    LockWord(&poolLock)
+    if (poolTail == 0) {
+        poolHead = block
+    } else {
+        ((poolTail + 40) as ptr<unsigned long>)[0] = block
+    }
+    poolTail = block
+    bool wake = poolIdle > 0
+    bool more = !wake && poolThreads < 64
+    if (more) {
+        poolThreads = poolThreads + 1
+    }
+    UnlockWord(&poolLock)
+    if (more) {
+        thread.Detach(spawn PoolThread())
+    }
+    if (wake) {
+        sys.AtomicAdd(&poolNotice, 1)
+        WakeWord(&poolNotice, 1)
+    }
+}
+
+// A pool thread: take the next Offload task, end it, and run the task that awaited it (its waiter) here, until that
+// one ends (Complete) or awaits something (it goes back to the workers when that ends). Runs until the program ends.
+function PoolThread() {
+    unsafe {
+        LockWord(&poolLock)
+        while (true) {
+            if (poolHead == 0) {
+                poolIdle = poolIdle + 1
+                unsigned int seen = sys.AtomicLoad(&poolNotice)
+                UnlockWord(&poolLock)
+                WaitWord(&poolNotice, seen)
+                LockWord(&poolLock)
+                poolIdle = poolIdle - 1
+                continue
+            }
+            unsigned long h = poolHead
+            poolHead = ((h + 40) as ptr<unsigned long>)[0]
+            if (poolHead == 0) {
+                poolTail = 0
+            }
+            UnlockWord(&poolLock)
+            // end the Offload task; its waiter frees it when it goes on, so it is not touched after the lock
+            LockWord((h + 24) as ptr<unsigned int>)
+            sys.AtomicStore((h + 20) as ptr<unsigned int>, 1)
+            unsigned long w = ((h + 32) as ptr<unsigned long>)[0]
+            UnlockWord((h + 24) as ptr<unsigned int>)
+            bool ended = (w as ptr<(unsigned long) => bool>)[0](w)
+            if (ended) {
+                Complete(w)
+            }
+            LockWord(&poolLock)
+        }
+    }
+}
+
 // A timer goes into the list by its end time; the timer thread starts with the first one.
 unsafe function AddTimer(unsigned long block) {
     long at = ((block + 56) as ptr<long>)[0]
@@ -369,14 +507,15 @@ function Timers() {
     }
 }
 
-// ---- lock words and sleeping (as okay.sync's, kept here so the scheduler needs nothing else)
+// ---- lock words and sleeping (as okay.sync's, kept here so the scheduler needs nothing else; LockWord and UnlockWord
+// are public for okay.net's reactor)
 unsafe function WaitWord(ptr<unsigned int> w, unsigned int value) {
     sys.Syscall6(sys.FUTEX, w as long, 128, value as long, 0, 0, 0)  // FUTEX_WAIT_PRIVATE
 }
 unsafe function WakeWord(ptr<unsigned int> w, long count) {
     sys.Syscall6(sys.FUTEX, w as long, 129, count, 0, 0, 0)  // FUTEX_WAKE_PRIVATE
 }
-unsafe function LockWord(ptr<unsigned int> w) {
+public unsafe function LockWord(ptr<unsigned int> w) {
     if (sys.AtomicCompareExchange(w, 0, 1) == 0) {
         return
     }
@@ -384,7 +523,7 @@ unsafe function LockWord(ptr<unsigned int> w) {
         WaitWord(w, 2)
     }
 }
-unsafe function UnlockWord(ptr<unsigned int> w) {
+public unsafe function UnlockWord(ptr<unsigned int> w) {
     if (sys.AtomicExchange(w, 0) == 2) {
         WakeWord(w, 1)
     }

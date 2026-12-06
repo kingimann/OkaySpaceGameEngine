@@ -68,6 +68,19 @@ public:
     std::uint64_t& reg(unsigned r) { return x_[r]; }
     // The host address of `n` bytes of the program's memory at `addr` (all in one region), or a stop.
     unsigned char* bytes(std::uint64_t addr, std::uint64_t n) { return n == 0 ? nullptr : at(addr, static_cast<int>(n)); }
+    // For a hook's host call that would block the one host thread all simulated threads take turns on (an epoll wait
+    // with no time limit, okay.net's reactor): whether another thread could run meanwhile, and callAgain, which gives
+    // the turn away and makes the thread do the same system call again when its turn comes back (its registers are not
+    // changed, so the program sees one call that waited).
+    bool othersCanRun() const {
+        for (std::size_t i = 0; i < threads_.size(); ++i)
+            if (i != cur_ && threads_[i].alive && !threads_[i].waiting) return true;
+        return false;
+    }
+    void callAgain() {
+        resumePc_ = pc_;
+        switchNow_ = true;
+    }
 
 private:
     struct Fault {

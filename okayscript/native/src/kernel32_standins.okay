@@ -765,10 +765,12 @@ export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long 
     return 1
 }
 
-// WaitForSingleObject(process, INFINITE): wait4(2), keeping the exit code for GetExitCodeProcess. WAIT_OBJECT_0 (0).
+// WaitForSingleObject(process, ms): wait4(2), keeping the exit code for GetExitCodeProcess. WAIT_OBJECT_0 (0) when it
+// has ended; with a time limit (okay.process, design note 73.7), wait4 with WNOHANG every millisecond until then, and
+// WAIT_TIMEOUT (258) when it runs out.
 export "C" function __okay_standin_WaitForSingleObject(ptr<unsigned long> a) -> long {
     unsafe {
-        if (a[0] < kProcess || a[0] >= kThread || (a[1] & 4294967295) != 4294967295) {
+        if (a[0] < kProcess || a[0] >= kThread) {
             lastError = 87
             return 4294967295  // WAIT_FAILED
         }
@@ -778,8 +780,36 @@ export "C" function __okay_standin_WaitForSingleObject(ptr<unsigned long> a) -> 
                 return 0
             }
         }
+        unsigned long ms = a[1] & 4294967295
+        long start = linux.MonotonicNs()
         int st = 0
-        while (sys.Syscall4(sys.WAIT4, pid, &st as long, 0, 0) == -4) {
+        while (true) {
+            long r = sys.Syscall4(sys.WAIT4, pid, &st as long, if (ms == 4294967295) 0 else 1, 0)  // WNOHANG 1
+            if (r == -4) {
+                continue
+            }
+            if (r == -10) {
+                // ECHILD: another thread's wait reaped it; it is putting the code in the table
+                for (unsigned long k = 0; k < 1000; k++) {
+                    for (unsigned long i = 0; i < sys.AtomicLoad(&waited); i++) {
+                        if (waitedPid[i] == pid) {
+                            return 0
+                        }
+                    }
+                    sys.Syscall0(sys.SCHED_YIELD)
+                }
+            }
+            if (r < 0) {
+                lastError = 6  // ERROR_INVALID_HANDLE
+                return 4294967295
+            }
+            if (r > 0) {
+                break
+            }
+            if ((linux.MonotonicNs() - start) / 1000000 >= ms as long) {
+                return 258
+            }
+            linux.SleepMs(1)
         }
         long status = st as long
         long code = (status >> 8) & 255
@@ -789,10 +819,34 @@ export "C" function __okay_standin_WaitForSingleObject(ptr<unsigned long> a) -> 
         if (waited < 64) {
             waitedPid[waited] = pid
             waitedCode[waited] = code
-            waited++
+            sys.AtomicStore(&waited, waited + 1)
         }
     }
     return 0
+}
+
+// TerminateProcess(process, code): SIGKILL. The code is not kept: the stand-in's GetExitCodeProcess then gives 137
+// (128 + 9), which is also what okay.process passes, so the result is the same. A process that has ended already is
+// ERROR_ACCESS_DENIED, as Windows says.
+export "C" function __okay_standin_TerminateProcess(ptr<unsigned long> a) -> long {
+    unsafe {
+        if (a[0] < kProcess || a[0] >= kThread) {
+            lastError = 6
+            return 0
+        }
+        long pid = (a[0] - kProcess) as long
+        for (unsigned long i = 0; i < waited; i++) {
+            if (waitedPid[i] == pid) {
+                lastError = 5
+                return 0
+            }
+        }
+        if (sys.Syscall2(sys.KILL, pid, 9) < 0) {
+            lastError = 5
+            return 0
+        }
+    }
+    return 1
 }
 
 export "C" function __okay_standin_GetExitCodeProcess(ptr<unsigned long> a) -> long {

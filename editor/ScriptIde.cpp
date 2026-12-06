@@ -59,6 +59,8 @@ int FuzzyScore(const std::string& pat, const std::string& cand) {
                                (std::islower((unsigned char)prev) && std::isupper((unsigned char)cand[at]));
         const int whole = (int)p.size() * 4 + (wordStart ? 6 : 0) + (at == 0 ? 6 : 0);
         if (whole > score) score = whole;
+        // The whole name typed ("Okay.log") beats a longer name that starts with it ("Okay.Logic.press").
+        if (at == 0 && p.size() == cand.size()) score += 8;
     }
     return score;
 }

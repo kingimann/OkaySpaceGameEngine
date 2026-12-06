@@ -396,7 +396,7 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             drawHelpMenu();
             UI::EndMenuBar();
         }
-        if (W > 560) drawRunToolbar(X + W - runToolbarWidth(), Y, runToolbarWidth(), h, modalOpen());   // Run as, Run and Stop at the right
+        if (W > 680) drawRunToolbar(X + W - runToolbarWidth(), Y, runToolbarWidth(), h, modalOpen());   // Run as, Run and Stop at the right
     }
     UI::End();
 }

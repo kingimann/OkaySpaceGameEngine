@@ -551,8 +551,10 @@ draws): `ScreenSettings::fog` (`VolumetricFogSettings`), on by default, `OKAY_VO
   density that leaves 2 % at its end and is zero before its start; exponential; height fog thinning above its height) and
   the light it scatters: the fog colour (so with no lights it is exactly the analytic fog), the sun through its shadow
   cascades (`sampleCompare` on the cascade atlas in a compute program: cells in a shadow scatter no sun, which makes the
-  light shafts) with a Henyey-Greenstein phase (g 0.5), and up to 8 point / spot lights in range (no shadows), times
-  `lightStrength` (0.35).
+  light shafts) with a Henyey-Greenstein phase (g 0.5), and up to 8 point / spot lights in range, each through its shadow
+  tiles where it casts shadows (the local atlas the lit program reads: a spot's one tile, a point light's cube face the
+  cell lies on; measured: the fog under a plate that shades half a spot's cone 2.1 against 17.1 beside it, 17.1 on both
+  sides with the lamp's shadows off), times `lightStrength` (0.35).
 - **Integrate pass** (compute, one invocation per column): front to back, T *= exp(-density x length), L += T x light x
   (1 - exp(-density x length)); each slice keeps (L, T) at its far edge.
 - **Atlas:** the cells go into an RGBA16F picture (slices side by side) by one instanced draw of one-texel quads whose

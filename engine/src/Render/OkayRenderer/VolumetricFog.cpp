@@ -145,8 +145,16 @@ RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFog
             set(p, "u_vfLightDir", in.lightDir, 8);
             set(p, "u_vfLightColor", in.lightColor, 8);
             set(p, "u_vfLightCone", in.lightCone, 8);
+            const bool local = in.localShadowMap.Valid() && in.localMatrices;
+            float localM[16 * 16] = {};
+            if (local) std::copy(in.localMatrices, in.localMatrices + 16 * 16, localM);
+            const float localAtlas[4] = {local ? 1.0f : 0.0f, in.localRowsFromBottom ? 1.0f : 0.0f, 0.0f, 0.0f};
+            set(p, "u_vfLocalShadow", in.lightShadow, 8);
+            set(p, "u_vfLocalMatrix", localM, 16);
+            set(p, "u_vfLocalAtlas", localAtlas);
             SamplerDesc cmp; cmp.clamp = true; cmp.compareLessEqual = true;
             if (shadow) dev.SetTexture(0, dev.FindUniform(p, "s_shadowMap"), in.shadowMap, cmp);
+            if (local) dev.SetTexture(1, dev.FindUniform(p, "s_localShadowMap"), in.localShadowMap, cmp);
             dev.SetComputeBuffer((std::uint8_t)m_stage[0][0], m_cells, BufferAccess::Write);
             dev.Dispatch(view, p, (m_cellCount + 63) / 64);
         } else {

@@ -2050,9 +2050,20 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             vi.cascadeSpheres = casSphere;
             vi.shadowMap = shadowTex;
         }
-        for (const LightSample& ls : lights) {
+        if (localOn) {
+            vi.localMatrices = localM;
+            vi.localShadowMap = localTex;
+            vi.localRowsFromBottom = caps.originBottomLeft;
+        }
+        for (std::size_t li = 0; li < lights.size(); ++li) {
+            const LightSample& ls = lights[li];
             if ((ls.type != 1 && ls.type != 2) || vi.lights >= 8) continue;
             const int k = vi.lights++;
+            if (localOn && li < 16 && localL[li * 4] > -0.5f) {   // its shadow tiles (PlanShadows)
+                vi.lightShadow[k * 4 + 0] = localL[li * 4];
+                vi.lightShadow[k * 4 + 1] = ls.type == 2 ? 1.0f : 6.0f;
+                vi.lightShadow[k * 4 + 2] = localL[li * 4 + 1];
+            }
             const Vec3 d = ls.dir.Normalized();
             vi.lightPos[k * 4 + 0] = ls.pos.x; vi.lightPos[k * 4 + 1] = ls.pos.y; vi.lightPos[k * 4 + 2] = ls.pos.z; vi.lightPos[k * 4 + 3] = (float)ls.type;
             vi.lightDir[k * 4 + 0] = d.x; vi.lightDir[k * 4 + 1] = d.y; vi.lightDir[k * 4 + 2] = d.z; vi.lightDir[k * 4 + 3] = ls.range;

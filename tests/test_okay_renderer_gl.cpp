@@ -1439,7 +1439,59 @@ int main() {
             ShadowsEnabled() = wasOn;
             sc->Screen() = keep;
         }
-        // 3. A point light in the fog: the fog around it glows (no shadow for local lights).
+        // 3b. A spot light's shadow in the fog: a plate under the lamp covers the left half of its cone; with the lamp
+        //     casting shadows the fog below the plate on the left gets none of its light, on the right it glows.
+        if (cc.compute) {
+            auto cone = [&](bool shadows, std::vector<std::uint8_t>& out) {
+                Scene s{"spot fog"};
+                GameObject* wall = s.CreateGameObject("Wall");
+                auto* wr = wall->AddComponent<MeshRenderer>();
+                wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(5, 5, 5);
+                wall->transform->localPosition = Vec3{0, 0, -20.0f};
+                wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+                GameObject* plate = s.CreateGameObject("Plate");
+                auto* pr = plate->AddComponent<MeshRenderer>();
+                pr->mesh = Mesh::Cube(1.0f); pr->unlit = true; pr->color = Color::FromBytes(5, 5, 5);
+                plate->transform->localPosition = Vec3{-2.0f, 2.5f, -6.0f};
+                plate->transform->localScale = Vec3{4.0f, 0.1f, 4.0f};
+                GameObject* dim = s.CreateGameObject("Dim sun");
+                Light* dl = dim->AddComponent<Light>();
+                dl->type = Light::Type::Directional; dl->intensity = 0.0f; dl->castShadows = false;
+                GameObject* lg = s.CreateGameObject("Lamp");
+                Light* sl = lg->AddComponent<Light>();
+                sl->type = Light::Type::Spot; sl->spotAngle = 90.0f; sl->range = 9.0f; sl->intensity = 4.0f;
+                sl->castShadows = shadows;
+                lg->transform->localPosition = Vec3{0, 4.0f, -6.0f};
+                lg->transform->LookAt(Vec3{0, -2.0f, -6.0f}, Vec3{0, 0, 1});
+                s.renderSettings.fog = true;
+                s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                s.renderSettings.fogDensity = 0.08f;
+                s.renderSettings.fogColor = Color::FromBytes(5, 5, 8);
+                s.renderSettings.skybox = false;
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const Vec3 eye{0, 1.0f, 4.0f};
+                const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 1.0f, -10}, Vec3{0, 1, 0});
+                sc->Screen().fog.on = true;
+                out = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+                // The fog just below the plate's height, left (x -1.5) and right (x 1.5) of the lamp, 6 m in.
+                auto at = [&](Vec3 pnt) { const Vec4 c = vp * Vec4{pnt, 1.0f};
+                    const int x = (int)((c.x / c.w * 0.5f + 0.5f) * FW), y = (int)((0.5f - c.y / c.w * 0.5f) * FH);
+                    return ((std::size_t)y * FW + (std::size_t)x) * 4; };
+                return std::make_pair(Luma(out, at(Vec3{-1.5f, 1.2f, -6.0f})), Luma(out, at(Vec3{1.5f, 1.2f, -6.0f})));
+            };
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            std::vector<std::uint8_t> a, b;
+            const auto withShadow = cone(true, a), without = cone(false, b);
+            ShadowsEnabled() = wasOn;
+            std::printf("  a spot light's shadow in the fog: below the plate %.1f, beside it %.1f (shadows on); %.1f / %.1f (off)\n",
+                        withShadow.first, withShadow.second, without.first, without.second);
+            CHECK(withShadow.second > withShadow.first + 10.0f);              // the plate's shadow in the fog
+            CHECK(std::fabs(without.second - without.first) < 6.0f);          // no shadow: the same on both sides
+            CHECK(withShadow.second > without.second * 0.7f);                 // the lit side unchanged by the shadow
+            sc->Screen() = keep;
+        }
+        // 3. A point light in the fog: the fog around it glows.
         if (cc.compute) {
             auto frameWith = [&](bool light) {
                 Scene s{"glow"};

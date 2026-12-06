@@ -706,7 +706,7 @@ private:
         while (!Check(Tok::RBrace)) ++m_pos;
         ++m_pos;
     }
-    // The visibility word among a member's modifiers (owner point 3, design note 74): 1 public, 2 internal (any code of
+    // The visibility word among a member's modifiers (owner point 3, design note 75): 1 public, 2 internal (any code of
     // the script file), 0 private (none written, or `private`: the class's own code). `protected` is refused, as in
     // module files: a class's own code already includes the classes that extend it.
     int MemberVisibility() const {
@@ -791,7 +791,7 @@ private:
                 addField(ename, KAny, pub, std::move(ev), false);
                 continue;
             }
-            const int vis = MemberVisibility();  // design note 74
+            const int vis = MemberVisibility();  // design note 75
             const bool isPublic = vis == 1;
             const bool isAsync = AsyncModifierAhead();   // `async function` (design note 73)
             unsigned char flags = DeclKindAhead();
@@ -879,7 +879,7 @@ private:
                     if (isStatic) throw ScriptError("a " + w.text + " cannot be `static`", w.line, w.column);
                     MethodDef md;
                     md.decl = ParseParamsAndBody();
-                    // design note 74: a constructor has a visibility like any member (private: only the class's own
+                    // design note 75: a constructor has a visibility like any member (private: only the class's own
                     // code makes objects with it); a destructor runs wherever the object ends, so it has none
                     if (!ctor && visWritten)
                         throw ScriptError("error OS2192: a destructor has no visibility: it runs wherever the object ends; "
@@ -1805,7 +1805,7 @@ private:
         if (m_userClasses.count(base)) {                 // new Item("Potion") / new Item()
             auto made = std::make_unique<NewExpr>(base);
             if (Match(Tok::LParen)) {
-                ParseCallArguments(made->args, made->argNames);  // `new P(h: 3)`: named, as in any call (design note 74)
+                ParseCallArguments(made->args, made->argNames);  // `new P(h: 3)`: named, as in any call (design note 75)
                 Expect(Tok::RParen, "')'");
             }
             return made;

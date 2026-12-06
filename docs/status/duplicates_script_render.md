@@ -9,6 +9,9 @@
 > counts are `wc -l`. Copy-paste runs come from `python3 scripts/dup_lint.py scan` (80+ identical tokens).
 >
 > **Last checked:** 2026-12-05.
+>
+> **Progress on the OkayScript plan** (branch `claude2/okayscript-one-front-1`, 2026-12-05): step 1 (one lexer) done,
+> step 3 prepared on the engine side, step 5's coverage list made. See "Progress: one front end" at the end.
 
 ## What was done on this branch
 
@@ -87,7 +90,7 @@ None of these were edited: five handed-over branches change `okayscript/**`, `to
 | # | What is duplicated | Copies | Decision |
 |---|---|---|---|
 | S1 | Parser: three parsers of overlapping grammars | `native/src/ModuleParser.cpp` 3,030, `okayscript/src/Parser.cpp` 1,917, `engine/src/Script/Parser.cpp` 1,438 | **Keep for now**; plan step 2 below. |
-| S2 | Lexer: two | `okayscript/src/Lexer.cpp` 380 (used by native and VM), `engine/src/Script/Lexer.cpp` 388 | **Merge** (plan step 1): the engine front end takes the shared lexer with its keyword list. After the handover branches land. |
+| S2 | Lexer: two | `okayscript/src/Lexer.cpp` 380 (used by native and VM), `engine/src/Script/Lexer.cpp` 388 | **Merged** (plan step 1, branch `claude2/okayscript-one-front-1`): `engine/src/Script/Lexer.cpp` deleted; the engine front end reads with `okayscript::Lexer` in its engine dialect (`LexOptions::engine`). The handover branches do not touch the lexer files. |
 | S3 | Type checking: native `Check.cpp` and the engine `Checker*.cpp` both resolve names, check calls and operators, and report line and column | 11,345 / 3,910 | **Keep for now**; plan step 3. |
 | S4 | Value conversions: `okayscript/src/Value.cpp` repeats `engine/include/okay/VisualScript/VsValue.hpp` (to-number, to-text, equality; four runs of 100-150 tokens) | 2 | **Merge**: one conversion file used by both, after the handover branches land (it is in `okayscript/src/`). |
 | S5 | Interpreters: the VM's bytecode runtime and the engine's tree-walking `Interpreter.cpp` run the same kind of program | 2 | **Keep for now**; plan step 4. |
@@ -101,21 +104,22 @@ The goal: one lexer, one parser, one checker, one set of values and one error fo
 the engine scripts are back ends of that one front end. Each step keeps every test green and deletes the old copy in the
 same change (rules 17 and 19c).
 
-1. **One lexer.** The engine front end (`engine/src/Script/Lexer.cpp`) switches to `okayscript/src/Lexer.cpp`; its
+1. **One lexer.** (**Done**, see the end.) The engine front end (`engine/src/Script/Lexer.cpp`) switches to `okayscript/src/Lexer.cpp`; its
    C#-only words become a keyword set passed to the lexer. Delete `engine/src/Script/Lexer.cpp`. Tests:
    `okayscript_next`, `okayscript_next_csharp`, `okayscript_csharp`, `okayscript_lang_lexer`.
 2. **One parser.** Land the module grammar in the VM's parser (PR #1517, named in `ModuleParser.cpp`); the native
    compiler then parses with it and `ModuleParser.cpp` is deleted. Then the engine front end's class syntax
    (`class X extends Behaviour`, fields, methods) is added to the same parser as a mode, and `engine/src/Script/Parser.cpp`
    is deleted. One AST (`okayscript/include/okayscript/Ast.hpp`) for all three.
-3. **One checker.** The native checker (`Check.cpp`) becomes the checker for every program; the VM keeps running
+3. **One checker.** (**Prepared** on the engine side: members that are the same as an OkayEngine API entry are made
+   from it; the differences are listed at the end.) The native checker (`Check.cpp`) becomes the checker for every program; the VM keeps running
    unchecked text only for old scripts, behind a warning. `engine/src/Script/Checker*.cpp` is replaced by the native
    checker plus the engine API's types (from `scripts/okay_api.json`). Error codes: the native OS codes everywhere.
 4. **One run-time.** Engine scripts run on the VM's bytecode (fed by the one checker, typed numbers instead of floats:
    the "same text prints differently" gap in `Language-Development-Roadmap.md` point 13), and the tree-walking
    `engine/src/Script/Interpreter.cpp` is deleted; later the engine scripts compile natively (`GameScripts.dll`, roadmap
    stage 15).
-5. **One API.** S6 above: every language reaches the engine only through the shared OkayEngine API and the generated
+5. **One API.** (**Coverage list made**: `docs/scripting/vm_builtin_coverage.md`.) S6 above: every language reaches the engine only through the shared OkayEngine API and the generated
    component bindings; `OkayScriptVM_*.cpp` built-ins and `EngineApi_*.cpp` become aliases, then removed names.
 
 Each step needs the handover branches merged first, so nobody edits the same files twice.
@@ -126,3 +130,121 @@ Each step needs the handover branches merged first, so nobody edits the same fil
 3,607 after the deletions and merges (C/C++: 3,481 to 3,470). The pairs counted are 80+ token runs, so the five-line box
 loop (R5) did not count as a pair before; the 1,921 Vulkan and 990 Direct3D 12 lines had few pasted twins because they
 were the only copies of their kind. `dup_lint check` on the branch: 0 errors, 0 pasted copies.
+
+## Progress: one front end
+
+Branch `claude2/okayscript-one-front-1` (from `origin/main` 2e4e357c7). Plan steps 2 (one parser) and 4 (one run-time)
+wait for the handover branches; nothing here touches the native compiler's parser, checker or lowering, the VM parser
+or the run-time.
+
+### Step 1: one lexer (done)
+
+- **Deleted** `engine/src/Script/Lexer.cpp` (388 lines). The engine front end ("okayscript-next" and C#) now reads with
+  `okayscript::Lexer` (`okayscript/src/Lexer.cpp`), the lexer the script VM and the native compiler already shared.
+- The engine's rules are a dialect of that lexer, `okayscript::LexOptions::engine` (and `csharp`), not a second lexer.
+  The cursor, comments, names, escapes, `@"verbatim"` text and the operator table are written once for both; what only
+  the engine dialect does (int/float numbers, `$"..."` split into tokens, C# chars and `#region` lines, errors that are
+  kept while reading goes on) is in one part of the same file. `okayscript/src/Lexer.cpp` grew from 380 to 675 lines;
+  `engine/src/Script/Parser.cpp` gained the 95-line adapter (`Lex`: the shared token kinds as the engine parser's, with
+  its keywords; `TokenName` moved there unchanged). Lines: 388 deleted, about 450 added, so the count stays about the
+  same; what goes away is the second lexer to keep in step. Step 2 (one parser) removes the engine dialect with the
+  engine parser.
+- New shared token kinds, made only in the engine dialect: `Tok::Char`, `InterpBegin`, `InterpHole`, `InterpFormat`,
+  `InterpHoleEnd`, `InterpEnd`; `Token::isFloat`. The VM and the native compiler never see them, and their tokens are
+  unchanged.
+- **Same tokens, messages and positions, checked:** a differential test ran the deleted lexer (from `origin/main`) and
+  the new path side by side on every `.cs`/`.okay` file in the repository, the script test sources, 3,000,000 random
+  texts made of the characters that matter (quotes, `$`, `@`, `#`, braces, escapes, CR, UTF-8 bytes, number suffixes)
+  and 300,000 mutated file pieces, in both dialects: 3,302,214 cases, 0 differences in kind, text, line, column or
+  error. The same check of the VM dialect (old `okayscript/src/Lexer.cpp` against the new one, tokens, numbers and thrown
+  errors): 1,101,984 cases, 0 differences. (The first run found one difference, a message holding a NUL byte from a C#
+  char, which a `ScriptError` would cut short; problems are kept as `okayscript::LexProblem` with a `std::string`.)
+- **Dialect differences kept on purpose** (the engine scripts read exactly as before; listed in `Lexer.hpp`): engine
+  words are never keywords or dotted names; numbers are int or float, no `0..n` or `123L`; `"text"` ends at the line's
+  end and an unknown escape is an error; no `#` comments, no `"""..."""`, no bit operators, no `->`; an unclosed `/*` is an
+  error; `\r` counts as a column; errors are collected instead of thrown. Each goes when step 2 makes the engine
+  scripts use the one parser.
+- **Another tokenizer found:** `FindRemovedApiUses` in `engine/src/Scripting/OkayApi.cpp` has its own small tokenizer
+  for every script language (Lua, JavaScript, C#) to find retired names. Not changed (it reads four languages); it can
+  use the shared lexer for OkayScript and C# when the removed-name check moves into the checker (step 3).
+
+### Step 3 prepared: the engine front end reads the OkayEngine API where it is the same
+
+`engine_api::Ctx::sharedMethod` / `sharedProp` (`engine/src/Script/EngineApiInternal.hpp`) make a typed-table member from
+an OkayEngine API entry (`scripts/okay_api.json`): its types, code and words come from the entry; the hand-written copy
+is deleted. The pairs were taken from `okay_api.json`'s own removed-name list (old name -> new entry) and each pair's C++
+was read side by side. **Switched (the same engine call and the same edge cases):**
+
+| Typed member | Now made from | Note |
+|---|---|---|
+| `Mathf.PI` | `Okay.Math.pi` | |
+| `Mathf.Clamp(value, low, high)` | `Okay.Math.clamp` | parameter names and help text are the entry's now (`low, high` for `min, max`) |
+| `Mathf.Lerp(a, b, t)` | `Okay.Math.lerp` | the old body was `Mathf::Lerp` written out |
+| `Time.unscaledDeltaTime` | `Okay.Time.real_delta` | |
+| `Time.timeScale` (reading) | `Okay.Time.scale` | setting it stays hand-written (see the differences) |
+| `Input.mousePosition` | `Okay.Input.mouse_position` | |
+
+**Differences found (kept hand-written, decide before they become one):**
+
+| Typed member | OkayEngine API entry | Difference |
+|---|---|---|
+| `Debug.Log` / `LogWarning` / `LogError` | `Okay.log` / `warn` / `error` | typed writes `[script] ` before the message and prints values its own way (`ValueToString`); the entry writes the text alone |
+| `Time.deltaTime` | `Okay.Time.delta` | typed reads the delta its host passed into the call; the entry reads the running script's delta, else the engine clock's (fixed step inside FixedUpdate). The same in a normal frame, not proven for every host |
+| `Time.fixedDeltaTime` | `Okay.Time.step_delta` | the host's value against `Time::FixedDeltaTime()` |
+| `Time.timeScale = x` | `Okay.Time.set_scale` | error text ("timeScale can't be negative" against "the time scale must be 0 or more"); the entry also refuses NaN and infinity |
+| `Time.HitStop(seconds, scale)` | `Okay.Time.hit_stop(seconds, scale = 0)` | the entry clamps negative numbers to 0 and `scale` may be left out |
+| `Time.PushPause`, `PopPause`, `IsPausedBy`, `SlowMotion`, `RampTimeScale`, `paused`, `sessionTime`... | none | missing from the API (`okay_api.json` names `set_scale`/`scale` as what to use, not as the same job) |
+| `Input.GetMouseButton` / `Down` / `Up` | `Okay.Input.mouse_held` / `pressed` / `released` | typed allows buttons 0-2 with its own error; the entry allows 0-4, another error text, and the button may be left out |
+| `Input.GetAxis("Horizontal")` | `Okay.Input.action_direction` | different shape: typed gives one number for an axis name, the entry a vector for an action |
+| `GameObject.Find` / `FindWithTag` | `Okay.Objects.find` / `find_tagged` | the entry also finds "Parent/Child" paths and only objects switched on in the hierarchy, and is an error when the script has no scene (typed gives null) |
+| `Transform.Translate(v)` | `Okay.Transform.move_by` | typed moves relative to the parent, the entry in world space: different for a child of a turned or scaled parent |
+| `Transform.Rotate`, `LookAt`, `eulerAngles`; `GameObject.name`, `tag`, `active` and the other members on a reference | `Okay.Transform.turn_by`, `face`, `rotation`; `Okay.Objects.name`... | the same engine data, but a member on a reference against a function with a target argument, and other error text for a null or destroyed reference ("This reference is null..." against the entry's). Needs the receiver passed as the target before they can share code |
+| `Mathf.Abs`, `Sqrt`, `Sin`, `Min`, `MoveTowards`... | none | language maths: `okay_api.json` says "Okay.Math or the language's own maths"; they belong in the language library, not the engine API |
+
+**Duplicates inside the shared layer itself:** the shared registry (`ScriptApiCore.cpp`) and the OkayEngine API both
+have entries for the same jobs: `key` / `key_down` / `key_up` (Input.GetKey...) against `Okay.Input.key_held` /
+`key_pressed` / `key_released` (an unknown key is false in the first, an error in the second), `save_game`,
+`load_game`, `has_save`, `delete_save`, `save_label`, `play_time` against `Okay.Save.*`, `set_group_volume` /
+`group_volume` against `Okay.Audio.*`, `time` / `frame_count` against `Okay.Time.since_start` / `frame`, `add_force`
+against `Okay.Physics.push`. One of each pair should go (the registry's, once the old names become aliases).
+
+In C# scripts the old names (`Debug.Log`, `Time.deltaTime`, `Input.GetKey`, `Mathf.*`) are already refused with the
+new name (`FindRemovedApiUses`); the typed table keeps them for "okayscript-next" scripts only.
+
+### Step 5: the coverage list
+
+`docs/scripting/vm_builtin_coverage.md`, made by `python3 scripts/vm_builtin_coverage.py` (`--check` says whether it is
+current): every `b["name"]` built-in of the VM (1,228 entries, 1,226 names: two are written twice) marked against the
+204 OkayEngine API entries (and the 205 names it retired), the 50 shared-registry entries and the 254 generated
+component classes:
+
+| Mark | Built-ins |
+|---|---|
+| same as an OkayEngine API or shared-registry entry | 92 |
+| same as a generated component binding | 166 |
+| language function (standard library, not engine API) | 37 |
+| missing from the OkayEngine API | 909 |
+| remove (a retired name, or the same body as another built-in) | 24 |
+
+plus 125 `alias(...)` second names (all **remove** once scripts use one name). The marks come from names and engine
+calls read from the source; each "same" row is checked when it becomes an alias. No built-in was deleted. The large
+"missing" count is the real size of step 5: the OkayEngine API has to grow (networking 236, UI 102, gameplay 97,
+world 93, input 85, physics 83, tween 83...) before the VM's own copies can go.
+
+### Tests
+
+- Engine scripting suites on the branch (Release, Linux): `scripting`, `okay_api`, `script_api_parity`,
+  `okayscript_next`, `okayscript_next_csharp`, `okayscript_csharp`, `csharp_script`, `script_ide`,
+  `script_removed_langs`, `script_time`, `scripting_examples`, `localization`, `splines`, `anim_ik_tools`,
+  `vs_acceptance`, `lua_script`, `okayscript_engine_lang` and the ten `okayscript_lang_*` (lexer, parser, interpreter,
+  native, errors, classes, vm, bytecode, fuzz, language): 27 of 27 passed. Not re-run locally on `origin/main` (its CI
+  is the "before").
+- `okayscript/native/build.sh --test` (linux-x64): native 286, panic 70, bad 512, interop 23 + 23 + 21, commands 14,
+  thread stress 220 runs, selfhost lexer dumps the same for 1,020 files and 2,000 random inputs: all passed; the
+  benchmarks ran the same instruction counts (no change above 2%). One `lsp` check failed only because the build was
+  outside the source tree (go-to-definition looks for `okay/` beside the program); with `OKAYSCRIPT_LIBRARY` set it
+  passes 70 of 70.
+- The two differential lexer checks above (0 differences).
+- Warning for anyone building the native compiler by hand: `build.sh` does not rebuild objects when a shared header
+  (here `Token.hpp`) changes; a stale build segfaulted until its `obj/` folder was removed. CI builds from clean.
+

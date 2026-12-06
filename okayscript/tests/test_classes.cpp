@@ -23,7 +23,7 @@ int main() {
     CHECK_EQ(Run("class S { public int n; }\nvar s = new S(1)"), std::string("ERROR runtime 2: S has no constructor that takes 1 value"));
     CHECK_EQ(Run("class A { public int v = 1; }\nprint(new A() == new A())"), std::string("false\n"));   // objects compare by identity
 
-    TEST("visibility (owner point 3, design note 74): private to the class's code, internal, constructors, accessors");
+    TEST("visibility (owner point 3, design note 75): private to the class's code, internal, constructors, accessors");
     // the class's own code reads another object's private field; the classes extending it are its code too
     CHECK_EQ(Run("class A { int v = 0\n  public constructor(int x) { v = x }\n  public function More(A o) -> bool { return v > o.v } }\n"
                  "class B : A { public constructor(int x) { super(x) }\n  public function Twice() -> int { return v * 2 } }\n"
@@ -54,7 +54,7 @@ int main() {
     CHECK_EQ(Run("class K { public int Hp { get { return 1 } public set { } } internal int Q { get { return 2 } public set { } } }"),
              std::string("ERROR syntax 1: error OS2192: an accessor can be less visible than its property, not more: `Q` is internal"));
 
-    TEST("named arguments (owner point 8, design note 74): functions, methods and `new`, in any order after positional ones");
+    TEST("named arguments (owner point 8, design note 75): functions, methods and `new`, in any order after positional ones");
     CHECK_EQ(Run("function Box(int width, int height = 2, int depth = 1) -> int { return width * 100 + height * 10 + depth }\n"
                  "class P { public int a\n  public int b\n  public constructor(int x, int y) { a = x; b = y }\n"
                  "  public function Sum(int k, int m = 1) -> int { return a + b + k * m } }\n"

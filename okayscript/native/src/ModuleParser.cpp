@@ -343,7 +343,7 @@ public:
             return true;
         if (IsWord("shareable") && IsWord("class", 1)) return true;
         if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73 (async)
-        if (AtVisibility()) return true;  // design note 74 (visibility)
+        if (AtVisibility()) return true;  // design note 75 (visibility)
         if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
@@ -534,7 +534,7 @@ private:
     bool IsWord(const char* w, int o = 0) const { return Peek(o).type == Tok::Ident && Peek(o).text == w; }
     bool Is(Tok k) const { return Peek().type == k; }
 
-    // ---- visibility (owner point 3, design note 74)
+    // ---- visibility (owner point 3, design note 75)
     // A visibility word before a declaration: `public` always is one; `private`, `internal` and `protected` only when a
     // declaration follows on the same line (they are names elsewhere: `internal = 3`, `print(private)`).
     bool AtVisibility(int o = 0) const {
@@ -1067,7 +1067,7 @@ private:
         if (c != 0 && (IsWord("struct") || IsWord("class") || IsWord("const") || Is(Tok::Var)))
             Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
         CheckLaterStage(Peek());
-        // design note 74: `public` lets other modules use the item; `internal` and `private` say what no word says (this
+        // design note 75: `public` lets other modules use the item; `internal` and `private` say what no word says (this
         // module only)
         bool visWritten = false;
         const Token& visAt = Peek();
@@ -1372,7 +1372,7 @@ private:
         f.declCol = start.column;
     }
 
-    // `T Name { get { .. } set { .. } }` after the type and the name (design note 74): `get => expr` for a short
+    // `T Name { get { .. } set { .. } }` after the type and the name (design note 75): `get => expr` for a short
     // getter; an accessor may start with a visibility word of its own (`private set { .. }`), no wider than the
     // property's (the checker). The accessors become methods named "get_Name" (`this` read) and "set_Name" (`ref this`,
     // one parameter `T value`).
@@ -1490,7 +1490,7 @@ private:
             bool memberUnsafe = false;
             const Token& start = Peek();
             bool visWritten = false;
-            const Visibility vis = ReadVisibility(visWritten);  // design note 74: private when none is written
+            const Visibility vis = ReadVisibility(visWritten);  // design note 75: private when none is written
             const bool memberPublic = vis == Visibility::Public;
             bool weak = false;
             if (IsWord("weak") && Peek(1).type == Tok::Ident) {  // `weak Node parent` (design note 38)
@@ -1519,7 +1519,7 @@ private:
             if (!weak && !memberUnsafe && AtEvent()) {  // `event Died(int hp)`: a field of the event type
                 FieldDecl ev;
                 ev.attrs = std::move(ma);
-                ev.vis = vis;  // design note 74: an event field is a field (private unless a word says otherwise)
+                ev.vis = vis;  // design note 75: an event field is a field (private unless a word says otherwise)
                 ev.visWritten = visWritten;
                 ev.declLine = start.line;
                 ev.declCol = start.column;
@@ -1545,7 +1545,7 @@ private:
             fd.name = ExpectPlainIdent("a field name");
             if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line)  // (a `(` on the next line: a function type)
                 OldFunction(typeAt, nameAt, true);
-            if (Is(Tok::LBrace) && Peek().line == fd.line) {  // `T Name { get .. set .. }`: a property (design note 74)
+            if (Is(Tok::LBrace) && Peek().line == fd.line) {  // `T Name { get .. set .. }`: a property (design note 75)
                 if (weak) Fail("OS2199", fd.line, fd.col, "a property cannot be `weak`: only a field holds a reference");
                 if (!ma.empty() || !fd.attrs.empty())
                     NoAttributes(fd.attrs, "a property (put them on the fields it reads)");
@@ -2531,7 +2531,7 @@ private:
                 ++depth_;
                 if (!Is(Tok::RParen)) {
                     for (;;) {
-                        // `name: value` (owner point 8, design note 74): the argument of the parameter `name`
+                        // `name: value` (owner point 8, design note 75): the argument of the parameter `name`
                         if (Is(Tok::Ident) && Peek(1).type == Tok::Colon && Peek().text.find('.') == std::string::npos) {
                             const Token& nm = Next();
                             Next();  // :

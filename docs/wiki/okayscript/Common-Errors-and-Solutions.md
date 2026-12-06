@@ -1968,7 +1968,7 @@ s.Append("d")
 ```
 
 Fix for OS2186: `string kept = string(v)` before the `defer`, then `defer print(kept)`.
-### OS2190 to OS2192: visibility (owner point 3, design note 74)
+### OS2190 to OS2192: visibility (owner point 3, design note 75)
 
 A member with no visibility word is private to its type: only the type's own code (its methods, constructor,
 destructor, accessors, the lambdas in them and the same module's `extend` methods) may use it. OS2190 says which member,
@@ -1990,7 +1990,7 @@ needs `public constructor(..)`. The migration tool writes the words a whole prog
 `public`); OS2192 a word where it means nothing (twice, on a destructor or in an interface, an accessor wider than its
 property) or a method that implements an interface's method without `public`.
 
-### OS2193 to OS2197: named arguments (owner point 8, design note 74)
+### OS2193 to OS2197: named arguments (owner point 8, design note 75)
 
 `F(1, height: 4)` names the argument of `height`. OS2193 is a name that is not a parameter (the message lists them),
 OS2194 an argument given twice, OS2195 a positional argument after a named one, OS2196 a parameter without a default
@@ -2012,7 +2012,7 @@ print(Pair(second: Two(), first: One()))
 
 Fix: `Pair(first: One(), second: Two())`, or `long s = Two()` first.
 
-### OS2198 and OS2199: properties (owner point 9, design note 74)
+### OS2198 and OS2199: properties (owner point 9, design note 75)
 
 OS2198 is a property used as it cannot be: set when it has no `set` (or read without `get`), lent with `ref` (it has no
 place: put the value in a variable), called like a method (`r.Area()`: write `r.Area`), or `x.P += v` where the code

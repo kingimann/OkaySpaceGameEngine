@@ -2,7 +2,7 @@ module lib
 
 import okay.json
 
-// Owner point 3 (design note 74): a member with no word is private to its type; `internal` is this module; `public`
+// Owner point 3 (design note 75): a member with no word is private to its type; `internal` is this module; `public`
 // is everyone.
 public struct Account : json.Fields {
     public string owner

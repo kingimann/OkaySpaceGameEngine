@@ -61,7 +61,7 @@ only an order.
     marked Implemented on these pages only when it runs, is tested and is migrated everywhere. Until then it is
     **Planned** and no page shows it as working code.
   - **Visibility, named arguments and properties: done on 2026-12-05** (**Implemented**, all three targets and the
-    script VM; tracker rows 3, 8 and 9 below; design note 74). Members are private to their type unless `public` or
+    script VM; tracker rows 3, 8 and 9 below; design note 75). Members are private to their type unless `public` or
     `internal`; `protected` is refused (no inheritance). Every file was migrated by step 9 of
     `scripts/okayscript_migrate_types.py` (`--visibility`), which asks the compiler (`okayscript check
     --visibility-list`) what each use needs.

@@ -1,0 +1,1 @@
+bad/async_borrow_param.okay:3:28: error OS2205: `text` borrows a string, and an async function's task outlives the call that lends it: take it with `own string text`

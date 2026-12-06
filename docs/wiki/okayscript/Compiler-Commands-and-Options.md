@@ -80,7 +80,9 @@ top-level variable is a local of the program natively but a global on the VM. Al
 ## Getting the compiler
 
 **Status: Experimental.** The native compiler is built by its own script, outside CMake, CI and releases (CLAUDE.md
-rule 24a). Test builds of the editor carry `Tools/okayscript.exe` for Windows (unverified on Windows).
+rule 24a). Windows releases (from `claude2/okayscript-build-windows`, 2026-12-05) and test builds carry it as
+`Tools\okayscript.exe` (`scripts/build-windows-dist.sh`); GitHub's okaycodegen-run job runs `okayscript build` with it on
+a real Windows machine (`examples/okayscript_native`).
 
 ```text
 JOBS=2 bash okayscript/native/build.sh          # builds okayscript/native/build/okayscript and the test tools
@@ -156,7 +158,7 @@ not have, `extern "C"` outside an object, a `when os == windows` branch). `--emi
 or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` always reads the program as a debug
 build (`when debug` is true): `okayscript check x.okay --release` is a usage error (exit 64).
 
-`--visibility-list` (for the migration tool, design note 73): instead of stopping at a member used where it is not
+`--visibility-list` (for the migration tool, design note 74): instead of stopping at a member used where it is not
 visible (OS2190) or an interface method implemented without `public` (OS2192), `check` writes one line per
 declaration that needs a wider word, `file:line:col: public` (or `internal`), on standard output, and goes on.
 `okayscript migrate` (step 9, below) and `scripts/okayscript_migrate_types.py --visibility` read it and write the
@@ -640,7 +642,7 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
 ## okayscript migrate
 
 **Status: Implemented** 2026-12-05 (branch `claude2/okayscript-migrate-cmd`), in both `okayscript` programs (the
-VM-only one CMake builds and ships as `Tools\okayscript.exe`, and the native compiler's). It upgrades a project written
+VM-only one CMake builds, and the native compiler's, which releases ship as `Tools\okayscript.exe`). It upgrades a project written
 in the older OkayScript syntax to today's:
 
 ```text
@@ -658,12 +660,12 @@ okayscript migrate --convert <file> [--native]   print one file after the rules 
   module's own copies of Clamp, Min, Max and Abs; in module files also runs of appends (one `s.Append($"..")`) and index
   loops (`foreach`, `for i in 0..n`). `--native`: every `.okay` file is a native file (also program files with no
   `module` line); without it a file with no `module` line is a script for the VM, which has no ranges.
-- Step 9, visibility (design note 73): a member with no visibility word is private to its type, so older code that uses
+- Step 9, visibility (design note 74): a member with no visibility word is private to its type, so older code that uses
   one outside its type is refused (OS2190; OS2192 for an interface method). In the native compiler's `okayscript`, each
   native file is checked with `--visibility-list` (every file read as it will be after the other steps) and `public` is
   written before each declaration the list names, in the project's own files (a wider word replaces `internal` or
-  `private`, never the reverse; the standard library is never edited). The VM-only `okayscript` (the one in the release
-  today) cannot do this step: its report says so in a `note:` line when the project has native files, and the
+  `private`, never the reverse; the standard library is never edited). The VM-only `okayscript` (the script runner alone, as
+  CMake builds it) cannot do this step: its report says so in a `note:` line when the project has native files, and the
   compiler's OS2190 message names the declaration and the word. `--no-visibility` skips the step. VM scripts are not
   covered (the VM checks visibility when the script runs).
 - Without `--apply` it only reports: one line per file to upgrade with what changes in it (`--diff`: each changed

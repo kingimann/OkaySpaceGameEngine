@@ -74,14 +74,14 @@ struct Options {
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
     bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 58)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
-    // --emit runtime (design note 74): the one standard library object the --shared-runtime objects of a program
+    // --emit runtime (design note 75): the one standard library object the --shared-runtime objects of a program
     // share, written for the systems named (`inputs`); emitObj is set too (it is an object like theirs)
     bool emitRuntime = false;
     bool sharedRuntime = false;  // --shared-runtime: an object without its own copy of the standard library
     std::vector<std::string> inputs;  // --emit runtime: every system file
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
-    bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 73)
+    bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 74)
     std::vector<std::string> runArgs;
 };
 
@@ -208,7 +208,7 @@ int AddStandIns(okaycodegen::Module& m) {
     return 0;
 }
 
-// The shared runtime and its objects (design note 74): an adapter only for the kernel32 functions this object's code
+// The shared runtime and its objects (design note 75): an adapter only for the kernel32 functions this object's code
 // calls (the runtime's own adapters are private to it).
 void KeepCalledImports(const okaycodegen::Module& m, std::vector<std::string>& imports) {
     std::set<std::string> called;
@@ -276,7 +276,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
     // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
     if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
-    // The shared runtime (design note 74): after optimizing, so what was inlined stays inlined.
+    // The shared runtime (design note 75): after optimizing, so what was inlined stays inlined.
     const std::string mark = SharedRuntimeMark(o.target, o.release, o.panicHook);
     if (o.emitRuntime) FinishRuntime(*p, m, systems, mark);
     else if (o.sharedRuntime) PartitionSystemObject(*p, m, mark);
@@ -468,7 +468,7 @@ int NativeMain(int argc, char** argv) {
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
         } else if (a == "--visibility-list" && o.command == "check") {
-            // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 73): each declaration a
+            // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 74): each declaration a
             // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190
             o.visibilityList = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
@@ -552,7 +552,7 @@ okayscript::migrate::ModuleCheck MigrateCheck(const std::string& path, const std
     return mc;
 }
 
-// Step 9 of `okayscript migrate` (visibility, design note 73): the same check with the list on, as
+// Step 9 of `okayscript migrate` (visibility, design note 74): the same check with the list on, as
 // `okayscript check --visibility-list` (a module with no main as an object).
 std::vector<okayscript::migrate::VisibilityMark> MigrateVisibility(const std::string& path, const std::string& source,
                                                                    const okayscript::migrate::ReadText& read) {

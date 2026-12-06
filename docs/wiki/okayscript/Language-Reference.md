@@ -244,7 +244,7 @@ Words with a meaning in module files:
 |---|---|
 | `module` | first line: the module's name |
 | `import`, `as` | `import a.b as c`; `as` also converts (`x as long`) |
-| `public`, `internal`, `private` | who may use a declaration ([Visibility](#visibility), design note 73): `public` everyone, `internal` the module, `private` (the default) a member's own type or a top-level name's module; not reserved (`private` and `internal` only before a declaration) |
+| `public`, `internal`, `private` | who may use a declaration ([Visibility](#visibility), design note 74): `public` everyone, `internal` the module, `private` (the default) a member's own type or a top-level name's module; not reserved (`private` and `internal` only before a declaration) |
 | `protected` | refused (OS2191): OkayScript types do not inherit |
 | `get`, `set`, `value` | a property's accessors and the new value in `set` ([Properties](Structures-and-Objects#properties-get-and-set)); not reserved |
 | `void` | a function that returns nothing |
@@ -278,7 +278,8 @@ Words with a meaning in module files:
 | `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
 | `constructor`, `destructor` | `constructor(params) { .. }` and `destructor() { .. }` in a struct or class (since 2026-12-05; the methods `Init` and `Cleanup` are OS2101). Not reserved: only at the start of a member, before `(` |
 | `defer` | `defer statement`: runs the statement when its block is left ([below](#statements), round E8); not reserved (only at the start of a statement, before a name, `{` or `if` on the same line) |
-| `async`, `await` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
+| `async`, `await` | `async function F()` runs as a task on okay.async's worker threads; `await t` waits for one ([async and await](Multithreading-and-Async#async-and-await), design note 73) |
+| `event`, `emit` | `event Died(int hp)` declares an event; `emit x.Died(5)` calls its handlers in order ([Events](Structures-and-Objects#events-event-emit-subscribe-and-unsubscribe)); not reserved (only before a name and `(`) |
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
@@ -1026,7 +1027,7 @@ the name given with `as`).
 
 ## Visibility
 
-Status: **Implemented** (owner point 3, design note 73; checked while compiling).
+Status: **Implemented** (owner point 3, design note 74; checked while compiling).
 
 - A top-level function, struct, class, enum, interface, constant or module variable is private to its module unless
   it is written `public` (`internal` and `private` may be written and mean the same as no word). Using a private name

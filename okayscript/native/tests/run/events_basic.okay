@@ -1,0 +1,48 @@
+// Design note 73: events with `event`, `emit`, `+=` and `-=`: handlers run in the order they were subscribed.
+struct Player {
+    public string name
+    public int hp
+    public event Died(string_view who, int lastHit)
+    public event Healed(int amount)
+
+    public function Hit(ref this, int damage) {
+        hp -= damage
+        if (hp <= 0) {
+            emit Died(name, damage)
+        }
+    }
+}
+
+function Announce(string_view who, int lastHit) {
+    print($"{who} died (last hit {lastHit})")
+}
+
+function Count(string_view who, int lastHit) {
+    print("count")
+}
+
+Player p = Player { name = string("Ada"), hp = 10 }
+p.Died += Announce
+p.Died += Count
+p.Died += own (who, hit) => print($"lambda saw {who}")
+print(p.Died.Count())
+p.Hit(4)
+p.Hit(7)
+p.Died -= Count
+p.Hit(1)
+p.Died.Clear()
+p.Hit(1)
+print(p.Died.Count())
+
+event Tick(long n)
+long total = 0
+Tick += own (n) => print(n * 2)
+emit Tick(21)
+emit Tick(total + 1)
+// each argument is worked out once, before any handler runs
+function Next() -> long {
+    print("Next ran")
+    return 5
+}
+Tick += own (n) => print(n + 100)
+emit Tick(Next())

@@ -190,7 +190,7 @@ print(Add(1, 2, 3))
 
 ## Named arguments
 
-Status: **Implemented** (owner point 8, design note 73) on every target; the script VM takes the same form.
+Status: **Implemented** (owner point 8, design note 74) on every target; the script VM takes the same form.
 
 `name: value` gives the argument of the parameter `name`. Named arguments come after the positional ones, in any order,
 and a parameter left out takes its default value, so a call can skip one in the middle. They work for functions,

@@ -9,7 +9,7 @@
 # A build where OkayScript cannot be compiled (no bash or host g++, or a target OkayScript does not write yet: MSVC,
 # macOS, iOS, Android, the web) uses the C++ versions and says so once.
 #
-# One OkayScript runtime per program (design note 74 of docs/scripting/okayscript_systems_design.md): the standard
+# One OkayScript runtime per program (design note 75 of docs/scripting/okayscript_systems_design.md): the standard
 # library (okay.core, the okay.mem heap, ...) is compiled once, into the runtime object, and every system object is built
 # with --shared-runtime, so it holds only its own module and calls the runtime (and the systems it imports) for the
 # rest. A block one system allocates may be freed by another, and one system may `import engine.<module>` another and

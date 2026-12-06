@@ -1,0 +1,2 @@
+Hello from compiled OkayScript!
+1 + 2 + ... + 100 = 5050

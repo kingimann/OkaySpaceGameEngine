@@ -1,0 +1,1 @@
+bad/async_await_outside.okay:6:10: error OS2202: `await` is only inside an `async function` (elsewhere `t.Wait()` waits for a task, and this thread sleeps meanwhile)

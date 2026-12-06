@@ -53,7 +53,7 @@ bool ParentDirectory(std::string& dir) {
 }
 
 // `a.b` is the file a/b.okay: beside the importing file, then beside the program, then in the standard library.
-// `engine.a.b` (the engine's own modules, design note 74) is also found from the engine package root: the nearest
+// `engine.a.b` (the engine's own modules, design note 75) is also found from the engine package root: the nearest
 // folder above the importing file that has engine/a/b.okay, or okayscript/engine/a/b.okay (the repository's root).
 // `known`: modules whose file is already named (`okayscript build --emit runtime`'s systems).
 bool FindModule(const std::string& module, const std::string& importer, const std::string& rootDir, Target target,

@@ -80,7 +80,7 @@ find = Find
 startsWith = StartsWith
 endsWith = EndsWith
 
-# Step 9: visibility (owner point 3, design note 73). A member with no word is private to its type; the native compiler
+# Step 9: visibility (owner point 3, design note 74). A member with no word is private to its type; the native compiler
 # lists the declarations a use needs made visible. The words, narrowest first: a word is only replaced by a wider one.
 [visibility]
 private internal public

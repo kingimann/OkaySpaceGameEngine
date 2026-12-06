@@ -1,6 +1,6 @@
 module engine.core.inflate
 import okay.mem
-import engine.core.checksum  // CRC-32 and Adler-32 for the zlib and gzip trailers (design note 74)
+import engine.core.checksum  // CRC-32 and Adler-32 for the zlib and gzip trailers (design note 75)
 
 // The engine's DEFLATE decoder in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
 // 59) of okay::inflate in engine/include/okay/Core/Inflate.hpp: raw DEFLATE (RFC 1951), zlib (RFC 1950) and one gzip

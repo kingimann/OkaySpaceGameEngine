@@ -228,7 +228,7 @@ struct Module {
     std::vector<Global> globals;
     std::vector<std::string> files;  // the source files SrcPos::file indexes
     // Names this module uses and does not define that another object of the same program or shared library defines
-    // with hiddenSym (OkayScript's shared runtime, design note 74). An ELF object lists them as undefined STV_HIDDEN
+    // with hiddenSym (OkayScript's shared runtime, design note 75). An ELF object lists them as undefined STV_HIDDEN
     // symbols and reaches their data directly instead of through the GOT.
     std::vector<std::string> hiddenRefs;
 };

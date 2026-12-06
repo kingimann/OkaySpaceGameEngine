@@ -1,0 +1,391 @@
+module okay.async
+import okay.arch.linux_x64 as sys
+import okay.mem
+import okay.os
+import okay.thread
+
+// async and await (design note 73): the scheduler and the tasks it runs. Our own code, written from the design note
+// and the general idea of stackless coroutines run by a pool of worker threads (a compiler turns each `async function`
+// into a state machine; a run queue hands ready tasks to the workers; a task that waits for another is put back on the
+// queue when that one ends). Linux futex(2) for sleeping; on Windows the compiler's OS layer does the futex calls.
+//
+// Calling `async function F(args) -> R` gives a Task<R> (a TaskThrows<R, E> when F throws E) at once: the compiler
+// makes F's task block with NewTask, moves the arguments into it and hands it to Start, which puts it on the run queue.
+// A worker runs the task by calling its resume function (the state machine the compiler made from F's body) with the
+// block. The resume function runs F's code from where it stopped until F ends (it gives true) or until an `await`
+// finds its task not done yet (it gives false): AwaitReady has then made this task the waiter of that one, and Complete
+// puts it back on the run queue when that one ends.
+//
+// A task block: a 64-byte header, then the result (R), then the error slot (E, when F throws), then the task's frame
+// (F's arguments, its variables and the values the state machine keeps between steps):
+//   [0] the resume function and [8] 0 (a function value (unsigned long) => bool); 0 for a timer
+//   [16] the state (the compiler's: where the resume function goes on from; 0 at the start)
+//   [20] done (0 running, 1 ended: the result or the error is there)
+//   [24] the lock word of [20] and [32]
+//   [28] failed (1: the task ended with an error, which is in the error slot)
+//   [32] the waiter: 0, the block of the task that awaits this one, or the address of a waiting thread's word plus 1
+//   [40] the next block in the run queue or the timer list
+//   [48] the block's size in bytes
+//   [56] a timer's end (MonotonicNs)
+// The result is at 64; the error slot at ErrorAt<R>(): 64 plus the result's size rounded up to 16 (the compiler works
+// the same offsets out, Lower.cpp LayoutAsync).
+
+const unsigned long kHeader = 64
+
+// What a task of an `async function` that returns nothing gives: await gives no value, Wait() this.
+public struct Nothing {
+    unsigned char unused
+}
+
+// The task of a call of an `async function` that cannot fail (or async.Delay). `await t` (in an async function) or
+// t.Wait() (anywhere) gives its result once it has ended. A Task that ends without either waits for its task there.
+public struct Task<T> {
+    unsigned long block
+
+    // Wait (this thread sleeps) until the task has ended; its result.
+    public function Wait(own this) -> T {
+        unsafe {
+            BlockOn(block)
+            T value = *((block + kHeader) as ptr<T>)
+            FreeTask(block)
+            block = 0
+            return value
+        }
+    }
+    // Whether the task has ended (its result is ready).
+    public function Done(this) -> bool {
+        unsafe {
+            return sys.AtomicLoad((block + 20) as ptr<unsigned int>) != 0
+        }
+    }
+    destructor() {
+        if (block != 0) {
+            unsafe {
+                BlockOn(block)
+                CleanupAt((block + kHeader) as ptr<T>)
+                FreeTask(block)
+            }
+            block = 0
+        }
+    }
+}
+
+// The task of a call of an `async function` that throws E: `try await t` or `try t.Wait()` gives its result or throws
+// its error. A TaskThrows that ends without either waits for its task there and cleans up the result or the error.
+public struct TaskThrows<T, E> {
+    unsigned long block
+
+    public function Wait(own this) -> T throws E {
+        unsafe {
+            BlockOn(block)
+            unsigned long b = block
+            block = 0
+            if (sys.AtomicLoad((b + 28) as ptr<unsigned int>) != 0) {
+                E e = *((b + ErrorAt<T>()) as ptr<E>)
+                FreeTask(b)
+                throw e
+            }
+            T value = *((b + kHeader) as ptr<T>)
+            FreeTask(b)
+            return value
+        }
+    }
+    public function Done(this) -> bool {
+        unsafe {
+            return sys.AtomicLoad((block + 20) as ptr<unsigned int>) != 0
+        }
+    }
+    destructor() {
+        if (block != 0) {
+            unsafe {
+                BlockOn(block)
+                if (sys.AtomicLoad((block + 28) as ptr<unsigned int>) != 0) {
+                    CleanupAt((block + ErrorAt<T>()) as ptr<E>)
+                } else {
+                    CleanupAt((block + kHeader) as ptr<T>)
+                }
+                FreeTask(block)
+            }
+            block = 0
+        }
+    }
+}
+
+// Where the error slot of a task whose result is a T starts.
+function ErrorAt<T>() -> unsigned long {
+    unsigned long n = SizeOf<T>()
+    if (n < 16) {
+        n = 16
+    }
+    return kHeader + (n + 15) / 16 * 16
+}
+
+// ---- timers
+
+// A task that ends `ms` milliseconds from now (0 or less: as soon as the timer thread looks). `await Delay(10)` lets
+// the worker run other tasks meanwhile.
+public function Delay(long ms) -> Task<Nothing> {
+    unsafe {
+        unsigned long b = NewTask(kHeader + 16, 0)
+        long wait = if (ms > 0) ms else 0
+        ((b + 56) as ptr<long>)[0] = os.MonotonicNs() + wait * 1000000
+        AddTimer(b)
+        return Task<Nothing> { block = b }
+    }
+}
+
+// ---- the scheduler's state (all of it is reached in unsafe code, under its lock word)
+unsigned int queueLock = 0
+unsigned int queueNotice = 0     // workers sleep on it while the queue is empty
+unsigned long queueHead = 0
+unsigned long queueTail = 0
+unsigned long workers = 0        // worker threads started
+unsigned long idle = 0           // workers asleep on queueNotice
+unsigned int timerLock = 0
+unsigned int timerNotice = 0
+unsigned long timerHead = 0      // the timer list, by end time
+unsigned long timerThread = 0    // 1 once the timer thread has started
+threadlocal bool onWorker = false
+
+// ---- what the compiler calls
+
+// A new task block of `size` bytes (all zero) whose resume function is at `code`.
+public unsafe function NewTask(unsigned long size, unsigned long code) -> unsigned long {
+    ptr<unsigned char> b = mem.Alloc(size)
+    ptr<unsigned long> w = b as ptr<unsigned long>
+    unsigned long i = 0
+    while (i < size / 8) {
+        w[i] = 0
+        i = i + 1
+    }
+    w[0] = code
+    w[6] = size
+    return b as unsigned long
+}
+
+// Put a new task on the run queue (the first one starts the workers).
+public unsafe function Start(unsigned long block) {
+    if (sys.AtomicLoad(&workers) == 0) {
+        StartWorkers()
+    }
+    Schedule(block)
+}
+
+// In the resume function of `parent`, at an `await` of the task `child`: true when child has ended (the resume
+// function goes on), else parent becomes child's waiter (child's end puts it back on the run queue) and the resume
+// function returns false. The state word was set before this call, so a worker that runs parent again at once goes
+// on from the right place.
+public unsafe function AwaitReady(unsigned long child, unsigned long parent) -> bool {
+    LockWord((child + 24) as ptr<unsigned int>)
+    if (sys.AtomicLoad((child + 20) as ptr<unsigned int>) != 0) {
+        UnlockWord((child + 24) as ptr<unsigned int>)
+        return true
+    }
+    ((child + 32) as ptr<unsigned long>)[0] = parent
+    UnlockWord((child + 24) as ptr<unsigned int>)
+    return false
+}
+
+// Give back a task block whose result (or error) has been moved out or cleaned up.
+public unsafe function FreeTask(unsigned long block) {
+    mem.Free(block as ptr<unsigned char>, ((block + 48) as ptr<unsigned long>)[0])
+}
+
+// ---- inside the scheduler
+
+// This thread sleeps until the task of `block` has ended. A worker thread that waits like this (Wait() inside an async
+// function, or a Task that ends unawaited there) starts another worker first if none is free, so the tasks it waits for
+// still run.
+unsafe function BlockOn(unsigned long block) {
+    unsigned int park = 0
+    LockWord((block + 24) as ptr<unsigned int>)
+    if (sys.AtomicLoad((block + 20) as ptr<unsigned int>) != 0) {
+        UnlockWord((block + 24) as ptr<unsigned int>)
+        return
+    }
+    ((block + 32) as ptr<unsigned long>)[0] = (&park as unsigned long) + 1
+    UnlockWord((block + 24) as ptr<unsigned int>)
+    if (onWorker) {
+        LockWord(&queueLock)
+        bool more = idle == 0
+        UnlockWord(&queueLock)
+        if (more) {
+            AddWorker()
+        }
+    }
+    while (sys.AtomicLoad(&park) == 0) {
+        WaitWord(&park, 0)
+    }
+}
+
+// The task of `block` has ended: mark it done and wake what waits for it (a task goes back on the run queue; a
+// thread is woken). The block may be freed by its owner as soon as the lock is let go, so it is not touched after.
+unsafe function Complete(unsigned long block) {
+    LockWord((block + 24) as ptr<unsigned int>)
+    sys.AtomicStore((block + 20) as ptr<unsigned int>, 1)
+    unsigned long w = ((block + 32) as ptr<unsigned long>)[0]
+    UnlockWord((block + 24) as ptr<unsigned int>)
+    if (w == 0) {
+        return
+    }
+    if ((w & 1) != 0) {
+        ptr<unsigned int> park = (w - 1) as ptr<unsigned int>
+        sys.AtomicStore(park, 1)
+        WakeWord(park, 1)
+        return
+    }
+    Schedule(w)
+}
+
+unsafe function Schedule(unsigned long block) {
+    ((block + 40) as ptr<unsigned long>)[0] = 0
+    LockWord(&queueLock)
+    if (queueTail == 0) {
+        queueHead = block
+    } else {
+        ((queueTail + 40) as ptr<unsigned long>)[0] = block
+    }
+    queueTail = block
+    bool wake = idle > 0
+    UnlockWord(&queueLock)
+    if (wake) {
+        sys.AtomicAdd(&queueNotice, 1)
+        WakeWord(&queueNotice, 1)
+    }
+}
+
+// One worker per CPU this process may use (at least 2, at most 64), started once.
+unsafe function StartWorkers() {
+    LockWord(&queueLock)
+    if (workers != 0) {
+        UnlockWord(&queueLock)
+        return
+    }
+    long n = os.CpuCount()
+    if (n < 2) {
+        n = 2
+    }
+    if (n > 64) {
+        n = 64
+    }
+    sys.AtomicStore(&workers, n as unsigned long)
+    UnlockWord(&queueLock)
+    for (long i = 0; i < n; i++) {
+        thread.Detach(spawn Worker())
+    }
+}
+
+unsafe function AddWorker() {
+    if (sys.AtomicAdd(&workers, 1) < 1024) {
+        thread.Detach(spawn Worker())
+    }
+}
+
+// A worker: take the next task from the run queue and run it until it ends or waits; sleep while the queue is empty.
+// Workers run until the program ends.
+function Worker() {
+    unsafe {
+        onWorker = true
+        LockWord(&queueLock)
+        while (true) {
+            if (queueHead == 0) {
+                idle = idle + 1
+                unsigned int seen = sys.AtomicLoad(&queueNotice)
+                UnlockWord(&queueLock)
+                WaitWord(&queueNotice, seen)
+                LockWord(&queueLock)
+                idle = idle - 1
+                continue
+            }
+            unsigned long t = queueHead
+            queueHead = ((t + 40) as ptr<unsigned long>)[0]
+            if (queueHead == 0) {
+                queueTail = 0
+            }
+            UnlockWord(&queueLock)
+            bool ended = (t as ptr<(unsigned long) => bool>)[0](t)
+            if (ended) {
+                Complete(t)
+            }
+            LockWord(&queueLock)
+        }
+    }
+}
+
+// A timer goes into the list by its end time; the timer thread starts with the first one.
+unsafe function AddTimer(unsigned long block) {
+    long at = ((block + 56) as ptr<long>)[0]
+    LockWord(&timerLock)
+    if (timerThread == 0) {
+        timerThread = 1
+        thread.Detach(spawn Timers())
+    }
+    if (timerHead == 0 || ((timerHead + 56) as ptr<long>)[0] > at) {
+        ((block + 40) as ptr<unsigned long>)[0] = timerHead
+        timerHead = block
+    } else {
+        unsigned long p = timerHead
+        while (true) {
+            unsigned long nx = ((p + 40) as ptr<unsigned long>)[0]
+            if (nx == 0 || ((nx + 56) as ptr<long>)[0] > at) {
+                break
+            }
+            p = nx
+        }
+        ((block + 40) as ptr<unsigned long>)[0] = ((p + 40) as ptr<unsigned long>)[0]
+        ((p + 40) as ptr<unsigned long>)[0] = block
+    }
+    UnlockWord(&timerLock)
+    sys.AtomicAdd(&timerNotice, 1)
+    WakeWord(&timerNotice, 1)
+}
+
+// The timer thread: ends each timer at its time, in order. It sleeps on timerNotice while there is none, and in steps
+// of at most a millisecond while the next one is in the future (the futex wait of the Windows layer has no time limit).
+function Timers() {
+    unsafe {
+        LockWord(&timerLock)
+        while (true) {
+            if (timerHead == 0) {
+                unsigned int seen = sys.AtomicLoad(&timerNotice)
+                UnlockWord(&timerLock)
+                WaitWord(&timerNotice, seen)
+                LockWord(&timerLock)
+                continue
+            }
+            long now = os.MonotonicNs()
+            unsigned long t = timerHead
+            if (((t + 56) as ptr<long>)[0] <= now) {
+                timerHead = ((t + 40) as ptr<unsigned long>)[0]
+                UnlockWord(&timerLock)
+                Complete(t)
+                LockWord(&timerLock)
+                continue
+            }
+            UnlockWord(&timerLock)
+            os.SleepMs(1)
+            LockWord(&timerLock)
+        }
+    }
+}
+
+// ---- lock words and sleeping (as okay.sync's, kept here so the scheduler needs nothing else)
+unsafe function WaitWord(ptr<unsigned int> w, unsigned int value) {
+    sys.Syscall6(sys.FUTEX, w as long, 128, value as long, 0, 0, 0)  // FUTEX_WAIT_PRIVATE
+}
+unsafe function WakeWord(ptr<unsigned int> w, long count) {
+    sys.Syscall6(sys.FUTEX, w as long, 129, count, 0, 0, 0)  // FUTEX_WAKE_PRIVATE
+}
+unsafe function LockWord(ptr<unsigned int> w) {
+    if (sys.AtomicCompareExchange(w, 0, 1) == 0) {
+        return
+    }
+    while (sys.AtomicExchange(w, 2) != 0) {
+        WaitWord(w, 2)
+    }
+}
+unsafe function UnlockWord(ptr<unsigned int> w) {
+    if (sys.AtomicExchange(w, 0) == 2) {
+        WakeWord(w, 1)
+    }
+}

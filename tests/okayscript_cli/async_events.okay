@@ -1,0 +1,63 @@
+// async/await on the script's own scheduler, and events with emit (design note 73).
+async function Square(n) {
+    return n * n
+}
+async function SumSquares(count) {
+    var total = 0
+    for (var i = 1; i <= count; i++) {
+        total += await Square(i)
+    }
+    return total
+}
+async function Slow(name, ms) {
+    print("start " + name)
+    await delay(ms)
+    print("end " + name)
+    return name
+}
+async function Fails(n) {
+    await delay(1)
+    throw "bad " + n
+}
+async function Catches() {
+    try {
+        await Fails(3)
+    } catch (e) {
+        print("caught: " + e)
+    }
+    return 1
+}
+print(await SumSquares(4))
+var a = Slow("a", 30)
+var b = Slow("b", 10)
+print(await a + await b)
+print(a is task, a.done())
+await Catches()
+var t = Square(9)
+print(t.done())
+print(t.wait(), t.done())
+event Tick
+var log = ""
+function First(n) { log += "first" + n + " " }
+function Second(n) { log += "second" + n + " " }
+Tick += First
+var remover = n => { log += "remover "; Tick -= Second; Tick += First }
+Tick += remover
+Tick += Second
+emit Tick(1)
+print(log)
+log = ""
+emit Tick(2)
+print(log)
+class Enemy {
+    public event Died
+}
+var e = new Enemy()
+e.Died += who => print("died: " + who)
+emit e.Died("orc")
+async function Late() {
+    await delay(50)
+    print("late task ran")
+}
+Late()
+print("top level done")

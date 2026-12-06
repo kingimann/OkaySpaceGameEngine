@@ -1,4 +1,4 @@
-// CPU levels and feature detection (ir/cpu_features.hpp, design note 73). Our own code: the CPUID leaves and bits from
+// CPU levels and feature detection (ir/cpu_features.hpp, design note 74). Our own code: the CPUID leaves and bits from
 // the Intel 64 and IA-32 Architectures Software Developer's Manual vol. 2A (CPUID: leaf 1 ECX, leaf 7 sub-leaf 0 EBX,
 // leaf 0x80000001 ECX; XGETBV for the OS's saving of the YMM and ZMM state), the levels from the System V x86-64 psABI
 // 3.1.1.

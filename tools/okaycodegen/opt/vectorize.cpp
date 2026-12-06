@@ -1,4 +1,4 @@
-// Loop vectorization (docs/scripting/okayscript_systems_design.md section 73): an innermost counted loop over
+// Loop vectorization (docs/scripting/okayscript_systems_design.md section 74): an innermost counted loop over
 // consecutive elements gets a copy that does 16 bytes of elements per step with OkayCodegen's vector instructions
 // (Inst::Op::Vec, design note 61), in front of the original loop, which then does what is left.
 //

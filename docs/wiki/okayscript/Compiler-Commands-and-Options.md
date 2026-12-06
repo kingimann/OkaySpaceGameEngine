@@ -80,7 +80,9 @@ top-level variable is a local of the program natively but a global on the VM. Al
 ## Getting the compiler
 
 **Status: Experimental.** The native compiler is built by its own script, outside CMake, CI and releases (CLAUDE.md
-rule 24a). Test builds of the editor carry `Tools/okayscript.exe` for Windows (unverified on Windows).
+rule 24a). Windows releases (from `claude2/okayscript-build-windows`, 2026-12-05) and test builds carry it as
+`Tools\okayscript.exe` (`scripts/build-windows-dist.sh`); GitHub's okaycodegen-run job runs `okayscript build` with it on
+a real Windows machine (`examples/okayscript_native`).
 
 ```text
 JOBS=2 bash okayscript/native/build.sh          # builds okayscript/native/build/okayscript and the test tools
@@ -599,7 +601,7 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
 ## okayscript migrate
 
 **Status: Implemented** 2026-12-05 (branch `claude2/okayscript-migrate-cmd`), in both `okayscript` programs (the
-VM-only one CMake builds and ships as `Tools\okayscript.exe`, and the native compiler's). It upgrades a project written
+VM-only one CMake builds, and the native compiler's, which releases ship as `Tools\okayscript.exe`). It upgrades a project written
 in the older OkayScript syntax to today's:
 
 ```text

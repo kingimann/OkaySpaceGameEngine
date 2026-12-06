@@ -1,0 +1,7 @@
+// A task that fails with nobody awaiting it: its error is not lost, the program ends with it.
+async function Load(name) {
+    await delay(200)
+    throw "cannot load " + name
+}
+Load("map.dat")
+print("started")

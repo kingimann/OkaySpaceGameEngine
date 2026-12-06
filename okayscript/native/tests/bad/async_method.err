@@ -1,0 +1,1 @@
+bad/async_method.okay:5:5: error OS2201: an async method is not done yet: write an `async function` that takes the value with `own`

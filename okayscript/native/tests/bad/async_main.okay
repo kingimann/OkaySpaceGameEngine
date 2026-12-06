@@ -1,0 +1,5 @@
+// Design note 73: main starts the tasks and waits for them; it is not a task itself.
+module main
+import okay.async
+async function main() {
+}

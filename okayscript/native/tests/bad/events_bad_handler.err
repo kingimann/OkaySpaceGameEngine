@@ -1,0 +1,1 @@
+bad/events_bad_handler.okay:6:9: error OS2002: expected (int) => void, found (string_view) => void

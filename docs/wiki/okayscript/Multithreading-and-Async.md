@@ -5,12 +5,14 @@ Compiled OkayScript programs can run code on several threads at once. `thread.Ga
 variables in place (structured threads). `spawn F(args)` or `spawn () => ..` starts a thread that may outlive the code
 that started it and gives a handle; `Join()` waits for it and gives its result. Threads share data only through the tools of
 `okay.sync`: atomics, mutexes, channels and `Shared`. The compiler checks, before the program runs, that no two threads
-can touch the same memory without one of those tools (a **data race**), and refuses the program otherwise. There is
-**no `async`/`await`** in the language today: it is planned for a later stage, and the compiler refuses the words.
+can touch the same memory without one of those tools (a **data race**), and refuses the program otherwise.
+`async function` and `await` run work as **tasks** on `okay.async`'s pool of worker threads, without a thread per task
+(see [async and await](#async-and-await)).
 
 Threads are **Implemented** on linux-x64, linux-arm64 and windows-x64 for executables. They are not available in
 objects for C or C++ programs (`--emit obj`). This page is about module files (`okayscript build`); the script VM
-(`okayscript file.okay`) has no threads.
+(`okayscript file.okay`) has no threads, but it has `async` and `await` on a scheduler of its own (see
+[async and await in the script VM](#async-and-await-in-the-script-vm)).
 
 ## Contents
 
@@ -807,52 +809,198 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 
 ## async and await
 
-**Status: Planned** (stage 14 of the design note, "Async and networking"). Not in the compiler.
+**Status: Implemented** (design note 73, `docs/scripting/okayscript_systems_design.md`) on linux-x64, linux-arm64 and
+windows-x64 executables. Our own design, written from compiler texts on stackless coroutines and work queues, not from
+another compiler or runtime.
 
-`async` and `await` are reserved: the parser refuses them with OS2011.
+- `async function F(..) -> T` is a function whose call does not run it at once: the call gives a **task**,
+  `async.Task<T>` (or `async.TaskThrows<T, E>` when F `throws E`), and F's body runs on one of `okay.async`'s worker
+  threads. A program that uses `async` imports `okay.async` (OS2200).
+- `await t` waits for the task `t` and gives its result. It only works inside an `async function` (OS2202), and only as
+  a whole statement, a variable's value, the value of `=`, or a `return` (OS2203). While it waits, the worker thread
+  runs other tasks: a task that waits holds no thread.
+- Outside an async function, `t.Wait()` blocks the calling thread until the task ends and gives its result; `t.Done()`
+  tells whether it has ended. A task dropped without being awaited is waited for at the end of its variable's life, as
+  a thread's handle is.
+- Errors work as for calls (design note 35): `try await t` passes the task's error on, `await t catch v` gives `v`
+  instead. Dropping a task whose function throws, without awaiting it, is refused (OS2209).
+- A task runs on another thread, so what goes in and comes out follows the thread rules: parameters are values
+  (`own` for those that need cleanup) and must be Transferable, and so must the result (OS2205, OS2206). An async
+  function is a root of the [race walk](#data-races-on-module-variables).
+- `async.Delay(ms)` is a task that ends after `ms` milliseconds; `await async.Delay(ms)` waits without holding a thread.
 
-```okayscript error=OS2011
-module main
+```okayscript run
+import okay.async
 
-async function Load() {
+async function Square(long x) -> long {
+    return x * x
 }
 
-function main() {
+async function SumSquares(long n) -> long {
+    long total = 0
+    for (long i = 1; i <= n; i++) {
+        long s = await Square(i)
+        total += s
+    }
+    return total
 }
+
+var t = SumSquares(10)
+print(t.Wait())
+```
+
+```output
+385
+```
+
+Many tasks at once, and errors:
+
+```okayscript run
+import okay.async
+
+enum LoadError {
+    Missing(long id),
+}
+
+async function Load(long id) -> long throws LoadError {
+    if (id < 0) {
+        throw LoadError.Missing(id)
+    }
+    await async.Delay(1)
+    return id * 10
+}
+
+async function Total(long count) -> long throws LoadError {
+    List<async.TaskThrows<long, LoadError>> tasks = List<async.TaskThrows<long, LoadError>>()
+    for (long i = 1; i <= count; i++) {
+        tasks.Push(Load(i))
+    }
+    long total = 0
+    while (tasks.Length() > 0) {
+        var t = tasks.Pop()
+        long v = try await t
+        total += v
+    }
+    return total
+}
+
+async function Safe(long id) -> long {
+    long v = await Load(id) catch -1
+    return v
+}
+
+var all = Total(100)
+print(all.Wait() catch -2)
+var bad = Safe(-5)
+print(bad.Wait())
+```
+
+```output
+50500
+-1
+```
+
+What the compiler refuses:
+
+```okayscript error=OS2202
+import okay.async
+
+async function Five() -> long {
+    return 5
+}
+
+function Plain() -> long {
+    long v = await Five()
+    return v
+}
+
+print(Plain())
 ```
 
 ```text
-main.okay:3:1: error OS2011: `async` is not in the language yet (a later stage)
-    async function Load() {
-    ^
+main.okay:8:14: error OS2202: `await` is only inside an `async function` (elsewhere `t.Wait()` waits for a task, and this thread sleeps meanwhile)
 ```
 
-What the design note (`docs/scripting/okayscript_systems_design.md`, section 5 and stage 14 of section 11) plans,
-none of which exists today:
+| Code | Refused |
+|---|---|
+| OS2200 | `async function` without `import okay.async` |
+| OS2201 | `async` on `main`, a method, or a C function |
+| OS2202 | `await` outside an async function |
+| OS2203 | `await` inside a larger expression or a condition (write `var v = await t` first) |
+| OS2204 | `await` of something that is not a task |
+| OS2205 | a `ref`, borrowed or view parameter, or a `ref` result, on an async function |
+| OS2206 | a parameter or result that may not go to another thread (not Transferable) |
+| OS2207 | an async function used as a function value, or with `spawn` |
+| OS2208 | `try` on the call of an async function (the error comes with `try await`) |
+| OS2209 | a task of a throwing async function dropped without being awaited |
 
-```text
-Planned, not built:
-- an `async` function compiled into a state machine (a struct holding its live locals and a state
-  number, and a Poll function that runs to the next `await`);
-- `await` only inside `async` functions;
-- okay.async: an executor (one thread first, then a thread pool), timers, and I/O through epoll on
-  Linux and I/O completion ports on Windows;
-- a task is cancelled by dropping it; the Transferable rule applies when a task moves between threads;
-- exit test: an echo server and client pass 1,000 round trips, timers fire in order.
+**How it works.** The compiler turns an async function into a resume function and a heap block (design note 73):
+the block holds a 64-byte header (state number, done and failed flags, a lock word, the waiting task, the queue link),
+the result, the error, the parameters and every local variable. Each `await` is a numbered stop: the values that are
+still needed after it are saved in the block, the function returns, and when the awaited task ends the waiting task is
+queued again and the resume function jumps back to the stop with those values restored. `okay.async` runs the queue on
+a pool of worker threads (one per CPU, at least 2 and at most 64), started the first time a task is; a worker blocked
+in `Wait()` or by a dropped task makes the pool one larger so the others go on. Timers are kept by one timer thread.
+No C library and no OS thread per task.
+
+**Limits.** An async method (OS2201) and `await` inside an expression (OS2203) are not done. The timer thread looks
+every millisecond, so a delay ends up to about 1 ms late. The worker threads run until the program ends. A task that
+blocks a worker in another way (a `Mutex`, a `Channel` read, file I/O) holds that worker until it returns.
+
+### async and await in the script VM
+
+The script VM (`okayscript script file.okay`, and the engine's scripts) has the same words, run by a scheduler of its
+own on the script's thread: a queue of ready tasks, each run until it ends or stops at an `await` of a task that has
+not ended. A call of an `async function` gives a task; `await t` inside an async function waits for it without holding
+up the others; at the top level of a script, `await t` (or `t.wait()`) runs the tasks until `t` ends. `delay(ms)` is a
+task that ends after `ms` milliseconds; `t.done()` tells whether `t` has ended; `x is task` tests for a task. An error
+thrown in a task is thrown again by `await` (so `try`/`catch` around it works); one that nobody awaits stops the
+program when its tasks are run, so it is never lost. A task that is never awaited still runs: the tasks go on when the
+top level ends, and the `okayscript` command waits for every task and delay before it exits.
+
+```okayscript vm
+async function Step(name, n) {
+    for (var i = 0; i < n; i++) {
+        print(name + " " + i)
+        await delay(0)
+    }
+    return name
+}
+async function Fails() {
+    await delay(1)
+    throw "could not load"
+}
+var a = Step("a", 2)
+var b = Step("b", 2)
+print(await a + await b)
+try {
+    await Fails()
+} catch (e) {
+    print("caught: " + e)
+}
 ```
 
-Until then, use threads and channels for work that waits: a thread per blocking job, results sent back through a
-`Channel` or returned by `Join`.
+```output
+a 0
+b 0
+a 1
+b 1
+ab
+caught: could not load
+```
 
-The script VM (`okayscript file.okay`) has generators and engine coroutines (`yield`); those are a VM feature, not
-compiled OkayScript (see [Getting Started](Getting-Started)).
+In the VM, `await` may stand anywhere in an expression (`total += await Square(i)`), but not in a plain function or a
+lambda (a syntax error), and an async function cannot `yield`. A host that keeps a script running calls
+`Interpreter::RunTasks(false)` once a frame to move its tasks on (the engine does not do this yet: tasks started by
+an engine script run only as far as they can when the script is loaded).
 
 ## Not done yet
 
 - `spawn` of a method or of a function value kept in a variable (design note 30.7).
 - A structured task that changes its own part of a borrowed List or slice (each task its range): today results go
   through `Gather`, an `Atomic` or a `Mutex`.
-- `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan).
+- `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan); async methods; `await` inside
+  a larger expression in compiled code; asynchronous file and network I/O (epoll, I/O completion ports).
 - Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
   done.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
@@ -862,15 +1010,18 @@ compiled OkayScript (see [Getting Started](Getting-Started)).
 - Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the
   same function, is not caught (design note 30.6).
 - The race walk does not follow calls through function values or interface values.
-- `async`/`await` and `okay.async` (above).
+- The engine running a script's VM tasks once a frame (`Interpreter::RunTasks`).
 
 ## Sources
 
 - Design: `docs/scripting/okayscript_systems_design.md` section 5 (concurrency and async plan), 11 (stage 14), 30
-  (threads as built), 38 (shareable classes), 71 (structured threads).
-- Standard library: `okayscript/okay/thread.okay`, `okayscript/okay/sync.okay`.
+  (threads as built), 38 (shareable classes), 71 (structured threads), 72 (async, await and events as built).
+- Standard library: `okayscript/okay/thread.okay`, `okayscript/okay/sync.okay`, `okayscript/okay/async.okay`.
 - Compiler: `okayscript/native/src/Check.cpp` (`spawn`, Transferable/Shareable, the race walk, OS2080 to OS2088),
-  `okayscript/native/src/ModuleParser.cpp` (`async`/`await` refused), `okayscript/native/src/Lower.cpp` (thread entry,
-  thread pointer).
+  `okayscript/native/src/ModuleParser.cpp` (`async`, `await`), `okayscript/native/src/Lower.cpp` (thread entry,
+  thread pointer, the async state machine). Script VM: `okayscript/include/okayscript/detail/Eval.ipp` (the scheduler),
+  `okayscript/include/okayscript/detail/Vm.ipp` (Op::Await).
 - Tests: `okayscript/native/tests/run/thread_*.okay`, `class_threads.okay`, `class_shared_weak.okay`,
-  `tests/panic/thread_panic.okay`, `tests/panic/thread_gather_panic.okay`, `tests/bad/thread_*.okay`, `tests/thread_stress.sh` (the 1,000-run test).
+  `tests/panic/thread_panic.okay`, `tests/panic/thread_gather_panic.okay`, `tests/bad/thread_*.okay`, `tests/thread_stress.sh` (the 1,000-run test);
+  `tests/run/async_*.okay`, `tests/bad/async_*.okay`; VM: `tests/okayscript_cli/async_*.okay`,
+  `okayscript/tests/test_language.cpp`.

@@ -410,7 +410,7 @@ i32 main() {
 | Text | `string_view` (a read-only view of UTF-8 bytes: pointer + length), `string` (owned, growable) | Literals are `string_view`. Before 2026-12-04: `str` and `String`. |
 | Arrays | `T[N]` fixed size, a value; `T[]` a slice (view: pointer + length), passed like a borrow | Indexing is bounds-checked. |
 | Optional | `T?` | `none`, `??`, `?.`, `if (x is T v)`. No null anywhere else. |
-| Structs | `struct` | Values. Copyable when every field is copyable and it has no `Cleanup`; otherwise move-only. |
+| Structs | `struct` | Values. Copyable when every field is copyable, it has no `Cleanup` and it holds no okay.sync value (22.1); otherwise move-only. |
 | Enums | `enum`, plain or with data per case | A tag plus the largest case. `match` must cover every case. |
 | Classes | `class`, `shared class` | Heap objects with a reference count. `shared class` uses atomic counts and may cross threads. |
 | Owners | `Box<T>` (one owner on the heap), `Rc<T>`-like sharing is `class` | `Box<Shape>` holds any Shape (dynamic dispatch). |
@@ -1441,8 +1441,9 @@ Still outside CMake, CI and releases (rule 24a). OkayCodegen got additive change
   comparisons, `as` to and from integers and between the two floats. An integer becomes a float only with `as`; an
   `f32` widens to `f64` by itself. Float to integer truncates toward zero, saturates, and gives 0 for NaN. Division by
   zero gives infinity or NaN and does not panic. SSE2 scalar instructions; System V passes floats in xmm0..7.
-  Printing is the shortest text that reads back to the same value (Burger and Dybvig 1996, on small bignums written in
-  `okay.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
+  Printing is the shortest text that reads back to the same value (128-bit fixed point scaled by a generated table of
+  powers of ten, after the ideas of Ryu and Schubfach; Burger and Dybvig 1996 on small bignums when that cannot decide;
+  all written in `okay.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
 - **`char`:** a 32-bit Unicode scalar value. `'a'`, `'\n'`, `'\u{1F600}'`, and multi-byte literals. `u32 as char` is
   checked (a surrogate or a value above 0x10FFFF panics with `invalid character value`; a constant is refused with
   OS2003); `u8 as char` and `char as u32` always work; other `char` conversions are OS2016. `print` writes UTF-8.
@@ -1469,7 +1470,9 @@ compiler, the new test set gave 0 of 104 run, 0 of 26 panic and 52 of 81 bad. Th
 `bash tools/okaycodegen/build.sh --test` is green.
 
 ### 17.4 Written from, and IP
-Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996), our own code.
+Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996); U. Adams, "Ryu: Fast
+Float-to-String Conversion" (PLDI 2018) and R. Giulietti, "The Schubfach way to render doubles" (2020) for the idea of
+the fixed-point scaling; our own code, the table made by `okayscript/native/tests/math/gen_shortest_tables.py`.
 UTF-8: RFC 3629. Line table: DWARF 5 section 6.2. SSE2 encodings: Intel SDM (instruction set reference). No code,
 tables or tests were taken from another project. IP conflicts: none found.
 
@@ -1789,6 +1792,36 @@ fit).
 **Other intrinsics:** `panic("message")` (a function may end with it), `CheckIndex(i, n)`, `CleanupAt(p)` (unsafe: run
 the cleanup of what p points at; how the collections clean up their items).
 
+**Values that hold a lock** (added 2026-12-06; 3.1 rules 2 and 3): an okay.sync value (an `Atomic`, a `Mutex`, a
+`Channel` and the rest of that module), or a struct, array or enum case that holds one by value, is shared state that
+other threads use through its address, so it is never copied. A plain parameter is a borrow to read (rule 3), and for
+such a value the caller now passes the address of its own value, not the address of a copy it made (other struct
+arguments still get a copy: it costs little and keeps `unsafe` code from changing what the callee reads). Before this,
+`function Bump(sync.Mutex<long> m)` locked a copy of the caller's Mutex, so the lock protected nothing and the change
+was lost. Everything that would copy such a value moves it instead, as a value that needs cleanup (rule 2): `var b =
+a` leaves `a` moved (OS2059 if it is read again), a plain parameter cannot give it away (OS2057), a field, an element
+or a module variable cannot either (OS2058, "holds a lock, so it is never copied"), a `spawn () => ..` lambda that uses
+it takes it, and `spawn F(m)` with a plain parameter is refused like a borrow of a value that needs cleanup (OS2081;
+OS2205 for an async function). So the Copyable rule of section 2.1 reads: copyable when every field is copyable, it has
+no Cleanup and it holds no okay.sync value. Decision: the design already says a plain parameter is a borrow, so the
+value is lent, not refused; only copies are refused. `TypeHoldsLock` (`Check.cpp`) decides it; the call lowering
+(`Lower.cpp`, `CallWith`) reads it. Not done: a `Guard` taken from a Mutex does not keep the Mutex from moving while the
+Guard lives (it points into the old place; the Guard cannot leave its function, OS2088, so this needs a move inside one
+function).
+
+**Fields a constructor sets** (added 2026-12-06): `T(args)` starts as zeros and then runs the constructor. A field whose
+type needs cleanup and cannot start as zeros (a struct with a constructor and no `@zeroable`, such as okay.fs's
+`File`, whose zero handle is standard input on Linux; a class reference; a function or interface value) holds no value
+until the constructor sets it. Before this, the constructor's first `file = fs.Open(..)` cleaned up the zero bytes
+first, so a `File` field closed handle 0. Now the checker follows such fields through the constructor as it follows
+variables that start without a value (set on every path, merged at `if` and loops): the constructor must set each one
+on every path before it ends or returns, and must not read it, or use `this` as a whole (a method call, `this` passed
+on), before it is set (OS2250). An `=` that the checker cannot prove comes after an earlier one (the first, or one after
+an `if` that set it on one path only) gets a hidden flag (`Stmt::fieldSetVar`, a register that starts false): the old
+value is cleaned up only when the flag says there is one. Later `=`, moves and the value's own end clean up every value
+once (`tests/run/ctor_field_first_set.okay` counts them). A field with a starting value (`Res r = Res(1)`) is set before
+the constructor runs and is not followed. Not followed yet: a lambda made inside the constructor that uses `this`.
+
 ### 22.2 Example (from `tests/run/tokenizer.okay`, which uses all of the above together)
 
 ```
@@ -1817,7 +1850,9 @@ wrongly; OS2049 a value lent to be changed used again in the same call; OS2050 `
 OS2051 an arm that is never reached; OS2052 a pattern that does not fit; OS2053 type arguments that cannot be worked
 out; OS2054 a type that cannot start as zeros; OS2055 `this` misused; OS2056 wrong number of type arguments; OS2057
 move out of a lent value; OS2058 move out of a field, an element or a `ref` result; OS2059 use after move, move inside
-a loop; OS2060 a module variable that needs cleanup; OS2061 a `ref` result that is not inside a parameter. (OS2040 to
+a loop; OS2060 a module variable that needs cleanup; OS2061 a `ref` result that is not inside a parameter. OS2250 (2026-12-06, 22.1
+"Fields a constructor sets"): a constructor field that cannot start as zeros read, or `this` used, before the
+constructor sets it, or not set on every path. (OS2040 to
 OS2042 are C interop's, section 21; the stage 4 codes that collided were renumbered to OS2055 and OS2056 at the merge.)
 
 ### 22.4 Tests (as run, linux-x64 machine, 4 cores)
@@ -2145,7 +2180,7 @@ are unchanged and get the new passes.
 
 | File | Pass | Written from |
 |---|---|---|
-| `opt/scalar.cpp` | constant folding and propagation, copy propagation, algebra (`x+0`, `x*1`, `x*0`, `x-x`, `x==x`, multiply by 2^k is a shift, unsigned divide and modulo by 2^k are a shift and a mask); a branch that a known constant decides is not followed | Wegman and Zadeck 1991 (the idea), ISO C integer rules |
+| `opt/scalar.cpp` | constant folding and propagation, copy propagation, algebra (`x+0`, `x*1`, `x*0`, `x-x`, `x==x`, multiply by 2^k is a shift, unsigned divide and modulo by 2^k are a shift and a mask); a branch that a known constant decides is not followed; float operations on constants (`foldFloatConstant`, round M1: one IEEE 754 operation at a time, never a NaN result or an out-of-range conversion, so the bits match both targets) | Wegman and Zadeck 1991 (the idea), ISO C integer rules, IEEE 754-2019 |
 | `opt/cfg.cpp` | graph, dominators, removal of unreachable blocks, branches on constants, jump threading, joining blocks that run in a row | Cooper, Harvey, Kennedy 2001 |
 | `opt/dce.cpp` | dead code from liveness (also removes a value that is overwritten before it is read) | Aho, Lam, Sethi, Ullman |
 | `opt/inline.cpp` | inlining of small direct calls (cost: instructions, a call inside counts 8; at most 14, or 26 with a constant argument) | textbook inlining |
@@ -3243,6 +3278,19 @@ change works on them); what only the compiler can fix is listed in 34.4. Every r
   text reads back as it), and the big numbers use only the limbs they can need (from the exponent and the power of
   ten) instead of all 40. 2,118,006 printed values (random bits, whole numbers, f32, subnormals, values near 1, 2^53
   and 2^24) and 1,200,000 more are the same text as before.
+- **Shortest digits in fixed point** (round M1, 2026-12-05; `core.okay`, `ShortestDigitsScaled`): the interval's two
+  ends and the value (4f - 2 or 4f - 1, 4f, 4f + 2 times 2^(e-2)) are each multiplied by 10^-j, j = floor((e-2) log10 2),
+  kept as a 128-bit number from a generated table (616 entries, `tests/math/gen_shortest_tables.py`, which also checks
+  the log formula and the shift range for every exponent); the 192-bit product keeps 64 bits after the point and is at
+  most 1.07 units of 2^-64 below the true value. Whether a scaled number is whole is decided exactly from its factors of
+  2 and 5; a fraction too close to the next whole number gives up (0), and then the big-integer method answers. Digits
+  are cut while a multiple of the next power of ten stays in the interval; the cut digits pick the nearer neighbour.
+  Checked against the big-integer method on 6,014,080 values (random binary64 and binary32 bits, short decimals, every
+  exponent's power of two and largest significand, subnormals, powers of ten and their neighbours): 0 differences, 0
+  give-ups; 2,000,000 random doubles read back by ParseF64 to the same bits; the short run is
+  `tests/run/float_shortest_scaled.okay`. It also found a bug in the big-integer method: its first guess at the exponent
+  (top * 1233 / 4096) could be 1 too high for negative exponents, so 9.93609067034236e-265 printed as ...e-264; the
+  guess is now floor(top * 78913 / 2^18) + 1. json_bench executes 46.5% fewer instructions, json_typed_bench 53.7%.
 - **`fs.ReadAll`** asks `Stat` for the size and reserves it once, then reads into the room that is left (a file that
   fits: one read and one more that sees the end). Before, each read reserved 64 KiB more, so every file grew its
   String to 64 KiB and then to 128 KiB, and okay.mem's `Realloc` copied the whole old block. **`String.Reserve`** now
@@ -5987,6 +6035,62 @@ OS2209 (async) and OS2220 to OS2224 (events).
   Unverified: real Windows and real ARM64 machines (stand-ins and the simulator only).
 - **Possible IP conflicts:** none found. The words `async`, `await`, `event` and `emit` and the observer pattern are
   common to many languages; the design and code here are our own.
+
+## Stage 12 tools: `fmt`, rename, DWARF types and variables, `profile` (2026-12-05, location lists 2026-12-06)
+
+Stage 12 of the roadmap ("Debug and tools"), branch `claude2/okayscript-tools`. Native compiler only; the script VM and
+the engine are not changed. Not numbered, so it does not clash with the expressiveness rounds' sections written beside it.
+
+- **`okayscript fmt [--check] <files or folders>`** (`okayscript/native/src/Format.cpp`). One layout, no options: 4
+  spaces per open `{ ( [` (several on one line count once; a line that starts by closing one goes back to the opening
+  line's indent), `case`/`default` one step left of a `switch` body, one more step for a line that continues an
+  expression; one space around assignments and binary operators, after `,` `;`, before `{`, between a keyword and its
+  `(`; none inside brackets or before `, ; ) ]` or a call's `(`. `<`, `>`, `.`, `..`, `..=`, `?`, `:`, `++`, `--`,
+  `@` keep their written spacing (a lexer cannot tell a generic's `<` from a comparison, and `>>`, `..`, `+%` are
+  tokens side by side). Inside `( )` and `[ ]` the bracket's step is the continuation and a line written further right
+  (aligned arguments) keeps its place; a brace-less body after `if (...)`, `for (...)`, `while (...)` or `else` gets one
+  step; a `while` in the middle of a line ends a `do`. A `+ - * &` after an operator, `(` or the `)` of a condition
+  (`if (x < 0) -x`) is a prefix; one that starts a line keeps its spacing (`x = x` then `+ 10` is a sum). Lines are
+  never joined or split (a newline ends a statement), comments stay (a comment after code keeps its gap, so aligned
+  comments stay aligned), the inside of a multi-line string or comment is never touched. Safety: the new text is lexed
+  again and must give the same tokens (kind, text, value, which share a line, and whether the pairs the parser joins,
+  `<<` `>>` `..` `.5` `+%` `@name`, touch); otherwise the file is left as it was with the reason. Tested
+  (`tests/fmt/run_fmt.sh`): two case files against their expected layout, and the 322 `.okay` files of
+  `okayscript/okay`, `tests/run` and `selfhost` formatted, formatted again (no change), and the 10 it changes compiled
+  before and after to the same `--release --ir` without positions. `FMT_FULL=1` also removes every file's indentation
+  first, so every line is re-indented, and compares the IR (by hand; about 20 minutes).
+  The language server answers `textDocument/formatting` with the same text.
+- **Rename** (`Lsp.cpp`, `textDocument/prepareRename` and `textDocument/rename`). Every whole-word place of the old name
+  is looked up with the same finder as go-to-definition, so comments, strings and other names spelled the same stay.
+  A variable or parameter changes in its function; a function, method, struct, class, enum, case, field, constant or
+  module variable in every native `.okay` file of the document's folder and the folders under it. Refused: the standard
+  library's names, `main`, constructors and destructors, a keyword or a type's name, a name already declared in the
+  same place (module, struct, enum, function), a name that a local of a using function already has, and any rename after
+  which a file of the project no longer checks (each changed text is checked again before the edit is sent).
+- **DWARF types and variables** (DWARF 5 sections 2.5, 2.6, 3.1.1, 3.3, 4.1, 5.1 to 5.7, 7.5). The IR gained
+  `DebugType` (Module) and `DebugVar` (Function): the lowering records each named variable's value or address register
+  (`Lower.cpp` `DebugVariables`) and `DebugTypes.cpp` turns checker types into debug types. The x86-64 selector writes a
+  DWARF location for each (`recordDebug`: the register home, else the stack slot `rbp - 8(v+1)`, a variable held by
+  address as the memory there, a `Local`'s own frame place directly; frame base `rbp`; psABI register numbers), and
+  `obj/debug_info.cpp` writes `.debug_abbrev` and `.debug_info` beside `.debug_line` in linux-x64 executables. A value
+  in a home register gets a location list (`.debug_loclists`, section 7.29: one `DW_LLE_start_length` range) over its
+  live interval, which `assignRegs` now keeps (`RegHomes::liveBegin`/`liveEnd`) with the code start of every instruction
+  (`Image::instStarts`, filled by `selectBlocks`); a parameter's range starts at the function's start. Without it gdb
+  showed another value that later got the same register (seen: `scale=26`, the later `total`). A stack-slot value has
+  one place for the whole function: before its first assignment it shows an old value. A variable the optimizer folded
+  away (no instruction mentions its register any more) has no location and shows `<optimized out>`; `--no-opt` keeps
+  them. `check_dwarf` decodes the sections and the lists with its own reader; `tests/run/debug_info.vars` lists what
+  must be there (built with `--no-opt`); `tests/gdb/run_gdb.sh` drives gdb with two stops.
+- **`okayscript profile <file.okay> [args]`** (`Profile.cpp`): ptrace (PTRACE_TRACEME, then a thread-directed SIGSTOP
+  every millisecond with tgkill, PTRACE_GETREGS for the instruction pointer, the SIGSTOP dropped on PTRACE_CONT); the
+  samples are mapped to functions and lines with the program's own trace table. Linux x86-64 and the main thread only.
+  Tested by `tests/profile/run_profile.sh` (a slow and a fast function: the slow one must be on top).
+- **Not done:** `okayscript debug`; location lists with more than one range (a value that moves between a register and
+  its slot around calls is shown only from its register); DWARF on linux-arm64 (the arm64 selector records no variables) and
+  PDB/CodeView for Windows; profiling other threads.
+- **Written from** the DWARF 5 standard, the System V AMD64 psABI (DWARF register numbers), the Language Server
+  Protocol 3.17 (rename, prepareRename, formatting, WorkspaceEdit), the Linux man pages ptrace(2), tgkill(2), waitpid(2),
+  and this design note's lexer rules; our own code. No formatter, debugger or profiler code was looked at.
 
 ## 74. Script tasks in the engine, once a frame (2026-12-05)
 

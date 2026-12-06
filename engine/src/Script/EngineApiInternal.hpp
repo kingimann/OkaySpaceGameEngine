@@ -144,6 +144,11 @@ struct Ctx {
     static ApiMethod sharedMethod(std::string n, const char* okayApiName);
     /// A read-only property from a no-argument OkayEngine API entry (Time.unscaledDeltaTime is Okay.Time.real_delta).
     static ApiProperty sharedProp(std::string n, const char* okayApiName);
+    /// The setter of a property, from a one-argument OkayEngine API entry (Time.timeScale = x is Okay.Time.set_scale).
+    static void sharedSetter(ApiProperty& p, const char* okayApiName);
+    /// One overload per argument count, from the entry's required parameters to all of them (Time.HitStop(seconds) and
+    /// Time.HitStop(seconds, scale) are Okay.Time.hit_stop, whose scale may be left out).
+    static void addSharedOverloads(std::vector<ApiMethod>& list, const std::string& n, const char* okayApiName);
 
     void Init();   // the three reserved type slots (GameObject, Transform, Vector3)
     void BindCore();

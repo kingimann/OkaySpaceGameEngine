@@ -4,6 +4,7 @@
 // To add one, see docs/scripting/script_api_registry.md. Written for this engine from the behaviour of
 // the two copies it replaces (OkayScriptVM's builtins and Script/EngineApi); no outside code.
 #include "okay/Scripting/ScriptApiRegistry.hpp"
+#include "OkayApiInternal.hpp"   // okayapi::DefaultTarget, for add_force -> Okay.Physics.push
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/UIAnchor.hpp"     // UICanvas: the Screen facts
 #include "okay/Components/UISafeArea.hpp"   // UISafeInsets
@@ -26,6 +27,27 @@
 namespace okay::automation::detail {
 void AddScriptRunApi(std::vector<ScriptApiEntry>& out);   // engine/src/Automation/ScriptRun.cpp
 }
+
+namespace okay::okayapi {
+// The OkayEngine API's code (OkayApi_*.cpp) that the older names below run: one copy of each job, two names for it
+// (docs/status/duplicates_script_render.md, "Duplicates inside the shared layer").
+vs::VsValue InputKeyHeld(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue InputKeyPressed(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue InputKeyReleased(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue AudioSetGroupVolume(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue AudioGroupVolume(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue TimeSinceStart(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue TimeFrame(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue SaveSave(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue SaveLoad(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue SaveExists(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue SaveErase(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue SaveLabel(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue SavePlayTime(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue PhysicsPush(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue PhysicsKick(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue PhysicsTwist(GameObject*, std::vector<vs::VsValue>&);
+} // namespace okay::okayapi
 
 namespace okay::detail {
 
@@ -67,7 +89,6 @@ std::string CheckKeyLiteral(int, const std::string& lit) {
     return "\"" + lit + "\" isn't a key name. Use one of: a-z, 0-9, space, enter, escape, tab, backspace, shift, "
            "ctrl, alt, up, down, left, right, f1-f12, insert, delete, home, end, pageup, pagedown";
 }
-char KeyArg(const Args& a) { return Input::KeyFromName(a[0].AsString()); }
 
 std::string ActionArg(const Args& a) {   // by value: AsString() returns a temporary (ASan stack-use-after-return in CI, #1159)
     std::string n = a[0].AsString();
@@ -80,28 +101,14 @@ int PlayerArg(const Args& a) { const float p = a[1].AsFloat(); return std::isfin
 
 // ---- Physics ----
 std::string NameOf(GameObject* g) { return g ? g->name : std::string("this object"); }
-// The body a force call pushes: a 2D body first (what OkayScript did), else the 3D one.
-template <class F2, class F3> void Push(GameObject* g, F2 on2d, F3 on3d) {
-    if (!g) throw ScriptApiError("This script has no object to push");
-    if (auto* b2 = g->GetComponent<Rigidbody2D>()) { on2d(*b2); return; }
-    if (auto* b3 = g->GetComponent<Rigidbody3D>()) { on3d(*b3); return; }
-    throw ScriptApiError("'" + g->name + "' has no Rigidbody (add one in the Inspector)");
-}
-
-// ---- Saves ----
-Scene& SceneOf(GameObject* g) {
-    Scene* s = g ? g->scene() : nullptr;
-    if (!s) throw ScriptApiError("Saving and loading need a script running in a scene");
-    return *s;
+// An OkayEngine API function that takes (value, target) called on the script's own object: add_force(f) is
+// Okay.Physics.push(f).
+template <okayapi::ScriptApiFnPtr Fn> V OnSelf(GameObject* g, Args& a) {
+    Args withTarget{a[0], okayapi::DefaultTarget()};
+    return Fn(g, withTarget);
 }
 
 // ---- Audio ----
-int GroupArg(const Args& a) {
-    AudioGroup g;
-    if (!AudioMixer::GroupFromName(a[0].AsString().c_str(), g))
-        throw ScriptApiError("There's no audio group called \"" + a[0].AsString() + "\" (use Music, SFX, UI or Voice)");
-    return (int)g;
-}
 
 } // namespace
 
@@ -112,19 +119,19 @@ void RegisterCoreScriptApis(std::vector<ScriptApiEntry>& out) {
     // ---- Input: keys (the "game" reads: a typing key is off while a text field has the keyboard) ----
     {
         ScriptApiEntry k = Fn("key", "Input", "GetKey", {P("key", T::String)}, T::Bool,
-            [](GameObject*, Args& a) { const char c = KeyArg(a); return V(c != 0 && Input::GetKeyGame(c)); },
+            &okayapi::InputKeyHeld,   // Okay.Input.key_held
             "True while the key is held.");
         k.checkLiteral = CheckKeyLiteral;
         k.pure = true;
         add(k);
         ScriptApiEntry d = Fn("key_down", "Input", "GetKeyDown", {P("key", T::String)}, T::Bool,
-            [](GameObject*, Args& a) { const char c = KeyArg(a); return V(c != 0 && Input::GetKeyDownGame(c)); },
+            &okayapi::InputKeyPressed,   // Okay.Input.key_pressed
             "True on the frame the key is pressed.");
         d.checkLiteral = CheckKeyLiteral;
         d.pure = true;
         add(d);
         ScriptApiEntry u = Fn("key_up", "Input", "GetKeyUp", {P("key", T::String)}, T::Bool,
-            [](GameObject*, Args& a) { const char c = KeyArg(a); return V(c != 0 && Input::GetKeyUp(c)); },
+            &okayapi::InputKeyReleased,   // Okay.Input.key_released
             "True on the frame the key is released.");
         u.checkLiteral = CheckKeyLiteral;
         u.pure = true;
@@ -162,69 +169,52 @@ void RegisterCoreScriptApis(std::vector<ScriptApiEntry>& out) {
     }
     // ---- Physics: forces on this object's body (2D or 3D) ----
     add(Method("add_force", "Rigidbody", "AddForce", {P("force", T::Vector3)}, T::Void,
-        [](GameObject* g, Args& a) {
-            const Vec3 f = a[0].AsVec3();
-            Push(g, [&](Rigidbody2D& b) { b.AddForce(Vec2{f.x, f.y}); }, [&](Rigidbody3D& b) { b.AddForce(f); });
-            return V();
-        }, "Push it, over the next physics step (heavier bodies move less)."));
+        OnSelf<&okayapi::PhysicsPush>,   // Okay.Physics.push
+        "Push it, over the next physics step (heavier bodies move less)."));
     add(Method("add_impulse", "Rigidbody", "AddImpulse", {P("impulse", T::Vector3)}, T::Void,
-        [](GameObject* g, Args& a) {
-            const Vec3 f = a[0].AsVec3();
-            Push(g, [&](Rigidbody2D& b) { b.AddImpulse(Vec2{f.x, f.y}); }, [&](Rigidbody3D& b) { b.AddImpulse(f); });
-            return V();
-        }, "Kick it at once (a jump, a hit)."));
+        OnSelf<&okayapi::PhysicsKick>,   // Okay.Physics.kick
+        "Kick it at once (a jump, a hit)."));
     add(Method("add_torque", "Rigidbody", "AddTorque", {P("torque", T::Vector3)}, T::Void,
-        [](GameObject* g, Args& a) {
-            const Vec3 t = a[0].AsVec3();
-            Push(g, [&](Rigidbody2D& b) { b.AddTorque(t.z); }, [&](Rigidbody3D& b) { b.AddTorque(t); });
-            return V();
-        }, "Twist it around X / Y / Z (a 2D body turns by the Z part)."));
+        OnSelf<&okayapi::PhysicsTwist>,   // Okay.Physics.twist
+        "Twist it around X / Y / Z (a 2D body turns by the Z part)."));
     // ---- Whole-game saves (SaveGame). OkayScript's slot defaults to "save1" and its yes / no answers are 1 / 0. ----
     {
         auto save = [&](ScriptApiEntry e) { e.boolAsNumber = e.ret == T::Bool; add(std::move(e)); };
         save(Fn("save_game", "SaveGame", "Save", {Opt("slot", T::String, V("save1")), Opt("label", T::String, V(""))}, T::Bool,
-            [](GameObject* g, Args& a) {
-                std::string err;
-                const bool ok = SaveGame::Save(SceneOf(g), a[0].AsString(), a[1].AsString(), &err);
-                if (!ok) Log::Warning("[script] save to slot '", a[0].AsString(), "' failed: ", err);
-                return V(ok);
-            }, "Save the game to a slot (\"1\", \"quick\"...) with a label for the load menu. False if it couldn't."));
+            &okayapi::SaveSave,   // Okay.Save.save
+            "Save the game to a slot (\"1\", \"quick\"...) with a label for the load menu. False if it couldn't."));
         save(Fn("load_game", "SaveGame", "Load", {Opt("slot", T::String, V("save1"))}, T::Bool,
-            [](GameObject* g, Args& a) {
-                std::string err;
-                const bool ok = SaveGame::Load(SceneOf(g), a[0].AsString(), &err);
-                if (!ok) Log::Warning("[script] load of slot '", a[0].AsString(), "' failed: ", err);
-                return V(ok);
-            }, "Load a slot at the end of this frame. False if there's no save there."));
+            &okayapi::SaveLoad,   // Okay.Save.load
+            "Load a slot at the end of this frame. False if there's no save there."));
         ScriptApiEntry has = Fn("has_save", "SaveGame", "Exists", {Opt("slot", T::String, V("save1"))}, T::Bool,
-            [](GameObject*, Args& a) { return V(SaveGame::Exists(a[0].AsString())); }, "True if the slot has a save.");
+            &okayapi::SaveExists, "True if the slot has a save.");
         has.aliases = {"save_exists"};
         has.pure = true;
         save(has);
         save(Fn("delete_save", "SaveGame", "Delete", {Opt("slot", T::String, V("save1"))}, T::Bool,
-            [](GameObject*, Args& a) { return V(SaveGame::Delete(a[0].AsString())); }, "Delete the save in a slot."));
+            &okayapi::SaveErase, "Delete the save in a slot."));
         ScriptApiEntry label = Fn("save_label", "SaveGame", "Label", {Opt("slot", T::String, V("save1"))}, T::String,
-            [](GameObject*, Args& a) { return V(SaveGame::Info(a[0].AsString()).label); },
+            &okayapi::SaveLabel,   // Okay.Save.label
             "The label a slot was saved with (\"\" if empty).");
         label.pure = true;
         save(label);
-        save(Prop("play_time", "SaveGame", "playTime", T::Float, [](GameObject*, Args&) { return V(SaveGame::PlayTime()); },
+        save(Prop("play_time", "SaveGame", "playTime", T::Float, &okayapi::SavePlayTime,
             "Seconds played, counting the time in the save that was loaded."));
     }
     // ---- Audio mixer groups ----
     add(Fn("set_group_volume", "Audio", "SetGroupVolume", {P("group", T::String), P("volume", T::Float)}, T::Void,
-        [](GameObject*, Args& a) { AudioMixer::groupVolume[GroupArg(a)] = Mathf::Clamp(a[1].AsFloat(), 0.0f, 1.0f); return V(); },
+        &okayapi::AudioSetGroupVolume,   // Okay.Audio.set_group_volume
         "Set one group's volume, 0 to 1 (\"Music\", \"SFX\", \"UI\" or \"Voice\")."));
     {
         ScriptApiEntry gv = Fn("group_volume", "Audio", "GetGroupVolume", {P("group", T::String)}, T::Float,
-            [](GameObject*, Args& a) { return V(AudioMixer::groupVolume[GroupArg(a)]); }, "One group's volume.");
+            &okayapi::AudioGroupVolume, "One group's volume.");   // Okay.Audio.group_volume
         gv.pure = true;
         add(gv);
     }
     // ---- Time ----
-    add(Prop("time", "Time", "time", T::Float, [](GameObject*, Args&) { return V(Time::ElapsedTime()); },
+    add(Prop("time", "Time", "time", T::Float, &okayapi::TimeSinceStart,   // Okay.Time.since_start
         "Seconds since the game started."));
-    add(Prop("frame_count", "Time", "frameCount", T::Int, [](GameObject*, Args&) { return V((float)Time::FrameCount()); },
+    add(Prop("frame_count", "Time", "frameCount", T::Int, &okayapi::TimeFrame,   // Okay.Time.frame
         "Frames since the game started."));
     // ---- Screen (UICanvas holds the facts; the editor's device emulator reports the emulated phone) ----
     {

@@ -1,0 +1,83 @@
+module thread_async_echo
+import okay.async
+import okay.net
+
+// An async echo server and twenty async clients in one program (design note 73.7), each client doing five round trips
+// on its own connection, all over loopback. It is a thread program (tests/thread_stress.sh runs it many times on every
+// target): the tasks run on okay.async's workers, the reactor thread ends their waits, and every interleaving must give
+// the same totals. Linux: epoll; windows-x64: WSAPoll (stand-ins); linux-arm64: the simulator's seeded thread turns.
+
+const long kClients = 20
+const long kRounds = 5
+
+async function Serve(own net.TcpStream s) -> long throws net.NetError {
+    long bytes = 0
+    while (true) {
+        string got = try await s.ReadAsync(256)
+        if (got.Length() == 0) {
+            return bytes
+        }
+        bytes += got.Length() as long
+        try await s.WriteAsync(got.AsStr())
+    }
+    return bytes
+}
+
+async function Accept(own net.TcpListener l, long count) -> long throws net.NetError {
+    List<async.TaskThrows<long, net.NetError>> served = List<async.TaskThrows<long, net.NetError>>()
+    for (long i = 0; i < count; i++) {
+        net.TcpStream s = try await l.AcceptAsync()
+        served.Push(Serve(s))
+    }
+    long total = 0
+    while (served.Length() > 0) {
+        var t = served.Pop()
+        long n = try await t
+        total += n
+    }
+    return total
+}
+
+// Each round sends a line and reads until the whole echo is back (TCP may split it).
+async function Client(net.Address at, long id) -> long throws net.NetError {
+    net.TcpStream c = try await net.ConnectAsync(at)
+    long good = 0
+    for (long r = 0; r < kRounds; r++) {
+        string line = $"client {id} round {r}\n"
+        try await c.WriteAsync(line.AsStr())
+        string back = string("")
+        while (back.Length() < line.Length()) {
+            string part = try await c.ReadAsync(256)
+            if (part.Length() == 0) {
+                break
+            }
+            back.Append(part.AsStr())
+        }
+        if (back.AsStr() == line.AsStr()) {
+            good++
+        }
+    }
+    try c.ShutdownWrite()
+    return good
+}
+
+function main() {
+    try {
+        net.TcpListener l = try net.Listen(net.Loopback4(0))
+        net.Address at = try l.LocalAddress()
+        var server = Accept(l, kClients)
+        List<async.TaskThrows<long, net.NetError>> clients = List<async.TaskThrows<long, net.NetError>>()
+        for (long i = 0; i < kClients; i++) {
+            clients.Push(Client(at, i))
+        }
+        long good = 0
+        while (clients.Length() > 0) {
+            var t = clients.Pop()
+            good += try t.Wait()
+        }
+        print($"round trips echoed: {good} of {kClients * kRounds}")
+        print($"bytes the server read: {try server.Wait()}")
+    } catch (net.NetError e) {
+        print($"error: {net.ErrorText(e)}")
+    }
+}

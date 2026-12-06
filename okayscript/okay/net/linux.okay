@@ -95,6 +95,28 @@ public unsafe function Recv(long s, ptr<unsigned char> p, unsigned long n) -> lo
     return 0
 }
 
+// Recv and Send that never wait, whatever the socket's mode (MSG_DONTWAIT 0x40, recv(2)): -11 (EAGAIN) when they
+// would. For okay.net's async calls (design note 73.7), which then wait for readiness without holding a thread.
+public unsafe function RecvNow(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    while (true) {
+        long r = sys.Syscall6(sys.RECVFROM, s, p as long, n as long, 64, 0, 0)
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
+public unsafe function SendNow(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    while (true) {
+        long r = sys.Syscall6(sys.SENDTO, s, p as long, n as long, kNoSignal | 64, 0, 0)
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
 // One datagram of `n` bytes from p to `address`.
 public unsafe function SendTo(long s, ptr<unsigned char> p, unsigned long n, ptr<unsigned char> address, long length) -> long {
     while (true) {
@@ -267,14 +289,14 @@ function DataAt() -> unsigned long {
 }
 
 // epoll_ctl(epoll, op, fd, event) with the interest (1 readable, 2 writable) as EPOLLIN 1 | EPOLLOUT 4 and the token
-// as the event's data. EPOLLRDHUP (0x2000) too, so the other end's close is seen as a hangup.
+// as the event's data. EPOLLRDHUP (0x2000) too when reading, so the other end's close is seen as a hangup.
 function Control(long epoll, long op, long fd, unsigned long token, int interest) -> long {
     unsigned long[2] ev
     ev[0] = 0
     ev[1] = 0
-    unsigned int events = 8192
+    unsigned int events = 0
     if ((interest & 1) != 0) {
-        events = events | 1
+        events = events | 1 | 8192  // EPOLLRDHUP only with reading: a writer is not woken by the other end's half-close
     }
     if ((interest & 2) != 0) {
         events = events | 4

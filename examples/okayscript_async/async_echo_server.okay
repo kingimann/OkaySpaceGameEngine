@@ -1,0 +1,128 @@
+// An echo server with async and await (design note 73.7): every connection is served by a task of its own, and a task
+// that waits for its client holds no thread (okay.net's reactor waits for all of them at once: epoll on Linux,
+// WSAPoll on Windows). Our own code.
+// Try it, in two Command Prompts:
+//   okayscript run async_echo_server.okay          serves 127.0.0.1:7878 until a client sends "quit"
+//   okayscript run async_echo_client.okay          50 clients at once, then asks the server to stop
+// Or both in one program (what the tests run): okayscript run async_echo_server.okay demo
+module async_echo_server
+import okay.async
+import okay.net
+import okay.os
+import okay.sync
+
+const unsigned short kPort = 7878
+
+sync.Atomic<long> stopping  // 1 once a client has sent "quit"
+sync.Atomic<long> lines     // lines echoed, all clients together
+
+// Echo every line of one client until it closes. "quit" stops the server: the flag is set, and one more connection
+// wakes the accept loop, which then sees it.
+async function Serve(own net.TcpStream client, net.Address at) throws net.NetError {
+    string pending = string("")
+    while (true) {
+        string got = try await client.ReadAsync(4096)
+        if (got.Length() == 0) {
+            return
+        }
+        pending.Append(got.AsStr())
+        while (true) {
+            long end = pending.AsStr().Find("\n")
+            if (end < 0) {
+                break
+            }
+            unsigned long cut = (end + 1) as unsigned long
+            string line = string(pending.AsStr()[0..cut])
+            pending = string(pending.AsStr()[cut..pending.Length()])
+            if (line.AsStr() == "quit\n") {
+                stopping.Store(1, sync.Order.SeqCst)
+                try await client.WriteAsync("bye\n")
+                net.TcpStream wake = try await net.ConnectAsync(at)
+                return
+            }
+            try await client.WriteAsync(line.AsStr())
+            lines.Add(1, sync.Order.Relaxed)
+        }
+    }
+}
+
+// Accept clients, each served by a task of its own, until a "quit" came; then wait for the tasks still running.
+async function Run(own net.TcpListener listener, net.Address at) -> long throws net.NetError {
+    List<async.TaskThrows<async.Nothing, net.NetError>> clients = List<async.TaskThrows<async.Nothing, net.NetError>>()
+    long served = 0
+    while (true) {
+        net.TcpStream c = try await listener.AcceptAsync()
+        if (stopping.Load(sync.Order.SeqCst) != 0) {
+            break
+        }
+        clients.Push(Serve(c, at))
+        served++
+    }
+    while (clients.Length() > 0) {
+        var t = clients.Pop()
+        try await t
+    }
+    return served
+}
+
+// The demo: the server and 20 clients in one program.
+async function Client(net.Address at, long id) -> long throws net.NetError {
+    net.TcpStream c = try await net.ConnectAsync(at)
+    long good = 0
+    for (long k = 0; k < 3; k++) {
+        string line = $"client {id} line {k}\n"
+        try await c.WriteAsync(line.AsStr())
+        string back = string("")
+        while (back.Length() < line.Length()) {
+            string part = try await c.ReadAsync(4096)
+            if (part.Length() == 0) {
+                break
+            }
+            back.Append(part.AsStr())
+        }
+        if (back.AsStr() == line.AsStr()) {
+            good++
+        }
+    }
+    return good
+}
+
+async function Demo(net.Address at) -> long throws net.NetError {
+    List<async.TaskThrows<long, net.NetError>> all = List<async.TaskThrows<long, net.NetError>>()
+    for (long i = 0; i < 20; i++) {
+        all.Push(Client(at, i))
+    }
+    long good = 0
+    while (all.Length() > 0) {
+        var t = all.Pop()
+        long g = try await t
+        good += g
+    }
+    net.TcpStream q = try await net.ConnectAsync(at)
+    try await q.WriteAsync("quit\n")
+    string bye = try await q.ReadAsync(16)
+    return good
+}
+
+function main() {
+    List<string> args = os.Args()
+    bool demo = args.Length() >= 2 && args.Get(1).AsStr() == "demo"
+    try {
+        // the demo takes any free port; the real server the fixed one the client knows
+        net.TcpListener listener = try net.Listen(net.Loopback4(if (demo) 0 as unsigned short else kPort))
+        net.Address at = try listener.LocalAddress()
+        if (!demo) {
+            print($"echo server on {at}: waiting for clients (stop it with async_echo_client.okay, or Ctrl+C)")
+        }
+        var server = Run(listener, at)
+        if (demo) {
+            var clients = Demo(at)
+            print($"demo: {try clients.Wait()} of 60 lines came back")
+        }
+        long served = try server.Wait()
+        print($"server stopped: {served} clients served, {lines.Load(sync.Order.SeqCst)} lines echoed")
+    } catch (net.NetError e) {
+        print($"echo server: {net.ErrorText(e)}")
+        os.Exit(1)
+    }
+}

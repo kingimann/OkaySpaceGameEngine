@@ -41,6 +41,9 @@ struct LowerOptions {
     // no trace table (a panic shows only the failed check's own position); data that holds addresses is writable, so
     // a position-independent executable needs no relocations in read-only memory.
     bool objectFile = false;
+    // The kernel32 stand-ins of --windows-stand-ins (Driver.cpp AddStandIns): an object whose threads are the Windows
+    // program's, whose fs is 0 (OkayCodegen's CreateThread stand-in); okay.mem's heap lock tells them apart by gettid.
+    bool standIns = false;
 };
 
 // A function of the program's own module (the file given to the compiler), not of a module it imports.

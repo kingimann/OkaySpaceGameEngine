@@ -239,6 +239,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         list.push_back({n, "", none, n, ""});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
     }
+    list.push_back({"motion", "", {{"MODE", 0.0f}, {"DEFORMED", 1.0f}}, "motion (MODE 0, DEFORMED)", ""});
     auto modes = [&](const char* name, const char* define, int count, bool alsoSkinned) {
         for (int m = 0; m < count; ++m) {
             const std::string label = std::string(name) + " (" + define + " " + std::to_string(m);
@@ -481,6 +482,7 @@ void SceneRenderer::BuildPasses() {
     // The screen effects are made again on their next use (they are off unless asked for).
     m_screenFx.Destroy();
     for (int i = 0; i < 3; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); }
+    m_motionDeformProg.Destroy();
     m_screenTried = m_screenOk = false;
     m_volFog.Destroy();
     m_volTried = m_volOk = false;
@@ -877,6 +879,58 @@ PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgr
     return &prog;
 }
 
+// A mesh deformed on the CPU (a CPU-skinned rig: dual quaternion, or more joints than the GPU path takes; a Character) in
+// the motion pass: its corners as this frame expands them, each with its world position of last frame (this view's
+// record; the same corner count is the same mesh), so the motion is the vertices' own. False: not such an item (the
+// ordinary path draws it).
+bool SceneRenderer::DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp,
+                                       const Mat4& prevVp, const Vec3& eye) {
+    GameObject* go = it.go;
+    MeshRenderer* mr = it.mr;
+    if (!m_motionDeformProg.Valid() || it.batched || !go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) return false;
+    if (go->GetComponent<Character>() == nullptr && go->GetComponent<SkinnedMesh>() == nullptr) return false;
+    const Mesh& mesh = *it.mesh;
+    if (mesh.vertices.empty() || mesh.triangles.size() < 3 || GpuSkin(go, mesh, it.batched) != nullptr) return false;
+    ExpandMesh(mesh, m_scratch);
+    const std::size_t corners = m_scratch.size() / kFloatsPerVertex;
+    if (corners == 0) return true;
+    ViewState& vs = m_views[m_viewSlot];
+    std::vector<float> world(corners * 3);
+    for (std::size_t c = 0; c < corners; ++c) {
+        const float* v = &m_scratch[c * kFloatsPerVertex];
+        const Vec4 w = it.model * Vec4{v[0], v[1], v[2], 1.0f};
+        world[c * 3 + 0] = w.x; world[c * 3 + 1] = w.y; world[c * 3 + 2] = w.z;
+    }
+    auto f = vs.corners.find(go);
+    const bool havePrev = f != vs.corners.end() && f->second.frame == vs.lastFrame && f->second.world.size() == world.size();
+    const std::vector<float>& prev = havePrev ? f->second.world : world;
+    std::vector<float> data(corners * 9);
+    for (std::size_t c = 0; c < corners; ++c) {
+        const float* v = &m_scratch[c * kFloatsPerVertex];
+        for (int k = 0; k < 6; ++k) data[c * 9 + (std::size_t)k] = v[k];   // position, normal
+        for (int k = 0; k < 3; ++k) data[c * 9 + 6 + (std::size_t)k] = prev[c * 3 + (std::size_t)k];
+    }
+    VertexLayout L;
+    L.Add(Attrib::Position, 3).Add(Attrib::Normal, 3).Add(Attrib::TexCoord1, 3);
+    if (!m_dev.SetTransientVertices(L, data.data(), (std::uint32_t)corners)) return true;
+    PassProgram& prog = m_motionDeformProg;
+    const Mat4 id;
+    prog.Uniform("u_mJitViewProj", jitDevice.m);
+    prog.Uniform("u_mViewProj", vp.m);
+    prog.Uniform("u_mPrevViewProj", prevVp.m);
+    prog.Uniform("u_mModel", it.model.m);
+    prog.Uniform("u_mPrevFromCur", id.m);
+    prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
+    RenderState st;
+    st.depth = RenderState::Depth::LessEqual;
+    st.cull = RenderState::Cull::None;
+    prog.Submit(view, st);
+    ViewState::PrevCorners& rec = vs.corners[go];
+    rec.world = std::move(world);
+    rec.frame = m_frame;
+    return true;
+}
+
 // The motion pass (mode 0: screen motion and distance) or the surface pass (mode 1: normal and how much it mirrors) of
 // the opaque items, into the screen effects' targets (motion.okayshader). Rasterized with the jittered matrix; the motion
 // from this and the last frame's matrices without the jitter, and each object's last model matrix (skinned objects: the
@@ -893,6 +947,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
     ViewState& vs = m_views[m_viewSlot];
     const Mat4 prevVp = vs.lastFrame ? vs.vp : vp;
     for (const visibility::Item& it : visibility::Current().items) {
+        if (mode == 0 && DrawDeformedMotion(view, it, jit, vp, prevVp, eye)) continue;
         PassProgram* pp = BindOpaqueItem(it, m_motionProg[mode], m_motionSkinProg[mode]);
         if (!pp) continue;
         PassProgram& prog = *pp;
@@ -1927,6 +1982,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 // The SKINNED variant only where the lit program has one (GPU skinning on this device).
                 if (m_skinProg.Valid()) m_motionSkinProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"SKINNED", 1.0f}});
             }
+            if (k) m_motionDeformProg.Build(m_dev, "motion", std::string(), {{"MODE", 0.0f}, {"DEFORMED", 1.0f}});
             return k;
         }) && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
@@ -2059,6 +2115,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if ((m_frame % 300u) == 0u)
             for (auto it = vs.joints.begin(); it != vs.joints.end();)
                 it = m_frame - it->second.frame > 300u ? vs.joints.erase(it) : std::next(it);
+        if ((m_frame % 300u) == 0u)
+            for (auto it = vs.corners.begin(); it != vs.corners.end();)
+                it = m_frame - it->second.frame > 300u ? vs.corners.erase(it) : std::next(it);
     }
 
     picture = readFrom;

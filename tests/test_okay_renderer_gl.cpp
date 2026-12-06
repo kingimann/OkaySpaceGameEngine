@@ -1178,12 +1178,13 @@ int main() {
         sc->Screen() = keep;
     }
 
-    TEST_STEP("TAA on a GPU-skinned arm: last frame's joints give the arm its own motion, no ghost behind it");
-    {
+    TEST_STEP("TAA on a skinned arm (GPU and CPU skinning): last frame's joints / positions give the arm its own motion, no ghost");
+    for (int gpuPass = 1; gpuPass >= 0; --gpuPass) {
+        const bool gpu = gpuPass == 1;
         SceneRenderer* sc = r->Scene3D();
         const SceneRenderer::ScreenSettings keep = sc->Screen();
         const bool gpuWas = SkinnedMesh::GpuSkinning();
-        SkinnedMesh::GpuSkinning() = true;
+        SkinnedMesh::GpuSkinning() = gpu;   // off: the rig deforms on the CPU (as dual quaternion and big rigs do)
         Scene s{"arm"};
         GameObject* meshGo = s.CreateGameObject("Arm");
         auto* mr = meshGo->AddComponent<MeshRenderer>();
@@ -1217,7 +1218,7 @@ int main() {
         wall->transform->localScale = Vec3{40.0f, 40.0f, 1.0f};
         s.renderSettings.skybox = false;
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
-        CHECK(sm->UsesGpuSkinning());
+        CHECK(sm->UsesGpuSkinning() == gpu);
         const int SW2 = 96, SH2 = 72;
         const Vec3 eye{1.0f, 0.5f, 4.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, (float)SW2 / (float)SH2, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{1.0f, 0.5f, 0}, Vec3{0, 1, 0});
@@ -1236,8 +1237,8 @@ int main() {
             // would blend in history from beside it).
             double armErr = 0; int armN = 0;
             for (std::size_t i = 0; i < ref.size(); i += 4) if (ref[i] > 200) { armErr += std::abs((int)taa[i] - (int)ref[i]); ++armN; }
-            std::printf("  on the arm (%d pixels): mean difference from the frame without AA %.2f\n", armN, armN ? armErr / armN : 0.0);
-            CHECK(armN > 50 && armErr / std::max(armN, 1) < 12.0);   // 9.6 with last frame's joints; 13.7 when they were left out
+            std::printf("  %s skinning, on the arm (%d pixels): mean difference from the frame without AA %.2f\n", gpu ? "GPU" : "CPU", armN, armN ? armErr / armN : 0.0);
+            CHECK(armN > 50 && armErr / std::max(armN, 1) < 12.0);   // GPU 9.6 with last frame's joints (13.7 without); CPU 7.1 with last frame's positions (24.1 without)
             int n = 0; *worst = 0;
             for (int y = 2; y < SH2 - 2; ++y)
                 for (int x = 2; x < SW2 - 2; ++x) {

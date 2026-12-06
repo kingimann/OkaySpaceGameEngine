@@ -333,7 +333,18 @@ Buttons & Inputs, tabs and pages under Bars & Layout, toasts and modals under Po
 Volume, particles under Particles & Trails; `editor/VisualScriptPlaceRules.hpp`), and `vs_registry_effect` now also
 watches the mixer's ducking and group mutes, so `Okay.Audio.set_ducking` is proven like the rest.
 
-What is left of step 5 is the 106 "component" rows (the same check against the generated bindings) and the 867
+Component rows, group 4 (story, branch `claude2/okayscript-one-front-5`): a new area `Okay.Story` with 17 entries,
+written from DialogueRunner, StoryState and QuestLog: `start_dialogue`, `stop_dialogue`, `dialogue_active`,
+`set_value` / `value` / `has_value`, `set_flag` / `flag`, `start_quest`, `complete_objective`, `add_quest_progress`,
+`complete_quest`, `fail_quest`, `quest_state`, `quest_active`, `quest_completed`, `toggle_journal`. The VM's
+`start_dialogue`, `stop_dialogue`, `dialogue_active`, `set_story` / `get_story` / `has_story`, `set_story_flag` /
+`story_flag` and the quest names are aliases of them. Reading what is not there stays an answer, as before (no
+QuestLog: the quest is "inactive"); `start_dialogue` with no runner and `toggle_journal` with no QuestLog warn once.
+Checked in `test_script_vm_aliases` (suite "story values, flags and quests"); `vs_registry_effect` shows the journal
+toggle with a start-only scenario (a toggle run every frame for 8 frames ends where it began) and lists
+`StopDialogue` with no dialogue running as silent, like `Okay.Audio.Stop` on a silent source.
+
+What is left of step 5 is the 95 "component" rows (the same check against the generated bindings) and the 861
 "missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a

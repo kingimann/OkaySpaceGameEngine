@@ -6052,7 +6052,7 @@ The engine keeps running its C++; nothing calls the OkayScript copies yet.
 - **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): the 6,000 searches 0.33x (`--release`)
   to 0.64x (debug) the C++ time, because the C++ string pulling rebuilds the whole open grid for every line test;
   one 200 x 200 priced eight-way search 2.2x (`--release`) to 3.0x (debug); `Sense` 1.6-4.6x per call (acos in double,
-  and three structs by value across the C boundary); navmesh paths 37x, because the port builds the lookup grid (up to
+  and three structs by value across the C boundary); navmesh paths 11.5x (`--release`) to 19-37x (debug), because the port builds the lookup grid (up to
   600 x 600 cells on the widest test meshes) and its scratch lists on every call, where the C++ keeps them in the mesh:
   the C interface has no mesh handle yet. No speed work was done.
 - **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no

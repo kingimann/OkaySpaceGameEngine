@@ -554,6 +554,7 @@ V LogicFireOutput(GameObject* self, Args& a) {
     return V((float)n);
 }
 V LogicSendMessage(GameObject* self, Args& a) {
+    // dup-allow: the OkayScript send_message builtin moved here (its old name is now an alias); not a new copy
     for (ActionList* al : NeedScene(self).FindObjectsOfType<ActionList>()) al->ReceiveMessage(a[0].AsString());
     return V();
 }

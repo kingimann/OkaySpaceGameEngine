@@ -17,6 +17,7 @@
 #include "okay/VisualScript/VsRefs.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -890,6 +891,64 @@ int main() {
         // C# says why it can't take Print (its Message plug takes anything)
         CHECK(!app.MakeCustomVersion(pr, "cs"));
         CHECK(app.Notice().find("C#") != std::string::npos);
+    }
+
+    // ---- Frame All while a loading bar shows: the graph is still centred on the canvas once the bar has gone ----
+    // The block library's bar (shown once the library has taken 250 ms) takes a row off the canvas. Frame All fitted the graph to
+    // the shorter canvas and the view stayed there when the bar went, so the graph sat above the centre (PR #1583's goldens).
+    {
+        vsed::Session() = vsed::VsSession{};
+        vsapp::VisualScriptApp::Config c = cfg;
+        c.settingsPath = (dir / "settings" / "visual_script_frame.json").u8string();
+        c.workBudgetMs = 0.001;   // the library takes many frames, so its bar is still there for the fit
+        const float W = 1000, H = 640;
+        Sim sim(W, H);
+        vsapp::VisualScriptApp app(c);
+        auto ui = [&] { app.Frame(0, 0, W, H); };
+        CHECK(app.OpenPath(proj.u8string()));
+        CHECK(app.OpenFile(player));
+        sim.Move(5, H - 5);
+        auto waitForBar = [&] {   // the library's bar shows once it has run 250 ms of real time
+            sim.Frames(1, ui);
+            const auto t0 = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(300)) {}
+            sim.Frames(1, ui);
+            return !app.Work().empty();
+        };
+        auto box = [&](float& cx, float& cy, float& w, float& h) {   // the drawn graph's bounds on screen
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            for (const auto& n : app.Active().g.nodes) {
+                float a = 0, b = 0, cc = 0, d = 0;
+                if (!app.BlockOnScreen(n.id, a, b, cc, d)) continue;
+                x0 = std::min(x0, a); y0 = std::min(y0, b); x1 = std::max(x1, cc); y1 = std::max(y1, d);
+            }
+            cx = (x0 + x1) * 0.5f; cy = (y0 + y1) * 0.5f; w = x1 - x0; h = y1 - y0;
+        };
+        CHECK(waitForBar());
+        app.FrameAll();
+        sim.Frames(3, ui);
+        CHECK(!app.Work().empty());   // fitted while the bar was there
+        app.FinishWork();
+        CHECK(app.Work().empty());
+        sim.Frames(2, ui);            // the bar has gone: the canvas is a row taller
+        float ax = 0, ay = 0, aw = 0, ah = 0;
+        box(ax, ay, aw, ah);
+        app.FrameAll();               // the same fit with no bar: where the graph belongs
+        sim.Frames(3, ui);
+        float bx = 0, by = 0, bw = 0, bh = 0;
+        box(bx, by, bw, bh);
+        std::cout << "  Frame All with the bar, after it went: centre " << ax << "," << ay << " size " << aw << "x" << ah
+                  << "; Frame All with no bar: centre " << bx << "," << by << " size " << bw << "x" << bh << "\n";
+        CHECK(std::fabs(ax - bx) <= 0.5f && std::fabs(ay - by) <= 0.5f);
+        CHECK(std::fabs(aw - bw) <= 0.5f && std::fabs(ah - bh) <= 0.5f);
+        // a pan by the person is kept: the view is only fitted again while it is still the one Frame All made
+        app.RebuildLibrary();
+        CHECK(waitForBar());   // the bar is back: the canvas is shorter again
+        app.Active().pan.x += 37.0f;   // as a drag on empty canvas would
+        const float panned = app.Active().pan.x, pannedY = app.Active().pan.y;
+        app.FinishWork();
+        sim.Frames(2, ui);
+        CHECK(app.Active().pan.x == panned && app.Active().pan.y == pannedY);
     }
 
     fs::remove_all(dir, ec);

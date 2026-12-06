@@ -524,6 +524,11 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
         for (int v = 0; v < nregs; ++v)
             if (cur[static_cast<std::size_t>(v)]) extend(v, where);
     });
+    // A debug build (Function::debugKeepVars): each named variable's value lives from its definition to the last
+    // instruction, as if the function's end read it; a longer interval only asks more of the allocator.
+    if (f.debugKeepVars && at > 0)
+        for (const DebugVar& dv : f.debugVars)
+            if (dv.reg >= 0 && dv.reg < nregs && begin[static_cast<std::size_t>(dv.reg)] != -2) extend(dv.reg, at - 1);
     // Spill weights: each read and write of a value counts 8 to the power of the loop depth of its block (at most 4),
     // so a value used in an inner loop keeps its register before one used a few times outside (the usual spill-cost
     // estimate; Chaitin 1982, Poletto and Sarkar 1999 section 5). A loop here is a jump back in the layout: every

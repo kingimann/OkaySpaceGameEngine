@@ -6329,12 +6329,90 @@ the engine are not changed. Not numbered, so it does not clash with the expressi
   every millisecond with tgkill, PTRACE_GETREGS for the instruction pointer, the SIGSTOP dropped on PTRACE_CONT); the
   samples are mapped to functions and lines with the program's own trace table. Linux x86-64 and the main thread only.
   Tested by `tests/profile/run_profile.sh` (a slow and a fast function: the slow one must be on top).
-- **Not done:** `okayscript debug`; location lists with more than one range (a value that moves between a register and
-  its slot around calls is shown only from its register); DWARF on linux-arm64 (the arm64 selector records no variables) and
-  PDB/CodeView for Windows; profiling other threads.
+- **Not done:** location lists with more than one range (a value that moves between a register and its slot around
+  calls is shown only from its register); profiling other threads.
 - **Written from** the DWARF 5 standard, the System V AMD64 psABI (DWARF register numbers), the Language Server
   Protocol 3.17 (rename, prepareRename, formatting, WorkspaceEdit), the Linux man pages ptrace(2), tgkill(2), waitpid(2),
   and this design note's lexer rules; our own code. No formatter, debugger or profiler code was looked at.
+
+### Stage 12 debugging: arm64 DWARF, the Windows PDB, `okayscript debug` (2026-12-06)
+
+Branch `claude2/okayscript-debug` (on top of `claude2/okayscript-tools`).
+
+- **DWARF for linux-arm64.** The x86-64 selector's `recordDebug` became `recordDebugFunction` (`obj/debug_info.cpp`),
+  given a `DebugFrameMap` (the frame register and, per value, its integer or float home register and its slot, in DWARF
+  numbers). The AArch64 selector calls it with AADWARF64's numbers (x0-x30 0-30, v0-v31 64-95; frame base x29) and the
+  arm64 ELF writer passes the module's debug types, so `.debug_info` and `.debug_loclists` are written as on x86-64.
+  `NAME.vars` files are checked on linux-arm64 too. Not tried with a debugger on ARM64 (no machine, no gdb-multiarch).
+- **The PDB** (`tools/okaycodegen/obj/pdb.cpp`). `peExecutable(m, error, options, pdb)` with `PeOptions::pdbPath`
+  writes the .exe with a debug directory (okay-link's `LinkOptions::debug`, which now takes the PDB path, GUID and
+  age) and returns the PDB: an MSF 7.00 file of 4096-byte blocks (superblock, two free block maps, the directory) with
+  the PDB info stream (version 7.0, GUID, age, the named stream `/names`, feature VC140), TPI (simple types; `LF_POINTER`,
+  `LF_ARRAY`, `LF_STRUCTURE`, `LF_UNION`, `LF_ENUM` with `LF_FIELDLIST`; a forward reference first for every structure,
+  union and enum, which pointers and members name, so a structure that points at itself needs no later index; the full
+  records hashed by name in the hash stream, so a debugger finds them; `LF_PROCEDURE` with the result type, which the
+  lowering now records as `Function::debugResult`), an empty IPI, DBI (one module, its section contribution, the section
+  map, the file list, EC names, the PE's section headers in a stream), the module's CodeView symbols (`S_OBJNAME`,
+  `S_COMPILE3` as C, per function `S_GPROC32`, `S_FRAMEPROC` (rbp), per variable `S_LOCAL` and `S_DEFRANGE_REGISTER`
+  (a home register, over its live range) or `S_DEFRANGE_REGISTER_REL` (memory at rbp or a register plus an offset),
+  `S_END`), its C13 lines (`DEBUG_S_FILECHKSMS` without checksums, one `DEBUG_S_LINES` per function, a row at the
+  function's first byte at its own line), the globals (`S_PROCREF`) and publics (`S_PUB32`) with their 4096-bucket
+  hash tables and the address map. The GUID is a hash of the COFF object and the PDB path, so a build is repeatable.
+  Every function symbol of the code is described (the start code and adapters too, with no variables). Places come from
+  the same DWARF expressions the selector records (read back: `DW_OP_reg*`, `DW_OP_breg*`, `DW_OP_fbreg`); "the address
+  in a stack slot" (`DW_OP_fbreg` then `DW_OP_deref`) has no CodeView record and is written as optimized out.
+  `okayscript build --target windows-x64` writes `prog.pdb` beside `prog.exe`; source paths are made absolute.
+  okay-link puts the debug directory's section before `.reloc`: `.reloc` is reserved at its largest and shrinks once the
+  relocations are known, so a section after it was left behind a hole, and Windows refused the program (found by the
+  first CI run on Windows; `check_pdb` now checks that the sections are adjacent).
+  Line rows that repeat the line before them are merged (the trace table has one per expression): the Windows SDK's
+  `cdb` read the PDB on the second CI run, found `debug_me.okay:22` at six addresses and refused the breakpoint as
+  ambiguous. `check_pdb` now refuses a repeated row. On the third run cdb stopped at that line and listed `bonus = 0n2`, `total =
+  0n47`, `p`, `hits`, `seen` and `title` with their types, but its stack ended at `Score`: the .exe had no unwind
+  tables. Every windows-x64 .exe now carries `.pdata` and `.xdata` (`unwindTables`, as the `--emit obj` objects already
+  did), the tables Windows debuggers and the system unwinder walk the stack with.
+- **Checks.** `tests/check_pdb.cpp`, our own reader (MSF, every stream above, the hash tables found with its own hash
+  function), runs on every windows-x64 test program's PDB and compares its rows with the trace table of the .exe (every
+  row, every address) and `NAME.vars`. `tools/okaycodegen/tests/test_pdb.cpp` builds a small module by hand. LLDB reads
+  `debug_info.okay`'s PDB in `tests/pdb/run_lldb_pdb.sh` (a breakpoint at a line, the function, variables, types); LLVM's
+  `llvm-pdbutil dump -all` reads it without an error. Found that way: a procedure type whose result is "no type" makes
+  LLDB drop the function (hence `debugResult`, and `void` for functions without one), and `XMMnL` (the low 64 bits) is
+  unknown to LLVM's tools (a float in xmm is now named by the whole register, as clang-cl does).
+- **Variables to the end in a debug build.** A `--no-opt` build sets `Function::debugKeepVars`; `assignRegs` then
+  stretches each named variable's live interval to the function's last instruction, so its home keeps the value and the
+  location (DWARF and PDB) covers the rest of the function. Before this a parameter read after its last use showed as
+  `<optimized out>` even in a debug build. Optimized builds are unchanged.
+- **`okayscript debug <file.okay> [args]`** (`okayscript/native/src/Debug.cpp`). Builds for this machine with
+  `--no-opt` into `<name>-debug` (Linux) or `<name>-debug.exe` and `.pdb` (Windows), then starts the debugger:
+  - Linux: gdb from `PATH` (or `OKAYSCRIPT_DEBUGGER`, `--debugger`) with `-x <name>-debug.printers.py` (pretty printers
+    in gdb's Python API: `string` and `string_view` as text through lazy strings, `List<T>` as its items, `Map<K, V>` as
+    its full slots' keys and values, at most 200), `--directory` the source folder and `--args`. We chose gdb over a
+    debugger of our own over ptrace: gdb already reads all of our DWARF, steps, breaks at lines, follows threads and
+    signals; ours would be a large project (a roadmap item of its own, not started).
+  - Windows: the first of `OKAYSCRIPT_DEBUGGER`, WinDbg (`%LOCALAPPDATA%\Microsoft\WindowsApps\WinDbgX.exe` or on
+    `PATH`), Visual Studio (`vswhere -latest -property productPath`, then `devenv /DebugExe prog.exe`), the Windows SDK's
+    `windbg.exe` and `cdb.exe`. WinDbg and cdb get `-y <exe folder> -srcpath <source folder> -c "bu main; g"`. With none,
+    the install and by-hand steps, exit code 69.
+  - For a front end: `--no-launch` prints `exe`, `pdb`, `printers`, `debugger` and `command` lines and starts nothing;
+    `--mi` starts gdb with `--interpreter=mi3`. The Script Editor's Debugger panel can drive it that way (not wired
+    here: another branch owns the Script Editor).
+  Tested by `tests/debug/run_debug.sh` (the plan, no debugger, a gdb session printing a List, a Map, a string and a
+  string_view, `--mi`). On Windows, `--no-launch` runs on CI (it found Visual Studio on GitHub's runner); starting a debugger window has not been tried.
+- **CI on Windows** (`okaycodegen-run.yml`, the Windows job): `okayscript.exe debug --no-launch debug_me.okay` on
+  Windows (the .exe and .pdb written, the program's output), then, when the runner has the Windows SDK's `cdb.exe`, cdb
+  loads the program with our PDB, breaks at the `print` line of `Score` by source line and must list `bonus = 0n2` and
+  `total = 0n47` and the stack. It passes since the fixes above (run on 2026-12-06: `Score` at line 22, then `main` at
+  line 28; the frame under `main`, the start code, has no function symbol and borrows the nearest name before it).
+- **Not done:** trying the PDB in Visual Studio and WinDbg's window; a function symbol for the start code; source checksums in the PDB; locations for a
+  variable whose address is kept in a stack slot; a caller's frame (`up` in a debugger) may show a wrong value for a
+  variable whose home is a caller-saved register, since the slot it is saved in around a call is not described (not
+  checked); a debugger of our own.
+- **Written from** Microsoft's "PE Format" (the debug directory and the RSDS record), Microsoft's published CodeView
+  definitions (record kinds and layouts, register numbers), the LLVM project's documentation "The PDB File Format" (MSF,
+  PDB info, TPI/IPI and their hashes, DBI and module information, the global and public symbol streams, the string
+  table) and its CodeView pages, AADWARF64 (Arm's DWARF register numbers), the gdb manual (command line, pretty-printer
+  API, MI), Microsoft Learn's pages on the WinDbg and cdb command lines, `devenv /DebugExe` and vswhere. Descriptions
+  only: no PDB writer, reader or debugger code was looked at; our own code.
 
 ## 74. Script tasks in the engine, once a frame (2026-12-05)
 

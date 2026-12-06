@@ -72,6 +72,26 @@ fragment {
   stage that never writes it is depth-only, like the shadow pass).
 - **New types and calls:** `mat4` (from uniforms; `mat4 * vec4`, `mat4 * mat4`), `sampleLevel(texture, uv, lod)`
   (both stages; `sample` stays fragment-only).
+- **Compute programs:** `compute(x, y, z) { }` (the workgroup size, y and z default to 1) instead of the vertex and
+  fragment blocks; no attributes or varyings. `buffer <name> read|write|readwrite;` declares an array of vec4,
+  read as `name[i]` and written as `name[i] = value;` (a float index, its whole part; keeping it inside the buffer is
+  the program's job, as in every shading language); `indirect <name>;` an array of draw commands written with
+  `drawIndexedIndirect(name, slot, indexCount, instanceCount, firstIndex, baseVertex, firstInstance)` or
+  `drawIndirect(name, slot, vertexCount, instanceCount, firstVertex, firstInstance)` (32 bytes each, bgfx's stride, the
+  layout of OpenGL's, Direct3D's and Vulkan's indirect arguments); `globalId` is the invocation's place in the dispatch
+  (vec3). `addInstance(name, command)` adds one instance to a command atomically and returns the count before (the new
+  copy's place; many invocations may add to one command at once). Uniforms and textures (`sampleLevel`) as in the other stages. Buffer stages follow the texture stages
+  (bgfx shares the numbers). Per target: GLSL `layout(local_size_x ...) in;` and std430 storage blocks at binding =
+  stage; HLSL `[numthreads]`, `Buffer` / `RWBuffer` at t / u = stage, `SV_DispatchThreadID`; MSL a `kernel` with device
+  pointers at buffer(stage + 1) and the workgroup size in the container (bgfx's Metal renderer reads it before the
+  code); SPIR-V the GLCompute model with LocalSize, `GlobalInvocationId`, BufferBlock structs holding a runtime array
+  (ArrayStride 16, NonWritable / NonReadable by access) at set 0, binding 2 + stage, and in the Vulkan container one
+  table entry per buffer (bgfx's type End, regCount 7 = storage buffer). Containers are kind 'C'; the shader cache keeps
+  them with their buffers. Our SPIR-V checker knows the new pieces (runtime arrays, BufferBlock, the unsigned
+  conversions, `OpIMul`, `OpBitcast` between integers, GLCompute and LocalSize). Written from the GLSL 4.30 and ESSL
+  3.10 specifications (compute shaders, shader storage blocks), Microsoft's HLSL reference (compute shaders, typed
+  buffers), Apple's MSL specification (kernel functions, device address space), the SPIR-V specification (sections on
+  GLCompute, BufferBlock, OpTypeRuntimeArray) and bgfx's renderers for its binding numbers.
 - **Compare textures (shadow maps):** `texture shadowMap compare;` declares a depth texture read with the hardware depth
   compare; `sampleCompare(shadowMap, uv, depth)` gives a float: the share of the 2 x 2 nearest texels whose stored depth
   passes the sampler's compare (the renderer binds it with less-or-equal), blended bilinearly; level 0, so any stage.

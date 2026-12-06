@@ -373,6 +373,8 @@ public:
             else if (fc & BGFX_CAPS_FORMAT_TEXTURE_2D_EMULATED) m_caps.emulatedFormats |= bit;
             if (fc & (BGFX_CAPS_FORMAT_TEXTURE_CUBE | BGFX_CAPS_FORMAT_TEXTURE_CUBE_EMULATED)) m_caps.cubeFormats |= bit;
         }
+        m_compute.compute = (c->supported & BGFX_CAPS_COMPUTE) != 0;
+        m_compute.drawIndirect = (c->supported & BGFX_CAPS_DRAW_INDIRECT) != 0;
         m_swapChains = (c->supported & BGFX_CAPS_SWAP_CHAIN) != 0;   // i_data0..3 (this bgfx has no instancing cap bit: it reports the slots)
         switch (m_caps.backend) {
             case Backend::OpenGL:     m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
@@ -605,14 +607,7 @@ public:
         for (const UniformDecl& u : d.uniforms)
             if (IsPredefinedUniform(u.name)) { m_error = std::string("program '") + d.name + "': '" + u.name + "' is a name bgfx keeps for itself"; return {}; }
         Program p;
-        // Our uniform handles first, with the declared types and counts: bgfx then finds them by name.
-        for (const UniformDecl& u : d.uniforms) {
-            const bgfx::UniformType::Enum t = IsSampler(u.type) ? bgfx::UniformType::Sampler
-                                            : u.type == UniformType::Mat4 ? bgfx::UniformType::Mat4 : bgfx::UniformType::Vec4;
-            const bgfx::UniformHandle uh = bgfx::createUniform(u.name.c_str(), t, IsSampler(u.type) ? 1 : u.count);
-            if (!bgfx::isValid(uh)) { FreeProgram(p); m_error = "out of uniform handles"; return {}; }
-            p.uniforms[u.name] = uh;
-        }
+        if (!MakeUniforms(d.uniforms, p)) return {};
         const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::copy(vb.data(), (std::uint32_t)vb.size()));
         const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::copy(fb.data(), (std::uint32_t)fb.size()));
         if (!bgfx::isValid(vsh) || !bgfx::isValid(fsh)) {
@@ -623,16 +618,84 @@ public:
             return {};
         }
         p.program = bgfx::createProgram(vsh, fsh, true);
-        if (!bgfx::isValid(p.program)) { FreeProgram(p); m_error = std::string("program '") + d.name + "': bgfx refused to link it"; return {}; }
-        // Shader compile errors surface when bgfx runs the creation (the next frame): run one now so a broken program
-        // is reported here, not in the middle of a scene.
-        RunFrame();
-        if (m_cb.failed) { m_error = m_cb.fatalText; FreeProgram(p); return {}; }
-        p.used = true;
-        for (std::size_t i = 0; i < m_programs.size(); ++i)
-            if (!m_programs[i].used) { m_programs[i] = std::move(p); return ProgramHandle{(std::uint16_t)i}; }
-        m_programs.push_back(std::move(p));
-        return ProgramHandle{(std::uint16_t)(m_programs.size() - 1)};
+        return KeepProgram(std::move(p), d.name);
+    }
+
+    // ---- compute and indirect draws ----
+    ComputeCaps GetComputeCaps() const override { return m_compute; }
+    ProgramHandle CreateComputeProgram(const ComputeProgramDesc& d) override {
+        m_error.clear();
+        if (!m_compute.compute) { m_error = m_caps.rendererName + " has no compute shaders here"; return {}; }
+        const ComputeBinary* built = nullptr;
+        for (const ComputeBinary& b : d.binaries)
+            if (b.language == m_caps.shaderLanguage && !b.code.empty()) built = &b;
+        if (!built) { m_error = std::string("compute program '") + d.name + "' has no " + ShaderLanguageName(m_caps.shaderLanguage) + " build"; return {}; }
+        for (const UniformDecl& u : d.uniforms)
+            if (IsPredefinedUniform(u.name)) { m_error = std::string("compute program '") + d.name + "': '" + u.name + "' is a name bgfx keeps for itself"; return {}; }
+        Program p;
+        if (!MakeUniforms(d.uniforms, p)) return {};
+        const bgfx::ShaderHandle csh = bgfx::createShader(bgfx::copy(built->code.data(), (std::uint32_t)built->code.size()));
+        if (!bgfx::isValid(csh)) { FreeProgram(p); m_error = std::string("compute program '") + d.name + "': bgfx refused the shader"; return {}; }
+        p.program = bgfx::createProgram(csh, true);
+        return KeepProgram(std::move(p), d.name);
+    }
+    ComputeBufferHandle CreateComputeBuffer(std::uint32_t count, const float* data, std::uint16_t recordVec4s) override {
+        m_error.clear();
+        if (!m_compute.compute || count == 0 || recordVec4s < 1 || recordVec4s > 4 || count % recordVec4s != 0) {
+            m_error = count ? "no compute here, or a record that is not 1 to 4 vec4 dividing the count" : "an empty compute buffer";
+            return {};
+        }
+        bgfx::VertexLayout l;   // a record of recordVec4s vec4: the instance data stride a draw reads it with
+        static const bgfx::Attrib::Enum kAttr[4] = {bgfx::Attrib::TexCoord7, bgfx::Attrib::TexCoord6, bgfx::Attrib::TexCoord5, bgfx::Attrib::TexCoord4};
+        l.begin();
+        for (int k = 0; k < recordVec4s; ++k) l.add(kAttr[k], 4, bgfx::AttribType::Float);
+        l.end();
+        count /= recordVec4s;   // bgfx counts records
+        const std::uint16_t flags = BGFX_BUFFER_COMPUTE_READ_WRITE;   // the element format comes from the layout (4 floats)
+        const bgfx::DynamicVertexBufferHandle h = data ? bgfx::createDynamicVertexBuffer(bgfx::copy(data, count * recordVec4s * 16u), l, flags)
+                                                       : bgfx::createDynamicVertexBuffer(count, l, flags);
+        if (!bgfx::isValid(h)) { m_error = "out of compute buffer handles"; return {}; }
+        if (data) Upload((std::uint64_t)count * recordVec4s * 16u);
+        m_computeRecord[h.idx] = recordVec4s;
+        return ComputeBufferHandle{h.idx};
+    }
+    void UpdateComputeBuffer(ComputeBufferHandle b, std::uint32_t first, const float* data, std::uint32_t count) override {
+        if (!b.Valid() || !data || count == 0) return;
+        // bgfx updates whole records: `first` and `count` are in vec4s, so a record buffer is updated from a record start.
+        const std::uint16_t rec = RecordOf(b);
+        bgfx::update(bgfx::DynamicVertexBufferHandle{b.id}, first / rec, bgfx::copy(data, count * 16u));
+        Upload((std::uint64_t)count * 16u);
+    }
+    IndirectBufferHandle CreateIndirectBuffer(std::uint32_t commands) override {
+        m_error.clear();
+        if (!m_compute.drawIndirect || commands == 0) { m_error = commands ? "no indirect draws here" : "an empty indirect buffer"; return {}; }
+        const bgfx::IndirectBufferHandle h = bgfx::createIndirectBuffer(commands);
+        if (!bgfx::isValid(h)) { m_error = "out of indirect buffer handles"; return {}; }
+        return IndirectBufferHandle{h.idx};
+    }
+    void Destroy(ComputeBufferHandle h) override { if (h.Valid()) { bgfx::destroy(bgfx::DynamicVertexBufferHandle{h.id}); m_computeRecord.erase(h.id); } }
+    std::uint16_t RecordOf(ComputeBufferHandle b) const { auto it = m_computeRecord.find(b.id); return it == m_computeRecord.end() ? 1 : it->second; }
+    void Destroy(IndirectBufferHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::IndirectBufferHandle{h.id}); }
+    static bgfx::Access::Enum AccessOf(BufferAccess a) {
+        return a == BufferAccess::Read ? bgfx::Access::Read : a == BufferAccess::Write ? bgfx::Access::Write : bgfx::Access::ReadWrite;
+    }
+    void SetComputeBuffer(std::uint8_t stage, ComputeBufferHandle b, BufferAccess access) override {
+        if (b.Valid()) bgfx::setBuffer(stage, bgfx::DynamicVertexBufferHandle{b.id}, AccessOf(access));
+    }
+    void SetComputeBuffer(std::uint8_t stage, IndirectBufferHandle b, BufferAccess access) override {
+        if (b.Valid()) bgfx::setBuffer(stage, bgfx::IndirectBufferHandle{b.id}, AccessOf(access));
+    }
+    void Dispatch(std::uint16_t view, ProgramHandle program, std::uint32_t x, std::uint32_t y, std::uint32_t z) override {
+        if (program.id >= m_programs.size() || !m_programs[program.id].used || !m_compute.compute) { bgfx::discard(); return; }
+        bgfx::dispatch((bgfx::ViewId)view, m_programs[program.id].program, x, y, z);
+    }
+    void SetInstanceBuffer(ComputeBufferHandle b, std::uint32_t first, std::uint32_t count) override {
+        if (b.Valid() && count > 0) bgfx::setInstanceDataBuffer(bgfx::DynamicVertexBufferHandle{b.id}, first, count);
+    }
+    void SubmitIndirect(std::uint16_t view, ProgramHandle program, IndirectBufferHandle indirect, std::uint32_t first, std::uint32_t count) override {
+        if (program.id >= m_programs.size() || !m_programs[program.id].used || !indirect.Valid() || !m_compute.drawIndirect) { bgfx::discard(); return; }
+        bgfx::submit((bgfx::ViewId)view, m_programs[program.id].program, bgfx::IndirectBufferHandle{indirect.id}, first, count);
+        ++m_draws;
     }
 
     UniformHandle FindUniform(ProgramHandle program, const std::string& name) override {
@@ -644,7 +707,14 @@ public:
     void Destroy(VertexBufferHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::VertexBufferHandle{h.id}); }
     void Destroy(IndexBufferHandle h) override { if (h.Valid()) { bgfx::destroy(bgfx::IndexBufferHandle{h.id}); m_index32.erase(h.id); } }
     void Destroy(TextureHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::TextureHandle{h.id}); }
-    void Destroy(RenderTargetHandle h) override { if (Target* t = TargetOf(h)) { FreeTarget(*t); *t = Target{}; } }
+    void Destroy(RenderTargetHandle h) override {
+        if (Target* t = TargetOf(h)) {
+            // bgfx may still write a started read into the buffer: keep it alive until that frame has run.
+            if (t->asyncPending && t->asyncBuf) m_lateReads.push_back({t->asyncReady, t->asyncBuf});
+            FreeTarget(*t);
+            *t = Target{};
+        }
+    }
     void Destroy(ProgramHandle h) override {
         if (h.id < m_programs.size() && m_programs[h.id].used) { FreeProgram(m_programs[h.id]); m_programs[h.id] = Program{}; }
     }
@@ -724,6 +794,34 @@ public:
         Account(RunFrame());
     }
 
+    bool StartRead(RenderTargetHandle rt) override {
+        Target* t = TargetOf(rt);
+        if (!t || !bgfx::isValid(t->readback) || t->colorFormat != TextureFormat::RGBA8 || t->asyncPending) return false;
+        const bgfx::ViewId copyView = (bgfx::ViewId)(m_caps.maxViews > 0 ? m_caps.maxViews - 1 : 255);   // after every drawing view
+        bgfx::TextureRegion dst, src;
+        dst.init(t->readback);
+        src.init(t->color);
+        bgfx::blit(copyView, dst, src);
+        t->asyncBuf = std::make_shared<std::vector<std::uint8_t>>((std::size_t)t->width * (std::size_t)t->height * 4u, 0);
+        bgfx::TextureRegion rd;
+        rd.init(t->readback);
+        t->asyncReady = bgfx::read(rd, t->asyncBuf->data());
+        t->asyncPending = true;
+        ++m_readbacks;
+        return true;
+    }
+    bool FinishRead(RenderTargetHandle rt, std::uint8_t* rgba) override {
+        Target* t = TargetOf(rt);
+        if (!t || !t->asyncPending || !rgba || m_apiFrame < t->asyncReady) return false;
+        t->asyncPending = false;
+        const std::size_t row = (std::size_t)t->width * 4u;
+        for (int y = 0; y < t->height; ++y) {
+            const int sy = m_caps.originBottomLeft ? t->height - 1 - y : y;
+            std::memcpy(rgba + (std::size_t)y * row, t->asyncBuf->data() + (std::size_t)sy * row, row);
+        }
+        return true;
+    }
+
     bool ReadRenderTarget(RenderTargetHandle rt, std::uint8_t* rgba) override {
         m_error.clear();
         Target* t = TargetOf(rt);
@@ -772,6 +870,9 @@ private:
         if (m_gl) m_guard.Enter();
         const std::uint32_t n = bgfx::frame();
         if (m_gl) m_guard.Leave();
+        m_apiFrame = n;
+        for (std::size_t i = 0; i < m_lateReads.size();)
+            if (m_lateReads[i].first <= n) { m_lateReads[i] = m_lateReads.back(); m_lateReads.pop_back(); } else ++i;
         return n;
     }
     void Shutdown() {
@@ -785,6 +886,10 @@ private:
         TextureFormat colorFormat = TextureFormat::RGBA8;
         bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle color = BGFX_INVALID_HANDLE, depth = BGFX_INVALID_HANDLE, readback = BGFX_INVALID_HANDLE;
+        // StartRead / FinishRead: bgfx writes the picture into asyncBuf when it runs API frame asyncReady.
+        std::shared_ptr<std::vector<std::uint8_t>> asyncBuf;
+        std::uint32_t asyncReady = 0;
+        bool asyncPending = false;
     };
     struct Program {
         bool used = false;
@@ -807,6 +912,29 @@ private:
         if (bgfx::isValid(t.depth)) bgfx::destroy(t.depth);
         if (bgfx::isValid(t.readback)) bgfx::destroy(t.readback);
         t.fb = BGFX_INVALID_HANDLE; t.color = t.depth = t.readback = BGFX_INVALID_HANDLE;
+    }
+    // A program's uniform handles, with the declared types and counts (bgfx then finds them by name).
+    bool MakeUniforms(const std::vector<UniformDecl>& decls, Program& p) {
+        for (const UniformDecl& u : decls) {
+            const bgfx::UniformType::Enum t = IsSampler(u.type) ? bgfx::UniformType::Sampler
+                                            : u.type == UniformType::Mat4 ? bgfx::UniformType::Mat4 : bgfx::UniformType::Vec4;
+            const bgfx::UniformHandle uh = bgfx::createUniform(u.name.c_str(), t, IsSampler(u.type) ? 1 : u.count);
+            if (!bgfx::isValid(uh)) { FreeProgram(p); m_error = "out of uniform handles"; return false; }
+            p.uniforms[u.name] = uh;
+        }
+        return true;
+    }
+    // A linked program kept in the table. Shader compile errors surface when bgfx runs the creation (the next frame): one
+    // is run now so a broken program is reported here, not in the middle of a scene.
+    ProgramHandle KeepProgram(Program&& p, const std::string& name) {
+        if (!bgfx::isValid(p.program)) { FreeProgram(p); m_error = std::string("program '") + name + "': bgfx refused to link it"; return {}; }
+        RunFrame();
+        if (m_cb.failed) { m_error = m_cb.fatalText; FreeProgram(p); return {}; }
+        p.used = true;
+        for (std::size_t i = 0; i < m_programs.size(); ++i)
+            if (!m_programs[i].used) { m_programs[i] = std::move(p); return ProgramHandle{(std::uint16_t)i}; }
+        m_programs.push_back(std::move(p));
+        return ProgramHandle{(std::uint16_t)(m_programs.size() - 1)};
     }
     static void FreeProgram(Program& p) {
         if (bgfx::isValid(p.program)) bgfx::destroy(p.program);
@@ -868,6 +996,10 @@ private:
     std::unordered_map<std::uint16_t, bool> m_index32;
     std::vector<std::uint8_t> m_readScratch;
     std::uint32_t m_draws = 0, m_viewsUsed = 0, m_uploads = 0, m_readbacks = 0, m_presents = 0;
+    ComputeCaps m_compute;
+    std::unordered_map<std::uint16_t, std::uint16_t> m_computeRecord;   // compute buffer -> vec4s per record
+    std::uint32_t m_apiFrame = 0;   // the number bgfx::frame returned last
+    std::vector<std::pair<std::uint32_t, std::shared_ptr<std::vector<std::uint8_t>>>> m_lateReads;   // destroyed targets' reads in flight
     bool m_shared = false, m_swapChains = false, m_profiling = false;
     std::vector<bgfx::ViewId> m_touch;   // views set this frame (touched just before bgfx::frame so their clears run)
     std::uint64_t m_uploadBytes = 0;

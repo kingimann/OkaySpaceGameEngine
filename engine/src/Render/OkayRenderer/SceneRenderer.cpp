@@ -199,6 +199,7 @@ const char* PassOfView(std::uint16_t view, std::uint32_t maxViews) {
     if (view == kColorView) return "colour";
     if (view == kDepthView) return "depth";
     const std::uint32_t present = maxViews >= 4 ? maxViews - 2 : 254;   // RenderTo's copy view
+    if (view == present - 1) return "occluders";   // SceneRenderer::OcclusionCull
     if (view == present) return "present";
     if (view < present) return "post";
     if (view == present + 1) return "readback";   // the device's copy view (BgfxDevice::ReadRenderTarget's blit)
@@ -290,6 +291,9 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_white);
     m_dev.Destroy(m_out);
     m_dev.Destroy(m_depthRt);
+    m_dev.Destroy(m_occRt);
+    m_dev.Destroy(m_cullReset); m_dev.Destroy(m_cull);
+    m_dev.Destroy(m_cullCasters); m_dev.Destroy(m_cullGroups); m_dev.Destroy(m_cullCopies); m_dev.Destroy(m_cullDraws);
     m_dev.Destroy(m_local);
     m_dev.Destroy(m_colorTarget);
     m_dev.Destroy(m_shadow);
@@ -705,7 +709,7 @@ void SceneRenderer::BindEntry(const MeshEntry& e, std::uint32_t first, std::uint
 // One shadow view's casters. Copies of one static mesh go in one instanced draw (their matrices as per-instance data; the
 // depth picture does not depend on the order); skinned, deformed and single casters draw one by one as before.
 void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
-                                const Mat4& toDevice, const LightSample* range) {
+                                const Mat4& toDevice, const LightSample* range, float minDiameter) {
     const visibility::Frame& vis = visibility::Current();
     const Frustum lightFr = Frustum::FromVP(lightVp);
     RenderState st;
@@ -728,11 +732,15 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
         const MeshRenderer* cmr = nullptr;
+        if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
         const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
         if (!mesh) continue;
-        if (range) {
+        if (range || minDiameter > 0.0f) {
             Vec3 cc; float cr;
-            if (ObjectWorldSphere(go, cmr, cc, cr) && !CasterInLightRange(*range, cc, cr)) continue;
+            if (ObjectWorldSphere(go, cmr, cc, cr)) {
+                if (range && !CasterInLightRange(*range, cc, cr)) continue;
+                if (2.0f * cr < minDiameter) { ++m_stats.smallCastersSkipped; continue; }
+            }
         }
         ++m_stats.shadowCasters;
         const Mat4 casterModel = go->transform->LocalToWorldMatrix();
@@ -874,16 +882,25 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
     }
 }
 
-void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h) {
-    (void)scene;
+void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
+                                    float minScreen) {
     ViewDesc v;
-    v.target = m_depthRt;
+    v.target = target;
     v.width = w; v.height = h;
     v.clearColor = true; v.clear[0] = 1.0f; v.clear[1] = 1.0f; v.clear[2] = 0.0f; v.clear[3] = 1.0f;
     v.clearDepth = true;
-    m_dev.SetView(kDepthView, v);
+    m_dev.SetView(view, v);
     const Caps& caps = m_dev.GetCaps();
+    const float tanHalf = std::tan(0.5f * visibility::RenderViewFovY() * 3.14159265f / 180.0f);
     for (const visibility::Item& it : visibility::Current().items) {
+        if (minScreen > 0.0f) {   // occluders only: the bounding sphere covers at least minScreen of the view height
+            const MeshRenderer* mr = it.mr;
+            if (!it.go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f || it.box.IsEmpty()) continue;
+            const float r = it.box.extents.Magnitude();
+            const float d = (it.box.center - eye).Magnitude();
+            if (d > r && r < minScreen * d * tanHalf) continue;
+            ++m_stats.occluders;
+        }
         PassProgram* pp = BindOpaqueItem(it, m_depthProg, m_skinDepthProg);
         if (!pp) continue;
         PassProgram& prog = *pp;
@@ -894,7 +911,192 @@ void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Ve
         RenderState st;
         st.depth = RenderState::Depth::LessEqual;
         st.cull = RenderState::Cull::None;
-        prog.Submit(kDepthView, st);
+        prog.Submit(view, st);
+    }
+}
+
+const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp,
+                                                                  const Vec3& eye) {
+    constexpr int kOccW = 160, kOccH = 90;   // the OcclusionBuffer's size: a 16:9 view at about 1 / 8 of 1280 x 720
+    if (m_occPause > 0 && !m_occReading) {   // resting: nothing drawn, nothing tested (the last picture is too old)
+        --m_occPause;
+        m_occValid = false;
+        return items;
+    }
+    // 1. A picture that has arrived: distance / kFar packed in r + g / 255 (lineardepth.okayshader), rows top-down; the
+    //    buffer keeps 1 / distance, rows from the bottom. 1 / distance is never above 1 / view depth, so the test made with
+    //    it hides less than one with the true depth would: it can only miss culling, never cull what shows.
+    if (m_occReading && m_dev.FinishRead(m_occRt, m_occPixels.data())) {
+        m_occReading = false;
+        m_occInv.assign((std::size_t)kOccW * kOccH, 0.0f);
+        for (int y = 0; y < kOccH; ++y)
+            for (int x = 0; x < kOccW; ++x) {
+                const std::uint8_t* px = &m_occPixels[((std::size_t)y * kOccW + (std::size_t)x) * 4];
+                const float d = (float)px[0] / 255.0f + (float)px[1] / (255.0f * 255.0f);
+                // Nothing drawn there (the clear, 1 + 1/255), or no picture at all (0): no occluder.
+                m_occInv[(std::size_t)(kOccH - 1 - y) * kOccW + (std::size_t)x] = d < 0.999f && d > 1e-3f ? 1.0f / (d * ssao::kFar) : 0.0f;
+            }
+        m_occ.SetViewProjection(m_occReadVp);
+        m_occ.SetDepthBias(0.02f);
+        m_occ.LoadInverseDepth(m_occInv.data(), true);
+        m_occValid = true;
+    }
+    // 2. Test this frame's items against it (in the view it was drawn with: a box that has come into view since shows
+    //    when the next picture arrives, a frame or two later).
+    const std::vector<visibility::Item>* out = &items;
+    if (m_occValid) {
+        m_stats.occlusionReady = true;
+        m_occItems.clear();
+        for (const visibility::Item& it : items) {
+            if (!it.box.IsEmpty() && m_occ.IsOccluded(it.box)) { ++m_stats.occlusionCulled; continue; }
+            m_occItems.push_back(it);
+        }
+        if (m_stats.occlusionCulled > 0) out = &m_occItems;
+        if ((std::size_t)m_stats.occlusionCulled * 20 < items.size()) m_occPause = OcclusionRestFrames();
+    }
+    // 3. This frame's occluders, read back without waiting.
+    if (!m_occReading && m_occPause == 0) {
+        if (!m_occRt.Valid()) {
+            RenderTargetDesc d;
+            d.width = kOccW; d.height = kOccH;
+            d.color = true; d.colorFormat = TextureFormat::RGBA8;
+            d.depth = true; d.readBack = true;
+            m_occRt = m_dev.CreateRenderTarget(d);
+            m_occPixels.assign((std::size_t)kOccW * kOccH * 4, 0);
+        }
+        const std::uint32_t maxViews = m_dev.GetCaps().maxViews;
+        const std::uint16_t view = (std::uint16_t)((maxViews >= 4 ? maxViews - 2 : 254) - 1);   // PassOfView's "occluders"
+        if (m_occRt.Valid()) {
+            DrawLinearDepth(view, m_occRt, vp, eye, kOccW, kOccH, OccluderScreenSize());
+            m_occReadVp = vp;
+            m_occReading = m_dev.StartRead(m_occRt);
+        }
+    }
+    return *out;
+}
+
+bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* ignore, const ShadowPlan& plan) {
+    m_cullOnGpu.clear();
+    const ComputeCaps cc = m_dev.GetComputeCaps();
+    if (!cc.compute || !cc.drawIndirect || !m_instShadowProg.Valid() || plan.cascades < 1 || plan.cascades > 4) return false;
+    if (!m_cullTried) {   // the two passes of cull.okayshader (RESET 1 / 0)
+        m_cullTried = true;
+        ShaderTarget target;
+        std::string src, path;
+        if (ShaderTargetFor(m_dev.GetCaps().backend, target) && EngineShaderSource("cull", src, &path)) {
+            for (int reset = 0; reset < 2; ++reset) {
+                oshader::ProgramOptions o;
+                o.defines = {{"RESET", reset ? 1.0f : 0.0f}};
+                const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "cull.okayshader (built in)" : path);
+                if (!b.ok) { Log::Error("[OkayRenderer] shadow culling: ", b.error); continue; }
+                (reset ? m_cullReset : m_cull) = m_dev.CreateComputeProgram(ToComputeProgramDesc(b));
+                if (!reset)
+                    for (std::size_t k = 0; k < b.info.buffers.size() && k < 4; ++k) m_cullStage[k] = b.info.buffers[k].stage;
+            }
+            if (!m_cull.Valid() || !m_cullReset.Valid()) Log::Error("[OkayRenderer] shadow culling: ", m_dev.LastError());
+        }
+    }
+    if (!m_cull.Valid() || !m_cullReset.Valid()) return false;
+    // The frame's instanceable sun casters (indexed static meshes), grouped by mesh; their place in a cascade's region.
+    const visibility::Frame& vis = visibility::Current();
+    m_cullGroupEntries.clear();
+    std::unordered_map<const MeshEntry*, std::uint32_t> groupOf;
+    std::vector<std::uint32_t> groupSize;
+    struct Caster { const GameObject* go; std::uint32_t group; Mat4 model; Vec3 c; float r; };
+    std::vector<Caster> list;
+    for (const auto& up : scene.Objects()) {
+        const GameObject* go = up.get();
+        const MeshRenderer* cmr = nullptr;
+        const Mesh* mesh = vis.ShadowCasterAnyView(go, ignore, &cmr);
+        if (!mesh) continue;
+        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) continue;
+        const MeshEntry* e = MeshFor(*mesh, false);
+        if (!e || !e->ib.Valid()) continue;
+        Vec3 c; float r;
+        if (!ObjectWorldSphere(go, cmr, c, r)) continue;
+        auto it = groupOf.find(e);
+        std::uint32_t g;
+        if (it == groupOf.end()) { g = (std::uint32_t)m_cullGroupEntries.size(); groupOf.emplace(e, g); m_cullGroupEntries.push_back(e); groupSize.push_back(0); }
+        else g = it->second;
+        ++groupSize[g];
+        list.push_back({go, g, go->transform->LocalToWorldMatrix(), c, r});
+    }
+    if (list.size() < GpuShadowCullMin()) return false;
+    const std::uint32_t n = (std::uint32_t)list.size(), groups = (std::uint32_t)m_cullGroupEntries.size(), cascades = (std::uint32_t)plan.cascades;
+    m_cullGroupData.assign((std::size_t)groups * 4, 0.0f);
+    std::uint32_t base = 0;
+    for (std::uint32_t g = 0; g < groups; ++g) {
+        m_cullGroupData[g * 4 + 0] = (float)m_cullGroupEntries[g]->indexCount;
+        m_cullGroupData[g * 4 + 2] = (float)base;
+        base += groupSize[g];
+    }
+    m_cullCasterData.resize((std::size_t)n * 24);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        float* d = &m_cullCasterData[(std::size_t)i * 24];
+        std::memcpy(d, list[i].model.m, 16 * sizeof(float));
+        d[16] = list[i].c.x; d[17] = list[i].c.y; d[18] = list[i].c.z; d[19] = list[i].r;
+        d[20] = (float)list[i].group; d[21] = d[22] = d[23] = 0.0f;
+        m_cullOnGpu.insert(list[i].go);
+    }
+    // Buffers, grown when the frame needs more (vec4 counts).
+    auto ensure = [&](ComputeBufferHandle& h, std::uint32_t& cap, std::uint32_t want, std::uint16_t rec) {
+        if (h.Valid() && cap >= want) return true;
+        m_dev.Destroy(h);
+        cap = std::max(want, cap * 2);
+        cap = (cap + rec - 1) / rec * rec;
+        h = m_dev.CreateComputeBuffer(cap, nullptr, rec);
+        return h.Valid();
+    };
+    if (!ensure(m_cullCasters, m_cullCastersCap, n * 6, 1) || !ensure(m_cullGroups, m_cullGroupsCap, groups, 1) ||
+        !ensure(m_cullCopies, m_cullCopiesCap, cascades * n * 4, 4)) { m_cullOnGpu.clear(); return false; }
+    if (!m_cullDraws.Valid() || m_cullDrawsCap < cascades * groups) {
+        m_dev.Destroy(m_cullDraws);
+        m_cullDrawsCap = std::max(cascades * groups, m_cullDrawsCap * 2);
+        m_cullDraws = m_dev.CreateIndirectBuffer(m_cullDrawsCap);
+        if (!m_cullDraws.Valid()) { m_cullOnGpu.clear(); return false; }
+    }
+    m_dev.UpdateComputeBuffer(m_cullCasters, 0, m_cullCasterData.data(), n * 6);
+    m_dev.UpdateComputeBuffer(m_cullGroups, 0, m_cullGroupData.data(), groups);
+    // Uniforms: each cascade's frustum planes (world space), its narrowest caster, the counts.
+    float planes[24 * 4] = {}, minD[4 * 4] = {};
+    for (std::uint32_t c = 0; c < cascades; ++c) {
+        const Frustum f = Frustum::FromVP(plan.cascade[c].vp);
+        for (int k = 0; k < 6; ++k)
+            for (int q = 0; q < 4; ++q) planes[(c * 6 + (std::uint32_t)k) * 4 + (std::uint32_t)q] = f.pl[k][q];
+        minD[c * 4] = SmallCasterTexels() * plan.cascade[c].texelWorld;
+    }
+    const float counts[4] = {(float)n, (float)groups, (float)cascades, (float)n};
+    for (int pass = 0; pass < 2; ++pass) {   // reset every command, then add the copies (view 0: before cascade 0's draws)
+        const ProgramHandle prog = pass == 0 ? m_cullReset : m_cull;
+        m_dev.SetUniform(m_dev.FindUniform(prog, "u_cullPlanes"), planes, 24);
+        m_dev.SetUniform(m_dev.FindUniform(prog, "u_cullMin"), minD, 4);
+        m_dev.SetUniform(m_dev.FindUniform(prog, "u_cullCount"), counts);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[0], m_cullCasters, BufferAccess::Read);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[1], m_cullGroups, BufferAccess::Read);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[2], m_cullCopies, BufferAccess::Write);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[3], m_cullDraws, BufferAccess::ReadWrite);
+        const std::uint32_t items = pass == 0 ? cascades * groups : n;
+        m_dev.Dispatch(0, prog, (items + 63) / 64);
+    }
+    m_stats.gpuCasters = n;
+    m_stats.gpuCasterGroups = groups;
+    return true;
+}
+
+void SceneRenderer::GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp) {
+    RenderState st;
+    st.colorWrite = false; st.alphaWrite = false;
+    st.depth = RenderState::Depth::LessEqual;
+    st.cull = RenderState::Cull::None;   // as DrawCasters: both faces
+    const std::uint32_t groups = (std::uint32_t)m_cullGroupEntries.size();
+    for (std::uint32_t g = 0; g < groups; ++g) {
+        BindEntry(*m_cullGroupEntries[g]);
+        m_dev.SetInstanceBuffer(m_cullCopies, 0, m_cullCopiesCap / 4);
+        m_dev.SetUniform(m_uShadowDepthMvp, toDeviceLightVp.m);
+        m_dev.SetState(st);
+        m_dev.SubmitIndirect(view, m_instShadowProg, m_cullDraws, (std::uint32_t)c * groups + g, 1);
+        ++m_stats.shadowDraws;
+        ++m_stats.instancedDraws;
     }
 }
 
@@ -1081,6 +1283,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (!ok) Log::Error("[OkayRenderer] ", what, ": ", why.empty() ? m_dev.LastError() : why);
         return ok;
     };
+    // The linear depth program (the post chain's depth and the occluders' picture).
+    auto linearDepthReady = [&]() {
+        return ensure(m_depthTried, m_depthOk, "linear depth pass",
+                      [&](std::string& why) { const bool k = m_depthProg.Build(m_dev, "lineardepth"); if (!k) why = m_depthProg.Error(); return k; });
+    };
+    if (OcclusionCulling()) linearDepthReady();   // built now: building runs a device frame, never inside this frame's passes
     // The post chain (bloom, grading, exposure, ...) wants linear colour out of the mesh shader into a float target when
     // the filmic tone curve is on; with everything off the frame takes the plain RGBA8 path (the OpenGL renderer's rule).
     const bool chain = (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing) &&
@@ -1154,6 +1362,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const int S = plan.cascadeSize;
         if (plan.cascades > 0 && S > 0 && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = true;
+            m_cullActive = GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
             for (int c = 0; c < plan.cascades; ++c) {
                 // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
                 ViewDesc v;
@@ -1162,8 +1371,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
                 v.clearDepth = c == 0;
                 m_dev.SetView((std::uint16_t)c, v);
-                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice, nullptr);
+                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
+                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
+                            SmallCasterTexels() * plan.cascade[c].texelWorld);
+                if (m_cullActive) GpuCastersDraw((std::uint16_t)c, c, cascadeToDevice * plan.cascade[c].vp);
             }
+            m_cullActive = false;
             m_stats.cascades = (std::uint32_t)plan.cascades;
         }
         // Spot / point / area lights: one perspective tile per spot light, six per point / area light (cube faces), in
@@ -1445,7 +1658,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         return true;
     };
 
-    const std::vector<visibility::Item>& items = vis.items;
+    // Occlusion culling (stage 5, piece 3): needs the linear depth program.
+    const bool occOn = OcclusionCulling() && caps.backend != Backend::Noop && vis.items.size() >= OcclusionMinItems() &&
+                       linearDepthReady();   // Noop draws no pixels
+    const std::vector<visibility::Item>& items = occOn ? OcclusionCull(vis.items, vp, eye) : vis.items;
     Material matA, matB;
     m_drawn.assign(items.size(), 0);
     bool instanceSpace = true;   // false once the frame's transient instance space ran out
@@ -1619,11 +1835,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     pt.frame = m_colorTarget; pt.w = w; pt.h = h; pt.hdr = hdr; pt.out = m_out;
     const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
     auto withDepth = [&]() {
-        if (!ensure(m_depthTried, m_depthOk, "linear depth pass",
-                    [&](std::string& why) { const bool k = m_depthProg.Build(m_dev, "lineardepth"); if (!k) why = m_depthProg.Error(); return k; }))
-            return false;
+        if (!linearDepthReady()) return false;
         if (!EnsureDepthTarget(hw, hh)) return false;
-        DrawLinearDepth(scene, vp, eye, hw, hh);
+        DrawLinearDepth(kDepthView, m_depthRt, vp, eye, hw, hh, 0.0f);
         pt.depth = m_dev.RenderTargetColor(m_depthRt);
         pt.dw = hw; pt.dh = hh;
         return true;

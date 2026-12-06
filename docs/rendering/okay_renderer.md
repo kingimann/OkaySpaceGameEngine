@@ -291,7 +291,12 @@ before part 3. Against the old renderer it is ahead on `many_objects` and `terra
 20 %), `particles` (about 10 %) and `sky_fog` (about 7 %)**, so parity is not reached. The stack samples there are
 inside the GL driver: the main thread waits for llvmpipe's rendering at the MSAA resolve, and llvmpipe runs vertex work
 on that thread. What makes OkayRenderer's share of that work larger is not found yet; a GPU (not a CPU rasterizer)
-may also order these differently. Pictures: all nine "close" to `tests/render_bench/baseline/gl`, with the same
+may also order these differently. **Left for later** (owner, 2026-12-06: "Forget about speed. We can fix that after"):
+what a second look found before it stopped, at 64 x 36 so the pixel count drops out: the gap is in `lit`'s fragment
+work, not in uploads or draws (a stripped `lit` through `OKAY_SHADER_DIR` ran water at 50 fps against 29; the sun's
+shadow filter is about 4 ms of it); not the cause: one sample instead of four, the Poisson offsets written as selects,
+a new vertex buffer per frame for the animated water (a dynamic buffer refilled in place gave the same time), the
+filter looping over four cascades (two passes gave the same time). Pictures: all nine "close" to `tests/render_bench/baseline/gl`, with the same
 differences as before; the pixel tests unchanged (local shadow tiles against the old GL renderer still 0.99).
 
 **Part 4: culling and LOD (plan and first slice).** What exists already, shared by every GPU renderer
@@ -462,6 +467,69 @@ a few pixels wide under an orbiting camera). Not measured on a GPU or at a full-
   and recorded. So: ask the owner for the BPTC tables (Khronos Data Format Specification), then write the decoder; until
   then those readers keep refusing BC6H / BC7 for the software renderer and decode nothing.
 
+## Stage 5: GPU-driven rendering (compute, indirect draws, culling on the GPU)
+
+The owner (2026-12-06): features first, speed after; this stage builds what culling on the GPU needs, then the culling.
+In order: (1) compute and indirect draws in `okr::Device` and a `compute` stage in the `.okayshader` compiler, (2) small
+casters out of a cascade, (3) occlusion against last frame's depth (Hi-Z), (4) culling in a compute pass that writes
+the indirect draws, (5) LOD levels made at import.
+
+**Piece 1: compute and indirect draws (done).** The `.okayshader` compiler takes compute programs
+(`docs/rendering/okay_renderer_shaders.md`, "Compute programs") and emits GLSL, HLSL, MSL and SPIR-V for them; the bgfx
+container writer and reader take compute containers ('C', with Metal's workgroup size and Vulkan's buffer entries);
+`BuildProgram` makes them and the shader cache keeps them. `okr::Device` (its own block in `Device.hpp`) gains
+`GetComputeCaps`, `CreateComputeProgram`, compute buffers (vec4 arrays, also usable as per-instance data with
+`SetInstanceBuffer`), indirect buffers, `SetComputeBuffer`, `Dispatch` and `SubmitIndirect`; `BgfxDevice` maps them to
+bgfx's dynamic vertex buffers with compute access, `createIndirectBuffer`, `setBuffer`, `dispatch` and the indirect
+`submit`. Checked on Linux, OpenGL on Mesa llvmpipe: `okay_renderer_gl`'s new step runs a compute pass that places 16
+quads in a buffer and writes one indexed draw command per quad (instance count 1 for the even ones, 0 for the odd ones,
+first instance = the quad's record), then one indirect draw reads both; all 16 quad centres are right. Direct3D 11 / 12
+(HLSL through `D3DCompile` with `cs_5_0`), Vulkan and Metal are written and checked as text or by our SPIR-V checker
+only: unverified until the WARP job runs this step on Direct3D.
+
+**Piece 2: small casters out of a cascade (done).** A sun caster whose bounding sphere is narrower than
+`SceneRenderer::SmallCasterTexels()` texels of a cascade (default 1; 0 keeps every caster) is left out of that cascade:
+its shadow there would be under one texel, which the filter cannot show. Local light tiles keep every caster.
+`Stats::smallCastersSkipped` counts them. Measured in `okay_renderer_gl` (2,500 pebbles of 4 cm on an 80 m floor, the
+sun's three cascades, OpenGL on llvmpipe): 2,962 caster draws with every caster, 522 with the rule (2,440 left out),
+142.9 against 80.9 ms per frame, the pictures identical (mean difference 0.000). The nine bench scenes have no caster
+that small: `check_backend.py` PASS, 9 of 9 close.
+
+**Piece 3: occlusion against an earlier frame's occluders (done).** Each frame, the items covering at least
+`SceneRenderer::OccluderScreenSize()` of the view height (15 %) draw their distance into a 160 x 90 picture (the linear
+depth program), read back without stopping the frame (`Device::StartRead` / `FinishRead`, new). When it arrives, a frame
+or two later, it is loaded into the engine's `OcclusionBuffer` (`LoadInverseDepth`, new: 1 / distance, each pixel the
+farthest of its 3 x 3 neighbours so a partly covered pixel hides nothing), and items whose box is behind it in the view
+it was drawn with (`OcclusionBuffer::Test`, 2 % depth margin) are left out of the colour pass. They still cast shadows.
+1 / distance is never above 1 / view depth, so the test can miss a hidden item but never hide a visible one; an item that
+has just come into view shows when the next picture arrives. It runs in frames with at least
+`OcclusionMinItems()` (256) visible items, and after a test that hides less than 1 / 20 of them it rests
+`OcclusionRestFrames()` (30) frames: bgfx's read-back waits for the GPU on OpenGL and Direct3D, so a view with nothing in
+front pays for one occluder pass in 30 frames. Measured in `okay_renderer_gl` (a 40 m wall, 400 balls behind it, 20 in
+front, OpenGL on llvmpipe): 418 items drawn without it, 45 with it (373 left out), 61.9 against 49.3 ms per frame, the
+pictures identical. The bench scenes have no big occluders: `check_backend.py` PASS, 9 of 9 close; in paired runs of
+`many_objects` and `many_lights` the difference was inside this machine's noise. Not done here: the hierarchy on the GPU
+(a mip chain of maxima) and the test in a compute pass; that is piece 4.
+
+**Piece 4: the sun's casters culled in a compute pass that writes the indirect draws (done).** Until now the CPU tested
+every caster against every cascade (`Frame::ShadowCaster` per object and view) and copied the kept copies' matrices into
+each instanced draw. Now `SceneRenderer::GpuCastersPrepare` gathers the frame's instanceable sun casters once (the rules
+without the frustum, `Frame::ShadowCasterAnyView`, new; indexed static meshes; skinned, deformed and expanded meshes stay
+on the CPU path), uploads their matrices, bounding spheres and mesh groups, and dispatches `assets/shaders/okr/cull.okayshader`
+into view 0 before cascade 0's draws: a reset pass writes each cascade's command per mesh group with no instances, then
+one invocation per caster tests it against each cascade's frustum and the small-caster rule (the CPU path's own tests) and
+adds it with `addInstance` (new in the language: an atomic add on a command's instance count, returning the copy's place:
+GLSL `atomicAdd`, HLSL `InterlockedAdd` on a raw buffer, MSL `atomic_fetch_add_explicit`, SPIR-V `OpAtomicIAdd`, checked
+by our SPIR-V checker) and writes its matrix there. Each cascade then makes one indirect draw per mesh group
+(`GpuCastersDraw`). Compute buffers can now hold records of up to 4 vec4 (a matrix per instance). It runs where the device
+has compute and indirect draws and the frame has at least `GpuShadowCullMin()` (64) such casters; `GpuShadowCulling()`
+turns it off. Checked in `okay_renderer_gl`: the pebble scene (2,501 casters in 2 mesh groups) draws the same picture as
+the CPU path (mean difference 0.000); the nine bench scenes stay close to `baseline/gl` (`check_backend.py` PASS). Speed:
+on llvmpipe the "GPU" is the CPU, so this moves work between CPU threads: the pebble scene was 73.4 against 62.4 ms (the
+GPU path slower there), paired bench runs of many_objects, shadows, terrain and post were inside the noise of a machine
+loaded by other builds (load 7 on 4 threads). Not measured on a GPU, where the gain is expected; Direct3D, Vulkan and
+Metal unverified.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -497,6 +565,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
+| Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |
 | Compressed / cube textures from files beyond BC1-BC5 2D (.dds BC6H, BC7, cube faces); the C interface's textures | - | the device takes them; the DDS reader and `OkayRendererC.h` do not yet |
@@ -567,6 +636,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
+| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-4 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade; occlusion against an earlier frame's occluders; the sun's casters culled in a compute pass writing the indirect draws); piece 5 (LOD at import) not started |
 | 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures; 6: TAA and SSR | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started. Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming planned only. Part 6: TAA as an anti-aliasing mode (not the default) and SSR (off by default), tested on Linux / OpenGL |
 
 ## Tests

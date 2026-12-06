@@ -232,8 +232,30 @@ std::string SetTextParam(const std::string& text, const std::string& key, const 
 // D3DCompile), MSL (bgfx's Metal conventions) and SPIR-V 1.0 (bgfx's Vulkan binding model). The uniform layout
 // (ProgramStage::uniforms) is what the bgfx shader binary lists (OkayRenderer/ShaderBinary.hpp). There is no CPU form:
 // the software renderer runs surfaces only.
+//
+// A compute program writes `compute(x, y, z) { }` (the workgroup size; y and z default to 1) instead of the vertex and
+// fragment blocks, and has no attributes or varyings:
+//
+//   program;
+//   uniform vec4 u_count;                // the usual uniforms and textures (sampleLevel only)
+//   buffer objects read;                 // vec4 elements; read, write or readwrite
+//   buffer visible write;
+//   indirect draws;                      // draw commands
+//   compute(64) {
+//       float i = globalId.x;            // the invocation's place in the whole dispatch (vec3)
+//       if (i < u_count.x) {
+//           vec4 o = objects[i];         // an element by a float index (its whole part)
+//           visible[i] = o;
+//           drawIndexedIndirect(draws, i, 36.0, 1.0, 0.0, 0.0, i);   // command i: index count, instances, first
+//       }                                                            // index, base vertex, first instance
+//   }
+//
+// An index past a buffer's end is the program's mistake, as in every shading language: keep it inside (the uniform
+// count above). Per target: GLSL std430 storage blocks at binding = stage (bgfx's OpenGL), HLSL Buffer / RWBuffer at
+// t / u = stage, MSL device pointers at buffer(stage + 1) and the workgroup size in the bgfx container, SPIR-V
+// BufferBlock structs with a runtime array at set 0, binding 2 + stage (bgfx's Vulkan) and the GLCompute model.
 
-enum class Stage : std::uint8_t { Vertex, Fragment };
+enum class Stage : std::uint8_t { Vertex, Fragment, Compute };
 
 /// One uniform a program stage reads.
 struct ProgramUniform {
@@ -251,6 +273,17 @@ struct ProgramUniform {
     bool cube = false;         ///< Sampler: a cube texture (TextureSlot::cube)
 };
 struct ProgramAttribute { std::string name; Type type = Type::Vec3; };
+/// A compute program's buffer (`buffer <name> read|write|readwrite;`: vec4 elements; `indirect <name>;`: draw commands
+/// of 32 bytes each, written with drawIndexedIndirect / drawIndirect). Its binding stage follows the textures': stage =
+/// the number of textures + its place among the buffers (bgfx::setBuffer's first argument; textures and buffers share
+/// the stage numbers).
+struct ProgramBuffer {
+    enum class Access : std::uint8_t { Read, Write, ReadWrite };
+    std::string name;
+    Access access = Access::ReadWrite;
+    bool indirect = false;
+    int stage = 0;
+};
 struct ProgramVarying { std::string name; Type type = Type::Vec4; };
 
 struct ProgramStage {
@@ -272,7 +305,13 @@ struct CompiledProgram {
     bool usesDiscard = false;
     bool hasSurface = false, surfaceUnlit = false, surfaceWritesAlpha = false;
     ProgramStage vertex, fragment;
-    const ProgramStage& StageOf(Stage s) const { return s == Stage::Vertex ? vertex : fragment; }
+    /// A compute program (`compute(x, y, z) { }` instead of the vertex and fragment blocks): its one stage, its
+    /// workgroup size and its buffers. vertex and fragment stay empty.
+    bool isCompute = false;
+    int localSize[3] = {1, 1, 1};
+    std::vector<ProgramBuffer> buffers;
+    ProgramStage compute;
+    const ProgramStage& StageOf(Stage s) const { return s == Stage::Vertex ? vertex : s == Stage::Fragment ? fragment : compute; }
     std::string FirstError(const std::string& file = std::string()) const;
 };
 

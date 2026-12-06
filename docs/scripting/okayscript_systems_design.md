@@ -6758,7 +6758,7 @@ combat)"): the engine's inventory rules and combat maths in OkayScript, beside t
   tables, recipes, equipment, weapon file reading and writing; running the OkayScript side in the engine (a CMake
   switch like `OKAY_OKAYSCRIPT_INPUT`); a Windows run.
 
-## 91. The scene while it moves: a C boundary, and the transform hierarchy port (2026-12-06)
+## 92. The scene while it moves: a C boundary, and the transform hierarchy port (2026-12-06)
 
 The first step of the "Scenes, objects and components" row (docs/status/okayscript_migration.md). The scene is the
 part everything else reads (physics, rendering, audio, AI, gameplay all walk objects, transforms and components), so it
@@ -6823,7 +6823,7 @@ every float has the same bits:
 Not ported (they need the scene or the C library's sin and cos, or are not pure): the sibling order of a scene's root
 objects (the port gives -1 for a root's sibling index), names and Find, LookAt, Rotate by angles, Euler angles, and
 Translate in Self space (its two world reads are one C++ expression whose order the compiler picks, the problem of
-note 85.1's random draws).
+the audio ports' random draws, on the audio branches).
 
 `transform_tree_c.okay` exports it as `okay_tt_*` (a tree is a handle; 29 functions). This is the shape stage 2's
 `okay_scene_*` transform calls will have.
@@ -6850,9 +6850,9 @@ be", and both give the same number).
 
 **Language gaps found.** None new. Two known ones cost lines here: a list index must be `unsigned long`, so every
 `nodes[i]` is `nodes[i as unsigned long]`; and a call that changes `this` cannot read `this` in its arguments (OS2049,
-note 82 gap 2): `SetPosition(i, Position(i) + delta)` needs a local first.
+the Gameplay port note's gap 2): `SetPosition(i, Position(i) + delta)` needs a local first.
 
 **Not done:** the object table (ids, registry, FromInstanceId), the component lists and their lookups and rules
-(the next step; their C++ first moves into a standard-library header the engine and the test share, as note 82 did for
+(the next step; their C++ first moves into a standard-library header the engine and the test share, as the Gameplay port note did for
 the inventory, because GameObject.cpp cannot be linked on its own), the C boundary itself (above is the design),
 running any of it in the engine, a Windows run of the comparison.

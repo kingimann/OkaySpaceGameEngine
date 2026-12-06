@@ -3,7 +3,7 @@ import okay.mem
 import engine.math.vec3 as v3
 import transform_tree as tt
 
-// The C interface of transform_tree.okay (docs/scripting/okayscript_systems_design.md sections 21 and 91; an `export "C"`
+// The C interface of transform_tree.okay (docs/scripting/okayscript_systems_design.md sections 21 and 92; an `export "C"`
 // list), in its own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. A tree is a handle (0: none);
 // a transform is its number in the tree. Vec3 is okay::Vec3 and Quat okay::Quat by value (x y z, x y z w floats).
 //   uint64_t okay_tt_new()                       void okay_tt_free(uint64_t h)

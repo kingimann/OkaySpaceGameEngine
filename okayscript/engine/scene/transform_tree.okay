@@ -3,7 +3,7 @@ import okay.math
 import engine.math.vec3 as v3
 
 // The engine's transform hierarchy (engine/include/okay/Scene/Transform.hpp and engine/src/Scene/Transform.cpp,
-// okay::Transform) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 91;
+// okay::Transform) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 92;
 // docs/status/okayscript_migration.md, "Scenes, objects and components"). The C++ stays the engine's code; nothing in
 // the engine calls this yet. A Tree holds transforms by number (0, 1, 2, ... in the order they were added) instead of
 // pointers; everything else is the C++'s steps in the C++'s order, so every float has the same bits:

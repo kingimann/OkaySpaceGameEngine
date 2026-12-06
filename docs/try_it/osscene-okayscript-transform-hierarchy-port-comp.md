@@ -8,7 +8,7 @@ row: | osscene | The engine's transform hierarchy (parents, children, local and 
 its children and their order, its position, rotation and scale, and the same values in the world), was written again in
 OkayScript beside the C++. The engine still runs the C++ copy. A test program runs both copies on the same steps and
 shows they give exactly the same numbers. Tracker row: "Scenes, objects and components" in
-`docs/status/okayscript_migration.md`; design note 91 in `docs/scripting/okayscript_systems_design.md`.
+`docs/status/okayscript_migration.md`; design note 92 in `docs/scripting/okayscript_systems_design.md`.
 
 **Steps (Windows, release or test build from the first release after this is merged).**
 1. Open a Command Prompt in the folder with `OkaySpace.exe`.

@@ -97,7 +97,7 @@ release job or the installer build for this change.
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
 | ac-detect | OkayAntiCheat: signed rule packs, client detectors (memory patch, injection, memory handles), enforcement levels, developer tools only warned | `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt` (Tools folder), then open the log | New in this change; tested on Linux (real probes); the Windows probes are compile-checked only, never run on Windows |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
-| async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async` | New on `claude2/okayscript-async-events`, not merged or released; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
+| async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async`; the scene `examples\okayscript_async\hopper.okayscene` in the editor | Language merged (#1577), not released yet; the engine running script tasks each frame and the scene are new on `claude2/okayscript-async-2` (design note 74), not merged; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
 | audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
 | boat1 | Water waves, floating things and a boat to drive | `examples\boat\boat_lake.okayscene` (File > Open, Play), **GameObject > Vehicles > Boat**, Add Component > Physics 3D > Buoyancy and Gameplay > Boat Controller, Water Inspector > Style | New in this change; headless tests only, Windows and GPU not run |
 | bs2 | Build Settings: search, Game and Advanced pages, checks, history | Editor: File > Build Settings (Ctrl+B) | New in this change; the editor and player were compile-checked on Linux but not run on Windows |
@@ -1747,7 +1747,7 @@ struck part, death goes limp and revive gets up. Scripts: `active_ragdoll("knock
 **Honest status.** Tested headless on Linux only (`ctest -R active_ragdoll`). Never run in a real editor window or on Windows.
 Its limbs do not collide with other moving bodies yet, and the get-up uses a helper force (see the guide).
 
-## async-events. OkayScript async/await and events (design note 73, branch `claude2/okayscript-async-events`, not merged or released yet)
+## async-events. OkayScript async/await and events (design note 73, merged in #1577, not released yet; the engine part, design note 74, on `claude2/okayscript-async-2`)
 
 OkayScript has two new language features, in compiled programs (`okayscript run`) and in scripts (`okayscript
 script`, the same VM the engine's scripts use):
@@ -1789,12 +1789,23 @@ Open a Command Prompt in the folder where you unpacked the release (the one with
    `event Moved(int x, int y)` and `emit Moved(1)`, then `Tools\okayscript.exe run bad.okay`. You should see
    `error OS2221: this event takes 2 arguments ..., got 1`.
 
+5. **In the engine: a cube that hops once a second.** Open the editor, **File > Open...**, paste
+   `<install folder>\examples\okayscript_async\hopper.okayscene`, press **Play**. The orange cube moves one unit to
+   the right every second, and turns round after every fourth hop. Each time it lands, the **Console** shows
+   `[script] landed: hop 1`, `landed: hop 2`, and so on. Its script is `examples\okayscript_async\hopper.okay`: an
+   `async function` that loops on `await delay(1000)` and an `event Landed` raised with `emit`.
+   - **Pause** the game: the cube stops, because `delay` counts game time. Resume, and it carries on.
+   - **Stop** Play: the task ends with the scene, and no more lines appear.
+   - **An error in a task:** add `throw "oops"` after the `emit Landed(hops)` line, save, press Play. After one second
+     the Console shows `OkayScript task: line 20: oops`, with the object's name (Hopper) and the file.
+
 Verified: all of the above on Linux with the same programs (the native test suite on linux-x64, on linux-arm64 in
 our simulator and on windows-x64 through stand-ins of the Windows calls; the VM tests `okayscript_cli_async_*`,
 `okayscript_lang_language`). Unverified: a real Windows PC, and that the release copies `examples\okayscript_async`
-(it is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`, not run here). Engine scripts: a task started by a
-script in a scene runs only as far as it can when the script loads (the engine does not run script tasks each frame
-yet).
+(it is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`, not run here). Step 5 is checked by the engine tests
+`test_scripting_examples` (the scene is loaded as an exported game and played for 2.5 seconds: two hops, two landings)
+and `test_okayscript_engine_lang` (pause, reload, an object destroyed with a task waiting, a task error in the Console
+with its line). The editor's Play button itself and the Console panel were not run here.
 
 ## Sound stays smooth at a low frame rate (bug fix)
 

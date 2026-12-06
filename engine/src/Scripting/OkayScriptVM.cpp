@@ -589,11 +589,16 @@ std::vector<std::string> OkayScriptVM::CompletionsAt(const std::string& source, 
     return out;
 }
 
+namespace {
+void RunScriptTasks(Runtime& rt);   // below, with the other per-frame helpers
+} // namespace
+
 OkayScriptVM::OkayScriptVM() : m_impl(std::make_unique<Impl>()) {
     // once per process: a function-local static is initialised once (no <mutex>: MinGW win32 threads, rule 21a)
     static const bool carrier = (hotreload::RegisterStateCarrier("okayscript", CarryOkayScriptState), true);
     (void)carrier;
     m_impl->debugBridge.rt = &m_impl->rt;
+    m_impl->rt.UseGameClock();   // delay(ms) counts game time: it stops while the game is paused (design note 74)
     m_impl->RegisterBuiltins();
 }
 OkayScriptVM::~OkayScriptVM() = default;
@@ -602,6 +607,7 @@ bool OkayScriptVM::Load(const std::string& source, std::string* error) {
     m_impl->debugBridge.Arm();
     try {
         m_impl->rt.StopCoroutines("");
+        m_impl->rt.StopTasks();                      // the old program's async functions end with it
         m_impl->rt.pendingDestroy.clear();
         m_impl->rt.functions.clear();
         m_impl->rt.subs.clear();
@@ -647,6 +653,7 @@ bool OkayScriptVM::Load(const std::string& source, std::string* error) {
         }
         m_impl->bareSkipFirstUpdate = m_impl->bareMode;
         m_impl->loaded = true;
+        RunScriptTasks(m_impl->rt);   // tasks the top level started run to their first await
         return true;
     } catch (const ScriptError& e) {
         // Prefix the source line when known, so editors can show a diagnostic.
@@ -752,6 +759,14 @@ std::string ErrorText(const Runtime& rt, const std::exception& e) {
     if (line > 0) return "line " + std::to_string(line) + ": " + e.what();
     return e.what();
 }
+// The script's tasks (`async function` calls, design notes 73 and 74): the ready ones run until each ends or stops at an
+// await of something not done yet, and delays whose game time has come end. A task error nobody awaited goes to the
+// Console like any script error (its line, and the object and file through the caller's ConsoleSourceScope).
+void RunScriptTasks(Runtime& rt) {
+    if (rt.tasks.empty()) return;
+    try { rt.RunTasks(false); }
+    catch (const std::exception& e) { Log::Error("OkayScript task: ", ErrorText(rt, e)); }
+}
 // Call the first of `names` that the script defines (with the given args).
 // Lets a script use PascalCase (Start/Update) or the classic
 // lowercase (start/update) names interchangeably.
@@ -775,6 +790,7 @@ void OkayScriptVM::CallStart() {
     CallFirst(m_impl->rt, {"on_create"}, none, "on_create");
     CallFirst(m_impl->rt, {"on_switch_on"}, none, "on_switch_on");
     CallFirst(m_impl->rt, {"on_start"}, none, "on_start");
+    RunScriptTasks(m_impl->rt);   // tasks on_start began run to their first await
 }
 
 void OkayScriptVM::CallUpdate(float deltaTime) {
@@ -806,6 +822,10 @@ void OkayScriptVM::CallUpdate(float deltaTime) {
         try { rt.TickCoroutines(deltaTime); }
         catch (const std::exception& e) { Log::Error("OkayScript coroutine: ", e.what()); }
     }
+    // Tasks: once a frame, after on_update, timers and coroutines and before the engine's LateUpdate pass. The game
+    // clock moves by this frame's (scaled) time first, so `await delay(1000)` ends after one second of game time.
+    rt.AdvanceTaskClock(deltaTime);
+    RunScriptTasks(rt);
     ++rt.frame;
     // Destroy(obj, seconds) countdowns.
     if (!rt.pendingDestroy.empty() && rt.host && rt.host->gameObject && rt.host->gameObject->scene()) {

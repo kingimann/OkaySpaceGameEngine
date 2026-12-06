@@ -4,8 +4,8 @@ import okay.math
 
 
 struct Point{
-  internal int x
-	internal int y     // aligned comments keep their gap
+  public int x
+	public int y     // aligned comments keep their gap
 }
 
 enum Shape {

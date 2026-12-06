@@ -3,7 +3,7 @@ import okay.sync
 
 // Design note 22.1: a Mutex cannot be copied out of a field (or a module variable).
 struct Bank {
-    internal sync.Mutex<long> money
+    public sync.Mutex<long> money
 }
 
 function main() {

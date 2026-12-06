@@ -90,11 +90,7 @@ void OkayScriptVM::Impl::RegisterSpriteEffectBuiltins(BuiltinCtx& c) {
         auto& b = c.b;
         auto go = c.go;
         // Set a sibling UIImage's texture from script (swap icons, states).
-        b["set_image"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go()) if (auto* im = g->GetComponent<UIImage>())
-                im->texture = a.empty() ? std::string{} : a[0].AsString();
-            return Value{};
-        };
+        c.alias("set_image", "Okay.UI.set_image");   // the shared one: also a SpriteRenderer, and the path is checked
         // Enable/disable a sibling UIButton (grey out a "Continue" entry, etc.).
         b["set_interactable"] = [go](std::vector<Value>& a) {
             if (GameObject* g = go()) if (auto* bt = g->GetComponent<UIButton>())
@@ -186,13 +182,9 @@ void OkayScriptVM::Impl::RegisterAudioSaveBuiltins(BuiltinCtx& c) {
         auto sceneOf = c.sceneOf;
         // Global audio settings (for options menus).
         // 0..1 like Audio.masterVolume and set_group_volume; NaN is ignored (it passes a clamp and turns the mix into NaN, #888 F48).
-        b["set_volume"] = [](std::vector<Value>& a) {
-            const float v = a.empty() ? 1.0f : a[0].AsFloat();
-            if (!std::isnan(v)) AudioMixer::masterVolume = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
-            return Value{};
-        };
-        b["volume"]     = [](std::vector<Value>&) { return Value{AudioMixer::masterVolume}; };
-        b["mute"]       = [](std::vector<Value>& a) { AudioMixer::muted = a.empty() ? true : a[0].AsBool(); return Value{}; };
+        c.alias("set_volume", "Okay.Audio.set_master_volume");   // 0..1; NaN is ignored (#888 F48)
+        c.alias("volume", "Okay.Audio.master_volume");
+        c.alias("mute", "Okay.Audio.set_muted");
         // Mixer groups: set_group_volume / group_volume are in the shared table (Scripting/ScriptApiCore.cpp).
         // Whole-game saves (SaveGame): save_game, load_game, has_save (save_exists), delete_save, save_label and
         // play_time are in the shared table too. The slot details below are still OkayScript's own.

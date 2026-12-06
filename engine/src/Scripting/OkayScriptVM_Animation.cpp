@@ -169,23 +169,11 @@ void OkayScriptVM::Impl::RegisterAnimStateMachineBuiltins(BuiltinCtx& c) {
         auto selfObj = c.selfObj;
         auto smSelf = c.smSelf;
         // ---- Animation state machine (found like the animators above) ----
-        b["anim_set_float"] = [smSelf](std::vector<Value>& a) {
-            if (AnimStateMachine* m = smSelf(); m && a.size() >= 2) m->SetFloat(a[0].AsString(), a[1].AsFloat());
-            return Value{};
-        };
-        b["anim_set_bool"] = [smSelf](std::vector<Value>& a) {
-            if (AnimStateMachine* m = smSelf(); m && a.size() >= 2) m->SetBool(a[0].AsString(), a[1].AsFloat() != 0.0f);
-            return Value{};
-        };
-        b["anim_trigger"] = [smSelf](std::vector<Value>& a) {
-            if (AnimStateMachine* m = smSelf(); m && !a.empty()) m->SetTrigger(a[0].AsString());
-            return Value{};
-        };
-        b["anim_get_float"] = [smSelf](std::vector<Value>& a) {
-            if (a.empty()) return Value{0.0f};
-            AnimStateMachine* m = smSelf();
-            return Value{m ? m->GetFloat(a[0].AsString()) : 0.0f};
-        };
+        // The state machine's parameters are the shared Okay.Animation functions (which look on the model too).
+        c.alias("anim_set_float", "Okay.Animation.set_number");
+        c.alias("anim_set_bool", "Okay.Animation.set_flag");
+        c.alias("anim_trigger", "Okay.Animation.fire");
+        c.alias("anim_get_float", "Okay.Animation.number");
         b["anim_get_bool"] = [smSelf](std::vector<Value>& a) {
             if (a.empty()) return Value{0.0f};
             AnimStateMachine* m = smSelf();
@@ -436,7 +424,6 @@ void OkayScriptVM::Impl::RegisterAnimStateMachineBuiltins(BuiltinCtx& c) {
 
 void OkayScriptVM::Impl::RegisterBlendShapeBuiltins(BuiltinCtx& c) {
         auto& b = c.b;
-        auto smSelf = c.smSelf;
         // ---- Blend shapes (morph targets) on this object and everything under it ----
         //   blend_shape("Smile", 0.8)   set a shape's weight 0..1 on every mesh that has it
         //   blend_shape_get("Smile")    read it back (0 if no mesh has it)
@@ -460,9 +447,7 @@ void OkayScriptVM::Impl::RegisterBlendShapeBuiltins(BuiltinCtx& c) {
             bsEach([&](BlendShapes* bs) { if (bs->Find(nm) >= 0) w = bs->Weight(nm); });
             return Value{w};
         };
-        b["anim_state"] = [smSelf](std::vector<Value>&) {
-            AnimStateMachine* m = smSelf(); return Value{m ? m->Current() : std::string{}};
-        };
+        c.alias("anim_state", "Okay.Animation.state");
         // Previous state, seconds in the current state, and normalized clip time
         // (0..1 per loop; keeps counting past 1 on loops) — for gameplay timing.
 }

@@ -21,6 +21,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 using namespace okayuitest;
 namespace UI = OkayUI;
@@ -1061,6 +1062,321 @@ int main() {
         bool prepared = false;
         si::TestRunScript("lua", "return {}\n", [&prepared](okay::ScriptComponent&) { prepared = true; });
         CHECK(prepared);
+    }
+
+    // ---- Run: the kind of a file, where the compiler is, the places in its messages; a program through a stand-in compiler (its
+    // output read while it runs, an error line that opens its file at the line and column, Stop, F5 and Shift+F5, Run as kept per
+    // file, a clear message when no compiler is found); a game script's prints over N frames; the sidebar's pages (the tab strip,
+    // Outline, Examples, Files' New / Rename / Delete, collapse and width); goldens of the Output panel and two sidebar pages ----
+    {
+        const fs::path src = fs::path(OKAYUI_GOLDEN_DIR).parent_path().parent_path().parent_path();   // the checkout
+        using K = si::RunKind;
+        CHECK(si::DetectRunKind("okayscript", "print(\"hi\")\n") == K::Program);
+        CHECK(si::DetectRunKind("okayscript", "function main() {\n    var x = 1\n}\n") == K::Program);
+        CHECK(si::DetectRunKind("okayscript", "for (int i = 0; i < 3; i++) {\n}\n") == K::Program);
+        CHECK(si::DetectRunKind("okayscript", kPlayer) == K::GameScript);   // on_update and Okay.
+        CHECK(si::DetectRunKind("okayscript", "var speed = 3\n") == K::GameScript);   // nothing runs at the top
+        CHECK(si::DetectRunKind("okayscript", "// print(\"x\")\nvar a = \"print(1)\"\n") == K::GameScript);   // comments, strings
+        CHECK(si::DetectRunKind("okayscript", "function on_start() {\n}\nprint(1)\n") == K::GameScript);
+        CHECK(si::DetectRunKind("okayscript", "class P {\n    function update(dt) {\n    }\n}\n") == K::GameScript);
+        CHECK(si::DetectRunKind("lua", "print('hi')\n") == K::GameScript);
+        CHECK(si::DetectRunKind("okayscript", ReadFile(src / "examples/okayscript_native/hello.okay")) == K::Program);
+        CHECK(si::DetectRunKind("okayscript", ReadFile(src / "examples/okayscript_native/primes.okay")) == K::Program);
+        CHECK(si::DetectRunKind("okayscript", ReadFile(src / "examples/scripting/okayscript/player.okay")) == K::GameScript);
+        CHECK(std::string(si::RunKindName(K::ScriptVm)) == "Script VM");
+
+        si::OutputPlace pl;
+        CHECK(si::ParseOutputPlace("bad/x.okay:4:16: error OS2002: expected int[3]", pl) && pl.file == "bad/x.okay" && pl.line == 4 && pl.col == 16);
+        CHECK(si::ParseOutputPlace("  at main (panic/add_overflow.okay:7:15)", pl) && pl.file == "panic/add_overflow.okay" && pl.line == 7 && pl.col == 15);
+        CHECK(si::ParseOutputPlace("C:\\Games\\My Game\\hello.okay:3:1: error OS1001: x", pl) && pl.file == "C:\\Games\\My Game\\hello.okay" && pl.line == 3);
+        CHECK(si::ParseOutputPlace("main.okay:12: division by zero", pl) && pl.line == 12 && pl.col == 0);
+        CHECK(!si::ParseOutputPlace("okayscript: can't write out.exe", pl));
+        CHECK(!si::ParseOutputPlace("time 12:30:45", pl));
+        CHECK(!si::ParseOutputPlace("Hello from compiled OkayScript!", pl));
+        const std::vector<std::string> args = si::SplitRunArguments("one \"two words\"  3 \"\"");
+        CHECK(args.size() == 4 && args[1] == "two words" && args[2] == "3" && args[3].empty());
+
+        // where the compiler is: the setting, beside the program, in Tools, on PATH; every place tried is listed
+        const fs::path fakeDir = dir / "fake";
+        const fs::path fake = fakeDir / "Tools" / "okayscript";
+        WriteFile(fake,
+                  "#!/bin/sh\n"
+                  "# a stand-in for okayscript: $1 is run or script, $2 the file, the rest the program's arguments\n"
+                  "echo \"$1 $(basename \"$2\")\"\n"
+                  "if grep -q BROKEN \"$2\"; then echo \"$(basename \"$2\"):3:5: error OS2002: expected an expression\" >&2; exit 2; fi\n"
+                  "if grep -q FOREVER \"$2\"; then echo tick; while true; do sleep 0.02; done; fi\n"
+                  "shift 2\n"
+                  "for a in \"$@\"; do echo \"arg <$a>\"; done\n"
+                  "printf 'no line end'\n"
+                  "exit 0\n");
+        fs::permissions(fake, fs::perms::owner_all, fs::perm_options::add, ec);
+        {
+            const si::CompilerLookup inTools = si::FindOkayScriptCompiler("", fakeDir.u8string());
+            CHECK(inTools.path == fake.u8string() && inTools.looked.size() == 2);
+            const si::CompilerLookup bySetting = si::FindOkayScriptCompiler(fake.u8string(), "/nowhere");
+            CHECK(bySetting.path == fake.u8string() && bySetting.looked.size() == 1);
+            const si::CompilerLookup byFolder = si::FindOkayScriptCompiler((fakeDir / "Tools").u8string(), "");
+            CHECK(byFolder.path == fake.u8string());
+        }
+
+        const fs::path runs = dir / "Runs";
+        WriteFile(runs / "hello.okay", "print(\"hello\")\n");
+        WriteFile(runs / "broken.okay", "// a mistake on line 3\nprint(\n    BROKEN\n)\n");
+        WriteFile(runs / "forever.okay", "// FOREVER: the stand-in never ends\nprint(1)\n");
+        WriteFile(runs / "mover.okay",
+                  "// A game script: prints when it starts and on frame 30\nvar n = 0\n\nfunction on_start() {\n    print(\"hello from start\")\n}\n\n"
+                  "function on_update(dt) {\n    n = n + 1\n    if (n == 30) {\n        print(\"frame 30\")\n    }\n}\n");
+
+        si::ScriptIdeApp::Config rc = cfg;
+        rc.settingsPath = (dir / "settings_run.json").u8string();
+        rc.idPrefix = "##test_run";
+        rc.exeFolder = fakeDir.u8string();
+        rc.examplesFolder = (src / "examples").u8string();
+        const float W = 900, H = 560;
+        Sim sim(W, H);
+        auto outputHas = [](const si::ScriptIdeApp& a, const std::string& t, int stream = -1) {
+            for (const si::RunOutputLine& l : a.RunOutput()) if (l.text.find(t) != std::string::npos && (stream < 0 || l.stream == stream)) return true;
+            return false;
+        };
+        const char* shotDir = std::getenv("OKAY_SHOT_DIR");
+        auto shot = [&](const std::string& name) {
+            if (!shotDir || !*shotDir) return;
+            fs::create_directories(fs::u8path(shotDir), ec);
+            const std::string path = (fs::u8path(shotDir) / ("se-" + name + ".png")).u8string();
+            WritePng(path, Picture(sim, 30, 32, 37));
+            std::cout << "  picture " << path << "\n";
+        };
+        {
+            si::ScriptIdeApp app(rc);
+            auto ui = [&] { app.Frame(0, 0, W, H); };
+            CHECK(app.OpenFolder(runs.u8string()));
+            CHECK(app.Compiler().path == fake.u8string());
+            CHECK(app.OpenFile((runs / "hello.okay").u8string()));
+            CHECK(app.RunKindChosen(app.ActiveKey()) == K::Auto && app.RunKindFor(app.ActiveKey()) == K::Program);
+            app.Settings().runArgs = "one \"two words\"";
+            // F5 runs it; the output comes in while the frames go on
+            sim.Hold(UI::KeyId_F5, true); sim.Frame(ui); sim.Hold(UI::KeyId_F5, false);
+            CHECK(!app.RecentRuns().empty() && app.RecentRuns().front().kind == K::Program);
+            for (int i = 0; i < 400 && app.RunRunning(); ++i) { sim.Frame(ui); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+            CHECK(!app.RunRunning());
+            CHECK(outputHas(app, "run hello.okay", 1));
+            CHECK(outputHas(app, "arg <one>", 1) && outputHas(app, "arg <two words>", 1));
+            CHECK(outputHas(app, "no line end", 1));   // a last line with no line end is a line too
+            CHECK(outputHas(app, "Ended with exit code 0", 0));
+            CHECK(app.RecentRuns().front().ok && app.RecentRuns().front().exitCode == 0);
+            for (const auto& l : app.RunOutput()) std::cerr << "    out[" << l.stream << "] " << l.text << "\n";
+
+            // a mistake: the compiler's line on stderr points at broken.okay:3:5, and opening it goes there
+            app.Settings().runArgs.clear();
+            CHECK(app.OpenFile((runs / "broken.okay").u8string()));
+            CHECK(app.OpenFile((runs / "hello.okay").u8string()));
+            CHECK(app.OpenFile((runs / "broken.okay").u8string()));
+            CHECK(app.RunActive());
+            CHECK(app.WaitRun(5000));
+            CHECK(app.RecentRuns().front().exitCode == 2 && !app.RecentRuns().front().ok);
+            std::size_t errLine = app.RunOutput().size();
+            for (std::size_t i = 0; i < app.RunOutput().size(); ++i)
+                if (app.RunOutput()[i].stream == 2 && app.RunOutput()[i].line == 3) errLine = i;
+            CHECK(errLine < app.RunOutput().size());
+            if (errLine < app.RunOutput().size()) {
+                CHECK(fs::u8path(app.RunOutput()[errLine].file).filename() == "broken.okay" && app.RunOutput()[errLine].col == 5);
+                CHECK(app.OpenFile((runs / "hello.okay").u8string()));
+                CHECK(app.OpenOutputLine(errLine));
+                CHECK(app.ActivePath().find("broken.okay") != std::string::npos);
+                sim.Frames(2, ui);
+                CHECK(app.ActiveEdit() && app.ActiveEdit()->Caret().line == 2 && app.ActiveEdit()->Caret().col == 4);
+            }
+            // the Output panel and the sidebar's Run page: a golden
+            app.ShowSideTab(si::ScriptIdeApp::Side_Run);
+            sim.Move(5, H - 5);
+            sim.Frames(3, ui);
+            {
+                std::string why;
+                const bool same = MatchesGolden("script_ide_app_output", Picture(sim, 30, 32, 37), &why);
+                if (!same) std::cerr << "  golden script_ide_app_output: " << why << "\n";
+                CHECK(same);
+            }
+            shot("output-error");
+            // a click on the red line in the Output panel opens its place too: the panel is at the bottom, its lines under its head
+            CHECK(app.OpenFile((runs / "hello.okay").u8string()));
+            sim.Frames(2, ui);
+            {
+                bool opened = false;
+                for (float y = H - 30; y > H - 240 && !opened; y -= 6) {
+                    sim.Click(450, y, ui);
+                    opened = app.ActivePath().find("broken.okay") != std::string::npos;
+                }
+                CHECK(opened);
+            }
+
+            // a program that never ends: its first line comes while it runs, then Shift+F5 stops it
+            CHECK(app.OpenFile((runs / "forever.okay").u8string()));
+            CHECK(app.RunActive());
+            CHECK(!app.RunActive());   // one at a time
+            bool ticked = false;
+            for (int i = 0; i < 400 && !ticked; ++i) { sim.Frame(ui); ticked = outputHas(app, "tick", 1); if (!ticked) std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+            CHECK(ticked && app.RunRunning());
+            sim.Frames(2, ui);
+            shot("output-running");
+            sim.shift = true; sim.Hold(UI::KeyId_F5, true); sim.Frame(ui); sim.Hold(UI::KeyId_F5, false); sim.shift = false;
+            sim.Frame(ui);
+            CHECK(!app.RunRunning());
+            CHECK(app.RecentRuns().front().stopped && outputHas(app, "Stopped after", 0));
+            // Stop through the API as well
+            CHECK(app.RunActive() && app.RunRunning());
+            app.StopRun();
+            CHECK(!app.RunRunning() && app.RecentRuns().front().stopped);
+
+            // Run as, kept per file: the script VM gets `okayscript script`
+            CHECK(app.OpenFile((runs / "hello.okay").u8string()));
+            app.SetRunKind(app.ActiveKey(), K::ScriptVm);
+            CHECK(app.RunKindChosen(app.ActiveKey()) == K::ScriptVm);
+            CHECK(app.RunActive() && app.WaitRun(5000));
+            CHECK(outputHas(app, "script hello.okay", 1));
+            app.SaveSettings();
+            {
+                const si::AppSettings back = si::AppSettings::Parse(ReadFile(dir / "settings_run.json"));
+                CHECK(back.runKinds.size() == 1 && back.runKinds.begin()->second == (int)K::ScriptVm && back.sideTab == si::ScriptIdeApp::Side_Run);
+            }
+            app.SetRunKind(app.ActiveKey(), K::Auto);
+            CHECK(app.Settings().runKinds.empty());
+
+            // a game script: its prints over the frames the Run page says
+            CHECK(app.OpenFile((runs / "mover.okay").u8string()));
+            CHECK(app.RunKindFor(app.ActiveKey()) == K::GameScript);
+            app.Settings().runFrames = 10;
+            CHECK(app.RunActive());
+            CHECK(outputHas(app, "hello from start", 3) && !outputHas(app, "frame 30"));
+            app.Settings().runFrames = 30;
+            CHECK(app.RunActive());
+            CHECK(outputHas(app, "hello from start", 3) && outputHas(app, "frame 30", 3) && app.RecentRuns().front().ok);
+            CHECK(app.RecentRuns().size() >= 6);
+            sim.Frames(3, ui);
+            shot("game-script-output");
+
+            // ---- the sidebar ----
+            // the tab strip: a click on "Outline" (the second tab of the first row)
+            app.ShowSideTab(si::ScriptIdeApp::Side_Files);
+            sim.Frames(2, ui);
+            sim.Click(72, 26 + 4 + 12, ui);
+            CHECK(app.SideTabShown() == si::ScriptIdeApp::Side_Outline);
+            const std::vector<std::string> rows = app.OutlineRows();
+            CHECK(rows.size() >= 3);
+            bool start = false, update = false;
+            for (const std::string& r : rows) { start = start || r.find("f on_start  :4") == 0; update = update || r.find("f on_update  :8") == 0; }
+            CHECK(start && update);
+            for (const std::string& r : rows) std::cerr << "    outline: " << r << "\n";
+            for (std::size_t i = 0; i < rows.size(); ++i)
+                if (rows[i].find("on_update") != std::string::npos) CHECK(app.OpenOutlineRow(i));
+            sim.Frames(2, ui);
+            CHECK(app.ActiveEdit() && app.ActiveEdit()->Caret().line == 7);
+            sim.Move(5, H - 5);
+            sim.Frames(2, ui);
+            {
+                std::string why;
+                const bool same = MatchesGolden("script_ide_app_sidebar_outline", Picture(sim, 30, 32, 37), &why);
+                if (!same) std::cerr << "  golden script_ide_app_sidebar_outline: " << why << "\n";
+                CHECK(same);
+            }
+            shot("sidebar-outline");
+            // Examples: the shipped OkayScript examples; hello.okay opens and is a program
+            app.ShowSideTab(si::ScriptIdeApp::Side_Examples);
+            const std::vector<std::string> ex = app.ExampleFiles();
+            std::size_t hello = ex.size();
+            for (std::size_t i = 0; i < ex.size(); ++i) if (ex[i].find("okayscript_native/hello.okay") != std::string::npos) hello = i;
+            CHECK(hello < ex.size());
+            bool hasGame = false;
+            for (const std::string& f : ex) hasGame = hasGame || f.find("scripting/okayscript/player.okay") != std::string::npos;
+            CHECK(hasGame);
+            if (hello < ex.size()) {
+                CHECK(app.OpenExample(hello));
+                CHECK(app.ActivePath().find("okayscript_native/hello.okay") != std::string::npos);
+                CHECK(app.RunKindFor(app.ActiveKey()) == K::Program);
+            }
+            sim.Frames(3, ui);
+            shot("sidebar-examples");   // a picture only: the list grows with every example added
+            app.ShowSideTab(si::ScriptIdeApp::Side_Problems);
+            sim.Frames(2, ui);
+            shot("sidebar-problems");
+            app.ShowSideTab(si::ScriptIdeApp::Side_Search);
+            app.FindInFiles("print");
+            sim.Frames(2, ui);
+            shot("sidebar-search");
+
+            // Files: New Folder, New File (opens), Rename (the tab follows), Delete (a Local History copy first; the tab closes)
+            app.ShowSideTab(si::ScriptIdeApp::Side_Files);
+            CHECK(!app.CreateFileAt("../outside.okay") && !app.CreateFolderAt("") && !fs::exists(dir / "outside.okay"));
+            CHECK(app.CreateFolderAt("Levels"));
+            CHECK(fs::is_directory(runs / "Levels"));
+            sim.Frames(2, ui);
+            CHECK(app.CreateFileAt("Levels/Door.okay"));
+            CHECK(fs::exists(runs / "Levels/Door.okay") && app.ActivePath().find("Levels/Door.okay") != std::string::npos);
+            app.InsertText("print(\"door\")\n");
+            CHECK(!app.RenamePath((runs / "Levels/Door.okay").u8string(), "Levels/Gate.okay"));   // unsaved changes: save first
+            CHECK(app.Save());
+            CHECK(app.RenamePath((runs / "Levels/Door.okay").u8string(), "Levels/Gate.okay"));
+            CHECK(!fs::exists(runs / "Levels/Door.okay") && ReadFile(runs / "Levels/Gate.okay") == "print(\"door\")\n");
+            CHECK(app.ActivePath().find("Levels/Gate.okay") != std::string::npos);
+            app.SelectTreePath((runs / "Levels").u8string());
+            sim.Frames(3, ui);
+            shot("sidebar-files");
+            CHECK(!app.DeletePath(dir.u8string()));   // outside the project
+            CHECK(app.DeletePath((runs / "Levels").u8string()));
+            CHECK(!fs::exists(runs / "Levels"));
+            for (const std::string& f : app.OpenFiles()) CHECK(f.find("Gate.okay") == std::string::npos);
+            CHECK(app.SelectedTreePath().empty());
+            // the box the buttons open: New File's name, then Make
+            app.SelectTreePath((runs / "hello.okay").u8string());
+            sim.Frames(2, ui);
+            // collapse to a rail and back; a width dragged at the edge is kept
+            app.Settings().showTree = false;
+            sim.Frames(2, ui);
+            CHECK(app.SideTabShown() == -1);
+            shot("sidebar-collapsed");
+            app.ShowSideTab(si::ScriptIdeApp::Side_Files);
+            const float edge = std::min(280.0f, std::max(170.0f, W * 0.24f));
+            sim.Move(edge, 300); sim.Frame(ui); sim.Down(); sim.Frame(ui);
+            sim.Move(edge + 60, 300); sim.Frame(ui); sim.Frame(ui); sim.Up(); sim.Frame(ui);
+            CHECK(app.Settings().sideWidth >= (int)edge + 50 && app.Settings().sideWidth <= (int)edge + 70);
+        }
+        // no compiler anywhere: a clear message that lists where it looked (PATH emptied for the moment: a real okayscript on it
+        // must not be found)
+        const char* oldPath = std::getenv("PATH");
+        const std::string savedPath = oldPath ? oldPath : "";
+        setenv("PATH", (dir / "nothing-here").u8string().c_str(), 1);
+        {
+            si::ScriptIdeApp::Config nc = rc;
+            nc.settingsPath.clear();
+            nc.exeFolder = (dir / "empty").u8string();
+            si::ScriptIdeApp app(nc);
+            app.Settings().okayscriptPath = (dir / "no/okayscript").u8string();
+            CHECK(app.OpenFile((runs / "hello.okay").u8string()));
+            CHECK(!app.RunActive());
+            CHECK(app.Notice().find("No OkayScript compiler found") == 0);
+            CHECK(outputHas(app, "was not found. Looked in:", 0) && outputHas(app, (dir / "no/okayscript").u8string(), 0) &&
+                  outputHas(app, (dir / "empty" / "Tools" / "okayscript").u8string(), 0));
+        }
+        setenv("PATH", savedPath.c_str(), 1);
+
+        // the real compiler, when the test is given one (OKAY_TEST_OKAYSCRIPT=<okayscript built by okayscript/native/build.sh>):
+        // examples/okayscript_native/hello.okay built and run from the app, its output in the Output panel
+        if (const char* real = std::getenv("OKAY_TEST_OKAYSCRIPT"); real && *real) {
+            si::ScriptIdeApp::Config ec2 = rc;
+            ec2.settingsPath.clear();
+            si::ScriptIdeApp app(ec2);
+            app.Settings().okayscriptPath = real;
+            CHECK(app.OpenFile((src / "examples/okayscript_native/hello.okay").u8string()));
+            CHECK(app.RunKindFor(app.ActiveKey()) == K::Program);
+            CHECK(app.RunActive());
+            CHECK(app.WaitRun(60000));
+            for (const auto& l : app.RunOutput()) std::cerr << "    real[" << l.stream << "] " << l.text << "\n";
+            CHECK(outputHas(app, "Hello from compiled OkayScript!", 1) && outputHas(app, "1 + 2 + ... + 100 = 5050", 1));
+            CHECK(app.RecentRuns().front().ok);
+            sim.Frames(3, [&] { app.Frame(0, 0, W, H); });
+            shot("real-hello");
+        } else {
+            std::cerr << "  (OKAY_TEST_OKAYSCRIPT not set: the run through the real compiler was skipped)\n";
+        }
     }
 
     // ---- the settings text: bad values are skipped or clamped, unknown keys ignored ----

@@ -1,0 +1,582 @@
+// Script Editor (ScriptIdeApp.hpp): the sidebar. Its pages, picked from a strip of tabs at its top: Files (the project tree, with
+// New File, New Folder, Rename, Delete and Reveal on a row's right-click menu and the buttons above it), Outline (the shown file's
+// functions, classes and fields; a click goes there), Problems (the checks, the same list as the Problems panel), Search (Find in
+// Files, the same search and results as its panel), Run (Run as, frames, arguments, working folder, the compiler, recent runs) and
+// Examples (the shipped OkayScript examples). The sidebar is dragged wider or narrower at its right edge, collapsed to a thin rail
+// (Alt+1 or its chevron), and its page and width are kept in the settings.
+//
+// Written from general editor behaviour (a side bar of pages beside the code) and the OkayUI interface; no code, names, icons or look
+// from any other editor (rule 19a).
+#include "ScriptIdeAppImpl.hpp"
+
+namespace scriptide {
+
+namespace {
+const char* const kSideNames[ScriptIdeApp::Side_Count] = {"Files", "Outline", "Problems", "Search", "Run", "Examples"};
+constexpr float kRailW = 22.0f;   // the collapsed sidebar
+} // namespace
+
+float ScriptIdeApp::Impl::sideWidthFor(float W) const {
+    if (!settings.showTree) return std::min(kRailW, W * 0.5f);
+    const float lo = 170.0f, hi = std::max(lo, W * 0.6f);
+    if (settings.sideWidth > 0) return std::min(hi, std::max(lo, (float)settings.sideWidth));
+    return std::min(280.0f, std::max(lo, W * 0.24f));
+}
+
+// ---- paths inside the project ------------------------------------------------------------------------------------------------
+
+std::string ScriptIdeApp::Impl::relativeIn(const std::string& path) const {
+    const std::string p = Normal(path);
+    if (p == folder) return std::string();
+    if (!folder.empty() && p.size() > folder.size() + 1 && p.compare(0, folder.size(), folder) == 0 && p[folder.size()] == '/')
+        return p.substr(folder.size() + 1);
+    return p;
+}
+
+bool ScriptIdeApp::Impl::insideProject(const std::string& path) const {
+    if (folder.empty()) return false;
+    const std::string p = Normal(path);
+    return p.size() > folder.size() + 1 && p.compare(0, folder.size(), folder) == 0 && p[folder.size()] == '/';
+}
+
+namespace {
+// A relative name a person typed: '\' as '/', no leading '/', no "." or ".." parts, no empty parts. "" when it is not one.
+std::string CleanRelative(std::string rel) {
+    for (char& c : rel) if (c == '\\') c = '/';
+    while (!rel.empty() && (rel.front() == '/' || rel.front() == ' ')) rel.erase(rel.begin());
+    while (!rel.empty() && (rel.back() == '/' || rel.back() == ' ')) rel.pop_back();
+    if (rel.empty() || rel.find(':') != std::string::npos) return std::string();
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= rel.size(); ++i)
+        if (i == rel.size() || rel[i] == '/') {
+            const std::string part = rel.substr(start, i - start);
+            if (part.empty() || part == "." || part == "..") return std::string();
+            start = i + 1;
+        }
+    return rel;
+}
+} // namespace
+
+bool ScriptIdeApp::Impl::createFileAt(const std::string& typed) {
+    if (folder.empty()) { notice = "Open a folder first (File > Open Folder)"; return false; }
+    const std::string rel = CleanRelative(typed);
+    if (rel.empty()) { notice = "Not a file name inside the project: " + typed; return false; }
+    const fs::path p = fs::u8path(folder) / fs::u8path(rel);
+    std::error_code ec;
+    if (fs::exists(p, ec)) { notice = rel + " is there already"; return false; }
+    fs::create_directories(p.parent_path(), ec);
+    if (!WriteText(p.u8string(), std::string())) { notice = "Could not make " + rel; return false; }
+    madeFolders.erase(Normal(p.parent_path().u8string()));
+    scan();
+    treeSel = Normal(p.u8string());
+    openFile(p.u8string(), 0);
+    notice = "Made " + rel;
+    return true;
+}
+
+bool ScriptIdeApp::Impl::createFolderAt(const std::string& typed) {
+    if (folder.empty()) { notice = "Open a folder first (File > Open Folder)"; return false; }
+    const std::string rel = CleanRelative(typed);
+    if (rel.empty()) { notice = "Not a folder name inside the project: " + typed; return false; }
+    const fs::path p = fs::u8path(folder) / fs::u8path(rel);
+    std::error_code ec;
+    if (fs::exists(p, ec)) { notice = rel + " is there already"; return false; }
+    if (!fs::create_directories(p, ec) || ec) { notice = "Could not make the folder " + rel; return false; }
+    madeFolders.insert(Normal(p.u8string()));
+    treeSel = Normal(p.u8string());
+    notice = "Made the folder " + rel + " (it shows in the tree until a script is in it)";
+    return true;
+}
+
+bool ScriptIdeApp::Impl::renamePath(const std::string& path, const std::string& typed) {
+    if (!insideProject(path)) { notice = "Only files and folders inside the project can be renamed here"; return false; }
+    const std::string rel = CleanRelative(typed);
+    if (rel.empty()) { notice = "Not a name inside the project: " + typed; return false; }
+    const std::string from = Normal(path);
+    const fs::path to = fs::u8path(folder) / fs::u8path(rel);
+    const std::string toN = Normal(to.u8string());
+    if (toN == from) return true;
+    if (toN.size() > from.size() && toN.compare(0, from.size(), from) == 0 && toN[from.size()] == '/') { notice = "A folder cannot go inside itself"; return false; }
+    std::error_code ec;
+    if (fs::exists(to, ec)) { notice = rel + " is there already"; return false; }
+    auto under = [&](const std::string& p) { return p == from || (p.size() > from.size() && p.compare(0, from.size(), from) == 0 && p[from.size()] == '/'); };
+    for (const auto& d : docs)
+        if (!d->path.empty() && under(d->path) && dirty(*d)) { notice = "Save " + d->label + " first: it has changes"; return false; }
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(fs::u8path(from), to, ec);
+    if (ec) { notice = "Could not rename " + relativeIn(from) + ": " + ec.message(); return false; }
+    // open tabs follow the file: closed at the old name, opened at the new one
+    std::vector<std::pair<std::string, int>> reopen;
+    const std::string activeKey = activeDoc() ? activeDoc()->key : std::string();
+    std::string newActive;
+    for (int i = (int)docs.size() - 1; i >= 0; --i) {
+        const Doc& d = *docs[(std::size_t)i];
+        if (d.path.empty() || !under(d.path)) continue;
+        const std::string moved = toN + d.path.substr(from.size());
+        if (d.key == activeKey) newActive = moved;
+        reopen.push_back({moved, d.code.Edit().Caret().line + 1});
+        docs.erase(docs.begin() + i);
+        if (active >= (int)docs.size()) active = (int)docs.size() - 1;
+        else if (active > i) --active;
+    }
+    for (const auto& r : reopen) openFile(r.first, r.second);
+    if (!newActive.empty()) showKey(newActive, 0);
+    std::set<std::string> made;
+    for (const std::string& f : madeFolders) made.insert(under(f) ? toN + f.substr(from.size()) : f);
+    madeFolders.swap(made);
+    treeSel = toN;
+    scan();
+    indexedScripts.clear();
+    notice = "Renamed " + relativeIn(from) + " to " + rel;
+    return true;
+}
+
+bool ScriptIdeApp::Impl::deletePath(const std::string& path) {
+    if (!insideProject(path)) { notice = "Only files and folders inside the project can be deleted here"; return false; }
+    const std::string p = Normal(path);
+    const std::string rel = relativeIn(p);
+    if (rel == ".okay" || rel.rfind(".okay/", 0) == 0) { notice = "The project's .okay folder (Local History) is not deleted here"; return false; }
+    std::error_code ec;
+    const fs::path fp = fs::u8path(p);
+    // a Local History copy of every script first, so a deleted script can still be found and restored
+    auto keep = [&](const fs::path& f) {
+        bool ok = false;
+        const std::string text = FileText(f.u8string(), ok);
+        if (ok && !LanguageForPath(f.u8string()).empty()) history.Record(Normal(f.u8string()), text, now(), "Before delete");
+    };
+    if (fs::is_directory(fp, ec)) {
+        for (fs::recursive_directory_iterator it(fp, ec), end; !ec && it != end; it.increment(ec))
+            if (it->is_regular_file(ec)) keep(it->path());
+    } else keep(fp);
+    const std::uintmax_t n = fs::remove_all(fp, ec);
+    if (ec || n == 0) { notice = "Could not delete " + rel + (ec ? ": " + ec.message() : std::string()); return false; }
+    auto under = [&](const std::string& q) { return q == p || (q.size() > p.size() && q.compare(0, p.size(), p) == 0 && q[p.size()] == '/'); };
+    for (int i = (int)docs.size() - 1; i >= 0; --i)
+        if (!docs[(std::size_t)i]->path.empty() && under(docs[(std::size_t)i]->path)) {
+            docs.erase(docs.begin() + i);
+            if (active >= (int)docs.size()) active = (int)docs.size() - 1;
+            else if (active > i) --active;
+        }
+    for (auto it = madeFolders.begin(); it != madeFolders.end();) it = under(*it) ? madeFolders.erase(it) : std::next(it);
+    if (under(treeSel)) treeSel.clear();
+    scan();
+    indexedScripts.clear();
+    notice = "Deleted " + rel + " (scripts keep a Local History copy)";
+    return true;
+}
+
+void ScriptIdeApp::Impl::openFileOp(int op, const std::string& path) {
+    if (folder.empty()) { notice = "Open a folder first (File > Open Folder)"; return; }
+    fileOp = op;
+    fileOpPath = path;
+    fileOpFocus = true;
+    std::string start;
+    if (op == 1 || op == 2) {   // in the selected folder, or the selected file's folder
+        std::error_code ec;
+        std::string base = path.empty() ? std::string() : relativeIn(path);
+        if (!path.empty() && !fs::is_directory(fs::u8path(path), ec)) {
+            const std::size_t slash = base.find_last_of('/');
+            base = slash == std::string::npos ? std::string() : base.substr(0, slash);
+        }
+        if (!path.empty() && !insideProject(path)) base.clear();
+        start = (base.empty() ? std::string() : base + "/") + (op == 1 ? "NewScript.okay" : "NewFolder");
+    } else if (op == 3) start = relativeIn(path);
+    std::snprintf(fileOpBuf, sizeof fileOpBuf, "%s", start.c_str());
+}
+
+void ScriptIdeApp::Impl::treeRowMenu(const TreeRow& r) {
+    if (!UI::BeginPopupContextItem(("##rowmenu" + r.path).c_str())) return;
+    treeSel = r.path;
+    if (!r.folder && UI::MenuItem("Open")) openFile(r.path, 0);
+    if (UI::MenuItem("New File...")) openFileOp(1, r.path);
+    if (UI::MenuItem("New Folder...")) openFileOp(2, r.path);
+    UI::MenuSeparator();
+    if (UI::MenuItem("Rename...")) openFileOp(3, r.path);
+    if (UI::MenuItem("Delete...")) openFileOp(4, r.path);
+    if (cfg.reveal) { UI::MenuSeparator(); if (UI::MenuItem("Reveal in File Manager")) cfg.reveal(r.path); }
+    UI::EndPopup();
+}
+
+void ScriptIdeApp::Impl::drawFileOp(float X, float Y, float W, float H) {
+    float bx = 0, by = 0;
+    static const char* kTitle[5] = {"", "New File: its name in the project", "New Folder: its name in the project",
+                                    "Rename or move (a name in the project)", "Delete"};
+    const bool del = fileOp == 4;
+    if (beginDialog(cfg.idPrefix + "_fileop", X, Y, W, H, 480.0f, del ? 104.0f : 118.0f, bx, by)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx, by));
+        int done = 0;   // 1 do it, 2 cancel
+        if (del) {
+            std::error_code ec;
+            const bool dir = fs::is_directory(fs::u8path(fileOpPath), ec);
+            UI::TextUnformatted(Fit("Delete " + relativeIn(fileOpPath) + (dir ? " and everything in it?" : "?"), 450).c_str());
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+            UI::TextDisabled("Scripts keep a copy in Local History.");
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+            if (UI::Button("Delete##fileop")) done = 1;
+        } else {
+            UI::TextUnformatted(kTitle[fileOp]);
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+            UI::SetNextItemWidth(450);
+            if (fileOpFocus) { UI::SetKeyboardFocusHere(); fileOpFocus = false; }
+            const bool enter = UI::InputText("##fileopname", fileOpBuf, (int)sizeof fileOpBuf, UI::InputText_EnterReturnsTrue);
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+            if (UI::Button(fileOp == 3 ? "Rename##fileop" : "Make##fileop") || enter) done = 1;
+        }
+        UI::SameLine();
+        if (UI::Button("Cancel##fileop") || UI::IsKeyPressed(UI::KeyId_Escape, false)) done = 2;
+        if (done == 1) {
+            const int op = fileOp;
+            fileOp = 0;
+            bool ok = false;
+            if (op == 1) ok = createFileAt(fileOpBuf);
+            else if (op == 2) ok = createFolderAt(fileOpBuf);
+            else if (op == 3) ok = renamePath(fileOpPath, fileOpBuf);
+            else ok = deletePath(fileOpPath);
+            if (!ok && op != 4) fileOp = op;   // a bad name: the box stays, the status line says why
+        } else if (done == 2) fileOp = 0;
+    }
+    UI::End();
+}
+
+// ---- Outline ---------------------------------------------------------------------------------------------------------------
+
+std::vector<std::string> ScriptIdeApp::Impl::outlineRows(std::vector<int>* lines) {
+    std::vector<std::string> rows;
+    Doc* d = activeDoc();
+    if (!d) return rows;
+    std::vector<Symbol> syms = outlineOf(*d);
+    std::stable_sort(syms.begin(), syms.end(), [](const Symbol& a, const Symbol& b) { return a.line < b.line; });
+    for (const Symbol& s : syms) {
+        // a member ("Gun.Fire", "Script:Update") under its owner, by two spaces
+        const bool member = s.display.find_first_of(".:") != std::string::npos && s.display != s.name;
+        rows.push_back(std::string(member ? "  " : "") + s.kind + " " + (member ? s.name : s.display) + "  :" + std::to_string(s.line));
+        if (lines) lines->push_back(s.line);
+    }
+    return rows;
+}
+
+void ScriptIdeApp::Impl::drawOutlinePage(float X, float Y, float W, float H, bool modal) {
+    Doc* d = activeDoc();
+    UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
+    UI::TextUnformatted(d ? Fit("Outline of " + d->label, W - 16).c_str() : "Outline");
+    UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
+    if (UI::BeginChild((cfg.idPrefix + "_outline").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
+        std::vector<int> lines;
+        const std::vector<std::string> rows = outlineRows(&lines);
+        if (!d) UI::TextDisabled("Open a script");
+        else if (rows.empty()) UI::TextDisabled("No functions, classes or fields here");
+        const int caretLine = d ? d->code.Edit().Caret().line + 1 : 0;
+        int here = -1;   // the row the caret is in: the last one at or above it
+        for (std::size_t i = 0; i < lines.size(); ++i) if (lines[i] <= caretLine) here = (int)i;
+        const auto& dl = UI::GetWindowDrawList();
+        int pick = -1;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const std::string& row = rows[i];
+            const bool member = row.rfind("  ", 0) == 0;
+            const char kind = row[member ? 2 : 0];
+            const std::string name = row.substr(member ? 4 : 2, row.rfind("  :") - (member ? 4 : 2));
+            if (UI::Selectable(("##outl" + std::to_string(i)).c_str(), (int)i == here) && !modal) pick = (int)i;
+            const UI::Rect ir = UI::GetItemRect();
+            const float x0 = ir.x + 4 + (member ? 14.0f : 0.0f), cy = ir.y + ir.h * 0.5f;
+            // the kind: a small coloured letter in a box (f function, C class or table, E enum, v field or variable)
+            const UI::Color32 kc = kind == 'f' ? Rgb(220, 180, 100) : kind == 'C' ? Rgb(120, 180, 230) : kind == 'E' ? Rgb(180, 150, 230) : Rgb(130, 200, 150);
+            dl->AddRect(UI::Vec2(x0, cy - 7), UI::Vec2(x0 + 14, cy + 7), kc, 3.0f, 1.0f);
+            const char kt[2] = {kind == 'C' ? 'C' : kind == 'E' ? 'E' : kind == 'f' ? 'f' : 'v', 0};
+            dl->AddText(UI::Vec2(x0 + 7 - UI::CalcTextWidth(kt) * 0.5f, cy - UI::GetTextLineHeight() * 0.5f), kc, kt);
+            dl->AddText(UI::Vec2(x0 + 20, cy - UI::GetTextLineHeight() * 0.5f), kText, Fit(name, ir.w - (x0 - ir.x) - 60).c_str());
+            const std::string ln = std::to_string(lines[i]);
+            dl->AddText(UI::Vec2(ir.x + ir.w - 8 - UI::CalcTextWidth(ln.c_str()), cy - UI::GetTextLineHeight() * 0.5f), kDim, ln.c_str());
+        }
+        if (pick >= 0 && d) { notePlace(); d->gotoLine = lines[(std::size_t)pick]; outlineSel = pick; }
+    }
+    UI::EndChild();
+}
+
+// ---- Problems and Search: the panels' lists, drawn in the sidebar too --------------------------------------------------------------
+
+void ScriptIdeApp::Impl::drawProblemsList(const std::string& id, float X, float W, float bottom, bool modal) {
+    const Doc* d = activeDoc();
+    UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
+    if (UI::BeginChild(id.c_str(), W - 8, std::max(20.0f, bottom - UI::GetCursorScreenPos().y - 4), false)) {
+        if ((!d || d->problems.empty()) && projectProblems.empty()) UI::TextDisabled("No problems");
+        int go = 0;
+        if (d)
+            for (std::size_t i = 0; i < d->problems.size(); ++i) {
+                const Diagnostic& p = d->problems[i];
+                const std::string label = std::string(p.severity == 0 ? "error   " : "warning ") + "line " + std::to_string(p.line) + ": " +
+                                          p.message + "##pr" + std::to_string(i);
+                if (UI::Selectable(label.c_str(), false) && !modal) go = std::max(1, p.line);
+            }
+        if (go > 0 && activeDoc()) activeDoc()->gotoLine = go;
+        // Check All Scripts: every other file's problems below the shown one's
+        std::string goFile;
+        int goLine = 0, row = 0;
+        for (const auto& kv : projectProblems) {
+            if (d && (kv.first == d->path || kv.first == d->key)) continue;
+            for (const Diagnostic& p : kv.second) {
+                const std::string label = relative(kv.first) + ":" + std::to_string(p.line) + "  " +
+                                          (p.severity == 0 ? "error: " : "warning: ") + p.message + "##pp" + std::to_string(row++);
+                if (UI::Selectable(label.c_str(), false) && !modal) { goFile = kv.first; goLine = std::max(1, p.line); }
+            }
+        }
+        if (!goFile.empty()) jumpTo(goFile, goLine);
+    }
+    UI::EndChild();
+}
+
+void ScriptIdeApp::Impl::drawFindResults(const std::string& id, float X, float W, float bottom, bool modal) {
+    UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
+    if (UI::BeginChild(id.c_str(), W - 8, std::max(20.0f, bottom - UI::GetCursorScreenPos().y - 4), false)) {
+        if (!findError.empty()) UI::TextColored(232, 102, 92, ("Bad pattern: " + findError).c_str());
+        for (std::size_t i = 0; i < findResults.size(); ++i) {
+            const FileMatch& r = findResults[i];
+            std::string lineText = r.lineText;
+            const std::size_t a = lineText.find_first_not_of(" \t");
+            lineText = a == std::string::npos ? std::string() : lineText.substr(a);
+            const std::string label = relative(r.file) + ":" + std::to_string(r.match.line) + "   " + lineText + "##fr" + std::to_string(i);
+            if (UI::Selectable(label.c_str(), false) && !modal) {
+                const std::string f = r.file;
+                const int ln = r.match.line;
+                openFile(f, ln);
+            }
+        }
+    }
+    UI::EndChild();
+}
+
+void ScriptIdeApp::Impl::drawSearchPage(float X, float Y, float W, float H, bool modal) {
+    UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
+    UI::TextUnformatted("Find in Files");
+    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
+    UI::SetNextItemWidth(W - 16);
+    if (findFocus && panel != P_Find) { UI::SetKeyboardFocusHere(); findFocus = false; }
+    const bool enter = UI::InputTextWithHint("##sidefind", "text to find (Enter)", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
+    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
+    UI::Checkbox("Case##sf", &findOpt.matchCase);
+    UI::SameLine(); UI::Checkbox("Word##sf", &findOpt.wholeWord);
+    UI::SameLine(); UI::Checkbox("Regex##sf", &findOpt.regex);
+    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
+    if ((UI::SmallButton("Search##sf") || enter) && !modal) findInFiles(findBuf, findOpt);
+    UI::SameLine();
+    if (UI::SmallButton("Replace...##sf") && !modal) { panel = P_Find; }
+    UI::SameLine();
+    UI::TextDisabled((std::to_string(findResults.size()) + " found").c_str());
+    drawFindResults(cfg.idPrefix + "_sidefind", X, W, Y + H, modal);
+}
+
+// ---- Examples ----------------------------------------------------------------------------------------------------------------
+
+std::string ScriptIdeApp::Impl::examplesRoot() const {
+    if (!cfg.examplesFolder.empty()) return cfg.examplesFolder;
+    std::error_code ec;
+    fs::path at = fs::u8path(cfg.exeFolder.empty() ? okayproc::ExecutableFolder() : cfg.exeFolder);
+    // beside the program, one up (the Windows package: Tools\..\examples), and further up (a build tree inside a checkout)
+    for (int up = 0; up < 6 && !at.empty(); ++up) {
+        const fs::path e = at / "examples";
+        if (fs::is_directory(e / "okayscript_native", ec) || fs::is_directory(e / "scripting", ec)) return Normal(e.u8string());
+        const fs::path parent = at.parent_path();
+        if (parent == at) break;
+        at = parent;
+    }
+    return std::string();
+}
+
+std::vector<std::string> ScriptIdeApp::Impl::exampleFiles() const {
+    std::vector<std::string> out;
+    const std::string root = examplesRoot();
+    if (root.empty()) return out;
+    std::error_code ec;
+    std::vector<fs::path> dirs;
+    for (fs::directory_iterator it(fs::u8path(root), ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_directory(ec) && it->path().filename().u8string().rfind("okayscript", 0) == 0) dirs.push_back(it->path());
+    dirs.push_back(fs::u8path(root) / "scripting" / "okayscript");   // the game script examples
+    std::sort(dirs.begin(), dirs.end());
+    for (const fs::path& dir : dirs) {
+        std::vector<std::string> files;
+        for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it.depth() > 3) { it.disable_recursion_pending(); continue; }
+            if (it->is_regular_file(ec) && it->path().extension() == ".okay") files.push_back(Normal(it->path().u8string()));
+        }
+        std::sort(files.begin(), files.end());
+        out.insert(out.end(), files.begin(), files.end());
+    }
+    return out;
+}
+
+void ScriptIdeApp::Impl::drawExamplesPage(float X, float Y, float W, float H, bool modal) {
+    UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
+    UI::TextUnformatted("OkayScript examples");
+    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
+    UI::TextDisabled("Click one to open it, then Run (F5)");
+    UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
+    if (UI::BeginChild((cfg.idPrefix + "_examples").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
+        static std::vector<std::pair<std::string, RunKind>> cache;   // listed again (and each file's kind) once a second at most
+        static double cachedAt = -10.0;
+        static std::string cachedRoot;
+        const std::string root = examplesRoot();
+        if (UI::GetTime() - cachedAt > 1.0 || root != cachedRoot) {
+            cache.clear();
+            for (const std::string& f : exampleFiles()) { bool ok = false; cache.push_back({f, DetectRunKind("okayscript", FileText(f, ok))}); }
+            cachedAt = UI::GetTime();
+            cachedRoot = root;
+        }
+        if (cache.empty()) UI::TextDisabled(root.empty() ? "No examples folder beside this program" : "No .okay files in the examples folder");
+        std::string lastDir;
+        int pick = -1;
+        for (std::size_t i = 0; i < cache.size(); ++i) {
+            const std::string& f = cache[i].first;
+            std::string rel = f.size() > root.size() + 1 ? f.substr(root.size() + 1) : f;
+            const std::size_t slash = rel.find_last_of('/');
+            const std::string dir = slash == std::string::npos ? std::string() : rel.substr(0, slash);
+            if (dir != lastDir) { UI::TextDisabled(dir.c_str()); lastDir = dir; }
+            UI::Indent(10.0f);
+            const std::string label = rel.substr(slash == std::string::npos ? 0 : slash + 1) +
+                                      (cache[i].second == RunKind::Program ? "   program" : "   game script") + "##ex" + std::to_string(i);
+            if (UI::Selectable(label.c_str(), activeDoc() && activeDoc()->path == f) && !modal) pick = (int)i;
+            UI::Unindent(10.0f);
+        }
+        if (pick >= 0) openFile(cache[(std::size_t)pick].first, 0);
+    }
+    UI::EndChild();
+}
+
+// ---- the sidebar ---------------------------------------------------------------------------------------------------------------
+
+void ScriptIdeApp::Impl::drawSideSplitter(float X, float Y, float H, float W, bool modal) {
+    // a thin grip on the sidebar's right edge: drag it to make the sidebar wider or narrower
+    UI::BareNextWindow();
+    if (UI::Begin((cfg.idPrefix + "_sidegrip").c_str(), X - 3, Y, 6, H)) {
+        UI::SetCursorScreenPos(UI::Vec2(X - 3, Y));
+        UI::InvisibleButton("##sidegrip", 6, H);
+        const bool hot = UI::IsItemHovered() || UI::IsItemActive();
+        if (hot) UI::SetMouseCursor(UI::MouseCursor_ResizeEW);
+        if (UI::IsItemActive() && !modal) {
+            const float mx = UI::GetMousePos().x;
+            if (!sideDragging) { sideDragging = true; sideDragStartX = mx; sideDragStartW = W; }
+            settings.sideWidth = (int)std::max(170.0f, sideDragStartW + (mx - sideDragStartX));
+        } else if (sideDragging) {
+            sideDragging = false;
+            saveSettings();
+        }
+        if (hot) UI::GetWindowDrawList()->AddRectFilled(UI::Vec2(X - 2, Y), UI::Vec2(X + 1, Y + H), kAccent);
+    }
+    UI::End();
+}
+
+void ScriptIdeApp::Impl::drawSide(float X, float Y, float W, float H, bool modal) {
+    const std::string pre = cfg.idPrefix;
+    if (!settings.showTree) {   // collapsed: a rail with a chevron that opens it again
+        if (okayuiapp::BeginFilled(pre + "_siderail", X, Y, W, H, kPanel)) {
+            const auto& dl = UI::GetWindowDrawList();
+            dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);
+            UI::SetCursorScreenPos(UI::Vec2(X, Y + 4));
+            if (UI::InvisibleButton("##sideopen", W, 24) && !modal) { settings.showTree = true; saveSettings(); }
+            if (UI::IsItemHovered()) UI::SetTooltip("Show the sidebar (Alt+1)");
+            UI::DrawChevron(dl, UI::Vec2(X + W * 0.5f - 1, Y + 16), 9.0f, 0, UI::IsItemHovered() ? kText : kDim);
+        }
+        UI::End();
+        return;
+    }
+    if (settings.sideTab < 0 || settings.sideTab >= ScriptIdeApp::Side_Count) settings.sideTab = 0;
+    // the tabs, as many rows as the width needs
+    float stripH = 0;
+    {
+        const float tabH = 24.0f, padX = 8.0f, gap = 2.0f, collapseW = 22.0f;
+        struct Cell { float x, y, w; std::string text; };
+        std::vector<Cell> cells;
+        float x = X + 4, y = Y + 4;
+        for (int t = 0; t < ScriptIdeApp::Side_Count; ++t) {
+            std::string text = kSideNames[t];
+            if (t == ScriptIdeApp::Side_Problems) {
+                const Doc* d = activeDoc();
+                std::size_t n = d ? d->problems.size() : 0;
+                for (const auto& kv : projectProblems) if (!d || (kv.first != d->path && kv.first != d->key)) n += kv.second.size();
+                if (n) text += " " + std::to_string(n);
+            }
+            if (t == ScriptIdeApp::Side_Run && proc) text += " *";
+            const float w = UI::CalcTextWidth(text.c_str()) + padX * 2;
+            const float limit = X + W - 4 - (cells.empty() || y == Y + 4 ? collapseW : 0.0f);
+            if (x + w > limit && x > X + 4) { x = X + 4; y += tabH + gap; }
+            cells.push_back(Cell{x, y, w, text});
+            x += w + gap;
+        }
+        stripH = cells.back().y + tabH + 4 - Y;
+        if (okayuiapp::BeginFilled(pre + "_sidetabs", X, Y, W, stripH, kStrip)) {
+            const auto& dl = UI::GetWindowDrawList();
+            for (int t = 0; t < ScriptIdeApp::Side_Count; ++t) {
+                const Cell& c = cells[(std::size_t)t];
+                UI::SetCursorScreenPos(UI::Vec2(c.x, c.y));
+                const bool clicked = UI::InvisibleButton(("##sidetab" + std::to_string(t)).c_str(), c.w, tabH);
+                const bool on = settings.sideTab == t, hover = UI::IsItemHovered();
+                if (on || hover) dl->AddRectFilled(UI::Vec2(c.x, c.y), UI::Vec2(c.x + c.w, c.y + tabH), on ? kTabOn : kHover, 4.0f);
+                if (on) dl->AddRectFilled(UI::Vec2(c.x + 4, c.y + tabH - 2), UI::Vec2(c.x + c.w - 4, c.y + tabH), kAccent, 1.0f);
+                dl->AddText(UI::Vec2(c.x + padX, c.y + (tabH - UI::GetTextLineHeight()) * 0.5f), on ? kText : kDim, c.text.c_str());
+                if (clicked && !modal) { settings.sideTab = t; saveSettings(); if (t == ScriptIdeApp::Side_Search) findFocus = true; }
+            }
+            // collapse: a chevron pointing left, at the end of the first row
+            const float cx = X + W - 4 - collapseW;
+            UI::SetCursorScreenPos(UI::Vec2(cx, Y + 4));
+            if (UI::InvisibleButton("##sideclose", collapseW, tabH) && !modal) { settings.showTree = false; saveSettings(); }
+            const bool hov = UI::IsItemHovered();
+            if (hov) UI::SetTooltip("Hide the sidebar (Alt+1)");
+            UI::DrawChevron(dl, UI::Vec2(cx + collapseW * 0.5f, Y + 4 + tabH * 0.5f), 9.0f, 2, hov ? kText : kDim);
+            dl->AddLine(UI::Vec2(X, Y + stripH - 1), UI::Vec2(X + W, Y + stripH - 1), kLine);
+            dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + stripH), kLine);
+        }
+        UI::End();
+    }
+    const float bodyY = Y + stripH, bodyH = std::max(20.0f, H - stripH);
+    if (settings.sideTab == ScriptIdeApp::Side_Files) drawTree(X, bodyY, W, bodyH, modal);
+    else if (okayuiapp::BeginFilled(pre + "_sidepage", X, bodyY, W, bodyH, kPanel)) {
+        UI::GetWindowDrawList()->AddLine(UI::Vec2(X + W - 2, bodyY), UI::Vec2(X + W - 2, bodyY + bodyH), kLine);
+        switch (settings.sideTab) {
+            case ScriptIdeApp::Side_Outline: drawOutlinePage(X, bodyY, W - 2, bodyH, modal); break;
+            case ScriptIdeApp::Side_Problems: {
+                const Doc* d = activeDoc();
+                UI::SetCursorScreenPos(UI::Vec2(X + 8, bodyY + 6));
+                UI::TextUnformatted(d ? Fit("Problems in " + d->label, W - 16).c_str() : "Problems");
+                UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
+                if (UI::SmallButton("Check All Scripts##side") && !modal && !folder.empty() && !checkAll) startCheckAll();
+                drawProblemsList(pre + "_sideprob", X, W - 2, bodyY + bodyH, modal);
+                break;
+            }
+            case ScriptIdeApp::Side_Search: drawSearchPage(X, bodyY, W - 2, bodyH, modal); break;
+            case ScriptIdeApp::Side_Run: drawRunPage(X, bodyY, W - 2, bodyH, modal); break;
+            case ScriptIdeApp::Side_Examples: drawExamplesPage(X, bodyY, W - 2, bodyH, modal); break;
+            default: break;
+        }
+    }
+    if (settings.sideTab != ScriptIdeApp::Side_Files) UI::End();
+}
+
+// ---- ScriptIdeApp ------------------------------------------------------------------------------------------------------------
+
+void ScriptIdeApp::ShowSideTab(int tab) {
+    m->settings.sideTab = std::min(std::max(tab, 0), (int)Side_Count - 1);
+    m->settings.showTree = true;
+    m->saveSettings();
+}
+int ScriptIdeApp::SideTabShown() const { return m->settings.showTree ? m->settings.sideTab : -1; }
+std::vector<std::string> ScriptIdeApp::OutlineRows() { return m->outlineRows(nullptr); }
+bool ScriptIdeApp::OpenOutlineRow(std::size_t index) {
+    std::vector<int> lines;
+    m->outlineRows(&lines);
+    Impl::Doc* d = m->activeDoc();
+    if (!d || index >= lines.size()) return false;
+    m->notePlace();
+    d->gotoLine = lines[index];
+    return true;
+}
+std::vector<std::string> ScriptIdeApp::ExampleFiles() { return m->exampleFiles(); }
+bool ScriptIdeApp::OpenExample(std::size_t index) {
+    const std::vector<std::string> files = m->exampleFiles();
+    return index < files.size() && m->openFile(files[index], 0);
+}
+bool ScriptIdeApp::CreateFileAt(const std::string& relative) { return m->createFileAt(relative); }
+bool ScriptIdeApp::CreateFolderAt(const std::string& relative) { return m->createFolderAt(relative); }
+bool ScriptIdeApp::RenamePath(const std::string& path, const std::string& newRelative) { return m->renamePath(path, newRelative); }
+bool ScriptIdeApp::DeletePath(const std::string& path) { return m->deletePath(path); }
+std::string ScriptIdeApp::SelectedTreePath() const { return m->treeSel; }
+void ScriptIdeApp::SelectTreePath(const std::string& path) { m->treeSel = path.empty() ? std::string() : Normal(path); }
+
+} // namespace scriptide

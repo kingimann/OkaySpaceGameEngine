@@ -1,4 +1,5 @@
 module okay.hash
+import okay.math
 
 // okay.hash (round E5, design note 69): the one home of OkayScript's hash functions. Our own code, written from the
 // published descriptions of the algorithms (no other project's code):
@@ -38,20 +39,10 @@ public function HashStr(string_view s) -> unsigned long {
 // A float's bits, mixed (what x.Hash() gives for a float or double, round E3). 0.0 and -0.0 are equal (`==`), so they
 // hash the same: x + 0.0 turns -0.0 into 0.0 and leaves every other value as it is.
 public function HashF64(double x) -> unsigned long {
-    var y = x + 0.0
-    unsigned long bits = 0
-    unsafe {
-        bits = (&y as ptr<unsigned long>)[0]
-    }
-    return HashU64(bits)
+    return HashU64(math.Bits(x + 0.0))  // round E8: math.Bits, not a pointer cast
 }
 public function HashF32(float x) -> unsigned long {
-    var y = x + 0.0
-    unsigned int bits = 0
-    unsafe {
-        bits = (&y as ptr<unsigned int>)[0]
-    }
-    return HashU64(bits as unsigned long)
+    return HashU64(math.Bits(x + 0.0) as unsigned long)
 }
 
 // The FNV-1a offset basis and prime (64-bit).
@@ -66,11 +57,12 @@ public function Fnv1a(string_view s) -> unsigned long {
     }
     return h
 }
-// The same over n bytes at p, going on from `h` (FNV_OFFSET to start; a hash of more bytes after it continues it).
-public unsafe function Fnv1aBytes(ptr<unsigned char> p, unsigned long n, unsigned long h0 = FNV_OFFSET) -> unsigned long {
+// The same over bytes, going on from `h` (FNV_OFFSET to start; a hash of more bytes after it continues it). Round E8:
+// a slice (safe code; C's pointer and count become one with `p[0..n]` in `unsafe`, or an `export "C"` list).
+public function Fnv1aBytes(unsigned char[] bytes, unsigned long h0 = FNV_OFFSET) -> unsigned long {
     unsigned long h = h0
-    for i in 0..n {
-        h = (h ^ (p[i] as unsigned long)) *% FNV_PRIME
+    foreach (b in bytes) {
+        h = (h ^ (b as unsigned long)) *% FNV_PRIME
     }
     return h
 }

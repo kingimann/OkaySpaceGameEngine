@@ -275,11 +275,12 @@ Words with a meaning in module files:
 | `function` | starts every named function and method: `function Name(params) -> R { .. }` (since 2026-12-05; the old form `R Name(..)` is OS2101) |
 | `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
 | `constructor`, `destructor` | `constructor(params) { .. }` and `destructor() { .. }` in a struct or class (since 2026-12-05; the methods `Init` and `Cleanup` are OS2101). Not reserved: only at the start of a member, before `(` |
+| `defer` | `defer statement`: runs the statement when its block is left ([below](#statements), round E8); not reserved (only at the start of a statement, before a name, `{` or `if` on the same line) |
 | `async`, `await` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
-`using`, `typedef`, `sizeof` or `defer`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
+`using`, `typedef` or `sizeof`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
 
 ## Literals
 
@@ -627,6 +628,7 @@ Status: **Implemented** unless marked.
 | `throw` | `throw E.Case` | typed errors |
 | `try`/`catch` block | `try { ... } catch (E name) { ... }` | typed errors |
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
+| `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
@@ -689,6 +691,7 @@ Status: **Implemented** unless marked.
 [public] function Name(params) -> ref R { body }                 function whose result is a place in a parameter
 [public] unsafe function Name(params) [-> R] { body }            unsafe function: calls need an unsafe block
 export "C" function name(params) [-> R] { body }                 callable from C
+export "C" "prefix_" { name = Function, other = Type.Method }    one C function per entry, named prefix + name (round E8)
 extern "C" function name(params[, ...]) [-> R]                   a C function defined elsewhere (no body)
 extern "C" { function a(..) -> R  function b(..) }               several of them
 [public] struct Name[<T>] [: Iface, Iface] { fields, constructor, destructor and methods }
@@ -1065,10 +1068,12 @@ Floats print as the shortest text that reads back to the same value (`0.1`, `1.0
 Status: **Implemented**.
 
 These need an `unsafe { }` block or an `unsafe` function (OS2009 otherwise): `&x` (address of a variable, field,
-element), `*p` (read or write through a pointer), `p[i]`, `p + n`, `p - n` (in elements), `as` between pointers and
-integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
+element), `*p` (read or write through a pointer), `p[i]`, `p[a..b]` (a slice from a pointer), `p + n`, `p - n` (in
+elements), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
 `CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `okay.arch.linux_x64`. Holding or copying a
-pointer needs no `unsafe`. See [Memory Management](Memory-Management).
+pointer needs no `unsafe`. Round E8: slices, `ref` parameters, `math.Bits` and `export "C"` lists do most of what
+pointers were used for, without `unsafe` ([Safe forms instead of pointers](Memory-Management#safe-forms-instead-of-pointers)).
+See [Memory Management](Memory-Management).
 
 ```okayscript run
 int x = 1
@@ -1166,6 +1171,9 @@ Every refusal is an error with a code; the compile stops at the first one and ex
   reflection on the wrong kind of enum, a `T[E]` array indexed by a number.
 - **OS2140, OS2141** (round E4): a library refused a type (`meta.Refuse`: a field okay.json or okay.binary has no form
   for), a word an attribute does not take.
+- **OS2180 to OS2186** (round E8): `export "C"` lists (a target that is not this module's function or method, or
+  has no one C form) and `defer` (not directly in a block, leaving its own code, a variable it uses moved, a view it
+  uses).
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:

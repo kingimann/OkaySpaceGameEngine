@@ -345,6 +345,11 @@ public:
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
     }
+    // `defer statement` (round E8): `defer`, then on the same line a name, `{` or `if` (so `defer` stays a usable name)
+    bool AtDefer() const {
+        return IsWord("defer") && Peek(1).line == Peek().line &&
+               (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LBrace || Peek(1).type == Tok::If);
+    }
     void MisplacedImport() {
         if (IsWord("import") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
             Fail("OS1002", Peek().line, Peek().column, "`import` lines go at the top of the file, before everything else");
@@ -371,7 +376,7 @@ public:
             return;
         }
         // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement.
-        if (StartsDeclaration()) {
+        if (StartsDeclaration() && !AtDefer()) {
             const std::size_t start = pos_;
             if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
             if (IsWord("void")) Next();
@@ -967,6 +972,40 @@ private:
         return c;
     }
 
+    // `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` (round E8, X27): after `export "C"`, the prefix and the
+    // entries, one per line or separated by commas; each is `name = Function` or `name = Type.Method`.
+    void ExportListItem(ModuleFile& m) {
+        ExportList l;
+        l.line = Peek().line;
+        l.col = Peek().column;
+        l.prefix = Next().text;
+        if (!Is(Tok::LBrace)) Expected("'{' after the prefix of an `export \"C\"` list");
+        Next();
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            ExportListEntry e;
+            e.line = Peek().line;
+            e.col = Peek().column;
+            e.name = ExpectPlainIdent("the C name's end after the prefix");
+            if (!Is(Tok::Assign)) Expected("'=' and the function it calls (`" + e.name + " = Function`)");
+            Next();
+            e.targetLine = Peek().line;
+            e.targetCol = Peek().column;
+            const std::string target = ExpectIdent("a function, or a type and its method");  // `Vec3.Plus` is one token
+            const std::size_t dot = target.find('.');
+            e.target.push_back(target.substr(0, dot));
+            if (dot != std::string::npos) e.target.push_back(target.substr(dot + 1));
+            if (e.target.size() == 2 && (e.target[1].empty() || e.target[1].find('.') != std::string::npos))
+                Fail("OS2180", e.targetLine, e.targetCol, "`" + target + "`: write a function, or a type and its method (`Vec3.Plus`)");
+            l.entries.push_back(std::move(e));
+            if (Is(Tok::Comma)) Next();
+            else if (!Is(Tok::RBrace) && !AtLineStart()) Expected("',' or '}'");
+        }
+        Next();
+        if (l.entries.empty()) Fail("OS2180", l.line, l.col, "an `export \"C\"` list needs at least one entry");
+        m.exportLists.push_back(std::move(l));
+    }
+
     void Item(ModuleFile& m, int c = -1) {
         pending_ = ReadAttributes();
         ItemAfterAttributes(m, c);
@@ -978,6 +1017,11 @@ private:
         if (c < 0) {
             // `extern "C" (T) => R name ...`: a module variable or function whose type is a C function pointer
             c = StartsCFuncType() ? 0 : CLinkage();
+            if (c == 1 && Is(Tok::String)) {  // `export "C" "prefix" { name = Target, .. }` (round E8, X27)
+                NoAttributes(pending_, "an `export \"C\"` list");
+                ExportListItem(m);
+                return;
+            }
             if (c == 2 && Is(Tok::LBrace)) {
                 NoAttributes(pending_, "an `extern \"C\" { }` block (put them before each function in it)");
                 Next();
@@ -1542,6 +1586,14 @@ private:
                 if (chosen) kept = std::move(b);
             });
             return kept;
+        }
+        // `defer statement` (round E8, X25): `defer` alone at the start, then a statement on the same line (so `defer`
+        // stays a usable name: `defer = 1`, `defer(x)`)
+        if (AtDefer()) {
+            StmtP s = NewStmt(StmtKind::Defer, at);
+            Next();
+            s->body.push_back(Statement());
+            return s;
         }
         if (IsWord("unsafe") && Peek(1).type == Tok::LBrace) {
             Next();

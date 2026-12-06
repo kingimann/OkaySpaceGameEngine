@@ -1,0 +1,8 @@
+// Round E8: a deferred statement cannot leave its block itself.
+function F() -> long {
+    defer {
+        return 2
+    }
+    return 1
+}
+print(F())

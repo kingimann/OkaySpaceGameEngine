@@ -2,7 +2,7 @@
 // Physically based light (docs/rendering/okay_renderer.md, "Physically based light"; the CPU form and the papers are in
 // engine/include/okay/Render/OkayRenderer/Pbr.hpp): a Cook-Torrance metal-roughness model with the GGX distribution
 // (Walter et al. 2007), the height-correlated Smith visibility (Heitz 2014) and Schlick's Fresnel with F0 from metalness,
-// an energy-conserving Lambert diffuse (what the specular reflects is taken from the diffuse), for up to 16 directional /
+// an energy-conserving Lambert diffuse (what the specular reflects is taken from the diffuse), for up to 16 (CLUSTERED: 1024) directional /
 // point / spot / area lights with linear or windowed inverse-square falloff and smooth spot cones; rectangle Area panels
 // reflect from a representative point on the panel with a widened lobe (our own approximation, after Karis 2013's
 // representative-point idea). Image-based light from the environment atlas (envlight.okayshader: the sky, prefiltered by
@@ -30,10 +30,19 @@
 // Defines: SKINNED (1: blend up to four of bgfx's u_model matrices by a_indices / a_weight; at most 32 joints).
 //          INSTANCED (1: one draw for many copies of a mesh with the same material; each copy's model matrix comes as
 //          per-instance data, its four columns in i_data0..i_data3, instead of u_object).
+//          CLUSTERED (1: the lights come from the `lights` buffer, and each pixel loops over its cluster's list only,
+//          which cluster.okayshader built: up to 1024 lights a frame, up to 32 per cluster. 0: the fixed list of 16 in
+//          the u_light* uniforms, where the device has no compute. Only how a light is fetched differs; its shading is
+//          the same code.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
 //   u_eye.xyz camera position          u_time.x seconds
-//   u_lightCount.x lights in use (0..16)
+//   u_lightCount.x lights in use (0..16; CLUSTERED: the buffer's lights)
+//   CLUSTERED: u_clusterX / u_clusterY / u_clusterW the camera's view-projection rows 0, 1 and 3 (world -> clip x, y,
+//   w), u_clusterD the depth plane (xyz forward, w -forward.eye), u_clusterGrid x tiles across, y tiles up, z depth
+//   slices, w lights; u_clusterDepth x near, y far, z log(far / near), w a cluster's record count (1 + 32);
+//   lights[8 i + k] light i's u_lightPos, Dir, Color, Cone, Rect, Right, Up, u_localShadow (k = 0..7);
+//   clusters[c * stride] x the cluster's light count, then one light index per record (x)
 //   u_lightPos[i]   xyz position, w type (0 directional, 1 point, 2 spot, 3 area)
 //   u_lightDir[i]   xyz the way the light points, w range
 //   u_lightColor[i] rgb colour x intensity, w falloff (0 linear, 1 inverse-square)
@@ -62,6 +71,7 @@ shader "Okay/Lit";
 program;
 define SKINNED = 0;
 define INSTANCED = 0;
+define CLUSTERED = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
@@ -113,6 +123,14 @@ uniform vec4 u_lightRect[16];     // per light: x panel half width, y half heigh
                                   // rectangle), z light-mask row in lightMasks plus one (0: none, so unset means none), w mask scale (sun)
 uniform vec4 u_lightRight[16];    // xyz the light's right axis (panel and mask)
 uniform vec4 u_lightUp[16];       // xyz the light's up axis
+uniform vec4 u_clusterX;
+uniform vec4 u_clusterY;
+uniform vec4 u_clusterW;
+uniform vec4 u_clusterD;
+uniform vec4 u_clusterGrid;
+uniform vec4 u_clusterDepth;
+buffer lights read;     // CLUSTERED: 8 records per light (above)
+buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader)
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 uniform vec4 u_env;
 uniform vec4 u_envRect[9];
@@ -432,12 +450,54 @@ fragment {
         }
 
         // ---- the lights ----
-        for i in 0..16 {
-            if (i < u_lightCount.x) {
-                vec4 lp = u_lightPos[i];
-                vec4 ld = u_lightDir[i];
-                vec4 lc = u_lightColor[i];
-                vec4 cone = u_lightCone[i];
+        // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader) and its light count.
+        float lightTotal = u_lightCount.x;
+        float cbase = 0.0;
+        if (CLUSTERED > 0.5) {
+            vec4 wp = vec4(v_world, 1.0);
+            float cw = max(dot(u_clusterW, wp), 0.000001);
+            float cx = dot(u_clusterX, wp) / cw;
+            float cy = dot(u_clusterY, wp) / cw;
+            float cz = dot(u_clusterD, wp);
+            float tx = clamp(floor((cx * 0.5 + 0.5) * u_clusterGrid.x), 0.0, u_clusterGrid.x - 1.0);
+            float ty = clamp(floor((cy * 0.5 + 0.5) * u_clusterGrid.y), 0.0, u_clusterGrid.y - 1.0);
+            float sl = clamp(floor(log(max(cz, 0.000001) / u_clusterDepth.x) / u_clusterDepth.z * u_clusterGrid.z), 0.0, u_clusterGrid.z - 1.0);
+            cbase = (tx + u_clusterGrid.x * (ty + u_clusterGrid.y * sl)) * u_clusterDepth.w;
+            lightTotal = clusters[cbase].x;
+        }
+        for s in 0..32 {
+            if (s < lightTotal) {
+                // Fetch light i: from the cluster's list and the lights buffer, or from the fixed list.
+                float i = s;
+                vec4 lp = vec4(0.0);
+                vec4 ld = vec4(0.0);
+                vec4 lc = vec4(0.0);
+                vec4 cone = vec4(0.0);
+                vec4 lrc = vec4(0.0);
+                vec4 lright = vec4(0.0);
+                vec4 lup = vec4(0.0);
+                vec4 linfo = vec4(0.0);
+                if (CLUSTERED > 0.5) {
+                    i = clusters[cbase + 1.0 + s].x;
+                    float r = i * 8.0;
+                    lp = lights[r];
+                    ld = lights[r + 1.0];
+                    lc = lights[r + 2.0];
+                    cone = lights[r + 3.0];
+                    lrc = lights[r + 4.0];
+                    lright = lights[r + 5.0];
+                    lup = lights[r + 6.0];
+                    linfo = lights[r + 7.0];
+                } else {
+                    lp = u_lightPos[i];
+                    ld = u_lightDir[i];
+                    lc = u_lightColor[i];
+                    cone = u_lightCone[i];
+                    lrc = u_lightRect[i];
+                    lright = u_lightRight[i];
+                    lup = u_lightUp[i];
+                    linfo = u_localShadow[i];
+                }
                 vec3 L = vec3(0.0, 1.0, 0.0);
                 float at = 1.0;
                 float wrap = 0.0;
@@ -468,7 +528,6 @@ fragment {
                     }
                 }
                 float ndl = max((dot(N, L) + wrap) / (1.0 + wrap), 0.0);
-                vec4 lrc = u_lightRect[i];
                 if (lp.w > 2.5 && lrc.x > 0.0 && lrc.y > 0.0) {
                     // A rectangle Area light: 3 x 3 points over the panel, each lighting by the cosine at the receiver
                     // and at the panel times the falloff (okay::Lighting's panel, the OpenGL renderer's rectTerm).
@@ -478,7 +537,7 @@ fragment {
                         for k in 0..3 {
                             float fu = (k - 1.0) * 0.6666667;
                             float fv = (j - 1.0) * 0.6666667;
-                            vec3 pq = lp.xyz + u_lightRight[i].xyz * (fu * lrc.x) + u_lightUp[i].xyz * (fv * lrc.y) - v_world;
+                            vec3 pq = lp.xyz + lright.xyz * (fu * lrc.x) + lup.xyz * (fv * lrc.y) - v_world;
                             float pd = length(pq);
                             if (pd < 0.0001) {
                                 sum += 1.0;
@@ -513,13 +572,13 @@ fragment {
                     bool inside = true;
                     if (lp.w < 0.5) {
                         float msc = max(lrc.w, 0.05);
-                        muv = fract(vec2(dot(v_world, u_lightRight[i].xyz) / msc + 0.5, 0.5 - dot(v_world, u_lightUp[i].xyz) / msc));
+                        muv = fract(vec2(dot(v_world, lright.xyz) / msc + 0.5, 0.5 - dot(v_world, lup.xyz) / msc));
                     } else {
                         vec3 dd = v_world - lp.xyz;
                         float mz = dot(dd, normalize(ld.xyz));
                         float th = sqrt(max(1.0 - cone.x * cone.x, 0.0)) / max(cone.x, 0.001);
                         float mk = 0.5 / (max(mz, 0.0001) * max(th, 0.001));
-                        muv = vec2(0.5 + dot(dd, u_lightRight[i].xyz) * mk, 0.5 - dot(dd, u_lightUp[i].xyz) * mk);
+                        muv = vec2(0.5 + dot(dd, lright.xyz) * mk, 0.5 - dot(dd, lup.xyz) * mk);
                         inside = mz > 0.0001 && muv.x >= 0.0 && muv.x <= 1.0 && muv.y >= 0.0 && muv.y <= 1.0;
                     }
                     if (inside) {
@@ -532,7 +591,6 @@ fragment {
                 }
                 float lsh = 1.0;
                 if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) lsh = sunShadow;
-                vec4 linfo = u_localShadow[i];
                 if (lp.w > 0.5 && linfo.x > -0.5 && u_localAtlas.x > 0.5 && receiveShadows > 0.5 && ndl * at > 0.0) {
                     // Spot / point / area light shadow tiles (the OpenGL renderer's localShadow): a spot has one tile, a
                     // point or area light six cube faces (the face the point lies on). Bias along the normal and toward
@@ -588,9 +646,9 @@ fragment {
                         // falloff and the panel's cosine there; the lobe widened by the panel's size seen from here, its
                         // peak lowered by (alpha / alpha')^2 so the reflected energy stays about the same.
                         vec3 q = v_world + R * distance(v_world, lp.xyz) - lp.xyz;
-                        float qu = clamp(dot(q, u_lightRight[i].xyz), -lrc.x, lrc.x);
-                        float qv = clamp(dot(q, u_lightUp[i].xyz), -lrc.y, lrc.y);
-                        vec3 toP = lp.xyz + u_lightRight[i].xyz * qu + u_lightUp[i].xyz * qv - v_world;
+                        float qu = clamp(dot(q, lright.xyz), -lrc.x, lrc.x);
+                        float qv = clamp(dot(q, lup.xyz), -lrc.y, lrc.y);
+                        vec3 toP = lp.xyz + lright.xyz * qu + lup.xyz * qv - v_world;
                         float qd = max(length(toP), 0.0001);
                         sL = toP / qd;
                         float qr = qd / max(ld.w, 0.0001);

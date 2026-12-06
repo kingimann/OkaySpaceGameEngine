@@ -507,6 +507,33 @@ int main() {
                 CHECK(dev->LastFrame().draws < 24);
             }
 
+            TEST_STEP("clustered lighting: past 16 lights where the device has compute (the fixed list of 16 elsewhere)");
+            {
+                Scene lamps{"lamps"};
+                GameObject* floor = lamps.CreateGameObject("Floor");
+                floor->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                floor->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
+                for (int i = 0; i < 40; ++i) {
+                    GameObject* lamp = lamps.CreateGameObject("Lamp");
+                    auto* l = lamp->AddComponent<Light>();
+                    l->type = Light::Type::Point;
+                    l->range = 2.0f;
+                    lamp->transform->localPosition = Vec3{(float)(i % 8) * 3.0f - 10.5f, 1.0f, (float)(i / 8) * 3.0f - 6.0f};
+                }
+                lamps.Start(); lamps.Update(0.0f);
+                ApplySceneLight(lamps);
+                const Vec3 eye{0, 10, 12};
+                CHECK(r->RenderScene(lamps, TestView(eye), eye, 64, 48, clear) != nullptr);
+                if (sc) {
+                    const SceneRenderer::Stats& st = sc->LastStats();
+                    const bool compute = dev->GetComputeCaps().compute;
+                    std::printf("  40 lights: clustered %s, %u lights, %u dropped\n", st.clustered ? "yes" : "no", st.lights, st.lightsDropped);
+                    CHECK(st.clustered == compute);
+                    CHECK(st.lights + st.lightsDropped == 40);
+                    CHECK(st.lights == (compute ? 40u : 16u));
+                }
+            }
+
             TEST_STEP("one device per process");
             std::string why;
             auto second = CreateBgfxDevice(Backend::Noop, &why);

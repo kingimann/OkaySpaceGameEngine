@@ -85,6 +85,9 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
         if (L.blockSize > 0) want.insert(s == 0 ? 0u : 1u);
         for (const ProgramUniform& u : L.uniforms)
             if (u.kind == ProgramUniform::Kind::Sampler) { want.insert(2u + (std::uint32_t)u.offset); want.insert(18u + (std::uint32_t)u.offset); }
+        std::size_t stageBuffers = 0;   // read buffers (lit's CLUSTERED lights): binding 2 + stage, as a compute program's
+        for (const oshader::ProgramBuffer& pb : p.buffers)
+            if (s == 0 ? pb.inVertex : pb.inFragment) { want.insert(2u + (std::uint32_t)pb.stage); ++stageBuffers; }
         const std::set<std::uint32_t> got(info.bindings.begin(), info.bindings.end());   // set 0: (0 << 16) | binding
         CHECK(got == want);
         // The block: in order, 16 per vec4 and 64 per mat4, no gaps; the size is the end of the last member.
@@ -130,7 +133,7 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
             ++g_containers;
             CHECK(b.kind == (s == 0 ? 'V' : 'F'));
             CHECK(b.version == okr::kBgfxShaderVersion);
-            CHECK(b.uniforms.size() == L.uniforms.size());
+            CHECK(b.uniforms.size() == L.uniforms.size() + (t == okr::ShaderTarget::Spirv ? stageBuffers : 0u));
             for (std::size_t i = 0; i < b.uniforms.size() && i < L.uniforms.size(); ++i) {
                 const okr::BinaryUniform& bu = b.uniforms[i];
                 const ProgramUniform& u = L.uniforms[i];
@@ -219,6 +222,21 @@ int main() {
         CHECK(p.hasSurface);
         const CompiledProgram sk = CompileFile("lit", s, {{"SKINNED", 1.0f}});
         CheckProgram(sk, "lit skinned + surface");
+        CheckProgram(CompileFile("lit", s, {{"CLUSTERED", 1.0f}}), "lit clustered + surface");
+    }
+    {   // CLUSTERED: the lights from the two buffers (stages after the textures), none of the fixed list's per-light
+        // uniforms; without it, no buffer at all (a device without compute builds that one).
+        for (const auto& defs : std::vector<std::vector<std::pair<std::string, float>>>{
+                 {{"CLUSTERED", 1.0f}}, {{"CLUSTERED", 1.0f}, {"SKINNED", 1.0f}}, {{"CLUSTERED", 1.0f}, {"INSTANCED", 1.0f}}}) {
+            const CompiledProgram cl = CompileFile("lit", "", defs);
+            CheckProgram(cl, "lit clustered");
+            CHECK(cl.buffers.size() == 2 && cl.buffers[0].name == "lights" && cl.buffers[0].inFragment && cl.buffers[1].inFragment &&
+                  cl.buffers[0].stage == 11 && cl.buffers[1].stage == 12);
+            CHECK(Has(cl.fragment.glsl, "okb_clusters") && !Has(cl.fragment.glsl, "u_lightPos") && !Has(cl.fragment.glsl, "u_localShadow"));
+        }
+        const CompiledProgram fixed = CompileFile("lit");
+        CHECK(!Has(fixed.fragment.glsl, "okb_") && Has(fixed.fragment.glsl, "u_lightPos") && !Has(fixed.fragment.glsl, "u_clusterGrid"));
+        for (const char* u : {"u_lightRect", "u_lightRight", "u_lightUp", "u_localShadow", "u_lightCone"}) CHECK(Has(fixed.fragment.glsl, u));
     }
     {
         const CompiledProgram plain = CompileFile("lit");
@@ -464,6 +482,17 @@ int main() {
                 CHECK(rhi::CheckMslText(cull.compute.msl).empty());
             }
         }
+        {   // the light clusters (lit's CLUSTERED lists)
+            const CompiledProgram cl = oshader::CompileProgram(ReadFile(kDir + "cluster.okayshader"));
+            if (!cl.ok) std::cerr << "  cluster.okayshader: " << cl.FirstError() << "\n";
+            CHECK(cl.ok && cl.isCompute && cl.buffers.size() == 2 && cl.localSize[0] == 64);
+            if (cl.ok) {
+                const std::string bad = spirv::Validate(cl.compute.spirv);
+                if (!bad.empty()) std::cerr << "  cluster SPIR-V: " << bad << "\n";
+                CHECK(bad.empty());
+                CHECK(rhi::CheckMslText(cl.compute.msl).empty());
+            }
+        }
         // The rules, one error each.
         auto err = [](const std::string& body, const std::string& decls = "buffer b readwrite; indirect d;") {
             return oshader::CompileProgram("program;\n" + decls + "\ncompute(8) {\n" + body + "\n}\n").FirstError();
@@ -484,7 +513,8 @@ int main() {
         CHECK(Has(oshader::CompileProgram("program;\ncompute(64, 32) { }\n").FirstError(), "at most 1024"));
         CHECK(Has(oshader::CompileProgram("program;\ncompute(0) { }\n").FirstError(), "workgroup size"));
         CHECK(Has(oshader::CompileProgram("program;\nattribute vec3 a_position;\ncompute(8) { }\n").FirstError(), "no attributes"));
-        CHECK(Has(oshader::CompileProgram(Prog("buffer b read;", kClip, "")).FirstError(), "belong to a compute program"));
+        CHECK(Has(oshader::CompileProgram(Prog("buffer b readwrite;", kClip, "")).FirstError(), "only reads buffers"));
+        CHECK(Has(oshader::CompileProgram(Prog("indirect d;", kClip, "")).FirstError(), "only reads buffers"));
         CHECK(Has(oshader::CompileProgram(Prog("", kClip, "vec3 g = globalId;")).FirstError(), "compute block"));
         CHECK(Has(oshader::CompileProgram(Prog("", kClip, "") + "compute(8) { }\n").FirstError(), "no vertex or fragment block"));
         // The bgfx compute containers: 'C', the uniform table; Vulkan lists each buffer (type End, binding 2 + stage).
@@ -505,6 +535,47 @@ int main() {
                 CHECK(okr::WriteShaderBinary(b) == bytes);
             }
         }
+    }
+
+    TEST_STEP("read buffers in a vertex / fragment program (clustered lights)");
+    {
+        // The fragment stage reads a buffer; a buffer read only in a branch a define turns off is not declared.
+        const std::string src = Prog("buffer list read;\nbuffer spare read;\ndefine USE_SPARE = 0;", kClip,
+                                     "vec4 c = list[2.0]; if (USE_SPARE > 0.5) { c += spare[0.0]; } color = c;");
+        const CompiledProgram p = oshader::CompileProgram(src, [] { ProgramOptions o; o.spirv = true; return o; }());
+        CHECK(p.ok);
+        if (!p.ok) std::cerr << "  read buffers: " << p.FirstError() << "\n";
+        CHECK(p.buffers.size() == 2 && p.buffers[0].inFragment && !p.buffers[0].inVertex && !p.buffers[1].inFragment);
+        CHECK(Has(p.fragment.glsl, "readonly buffer OkayBuf_list") && !Has(p.fragment.glsl, "okb_spare"));
+        CHECK(!Has(p.vertex.glsl, "okb_list"));
+        CHECK(Has(p.fragment.hlsl, "Buffer<float4> okb_list : register(t0)"));
+        CHECK(Has(p.fragment.msl, "const device float4* okb_list [[buffer(1)]]"));
+        CHECK(rhi::CheckMslText(p.fragment.msl).empty());
+        const std::string bad = spirv::Validate(p.fragment.spirv);
+        CHECK(bad.empty());
+        if (!bad.empty()) std::cerr << "  read buffers SPIR-V: " << bad << "\n";
+        // Vulkan's fragment container lists the buffer it reads (type End, binding 2 + stage), the vertex one none.
+        const okr::ShaderBinary fb = okr::MakeStageBinary(p, Stage::Fragment, okr::ShaderTarget::Spirv);
+        const okr::ShaderBinary vb = okr::MakeStageBinary(p, Stage::Vertex, okr::ShaderTarget::Spirv);
+        int fbuf = 0, vbuf = 0;
+        for (const okr::BinaryUniform& u : fb.uniforms) if ((u.type & 0x0F) == okr::kUniformBuffer && u.name == "okb_list" && u.regIndex == 2) ++fbuf;
+        for (const okr::BinaryUniform& u : vb.uniforms) if ((u.type & 0x0F) == okr::kUniformBuffer) ++vbuf;
+        CHECK(fbuf == 1 && vbuf == 0);
+        // With the define on, both are read.
+        ProgramOptions on; on.defines = {{"USE_SPARE", 1.0f}};
+        const CompiledProgram q = oshader::CompileProgram(src, on);
+        CHECK(q.ok && q.buffers[1].inFragment && Has(q.fragment.glsl, "okb_spare"));
+        // The cache keeps the buffers and their stages.
+        namespace fs = std::filesystem;
+        const fs::path bdir = fs::temp_directory_path() / ("okr_shaders_readbuf_" + std::to_string((long long)std::hash<std::string>()(OKAY_SOURCE_DIR)));
+        std::error_code bec;
+        fs::remove_all(bdir, bec);
+        okr::ShaderCache bcache(bdir.string());
+        const okr::ProgramBinaries b1 = bcache.Build(src, ProgramOptions(), okr::ShaderTarget::Glsl);
+        const okr::ProgramBinaries b2 = bcache.Build(src, ProgramOptions(), okr::ShaderTarget::Glsl);
+        CHECK(b1.ok && b2.ok && b2.fromCache && !b2.info.isCompute && b2.info.buffers.size() == 2 && b2.info.buffers[0].inFragment &&
+              !b2.info.buffers[1].inFragment && b2.info.buffers[0].stage == 0);
+        fs::remove_all(bdir, bec);
     }
 
     TEST_STEP("program rules");

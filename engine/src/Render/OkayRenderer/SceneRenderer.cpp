@@ -32,6 +32,7 @@
 #include "okay/Scene/Transform.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -86,14 +87,16 @@ VertexLayout SceneVertexLayout() {
     return l;
 }
 
-ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target) {
+ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target, const std::vector<std::pair<std::string, float>>& defines) {
     std::string src, path;
     if (!EngineShaderSource(name, src, &path)) {
         ProgramBinaries b;
         b.error = std::string("no engine program '") + name + "'";
         return b;
     }
-    return BuildProgram(src, oshader::ProgramOptions(), target, path.empty() ? std::string(name) + ".okayshader (built in)" : path);
+    oshader::ProgramOptions o;
+    o.defines = defines;
+    return BuildProgram(src, o, target, path.empty() ? std::string(name) + ".okayshader (built in)" : path);
 }
 
 void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::array<int, 3>>* slotRanges) {
@@ -230,6 +233,13 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
         list.push_back({n, "", instanced, std::string(n) + " (INSTANCED)"});
     }
+    // ClusteredLighting: where the device has compute, lit and its variants are built CLUSTERED (and the cluster program).
+    const std::vector<std::pair<std::string, float>> clustered = {{"CLUSTERED", 1.0f}},
+        clusteredSkinned = {{"SKINNED", 1.0f}, {"CLUSTERED", 1.0f}}, clusteredInstanced = {{"INSTANCED", 1.0f}, {"CLUSTERED", 1.0f}};
+    list.push_back({"lit", "", clustered, "lit (CLUSTERED)"});
+    list.push_back({"lit", "", clusteredSkinned, "lit (SKINNED, CLUSTERED)"});
+    list.push_back({"lit", "", clusteredInstanced, "lit (INSTANCED, CLUSTERED)"});
+    list.push_back({"cluster", "", none, "cluster"});
     list.push_back({"sky", "", none, "sky"});
     list.push_back({"sky", "", {{"OCTA", 1.0f}}, "sky (OCTA)"});
     list.push_back({"envlight", "", none, "envlight"});
@@ -247,6 +257,8 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
         ss << f.rdbuf();
         list.push_back({"lit", ss.str(), none, file});
         list.push_back({"lit", ss.str(), skinned, file + " (SKINNED)"});
+        list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)"});
+        list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)"});
     }
     int stored = 0;
     for (ShaderTarget t : targets) {
@@ -284,6 +296,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_depthRt);
     m_dev.Destroy(m_occRt);
     m_dev.Destroy(m_cullReset); m_dev.Destroy(m_cull);
+    m_dev.Destroy(m_clusterProg); m_dev.Destroy(m_clusterLights); m_dev.Destroy(m_clusterLists);
     m_dev.Destroy(m_cullCasters); m_dev.Destroy(m_cullGroups); m_dev.Destroy(m_cullCopies); m_dev.Destroy(m_cullDraws);
     m_dev.Destroy(m_local);
     m_dev.Destroy(m_colorTarget);
@@ -316,6 +329,8 @@ bool SceneRenderer::MakeProgram(int which, const ProgramBinaries& b) {
         for (const UniformDecl& u : desc.uniforms) m_u[u.name] = m_dev.FindUniform(h, u.name);
         m_stage.clear();
         for (std::size_t i = 0; i < b.info.textures.size(); ++i) m_stage["s_" + b.info.textures[i].name] = (std::uint8_t)i;
+        for (const oshader::ProgramBuffer& pb : b.info.buffers)   // CLUSTERED: the lights and the cluster lists
+            if (pb.inFragment) m_stage["b_" + pb.name] = (std::uint8_t)pb.stage;
     } else {
         m_dev.Destroy(m_shadowProg);
         m_shadowProg = h;
@@ -328,6 +343,23 @@ bool SceneRenderer::Init() {
     m_error.clear();
     if (!ShaderTargetFor(m_dev.GetCaps().backend, m_target)) { m_error = std::string(BackendName(m_dev.GetCaps().backend)) + " takes no bgfx shaders"; return false; }
     const char* names[2] = {"lit", "shadow"};
+    // ClusteredLighting: the cluster program first; lit is then built CLUSTERED. Where either fails, lit takes the fixed
+    // list of 16 lights.
+    m_clusterOn = false;
+    const char* clEnv = std::getenv("OKAY_RENDERER_CLUSTERS");   // "0": the fixed list (to compare the two)
+    if (ClusteredLighting() && !(clEnv && clEnv[0] == '0') && m_dev.GetComputeCaps().compute) {
+        std::string csrc, cpath;
+        if (EngineShaderSource("cluster", csrc, &cpath)) {
+            const ProgramBinaries cb = BuildProgram(csrc, oshader::ProgramOptions(), m_target, cpath.empty() ? "cluster.okayshader (built in)" : cpath);
+            if (cb.ok) m_clusterProg = m_dev.CreateComputeProgram(ToComputeProgramDesc(cb));
+            if (m_clusterProg.Valid()) {
+                for (std::size_t k = 0; k < cb.info.buffers.size() && k < 2; ++k) m_clusterStage[k] = cb.info.buffers[k].stage;
+                m_clusterOn = true;
+            } else {
+                Log::Warning("[OkayRenderer] light clusters: ", cb.ok ? m_dev.LastError() : cb.error, " (lit takes the first 16 lights)");
+            }
+        }
+    }
     std::string src, path;
     if (EngineShaderSource("lit", src, &path) && !path.empty()) {
         // OKAY_SHADER_DIR holds the programs: build them through the hot-reload library.
@@ -335,9 +367,22 @@ bool SceneRenderer::Init() {
         for (int i = 0; i < 2; ++i) {
             std::string s2, p2;
             if (!EngineShaderSource(names[i], s2, &p2)) { m_error = std::string("no engine program '") + names[i] + "'"; return false; }
-            if (p2.empty()) { m_libId[i] = -1; if (!MakeProgram(i, BuildSceneProgram(names[i], m_target))) return false; continue; }
-            m_libId[i] = m_library->Load(ProgramRequest{p2, "", {}});
+            const std::vector<std::pair<std::string, float>> defs = i == 0 ? LitDefines({}) : std::vector<std::pair<std::string, float>>();
+            if (p2.empty()) {
+                m_libId[i] = -1;
+                if (i == 0 && m_clusterOn && MakeProgram(0, BuildSceneProgram("lit", m_target, defs))) continue;
+                if (i == 0) ClustersOff();
+                if (!MakeProgram(i, BuildSceneProgram(names[i], m_target))) return false;
+                continue;
+            }
+            m_libId[i] = m_library->Load(ProgramRequest{p2, "", defs});
             const ShaderLibrary::Program* p = m_library->Get(m_libId[i]);
+            if (i == 0 && m_clusterOn) {
+                if (p && p->binaries.ok && MakeProgram(0, p->binaries)) continue;
+                ClustersOff();   // lit CLUSTERED was refused: the fixed list
+                m_libId[0] = m_library->Load(ProgramRequest{p2, "", {}});
+                p = m_library->Get(m_libId[0]);
+            }
             if (!p || !p->binaries.ok) { m_error = p ? p->error : "no program"; return false; }
             if (!MakeProgram(i, p->binaries)) return false;
         }
@@ -346,7 +391,8 @@ bool SceneRenderer::Init() {
                 if (id == m_libId[i] && MakeProgram(i, p.binaries)) { ++m_stats.shaderReloads; m_variantsStale = true; }
         });
     } else {
-        for (int i = 0; i < 2; ++i)
+        if (m_clusterOn && !MakeProgram(0, BuildSceneProgram("lit", m_target, LitDefines({})))) ClustersOff();   // the fixed list
+        for (int i = m_prog.Valid() ? 1 : 0; i < 2; ++i)
             if (!MakeProgram(i, BuildSceneProgram(names[i], m_target))) return false;
     }
     BuildVariants();
@@ -377,7 +423,9 @@ void SceneRenderer::BuildVariants() {
         so.spirv = m_target == ShaderTarget::Spirv;
         std::string src2, path2;
         if (EngineShaderSource("lit", src2, &path2)) {
-            const ProgramBinaries b = BuildProgram(src2, so, m_target, "lit.okayshader (SKINNED)");
+            oshader::ProgramOptions lo = so;
+            lo.defines = LitDefines(so.defines);
+            const ProgramBinaries b = BuildProgram(src2, lo, m_target, "lit.okayshader (SKINNED)");
             if (b.ok) m_skinProg = m_dev.CreateProgram(ToProgramDesc(b));
             if (!m_skinProg.Valid()) Log::Warning("[OkayRenderer] skinned lit program: ", b.ok ? m_dev.LastError() : b.error, " (skinning stays on the CPU)");
         }
@@ -399,7 +447,9 @@ void SceneRenderer::BuildVariants() {
         io.spirv = m_target == ShaderTarget::Spirv;
         std::string src2, path2;
         if (EngineShaderSource("lit", src2, &path2)) {
-            const ProgramBinaries b = BuildProgram(src2, io, m_target, "lit.okayshader (INSTANCED)");
+            oshader::ProgramOptions lo = io;
+            lo.defines = LitDefines(io.defines);
+            const ProgramBinaries b = BuildProgram(src2, lo, m_target, "lit.okayshader (INSTANCED)");
             if (b.ok) m_instProg = m_dev.CreateProgram(ToProgramDesc(b));
             if (!m_instProg.Valid()) Log::Warning("[OkayRenderer] instanced lit program: ", b.ok ? m_dev.LastError() : b.error, " (one draw per object)");
         }
@@ -523,11 +573,14 @@ SceneRenderer::CustomLit* SceneRenderer::CustomFor(const std::string& path, bool
     opt.surface = ss.str();
     opt.spirv = m_target == ShaderTarget::Spirv;
     if (skinned) opt.defines = {{"SKINNED", 1.0f}};
+    opt.defines = LitDefines(opt.defines);
     const ProgramBinaries b = BuildProgram(litSrc, opt, m_target, path);
     if (!b.ok) { Log::Error("[OkayRenderer] custom shader ", path, ": ", b.error, " (drawn with the Standard material)"); return nullptr; }
     c.prog = m_dev.CreateProgram(ToProgramDesc(b));
     if (!c.prog.Valid()) { Log::Error("[OkayRenderer] custom shader ", path, ": ", m_dev.LastError()); return nullptr; }
     for (std::size_t i = 0; i < b.info.textures.size(); ++i) c.stage["s_" + b.info.textures[i].name] = (std::uint8_t)i;
+    for (const oshader::ProgramBuffer& pb : b.info.buffers)   // CLUSTERED: after the surface's textures and lit's
+        if (pb.inFragment) c.stage["b_" + pb.name] = (std::uint8_t)pb.stage;
     c.writesAlpha = b.info.surfaceWritesAlpha;
     c.failed = false;
     return &c;
@@ -876,6 +929,72 @@ const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vec
         }
     }
     return *out;
+}
+
+// ---- clustered lighting (stage 6, piece 2) ---------------------------------------------------------------------------
+std::vector<std::pair<std::string, float>> SceneRenderer::LitDefines(std::vector<std::pair<std::string, float>> d) const {
+    if (m_clusterOn) d.push_back({"CLUSTERED", 1.0f});
+    return d;
+}
+
+void SceneRenderer::ClustersOff() {
+    if (!m_clusterOn) return;
+    Log::Warning("[OkayRenderer] lit with light clusters: ", m_error.empty() ? m_dev.LastError() : m_error, " (lit takes the first 16 lights)");
+    m_error.clear();
+    m_clusterOn = false;
+    m_dev.Destroy(m_clusterProg);
+    m_clusterProg = ProgramHandle{};
+}
+
+// The frame's lights (8 records each, lit's CLUSTERED layout) go up, and cluster.okayshader sorts them into the grid in
+// view 0, before any view reads them. The camera's clusters: tiles in the view-projection's x / w and y / w, depth slices
+// along the camera's forward axis (from the view-projection: its w row, or its z row for an orthographic camera).
+bool SceneRenderer::ClustersPrepare(const std::vector<LightSample>& lights, const std::vector<float>& lightData, const Mat4& vp, const Vec3& eye) {
+    if (!m_clusterOn || !m_clusterProg.Valid() || lights.empty()) return false;
+    const std::uint32_t n = (std::uint32_t)lights.size();
+    const std::uint32_t clusters = kClusterTiles * kClusterTilesY * kClusterSlices, stride = 1 + kMaxClusterList;
+    if (!m_clusterLights.Valid() || m_clusterLightsCap < n * 8) {
+        m_dev.Destroy(m_clusterLights);
+        m_clusterLightsCap = std::max(n * 8, std::max(m_clusterLightsCap * 2, 64u * 8u));
+        m_clusterLights = m_dev.CreateComputeBuffer(m_clusterLightsCap);
+    }
+    if (!m_clusterLists.Valid()) m_clusterLists = m_dev.CreateComputeBuffer(clusters * stride);
+    if (!m_clusterLights.Valid() || !m_clusterLists.Valid()) return false;
+    m_dev.UpdateComputeBuffer(m_clusterLights, 0, lightData.data(), n * 8);
+    auto row = [&](int r, float* o) { for (int c = 0; c < 4; ++c) o[c] = vp.m[c * 4 + r]; };
+    float rz[4];
+    row(0, m_clusterU[0]); row(1, m_clusterU[1]); row(3, m_clusterU[2]); row(2, rz);
+    Vec3 f{m_clusterU[2][0], m_clusterU[2][1], m_clusterU[2][2]};
+    if (f.SqrMagnitude() < 1e-12f) f = Vec3{rz[0], rz[1], rz[2]};   // orthographic: clip w is constant, the depth is in z
+    f = f.SqrMagnitude() > 1e-24f ? f.Normalized() : Vec3{0, 0, -1};
+    m_clusterU[3][0] = f.x; m_clusterU[3][1] = f.y; m_clusterU[3][2] = f.z; m_clusterU[3][3] = -Vec3::Dot(f, eye);
+    // Near and far: the depth of the points at the middle of the screen at clip depth -1 and 1 (either convention).
+    const Mat4 inv = vp.Inverse();
+    auto depthAt = [&](float z) {
+        const Vec4 q = inv * Vec4{0.0f, 0.0f, z, 1.0f};
+        const Vec3 pnt = std::fabs(q.w) > 1e-12f ? Vec3{q.x / q.w, q.y / q.w, q.z / q.w} : Vec3{q.x, q.y, q.z};
+        return Vec3::Dot(f, pnt - eye);
+    };
+    const float dA = depthAt(-1.0f), dB = depthAt(1.0f);
+    float nearD = std::min(dA, dB), farD = std::max(dA, dB);
+    if (!(nearD > 0.05f)) nearD = 0.05f;
+    if (!(farD > nearD * 1.5f)) farD = nearD * 1000.0f;
+    const float grid[4] = {(float)kClusterTiles, (float)kClusterTilesY, (float)kClusterSlices, (float)n};
+    const float depth[4] = {nearD, farD, std::log(farD / nearD), (float)stride};
+    std::memcpy(m_clusterU[4], grid, sizeof grid);
+    std::memcpy(m_clusterU[5], depth, sizeof depth);
+    static const char* const kNames[6] = {"u_clusterX", "u_clusterY", "u_clusterW", "u_clusterD", "u_clusterGrid", "u_clusterDepth"};
+    for (int k = 0; k < 6; ++k) m_dev.SetUniform(m_dev.FindUniform(m_clusterProg, kNames[k]), m_clusterU[k]);
+    m_dev.SetComputeBuffer((std::uint8_t)m_clusterStage[0], m_clusterLights, BufferAccess::Read);
+    m_dev.SetComputeBuffer((std::uint8_t)m_clusterStage[1], m_clusterLists, BufferAccess::Write);
+    m_dev.Dispatch(0, m_clusterProg, (clusters + 63) / 64);
+    return true;
+}
+
+void SceneRenderer::BindClusters(const std::unordered_map<std::string, std::uint8_t>& stages) {
+    auto a = stages.find("b_lights"), b = stages.find("b_clusters");
+    if (a != stages.end()) m_dev.SetComputeBuffer(a->second, m_clusterLights, BufferAccess::Read);
+    if (b != stages.end()) m_dev.SetComputeBuffer(b->second, m_clusterLists, BufferAccess::Read);
 }
 
 bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* ignore, const ShadowPlan& plan) {
@@ -1405,7 +1524,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         lights.push_back(s);
         sunIndex = 0;
     }
-    if (lights.size() > 16) lights.resize(16);
+    // The fixed list takes 16 lights; the light clusters up to kMaxClusterLights (ClusteredLighting).
+    const std::size_t maxLights = m_clusterOn ? (std::size_t)kMaxClusterLights : 16u;
+    if (lights.size() > maxLights) { m_stats.lightsDropped = (std::uint32_t)(lights.size() - maxLights); lights.resize(maxLights); }
     m_stats.lights = (std::uint32_t)lights.size();
 
     // ---- the sun's cascades -------------------------------------------------------------------------------------------
@@ -1500,8 +1621,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const float fogParams[4] = {rs.fogStart, rs.fogEnd, rs.fogDensity, (float)rs.fogMode};
     const float fogHeight[4] = {rs.fogHeight, rs.fogFalloff, 0, 0};
     const float lightCount[4] = {(float)lights.size(), 0, 0, 0};
-    float lpos[16 * 4], ldir[16 * 4], lcol[16 * 4], lcone[16 * 4];
-    std::memset(lpos, 0, sizeof lpos); std::memset(ldir, 0, sizeof ldir); std::memset(lcol, 0, sizeof lcol); std::memset(lcone, 0, sizeof lcone);
+    // Per light: the fixed list's arrays (at least 16 each, the uniforms' size; with the clusters, one per light).
+    const std::size_t NL = std::max<std::size_t>(lights.size(), 16);
+    std::vector<float>& lpos = m_lightArrays[0]; std::vector<float>& ldir = m_lightArrays[1];
+    std::vector<float>& lcol = m_lightArrays[2]; std::vector<float>& lcone = m_lightArrays[3];
+    std::vector<float>& lrect = m_lightArrays[4]; std::vector<float>& lright = m_lightArrays[5];
+    std::vector<float>& lup = m_lightArrays[6]; std::vector<float>& localL = m_lightArrays[7];
+    for (std::vector<float>& a : m_lightArrays) a.assign(NL * 4, 0.0f);
     for (std::size_t i = 0; i < lights.size(); ++i) {
         const LightSample& ls = lights[i];
         const Vec3 d = ls.dir.Normalized();
@@ -1511,10 +1637,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         lcone[i * 4 + 0] = ls.cosOuter; lcone[i * 4 + 1] = ls.cosInner;
     }
     // Rectangle panels and light masks: half sizes, mask row + 1 (0: none) and scale, the light's axes (okay::Lighting).
-    float lrect[16 * 4], lright[16 * 4], lup[16 * 4];
-    std::memset(lright, 0, sizeof lright); std::memset(lup, 0, sizeof lup);
     bool anyMask = false;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < (int)NL; ++i) {
         lrect[i * 4 + 0] = lrect[i * 4 + 1] = lrect[i * 4 + 3] = 0.0f;
         lrect[i * 4 + 2] = 0.0f;
         if (i >= (int)lights.size()) continue;
@@ -1547,9 +1671,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         casInfo[c * 4] = plan.cascade[c].texelWorld;
     }
     // Local shadow tiles: per light the first tile (-1: none), strength, bias, texel size at 1 m; per tile its matrix.
-    float localM[16 * ShadowPlan::kMaxLocalTiles], localL[16 * 4];
+    float localM[16 * ShadowPlan::kMaxLocalTiles];
     std::memset(localM, 0, sizeof localM);
-    for (int i = 0; i < 16; ++i) { localL[i * 4] = -1.0f; localL[i * 4 + 1] = localL[i * 4 + 2] = localL[i * 4 + 3] = 0.0f; }
+    for (std::size_t i = 0; i < NL; ++i) localL[i * 4] = -1.0f;
     if (localOn) {
         for (const LocalShadowGpu& ls : plan.local) {
             if (ls.light < 0 || ls.light >= (int)lights.size()) continue;
@@ -1563,6 +1687,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             }
         }
     }
+    // The light clusters: every light's eight records (lit's CLUSTERED layout), then the compute pass in view 0.
+    if (m_clusterOn) {
+        m_clusterData.resize(lights.size() * 32);
+        for (std::size_t i = 0; i < lights.size(); ++i)
+            for (int k = 0; k < 8; ++k) std::memcpy(&m_clusterData[i * 32 + (std::size_t)k * 4], &m_lightArrays[(std::size_t)k][i * 4], 4 * sizeof(float));
+    }
+    m_stats.clustered = ClustersPrepare(lights, m_clusterData, vp, eye);
     const float localAtlasU[4] = {localOn ? 1.0f : 0.0f, (float)std::max(plan.tileSize, 1), caps.originBottomLeft ? 1.0f : 0.0f, 0.0f};
     const TextureHandle localTex = m_dev.RenderTargetDepth(localOn ? m_local : m_noShadow);
     const Mat4 viewProj = toDevice * vp;
@@ -1596,10 +1727,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_fogParams", fogParams);
         Uniform("u_fogHeight", fogHeight);
         Uniform("u_lightCount", lightCount);
-        Uniform("u_lightPos", lpos, 16);
-        Uniform("u_lightDir", ldir, 16);
-        Uniform("u_lightColor", lcol, 16);
-        Uniform("u_lightCone", lcone, 16);
+        Uniform("u_lightPos", lpos.data(), 16);
+        Uniform("u_lightDir", ldir.data(), 16);
+        Uniform("u_lightColor", lcol.data(), 16);
+        Uniform("u_lightCone", lcone.data(), 16);
         Uniform("u_shadow", shadowU);
         Uniform("u_shadowSun", shadowSunU);
         Uniform("u_sunDir", sunDirU);
@@ -1607,11 +1738,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_cascadeSphere", casSphere, 4);
         Uniform("u_cascadeInfo", casInfo, 4);
         Uniform("u_localMatrix", localM, ShadowPlan::kMaxLocalTiles);
-        Uniform("u_localShadow", localL, 16);
+        Uniform("u_localShadow", localL.data(), 16);
         Uniform("u_localAtlas", localAtlasU);
-        Uniform("u_lightRect", lrect, 16);
-        Uniform("u_lightRight", lright, 16);
-        Uniform("u_lightUp", lup, 16);
+        Uniform("u_lightRect", lrect.data(), 16);
+        Uniform("u_lightRight", lright.data(), 16);
+        Uniform("u_lightUp", lup.data(), 16);
+        if (m_stats.clustered) {
+            static const char* const kClusterNames[6] = {"u_clusterX", "u_clusterY", "u_clusterW", "u_clusterD", "u_clusterGrid", "u_clusterDepth"};
+            for (int k = 0; k < 6; ++k) Uniform(kClusterNames[k], m_clusterU[k]);
+        }
         Uniform("u_lightMasks", masksU);
         Uniform("u_sunSoft", sunSoftU);
         Uniform("u_env", envU);
@@ -1704,6 +1839,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         SamplerDesc envSmp; envSmp.clamp = true; envSmp.linear = true;   // the atlas and the probes: bilinear, no mips
         Bind("s_envMap", envTex, envSmp);
         Bind("s_probeGrid", probeTexH, envSmp);
+        if (m_stats.clustered) BindClusters(m_bindStage ? *m_bindStage : m_stage);   // lit CLUSTERED's two buffers
     };
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.

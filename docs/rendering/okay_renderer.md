@@ -425,6 +425,26 @@ at once): no cap, worst frame 271.0 ms (all in 1 frame); a 4 MB cap, worst frame
 gain is small here because llvmpipe's upload is cheap next to its drawing; not measured on a GPU. Bench scenes:
 `check_backend.py` PASS, 9 of 9 close.
 
+**Piece 2: clustered lighting, past 16 lights (done).** Where the device has compute, `assets/shaders/okr/cluster.okayshader`
+cuts the camera's view into 16 x 9 tiles times 24 depth slices (exponential between near and far) and, one invocation
+per cluster, lists the lights whose sphere (range, plus a rectangle panel's half diagonal, plus 1 % and 1 cm) is not wholly
+outside one of the cluster's six planes (the four side planes come from the view-projection's rows, the ends from the
+depth along its forward axis, so any projection works); a directional light is in every cluster. lit's new `CLUSTERED`
+define fetches the lights from the `lights` buffer (8 records per light, the fixed list's eight uniforms) and loops over
+its pixel's cluster's list only; the per-light shading is the same code, only the fetch changed. Up to 1,024 lights a frame
+(`SceneRenderer::kMaxClusterLights`), up to 32 per cluster (the first ones in the light list). The pass runs in view 0,
+before every view that reads it. lit and its SKINNED / INSTANCED / custom-surface variants are built CLUSTERED when the
+cluster program builds (`SceneRenderer::ClusteredLighting()`, on; `OKAY_RENDERER_CLUSTERS=0` turns it off to compare);
+without compute, or if the device refuses the CLUSTERED lit, lit takes the first 16 lights as before
+(`Stats::lightsDropped` counts the rest). The exporter precompiles both forms. New in the shader language: read buffers in
+vertex / fragment programs (`okay_renderer_shaders.md`). Checked: `okr_shaders` (lit CLUSTERED with every variant and
+surface in every target, the cluster program, read buffers, the cache); `okay_renderer` (40 lights on Noop: all 40 kept);
+`okay_renderer_gl` (OpenGL on llvmpipe): 16 lights draw the same picture with clusters as with the fixed list (mean
+difference 0.000); 160 lights: all 160 shade with clusters (mean brightness 129.3 against 113.9 with the fixed list's
+16). Bench: `many_lights` (65 lights) now shows all of them, so its GL baseline picture was taken again; the other eight
+scenes stay close. Speed: "Known, for later" below. Written from Olsson, Billeter and Assarsson 2012 ("Clustered
+Deferred and Forward Shading") as an idea; the code is our own. Direct3D, Vulkan and Metal unverified.
+
 ## Physically based light (branch `local/okr-pbr`, 2026-12-06)
 
 **What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with
@@ -521,6 +541,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
+| Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |

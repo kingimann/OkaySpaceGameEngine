@@ -551,7 +551,9 @@ public:
             if (!attrSyms.empty() || !varySyms.empty()) Error(Peek(), "a compute program has no attributes or varyings");
             return;
         }
-        if (!bufSyms.empty()) Error(Peek(), "buffers belong to a compute program (compute(...) { })");
+        for (int b : bufSyms)   // a vertex / fragment program reads buffers; writing them is a compute program's job
+            if (syms[(std::size_t)b].kind == SymKind::Indirect || syms[(std::size_t)b].access != 0)
+                Error(Peek(), "a vertex or fragment program only reads buffers ('buffer " + syms[(std::size_t)b].name + " read;'); writing one is a compute program's job");
         if (vbody < 0) Error(Peek(), "the program has no vertex block");
         if (fbody < 0) Error(Peek(), "the program has no fragment block");
         if (!writesClip) Error(Peek(), "the vertex block never writes clip (the clip-space position)");
@@ -1207,7 +1209,6 @@ private:
         if (sy.kind == SymKind::ComputeIn && m_stage != 3) Error(t, "globalId is read in a compute block");
         if (sy.kind == SymKind::Indirect) Error(t, "indirect buffer '" + t.text + "' is only written, with drawIndexedIndirect or drawIndirect");
         if (sy.kind == SymKind::Buffer) {
-            if (m_stage != 3) Error(t, "buffer '" + t.text + "' is used in the compute block");
             if (sy.access == 1) Error(t, "buffer '" + t.text + "' is write-only (declare it read or readwrite)");
             Use(s);
             ExpectP("[", "after the buffer name (read buf[i])");
@@ -1562,11 +1563,16 @@ public:
                 for (const ProgramVarying& v : cp.varyings) o += "in " + Ty(v.type) + " " + v.name + ";\n";
                 if (cp.writesColor) o += "out vec4 bgfx_FragColor;\n";
             }
+            for (const ProgramBuffer& b : cp.buffers)
+                if (m_vert ? b.inVertex : b.inFragment)
+                    o += "layout(std430, binding = " + std::to_string(b.stage) + ") readonly buffer OkayBuf_" + b.name + " { vec4 okb_" + b.name + "[]; };\n";
             o += GlslUniforms(L);
             o += Helpers();
             o += "void main() {\n";
         } else if (H) {
             o += HlslResources(L);
+            for (const ProgramBuffer& b : cp.buffers)
+                if (m_vert ? b.inVertex : b.inFragment) o += "Buffer<float4> okb_" + b.name + " : register(t" + std::to_string(b.stage) + ");\n";
             if (m_vert) {
                 o += "struct OkayVsIn {\n";
                 for (const ProgramAttribute& a : cp.attributes) o += "  " + Ty(a.type) + " " + a.name + " : " + HlslSemantic(a.name) + ";\n";
@@ -1601,6 +1607,8 @@ public:
             const bool retOut = m_vert || cp.writesColor;
             o += std::string(m_vert ? "vertex " : "fragment ") + (retOut ? "xlatMtlMain_out" : "void") + " xlatMtlMain(xlatMtlMain_in _in [[stage_in]]" +
                  MslResourceParams(L);
+            for (const ProgramBuffer& b : cp.buffers)   // bgfx's Metal renderer binds a draw's buffer at stage + 1, as for compute
+                if (m_vert ? b.inVertex : b.inFragment) o += ", const device float4* okb_" + b.name + " [[buffer(" + std::to_string(b.stage + 1) + ")]]";
             o += ") {\n";
             if (retOut) o += "  xlatMtlMain_out _out = {};\n";
         }
@@ -2035,6 +2043,11 @@ public:
         const CompiledProgram& cp = *m_cp;
         const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
         Resources(L, m_vert ? 0u : 1u);
+        for (std::size_t i = 0; i < cp.buffers.size(); ++i) {   // read buffers, as a compute program's (binding 2 + stage)
+            const ProgramBuffer& b = cp.buffers[i];
+            if (m_vert ? b.inVertex : b.inFragment)
+                m_bufs[(int)i] = M.StorageBuffer(0, 2u + (std::uint32_t)b.stage, M.TVec(4), true, false, ("okb_" + b.name).c_str());
+        }
         if (m_vert) {
             for (std::size_t i = 0; i < cp.attributes.size(); ++i)
                 m_attr[cp.attributes[i].name] = M.Input(Ty(cp.attributes[i].type), (int)i, cp.attributes[i].name.c_str());
@@ -2888,6 +2901,7 @@ CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& 
         b.indirect = sy.kind == SymKind::Indirect;
         b.access = b.indirect ? ProgramBuffer::Access::Write : (ProgramBuffer::Access)sy.access;
         b.stage = (int)out.textures.size() + (int)i;
+        if (!out.isCompute) { b.inVertex = usedIn(1, p.bufSyms[i]); b.inFragment = usedIn(2, p.bufSyms[i]); }
         out.buffers.push_back(b);
     }
     const std::vector<int> stages = out.isCompute ? std::vector<int>{3} : std::vector<int>{1, 2};

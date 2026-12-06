@@ -63,7 +63,8 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
                             std::vector<std::string>* skipped = nullptr);
 
 /// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
-ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target);
+ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target,
+                                  const std::vector<std::pair<std::string, float>>& defines = {});
 /// The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
 VertexLayout SceneVertexLayout();
 constexpr int kSceneFloatsPerVertex = 15;
@@ -148,6 +149,8 @@ public:
         std::uint32_t meshPrefetched = 0;        ///< meshes of loaded streaming cells uploaded before they were seen
         std::uint64_t meshResidentBytes = 0;     ///< mesh bytes on the device after this frame
         std::uint32_t animatedMeshes = 0;        ///< meshes refilled as animated this frame (changing in place every frame)
+        bool clustered = false;                  ///< lit read this frame's lights from the light clusters (ClusteredLighting)
+        std::uint32_t lightsDropped = 0;         ///< lights past the limit (16 without clusters, kMaxClusterLights with)
         bool environment = false;          ///< the environment atlas lit the frame (image-based light)
         bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
         bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
@@ -164,6 +167,13 @@ public:
     /// and cascade. Used where the device has compute and indirect draws and the frame has at least GpuShadowCullMin()
     /// such casters; skinned, deformed and single-mesh casters stay on the CPU path. On by default.
     static bool& GpuShadowCulling() { static bool on = true; return on; }
+    /// Clustered lighting (stage 6, piece 2): where the device has compute, a compute pass (cluster.okayshader) sorts the
+    /// frame's lights into a grid of clusters (kClusterTiles x kClusterTilesY tiles times kClusterSlices depth slices)
+    /// and lit loops over its pixel's cluster only: up to kMaxClusterLights lights a frame, kMaxClusterList per cluster.
+    /// Without compute (or off), lit takes the first 16 lights, as before. On by default; read when the renderer starts.
+    static bool& ClusteredLighting() { static bool on = true; return on; }
+    static constexpr std::uint32_t kMaxClusterLights = 1024, kMaxClusterList = 32;
+    static constexpr std::uint32_t kClusterTiles = 16, kClusterTilesY = 9, kClusterSlices = 24;
     static std::uint32_t& GpuShadowCullMin() { static std::uint32_t casters = 64; return casters; }
     /// Occlusion against the depth of the big objects of an earlier frame (stage 5, piece 3): each frame the items that
     /// cover at least OccluderScreenSize() of the view height draw their distance into a small picture, read back without
@@ -276,7 +286,7 @@ private:
     struct CustomLit {
         std::uint64_t generation = ~0ull;
         ProgramHandle prog;
-        std::unordered_map<std::string, std::uint8_t> stage;   // texture stages by sampler name
+        std::unordered_map<std::string, std::uint8_t> stage;   // texture stages by sampler name (and b_lights / b_clusters)
         bool failed = false;
         bool writesAlpha = false;
     };
@@ -349,6 +359,20 @@ private:
     std::uint64_t m_meshBytes = 0;          // mesh bytes on the device
     bool m_lastDeferred = false;            // the last MeshFor put its upload off (the cap)
     std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
+    // ClusteredLighting
+    std::vector<std::pair<std::string, float>> LitDefines(std::vector<std::pair<std::string, float>> d) const;
+    /// Upload the frame's lights and dispatch cluster.okayshader into view 0; false when the frame uses the fixed list.
+    bool ClustersPrepare(const std::vector<LightSample>& lights, const std::vector<float>& lightData, const Mat4& vp, const Vec3& eye);
+    void BindClusters(const std::unordered_map<std::string, std::uint8_t>& stages);
+    void ClustersOff();   // lit CLUSTERED could not be made: the fixed list (logged once)
+    bool m_clusterOn = false;                 // lit was built CLUSTERED (the cluster program is there)
+    ProgramHandle m_clusterProg;
+    int m_clusterStage[2] = {0, 1};           // the cluster program's lights, clusters stages
+    ComputeBufferHandle m_clusterLights, m_clusterLists;
+    std::uint32_t m_clusterLightsCap = 0;
+    float m_clusterU[6][4] = {};              // u_clusterX, Y, W, D, Grid, Depth of this frame
+    std::vector<float> m_lightArrays[8];      // per light: position, direction, colour, cone, rectangle, right, up, shadow
+    std::vector<float> m_clusterData;         // the same, 8 records per light (the lights buffer)
     // GpuShadowCulling
     bool m_cullTried = false;
     ProgramHandle m_cullReset, m_cull;

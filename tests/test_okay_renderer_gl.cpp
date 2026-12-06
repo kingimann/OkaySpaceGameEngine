@@ -1079,6 +1079,83 @@ int main() {
         CHECK(framesNoCap == 1 && framesCap > 1 && framesCap < 40);
     }
 
+    TEST_STEP("clustered lighting: the lights sorted into clusters on the GPU; past 16 lights, every one shows");
+    {
+        // A floor under a grid of coloured point lights. `lamps` lights; the fixed-list renderer (a second SceneRenderer on
+        // the same device, built without clusters) takes the first 16.
+        auto scene = [&](Scene& s, int lamps) {
+            AddLightFloor(s, 60.0f);
+            for (int i = 0; i < lamps; ++i) {
+                GameObject* lamp = s.CreateGameObject("Lamp");
+                auto* l = lamp->AddComponent<Light>();
+                l->type = Light::Type::Point;
+                l->color = Color::FromBytes((std::uint8_t)(80 + (i * 53) % 176), (std::uint8_t)(80 + (i * 97) % 176), (std::uint8_t)(80 + (i * 31) % 176));
+                l->intensity = 1.5f;
+                l->range = 3.5f;
+                l->castShadows = false;
+                lamp->transform->localPosition = Vec3{(float)(i % 16) * 3.0f - 22.5f, 0.8f, -(float)(i / 16) * 3.0f + 4.0f};
+            }
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+        };
+        const int CW = 192, CH = 108;
+        const Vec3 eye{0, 14, 14};
+        const Mat4 vp = Mat4::Perspective(60.0f, (float)CW / (float)CH, 0.1f, 150.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+        SceneRenderer* clusteredR = r->Scene3D();
+        SceneRenderer::ClusteredLighting() = false;
+        SceneRenderer fixedR(*r->GetDevice());
+        const bool fixedOk = fixedR.Init();
+        SceneRenderer::ClusteredLighting() = true;
+        CHECK(fixedOk);
+        const bool canCluster = r->GetDevice()->GetComputeCaps().compute;
+        auto draw = [&](SceneRenderer& sr, Scene& s, std::vector<std::uint8_t>& px, double& ms) {
+            px.assign((std::size_t)CW * CH * 4, 0);
+            sr.Render(s, vp, eye, CW, CH, clear, nullptr, px.data());   // warm-up
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 5; ++f) sr.Render(s, vp, eye, CW, CH, clear, nullptr, px.data());
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 5.0;
+        };
+        auto meanLuma = [&](const std::vector<std::uint8_t>& px) {
+            double sum = 0;
+            for (std::size_t i = 0; i + 3 < px.size(); i += 4) sum += Luma(px, i);
+            return sum / (double)(px.size() / 4);
+        };
+        if (clusteredR && fixedOk) {
+            // 16 lights: both paths shade the same lights, so the pictures match.
+            Scene s16{"16 lamps"};
+            scene(s16, 16);
+            std::vector<std::uint8_t> a, b;
+            double msA = 0, msB = 0;
+            draw(*clusteredR, s16, a, msA);
+            const SceneRenderer::Stats st16 = clusteredR->LastStats();
+            draw(fixedR, s16, b, msB);
+            int big = 0;
+            const double mean = MeanAbs(a, b, &big);
+            std::printf("  16 lights: clustered %s, %.1f ms; the fixed list %.1f ms; pictures: mean difference %.3f, %d pixels off by more than 40\n",
+                        st16.clustered ? "yes" : "no", msA, msB, mean, big);
+            CHECK(st16.clustered == canCluster);
+            CHECK(mean < 0.5 && big == 0);
+            // 160 lights: the clusters take all of them, the fixed list 16; the floor far from the first 16 is lit only with
+            // clusters.
+            Scene s160{"160 lamps"};
+            scene(s160, 160);
+            double msC = 0, msD = 0;
+            draw(*clusteredR, s160, a, msC);
+            const SceneRenderer::Stats stC = clusteredR->LastStats();
+            draw(fixedR, s160, b, msD);
+            const SceneRenderer::Stats stD = fixedR.LastStats();
+            const double lumC = meanLuma(a), lumD = meanLuma(b);
+            std::printf("  160 lights: clustered %u lights (%u dropped), mean brightness %.1f, %.1f ms; the fixed list %u lights (%u dropped),"
+                        " mean brightness %.1f, %.1f ms\n", stC.lights, stC.lightsDropped, lumC, msC, stD.lights, stD.lightsDropped, lumD, msD);
+            CHECK(stD.lights == 16 && stD.lightsDropped == 144 && !stD.clustered);
+            if (canCluster) {
+                CHECK(stC.clustered && stC.lights == 160 && stC.lightsDropped == 0);
+                CHECK(lumC > lumD + 5.0);
+            }
+        }
+    }
+
     TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");
     if (Device* dev = r->GetDevice()) {
         const ComputeCaps cc = dev->GetComputeCaps();

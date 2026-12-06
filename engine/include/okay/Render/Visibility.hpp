@@ -62,6 +62,11 @@ struct Frame {
 inline float& RenderViewFovY() { static float v = 60.0f; return v; }
 
 inline bool& OcclusionCullingEnabled() { static bool on = true; return on; }
+/// How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
+/// 0: the camera's own level). A shadow is a dark area with soft edges: the coarser mesh changes it little and the
+/// shadow passes draw every caster once per cascade and tile (docs/rendering/okay_renderer.md, stage 4 part 4). A caster
+/// the camera's frustum dropped (no level chosen this frame) counts as level 0.
+inline int& ShadowLodBias() { static int levels = 1; return levels; }
 inline bool& StaticBatchingEnabled() { static bool on = true; return on; }
 inline bool& DynamicBatchingEnabled() { static bool on = true; return on; }
 

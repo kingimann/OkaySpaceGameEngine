@@ -18,8 +18,11 @@
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
+#include "okay/Render/Visibility.hpp"
+#include "okay/Components/LODGroup.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -480,6 +483,60 @@ int main() {
         std::printf("  custom surface pixel %d %d %d\n", cp[centre], cp[centre + 1], cp[centre + 2]);
         CHECK(std::abs((int)cp[centre] - 51) <= 3 && std::abs((int)cp[centre + 1] - 204) <= 3 && std::abs((int)cp[centre + 2] - 102) <= 3);
         std::remove(path.c_str());
+    }
+
+    TEST_STEP("shadow casters with an LOD Group draw one level coarser (visibility::ShadowLodBias)");
+    {
+        Scene s{"lod shadows"};
+        GameObject* floor = s.CreateGameObject("Floor");
+        auto* fr = floor->AddComponent<MeshRenderer>();
+        fr->mesh = Mesh::Cube(1.0f);
+        fr->color = Color::FromBytes(220, 220, 220);
+        floor->transform->localPosition = Vec3{0, -0.1f, 0};
+        floor->transform->localScale = Vec3{24, 0.2f, 24};
+        const Mesh ball = Mesh::Sphere(0.45f, 24);
+        for (int i = 0; i < 144; ++i) {
+            GameObject* go = s.CreateGameObject("Ball");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = ball;
+            mr->color = Color::FromBytes(200, 150, 90);
+            go->transform->localPosition = Vec3{(float)(i % 12) * 1.6f - 8.8f, 1.2f, (float)(i / 12) * 1.6f - 8.8f};
+            go->AddComponent<LODGroup>()->Generate(mr->mesh);
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(60.0f, 30.0f, 0);
+        const Vec3 eye{0, 9, 13};
+        const int LW = 160, LH = 120;
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)LW / (float)LH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        auto run = [&](int bias, std::vector<std::uint8_t>& px, double& ms, std::uint64_t& tris) {
+            visibility::ShadowLodBias() = bias;
+            px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
+            const auto t0 = std::chrono::steady_clock::now();
+            const int frames = 12;
+            for (int f = 0; f < frames; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
+            tris = r->GetDevice()->LastFrame().triangles;
+        };
+        std::vector<std::uint8_t> same, coarse;
+        double msSame = 0, msCoarse = 0;
+        std::uint64_t trSame = 0, trCoarse = 0;
+        run(0, same, msSame, trSame);
+        run(1, coarse, msCoarse, trCoarse);
+        run(0, same, msSame, trSame);   // again, in the other order's place, against the machine's drift
+        int big = 0;
+        const double mean = MeanAbs(same, coarse, &big);
+        std::printf("  triangles drawn per frame: %llu with the camera's level, %llu one level coarser; %.1f vs %.1f ms per frame;"
+                    " pictures: mean difference %.2f, %d pixels off by more than 40\n",
+                    (unsigned long long)trSame, (unsigned long long)trCoarse, msSame, msCoarse, mean, big);
+        CHECK(trCoarse < trSame);          // the shadow views draw fewer triangles
+        CHECK(mean < 2.0);                 // and the picture barely changes
+        visibility::ShadowLodBias() = 1;
+        ShadowsEnabled() = wasOn;
     }
 
     TEST_STEP("statistics and the GPU frame timer");

@@ -294,6 +294,35 @@ on that thread. What makes OkayRenderer's share of that work larger is not found
 may also order these differently. Pictures: all nine "close" to `tests/render_bench/baseline/gl`, with the same
 differences as before; the pixel tests unchanged (local shadow tiles against the old GL renderer still 0.99).
 
+**Part 4: culling and LOD (plan and first slice).** What exists already, shared by every GPU renderer
+(`Render/Visibility`, feature map 2.8.4): the camera's frustum test per object (bounding sphere / box), occlusion against
+Occluder components (a 160 x 90 CPU depth buffer), the LOD Group component (levels made by our own simplifier,
+`Optimize/MeshSimplify`, chosen per camera by distance or screen size with hysteresis, a cull distance), static and
+dynamic batching, and per shadow view the light's frustum test per caster (`Frame::ShadowCaster`). OkayRenderer's
+instanced runs are built from these lists, so an instance the camera or the light cannot see is already left out (the
+plan's "cull per instance inside an instanced run" exists). What "GPU culling and LOD" adds on top, in this order:
+
+1. **Shadow LOD** (done, below): casters draw one LOD level coarser than the camera's.
+2. **Small casters per cascade:** a caster whose bounding sphere covers less than about a texel of a cascade is left out
+   of that cascade (its shadow could not show); the cascade's `texelWorld` is known. Pictures checked against the bench
+   baseline before it is on.
+3. **LOD for every imported mesh:** the import makes the levels (the simplifier exists) so scenes without a hand-made
+   LOD Group get them; instancing then groups per level, as it already groups per mesh.
+4. **Hierarchical depth occlusion:** last frame's depth as a mip chain of maxima (a full-screen pass on the device), each
+   object's box tested against it on the CPU from a small read-back one frame late (no stall); this replaces the Occluder
+   components' CPU depth buffer where the device can do it. Written from the hierarchical-Z papers (Greene, Kass, Miller
+   1993) and the API documentation.
+5. **Culling on the GPU:** the same test as a compute pass writing an indirect draw list (`bgfx::dispatch`, indirect
+   buffers) where the backend has compute; the CPU path stays for the others.
+
+Slice 1, shadow LOD: `visibility::ShadowLodBias()` (default 1; 0 turns it off) makes `Frame::ShadowCaster` return the
+LOD Group's level one coarser than the camera's (clamped to the last level; a caster outside the camera's frustum counts
+as level 0; a forced level, a skinned or a character mesh keeps its own). It is the shared rule, so the old OpenGL
+renderer's shadows follow it too. Measured in `okay_renderer_gl` (144 spheres with generated LOD Groups and the sun,
+OpenGL on llvmpipe): 96,816 triangles per frame with the camera's levels, 54,360 one level coarser; 30-33 ms against
+23-28 ms per frame in three runs; picture mean difference 0.87 (17 of 19,200 pixels off by more than 40, at shadow
+edges). The nine bench scenes have no LOD Group, so their pictures and times do not change (`check_backend.py` PASS).
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -397,7 +426,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
-| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: see its section |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started |
 
 ## Tests
 

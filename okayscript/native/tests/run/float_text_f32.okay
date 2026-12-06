@@ -1,0 +1,72 @@
+module float_text_f32
+import okay.math
+
+// okay.text's ParseF32Status and AppendGeneral (design note 89) on fixed cases, whose answers are the C library's
+// strtof and printf("%.*g") (interop/float_text compares them on 400,000 more), then a round trip: "%.9g" of 100,000
+// random floats read back by ParseF32 gives the same bits (mismatches, must be 0). Runs on every target, where no C
+// library is linked.
+
+function Parse(string_view s) {
+    float f = 0.0
+    int status = ParseF32Status(s, ref f)
+    var line = string()
+    line.Append($"{s} -> {status} ")
+    line.AppendGeneral(f, 9)
+    print(line.AsStr())
+}
+
+function General(double v, unsigned long p) {
+    var line = string()
+    line.Append($"%.{p}g -> ")
+    line.AppendGeneral(v, p)
+    print(line.AsStr())
+}
+
+function main() {
+    Parse("0.1")
+    Parse("-2.5e3")
+    Parse("3.40282347e38")
+    Parse("3.4028236e38")
+    Parse("1.40129846e-45")
+    Parse("7e-46")
+    Parse("1e-50")
+    Parse("16777217")
+    Parse("16777219")
+    Parse("1.")
+    Parse(".5")
+    Parse("1e")
+    Parse("abc")
+    Parse("")
+    General(0.1, 9)
+    General(1.0 / 3.0, 9)
+    General(123456789.0, 9)
+    General(1234567890.0, 9)
+    General(0.0001, 9)
+    General(0.00001234, 9)
+    General(-0.0, 9)
+    General(1e300, 17)
+    General(5e-324, 9)
+    General(9.9999999996, 9)
+    General(0.5, 1)
+    General(2.5, 1)
+    General(100.0, 3)
+    unsigned long seed = 88172645463325252
+    unsigned long bad = 0
+    for (int i = 0; i < 100000; i++) {
+        seed = seed ^ (seed << 13)
+        seed = seed ^ (seed >> 7)
+        seed = seed ^ (seed << 17)
+        unsigned int b = (seed >> 32) as unsigned int
+        if ((b & 0x7f800000) == 0x7f800000) {
+            b = b & 0xbfffffff
+        }
+        float f = math.FromBits(b)
+        var s = string()
+        s.AppendGeneral(f, 9)
+        float back = 0.0
+        if (!ParseF32(s.AsStr(), ref back) || math.Bits(back) != b) {
+            bad = bad + 1
+        }
+    }
+    print($"round trip mismatches: {bad}")
+}

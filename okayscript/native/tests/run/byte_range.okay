@@ -1,0 +1,32 @@
+module byte_range
+
+// okay.text's ByteRange (design note 89): a view of any bytes of a text, also of broken UTF-8 and in the middle of a
+// character, where `s[a..b]` stops with a panic. Bytes read from a file: here "é" (C3 A9) cut after its first byte, a
+// lone continuation byte and a byte that is never UTF-8, put into a string with PushByte.
+
+function Show(string_view v) {
+    var line = string()
+    line.Append($"{v.length}:")
+    for (unsigned long i = 0; i < v.length; i++) {
+        line.Append(" ")
+        line.AppendHex(v[i], 2)
+    }
+    print(line.AsStr())
+}
+
+function main() {
+    var s = string()
+    s.Append("a")
+    s.PushByte(195)
+    s.PushByte(169)
+    s.PushByte(169)
+    s.PushByte(255)
+    s.Append("z")
+    string_view t = s.AsStr()
+    Show(t.ByteRange(0, 2))      // "a" and the first byte of "é"
+    Show(ByteRange(t, 2, 4))     // the second byte of "é" and the lone continuation byte
+    Show(t.ByteRange(4, 6))      // FF and "z"
+    Show(t.ByteRange(6, 6))      // nothing, at the end
+    Show(t.ByteRange(1, 3))      // the whole "é"
+    print(t.ByteRange(1, 3) == "é")
+}

@@ -2097,6 +2097,14 @@ private:
     // An `export "C"` or `extern "C"` function's C symbol: its own name (one C function of a name), where C functions may
     // be (sections 21, 33 and 37). Also for the functions of `export "C"` lists (round E8).
     void CSymbol(const FuncDecl& fd, const ModScope& ms, FuncInfo& fi, bool kernel32) {
+        // A module's C interface (an `export "C"` function or list in a file the program imports) does not keep a
+        // windows-x64 or linux-arm64 program that imports the module from building: no C program calls into an
+        // executable, so there it is an ordinary function with no C symbol (design note 89). In the program's own file
+        // it is still a mistake, below.
+        if (!kernel32 && target != Target::LinuxX64 && !P.objectMode && fd.cExport && !fd.cExtern && ms.file != 0) {
+            fi.symbol = ms.name + "." + fd.name;
+            return;
+        }
         if (!kernel32 && target != Target::LinuxX64 && !P.objectMode)
             Fail("OS2040", fd.line, fd.col,
                  "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "

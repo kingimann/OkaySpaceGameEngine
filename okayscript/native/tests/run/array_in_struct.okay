@@ -1,9 +1,9 @@
 module arrstruct
 
 struct Bag {
-    int count
-    int[4] items
-    unsigned char[3] marks
+    public int count
+    public int[4] items
+    public unsigned char[3] marks
 }
 
 function fill(int start) -> Bag {

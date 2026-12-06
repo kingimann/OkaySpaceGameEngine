@@ -10,12 +10,12 @@ enum Level { Low, Mid, High }
 @json(names) enum Mood { Calm, Busy }
 
 struct Inner : json.Fields, Equality, Copying {
-    int a = 1
-    string b
+    public int a = 1
+    public string b
 }
 
 struct All : json.Fields, Equality, Copying {
-    bool flag
+    public bool flag
     signed char i8 = -128
     short i16 = 32767
     int i32 = -2147483648
@@ -24,21 +24,21 @@ struct All : json.Fields, Equality, Copying {
     unsigned short u16 = 65535
     unsigned int u32 = 4294967295
     unsigned long u64 = 18446744073709551615
-    float f32 = 0.1
-    double f64 = -0.0
+    public float f32 = 0.1
+    public double f64 = -0.0
     char letter = '€'
-    string text
-    List<long> numbers
-    List<Inner> inners
-    Map<string, int> counts
-    long? maybe
-    Inner? nested
-    Level level = Level.High
-    Mood mood = Mood.Busy
-    Inner inner
-    @json("other name") long renamed = 5
-    @json(skip) long cache = 77
-    dynamic extra
+    public string text
+    public List<long> numbers
+    public List<Inner> inners
+    public Map<string, int> counts
+    public long? maybe
+    public Inner? nested
+    public Level level = Level.High
+    public Mood mood = Mood.Busy
+    public Inner inner
+    @json("other name") public long renamed = 5
+    @json(skip) public long cache = 77
+    public dynamic extra
 }
 
 function Show(string_view what, string text) {
@@ -56,13 +56,13 @@ function ReadAll(string_view text) {
 }
 
 struct Strict : json.Fields {
-    long a
+    public long a
 }
 @json(strict) struct StrictToo : json.Fields {
-    long a
+    public long a
 }
 struct Needs : json.Fields {
-    @json(required) long id
+    @json(required) public long id
     string name
 }
 

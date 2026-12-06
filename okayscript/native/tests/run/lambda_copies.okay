@@ -20,8 +20,8 @@ function Half(long x) -> long {
     return x / 2
 }
 struct Score {
-    string_view name
-    int points
+    public string_view name
+    public int points
 }
 
 long[6] a = [5, 1, 8, 3, 9, 2]

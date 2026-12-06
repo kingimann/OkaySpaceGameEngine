@@ -342,8 +342,8 @@ public:
             Peek(1).type == Tok::Ident)
             return true;
         if (IsWord("shareable") && IsWord("class", 1)) return true;
-        if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73
-        if (IsWord("public")) return true;
+        if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73 (async)
+        if (AtVisibility()) return true;  // design note 75 (visibility)
         if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
@@ -533,6 +533,33 @@ private:
     }
     bool IsWord(const char* w, int o = 0) const { return Peek(o).type == Tok::Ident && Peek(o).text == w; }
     bool Is(Tok k) const { return Peek().type == k; }
+
+    // ---- visibility (owner point 3, design note 75)
+    // A visibility word before a declaration: `public` always is one; `private`, `internal` and `protected` only when a
+    // declaration follows on the same line (they are names elsewhere: `internal = 3`, `print(private)`).
+    bool AtVisibility(int o = 0) const {
+        if (IsWord("public", o)) return true;
+        if (!(IsWord("private", o) || IsWord("internal", o) || IsWord("protected", o))) return false;
+        const Token& n = Peek(o + 1);
+        if (n.line != Peek(o).line) return false;
+        return n.type == Tok::Ident || n.type == Tok::Function || n.type == Tok::Var ||
+               (n.type == Tok::LParen && ArrowAfterParens(o + 1));
+    }
+    // Reads the visibility word, if one is next (`written` says so); without one, the default (Private).
+    Visibility ReadVisibility(bool& written) {
+        written = false;
+        if (!AtVisibility()) return Visibility::Private;
+        const Token& w = Next();
+        written = true;
+        if (w.text == "protected")
+            Fail("OS2191", w.line, w.column,
+                 "`protected` would mean \"seen by the types that inherit from this one\", and OkayScript types do not "
+                 "inherit (a struct or a class takes interfaces, not a base type): write `private` (the type's own code, "
+                 "the default for a member), `internal` (this module) or `public`");
+        if (AtVisibility())
+            Fail("OS2192", Peek().line, Peek().column, "one visibility word is enough: `" + w.text + "` is already written");
+        return w.text == "public" ? Visibility::Public : w.text == "internal" ? Visibility::Internal : Visibility::Private;
+    }
 
     static std::string Describe(const Token& tk) {
         switch (tk.type) {
@@ -1040,10 +1067,11 @@ private:
         if (c != 0 && (IsWord("struct") || IsWord("class") || IsWord("const") || Is(Tok::Var)))
             Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
         CheckLaterStage(Peek());
-        if (IsWord("public")) {
-            Next();
-            isPublic = true;
-        }
+        // design note 75: `public` lets other modules use the item; `internal` and `private` say what no word says (this
+        // module only)
+        bool visWritten = false;
+        const Token& visAt = Peek();
+        isPublic = ReadVisibility(visWritten) == Visibility::Public;
         if (IsWord("attribute") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
             // `attribute name` (round E3): an attribute this module declares
             NoAttributes(pending_, "an attribute's declaration");
@@ -1088,7 +1116,8 @@ private:
         }
         if (IsWord("extend") && Peek(1).type == Tok::Ident) {
             NoAttributes(pending_, "`extend`");
-            if (isPublic) Fail("OS1002", Peek().line, Peek().column, "`public` goes with the methods inside `extend`, not with `extend`");
+            if (visWritten)
+                Fail("OS2192", visAt.line, visAt.column, "`" + visAt.text + "` goes with the methods inside `extend`, not with `extend`");
             Extend(m);
             return;
         }
@@ -1202,6 +1231,7 @@ private:
         FuncDecl f;
         f.isMethod = true;
         f.isPublic = isPublic;
+        f.vis = isPublic ? Visibility::Public : Visibility::Private;
         f.isUnsafe = isUnsafe;
         f.line = Peek().line;
         f.col = Peek().column;
@@ -1222,6 +1252,7 @@ private:
         FuncDecl f;
         f.isMethod = true;
         f.isPublic = isPublic;
+        f.vis = isPublic ? Visibility::Public : Visibility::Private;
         f.isUnsafe = isUnsafe;
         f.line = w.line;
         f.col = w.column;
@@ -1265,6 +1296,10 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             Attributes ma = ReadAttributes();
+            if (AtVisibility())
+                Fail("OS2192", Peek().line, Peek().column,
+                     "an interface's methods are public (anyone holding the interface may call them): leave out `" +
+                         Peek().text + "`");
             if (AtSpecial())
                 Fail("OS2046", Peek().line, Peek().column, "an interface has no " + Peek().text + ": the types that implement it do");
             FuncDecl f = Method(true, false, true);
@@ -1311,13 +1346,127 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             Attributes ma = ReadAttributes();
-            const bool memberPublic = TakeWord("public");
+            const Token& start = Peek();
+            bool visWritten = false;
+            const Visibility vis = ReadVisibility(visWritten);
             const bool memberUnsafe = TakeWord("unsafe");
+            const bool memberPublic = vis == Visibility::Public;
             d.methods.push_back(AtSpecial() ? Special(memberPublic, memberUnsafe) : Method(memberPublic, memberUnsafe, false));
+            Member(d.methods.back(), vis, visWritten, start);
             d.methods.back().attrs = std::move(ma);
         }
         Next();
         m.extends.push_back(std::move(d));
+    }
+
+    // A method, constructor or destructor read in a struct, a class or `extend`: its visibility and where it starts.
+    void Member(FuncDecl& f, Visibility vis, bool written, const Token& start) {
+        if (written && f.name == "Cleanup")
+            Fail("OS2192", start.line, start.column,
+                 "a destructor has no visibility: it runs wherever the value ends, called by nobody; leave out `" +
+                     start.text + "`");
+        f.vis = vis;
+        f.isPublic = vis == Visibility::Public;
+        f.visWritten = written;
+        f.declLine = start.line;
+        f.declCol = start.column;
+    }
+
+    // `T Name { get { .. } set { .. } }` after the type and the name (design note 75): `get => expr` for a short
+    // getter; an accessor may start with a visibility word of its own (`private set { .. }`), no wider than the
+    // property's (the checker). The accessors become methods named "get_Name" (`this` read) and "set_Name" (`ref this`,
+    // one parameter `T value`).
+    // The type written at token `at` again (an accessor's own copy of the property's type).
+    std::unique_ptr<TypeRef> TypeAgain(std::size_t at) {
+        const std::size_t save = pos_;
+        pos_ = at;
+        std::unique_ptr<TypeRef> t = Type();
+        pos_ = save;
+        return t;
+    }
+    void Property(StructDecl& s, FieldDecl& fd, bool isUnsafe, std::size_t typeAt) {
+        PropertyDecl pd;
+        pd.name = fd.name;
+        pd.line = fd.line;
+        pd.col = fd.col;
+        pd.vis = fd.vis;
+        pd.visWritten = fd.visWritten;
+        pd.declLine = fd.declLine;
+        pd.declCol = fd.declCol;
+        const Token& open = Next();  // {
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            const Token& accStart = Peek();
+            bool accWritten = false;
+            Visibility accVis = pd.vis;
+            if (AtVisibility() || ((IsWord("private") || IsWord("internal") || IsWord("protected")) &&
+                                   (IsWord("get", 1) || IsWord("set", 1)))) {
+                if (IsWord("protected")) ReadVisibility(accWritten);  // refused
+                const Token& w = Next();
+                accWritten = true;
+                accVis = w.text == "public" ? Visibility::Public : w.text == "internal" ? Visibility::Internal : Visibility::Private;
+            }
+            if (!(IsWord("get") || IsWord("set"))) {
+                if (Is(Tok::Semicolon) || Is(Tok::Ident))
+                    Fail("OS2199", Peek().line, Peek().column,
+                         "a property's accessors are `get { .. }`, `get => value` and `set { .. }`" +
+                             std::string(Is(Tok::Semicolon) ? " (a property without bodies is a field: write `T name`)" : ""));
+                Expected("`get` or `set`");
+            }
+            const Token& w = Next();
+            const bool get = w.text == "get";
+            if (Is(Tok::Semicolon) || Is(Tok::RBrace) || IsWord("get") || IsWord("set"))
+                Fail("OS2199", w.line, w.column,
+                     "a property's accessors have bodies (`get => w`, `set { w = value }`): one without them is a field, "
+                     "written `T name`");
+            if ((get && pd.hasGet) || (!get && pd.hasSet))
+                Fail("OS2199", w.line, w.column, "`" + pd.name + "` already has a `" + w.text + "` accessor");
+            FuncDecl f;
+            f.isMethod = true;
+            f.isUnsafe = isUnsafe;
+            f.line = w.line;
+            f.col = w.column;
+            f.name = (get ? "get_" : "set_") + pd.name;  // as the script VM names them
+            f.propertyOf = pd.name;
+            f.vis = accVis;
+            f.isPublic = accVis == Visibility::Public;
+            f.visWritten = accWritten;
+            f.declLine = accStart.line;
+            f.declCol = accStart.column;
+            if (get) {
+                f.result = TypeAgain(typeAt);
+                f.thisMode = ParamMode::Read;
+            } else {
+                f.thisMode = ParamMode::Ref;
+                Param p;
+                p.type = TypeAgain(typeAt);
+                p.name = "value";
+                p.line = w.line;
+                p.col = w.column;
+                f.params.push_back(std::move(p));
+            }
+            if (Is(Tok::Arrow)) {  // `get => expr`
+                const Token& arrow = Next();
+                if (!get)
+                    Fail("OS2199", arrow.line, arrow.column, "a `set` accessor is written with a body: `set { x = value }`");
+                StmtP body = NewStmt(StmtKind::Block, arrow);
+                StmtP ret = NewStmt(StmtKind::Return, Peek());
+                ret->expr = Expression();
+                body->body.push_back(std::move(ret));
+                f.body = std::move(body);
+                if (Is(Tok::Semicolon)) Next();
+            } else {
+                if (!Is(Tok::LBrace)) Expected("'{' (the accessor's body) or `=>`");
+                f.body = Block();
+            }
+            (get ? pd.hasGet : pd.hasSet) = true;
+            s.methods.push_back(std::move(f));
+        }
+        Next();  // }
+        if (!pd.hasGet && !pd.hasSet)
+            Fail("OS2199", open.line, open.column, "a property needs a `get` or a `set` accessor (or both)");
+        pd.type = std::move(fd.type);
+        s.props.push_back(std::move(pd));
     }
 
     void Struct(ModuleFile& m, bool isPublic, bool isClass = false, bool isShareable = false) {
@@ -1338,11 +1487,11 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             Attributes ma = ReadAttributes();
-            bool memberPublic = false, memberUnsafe = false;
-            if (IsWord("public")) {
-                Next();
-                memberPublic = true;
-            }
+            bool memberUnsafe = false;
+            const Token& start = Peek();
+            bool visWritten = false;
+            const Visibility vis = ReadVisibility(visWritten);  // design note 75: private when none is written
+            const bool memberPublic = vis == Visibility::Public;
             bool weak = false;
             if (IsWord("weak") && Peek(1).type == Tok::Ident) {  // `weak Node parent` (design note 38)
                 Next();
@@ -1354,6 +1503,7 @@ private:
             }
             if (!weak && AtSpecial()) {
                 s.methods.push_back(Special(memberPublic, memberUnsafe));
+                Member(s.methods.back(), vis, visWritten, start);
                 s.methods.back().attrs = std::move(ma);
                 continue;
             }
@@ -1362,12 +1512,17 @@ private:
                      "an async method is not done yet: write an `async function` that takes the value with `own`");
             if (!weak && (Is(Tok::Function) || IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
                 s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
+                Member(s.methods.back(), vis, visWritten, start);
                 s.methods.back().attrs = std::move(ma);
                 continue;
             }
             if (!weak && !memberUnsafe && AtEvent()) {  // `event Died(int hp)`: a field of the event type
                 FieldDecl ev;
                 ev.attrs = std::move(ma);
+                ev.vis = vis;  // design note 75: an event field is a field (private unless a word says otherwise)
+                ev.visWritten = visWritten;
+                ev.declLine = start.line;
+                ev.declCol = start.column;
                 ev.type = EventType(ev.name, ev.line, ev.col);
                 ev.init = NewExpr(ExprKind::StructLit, ev.line, ev.col);  // starts empty
                 ev.init->text = "$event";
@@ -1378,14 +1533,25 @@ private:
             FieldDecl fd;
             fd.attrs = std::move(ma);
             fd.isWeak = weak;
-            const std::size_t start = pos_;
+            fd.vis = vis;
+            fd.visWritten = visWritten;
+            fd.declLine = start.line;
+            fd.declCol = start.column;
+            const std::size_t typeAt = pos_;
             fd.type = Type();
             fd.line = Peek().line;
             fd.col = Peek().column;
             const std::size_t nameAt = pos_;
             fd.name = ExpectPlainIdent("a field name");
             if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line)  // (a `(` on the next line: a function type)
-                OldFunction(start, nameAt, true);
+                OldFunction(typeAt, nameAt, true);
+            if (Is(Tok::LBrace) && Peek().line == fd.line) {  // `T Name { get .. set .. }`: a property (design note 75)
+                if (weak) Fail("OS2199", fd.line, fd.col, "a property cannot be `weak`: only a field holds a reference");
+                if (!ma.empty() || !fd.attrs.empty())
+                    NoAttributes(fd.attrs, "a property (put them on the fields it reads)");
+                Property(s, fd, memberUnsafe, typeAt);
+                continue;
+            }
             if (Is(Tok::Assign)) {  // a starting value
                 Next();
                 fd.init = Expression();
@@ -2365,6 +2531,21 @@ private:
                 ++depth_;
                 if (!Is(Tok::RParen)) {
                     for (;;) {
+                        // `name: value` (owner point 8, design note 75): the argument of the parameter `name`
+                        if (Is(Tok::Ident) && Peek(1).type == Tok::Colon && Peek().text.find('.') == std::string::npos) {
+                            const Token& nm = Next();
+                            Next();  // :
+                            call->argNames.resize(call->kids.size() - 1);
+                            call->argNameLines.resize(call->kids.size() - 1);
+                            call->argNameCols.resize(call->kids.size() - 1);
+                            call->argNames.push_back(nm.text);
+                            call->argNameLines.push_back(nm.line);
+                            call->argNameCols.push_back(nm.column);
+                        } else if (!call->argNames.empty()) {
+                            call->argNames.emplace_back();
+                            call->argNameLines.push_back(Peek().line);
+                            call->argNameCols.push_back(Peek().column);
+                        }
                         // `ref x` lends x to be changed; `own x` gives it away (design note 3.1 rule 3)
                         bool isRef = IsWord("ref") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;
                         bool isOwn = IsWord("own") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;

@@ -2,7 +2,7 @@ module globalinit
 
 const SIZE = 4
 
-struct Item { string_view name; int price; unsigned char[2] tag }
+struct Item { public string_view name; public int price; public unsigned char[2] tag }
 
 string_view greeting = "hello"
 int[SIZE] primes = [2, 3, 5, 7]

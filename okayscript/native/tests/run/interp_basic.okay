@@ -6,14 +6,14 @@ import okay.collections
 enum Kind { Ship, Rock }
 enum Shot { Miss, Hit(long damage) }
 struct Point : Text {
-    long x
-    long y
+    public long x
+    public long y
 }
 
 struct Log {
-    string out
-    long lines
-    function Add(ref this, string_view what, long n) {
+    public string out
+    public long lines
+    public function Add(ref this, string_view what, long n) {
         out.Append($"{lines}: {what} x{n}\n")   // into a field of this
         lines++
     }

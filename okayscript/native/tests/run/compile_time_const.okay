@@ -6,11 +6,11 @@ enum Op { Add, Sub, Mul }
 enum Shape { Circle(int r), Square(int side), Nothing }
 
 struct Acc {
-    long total
-    function Add(ref this, long v) {
+    public long total
+    public function Add(ref this, long v) {
         total += v
     }
-    function Twice(this) -> long {
+    public function Twice(this) -> long {
         return total * 2
     }
 }

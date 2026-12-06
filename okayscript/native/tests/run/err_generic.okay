@@ -29,7 +29,7 @@ interface Ordered {
 }
 
 struct Num : Ordered {
-    long v
+    public long v
     public function Compare(this, Ordered other) -> int {
         if (other is Num o) {
             if (v < o.v) {

@@ -81,6 +81,7 @@ struct Options {
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
+    bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 75)
     std::vector<std::string> runArgs;
     std::string pdbPath;   // windows-x64 programs: where their PDB goes (obj/pdb.hpp); empty for none
     std::string debugger;  // debug --debugger <path>
@@ -112,7 +113,7 @@ int Help(bool asked) {
          "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
          "                       [--map <file>] [--no-opt] [--emit exe|obj])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
-         "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
+         "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
          "  lsp                  the language server for editors\n"
          "  fmt    <files|folder> format OkayScript files in place, one standard layout ([--check] changes nothing)\n"
@@ -432,6 +433,10 @@ int NativeMain(int argc, char** argv) {
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
+        } else if (a == "--visibility-list" && o.command == "check") {
+            // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 75): each declaration a
+            // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190
+            o.visibilityList = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
         } else if (o.input.empty()) {
@@ -464,7 +469,15 @@ int NativeMain(int argc, char** argv) {
             base.resize(base.size() - 4);
         o.pdbPath = AbsolutePath(base + ".pdb");
     }
+    std::vector<std::string> visList;
+    if (o.visibilityList) SetVisibilityList(&visList);
     int rc = Compile(o, exe, moduleName, moduleNames, map, kernel32, pdb);
+    if (o.visibilityList) {
+        SetVisibilityList(nullptr);
+        std::set<std::string> once;
+        for (const std::string& v : visList)
+            if (once.insert(v).second) std::cout << v << "\n";
+    }
     if (rc != 0 || o.command == "check") return rc;
     if (o.command == "build" || o.command == "debug") {
         if (!WriteExecutable(o.output, exe)) {
@@ -536,8 +549,32 @@ okayscript::migrate::ModuleCheck MigrateCheck(const std::string& path, const std
     return mc;
 }
 
+// Step 9 of `okayscript migrate` (visibility, design note 75): the same check with the list on, as
+// `okayscript check --visibility-list` (a module with no main as an object).
+std::vector<okayscript::migrate::VisibilityMark> MigrateVisibility(const std::string& path, const std::string& source,
+                                                                   const okayscript::migrate::ReadText& read) {
+    using namespace okayscript::native;
+    std::vector<std::string> list;
+    SetVisibilityList(&list);
+    FrontendResult r = CheckSource(path, source, HostTarget(), false, read);
+    if (r.status != 0 && r.code == "OS2014") {
+        list.clear();
+        r = CheckSource(path, source, HostTarget(), true, read);
+    }
+    SetVisibilityList(nullptr);
+    std::vector<okayscript::migrate::VisibilityMark> out;
+    for (const std::string& line : list) {
+        okayscript::migrate::VisibilityMark m;
+        if (okayscript::migrate::ParseVisibilityMark(line, m)) out.push_back(m);
+    }
+    return out;
+}
+
 int main(int argc, char** argv) {
-    if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) okayscript::migrate::SetModuleChecker(MigrateCheck);
+    if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) {
+        okayscript::migrate::SetModuleChecker(MigrateCheck);
+        okayscript::migrate::SetVisibilityLister(MigrateVisibility);
+    }
     if (argc >= 2 && (std::strcmp(argv[1], "build") == 0 || std::strcmp(argv[1], "check") == 0 ||
                       std::strcmp(argv[1], "run") == 0 || std::strcmp(argv[1], "profile") == 0 ||
                       std::strcmp(argv[1], "debug") == 0))

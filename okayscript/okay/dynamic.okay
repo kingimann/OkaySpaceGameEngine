@@ -40,13 +40,13 @@ public enum DynamicKind {
 const unsigned long kLinearKeys = 8
 
 struct MapStore {
-    List<string> keys
-    List<dynamic> values
+    internal List<string> keys
+    internal List<dynamic> values
     ptr<unsigned int> slots
     unsigned long room
 
     // The position of `key`, or -1.
-    function Find(this, string_view key) -> long {
+    internal function Find(this, string_view key) -> long {
         unsigned long n = keys.Length()
         if (room == 0) {
             for i in 0..n {
@@ -70,7 +70,7 @@ struct MapStore {
         return -1
     }
     // Add a key the map does not have yet, with its value, at the end.
-    function Append(ref this, own string key, own dynamic value) {
+    internal function Append(ref this, own string key, own dynamic value) {
         keys.Push(key)
         values.Push(value)
         unsigned long n = keys.Length()
@@ -95,7 +95,7 @@ struct MapStore {
         }
     }
     // Build the index again for the keys there are now (none for a few keys).
-    function Reindex(ref this) {
+    internal function Reindex(ref this) {
         unsafe {
             if (room != 0) {
                 Free(slots as ptr<unsigned char>, room * 4)
@@ -135,9 +135,9 @@ struct MapStore {
 
 // It lists json.Fields with its own two methods, so a struct's `dynamic` field reads and writes any JSON value.
 public struct dynamic : json.Fields {
-    long kind
-    long whole    // a bool (0 or 1), a long, or the address of the heap part of a string, list or map
-    double real
+    internal long kind
+    internal long whole    // a bool (0 or 1), a long, or the address of the heap part of a string, list or map
+    internal double real
 
     // ---- what kind of value it is
     public function Kind(this) -> DynamicKind {

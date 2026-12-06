@@ -7,8 +7,8 @@ import okay.text
 //   Linux:    okayscript debug examples/okayscript_native/debug_me.okay
 
 struct Player {
-    string_view name
-    int level
+    public string_view name
+    public int level
 }
 
 function Score(Player p, int bonus) -> long {

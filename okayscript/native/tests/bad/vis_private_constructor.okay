@@ -1,0 +1,8 @@
+// a constructor is private unless written `public` (or `internal`): only the type's own code makes values with it
+struct Token {
+    long id
+    constructor(long n) {
+        id = n
+    }
+}
+var t = Token(3)

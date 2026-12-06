@@ -47,6 +47,7 @@ enum Step : unsigned {
     kDeclarations = 1u << 4, ///< long Add(..) { } -> function Add(..) -> long { }
     kAppends = 1u << 5,      ///< runs of s.Append(..) -> one s.Append($"..") (module files)
     kLoops = 1u << 6,        ///< index loops -> foreach / for i in 0..n (module files)
+    kVisibility = 1u << 7,   ///< `public` before a member used outside its type (native files; needs the compiler)
 };
 /// The names of the steps set in `mask`, in order ("type names", "declarations" ..).
 std::vector<std::string> StepNames(unsigned mask);
@@ -55,6 +56,7 @@ struct Options {
     bool native = false;   ///< every .okay file is for the native compiler (as the script's --native)
     bool appends = true;   ///< step 7 on module files
     bool loops = true;     ///< step 8 on module files
+    bool visibility = true;   ///< step 9 on native files, when this program has the compiler (SetVisibilityLister)
 };
 
 /// One file converted in memory.
@@ -93,6 +95,24 @@ using ReadText = std::function<bool(const std::string& path, std::string& text)>
 using ModuleChecker = std::function<ModuleCheck(const std::string& path, const std::string& source, const ReadText& read)>;
 void SetModuleChecker(ModuleChecker check);
 
+/// Step 9 (visibility, design note 75): a member with no visibility word is private to its type, so old code that uses
+/// one outside its type is refused (OS2190, OS2192). The native compiler lists the declarations that need a word
+/// (`okayscript check --visibility-list`); this tool writes the word there. `file` is the path as the compiler printed
+/// it (`okay/...` for the library, which this tool never edits); `line` and `col` are 1-based.
+struct VisibilityMark {
+    std::string file;
+    int line = 0, col = 0;
+    std::string word;   ///< "public" or "internal"
+};
+using VisibilityLister = std::function<std::vector<VisibilityMark>(const std::string& path, const std::string& source,
+                                                                   const ReadText& read)>;
+void SetVisibilityLister(VisibilityLister list);
+/// Reads one line of the compiler's list ("file:line:col: word"); false when it is not one.
+bool ParseVisibilityMark(const std::string& line, VisibilityMark& out);
+/// Writes `word` before the declaration at line:col of `text` ("\n" line ends). A visibility word already there is
+/// replaced only by a wider one (private, internal, public: the [visibility] rules). True when the text changed.
+bool PutVisibility(std::string& text, int line, int col, const std::string& word);
+
 /// What happened to one file of a project.
 struct FileResult {
     enum class State { Current, Changes, Refused };
@@ -110,6 +130,7 @@ struct ProjectResult {
     std::vector<FileResult> files;     ///< every OkayScript and scene file looked at, sorted by path
     std::size_t scanned = 0, changes = 0, refused = 0;
     std::string error;                 ///< the folder could not be read
+    std::string visibility;            ///< why step 9 did not run, when it did not ("" when it ran or was not wanted)
 };
 /// Looks at every .okay, .okayscene and .okayprefab file under `root` (not in folders whose name starts with '.', so
 /// not in a backup this tool made) and works out the upgrade of each. Writes nothing.

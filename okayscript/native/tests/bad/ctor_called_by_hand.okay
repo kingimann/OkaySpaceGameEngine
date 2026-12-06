@@ -2,7 +2,7 @@ module ctor_called_by_hand
 
 struct P {
     long x
-    constructor(long v) { x = v }
+    public constructor(long v) { x = v }
 }
 function main() {
     P p = P(1)

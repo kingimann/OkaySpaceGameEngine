@@ -439,7 +439,7 @@ message as the native compiler (here with the code in the text, `error OS2101: .
 ```okayscript vm
 class Lamp {
     public string name
-    constructor(string n) { name = n }
+    public constructor(string n) { name = n }
     destructor() { print("off: " + name) }
     public function Label() -> string { return "lamp " + name }
 }

@@ -1,0 +1,1 @@
+bad/vis_with_private.okay:6:18: error OS2190: the field `hidden` is private to Secret: only Secret's own code may use it (add `internal` before its declaration, bad/vis_with_private.okay:3:5, to use it anywhere in module `vis_with_private`, or `public` for every module)

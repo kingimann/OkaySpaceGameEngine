@@ -1,0 +1,4 @@
+struct Gauge {
+    long raw
+    internal long Level { get => raw  public set { raw = value } }
+}

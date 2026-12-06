@@ -2,7 +2,7 @@
 enum Fail { Bad, Worse }
 
 struct Noisy {
-    long id
+    public long id
     destructor() {
         print($"cleanup {id}")
     }

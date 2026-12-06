@@ -1,6 +1,6 @@
 module operator_equals_shape
 struct P {
-    int x
+    public int x
     function Equals(this, P o) -> int { return x - o.x }
 }
 function main() {

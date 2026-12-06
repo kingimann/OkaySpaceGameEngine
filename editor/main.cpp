@@ -13793,6 +13793,7 @@ void DrawUpdatePopup(EditorState& ed) {
         } else {
             ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1), "You're up to date.");
             ImGui::Text("Installed version: v%s", u.current.c_str());
+            if (!u.note.empty()) ImGui::TextWrapped("%s", u.note.c_str());   // a newer version with the same editor program
             ImGui::Separator();
             if (ImGui::Button("OK", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         }
@@ -45322,7 +45323,8 @@ int main(int argc, char** argv) {
             g_updateCheckShow = false;
             g_openUpdatePopup = true;
             ConsoleLog(g_update.error.empty()
-                ? (g_update.available ? "Update available: v" + g_update.latest : "Up to date (v" + g_update.current + ").")
+                ? (g_update.available ? "Update available: v" + g_update.latest
+                   : !g_update.note.empty() ? g_update.note : "Up to date (v" + g_update.current + ").")
                 : "Update check failed: " + g_update.error);
           }
           if (!g_autoCheckDone) {

@@ -191,7 +191,7 @@ def main():
           and "a reference (8 bytes) to an object of 32 bytes" in h, h)
     h = hover("m.depth", 0, 2)
     check("hover class field", "int Node.depth" in h, h)
-    h = hover("{\n    int x", 0)
+    h = hover("{\n    public int x", 0)
     check("hover on nothing is null", h == "", h)
 
     def definition(needle, nth=0):
@@ -224,6 +224,9 @@ def main():
 
     c = labels(complete(good, "p.Sum", 2))
     check("completion after value.", {"x", "y", "Sum"} <= c and "main" not in c, sorted(c))
+    c = labels(complete(good, "g.Level", 2))
+    check("completion hides private members, offers properties (design note 75)",
+          "Level" in c and "raw" not in c and "Hidden" not in c, sorted(c))
     c = labels(complete(good, "math.PI", 5))
     check("completion after module alias.", {"PI", "TAU", "Sqrt"} <= c and "total" not in c, sorted(c)[:40])
     c = labels(complete(good, "Shape.Box", 6))

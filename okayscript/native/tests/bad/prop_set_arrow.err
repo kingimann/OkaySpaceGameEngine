@@ -1,0 +1,1 @@
+bad/prop_set_arrow.okay:3:41: error OS2199: a `set` accessor is written with a body: `set { x = value }`

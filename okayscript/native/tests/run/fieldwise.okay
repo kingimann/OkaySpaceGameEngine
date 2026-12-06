@@ -4,15 +4,15 @@
 import okay.math
 
 struct V3 : math.Fieldwise<float>, Text {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 struct Cell : math.Fieldwise<int>, Text {
-    int col
-    int row
+    public int col
+    public int row
     // written here: a Cell's `-` only goes down to 0
-    function Minus(this, Cell o) -> Cell { return Cell(math.Max(col - o.col, 0), math.Max(row - o.row, 0)) }
+    public function Minus(this, Cell o) -> Cell { return Cell(math.Max(col - o.col, 0), math.Max(row - o.row, 0)) }
 }
 
 V3 a = V3(1.0, -2.0, 3.0)

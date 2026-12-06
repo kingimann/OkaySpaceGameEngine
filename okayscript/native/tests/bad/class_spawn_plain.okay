@@ -1,7 +1,7 @@
 module class_spawn_plain
 import okay.thread
 class Node {
-    long v
+    public long v
 }
 function Read(own Node n) -> long {
     return n.v

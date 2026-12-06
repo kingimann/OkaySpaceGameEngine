@@ -7,8 +7,8 @@ import cfg
 // 4096 inputs uniform in [LO, HI] (both arguments), called REPS times over; prints nanoseconds per call, the time of
 // the call through fns.Run included (math_ref --bench does the same through a switch).
 struct TimeSpec {
-    long sec
-    long nsec
+    internal long sec
+    internal long nsec
 }
 
 function Now() -> long {

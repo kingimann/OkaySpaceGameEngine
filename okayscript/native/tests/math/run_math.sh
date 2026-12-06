@@ -110,13 +110,15 @@ CFG
       fi
     fi
     if [[ "$BENCH" == 1 && "$TARGET" == linux-x64 ]]; then
+      t_debug=-; t_release=-; bench_ok=1
       for mode in debug release; do
         bflags=()
         [[ "$mode" == release ]] && bflags=(--release)
-        "$OK" build "$WORK/bench.okay" "${bflags[@]}" -o "$WORK/bench_$v" 2> "$WORK/err" || { echo "FAIL bench $name: $(head -n 1 "$WORK/err")"; fail=1; continue; }
+        "$OK" build "$WORK/bench.okay" "${bflags[@]}" -o "$WORK/bench_$v" 2> "$WORK/err" || { echo "FAIL bench $name: $(head -n 1 "$WORK/err")"; fail=1; bench_ok=0; break; }
         ours="$("$WORK/bench_$v" | head -n 1)"
         eval "t_$mode=\$ours"
       done
+      [[ "$bench_ok" == 1 ]] || continue
       theirs="$("$WORK/math_ref" --bench "$v" "$lo" "$hi" 200 "$((v + 7))" | cut -d' ' -f1)"
       printf '  time %-12s okay.math %s ns (debug), %s ns (--release); <cmath> %s ns per call\n' \
         "$name$([[ $v -ge 32 ]] && echo F32)" "$t_debug" "$t_release" "$theirs"

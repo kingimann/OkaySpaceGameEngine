@@ -810,6 +810,7 @@ int main() {
         auto fill = [&](Vec3 c) {
             LightProbeGrid& g = s.renderSettings.probes;
             g.enabled = true; g.origin = Vec3{-4, -1, -4}; g.spacing = 8.0f; g.nx = g.ny = g.nz = 2;
+            g.realtime = false;   // this step checks the CPU grid's upload (the GPU drawing of probes is the next steps')
             g.sh.assign(8u * 12u, 0.0f);
             for (int p = 0; p < 8; ++p) { g.sh[p * 12 + 0] = c.x / LightProbeGrid::kY00; g.sh[p * 12 + 1] = c.y / LightProbeGrid::kY00; g.sh[p * 12 + 2] = c.z / LightProbeGrid::kY00; }
         };
@@ -934,6 +935,7 @@ int main() {
         s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const LightProbeBakeResult br = BakeLightProbes(s, s.renderSettings.probes, 2.5f);
+        s.renderSettings.probes.realtime = false;   // the CPU bake as it is first (on by default)
         std::printf("  CPU bake: %s\n", br.message.c_str());
         CHECK(br.ok);
         const Vec3 eye{0, 3.5f, 6.0f};

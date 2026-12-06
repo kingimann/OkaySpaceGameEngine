@@ -116,7 +116,7 @@ in: Shapes & Looks
 about: Draws a 3D shape or model on this object, with its colour and surface.
 example: Use it to make a red cube, a stone wall or a shiny car body.
 also: Mesh Renderer | Mesh Renderer (3D) | MeshRenderer | Mesh | Look
-basic: meshPath color texture metallic castShadows
+basic: meshPath color texture metallic roughness castShadows
 field meshPath: Model File | The 3D model to draw. Empty shows the built-in shape.
 field color: Colour | The main colour of the surface.
 field texture: Picture | A picture wrapped around the shape.

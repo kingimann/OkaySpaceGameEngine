@@ -171,7 +171,9 @@ bool SceneRenderer::UpdateLightData(const Scene& scene) {
                       pz = (int)(i / ((std::size_t)g.nx * g.ny));
             const Vec3 pos = g.origin + Vec3{(float)px, (float)py, (float)pz} * g.spacing;
             if (!CaptureCube(scene, pos, kProbeCapture, m_gpuProbes.capture, true, skyScale)) {
-                Log::Warning("[OkayRenderer] GPU light probe: the scene could not be drawn from it: ", m_error, " ", m_dev.LastError());
+                // The CPU bake stays in place (said once): the probes still light the scene, only not kept up to date.
+                static bool said = false;
+                if (!said) { said = true; Log::Info("[OkayRenderer] light probes: drawn on the CPU only here (", m_dev.LastError(), ")"); }
                 break;
             }
             for (int c = 0; c < 3; ++c) {   // the probe's three texels: one per colour channel

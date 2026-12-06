@@ -488,7 +488,7 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
                 << " " << rs.probes.origin.z << " " << rs.probes.nx << " " << rs.probes.ny << " " << rs.probes.nz << " " << rs.probes.sh.size();
             for (float v : rs.probes.sh) out << " " << v;
             out << "\n";
-            if (rs.probes.realtime) out << "probegridgpu 1\n";   // after probegrid, which replaces the grid when read
+            if (!rs.probes.realtime) out << "probegridgpu 0\n";   // after probegrid, which replaces the grid when read (default on)
         }
         // Fog modes, the procedural sky, post-processing and weather: each an
         // append-only record of its own, written only when it differs from the

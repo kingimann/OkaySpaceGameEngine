@@ -410,8 +410,11 @@ by `LightProbeBake.hpp`: the existing code, no second copy) is copied into the d
 evaluated in `lit.okayshader` as `LightProbeGrid::Ambient` does on the CPU; copied again only when the grid changes. No
 probes: the hemisphere ambient.
 
-**Light probes drawn on the GPU** (`LightProbeGrid::realtime`, the Lighting window's "Update on the graphics card", saved as
-`probegridgpu`; `LightProbesGpu.cpp`). The CPU bake sets the grid and the starting values; then OkayRenderer draws the scene
+**Light probes drawn on the GPU** (`LightProbeGrid::realtime`, the Lighting window's "Update on the graphics card";
+`LightProbesGpu.cpp`). **On by default** (owner rule 17), also for scenes saved before the setting existed: a baked grid in an
+old scene is kept up to date by the GPU from its first frame (no stored picture test uses a probe grid, so none changed);
+only "off" is saved (`probegridgpu 0`). Where the device cannot draw the probes (no cube render targets, a capture that
+fails) the CPU bake is used as it is, with one line in the log. The CPU bake sets the grid and the starting values; then OkayRenderer draws the scene
 from each probe into a 32 x 32 cube (`CaptureCube`, the reflection probes' capture with the light probes' rules: lit reads
 no probes, no reflection probes, no filmic curve and no screen AO, so a probe holds one bounce as the CPU bake does; the sky
 behind is scaled to the ambient level as the CPU bake scales it) and projects it onto the same harmonics (envlight mode 9,

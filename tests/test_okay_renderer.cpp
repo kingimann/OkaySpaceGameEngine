@@ -647,15 +647,19 @@ int main() {
             }
         CHECK(bs == 0.0f && br == 1.0f && bo == -1.0f);
         CHECK(SceneSerializer::Serialize(back) == text);   // save, load, save: the same text
-        // A light-probe grid kept up to date on the GPU (LightProbeGrid::realtime): saved after its grid, read back.
+        // A light-probe grid kept up to date on the GPU (LightProbeGrid::realtime): on by default and then not written (a
+        // scene saved before the setting existed reads as on); off is saved after its grid and read back.
         LightProbeGrid& pg = s.renderSettings.probes;
-        pg.nx = pg.ny = pg.nz = 1; pg.sh.assign(12, 0.25f); pg.realtime = true;
-        Scene back2{"back2"};
+        pg.nx = pg.ny = pg.nz = 1; pg.sh.assign(12, 0.25f);
+        CHECK(pg.realtime);
+        Scene back2{"back2"}, back3{"back3"};
         const std::string text2 = SceneSerializer::Serialize(s);
-        CHECK(text2.find("probegridgpu 1") != std::string::npos && SceneSerializer::Deserialize(back2, text2));
+        CHECK(text2.find("probegridgpu") == std::string::npos && SceneSerializer::Deserialize(back2, text2));
         CHECK(back2.renderSettings.probes.Baked() && back2.renderSettings.probes.realtime);
         pg.realtime = false;
-        CHECK(SceneSerializer::Serialize(s).find("probegridgpu") == std::string::npos);
+        const std::string text3 = SceneSerializer::Serialize(s);
+        CHECK(text3.find("probegridgpu 0") != std::string::npos && SceneSerializer::Deserialize(back3, text3));
+        CHECK(back3.renderSettings.probes.Baked() && !back3.renderSettings.probes.realtime);
         std::filesystem::remove_all(dir);
     }
 

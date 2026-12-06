@@ -7,6 +7,7 @@
 #include "okay/Automation/Mcp.hpp"                  // McpServer::ToolName: the same tool names MCP agents see
 #include "okay/Core/Jobs.hpp"                       // EngineJobs: the request runs on a worker
 #include "okay/Core/Paths.hpp"
+#include "okay/Debug/DebugUtil.hpp"             // SpinLock: the streamed bytes handed from the worker to the frame
 #include "okay/Platform/Account/AccountDetail.hpp"  // ReadSecretFile / WriteSecretFile: the key, protected per user
 #include "okay/Platform/NativeFetch.hpp"            // okay::http::Send: WinHTTP / our own HTTP client
 
@@ -17,31 +18,29 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <system_error>
 
 namespace okay::automation {
 
 namespace {
 
+// Short on purpose: it is sent with every request (and Claude Code appends it to its own).
 const char* const kSystemPrompt =
-    "You are the AI agent inside the OkaySpace game editor. The person gives you a task about the project and scene that "
-    "are open; you do it with the tools, which are the editor's automation commands (each tool name is a command name with "
-    "'.' written as '_').\n"
-    "How to work:\n"
-    "1. Begin your first answer with a short numbered plan (3 to 8 lines, plain words), then start.\n"
-    "2. Look before you change: scene_hierarchy, scene_find, object_inspect. Objects are named by id (a GUID), a path such "
-    "as Parent/Child, or a unique name.\n"
-    "3. Prefer the specific commands (object_create, transform_set, component_set, material_assign, terrain_stroke ...). "
-    "op_list and op_run reach every menu item. automation_describe explains any command.\n"
-    "4. Every change is one undo step; the person can undo your whole run. Do not save the scene unless the task says so.\n"
-    "5. Check your work (scene_validate, viewport_screenshot) and fix what is wrong.\n"
-    "6. A command that fails tells you why: correct the call and go on; do not repeat a call that failed the same way.\n"
-    "7. Some steps wait for the person's approval; a step they refuse comes back as an error: respect it.\n"
-    "8. Finish with a short summary of what you did and anything left undone. Do not ask the person questions; when the "
-    "task is unclear, make a sensible choice and say which.";
+    "You are the AI assistant inside the OkaySpace game editor. The person chats with you about their game project and the "
+    "scene that is open. Answer questions directly and briefly.\n"
+    "When they ask you to do something in the editor, do it with the tools: the editor's automation commands (a tool name is "
+    "a command name with '.' written as '_'). Look before you change (scene_hierarchy, scene_find, object_inspect); objects are "
+    "named by id, a path such as Parent/Child, or a unique name. Prefer the specific commands; op_list and op_run reach every "
+    "menu item; automation_describe explains a command.\n"
+    "For a task of several steps, begin with a short numbered plan. Every change is one undo step. Do not save the scene unless "
+    "asked. A step the person refuses comes back as an error: respect it. A failed command says why: fix the call, do not "
+    "repeat it unchanged. End a task with a short summary of what you did.\n"
+    "Write Markdown: short paragraphs, lists, `code`, and fenced code blocks for scripts.";
 
 std::string Cut(const std::string& s, std::size_t n) {
     if (s.size() <= n) return s;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;   // never inside a UTF-8 character
     return s.substr(0, n) + "... (cut: " + std::to_string(s.size() - n) + " more characters)";
 }
 
@@ -49,6 +48,11 @@ bool UsesServerFallbacks(const std::string& model) {
     // The models the Messages API's server-side refusal fallback ("fallbacks": "default") is documented for.
     for (const char* m : {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"})
         if (model == m) return true;
+    return false;
+}
+
+bool StartsWithAny(const std::string& s, std::initializer_list<const char*> prefixes) {
+    for (const char* p : prefixes) if (s.rfind(p, 0) == 0) return true;
     return false;
 }
 
@@ -61,26 +65,59 @@ public:
         auto s = std::make_shared<Shared>();
         m_s = s;
         AgentHttpRequest req = request;
+        // The request runs on a worker; this frame never waits. A streamed answer's bytes are handed over under a small
+        // lock as they arrive (PollChunk takes them), so the text shows while Claude writes it.
         okay::EngineJobs().Submit([s, req] {
-            const okay::http::Result r = okay::http::Send("POST", req.url, req.headers, req.body, std::string(), 10 * 60 * 1000);
-            s->out.reached = r.reached;
-            s->out.status = r.status;
-            s->out.body = r.body;
-            s->out.error = r.error;
+            okay::http::Result r;
+            if (req.stream) {
+                r = okay::http::SendStream("POST", req.url, req.headers, req.body,
+                                           [s](const char* p, std::size_t n) {
+                                               okay::debugutil::SpinGuard g(s->lock);
+                                               s->chunks.append(p, n);
+                                               return !s->cancel.load();
+                                           },
+                                           [s] { return s->cancel.load(); }, 10 * 60 * 1000);
+            } else {
+                r = okay::http::Send("POST", req.url, req.headers, req.body, std::string(), 10 * 60 * 1000);
+            }
+            {
+                okay::debugutil::SpinGuard g(s->lock);
+                s->out.reached = r.reached;
+                s->out.status = r.status;
+                s->out.body = std::move(r.body);
+                s->out.error = r.error;
+            }
             s->done.store(true);
         }, okay::JobOptions{okay::JobPriority::Normal, "AI agent request"});
     }
+    bool PollChunk(std::string& out) override {
+        if (!m_s) return false;
+        okay::debugutil::SpinGuard g(m_s->lock);
+        if (m_s->chunks.empty()) return false;
+        out += m_s->chunks;
+        m_s->chunks.clear();
+        return true;
+    }
     bool Poll(AgentHttpResponse& out) override {
         if (!m_s || !m_s->done.load()) return false;
-        out = m_s->out;
+        {
+            okay::debugutil::SpinGuard g(m_s->lock);
+            out = std::move(m_s->out);
+        }
         m_s.reset();
         return true;
     }
-    void Abort() override { m_s.reset(); }   // the worker finishes on its own; its answer is dropped with the state
+    void Abort() override {   // the worker stops reading at its next piece (or timeout check); its answer is dropped
+        if (m_s) m_s->cancel.store(true);
+        m_s.reset();
+    }
 
 private:
     struct Shared {
         std::atomic<bool> done{false};
+        std::atomic<bool> cancel{false};
+        okay::debugutil::SpinLock lock;
+        std::string chunks;
         AgentHttpResponse out;
     };
     std::shared_ptr<Shared> m_s;
@@ -102,6 +139,9 @@ std::string DefaultAgentEndpoint() {
 std::string AgentKeyFile() { return Paths::Join(Paths::Join(Paths::ConfigDir(), "automation"), "anthropic_key.txt"); }
 
 std::string AgentApiKey(std::string* source) {
+    if (const char* e = std::getenv("OKAY_AI_API_KEY")) {   // the engine's own name first (docs/editor/ai_assistant.md)
+        if (*e) { if (source) *source = "the OKAY_AI_API_KEY environment variable"; return e; }
+    }
     if (const char* e = std::getenv("ANTHROPIC_API_KEY")) {
         if (*e) { if (source) *source = "the ANTHROPIC_API_KEY environment variable"; return e; }
     }
@@ -256,6 +296,11 @@ bool ApprovalGate::Needs(const Command& c, const std::string& sessionTag) const 
     return askAll && (c.flags & flag::Mutates) != 0;
 }
 
+bool ApprovalGate::Offers(const Command& c, const std::string& sessionTag) const {
+    if (!offer || tag.empty() || sessionTag != tag) return true;
+    return offer(c);
+}
+
 int ApprovalGate::Request(const std::string& command, const json::Value& params, const std::string& plain) {
     Ask a;
     a.id = m_next++;
@@ -286,29 +331,40 @@ void ApprovalGate::Reset() {
     active = false;
     askAll = true;
     tag.clear();
+    offer = nullptr;
 }
 
 // ---- The Claude Code backend ---------------------------------------------------------------------------------------
 
 std::string Agent::ClaudeCodeToolName(const std::string& command) { return "mcp__okayspace__" + McpServer::ToolName(command); }
 
-std::vector<std::string> Agent::ClaudeCodeArgs(const AgentSettings& s, const std::string& task, const std::string& sessionTag) {
+std::vector<std::string> Agent::ClaudeCodeArgs(const AgentSettings& s, const std::string& task, const std::string& sessionTag,
+                                               const std::string& resume, bool fork) {
     // Written from Claude Code's public CLI reference: print mode (-p), --output-format stream-json (with --verbose),
     // --mcp-config as a JSON string, --strict-mcp-config, --tools "" (no built-in tools), --allowedTools with an MCP
     // server rule, --permission-mode dontAsk (anything not allowed is refused, nothing prompts), --max-turns,
-    // --append-system-prompt, --model.
+    // --append-system-prompt, --model; --include-partial-messages (the text as it is written, as stream_event lines),
+    // --resume <session> and --fork-session (a follow-up in the same chat, or going back to an earlier point of it).
+    const bool chatOnly = s.chat.toolMode == chat::ToolMode::ChatOnly;
     json::Value args = json::Value::Arr();
     for (std::size_t i = 1; i < s.okayProgram.size(); ++i) args.Push(json::Value::Str(s.okayProgram[i]));
     args.Push(json::Value::Str("mcp")).Push(json::Value::Str("--editor")).Push(json::Value::Str("--session-tag")).Push(json::Value::Str(sessionTag));
     json::Value server = json::Value::Obj().Set("command", json::Value::Str(s.okayProgram.empty() ? std::string("okay") : s.okayProgram[0]))
                              .Set("args", std::move(args));
-    const std::string mcp = json::Write(json::Value::Obj().Set("mcpServers", json::Value::Obj().Set("okayspace", std::move(server))));
+    // Chat only: no MCP server, so Claude Code is sent no tool list at all (the cheapest way to ask a question).
+    const std::string mcp = chatOnly ? std::string("{\"mcpServers\":{}}")
+                                     : json::Write(json::Value::Obj().Set("mcpServers", json::Value::Obj().Set("okayspace", std::move(server))));
+    const std::string system = std::string(kSystemPrompt) + (s.chat.PromptAddendum().empty() ? std::string() : "\n" + s.chat.PromptAddendum());
     std::vector<std::string> a = s.claudeProgram;
     if (a.empty()) a.push_back("claude");
     for (const char* x : {"-p", task.c_str()}) a.push_back(x);
-    a.insert(a.end(), {"--output-format", "stream-json", "--verbose", "--mcp-config", mcp, "--strict-mcp-config", "--tools", "",
-                       "--allowedTools", "mcp__okayspace", "--permission-mode", "dontAsk",
-                       "--max-turns", std::to_string(s.maxSteps < 1 ? 1 : s.maxSteps), "--append-system-prompt", kSystemPrompt});
+    a.insert(a.end(), {"--output-format", "stream-json", "--verbose", "--include-partial-messages", "--mcp-config", mcp, "--strict-mcp-config",
+                       "--tools", "", "--allowedTools", "mcp__okayspace", "--permission-mode", "dontAsk",
+                       "--max-turns", std::to_string(s.maxSteps < 1 ? 1 : s.maxSteps), "--append-system-prompt", system});
+    if (!resume.empty()) {
+        a.insert(a.end(), {"--resume", resume});
+        if (fork) a.push_back("--fork-session");
+    }
     if (!s.model.empty() && s.model != kDefaultAgentModel) a.insert(a.end(), {"--model", s.model});   // default: the person's own choice in Claude Code
     return a;
 }
@@ -329,12 +385,27 @@ std::string PlanError(const std::string& text) {
 void Agent::TakeClaudeCodeEvent(const json::Value& ev) {
     const json::Value* type = ev.Get("type");
     if (!type || !type->IsString()) return;
-    auto usage = [&](const json::Value* u) {
-        if (!u) return;
-        auto n = [&](const char* k) { const json::Value* x = u->Get(k); return x && x->IsNumber() ? (long long)x->number : 0LL; };
-        m_inTokens += n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
-        m_outTokens += n("output_tokens");
+    // Token counts: Claude Code sends an "assistant" event per content block, each with the whole request's usage, and
+    // its "result" carries the run's total. Adding all of them (as before) counted one request several times over.
+    auto refreshTokens = [&]() {
+        m_usage = m_tally.Get();
+        m_inTokens = m_usage.AllInput();
+        m_outTokens = m_usage.output;
     };
+    if (const json::Value* sid = ev.Get("session_id")) if (sid->IsString() && !sid->string.empty()) m_sessionId = sid->string;
+    if (type->string == "stream_event") {   // --include-partial-messages: the API's own stream events, for the live text
+        if (const json::Value* e = ev.Get("event")) if (e->IsObject()) {
+            const json::Value* et = e->Get("type");
+            if (et && et->IsString() && et->string == "message_start") m_stream.Reset();
+            chat::SseEvent se;
+            se.event = et && et->IsString() ? et->string : std::string();
+            se.data = json::Write(*e);
+            const std::size_t before = m_stream.text().size();
+            m_stream.Take(se);
+            if (m_stream.text().size() != before) ++m_revision;
+        }
+        return;
+    }
     if (type->string == "system") {
         if (const json::Value* servers = ev.Get("mcp_servers")) for (const json::Value& sv : servers->array) {
             const json::Value* name = sv.Get("name");
@@ -356,6 +427,10 @@ void Agent::TakeClaudeCodeEvent(const json::Value& ev) {
                 if (!t || !t->IsString() || t->string.empty()) continue;
                 if (m_plan.empty()) m_plan = t->string;
                 m_final = t->string;
+                if (!m_turnText.empty()) m_turnText += "\n\n";
+                m_turnText += t->string;
+                m_stream.Reset();   // the streamed copy of this text is now whole
+                ++m_revision;
                 Note("Claude: " + Cut(t->string, 2000));
             } else if (bt->string == "tool_use") {
                 AgentStep st;
@@ -371,9 +446,14 @@ void Agent::TakeClaudeCodeEvent(const json::Value& ev) {
                 st.state = AgentStep::State::Running;
                 Note("Step " + std::to_string(st.index) + ": " + st.plain + "...");
                 m_steps.push_back(std::move(st));
+                ++m_revision;
             }
         }
-        if (msg) usage(msg->Get("usage"));
+        if (msg) {
+            const json::Value* id = msg->Get("id");
+            if (const json::Value* u = msg->Get("usage")) m_tally.AddMessage(id && id->IsString() ? id->string : std::string(), chat::Usage::From(u));
+            refreshTokens();
+        }
         return;
     }
     if (type->string == "user") {
@@ -406,13 +486,14 @@ void Agent::TakeClaudeCodeEvent(const json::Value& ev) {
                 st.state = ok ? AgentStep::State::Done : (why.find("did not allow") != std::string::npos ? AgentStep::State::Skipped : AgentStep::State::Failed);
                 st.summary = st.plain + (ok ? " - done" : " - did not work: " + why);
                 Note("Step " + std::to_string(st.index) + ": " + st.summary);
+                ++m_revision;
             }
         }
         return;
     }
     if (type->string == "result") {
         m_gotResult = true;
-        usage(ev.Get("usage"));
+        if (const json::Value* u = ev.Get("usage")) { m_tally.SetTotal(chat::Usage::From(u)); refreshTokens(); }
         const json::Value* res = ev.Get("result");
         const json::Value* isErr = ev.Get("is_error");
         const json::Value* sub = ev.Get("subtype");
@@ -486,26 +567,134 @@ json::Value Agent::ToolsJson(const Registry& registry) {
     return tools;
 }
 
+std::string Agent::EffortForModel(const std::string& model, const std::string& effort) {
+    // From the Messages API's effort documentation: no effort on Claude Sonnet 4.5, Haiku 4.5 and older models (the
+    // request is refused); Opus 4.5 takes low, medium and high; the 4.6 models have no xhigh (it came with Opus 4.7).
+    // Any other id (the current models and newer ones) gets the setting as it is.
+    if (effort.empty()) return effort;
+    if (StartsWithAny(model, {"claude-3", "claude-haiku-4-5", "claude-sonnet-4-5", "claude-sonnet-4-0", "claude-sonnet-4-2025",
+                              "claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2025"}))
+        return std::string();
+    if (StartsWithAny(model, {"claude-opus-4-5"}) && (effort == "xhigh" || effort == "max")) return "high";
+    if (StartsWithAny(model, {"claude-opus-4-6", "claude-sonnet-4-6"}) && effort == "xhigh") return "high";
+    return effort;
+}
+
+bool Agent::ToolSearchForModel(const std::string& model) {
+    // The tool search tool's model list: every model from Claude Sonnet 4.5 / Haiku 4.5 / Opus 4.5 on; not Opus 4.1 and
+    // older (there the tools are sent the old way, all loaded).
+    return !StartsWithAny(model, {"claude-3", "claude-sonnet-4-0", "claude-sonnet-4-2025", "claude-opus-4-0", "claude-opus-4-1",
+                                  "claude-opus-4-2025"});
+}
+
+std::string Agent::CutResult(const std::string& s, std::size_t n) {
+    if (s.size() <= n) return s;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;   // never inside a UTF-8 character
+    return s.substr(0, n) + "\n(cut: " + std::to_string(s.size() - n) + " more characters; ask for a narrower query)";
+}
+
+long long Agent::EstimateTokens(const json::Value& messages) { return (long long)json::Write(messages).size() / 4; }
+
+bool Agent::TrimOldResults(json::Value& messages, long long overTokens, int keep) {
+    if (overTokens <= 0 || !messages.IsArray() || EstimateTokens(messages) <= overTokens) return false;
+    // The ids of the last `keep` tool calls: their answers stay.
+    std::vector<std::string> recent;
+    for (std::size_t i = messages.array.size(); i-- > 0 && (int)recent.size() < keep;) {
+        const json::Value* content = messages.array[i].Get("content");
+        if (!content || !content->IsArray()) continue;
+        for (std::size_t k = content->array.size(); k-- > 0 && (int)recent.size() < keep;) {
+            const json::Value& b = content->array[k];
+            const json::Value* t = b.Get("type");
+            const json::Value* id = b.Get("id");
+            if (t && t->IsString() && t->string == "tool_use" && id && id->IsString()) recent.push_back(id->string);
+        }
+    }
+    bool changed = false;
+    for (json::Value& m : messages.array) {
+        json::Value* content = nullptr;
+        for (auto& kv : m.object) if (kv.first == "content") content = &kv.second;
+        if (!content || !content->IsArray()) continue;
+        std::vector<json::Value> kept;
+        for (json::Value& b : content->array) {
+            const json::Value* t = b.Get("type");
+            const std::string type = t && t->IsString() ? t->string : std::string();
+            if (type == "thinking" || type == "redacted_thinking") { changed = true; continue; }   // tied to the unedited history
+            if (type == "tool_result") {
+                const json::Value* id = b.Get("tool_use_id");
+                const bool keepIt = id && id->IsString() && std::find(recent.begin(), recent.end(), id->string) != recent.end();
+                const json::Value* c = b.Get("content");
+                if (!keepIt && !(c && c->IsString() && c->string == kRemovedResult)) {
+                    b.Set("content", json::Value::Str(kRemovedResult));
+                    changed = true;
+                }
+            }
+            kept.push_back(std::move(b));
+        }
+        // An answer that was only thinking (stopped while Claude thought) would be left empty, and the API refuses a
+        // message with no content: a short note takes its place.
+        if (kept.empty() && !content->array.empty())
+            kept.push_back(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("(earlier reasoning removed)")));
+        content->array = std::move(kept);
+    }
+    return changed;
+}
+
 json::Value Agent::RequestBody() const {
+    const chat::ChatSettings& cs = m_settings.chat;
     json::Value body = json::Value::Obj();
     body.Set("model", json::Value::Str(m_settings.model));
     body.Set("max_tokens", json::Value::Num(m_settings.maxOutputTokens));
-    body.Set("system", json::Value::Str(kSystemPrompt));
-    body.Set("tools", ToolsJson(m_registry));
+    const std::string add = cs.PromptAddendum();
+    body.Set("system", json::Value::Str(add.empty() ? std::string(kSystemPrompt) : std::string(kSystemPrompt) + "\n" + add));
+    // Only the tools the chat's settings offer: none in "chat only", the read-only ones in "look only", and only the
+    // chosen groups. The whole table is the biggest part of each request, so this is where the tokens are saved.
+    // With tool search (the default), every allowed tool is sent with "defer_loading": true after the one tool that is
+    // not deferred (the search tool; the API refuses a request whose tools are all deferred), and Claude loads only the
+    // definitions it looks up. The tools are sorted by name so the list is the same bytes on every request (the cached
+    // prefix: tools, system, earlier messages).
+    if (cs.toolMode != chat::ToolMode::ChatOnly) {
+        const bool toolSearch = cs.toolSearch && ToolSearchForModel(m_settings.model);
+        std::vector<json::Value> allowed;
+        for (json::Value& t : ToolsJson(m_registry).array) {
+            const json::Value* n = t.Get("name");
+            const Command* c = nullptr;
+            if (n && n->IsString()) for (const Command* x : m_registry.List()) if (McpServer::ToolName(x->name) == n->string) { c = x; break; }
+            if (c && !cs.ToolAllowed(c->name, (c->flags & flag::Mutates) != 0)) continue;
+            if (cs.stream) t.Set("eager_input_streaming", json::Value::Boolean(true));   // a long script arrives as it is written
+            if (toolSearch) t.Set("defer_loading", json::Value::Boolean(true));
+            allowed.push_back(std::move(t));
+        }
+        auto nameOf = [](const json::Value& t) { const json::Value* n = t.Get("name"); return n && n->IsString() ? n->string : std::string(); };
+        std::stable_sort(allowed.begin(), allowed.end(), [&](const json::Value& a, const json::Value& b) { return nameOf(a) < nameOf(b); });
+        if (!allowed.empty()) {
+            json::Value tools = json::Value::Arr();
+            if (toolSearch) tools.Push(json::Value::Obj().Set("type", json::Value::Str(kToolSearchType)).Set("name", json::Value::Str(kToolSearchName)));
+            for (json::Value& t : allowed) tools.Push(std::move(t));
+            body.Set("tools", std::move(tools));
+        }
+    }
     body.Set("messages", m_messages);
     body.Set("cache_control", json::Value::Obj().Set("type", json::Value::Str("ephemeral")));   // the tools and history are re-sent each turn
     if (UsesServerFallbacks(m_settings.model)) body.Set("fallbacks", json::Value::Str("default"));
+    const std::string effort = EffortForModel(m_settings.model, cs.effort);
+    if (!effort.empty()) body.Set("output_config", json::Value::Obj().Set("effort", json::Value::Str(effort)));
+    if (cs.useTemperature) body.Set("temperature", json::Value::Num(cs.temperature));
+    if (cs.stream) body.Set("stream", json::Value::Boolean(true));
     return body;
 }
 
-void Agent::Note(const std::string& line) { m_log.push_back(line); }
+void Agent::Note(const std::string& line) { m_log.push_back(line); ++m_revision; }
 
 double Agent::costUsd() const {
     if (onPlan()) return 0.0;   // on the person's Claude plan: no per-token price here
     double in = 0, out = 0;
     AgentPrices(m_settings.model, in, out);
     if (in == 0.0 && out == 0.0) AgentPrices(kDefaultAgentModel, in, out);   // an unknown model is estimated at the default's price
-    return (double)m_inTokens / 1e6 * in + (double)m_outTokens / 1e6 * out;
+    // Cached input has its own price: a cache read costs a tenth of the input price, writing the (5-minute) cache a
+    // quarter more. Counting every cached token at the full price made a cached chat look up to ten times dearer, so
+    // the cost limit stopped replies far too early.
+    const double input = (double)m_usage.input * in + (double)m_usage.cacheWrite * in * 1.25 + (double)m_usage.cacheRead * in * 0.1;
+    return input / 1e6 + (double)m_outTokens / 1e6 * out;
 }
 
 bool Agent::OverLimit(std::string& why) const {
@@ -523,7 +712,19 @@ bool Agent::OverLimit(std::string& why) const {
     return false;
 }
 
-bool Agent::Start(const std::string& task) {
+bool Agent::Start(const std::string& task) { return Begin(task, false); }
+bool Agent::Continue(const std::string& text) { return Begin(text, true); }
+
+std::string Agent::replyText() const {
+    const std::string& live = m_stream.text();
+    if (live.empty()) return m_turnText;
+    if (m_turnText.empty()) return live;
+    return m_turnText + "\n\n" + live;
+}
+
+chat::Usage Agent::usage() const { return m_usage; }
+
+bool Agent::Begin(const std::string& task, bool followUp) {
     if (Running()) { m_error = "A run is going on; stop it first."; return false; }
     std::string t = task;
     while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
@@ -540,8 +741,53 @@ bool Agent::Start(const std::string& task) {
     m_undoAtStart = m_host.UndoCount();
     m_askAlways = m_settings.askFirst;
     m_pendingResults = json::Value::Arr();
-    m_messages = json::Value::Arr();
-    m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Str(m_task)));
+    m_turnText.clear();
+    m_stream.Reset();
+    m_sse.Reset();
+    m_streamFed = 0;
+    m_tally.Reset();
+    m_usage = chat::Usage();
+    ++m_revision;
+    if (!followUp) {   // a new conversation
+        m_messages = json::Value::Arr();
+        m_resume.clear();
+        m_fork = false;
+    } else if (onPlan() && m_resume.empty() && !m_fork && !m_sessionId.empty()) {
+        m_resume = m_sessionId;   // the same Claude Code session goes on
+    }
+    if (!m_messages.IsArray()) m_messages = json::Value::Arr();
+    // The history must alternate and every tool_use needs its tool_result. A turn that was stopped (or failed) mid-way
+    // may end with Claude's tool calls unanswered, or with the person's message unanswered: the new text joins that.
+    json::Value userContent = json::Value::Arr();
+    if (!m_messages.array.empty()) {
+        json::Value& last = m_messages.array.back();
+        const json::Value* role = last.Get("role");
+        if (role && role->IsString() && role->string == "assistant") {
+            if (const json::Value* content = last.Get("content")) if (content->IsArray())
+                for (const json::Value& b : content->array) {
+                    const json::Value* t = b.Get("type");
+                    const json::Value* id = b.Get("id");
+                    if (t && t->IsString() && t->string == "tool_use" && id && id->IsString())
+                        userContent.Push(json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str(id->string))
+                                             .Set("content", json::Value::Str("Not run: the person stopped this step.")).Set("is_error", json::Value::Boolean(true)));
+                }
+        } else if (role && role->IsString() && role->string == "user") {
+            const json::Value* content = last.Get("content");
+            if (content && content->IsString()) userContent.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(content->string)));
+            else if (content && content->IsArray()) for (const json::Value& b : content->array) userContent.Push(b);
+            m_messages.array.pop_back();
+        }
+    }
+    // A long chat: the old command answers are replaced by a short note, once, here at the start of a follow-up (not in
+    // the middle of a reply's tool calls, and not on every turn, so the cached prefix is rewritten only this once).
+    if (followUp && !onPlan() && TrimOldResults(m_messages, m_settings.trimHistoryTokens, m_settings.keepResults))
+        Note("The chat is long: old command answers were replaced by a short note to save tokens.");
+    if (userContent.array.empty()) {
+        m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Str(m_task)));
+    } else {
+        userContent.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(m_task)));
+        m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", std::move(userContent)));
+    }
     Note("Task: " + m_task);
     if (onPlan()) {
         // A session tag the run's okay mcp hands to the editor, so the approval gate asks only for this run's calls.
@@ -559,8 +805,19 @@ bool Agent::Start(const std::string& task) {
             m_gate->scriptsAllowed = m_settings.allowScripts;
             m_gate->tag = m_tag;
         }
+        if (m_settings.chat.toolMode != chat::ToolMode::ChatOnly && m_gate) {
+            const chat::ChatSettings cs = m_settings.chat;
+            m_gate->offer = [cs](const Command& c) {
+                const std::string& name = c.aliasOf.empty() ? c.name : c.aliasOf;
+                return cs.ToolAllowed(name, (c.flags & flag::Mutates) != 0);
+            };
+        }
         std::string err;
-        if (!m_process->Start(ClaudeCodeArgs(m_settings, m_task, m_tag), err)) {
+        const std::string resume = m_resume;
+        const bool fork = m_fork;
+        m_resume.clear();
+        m_fork = false;
+        if (!m_process->Start(ClaudeCodeArgs(m_settings, m_task, m_tag, resume, fork), err)) {
             if (m_gate) m_gate->Reset();
             m_error = err.empty() ? "Claude Code could not be started." : err;
             Note("Failed: " + m_error);
@@ -583,6 +840,10 @@ void Agent::SendRequest() {
     req.headers = {"content-type: application/json", "anthropic-version: 2023-06-01", "x-api-key: " + m_key};
     if (UsesServerFallbacks(m_settings.model)) req.headers.push_back("anthropic-beta: server-side-fallback-2026-07-01");
     req.body = json::Write(RequestBody());
+    req.stream = m_settings.chat.stream;
+    m_sse.Reset();
+    m_stream.Reset();
+    m_streamFed = 0;
     ++m_requests;
     m_state = State::Thinking;
     m_inFlight = true;
@@ -593,6 +854,8 @@ void Agent::SendRequest() {
 void Agent::Tick() {
     if (onPlan()) { if (Running()) TickClaudeCode(); return; }
     if (m_state == State::Thinking && m_inFlight) {
+        std::string bytes;
+        if (m_transport->PollChunk(bytes)) TakeStreamBytes(bytes);
         AgentHttpResponse r;
         if (m_transport->Poll(r)) { m_inFlight = false; TakeResponse(r); }
         return;
@@ -608,17 +871,59 @@ void Agent::Tick() {
     }
 }
 
+void Agent::TakeStreamBytes(const std::string& bytes) {
+    // Only a streamed 200 answer is events; an error answer is one JSON object (TakeResponse reads it whole).
+    m_streamFed += bytes.size();
+    std::vector<chat::SseEvent> events;
+    m_sse.Feed(bytes, events);
+    const std::size_t before = m_stream.text().size();
+    for (const chat::SseEvent& e : events) m_stream.Take(e);
+    if (m_stream.text().size() != before) ++m_revision;
+}
+
 void Agent::TakeResponse(const AgentHttpResponse& r) {
-    if (!r.reached) { Finish(State::Failed, "The Anthropic API could not be reached: " + (r.error.empty() ? std::string("no answer") : r.error)); return; }
+    // A streamed answer: the bytes not seen yet go through the parser, and the events become the same message a
+    // non-streamed answer is (so everything below reads one shape).
+    bool streamed = false;
+    std::vector<std::string> badInputs;
+    AgentHttpResponse whole = r;
+    if (r.reached && r.status == 200) {
+        std::size_t i = 0;
+        while (i < r.body.size() && (r.body[i] == ' ' || r.body[i] == '\n' || r.body[i] == '\r')) ++i;
+        if (i < r.body.size() && r.body[i] != '{') {
+            streamed = true;
+            if (m_streamFed < r.body.size()) TakeStreamBytes(r.body.substr(m_streamFed));
+            std::vector<chat::SseEvent> tail;
+            m_sse.Finish(tail);
+            for (const chat::SseEvent& e : tail) m_stream.Take(e);
+            if (m_stream.failed()) { m_stream.Reset(); Finish(State::Failed, "The Anthropic API stopped the answer: " + m_stream.error()); return; }
+            if (!m_stream.started()) { m_stream.Reset(); Finish(State::Failed, "The API's streamed answer had no message."); return; }
+            // No message_stop: the connection ended in the middle of the answer. What arrived is not the whole answer (a
+            // tool call in it may have lost its input), so nothing in it is run.
+            if (!m_stream.done()) {
+                m_stream.Reset();
+                Finish(State::Failed, "The answer was cut off: the connection ended before the end of the answer. Try again.");
+                return;
+            }
+            whole.body = json::Write(m_stream.Message());
+            badInputs = m_stream.badToolInputs();
+            m_stream.Reset();
+        }
+    }
+    (void)streamed;
+    const AgentHttpResponse& rr = whole;
+    if (!rr.reached) { Finish(State::Failed, "The Anthropic API could not be reached: " + (r.error.empty() ? std::string("no answer") : r.error)); return; }
     json::Value v;
     std::string why;
-    const bool parsed = json::Parse(r.body, v, &why);
+    const bool parsed = json::Parse(rr.body, v, &why);
     if (r.status != 200) {
         std::string msg;
         if (parsed) if (const json::Value* e = v.Get("error")) if (const json::Value* m = e->Get("message")) if (m->IsString()) msg = m->string;
         std::string hint;
         if (r.status == 401) hint = " (the API key was refused: check it)";
         else if (r.status == 429 || r.status == 529) hint = " (the service is busy or the account's rate limit was reached: try again in a minute)";
+        else if (r.status == 413) hint = " (the request is too big: start a new chat, or offer fewer tool groups)";
+        else if (r.status >= 500) hint = " (a problem on the service's side: try again in a minute)";
         Finish(State::Failed, "The Anthropic API answered " + std::to_string(r.status) + hint + (msg.empty() ? std::string(".") : ": " + msg));
         return;
     }
@@ -628,6 +933,7 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
         // Cached input is counted as input (the limit is about what the run handles); the cost estimate uses list prices.
         m_inTokens += n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
         m_outTokens += n("output_tokens");
+        m_usage += chat::Usage::From(u);
     }
     const json::Value* content = v.Get("content");
     const json::Value* stop = v.Get("stop_reason");
@@ -646,6 +952,9 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
             if (!t || !t->IsString() || t->string.empty()) continue;
             if (m_plan.empty()) m_plan = t->string;
             m_final = t->string;
+            if (!m_turnText.empty()) m_turnText += "\n\n";
+            m_turnText += t->string;
+            ++m_revision;
             Note("Claude: " + Cut(t->string, 2000));
         } else if (type->string == "tool_use") {
             AgentStep s;
@@ -658,9 +967,28 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
             if (const json::Value* in = b.Get("input")) s.params = *in;
             s.state = AgentStep::State::Running;
             s.plain = Describe(m_registry, s.command, s.params);
+            ++m_revision;
+            if (std::find(badInputs.begin(), badInputs.end(), s.toolUseId) != badInputs.end()) {
+                // The streamed input was cut off or is not JSON: never run a guess; tell Claude so it can send it again.
+                s.state = AgentStep::State::Failed;
+                s.summary = s.plain + " - did not work: its input arrived incomplete";
+                Note("Step " + std::to_string(s.index) + ": " + s.summary);
+                m_pendingResults.Push(json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str(s.toolUseId))
+                                          .Set("content", json::Value::Str("INVALID_JSON: the tool input was incomplete or not valid JSON. Send the call again."))
+                                          .Set("is_error", json::Value::Boolean(true)));
+                m_steps.push_back(std::move(s));
+                continue;
+            }
             m_steps.push_back(std::move(s));
             m_queue.push_back(m_steps.size() - 1);
         }
+    }
+    if (m_queue.empty() && !m_pendingResults.array.empty()) {
+        if (stopReason == "max_tokens") { Finish(State::Failed, "The answer reached its length limit in the middle of a step (raise Max output tokens)."); return; }
+        m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", m_pendingResults));
+        m_pendingResults = json::Value::Arr();
+        SendRequest();
+        return;
     }
     if (m_queue.empty()) {
         if (stopReason == "pause_turn") { SendRequest(); return; }
@@ -731,7 +1059,7 @@ void Agent::FinishTool(AgentStep& s, Result r) {
     Note("Step " + std::to_string(s.index) + ": " + s.summary);
     // The tool_result: the command's answer as JSON text (cut to a size), and the pictures it made.
     json::Value blocks = json::Value::Arr();
-    blocks.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(Cut(json::Write(r.ToJson()), (std::size_t)m_settings.resultChars))));
+    blocks.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(CutResult(json::Write(r.ToJson()), (std::size_t)std::max(200, m_settings.resultChars)))));
     for (const Attachment& a : r.attachments)
         blocks.Push(json::Value::Obj().Set("type", json::Value::Str("image"))
                         .Set("source", json::Value::Obj().Set("type", json::Value::Str("base64")).Set("media_type", json::Value::Str(a.mimeType)).Set("data", json::Value::Str(a.base64))));
@@ -800,6 +1128,11 @@ void Agent::Stop() {
 
 void Agent::Finish(State s, const std::string& why) {
     if (m_inFlight) { m_transport->Abort(); m_inFlight = false; }
+    if (!m_stream.text().empty()) {   // stopped while text streamed in: keep what had arrived
+        if (!m_turnText.empty()) m_turnText += "\n\n";
+        m_turnText += m_stream.text();
+        m_stream.Reset();
+    }
     m_state = s;
     if (s == State::Failed) m_error = why;
     else if (!why.empty()) m_error = why;

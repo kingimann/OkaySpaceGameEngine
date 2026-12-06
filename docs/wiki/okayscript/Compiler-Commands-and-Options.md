@@ -51,7 +51,7 @@ One command, `okayscript`, holds two different things. The **command** says whic
 ```text
 usage: okayscript <command> <file.okay> ...
   build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]
-                       [--map <file>] [--no-opt] [--emit exe|obj])
+                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])
   run    <file.okay>   compile natively and run it ([args...])
   check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])
   script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])
@@ -108,7 +108,7 @@ is the benchmark check's instruction counter ([Performance and Benchmarks](Perfo
 
 ```text
 okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
-                             [--emit exe|obj]
+                             [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]
 ```
 
 Compiles one module file and everything it imports into one executable. The program file names only itself; the
@@ -124,6 +124,9 @@ other files are found through `import` ("one source file at a time" is a usage e
 | `--asm` | print the x86-64 code as a listing on standard output (linux-x64 only; prints nothing for other targets) | off |
 | `--map <file>` | write a link map: every function and data symbol and the module it came from | none |
 | `--emit exe` / `--emit obj` | an executable, or a relocatable object for a C or C++ program | `exe` |
+| `--emit runtime` | the one standard library object that `--shared-runtime` objects share; takes every system file of the program ([below](#one-runtime-for-several-objects---emit-runtime-and---shared-runtime)) | |
+| `--shared-runtime` | with `--emit obj`: an object without its own copy of the standard library (below) | off |
+| `--panic-hook` | with `--emit obj`: a panic also calls the host's `okayscript_panic` ([below](#--panic-hook)) | off |
 | `--windows-stand-ins` | test only, with `--target windows-x64` (below) | off |
 
 Options can come before or after the file name. The output name rules, exactly as `Driver.cpp` writes them:
@@ -472,6 +475,41 @@ unsigned long fileLength, long line, long column)` after writing its usual text 
 program must define it. If the hook returns, the process ends with exit code 70 as before. OkayEngine builds its
 OkayScript systems this way and logs the panic. Without `--emit obj` it is a usage error. In code, `when panic_hook { }`
 is true in such a build.
+
+### One runtime for several objects: --emit runtime and --shared-runtime
+
+**Status: Implemented** on linux-x64 (programs and shared libraries); windows-x64 and linux-arm64 objects
+**Experimental** (checked with the stand-ins, MinGW's linker and the simulator here, not yet run on real machines).
+
+A plain `--emit obj` object carries its own copy of the standard library: its own `okay.core`, its own `okay.mem` heap
+and its own copy of every module it imports. Two such objects cannot hand each other memory, and an object that
+imports another's module holds a second copy of it. For a program with several OkayScript objects (OkayEngine's
+systems), build them like this instead:
+
+```text
+$ okayscript build a.okay --emit obj --shared-runtime -o a.o
+$ okayscript build b.okay --emit obj --shared-runtime -o b.o
+$ okayscript build --emit runtime a.okay b.okay -o okayscript_runtime.o
+$ g++ main.cpp a.o b.o okayscript_runtime.o -o program
+```
+
+- `--shared-runtime` objects hold only their own module's code and data and their `export "C"` functions. Their
+  module's functions and variables are global symbols with hidden visibility (other objects of the same program or
+  shared library see them; a shared library does not export them), so `b.okay` can `import a` and call it directly.
+- `--emit runtime` writes the standard library functions those systems use, once, and one heap: a block one object
+  allocates may be freed by another. It takes every system file of the program (each has its own object); a module a
+  system imports that is not in that list (for example another system that is switched off) goes into the runtime.
+- Small functions are still inlined into each object as before (each object is optimized with everything it
+  imports); only the copies that another object defines are taken out afterwards. Generic instances, lambdas and
+  strings stay private to each object.
+- Build the runtime and the objects with the same `--target`, `--release` and `--panic-hook`: each object refers to
+  a symbol named after them (`okayscript.runtime.linux_x64.release.panic_hook`), so a mix fails to link with that name
+  in the message.
+- The one heap is not locked: as before, OkayScript code in objects must not allocate on two threads at once (threads
+  in objects are not done yet).
+
+Engine modules are imported by their full name, `import engine.core.checksum`: the compiler looks beside the
+importing file, then in the folders above it for `engine/core/checksum.okay` or `okayscript/engine/core/checksum.okay`.
 
 ## Test-only option: --windows-stand-ins
 

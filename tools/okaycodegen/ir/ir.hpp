@@ -230,6 +230,9 @@ struct Function {
     int varFpNamed = 0;    // named float registers before "..."
     bool localSym = false;
     bool weakSym = false;  // an inline function: every file may define it, the linker keeps one
+    // A global symbol seen only inside the program or shared library it is linked into (ELF STV_HIDDEN, gABI "Symbol
+    // Visibility"): other objects of the same link call it directly, and a shared library does not export it.
+    bool hiddenSym = false;
     // The front end's promise that memory is plain: no load is volatile, and no other thread writes what this function
     // reads except across a call. opt/cse.cpp may then merge loads, and opt/licm.cpp move them out of loops.
     bool plainLoads = false;
@@ -253,6 +256,7 @@ struct Global {
     bool rodata = false;
     bool localSym = false;  // internal linkage: a static global or a constexpr static member
     bool weakSym = false;   // a vtable of a class defined in a header: one copy kept by the linker
+    bool hiddenSym = false;  // as Function::hiddenSym
     std::vector<unsigned char> bytes;
     std::string reloc;  // if set, the 8-byte value is the address of this symbol
     std::vector<std::pair<int, std::string>> relocs;  // (byte offset, symbol) 8-byte addresses inside bytes
@@ -265,6 +269,10 @@ struct Module {
     std::vector<Function> funcs;
     std::vector<Global> globals;
     std::vector<std::string> files;  // the source files SrcPos::file indexes
+    // Names this module uses and does not define that another object of the same program or shared library defines
+    // with hiddenSym (OkayScript's shared runtime, design note 78). An ELF object lists them as undefined STV_HIDDEN
+    // symbols and reaches their data directly instead of through the GOT.
+    std::vector<std::string> hiddenRefs;
     std::vector<DebugType> debugTypes;  // the types DebugVar::type indexes (for debuggers only)
 };
 

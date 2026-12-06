@@ -23,6 +23,7 @@ void fillJumpTables(Image& im, std::vector<JumpTable>& tables) {
 }
 
 void layoutData(Image& im, const Module& m) {
+    im.hiddenRefs.insert(im.hiddenRefs.end(), m.hiddenRefs.begin(), m.hiddenRefs.end());
     // Read-only items first, then the writable ones: each section is one run of bytes
     // [roStart, roEnd) and [dataStart, dataEnd). Interleaved, a vtable in .rodata between two .data
     // items fell inside the .data run and its relocations were written for the wrong section (its
@@ -97,6 +98,7 @@ void layoutData(Image& im, const Module& m) {
         p.func = false;
         p.global = !g.localSym && (g.name.empty() || g.name[0] != '.');
         p.weak = g.weakSym;
+        p.hidden = g.hiddenSym;
         im.pubs.push_back(p);
     }
 }

@@ -252,8 +252,9 @@ struct ScriptIdeApp::Impl {
     int runShown = 0;                               // the run the Output panel shows (an index into runs)
     std::string runTemp;                            // a document with no file was written here to run it (removed after)
     std::string runWorkDir;                         // where the running program started: relative paths in its output are from here
-    std::chrono::steady_clock::time_point runStarted{};
+    double runStarted = 0;                          // runSeconds() when the running program started
     bool outputFollow = true;                       // the Output list keeps its end in view while lines come in
+    bool outputToEnd = false;                       // a run just ended while following: the list scrolls to its last line once
     char runArgsBuf[512] = "", runFolderBuf[1024] = "", compilerBuf[1024] = "";
     bool runBufsLoaded = false;
     bool runActive();
@@ -382,6 +383,12 @@ struct ScriptIdeApp::Impl {
     std::int64_t now() const {
         if (cfg.nowMs) return cfg.nowMs();
         return (std::int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+    /// The clock a run's time is measured on, in seconds: the pinned clock when a test pins one (so the time shown is the same on
+    /// every run), else the steady clock (it never jumps when the system time is changed).
+    double runSeconds() const {
+        if (cfg.nowMs) return (double)cfg.nowMs() / 1000.0;
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
     void saveSettings() {

@@ -4879,6 +4879,51 @@ job's exact counts on x86-64 before the fix. Not a compiler problem: the ARM64 c
 **Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
 found.
 
+### 59.12 Animation: the keyframe curves and the humanoid's procedural motion (2026-12-06)
+
+Row "Animation" of `docs/status/okayscript_migration.md`, the part with no scene: `okayscript/engine/animation/animation.okay`.
+
+- **What moved.** AnimationCurve's `Locate`, `Evaluate` (linear, and the monotone cubic Hermite with Fritsch-Butland
+  tangents) and `Reduce` (keyframe reduction of a linear curve); and all of `HumanoidMotion` (the walk and run strides,
+  the old and the natural gait, the crouch walk and the crawl, idle, jump, fall, hang, the gestures and emotions, the
+  landing's knee give, the kneeling poses). The C++ is the reference and the fallback: the curve functions moved into
+  `engine/include/okay/Animation/AnimationLogic.hpp` (`Curve...Cpp`, the class calls them), HumanoidMotion's into
+  `HumanoidMotion::cpp`; the public functions dispatch.
+- **Run-time choice**, as in the Input port (59.11, PR #1597): an engine built with `OKAY_OKAYSCRIPT_ANIMATION` has both and runs the C++
+  unless `OKAY_OKAYSCRIPT_ANIMATION=1` is set at start, because the OkayScript copy is slower per call (rule 2b). The
+  player and the editor log `[anim] animation math: ...` once.
+- **The C library's math.** The motion calls sin, cos, atan2, acos and pow; the C library chooses their last bit, and
+  okay.math's are correctly rounded (float) or within 1 ulp, so the two copies cannot agree to the bit with different
+  libraries. HumanoidMotion.cpp names those five through `OKAY_HUMANOID_MOTION_MATH` (std by default), and the
+  comparison test compiles it with okay.math's (exported by `animation_compare.okay`): then every value must be the
+  same. The engine test measures the real difference: at most 0.000069 degrees on 20,000 poses (78% the same bits).
+- **The segment search** is written out in both copies (halving for the first key not before t, what std::lower_bound
+  is specified to return), so a curve with a NaN time is searched the same way too.
+- **No language capability was missing.** `in` is a keyword (parameters are named `mi`); a struct local must be set
+  before use, so a pose starts from `ZeroPose()` (an array without a value is zeros).
+
+Checked: `tests/okayscript_compare/interop/animation_compare.cpp`: 360,000 curve readings and locates (6,000 curves of up
+to 40 keys: repeated and nearly repeated times, flat and straight runs, a NaN or an infinity in one in fifty; times
+inside, outside, on a key and odd; every wrap mode and out-of-range ones; linear and smooth), 24,000 reductions at nine
+tolerances and odd ones, 120,000 each of poses, hip heights, stride frequencies, start phases and landing gives (every
+state and invalid ones, random and edge clocks, speeds, phases, blends, angles, landing envelopes; old and natural
+gait), the kneeling poses, and 3,904 edges (phase sixty-fourths, a phase exactly at lift-off and touch-down, a curve
+spanning exactly Mathf::Epsilon): 0 differences on linux-x64 (debug and `--release`), linux-x64-shared and the windows-x64
+stand-ins; the arm64 objects build; the windows-x64 objects link into a MinGW program (not run). Changing the OkayScript
+in ten places (the tangent's peak test, the search's `<`, the reduction's `>`, the stance end, the crawl and flight
+thresholds, the landing's angle sign, a walk clamp, the wrap's span test) made the test fail each time, except the
+idle glance's start (`cyc > 6` against `>=`), which changes nothing: the glance's weight is sin 0 there. Engine
+(Release, `tests/test_okayscript_systems.cpp`): 120,000 curve readings and 3,000 reductions the same bits through
+AnimationCurve; time per call, best of 5, a machine with load about 5: `AnimationCurve::Evaluate` on 300 smooth keys
+25.6-31.9 ns against 49.0-62.6 ns (1.9-2.0x), `HumanoidMotion::Pose` (walk-run blend) 446-571 against 1,143-1,461 ns
+(2.6x); interop with `--release`, 2.1x for the curve. The engine's animation tests (`test_animation`, `test_anim_playback`,
+`test_animclip`, `test_gait_continuity`, `test_walk_vs_run`, `test_locomotion`, `test_char_anim`, `test_anim_jitter`,
+`test_humanoid_template`, `test_stance`, `test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_ANIMATION=1` and `=0`.
+Unverified: a real Windows run, quiet-machine timings.
+
+**Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
+found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,
@@ -6360,6 +6405,80 @@ named arguments and its properties; no second system.
   (member access control, named arguments matched to parameters, accessor methods); our own code, names and messages.
   The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
   conflicts: none found.
+
+## 78. One OkayScript runtime per program, and `engine.*` imports (2026-12-05)
+
+Capability C1 of the engine migration (`docs/status/okayscript_migration.md`). Until now every engine system object
+(`--emit obj`: checksum, inflate, deflate, brotli) carried its own copy of the standard library: its own okay.core,
+its own okay.mem heap (a block one object allocated must not be freed by another), about 90 KB each, and a system could
+not import another system's module (inflate called CRC-32 and Adler-32 through their C names, `okay_crc32`).
+
+**Design: split after optimizing.** Two new kinds of output, from the same front end and lowering as before:
+- `okayscript build --emit obj --shared-runtime system.okay`: the object is lowered and optimized from the whole
+  program exactly as a plain object is (so what the inliner inlined from okay.* or an imported module stays inlined,
+  and the code of the system's own functions is the same), then split (`SharedRuntime.cpp`, `SplitSystemObject`):
+  every function and variable that exactly one object of the program defines (a "shared" symbol: non-generic functions
+  and module variables of a module, and the compiler's windows-x64 OS layer) is taken out unless it belongs to the
+  system's own module; the own module's become global symbols with hidden visibility (ELF STV_HIDDEN: the program's or
+  library's other objects call them, a shared library does not export them), so another system can import the module.
+  Private copies stay local in each object that uses them: generic instances, lambdas and the copies made for them,
+  cleanup functions, interface default bodies, vtables, strings, check records, the kernel32 adapters. What nothing
+  uses any more is dropped (a reachability walk from the global symbols and the `export "C"` bodies).
+- `okayscript build --emit runtime a.okay b.okay ... -o okayscript_runtime.o`: the program is a module that imports
+  every named system (`CheckRuntimeSources`; the files are taken as named, whatever their folder). Before optimizing,
+  only what the systems' functions reach is kept (`PruneRuntime`: the runtime is not every function of every imported
+  module, as each plain object was); after optimizing, the systems' own code is taken out (each is in its own object)
+  and the rest becomes global and hidden (`FinishRuntime`). An engine module a system imports that is not one of the
+  named systems (inflate's checksum, when `-DOKAY_OKAYSCRIPT_CHECKSUMS=OFF`) goes into the runtime, so a system that
+  imports another needs nothing more in CMake (the old `NEEDS` is gone).
+- The runtime defines a mark, `okayscript.runtime.<target>.<release|debug>[.panic_hook]`, and every --shared-runtime
+  object refers to it, so objects and a runtime built with different options fail to link, naming it.
+- The object writers learned hidden visibility (`Function/Global::hiddenSym`, `Module::hiddenRefs`, `Image::Pub::hidden`;
+  ELF st_other 2, gABI "Symbol Visibility"): an undefined reference to a hidden symbol is reached directly (PC-relative),
+  not through the GOT, which keeps data loads of inlined code (the heap's lists, CRC-32's table) as fast as before and
+  works in `-shared` libraries. COFF has no visibility: the symbols are plain externals there.
+- In every object, an imported module's `export "C"` functions are now local (only the own module's are exported, and
+  only its C entries are written on windows-x64 and its AAPCS64 export stubs on linux-arm64): before, importing a
+  module with C exports into two objects defined its C names twice.
+- Why split after optimizing rather than compile the standard library alone: the same inlining decisions as before
+  (the speed rule, 2b), and one place that decides what is shared. The price is that each system still compiles what
+  it imports (milliseconds).
+
+**`engine.*` imports.** `import engine.core.checksum` is found beside the importing file, beside the program, and then
+in the folders above the importing file: the nearest one with `engine/core/checksum.okay` or
+`okayscript/engine/core/checksum.okay` (the engine package root; a relative path goes up only through its own named
+folders). inflate.okay now imports engine.core.checksum and calls `checksum.Adler32(out.data[0..out.size], 1)` and
+`checksum.Crc32(...)` directly; in the release objects both are inlined into inflate's trailer checks and read
+checksum's CRC table, defined once in checksum's object.
+
+**CMake** (`cmake/OkayScriptSystems.cmake`): `okay_okayscript_runtime(okay_okayscript_host)` adds the runtime object
+to the small library every target with systems links (okay_okayscript_host, which also holds the panic hook), so a
+program that links okay_brotli (the launcher, the browser), okay_engine or both gets it once. Each
+`okay_okayscript_system` call adds its file to a property of that library, which the runtime's command reads when the
+build files are generated (and a list file written then, so Makefile generators rebuild the runtime when a system is
+switched on or off). The C++ entry points (okay::inflate, okay::deflate, the Brotli decoder, the checksums) are
+unchanged; the runtime is below them.
+
+**Sizes** (linux-x64 release objects with --panic-hook, `size`): before, checksum 107,831 + inflate 136,025 + deflate
+136,465 + brotli 167,153 = 547,474 bytes (text and data); after, checksum 4,180 + inflate 30,960 + deflate 30,051 +
+brotli 60,957 + the runtime 8,537 = 134,685 bytes (75% less).
+
+**Not done:** a lock on the one heap (objects still have no threads, C5; none of the four systems allocates from the
+OkayScript heap today, they grow C++ buffers through callbacks); a windows-x64 C entry for an imported module's
+`export "C"` function that ends up in the runtime (OkayScript callers call the OkayScript function); real Windows and
+ARM64 runs.
+
+**Tests.** interop `shared_runtime` (two systems built separately against one runtime: blocks of 1 byte to 300,000
+bytes allocated in one and freed in the other, both ways, then reused; one live-block count; a direct call and a module
+variable read through `import`; a private `List<long>` instance in each) on linux-x64, linux-x64-shared and the
+windows stand-ins, built for linux-arm64 and linked with MinGW; the checksum, inflate, deflate and brotli comparisons
+now link that way too (`NAME.runtime`) and still match the C++ bit for bit; the engine's test_okayscript_systems and
+test_brotli, and the launcher and browser linked.
+
+**Written from** the ELF gABI (symbol binding, STV_HIDDEN), the System V AMD64 psABI (PC-relative and GOT
+relocations), the PE/COFF specification (external symbols), CMake's documentation (generator expressions,
+file(GENERATE)), and general compiler ideas (linking separately compiled units, available-externally bodies for
+inlining); our own code. Possible IP conflicts: none found.
 
 ## 80. Comparative ports: AI grid paths, perception and navmesh paths (2026-12-06)
 

@@ -1834,6 +1834,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     p.func = true;
     p.global = !f.localSym;
     p.weak = f.weakSym;
+    p.hidden = f.hiddenSym;
     im.pubs.push_back(p);
 }
 

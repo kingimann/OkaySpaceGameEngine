@@ -1,0 +1,61 @@
+module shared_runtime_b
+import okay.mem
+import okay.collections
+import shared_runtime
+
+// The second system of interop/shared_runtime (see shared_runtime.okay): it calls shared_runtime's functions directly
+// through `import`, frees what that system allocated and allocates what it frees. Our own code.
+
+// Sum the bytes of a block shared_runtime made, then free it.
+export "C" function okay_sr_b_take(ptr<unsigned char> p, unsigned long n) -> unsigned long {
+    unsigned long s = 0
+    unsafe {
+        for i in 0..n {
+            s += p[i] as unsigned long
+        }
+        mem.Free(p, n)
+    }
+    return s
+}
+
+// A block of this system's for shared_runtime to free.
+export "C" function okay_sr_b_make(unsigned long n) -> ptr<unsigned char> {
+    unsafe {
+        ptr<unsigned char> p = mem.Alloc(n)
+        for i in 0..n {
+            p[i] = (i % 7) as unsigned char
+        }
+        return p
+    }
+}
+
+// Through the import, no C in between: make a block with shared_runtime.MakeBlock, read and free it here; then how
+// many blocks that system has made so far (its own module variable).
+export "C" function okay_sr_b_roundtrip(unsigned long n) -> unsigned long {
+    unsigned long s = 0
+    unsafe {
+        ptr<unsigned char> p = shared_runtime.MakeBlock(n, 3)
+        for i in 0..n {
+            s += p[i] as unsigned long
+        }
+        mem.Free(p, n)
+    }
+    return s * 1000 + shared_runtime.Made()
+}
+
+export "C" function okay_sr_b_live() -> long {
+    return mem.LiveBlocks()
+}
+
+// Its own List<long> (a private copy) and shared_runtime's, called directly.
+export "C" function okay_sr_b_list(long n) -> long {
+    var l = List<long>()
+    for (long i = 0; i < n; i++) {
+        l.Push(i * 2)
+    }
+    long s = 0
+    for (unsigned long k = 0; k < l.Length(); k++) {
+        s += l.Get(k)
+    }
+    return s + shared_runtime.ListSum(n)
+}

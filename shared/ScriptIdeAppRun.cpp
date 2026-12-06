@@ -281,9 +281,9 @@ bool ScriptIdeApp::Impl::runGameScript(Doc& d) {
         addRunLine(r, 0, "Run " + d.label + " as a game script: a sandbox scene, start() and " + std::to_string(frames) +
                          " update() frames of 1/60 s (" + Seconds(frames / 60.0) + " of game time)");
         std::vector<std::string> lines;
-        const auto t0 = std::chrono::steady_clock::now();
+        const double t0 = runSeconds();
         const TestRunResult res = TestRunScript(d.language, d.code.Edit().GetText(), frames, &lines);
-        r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        r.seconds = runSeconds() - t0;
         for (const std::string& l : lines) addRunLine(r, 3, l);
         if (lines.empty()) addRunLine(r, 0, "(the script printed nothing)");
         addRunLine(r, res.ok ? 0 : 2, res.message + " Took " + Seconds(r.seconds) + ".");
@@ -293,6 +293,7 @@ bool ScriptIdeApp::Impl::runGameScript(Doc& d) {
     runs.insert(runs.begin(), std::move(r));
     if (runs.size() > 12) runs.pop_back();
     runShown = 0;
+    outputToEnd = outputFollow;
     return runs.front().ok;
 }
 
@@ -307,6 +308,7 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
         runs.insert(runs.begin(), std::move(r));
         if (runs.size() > 12) runs.pop_back();
         runShown = 0;
+        outputToEnd = outputFollow;
         return false;
     };
     const CompilerLookup c = compiler();
@@ -343,7 +345,7 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
         if (!runTemp.empty()) { std::error_code ec; fs::remove(fs::u8path(runTemp), ec); runTemp.clear(); }
         return fail("Could not start the OkayScript compiler: " + why);
     }
-    runStarted = std::chrono::steady_clock::now();
+    runStarted = runSeconds();
     r.running = true;
     notice = std::string(kind == RunKind::Program ? "Running " : "Running on the script VM: ") + d.label + "  (Stop ends it)";
     runs.insert(runs.begin(), std::move(r));
@@ -354,7 +356,7 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
 
 void ScriptIdeApp::Impl::finishRun(RunRecord& r) {
     r.running = false;
-    r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStarted).count();
+    r.seconds = std::max(0.0, runSeconds() - runStarted);
     r.exitCode = proc ? proc->ExitCode() : -1;
     r.stopped = proc && proc->Stopped();
     r.ok = !r.stopped && r.exitCode == 0;
@@ -363,6 +365,7 @@ void ScriptIdeApp::Impl::finishRun(RunRecord& r) {
     if (!r.stopped && r.exitCode == 2) end += " (the code has a mistake: click a red line to go to it)";
     addRunLine(r, (r.ok || r.stopped) ? 0 : 2, end);   // a stop asked for is not an error
     notice = r.label + ": " + end;
+    outputToEnd = outputFollow;   // the last lines and the "Ended" line show, however the lines and the frames fell
     proc.reset();
     if (!runTemp.empty()) { std::error_code ec; fs::remove(fs::u8path(runTemp), ec); runTemp.clear(); }
 }
@@ -513,10 +516,12 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
                     UI::TextColored((int)((col >> 0) & 255), (int)((col >> 8) & 255), (int)((col >> 16) & 255), l.text.empty() ? " " : l.text.c_str());
                 }
             }
-            // keep the end in view while lines come in, unless the person scrolled up
-            if (UI::GetScrollY() < UI::GetScrollMaxY() - 4) outputFollow = !r->running ? outputFollow : false;
+            // keep the end in view while lines come in, unless the person scrolled up; when a run ends (or ended between two
+            // frames) the list goes to its end once, so what is shown does not depend on how the lines and the frames fell
+            if (UI::GetScrollY() < UI::GetScrollMaxY() - 4) { if (r->running && !outputToEnd) outputFollow = false; }
             else outputFollow = true;
-            if (r->running && outputFollow) UI::SetScrollY(1e9f);
+            if ((r->running || outputToEnd) && outputFollow) UI::SetScrollY(1e9f);
+            if (!r->running) outputToEnd = false;
         }
         if (pick >= 0 && r) { const RunOutputLine l = r->output[(std::size_t)pick]; openOutputLine(l); }
     }

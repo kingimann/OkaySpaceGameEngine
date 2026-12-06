@@ -59,8 +59,10 @@ struct Image {
         bool func = false;
         bool global = true;
         bool weak = false;  // STB_WEAK (ELF gABI): a duplicate definition in another object is allowed
+        bool hidden = false;  // STV_HIDDEN (ELF gABI): global inside its program or shared library only (hiddenSym)
     };
     std::vector<Pub> pubs;
+    std::vector<std::string> hiddenRefs;  // Module::hiddenRefs (layoutData copies them)
     // The listing (okay-cc --asm): with `listing` on, the encoder notes the text of each
     // instruction at the offset where it starts (x64/listing.hpp prints them). Off, nothing is
     // recorded and the bytes are the same either way.
@@ -166,7 +168,7 @@ inline void i32(Image& im, std::int32_t v) { u32(im, static_cast<std::uint32_t>(
 // The symbol of a function whose code was just appended to im.bytes, starting at `start`. (The
 // x86-64 selector writes the same fields out by hand at the end of selectFunction; it can call this.)
 inline void addFunctionSymbol(Image& im, const Function& f, std::size_t start) {
-    im.pubs.push_back(Image::Pub{f.name, start, 1, static_cast<int>(im.bytes.size() - start), true, !f.localSym, f.weakSym});
+    im.pubs.push_back(Image::Pub{f.name, start, 1, static_cast<int>(im.bytes.size() - start), true, !f.localSym, f.weakSym, f.hiddenSym});
 }
 
 // The label of block `block` of function `func`: every target names its blocks the same way.

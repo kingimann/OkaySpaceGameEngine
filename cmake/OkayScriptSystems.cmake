@@ -9,11 +9,25 @@
 # A build where OkayScript cannot be compiled (no bash or host g++, or a target OkayScript does not write yet: MSVC,
 # macOS, iOS, Android, the web) uses the C++ versions and says so once.
 #
-# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay> [NEEDS <OTHER>...])
-#   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay; and
-#   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends; <target>
-#   links okay_okayscript_host, which holds it) for the build's target and adds it to <target>; defines OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++
-#   header calls the OkayScript functions instead of its C++ fallback. NEEDS names systems whose C functions it calls.
+# One OkayScript runtime per program (design note 78 of docs/scripting/okayscript_systems_design.md): the standard
+# library (okay.core, the okay.mem heap, ...) is compiled once, into the runtime object, and every system object is built
+# with --shared-runtime, so it holds only its own module and calls the runtime (and the systems it imports) for the
+# rest. A block one system allocates may be freed by another, and one system may `import engine.<module>` another and
+# call it directly. The systems may sit in different libraries (okay_brotli, okay_engine) and a program may link one or
+# both: the runtime is in the one library they all link (okay_okayscript_host), so a program has it once.
+#
+# okay_okayscript_runtime(<host target>)
+#   once, on the library every target with OkayScript systems links (okay_okayscript_host, engine/CMakeLists.txt):
+#   adds the runtime object, written by `okayscript build --emit runtime <every system's file>`. The list of systems is
+#   read when the build files are generated (a target property each okay_okayscript_system call adds to), so systems
+#   added later in other folders are in it.
+# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay>)
+#   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay;
+#   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends; and
+#   --shared-runtime) for the build's target and adds it to <target>, which must link the host target; defines
+#   OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++ header calls the OkayScript functions instead of
+#   its C++ fallback. A system that imports another system's module needs nothing more: when that other system is
+#   switched off (-DOKAY_OKAYSCRIPT_<OTHER>=OFF), its module is compiled into the runtime instead.
 
 option(OKAY_OKAYSCRIPT_SYSTEMS "Build engine systems written in OkayScript (their C++ versions stay as the fallback)" ON)
 
@@ -85,8 +99,34 @@ else()
     message(STATUS "OkayScript engine systems: off, the C++ versions are used (${OKAY_OKAYSCRIPT_WHY_NOT})")
 endif()
 
+function(okay_okayscript_runtime host)
+    if(NOT OKAY_OKAYSCRIPT_TARGET)
+        return()
+    endif()
+    set_property(GLOBAL PROPERTY OKAY_OKAYSCRIPT_RUNTIME_HOST ${host})
+    set(dir "${CMAKE_BINARY_DIR}/okayscript-objects")
+    set(obj "${dir}/okayscript_runtime.o")
+    # The systems, one per line; rewritten only when the list changes, so the runtime is rebuilt when a system is
+    # switched on or off (Makefile generators do not rerun a command whose arguments changed).
+    set(list "${dir}/okayscript_runtime.systems")
+    file(GENERATE OUTPUT "${list}" CONTENT "$<JOIN:$<TARGET_PROPERTY:${host},OKAY_OKAYSCRIPT_SOURCES>,\n>\n")
+    add_custom_command(
+        OUTPUT "${obj}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${dir}"
+        COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --emit runtime --release --panic-hook --target ${OKAY_OKAYSCRIPT_TARGET}
+                "$<TARGET_PROPERTY:${host},OKAY_OKAYSCRIPT_SOURCES>" -o "${obj}"
+        DEPENDS okayscript_native_compiler ${OKAY_OKAYSCRIPT_COMPILER_INPUTS} ${OKAY_OKAYSCRIPT_ENGINE_SOURCES} "${list}"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "OkayScript: the runtime the engine's systems share"
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
+    set_source_files_properties("${obj}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    target_sources(${host} PRIVATE "${obj}")
+    add_dependencies(${host} okayscript_native_compiler)
+endfunction()
+
 function(okay_okayscript_system target)
-    cmake_parse_arguments(OKS "" "NAME;SOURCE" "NEEDS" ${ARGN})
+    cmake_parse_arguments(OKS "" "NAME;SOURCE" "" ${ARGN})
     if(NOT OKS_NAME OR NOT OKS_SOURCE)
         message(FATAL_ERROR "okay_okayscript_system(${target}): NAME and SOURCE are required")
     endif()
@@ -94,21 +134,19 @@ function(okay_okayscript_system target)
     if(NOT OKAY_OKAYSCRIPT_TARGET OR NOT OKAY_OKAYSCRIPT_${OKS_NAME})
         return()
     endif()
-    # NEEDS: other OkayScript systems whose C functions this one calls; without them its C++ version is used.
-    foreach(need IN LISTS OKS_NEEDS)
-        if(NOT OKAY_OKAYSCRIPT_${need})
-            message(STATUS "OkayScript ${OKS_NAME}: needs ${need} (OKAY_OKAYSCRIPT_${need} is OFF), its C++ version is used")
-            return()
-        endif()
-    endforeach()
+    get_property(host GLOBAL PROPERTY OKAY_OKAYSCRIPT_RUNTIME_HOST)
+    if(NOT host)
+        message(FATAL_ERROR "okay_okayscript_system(${target}): call okay_okayscript_runtime(<host library>) first")
+    endif()
     get_filename_component(src "${OKS_SOURCE}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+    set_property(TARGET ${host} APPEND PROPERTY OKAY_OKAYSCRIPT_SOURCES "${src}")
     string(TOLOWER "${OKS_NAME}" lower)
     set(obj "${CMAKE_BINARY_DIR}/okayscript-objects/${lower}.o")
     add_custom_command(
         OUTPUT "${obj}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/okayscript-objects"
-        COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --release --panic-hook --target ${OKAY_OKAYSCRIPT_TARGET} --emit obj
-                "${src}" -o "${obj}"
+        COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --release --panic-hook --shared-runtime --target ${OKAY_OKAYSCRIPT_TARGET}
+                --emit obj "${src}" -o "${obj}"
         DEPENDS okayscript_native_compiler ${OKAY_OKAYSCRIPT_COMPILER_INPUTS} ${OKAY_OKAYSCRIPT_ENGINE_SOURCES}
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "OkayScript: ${OKS_NAME} (${OKS_SOURCE})"

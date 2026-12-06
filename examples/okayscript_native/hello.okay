@@ -1,0 +1,8 @@
+// Hello from a real program: `okayscript build hello.okay` makes hello.exe (on Windows), which runs without
+// OkayScript installed. Try it: docs/try_it/osnative1-okayscript-build-windows.md.
+print("Hello from compiled OkayScript!")
+long total = 0
+for (long i = 1; i <= 100; i++) {
+    total = total + i
+}
+print($"1 + 2 + ... + 100 = {total}")

@@ -1,12 +1,13 @@
-// The engine's grid pathfinding and sight check, written in OkayScript (okayscript/engine/ai/grid_path.okay and
-// perception.okay, ports of the engine's C++ Navigation::GridPath and Perception), run on a small maze.
-// Run it with: Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay
-// The release puts the two port files beside this one (scripts/build-windows-dist.sh copies them from okayscript\engine\ai\
-// in the source tree). The engine
-// itself still uses its C++ copies; tests/okayscript_compare/interop/grid_path_compare.cpp and perception_compare.cpp
-// check that both give the same answers on many thousands of cases. Our own code.
+// The engine's grid pathfinding, NPC sight check and navmesh paths, written in OkayScript: ports of the C++
+// Navigation::GridPath, Perception and NavMesh::FindPath (okayscript/engine/ai/grid_path.okay, perception.okay and
+// navmesh.okay in the source tree; the release puts copies beside this file, scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay   (it prints path_demo.out)
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/grid_path_compare.cpp,
+// perception_compare.cpp and navmesh_compare.cpp check that both give the same answers on many thousands of cases.
+// Our own code.
 import grid_path as gp
 import perception as pc
+import navmesh as nm
 
 // '#' is a wall, '.' open floor, 'S' the start, 'G' the goal; 12 x 7 cells.
 string_view[7] maze = ["############",
@@ -72,3 +73,38 @@ var far = pc.Sense(me, ahead, pc.Vec3 { x = 0.0, y = 0.0, z = 20.0 }, s, true)
 print($"Target in front: sees {front.canSee}, hears {front.heard}")
 print($"Target close behind: sees {behind.canSee}, hears {behind.heard}")
 print($"Target far ahead: sees {far.canSee}, noticed {far.noticed}")
+
+// A navmesh: three flat rectangles making an L-shaped corridor (A: x 0..4, z 0..1; B: x 4..5, z 0..1; C: x 4..5,
+// z 1..5), the portals between them, and a path from inside A to the far end of C. Pulled tight, it turns once, at the
+// inner corner (4, 0, 1); without pulling it visits the middle of B.
+function V(float x, float z) -> nm.Vec3 { return nm.Vec3 { x = x, y = 0.0, z = z } }
+function Rect(int first, float x0, float x1, float z0, float z1, int firstLink, int links) -> nm.Poly {
+    return nm.Poly { v = [first, first + 1, first + 2, first + 3], firstLink = firstLink, linkCount = links,
+                     minX = x0, maxX = x1, minZ = z0, maxZ = z1, minY = 0.0, maxY = 0.0,
+                     center = V((x0 + x1) * 0.5, (z0 + z1) * 0.5), area = 0 }
+}
+nm.Vec3[12] corners = [V(0.0, 0.0), V(4.0, 0.0), V(4.0, 1.0), V(0.0, 1.0),
+                       V(4.0, 0.0), V(5.0, 0.0), V(5.0, 1.0), V(4.0, 1.0),
+                       V(4.0, 1.0), V(5.0, 1.0), V(5.0, 5.0), V(4.0, 5.0)]
+nm.Poly[3] rects = [Rect(0, 0.0, 4.0, 0.0, 1.0, 0, 1), Rect(4, 4.0, 5.0, 0.0, 1.0, 1, 2), Rect(8, 4.0, 5.0, 1.0, 5.0, 3, 1)]
+nm.Link[4] portals = [nm.Link { from = 0, to = 1, a = V(4.0, 0.0), b = V(4.0, 1.0) },
+                      nm.Link { from = 1, to = 0, a = V(4.0, 0.0), b = V(4.0, 1.0) },
+                      nm.Link { from = 1, to = 2, a = V(4.0, 1.0), b = V(5.0, 1.0) },
+                      nm.Link { from = 2, to = 1, a = V(4.0, 1.0), b = V(5.0, 1.0) }]
+nm.OffMeshEdge[1] noEdges
+float[32] costs
+var everyArea = nm.Filter { areaMask = 4294967295, areaCost = costs }   // not used: `filtered` is false below
+nm.Vec3[8] way
+int[8] legs
+long count = nm.FindPath(corners, rects, portals, V(0.0, 0.0), V(5.0, 5.0), V(0.5, 0.5), V(4.5, 4.5), true, false,
+                         everyArea, noEdges[0..0], way, legs)
+print($"Navmesh path, pulled tight: {count} corners")
+for k in 0..count {
+    print($"  ({way[k].x}, {way[k].z})")
+}
+count = nm.FindPath(corners, rects, portals, V(0.0, 0.0), V(5.0, 5.0), V(0.5, 0.5), V(4.5, 4.5), false, false,
+                    everyArea, noEdges[0..0], way, legs)
+print($"Through the middle of each rectangle: {count} corners")
+for k in 0..count {
+    print($"  ({way[k].x}, {way[k].z})")
+}

@@ -14,3 +14,11 @@ With the corridor closed: 0 cells (no path)
 Target in front: sees true, hears false
 Target close behind: sees false, hears true
 Target far ahead: sees false, noticed false
+Navmesh path, pulled tight: 3 corners
+  (0.5, 0.5)
+  (4.0, 1.0)
+  (4.5, 4.5)
+Through the middle of each rectangle: 3 corners
+  (0.5, 0.5)
+  (4.5, 0.5)
+  (4.5, 4.5)

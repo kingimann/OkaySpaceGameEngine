@@ -41,26 +41,26 @@ function MinF(float a, float b) -> float {
     return a
 }
 
-// An open-list entry: f = g + h, and the cell id.
-struct Entry {
+// An open-list entry: f = g + h, and the node id (a cell here; a polygon in navmesh.okay, which uses this list too).
+public struct Entry {
     float f
     int id
 }
 
 // `a` leaves the open list before `b`: the smaller f, then the smaller id (std::pair's order under std::greater).
-function Before(Entry a, Entry b) -> bool {
+public function Before(Entry a, Entry b) -> bool {
     if (a.f < b.f) { return true }
     if (b.f < a.f) { return false }
     return a.id < b.id
 }
 
 // A binary min-heap of entries (the root is the next one out).
-struct OpenList {
+public struct OpenList {
     List<Entry> items
 
-    function Empty(this) -> bool { return items.Length() == 0 }
+    public function Empty(this) -> bool { return items.Length() == 0 }
 
-    function Push(ref this, Entry e) {
+    public function Push(ref this, Entry e) {
         items.Push(e)
         unsigned long i = items.Length() - 1
         while (i > 0) {
@@ -71,7 +71,7 @@ struct OpenList {
         }
     }
 
-    function Pop(ref this) -> Entry {
+    public function Pop(ref this) -> Entry {
         Entry top = items[0]
         Entry last = items.Pop()
         unsigned long n = items.Length()

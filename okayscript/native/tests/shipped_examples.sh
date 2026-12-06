@@ -30,7 +30,7 @@ echo "shipped examples (examples/okayscript_native): $pass passed, $fail failed"
 AI="$(cd "$EX/../okayscript_ai" && pwd)"
 mkdir -p "$W/ai"
 cp "$AI"/*.okay "$W/ai/"
-cp "$EX/../../okayscript/engine/ai/grid_path.okay" "$EX/../../okayscript/engine/ai/perception.okay" "$W/ai/"
+for f in grid_path perception navmesh; do cp "$EX/../../okayscript/engine/ai/$f.okay" "$W/ai/"; done
 ai_pass=0
 for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
   # shellcheck disable=SC2086

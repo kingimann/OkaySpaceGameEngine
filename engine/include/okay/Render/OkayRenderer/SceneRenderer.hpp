@@ -130,7 +130,11 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
     };
+    /// A caster whose bounding sphere is narrower than this many texels of a sun cascade is left out of that cascade (its
+    /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
+    static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
     const Stats& LastStats() const { return m_stats; }
 
 private:
@@ -170,8 +174,9 @@ private:
     void DropLinkEntry(MeshLink& l);
     /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
     /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
+    /// `minDiameter` (world units, sun cascades only; 0 = none): casters whose bounding sphere is narrower are left out.
     void DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
-                     const Mat4& toDevice, const LightSample* range);
+                     const Mat4& toDevice, const LightSample* range, float minDiameter = 0.0f);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;

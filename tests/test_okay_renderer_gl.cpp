@@ -559,6 +559,54 @@ int main() {
     oldGl.reset();
     glWin.reset();
 
+    TEST_STEP("small casters: ones narrower than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
+    {
+        Scene s{"pebbles"};
+        AddLightFloor(s, 80.0f);
+        const Mesh pebble = Mesh::Sphere(0.02f, 6);   // 4 cm: wider than a texel of the near cascade, narrower than the far ones'
+        for (int i = 0; i < 2500; ++i) {
+            GameObject* go = s.CreateGameObject("Pebble");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = pebble;
+            mr->color = Color::FromBytes(150, 140, 130);
+            go->transform->localPosition = Vec3{(float)(i % 50) * 1.4f - 35.0f, 0.02f, (float)(i / 50) * 1.4f - 35.0f};
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(55.0f, 30.0f, 0);
+        const Vec3 eye{0, 6, 12};
+        const int LW = 160, LH = 120;
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        auto run = [&](float texels, std::vector<std::uint8_t>& px, double& ms, SceneRenderer::Stats& st) {
+            SceneRenderer::SmallCasterTexels() = texels;
+            px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
+            const auto t0 = std::chrono::steady_clock::now();
+            const int frames = 8;
+            for (int f = 0; f < frames; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
+            st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        };
+        std::vector<std::uint8_t> all, some;
+        double msAll = 0, msSome = 0;
+        SceneRenderer::Stats stAll, stSome;
+        run(0.0f, all, msAll, stAll);
+        run(1.0f, some, msSome, stSome);
+        run(0.0f, all, msAll, stAll);   // again, in the other order's place
+        int big = 0;
+        const double mean = MeanAbs(all, some, &big);
+        std::printf("  cascades %u; shadow casters drawn %u with every caster, %u with the rule (%u left out); %.1f vs %.1f ms per frame;"
+                    " pictures: mean difference %.3f, %d pixels off by more than 40\n",
+                    stSome.cascades, stAll.shadowCasters, stSome.shadowCasters, stSome.smallCastersSkipped, msAll, msSome, mean, big);
+        CHECK(stSome.smallCastersSkipped > 0 && stSome.shadowCasters < stAll.shadowCasters);
+        CHECK(mean < 0.5);
+        SceneRenderer::SmallCasterTexels() = 1.0f;
+        ShadowsEnabled() = wasOn;
+    }
+
     TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");
     if (Device* dev = r->GetDevice()) {
         const ComputeCaps cc = dev->GetComputeCaps();

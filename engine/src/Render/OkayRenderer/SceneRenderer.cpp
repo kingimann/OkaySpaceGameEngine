@@ -689,7 +689,7 @@ void SceneRenderer::BindEntry(const MeshEntry& e, std::uint32_t first, std::uint
 // One shadow view's casters. Copies of one static mesh go in one instanced draw (their matrices as per-instance data; the
 // depth picture does not depend on the order); skinned, deformed and single casters draw one by one as before.
 void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
-                                const Mat4& toDevice, const LightSample* range) {
+                                const Mat4& toDevice, const LightSample* range, float minDiameter) {
     const visibility::Frame& vis = visibility::Current();
     const Frustum lightFr = Frustum::FromVP(lightVp);
     RenderState st;
@@ -714,9 +714,12 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
         const MeshRenderer* cmr = nullptr;
         const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
         if (!mesh) continue;
-        if (range) {
+        if (range || minDiameter > 0.0f) {
             Vec3 cc; float cr;
-            if (ObjectWorldSphere(go, cmr, cc, cr) && !CasterInLightRange(*range, cc, cr)) continue;
+            if (ObjectWorldSphere(go, cmr, cc, cr)) {
+                if (range && !CasterInLightRange(*range, cc, cr)) continue;
+                if (2.0f * cr < minDiameter) { ++m_stats.smallCastersSkipped; continue; }
+            }
         }
         ++m_stats.shadowCasters;
         const Mat4 casterModel = go->transform->LocalToWorldMatrix();
@@ -1074,7 +1077,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
                 v.clearDepth = c == 0;
                 m_dev.SetView((std::uint16_t)c, v);
-                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice, nullptr);
+                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice, nullptr,
+                            SmallCasterTexels() * plan.cascade[c].texelWorld);
             }
             m_stats.cascades = (std::uint32_t)plan.cascades;
         }

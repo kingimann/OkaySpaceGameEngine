@@ -306,12 +306,47 @@ int main() {
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
 
+            TEST_STEP("casters smaller than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
+            {
+                Scene sc2{"small casters"};
+                GameObject* floor = sc2.CreateGameObject("Floor");
+                floor->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                floor->transform->localScale = Vec3{40, 0.2f, 40};
+                GameObject* big = sc2.CreateGameObject("Big");
+                big->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                big->transform->localPosition = Vec3{0, 1, 0};
+                for (int i = 0; i < 40; ++i) {   // grains of 1 mm: far below a texel of any cascade
+                    GameObject* g = sc2.CreateGameObject("Grain");
+                    g->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.001f);
+                    g->transform->localPosition = Vec3{(float)(i % 8) - 4.0f, 0.2f, (float)(i / 8) - 2.0f};
+                }
+                sc2.CreateGameObject("Sun")->AddComponent<Light>();
+                sc2.Start(); sc2.Update(0.0f);
+                ApplySceneLight(sc2);
+                const Vec3 eye2{0, 6, 10};
+                const Mat4 vp2 = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye2, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                CHECK(r->RenderScene(sc2, vp2, eye2, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats on = sc ? sc->LastStats() : SceneRenderer::Stats{};
+                SceneRenderer::SmallCasterTexels() = 0.0f;
+                CHECK(r->RenderScene(sc2, vp2, eye2, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats off = sc ? sc->LastStats() : SceneRenderer::Stats{};
+                SceneRenderer::SmallCasterTexels() = 1.0f;
+                std::printf("  cascades %u: casters %u with the rule (%u left out), %u without\n", on.cascades, on.shadowCasters,
+                            on.smallCastersSkipped, off.shadowCasters);
+                CHECK(on.cascades >= 1);
+                CHECK(on.smallCastersSkipped >= 40);              // every grain, in every cascade that sees it
+                CHECK(off.smallCastersSkipped == 0);
+                CHECK(on.shadowCasters + on.smallCastersSkipped == off.shadowCasters);
+                CHECK(on.shadowCasters >= on.cascades);           // the floor and the big cube still cast
+            }
+
             TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
             {
                 MeshRenderer* boxMr = nullptr;
                 for (const auto& up : b.s.Objects()) if (up->name == "Box") boxMr = up->GetComponent<MeshRenderer>();
                 CHECK(boxMr != nullptr);
                 if (boxMr && sc) {
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);   // the box scene's own draw count
                     const std::uint32_t draws0 = dev->LastFrame().draws;
                     for (int f = 0; f < 6; ++f) {   // a wave: every vertex moves each frame
                         for (Vec3& v : boxMr->mesh.vertices) v.y += 0.01f;

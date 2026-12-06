@@ -348,6 +348,14 @@ first instance = the quad's record), then one indirect draw reads both; all 16 q
 (HLSL through `D3DCompile` with `cs_5_0`), Vulkan and Metal are written and checked as text or by our SPIR-V checker
 only: unverified until the WARP job runs this step on Direct3D.
 
+**Piece 2: small casters out of a cascade (done).** A sun caster whose bounding sphere is narrower than
+`SceneRenderer::SmallCasterTexels()` texels of a cascade (default 1; 0 keeps every caster) is left out of that cascade:
+its shadow there would be under one texel, which the filter cannot show. Local light tiles keep every caster.
+`Stats::smallCastersSkipped` counts them. Measured in `okay_renderer_gl` (2,500 pebbles of 4 cm on an 80 m floor, the
+sun's three cascades, OpenGL on llvmpipe): 2,962 caster draws with every caster, 522 with the rule (2,440 left out),
+142.9 against 80.9 ms per frame, the pictures identical (mean difference 0.000). The nine bench scenes have no caster
+that small: `check_backend.py` PASS, 9 of 9 close.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -451,7 +459,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
-| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Piece 1 done** (compute programs in the compiler, compute and indirect draws in the device, tested on OpenGL); pieces 2-5 not started |
+| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-2 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade); pieces 3-5 not started |
 | 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started |
 
 ## Tests

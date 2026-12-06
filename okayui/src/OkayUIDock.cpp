@@ -4,6 +4,7 @@
 #include "okay/UI/OkayUIDock.hpp"
 #include "okay/UI/OkayUIDockBuilder.hpp"
 #include "OkayUIInternal.hpp"   // g_framePadX: a pushed StyleVar_FramePadding (x) is the tabs' text inset
+#include "okay/UI/OkayUITabFit.hpp"   // SetDockTabIcons: which tabs show their icon only
 
 #include <algorithm>
 #include <cstring>
@@ -28,12 +29,12 @@ std::string Display(const std::string& name) {
     return p == std::string::npos ? name : name.substr(0, p);
 }
 
-struct TabRect { std::string name; int node = 0; int index = 0; Rect r, close; float ideal = 0.0f; float shownX = 0.0f; };   // shownX: where it is drawn (DockTabInfo::shown)
+struct TabRect { std::string name; int node = 0; int index = 0; Rect r, close; float ideal = 0.0f; float shownX = 0.0f; bool iconOnly = false; };   // shownX: where it is drawn (DockTabInfo::shown); iconOnly: no label (SetDockTabIcons)
 
 float TabTextInset();
 // The room a tab's label has (before its close box), and whether the label is longer than that (it is drawn ending in "...").
 float TabLabelRoom(const TabRect& t) { return t.r.w - t.close.w - TabTextInset(); }
-bool TabLabelCut(const TabRect& t) { return ui_core::labelW(Display(t.name).c_str()) > TabLabelRoom(t); }
+bool TabLabelCut(const TabRect& t) { return t.iconOnly || ui_core::labelW(Display(t.name).c_str()) > TabLabelRoom(t); }
 
 struct Ctx {
     DockLayout layout;
@@ -44,6 +45,7 @@ struct Ctx {
     std::vector<std::pair<int, float>> reserve;   // leaf -> width kept free at the right end of its strip (SetDockTrailingReserve)
     std::vector<Rect> floatPrev, floatCur;
     std::vector<std::string> closed;
+    bool tabIcons = false;   // SetDockTabIcons: the host draws an icon on each tab, so a tab whose label does not fit shows its icon only
 
     // TabPress: a tab is held (a move inside its strip reorders); TabDrag: a docked tab pulled out of its strip, still docked where it was
     // until the button comes up (a drop docks it, a release away from every target floats it, Escape or the right button cancels);
@@ -109,12 +111,22 @@ void BuildTabs(Ctx& c) {
         for (const std::string& t : n.tabs) { const float tw = shown(t) ? CalcTextSize(Display(t).c_str()).x + 2.0f * pad + closeW : 0.0f; w.push_back(tw); total += tw; }
         const float room = n.rect.w - keep;
         const float scale = total > room && total > 0.0f ? room / total : 1.0f;
+        // With the host's icons (SetDockTabIcons): a tab whose whole label does not fit drops its label and keeps the icon's room (the
+        // left inset, which holds the icon) and the close box; the room it gives back keeps the other labels whole (editor UI audit, item 9).
+        tabfit::TabFit fit;
+        if (c.tabIcons && total > room) {
+            std::vector<float> icon;
+            for (size_t i = 0; i < n.tabs.size(); ++i) icon.push_back(w[i] > 0.0f ? std::min(w[i], pad + closeW) : 0.0f);
+            fit = tabfit::FitTabs(w, icon, room);
+        }
         float x = n.rect.x;
         for (size_t i = 0; i < n.tabs.size(); ++i) {
             if (!shown(n.tabs[i])) continue;
             TabRect t;
             t.name = n.tabs[i]; t.node = n.id; t.index = (int)i;
-            const float tw = w[i] * scale;
+            const bool fitted = i < fit.width.size();
+            const float tw = fitted ? fit.width[i] : w[i] * scale;
+            t.iconOnly = fitted && fit.iconOnly[i];
             t.r = Rect{x, n.rect.y, tw, std::min(c.tabH, n.rect.h)};
             const float cw = std::min(closeW, tw * 0.4f);
             t.close = Rect{x + tw - cw, t.r.y, cw, t.r.h};
@@ -547,11 +559,12 @@ void DockSpace(Rect area) {
         {   // the label, clipped to the tab minus its close box: the chosen tab and the one under the pointer in the text colour, the others dimmer
             // a label longer than the room before the close box ends in "..." (round 7: narrow strips at 150% cut "Problems" to "Problen")
             char shown[160];
-            ui_core::fitWithDots(label.c_str(), TabLabelRoom(t), shown, sizeof shown);
+            if (t.iconOnly) shown[0] = '\0';   // the host's icon stands for it (SetDockTabIcons); the tooltip below has the whole name
+            else ui_core::fitWithDots(label.c_str(), TabLabelRoom(t), shown, sizeof shown);
             if (overTab && !dragged && c.kind == Ctx::None && std::strcmp(shown, label.c_str()) != 0) SetTooltip("%s", label.c_str());   // the whole name
             const Vec2 ts = CalcTextSize(shown);
             PushClipRect(t.r.x, t.r.y, std::max(1.0f, t.r.w - t.close.w), t.r.h);
-            dl.AddText(V(t.r.x + TabTextInset(), t.r.y + (t.r.h - ts.y) * 0.5f), (chosen || overTab) && !dragged ? txt : dim, shown);
+            if (shown[0]) dl.AddText(V(t.r.x + TabTextInset(), t.r.y + (t.r.h - ts.y) * 0.5f), (chosen || overTab) && !dragged ? txt : dim, shown);
             PopClipRect();
         }
         if (dragged) dl.AddRectFilled(V(t.r.x, t.r.y), V(t.r.x + t.r.w, t.r.y + t.r.h), ColorMulAlpha(track, 0.55f));   // its place while it is dragged away
@@ -671,10 +684,13 @@ std::vector<DockTabInfo> GetDockTabs() {
         i.selected = n && n->active == t.index;
         i.held = c.kind == Ctx::TabPress && c.moving && t.name == c.dragWin;
         i.cut = TabLabelCut(t);
+        i.iconOnly = t.iconOnly;
         out.push_back(i);
     }
     return out;
 }
+void SetDockTabIcons(bool on) { C().tabIcons = on; }
+bool DockTabIcons() { return C().tabIcons; }
 Rect GetDockArea() { return C().area; }
 float GetDockTabHeight() { return C().tabH; }
 void SetDockTrailingReserve(int leaf, float width) {

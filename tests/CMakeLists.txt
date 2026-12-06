@@ -4754,7 +4754,7 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 
 # The editor's layout maths (editor/EditorLayoutMath.hpp, UI-library free): overlay anchoring, label placement and crowd fading, Inspector density, toolbar planning, maximize bookkeeping, view preferences.
 add_executable(test_editor_layout test_editor_layout.cpp)
-target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
+target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/okayui/include)   # okay/UI/OkayUITabFit.hpp: header only
 add_test(NAME editor_layout COMMAND test_editor_layout)
 # The Scene view's light and camera gizmos (editor/SceneGizmos.hpp, header only, no UI library): camera frustum and
 # orthographic box, the far-plane cap, spot cone radii, the sphere outline, handle placement, handle drags to clamped

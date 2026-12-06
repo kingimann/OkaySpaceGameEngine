@@ -827,6 +827,50 @@ void TestGolden() {
 
 } // namespace
 
+// A host that draws an icon on each tab (the editor) turns SetDockTabIcons on: in a strip too narrow for every whole name, a tab drops
+// its name (icon only) instead of every name ending in "...", and the room it gives back keeps the other names whole (editor UI audit,
+// item 9; the rule itself is okay/UI/OkayUITabFit.hpp, tested in tests/test_editor_layout.cpp). Off, nothing changes.
+void TestTabIconsOnly() {
+    RUN_SUITE("dock space: icon-only tabs when the names do not fit (SetDockTabIcons)");
+    Rig r({"Console", "Problems", "Project"}, 230, 300);
+    r.L().Dock("Console", r.L().Root(), DockSide_Center);
+    r.L().Dock("Problems", r.L().Root(), DockSide_Center);
+    r.L().Dock("Project", r.L().Root(), DockSide_Center);
+    r.L().SetActive("Console");
+    r.Frames(3);
+    auto tabs = [] { return UI::GetDockTabs(); };
+    float ideal = 0.0f;
+    int cutOff = 0;
+    for (const UI::DockTabInfo& t : tabs()) { ideal += t.idealWidth; if (t.cut) ++cutOff; CHECK(!t.iconOnly); }
+    CHECK(ideal > 230.0f);            // the names do not fit: the test is about a squeezed strip
+    CHECK(cutOff == 3);               // off (the default): every name is cut, as before
+    CHECK(!UI::DockTabIcons());
+    UI::SetDockTabIcons(true);
+    r.Frames(2);
+    int icons = 0, whole = 0;
+    float right = 0.0f;
+    for (const UI::DockTabInfo& t : tabs()) {
+        if (t.iconOnly) { ++icons; CHECK(t.cut); CHECK(t.rect.w < t.idealWidth); }
+        else { ++whole; CHECK(!t.cut); CHECK(std::fabs(t.rect.w - t.idealWidth) < 0.01f); }   // a name that shows is whole
+        right = std::max(right, t.rect.x + t.rect.w);
+    }
+    CHECK(icons >= 1 && whole >= 1);
+    CHECK(TabInfo("Problems").iconOnly);   // the longest name goes first
+    CHECK(right <= 230.0f + 0.01f);        // the strip still fits
+    // a click on an icon-only tab chooses it, and the strip does not change under the pointer
+    const UI::DockTabInfo before = TabInfo("Problems");
+    r.Move(before.rect.x + before.rect.w * 0.3f, before.rect.y + before.rect.h * 0.5f);
+    r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(2);
+    CHECK(TabInfo("Problems").selected);
+    CHECK(std::fabs(TabInfo("Problems").rect.x - before.rect.x) < 0.01f && TabInfo("Problems").iconOnly);
+    // room for every name again: icons off by themselves
+    r.area = R(0, 0, 600, 300);
+    r.Frames(3);
+    for (const UI::DockTabInfo& t : tabs()) { CHECK(!t.iconOnly); CHECK(!t.cut); }
+    UI::SetDockTabIcons(false);   // the rest of the tests (and the golden picture) use the default
+    CHECK(!UI::DockTabIcons());
+}
+
 int main() {
     TestModelBasics();
     TestModelGeometry();
@@ -842,6 +886,7 @@ int main() {
     TestSplitters();
     TestSaveLoadThroughUi();
     TestSameIdOneWindow();
+    TestTabIconsOnly();
     TestGolden();
     TEST_MAIN_RESULT();
 }

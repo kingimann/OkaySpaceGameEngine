@@ -7,6 +7,7 @@
 #include "EditorCommon.hpp"
 #include "ConsolePanel.hpp"
 #include "SceneRenameOps.hpp"
+#include "EditorWidgets.hpp"   // EmptyState: one look for an empty list
 
 #include <unordered_set>
 #include "../shared/ProjectCreate.hpp"
@@ -345,7 +346,7 @@ void DrawSceneManager(EditorState& ed) {
     const bool filtering = !q.empty();
 
     ImGui::BeginChild("##scenelist", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2.2f), true);
-    if (rows.empty()) ImGui::TextDisabled("No .okayscene files yet. Create one to start.");
+    if (rows.empty()) EmptyState("No scenes yet", "Press Create above to make the first .okayscene file.");
     int shown = 0;
     for (int i = 0; i < (int)rows.size(); ++i) {
         const Row& r = rows[i];
@@ -448,7 +449,7 @@ void DrawSceneManager(EditorState& ed) {
             ImGui::SetTooltip(isStart ? "This scene already starts the game." : "Ship this scene first.");
         ImGui::PopID();
     }
-    if (shown == 0 && !rows.empty()) ImGui::TextDisabled("No scenes match that filter.");
+    if (shown == 0 && !rows.empty()) EmptyState("No scenes match that filter", "Clear the filter to see every scene.");
     ImGui::EndChild();
 
     if (openRename) ImGui::OpenPopup("Rename Scene");

@@ -1653,7 +1653,7 @@ void DrawQuestsTab(EditorState& ed) {
         if (ImGui::Selectable(label.c_str(), (int)i == u.questSel)) u.questSel = (int)i;
         ImGui::PopID();
     }
-    if (u.quests.empty()) ImGui::TextDisabled("No quests. Add one.");
+    if (u.quests.empty()) EmptyState("No quests yet", "Add one with + Quest above.", nullptr, EmptyState_None);
     ImGui::Separator();
     ImGui::TextDisabled("Problems");
     for (const auto& is : u.questIssues) {
@@ -1984,7 +1984,7 @@ void StoryStateInspector(EditorState& ed, StoryState& st) {
     ImGui::TextDisabled("The story's global variables and flags (dialogues, quests and scripts share them).");
     const bool playing = ed.isPlaying();
     if (playing) ImGui::TextDisabled("Live values (read-only while playing).");
-    if (st.vars.empty()) ImGui::TextDisabled("No variables yet.");
+    if (st.vars.empty()) EmptyState("No variables yet", playing ? nullptr : "Add one below; dialogues, quests and scripts can then read and set it.", nullptr, EmptyState_None);
     for (auto it = st.vars.begin(); it != st.vars.end();) {
         ImGui::PushID(it->first.c_str());
         const char* type = it->second.IsBool() ? "bool" : it->second.IsString() ? "text" : "number";

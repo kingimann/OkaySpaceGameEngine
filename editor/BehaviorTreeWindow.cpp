@@ -1523,7 +1523,7 @@ void DrawBlackboardTab(Ctx& c, Ui& u) {
 }
 
 void DrawIssuesTab(Ctx& c, Ui& u) {
-    if (c.issues.empty()) { ImGui::TextDisabled("No problems."); return; }
+    if (c.issues.empty()) { EmptyState("No problems", "The tree has no errors or warnings."); return; }
     for (std::size_t i = 0; i < c.issues.size(); ++i) {
         const auto& is = c.issues[i];
         ImGui::PushID((int)i);

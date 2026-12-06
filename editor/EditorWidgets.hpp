@@ -44,6 +44,23 @@ void SameLineIfFits(float w);
 // A button's width for SameLineIfFits.
 float ButtonWidth(const char* label, bool small = false);
 
+// A size written for 100% at the editor's UI scale (the display's times Edit > Appearance > UI scale), in whole pixels
+// (okay::edlayout::ScalePx). 0 and negative sizes ("automatic", "to the edge less this") pass through. For fixed widths and
+// heights that must grow with the text (editor UI audit item 6).
+float UiPx(float px);
+
+// ---- Empty panels and lists ------------------------------------------------------------------------------------
+// One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,
+// grey text in the top-left corner, and grey text with hand-made line breaks). The title in a soft text colour, an optional
+// hint under it (dimmer, wrapped to the width, each line centred) and an optional button under that. Returns true when the
+// button was clicked. Flags:
+//   EmptyState_Fill: the block sits a third of the way down the rest of the area (a panel, or a list in a child of its own);
+//                    without it the block starts where the cursor is (a list with more under it).
+//   EmptyState_Mark: a small drawn diamond above the title (the Hierarchy's and the Inspector's).
+// The line breaks and the place are okay::edlayout::WrapWords / EmptyStateTop (editor/EditorLayoutMath.hpp, unit tested).
+enum EmptyStateFlags { EmptyState_None = 0, EmptyState_Fill = 1, EmptyState_Mark = 2 };
+bool EmptyState(const char* title, const char* hint = nullptr, const char* action = nullptr, int flags = EmptyState_Fill);
+
 // ---- Controls with a state you can see -------------------------------------------------------------------------
 // An on / off switch drawn as a button with a check box inside it: the box is empty and outlined when off, filled with
 // the accent colour and a tick when on, so the state reads at a glance (a plain checkbox in this theme looked like an

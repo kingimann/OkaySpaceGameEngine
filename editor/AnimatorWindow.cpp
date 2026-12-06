@@ -1653,10 +1653,10 @@ void DrawTransitionFields(Ctx& c, SM::Transition& tr, bool isAny) {
             ImGui::SetNextItemWidth(-1);
             ParamPicker(c, idp, param, CondParamType(cond));
         }
-        if (IsFloatCond(cond)) { ImGui::SetNextItemWidth(120); DragF(ed, idv, value, 0.05f, 0.0f, 0.0f, "value %.2f"); }
+        if (IsFloatCond(cond)) { ImGui::SetNextItemWidth(UiPx(120)); DragF(ed, idv, value, 0.05f, 0.0f, 0.0f, "value %.2f"); }
         if (IsIntCond(cond)) {
             int iv = (int)std::lround(value);
-            ImGui::SetNextItemWidth(120);
+            ImGui::SetNextItemWidth(UiPx(120));
             if (ImGui::DragInt(idv, &iv, 0.1f, 0, 0, "value %d")) { EditPush(ed); value = (float)iv; ed.dirty = true; }
         }
     };
@@ -1686,13 +1686,13 @@ void DrawTransitionFields(Ctx& c, SM::Transition& tr, bool isAny) {
         ImGui::SetNextItemWidth(-1);
         SliderF(ed, "##agexit", tr.exitTime, 0.0f, 1.0f, "%.2f");
     }
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(UiPx(120));
     DragF(ed, "Blend (s)##ag", tr.blend, 0.01f, 0.0f, 3.0f);
     Tip("How long the crossfade into the target takes.");
     Check(ed, "Keep phase##ag", tr.syncPhase);
     Tip("Start the target state where the current one is in its cycle,\nso walk <-> run between two looping states keeps the feet in step.");
     if (!tr.syncPhase) {
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(UiPx(120));
         SliderF(ed, "Start at##ag", tr.offset, 0.0f, 0.99f, "%.2f");
         Tip("Start the target state part-way into its clip (0.5 = halfway).\nLine up the feet when switching between walk/run cycles.");
     }
@@ -1700,7 +1700,7 @@ void DrawTransitionFields(Ctx& c, SM::Transition& tr, bool isAny) {
     else {
         static const char* kInt[] = {"Next state", "None", "Current state", "Current, then next", "Next, then current"};
         int iv = (int)tr.interruption;
-        ImGui::SetNextItemWidth(170);
+        ImGui::SetNextItemWidth(UiPx(170));
         if (ImGui::Combo("Interruption##ag", &iv, kInt, IM_ARRAYSIZE(kInt))) { EditPush(ed); tr.interruption = (SM::Transition::Interrupt)iv; ed.dirty = true; }
         Tip("While this blend runs, whose transitions may cut it short:\n"
             "  Next state - the target state's (default)\n"
@@ -1868,7 +1868,7 @@ void DrawStateInspector(Ctx& c, Ui& u, int i) {
 
     // ---- Playback ----
     if (Section("Playback")) {
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(UiPx(110));
         DragF(ed, "Speed##ag", st.speed, 0.02f, 0.05f, 5.0f);
         {
             bool useSp = !st.speedParam.empty();
@@ -1883,7 +1883,7 @@ void DrawStateInspector(Ctx& c, Ui& u, int i) {
         {
             static const char* kRoot[] = {"Inherit", "Off", "On"};
             int rm = st.rootMotion < 0 ? 0 : (st.rootMotion == 0 ? 1 : 2);
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(UiPx(110));
             if (ImGui::Combo("Root motion##ag", &rm, kRoot, 3)) { EditPush(ed); st.rootMotion = rm == 0 ? -1 : (rm == 1 ? 0 : 1); ed.dirty = true; }
             Tip("Inherit uses the Model Animator's own root-motion toggle.\nOff strips this state's root travel. On turns it on for this state only.");
         }
@@ -2688,7 +2688,7 @@ void DrawToolbar(Ctx& c, Ui& u) {
         }
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(150);
+    ImGui::SetNextItemWidth(UiPx(150));
     const bool findGo = ImGui::InputTextWithHint("##agfind", "Find state", u.find, sizeof(u.find), ImGuiInputTextFlags_EnterReturnsTrue);
     Tip("Matching states light up; Enter selects and centres the first");
     if (findGo)

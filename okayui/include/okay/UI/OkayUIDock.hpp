@@ -192,8 +192,17 @@ bool DockLoadLayout(const std::string& blob, int* repairs = nullptr);
 /// over a few frames (`rect` is where each one belongs at once, and what clicks and hosts use).
 // held: the tab is being dragged along its strip (it is drawn over the others, under the pointer; a host drawing on tabs draws on it last).
 /// cut: the tab is narrower than its label, which ends in "..." (the dock shows the whole name in a tooltip over it).
-struct DockTabInfo { std::string window; int node = 0; int index = 0; Rect rect; float idealWidth = 0.0f; bool selected = false; Rect shown; bool held = false; bool cut = false; };
+/// iconOnly: with SetDockTabIcons on, the tab shows no label at all (its whole label did not fit): the host's icon stands for it, and the
+/// dock shows the whole name in a tooltip over it. `cut` is true too.
+struct DockTabInfo { std::string window; int node = 0; int index = 0; Rect rect; float idealWidth = 0.0f; bool selected = false; Rect shown; bool held = false; bool cut = false;
+                     bool iconOnly = false; };
 std::vector<DockTabInfo> GetDockTabs();
+/// For a host that draws an icon on every tab in the room a pushed StyleVar_FramePadding (x) leaves before the label (the editor does).
+/// On: a tab whose whole label does not fit in its strip shows no label, only the host's icon, and is made as narrow as the icon allows;
+/// the room it gives back lets the strip's other tabs keep their whole labels (okay/UI/OkayUITabFit.hpp). Off (the default): every label
+/// ends in "..." when its strip is squeezed, as before. Kept until changed.
+void SetDockTabIcons(bool on);
+bool DockTabIcons();
 /// The area given to the last DockSpace (zero size before the first one) and the height of a tab strip.
 Rect GetDockArea();
 float GetDockTabHeight();

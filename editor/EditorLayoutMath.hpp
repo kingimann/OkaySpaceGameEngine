@@ -414,6 +414,59 @@ inline float DefaultBottomRatio(float dockH, float frameH, float base = 0.22f, f
     return std::min(cap, std::max(base, need));
 }
 
+// ---- Empty states ---------------------------------------------------------------------------------
+// One look for a panel or list with nothing in it (oked::EmptyState, editor/EditorWidgets.cpp; editor UI audit item 10): a title,
+// a hint wrapped to the width and centred line by line, and an optional button under them. These say where the lines break and
+// how far down the block starts; the drawing code only measures text.
+
+/// Break `text` at spaces into lines no wider than `maxW` (`measure(s)`: the drawn width of s). A word wider than `maxW` gets a
+/// line of its own (it is not split). A '\n' in the text always ends a line. Empty text gives no lines.
+template <class Measure>
+inline std::vector<std::string> WrapWords(const std::string& text, float maxW, Measure measure) {
+    std::vector<std::string> out;
+    std::string line;
+    bool any = false;   // something on this line (an empty paragraph still ends a line)
+    std::size_t i = 0;
+    auto flush = [&]() { out.push_back(line); line.clear(); any = false; };
+    while (i <= text.size()) {
+        const std::size_t sp = text.find_first_of(" \n", i);
+        const std::size_t j = sp == std::string::npos ? text.size() : sp;
+        const std::string word = text.substr(i, j - i);
+        if (!word.empty()) {
+            const std::string trial = line.empty() ? word : line + " " + word;
+            if (!line.empty() && measure(trial) > maxW) { flush(); line = word; }
+            else line = trial;
+            any = true;
+        }
+        if (j >= text.size()) break;
+        if (text[j] == '\n') flush();
+        i = j + 1;
+    }
+    if (any || !line.empty()) flush();
+    return out;
+}
+
+/// Where an empty state's block starts, measured down from the top of the area it fills (`availH` high, the block `blockH` high):
+/// a third of the way down, as the Hierarchy's and Inspector's always were, but never so low that the block runs off the bottom,
+/// and never above the top. With `fill` false (a list inside a panel, with more under it) it starts at the top.
+inline float EmptyStateTop(float availH, float blockH, bool fill = true) {
+    if (!fill || !(availH > 0.0f) || !std::isfinite(availH)) return 0.0f;
+    if (!(blockH >= 0.0f) || !std::isfinite(blockH)) blockH = 0.0f;
+    return std::max(0.0f, std::min(availH * 0.34f, availH - blockH));
+}
+
+/// A size written for 100% (`px`), at UI scale `scale` (the display's times Edit > Appearance > UI scale), in whole pixels: a fixed
+/// width or height that grows with the text (editor UI audit item 6). 0 and negative sizes mean "automatic" or "up to the edge less
+/// this" in the UI library and pass through unchanged; a bad scale counts as 1.
+inline float ScalePx(float px, float scale) {
+    if (!(px > 0.0f) || !std::isfinite(px)) return px;
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    return std::max(1.0f, std::round(px * scale));
+}
+
+/// The x of a line `w` wide centred in `availW` (from the area's left); a line wider than the area starts at its left.
+inline float CentredX(float availW, float w) { return std::max(0.0f, (availW - w) * 0.5f); }
+
 // ---- Maximize the viewport ------------------------------------------------------------------------
 
 /// Shift+Space: the Scene fills the editor; pressing it again brings the previous panels back. This holds what

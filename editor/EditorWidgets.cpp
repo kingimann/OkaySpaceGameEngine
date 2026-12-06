@@ -3,6 +3,8 @@
 #include "EditorCommon.hpp"
 #include "EditorWidgets.hpp"
 #include "EditorPanelModels.hpp"   // okaypanels::ComboFieldWidth, FitsOnLine (the editor's sizing rules)
+#include "EditorLayoutMath.hpp"    // WrapWords, EmptyStateTop, CentredX: where an empty state's lines go
+#include <vector>
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -435,6 +437,58 @@ void SameLineIfFits(float w) {
 float ButtonWidth(const char* label, bool small) {
     (void)small;   // a small button only loses its vertical padding
     return VisibleTextWidth(label) + 2.0f * ImGui::GetStyle().FramePadding.x;
+}
+
+extern float g_uiScaleAll;   // main.cpp (MainShared.hpp)
+float UiPx(float px) { return okay::edlayout::ScalePx(px, g_uiScaleAll); }
+
+bool EmptyState(const char* title, const char* hint, const char* action, int flags) {
+    namespace L = okay::edlayout;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float maxW = std::max(40.0f, avail.x - 2.0f * st.WindowPadding.x);
+    auto measure = [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; };
+    const std::vector<std::string> head = L::WrapWords(title ? title : "", maxW, measure);
+    const std::vector<std::string> body = hint ? L::WrapWords(hint, maxW, measure) : std::vector<std::string>{};
+    const float lineH = ImGui::GetTextLineHeightWithSpacing();
+    const bool mark = (flags & EmptyState_Mark) != 0;
+    const float markH = mark ? std::round(ImGui::GetFontSize() * 2.1f) : 0.0f;
+    const float gap = st.ItemSpacing.y;
+    const float blockH = markH + lineH * (float)head.size() + (body.empty() ? 0.0f : gap + lineH * (float)body.size()) +
+                         (action ? gap + ImGui::GetFrameHeightWithSpacing() : 0.0f);
+    const bool fill = (flags & EmptyState_Fill) != 0;
+    // Too short to centre (a strip a line high): the title alone, where the cursor is.
+    if (fill && avail.y < lineH * 1.5f) { ImGui::TextDisabled("%s", title ? title : ""); return false; }
+    const float x0 = ImGui::GetCursorPosX();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (fill ? L::EmptyStateTop(avail.y, blockH) : st.ItemSpacing.y));
+    if (mark) {   // a soft diamond with a dot: drawn, as the UI font has no such glyph
+        const float gs = ImGui::GetFontSize() * 1.6f;
+        const ImVec2 cp = ImGui::GetCursorScreenPos();
+        const ImVec2 c(cp.x + avail.x * 0.5f, cp.y + gs * 0.6f);
+        const ImU32 col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddQuad(ImVec2(c.x, c.y - gs * 0.55f), ImVec2(c.x + gs * 0.55f, c.y), ImVec2(c.x, c.y + gs * 0.55f), ImVec2(c.x - gs * 0.55f, c.y), col, 2.0f);
+        dl->AddCircleFilled(c, gs * 0.14f, col);
+        ImGui::Dummy(ImVec2(0, markH - gap));
+    }
+    const ImVec4 tc = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    const ImVec4 titleCol(tc.x, tc.y, tc.z, tc.w * 0.72f);
+    const ImVec4 hintCol = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    auto lines = [&](const std::vector<std::string>& ls, const ImVec4& col) {
+        for (const std::string& l : ls) {
+            ImGui::SetCursorPosX(x0 + L::CentredX(avail.x, ImGui::CalcTextSize(l.c_str()).x));
+            ImGui::TextColored(col, "%s", l.c_str());
+        }
+    };
+    lines(head, titleCol);
+    if (!body.empty()) { ImGui::Spacing(); lines(body, hintCol); }
+    bool hit = false;
+    if (action) {
+        ImGui::Spacing();
+        ImGui::SetCursorPosX(x0 + L::CentredX(avail.x, ButtonWidth(action)));
+        hit = ImGui::Button(action);
+    }
+    return hit;
 }
 
 } // namespace oked

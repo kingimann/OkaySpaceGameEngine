@@ -37,8 +37,16 @@ bool g_showTimeline = false;
 
 namespace {
 
-constexpr float kRulerH = 22.0f, kRowH = 26.0f, kPad = 8.0f;
-constexpr float kLeftW = 268.0f, kRightW = 400.0f;
+// Sizes at 100%, grown with the UI scale (the display's times Edit > Appearance > UI scale) at the start of each frame by
+// ScaleSizes: fixed, the 26 px rows were shorter than a line of text at 150% and the 268 px track list cut its names
+// (editor UI audit item 12). At 100% they are these numbers.
+float kRulerH = 22.0f, kRowH = 26.0f, kPad = 8.0f;
+float kLeftW = 268.0f, kRightW = 400.0f;
+void ScaleSizes() {
+    const float sc = g_uiScaleAll > 0.0f && std::isfinite(g_uiScaleAll) ? g_uiScaleAll : 1.0f;
+    kRulerH = std::round(22.0f * sc); kRowH = std::round(26.0f * sc); kPad = std::round(8.0f * sc);
+    kLeftW = std::round(268.0f * sc); kRightW = std::round(400.0f * sc);
+}
 
 enum class Kind { None = -1, Camera = 0, Transform, Animation, Audio, Events, Letterbox, Shake, Fade, Nest };
 
@@ -765,7 +773,7 @@ void DrawTracks(EditorState& ed, const std::vector<Row>& rows) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this track");
         ImGui::PopID();
     }
-    if (rows.empty()) ImGui::TextDisabled("No tracks yet.\nAdd one below, then double-click\nits row to place entries.");
+    if (rows.empty()) EmptyState("No tracks yet", "Add one with + Add Track below, then double-click its row to place entries.", nullptr, EmptyState_None);
     ImGui::Spacing();
     if (ImGui::Button("+ Add Track", ImVec2(kLeftW - 16.0f, 0))) ImGui::OpenPopup("##tladd");
     if (ImGui::BeginPopup("##tladd")) {
@@ -1067,7 +1075,7 @@ void TransformKeyInspector(State& s) {
         if (i >= 0) {
             Drag3(name, keys[(std::size_t)i].value, speed);
             ImGui::SameLine(0.0f, 4.0f);
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(UiPx(110.0f));
             EaseCombo("##ease", keys[(std::size_t)i].ease);
         } else ImGui::TextDisabled("%s: not keyed", name);
         ImGui::PopID();
@@ -1168,7 +1176,7 @@ void LetterboxInspector(State& s) {
     const int i = Sequence::FloatKeyAt(keys, s.sel.time);
     if (i < 0) { Help("This moment has no bar key. Use + on the track to add one."); return; }
     float pct = keys[(std::size_t)i].value * 100.0f;
-    ImGui::SetNextItemWidth(180.0f);
+    ImGui::SetNextItemWidth(UiPx(180.0f));
     if (ImGui::DragFloat("Bar height##lb", &pct, 0.15f, 0.0f, 45.0f, "%.1f %% of the screen")) {
         if (!s.dragPushed) { BeginEdit(); s.dragPushed = true; }
         keys[(std::size_t)i].value = pct / 100.0f;
@@ -1206,7 +1214,7 @@ void ShakeInspector(State& s) {
         }
         Help(help);
         if (i >= 0) {
-            ImGui::SetNextItemWidth(160.0f);
+            ImGui::SetNextItemWidth(UiPx(160.0f));
             Drag("Value##sh", keys[(std::size_t)i].value, speed, lo, hi, fmt);
             EaseCombo("Curve##sh", keys[(std::size_t)i].ease);
             Help("How this value moves from this key to the next one.");
@@ -1377,7 +1385,7 @@ void DrawToolbar(EditorState& ed) {
     if (AnimGlyphButton("##tlfit", 15, "Fit the whole sequence", false)) AnimTimeViewFit(s.view, std::max(Dur(s), 2.0f));
     ImGui::EndDisabled();
     ImGui::SameLine(0, sty.ItemSpacing.x * 2.0f);
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(UiPx(90.0f));
     float t = s.t;
     if (ImGui::DragFloat("##tltime", &t, 0.01f, 0.0f, 3600.0f, "%.2f s")) { s.t = Snapped(t); s.playing = false; }
     ImGui::SameLine();
@@ -1385,7 +1393,7 @@ void DrawToolbar(EditorState& ed) {
     ImGui::SameLine(0, sty.ItemSpacing.x * 2.0f);
     ImGui::Checkbox("Snap", &s.snap);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(60.0f);
+    ImGui::SetNextItemWidth(UiPx(60.0f));
     ImGui::InputInt("fps", &s.fps, 0, 0);
     s.fps = std::clamp(s.fps, 1, 240);
     if (s.record) {
@@ -1451,6 +1459,7 @@ void DrawTimeline(EditorState& ed) {
         ImGui::SetNextWindowSize(ImVec2(1100, 420), ImGuiCond_FirstUseEver);
     }
     if (!ImGui::Begin("Timeline", &g_showTimeline, tlFlags)) { ImGui::End(); if (s.binding.Bound()) ReleasePreview(); return; }
+    ScaleSizes();
     if (const char* lay = std::getenv("OKAY_UI_TIMELINE_LAYOUT"); lay && std::strcmp(lay, "result") == 0)
         ImGui::SetWindowFocus("Game");   // the picture, with the bars and the fade, stays the tab in front
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);

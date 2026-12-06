@@ -2598,58 +2598,8 @@ void SectionHeader(const char* label) {
     if (g_headingFont) ImGui::PopFont();
     ImGui::Separator();
 }
-// A tidy, centered empty-state for a panel with nothing to show — a big muted
-// glyph, a title, and an optional hint, vertically centered in the panel. Replaces
-// the plain top-left grey text that used to sit awkwardly in the corner.
-static void EmptyState(const char* glyph, const char* title, const char* hint = nullptr) {
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    if (avail.y < 40.0f) { ImGui::TextDisabled("%s", title); return; }
-    float startY = ImGui::GetCursorPosY() + avail.y * 0.34f;
-    ImGui::SetCursorPosY(startY);
-    // Centered text, word-wrapped to the panel width so a long hint in a
-    // narrow panel isn't cut off on both sides.
-    auto centered = [&](const char* txt, ImVec4 col, float scale) {
-        if (scale != 1.0f) ImGui::SetWindowFontScale(scale);
-        const float maxW = std::max(40.0f, avail.x - 16.0f);
-        const float x0 = ImGui::GetCursorPosX();
-        std::string s = txt, line;
-        auto flush = [&]() {
-            if (line.empty()) return;
-            float w = ImGui::CalcTextSize(line.c_str()).x;
-            ImGui::SetCursorPosX(x0 + std::max(0.0f, (avail.x - w) * 0.5f));
-            ImGui::TextColored(col, "%s", line.c_str());
-            line.clear();
-        };
-        std::size_t i = 0;
-        while (i < s.size()) {
-            std::size_t j = s.find(' ', i);
-            if (j == std::string::npos) j = s.size();
-            std::string word = s.substr(i, j - i);
-            std::string trial = line.empty() ? word : line + " " + word;
-            if (!line.empty() && ImGui::CalcTextSize(trial.c_str()).x > maxW) { flush(); line = word; }
-            else line = trial;
-            i = j + 1;
-        }
-        flush();
-        if (scale != 1.0f) ImGui::SetWindowFontScale(1.0f);
-    };
-    if (glyph && *glyph) {
-        // Drawn mark instead of the glyph string — dingbats like ◈/✱ are tofu
-        // in the UI font. A soft diamond outline + center dot reads as "empty".
-        float gs = ImGui::GetFontSize() * 1.6f;
-        ImVec2 cp = ImGui::GetCursorScreenPos();
-        ImVec2 c(cp.x + avail.x * 0.5f, cp.y + gs * 0.6f);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImU32 col = ImGui::GetColorU32(ImVec4(0.40f, 0.42f, 0.47f, 1.0f));
-        dl->AddQuad(ImVec2(c.x, c.y - gs * 0.55f), ImVec2(c.x + gs * 0.55f, c.y),
-                    ImVec2(c.x, c.y + gs * 0.55f), ImVec2(c.x - gs * 0.55f, c.y), col, 2.0f);
-        dl->AddCircleFilled(c, gs * 0.14f, col);
-        ImGui::Dummy(ImVec2(0, gs * 1.3f));
-        ImGui::Spacing();
-    }
-    centered(title, ImVec4(0.66f, 0.68f, 0.72f, 1.0f), 1.0f);
-    if (hint) { ImGui::Spacing(); centered(hint, ImVec4(0.46f, 0.47f, 0.51f, 1.0f), 1.0f); }
-}
+// Empty panels use oked::EmptyState (editor/EditorWidgets.cpp): one look everywhere (editor UI audit item 10).
+static constexpr int kEmptyPanel = oked::EmptyState_Fill | oked::EmptyState_Mark;   // a whole panel: centred, with the mark
 okay::editor::autosave::Settings g_autosaveCfg;   // File > Autosave: on, the interval, also save the real file (editor/AutosaveModel.hpp)
 static okay::editor::autosave::Model& TheAutosave();   // the model behind it (below, with the recovery question)
 std::string g_recoverPath;       // a newer ".autosave" found on load (recovery prompt)
@@ -7417,6 +7367,7 @@ void DrawDockSpace(EditorState& ed) {
     if (g_sideTabs == 1) { DrawSideTabStrip(dockH); ImGui::SameLine(0, 0); }
     {
         TabPaddingScope tabPad;   // room for the panel icons on the tabs (see TabPaddingScope)
+        OkayUI::SetDockTabIcons(true);   // a tab whose whole title does not fit shows its icon only, the title in a tooltip (UI audit item 9)
         ImGui::DockSpace(dockId, ImVec2(g_sideTabs == 2 ? -SideStripWidth() : 0.0f, -barReserve), ImGuiDockNodeFlags_None);
     }
     if (g_sideTabs == 2) { ImGui::SameLine(0, 0); DrawSideTabStrip(dockH); }
@@ -11992,8 +11943,13 @@ void DrawFileDialogs(EditorState& ed) {
         if (!g_buildProfilesLoaded) { LoadBuildProfiles(ed); g_buildProfilesLoaded = true; }
     }
     ImGui::SetNextWindowPos(c, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(980, 760), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(760, 600), ImVec2(1600, 1200));
+    {   // 980 x 760 at 100%, grown with the UI scale (the pages' fields grow too), but never bigger than the editor's window
+        const ImVec2 ds = ImGui::GetIO().DisplaySize;
+        const float w = ds.x > 0.0f ? std::min(UiPx(980), std::max(760.0f, ds.x * 0.95f)) : UiPx(980);
+        const float h = ds.y > 0.0f ? std::min(UiPx(760), std::max(600.0f, ds.y * 0.95f)) : UiPx(760);
+        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Appearing);
+    }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(760, 600), ImVec2(UiPx(1600), UiPx(1200)));
     if (ImGui::BeginPopupModal("Build Settings")) {
         oked::BuildWindowCtx bctx;   // what the new window code (BuildSettingsWindow.cpp) needs from this editor
         bctx.settings = &g_build; bctx.name = g_buildNameBuf; bctx.nameCap = sizeof(g_buildNameBuf); bctx.dir = g_buildDirBuf; bctx.dirCap = sizeof(g_buildDirBuf);
@@ -12056,7 +12012,7 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::EndDisabled();
             if (ImGui::BeginPopup("##saveprof")) {
                 ImGui::TextUnformatted("New profile name");
-                ImGui::SetNextItemWidth(220);
+                ImGui::SetNextItemWidth(UiPx(220));
                 bool go = ImGui::InputText("##pn", newProfName, sizeof(newProfName),
                                            ImGuiInputTextFlags_EnterReturnsTrue);
                 if ((ImGui::Button("Create") || go) && newProfName[0]) {
@@ -12166,10 +12122,10 @@ void DrawFileDialogs(EditorState& ed) {
             if (tries < 240) { ++tries; if (oked::bsm::PageShown(std::atoi(e), g_buildPlatform)) { s_buildSec = std::atoi(e); tries = 240; } }
         }
         if (!oked::bsm::PageShown(s_buildSec, g_buildPlatform)) s_buildSec = g_buildPlatform == 3 ? 6 : g_buildPlatform == 4 ? 7 : g_buildPlatform == 2 ? oked::bsm::kAndroid : 0;
-        float buildFooterH = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + 10.0f + 150.0f;   // 150 = the summary panel
+        float buildFooterH = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + 10.0f + UiPx(150);   // 150 at 100% = the summary panel (UiPx(140)) and its gap
         if (!g_vsBuildErrors.empty() || !g_buildWarnings.empty())   // room for the Problems block above the buttons
             buildFooterH += kVsErrListH + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * 3.0f + 16.0f;
-        ImGui::BeginChild("##bnav", ImVec2(200, -buildFooterH), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##bnav", ImVec2(UiPx(200), -buildFooterH), ImGuiChildFlags_Borders);
         oked::DrawBuildNav(bctx, s_buildSec);   // search box, pages with a dot when changed
         ImGui::EndChild();
         ImGui::SameLine();
@@ -12315,7 +12271,7 @@ void DrawFileDialogs(EditorState& ed) {
                 } else if (g_xboxRunner->Finished()) {
                     ImGui::PushTextWrapPos(560.0f); ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", g_xboxRunner->FailureMessage().c_str()); ImGui::PopTextWrapPos();
                 }
-                if (ImGui::BeginChild("##xboxlog", ImVec2(560, 180), true)) {
+                if (ImGui::BeginChild("##xboxlog", ImVec2(UiPx(560), UiPx(180)), true)) {
                     const std::vector<xb::LogLine>& xlog = g_xboxRunner->Log();   // up to 3000 lines: only the visible ones are drawn
                     ImGuiListClipper xclip; xclip.Begin((int)xlog.size());
                     while (xclip.Step()) for (int li = xclip.DisplayStart; li < xclip.DisplayEnd; ++li) {
@@ -12337,28 +12293,28 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::SameLine(140);
             ImGui::RadioButton("Linux (VPS / Docker)", &g_build.srvTarget, 0); ImGui::SameLine();
             ImGui::RadioButton("Windows", &g_build.srvTarget, 1);
-            ImGui::SetNextItemWidth(300); ImGui::InputText("Product name##srv", g_buildNameBuf, sizeof(g_buildNameBuf));
-            ImGui::SetNextItemWidth(300); ImGui::InputTextWithHint("Server name", (std::string(g_buildNameBuf) + " Server").c_str(), g_build.srvName, sizeof(g_build.srvName));
-            ImGui::SetNextItemWidth(140); ImGui::InputInt("UDP port", &g_build.srvPort);
+            ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputText("Product name##srv", g_buildNameBuf, sizeof(g_buildNameBuf));
+            ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputTextWithHint("Server name", (std::string(g_buildNameBuf) + " Server").c_str(), g_build.srvName, sizeof(g_build.srvName));
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::InputInt("UDP port", &g_build.srvPort);
             g_build.srvPort = std::clamp(g_build.srvPort, 1, 65535);
-            ImGui::SetNextItemWidth(140); ImGui::InputInt("Max players", &g_build.srvMaxPlayers);
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::InputInt("Max players", &g_build.srvMaxPlayers);
             g_build.srvMaxPlayers = std::clamp(g_build.srvMaxPlayers, 1, 1024);
-            ImGui::SetNextItemWidth(140); ImGui::SliderInt("Tick rate (Hz)", &g_build.srvTick, 10, 120);
-            ImGui::SetNextItemWidth(220); ImGui::InputTextWithHint("Password", "(open to everyone)", g_build.srvPassword, sizeof(g_build.srvPassword), ImGuiInputTextFlags_Password);
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::SliderInt("Tick rate (Hz)", &g_build.srvTick, 10, 120);
+            ImGui::SetNextItemWidth(UiPx(220)); ImGui::InputTextWithHint("Password", "(open to everyone)", g_build.srvPassword, sizeof(g_build.srvPassword), ImGuiInputTextFlags_Password);
             ImGui::Checkbox("Only signed-in OkaySpace players", &g_build.srvAuth);
             ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
             ImGui::Checkbox("List in the server browsers", &g_build.srvAdvertise);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shows up in the launcher's Multiplayer page and the game's Find a server window.\nThe server machine signs in once with --login (see the README).");
             ImGui::BeginDisabled(!g_build.srvAdvertise);
-            ImGui::SetNextItemWidth(300); ImGui::InputTextWithHint("Public address", "203.0.113.7 or play.example.com", g_build.srvPublicAddr, sizeof(g_build.srvPublicAddr));
-            ImGui::SetNextItemWidth(140); ImGui::InputTextWithHint("Region", "EU, US East...", g_build.srvRegion, sizeof(g_build.srvRegion));
+            ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputTextWithHint("Public address", "203.0.113.7 or play.example.com", g_build.srvPublicAddr, sizeof(g_build.srvPublicAddr));
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::InputTextWithHint("Region", "EU, US East...", g_build.srvRegion, sizeof(g_build.srvRegion));
             ImGui::EndDisabled();
             ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
             ImGui::TextDisabled("Anti-cheat basics (0 = off)");
-            ImGui::SetNextItemWidth(140); ImGui::InputFloat("Max move speed", &g_build.srvMaxSpeed, 1.0f, 5.0f, "%.1f");
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::InputFloat("Max move speed", &g_build.srvMaxSpeed, 1.0f, 5.0f, "%.1f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("World units per second. Faster moves are rejected and the player snaps back.");
-            ImGui::SetNextItemWidth(140); ImGui::InputInt("Messages / second", &g_build.srvRateLimit);
-            ImGui::SetNextItemWidth(140); ImGui::InputInt("Kick after N bad moves", &g_build.srvKickAfter);
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::InputInt("Messages / second", &g_build.srvRateLimit);
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::InputInt("Kick after N bad moves", &g_build.srvKickAfter);
             g_build.srvMaxSpeed = std::max(0.0f, g_build.srvMaxSpeed);
             g_build.srvRateLimit = std::max(0, g_build.srvRateLimit);
             g_build.srvKickAfter = std::max(0, g_build.srvKickAfter);
@@ -12366,9 +12322,9 @@ void DrawFileDialogs(EditorState& ed) {
         {
             if (s_buildSec == 1) {
                 ImGui::Spacing();
-                ImGui::SetNextItemWidth(300); ImGui::InputText("Product name", g_buildNameBuf, sizeof(g_buildNameBuf));
-                ImGui::SetNextItemWidth(300); ImGui::InputText("Company", g_build.company, sizeof(g_build.company));
-                ImGui::SetNextItemWidth(160); ImGui::InputText("Version", g_build.version, sizeof(g_build.version));
+                ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputText("Product name", g_buildNameBuf, sizeof(g_buildNameBuf));
+                ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputText("Company", g_build.company, sizeof(g_build.company));
+                ImGui::SetNextItemWidth(UiPx(160)); ImGui::InputText("Version", g_build.version, sizeof(g_build.version));
                 ImGui::SameLine();
                 if (ImGui::SmallButton("+ patch")) {   // bump the last number of a.b.c
                     int a = 1, b = 0, cc = 0;
@@ -12376,16 +12332,16 @@ void DrawFileDialogs(EditorState& ed) {
                         std::snprintf(g_build.version, sizeof(g_build.version), "%d.%d.%d", a, b, cc + 1);
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bump the patch number (1.0.0 -> 1.0.1).");
-                ImGui::SetNextItemWidth(300); ImGui::InputText("Identifier", g_build.bundleId, sizeof(g_build.bundleId));
+                ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputText("Identifier", g_build.bundleId, sizeof(g_build.bundleId));
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Application identifier, e.g. com.studio.game.");
-                ImGui::SetNextItemWidth(388); ImGui::InputText("##bdir", g_buildDirBuf, sizeof(g_buildDirBuf));
+                ImGui::SetNextItemWidth(UiPx(388)); ImGui::InputText("##bdir", g_buildDirBuf, sizeof(g_buildDirBuf));
                 ImGui::SameLine(0, 4);
                 if (oked::TipButton("Browse...", "...##bdir")) {   // native folder picker
                     PickFolderInto("Choose the build output folder", g_buildDirBuf, g_buildDirBuf, sizeof(g_buildDirBuf));
                 }
                 ImGui::SameLine(0, 6); ImGui::TextUnformatted("Output folder");
                 const auto pngFilt = okay::filedialog::Filters("PNG image", {"*.png"});
-                ImGui::SetNextItemWidth(388); ImGui::InputText("##bicon", g_build.icon, sizeof(g_build.icon));
+                ImGui::SetNextItemWidth(UiPx(388)); ImGui::InputText("##bicon", g_build.icon, sizeof(g_build.icon));
                 ImGui::SameLine(0, 4);
                 if (ImGui::Button("...##bicon")) {
                     PickOpenInto("Choose the game icon", "", pngFilt, g_build.icon, sizeof(g_build.icon));
@@ -12399,7 +12355,7 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::Checkbox("Save to user folder", &g_build.saveToUserDir);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write game saves/prefs to a per-user app folder,\nfrom Company + Product name. Saving then works even from a read-only install\n(e.g. Program Files), and two games never overwrite each other.\nOff = save beside the .exe (old behaviour).");
                 ImGui::Spacing(); SectionHeader("Splash screen");
-                ImGui::SetNextItemWidth(388); ImGui::InputText("##bsplash", g_build.splash, sizeof(g_build.splash));
+                ImGui::SetNextItemWidth(UiPx(388)); ImGui::InputText("##bsplash", g_build.splash, sizeof(g_build.splash));
                 ImGui::SameLine(0, 4);
                 if (ImGui::Button("...##bsplash")) {
                     PickOpenInto("Choose the splash image", "", pngFilt, g_build.splash, sizeof(g_build.splash));
@@ -12407,8 +12363,8 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::SameLine(0, 6); ImGui::TextUnformatted("Splash image (PNG)");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("A logo shown at startup (fades in/out, skippable). Leave blank for none. Bundled into the build.");
                 if (g_build.splash[0]) {
-                    ImGui::SetNextItemWidth(160); ImGui::DragFloat("Duration (s)", &g_build.splashTime, 0.1f, 0.3f, 15.0f);
-                    ImGui::SetNextItemWidth(220); ImGui::ColorEdit3("Background##splash", g_build.splashBg);
+                    ImGui::SetNextItemWidth(UiPx(160)); ImGui::DragFloat("Duration (s)", &g_build.splashTime, 0.1f, 0.3f, 15.0f);
+                    ImGui::SetNextItemWidth(UiPx(220)); ImGui::ColorEdit3("Background##splash", g_build.splashBg);
                 }
             }
             if (s_buildSec == 2) {
@@ -12417,7 +12373,7 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::SetNextItemWidth(numW); ImGui::InputInt("Width",  &g_build.width, 0); ImGui::SameLine();
                 ImGui::SetNextItemWidth(numW); ImGui::InputInt("Height", &g_build.height, 0);
                 const char* presets[] = {"1280 x 720", "1920 x 1080", "2560 x 1440", "960 x 600", "800 x 600"};
-                static int presetSel = 0; ImGui::SetNextItemWidth(180);
+                static int presetSel = 0; ImGui::SetNextItemWidth(UiPx(180));
                 if (ImGui::Combo("Resolution preset", &presetSel, presets, IM_ARRAYSIZE(presets))) {
                     const int dims[][2] = {{1280,720},{1920,1080},{2560,1440},{960,600},{800,600}};
                     g_build.width = dims[presetSel][0]; g_build.height = dims[presetSel][1];
@@ -12425,7 +12381,7 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::Spacing();
                 int wm = g_build.fullscreen ? 2 : (g_build.borderless ? 1 : 0);
                 const char* wmodes[] = {"Windowed", "Borderless window", "Fullscreen"};
-                ImGui::SetNextItemWidth(180);
+                ImGui::SetNextItemWidth(UiPx(180));
                 if (ImGui::Combo("Window mode", &wm, wmodes, 3)) { g_build.fullscreen = (wm == 2); g_build.borderless = (wm == 1); }
                 ImGui::Checkbox("Resizable", &g_build.resizable); ImGui::SameLine();
                 ImGui::Checkbox("VSync", &g_build.vsync); ImGui::SameLine();
@@ -12437,19 +12393,19 @@ void DrawFileDialogs(EditorState& ed) {
                 const char* fpsOpts[] = {"Uncapped", "30", "60", "120", "144", "Custom"};
                 const int   fpsVals[] = {0, 30, 60, 120, 144, -1};
                 int fpsSel = 5; for (int i = 0; i < 5; ++i) if (fpsVals[i] == g_build.fpsCap) fpsSel = i;   // else Custom
-                ImGui::SetNextItemWidth(180);
+                ImGui::SetNextItemWidth(UiPx(180));
                 if (ImGui::Combo("Frame rate cap", &fpsSel, fpsOpts, 6)) {
                     if (fpsSel < 5) g_build.fpsCap = fpsVals[fpsSel];
                     else if (g_build.fpsCap <= 0) g_build.fpsCap = 75;   // seed a sensible custom value
                 }
                 if (fpsSel == 5) {
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                     ImGui::InputInt("fps##custom", &g_build.fpsCap, 0);
                     if (g_build.fpsCap < 0) g_build.fpsCap = 0;
                 }
                 ImGui::Spacing(); SectionHeader("Minimum window size (resizable)");
-                ImGui::SetNextItemWidth(90); ImGui::InputInt("Min W", &g_build.minWidth, 0); ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); ImGui::InputInt("Min H", &g_build.minHeight, 0);
+                ImGui::SetNextItemWidth(UiPx(90)); ImGui::InputInt("Min W", &g_build.minWidth, 0); ImGui::SameLine();
+                ImGui::SetNextItemWidth(UiPx(90)); ImGui::InputInt("Min H", &g_build.minHeight, 0);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop the player shrinking the window below this (0 = no minimum).");
                 ImGui::Spacing(); SectionHeader("Focus");
                 ImGui::Checkbox("Run in background", &g_build.runInBackground);
@@ -12459,7 +12415,7 @@ void DrawFileDialogs(EditorState& ed) {
             if (s_buildSec == 3) {
                 ImGui::Spacing();
                 const char* qnames[] = {"Custom", "Low", "Medium", "High", "Ultra"};
-                static int q = 0; ImGui::SetNextItemWidth(180);
+                static int q = 0; ImGui::SetNextItemWidth(UiPx(180));
                 if (ImGui::Combo("Quality preset", &q, qnames, 5) && q > 0) {
                     auto set = [&](bool ppl, bool sh, bool bl, bool ao, bool fx, int aa) {
                         g_build.perPixelLighting = ppl; g_build.shadows = sh; g_build.bloom = bl;
@@ -12507,7 +12463,7 @@ void DrawFileDialogs(EditorState& ed) {
                 const char* aaOpts[] = {"Off", "2x", "4x"};
                 const int   aaVals[] = {1, 2, 4};
                 int aaSel = 0; for (int i = 0; i < 3; ++i) if (aaVals[i] == g_build.antialias) aaSel = i;
-                ImGui::SetNextItemWidth(120);
+                ImGui::SetNextItemWidth(UiPx(120));
                 if (ImGui::Combo("Supersampling (AA)", &aaSel, aaOpts, 3)) g_build.antialias = aaVals[aaSel];
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Render at a higher resolution then downscale for smoother edges.\n2x = 4x the pixels, 4x = 16x — sharper but heavier on the GPU.");
                 if (const char* sc = std::getenv("OKAY_UI_BUILDSCROLL"))
@@ -12515,7 +12471,7 @@ void DrawFileDialogs(EditorState& ed) {
             }
             if (s_buildSec == 4) {
                 ImGui::Spacing();
-                ImGui::SetNextItemWidth(240); ImGui::SliderFloat("Master volume", &g_build.masterVolume, 0.0f, 1.0f);
+                ImGui::SetNextItemWidth(UiPx(240)); ImGui::SliderFloat("Master volume", &g_build.masterVolume, 0.0f, 1.0f);
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Checkbox("Quit on Escape", &g_build.quitOnEscape);
                 {
@@ -12533,7 +12489,7 @@ void DrawFileDialogs(EditorState& ed) {
                 SectionHeader("Output");
                 {
                     const char* layouts[] = {"Folder  (<Name>.exe + <Name>_Data/)", "Compact  (exe + Data/, the older layout)", "Zip archive  (the folder, packed into one .zip)"};
-                    ImGui::SetNextItemWidth(360);
+                    ImGui::SetNextItemWidth(UiPx(360));
                     ImGui::Combo("Layout", &g_build.layout, layouts, 3);
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Folder: the game exe next to <Name>_Data/ holding the scenes, the assets they use, StreamingAssets/ and build.json.\nCompact: the older exe + Data/ folder (the server export always uses it).\nZip archive: builds the Folder layout and keeps only the .zip.");
                     if (g_build.antiCheat != 0 && g_build.layout != 1) ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.35f, 1), "Anti-cheat checks Data/manifest.json, so this build will use the compact exe + Data/ layout.");
@@ -12542,7 +12498,7 @@ void DrawFileDialogs(EditorState& ed) {
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: scenes/config/assets go in a Data/ subfolder. Off: everything sits beside the exe (the oldest layout).");
                     }
                     if (g_build.layout == 2 || g_build.zipAfter) {
-                        ImGui::SetNextItemWidth(300);
+                        ImGui::SetNextItemWidth(UiPx(300));
                         ImGui::InputText("Archive name", g_build.archiveName, sizeof(g_build.archiveName));
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The .zip file name. {name} {version} {build} {platform} {date} are filled in.");
                         const std::string ex = okay::buildpipe::ExpandPattern(g_build.archiveName,
@@ -12552,7 +12508,7 @@ void DrawFileDialogs(EditorState& ed) {
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Deflate files that shrink (images and audio that are already compressed are stored). Off: store everything.\nThe result shows the archive size next to the folder size.");
                     }
                 }
-                ImGui::SetNextItemWidth(120);
+                ImGui::SetNextItemWidth(UiPx(120));
                 ImGui::InputInt("Build number", &g_build.buildNumber);
                 g_build.buildNumber = std::max(1, g_build.buildNumber);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Written to build.json and the game (--build-info, the development overlay). The Version is the public one (1.2.0); this counts every build.");
@@ -12564,7 +12520,7 @@ void DrawFileDialogs(EditorState& ed) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove leftover files from a previous build first, so the folder has no stale junk.");
                 ImGui::Checkbox("Encrypt game data", &g_build.encryptData);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Obfuscate the shipped scenes + config so players can't open them in a text editor to read or cheat-edit your game.\nNote: deters casual tampering, not a determined attacker (the key ships in the game).");
-                ImGui::SetNextItemWidth(160);
+                ImGui::SetNextItemWidth(UiPx(160));
                 ImGui::Combo("Anti-cheat", &g_build.antiCheat, "Off\0Report\0Enforce\0");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", okayac::kBuildSettingsTooltip);
                 oked::DrawAntiCheatChecklist(ed, g_build.antiCheat, "build");   // what is on and what is missing for this scene
@@ -12580,7 +12536,7 @@ void DrawFileDialogs(EditorState& ed) {
 
         ImGui::Spacing();
         // What will happen, in plain words, and the checks with Fix buttons (BuildSettingsWindow.cpp).
-        ImGui::BeginChild("##bsummary", ImVec2(0, 140), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##bsummary", ImVec2(0, UiPx(140)), ImGuiChildFlags_Borders);
         oked::DrawBuildSummary(bctx);
         ImGui::EndChild();
         ImGui::Spacing();
@@ -12854,13 +12810,13 @@ void DrawFileDialogs(EditorState& ed) {
                         const float frac = RP.total > 0 ? (float)((double)RP.kindBytes[(std::size_t)k] / (double)RP.total) : 0.0f;
                         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, cols[k]);
                         char t[96]; std::snprintf(t, sizeof(t), "%s  %s  (%d)  %.0f%%", bp::KindName((bp::FileKind)k), bp::HumanBytes(RP.kindBytes[(std::size_t)k]).c_str(), RP.kindCount[(std::size_t)k], frac * 100.0f);
-                        ImGui::ProgressBar(frac, ImVec2(460, 0), t);
+                        ImGui::ProgressBar(frac, ImVec2(UiPx(460), 0), t);
                         ImGui::PopStyleColor();
                     }
                     ImGui::EndTabItem();
                 }
                 if (ImGui::BeginTabItem("By type")) {
-                    if (ImGui::BeginTable("bytype", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(460, 200))) {
+                    if (ImGui::BeginTable("bytype", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(UiPx(460), UiPx(200)))) {
                         ImGui::TableSetupColumn("Type"); ImGui::TableSetupColumn("Files"); ImGui::TableSetupColumn("Size");
                         ImGui::TableHeadersRow();
                         for (const auto& row : RP.ByExtension()) {
@@ -12875,7 +12831,7 @@ void DrawFileDialogs(EditorState& ed) {
                 }
                 if (!RP.modules.empty() && ImGui::BeginTabItem("Modules")) {   // the engine modules in the player (docs/engine/modular_engine.md)
                     ImGui::TextDisabled("Every module ships in this version; leaving modules out comes later.");
-                    if (ImGui::BeginTable("bymodule", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(460, 200))) {
+                    if (ImGui::BeginTable("bymodule", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(UiPx(460), UiPx(200)))) {
                         ImGui::TableSetupColumn("Module", ImGuiTableColumnFlags_WidthStretch, 3.0f); ImGui::TableSetupColumn("In project"); ImGui::TableSetupColumn("Size");
                         ImGui::TableHeadersRow();
                         for (const auto& m : RP.modules) {
@@ -12889,7 +12845,7 @@ void DrawFileDialogs(EditorState& ed) {
                     ImGui::EndTabItem();
                 }
                 if (ImGui::BeginTabItem("Files")) {
-                    if (ImGui::BeginTable("breakdown", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(460, 200))) {
+                    if (ImGui::BeginTable("breakdown", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(UiPx(460), UiPx(200)))) {
                         ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch, 3.0f);
                         ImGui::TableSetupColumn("Size"); ImGui::TableSetupColumn("Why", ImGuiTableColumnFlags_WidthStretch, 2.0f);
                         ImGui::TableHeadersRow();
@@ -12911,7 +12867,7 @@ void DrawFileDialogs(EditorState& ed) {
                     if (RP.excluded.empty()) ImGui::TextDisabled("Every project file was shipped.");
                     else {
                         ImGui::TextDisabled("%d project file(s), %s, not in the build", (int)RP.excluded.size(), bp::HumanBytes(RP.excludedBytes).c_str());
-                        if (ImGui::BeginTable("excluded", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(460, 180))) {
+                        if (ImGui::BeginTable("excluded", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(UiPx(460), UiPx(180)))) {
                             ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch, 3.0f);
                             ImGui::TableSetupColumn("Size"); ImGui::TableSetupColumn("Why", ImGuiTableColumnFlags_WidthStretch, 2.0f);
                             ImGui::TableHeadersRow();
@@ -12960,7 +12916,7 @@ void DrawFileDialogs(EditorState& ed) {
 
             // Largest files first; flag big assets so bloat is obvious.
             if (ImGui::BeginTable("breakdown", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                    ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(460, 200))) {
+                    ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, ImVec2(UiPx(460), UiPx(200)))) {
                 ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch, 3.0f);
                 ImGui::TableSetupColumn("Size");
                 ImGui::TableHeadersRow();
@@ -12982,9 +12938,9 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::SameLine(); ImGui::TextDisabled("orange = asset over 10 MB");
         }
         ImGui::Separator();
-        if (ImGui::Button("OK", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("OK", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
-        if (ImGui::Button("Show in Explorer", ImVec2(150, 0)) && g_buildDirBuf[0])
+        if (ImGui::Button("Show in Explorer", ImVec2(UiPx(150), 0)) && g_buildDirBuf[0])
             extide::RevealInFiles(okayproj::layout::ResolveInProject(ed.projectDir(), g_buildDirBuf));
         ImGui::EndPopup();
     }
@@ -14325,7 +14281,7 @@ void DrawHierarchy(EditorState& ed) {
             DrawObjectDiagMarker(go, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             ImGui::PopID();
         }
-        if (hits == 0) ImGui::TextDisabled("No objects match '%s'.", g_hierFilter);
+        if (hits == 0) oked::EmptyState((std::string("No objects match '") + g_hierFilter + "'").c_str(), "Check the spelling, or clear the search.");
         else           ImGui::TextDisabled("%d match(es)", hits);
         ImGui::EndChild();
         ImGui::End();
@@ -14338,8 +14294,7 @@ void DrawHierarchy(EditorState& ed) {
     for (const auto& up : objs)
         if (up->transform->Parent() == nullptr) roots.push_back(up.get());
     if (roots.empty()) {
-        EmptyState("o", "Empty scene",
-                   "Add objects from the GameObject menu, or right-click here.");
+        oked::EmptyState("Empty scene", "Add objects from the GameObject menu, or right-click here.", nullptr, kEmptyPanel);
         // Right-click the empty area still offers the usual create menu below.
     }
     if (g_hierSort)
@@ -21790,8 +21745,7 @@ void DrawModeling(EditorState& ed) {
     GameObject* go = ed.selected();
     auto* mr = go ? go->GetComponent<MeshRenderer>() : nullptr;
     if (!go) {
-        EmptyState("\xE2\x9C\xB1", "No mesh selected",
-                   "Create a shape on the Add shapes page, or select a mesh object to model it.");
+        oked::EmptyState("No mesh selected", "Create a shape on the Add shapes page, or select a mesh object to model it.", nullptr, kEmptyPanel);
     } else if (mr) {
         // Auto-refit this object's colliders when its mesh changed since last frame
         // (subdivide / extrude / any deform), so physics tracks the new shape instead
@@ -23495,8 +23449,14 @@ static std::vector<ScriptField> ScriptFieldsFor(ScriptComponent* sc, const std::
 // object's Layer (#888 finding 152: the bare number hid the names set in Project Settings). Only 0-31 can be picked.
 static void ColliderLayerField(const char* label, int& layer) {
     layer = layer < 0 ? 0 : (layer > 31 ? 31 : layer);
-    ImGui::SetNextItemWidth(160);
-    if (ImGui::BeginCombo(label, okay::Layers::Name(layer).c_str())) {
+    // As wide as the longest layer name needs (FitComboWidth, the editor's combo rule), never under the old 160 px grown with the UI
+    // scale, and never past the panel: a fixed 160 cut long layer names at 150% (editor UI audit item 7).
+    std::string names[32];
+    const char* items[32];
+    for (int i = 0; i < 32; ++i) { names[i] = okay::Layers::Name(i); items[i] = names[i].c_str(); }
+    const float fitW = std::max(oked::FitComboWidth(label, items, 32), std::round(160.0f * g_uiScaleAll));
+    ImGui::SetNextItemWidth(std::min(fitW, std::max(1.0f, ImGui::GetContentRegionAvail().x)));
+    if (ImGui::BeginCombo(label, names[layer].c_str())) {
         for (int i = 0; i < 32; ++i)
             if (ImGui::Selectable((okay::Layers::Name(i) + "##cl" + std::to_string(i)).c_str(), layer == i)) layer = i;
         ImGui::EndCombo();
@@ -23584,22 +23544,16 @@ void DrawInspector(EditorState& ed) {
     const InspectorLock::View view = s_lock.Resolve(ed.scene(), ed.selected());
     GameObject* go = view.object;
     if (view.lockedMissing) {
-        EmptyState("\xE2\x97\x88", "Locked object is gone",
-                   "The object this Inspector is locked to no longer exists (deleted or undone). "
-                   "Undo can bring it back, or unlock to follow the selection.");
-        {   // centred under the message, like the text above it
-            const float bw = ImGui::CalcTextSize("Unlock Inspector").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-            const float x0 = ImGui::GetCursorPosX();
-            ImGui::SetCursorPosX(x0 + std::max(0.0f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
-            if (ImGui::Button("Unlock Inspector")) s_lock.Unlock();
-        }
+        if (oked::EmptyState("Locked object is gone",
+                             "The object this Inspector is locked to no longer exists (deleted or undone). "
+                             "Undo can bring it back, or unlock to follow the selection.", "Unlock Inspector", kEmptyPanel))
+            s_lock.Unlock();
         ImGui::PopStyleVar(4); g_inspSectionGap = 0.0f;
         ImGui::End();
         return;
     }
     if (!go) {
-        EmptyState("\xE2\x97\x88", "Nothing selected",
-                   "Select an object in the Hierarchy or Scene to edit it.");
+        oked::EmptyState("Nothing selected", "Select an object in the Hierarchy or Scene to edit it.", nullptr, kEmptyPanel);
         ImGui::PopStyleVar(4); g_inspSectionGap = 0.0f;
         ImGui::End();
         return;

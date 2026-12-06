@@ -38,6 +38,7 @@ v2.904.1
   - Many fixes so the full test run passes again, and fixes for names that clash with Windows headers.
   - Editor at 125% and 150%: the Hierarchy's eye, padlock, part letters and problem dot grow with the text, the Inspector's Lock and Technical names toggles show their full names, the default layout leaves room for Console lines, and the Add Part browser grows so no group name is cut. A 3D object with a collider now shows the C letter in the Hierarchy.
   - Editor: Edit > Appearance > UI scale now also grows the panel tab icons, the side tab strip, the Inspector's spacing and the panel switcher, not only the text.
+  - Editor: a panel tab whose title does not fit shows only its icon (full name on hover) instead of "Consol..."; empty panels and lists share one centred look with a hint; Build Settings, the Timeline and the collider Layer dropdown grow with the UI scale so their text is no longer cut at 125% and 150%.
 
 v2.904.0
   The editor works again, and faster

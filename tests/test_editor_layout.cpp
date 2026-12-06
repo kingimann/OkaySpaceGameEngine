@@ -2,6 +2,7 @@
 #include "test_framework.hpp"
 #include "EditorLayoutMath.hpp"
 #include "HierarchyPanelModel.hpp"   // shared/: the Hierarchy row marks and their sizes at a UI scale
+#include "okay/UI/OkayUITabFit.hpp"    // okayui/include: dock tabs that show their icon only when the title does not fit
 #include <cmath>
 #include <string>
 #include <vector>
@@ -435,6 +436,106 @@ int main() {
             RecPen cut; HierDrawBadges(cut, HierBadgeScript | HierBadgeCollider | HierBadgeLight, x1 - 2.0f * m.eyeW, y0, y1, x1 - 2.0f * m.eyeW - m.badgeW * 1.5f, m);
             CHECK(cut.b.x0 >= x1 - 2.0f * m.eyeW - m.badgeW * 1.5f);                     // a long name wins: only the letters that fit
         }
+    }
+    {   // Dock tabs with icons (audit item 9): a strip too narrow for every whole title. Titles are dropped (icon only) until it fits,
+        // the one that gives back the most room first; the others keep their whole titles, so no tab ever shows "...".
+        using OkayUI::tabfit::FitTabs; using OkayUI::tabfit::TotalWidth;
+        // Console, Problems, Project at 150%: padding with icon room 39, close box 25, titles 84 / 96 / 81.
+        const float pad = 39.0f, close = 25.0f;
+        const std::vector<float> full = {pad * 2 + 84 + close, pad * 2 + 96 + close, pad * 2 + 81 + close};
+        const std::vector<float> icon = {pad + close, pad + close, pad + close};
+        {   // room for every title: nothing changes
+            const auto f = FitTabs(full, icon, 1000.0f);
+            CHECK(f.width.size() == 3 && !f.iconOnly[0] && !f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK_NEAR(f.width[1], full[1], 1e-4);
+        }
+        {   // a little short: only the longest title (Problems) goes, the other two stay whole
+            const float room = full[0] + full[1] + full[2] - 20.0f;
+            const auto f = FitTabs(full, icon, room);
+            CHECK(!f.iconOnly[0] && f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK_NEAR(f.width[0], full[0], 1e-4); CHECK_NEAR(f.width[2], full[2], 1e-4);
+            CHECK_NEAR(f.width[1], pad + close, 1e-4);
+            CHECK(TotalWidth(f) <= room + 1e-3f);
+        }
+        {   // shorter: two go (Problems, then Console, which gives back more than Project); Project keeps its whole title, not cut
+            const float room = full[0] + 2 * (pad + close) + 1.0f;
+            const auto f = FitTabs(full, icon, room);
+            CHECK(f.iconOnly[0] && f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK_NEAR(f.width[2], full[2], 1e-4);
+            CHECK(TotalWidth(f) <= room + 1e-3f);
+        }
+        {   // icons only still too wide: every tab is narrower by the same factor and the strip exactly fills the room
+            const float room = 2.0f * (pad + close);
+            const auto f = FitTabs(full, icon, room);
+            CHECK(f.iconOnly[0] && f.iconOnly[1] && f.iconOnly[2]);
+            CHECK_NEAR(TotalWidth(f), room, 1e-3);
+            CHECK_NEAR(f.width[0], f.width[1], 1e-4);
+        }
+        {   // equal titles: the one further right goes first (the left of a strip keeps its names)
+            const std::vector<float> same = {200.0f, 200.0f};
+            const auto f = FitTabs(same, {64.0f, 64.0f}, 300.0f);
+            CHECK(!f.iconOnly[0] && f.iconOnly[1]);
+        }
+        {   // a tab not drawn (width 0) is left alone; a short title that is no wider than its icon is never dropped
+            const auto f = FitTabs({0.0f, 150.0f, 60.0f}, {0.0f, 64.0f, 64.0f}, 140.0f);
+            CHECK(!f.iconOnly[0] && f.width[0] == 0.0f);
+            CHECK(f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK(TotalWidth(f) <= 140.0f + 1e-3f);
+        }
+        {   // the order of the call does not matter to which tab the person clicked: same widths in, same answer out
+            const auto a = FitTabs(full, icon, 300.0f), b = FitTabs(full, icon, 300.0f);
+            CHECK(a.iconOnly == b.iconOnly);
+        }
+        {   // safe with nothing, or no room
+            CHECK(FitTabs({}, {}, 100.0f).width.empty());
+            const auto f = FitTabs(full, icon, 0.0f);
+            CHECK_NEAR(TotalWidth(f), 0.0f, 1e-4);
+            const auto g = FitTabs(full, {}, 100.0f);   // no icon widths given: a dropped title leaves a tab of 0, then scaled to the room
+            CHECK(TotalWidth(g) <= 100.0f + 1e-3f);
+        }
+    }
+    {   // Empty states (audit item 10): the hint's line breaks, where the block sits, and centring.
+        auto mono = [](const std::string& t) { return 7.0f * (float)t.size(); };   // 7 px a letter
+        const auto one = WrapWords("No plugins yet", 400.0f, mono);
+        CHECK(one.size() == 1 && one[0] == "No plugins yet");
+        const auto two = WrapWords("Create one to start or open a scene", 140.0f, mono);   // 20 letters a line at most
+        CHECK(two.size() >= 2);
+        for (const auto& l : two) CHECK(mono(l) <= 140.0f);
+        std::string joined; for (const auto& l : two) joined += (joined.empty() ? "" : " ") + l;
+        CHECK(joined == "Create one to start or open a scene");                      // nothing lost, nothing added
+        const auto longWord = WrapWords("see okay_settings_for_the_editor.txt now", 70.0f, mono);
+        CHECK(longWord.size() == 3 && longWord[1] == "okay_settings_for_the_editor.txt");   // a long word gets its own line, unsplit
+        const auto nl = WrapWords("Add one below.\nThen double-click it.", 1000.0f, mono);
+        CHECK(nl.size() == 2 && nl[0] == "Add one below." && nl[1] == "Then double-click it.");
+        CHECK(WrapWords("", 100.0f, mono).empty());
+        CHECK(WrapWords("   ", 100.0f, mono).empty());
+        const auto sp = WrapWords("a  b", 1000.0f, mono);                             // double spaces collapse
+        CHECK(sp.size() == 1 && sp[0] == "a b");
+        // Where the block starts: a third of the way down, but it never runs off the bottom or above the top.
+        CHECK_NEAR(EmptyStateTop(600.0f, 100.0f), 204.0f, 1e-3);
+        CHECK_NEAR(EmptyStateTop(150.0f, 120.0f), 30.0f, 1e-3);                        // pulled up to fit
+        CHECK_NEAR(EmptyStateTop(80.0f, 120.0f), 0.0f, 1e-3);                          // taller than the area: at the top
+        CHECK_NEAR(EmptyStateTop(600.0f, 100.0f, false), 0.0f, 1e-3);                  // a list with more under it: at the top
+        CHECK_NEAR(EmptyStateTop(-1.0f, 10.0f), 0.0f, 1e-3);
+        CHECK_NEAR(EmptyStateTop(std::nanf(""), 10.0f), 0.0f, 1e-3);
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {                                   // the block always fits a panel that can hold it
+            const float h = 400.0f, block = 5.0f * 18.0f * sc;
+            const float top = EmptyStateTop(h, block);
+            CHECK(top >= 0.0f && top + block <= h + 1e-3f);
+        }
+        CHECK_NEAR(CentredX(300.0f, 100.0f), 100.0f, 1e-4);
+        // Fixed sizes at a UI scale (audit item 6): unchanged at 100%, whole pixels, "automatic" sizes untouched.
+        CHECK_NEAR(ScalePx(220.0f, 1.0f), 220.0f, 1e-4);
+        CHECK_NEAR(ScalePx(220.0f, 1.25f), 275.0f, 1e-4);
+        CHECK_NEAR(ScalePx(220.0f, 1.5f), 330.0f, 1e-4);
+        CHECK_NEAR(ScalePx(75.0f, 1.25f), 94.0f, 1e-4);                                // 93.75 rounds to a whole pixel
+        CHECK_NEAR(ScalePx(0.0f, 1.5f), 0.0f, 1e-4);                                   // automatic
+        CHECK_NEAR(ScalePx(-1.0f, 1.5f), -1.0f, 1e-4);                                 // to the right edge
+        CHECK_NEAR(ScalePx(-60.0f, 2.0f), -60.0f, 1e-4);
+        CHECK_NEAR(ScalePx(100.0f, 0.0f), 100.0f, 1e-4);                               // no scale yet: as written
+        CHECK_NEAR(ScalePx(100.0f, std::nanf("")), 100.0f, 1e-4);
+        CHECK_NEAR(ScalePx(0.3f, 1.0f), 1.0f, 1e-4);                                   // never rounds to nothing
+        CHECK_NEAR(CentredX(100.0f, 300.0f), 0.0f, 1e-4);                             // wider than the area: from the left
     }
     TEST_MAIN_RESULT();
 }

@@ -255,7 +255,7 @@ void DrawEasyModeling(Host& h) {
                 ImGui::TextUnformatted("Or add a simple shape");
             }
             if (tab == Tab::Reshape || tab == Tab::Details) {
-                ImGui::SetNextItemWidth(220);
+                ImGui::SetNextItemWidth(UiPx(220));
                 ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, 26.0f);   // a handle you can grab
                 const bool moved = ImGui::SliderFloat("How much##easy", &g_ui.strength, 0.1f, 1.0f, "%.2f");
                 ImGui::PopStyleVar();
@@ -284,7 +284,7 @@ void DrawEasyModeling(Host& h) {
                     char l[24]; std::snprintf(l, sizeof(l), "##easy_sw%d", i);
                     if (ImGui::ColorButton(l, ImVec4(sw[i][0], sw[i][1], sw[i][2], 1), 0, ImVec2(36, 36))) { g_ui.col[0] = sw[i][0]; g_ui.col[1] = sw[i][1]; g_ui.col[2] = sw[i][2]; }
                 }
-                ImGui::SetNextItemWidth(260);
+                ImGui::SetNextItemWidth(UiPx(260));
                 ImGui::ColorEdit3("Any colour##easy", g_ui.col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
                 ImGui::SameLine(); ImGui::TextDisabled("Your colour");
             }

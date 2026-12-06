@@ -154,7 +154,7 @@ public function TapHoldProgress(TapHoldState s, float holdTime) -> float {
     return p
 }
 
-// ---- Physical keys ------------------------------------------------------------------------------------------------
+// ---- Physical keys ----
 
 // The key a letter or digit is on: what the layout reported (`found`), unless it reported none or the player reads
 // keys by position; then the key at that character's place on a US keyboard.

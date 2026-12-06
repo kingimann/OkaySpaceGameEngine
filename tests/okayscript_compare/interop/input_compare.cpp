@@ -50,7 +50,7 @@ OKAY_C bool okay_input_lean_key_taken(const LeanFacts* f, const signed char* bui
 
 namespace {
 
-InputRandom rnd(0x9E3779B97F4A7C15ULL);
+InputRandom rnd(0x0123456789ABCDEFULL);
 
 // A random float: mostly ordinary values in [lo, hi), sometimes an edge (0, -0, the bounds, tiny, huge).
 float RandF(float lo, float hi) {
@@ -102,10 +102,10 @@ struct Devices {
     std::vector<int> log;
     bool Read(int device, int what, int code, int player) {
         log.push_back(device); log.push_back(what); log.push_back(code); log.push_back(player);
-        uint64_t h = seed ^ (uint64_t(device) * 0x100000001B3ULL) ^ (uint64_t(what + 7) << 20) ^ (uint64_t(code & 0xFFFF) << 32) ^
-                     (uint64_t(player) << 50);
-        h ^= h >> 29; h *= 0xBF58476D1CE4E5B9ULL; h ^= h >> 32;
-        return (h & 7) == 0;
+        // Each question gets its own fixed answer: the first draw of the input sequence started from the question.
+        InputRandom r(seed ^ (uint64_t(device) << 8) ^ (uint64_t(what + 7) << 20) ^ (uint64_t(code & 0xFFFF) << 32) ^
+                      (uint64_t(player) << 50) ^ 1);
+        return (r.Next() & 7) == 0;
     }
 };
 // A scene's answers to the block-reason questions, with the questions asked.

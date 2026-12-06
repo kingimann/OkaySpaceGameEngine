@@ -27,10 +27,10 @@
 namespace okay {
 namespace inputlogic {
 
-// ---- Key numbers -------------------------------------------------------------------------------------------------
+// ---- Key numbers ----
 // okay::platform::Key (USB HID usage ids, keyboard page).
 namespace hid {
-enum : int {
+enum : int {   // dup-allow: the numbers of okay::platform::Key written out so this header needs no engine header; PlatformKeys.hpp static_asserts they match
     Unknown = 0, A = 4, N1 = 30, N0 = 39, Return = 40, Escape = 41, Backspace = 42, Tab = 43, Space = 44,
     Minus = 45, Equals = 46, LeftBracket = 47, RightBracket = 48, Backslash = 49, Semicolon = 51, Apostrophe = 52,
     Grave = 53, Comma = 54, Period = 55, Slash = 56, CapsLock = 57, F1 = 58, PrintScreen = 70, ScrollLock = 71,

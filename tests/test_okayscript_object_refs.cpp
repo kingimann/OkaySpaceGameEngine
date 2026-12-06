@@ -12,6 +12,7 @@
 #include "okay/Physics/Physics3D.hpp"
 #include "okay/Physics/Rigidbody2D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Scripting/NextScriptVM.hpp"
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -61,6 +62,14 @@ struct Arena {
 static bool NoErrors(const char* what) {
     for (auto& m : g_errs) { std::printf("  %s: error: %s\n", what, m.c_str()); return false; }
     return true;
+}
+
+// Two objects named "Enemy" tagged "Foe": a switched-off one at x 1, then a switched-on one at x 2.
+static void AddTwoEnemies(Scene& s) {
+    GameObject* hidden = s.CreateGameObject("Enemy"); hidden->tag = "Foe"; hidden->active = false;
+    hidden->transform->localPosition = {1, 0, 0};
+    GameObject* shown = s.CreateGameObject("Enemy"); shown->tag = "Foe";
+    shown->transform->localPosition = {2, 0, 0};
 }
 
 int main() {
@@ -272,10 +281,7 @@ int main() {
     {
         g_errs.clear();
         Scene s("Find");
-        GameObject* hidden = s.CreateGameObject("Enemy"); hidden->tag = "Foe"; hidden->active = false;
-        hidden->transform->localPosition = {1, 0, 0};
-        GameObject* shown = s.CreateGameObject("Enemy"); shown->tag = "Foe";
-        shown->transform->localPosition = {2, 0, 0};
+        AddTwoEnemies(s);
         GameObject* door = s.CreateGameObject("Door"); door->tag = "DoorTag"; door->active = false;
         door->transform->localPosition = {3, 0, 0};
         GameObject* sw = s.CreateGameObject("Switch");
@@ -297,6 +303,36 @@ int main() {
         CHECK(sc->VM()->GetGlobal("doorAny").AsBool());
         CHECK_NEAR(sc->VM()->GetGlobal("anyX").AsFloat(), 3.0f, 1e-4f);
         CHECK(NoErrors("find active"));
+    }
+
+    // ---- The typed GameObject.Find / FindWithTag are the OkayEngine API's: active objects only, "Parent/Child" paths ----
+    {
+        g_errs.clear();
+        Scene s("FindTyped");
+        AddTwoEnemies(s);
+        GameObject* base = s.CreateGameObject("Base");
+        GameObject* turret = s.CreateGameObject("Turret");
+        turret->transform->SetParent(base->transform, false);
+        turret->transform->localPosition = {5, 0, 0};
+        GameObject* sw = s.CreateGameObject("Switch");
+        auto* sc = sw->AddComponent<ScriptComponent>(NextScriptVM::kLanguage);
+        std::string err;
+        CHECK(sc->LoadSource("class T : Behaviour {\n"
+                             "  float fx; float tx; float px; bool none;\n"
+                             "  void Start() {\n"
+                             "    fx = GameObject.Find(\"Enemy\").transform.position.x;\n"
+                             "    tx = GameObject.FindWithTag(\"Foe\").transform.position.x;\n"
+                             "    px = GameObject.Find(\"Base/Turret\").transform.localPosition.x;\n"
+                             "    none = GameObject.Find(\"Nobody\") == null;\n"
+                             "  }\n"
+                             "}\n", &err));
+        if (!err.empty()) std::printf("  parse error: %s\n", err.c_str());
+        s.Start();
+        CHECK_NEAR(sc->VM()->GetGlobal("fx").AsFloat(), 2.0f, 1e-4f);
+        CHECK_NEAR(sc->VM()->GetGlobal("tx").AsFloat(), 2.0f, 1e-4f);
+        CHECK_NEAR(sc->VM()->GetGlobal("px").AsFloat(), 5.0f, 1e-4f);
+        CHECK(sc->VM()->GetGlobal("none").AsBool());
+        CHECK(NoErrors("typed find"));
     }
 
     // ---- 111: other.GetComponent<T>() resolves on `other` (unique names) ----

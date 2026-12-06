@@ -1,0 +1,11 @@
+curve evaluate (6000 curves, 60 times each): 360000 compared, 0 differ
+curve locate: 360000 compared, 0 differ
+curve reduce (4000 linear curves, 6 tolerances each): 24000 compared, 0 differ
+poses (every state, random clocks and inputs): 120000 compared, 0 differ
+hip heights: 120000 compared, 0 differ
+stride frequencies, natural speeds, jog weights: 120000 compared, 0 differ
+start phases: 120000 compared, 0 differ
+landing knee give: 120000 compared, 0 differ
+kneeling poses: 4 compared, 0 differ
+edges (phase sixty-fourths, lift-off, clamp ends, a span of Mathf::Epsilon): 3904 compared, 0 differ
+identical

@@ -24,7 +24,7 @@
 # okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay> [DEFAULT_OFF])
 #   DEFAULT_OFF: the system is built in only with -DOKAY_OKAYSCRIPT_<NAME>=ON (integrated and tested, but slower than
 #   its C++ version on a measured path, so the engine keeps the C++ until it is not: docs/status/okayscript_migration.md).
-#   Otherwise it <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay;
+#   Otherwise it compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay;
 #   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends; and
 #   --shared-runtime) for the build's target and adds it to <target>, which must link the host target; defines
 #   OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++ header calls the OkayScript functions instead of

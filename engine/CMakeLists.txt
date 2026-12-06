@@ -956,6 +956,9 @@ okay_okayscript_system(okay_engine NAME UTF8 SOURCE okayscript/engine/core/utf8.
 # The input glue's decisions (engine/include/okay/Input/InputLogic.hpp): TapHold, the physical-key glue, the touch
 # controls and game input; the scene walks and OkayInput calls stay C++.
 okay_okayscript_system(okay_engine NAME INPUT SOURCE okayscript/engine/input/input.okay)
+# Animation math with no scene (AnimationCurve, HumanoidMotion): built in, but the C++ runs unless OKAY_OKAYSCRIPT_ANIMATION=1
+# is set at start (okay/Animation/AnimationLogic.hpp), while the OkayScript copy is slower per call.
+okay_okayscript_system(okay_engine NAME ANIMATION SOURCE okayscript/engine/animation/animation.okay)
 
 add_library(okay::engine ALIAS okay_engine)
 

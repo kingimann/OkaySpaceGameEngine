@@ -15,7 +15,10 @@
 #include "okay/Input/PlatformKeys.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
+#include "okay/Animation/AnimationCurve.hpp"
+#include "okay/Animation/HumanoidMotion.hpp"
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -528,6 +531,117 @@ void TimeInput() {
     CHECK(sink > 0);
 }
 
+// ---- Animation (okay/Animation/AnimationLogic.hpp, HumanoidMotion): the engine's path (OkayScript when the build has it
+// and it is switched on here) against the C++ versions. The curves use no C library function, so they must be the same
+// bits; the motion uses sin, cos, atan2, acos and pow, whose last bit is the C library's own (okay.math's are correctly
+// rounded or within 1 ulp), so the poses must agree within a bound, which the line prints. The interop test
+// (tests/okayscript_compare/interop/animation_compare.cpp) checks them bit for bit with the same math on both sides.
+// RandF: the one the Input section above defines.
+
+void CompareAnimation() {
+    namespace hm = okay::HumanoidMotion;
+    okay::animlogic::SetUseOkayScript(true);
+    int curves = 0, same = 0, reduced = 0, reducedSame = 0;
+    for (int c = 0; c < 3000; ++c) {
+        okay::AnimationCurve curve;
+        curve.smooth = Next() % 2 == 0;
+        curve.wrap = static_cast<okay::AnimationCurve::Wrap>(Next() % 3);
+        float t = RandF(-3.0f, 3.0f), v = RandF(-5.0f, 5.0f);
+        const int n = static_cast<int>(Next() % 30);
+        for (int k = 0; k < n; ++k) {
+            t += Next() % 8 == 0 ? 0.0f : RandF(0.001f, 1.0f);
+            if (Next() % 3 != 0) v = RandF(-5.0f, 5.0f);
+            curve.AddKey(t, v);
+        }
+        for (int r = 0; r < 40; ++r, ++curves) {
+            const float at = RandF(-10.0f, 15.0f);
+            const float a = curve.Evaluate(at);
+            const float b = okay::animlogic::CurveEvaluateCpp(curve.Keys().data(), static_cast<long long>(curve.Count()),
+                                                              static_cast<int>(curve.wrap), curve.smooth, at);
+            if (a == b || (a != a && b != b)) ++same;
+        }
+        okay::AnimationCurve lin = curve;
+        lin.smooth = false;
+        std::vector<long long> keep(curve.Count() + 1);
+        const long long m = okay::animlogic::CurveReduceCpp(curve.Keys().data(), static_cast<long long>(curve.Count()), false,
+                                                            0.05f, keep.data());
+        const std::size_t removed = lin.Reduce(0.05f);
+        ++reduced;
+        if ((m < 0 && removed == 0) || (m >= 0 && removed == curve.Count() - static_cast<std::size_t>(m) &&
+                                        lin.Count() == static_cast<std::size_t>(m)))
+            ++reducedSame;
+    }
+    std::printf("  %d of %d curve readings the same bits, %d of %d reductions the same\n", same, curves, reducedSame, reduced);
+    CHECK(same == curves);
+    CHECK(reducedSame == reduced);
+
+    // The motion, with the engine's C library on the C++ side.
+    float worstAngle = 0.0f, worstHip = 0.0f;
+    int poses = 0, exact = 0;
+    std::vector<okay::Vec3> a, b;
+    for (int i = 0; i < 20000; ++i, ++poses) {
+        static const int states[] = {1, 2, 3, 4, 5, 6, 7, 9, 12, 13, 14, 15, 17, 18, 19};
+        const int state = states[Next() % 15];
+        hm::Inputs in;
+        in.speed = Next() % 5 == 0 ? -1.0f : RandF(0.0f, 9.0f);
+        in.phase = RandF(0.0f, 1.0f);
+        in.runW = Next() % 3 == 0 ? RandF(0.0f, 1.0f) : (state == 3 ? 1.0f : 0.0f);
+        in.travelYaw = RandF(-120.0f, 120.0f);
+        in.lowerYaw = RandF(-40.0f, 40.0f);
+        in.landK = Next() % 3 == 0 ? RandF(0.0f, 1.0f) : 0.0f;
+        const float t = RandF(0.0f, 60.0f);
+        hm::Pose(state, t, in, a);
+        hm::cpp::Pose(state, t, in, b);
+        bool all = true;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            const float d = std::fmax(std::fabs(a[k].x - b[k].x), std::fmax(std::fabs(a[k].y - b[k].y), std::fabs(a[k].z - b[k].z)));
+            worstAngle = std::fmax(worstAngle, d);
+            all = all && a[k].x == b[k].x && a[k].y == b[k].y && a[k].z == b[k].z;
+        }
+        if (all) ++exact;
+        worstHip = std::fmax(worstHip, std::fabs(hm::HipY(state, in) - hm::cpp::HipY(state, in)));
+    }
+    okay::animlogic::SetUseOkayScript(false);
+    std::printf("  %d of %d poses the same bits; largest difference %.6f degrees, hips %.7f rig units (C library "
+                "against okay.math)\n", exact, poses, worstAngle, worstHip);
+    CHECK(worstAngle < 0.05f);
+    CHECK(worstHip < 0.0005f);
+}
+
+// The time of the engine's own functions, with the C++ and then the OkayScript version.
+void TimeAnimation() {
+    namespace hm = okay::HumanoidMotion;
+    okay::AnimationCurve curve;
+    for (int i = 0; i < 300; ++i) curve.AddKey(static_cast<float>(i) / 30.0f, std::sin(static_cast<float>(i) * 0.1f));
+    curve.wrap = okay::AnimationCurve::Wrap::Loop;
+    const int kCurve = 400000, kPoses = 20000;
+    for (int version = 0; version < 2; ++version) {
+        okay::animlogic::SetUseOkayScript(version == 1);
+        double best[2] = {1e9, 1e9};
+        float sink = 0.0f;
+        std::vector<okay::Vec3> pose;
+        for (int round = 0; round < 5; ++round) {
+            auto t = std::chrono::steady_clock::now();
+            for (int r = 0; r < kCurve; ++r) sink += curve.Evaluate(static_cast<float>(r) * 0.00731f);
+            best[0] = std::min(best[0], Seconds(t));
+            t = std::chrono::steady_clock::now();
+            hm::Inputs in;
+            in.speed = 3.0f;
+            in.runW = 0.4f;
+            for (int r = 0; r < kPoses; ++r) {
+                in.phase = static_cast<float>(r) * 0.013f;
+                hm::Pose(r % 2 ? 2 : 3, 0.0f, in, pose);
+                sink += pose[hm::B_LSHIN].x;
+            }
+            best[1] = std::min(best[1], Seconds(t));
+        }
+        std::printf("  animation math %s: AnimationCurve::Evaluate (300 keys, smooth) %.1f ns, HumanoidMotion::Pose "
+                    "(walk/run blend) %.0f ns (best of 5)\n",
+                    okay::animlogic::ImplementationName(), best[0] * 1e9 / kCurve, best[1] * 1e9 / kPoses);
+        CHECK(sink == sink);
+    }
+    okay::animlogic::SetUseOkayScript(false);
+}
 }  // namespace
 
 int main() {
@@ -619,5 +733,14 @@ int main() {
     CompareInput();
     RUN_SUITE("Input: time of the engine's functions");
     TimeInput();
+#if defined(OKAY_OKAYSCRIPT_ANIMATION)
+    std::printf("ANIMATION: OkayScript (okayscript/engine/animation/animation.okay) and C++, chosen at start (OKAY_OKAYSCRIPT_ANIMATION=1)\n");
+#else
+    std::printf("ANIMATION: C++ fallback\n");
+#endif
+    RUN_SUITE("Animation: OkayScript against C++");
+    CompareAnimation();
+    RUN_SUITE("Animation: time of the engine's functions");
+    TimeAnimation();
     TEST_MAIN_RESULT();
 }

@@ -1,0 +1,18 @@
+// Round E8 (X25): a `defer` in a function run while compiling (design note 57) runs as it would at run time.
+function Table() -> long[4] {
+    long[4] t
+    long step = 1
+    for i in 0..4 {
+        defer step *= 3
+        t[i] = step
+    }
+    {
+        defer t[0] = 100
+        t[0] = 5
+    }
+    return t
+}
+long[4] table = Table()
+print(table[0])
+print(table[1])
+print(table[3])

@@ -1,0 +1,6 @@
+// Round E8: a variable a `defer` uses cannot move out before the `defer` runs.
+function Take(own List<long> l) -> unsigned long { return l.Length() }
+List<long> l = List<long>()
+l.Push(1)
+defer print(l.Length())
+print(Take(own l))

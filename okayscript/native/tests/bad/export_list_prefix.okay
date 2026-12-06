@@ -1,0 +1,5 @@
+// Round E8 (X27): the prefix starts every C name, so it is the start of one.
+function A() -> long { return 1 }
+export "C" "okay-" {
+    a = A
+}

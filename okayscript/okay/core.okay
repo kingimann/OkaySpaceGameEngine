@@ -873,7 +873,7 @@ unsafe function IsContinuation(ptr<unsigned char> p, unsigned long i) -> bool {
 // character. With nothing left (`left` 0) it gives 0 and takes 0 bytes. The one UTF-8 decoder of OkayScript: `foreach`
 // over a string_view, okay.text and the engine's UTF-8 module (okayscript/engine/core/utf8.okay, which gives the same results
 // as the engine's okay::utf8::Next) use it. A string_view made by the compiler is always valid.
-public function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long {
+public unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long {
     unsafe {
         if (left == 0) {
             out[0] = 0
@@ -909,6 +909,31 @@ public function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigne
         out[0] = 65533
         return Utf8BrokenLength(p, left, b0)
     }
+}
+
+// Round E8: the safe forms of the one decoder and encoder, on a slice (each a few lines around the unsafe one, so code
+// that holds bytes in a slice needs no `unsafe`). Utf8DecodeAt: the code point at byte `at` of `bytes` into `cp`, and
+// how many bytes it took (at or past the end: 0, and `cp` 0). Utf8EncodeAt: `cp` as UTF-8 at byte `at` of `out` (U+FFFD
+// for a value that is not a Unicode scalar), and how many bytes; past the end of `out` is a panic, as an index is.
+public function Utf8DecodeAt(unsigned char[] bytes, unsigned long at, ref unsigned int cp) -> unsigned long {
+    if (at >= bytes.length) {
+        cp = 0
+        return 0
+    }
+    unsafe {
+        return Utf8Decode(bytes.Data() + at, bytes.length - at, &cp)  // at < bytes.length, checked above
+    }
+}
+public function Utf8EncodeAt(unsigned int cp, unsigned char[] out, unsigned long at) -> unsigned long {
+    unsigned char[4] b
+    unsigned long n = 0
+    unsafe {
+        n = Utf8Encode(cp, &b[0])
+    }
+    foreach (i, x in b[0..n]) {
+        out[at + i] = x
+    }
+    return n
 }
 
 // How many bytes a broken sequence that starts with `b0` takes (its maximal subpart, at least 1). The second byte has
@@ -1141,7 +1166,7 @@ when panic_hook {
                                      unsigned long fileLength, long line, long column)
 }
 
-public function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
+public unsafe function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
     unsafe {
         PanicStart()
         unsigned long kind = site[6]
@@ -1321,7 +1346,7 @@ when os == linux && arch == x64 {
 // An error left `main` (design note 51): say which one and where it left, then end the program with exit code 1. The
 // compiler calls this from `main` with a run-time check record ([0] and [1] the error's name, such as `E.Fail`,
 // [2] and [3] the file, [4] the line and [5] the column of the `throw` or `try` it left from).
-public function MainError(ptr<unsigned long> site) {
+public unsafe function MainError(ptr<unsigned long> site) {
     unsafe {
         ErrStr("error: `main` ended with the error ")
         WriteAll(2, site[0] as ptr<unsigned char>, site[1])
@@ -1552,7 +1577,7 @@ public enum Optional<T> {
 // how many on standard error, and where they were made, and the program ends as it would have. `sites` is the
 // compiler's list of the places that make objects (design note 38.7): their number, then the address of each one's
 // record ([0] its objects alive, [1] and [2] the class name, [3] and [4] the file, [5] line, [6] column).
-public function ClassLeakCheck(ptr<unsigned long> sites) {
+public unsafe function ClassLeakCheck(ptr<unsigned long> sites) {
     long n = mem.LiveObjects()
     if (n == 0) {
         return

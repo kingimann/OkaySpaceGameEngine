@@ -1,6 +1,6 @@
 ---
 id: pgo1
-row: | pgo1 | Compiled OkayScript: profile-guided builds (`--profile-generate`, `--profile-use`) and whole-program removal in `--release` | Not in the Windows release: the native compiler `okayscript build` is built by the engine's build or `okayscript/native/build.sh` | New on `claude2/okayscript-pgo-lto`, not merged or released; tested on Linux (x64, arm64 in the simulator, windows-x64 through the stand-ins); nothing run on Windows |
+row: | pgo1 | Compiled OkayScript: profile-guided builds (`--profile-generate`, `--profile-use`) and whole-program removal in `--release` | `Tools\okayscript.exe build` with `examples\okayscript_native` | New on `claude2/okayscript-pgo-lto`, not merged or released; tested on Linux (x64, arm64 in the simulator, windows-x64 through the kernel32 stand-ins); not run on a real Windows machine |
 ---
 ## pgo1. Compiled OkayScript: profile-guided builds and whole-program removal (branch `claude2/okayscript-pgo-lto`, not merged or released yet)
 
@@ -11,31 +11,34 @@ calls that run often are inlined, values used in hot loops get registers first, 
 are put next to each other. The program does the same thing; it is only laid out better. `--release` also leaves out
 every function and table the program never reaches.
 
-**Can you try it in the Windows release today?** No. The release ships `Tools\okayscript.exe`, which runs scripts
-(`Tools\okayscript.exe build ...` answers that `build` is not here). The compiler that makes programs, `okayscript
-build`, is built only as a Linux tool today (the engine's own build makes it to compile the engine's OkayScript
-systems). What is missing: a Windows build of that compiler shipped in `Tools\`. Until then, on Windows use WSL
-(Ubuntu) with a copy of the repository, or any Linux machine:
+This needs the release's `Tools\okayscript.exe` with the compiler in it (entry osnative1, merged as #1581) and this
+branch. Open a Command Prompt in the folder where you unpacked the release (the one with `OkaySpace.exe`) and go to
+`examples\okayscript_native`.
 
-1. Build the compiler: `JOBS=2 bash okayscript/native/build.sh --compiler-only`.
-2. Take any program, for example `okayscript/native/tests/compare/json_bench.okay`, and build it with counters:
-   `okayscript/native/build/okayscript build --release --profile-generate json_bench.okay -o jb`
-3. Run it once: `./jb`. You should see its normal output, and a new file `jb.profile` starting with `okayprof 1`.
-4. Build it again with the profile:
-   `okayscript/native/build/okayscript build --release --profile-use jb.profile json_bench.okay -o jb2`
-   No message means every function matched. Run `./jb2`: the same output as step 3, and on this machine about 10%
-   faster than a plain `--release` build (`time ./jb2`; best of several runs). Some programs gain nothing, and
-   particles_bench is about 6% slower with its profile.
-   To make a Windows program from the same profile: add `--target windows-x64` to step 4 (copy the `.exe` to Windows
-   and run it there; not tried on a real Windows PC).
-5. Change the program a little (for example a constant in one function) and repeat step 4 with the old profile. You
-   should see `N functions match, M changed since the training run and are built without it (...)`, naming the changed
-   functions; the program still builds and runs correctly.
-6. A cut or missing profile: `--profile-use nothing.profile` prints `... is not used: ...` and builds as without one.
-7. The side-by-side numbers against g++ (including g++'s own profile-guided build):
-   `bash okayscript/native/tests/compare/run_compare.sh` (columns "okay PGO" and "g++ PGO").
+1. Build with counters: `..\..\Tools\okayscript.exe build --release --profile-generate primes.okay -o primes-gen.exe`
+   No message.
+2. Run it once: `primes-gen.exe`. You should see
+   ```text
+   primes below 5000000: 348513
+   done
+   ```
+   and a new file `primes-gen.exe.profile` beside it. Open it in Notepad: the first line starts with `okayprof 1`,
+   the next lines start with `f ` and a function name (the rest is the counts, as binary).
+3. Build with the profile: `..\..\Tools\okayscript.exe build --release --profile-use primes-gen.exe.profile primes.okay -o primes-pgo.exe`
+   No message means every function matched. `primes-pgo.exe` prints the same two lines.
+4. Compare the speed with a plain `--release` build:
+   `..\..\Tools\okayscript.exe build --release primes.okay -o primes.exe`, then in PowerShell
+   `Measure-Command { .\primes.exe }` and `Measure-Command { .\primes-pgo.exe }` (repeat each a few times). For this
+   small sieve expect about the same time: it has one hot loop and little branching. Programs that branch a lot gain
+   more (the JSON benchmarks about 12%, see the wiki page Performance and Benchmarks); some are a little slower
+   (particles about 6%).
+5. A stale profile: change `5000000` to `4000000` in `primes.okay` and repeat step 3 with the old profile. You should
+   see a line `... functions match, ... changed since the training run and are built without it (...)` that names the
+   changed function, and the program still builds and prints `primes below 4000000: 283146`.
+6. A missing profile: `--profile-use nothing.profile` prints `... is not used: ...` and builds as without one.
 
-Verified here (Linux): steps 2 to 6 by `okayscript/native/tests/profile.sh` (25 checks, also windows-x64 through the
-kernel32 stand-ins and linux-arm64 in the simulator) and step 7 by hand. Unverified: a real Windows run.
+Verified here (Linux): the same steps with the Linux compiler, and on windows-x64 through the kernel32 stand-ins
+(`okayscript/native/tests/profile.sh`, 25 checks: the profile written by CreateFileW and WriteFile, read back, the
+same output). Unverified: all of the above on a real Windows machine; that Notepad shows the head as described.
 Guide: `docs/wiki/okayscript/Compiler-Commands-and-Options.md` ("Profile-guided builds"); design note P in
 `docs/scripting/okayscript_systems_design.md`.

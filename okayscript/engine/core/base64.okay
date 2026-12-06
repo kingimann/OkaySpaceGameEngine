@@ -52,24 +52,37 @@ public function EncodedLength(unsigned long n, bool pad) -> unsigned long {
     return n / 3 * 4 + (n % 3 * 4 + 2) / 3
 }
 
-// Encode `n` bytes at `p` into `out` (room for EncodedLength(n, pad) bytes); returns how many were written.
-public unsafe function Encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD, bool pad = true) -> unsigned long {
-    ptr<unsigned char> k = Chars(alphabet).Data()
+// Encode `bytes` into `out` (room for EncodedLength(bytes.length, pad) bytes); returns how many were written. Safe code
+// (round E8): slices, each index checked (writing past `out` is a panic, never a write over other memory).
+public function Encode(unsigned char[] bytes, unsigned char[] out, int alphabet = STANDARD, bool pad = true) -> unsigned long {
+    string_view k = Chars(alphabet)
+    unsigned long n = bytes.length
     unsigned long w = 0
     unsigned long i = 0
-    while (i + 2 < n) {
-        unsigned int v = ((p[i] as unsigned int) << 16) | ((p[i + 1] as unsigned int) << 8) | (p[i + 2] as unsigned int)
-        out[w] = k[((v >> 18) & 63) as unsigned long]
-        out[w + 1] = k[((v >> 12) & 63) as unsigned long]
-        out[w + 2] = k[((v >> 6) & 63) as unsigned long]
-        out[w + 3] = k[(v & 63) as unsigned long]
-        w += 4
-        i += 3
+    // The whole groups of three: the room is checked once, then the loop reads and writes through the slices' pointers
+    // (i + 2 < n, w + 4 <= EncodedLength(n, pad) <= out.length, and every alphabet index is below 64), as fast as the
+    // C++; the rest below is checked byte by byte.
+    if (n >= 3) {
+        if (out.length < EncodedLength(n, pad)) { panic("base64.Encode: `out` has too little room (EncodedLength)") }
+        unsafe {
+            ptr<unsigned char> p = bytes.Data()
+            ptr<unsigned char> o = out.Data()
+            ptr<unsigned char> kp = k.Data()
+            while (i + 2 < n) {
+                unsigned int v = ((p[i] as unsigned int) << 16) | ((p[i + 1] as unsigned int) << 8) | (p[i + 2] as unsigned int)
+                o[w] = kp[((v >> 18) & 63) as unsigned long]
+                o[w + 1] = kp[((v >> 12) & 63) as unsigned long]
+                o[w + 2] = kp[((v >> 6) & 63) as unsigned long]
+                o[w + 3] = kp[(v & 63) as unsigned long]
+                w += 4
+                i += 3
+            }
+        }
     }
     unsigned long rest = n - i
     if (rest == 0) { return w }
-    unsigned int v = (p[i] as unsigned int) << 16
-    if (rest == 2) { v = v | ((p[i + 1] as unsigned int) << 8) }
+    unsigned int v = (bytes[i] as unsigned int) << 16
+    if (rest == 2) { v = v | ((bytes[i + 1] as unsigned int) << 8) }
     out[w] = k[((v >> 18) & 63) as unsigned long]
     out[w + 1] = k[((v >> 12) & 63) as unsigned long]
     w += 2
@@ -79,7 +92,7 @@ public unsafe function Encode(ptr<unsigned char> p, unsigned long n, ptr<unsigne
     }
     if (pad) {
         while (w % 4 != 0) {
-            out[w] = 61  // '='
+            out[w] = '='
             w += 1
         }
     }
@@ -89,31 +102,37 @@ public unsafe function Encode(ptr<unsigned char> p, unsigned long n, ptr<unsigne
 // The most bytes a decoder writes for `n` characters.
 public function DecodedLimit(unsigned long n) -> unsigned long { return n / 4 * 3 + 3 }
 
-// Decode, skipping every character outside the alphabet; writes into `out` (room for DecodedLimit(n) bytes) and
-// returns how many bytes. Whole groups of four alphabet characters go through a fast path, as in the C++.
-public unsafe function DecodeLenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet = STANDARD) -> unsigned long {
-    ptr<signed char> tab = &stdTable[0]
-    if (alphabet == URL) {
-        tab = &urlTable[0]
-    }
+// Decode, skipping every character outside the alphabet; writes into `out` (room for DecodedLimit(text.length) bytes)
+// and returns how many bytes. Whole groups of four alphabet characters go through a fast path, as in the C++.
+public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alphabet = STANDARD) -> unsigned long {
+    signed char[] tab = if (alphabet == URL) urlTable else stdTable
+    unsigned long n = text.length
     unsigned long w = 0
     unsigned long i = 0
     unsigned int acc = 0
     int bits = 0
+    // The fast path's room is checked once: it writes 3 bytes for 4 characters, so w + 3 <= DecodedLimit(n) <= out.length
+    // whenever n - i >= 4; it reads through the pointers (i + 3 < n, table indexes are bytes, below 256).
+    if (n >= 4 && out.length < DecodedLimit(n)) { panic("base64.DecodeLenient: `out` has too little room (DecodedLimit)") }
     while (i < n) {
         if (bits == 0) {
-            while (n - i >= 4) {
-                int c0 = tab[text[i] as unsigned long] as int
-                int c1 = tab[text[i + 1] as unsigned long] as int
-                int c2 = tab[text[i + 2] as unsigned long] as int
-                int c3 = tab[text[i + 3] as unsigned long] as int
-                if ((c0 | c1 | c2 | c3) < 0) { break }
-                unsigned int v = ((c0 as unsigned int) << 18) | ((c1 as unsigned int) << 12) | ((c2 as unsigned int) << 6) | (c3 as unsigned int)
-                out[w] = (v >> 16) as unsigned char
-                out[w + 1] = ((v >> 8) & 255) as unsigned char
-                out[w + 2] = (v & 255) as unsigned char
-                w += 3
-                i += 4
+            unsafe {
+                ptr<unsigned char> t = text.Data()
+                ptr<unsigned char> o = out.Data()
+                ptr<signed char> tp = tab.Data()
+                while (n - i >= 4) {
+                    int c0 = tp[t[i] as unsigned long] as int
+                    int c1 = tp[t[i + 1] as unsigned long] as int
+                    int c2 = tp[t[i + 2] as unsigned long] as int
+                    int c3 = tp[t[i + 3] as unsigned long] as int
+                    if ((c0 | c1 | c2 | c3) < 0) { break }
+                    unsigned int v = ((c0 as unsigned int) << 18) | ((c1 as unsigned int) << 12) | ((c2 as unsigned int) << 6) | (c3 as unsigned int)
+                    o[w] = (v >> 16) as unsigned char
+                    o[w + 1] = ((v >> 8) & 255) as unsigned char
+                    o[w + 2] = (v & 255) as unsigned char
+                    w += 3
+                    i += 4
+                }
             }
             if (i >= n) { break }
         }
@@ -132,17 +151,19 @@ public unsafe function DecodeLenient(ptr<unsigned char> text, unsigned long n, p
 }
 
 // Strict decode of padded text: only alphabet characters, then at most two '=' at the very end, the length a multiple
-// of 4. Writes into `out` (room for DecodedLimit(n) bytes) and the count into `written`; false on any broken rule (the
-// bytes written so far are then in `out`, as the C++ leaves them in its vector).
-public unsafe function DecodePadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = STANDARD) -> bool {
+// of 4. Writes into `out` (room for DecodedLimit(text.length) bytes) and the count into `written`; false on any broken
+// rule (the bytes written so far are then in `out`, as the C++ leaves them in its vector).
+public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = STANDARD) -> bool {
     written = 0
     unsigned int acc = 0
     int have = 0
     int pad = 0
-    for i in 0..n {
-        unsigned char c = text[i]
+    // at most 3 bytes for each 4 characters: with the room checked once, the bytes go through the pointer
+    if (out.length < DecodedLimit(text.length)) { panic("base64.DecodePadded: `out` has too little room (DecodedLimit)") }
+    ptr<unsigned char> o = out.Data()
+    foreach (c in text) {
         int v = 0
-        if (c == 61) {
+        if (c == '=') {
             pad += 1
         } else {
             if (pad != 0) { return false }  // data after padding
@@ -153,32 +174,34 @@ public unsafe function DecodePadded(ptr<unsigned char> text, unsigned long n, pt
         acc = (acc << 6) | (v as unsigned int)
         have += 1
         if (have == 4) {
-            out[written] = ((acc >> 16) & 255) as unsigned char
-            written += 1
-            if (pad < 2) {
-                out[written] = ((acc >> 8) & 255) as unsigned char
+            unsafe {
+                o[written] = ((acc >> 16) & 255) as unsigned char
                 written += 1
-            }
-            if (pad < 1) {
-                out[written] = (acc & 255) as unsigned char
-                written += 1
+                if (pad < 2) {
+                    o[written] = ((acc >> 8) & 255) as unsigned char
+                    written += 1
+                }
+                if (pad < 1) {
+                    o[written] = (acc & 255) as unsigned char
+                    written += 1
+                }
             }
             have = 0
             acc = 0
         }
     }
-    return have == 0 && n % 4 == 0
+    return have == 0 && text.length % 4 == 0
 }
 
 // Strict decode of unpadded text: no '=', no stray character, a length that is not 1 more than a multiple of 4, and
 // the unused low bits of the last character zero (so each byte string has one spelling). As DecodePadded otherwise.
-public unsafe function DecodeUnpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ref unsigned long written, int alphabet = URL) -> bool {
+public function DecodeUnpadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = URL) -> bool {
     written = 0
-    if (n % 4 == 1) { return false }
+    if (text.length % 4 == 1) { return false }
     unsigned int acc = 0
     unsigned int bits = 0
-    for i in 0..n {
-        int v = Value(text[i], alphabet)
+    foreach (c in text) {
+        int v = Value(c, alphabet)
         if (v < 0) { return false }
         acc = (acc << 6) | (v as unsigned int)
         bits += 6
@@ -191,24 +214,12 @@ public unsafe function DecodeUnpadded(ptr<unsigned char> text, unsigned long n, 
     return (acc & (((1 as unsigned int) << bits) - 1)) == 0  // the leftover bits must be zero
 }
 
-// ---- the C interface (section 21). `alphabet`: 0 standard, 1 URL.
-export "C" function okay_base64_encode(ptr<unsigned char> p, unsigned long n, ptr<unsigned char> out, int alphabet, bool pad) -> unsigned long {
-    unsafe {
-        return Encode(p, n, out, alphabet, pad)
-    }
-}
-export "C" function okay_base64_decode_lenient(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, int alphabet) -> unsigned long {
-    unsafe {
-        return DecodeLenient(text, n, out, alphabet)
-    }
-}
-export "C" function okay_base64_decode_padded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) -> bool {
-    unsafe {
-        return DecodePadded(text, n, out, ref written[0], alphabet)
-    }
-}
-export "C" function okay_base64_decode_unpadded(ptr<unsigned char> text, unsigned long n, ptr<unsigned char> out, ptr<unsigned long> written, int alphabet) -> bool {
-    unsafe {
-        return DecodeUnpadded(text, n, out, ref written[0], alphabet)
-    }
+// ---- the C interface (section 21; round E8: an `export "C"` list). `alphabet`: 0 standard, 1 URL. Each slice is a
+// pointer and a count in C (`out` too: its room), `written` a pointer:
+//   uint64_t okay_base64_encode(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room, int32_t alphabet, bool pad)
+export "C" "okay_base64_" {
+    encode = Encode
+    decode_lenient = DecodeLenient
+    decode_padded = DecodePadded
+    decode_unpadded = DecodeUnpadded
 }

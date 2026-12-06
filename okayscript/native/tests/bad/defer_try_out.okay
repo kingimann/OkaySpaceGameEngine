@@ -1,0 +1,8 @@
+// Round E8: a `try` call in a `defer` passes its error only to a `try` block inside the `defer`.
+enum E { Bad }
+function G() -> long throws E { return 1 }
+function F() -> long throws E {
+    defer print(try G())
+    return 1
+}
+print(F() catch 0)

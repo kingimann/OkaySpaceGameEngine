@@ -181,6 +181,7 @@ if [[ "${1:-}" == "--test" ]]; then
   # profile-guided builds and whole-program removal (design note P): round trip, stale and damaged profiles, the same
   # output with and without a profile on every target, exports kept
   bash tests/profile.sh "$BP/okayscript" "$BP/arm64_run" || status=1
+  bash tests/shipped_examples.sh "$BP/okayscript" || status=1  # examples/okayscript_native, what releases ship
   # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
   # the AArch64 simulator and (with the CPU's counter, when the machine allows it) on x86-64, against
   # tests/bench/baseline.txt; more than the allowed rise fails.

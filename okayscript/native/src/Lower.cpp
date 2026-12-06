@@ -419,10 +419,12 @@ struct Owned {
     const Type* type = nullptr;
     int flag = -1;
     // Classes (design note 38): 0 a value to clean up; kBusyRead / kBusyWrite the end of a lend of a place inside the
-    // object at `addr` (a register holding its address); kDone an entry already ended.
+    // object at `addr` (a register holding its address); kDone an entry already ended. Round E8: kDefer a `defer`'s
+    // statement (`stmt`), lowered again at each way out of its block.
     int kind = 0;
+    const Stmt* stmt = nullptr;
 };
-const int kBusyRead = 1, kBusyWrite = 2, kDone = 3;
+const int kBusyRead = 1, kBusyWrite = 2, kDone = 3, kDefer = 4;
 // A class object (design note 38): [0] the strong count (8 bytes), [8] the weak count (4: the weak references, plus one
 // while the strong count is not zero), [12] the busy word (4: how many calls read a place inside it that owns heap
 // memory, or -1 while one changes such a place), then the fields at the offsets the checker gave them.
@@ -2468,6 +2470,13 @@ private:
     // elsewhere: `return`, `break`, `continue`, and they stay for the other paths).
     void CleanTo(std::size_t mark, bool pop) {
         for (std::size_t i = owned_.size(); i-- > mark;) {
+            if (owned_[i].kind == kDefer) {  // round E8: the deferred statement, here (it may own values of its own)
+                const Stmt* st = owned_[i].stmt;
+                const SrcPos at = pos_;
+                Statement(*st);
+                pos_ = at;
+                continue;
+            }
             const Owned& o = owned_[i];
             if (o.kind == kDone) continue;
             if (o.kind == kBusyRead || o.kind == kBusyWrite) {
@@ -2686,7 +2695,7 @@ private:
     void Statement(const Stmt& s) {
         std::size_t mark = owned_.size();
         StatementInner(s, mark);
-        if (s.kind != StmtKind::VarDecl) CleanTo(mark, true);
+        if (s.kind != StmtKind::VarDecl && s.kind != StmtKind::Defer) CleanTo(mark, true);
     }
     void StatementInner(const Stmt& s, std::size_t mark) {
         pos_ = SrcPos{F.file, s.line, s.col};
@@ -2696,6 +2705,13 @@ private:
             return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
+        case StmtKind::Defer: {  // round E8: run at every way out of the block (CleanTo)
+            Owned d;
+            d.kind = kDefer;
+            d.stmt = s.body[0].get();
+            owned_.push_back(d);
+            return;
+        }
         case StmtKind::Const: return;  // known while compiling: its uses are numbers already
         case StmtKind::VarDecl: {
             if (s.var < 0) {  // `var (a, b) = tuple` (round E6): the holder, then the names, in this scope

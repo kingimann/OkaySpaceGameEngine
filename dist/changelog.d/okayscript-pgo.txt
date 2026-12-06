@@ -1,10 +1,9 @@
 section: Fixes and new things
 roadmap: OkayScript compiler: profile-guided builds and leaner --release programs
 ---
-- OkayScript compiler (the developer tool `okayscript build`, not in the
-  Windows download yet): profile-guided builds. Build once with
-  --profile-generate, run the program, build again with --profile-use and
-  the program is laid out around what really ran (up to about 12% faster
+- OkayScript compiler (Tools\okayscript.exe build): profile-guided
+  builds. Build once with --profile-generate, run the program, build again
+  with --profile-use and the program is laid out around what really ran (up to about 12% faster
   on programs that branch a lot, such as JSON reading; the output never
   changes).
 - OkayScript compiler: --release programs leave out every function and

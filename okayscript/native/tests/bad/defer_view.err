@@ -1,0 +1,1 @@
+bad/defer_view.okay:4:1: error OS2186: this `defer` uses `v`, which is a view (string_view), and what it looks into may change before the `defer` runs: use the value it stands for (copy it into a variable of its own first)

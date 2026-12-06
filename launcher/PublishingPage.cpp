@@ -16,6 +16,7 @@
 #include "Publishing/Publishing.hpp"
 #include "okay/Backend/Transport.hpp"
 #include "okay/Core/Json.hpp"
+#include "okay/Core/StringUtil.hpp"   // okay::str::SplitTrimmed, LowerAscii
 #include "okay/Platform/Account/AccountService.hpp"
 
 #include <algorithm>
@@ -396,17 +397,8 @@ void BeginCard(const char* id) {
 void EndCard() { ImGui::EndChild(); ImGui::PopStyleVar(2); ImGui::PopStyleColor(); ImGui::Dummy(ImVec2(0, 8)); }
 void Caps(const char* t) { ImGui::SetWindowFontScale(0.80f); ImGui::TextDisabled("%s", t); ImGui::SetWindowFontScale(1.0f); }
 void Tip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
-// A coloured label on one line, then the cursor after it.
-void Pill(const char* t, ImU32 bg) {
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const ImVec2 ts = ImGui::CalcTextSize(t);
-    const float sc = 0.80f, w = ts.x * sc + 14, h = ts.y * sc + 6;
-    const float y = p.y + (ImGui::GetFrameHeight() - h) * 0.5f;
-    d->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), bg, 8.0f);
-    d->AddText(ImGui::GetFont(), ImGui::GetFontSize() * sc, ImVec2(p.x + 7, y + 3), okaytheme::OnColorU32(), t);
-    ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight()));
-}
+// A coloured status label on one line (NavIcons.hpp StatusPill).
+void Pill(const char* t, ImU32 bg) { StatusPill(t, bg, okaytheme::OnColorU32()); }
 bool Btn(const char* label, float minW = 100.0f) { return ImGui::Button(label, ImVec2(FitButtonW(label, UiPx(minW)), UiPx(30.0f))); }
 bool MainBtn(const char* label, float minW = 120.0f) { return PrimaryButton(label, ImVec2(FitButtonW(label, UiPx(minW)), UiPx(30.0f))); }
 // A text box over a std::string.
@@ -428,19 +420,7 @@ std::string Join(const std::vector<std::string>& v) {
     for (const std::string& s : v) o += (o.empty() ? "" : ", ") + s;
     return o;
 }
-std::vector<std::string> SplitList(const std::string& s) {
-    std::vector<std::string> out;
-    std::string cur;
-    for (char c : s + ",") {
-        if (c == ',') {
-            while (!cur.empty() && cur.front() == ' ') cur.erase(cur.begin());
-            while (!cur.empty() && cur.back() == ' ') cur.pop_back();
-            if (!cur.empty()) out.push_back(cur);
-            cur.clear();
-        } else cur.push_back(c);
-    }
-    return out;
-}
+std::vector<std::string> SplitList(const std::string& s) { return okay::str::SplitTrimmed(s, ','); }
 // A comma list edited as one line.
 void ListField(const char* id, const char* hint, std::vector<std::string>& v, float w = 0.0f) {
     std::string s = Join(v);
@@ -1399,7 +1379,7 @@ void DrawConnection(const Results& R) {
             pub::Product np;
             np.name = a.name.empty() ? "App " + std::to_string(a.appId) : a.name;
             np.id = pub::MakeProductId(P.cat, np.name);
-            std::string t = a.type; for (char& c : t) c = (char)std::tolower((unsigned char)c);
+            const std::string t = okay::str::LowerAscii(a.type);
             np.kind = t == "dlc" ? pub::ProductKind::Dlc : t == "demo" ? pub::ProductKind::Demo : t == "application" || t == "tool" ? pub::ProductKind::Software : pub::ProductKind::Game;
             np.steam.appId = a.appId;
             np.steam.depots = {pub::DefaultDepot(a.appId, "")};

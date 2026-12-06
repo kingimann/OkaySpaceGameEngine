@@ -41,11 +41,6 @@ std::size_t FileOffset(const std::vector<Section>& secs, std::uint64_t rva) {
     return 0;
 }
 
-std::string Lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
-    return s;
-}
-
 std::string CString(const std::vector<unsigned char>& b, std::size_t at) {
     std::string s;
     while (at < b.size() && b[at]) s.push_back(static_cast<char>(b[at++]));
@@ -155,7 +150,9 @@ int main(int argc, char** argv) {
             if (e >> 63) return fail("an import by ordinal");
             std::size_t hint = FileOffset(secs, e & 0x7FFFFFFFULL);
             if (!hint) return fail("a hint/name entry is outside the sections");
-            names.push_back(Lower(dlls.back()) + " " + CString(b, hint + 2));
+            std::string dll = dlls.back();
+            for (char& c : dll) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);  // DLL names: any case
+            names.push_back(dll + " " + CString(b, hint + 2));
         }
     }
     if (linked) return checkLinked(b, opt, secs, dlls, names, argv[2]);

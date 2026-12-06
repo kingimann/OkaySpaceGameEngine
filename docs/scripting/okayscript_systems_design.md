@@ -410,7 +410,7 @@ i32 main() {
 | Text | `string_view` (a read-only view of UTF-8 bytes: pointer + length), `string` (owned, growable) | Literals are `string_view`. Before 2026-12-04: `str` and `String`. |
 | Arrays | `T[N]` fixed size, a value; `T[]` a slice (view: pointer + length), passed like a borrow | Indexing is bounds-checked. |
 | Optional | `T?` | `none`, `??`, `?.`, `if (x is T v)`. No null anywhere else. |
-| Structs | `struct` | Values. Copyable when every field is copyable and it has no `Cleanup`; otherwise move-only. |
+| Structs | `struct` | Values. Copyable when every field is copyable, it has no `Cleanup` and it holds no okay.sync value (22.1); otherwise move-only. |
 | Enums | `enum`, plain or with data per case | A tag plus the largest case. `match` must cover every case. |
 | Classes | `class`, `shared class` | Heap objects with a reference count. `shared class` uses atomic counts and may cross threads. |
 | Owners | `Box<T>` (one owner on the heap), `Rc<T>`-like sharing is `class` | `Box<Shape>` holds any Shape (dynamic dispatch). |
@@ -1789,6 +1789,36 @@ fit).
 **Other intrinsics:** `panic("message")` (a function may end with it), `CheckIndex(i, n)`, `CleanupAt(p)` (unsafe: run
 the cleanup of what p points at; how the collections clean up their items).
 
+**Values that hold a lock** (added 2026-12-06; 3.1 rules 2 and 3): an okay.sync value (an `Atomic`, a `Mutex`, a
+`Channel` and the rest of that module), or a struct, array or enum case that holds one by value, is shared state that
+other threads use through its address, so it is never copied. A plain parameter is a borrow to read (rule 3), and for
+such a value the caller now passes the address of its own value, not the address of a copy it made (other struct
+arguments still get a copy: it costs little and keeps `unsafe` code from changing what the callee reads). Before this,
+`function Bump(sync.Mutex<long> m)` locked a copy of the caller's Mutex, so the lock protected nothing and the change
+was lost. Everything that would copy such a value moves it instead, as a value that needs cleanup (rule 2): `var b =
+a` leaves `a` moved (OS2059 if it is read again), a plain parameter cannot give it away (OS2057), a field, an element
+or a module variable cannot either (OS2058, "holds a lock, so it is never copied"), a `spawn () => ..` lambda that uses
+it takes it, and `spawn F(m)` with a plain parameter is refused like a borrow of a value that needs cleanup (OS2081;
+OS2205 for an async function). So the Copyable rule of section 2.1 reads: copyable when every field is copyable, it has
+no Cleanup and it holds no okay.sync value. Decision: the design already says a plain parameter is a borrow, so the
+value is lent, not refused; only copies are refused. `TypeHoldsLock` (`Check.cpp`) decides it; the call lowering
+(`Lower.cpp`, `CallWith`) reads it. Not done: a `Guard` taken from a Mutex does not keep the Mutex from moving while the
+Guard lives (it points into the old place; the Guard cannot leave its function, OS2088, so this needs a move inside one
+function).
+
+**Fields a constructor sets** (added 2026-12-06): `T(args)` starts as zeros and then runs the constructor. A field whose
+type needs cleanup and cannot start as zeros (a struct with a constructor and no `@zeroable`, such as okay.fs's
+`File`, whose zero handle is standard input on Linux; a class reference; a function or interface value) holds no value
+until the constructor sets it. Before this, the constructor's first `file = fs.Open(..)` cleaned up the zero bytes
+first, so a `File` field closed handle 0. Now the checker follows such fields through the constructor as it follows
+variables that start without a value (set on every path, merged at `if` and loops): the constructor must set each one
+on every path before it ends or returns, and must not read it, or use `this` as a whole (a method call, `this` passed
+on), before it is set (OS2250). An `=` that the checker cannot prove comes after an earlier one (the first, or one after
+an `if` that set it on one path only) gets a hidden flag (`Stmt::fieldSetVar`, a register that starts false): the old
+value is cleaned up only when the flag says there is one. Later `=`, moves and the value's own end clean up every value
+once (`tests/run/ctor_field_first_set.okay` counts them). A field with a starting value (`Res r = Res(1)`) is set before
+the constructor runs and is not followed. Not followed yet: a lambda made inside the constructor that uses `this`.
+
 ### 22.2 Example (from `tests/run/tokenizer.okay`, which uses all of the above together)
 
 ```
@@ -1817,7 +1847,9 @@ wrongly; OS2049 a value lent to be changed used again in the same call; OS2050 `
 OS2051 an arm that is never reached; OS2052 a pattern that does not fit; OS2053 type arguments that cannot be worked
 out; OS2054 a type that cannot start as zeros; OS2055 `this` misused; OS2056 wrong number of type arguments; OS2057
 move out of a lent value; OS2058 move out of a field, an element or a `ref` result; OS2059 use after move, move inside
-a loop; OS2060 a module variable that needs cleanup; OS2061 a `ref` result that is not inside a parameter. (OS2040 to
+a loop; OS2060 a module variable that needs cleanup; OS2061 a `ref` result that is not inside a parameter. OS2250 (2026-12-06, 22.1
+"Fields a constructor sets"): a constructor field that cannot start as zeros read, or `this` used, before the
+constructor sets it, or not set on every path. (OS2040 to
 OS2042 are C interop's, section 21; the stage 4 codes that collided were renumbered to OS2055 and OS2056 at the merge.)
 
 ### 22.4 Tests (as run, linux-x64 machine, 4 cores)

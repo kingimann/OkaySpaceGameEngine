@@ -1,0 +1,21 @@
+The save file's text:
+okaysave 3
+coins=i:1250
+health=f:0.75
+player.name=s:Ada
+spawn=v:1.5,0,-3.25
+tutorial.done=b:1
+#end
+#sum ac6ce4d2ed455813
+
+Read back: ok, coins 1250, name Ada
+Edited by hand: refused, the file doesn't match its checksum (damaged or edited)
+Old format 1: ok, level 3
+
+Art/Hero.PNG is a texture, Music\theme.ogg is audio, notes.md is other
+texture v2 srgb=0 filter=point wrap=repeat maxSize=16384 mipmaps=0 compress=0
+  note: texture settings migrated from v1 to v2
+model v1 scale=0.01 normals=import importAnimations=1 smoothingAngle=6e+01 lod.count=3
+  note: model: bad value 'smooth' for 'normals', using the default
+audio v3 loadMode=stream forceMono=0 quality=1
+  note: audio settings were written by a newer layout (v3, this build reads v2)

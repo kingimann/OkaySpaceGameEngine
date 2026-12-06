@@ -1,0 +1,106 @@
+// The engine's save-file text and asset import settings, written in OkayScript: ports of the C++ SaveFile text
+// (okay::savefmt) and ImportSettings (okayscript/engine/core/save_text.okay, import_settings.okay and cxx_stream.okay in
+// the source tree; the release puts copies in engine\core beside this file, scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay   (it prints assets_demo.out)
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/save_text_compare.cpp and
+// import_settings_compare.cpp check that both give the same answers on many thousands of cases. Our own code.
+import engine.core.save_text as st
+import engine.core.import_settings as imp
+
+function ShowSettings(imp.Settings s, List<string> notes) {
+    print(s.Describe())
+    for (unsigned long i = 0; i < notes.Length(); i++) {
+        var line = string()
+        line.Append("  note: ")
+        line.Append(notes.Get(i).AsStr())
+        print(line)
+    }
+}
+
+function main() {
+    // A save: typed values written as the game writes them, then read back.
+    var save = st.NewStore()
+    save.SetString("player.name", "Ada")
+    save.SetInt("coins", 1250)
+    save.SetFloat("health", 0.75)
+    save.SetBool("tutorial.done", true)
+    save.SetVec3("spawn", st.Vec3 { x = 1.5, y = 0.0, z = -3.25 })
+    string text = save.Text()
+    print("The save file's text:")
+    print(text)
+    var back = st.NewStore()
+    var why = string()
+    bool ok = back.Read(text.AsStr(), ref why)
+    var line = string()
+    line.Append("Read back: ")
+    line.Append(if (ok) "ok" else "refused")
+    line.Append(", coins ")
+    line.AppendI64(back.GetInt("coins", 0))
+    line.Append(", name ")
+    line.Append(back.GetString("player.name", "?").AsStr())
+    print(line)
+
+    // One byte changed (1250 coins become 9250): the checksum catches it.
+    var edited = string()
+    edited.Append(text.AsStr())
+    var damaged = string()
+    for (unsigned long i = 0; i < edited.Length(); i++) {
+        unsigned char c = edited.AsStr()[i]
+        damaged.PushByte(if (i + 4 < edited.Length() && edited.AsStr()[i] == 49 && edited.AsStr()[i + 1] == 50
+                             && edited.AsStr()[i + 2] == 53 && edited.AsStr()[i + 3] == 48) 57 else c)
+    }
+    var other = st.NewStore()
+    var why2 = string()
+    bool ok2 = other.Read(damaged.AsStr(), ref why2)
+    var l2 = string()
+    l2.Append("Edited by hand: ")
+    l2.Append(if (ok2) "ok" else "refused, the file ")
+    l2.Append(why2.AsStr())
+    print(l2)
+
+    // A file from an old version of the game (format 1: plain lines, no checksum) still reads.
+    var old = st.NewStore()
+    var why3 = string()
+    bool ok3 = old.Read("okaysave 1\ncoins=i:40\nlevel=i:3\n", ref why3)
+    var l3 = string()
+    l3.Append("Old format 1: ")
+    l3.Append(if (ok3) "ok" else "refused")
+    l3.Append(", level ")
+    l3.AppendI64(old.GetInt("level", 0))
+    print(l3)
+    print("")
+
+    // Asset kinds by file name.
+    var l4 = string()
+    l4.Append("Art/Hero.PNG is a ")
+    l4.Append(imp.TypeName(imp.TypeFromPath("Art/Hero.PNG")))
+    l4.Append(", Music\\theme.ogg is ")
+    l4.Append(imp.TypeName(imp.TypeFromPath("Music\\theme.ogg")))
+    l4.Append(", notes.md is ")
+    l4.Append(imp.TypeName(imp.TypeFromPath("notes.md")))
+    print(l4)
+
+    // A texture's settings written by the first layout (v1), upgraded on load.
+    var notes = List<string>()
+    var v1 = List<imp.Pair>()
+    v1.Push(imp.MakePair("linear", "1"))
+    v1.Push(imp.MakePair("filter", "nearest"))
+    v1.Push(imp.MakePair("mips", "0"))
+    v1.Push(imp.MakePair("maxsize", "50000"))
+    ShowSettings(imp.FromPairs(imp.TEXTURE, 1, v1, ref notes), notes)
+
+    // A model block with a bad value and a key this build does not know (kept).
+    var notes2 = List<string>()
+    var m = List<imp.Pair>()
+    m.Push(imp.MakePair("scale", "0.01"))
+    m.Push(imp.MakePair("normals", "smooth"))
+    m.Push(imp.MakePair("lod.count", "3"))
+    ShowSettings(imp.FromPairs(imp.MODEL, 1, m, ref notes2), notes2)
+
+    // An audio block from a newer layout: read best effort.
+    var notes3 = List<string>()
+    var a = List<imp.Pair>()
+    a.Push(imp.MakePair("loadMode", "stream"))
+    a.Push(imp.MakePair("quality", "1.5"))
+    ShowSettings(imp.FromPairs(imp.AUDIO, 3, a, ref notes3), notes3)
+}

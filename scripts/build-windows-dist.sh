@@ -233,6 +233,7 @@ node_playground
 obj_texture_paths
 okayscript_ai
 okayscript_async
+okayscript_core
 okayscript_bytecode
 okayscript_native
 okayscript_old_project
@@ -282,6 +283,12 @@ done
 # are for objects linked into C++ only.
 cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okayscript/engine/ai/navmesh.okay \
    "$OUT_DIR/examples/okayscript_ai/"
+# examples/okayscript_core/assets_demo.okay imports the engine's OkayScript ports of the save-file text and the import
+# settings (`import engine.core.save_text`), found in engine/core beside the program (docs/try_it/oscore-*.md). Not their
+# *_c.okay C interfaces: those are for objects linked into C++ only.
+mkdir -p "$OUT_DIR/examples/okayscript_core/engine/core"
+cp okayscript/engine/core/save_text.okay okayscript/engine/core/import_settings.okay okayscript/engine/core/cxx_stream.okay \
+   "$OUT_DIR/examples/okayscript_core/engine/core/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 

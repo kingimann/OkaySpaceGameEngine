@@ -56,4 +56,20 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
     echo "FAIL shipped example okayscript_ai/path_demo ($flags): output differs from path_demo.out"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path_demo.out"
+# examples/okayscript_core (docs/try_it/oscore-*.md): the demo imports the engine's save-text and import-settings ports,
+# which the release copies into engine/core beside it (scripts/build-windows-dist.sh); laid out the same way here.
+CORE="$(cd "$EX/../okayscript_core" && pwd)"
+mkdir -p "$W/core/engine/core"
+cp "$CORE"/*.okay "$W/core/"
+for f in save_text import_settings cxx_stream; do cp "$EX/../../okayscript/engine/core/$f.okay" "$W/core/engine/core/"; done
+core_pass=0
+for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+  # shellcheck disable=SC2086
+  if ! "$OK" build $flags "$W/core/assets_demo.okay" -o "$W/core/assets_demo" > "$W/err" 2>&1; then
+    echo "FAIL shipped example okayscript_core/assets_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+  fi
+  if "$W/core/assets_demo" | cmp -s - "$CORE/assets_demo.out"; then pass=$((pass + 1)); core_pass=$((core_pass + 1)); else
+    echo "FAIL shipped example okayscript_core/assets_demo ($flags): output differs from assets_demo.out"; fail=$((fail + 1)); fi
+done
+echo "shipped examples (examples/okayscript_core): $core_pass of 3 builds print assets_demo.out"
 [[ "$fail" == 0 ]]

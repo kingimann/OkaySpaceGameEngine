@@ -6757,3 +6757,83 @@ combat)"): the engine's inventory rules and combat maths in OkayScript, beside t
 - **Not done:** the grid bag (GridInventory, the grid moves, ToGrid and FromGrid), Use (it walks the scene), loot
   tables, recipes, equipment, weapon file reading and writing; running the OkayScript side in the engine (a CMake
   switch like `OKAY_OKAYSCRIPT_INPUT`); a Windows run.
+
+## 89. Library: float text as C writes and reads it, byte views, C exports in imported modules (2026-12-06)
+
+Language and library parts that the ports of C++ readers and writers needed (owner direction: "if you see you're
+missing something that is needed to port, add it"). Each was added with tests, not worked around in a port.
+
+- **`ParseF32Status` and `ParseF32`** (okay.text): the nearest float to a decimal text, read in one rounding from its
+  exact value as C's `strtof` does (reading a double and then rounding it to a float can land on the other side of a
+  halfway point). Status 0 (in range), 1 (not a number, the value unchanged), 2 (out of range, as `strtof`'s ERANGE:
+  an infinity, or below the smallest normal float and not exact). Written from IEEE 754's rounding rule and the C
+  standard's description of `strtof` (7.22.1.3), on the same exact quotient as `ParseF64Status`.
+- **`string.AppendGeneral(v, precision)`**: `printf("%.*g", precision, v)`, rounded from v's exact binary value
+  (ties to even), with C's choice between the plain and the exponent form, the trailing zeros removed, and glibc's
+  words for NaN and the infinities. `"%.9g"` of a float reads back as the same float.
+- **`ByteRange(s, a, b)`**: bytes a..b of a text as a view, also inside broken UTF-8 (`s[a..b]` asks for both ends to
+  start a character, which a byte-oriented reader cannot promise).
+- **A module with `export "C"` functions can be imported by a program on every target.** In a program the exports
+  are plain functions with no C symbol; in an object they are the C entry points (`okayscript/native/src/Check.cpp`).
+- Tests: `interop/float_text` (against the C library: 200,000 texts read and 200,000 floats written), `run/float_text_f32` (fixed
+  cases, 5,000 round trips: 100,000 passed the arm64 simulator's step limit), `run/byte_range`,
+  `run/m_export_in_module`.
+
+## 90. Comparative ports: the save-file text and the asset import settings (2026-12-06)
+
+The first ports of Core's asset and save layer (owner direction: "port the core engine first"; tracker row "Core:
+assets and saves"). The C++ stays the engine's code; nothing in the engine calls the ports yet.
+
+- **First, one C++ text the engine and the test share.** SaveFile's reader and writer were in an anonymous namespace
+  inside `engine/src/Core/SaveFile.cpp`. They are now `okay::savefmt::ParseSaveText(raw, out, why)` and
+  `okay::savefmt::SaveText(map)` (declared in `SaveData.hpp`), and `SaveFile::Save` and the file reader call them, so
+  the bytes on the disk are unchanged. They stayed in `SaveFile.cpp` because `tools/okaycodegen/tests/same_bytes.sh`
+  compiles that file with `test_backup.cpp`. A new block in `tests/test_savedata.cpp` ("The save text without a file")
+  checks them without a disk.
+- **`okayscript/engine/core/cxx_stream.okay`**: reading words and numbers as `std::istringstream >> x` does in the
+  "C" locale (GCC's library): skip white space; gather a number byte by byte (a sign, leading zeros collapsed, one
+  point, an exponent only after a digit); then convert all of the gathered text (`strtof`/`strtod` through
+  `ParseF32Status`/`ParseF64Status`, too large fails, too small is read; integers in base 10, too large fails, a
+  negative `size_t` wraps). Once a read fails, every later read fails. Written from the C++ standard's description of
+  `num_get` and checked by the comparisons that use it.
+- **`save_text.okay`**: the save file's text. The line helpers (Escape, Unescape, FindSeparator), the number texts
+  (FormatFloat, TryParseFloat, ParseInt: `strtoll` and, for a float's text, a stream read of the whole text, with
+  `strtod`'s ERANGE making the result clamp), the checksum (FNV-1a 64 and 16 hex digits), the text `Save` writes
+  (`okaysave 3`, keys in byte order, `#end`, `#sum`), the reader for formats 3, 2, 1 and none with every refusal
+  message, and the typed values of a store (`type:payload` for float, int, bool, string, Vec3).
+- **`import_settings.okay`**: asset kinds (names, the extension table, paths with `/` and `\`), and an asset's
+  import settings: FromPairs (bad values take the default with a note, unknown keys kept in byte order, ranges
+  clamped), ToPairs, Describe, Fingerprint, SameAs, the layout versions (Migrate from v1 for textures and audio,
+  AcceptOlderKeys for old names in a current block, a newer layout read best effort). `strtol` is followed to the
+  letter, including that the C++ sees a text only up to its first 0 byte; `std::min`/`std::max` are written as the
+  C++ library defines them, because that decides what a -0 becomes.
+- **Results.** `tests/okayscript_compare/interop/save_text_compare.cpp`: 147,000 cases (40,000 escapes and checksums,
+  60,000 numbers, 6,000 stores with every Get and the written text, then reading 2,000 written files, 3,000 files in
+  the older formats, 12,000 damaged copies and 12,000 random texts: the same answer, the same refusal message, the
+  same keys and values), 0 differences. `import_settings_compare.cpp`: 100,029 cases (kinds, extensions and paths;
+  40,000 FromPairs of random blocks of every kind and version with 10,000 read back from their own ToPairs; 30,000
+  Migrate and AcceptOlderKeys; 10,000 SameAs), every field compared, floats by their bits, 0 differences. Both pass
+  on linux-x64, as a shared library, as windows-x64 code through the stand-ins and with `--release`. Planted bugs:
+  every change that alters behaviour was caught (save text 11 of 11, import settings 15 of 15). Five more changes
+  were not caught and turned out not to change anything: the NaN check after a stream read (a stream never reads
+  a NaN), the clamp at exactly 2147483647.0, the sign test of a clamped value (never 0), and the end-of-name test of
+  an extension.
+- **Demo.** `examples/okayscript_core/assets_demo.okay` writes a save, reads it back, refuses a hand-edited copy,
+  reads an old format 1 file, names asset kinds by path and reads three import-settings blocks (a v1 upgrade, a bad
+  value, a newer layout). The release puts the three port files in `engine\core` beside it
+  (`scripts/build-windows-dist.sh`); `okayscript/native/tests/shipped_examples.sh` builds that layout three ways.
+- **C++ behaviour found and kept** (the port does the same, because files on disk depend on it):
+  1. The save checksum starts FNV-1a from 1469598103934665603, not FNV's published offset basis
+     14695981039346656037 (a digit is missing). Every `okaysave 3` file already written carries sums made that way.
+  2. ImportSettings' FloatText takes the fewest `%g` digits that read back, so 60 is written `6e+01` and 100 `1e+02`
+     in a `.okaymeta` file and in fingerprints. Its comment says the aim is readable files. Changing it would change
+     every fingerprint and cause reimports, so it is left for the owner.
+  3. `ParseInt` in ImportSettings accepts a value that starts with a 0 byte as 0 (strtol sees an empty C string).
+  4. ImportSettings' ParseInt/ParseFloat/FloatText and SaveData's ParseInt are separate copies with different rules
+     (strtol clamped to 1e9 against strtoll then a stream read clamped to int).
+- **Language notes** (each had a workaround; none was needed badly enough to add): a struct of strings has no
+  automatic `Copy`, so `List<Pair>.Copy()` needs a hand-written one; a global array's length must be written
+  (`string_view[45]`) and kept in step with its items by hand.
+- **Not done:** SaveFile's disk side (atomic writes, backups, Load/Save), the asset database, import sidecars,
+  DataAsset, SaveGame and GameSaves; a CMake switch to run the ports in the engine; real Windows and arm64 runs
+  (they run in `okaycodegen-run`).

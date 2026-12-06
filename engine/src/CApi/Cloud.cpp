@@ -28,28 +28,9 @@ using okay::capi::ShareRow;
 
 namespace {
 
-/// This device's word in conflict copy names ("phone-3fa2"): made once and kept in the data folder (cloud_device.txt), so two
-/// phones of one person never name their copies alike.
-std::string DeviceWord(const okay_account* a) {
-    const fs::path file = a->dir / "cloud_device.txt";
-    std::ifstream in(file, std::ios::binary);
-    std::string word;
-    std::getline(in, word);
-    word = okay::str::Trim(word);
-    if (!word.empty()) return word;
-#if defined(OKAY_IOS) || defined(__ANDROID__)
-    word = "phone-";
-#else
-    word = "pc-";
-#endif
-    word += okay::account::detail::RandomHex(2);
-    okay::account::detail::WriteFileAtomic(file, word + "\n");
-    return word;
-}
-
 okay::projectsync::Options SyncOptions(const okay_account* a, okay_cloud_progress_fn progress, void* user) {
     okay::projectsync::Options o;
-    o.deviceName = DeviceWord(a);
+    o.deviceName = okay::projectsync::CloudDeviceName(a->dir);
     o.merge = okay::projectsync::SceneMergeHook();   // two devices' scene edits that do not touch each other merge
 #if defined(OKAY_IOS) || defined(__ANDROID__)
     o.skipNativeDownloads = true;   // a phone never takes program files from the cloud (App Store 2.5.2)
@@ -77,23 +58,6 @@ fs::path NewFolder(const fs::path& parent, const std::string& name) {
 }
 
 std::string Plural(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
-
-/// The sync's answer in plain words.
-std::string SyncWords(const okay::projectsync::Report& r) {
-    if (!r.ok) return r.error;
-    std::string w;
-    if (r.uploaded) w += Plural(r.uploaded, "file", "files") + " backed up";
-    if (r.downloaded) w += (w.empty() ? "" : ", ") + Plural(r.downloaded, "file", "files") + " brought down";
-    if (r.deletedRemote) w += (w.empty() ? "" : ", ") + Plural(r.deletedRemote, "removal", "removals") + " sent";
-    if (r.movedToTrash) w += (w.empty() ? "" : ", ") + Plural(r.movedToTrash, "file", "files") + " moved to the trash";
-    if (r.merged) w += (w.empty() ? "" : ", ") + Plural(r.merged, "scene", "scenes") + " merged";
-    w = w.empty() ? std::string("Up to date.") : "Synced: " + w + ".";
-    if (!r.conflicts.empty())
-        w += " " + Plural((int)r.conflicts.size(), "file was", "files were") +
-             " changed on two devices: both copies are kept, choose which to keep.";
-    if (!r.skipped.empty()) w += " " + Plural((int)r.skipped.size(), "file was", "files were") + " left out (too big or a name the server can't store).";
-    return w;
-}
 
 void Fill(okay_cloud_sync_info* out, const okay::projectsync::Report& r) {
     if (!out) return;
@@ -153,15 +117,10 @@ int SyncFolder(okay_account* a, const fs::path& dir, const std::string& name, ok
     auto db = a->svc->Db();
     auto st = a->svc->Storage();
     okay::projectsync::ProjectSync ps(dir, db, st, a->svc->UserId(), SyncOptions(a, progress, user));
-    if (ps.LinkedProject().empty()) {
-        std::string err;
-        const std::string nm = name.empty() ? dir.filename().u8string() : name;
-        if (ps.CreateProject(nm.empty() ? std::string("Project") : nm, &err).empty()) return a->Say(OKAY_ERR, err);
-    }
+    const okay::projectsync::Report r = ps.LinkAndSync(name.empty() ? dir.filename().u8string() : name);
     if (projectId) *projectId = ps.LinkedProject();
-    const okay::projectsync::Report r = ps.Sync();
     Fill(out, r);
-    return a->Say(r.ok ? OKAY_OK : OKAY_ERR, SyncWords(r));
+    return a->Say(r.ok ? OKAY_OK : OKAY_ERR, okay::projectsync::ReportWords(r));
 }
 
 }  // namespace

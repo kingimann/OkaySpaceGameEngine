@@ -453,6 +453,12 @@ int main() {
         CHECK(IsGitHubUrl("https://github.com/o/r/releases/latest/download/VERSION.txt") && IsGitHubUrl("https://API.GitHub.com/repos/x") &&
               IsGitHubUrl("https://raw.githubusercontent.com/x") && IsGitHubUrl("https://objects.githubusercontent.com/x") && IsGitHubUrl("github.com/x") &&
               IsGitHubUrl("https://user@github.com:443/x") && IsGitHubUrl("https://o.github.io/x"));
+        // Every GitHub host and mirror (rule 19b): downloads, the container registry, its assets, jsDelivr's GitHub route.
+        CHECK(IsGitHubUrl("https://codeload.github.com/o/r/zip/main") && IsGitHubUrl("https://ghcr.io/o/img") && IsGitHubUrl("https://github.githubassets.com/x") &&
+              IsGitHubUrl("https://GITHUB.COM./x") && IsGitHubUrl("https://cdn.jsdelivr.net/gh/o/r@1/x.png") && IsGitHubUrl("https://fastly.jsdelivr.net/gh/o/r/x") &&
+              IsGitHubUrl("https://github.com?x") && IsGitHubUrl("https://github.com#x"));
+        CHECK(!IsGitHubUrl("https://cdn.jsdelivr.net/npm/emoji-datasource@15.1.2/emoji.json") && !IsGitHubUrl("https://notghcr.io/x") &&
+              !IsGitHubUrl("https://x.com/gh/o") && !IsGitHubUrl("https://x.com/?u=ghcr.io"));
         CHECK(!IsGitHubUrl(B) && !IsGitHubUrl("https://github.example/x") && !IsGitHubUrl("https://notgithub.com/x") && !IsGitHubUrl("https://x.com/?u=github.com"));
 
         std::map<std::string, std::string> web;

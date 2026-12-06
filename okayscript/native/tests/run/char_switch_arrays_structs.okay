@@ -1,8 +1,8 @@
 module char_switch_arrays_structs
 
 struct Pair {
-    char first
-    char second
+    public char first
+    public char second
 }
 
 const char SEP = ','

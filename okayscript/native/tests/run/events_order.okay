@@ -1,7 +1,7 @@
 // Design note 73: a handler added during an emit is not called by it; one removed during it is not called if it has
 // not run yet, and goes when the outermost emit ends. Nested emits, Cancel, and -= removing the most recent.
 class Bus {
-    event Changed(int v)
+    public event Changed(int v)
     long calls = 0
 }
 

@@ -4,8 +4,8 @@ import okay.mem
 // Class references in lambdas, generic functions and generic containers (design note 38). A lambda that keeps a
 // class reference holds one count until the lambda ends.
 class Acc {
-    long total
-    function Add(ref this, long v) {
+    public long total
+    public function Add(ref this, long v) {
         total += v
     }
     destructor() {
@@ -24,8 +24,8 @@ function Each(List<long> l, (long) => void f) {
 }
 
 struct Pair<T> {
-    T a
-    T b
+    public T a
+    public T b
 }
 
 function Run() {

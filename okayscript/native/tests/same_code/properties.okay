@@ -1,0 +1,33 @@
+// Properties (owner point 9, design note 75) cost what the method calls they stand for cost: a read is a call of the
+// `get` accessor (the method get_Name), a write a call of `set` (set_Name), the same tree as the explicit calls of
+// same_code/properties.ref.okay, so the IR after optimisation (accessors inlined) is the same.
+module properties
+
+struct Rect {
+    public double w
+    public double h
+    public double Area { get => w * h }
+    public double Width {
+        get { return w }
+        set { w = if (value < 0.0) 0.0 else value }
+    }
+}
+
+class Tally {
+    long n = 0
+    public long Count { get => n  set { n = value } }
+}
+
+function main() {
+    var r = Rect(1.0, 2.0)
+    var t = Tally()
+    double total = 0.0
+    for i in 0..50 {
+        r.Width = (i as double) - 3.0
+        total += r.Area + r.Width
+        t.Count += i
+        t.Count++
+    }
+    print(total)
+    print(t.Count)
+}

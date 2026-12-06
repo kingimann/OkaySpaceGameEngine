@@ -21,8 +21,8 @@ export "C" function okay_descending(ptr<long> a, ptr<long> b) -> int {
 export "C" function okay_square(long x) -> long { return x * x }
 
 struct Op {
-    long bias
-    extern "C" (long) => long f
+    public long bias
+    public extern "C" (long) => long f
 }
 
 extern "C" (double, int) => double saved = okay_scale_twice

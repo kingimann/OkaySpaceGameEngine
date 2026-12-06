@@ -4,26 +4,26 @@ import okay.mem
 // Class fields (design note 38): starting values, owned values (string, List) inside an object, structs inside an
 // object, an optional reference to another object, and fields read and changed through any reference.
 struct Pos {
-    double x
-    double y
+    public double x
+    public double y
 }
 
 class Tag {
-    string text
-    constructor(string_view s) {
+    public string text
+    public constructor(string_view s) {
         text = string(s)
     }
 }
 
 class Thing {
-    string name = string("thing")
-    Pos at
-    long[3] marks
-    Tag tag = Tag("none")
-    Thing? next
-    List<string> notes
+    public string name = string("thing")
+    public Pos at
+    public long[3] marks
+    public Tag tag = Tag("none")
+    public Thing? next
+    public List<string> notes
 
-    constructor(double x) {
+    public constructor(double x) {
         at.x = x
     }
 }

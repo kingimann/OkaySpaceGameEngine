@@ -2,8 +2,8 @@
 import okay.json
 
 struct Button : json.Fields {
-    string label
-    () => int onClick
+    public string label
+    public () => int onClick
 }
 
 Button b = Button { label = string("ok"), onClick = () => 1 }

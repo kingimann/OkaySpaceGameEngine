@@ -6,8 +6,8 @@ module debug_info
 // debugger can read (gdb says <optimized out>). `weights[scale - 1]` and the `if` keep weights and color real values.
 
 struct Point {
-    int x
-    int y
+    public int x
+    public int y
 }
 
 enum Color { Red, Green = 5, Blue }

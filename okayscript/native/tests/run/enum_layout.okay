@@ -3,7 +3,7 @@ module enumlayout
 // Enums with data are a tag and the largest case's data; plain enums are numbers of their tag type.
 enum Small : unsigned char { A, B, C = 200 }
 
-struct Pt { int x; int y }
+struct Pt { public int x; public int y }
 
 enum Value {
     Int(long n),
@@ -14,8 +14,8 @@ enum Value {
 
 // A struct holding an enum, passed and returned by value.
 struct Slot {
-    Value v
-    int id
+    public Value v
+    public int id
 }
 
 function Make(int id) -> Slot {

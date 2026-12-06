@@ -1,6 +1,6 @@
 // Design note 73: += on an event goes through a name or a field.
 struct Door {
-    event Opened(int n)
+    public event Opened(int n)
 }
 function Show(int v) {
     print(v)

@@ -91,6 +91,15 @@ in `Versions/` and offers **Use v2.850.x as my default editor**. The default edi
 recorded, and any installed editor can be picked for one project from its **Open with** menu. `okayversions::DecideChannel` holds this
 decision (a test walks every combination and checks an in-place update never goes to an older version than the one that runs).
 
+## Only what changed is downloaded
+
+The update check in the launcher (and the editor's, and OkayInstaller's Update) compares the published SHA-256 of each program with the
+installed file before it downloads anything (`okaychanged::Decide`, `shared/ChangedFiles.hpp`; the rules are in
+[updater.md](updater.md) rule 8). A newer version whose programs are byte for byte the installed ones is not offered: the installed
+version label moves forward quietly and `okay_update.log` says `update check: vX has no changed program files; nothing to download`.
+Only changed programs are downloaded otherwise. A missing or wrong checksum list is never read as "nothing changed". This is the
+launcher's own update; installing another version beside it on this page is not changed.
+
 ## Keeping the previous editor on update
 
 When the launcher installs an update it first copies the current `Tools/` editor, player and `SDL2.dll` into

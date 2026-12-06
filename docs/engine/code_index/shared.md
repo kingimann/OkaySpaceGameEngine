@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 91 headers, 1188 names.
+Back to the [code index](../code_index.md). 92 headers, 1195 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -69,6 +69,16 @@ Back to the [code index](../code_index.md). 91 headers, 1188 names.
 ## `shared/BrowserPluginCommands.hpp`
 
 - `OwnerOf` function, line 15
+
+## `shared/ChangedFiles.hpp`
+
+- `Published` struct, line 25: One published file: the name callers know it by ("OkayEngine.exe", "Tools/OkayEngine.exe"), its size and SHA-256 (64 hex digits).
+- `InstalledFile` enum, line 32: What the caller found for one installed file.
+- `Verdict` enum, line 39
+- `Decision` struct, line 45
+- `UsableChecksum` function, line 56: 64 hex digits (either case).
+- `Decide` function, line 65: Decide from the published 'list' ('listLoaded' false: the list could not be read at all) and the caller's look at each installed
+- `DecisionLogLine` function, line 84: The one log line for a decision, for okay_update.log and the installer's log:
 
 ## `shared/ChatEmoji.hpp`
 

@@ -4,12 +4,12 @@
 class Light {
     public string name
     public int watts
-    constructor(string n) { name = n; watts = 60 }
-    constructor(string n, int w) { name = n; watts = w }
+    public constructor(string n) { name = n; watts = 60 }
+    public constructor(string n, int w) { name = n; watts = w }
     destructor() { print("off: " + name) }
 }
 class Lamp : Light {
-    constructor(string n) { super(n, 40) }
+    public constructor(string n) { super(n, 40) }
     destructor() { print("lamp gone: " + name) }
 }
 function Room() {

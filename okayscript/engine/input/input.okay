@@ -114,9 +114,9 @@ function Char(int v) -> int {
 
 // okay::TapHold's state (its three members, in order).
 public struct TapHoldState {
-    float held
-    bool down
-    bool fired
+    public float held
+    public bool down
+    public bool fired
 }
 
 // Feed the button state once a frame: 0 nothing, 1 a tap (let go before `holdTime`), 2 a hold (still down at it).
@@ -342,46 +342,46 @@ public function GameViewButtons(unsigned int down, unsigned int pressed, bool ov
 
 // A finger this frame (Input::Touch).
 public struct TouchFinger {
-    long id
-    float x
-    float y
-    unsigned char began
-    unsigned char ended
+    public long id
+    public float x
+    public float y
+    public unsigned char began
+    public unsigned char ended
 }
 
 // An on-screen control: kind 0 button, 1 directional pad, 2 joystick. The zone is the control's rectangle on the
 // canvas now (origin top-left). The flags are 0 or 1.
 public struct TouchControl {
-    long fingerId
-    float originX
-    float originY
-    float sizeX
-    float sizeY
-    float valueX
-    float valueY
-    float knobX
-    float knobY
-    float floatX
-    float floatY
-    float deadZone
-    int kind
-    unsigned char hidden
-    unsigned char tracking
-    unsigned char hasFinger
-    unsigned char mouseHeld
-    unsigned char pressed
-    unsigned char floating
-    unsigned char diagonals
+    public long fingerId
+    public float originX
+    public float originY
+    public float sizeX
+    public float sizeY
+    public float valueX
+    public float valueY
+    public float knobX
+    public float knobY
+    public float floatX
+    public float floatY
+    public float deadZone
+    public int kind
+    public unsigned char hidden
+    public unsigned char tracking
+    public unsigned char hasFinger
+    public unsigned char mouseHeld
+    public unsigned char pressed
+    public unsigned char floating
+    public unsigned char diagonals
     unsigned char pad
 }
 
 // The mouse as the touch controls see it.
 public struct TouchPointer {
-    float x
-    float y
-    unsigned char down
-    unsigned char pressed
-    unsigned char isTouch
+    public float x
+    public float y
+    public unsigned char down
+    public unsigned char pressed
+    public unsigned char isTouch
     unsigned char pad
 }
 
@@ -423,11 +423,11 @@ function Release(ref TouchControl c) {
 
 // What one Sample keeps between the controls: the fingers taken this frame, the claims and whether the mouse is taken.
 struct Taken {
-    ptr<long> used
-    long nUsed
-    ptr<long> claims
-    long nClaims
-    bool mouse
+    public ptr<long> used
+    public long nUsed
+    public ptr<long> claims
+    public long nClaims
+    public bool mouse
 }
 
 // Follow the finger the control already owns, or the mouse it holds, or take a new finger that just landed in its
@@ -659,9 +659,9 @@ unsafe function BlockReason(unsigned int mask, ptr<unsigned char> ctx, extern "C
 
 // One binding of the Interact action: kind 1 key (code is its char), 2 mouse button, 3 controller button, 0 other.
 public struct UseBinding {
-    int kind
-    int code
-    int player
+    public int kind
+    public int code
+    public int player
 }
 
 // Read the Interact action's bindings: `what` 0 held, 1 pressed this frame, 2 released this frame; `pads` false
@@ -740,19 +740,19 @@ unsafe function UseKeyNameBinding(int componentKey, ptr<UseBinding> b, long n) -
 
 // A HoldPrompt whose object holds something: its drop keys.
 public struct HoldFact {
-    int dropKey
-    int altDropKey
+    public int dropKey
+    public int altDropKey
 }
 
 // An enabled ItemPickup: where it is, its reach, its key, in hands, and whether its object is there and active.
 public struct PickupFact {
-    float x
-    float y
-    float z
-    float range
-    int interactKey
-    unsigned char held
-    unsigned char usable
+    public float x
+    public float y
+    public float z
+    public float range
+    public int interactKey
+    public unsigned char held
+    public unsigned char usable
     unsigned char pad0
     unsigned char pad1
 }
@@ -760,12 +760,12 @@ public struct PickupFact {
 // InteractClaimsKey's facts: the inventory player's position, the key, whether an interactable in range wants it,
 // and whether there is an inventory player.
 public struct ClaimFacts {
-    float atX
-    float atY
-    float atZ
-    int key
-    unsigned char nearest
-    unsigned char havePlayer
+    public float atX
+    public float atY
+    public float atZ
+    public int key
+    public unsigned char nearest
+    public unsigned char havePlayer
     unsigned char pad0
     unsigned char pad1
 }
@@ -807,24 +807,24 @@ unsafe function InteractClaimsKey(ClaimFacts f, ptr<HoldFact> holds, long nh, pt
 // An enabled Seat: the leaning player's position and the seat's sitting point (when both have transforms), its use
 // radius, and whether the leaning player sits on it, a player is in range, and its occupant is a local Character.
 public struct SeatFact {
-    float whoX
+    public float whoX
     float whoY
-    float whoZ
-    float sitX
+    public float whoZ
+    public float sitX
     float sitY
-    float sitZ
-    float useRadius
-    unsigned char occupantIsWho
-    unsigned char playerInRange
-    unsigned char measurable
-    unsigned char occupantLocal
+    public float sitZ
+    public float useRadius
+    public unsigned char occupantIsWho
+    public unsigned char playerInRange
+    public unsigned char measurable
+    public unsigned char occupantLocal
 }
 
 public struct LeanFacts {
-    int key
-    unsigned char claimed
-    unsigned char haveWho
-    unsigned char keyDown
+    public int key
+    public unsigned char claimed
+    public unsigned char haveWho
+    public unsigned char keyDown
     unsigned char pad
 }
 

@@ -38,8 +38,8 @@ function Depth(Tree t) -> long {
 }
 
 struct Counter {
-    long hits
-    long[4] slots
+    public long hits
+    public long[4] slots
 }
 
 function Work() {

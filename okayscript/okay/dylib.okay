@@ -32,7 +32,7 @@ public enum LibraryError {
 
 // An open library: the system's handle (a Windows HMODULE, or what dlopen gave), 0 when closed.
 public struct Library {
-    unsigned long handle
+    internal unsigned long handle
 
     public function IsOpen(this) -> bool {
         return handle != 0

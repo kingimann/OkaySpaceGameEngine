@@ -73,6 +73,24 @@ printf 'module m\ni64 F() { return undefined_name }\n' > "$W/migbad/m.okay"
 out="$(cd "$W" && "$OK" migrate migbad 2>&1)"
 if [[ "$out" == *"does not accept it before or after"* ]]; then pass=$((pass + 1)); else
   echo "FAIL commands migrate (a module the compiler refuses before and after): $out"; fail=$((fail + 1)); fi
+# migrate step 9 (visibility, design note 75): members used outside their type get `public` where this compiler's list
+# says; the program then runs, a second run changes nothing, and the script's --visibility step writes the same text.
+mkdir -p "$W/migvis"
+printf 'module shapes\npublic struct Point {\n    long x\n    long y\n    internal long z\n    constructor(long a, long b) { x = a; y = b; z = 0 }\n    function Sum() -> long { return x + y }\n}\n' > "$W/migvis/shapes.okay"
+printf 'module app\nimport shapes\nfunction main() -> int {\n    shapes.Point p = shapes.Point(1, 2)\n    return (p.x + p.Sum() + p.z) as int\n}\n' > "$W/migvis/main.okay"
+cp -r "$W/migvis" "$W/migvis_py"
+out="$(cd "$W" && "$OK" migrate migvis --apply 2>&1)"
+rc=$?
+python3 -I "$(dirname "$0")/../../../scripts/okayscript_migrate_types.py" --visibility --okayscript "$OK" "$W/migvis_py/main.okay" > /dev/null 2>&1
+(cd "$W/migvis" && "$OK" run main.okay > /dev/null 2>&1)
+ran=$?
+if [[ "$rc" == 0 && "$ran" == 4 && "$(cat "$W/migvis/shapes.okay")" == *"    public long x"*"    long y"*"    public long z"*"    public constructor"*"    public function Sum"* &&
+      "$(cd "$W" && "$OK" migrate migvis --check 2>&1)" == *"0 to upgrade"* ]] &&
+   cmp -s "$W/migvis/shapes.okay" "$W/migvis_py/shapes.okay"; then pass=$((pass + 1)); else
+  echo "FAIL commands migrate visibility: exit $rc, run $ran: $out"; fail=$((fail + 1)); fi
+out="$(cd "$W" && "$OK" migrate migvis_py --no-visibility --check 2>&1)"
+if [[ "$out" == *"0 to upgrade"* ]]; then pass=$((pass + 1)); else
+  echo "FAIL commands migrate --no-visibility: $out"; fail=$((fail + 1)); fi
 "$OK" > /dev/null 2>&1
 rc=$?
 if [[ "$rc" == 64 ]]; then pass=$((pass + 1)); else echo "FAIL commands: no arguments gave exit $rc (want 64)"; fail=$((fail + 1)); fi

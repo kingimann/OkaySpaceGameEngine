@@ -8,16 +8,16 @@ import okay.math
 // left is counted and walked.
 
 class Node {
-    long value
-    weak Node parent
-    List<Node> children
-    constructor(long v) {
+    public long value
+    public weak Node parent
+    public List<Node> children
+    public constructor(long v) {
         value = v
     }
 }
 
 struct Ref {
-    weak Node to
+    public weak Node to
 }
 
 function Step(unsigned long x) -> unsigned long {

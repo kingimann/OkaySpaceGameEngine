@@ -2,7 +2,7 @@
 import okay.json
 
 struct Name : json.Fields {
-    string_view text
+    public string_view text
 }
 
 Name n = json.Read<Name>("{\"text\": \"x\"}") catch Name { text = "" }

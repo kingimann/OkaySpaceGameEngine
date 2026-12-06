@@ -14,16 +14,16 @@ interface Named {
     function Name(this) -> string_view
 }
 struct Circle : Shape, Named {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
-    function Grow(ref this, double by) { r = r + by }
-    function Name(this) -> string_view { return "circle" }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
+    public function Grow(ref this, double by) { r = r + by }
+    public function Name(this) -> string_view { return "circle" }
 }
 struct Square : Shape {
-    double side
-    string label
-    function Area(this) -> double { return side * side }
-    function Grow(ref this, double by) { side = side + by }
+    public double side
+    public string label
+    public function Area(this) -> double { return side * side }
+    public function Grow(ref this, double by) { side = side + by }
 }
 function Total(List<Shape> shapes) -> double {
     double t = 0.0
@@ -41,9 +41,9 @@ function Describe<T: Shape + Named>(T s) -> string_view {
 }
 // a generic struct whose type parameter must implement Shape
 struct Pair<T: Shape> {
-    T a
-    T b
-    function Sum(this) -> double { return a.Area() + b.Area() }
+    public T a
+    public T b
+    public function Sum(this) -> double { return a.Area() + b.Area() }
 }
 function Look(Shape s) -> double {
     return s.Area()

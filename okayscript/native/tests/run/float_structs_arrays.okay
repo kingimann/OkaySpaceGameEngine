@@ -1,14 +1,14 @@
 module float_structs_arrays
 
 struct Vec2 {
-    float x
-    float y
+    public float x
+    public float y
 }
 
 struct Body {
-    double mass
-    Vec2 pos
-    double[3] samples
+    public double mass
+    public Vec2 pos
+    public double[3] samples
 }
 
 double g = 2.5

@@ -232,7 +232,7 @@ last value; copy it into a local first if you need each value. Calling any value
 class Animal {
     public var name = "?"              // public: readable from outside
     var secret = 1                     // private to the class
-    constructor(n) { name = n }        // what `new Animal(..)` runs (one per number of values)
+    public constructor(n) { name = n } // what `new Animal(..)` runs (one per number of values; private without `public`)
     destructor() { print("bye " + name) }   // runs once no reference to the object is left
     public function Speak() { return name + " makes a sound" }
     public static var made = 0         // one copy for the class: Animal.made
@@ -240,7 +240,7 @@ class Animal {
     public int Legs { get { return 4 } }   // a property
 }
 class Dog : Animal {
-    constructor(n) { super(n) }
+    public constructor(n) { super(n) }
     public function Speak() { return super.Speak() + ": woof" }
     public function ToString() { return "Dog " + name }   // used by print and $"..."
 }
@@ -248,7 +248,12 @@ var d = new Dog("Rex")
 print(d.Speak(), d is Animal)
 ```
 
-Members are private unless they say `public`. `this.name` names a field when a parameter has the same name.
+Members are private unless they say `public` (anyone) or `internal` (any code of the script file): a private member is
+for the class's own code and the classes that extend it, on any object of the class (design note 75); a constructor
+too, so `new P(..)` from outside needs `public constructor`. `protected` is refused (OS2191) and a destructor takes no
+word (OS2192). A property's accessor may be less visible (`public int Hp { get { .. } private set { .. } }`), and a
+property's name alone inside a method runs its accessor. `new P(y: 4, x: 1)` names its arguments as any call can.
+`this.name` names a field when a parameter has the same name.
 Functions and methods are written `function Name(params) [-> type]` (since 2026-12-05; `void F()`, `int F()`,
 `name(..) { }` and a constructor named like its class are refused with OS2101, saying what to write). A destructor
 runs when the call that let go of the object's last reference returns, or when the top-level code ends; objects still

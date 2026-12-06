@@ -73,15 +73,15 @@ function DistCode(unsigned long dist) -> unsigned long {
 
 // ---- the output: bits packed least significant first into the caller's buffer
 struct Writer {
-    ptr<unsigned char> data
-    unsigned long room
-    unsigned long size
-    unsigned long acc        // bits not yet written, fewer than 8 between calls
-    unsigned long nbits
-    ptr<unsigned char> ctx
-    extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
+    public ptr<unsigned char> data
+    public unsigned long room
+    public unsigned long size
+    public unsigned long acc        // bits not yet written, fewer than 8 between calls
+    public unsigned long nbits
+    public ptr<unsigned char> ctx
+    public extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
-    unsafe function Room(ref this, unsigned long extra) {
+    public unsafe function Room(ref this, unsigned long extra) {
         unsigned long need = size + extra
         if (need <= room) {
             return
@@ -96,14 +96,14 @@ struct Writer {
         data = grow(ctx, want)
         room = want
     }
-    unsafe function Byte(ref this, unsigned long b) {
+    public unsafe function Byte(ref this, unsigned long b) {
         if (size == room) {
             Room(1)
         }
         data[size] = (b & 255) as unsigned char
         size++
     }
-    unsafe function Put(ref this, unsigned long value, unsigned long bits) {
+    public unsafe function Put(ref this, unsigned long value, unsigned long bits) {
         acc = acc | (value << nbits)
         nbits += bits
         while (nbits >= 8) {
@@ -113,17 +113,17 @@ struct Writer {
         }
     }
     // Huffman codes go most significant bit first: reversed, then put.
-    unsafe function PutCode(ref this, unsigned long code, unsigned long len) {
+    public unsafe function PutCode(ref this, unsigned long code, unsigned long len) {
         Put(Reversed(code, len), len)
     }
-    unsafe function Flush(ref this) {
+    public unsafe function Flush(ref this) {
         if (nbits > 0) {
             Byte(acc)
             acc = 0
             nbits = 0
         }
     }
-    unsafe function Bytes(ref this, ptr<unsigned char> from, unsigned long n) {
+    public unsafe function Bytes(ref this, ptr<unsigned char> from, unsigned long n) {
         Room(n)
         for i in 0..n {
             data[size + i] = from[i]

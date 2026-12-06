@@ -1,0 +1,1 @@
+bad/vis_private_constructor.okay:8:9: error OS2190: Token's constructor is private to Token: only Token's own code may use it (add `internal` before its declaration, bad/vis_private_constructor.okay:4:5, to use it anywhere in module `vis_private_constructor`, or `public` for every module)

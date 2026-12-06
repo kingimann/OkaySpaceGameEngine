@@ -6,15 +6,15 @@ module own_moves
 // okay.mem's LiveBlocks() is 0.
 
 struct Res {
-    int id
+    public int id
     destructor() {
         print(-id)
     }
 }
 
 struct Two {
-    Res first
-    Res second
+    public Res first
+    public Res second
 }
 
 enum Slot {

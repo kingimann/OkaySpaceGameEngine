@@ -109,6 +109,7 @@ release job or the installer build for this change.
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
 | names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
+| okayscript-fix-copies | OkayScript compiler fixes: a Mutex given to a function is no longer copied; a File field set in a constructor no longer closes standard input | `Tools\okayscript.exe run examples\okayscript_native\locks_and_fields.okay` | New on `claude2/okayscript-fix-copies`, not merged or released; tested on Linux (linux-x64, linux-arm64 in our simulator, windows-x64 through stand-ins); a real Windows PC unverified |
 | okayui-freeze | OkayUI Inspector: every component answers clicks again; the slow-frame log | Editor with Settings > Experimental "OkayUI screens" + "OkayUI Inspector" on; `okay_editor_perf.log` beside `OkayEngine.exe` | Fixed and verified on Linux; Windows unverified |
 | okayui-round10 | OkayUI round 10: smooth edges, sharp text at every size, a status bar inside the window, a Console row that fits | Launcher sidebar and pages; editor status bar, menu bar and Console at 100%, 125% and 150% | Tested headless and by screenshots on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
@@ -117,6 +118,7 @@ release job or the installer build for this change.
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
 | osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
+| ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
@@ -2281,6 +2283,36 @@ Needs g++, the SDL2 development headers and about 2 GB of disk. Run from a check
 
 Unverified: Windows (the reader and `ctest` were only run on Linux; `ctest` is not done on Windows), MSVC.
 
+## okayscript-fix-copies. OkayScript: locks are lent, not copied; constructor fields start with no value (branch `claude2/okayscript-fix-copies`, not merged or released yet)
+
+Two bugs of the OkayScript compiler (compiled programs, `okayscript run` and `okayscript build`). Scripts the editor
+runs are not affected.
+
+1. A `sync.Mutex` (or Atomic, Channel) given to a function as a plain parameter was copied, so the function locked its
+   own copy: the lock protected nothing and the change was lost. Now the function gets the caller's own Mutex.
+2. A struct field whose type is made by a constructor (an `fs.File`) started as zero bytes, and the constructor's first
+   `file = ..` "cleaned up" those zeros first. For a File that closed handle 0, which is standard input on Linux.
+   Now the first `=` cleans up nothing.
+
+Steps (Windows release that has this branch merged; the program ships in the `examples` folder):
+
+1. Open a Command Prompt in the release folder.
+2. Run `Tools\okayscript.exe run examples\okayscript_native\locks_and_fields.okay`.
+3. You should see exactly the lines of `examples\okayscript_native\locks_and_fields.expected.txt`:
+   `total 11`, `total 20011`, `made a Holder`, `cleanup 1`, `replaced its Res`, `cleanup 2`, `done`.
+   Before the fix it printed `total 0` twice and a `cleanup 0` first.
+4. To see the new checks, write a file `bad.okay` with `import okay.sync`, `sync.Mutex<long> a =
+   sync.Mutex<long>(0)`, `var b = a`, `var g = a.Lock()` (one per line) and run `Tools\okayscript.exe check bad.okay`:
+   error OS2059, "`a` was moved on line 3". A constructor that leaves an `fs.File` field unset on some path gives
+   OS2250 (see the guide below).
+
+Guides: [Common Errors and Solutions](../wiki/okayscript/Common-Errors-and-Solutions.md) (OS2250, "A Mutex, an Atomic
+or a Channel is never copied") and design note 22.1 (`docs/scripting/okayscript_systems_design.md`).
+
+**Status.** Run on Linux: the compiler's whole test set on linux-x64, linux-arm64 (our simulator) and windows-x64
+(through our stand-ins of the Windows calls), and the shipped example through `tests/shipped_examples.sh`. Not run on
+a real Windows PC (unverified).
+
 ## OkayScript: object references, Rigidbody calls and Find (bug fixes, branch `claude2/okayscript-object-refs`, not merged or released yet)
 
 Issue #888, Findings 108 to 111. Before: a bullet that hit the third "Enemy" destroyed the first one,
@@ -2597,6 +2629,38 @@ What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` f
 simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
 `ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
 ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
+
+## ostools. OkayScript tools: fmt, rename, debugger variables, profile (branch `claude2/okayscript-tools`, not merged or released yet)
+
+These need the native OkayScript compiler, `okayscript.exe` from a **test build** (the dev-build workflow puts it in
+`Tools\`; the release's `Tools\okayscript.exe` is still the script runner and does not have `fmt`). Open a Command
+Prompt in the folder where you unpacked the test build.
+
+**Format files (`okayscript fmt`).**
+
+1. Make a file `messy.okay` on the Desktop with Notepad, with these three lines:
+   `function main() {`, `print(1+2)` and `}`.
+2. Check it: `Tools\okayscript.exe fmt --check %USERPROFILE%\Desktop\messy.okay`. You should see the file's path,
+   then `1 file(s) not formatted (okayscript fmt to format them)`, and exit code 1.
+3. Format it: `Tools\okayscript.exe fmt %USERPROFILE%\Desktop\messy.okay`. You should see `formatted ...messy.okay`.
+   Open it again: the middle line is now `    print(1 + 2)` (four spaces, spaces around `+`).
+4. Run step 3 again: nothing is printed (a second run changes nothing). A whole folder works too:
+   `Tools\okayscript.exe fmt --check examples` lists the files that are not in the standard layout and changes none.
+
+**In VS Code** (with the OkayScript extension installed from `Tools\okayscript-vscode.vsix` and `okayscript.path` set
+to the test build's `Tools\okayscript.exe`):
+
+5. Open `messy.okay` (before step 3, or undo it), press Shift+Alt+F (Format Document): the same layout as step 3.
+6. Make a folder with two files: `geometry.okay` (`module geometry`, then `public function Area(int w, int h) -> int {`,
+   `    return w * h`, `}`) and `app.okay` (`import geometry`, then `print(geometry.Area(3, 4))`). Open the folder,
+   open `app.okay`, put the cursor on `Area` and press F2, type `Surface`, Enter: both files change (`geometry.okay`'s
+   declaration and `app.okay`'s call). Press F2 on `Surface` again and type `while`: VS Code shows that it is not a
+   name that can be used, and nothing changes.
+
+**Not on Windows yet.** The debugger information is DWARF, written into Linux programs only: on Linux,
+`okayscript build --no-opt prog.okay -o prog` then `gdb ./prog`, `break prog.okay:5`, `run`, `info locals`, `print p`
+shows the variables and structs (without `--no-opt` the optimizer removes some, and gdb says `<optimized out>`). A
+Windows .exe has no debug information yet (that needs PDB files, not started). `okayscript profile prog.okay` works on Linux x86-64 only (it uses ptrace); on Windows it says so and stops.
 
 ## own-switch. One place to switch our own code on and off (all on by default)
 

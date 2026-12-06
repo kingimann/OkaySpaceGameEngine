@@ -1,0 +1,17 @@
+made One
+drop 7
+drop 1
+made Branchy
+drop 3
+drop 10
+made Maybe(true)
+drop 11
+made Maybe(false)
+drop 11
+drop 100
+drop 101
+made Looped
+drop 102
+drop 8
+end
+drop 9

@@ -242,9 +242,7 @@ void OkayScriptVM::Impl::RegisterTransformHelperBuiltins(BuiltinCtx& c) {
         };
 
         // --- More input ---
-        b["mouse_up"] = [](std::vector<Value>& a) {
-            return Value{Input::GetMouseButtonUp(a.empty() ? 0 : SafeInt(a[0].AsFloat()))};
-        };
+        c.alias("mouse_up", "Okay.Input.mouse_released");
 
         // --- More math / utility ---
         b["clamp01"] = [](std::vector<Value>& a) { return Value{Mathf::Clamp01(a.empty() ? 0.0f : a[0].AsFloat())}; };

@@ -1,0 +1,10 @@
+module mutex_copy_var
+import okay.sync
+
+// Design note 22.1: `var b = a` moves a value that holds a lock (a copy would be a second lock); a is then moved.
+function main() {
+    sync.Mutex<long> a = sync.Mutex<long>(0)
+    var b = a
+    var g = a.Lock()
+    print(g.Get())
+}

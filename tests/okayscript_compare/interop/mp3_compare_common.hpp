@@ -78,29 +78,23 @@ struct Counts {
 
 inline bool CompareDecode(const Bytes& f, bool trim, Counts& n, int i) {
     okay::Mp3Audio a;
-    std::string err;
     okay::Mp3Options opt;
     opt.trimGapless = trim;
-    const bool okC = okay::DecodeMp3(f.data(), f.size(), a, &err, &opt);
+    DecodeSides d;
+    d.okC = okay::DecodeMp3(f.data(), f.size(), a, &d.err, &opt);
     Mp3Info info{};
-    const int32_t code0 = okay_mp3_decode(f.data(), f.size(), trim, nullptr, 0, &info);
-    std::vector<float> s(size_t(info.samples));
-    const int32_t code = okay_mp3_decode(f.data(), f.size(), trim, s.data(), s.size(), &info);
+    d.code0 = okay_mp3_decode(f.data(), f.size(), trim, nullptr, 0, &info);
+    d.s.resize(size_t(info.samples));
+    d.code = okay_mp3_decode(f.data(), f.size(), trim, d.s.data(), d.s.size(), &info);
+    d.message = Message(d.code);
+    d.cppSamples = a.samples.size();
+    d.file = i;
+    d.bytes = f.size();
     ++n.files;
-    static int shown = 0;
-    auto show = [&](const char* what) {
-        if (shown++ < 10)
-            std::printf("  file #%d (%zu bytes): %s; C++ %s \"%s\" %zu samples, OkayScript %d \"%s\" %zu samples\n", i,
-                        f.size(), what, okC ? "ok" : "fail", err.c_str(), a.samples.size(), code,
-                        Message(code).c_str(), s.size());
-        return false;
-    };
-    if (code != code0) return show("two calls disagree");
-    if (okC != (code == 0)) return show("success differs");
-    if (!okC) {
-        ++n.refused;
-        return err == Message(code) ? true : show("error text differs");
-    }
+    const int start = d.Start(n.refused);
+    if (start <= 0) return start == 0;
+    const std::vector<float>& s = d.s;
+    auto show = [&](const char* what) { return d.Show(what); };
     ++n.decoded;
     if (a.sampleRate != info.sampleRate || a.channels != info.channels) return show("format differs");
     if (a.framesDecoded != info.framesDecoded || a.framesSkipped != info.framesSkipped) return show("frame counts differ");
@@ -108,9 +102,7 @@ inline bool CompareDecode(const Bytes& f, bool trim, Counts& n, int i) {
         a.encoderPadding != info.encoderPadding)
         return show("LAME fields differ");
     if (a.samples.size() != s.size()) return show("sample count differs");
-    bool ok = true;
-    for (size_t k = 0; k < s.size(); ++k) ok = SameBits(a.samples[k], s[k], "sample", int(k)) && ok;
-    if (!ok) return show("samples differ");
+    if (!SameSamples(a.samples.data(), s.data(), s.size(), "sample")) return show("samples differ");
     n.samples += (long long)s.size();
     n.framesDecoded += a.framesDecoded;
     n.framesSkipped += a.framesSkipped;
@@ -168,9 +160,7 @@ inline bool CompareStream(const Bytes& f, bool trim, bool index, InputRandom& r,
             if (more != (got != ~uint64_t(0))) return fail("decode-frame answer differs");
             if (more) {
                 if (a.size() != got) return fail("decode-frame count differs");
-                bool ok = true;
-                for (size_t k = 0; k < a.size(); ++k) ok = SameBits(a[k], b[k], "frame sample", int(k)) && ok;
-                if (!ok) return fail("decode-frame samples differ");
+                if (!SameSamples(a.data(), b.data(), a.size(), "frame sample")) return fail("decode-frame samples differ");
                 n.streamSamples += (long long)a.size();
             }
         } else {
@@ -180,9 +170,7 @@ inline bool CompareStream(const Bytes& f, bool trim, bool index, InputRandom& r,
             const size_t ga = c.Read(a.data(), want);
             const size_t gb = size_t(okay_mp3_stream_read(h, b.data(), b.size(), want));
             if (ga != gb) return fail("read count differs");
-            bool ok = true;
-            for (size_t k = 0; k < ga * ch; ++k) ok = SameBits(a[k], b[k], "stream sample", int(k)) && ok;
-            if (!ok) return fail("stream samples differ");
+            if (!SameSamples(a.data(), b.data(), ga * ch, "stream sample")) return fail("stream samples differ");
             n.streamSamples += (long long)(ga * ch);
         }
         if (!sameInfo()) return fail("counts differ after a call");

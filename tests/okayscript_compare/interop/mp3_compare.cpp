@@ -126,6 +126,7 @@ int Part2Bits(const Format& f, int modeExt, const Granule& g, int gr, int ch, co
     } else if (sc < 400) { len[0] = (sc >> 4) / 5; len[1] = (sc >> 4) % 5; len[2] = (sc >> 2) & 3; len[3] = sc & 3; }
     else if (sc < 500) { sc -= 400; len[0] = (sc >> 2) / 5; len[1] = (sc >> 2) % 5; len[2] = sc & 3; table = 1; }
     else { sc -= 500; len[0] = sc / 3; len[1] = sc % 3; table = 2; }
+    // dup-allow: the writer keeps its own copy of the standard's MPEG-2 partition table, so a wrong entry in the decoder's copy shows.
     static const int parts[6][3][4] = {
         {{6, 5, 5, 5}, {9, 9, 9, 9}, {6, 9, 9, 9}},     {{6, 5, 7, 3}, {9, 9, 12, 6}, {6, 9, 12, 6}},
         {{11, 10, 0, 0}, {18, 18, 0, 0}, {15, 18, 0, 0}}, {{7, 7, 7, 0}, {12, 12, 12, 0}, {6, 15, 12, 0}},

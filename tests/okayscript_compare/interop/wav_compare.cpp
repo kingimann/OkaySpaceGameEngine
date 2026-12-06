@@ -317,8 +317,7 @@ bool CompareFile(const Bytes& f, const wav::Limits& L, Counts& n, int i) {
     if (a.sampleRate != info.sampleRate || a.channels != info.channels || int(a.encoding) != info.encoding ||
         a.bitsPerSample != info.bitsPerSample) { show("format differs"); return false; }
     if (a.samples.size() != s.size()) { show("sample count differs"); return false; }
-    bool ok = true;
-    for (size_t k = 0; k < s.size(); ++k) ok = SameBits(a.samples[k], s[k], "sample", int(k)) && ok;
+    const bool ok = SameSamples(a.samples.data(), s.data(), s.size(), "sample");
     n.samples += int(s.size());
     if (!ok) { show("samples differ"); return false; }
     if (a.warnings.size() != w.size()) { show("warning count differs"); return false; }
@@ -390,9 +389,7 @@ bool CompareStream(const Bytes& f, const wav::Limits& L, StreamCounts& n, int i)
             const size_t ga = c.Read(a.data(), want);
             const size_t gb = size_t(okay_wav_stream_read(h, b.data(), b.size(), want));
             if (ga != gb) return fail("read count differs");
-            bool ok = true;
-            for (size_t k = 0; k < ga * ch; ++k) ok = SameBits(a[k], b[k], "stream sample", int(k)) && ok;
-            if (!ok) return fail("stream samples differ");
+            if (!SameSamples(a.data(), b.data(), ga * ch, "stream sample")) return fail("stream samples differ");
             n.samples += (long long)(ga * ch);
         }
         if (c.Position() != okay_wav_stream_position(h)) return fail("position differs");

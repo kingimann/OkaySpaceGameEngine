@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <string>
+#include <vector>
 
 inline uint32_t Bits(float f) {
     uint32_t b;
@@ -115,3 +117,41 @@ bool SameDecode(const R& a, const R& b, const char* what, int i) {
                     b.why.c_str(), b.out.size(), size_t(b.consumed));
     return false;
 }
+
+// Every sample's bits, n of them (the audio decoder ports); all differences counted, the first ten printed by SameBits.
+inline bool SameSamples(const float* a, const float* b, size_t n, const char* name) {
+    bool ok = true;
+    for (size_t k = 0; k < n; ++k) ok = SameBits(a[k], b[k], name, int(k)) && ok;
+    return ok;
+}
+// One whole-file decode on both sides (the FLAC and MP3 ports): the C++ answer (success, error text, sample count)
+// and the port's, which is asked twice: first with no room (for the size), then into `s`. The caller fills the fields
+// and calls Start; Show prints the first ten differences of the program.
+struct DecodeSides {
+    bool okC = false;
+    std::string err;            // the C++ error text
+    size_t cppSamples = 0;
+    int32_t code0 = 0, code = 0;   // the port's two answers
+    std::string message;        // the port's text for `code`
+    std::vector<float> s;       // the port's samples
+    int file = 0;
+    size_t bytes = 0;
+    bool Show(const char* what) const {
+        static int shown = 0;
+        if (shown++ < 10)
+            std::printf("  file #%d (%zu bytes): %s; C++ %s \"%s\" %zu samples, OkayScript %d \"%s\" %zu samples\n", file,
+                        bytes, what, okC ? "ok" : "fail", err.c_str(), cppSamples, code, message.c_str(), s.size());
+        return false;
+    }
+    // 1: both decoded (the caller compares the rest); 0: both refused with the same text; -1: they differ (shown).
+    // `refused` counts the files both sides refused.
+    int Start(int& refused) const {
+        if (code != code0) return (Show("two calls disagree"), -1);
+        if (okC != (code == 0)) return (Show("success differs"), -1);
+        if (!okC) {
+            ++refused;
+            return err == message ? 0 : ((Show("error text differs"), -1));
+        }
+        return 1;
+    }
+};

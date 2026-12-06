@@ -318,34 +318,25 @@ struct Counts {
 
 bool CompareDecode(const Bytes& f, Counts& n, int i) {
     okay::FlacAudio a;
-    std::string err;
-    const bool okC = okay::DecodeFlac(f.data(), f.size(), a, &err);
+    DecodeSides d;
+    d.okC = okay::DecodeFlac(f.data(), f.size(), a, &d.err);
     FlacInfo info{};
-    const int32_t code0 = okay_flac_decode(f.data(), f.size(), nullptr, 0, &info);
-    std::vector<float> s(size_t(info.samples));
-    const int32_t code = okay_flac_decode(f.data(), f.size(), s.data(), s.size(), &info);
+    d.code0 = okay_flac_decode(f.data(), f.size(), nullptr, 0, &info);
+    d.s.resize(size_t(info.samples));
+    d.code = okay_flac_decode(f.data(), f.size(), d.s.data(), d.s.size(), &info);
+    d.message = Message(d.code);
+    d.cppSamples = a.samples.size();
+    d.file = i;
+    d.bytes = f.size();
     ++n.files;
-    static int shown = 0;
-    auto show = [&](const char* what) {
-        if (shown++ < 10)
-            std::printf("  file #%d (%zu bytes): %s; C++ %s \"%s\" %zu samples, OkayScript %d \"%s\" %zu samples\n", i,
-                        f.size(), what, okC ? "ok" : "fail", err.c_str(), a.samples.size(), code, Message(code).c_str(),
-                        s.size());
-        return false;
-    };
-    if (code != code0) return show("two calls disagree");
-    if (okC != (code == 0)) return show("success differs");
-    if (!okC) {
-        ++n.refused;
-        return err == Message(code) ? true : show("error text differs");
-    }
+    const int start = d.Start(n.refused);
+    if (start <= 0) return start == 0;
     ++n.decoded;
-    if (a.sampleRate != info.sampleRate || a.channels != info.channels) return show("format differs");
-    if (a.samples.size() != s.size()) return show("sample count differs");
-    bool ok = true;
-    for (size_t k = 0; k < s.size(); ++k) ok = SameBits(a.samples[k], s[k], "sample", int(k)) && ok;
-    n.samples += (long long)s.size();
-    return ok ? true : show("samples differ");
+    if (a.sampleRate != info.sampleRate || a.channels != info.channels) return d.Show("format differs");
+    if (a.samples.size() != d.s.size()) return d.Show("sample count differs");
+    const bool ok = SameSamples(a.samples.data(), d.s.data(), d.s.size(), "sample");
+    n.samples += (long long)d.s.size();
+    return ok ? true : d.Show("samples differ");
 }
 
 // The stream API: a random mix of reads and seeks, the same answers.
@@ -381,9 +372,7 @@ bool CompareStream(const Bytes& f, Counts& n, int i) {
             const size_t ga = c.Read(a.data(), want);
             const size_t gb = size_t(okay_flac_stream_read(h, b.data(), b.size(), want));
             if (ga != gb) return fail("read count differs");
-            bool ok = true;
-            for (size_t k = 0; k < ga * size_t(ch); ++k) ok = SameBits(a[k], b[k], "stream sample", int(k)) && ok;
-            if (!ok) return fail("stream samples differ");
+            if (!SameSamples(a.data(), b.data(), ga * size_t(ch), "stream sample")) return fail("stream samples differ");
             n.streamSamples += (long long)(ga * size_t(ch));
         }
     }

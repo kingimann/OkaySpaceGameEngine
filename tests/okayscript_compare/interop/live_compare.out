@@ -1,7 +1,7 @@
 text, commands, names: 189713 compared, 0 differ
 script numbers: 80000 compared, 0 differ
-hubs: 305393 compared, 0 differ
-hubs: 100000 operations, 100000 whole-state dumps; 108667 events sent, 12714 dropped, 24891 viewers joined, 25246 simulator events queued, 549 scripts loaded and 820 refused
-events by name: chat 32314 cheer 2571 command 6596 follow 2483 join 24891 leave 18307 paused 690 raid 2557 redeem 2484 resumed 505 status 12590 sub 2679
-drops by reason: duplicate 1517 ignored 3551 banned word 409 not permitted 1641 global cap 90 viewer rate limit 452 cooldown 1112 viewer cooldown 837 paused 3105
+hubs: 305302 compared, 0 differ
+hubs: 100000 operations, 100000 whole-state dumps; 108587 events sent, 12490 dropped, 25406 viewers joined, 24551 simulator events queued, 543 scripts loaded and 766 refused
+events by name: chat 31816 cheer 2509 command 6177 follow 2514 join 25406 leave 18856 paused 717 raid 2443 redeem 2550 resumed 509 status 12498 sub 2592
+drops by reason: duplicate 1381 ignored 3524 banned word 530 not permitted 1649 global cap 91 viewer rate limit 475 cooldown 1101 viewer cooldown 854 paused 2885
 identical

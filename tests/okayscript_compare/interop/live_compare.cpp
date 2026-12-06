@@ -14,7 +14,10 @@
 //   fixed form (live_c.okay's Dump: every event sent, every drop, every viewer with its command state, the command
 //   book, the filter, each simulator with its queue in (time, order) order) and the two texts must be the same.
 //
-// The C++ is compiled into this test with its private members opened, so its state can be written. Our own code.
+// The C++ is compiled into this test with its private members opened, so its state can be written. Random draws are
+// each in a statement or declaration of their own: C++ does not fix the order of the operands of `+` or of a call's
+// arguments, and compilers for other processors (linux-arm64) take them in another order, which changed the inputs and
+// the counts printed. Our own code.
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -473,7 +476,10 @@ struct Gen {
                                         "\xc3\x89" "cho", "go"};
         s += c[r.Below(10)];
         const int n = (int)r.Below(4);
-        for (int i = 0; i < n; ++i) s += (r.OneIn(3) ? "  " : " ") + Piece();
+        for (int i = 0; i < n; ++i) {
+            s += r.OneIn(3) ? "  " : " ";   // each draw its own statement: the order of operands is not fixed in C++
+            s += Piece();
+        }
         return s;
     }
     std::string ChatText() { return r.OneIn(2) ? Command() : Text(8); }
@@ -562,19 +568,40 @@ std::string RandomScript(Gen& g) {
             static const char* const okViewers[] = {"bob", "carol[mod]", "Dave[sub,vip]", "eve[Broadcaster]", "w[MOD, SUB]",
                                                     "q[,]", "\xce\xa3\xce\xbf\xcf\x86\xce\xaf\xce\xb1"};
             const std::string v = okViewers[g.r.Below(7)];
-            s += std::to_string(g.r.Below(6)) + (g.r.OneIn(2) ? ".5" : "");
+            s += std::to_string(g.r.Below(6));
+            s += g.r.OneIn(2) ? ".5" : "";
             switch (g.r.Below(9)) {
             case 0: case 1: s += " chat " + v + " " + g.Command(); break;
             case 2: s += " follow " + v; break;
-            case 3: s += " sub " + v + " " + std::to_string(g.r.Between(1, 3)) + " " + std::to_string(g.r.Between(1, 9)); break;
-            case 4: s += " gift " + v + " " + std::to_string(g.r.Between(1, 9)) + " " + std::to_string(g.r.Between(1, 3)); break;
-            case 5: s += " cheer " + v + " " + std::to_string(g.r.Between(1, 900)) + " " + g.Text(3); break;
-            case 6: s += " redeem " + v + " Hydrate_Now " + std::to_string(g.r.Below(500)) + " " + g.Text(3); break;
-            case 7: s += " raid " + v + " " + std::to_string(g.r.Below(300)); break;
-            default:
-                s += " crowd " + std::to_string(g.r.Between(1, 8)) + " " + std::to_string(g.r.Below(4)) + " " +
-                     std::to_string(g.r.Between(1, 4)) + " !jump | hello | " + g.Command();
+            case 3: {
+                const int a = g.r.Between(1, 3), b = g.r.Between(1, 9);
+                s += " sub " + v + " " + std::to_string(a) + " " + std::to_string(b);
                 break;
+            }
+            case 4: {
+                const int a = g.r.Between(1, 9), b = g.r.Between(1, 3);
+                s += " gift " + v + " " + std::to_string(a) + " " + std::to_string(b);
+                break;
+            }
+            case 5: {
+                const int a = g.r.Between(1, 900);
+                s += " cheer " + v + " " + std::to_string(a) + " " + g.Text(3);
+                break;
+            }
+            case 6: {
+                const uint32_t a = g.r.Below(500);
+                s += " redeem " + v + " Hydrate_Now " + std::to_string(a) + " " + g.Text(3);
+                break;
+            }
+            case 7: s += " raid " + v + " " + std::to_string(g.r.Below(300)); break;
+            default: {
+                const int a = g.r.Between(1, 8);
+                const uint32_t b = g.r.Below(4);
+                const int c = g.r.Between(1, 4);
+                s += " crowd " + std::to_string(a) + " " + std::to_string(b) + " " + std::to_string(c) + " !jump | hello | " +
+                     g.Command();
+                break;
+            }
             }
             if (g.r.OneIn(5)) s += "  # done";
             s += "\n";
@@ -790,7 +817,8 @@ int HubChecks(int rounds, int opsPerRound, uint64_t seed, Totals& tot) {
                     static const char* const nm[] = {"jump", "JUMP", "j", "join", "go", "spin", "\xc3\xa9" "cho",
                                                      "okaypause", "okayresume", "okayclear"};
                     e.kind = 0;
-                    e.text = opt.parse.prefix + nm[g.r.Below(10)] + (g.r.OneIn(2) ? " " + g.Piece() : std::string());
+                    e.text = opt.parse.prefix + nm[g.r.Below(10)];
+                    if (g.r.OneIn(2)) e.text += " " + g.Piece();
                     e.userId = "u" + std::to_string(g.r.Below(3));
                     e.displayName = e.userId;
                     if (g.r.OneIn(3)) e.eventId.clear();

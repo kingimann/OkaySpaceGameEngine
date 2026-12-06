@@ -338,8 +338,10 @@ places, `obj/debug_info.cpp` writes the sections). A value in a register is desc
 `<optimized out>` rather than whatever the register holds next; a value in memory has one place for the whole function,
 so read before it is set it shows an old value; one the optimizer folded away shows `<optimized out>`. gdb
 shows `info args`, `info locals` and `print` of structs, arrays and enums (tested by `tests/gdb/run_gdb.sh`).
-linux-arm64 programs have the line table only; Windows programs have no debug information (that needs PDB files, not
-started) and no `.pdata` yet (objects do).
+linux-arm64 programs carry the same DWARF since 2026-12-06 (one shared `recordDebugFunction`, with AArch64's register
+numbers). Windows programs get a PDB beside the .exe (OkayCodegen `obj/pdb.cpp`: the MSF container, the type, debug,
+module, global and public symbol streams, CodeView `S_GPROC32`, `S_LOCAL` with `S_DEFRANGE_*` places, C13 line tables),
+named by the .exe's RSDS record; they have no `.pdata` yet (objects do).
 
 ## 11. The language server
 

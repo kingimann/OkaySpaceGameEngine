@@ -363,7 +363,17 @@ entries act on the target object's BuildMode. The navigation built-ins (`nav_mov
 optional object name first and answer 1 / 0 quietly. Making them aliases would change what existing game scripts do,
 so they stay hand-written and the coverage page lists them as "differs" with the reason.
 
-What is left of step 5 is the 67 "component" rows (the same check against the generated bindings) and the 861
+Component rows, group 6 (inventory, branch `claude2/okayscript-one-front-7`): five new `Okay.Inventory` entries written
+from Inventory, InventoryUI, GridInventory, ItemPickup and ItemDatabase: `add_some` (adds what fits and gives the
+leftover), `selected_item`, `grid_add`, `grid_fits`, `grid_weight`. The VM's `inv_add`, `inv_selected`, `grid_add`,
+`grid_fits` and `grid_weight` are aliases of them; they already took the object last, so the arguments are unchanged.
+The new entries keep what the old names did: an item may be an id, an old name or a display name (ItemDatabase::Resolve),
+`add_some` finds the Inventory on the object or its root and answers "all of it is left over" when there is none (no
+warning: that is an answer), and `grid_add` with fewer than 1 adds one. A missing InventoryUI or GridInventory now warns
+once and answers "" / false / 0, the values the old names gave. Checked in `test_script_vm_aliases` (suite "inventory
+and grid inventory names") and the existing `test_inventory_script`, which still uses the old names.
+
+What is left of step 5 is the 62 "component" rows (the same check against the generated bindings) and the 861
 "missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a

@@ -8,7 +8,10 @@
 #include "okay/Components/Crafting.hpp"
 #include "okay/Components/DialogueRunner.hpp"
 #include "okay/Components/ActionList.hpp"
+#include "okay/Components/GridInventory.hpp"
 #include "okay/Components/Inventory.hpp"
+#include "okay/Components/InventoryUI.hpp"
+#include "okay/Components/ItemPickup.hpp"
 #include "okay/Components/LogicLinks.hpp"
 #include "okay/Components/QuestLog.hpp"
 #include "okay/Components/ScriptComponent.hpp"
@@ -16,6 +19,7 @@
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Inventory/ItemDatabase.hpp"
 #include "okay/Core/Prefs.hpp"
 #include "okay/Core/SaveData.hpp"
 #include "okay/Core/SaveGame.hpp"
@@ -434,6 +438,37 @@ V InventoryCraft(GameObject* self, Args& a) {
     return V(Need<Crafting>(Me(self, a[2]), "Crafting").Craft(a[0].AsString(), n));
 }
 V InventoryCanCraft(GameObject* self, Args& a) { return V(Need<Crafting>(Me(self, a[1]), "Crafting").CanCraft(a[0].AsString())); }
+// The item by id, old name or display name, as the item database maps them.
+static std::string ItemId(const V& v) { return ItemDatabase::Get().Resolve(v.AsString()); }
+V InventoryAddSome(GameObject* self, Args& a) {
+    const int n = IntArg(a[1]);
+    // No Inventory (or no such object) is an answer here, not a mistake: nothing fitted.
+    Inventory* inv = ItemPickup::InventoryOf(ObjectArg(self, a[2], self));
+    return V((float)(inv ? inv->AddPartial(ItemId(a[0]), n) : n));
+}
+V InventorySelectedItem(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[0]);
+    if (auto* ui = g->GetComponent<InventoryUI>()) return V(ui->SelectedItem());
+    // The Inventory UI may sit on another object (a HUD) that shows this object's Inventory.
+    Inventory* inv = ItemPickup::InventoryOf(g);
+    if (Scene* s = g->scene(); s && inv)
+        for (InventoryUI* ui : s->FindObjectsOfType<InventoryUI>())
+            if (ui->Inv() == inv) return V(ui->SelectedItem());
+    throw ScriptApiError("'" + g->name + "' has no InventoryUI showing its Inventory (add one in the Inspector)");
+}
+V InventoryGridAdd(GameObject* self, Args& a) {
+    const int n = std::max(1, IntArg(a[1]));   // fewer than 1 adds one, as grid_add always did
+    return V(Need<GridInventory>(Me(self, a[2]), "GridInventory").AddDefined(ItemId(a[0]), n) >= 0);
+}
+V InventoryGridFits(GameObject* self, Args& a) {
+    GridInventory& g = Need<GridInventory>(Me(self, a[1]), "GridInventory");
+    const ItemDefinition* d = ItemDatabase::Get().Find(ItemId(a[0]));
+    if (!d) return V(false);
+    int x = 0, y = 0;
+    const bool room = g.FindSpot(d->gridW, d->gridH, x, y) || g.FindSpot(d->gridH, d->gridW, x, y);
+    return V(room && g.WeightAllows(d->weight));
+}
+V InventoryGridWeight(GameObject* self, Args& a) { return V(Need<GridInventory>(Me(self, a[0]), "GridInventory").TotalWeight()); }
 V InventorySetBuilding(GameObject* self, Args& a) { Need<BuildMode>(Me(self, a[1]), "BuildMode").SetActive(a[0].AsBool()); return V(); }
 V InventoryIsBuilding(GameObject* self, Args& a) { return V(Need<BuildMode>(Me(self, a[0]), "BuildMode").Active()); }
 V InventoryAddBuildPiece(GameObject* self, Args& a) {

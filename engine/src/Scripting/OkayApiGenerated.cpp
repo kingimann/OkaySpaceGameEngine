@@ -282,6 +282,11 @@ V InventoryIsFull(GameObject* self, Args& a);
 V InventoryEmptyOut(GameObject* self, Args& a);
 V InventoryCraft(GameObject* self, Args& a);
 V InventoryCanCraft(GameObject* self, Args& a);
+V InventoryAddSome(GameObject* self, Args& a);
+V InventorySelectedItem(GameObject* self, Args& a);
+V InventoryGridAdd(GameObject* self, Args& a);
+V InventoryGridFits(GameObject* self, Args& a);
+V InventoryGridWeight(GameObject* self, Args& a);
 V InventorySetBuilding(GameObject* self, Args& a);
 V InventoryIsBuilding(GameObject* self, Args& a);
 V InventoryAddBuildPiece(GameObject* self, Args& a);
@@ -1151,6 +1156,21 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Inventory", "can_craft", {P("output", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryCanCraft), true,
         "True when the Inventory has what the recipe needs.",
         "Crafting::CanCraft"));
+    out.push_back(Entry("Inventory", "add_some", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryAddSome), false,
+        "Put as many of the items as fit in the object's Inventory (on it or its root); the item may be an id or a name. Gives how many did not fit (all of them when there is no Inventory).",
+        "ItemPickup::InventoryOf, ItemDatabase::Resolve, Inventory::AddPartial"));
+    out.push_back(Entry("Inventory", "selected_item", {Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&InventorySelectedItem), true,
+        "The item in the selected hotbar slot of the object's Inventory UI (\"\" for an empty slot).",
+        "InventoryUI::SelectedItem"));
+    out.push_back(Entry("Inventory", "grid_add", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryGridAdd), false,
+        "Put items in the object's Grid Inventory, all or nothing (turned when that is the only way they fit); fewer than 1 adds one.",
+        "GridInventory::AddDefined"));
+    out.push_back(Entry("Inventory", "grid_fits", {P("item", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryGridFits), true,
+        "True when one more of the item has room in the Grid Inventory (either way round) and its weight is allowed.",
+        "GridInventory::FindSpot, GridInventory::WeightAllows"));
+    out.push_back(Entry("Inventory", "grid_weight", {Opt("target", T::Object, DefaultTarget())}, T::Float, static_cast<ScriptApiFnPtr>(&InventoryGridWeight), true,
+        "What everything in the Grid Inventory weighs together.",
+        "GridInventory::TotalWeight"));
     out.push_back(Entry("Inventory", "set_building", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&InventorySetBuilding), false,
         "Switch the object's BuildMode on or off.",
         "BuildMode::SetActive"));

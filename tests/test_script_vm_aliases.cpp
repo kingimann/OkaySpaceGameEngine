@@ -25,6 +25,8 @@
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/GridInventory.hpp"
+#include "okay/Components/InventoryUI.hpp"
 #include "okay/Components/LogicLinks.hpp"
 #include "okay/Components/QuestLog.hpp"
 #include "okay/Components/Spawner.hpp"
@@ -539,6 +541,42 @@ static void SpawnerLogicNames() {
     CHECK(std::fabs(hero->transform->Position().z - z0 - 2.0f) < 1e-4f);   // each message ran its own list once
 }
 
+static void InventoryNames() {
+    RUN_SUITE("inventory and grid inventory names");
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    Inventory* inv = hero->AddComponent<Inventory>();
+    inv->capacity = 1;
+    inv->maxStack = 4;
+    InventoryUI* ui = hero->AddComponent<InventoryUI>();
+    ui->hotbarSlots = 1;
+    scene.CreateGameObject("Rock");                                  // no Inventory: nothing fits
+    GridInventory* bag = scene.CreateGameObject("Bag")->AddComponent<GridInventory>();
+    bag->cols = 2; bag->rows = 1;
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var l1 = -1; var l2 = -1; var l3 = -1; var l4 = -1; var sel1 = \"x\"; var sel2 = \"x\";\n"
+        "var g1 = false; var g2 = false; var f1 = true; var f2 = true; var w1 = -1; var w2 = -1;\n"
+        "function on_start() {\n"
+        "  l1 = inv_add(\"pebble\", 3); l2 = Okay.Inventory.add_some(\"pebble\", 2);\n"
+        "  l3 = inv_add(\"pebble\", 4, \"Rock\"); l4 = Okay.Inventory.add_some(\"pebble\", 5, \"Rock\");\n"
+        "  sel1 = inv_selected(); sel2 = Okay.Inventory.selected_item();\n"
+        "  g1 = grid_add(\"pebble\", 1, \"Bag\"); g2 = Okay.Inventory.grid_add(\"pebble\", 1, \"Bag\");\n"
+        "  f1 = grid_fits(\"pebble\", \"Bag\"); f2 = Okay.Inventory.grid_fits(\"pebble\", \"Bag\");\n"
+        "  w1 = grid_weight(\"Bag\"); w2 = Okay.Inventory.grid_weight(\"Bag\");\n"
+        "}\n", &err));
+    scene.Start();
+    auto F = [&](const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); };
+    auto B = [&](const char* n) { return sc->VM()->GetGlobal(n).AsBool(); };
+    CHECK(F("l1") == 0.0f && F("l2") == 1.0f && inv->Count("pebble") == 4);   // one slot of 4: the fifth is left over
+    CHECK(F("l3") == 4.0f && F("l4") == 5.0f);                               // no Inventory: all of it is left
+    CHECK(sc->VM()->GetGlobal("sel1").AsString() == "pebble" && sc->VM()->GetGlobal("sel2").AsString() == "pebble");
+    CHECK(B("g1") && B("g2") && bag->items.size() == 2);
+    CHECK(!B("f1") && !B("f2"));                                             // both cells are used
+    CHECK(F("w1") == F("w2") && F("w1") == bag->TotalWeight());
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -555,5 +593,6 @@ int main() {
     WidgetNames();
     StoryNames();
     SpawnerLogicNames();
+    InventoryNames();
     TEST_MAIN_RESULT();
 }

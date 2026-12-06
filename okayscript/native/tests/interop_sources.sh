@@ -15,7 +15,7 @@ interop_programs() {
 # `sources` (BASE.okay and BASE_*.okay if there, then the files listed in BASE.sources, paths from the repository root
 # ROOT, lines starting with # skipped) and its extra `okayscript build` options (BASE.flags) in the array `flags`.
 # shared_runtime=1 when BASE.runtime is there: each source is built with --shared-runtime and the program also links
-# the one runtime object `okayscript build --emit runtime <every source>` writes (design note 74).
+# the one runtime object `okayscript build --emit runtime <every source>` writes (design note 75).
 interop_sources() {
   local base="$1" f line
   sources=()

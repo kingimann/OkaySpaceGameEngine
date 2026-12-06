@@ -8,8 +8,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <mutex>
-#include <thread>
+
+#include "OkayThreads.hpp"   // our own threads and lock (CLAUDE.md rule 21a: no <mutex> or <thread> in the Windows build)
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -34,23 +34,45 @@
 
 namespace okayproc {
 
+// Holds the lock for one block (the mutex is recursive; one Unlock per Lock).
+struct Hold {
+    okay::thr::Mutex* mu;
+    explicit Hold(okay::thr::Mutex* m) : mu(m) { okay::thr::LockMutex(mu); }
+    ~Hold() { okay::thr::UnlockMutex(mu); }
+    Hold(const Hold&) = delete;
+    Hold& operator=(const Hold&) = delete;
+};
+
 struct ChildProcess::Impl {
-    std::mutex mu;
+    okay::thr::Mutex* mu = okay::thr::CreateMutex();
     std::vector<OutputLine> lines;   // read, not taken yet
     std::string partial[3];          // [stream]: the bytes after the last line end
     std::atomic<bool> running{false};
     std::atomic<bool> stopped{false};
     std::atomic<int> exitCode{0};
-    std::thread worker;
+    okay::thr::Thread* worker = nullptr;   // reads the output; joined by join()
 #if defined(_WIN32)
     HANDLE process = nullptr, job = nullptr;
+    HANDLE outR = nullptr, errR = nullptr;
 #else
     pid_t pid = -1;
+    int outFd = -1, errFd = -1;
 #endif
+    ~Impl() { join(); okay::thr::DestroyMutex(mu); }
+
+    void join() {
+        if (worker) { okay::thr::WaitThread(worker, nullptr); worker = nullptr; }
+    }
+    void clearOutput() {
+        Hold h(mu);
+        lines.clear();
+        partial[1].clear();
+        partial[2].clear();
+    }
 
     // Bytes the program wrote on `stream`: complete lines go to `lines`, the rest waits for its line end.
     void add(int stream, const char* data, std::size_t n) {
-        std::lock_guard<std::mutex> lock(mu);
+        Hold h(mu);
         std::string& p = partial[stream];
         p.append(data, n);
         std::size_t start = 0;
@@ -63,7 +85,7 @@ struct ChildProcess::Impl {
     }
     // The program ended: a last line with no line end is a line too.
     void flush() {
-        std::lock_guard<std::mutex> lock(mu);
+        Hold h(mu);
         for (int s = 1; s <= 2; ++s)
             if (!partial[s].empty()) {
                 std::string line = std::move(partial[s]);
@@ -78,7 +100,7 @@ ChildProcess::ChildProcess() : m(new Impl()) {}
 ChildProcess::~ChildProcess() { Stop(); }
 
 std::vector<OutputLine> ChildProcess::Take() {
-    std::lock_guard<std::mutex> lock(m->mu);
+    Hold h(m->mu);
     std::vector<OutputLine> out;
     out.swap(m->lines);
     return out;
@@ -91,26 +113,35 @@ bool ChildProcess::Wait(int ms) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (m->running.load()) {
         if (std::chrono::steady_clock::now() >= until) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        okay::thr::SleepMs(2);
     }
-    if (m->worker.joinable()) m->worker.join();
+    m->join();
     return true;
 }
 
 std::string QuoteWindowsArgument(const std::string& arg) {
     if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) return arg;
-    std::string out = "\"";
-    std::size_t slashes = 0;
-    for (char c : arg) {
-        if (c == '\\') { ++slashes; continue; }
-        if (c == '"') out.append(slashes * 2 + 1, '\\');   // the backslashes before a quote are doubled, and the quote escaped
-        else out.append(slashes, '\\');                    // backslashes before anything else are literal
-        slashes = 0;
-        out += c;
+    // Walk the text one run of backslashes at a time. What follows the run decides how it is written:
+    //   a quote        -> the run doubled, then \" (an escaped quote),
+    //   the text's end -> the run doubled (the closing quote comes next),
+    //   anything else  -> the run as it is, then that character.
+    std::string quoted(1, '"');
+    std::size_t at = 0;
+    const std::size_t len = arg.size();
+    while (at <= len) {
+        std::size_t runEnd = arg.find_first_not_of('\\', at);
+        if (runEnd == std::string::npos) runEnd = len;
+        const std::size_t run = runEnd - at;
+        const bool atEnd = runEnd == len;
+        const bool quoteNext = !atEnd && arg[runEnd] == '"';
+        quoted.append((atEnd || quoteNext) ? run * 2 : run, '\\');
+        if (atEnd) break;
+        if (quoteNext) quoted += '\\';
+        quoted += arg[runEnd];
+        at = runEnd + 1;
     }
-    out.append(slashes * 2, '\\');   // before the closing quote they are doubled too
-    out += '"';
-    return out;
+    quoted += '"';
+    return quoted;
 }
 
 std::vector<std::string> PathFolders() {
@@ -151,6 +182,41 @@ std::string Narrow(const std::wstring& w) {
     return s;
 }
 std::string LastErrorText(const char* what) { return std::string(what) + " failed (Windows error " + std::to_string(GetLastError()) + ")"; }
+
+// Reads one pipe to its end (standard error, on its own thread while the worker reads standard output).
+struct PipeJob {
+    ChildProcess::Impl* im;
+    HANDLE h;
+    int stream;
+};
+int ReadPipe(void* p) {
+    PipeJob* job = static_cast<PipeJob*>(p);
+    char buf[4096];
+    DWORD got = 0;
+    while (ReadFile(job->h, buf, sizeof buf, &got, nullptr) && got > 0) job->im->add(job->stream, buf, got);
+    CloseHandle(job->h);
+    return 0;
+}
+// The worker: both pipes to their end, then the exit code.
+int WindowsWorker(void* p) {
+    ChildProcess::Impl* im = static_cast<ChildProcess::Impl*>(p);
+    PipeJob errJob{im, im->errR, 2}, outJob{im, im->outR, 1};
+    okay::thr::Thread* errThread = okay::thr::CreateThread(&ReadPipe, "child-stderr", &errJob);
+    if (!errThread) ReadPipe(&errJob);   // no second thread: read standard error first (a full stdout pipe can then stall it)
+    ReadPipe(&outJob);
+    if (errThread) okay::thr::WaitThread(errThread, nullptr);
+    im->outR = im->errR = nullptr;
+    WaitForSingleObject(im->process, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(im->process, &code);
+    im->exitCode = (int)code;
+    CloseHandle(im->process);
+    im->process = nullptr;
+    if (im->job) { CloseHandle(im->job); im->job = nullptr; }
+    im->flush();
+    im->running = false;
+    return 0;
+}
 } // namespace
 
 std::string ExecutableFolder() {
@@ -164,9 +230,9 @@ std::string ExecutableFolder() {
 
 bool ChildProcess::Start(const std::vector<std::string>& argv, const std::string& workDir, std::string& error) {
     if (m->running.load()) { error = "a program is already running"; return false; }
-    if (m->worker.joinable()) m->worker.join();
+    m->join();
     if (argv.empty()) { error = "no program to start"; return false; }
-    { std::lock_guard<std::mutex> lock(m->mu); m->lines.clear(); m->partial[1].clear(); m->partial[2].clear(); }
+    m->clearOutput();
     m->stopped = false;
     m->exitCode = 0;
 
@@ -226,27 +292,19 @@ bool ChildProcess::Start(const std::vector<std::string>& argv, const std::string
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     m->process = pi.hProcess;
     m->running = true;
-    Impl* im = m.get();
-    m->worker = std::thread([im, outR, errR] {
-        auto pump = [im](HANDLE h, int stream) {
-            char buf[4096];
-            DWORD got = 0;
-            while (ReadFile(h, buf, sizeof buf, &got, nullptr) && got > 0) im->add(stream, buf, got);
-            CloseHandle(h);
-        };
-        std::thread errThread(pump, errR, 2);
-        pump(outR, 1);
-        errThread.join();
-        WaitForSingleObject(im->process, INFINITE);
-        DWORD code = 0;
-        GetExitCodeProcess(im->process, &code);
-        im->exitCode = (int)code;
-        CloseHandle(im->process);
-        im->process = nullptr;
-        if (im->job) { CloseHandle(im->job); im->job = nullptr; }
-        im->flush();
-        im->running = false;
-    });
+    m->outR = outR;
+    m->errR = errR;
+    m->worker = okay::thr::CreateThread(&WindowsWorker, "child-output", m.get());
+    if (!m->worker) {   // no thread: nobody would read the output, so end the program again
+        error = "could not start a thread to read the program's output";
+        if (m->job) TerminateJobObject(m->job, 1); else TerminateProcess(m->process, 1);
+        WaitForSingleObject(m->process, INFINITE);
+        CloseHandle(m->process); m->process = nullptr;
+        if (m->job) { CloseHandle(m->job); m->job = nullptr; }
+        CloseHandle(outR); CloseHandle(errR);
+        m->running = false;
+        return false;
+    }
     return true;
 }
 
@@ -256,7 +314,7 @@ void ChildProcess::Stop() {
         if (m->job) TerminateJobObject(m->job, 1);
         else if (m->process) TerminateProcess(m->process, 1);
     }
-    if (m->worker.joinable()) m->worker.join();
+    m->join();
 }
 
 #else // POSIX
@@ -279,13 +337,38 @@ std::string ExecutableFolder() {
 
 namespace {
 void CloseOnExec(int fd) { fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC); }
+
+// The worker: reads both pipes with poll until both are closed, then collects the exit code.
+int PosixWorker(void* p) {
+    ChildProcess::Impl* im = static_cast<ChildProcess::Impl*>(p);
+    pollfd fds[2] = {{im->outFd, POLLIN, 0}, {im->errFd, POLLIN, 0}};
+    int open = 2;
+    char buf[4096];
+    while (open > 0) {
+        if (poll(fds, 2, -1) < 0) { if (errno == EINTR) continue; break; }
+        for (int i = 0; i < 2; ++i) {
+            if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            const ssize_t n = read(fds[i].fd, buf, sizeof buf);
+            if (n > 0) im->add(i + 1, buf, (std::size_t)n);
+            else if (n == 0 || errno != EINTR) { close(fds[i].fd); fds[i].fd = -1; --open; }
+        }
+    }
+    for (pollfd& f : fds) if (f.fd >= 0) close(f.fd);
+    im->outFd = im->errFd = -1;
+    int status = 0;
+    while (waitpid(im->pid, &status, 0) < 0 && errno == EINTR) {}
+    im->exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+    im->flush();
+    im->running = false;
+    return 0;
+}
 } // namespace
 
 bool ChildProcess::Start(const std::vector<std::string>& argv, const std::string& workDir, std::string& error) {
     if (m->running.load()) { error = "a program is already running"; return false; }
-    if (m->worker.joinable()) m->worker.join();
+    m->join();
     if (argv.empty()) { error = "no program to start"; return false; }
-    { std::lock_guard<std::mutex> lock(m->mu); m->lines.clear(); m->partial[1].clear(); m->partial[2].clear(); }
+    m->clearOutput();
     m->stopped = false;
     m->exitCode = 0;
 
@@ -339,28 +422,21 @@ bool ChildProcess::Start(const std::vector<std::string>& argv, const std::string
     }
     m->pid = pid;
     m->running = true;
-    Impl* im = m.get();
-    const int outFd = out[0], errFd = err[0];
-    m->worker = std::thread([im, outFd, errFd] {
-        pollfd fds[2] = {{outFd, POLLIN, 0}, {errFd, POLLIN, 0}};
-        int open = 2;
-        char buf[4096];
-        while (open > 0) {
-            if (poll(fds, 2, -1) < 0) { if (errno == EINTR) continue; break; }
-            for (int i = 0; i < 2; ++i) {
-                if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-                const ssize_t n = read(fds[i].fd, buf, sizeof buf);
-                if (n > 0) im->add(i + 1, buf, (std::size_t)n);
-                else if (n == 0 || errno != EINTR) { close(fds[i].fd); fds[i].fd = -1; --open; }
-            }
-        }
-        for (pollfd& f : fds) if (f.fd >= 0) close(f.fd);
+    m->outFd = out[0];
+    m->errFd = err[0];
+    m->worker = okay::thr::CreateThread(&PosixWorker, "child-output", m.get());
+    if (!m->worker) {   // no thread: nobody would read the output, so end the program again
+        error = "could not start a thread to read the program's output";
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
         int status = 0;
-        while (waitpid(im->pid, &status, 0) < 0 && errno == EINTR) {}
-        im->exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
-        im->flush();
-        im->running = false;
-    });
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        close(m->outFd); close(m->errFd);
+        m->outFd = m->errFd = -1;
+        m->running = false;
+        m->pid = -1;
+        return false;
+    }
     return true;
 }
 
@@ -370,7 +446,7 @@ void ChildProcess::Stop() {
         kill(-m->pid, SIGKILL);   // the group: the program and what it started
         kill(m->pid, SIGKILL);
     }
-    if (m->worker.joinable()) m->worker.join();
+    m->join();
 }
 
 #endif

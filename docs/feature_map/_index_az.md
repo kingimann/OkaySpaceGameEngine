@@ -5336,7 +5336,6 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - run (5.4)
 - run .okay file (13.8)
 - run a script (41.15)
-- Run and the sidebar (13.5.14)
 - run in background (37.2)
 - Run in browser (18.2, 18.2.9)
 - Run key (17.23)

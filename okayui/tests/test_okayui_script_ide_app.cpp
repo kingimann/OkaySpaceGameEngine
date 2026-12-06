@@ -9,6 +9,8 @@
 #include "test_framework.hpp"
 #include "OkayUIAppTestKit.hpp"   // WriteFile, ReadFile, Picture (the apps' tests share them)
 #include "ScriptIdeApp.hpp"
+#include "ChildProcess.hpp"   // QuoteWindowsArgument
+#include "OkayThreads.hpp"    // SleepMs (rule 21a: no <thread>)
 #include "OkayUI_SoftPainter.hpp"
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Scripting/StarterScripts.hpp"
@@ -21,7 +23,6 @@
 #include <fstream>
 #include <sstream>
 #include <string>
-#include <thread>
 
 using namespace okayuitest;
 namespace UI = OkayUI;
@@ -1095,6 +1096,14 @@ int main() {
         CHECK(!si::ParseOutputPlace("Hello from compiled OkayScript!", pl));
         const std::vector<std::string> args = si::SplitRunArguments("one \"two words\"  3 \"\"");
         CHECK(args.size() == 4 && args[1] == "two words" && args[2] == "3" && args[3].empty());
+        // Windows command-line quoting (CommandLineToArgvW's rules), worked out by hand from Microsoft's description
+        CHECK(okayproc::QuoteWindowsArgument("plain") == "plain");
+        CHECK(okayproc::QuoteWindowsArgument("") == "\"\"");
+        CHECK(okayproc::QuoteWindowsArgument("two words") == "\"two words\"");
+        CHECK(okayproc::QuoteWindowsArgument("say \"hi\"") == "\"say \\\"hi\\\"\"");                 // "say \"hi\""
+        CHECK(okayproc::QuoteWindowsArgument("C:\\My Dir\\") == "\"C:\\My Dir\\\\\"");            // "C:\My Dir\\"
+        CHECK(okayproc::QuoteWindowsArgument("a b\\\\\"c") == "\"a b\\\\\\\\\\\"c\"");       // two \ before a quote: five
+        CHECK(okayproc::QuoteWindowsArgument("a\\b c") == "\"a\\b c\"");                                // a lone \ stays
 
         // where the compiler is: the setting, beside the program, in Tools, on PATH; every place tried is listed
         const fs::path fakeDir = dir / "fake";
@@ -1157,7 +1166,7 @@ int main() {
             // F5 runs it; the output comes in while the frames go on
             sim.Hold(UI::KeyId_F5, true); sim.Frame(ui); sim.Hold(UI::KeyId_F5, false);
             CHECK(!app.RecentRuns().empty() && app.RecentRuns().front().kind == K::Program);
-            for (int i = 0; i < 400 && app.RunRunning(); ++i) { sim.Frame(ui); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+            for (int i = 0; i < 400 && app.RunRunning(); ++i) { sim.Frame(ui); okay::thr::SleepMs(5); }
             CHECK(!app.RunRunning());
             CHECK(outputHas(app, "run hello.okay", 1));
             CHECK(outputHas(app, "arg <one>", 1) && outputHas(app, "arg <two words>", 1));
@@ -1214,7 +1223,7 @@ int main() {
             CHECK(app.RunActive());
             CHECK(!app.RunActive());   // one at a time
             bool ticked = false;
-            for (int i = 0; i < 400 && !ticked; ++i) { sim.Frame(ui); ticked = outputHas(app, "tick", 1); if (!ticked) std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+            for (int i = 0; i < 400 && !ticked; ++i) { sim.Frame(ui); ticked = outputHas(app, "tick", 1); if (!ticked) okay::thr::SleepMs(5); }
             CHECK(ticked && app.RunRunning());
             sim.Frames(2, ui);
             shot("output-running");

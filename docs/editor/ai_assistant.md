@@ -97,11 +97,16 @@ tokens are bytes / 4, a rough guide):
 
 | Tools offered | Bytes | About tokens | Tools |
 |---|---|---|---|
-| all (the old way) | 60,205 | 15,051 | 99 |
-| scene group only | 24,361 | 6,090 | 43 |
-| look only | 21,449 | 5,362 | 42 |
-| chat only | 1,283 | 320 | 0 |
-| tool search (the default now) | not measured yet (WIP) | not measured yet; `ctest -R automation` prints it | 99 deferred + the search tool |
+| all (the old way) | 60,238 | 15,059 | 99 |
+| scene group only | 24,394 | 6,098 | 43 |
+| look only | 21,482 | 5,370 | 42 |
+| chat only | 1,316 | 329 | 0 |
+| tool search (the default now) | 62,390 sent; 1,283 read up front | 15,597 sent; about 320 read up front | 99 deferred + the search tool |
+
+With tool search every definition is still in the request body (62,390 bytes), but the model reads only the part that
+is not deferred (1,283 bytes: the system prompt, the question and the search tool) until it searches; each search then
+loads a few definitions (5 by default). Measured 2026-12-06 with `ctest -R automation`; how the API bills the deferred
+definitions and its own tool-search instructions is not measured (needs a real API call).
 
 These are one request each. A task that runs many steps sends one request per step, so the old cost grew with
 every step; Claude Code's own system prompt and tools are not in these numbers. Cache reads are shown apart in the token line, because

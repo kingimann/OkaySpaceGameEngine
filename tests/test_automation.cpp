@@ -1673,16 +1673,18 @@ void TestChatAgent(Driver& d) {
         CHECK(c && c->title == "first question" && !c->messages[3].streaming && c->messages[3].usage.Total() == 110);
         CHECK(made.size() == 1);   // the same agent went on: one conversation, the history sent again
         CHECK(!made.empty() && J(made[0]->sent.back().body).Get("messages")->array.size() == 3);
-        // Retry: the last answer is dropped and asked for again from the history before it.
+        // Retry: the last answer is dropped and asked for again from the history before it (a new agent, so a new fake
+        // transport: its first scripted answer is number 5).
         CHECK(ea.Retry(d.ed, err));
         settle();
-        CHECK(c->messages.size() == 4 && c->messages[3].text == "answer 3");
+        CHECK(c->messages.size() == 4 && c->messages[3].text == "answer 5" && made.size() == 2);
+        CHECK(J(made[1]->sent.back().body).Get("messages")->array.size() == 3);   // first question, answer 1, second question
         // Edit the first question: it and everything after it go; its text comes back for the input box.
         std::string text;
         CHECK(ea.EditMessage(0, text) && text == "first question" && c->messages.empty());
         CHECK(ea.Send(d.ed, "first question, again", err));
         settle();
-        CHECK(c->messages.size() == 2 && c->messages[1].text == "answer 4");
+        CHECK(c->messages.size() == 2 && c->messages[1].text == "answer 9" && made.size() == 3);
         CHECK(J(made.back()->sent.back().body).Get("messages")->array.size() == 1);   // nothing of the old chat went with it
         ea.agent.reset();
         ea.host.reset();
@@ -1850,7 +1852,9 @@ void TestClaudeCodeBackend(Driver& d, const TempDir& tmp) {
     CHECK(Frames(d, [&] { return !ea.Running(); }));
     CHECK(ea.agent->state() == Agent::State::Failed && ea.agent->error().find("not signed in") != std::string::npos);
     // ... and before a run: Start refuses with the reason.
+    // (The sign-in is checked when the window opens, not on every message, so the test asks for a fresh check here.)
     SetEnv("FAKE_CLAUDE_MODE", "signed_out");
+    ea.claudeChecked = false;
     CHECK(!ea.Start(d.ed, "anything", err) && err.find("not signed in") != std::string::npos);
 
     SetEnv("FAKE_CLAUDE_MODE", "");

@@ -1923,3 +1923,15 @@ node 1997 Fn.Okay.Inventory.grid_add
 node 1998 Fn.Okay.Inventory.grid_fits
 node 1999 Fn.Okay.Inventory.grid_weight
 node 2000 Fn.Okay.Inventory.selected_item
+node 2001 Fn.Okay.Navigation.arrived
+node 2002 Fn.Okay.Navigation.block_cells
+node 2003 Fn.Okay.Navigation.grid_arrived
+node 2004 Fn.Okay.Navigation.grid_move_cell
+node 2005 Fn.Okay.Navigation.grid_move_to
+node 2006 Fn.Okay.Navigation.grid_stop
+node 2007 Fn.Okay.Navigation.move_to
+node 2008 Fn.Okay.Navigation.remaining
+node 2009 Fn.Okay.Navigation.set_cell_cost
+node 2010 Fn.Okay.Navigation.set_tile_cost
+node 2011 Fn.Okay.Navigation.stop
+node 2012 Fn.Okay.Navigation.unblock_cells

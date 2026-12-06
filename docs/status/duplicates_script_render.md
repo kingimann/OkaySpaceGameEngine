@@ -360,8 +360,9 @@ Build mode and navigation are kept as they are, on purpose. The build-mode built
 `build_redo`) drive the scene's first BuildMode (the player's) and are quiet without one; the `Okay.Inventory` build
 entries act on the target object's BuildMode. The navigation built-ins (`nav_move_to`, `nav_arrived`, `nav_remaining`,
 `grid_move_to`, `grid_move_cell`, `grid_arrived`, `grid_set_tile_cost`, `grid_set_cell_cost`, `grid_block`) take an
-optional object name first and answer 1 / 0 quietly. Making them aliases would change what existing game scripts do,
-so they stay hand-written and the coverage page lists them as "differs" with the reason.
+optional object name first and answer 1 / 0 quietly. Making them plain aliases would change what existing game scripts
+do, so they stayed hand-written and the coverage page listed them as "differs" (group 7 below made them aliases with a
+helper that keeps both).
 
 Component rows, group 6 (inventory, branch `claude2/okayscript-one-front-7`): five new `Okay.Inventory` entries written
 from Inventory, InventoryUI, GridInventory, ItemPickup and ItemDatabase: `add_some` (adds what fits and gives the
@@ -373,7 +374,21 @@ warning: that is an answer), and `grid_add` with fewer than 1 adds one. A missin
 once and answers "" / false / 0, the values the old names gave. Checked in `test_script_vm_aliases` (suite "inventory
 and grid inventory names") and the existing `test_inventory_script`, which still uses the old names.
 
-What is left of step 5 is the 62 "component" rows (the same check against the generated bindings) and the 861
+Component rows, group 7 (navigation, branch `claude2/okayscript-one-front-8`): the navigation names from group 5 are now
+aliases after all, with their old answers kept. A new area `Okay.Navigation` has 12 entries written from NavMeshAgent,
+GridPathAgent2D, GridCostLayer and GridObstacle2D: `move_to`, `stop`, `arrived`, `remaining`, `grid_move_to`,
+`grid_move_cell`, `grid_stop`, `grid_arrived`, `set_tile_cost`, `set_cell_cost`, `block_cells`, `unblock_cells`. A new
+alias helper, `aliasNameFirst`, keeps the old shape: a leading text or object reference is the object (`""` and
+`"self"` mean this object), the object goes last for the shared call, and a yes / no answer comes back as the number
+1 / 0, as before. So `nav_move_to("Guard", x, y, z)`, `nav_arrived()` and `grid_block("Map", 4, 4)` give the same
+numbers as before. Two things change: a missing agent, cost layer or obstacle now warns once (the answer is still 0),
+and `nav_move_to` with only two numbers still does nothing and answers 0 but now says the point is missing. The
+VM's `nav_move_to`, `nav_stop`, `nav_arrived`, `nav_remaining`, `grid_move_to`, `grid_move_cell`, `grid_stop`,
+`grid_arrived`, `grid_set_tile_cost`, `grid_set_cell_cost`, `grid_block` and `grid_clear` are aliases. Build mode stays
+hand-written (the scene's first BuildMode is a different object, not just a different argument order). Checked in
+`test_script_vm_aliases` (suite "navigation names").
+
+What is left of step 5 is the 62 "component" rows (the same check against the generated bindings) and the 858
 "missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a

@@ -25,9 +25,13 @@
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/GridCostLayer.hpp"
 #include "okay/Components/GridInventory.hpp"
+#include "okay/Components/GridObstacle2D.hpp"
+#include "okay/Components/GridPathAgent2D.hpp"
 #include "okay/Components/InventoryUI.hpp"
 #include "okay/Components/LogicLinks.hpp"
+#include "okay/Components/NavMeshAgent.hpp"
 #include "okay/Components/QuestLog.hpp"
 #include "okay/Components/Spawner.hpp"
 #include "okay/Components/StoryState.hpp"
@@ -577,6 +581,52 @@ static void InventoryNames() {
     CHECK(F("w1") == F("w2") && F("w1") == bag->TotalWeight());
 }
 
+static void NavigationNames() {
+    RUN_SUITE("navigation names: the object may come first, yes / no stays 1 / 0");
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    NavMeshAgent* mine = hero->AddComponent<NavMeshAgent>();
+    GridPathAgent2D* walker = hero->AddComponent<GridPathAgent2D>();
+    GameObject* guard = scene.CreateGameObject("Guard");
+    NavMeshAgent* theirs = guard->AddComponent<NavMeshAgent>();
+    GameObject* map = scene.CreateGameObject("Map");
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var m1 = -1; var m2 = -1; var m3 = false; var s1 = -1; var a1 = -1; var a2 = true; var r1 = -1; var r2 = -1;\n"
+        "var none1 = -1; var short1 = -1; var g1 = -1; var g2 = false; var c1 = -1; var c2 = false; var b1 = -1; var u1 = -1;\n"
+        "function on_start() {\n"
+        "  m1 = nav_move_to(1, 2, 3); m2 = nav_move_to(\"Guard\", 4, 5, 6); s1 = nav_stop(\"Guard\");\n"
+        "  a1 = nav_arrived(); a2 = Okay.Navigation.arrived(\"Guard\"); r1 = nav_remaining(\"Guard\"); r2 = Okay.Navigation.remaining();\n"
+        "  none1 = nav_arrived(\"Map\"); short1 = nav_move_to(\"Guard\", 7, 8);\n"
+        "  g1 = grid_move_cell(2, 3); g2 = Okay.Navigation.grid_move_cell(2, 3);\n"
+        "  c1 = grid_set_tile_cost(\"Map\", 3, 5); c2 = Okay.Navigation.set_cell_cost(1, 1, 9, \"Map\");\n"
+        "  b1 = grid_block(\"Map\", 4, 4); u1 = grid_clear(\"Map\");\n"
+        "  m3 = Okay.Navigation.move_to(Vector3(9, 9, 9), \"Map\");\n"
+        "}\n", &err));
+    scene.Start();
+    auto F = [&](const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); };
+    auto G = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK(F("m1") == 1.0f && F("m2") == 1.0f && F("s1") == 1.0f);   // the old names still answer the number 1
+    CHECK(G("m1").IsNumber() && G("s1").IsNumber() && G("a1").IsNumber() && G("none1").IsNumber());
+    CHECK(mine->Destination().x == 1.0f && mine->Destination().z == 3.0f);
+    CHECK(theirs->Destination().x == 4.0f && theirs->Destination().z == 6.0f && theirs->IsStopped());
+    CHECK(F("a1") == 0.0f && !G("a2").AsBool() && F("r1") == 0.0f && F("r2") == 0.0f);
+    CHECK(F("none1") == 0.0f);                                      // no agent: 0, as before (now with a warning)
+    CHECK(F("short1") == 0.0f && theirs->Destination().x == 4.0f);   // two numbers are not a point: nothing moves
+    CHECK(F("g1") == 1.0f && G("g2").AsBool() && walker->HasGoal());
+    GridCostLayer* layer = map->GetComponent<GridCostLayer>();
+    CHECK(F("c1") == 1.0f && G("c2").AsBool() && layer != nullptr);
+    if (layer) {
+        std::vector<float> costs;
+        layer->FillTileCosts(costs);
+        float cell = 0.0f;
+        CHECK(costs.size() > 3 && costs[3] == 5.0f && layer->CellOverride(1, 1, cell) && cell == 9.0f);
+    }
+    CHECK(F("b1") == 1.0f && F("u1") == 1.0f && map->GetComponent<GridObstacle2D>() != nullptr);
+    CHECK(!G("m3").AsBool());                                       // Map has no Nav Mesh Agent
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -594,5 +644,6 @@ int main() {
     StoryNames();
     SpawnerLogicNames();
     InventoryNames();
+    NavigationNames();
     TEST_MAIN_RESULT();
 }

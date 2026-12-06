@@ -17,16 +17,16 @@
 | Mark | Built-ins | Meaning |
 |---|---|---|
 | same | 0 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
-| differs | 95 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
+| differs | 86 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
 | component | 62 | the same engine call as a generated component binding: becomes an alias of it |
 | language | 37 | calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library |
-| missing | 861 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
+| missing | 858 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
 | remove | 23 | a second copy: a name okay_api.json already retired, or the same body as another built-in |
-| **all** | **1078** | |
+| **all** | **1066** | |
 
-Read against 318 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 274 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
+Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 286 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
 
-**Already aliases of the OkayEngine API: 149.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
+**Already aliases of the OkayEngine API: 161.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
 
 | Name | Now calls | Where |
 |---|---|---|
@@ -52,6 +52,18 @@ Read against 318 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:199` |
 | `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:200` |
 | `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:201` |
+| `nav_move_to` | `Okay.Navigation.move_to` | `OkayScriptVM_Navigation.cpp:11` |
+| `nav_stop` | `Okay.Navigation.stop` | `OkayScriptVM_Navigation.cpp:12` |
+| `nav_arrived` | `Okay.Navigation.arrived` | `OkayScriptVM_Navigation.cpp:13` |
+| `nav_remaining` | `Okay.Navigation.remaining` | `OkayScriptVM_Navigation.cpp:14` |
+| `grid_move_to` | `Okay.Navigation.grid_move_to` | `OkayScriptVM_Navigation.cpp:24` |
+| `grid_move_cell` | `Okay.Navigation.grid_move_cell` | `OkayScriptVM_Navigation.cpp:25` |
+| `grid_stop` | `Okay.Navigation.grid_stop` | `OkayScriptVM_Navigation.cpp:26` |
+| `grid_arrived` | `Okay.Navigation.grid_arrived` | `OkayScriptVM_Navigation.cpp:27` |
+| `grid_set_tile_cost` | `Okay.Navigation.set_tile_cost` | `OkayScriptVM_Navigation.cpp:28` |
+| `grid_set_cell_cost` | `Okay.Navigation.set_cell_cost` | `OkayScriptVM_Navigation.cpp:29` |
+| `grid_block` | `Okay.Navigation.block_cells` | `OkayScriptVM_Navigation.cpp:30` |
+| `grid_clear` | `Okay.Navigation.unblock_cells` | `OkayScriptVM_Navigation.cpp:31` |
 | `move3` | `Okay.Transform.move_local_by` | `OkayScriptVM_Physics.cpp:16` |
 | `set_pos3` | `Okay.Transform.set_local_position` | `OkayScriptVM_Physics.cpp:17` |
 | `rotate3` | `Okay.Transform.turn_by` | `OkayScriptVM_Physics.cpp:18` |
@@ -191,7 +203,7 @@ Read against 318 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `OkayScriptVM_Input.cpp` | 0 | 7 | 1 | 3 | 85 | 1 |
 | `OkayScriptVM_Inventory.cpp` | 0 | 3 | 5 | 0 | 19 | 0 |
 | `OkayScriptVM_Math.cpp` | 0 | 0 | 0 | 7 | 4 | 0 |
-| `OkayScriptVM_Navigation.cpp` | 0 | 9 | 1 | 0 | 10 | 0 |
+| `OkayScriptVM_Navigation.cpp` | 0 | 0 | 1 | 0 | 7 | 0 |
 | `OkayScriptVM_Network.cpp` | 0 | 11 | 0 | 0 | 236 | 2 |
 | `OkayScriptVM_Physics.cpp` | 0 | 17 | 0 | 2 | 78 | 0 |
 | `OkayScriptVM_Scene.cpp` | 0 | 2 | 0 | 5 | 7 | 10 |
@@ -660,26 +672,14 @@ Read against 318 OkayEngine API entries (and 205 names it retired), 50 shared-re
 
 | Built-in | Line | Mark | Same as / use | Why |
 |---|---|---|---|---|
-| `nav_move_to` | 22 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `nav_stop` | 28 | missing |  | no OkayEngine API entry does this yet |
-| `nav_arrived` | 33 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `nav_remaining` | 37 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `grid_move_to` | 69 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `grid_move_cell` | 75 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `grid_stop` | 81 | missing |  | no OkayEngine API entry does this yet |
-| `grid_arrived` | 86 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `grid_set_tile_cost` | 90 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `grid_set_cell_cost` | 98 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `grid_block` | 106 | differs |  | takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name |
-| `grid_clear` | 114 | missing |  | no OkayEngine API entry does this yet |
-| `nav_path_exists` | 148 | missing |  | no OkayEngine API entry does this yet |
-| `nav_path_length` | 152 | missing |  | no OkayEngine API entry does this yet |
-| `nav_point_walkable` | 165 | missing |  | no OkayEngine API entry does this yet |
-| `nav_nearest_point` | 169 | missing |  | no OkayEngine API entry does this yet |
-| `bt_set` | 197 | missing |  | no OkayEngine API entry does this yet |
-| `bt_get` | 203 | missing |  | no OkayEngine API entry does this yet |
-| `bt_run` | 209 | component | `BehaviorTreeRunner.Run` | same engine call as the generated binding |
-| `bt_stop` | 221 | missing |  | no OkayEngine API entry does this yet |
+| `nav_path_exists` | 58 | missing |  | no OkayEngine API entry does this yet |
+| `nav_path_length` | 62 | missing |  | no OkayEngine API entry does this yet |
+| `nav_point_walkable` | 75 | missing |  | no OkayEngine API entry does this yet |
+| `nav_nearest_point` | 79 | missing |  | no OkayEngine API entry does this yet |
+| `bt_set` | 107 | missing |  | no OkayEngine API entry does this yet |
+| `bt_get` | 113 | missing |  | no OkayEngine API entry does this yet |
+| `bt_run` | 119 | component | `BehaviorTreeRunner.Run` | same engine call as the generated binding |
+| `bt_stop` | 131 | missing |  | no OkayEngine API entry does this yet |
 
 ### `OkayScriptVM_Network.cpp`
 
@@ -1500,6 +1500,18 @@ Read against 318 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:199` |
 | `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:200` |
 | `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:201` |
+| `nav_move_to` | `Okay.Navigation.move_to` | `OkayScriptVM_Navigation.cpp:11` |
+| `nav_stop` | `Okay.Navigation.stop` | `OkayScriptVM_Navigation.cpp:12` |
+| `nav_arrived` | `Okay.Navigation.arrived` | `OkayScriptVM_Navigation.cpp:13` |
+| `nav_remaining` | `Okay.Navigation.remaining` | `OkayScriptVM_Navigation.cpp:14` |
+| `grid_move_to` | `Okay.Navigation.grid_move_to` | `OkayScriptVM_Navigation.cpp:24` |
+| `grid_move_cell` | `Okay.Navigation.grid_move_cell` | `OkayScriptVM_Navigation.cpp:25` |
+| `grid_stop` | `Okay.Navigation.grid_stop` | `OkayScriptVM_Navigation.cpp:26` |
+| `grid_arrived` | `Okay.Navigation.grid_arrived` | `OkayScriptVM_Navigation.cpp:27` |
+| `grid_set_tile_cost` | `Okay.Navigation.set_tile_cost` | `OkayScriptVM_Navigation.cpp:28` |
+| `grid_set_cell_cost` | `Okay.Navigation.set_cell_cost` | `OkayScriptVM_Navigation.cpp:29` |
+| `grid_block` | `Okay.Navigation.block_cells` | `OkayScriptVM_Navigation.cpp:30` |
+| `grid_clear` | `Okay.Navigation.unblock_cells` | `OkayScriptVM_Navigation.cpp:31` |
 | `move3` | `Okay.Transform.move_local_by` | `OkayScriptVM_Physics.cpp:16` |
 | `set_pos3` | `Okay.Transform.set_local_position` | `OkayScriptVM_Physics.cpp:17` |
 | `rotate3` | `Okay.Transform.turn_by` | `OkayScriptVM_Physics.cpp:18` |

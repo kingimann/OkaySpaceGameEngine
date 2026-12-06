@@ -1784,6 +1784,37 @@ Maths helpers.
 | `Okay.Logic.LoadActions(text)` | `Okay.Logic.LoadActions/1` | step | text (Text) | - | Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice. |
 | `Okay.Logic.LoadActions(text, target)` | `Okay.Logic.LoadActions/2` | step | text (Text), target (Object) | - | Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice. |
 
+## Okay.Navigation
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Navigation.MoveTo(point)` | `Okay.Navigation.MoveTo/1` | step | point (Vector3) | Result (Bool) | Send the object's Nav Mesh Agent walking to a point over the navmesh. True once it has the new destination. |
+| `Okay.Navigation.MoveTo(point, target)` | `Okay.Navigation.MoveTo/2` | step | point (Vector3), target (Object) | Result (Bool) | Send the object's Nav Mesh Agent walking to a point over the navmesh. True once it has the new destination. |
+| `Okay.Navigation.Stop()` | `Okay.Navigation.Stop/0` | step | - | Result (Bool) | Stop the Nav Mesh Agent where it is (it keeps its destination). True when it has one. |
+| `Okay.Navigation.Stop(target)` | `Okay.Navigation.Stop/1` | step | target (Object) | Result (Bool) | Stop the Nav Mesh Agent where it is (it keeps its destination). True when it has one. |
+| `Okay.Navigation.Arrived()` | `Okay.Navigation.Arrived/0` | value | - | Result (Bool) | True once the Nav Mesh Agent reached its last destination. |
+| `Okay.Navigation.Arrived(target)` | `Okay.Navigation.Arrived/1` | value | target (Object) | Result (Bool) | True once the Nav Mesh Agent reached its last destination. |
+| `Okay.Navigation.Remaining()` | `Okay.Navigation.Remaining/0` | value | - | Result (Number) | How far the Nav Mesh Agent still has to walk along its path (0 when it has none). |
+| `Okay.Navigation.Remaining(target)` | `Okay.Navigation.Remaining/1` | value | target (Object) | Result (Number) | How far the Nav Mesh Agent still has to walk along its path (0 when it has none). |
+| `Okay.Navigation.GridMoveTo(x, y)` | `Okay.Navigation.GridMoveTo/2` | step | x (Number), y (Number) | Result (Bool) | Send the object's Grid Path Agent 2D walking to the grid cell that holds this world point. True once it has the goal. |
+| `Okay.Navigation.GridMoveTo(x, y, target)` | `Okay.Navigation.GridMoveTo/3` | step | x (Number), y (Number), target (Object) | Result (Bool) | Send the object's Grid Path Agent 2D walking to the grid cell that holds this world point. True once it has the goal. |
+| `Okay.Navigation.GridMoveCell(x, y)` | `Okay.Navigation.GridMoveCell/2` | step | x (Number), y (Number) | Result (Bool) | Send the Grid Path Agent 2D walking to this grid cell. True once it has the goal. |
+| `Okay.Navigation.GridMoveCell(x, y, target)` | `Okay.Navigation.GridMoveCell/3` | step | x (Number), y (Number), target (Object) | Result (Bool) | Send the Grid Path Agent 2D walking to this grid cell. True once it has the goal. |
+| `Okay.Navigation.GridStop()` | `Okay.Navigation.GridStop/0` | step | - | Result (Bool) | Stop the Grid Path Agent 2D. True when it has one. |
+| `Okay.Navigation.GridStop(target)` | `Okay.Navigation.GridStop/1` | step | target (Object) | Result (Bool) | Stop the Grid Path Agent 2D. True when it has one. |
+| `Okay.Navigation.GridArrived()` | `Okay.Navigation.GridArrived/0` | value | - | Result (Bool) | True once the Grid Path Agent 2D reached its goal. |
+| `Okay.Navigation.GridArrived(target)` | `Okay.Navigation.GridArrived/1` | value | target (Object) | Result (Bool) | True once the Grid Path Agent 2D reached its goal. |
+| `Okay.Navigation.SetTileCost(tile, cost)` | `Okay.Navigation.SetTileCost/2` | step | tile (Number), cost (Number) | Result (Bool) | Make every cell of this tile kind cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.SetTileCost(tile, cost, target)` | `Okay.Navigation.SetTileCost/3` | step | tile (Number), cost (Number), target (Object) | Result (Bool) | Make every cell of this tile kind cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.SetCellCost(x, y, cost)` | `Okay.Navigation.SetCellCost/3` | step | x (Number), y (Number), cost (Number) | Result (Bool) | Make one grid cell cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.SetCellCost(x, y, cost, target)` | `Okay.Navigation.SetCellCost/4` | step | x (Number), y (Number), cost (Number), target (Object) | Result (Bool) | Make one grid cell cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.BlockCells(x, y)` | `Okay.Navigation.BlockCells/2` | step | x (Number), y (Number) | Result (Bool) | Block grid cells with the object's Grid Obstacle 2D (added when it has none), starting at this cell; agents whose route used them find a new one. |
+| `Okay.Navigation.BlockCells(x, y, target)` | `Okay.Navigation.BlockCells/3` | step | x (Number), y (Number), target (Object) | Result (Bool) | Block grid cells with the object's Grid Obstacle 2D (added when it has none), starting at this cell; agents whose route used them find a new one. |
+| `Okay.Navigation.UnblockCells()` | `Okay.Navigation.UnblockCells/0` | step | - | Result (Bool) | Stop the object's Grid Obstacle 2D blocking its cells. |
+| `Okay.Navigation.UnblockCells(target)` | `Okay.Navigation.UnblockCells/1` | step | target (Object) | Result (Bool) | Stop the object's Grid Obstacle 2D blocking its cells. |
+
 ## Okay.Math
 
 

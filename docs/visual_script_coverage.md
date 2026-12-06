@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1902 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1914 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -146,6 +146,18 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Math.pi` | `Fn.Okay.Math.pi` |
 | `Okay.Math.random` | `Fn.Okay.Math.random` |
 | `Okay.Math.random_whole` | `Fn.Okay.Math.random_whole` |
+| `Okay.Navigation.arrived` | `Fn.Okay.Navigation.arrived` |
+| `Okay.Navigation.block_cells` | `Fn.Okay.Navigation.block_cells` |
+| `Okay.Navigation.grid_arrived` | `Fn.Okay.Navigation.grid_arrived` |
+| `Okay.Navigation.grid_move_cell` | `Fn.Okay.Navigation.grid_move_cell` |
+| `Okay.Navigation.grid_move_to` | `Fn.Okay.Navigation.grid_move_to` |
+| `Okay.Navigation.grid_stop` | `Fn.Okay.Navigation.grid_stop` |
+| `Okay.Navigation.move_to` | `Fn.Okay.Navigation.move_to` |
+| `Okay.Navigation.remaining` | `Fn.Okay.Navigation.remaining` |
+| `Okay.Navigation.set_cell_cost` | `Fn.Okay.Navigation.set_cell_cost` |
+| `Okay.Navigation.set_tile_cost` | `Fn.Okay.Navigation.set_tile_cost` |
+| `Okay.Navigation.stop` | `Fn.Okay.Navigation.stop` |
+| `Okay.Navigation.unblock_cells` | `Fn.Okay.Navigation.unblock_cells` |
 | `Okay.Net.call_everywhere` | `Fn.Okay.Net.call_everywhere` |
 | `Okay.Net.connected` | `Fn.Okay.Net.connected` |
 | `Okay.Net.host` | `Fn.Okay.Net.host` |

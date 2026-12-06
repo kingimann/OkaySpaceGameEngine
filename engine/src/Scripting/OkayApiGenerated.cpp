@@ -318,6 +318,18 @@ V LogicFireOutput(GameObject* self, Args& a);
 V LogicSendMessage(GameObject* self, Args& a);
 V LogicRunAction(GameObject* self, Args& a);
 V LogicLoadActions(GameObject* self, Args& a);
+V NavigationMoveTo(GameObject* self, Args& a);
+V NavigationStop(GameObject* self, Args& a);
+V NavigationArrived(GameObject* self, Args& a);
+V NavigationRemaining(GameObject* self, Args& a);
+V NavigationGridMoveTo(GameObject* self, Args& a);
+V NavigationGridMoveCell(GameObject* self, Args& a);
+V NavigationGridStop(GameObject* self, Args& a);
+V NavigationGridArrived(GameObject* self, Args& a);
+V NavigationSetTileCost(GameObject* self, Args& a);
+V NavigationSetCellCost(GameObject* self, Args& a);
+V NavigationBlockCells(GameObject* self, Args& a);
+V NavigationUnblockCells(GameObject* self, Args& a);
 V MathRandom(GameObject* self, Args& a);
 V MathRandomWhole(GameObject* self, Args& a);
 V MathLerp(GameObject* self, Args& a);
@@ -1264,6 +1276,42 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Logic", "load_actions", {P("text", T::String), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&LogicLoadActions), false,
         "Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice.",
         "ActionList::FromText"));
+    out.push_back(Entry("Navigation", "move_to", {P("point", T::Vector3), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationMoveTo), false,
+        "Send the object's Nav Mesh Agent walking to a point over the navmesh. True once it has the new destination.",
+        "NavMeshAgent::SetDestination"));
+    out.push_back(Entry("Navigation", "stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationStop), false,
+        "Stop the Nav Mesh Agent where it is (it keeps its destination). True when it has one.",
+        "NavMeshAgent::Stop"));
+    out.push_back(Entry("Navigation", "arrived", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationArrived), true,
+        "True once the Nav Mesh Agent reached its last destination.",
+        "NavMeshAgent::Arrived"));
+    out.push_back(Entry("Navigation", "remaining", {Opt("target", T::Object, DefaultTarget())}, T::Float, static_cast<ScriptApiFnPtr>(&NavigationRemaining), true,
+        "How far the Nav Mesh Agent still has to walk along its path (0 when it has none).",
+        "NavMeshAgent::RemainingDistance"));
+    out.push_back(Entry("Navigation", "grid_move_to", {P("x", T::Float), P("y", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridMoveTo), false,
+        "Send the object's Grid Path Agent 2D walking to the grid cell that holds this world point. True once it has the goal.",
+        "GridPathAgent2D::SetDestination"));
+    out.push_back(Entry("Navigation", "grid_move_cell", {P("x", T::Int), P("y", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridMoveCell), false,
+        "Send the Grid Path Agent 2D walking to this grid cell. True once it has the goal.",
+        "GridPathAgent2D::SetCell"));
+    out.push_back(Entry("Navigation", "grid_stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridStop), false,
+        "Stop the Grid Path Agent 2D. True when it has one.",
+        "GridPathAgent2D::Stop"));
+    out.push_back(Entry("Navigation", "grid_arrived", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridArrived), true,
+        "True once the Grid Path Agent 2D reached its goal.",
+        "GridPathAgent2D::Arrived"));
+    out.push_back(Entry("Navigation", "set_tile_cost", {P("tile", T::Int), P("cost", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationSetTileCost), false,
+        "Make every cell of this tile kind cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none).",
+        "GridCostLayer::SetTileCost"));
+    out.push_back(Entry("Navigation", "set_cell_cost", {P("x", T::Int), P("y", T::Int), P("cost", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationSetCellCost), false,
+        "Make one grid cell cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none).",
+        "GridCostLayer::SetCellCost"));
+    out.push_back(Entry("Navigation", "block_cells", {P("x", T::Int), P("y", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationBlockCells), false,
+        "Block grid cells with the object's Grid Obstacle 2D (added when it has none), starting at this cell; agents whose route used them find a new one.",
+        "GridObstacle2D::Place"));
+    out.push_back(Entry("Navigation", "unblock_cells", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationUnblockCells), false,
+        "Stop the object's Grid Obstacle 2D blocking its cells.",
+        "GridObstacle2D::Clear"));
     out.push_back(Entry("Math", "random", {Opt("low", T::Float, V(0.0f)), Opt("high", T::Float, V(1.0f))}, T::Float, static_cast<ScriptApiFnPtr>(&MathRandom), false,
         "A random number from low up to high.",
         "Random::Range"));

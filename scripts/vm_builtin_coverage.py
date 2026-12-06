@@ -2,7 +2,7 @@
 """The coverage list of the script VM's hand-written built-ins (plan step 5, "one API").
 
 Reads every `b["name"] = ...` built-in in engine/src/Scripting/OkayScriptVM_*.cpp and every `alias("a", "b")` (and
-`aliasTargetFirst`, the same with the object moved from first to last), and
+`aliasTargetFirst` / `aliasNameFirst`, the same with the object moved from first to last), and
 maps each one against:
   - the OkayEngine API (scripts/okay_api.json: its entries, their `engine` field, and the names it retired),
   - the shared registry's own entries (engine/src/Scripting/ScriptApiCore.cpp, `Fn/Method/Prop("snake_name", ...)`),
@@ -120,7 +120,7 @@ def aliases():
     out = []
     for path in vm_files():
         text = read(path)
-        for m in re.finditer(r'\balias(?:TargetFirst)?\("([^"]+)",\s*"([^"]+)"\)', text):
+        for m in re.finditer(r'\balias(?:TargetFirst|NameFirst)?\("([^"]+)",\s*"([^"]+)"\)', text):
             out.append((m.group(1), m.group(2), rel(path), text.count("\n", 0, m.start()) + 1))
     return out
 
@@ -257,15 +257,6 @@ CHECKED_DIFFERENT = {
     "build_clear": "drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name",
     "build_undo": "drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name",
     "build_redo": "drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name",
-    "nav_move_to": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "nav_arrived": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "nav_remaining": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "grid_move_to": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "grid_move_cell": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "grid_arrived": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "grid_set_tile_cost": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "grid_set_cell_cost": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
-    "grid_block": "takes an optional object name first and answers 1 / 0 quietly; the API takes the object last, so old scripts keep this name",
     "action_x": "one number (x); Okay.Input.action_direction gives the vector",
     "action_y": "one number (y); Okay.Input.action_direction gives the vector",
     "get": "this script's own variable, none when unknown; Okay.Scripts.get reads any object's scripts and reports an unknown one",

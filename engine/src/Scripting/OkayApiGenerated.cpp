@@ -341,6 +341,13 @@ V NavigationSetTileCost(GameObject* self, Args& a);
 V NavigationSetCellCost(GameObject* self, Args& a);
 V NavigationBlockCells(GameObject* self, Args& a);
 V NavigationUnblockCells(GameObject* self, Args& a);
+V InventoryItemInfo(GameObject* self, Args& a);
+V InventorySpawnPickup(GameObject* self, Args& a);
+V InventoryRollLoot(GameObject* self, Args& a);
+V BehaviorSetValue(GameObject* self, Args& a);
+V BehaviorValue(GameObject* self, Args& a);
+V BehaviorRun(GameObject* self, Args& a);
+V BehaviorStop(GameObject* self, Args& a);
 V MathRandom(GameObject* self, Args& a);
 V MathRandomWhole(GameObject* self, Args& a);
 V MathLerp(GameObject* self, Args& a);
@@ -1174,10 +1181,10 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
         "Remove everything from the Inventory (on the object or its root).",
         "ItemPickup::InventoryOf, Inventory::Clear"));
     out.push_back(Entry("Inventory", "craft", {P("output", T::String), Opt("times", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryCraft), false,
-        "Craft a recipe of the object's Crafting component from its Inventory.",
+        "Craft a recipe of the object's Crafting component from its Inventory (fewer than 1 time crafts once); the output may be an id or a name.",
         "Crafting::Craft"));
     out.push_back(Entry("Inventory", "can_craft", {P("output", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryCanCraft), true,
-        "True when the Inventory has what the recipe needs.",
+        "True when the Inventory has what the recipe needs; the output may be an id or a name.",
         "Crafting::CanCraft"));
     out.push_back(Entry("Inventory", "has", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryHas), true,
         "True when the Inventory holds at least this many of the item.",
@@ -1356,6 +1363,27 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Navigation", "unblock_cells", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationUnblockCells), false,
         "Stop the object's Grid Obstacle 2D blocking its cells.",
         "GridObstacle2D::Clear"));
+    out.push_back(Entry("Inventory", "item_info", {P("item", T::String), Opt("field", T::String, V(std::string("name")))}, T::Any, static_cast<ScriptApiFnPtr>(&InventoryItemInfo), true,
+        "A field of an item's definition: name, description, icon, category, weight, stack, rarity, equip, use, prefab, width, height, or a custom value by its key. \"\" for an item nobody defined.",
+        "ItemDatabase::Find, ItemDefinition::Custom"));
+    out.push_back(Entry("Inventory", "spawn_pickup", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("position", T::Vector3, V(Vec3::Zero))}, T::String, static_cast<ScriptApiFnPtr>(&InventorySpawnPickup), false,
+        "Put a pickup of the item on the ground in this script's scene. Gives the new pickup's name.",
+        "ItemPickup::Spawn"));
+    out.push_back(Entry("Inventory", "roll_loot", {P("table", T::String), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryRollLoot), false,
+        "Roll a loot table (.okayloot) into the object's Inventory (or its Grid Inventory); what does not fit lands on the ground. Gives how many items were rolled.",
+        "LootTable::Roll, Inventory::AddPartial"));
+    out.push_back(Entry("Behavior", "set_value", {P("key", T::String), P("value", T::Any), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&BehaviorSetValue), false,
+        "Write a value on the blackboard of the object's Behavior Tree Runner.",
+        "Blackboard::Set"));
+    out.push_back(Entry("Behavior", "value", {P("key", T::String), Opt("target", T::Object, DefaultTarget())}, T::Any, static_cast<ScriptApiFnPtr>(&BehaviorValue), true,
+        "Read a value from the blackboard of the Behavior Tree Runner (none when the key is not there).",
+        "Blackboard::Find"));
+    out.push_back(Entry("Behavior", "run", {Opt("tree", T::String, V(std::string(""))), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&BehaviorRun), false,
+        "Start a behavior tree on the object (\"Assets/Guard.okaybt\"; left out: start the current one over). A Behavior Tree Runner is added when it has none. True while the tree runs.",
+        "BehaviorTreeRunner::LoadTree, BehaviorTreeRunner::Run"));
+    out.push_back(Entry("Behavior", "stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&BehaviorStop), false,
+        "Stop the object's behavior tree.",
+        "BehaviorTreeRunner::Stop"));
     out.push_back(Entry("Math", "random", {Opt("low", T::Float, V(0.0f)), Opt("high", T::Float, V(1.0f))}, T::Float, static_cast<ScriptApiFnPtr>(&MathRandom), false,
         "A random number from low up to high.",
         "Random::Range"));

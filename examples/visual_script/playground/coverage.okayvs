@@ -1946,3 +1946,10 @@ node 2020 Fn.Okay.Inventory.select_slot
 node 2021 Fn.Okay.Inventory.set_slot
 node 2022 Fn.Okay.Inventory.slot
 node 2023 Fn.Okay.Inventory.unequip
+node 2024 Fn.Okay.Inventory.item_info
+node 2025 Fn.Okay.Inventory.spawn_pickup
+node 2026 Fn.Okay.Inventory.roll_loot
+node 2027 Fn.Okay.Behavior.set_value
+node 2028 Fn.Okay.Behavior.value
+node 2029 Fn.Okay.Behavior.run
+node 2030 Fn.Okay.Behavior.stop

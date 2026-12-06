@@ -511,14 +511,16 @@ struct BuiltinTargetFirstFn {
 // aliasNameFirst("from", "Okay.Area.fn"): an old name that takes an optional object first, as fn("Guard", x, y, z) or
 // fn(x, y, z), and answers yes / no as 1 / 0, for a shared function that takes the object last and answers a bool.
 // A leading text or object reference is the object ("" and "self" mean this object); a leading number is the first
-// argument. Extra arguments are dropped, as the old built-ins ignored them.
+// argument. Extra arguments are dropped, as the old built-ins ignored them. aliasNameFirstIfExtra is the same for old
+// names whose first argument is text anyway (a blackboard key): there the object comes first only when one is extra.
 struct NameFirstCall {
     std::function<Value(std::vector<Value>&)> to;
     std::shared_ptr<const ScriptApiEntry> entry;
+    bool onlyWhenExtra = false;   // the first argument is text too (a key): it is the object only when one is extra
     Value operator()(std::vector<Value>& a) const {
         if (entry->params.empty()) return to(a);
         const std::size_t before = entry->params.size() - 1;   // the arguments ahead of the object
-        const bool named = !a.empty() && (a[0].IsString() || a[0].IsObject());
+        const bool named = !a.empty() && (a[0].IsString() || a[0].IsObject()) && (!onlyWhenExtra || a.size() > before);
         Value target = entry->params.back().def;
         if (named && !(a[0].IsString() && (a[0].AsString().empty() || a[0].AsString() == "self"))) target = a[0];
         const std::vector<Value> in(a.begin() + (named ? 1 : 0), a.end());
@@ -545,10 +547,11 @@ struct NameFirstCall {
 };
 struct BuiltinNameFirstFn {
     BuiltinTable* table;
+    bool onlyWhenExtra = false;
     void operator()(const char* from, const char* to) const {
         auto it = table->find(to);
         const ScriptApiEntry* e = FindScriptApi(to);
-        if (it != table->end() && e) (*table)[from] = NameFirstCall{it->second, std::make_shared<const ScriptApiEntry>(*e)};
+        if (it != table->end() && e) (*table)[from] = NameFirstCall{it->second, std::make_shared<const ScriptApiEntry>(*e), onlyWhenExtra};
     }
 };
 // aliasNumberBool("from", "Okay.Area.fn"): an old name with the same arguments as the shared function, whose yes / no
@@ -573,7 +576,7 @@ template <class T> struct HostAnimFn {
 };
 struct BuiltinCtx {
     explicit BuiltinCtx(Runtime& r)
-        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins}, aliasTargetFirst{&r.builtins}, aliasNameFirst{&r.builtins}, aliasNumberBool{&r.builtins},
+        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins}, aliasTargetFirst{&r.builtins}, aliasNameFirst{&r.builtins}, aliasNameFirstIfExtra{&r.builtins, true}, aliasNumberBool{&r.builtins},
           selfObj{&r}, charSelf{HostObjectFn{&r}}, modelSelf{HostObjectFn{&r}}, smSelf{HostObjectFn{&r}} {}
     BuiltinTable& b;
     HostTransformFn tf;
@@ -583,6 +586,7 @@ struct BuiltinCtx {
     BuiltinAliasFn alias;
     BuiltinTargetFirstFn aliasTargetFirst;
     BuiltinNameFirstFn aliasNameFirst;
+    BuiltinNameFirstFn aliasNameFirstIfExtra;
     BuiltinNumberBoolFn aliasNumberBool;
     HostObjectFn selfObj;
     HostAnimFn<Character> charSelf;

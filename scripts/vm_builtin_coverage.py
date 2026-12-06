@@ -120,7 +120,7 @@ def aliases():
     out = []
     for path in vm_files():
         text = read(path)
-        for m in re.finditer(r'\balias(?:TargetFirst|NameFirst|NumberBool)?\("([^"]+)",\s*"([^"]+)"\)', text):
+        for m in re.finditer(r'\balias(?:TargetFirst|NameFirst(?:IfExtra)?|NumberBool)?\("([^"]+)",\s*"([^"]+)"\)', text):
             out.append((m.group(1), m.group(2), rel(path), text.count("\n", 0, m.start()) + 1))
     return out
 
@@ -297,8 +297,6 @@ CHECKED_DIFFERENT = {
     "net_send": "the NetworkManager; the API sends through Net and answers whether it went",
     "prefs_save": "takes a file name; the API always writes game.okayprefs",
     "play_sound": "play_sound(volume) plays a one-shot; the API's argument is a file",
-    "craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
-    "can_craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
 }
 
 

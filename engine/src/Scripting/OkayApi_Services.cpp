@@ -4,6 +4,7 @@
 // Written for this engine from its own classes; no other engine's code.
 #include "OkayApiInternal.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
+#include "okay/Components/BehaviorTreeRunner.hpp"
 #include "okay/Components/BuildMode.hpp"
 #include "okay/Components/Crafting.hpp"
 #include "okay/Components/DialogueRunner.hpp"
@@ -22,6 +23,8 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Inventory/InventoryOps.hpp"
 #include "okay/Inventory/ItemDatabase.hpp"
+#include "okay/Inventory/LootTable.hpp"
+#include "okay/Core/Random.hpp"
 #include "okay/Core/Prefs.hpp"
 #include "okay/Core/SaveData.hpp"
 #include "okay/Core/SaveGame.hpp"
@@ -545,11 +548,71 @@ V InventoryDrop(GameObject* self, Args& a) {
     return V((float)dropped);
 }
 V InventoryCraft(GameObject* self, Args& a) {
-    const int n = IntArg(a[1]);
-    if (n <= 0) throw ScriptApiError("craft at least once");
-    return V(Need<Crafting>(Me(self, a[2]), "Crafting").Craft(a[0].AsString(), n));
+    const int n = std::max(1, IntArg(a[1]));   // fewer than 1 crafts once, as craft always did
+    return V(Need<Crafting>(Me(self, a[2]), "Crafting").Craft(ItemId(a[0]), n));
 }
-V InventoryCanCraft(GameObject* self, Args& a) { return V(Need<Crafting>(Me(self, a[1]), "Crafting").CanCraft(a[0].AsString())); }
+V InventoryCanCraft(GameObject* self, Args& a) { return V(Need<Crafting>(Me(self, a[1]), "Crafting").CanCraft(ItemId(a[0]))); }
+V InventoryItemInfo(GameObject*, Args& a) {
+    const ItemDefinition* d = ItemDatabase::Get().Find(ItemId(a[0]));
+    if (!d) return V(std::string());
+    const std::string f = a[1].AsString();
+    if (f == "name") return V(d->DisplayName());
+    if (f == "description") return V(d->description);
+    if (f == "icon") return V(d->icon);
+    if (f == "category") return V(d->category);
+    if (f == "weight") return V(d->weight);
+    if (f == "stack") return V((float)d->maxStack);
+    if (f == "rarity") return V((float)d->rarity);
+    if (f == "equip") return V(std::string(EquipSlotName(d->equip)));
+    if (f == "use") return V(d->useAction);
+    if (f == "prefab") return V(d->worldPrefab);
+    if (f == "width") return V((float)d->gridW);
+    if (f == "height") return V((float)d->gridH);
+    return V(d->Custom(f));   // a custom value by its key ("" when the item has none)
+}
+V InventorySpawnPickup(GameObject* self, Args& a) {
+    GameObject* g = ItemPickup::Spawn(NeedScene(self), ItemId(a[0]), std::max(1, IntArg(a[1])), {}, a[2].AsVec3());
+    return V(g ? g->name : std::string());
+}
+V InventoryRollLoot(GameObject* self, Args& a) {
+    GameObject* t = Me(self, a[1]);
+    Inventory* inv = ItemPickup::InventoryOf(t);
+    GridInventory* grid = t->GetComponent<GridInventory>();
+    int n = 0;
+    for (const auto& st : LootTable::Cached(a[0].AsString()).Roll(Random::Shared())) {
+        n += st.count;
+        int left = st.count;
+        if (inv) left = inv->AddPartial(st.item, left);
+        else if (grid) for (; left > 0 && grid->AddDefined(st.item, 1) >= 0; --left) {}
+        // What does not fit lands at the object's feet.
+        if (left > 0 && t->scene() && t->transform) ItemPickup::Spawn(*t->scene(), st.item, left, {}, t->transform->Position());
+    }
+    return V((float)n);
+}
+
+// ---- Behavior ----
+V BehaviorSetValue(GameObject* self, Args& a) {
+    Need<BehaviorTreeRunner>(Me(self, a[2]), "BehaviorTreeRunner").blackboard.Set(a[0].AsString(), BtValue::FromVs(a[1]));
+    return V(true);
+}
+V BehaviorValue(GameObject* self, Args& a) {
+    const BtValue* v = Need<BehaviorTreeRunner>(Me(self, a[1]), "BehaviorTreeRunner").blackboard.Find(a[0].AsString());
+    return v ? v->ToVs() : V();
+}
+V BehaviorRun(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    BehaviorTreeRunner* r = g->GetComponent<BehaviorTreeRunner>();
+    if (!r) r = g->AddComponent<BehaviorTreeRunner>();
+    const std::string tree = a[0].AsString();
+    if (!tree.empty()) {
+        std::string err;
+        if (!r->LoadTree(tree, &err)) throw ScriptApiError(err);
+    }
+    r->Run();
+    return V(r->IsRunning());
+}
+V BehaviorStop(GameObject* self, Args& a) { Need<BehaviorTreeRunner>(Me(self, a[0]), "BehaviorTreeRunner").Stop(); return V(true); }
+
 V InventoryAddSome(GameObject* self, Args& a) {
     const int n = IntArg(a[1]);
     // No Inventory (or no such object) is an answer here, not a mistake: nothing fitted.

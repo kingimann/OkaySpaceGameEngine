@@ -1694,11 +1694,11 @@ Maths helpers.
 | `Okay.Inventory.IsFull(target)` | `Okay.Inventory.IsFull/1` | value | target (Object) | Result (Bool) | True when every slot is used. |
 | `Okay.Inventory.EmptyOut()` | `Okay.Inventory.EmptyOut/0` | step | - | - | Remove everything from the Inventory (on the object or its root). |
 | `Okay.Inventory.EmptyOut(target)` | `Okay.Inventory.EmptyOut/1` | step | target (Object) | - | Remove everything from the Inventory (on the object or its root). |
-| `Okay.Inventory.Craft(output)` | `Okay.Inventory.Craft/1` | step | output (Text) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory. |
-| `Okay.Inventory.Craft(output, times)` | `Okay.Inventory.Craft/2` | step | output (Text), times (Number) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory. |
-| `Okay.Inventory.Craft(output, times, target)` | `Okay.Inventory.Craft/3` | step | output (Text), times (Number), target (Object) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory. |
-| `Okay.Inventory.CanCraft(output)` | `Okay.Inventory.CanCraft/1` | value | output (Text) | Result (Bool) | True when the Inventory has what the recipe needs. |
-| `Okay.Inventory.CanCraft(output, target)` | `Okay.Inventory.CanCraft/2` | value | output (Text), target (Object) | Result (Bool) | True when the Inventory has what the recipe needs. |
+| `Okay.Inventory.Craft(output)` | `Okay.Inventory.Craft/1` | step | output (Text) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory (fewer than 1 time crafts once); the output may be an id or a name. |
+| `Okay.Inventory.Craft(output, times)` | `Okay.Inventory.Craft/2` | step | output (Text), times (Number) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory (fewer than 1 time crafts once); the output may be an id or a name. |
+| `Okay.Inventory.Craft(output, times, target)` | `Okay.Inventory.Craft/3` | step | output (Text), times (Number), target (Object) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory (fewer than 1 time crafts once); the output may be an id or a name. |
+| `Okay.Inventory.CanCraft(output)` | `Okay.Inventory.CanCraft/1` | value | output (Text) | Result (Bool) | True when the Inventory has what the recipe needs; the output may be an id or a name. |
+| `Okay.Inventory.CanCraft(output, target)` | `Okay.Inventory.CanCraft/2` | value | output (Text), target (Object) | Result (Bool) | True when the Inventory has what the recipe needs; the output may be an id or a name. |
 | `Okay.Inventory.Has(item)` | `Okay.Inventory.Has/1` | value | item (Text) | Result (Bool) | True when the Inventory holds at least this many of the item. |
 | `Okay.Inventory.Has(item, count)` | `Okay.Inventory.Has/2` | value | item (Text), count (Number) | Result (Bool) | True when the Inventory holds at least this many of the item. |
 | `Okay.Inventory.Has(item, count, target)` | `Okay.Inventory.Has/3` | value | item (Text), count (Number), target (Object) | Result (Bool) | True when the Inventory holds at least this many of the item. |
@@ -1748,6 +1748,13 @@ Maths helpers.
 | `Okay.Inventory.ChooseBuildPiece(slot, target)` | `Okay.Inventory.ChooseBuildPiece/2` | step | slot (Number), target (Object) | - | Choose which palette piece BuildMode places. |
 | `Okay.Inventory.BuildAt(origin, direction)` | `Okay.Inventory.BuildAt/2` | step | origin (Vector3), direction (Vector3) | Result (Object) | Place the chosen piece where a ray from origin along direction lands. |
 | `Okay.Inventory.BuildAt(origin, direction, target)` | `Okay.Inventory.BuildAt/3` | step | origin (Vector3), direction (Vector3), target (Object) | Result (Object) | Place the chosen piece where a ray from origin along direction lands. |
+| `Okay.Inventory.ItemInfo(item)` | `Okay.Inventory.ItemInfo/1` | value | item (Text) | Result (Any) | A field of an item's definition: name, description, icon, category, weight, stack, rarity, equip, use, prefab, width, height, or a custom value by its key. "" for an item nobody defined. |
+| `Okay.Inventory.ItemInfo(item, field)` | `Okay.Inventory.ItemInfo/2` | value | item (Text), field (Text) | Result (Any) | A field of an item's definition: name, description, icon, category, weight, stack, rarity, equip, use, prefab, width, height, or a custom value by its key. "" for an item nobody defined. |
+| `Okay.Inventory.SpawnPickup(item)` | `Okay.Inventory.SpawnPickup/1` | step | item (Text) | Result (Text) | Put a pickup of the item on the ground in this script's scene. Gives the new pickup's name. |
+| `Okay.Inventory.SpawnPickup(item, count)` | `Okay.Inventory.SpawnPickup/2` | step | item (Text), count (Number) | Result (Text) | Put a pickup of the item on the ground in this script's scene. Gives the new pickup's name. |
+| `Okay.Inventory.SpawnPickup(item, count, position)` | `Okay.Inventory.SpawnPickup/3` | step | item (Text), count (Number), position (Vector3) | Result (Text) | Put a pickup of the item on the ground in this script's scene. Gives the new pickup's name. |
+| `Okay.Inventory.RollLoot(table)` | `Okay.Inventory.RollLoot/1` | step | table (Text) | Result (Number) | Roll a loot table (.okayloot) into the object's Inventory (or its Grid Inventory); what does not fit lands on the ground. Gives how many items were rolled. |
+| `Okay.Inventory.RollLoot(table, target)` | `Okay.Inventory.RollLoot/2` | step | table (Text), target (Object) | Result (Number) | Roll a loot table (.okayloot) into the object's Inventory (or its Grid Inventory); what does not fit lands on the ground. Gives how many items were rolled. |
 
 ## Okay.Story
 
@@ -1841,6 +1848,22 @@ Maths helpers.
 | `Okay.Navigation.BlockCells(x, y, target)` | `Okay.Navigation.BlockCells/3` | step | x (Number), y (Number), target (Object) | Result (Bool) | Block grid cells with the object's Grid Obstacle 2D (added when it has none), starting at this cell; agents whose route used them find a new one. |
 | `Okay.Navigation.UnblockCells()` | `Okay.Navigation.UnblockCells/0` | step | - | Result (Bool) | Stop the object's Grid Obstacle 2D blocking its cells. |
 | `Okay.Navigation.UnblockCells(target)` | `Okay.Navigation.UnblockCells/1` | step | target (Object) | Result (Bool) | Stop the object's Grid Obstacle 2D blocking its cells. |
+
+## Okay.Behavior
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Behavior.SetValue(key, value)` | `Okay.Behavior.SetValue/2` | step | key (Text), value (Any) | Result (Bool) | Write a value on the blackboard of the object's Behavior Tree Runner. |
+| `Okay.Behavior.SetValue(key, value, target)` | `Okay.Behavior.SetValue/3` | step | key (Text), value (Any), target (Object) | Result (Bool) | Write a value on the blackboard of the object's Behavior Tree Runner. |
+| `Okay.Behavior.Value(key)` | `Okay.Behavior.Value/1` | value | key (Text) | Result (Any) | Read a value from the blackboard of the Behavior Tree Runner (none when the key is not there). |
+| `Okay.Behavior.Value(key, target)` | `Okay.Behavior.Value/2` | value | key (Text), target (Object) | Result (Any) | Read a value from the blackboard of the Behavior Tree Runner (none when the key is not there). |
+| `Okay.Behavior.Run()` | `Okay.Behavior.Run/0` | step | - | Result (Bool) | Start a behavior tree on the object ("Assets/Guard.okaybt"; left out: start the current one over). A Behavior Tree Runner is added when it has none. True while the tree runs. |
+| `Okay.Behavior.Run(tree)` | `Okay.Behavior.Run/1` | step | tree (Text) | Result (Bool) | Start a behavior tree on the object ("Assets/Guard.okaybt"; left out: start the current one over). A Behavior Tree Runner is added when it has none. True while the tree runs. |
+| `Okay.Behavior.Run(tree, target)` | `Okay.Behavior.Run/2` | step | tree (Text), target (Object) | Result (Bool) | Start a behavior tree on the object ("Assets/Guard.okaybt"; left out: start the current one over). A Behavior Tree Runner is added when it has none. True while the tree runs. |
+| `Okay.Behavior.Stop()` | `Okay.Behavior.Stop/0` | step | - | Result (Bool) | Stop the object's behavior tree. |
+| `Okay.Behavior.Stop(target)` | `Okay.Behavior.Stop/1` | step | target (Object) | Result (Bool) | Stop the object's behavior tree. |
 
 ## Okay.Math
 

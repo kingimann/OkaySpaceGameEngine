@@ -29,8 +29,8 @@ the RHI (bloom, the post chain, particles).
 | RHI Software device | `RHI/SoftwareDevice.cpp` | 579 | all | **Works**; the RHI's reference picture. |
 | RHI OpenGL device | `RHI/GLDevice.cpp` | 679 | GL hosts | **Works** under Xvfb (`rhi_gl`). |
 | RHI Direct3D 11 device | `RHI/D3D11Device.cpp`, `RHI/D3DShared.hpp` | 848 | Windows | Written; WARP test in windows-tests. |
-| RHI Direct3D 12 device | `RHI/D3D12Device.cpp` | 990 | Windows | Written; WARP test in windows-tests. No renderer uses it yet. |
-| RHI Vulkan device + SPIR-V | `RHI/VulkanDevice.cpp`, `RHI/VulkanApi.hpp`, `RHI/VulkanMemory.hpp`, `RHI/SpirvStage.*`, `Spirv.cpp`, `Spirv.hpp` | 3 608 | none ships it | **Compiled, never run** (no Vulkan driver here). Our own API declarations and SPIR-V writer. |
+| RHI Direct3D 12 device | was `RHI/D3D12Device.cpp` | 0 (990 deleted) | - | **Deleted 2026-12-05**: no renderer used it; OkayRenderer is the Direct3D 12 path ([duplicates](../status/duplicates_script_render.md)). |
+| SPIR-V (was: RHI Vulkan device + SPIR-V) | `RHI/SpirvStage.*`, `Spirv.cpp`, `Spirv.hpp` | about 1 690 | OkayRenderer's Vulkan shaders | The RHI Vulkan device (`VulkanDevice.cpp`, `VulkanApi.hpp`, `VulkanMemory.hpp`, 1 921 lines) was **deleted 2026-12-05**: never run, no renderer used it. Our SPIR-V writer stays. |
 | RHI Metal device | `RHI/MetalDevice.mm`, `RHI/MetalTables.hpp`, `RHI/MslCheck.cpp`, `RHI/MetalDevice.hpp` | 1 066 | iOS (not compiled; no Mac) | **Written, never compiled.** Tables tested on Linux. |
 | RHI passes | `RHI/BloomPass.*`, `RHI/PostChain.*`, `RHI/ParticlePass.*`, `RHI/PixelBlit.*`, `RHI/SurfaceShader.*` | 2 057 | GL and D3D11 renderers | **Works** on GL (bloom, the whole post chain, in-frame particles); D3D11 unverified. |
 | **OkayShader** compiler | `OkayShader.cpp`, `OkayShader.hpp`, `ShaderBundle.hpp` | 2 703 | all | **Works**: one `.okayshader` source to GLSL, HLSL, MSL, SPIR-V and a CPU program ([shaders.md](shaders.md)). |
@@ -112,8 +112,8 @@ outside D3D11 (every other GPU frame is read back to the CPU); compute.
 | Software | `software_renderer`, `shadows`, `lighting`, `light_shadows`, `software_local_shadows`, `software_default_shadows`, `software_scene_post`, `ssao_math`, `dof_math`, `post_quality_math`, `post_sky`, `lighting_upgrade`, `lightmap`, `skinning`, `frustum_culling`, `visibility_lod`, `terrain`, `terrain_ops`, `terrain_audit`, `water_visuals`, `voxel*`, `particles_*`, `thumbnail_render_cost`, `okayshader_render`, `bench_frame_smoke`, **`render_bench_smoke`** (new) | Linux CI, headless |
 | OpenGL | `rhi_gl`, `okayshader_gl`, `gl_post_alpha`, `gl_draw_order`, `gl_painter`, `gl_dds_upload`, `gl_texture_asset`, `gpu_frame_bench` (count gate) | Linux CI under Xvfb + Mesa llvmpipe; skip (77) without a display |
 | Direct3D 11 | `d3d11_renderer`, `rhi_d3d11`, `d3d11_painter`, `d3d11_layout`, `d3d_post_hlsl` (text check, all platforms) | windows-tests workflow (WARP); MinGW `-fsyntax-only` |
-| Direct3D 12 | `d3d12_renderer`, `rhi_d3d12` | windows-tests workflow (WARP) |
-| Vulkan | `rhi_vulkan` (skips without a driver), `okayshader_spirv` | Linux; always skipped here |
+| Direct3D 12 | `d3d12_renderer` (`rhi_d3d12` deleted with the device) | windows-tests workflow (WARP) |
+| Vulkan | `okayshader_spirv` (`rhi_vulkan` deleted with the device) | Linux; always skipped here |
 | Metal | `rhi_metal_tables`, `okayshader_msl` (MSL text against `tests/golden/okayshader_msl`) | Linux (no Mac) |
 | RHI | `rhi` (Software device; golden `tests/golden/rhi/software_scene.png`), `rhi_pixel_blit` | Linux headless |
 | Shared | `renderer_features`, `shaders`, `okayshader`, `shader_compile_cache`, `debug_gpu_stats` | Linux |

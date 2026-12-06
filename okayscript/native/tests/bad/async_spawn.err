@@ -1,0 +1,1 @@
+bad/async_spawn.okay:7:15: error OS2207: `Work` is an async function: call it without `spawn` (its task runs on okay.async's worker threads)

@@ -1,0 +1,18 @@
+// Design note 73: async and await.
+import okay.async
+
+async function Square(long x) -> long {
+    return x * x
+}
+
+async function SumSquares(long n) -> long {
+    long total = 0
+    for (long i = 1; i <= n; i++) {
+        long s = await Square(i)
+        total += s
+    }
+    return total
+}
+
+var t = SumSquares(10)
+print(t.Wait())

@@ -97,6 +97,7 @@ release job or the installer build for this change.
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
 | ac-detect | OkayAntiCheat: signed rule packs, client detectors (memory patch, injection, memory handles), enforcement levels, developer tools only warned | `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt` (Tools folder), then open the log | New in this change; tested on Linux (real probes); the Windows probes are compile-checked only, never run on Windows |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
+| async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async` | New on `claude2/okayscript-async-events`, not merged or released; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
 | audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
 | boat1 | Water waves, floating things and a boat to drive | `examples\boat\boat_lake.okayscene` (File > Open, Play), **GameObject > Vehicles > Boat**, Add Component > Physics 3D > Buoyancy and Gameplay > Boat Controller, Water Inspector > Style | New in this change; headless tests only, Windows and GPU not run |
 | bs2 | Build Settings: search, Game and Advanced pages, checks, history | Editor: File > Build Settings (Ctrl+B) | New in this change; the editor and player were compile-checked on Linux but not run on Windows |
@@ -113,6 +114,8 @@ release job or the installer build for this change.
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
+| osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
+| osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
@@ -1744,6 +1747,55 @@ struck part, death goes limp and revive gets up. Scripts: `active_ragdoll("knock
 **Honest status.** Tested headless on Linux only (`ctest -R active_ragdoll`). Never run in a real editor window or on Windows.
 Its limbs do not collide with other moving bodies yet, and the get-up uses a helper force (see the guide).
 
+## async-events. OkayScript async/await and events (design note 73, branch `claude2/okayscript-async-events`, not merged or released yet)
+
+OkayScript has two new language features, in compiled programs (`okayscript run`) and in scripts (`okayscript
+script`, the same VM the engine's scripts use):
+
+- `async function` and `await`: work that waits (a delay, another task) runs as a **task**. In a compiled program the
+  tasks run on a pool of worker threads (one per CPU), and a task that waits holds no thread. In a script they run one
+  at a time on the script's own scheduler.
+- **Events**: `event Died(..)` declares one, `+=` and `-=` add and remove handlers, `emit Died(..)` calls them in the
+  order they were added. Removing or adding a handler while an event is being emitted is safe.
+
+Guides: [Multithreading and Async](../wiki/okayscript/Multithreading-and-Async.md#async-and-await) and
+[Structures and Objects](../wiki/okayscript/Structures-and-Objects.md#events-event-emit-subscribe-and-unsubscribe).
+
+Open a Command Prompt in the folder where you unpacked the release (the one with `OkaySpace.exe`).
+
+1. Tasks in a compiled program:
+   `Tools\okayscript.exe run examples\okayscript_async\async_tasks.okay`
+   You should see two lines: `5005000` (1,000 tasks each giving its number times ten, added up) and `-1` (a task that
+   failed, its error turned into -1 by `catch`).
+2. Events in a compiled program:
+   `Tools\okayscript.exe run examples\okayscript_async\events.okay`
+   You should see:
+   ```
+   Ada died (last hit 7)
+   a second handler
+   a second handler
+   1
+   first 1
+   first 2
+   added 2
+   ```
+   The last three lines show the rule: during the first emit, the first handler removes `Second` before it runs (so
+   `second 1` never shows) and adds a new handler, which that emit does not call; the next emit calls it.
+3. The same in a script (the script VM):
+   `Tools\okayscript.exe script examples\okayscript_async\async_events_script.okay`
+   You should see `a 0`, `b 0`, `a 1`, `b 1` (two tasks taking turns), `ab`, `caught: could not load`, then
+   `died: orc`, `report orc`, `died: elf`.
+4. A mistake is caught before the program runs: make a file `bad.okay` with the two lines
+   `event Moved(int x, int y)` and `emit Moved(1)`, then `Tools\okayscript.exe run bad.okay`. You should see
+   `error OS2221: this event takes 2 arguments ..., got 1`.
+
+Verified: all of the above on Linux with the same programs (the native test suite on linux-x64, on linux-arm64 in
+our simulator and on windows-x64 through stand-ins of the Windows calls; the VM tests `okayscript_cli_async_*`,
+`okayscript_lang_language`). Unverified: a real Windows PC, and that the release copies `examples\okayscript_async`
+(it is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`, not run here). Engine scripts: a task started by a
+script in a scene runs only as far as it can when the script loads (the engine does not run script tasks each frame
+yet).
+
 ## Sound stays smooth at a low frame rate (bug fix)
 
 **What was wrong.** The game made its sound once a frame and kept only about 71 ms of it waiting for the sound card.
@@ -2404,6 +2456,101 @@ and C# key reads are off while a text field has the keyboard, like OkayScript's 
 
 Verified here: the headless test `script_api_parity` (every shared function called from both languages, same answer and
 same effect). Not verified: the editor steps above (no editor window is opened in these sessions).
+
+## osmigrate. OkayScript upgrade tool (`okayscript migrate`, branch `claude2/okayscript-migrate-cmd`, not merged or released yet)
+
+OkayScript's syntax changed in 2026-12 (type names such as `i32` became `int`, `void F()` became `function F()`,
+`import std.math` became `import okay.math`, and more). Scripts written before that are refused by today's compiler
+with errors such as OS2100 and OS2101. The upgrade tool rewrites them for you. It only reports until you ask it to
+write, it copies every file it changes first, and running it again finds nothing more to do.
+
+The example `examples\okayscript_old_project` is written in the old syntax on purpose: a script
+(`Assets\Scripts\player.okay`), a scene whose object holds a script (`Assets\Scenes\old_scripts.okayscene`) and two
+module files for the native compiler (`Tools\stats.okay`, `Tools\report.okay`).
+
+**From the command line.** Open a Command Prompt in the folder where you unpacked the release.
+
+1. Copy the example somewhere you can write: `xcopy /E /I examples\okayscript_old_project %USERPROFILE%\Desktop\oldscripts`
+2. See what would change: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts`
+   You should see `4 file(s) looked at ...: 4 to upgrade, 0 refused, 0 already current.`, one `upgrade` line per
+   file with what changes in it (for example `type names, declarations` for `Assets/Scripts/player.okay`), and at the
+   end `Nothing was written (a dry run).` Add `--diff` to see each changed line (`-` old, `+` new).
+3. Upgrade: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts --apply`
+   You should see `Upgraded 4 file(s). The old files are in ...\oldscripts\.okayscript-backup\<date-time>`. That
+   folder holds the four old files and `MIGRATE.txt`, which lists them. Open `Assets\Scripts\player.okay` in Notepad:
+   `i32 jumps = 0` is now `int jumps = 0` and `void on_start() {` is now `function on_start() {`.
+4. Run it again: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts` says `0 to upgrade` and
+   `Nothing to upgrade.` (`--check` gives exit code 1 when something would change and 0 when nothing would.)
+5. A file it does not understand is left alone: make a file `bad.okay` in the copy with the text
+   `i32 x = 1` on one line and `str s = "never closed` on the next, then run step 3 again. You should see
+   `REFUSED  bad.okay: the tool does not understand it: a string that is never closed on its line (line 2)`, exit
+   code 3, and nothing written. `--skip-refused` upgrades the other files and still leaves that one as it is.
+
+**In the editor.**
+
+6. Copy the example again (a fresh copy), open the editor and **File > Open** its `Assets\Scenes\old_scripts.okayscene`.
+   The Console shows `OkayScript: 4 files in this project use the older syntax. File > Project Upgrade... > Upgrade
+   scripts upgrades them (a backup is made first).` and a window **OkayScript upgrade** asks; **Not now** closes it
+   (set `OKAY_NO_SCRIPT_UPGRADE_OFFER=1` to get only the Console line).
+7. **Show and upgrade...** (or **File > Project Upgrade...**) shows the part **OKAYSCRIPT IN THIS PROJECT** with the
+   four files and what changes in each. **Upgrade scripts** asks to save if needed, upgrades them, says
+   `Upgraded 4 file(s). The old files are in ...` and opens the scene again. **Open scripts backup** shows the copies.
+8. Press **Play**: the Console shows `scene script start: Spinner` and, two frames later, `Spinner ticked 2 times`.
+   Before the upgrade the scene's script did not run: the Console said `` `i32` is not a type in OkayScript any more:
+   write `int` ``.
+
+With the native compiler (`okayscript` built by `okayscript/native/build.sh`, not in the release yet), each upgraded
+module file is also checked by the compiler, and `okayscript run Tools\report.okay` in the upgraded copy prints
+`count=3 sum=15` and `0`, `1`, `2`.
+
+Verified on Linux: the command on the example and on 771 OkayScript files of the repository as they were on
+2026-12-03 gives, byte for byte, what `scripts/okayscript_migrate_types.py` gives (607 upgraded; the 2 refused are
+the repository's tests of syntax errors); the dry run, the backup, the second run, the refusals, "\r\n" files
+(`okayscript_lang_migrate`, `okayscript_migrate_matches_script`); the native compiler's check and the upgraded
+programs running (`okayscript/native/tests/commands.sh`). The editor file compiles. Not run: the editor windows (steps
+6 to 8 are unverified), Windows, the release zip.
+
+## osnative1. Compiled OkayScript in the release: `okayscript build` on Windows (branch `claude2/okayscript-build-windows`, not merged or released yet)
+
+Until now the release's `Tools\okayscript.exe` could only run scripts. `okayscript build` (which turns an OkayScript
+file into a real Windows program, a `.exe` that runs without OkayScript installed) answered "`build` is not here".
+Now the release ships the `okayscript.exe` that has the compiler in it. It still runs scripts exactly as before.
+OkayScript's standard library is built into the program; a copy of its files is in `Tools\okay\` to read.
+
+Open a Command Prompt (or PowerShell) in the folder where you unpacked the release (the one with `OkaySpace.exe`), then
+go to the example folder: `cd examples\okayscript_native`.
+
+1. Build the hello program: `..\..\Tools\okayscript.exe build hello.okay`
+   You should see no message, and a new file `hello.exe` in the folder.
+2. Run it: `hello.exe`. You should see exactly:
+   ```text
+   Hello from compiled OkayScript!
+   1 + 2 + ... + 100 = 5050
+   ```
+   (the same as `hello.expected.txt`). `hello.exe` is a normal program: copy it anywhere and it runs on its own.
+3. Build and run in one step: `..\..\Tools\okayscript.exe run hello.okay`. The same two lines.
+4. A small benchmark (prime numbers below 5,000,000 with a sieve, 20 times):
+   `..\..\Tools\okayscript.exe build primes.okay -o primes-debug.exe` and
+   `..\..\Tools\okayscript.exe build --release primes.okay -o primes.exe`.
+   Both print
+   ```text
+   primes below 5000000: 348513
+   done
+   ```
+   In PowerShell, `Measure-Command { .\primes.exe }` against `Measure-Command { .\primes-debug.exe }`: the `--release`
+   one should take about half the time (on the Linux machine these were made on: 0.63 s against 1.17 s of CPU time).
+5. Mistakes are reported with the line: change `total` to `totl` in one line of `hello.okay` and build again. You should
+   see `hello.okay:<line>:<column>: error ...` and no new `hello.exe`.
+6. Scripts still run as before: `..\..\Tools\okayscript.exe --version`, or any script from `examples\okayscript_bytecode`.
+
+What is verified: the compiler is built for Windows by MinGW exactly as `scripts/build-windows-dist.sh` builds it, and
+GitHub's `okaycodegen-run` workflow runs steps 1 to 4 on a real Windows machine (`windows-latest`) and compares the
+output with the `.expected.txt` files. On Linux: the examples built and ran with the Linux build of the same compiler,
+and the Windows `okayscript.exe` was checked to be a Windows program that needs only `KERNEL32.dll` and `msvcrt.dll`.
+Unverified: a whole release built with this change (the release job was not run), the installer, step 5 and 6 on
+Windows, and Windows Defender's view of a freshly made `.exe` (unsigned programs can be held for a scan the first time).
+If the compiler ever fails to build for a release, the release keeps the script-only `okayscript.exe`, which says
+"`build` is not here" (the build log shows a warning "OkayScript compiler not shipped").
 
 ## own-switch. One place to switch our own code on and off (all on by default)
 

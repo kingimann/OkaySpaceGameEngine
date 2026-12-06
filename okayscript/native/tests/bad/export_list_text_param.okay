@@ -1,0 +1,5 @@
+// Round E8 (X27): each type is checked as for any `export "C"` function, at the entry.
+function Len(string_view s) -> unsigned long { return s.Length() }
+export "C" "okay_" {
+    len = Len
+}

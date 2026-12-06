@@ -1,0 +1,1 @@
+bad/export_list_unknown.okay:5:11: error OS2180: `okay_sub = Sub`: no function `Sub` in this module (an `export "C"` list names functions and methods of its own module)

@@ -1,0 +1,1 @@
+bad/defer_match_name.okay:5:9: error OS2186: this `defer` uses `l`, which points into `box`, which may change before the `defer` runs: use the value it stands for (copy it into a variable of its own first)

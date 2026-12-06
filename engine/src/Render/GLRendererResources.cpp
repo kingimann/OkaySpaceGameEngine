@@ -6,6 +6,7 @@
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"   // GetCachedTexture: shares the texture cache
 #include "okay/Render/ShadowSetup.hpp"
+#include "okay/Render/ExpandedVerts.hpp"   // the 14-float corners and the skin stream, shared with Direct3D
 #include "okay/Render/Atmosphere.hpp"         // sky palette, fog modes, post settings
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SkinnedMesh.hpp"    // skinned meshes: VB cache keyed on SkinnedMesh::version
@@ -322,81 +323,10 @@ unsigned int GLRenderer::UploadDdsTexture(const std::string& name, TextureSampli
 static std::uint64_t MeshSampleHash(const Mesh& m) { return meshhash::MeshSample(m); }
 static std::uint64_t MeshFullHash(const Mesh& m) { return meshhash::MeshFull(m); }
 
-// Expand indexed triangles into the interleaved non-indexed layout the shader
-// consumes: pos(3)+normal(3)+uv(2)+color(3)+tangent(3) = 14 floats per vertex.
-// Flat shading via the face normal when the mesh has none; box-projected UVs when
-// it has no UVs; per-triangle face colors honored (matches the software renderer).
+// Expand indexed triangles into the interleaved non-indexed layout the shader consumes (14 floats per corner; the
+// rules: okay/Render/ExpandedVerts.hpp, shared with the Direct3D renderers).
 void GLRenderer::BuildExpandedVerts(const Mesh& mesh, bool groupBySlot) {
-    const auto& V = mesh.vertices; const auto& T = mesh.triangles;
-    const bool hasN = mesh.HasNormals();
-    const bool hasUV = !mesh.uvs.empty() && mesh.uvs.size() == V.size();
-    const bool faceCols = mesh.HasFaceColors();
-    const bool vcols = mesh.HasVertexColors();   // per-vertex colours blend smoothly across each face
-    const int nv = (int)V.size();
-    m_verts.resize(T.size() / 3 * 3 * 14);   // written through a raw pointer, trimmed at the end
-    float* out = m_verts.data();
-    // Per-slot drawing: with material slots the triangles are written grouped by slot (a stable order), and the first vertex
-    // and count of each group are kept, so each slot can be drawn with its own picture. Skinned meshes keep their order.
-    m_slotRanges.clear();
-    m_cornerSrc.clear();
-    m_cornerSrc.reserve(T.size());
-    std::vector<int> order;
-    const bool bySlot = groupBySlot && mesh.HasSlots();
-    if (bySlot) {
-        order = mesh.GroupBySlot().order;
-    }
-    const std::size_t triCount = T.size() / 3;
-    for (std::size_t oi = 0; oi < triCount; ++oi) {
-        const std::size_t i = (bySlot ? (std::size_t)order[oi] : oi) * 3;
-        if (bySlot) {
-            const int slot = mesh.triSlot[i / 3];
-            const int firstVert = (int)((out - m_verts.data()) / 14);
-            if (m_slotRanges.empty() || m_slotRanges.back()[0] != slot) m_slotRanges.push_back({slot, firstVert, 0});
-        }
-        int a = T[i], b = T[i + 1], c = T[i + 2];
-        if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) continue; // skip bad tris
-        // Face normal: used for flat shading AND for box-projecting UVs.
-        Vec3 fn = Vec3::Cross(V[b] - V[a], V[c] - V[a]);
-        { float m = fn.Magnitude(); fn = m > 1e-8f ? fn * (1.0f / m) : Vec3{0, 1, 0}; }
-        const float ax = std::fabs(fn.x), ay = std::fabs(fn.y), az = std::fabs(fn.z);
-        float cr = 1.0f, cg = 1.0f, cb = 1.0f;  // white = no-op when there are no face colors
-        if (faceCols) { const Color& fc = mesh.triColors[i / 3]; cr = fc.r; cg = fc.g; cb = fc.b; }
-        const int idx[3] = {a, b, c};
-        // Per-vertex UVs (mesh or box-projected) first, so we can derive the face tangent.
-        float uu[3], vv[3];
-        for (int k = 0; k < 3; ++k) {
-            const Vec3& p = V[idx[k]];
-            if (hasUV) { uu[k] = mesh.uvs[idx[k]].x; vv[k] = mesh.uvs[idx[k]].y; }
-            else if (ax >= ay && ax >= az) { uu[k] = p.z + 0.5f; vv[k] = p.y + 0.5f; }
-            else if (ay >= ax && ay >= az) { uu[k] = p.x + 0.5f; vv[k] = p.z + 0.5f; }
-            else                           { uu[k] = p.x + 0.5f; vv[k] = p.y + 0.5f; }
-        }
-        // Local-space per-face tangent (edges + UV deltas); transformed to world by
-        // mat3(uModel) in the vertex shader. Mirrors the software renderer's TBN.
-        Vec3 e1 = V[b] - V[a], e2 = V[c] - V[a];
-        float du1 = uu[1] - uu[0], dv1 = vv[1] - vv[0];
-        float du2 = uu[2] - uu[0], dv2 = vv[2] - vv[0];
-        float det = du1 * dv2 - du2 * dv1;
-        Vec3 tan = std::fabs(det) > 1e-8f ? (e1 * dv2 - e2 * dv1) * (1.0f / det) : e1;
-        { float m = tan.Magnitude(); tan = m > 1e-6f ? tan * (1.0f / m) : Vec3{1, 0, 0}; }
-        for (int k = 0; k < 3; ++k) {
-            const Vec3& p = V[idx[k]];
-            Vec3 n = hasN ? mesh.normals[idx[k]] : fn;
-            out[0] = p.x;   out[1] = p.y;   out[2] = p.z;
-            out[3] = n.x;   out[4] = n.y;   out[5] = n.z;
-            out[6] = uu[k]; out[7] = vv[k];
-            out[8] = cr;    out[9] = cg;    out[10] = cb;
-            if (vcols) { const Color& vc = mesh.vertexColors[idx[k]]; out[8] *= vc.r; out[9] *= vc.g; out[10] *= vc.b; }
-            out[11] = tan.x; out[12] = tan.y; out[13] = tan.z;
-            out += 14;
-            m_cornerSrc.push_back(idx[k]);
-        }
-    }
-    m_verts.resize((std::size_t)(out - m_verts.data()));
-    if (bySlot) {                                         // close the ranges: each runs up to the start of the next
-        const int total = (int)(m_verts.size() / 14);
-        for (std::size_t r = 0; r < m_slotRanges.size(); ++r) m_slotRanges[r][2] = (r + 1 < m_slotRanges.size() ? m_slotRanges[r + 1][1] : total) - m_slotRanges[r][1];
-    }
+    expanded::ExpandCorners(mesh, groupBySlot, m_verts, m_slotRanges, &m_cornerSrc);
 }
 
 // Return the (up-to-date) cached GPU buffer for a mesh, expanding + uploading only
@@ -523,22 +453,9 @@ void GLRenderer::BindSkin(const SkinnedMesh* skin, const Mesh& mesh, MeshVB* mv,
     }
     // Joints + weights in the same expanded order as BuildExpandedVerts (8 floats per vertex).
     if (!mv->skinVbo || mv->skinFor != mv->vbo || mv->skinVer != mv->buildSerial) {
-        const auto& T = mesh.triangles;
-        const int nv = (int)mesh.vertices.size();
         std::vector<float> sv;
         sv.reserve((std::size_t)mv->vertCount * 8);
-        for (std::size_t i = 0; i + 2 < T.size(); i += 3) {
-            int a = T[i], b = T[i + 1], c = T[i + 2];
-            if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) continue;
-            for (int v : {a, b, c}) {
-                const auto& ji = skin->jointIdx[v]; const auto& jw = skin->jointWt[v];
-                // Same rule as the D3D11 path: an index outside the palette would read
-                // past uBones[] in the shader, so clamp it and drop its weight.
-                const int maxJ = (int)skin->palette.size() - 1;
-                for (int k = 0; k < 4; ++k) sv.push_back((float)(ji[k] < 0 ? 0 : ji[k] > maxJ ? maxJ : ji[k]));
-                for (int k = 0; k < 4; ++k) sv.push_back(ji[k] < 0 || ji[k] > maxJ ? 0.0f : jw[k]);
-            }
-        }
+        expanded::ExpandSkinCorners(mesh, skin->jointIdx, skin->jointWt, skin->palette.size(), sv);
         if (!mv->skinVbo) g.GenBuffers(1, &mv->skinVbo);
         g.BindBuffer(GL_ARRAY_BUFFER, mv->skinVbo);
         CountedBufferData(GL_ARRAY_BUFFER, (GLsizeiptrOK)(sv.size() * sizeof(float)), sv.data(), GL_STATIC_DRAW);

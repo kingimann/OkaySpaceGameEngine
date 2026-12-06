@@ -1,0 +1,5 @@
+// Design note 73: the Task a call gives is okay.async's.
+async function Work() -> long {
+    return 1
+}
+var t = Work()

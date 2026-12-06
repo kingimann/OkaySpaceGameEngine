@@ -14,6 +14,7 @@
 #include "x64/abi_win64.hpp"
 #include "WindowsOs.hpp"
 #include "ir/build.hpp"
+#include "opt/opt.hpp"
 #include "x64/windows_pe.hpp"
 
 #include "obj/image.hpp"
@@ -419,10 +420,12 @@ struct Owned {
     const Type* type = nullptr;
     int flag = -1;
     // Classes (design note 38): 0 a value to clean up; kBusyRead / kBusyWrite the end of a lend of a place inside the
-    // object at `addr` (a register holding its address); kDone an entry already ended.
+    // object at `addr` (a register holding its address); kDone an entry already ended. Round E8: kDefer a `defer`'s
+    // statement (`stmt`), lowered again at each way out of its block.
     int kind = 0;
+    const Stmt* stmt = nullptr;
 };
-const int kBusyRead = 1, kBusyWrite = 2, kDone = 3;
+const int kBusyRead = 1, kBusyWrite = 2, kDone = 3, kDefer = 4;
 // A class object (design note 38): [0] the strong count (8 bytes), [8] the weak count (4: the weak references, plus one
 // while the strong count is not zero), [12] the busy word (4: how many calls read a place inside it that owns heap
 // memory, or -1 while one changes such a place), then the fields at the offsets the checker gave them.
@@ -454,6 +457,35 @@ SpawnLayout LayoutSpawn(const Program& p, const FuncInfo& g) {
     return l;
 }
 std::string SpawnEntryName(const FuncInfo& g) { return "__okay_spawn." + g.symbol; }
+// async functions (design note 73): a task block (okay/async.okay) is a 64-byte header, the result (at 64), the error
+// slot, then the task's frame: the arguments first, then what the resume function keeps there (its slots for
+// variables and values, and the registers it saves at each `await` that waits).
+int Round16(int n) { return (n + 15) / 16 * 16; }
+struct AsyncLayout {
+    int error = 0;            // the error slot: 64 plus the result's size (at least 16), rounded up to 16
+    std::vector<int> params;  // each argument's offset
+    int frame = 0;            // where the resume function's own slots start
+};
+int AsyncErrorAt(const Type* result) {
+    const int rs = result->kind == Type::Kind::Void ? 1 : result->size;
+    return 64 + Round16(rs < 16 ? 16 : rs);
+}
+AsyncLayout LayoutAsync(const FuncInfo& g) {
+    AsyncLayout l;
+    l.error = AsyncErrorAt(g.result);
+    int off = l.error + (g.error ? Round16(g.error->size) : 0);
+    for (const Type* t : g.params) {
+        int a = t->align > 8 ? t->align : 8;
+        off = (off + a - 1) / a * a;
+        l.params.push_back(off);
+        off += t->size > 0 ? t->size : 1;
+    }
+    l.frame = Round16(off);
+    return l;
+}
+// The function a call of an async function calls first: okay.async.NewTask with the size of its task block (known once
+// the resume function is lowered) and the resume function's address.
+std::string AsyncNewName(const FuncInfo& g) { return "__okay_async_new." + g.symbol; }
 // The vtable of struct `sid` as interface `iid` (section 29): [cleanup, size, sid, methods in the interface's order].
 // `owned`: an interface value that owns its block (the cleanup frees it); else one that only looks (no cleanup).
 std::string VtableSymbol(const Program& p, int sid, int iid, bool owned) {
@@ -513,6 +545,7 @@ public:
         if (F.closureOf >= 0) return ClosureCleanup();
         if (F.boxDropOf >= 0) return BoxCleanup();
         if (F.classDropOf >= 0) return ClassDrop();
+        if (F.decl && F.decl->isAsync) return RunAsync();
         // a `ref` result is an address, in rax; a float result of a function that throws comes back through memory too
         // (design note 35: the error is in the second integer register, which a float result in xmm0 / d0 has no pair for)
         bool hidden = (F.result->IsAggregate() || HiddenFloat(F.result, F.error)) && !F.refResult;
@@ -1365,6 +1398,7 @@ private:
             return;
         }
         CleanTo(0, false);
+        if (async_) return AsyncFail(word);
         if (F.symbol == "main" && !opt_.objectFile) return MainFailed(word);
         Inst in;
         in.op = Op::Ret;
@@ -1519,6 +1553,7 @@ private:
         Emit(in);
     }
     int Local(int size) {
+        if (async_) return FrameSlot(size);  // design note 73: a task's slots live in its block, across its steps
         Inst in;
         in.op = Op::Local;
         in.dst = NewReg();
@@ -1864,6 +1899,243 @@ private:
         int h = Local(8);
         Store(R(h), block, 8);
         return R(h);
+    }
+
+    // ---- async functions (design note 73)
+    // An `async function F` is lowered as its resume function: one argument, its task block (v0), and a result, true
+    // when F has ended (its result or error is in the block) or false when an `await` found its task not done yet.
+    // The resume function is a state machine: the block's state word says where it goes on from (0: the start; k: the
+    // k-th `await`, where it asks again). Its variables and every slot it uses live in the block (Local becomes
+    // FrameSlot), and the registers that are live where it stops are saved into the block before it asks and loaded
+    // back when it comes back there (SpillAcrossAwaits, from the liveness of the finished function). The calls of F
+    // call __okay_async_new.F (AsyncStarter), put the arguments into the block and give it to okay.async.Start.
+public:
+    int FrameSize() const { return Round16(frameNext_); }
+
+private:
+    bool async_ = false;
+    int frameNext_ = 0;  // the next free byte of the task block (the frame's slots come after the arguments)
+    int asyncErr_ = -1;  // the register holding the address of the block's error slot
+    struct Suspend {
+        std::string spill, restore, check;  // the blocks that save, reload and ask (okay.async.AwaitReady)
+    };
+    std::vector<Suspend> suspends_;
+    std::string AsyncSym(const char* name) const {
+        return P.funcs[static_cast<std::size_t>(P.asyncFn.at(name))].symbol;
+    }
+    int FrameSlot(int size) {
+        const int a = size >= 16 ? 16 : 8;
+        frameNext_ = (frameNext_ + a - 1) / a * a;
+        const int off = frameNext_;
+        frameNext_ += size < 8 ? 8 : size;
+        return Bin(Op::Add, R(0), I(off));
+    }
+    void AsyncRet(int ended) {
+        Inst in;
+        in.op = Op::Ret;
+        in.a = I(ended);
+        in.extra = 8;
+        in.uns = true;
+        Emit(in);
+    }
+    Function RunAsync() {
+        async_ = true;
+        f_.name = F.symbol;
+        f_.localSym = opt_.objectFile;
+        f_.plainLoads = true;
+        f_.params = 1;
+        next_ = 1;
+        const AsyncLayout lay = LayoutAsync(F);
+        frameNext_ = lay.frame;
+        StartBlock("entry");
+        pos_ = SrcPos{F.file, F.decl->line, F.decl->col};
+        // set each time the resume function runs (so never saved): the block's places
+        hidden_ = Bin(Op::Add, R(0), I(64));
+        asyncErr_ = Bin(Op::Add, R(0), I(lay.error));
+        if (BigError(F.error)) errSlot_ = asyncErr_;
+        varReg_.assign(F.vars.size(), -1);
+        varMem_.assign(F.vars.size(), 0);
+        byValReg_.assign(F.vars.size(), -1);
+        flagOf_.assign(F.vars.size(), -1);
+        for (std::size_t i = 0; i < F.params.size(); ++i) {
+            varReg_[i] = Bin(Op::Add, R(0), I(lay.params[i]));  // the argument the call put into the block
+            varMem_[i] = 1;
+        }
+        Jump("@dispatch");
+        StartBlock("@start");
+        for (std::size_t i = 0; i < F.params.size(); ++i)
+            if (F.modes[i] == ParamMode::Own && TypeNeedsCleanup(P, F.params[i])) Own(i, true);
+        Stmts(*F.decl->body);
+        if (!Terminated()) {
+            CleanTo(0, false);
+            AsyncRet(1);
+        }
+        SpillAcrossAwaits();
+        StartBlock("@dispatch");
+        int st = Load(Plus(R(0), 16), 4, true);
+        std::vector<std::pair<std::uint64_t, std::string>> cases;
+        for (std::size_t k = 0; k < suspends_.size(); ++k) cases.push_back({k + 1, suspends_[k].restore});
+        if (cases.empty()) Jump("@start");
+        else Dispatch(st, cases, "@start");
+        MarkEscapes();
+        return std::move(f_);
+    }
+    // `return v` in an async function: v goes into the block's result place; F has ended.
+    void AsyncReturn(const Stmt& s) {
+        if (s.expr) StoreValue(R(hidden_), Value(*s.expr), F.result);
+        CleanTo(0, false);
+        AsyncRet(1);
+        StartBlock(NewLabel());  // anything after the return is never run
+    }
+    // An error leaves the async function: into the block's error slot (an error over 8 bytes, or one that owns
+    // something, was written there already), the failed word set; F has ended.
+    void AsyncFail(Operand word) {
+        if (!BigError(F.error)) Store(R(asyncErr_), R(Bin(Op::Sub, word, I(1))), F.error->size);
+        Store(Plus(R(0), 28), I(1), 4);
+        AsyncRet(1);
+    }
+    // A call of an async function: its task block, the arguments moved (or copied) in, then onto the run queue. The
+    // value is the Task: one word, the block.
+    Operand AsyncCall(const Expr& e) {
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        const AsyncLayout lay = LayoutAsync(g);
+        std::vector<Operand> vals;
+        for (std::size_t i = 1; i < e.kids.size(); ++i) vals.push_back(Value(*e.kids[i]));
+        pos_ = SrcPos{F.file, e.line, e.col};
+        Operand block = CallNamed(AsyncNewName(g), {});
+        for (std::size_t i = 0; i < vals.size(); ++i) StoreValue(Plus(block, lay.params[i]), vals[i], g.params[i]);
+        CallNamed(AsyncSym("Start"), {block}, false);
+        int h = Local(8);
+        Store(R(h), block, 8);
+        return R(h);
+    }
+    // `await t`: the state word says where to go on from; the registers live there are saved (SpillAcrossAwaits); then
+    // okay.async.AwaitReady says whether t's task has ended. When not, this task is its waiter and the resume function
+    // returns false; the worker that runs it again comes back to the ask through the dispatch, loading the registers.
+    // Once it has ended: its result is moved out of its block (or its error made the error word of a call that failed,
+    // so `try`, `catch` and `Case(from E e)` work as for a call), and the block is given back.
+    Operand AwaitValue(const Expr& e) {
+        const Expr& operand = *e.kids[0];
+        Operand tv = Value(operand);
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const int child = Load(tv, 8, true);
+        Suspend sp{NewLabel(), NewLabel(), NewLabel()};
+        suspends_.push_back(sp);
+        Store(Plus(R(0), 16), I(static_cast<std::int64_t>(suspends_.size())), 4);
+        Jump(sp.spill);
+        StartBlock(sp.spill);
+        Jump(sp.check);
+        StartBlock(sp.restore);
+        Jump(sp.check);
+        StartBlock(sp.check);
+        pos_ = SrcPos{F.file, e.line, e.col};
+        Operand ready = CallNamed(AsyncSym("AwaitReady"), {R(child), R(0)});
+        std::string take = NewLabel(), pend = NewLabel();
+        Branch(ready, take, pend);
+        StartBlock(pend);
+        AsyncRet(0);
+        StartBlock(take);
+        const Type* t = e.ty;
+        const Type* err = e.made;
+        Operand result = I(0);
+        int res = -1, dst = -1;
+        if (t->kind != Type::Kind::Void) {
+            if (t->IsAggregate()) {
+                res = Local(t->size);
+                Copy(R(res), Plus(R(child), 64), t);
+                result = R(res);
+            } else {
+                dst = Load(Plus(R(child), 64), Width(t), Unsigned(t));
+                result = R(dst);
+            }
+        }
+        if (!err) {
+            CallNamed(AsyncSym("FreeTask"), {R(child)}, false);
+            return result;
+        }
+        const int errAt = AsyncErrorAt(t);
+        int failed = Load(Plus(R(child), 28), 4, true);
+        int word = NewReg();
+        MovTo(word, I(0));
+        int scratch = -1;
+        int slot = -1;
+        if (BigError(err)) slot = e.tryKind == 1 && e.errFrom < 0 ? TargetSlot() : (scratch = Local(err->size));
+        std::string bad = NewLabel(), join = NewLabel();
+        Branch(R(failed), bad, join);
+        StartBlock(bad);
+        if (slot >= 0) {
+            Copy(R(slot), Plus(R(child), errAt), err);
+            MovTo(word, I(1));
+        } else {
+            MovTo(word, R(Bin(Op::Add, R(Load(Plus(R(child), errAt), err->size, true)), I(1))));
+        }
+        Jump(join);
+        StartBlock(join);
+        CallNamed(AsyncSym("FreeTask"), {R(child)}, false);
+        CallFailed(e, R(word), t, dst, res, scratch, err);
+        return result;
+    }
+    // Save the registers live at each ask of an `await` into the block (on the way there) and load them back (on the
+    // way back from the dispatch). Registers set in the entry block are set again each time the function runs, so they
+    // are left out. Without the liveness tables (a very large function), every register set outside the entry block is.
+    void SpillAcrossAwaits() {
+        if (suspends_.empty()) return;
+        namespace opt = okaycodegen::opt;
+        using namespace okaycodegen::build;
+        opt::Cfg g = opt::buildCfg(f_);
+        std::vector<char> taken = opt::addressTaken(f_);
+        opt::Liveness live;
+        const bool known = opt::computeLiveness(f_, g, taken, live);
+        const int regs = next_;
+        std::vector<char> entryDef(static_cast<std::size_t>(regs), 0), defined(static_cast<std::size_t>(regs), 0);
+        entryDef[0] = 1;
+        for (std::size_t b = 0; b < f_.blocks.size(); ++b)
+            for (const Inst& in : f_.blocks[b].code)
+                opt::forDefs(in, [&](int r) {
+                    if (r < 0 || r >= regs) return;
+                    (b == 0 ? entryDef : defined)[static_cast<std::size_t>(r)] = 1;
+                });
+        const std::vector<char> vec = okaycodegen::vectorRegs(f_);
+        std::map<int, int> slotOf;
+        for (const Suspend& s : suspends_) {
+            const int ci = g.id.at(s.check);
+            std::vector<Inst> saves, loads;
+            for (int r = 1; r < regs; ++r) {
+                const auto ur = static_cast<std::size_t>(r);
+                if (entryDef[ur] || !defined[ur]) continue;
+                if (known && (r >= live.regs || !live.in[static_cast<std::size_t>(ci)][ur])) continue;
+                const bool wide = ur < vec.size() && vec[ur];
+                if (!slotOf.count(r)) {
+                    const int a = wide ? 16 : 8;
+                    frameNext_ = (frameNext_ + a - 1) / a * a;
+                    slotOf[r] = frameNext_;
+                    frameNext_ += a;
+                }
+                const int at = slotOf[r];
+                int sa = next_++, la = next_++;
+                saves.push_back(op(Op::Add, sa, v(0), n(at)));
+                loads.push_back(op(Op::Add, la, v(0), n(at)));
+                if (wide) {
+                    Inst st = op(Op::Vec, -1, v(sa), v(r));
+                    st.vop = Inst::VecOp::Store;
+                    saves.push_back(st);
+                    Inst ld = op(Op::Vec, r, v(la));
+                    ld.vop = Inst::VecOp::Load;
+                    loads.push_back(ld);
+                } else {
+                    saves.push_back(store(v(sa), v(r), 8));
+                    Inst ld = op(Op::Load, r, v(la));
+                    ld.extra = 8;
+                    loads.push_back(ld);
+                }
+            }
+            for (Inst& in : saves) in.pos = pos_;
+            for (Inst& in : loads) in.pos = pos_;
+            auto& sb = f_.blocks[static_cast<std::size_t>(g.id.at(s.spill))].code;
+            sb.insert(sb.begin(), saves.begin(), saves.end());
+            auto& rb = f_.blocks[static_cast<std::size_t>(g.id.at(s.restore))].code;
+            rb.insert(rb.begin(), loads.begin(), loads.end());
+        }
     }
 
     // ---- run-time checks
@@ -2468,6 +2740,13 @@ private:
     // elsewhere: `return`, `break`, `continue`, and they stay for the other paths).
     void CleanTo(std::size_t mark, bool pop) {
         for (std::size_t i = owned_.size(); i-- > mark;) {
+            if (owned_[i].kind == kDefer) {  // round E8: the deferred statement, here (it may own values of its own)
+                const Stmt* st = owned_[i].stmt;
+                const SrcPos at = pos_;
+                Statement(*st);
+                pos_ = at;
+                continue;
+            }
             const Owned& o = owned_[i];
             if (o.kind == kDone) continue;
             if (o.kind == kBusyRead || o.kind == kBusyWrite) {
@@ -2686,7 +2965,7 @@ private:
     void Statement(const Stmt& s) {
         std::size_t mark = owned_.size();
         StatementInner(s, mark);
-        if (s.kind != StmtKind::VarDecl) CleanTo(mark, true);
+        if (s.kind != StmtKind::VarDecl && s.kind != StmtKind::Defer) CleanTo(mark, true);
     }
     void StatementInner(const Stmt& s, std::size_t mark) {
         pos_ = SrcPos{F.file, s.line, s.col};
@@ -2696,6 +2975,13 @@ private:
             return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
+        case StmtKind::Defer: {  // round E8: run at every way out of the block (CleanTo)
+            Owned d;
+            d.kind = kDefer;
+            d.stmt = s.body[0].get();
+            owned_.push_back(d);
+            return;
+        }
         case StmtKind::Const: return;  // known while compiling: its uses are numbers already
         case StmtKind::VarDecl: {
             if (s.var < 0) {  // `var (a, b) = tuple` (round E6): the holder, then the names, in this scope
@@ -3089,6 +3375,7 @@ private:
             return;
         }
         case StmtKind::Return: {
+            if (async_) return AsyncReturn(s);
             // The value is worked out first; then everything the function owns is cleaned up (what moved into the
             // result is not: its variable's flag is off).
             const Type* t = F.result;
@@ -3526,6 +3813,7 @@ private:
         case ExprKind::With: return WithValue(e);
         case ExprKind::Interp: return InterpValue(e);
         case ExprKind::Query: return QueryValue(e);
+        case ExprKind::Await: return AwaitValue(e);
         case ExprKind::Leave: return LeaveValue(e);
         default: return I(0);
         }
@@ -4207,6 +4495,7 @@ private:
         }
         if ((e.builtin >= kAtomicLoad && e.builtin <= kTlsSize) || e.builtin == kThreadsUsed) return ThreadBuiltin(e);
         if (e.builtin == kSpawn) return SpawnCall(e);
+        if (e.builtin == kAsyncCall) return AsyncCall(e);
         if (e.builtin == kFramePointer) {
             Inst in;
             in.op = Op::LeaFrame;
@@ -4502,6 +4791,22 @@ private:
 // the arguments from the payload the way FnLower::Call passes them (a hidden result address first for an aggregate
 // result, aggregates by address, floats in float registers), keeps F's result at the payload's start, and ends the
 // thread (okay.thread.ThreadLeave, which does not come back).
+// __okay_async_new.F() (design note 73): a new task block for F, of the size its resume function needs, holding the
+// resume function's address (okay.async.NewTask).
+Function AsyncStarter(const Program& p, const FuncInfo& g, int frameSize) {
+    using namespace okaycodegen::build;
+    Function f;
+    f.name = AsyncNewName(g);
+    f.params = 0;
+    f.localSym = true;
+    Inst code = op(Op::LeaSym, 0, n(0));
+    code.func = g.symbol;
+    f.blocks.push_back(block("entry", {code, call(p.funcs[static_cast<std::size_t>(p.asyncFn.at("NewTask"))].symbol, 1,
+                                                  {n(frameSize), v(0)}),
+                                       ret(v(1))}));
+    return f;
+}
+
 Function SpawnEntry(const Program& p, const FuncInfo& g) {
     using namespace okaycodegen::build;
     const SpawnLayout lay = LayoutSpawn(p, g);
@@ -4633,6 +4938,10 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         FnLower fl(p, fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
+        if (fi.decl && fi.decl->isAsync) {  // design note 73: what a call of it calls to make its task block
+            m.funcs.push_back(AsyncStarter(p, fi, fl.FrameSize()));
+            map.push_back(MapEntry{"func", m.funcs.back().name, fi.module});
+        }
     }
     auto referenced = [&](const std::string& symbol) {
         for (const okaycodegen::Function& f : m.funcs)

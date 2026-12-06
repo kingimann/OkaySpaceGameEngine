@@ -265,6 +265,19 @@ script on no object) it warns once instead of answering "" or doing nothing; `ta
 (use `tag()`). Not aliased: `set_parent` (the API puts the object at the root when the parent's name is not found; the
 VM leaves it where it is) and `parent_of` (a name against an object).
 
+**Area 3, UI** (same branch): `set_text`, `set_image`, `ui_get_text` and `ui_clicked` are now `Okay.UI.set_text` /
+`set_image` / `text` / `was_clicked`, checked in `test_script_vm_aliases`. Visible: `set_text` also sets a button's or
+toggle's label, `set_image` also sets a SpriteRenderer and refuses a path outside the game; on an object with nothing to
+change, or a missing name, they warn once instead of doing nothing.
+
+**Most of the other "same" rows are not the same.** Reading the bodies showed 33 that only share a name or an engine
+call: `stop` stops the body (`Okay.Audio.stop` a sound), `save` / `load` keep keys in a file (`Okay.Save.*` whole-game
+slots), `exists` asks about an object (`Okay.Save.exists` about a slot), `show` / `hide` the renderer (the API switches
+the object), the network and crafting calls answer 1 / 0 (the API yes / no), several take their arguments in another
+order. They now have their own mark, **differs**, with the reason, in `scripts/vm_builtin_coverage.py`
+(`CHECKED_DIFFERENT`). Each needs its own API entry or a decision before it can go. The page now counts same 43,
+differs 33.
+
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a
 yes/no), `mouse_x` / `mouse_y` (one number each; the API gives a vector), `slow_motion` (arguments the other way round).
 The coverage page now lists the done aliases at the top (1,221 built-ins left: same 86, component 166).

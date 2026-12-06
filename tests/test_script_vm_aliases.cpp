@@ -6,6 +6,7 @@
 //   mouse_up -> Okay.Input.mouse_released           mouse_wheel -> Okay.Input.mouse_wheel
 //   hit_stop -> Okay.Time.hit_stop (negative numbers now count as 0)
 //   name / set_name / tag / set_tag / has_tag / tag_of -> Okay.Objects.*
+//   set_text / set_image / ui_get_text / ui_clicked -> Okay.UI.set_text / set_image / text / was_clicked
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
@@ -123,11 +124,33 @@ static void ObjectNames() {
     CHECK(s.sc->VM()->GetGlobal("d3").AsString() == "Exit");
 }
 
+static void UiNames() {
+    RUN_SUITE("ui text, image and clicks");
+    Script s("var t1 = \"\"; var t2 = \"\"; var c1 = true; var c2 = true; var img = \"\";\n"
+             "function on_update(dt) {\n"
+             "  set_text(\"Score 3\"); t1 = ui_get_text(\"Hero\"); Okay.UI.set_text(\"Score 4\"); t2 = Okay.UI.text();\n"
+             "  c1 = ui_clicked(\"Play\"); c2 = Okay.UI.was_clicked(\"Play\");\n"
+             "  set_image(\"ui/heart.png\");\n"
+             "}\n");
+    GameObject* hero = s.sc->gameObject;
+    auto* text = hero->AddComponent<TextRenderer>();
+    auto* image = hero->AddComponent<UIImage>();
+    s.scene.CreateGameObject("Play")->AddComponent<UIButton>();
+    CHECK(s.ok);
+    s.Frame();
+    CHECK(s.sc->VM()->GetGlobal("t1").AsString() == "Score 3");
+    CHECK(s.sc->VM()->GetGlobal("t2").AsString() == "Score 4");
+    CHECK(text->text == "Score 4");
+    CHECK(!s.B("c1") && !s.B("c2"));
+    CHECK(image->texture == "ui/heart.png");
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
     MouseOutOfRange();
     HitStopNames();
     ObjectNames();
+    UiNames();
     TEST_MAIN_RESULT();
 }

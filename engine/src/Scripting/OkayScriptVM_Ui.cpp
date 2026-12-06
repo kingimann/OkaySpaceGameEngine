@@ -120,14 +120,7 @@ void OkayScriptVM::Impl::RegisterUiByNameBuiltins(BuiltinCtx& c) {
             GameObject* g = ResolveObject(s, a[0]);
             return Value{g && SetUIFocus(g) ? 1.0f : 0.0f};
         };
-        b["ui_get_text"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0])) {
-                if (auto* tr = g->GetComponent<TextRenderer>()) return Value{tr->text};
-                if (auto* in = g->GetComponent<UIInputField>()) return Value{in->text};
-                if (auto* bt = g->GetComponent<UIButton>()) return Value{bt->label};
-            }
-            return Value{std::string{}};
-        };
+        c.alias("ui_get_text", "Okay.UI.text");   // ui_get_text("Score"): the shared one with the object named
         // The game clipboard (the same text a focused input field copies and pastes).
         // Control characters are removed and the text is capped. See Clipboard.hpp.
         b["get_clipboard_text"] = [](std::vector<Value>&) -> Value { return Value{GetClipboardText()}; };
@@ -135,11 +128,7 @@ void OkayScriptVM::Impl::RegisterUiByNameBuiltins(BuiltinCtx& c) {
             const std::string t = a.empty() ? std::string() : a[0].AsString();
             return Value{SetClipboardText(t) ? 1.0f : 0.0f};
         };
-        b["ui_clicked"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* bt = g->GetComponent<UIButton>()) return Value{bt->WasClicked()};
-            return Value{false};
-        };
+        c.alias("ui_clicked", "Okay.UI.was_clicked");
         b["ui_set_interactable"] = [sceneOf](std::vector<Value>& a) {
             if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
                 if (auto* bt = g->GetComponent<UIButton>()) bt->interactable = a[1].AsBool();

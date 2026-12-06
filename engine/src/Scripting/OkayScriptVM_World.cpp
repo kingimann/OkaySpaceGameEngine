@@ -90,11 +90,7 @@ void OkayScriptVM::Impl::RegisterSpriteEffectBuiltins(BuiltinCtx& c) {
         auto& b = c.b;
         auto go = c.go;
         // Set a sibling UIImage's texture from script (swap icons, states).
-        b["set_image"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go()) if (auto* im = g->GetComponent<UIImage>())
-                im->texture = a.empty() ? std::string{} : a[0].AsString();
-            return Value{};
-        };
+        c.alias("set_image", "Okay.UI.set_image");   // the shared one: also a SpriteRenderer, and the path is checked
         // Enable/disable a sibling UIButton (grey out a "Continue" entry, etc.).
         b["set_interactable"] = [go](std::vector<Value>& a) {
             if (GameObject* g = go()) if (auto* bt = g->GetComponent<UIButton>())

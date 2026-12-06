@@ -206,6 +206,46 @@ def component_hit(name, body, comps):
     return None
 
 
+# Built-ins that looked the same by name or engine call, but reading the two bodies (or running them,
+# tests/test_script_vm_aliases.cpp) showed a different job, argument shape or answer. Each needs its own API entry
+# (or a decision) before it can go; an alias would change what scripts do.
+CHECKED_DIFFERENT = {
+    "action_held": "seconds held; the API answers yes / no",
+    "mouse_x": "one number; the API gives the position as a vector",
+    "mouse_y": "one number; the API gives the position as a vector",
+    "set_parent": "an unknown parent's name leaves the object where it is; the API moves it to the root",
+    "parent_of": "the parent's name; the API gives the object",
+    "spin": "turns the object by degrees a second; Okay.Physics.spin reads a body's spin",
+    "face": "turns toward a named object on Y or Z; Okay.Transform.face takes a point",
+    "follow": "this object chases a named one; Okay.Camera.follow points the camera",
+    "set_volume": "the master volume; Okay.Audio.set_volume is one source's",
+    "stop": "stops the body; Okay.Audio.stop stops a sound",
+    "exists": "whether an object exists; Okay.Save.exists is about a save slot",
+    "save": "a key in a save file; Okay.Save.save writes a whole-game slot",
+    "load": "a key from a save file; Okay.Save.load loads a whole-game slot",
+    "set_scale": "one number for all three axes; the API takes a vector",
+    "set_velocity": "x, y, z numbers, a 2D body first; the API takes a vector, a 3D body first",
+    "set_velocity3": "x, y, z numbers, 3D only and no wake-up; the API takes a vector",
+    "show": "shows the renderer; Okay.UI.show switches the object on",
+    "hide": "hides the renderer; Okay.UI.hide switches the object off",
+    "set_color": "takes r, g, b (and alpha); the API takes a colour and keeps alpha",
+    "set_progress": "the bar's own SetValue; the API clamps to 0-1 and also fills a slider",
+    "ui_set_text": "the object's name comes first; the API takes the text first",
+    "ui_set_interactable": "the object's name comes first; the API takes yes / no first",
+    "set_text_of": "the object's name comes first; the API takes the text first",
+    "debug_log": "writes [script] and joins every argument; Okay.log writes one text alone (the owner decides)",
+    "log_warn": "writes [script] and joins every argument; Okay.warn writes one text alone (the owner decides)",
+    "log_error": "writes [script] and joins every argument; Okay.error writes one text alone (the owner decides)",
+    "net_connected": "1 / 0 from the NetworkManager; the API answers yes / no from Net",
+    "net_send": "the NetworkManager; the API sends through Net and answers whether it went",
+    "prefs_save": "takes a file name; the API always writes game.okayprefs",
+    "play_sound": "play_sound(volume) plays a one-shot; the API's argument is a file",
+    "craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
+    "can_craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
+    "inv_count": "0 without an Inventory; the API reports a missing Inventory",
+}
+
+
 def classify(bs, api, removed, reg, comps):
     by_name = {e["name"]: e for e in api}
     bodies = defaultdict(list)
@@ -217,6 +257,8 @@ def classify(bs, api, removed, reg, comps):
         first = sorted(bodies[key])[0]
         if name in removed:
             row = ("remove", removed[name], "okay_api.json retired this name")
+        elif name in CHECKED_DIFFERENT:
+            row = ("differs", "", CHECKED_DIFFERENT[name])
         elif name in reg:
             row = ("same", reg[name], "a shared-registry entry has this name")
         elif len(bodies[key]) > 1 and len(key) > 40 and first != name:
@@ -247,10 +289,11 @@ MEANING = {
     "same": "the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name",
     "component": "the same engine call as a generated component binding: becomes an alias of it",
     "language": "calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library",
+    "differs": "looked the same, but reading or running it showed another job or answer: needs its own entry first",
     "missing": "an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias",
     "remove": "a second copy: a name okay_api.json already retired, or the same body as another built-in",
 }
-MARKS = ("same", "component", "language", "missing", "remove")
+MARKS = ("same", "differs", "component", "language", "missing", "remove")
 
 
 def render(rows, alias_rows, counts):

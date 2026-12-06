@@ -852,13 +852,13 @@ int SceneRenderer::FindViewSlot(const Mat4& vp, int w, int h) const {
         const ViewState& v = m_views[i];
         if (!v.lastFrame || v.w != w || v.h != h) continue;
         float d = 0.0f;
-        bool near = true;
+        bool close = true;
         for (int k = 0; k < 16; ++k) {
             const float diff = std::fabs(v.vp.m[k] - vp.m[k]);
-            if (diff > 0.25f * (1.0f + std::fabs(vp.m[k]))) near = false;
+            if (diff > 0.25f * (1.0f + std::fabs(vp.m[k]))) close = false;
             d += diff;
         }
-        if (near && d < bestD) { bestD = d; best = i; }
+        if (close && d < bestD) { bestD = d; best = i; }
     }
     return best;
 }

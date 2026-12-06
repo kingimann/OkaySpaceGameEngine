@@ -19,6 +19,7 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Core/StringId.hpp"
 #include "okay/Render/Atmosphere.hpp"
+#include "okay/Render/LightProbeBake.hpp"
 #include "okay/Render/Lighting.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -73,14 +74,11 @@ std::uint64_t SceneLightHash(const Scene& scene) {
     return HashBytes(h, sky, sizeof sky);
 }
 
-// The CPU bake's sky scale (LightProbeBake.hpp): a fully open sky gives the scene's ambient level.
+// The CPU bake's sky scale (LightProbeBake.hpp LightProbeSkyScale): a fully open sky gives the scene's ambient level.
 float ProbeSkyScale(const Scene& scene) {
     Vec3 top, hor, bot;
     EffectiveSkyColors(scene.renderSettings, top, hor, bot);
-    const Vec3 amb = SceneLights::AmbientColor();
-    const float ambAvg = (amb.x + amb.y + amb.z) / 3.0f;
-    const float skyAvg = ((top.x + top.y + top.z) + (hor.x + hor.y + hor.z) + (bot.x + bot.y + bot.z)) / 9.0f;
-    return skyAvg > 1e-3f ? ambAvg / skyAvg : 1.0f;
+    return LightProbeSkyScale(top, hor, bot, SceneLights::AmbientColor());
 }
 } // namespace
 

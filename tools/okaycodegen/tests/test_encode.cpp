@@ -231,10 +231,22 @@ int main() {
             return x64::listing(m);
         };
         const std::string folded = build(false), kept = build(true);
+        // The listing line of the byte load (movzx); the add "i + 3", when kept, may be written as "lea r, [i+3]".
+        auto loadLine = [](const std::string& s) {
+            const std::size_t at = s.find("movzx");
+            if (at == std::string::npos) return std::string();
+            const std::size_t end = s.find('\n', at);
+            return s.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        };
+        const std::string foldedLoad = loadLine(folded), keptLoad = loadLine(kept);
         check("fold p[i + 3]: one load with the 3 as displacement",
-              folded.find("+3]") != std::string::npos && folded.find(", 3\n") == std::string::npos, folded);
+              foldedLoad.find("+3]") != std::string::npos && folded.find(", 3\n") == std::string::npos &&
+                  folded.find("lea") == std::string::npos,
+              folded);
         check("fold p[i + 3]: not when i changes before the load",
-              kept.find("+3]") == std::string::npos && kept.find(", 3\n") != std::string::npos, kept);
+              !keptLoad.empty() && keptLoad.find("+3]") == std::string::npos &&
+                  (kept.find(", 3\n") != std::string::npos || kept.find("lea") != std::string::npos),
+              kept);
     }
     return okaycodegen_test::finish("encode");
 }

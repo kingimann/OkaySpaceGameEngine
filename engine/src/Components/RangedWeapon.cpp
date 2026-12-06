@@ -1,5 +1,6 @@
 #include "okay/Components/RangedWeapon.hpp"
 #include "okay/Combat/WeaponDefinition.hpp"
+#include "okay/Combat/CombatLogic.hpp"
 #include "okay/Components/ActionList.hpp"
 #include "okay/Components/Projectile3D.hpp"
 #include "okay/Components/ScriptComponent.hpp"
@@ -15,6 +16,21 @@
 #include <cmath>
 
 namespace okay {
+
+// The magazine, reload and fire timing are in Combat/CombatLogic.hpp (shared with the OkayScript comparison test);
+// this file keeps the weapon lookup, the shot itself and the events. The state lives in the members.
+namespace {
+combatlogic::GunState Load(float cooldown, float reloadLeft, int mag, int reserve, int shots, bool ready, bool reloading,
+                           bool infinite) {
+    combatlogic::GunState g{};
+    g.cooldown = cooldown; g.reloadLeft = reloadLeft; g.mag = mag; g.reserve = reserve; g.shots = shots;
+    g.ready = ready; g.reloading = reloading; g.infinite = infinite;
+    return g;
+}
+} // namespace
+#define OKAY_GUN_LOAD Load(m_cooldown, m_reloadLeft, m_mag, m_reserve, m_shots, m_ready, m_reloading, m_infinite)
+#define OKAY_GUN_STORE(g) do { m_cooldown = g.cooldown; m_reloadLeft = g.reloadLeft; m_mag = g.mag; m_reserve = g.reserve; \
+    m_shots = g.shots; m_ready = g.ready != 0; m_reloading = g.reloading != 0; m_infinite = g.infinite != 0; } while (0)
 
 RangedWeapon::Tune RangedWeapon::Current() const {
     Tune t;
@@ -49,11 +65,10 @@ RangedWeapon::Tune RangedWeapon::Current() const {
 
 void RangedWeapon::Arm() {
     if (m_ready) return;
-    m_ready = true;
     const Tune t = Current();
-    m_mag = std::max(0, t.magazine);
-    m_infinite = t.reserve < 0;
-    m_reserve = m_infinite ? 0 : std::max(0, t.reserve);
+    combatlogic::GunState g = OKAY_GUN_LOAD;
+    combatlogic::GunArm(g, t.magazine, t.reserve);
+    OKAY_GUN_STORE(g);
 }
 
 int RangedWeapon::Rounds() const {
@@ -71,26 +86,19 @@ void RangedWeapon::Start() { Arm(); }
 
 void RangedWeapon::FinishReload() {
     const Tune t = Current();
-    m_reloading = false;
-    m_reloadLeft = 0.0f;
-    if (t.magazine <= 0) return;
-    const int need = t.magazine - m_mag;
-    if (need <= 0) return;
-    if (m_infinite) { m_mag = t.magazine; return; }
-    const int take = std::min(need, m_reserve);
-    m_mag += take;
-    m_reserve -= take;
+    combatlogic::GunState g = OKAY_GUN_LOAD;
+    combatlogic::GunFinishReload(g, t.magazine);
+    OKAY_GUN_STORE(g);
 }
 
 void RangedWeapon::Reload() {
     Arm();
     if (m_reloading) return;
     const Tune t = Current();
-    if (t.magazine <= 0 || m_mag >= t.magazine) return;
-    if (!m_infinite && m_reserve <= 0) return;
-    if (!(t.reload > 0.0f)) { FinishReload(); return; }
-    m_reloading = true;
-    m_reloadLeft = t.reload;
+    combatlogic::GunState g = OKAY_GUN_LOAD;
+    const int started = combatlogic::GunReload(g, t.magazine, t.reload);
+    OKAY_GUN_STORE(g);
+    if (started != 2) return;
     if (auto* sc = gameObject ? gameObject->GetComponent<ScriptComponent>() : nullptr)
         if (sc->VM()) sc->VM()->CallEvent("on_reload");
 }
@@ -136,36 +144,36 @@ bool RangedWeapon::Fire() {
     Arm();
     if (m_reloading || m_cooldown > 0.0f) return false;
     const Tune t = Current();
-    if (!(t.fireRate > 0.0f)) return false;
-    if (t.magazine > 0 && m_mag <= 0) {
+    const int can = combatlogic::GunCanFire(OKAY_GUN_LOAD, t.fireRate, t.magazine);
+    if (can == 0) return false;
+    if (can == 1) {
         if (autoReload) Reload();
         if (auto* sc = gameObject->GetComponent<ScriptComponent>())
             if (sc->VM()) sc->VM()->CallEvent("on_empty");
         return false;
     }
     if (!Shoot(t)) return false;
-    m_cooldown = 1.0f / t.fireRate;
-    if (t.magazine > 0) --m_mag;
-    ++m_shots;
+    combatlogic::GunState g = OKAY_GUN_LOAD;
+    const bool emptied = combatlogic::GunShot(g, t.fireRate, t.magazine);
+    OKAY_GUN_STORE(g);
     if (Scene* scene = gameObject->scene())
         for (ActionList* al : scene->FindObjectsOfType<ActionList>()) al->ReceiveMessage("weapon_fire");
     if (auto* sc = gameObject->GetComponent<ScriptComponent>())
         if (sc->VM()) sc->VM()->CallEvent("on_fire");
-    if (t.magazine > 0 && m_mag <= 0 && autoReload) Reload();
+    if (emptied && autoReload) Reload();
     return true;
 }
 
 void RangedWeapon::Update(float dt) {
     if (dt > 0.0f) {
-        if (m_cooldown > 0.0f) m_cooldown = std::max(0.0f, m_cooldown - dt);
-        if (m_reloading) {
-            m_reloadLeft -= dt;
-            if (m_reloadLeft <= 0.0f) {
-                FinishReload();
-                if (auto* sc = gameObject ? gameObject->GetComponent<ScriptComponent>() : nullptr)
-                    if (sc->VM()) sc->VM()->CallEvent("on_reloaded");
-            }
-        }
+        combatlogic::GunState g = OKAY_GUN_LOAD;
+        // The weapon is looked up only when a reload may finish this frame (FinishReload did it then, as before).
+        const bool finishing = m_reloading && m_reloadLeft - dt <= 0.0f;
+        const bool reloaded = combatlogic::GunTick(g, dt, finishing ? Current().magazine : 0);
+        OKAY_GUN_STORE(g);
+        if (reloaded)
+            if (auto* sc = gameObject ? gameObject->GetComponent<ScriptComponent>() : nullptr)
+                if (sc->VM()) sc->VM()->CallEvent("on_reloaded");
     }
     if (!IsLocallyControlled(gameObject)) return;
     if (GameInputBlocked(gameObject ? gameObject->scene() : nullptr)) return;

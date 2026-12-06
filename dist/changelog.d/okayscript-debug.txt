@@ -7,7 +7,8 @@ roadmap: OkayScript debugging: okayscript debug, PDB files for Windows programs,
   on Windows. If no debugger is installed it says how to get one.
 - OkayScript on Windows: every program `okayscript build` makes now gets a
   .pdb file beside the .exe, so Windows debuggers can show its functions,
-  source lines and variables (not yet tried in Visual Studio or WinDbg).
+  source lines, variables and call stack (checked with Microsoft's console
+  debugger cdb; not yet tried in the Visual Studio or WinDbg windows).
 - OkayScript: in a build without optimization (--no-opt, or okayscript
   debug) a debugger can now read every variable until the end of its
   function, not only up to its last use.

@@ -671,7 +671,7 @@ h = <optimized out>
 
 ## Debugging on Windows: the PDB
 
-**Status: Implemented, not yet tried in Visual Studio or WinDbg** (2026-12-06). Every windows-x64 program
+**Status: Implemented; read by the Windows SDK's debugger `cdb` on CI, not yet tried in the Visual Studio or WinDbg windows** (2026-12-06). Every windows-x64 program
 `okayscript build` writes gets a PDB beside it (`prog.exe`, `prog.pdb`), the file Microsoft's debuggers read; the .exe
 names it (with its full path) in its debug directory. It holds the functions, the source lines, the parameters and local
 variables with their places (a register over the stretch of code where the value is there, or the frame), and their
@@ -697,8 +697,9 @@ a debugger can walk the call stack past the current function. Limits:
 
 ## okayscript debug
 
-**Status: Implemented** on Linux (gdb; tested by `tests/debug/run_debug.sh` with gdb 15.1 on 2026-12-06). **On Windows
-not yet tried**: the code that finds and starts WinDbg or Visual Studio is compiled (MinGW) but has not run on Windows.
+**Status: Implemented** on Linux (gdb; tested by `tests/debug/run_debug.sh` with gdb 15.1 on 2026-12-06). On Windows
+`--no-launch` runs on every CI run (on GitHub's runner it found Visual Studio); actually starting WinDbg or Visual Studio
+has not been tried.
 
 ```text
 okayscript debug [--no-launch] [--mi] [--debugger <path>] [-o <exe>] <file.okay> [args...]

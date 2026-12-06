@@ -1,6 +1,6 @@
 ---
 id: osdebug
-row: | osdebug | Debugging compiled OkayScript: `okayscript debug` opens a program in a debugger; every Windows .exe gets a .pdb beside it | `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay` (needs WinDbg or Visual Studio) | New on `claude2/okayscript-debug`, not merged or released; tested on Linux (gdb; the PDB read by our reader and by LLDB); **never run on Windows**, the WinDbg and Visual Studio steps are unverified |
+row: | osdebug | Debugging compiled OkayScript: `okayscript debug` opens a program in a debugger; every Windows .exe gets a .pdb beside it | `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay` (needs WinDbg or Visual Studio) | New on `claude2/okayscript-debug`, not merged or released; tested on Linux (gdb, LLDB) and on GitHub's Windows runner with the console debugger cdb (a breakpoint by source line, the variables, the stack); the WinDbg and Visual Studio windows are unverified |
 ---
 ## osdebug. Debugging compiled OkayScript (`okayscript debug`, PDB files)
 
@@ -26,8 +26,9 @@ Steps on Windows:
    * With **WinDbg**: WinDbg opens, loads the program and stops at `main` (it was told `bu main; g`). Open
      `examples\okayscript_native\debug_me.okay` in WinDbg (File > Open source file), click on the line
      `print($"{title} {p.name}: {total}")` and press F9 (breakpoint), then F5 (go). It should stop there. The Locals
-     window should list `p`, `bonus`, `hits`, `seen`, `title` and `total` with values: `bonus` 2, `total` 47, `p` with
-     `name` and `level` 4. The Call Stack should show `Score` then `main`. F10 steps one line.
+     window should list `p`, `bonus`, `hits`, `seen`, `title` and `total` with values: `bonus` 2, `total` 47, and `p` as
+     a `Player *` (a pointer: expand it to see `name` and `level` 4). The Call Stack should show `Score` (line 22) then
+     `main` (line 28); the frame under `main` is the program's start code and may carry a wrong name. F10 steps one line.
    * With **Visual Studio**: Visual Studio opens with the program as a project. Press F11: it should stop at the first
      line of `main` in `debug_me.okay`. Set a breakpoint on the `print($"{title} ...` line in `Score`, press F5, and look
      at the Locals window as above.
@@ -46,7 +47,10 @@ Linux (what was run): `okayscript debug examples/okayscript_native/debug_me.okay
 shows `hits = List<int>, 2 items = {3, 5}`, `seen = Map<string_view, int>, 1 items = {["ann"] = 4}`, `title = "hero"`,
 `total = 47`; `bt` shows `Score` then `main`.
 
-Status: tested on Linux only. The PDB is checked by our own reader on every Windows test program, LLVM's `llvm-pdbutil`
-reads it without errors, and LLDB (a real debugger) finds lines, functions, variables and types in it. **Not run:**
-Windows, WinDbg, Visual Studio, and the code that finds and starts them (compiled only). If a step fails, the PDB or the
+Status: on Linux, gdb as above; the PDB is checked by our own reader on every Windows test program, LLVM's
+`llvm-pdbutil` reads it without errors, and LLDB finds lines, functions, variables and types in it. On Windows (GitHub's
+runner, every CI run): `okayscript debug --no-launch debug_me.okay` builds the .exe and .pdb (it found Visual Studio
+there), and the console debugger `cdb` stops at `debug_me.okay:22` and lists `int bonus = 0n2`, `int64 total = 0n47`,
+`p`, `hits`, `seen` and `title` with their types, and the stack `Score` (line 22), `main` (line 28). **Not run:** the
+WinDbg and Visual Studio windows, and `okayscript debug` actually starting them. If a step fails, the PDB or the
 debugger search is wrong: tell us which debugger and what it said.

@@ -6153,13 +6153,13 @@ Branch `claude2/okayscript-debug` (on top of `claude2/okayscript-tools`).
     `--mi` starts gdb with `--interpreter=mi3`. The Script Editor's Debugger panel can drive it that way (not wired
     here: another branch owns the Script Editor).
   Tested by `tests/debug/run_debug.sh` (the plan, no debugger, a gdb session printing a List, a Map, a string and a
-  string_view, `--mi`). The Windows code is compiled with MinGW but **has not run on Windows**.
+  string_view, `--mi`). On Windows, `--no-launch` runs on CI (it found Visual Studio on GitHub's runner); starting a debugger window has not been tried.
 - **CI on Windows** (`okaycodegen-run.yml`, the Windows job): `okayscript.exe debug --no-launch debug_me.okay` on
   Windows (the .exe and .pdb written, the program's output), then, when the runner has the Windows SDK's `cdb.exe`, cdb
   loads the program with our PDB, breaks at the `print` line of `Score` by source line and must list `bonus = 0n2` and
-  `total = 0n47` and the stack. Written before it ever ran: its first run is the first time a Microsoft debugger reads
-  our PDB.
-- **Not done:** trying the PDB in Visual Studio and WinDbg's window; source checksums in the PDB; locations for a
+  `total = 0n47` and the stack. It passes since the fixes above (run on 2026-12-06: `Score` at line 22, then `main` at
+  line 28; the frame under `main`, the start code, has no function symbol and borrows the nearest name before it).
+- **Not done:** trying the PDB in Visual Studio and WinDbg's window; a function symbol for the start code; source checksums in the PDB; locations for a
   variable whose address is kept in a stack slot; a caller's frame (`up` in a debugger) may show a wrong value for a
   variable whose home is a caller-saved register, since the slot it is saved in around a call is not described (not
   checked); a debugger of our own.

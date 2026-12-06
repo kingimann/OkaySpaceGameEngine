@@ -130,7 +130,17 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
     switch (f) {
         case TextureFormat::RGBA8:    return bgfx::TextureFormat::RGBA8;
         case TextureFormat::RGBA16F:  return bgfx::TextureFormat::RGBA16F;
-        case TextureFormat::Depth24:  return bgfx::TextureFormat::D24S8;
+        case TextureFormat::Depth24: {
+            // Depth only (no stencil: nothing here uses one), where the device can draw into it and sample it: 24-bit,
+            // else 32-bit float. Clearing the depth of a depth + stencil buffer must keep the stencil, which some
+            // drivers do pixel by pixel instead of as a fast clear (Mesa llvmpipe: about a third of the frame in the
+            // shadowed bench scenes, stage 4 part 3). Depth + stencil stays the last choice.
+            const std::uint16_t need = BGFX_CAPS_FORMAT_TEXTURE_2D | BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER;
+            const bgfx::Caps* c = bgfx::getCaps();
+            for (bgfx::TextureFormat::Enum f : {bgfx::TextureFormat::D24, bgfx::TextureFormat::D32F})
+                if (c && (c->formats[f] & need) == need) return f;
+            return bgfx::TextureFormat::D24S8;
+        }
         case TextureFormat::Depth32F: return bgfx::TextureFormat::D32F;
     }
     return bgfx::TextureFormat::RGBA8;
@@ -576,6 +586,10 @@ public:
         bgfx::setViewFrameBuffer(v, t ? t->fb : bgfx::FrameBufferHandle{bgfx::kInvalidHandle});
         if (t && t->present) ++m_presents;
         bgfx::setViewRect(v, (std::int16_t)d.x, (std::int16_t)d.y, (std::uint16_t)d.width, (std::uint16_t)d.height);
+        if (d.scissorWidth > 0 && d.scissorHeight > 0)
+            bgfx::setViewScissor(v, (std::uint16_t)d.scissorX, (std::uint16_t)d.scissorY, (std::uint16_t)d.scissorWidth, (std::uint16_t)d.scissorHeight);
+        else
+            bgfx::setViewScissor(v);   // none
         std::uint16_t flags = 0;
         if (d.clearColor) flags |= BGFX_CLEAR_COLOR;
         if (d.clearDepth) flags |= BGFX_CLEAR_DEPTH;

@@ -254,6 +254,46 @@ Pictures: before against after, all nine "same" or "close" (largest pixel differ
 between any two runs); against `tests/render_bench/baseline/gl`, all nine "close", the same mean differences as stage 3.
 Not measured on a GPU.
 
+**Part 3: speed against the old OpenGL renderer.** Paired runs on this machine (Mesa llvmpipe under Xvfb, the bench
+settings above, scenes run in turn renderer by renderer, median of 5 rounds; this machine's times still move by 10-20 %
+between rounds) showed OkayRenderer behind on 8 of 9 scenes. Turning things off one at a time (no shadows, small shadow
+maps, no clears, a tiny picture) and sampling the call stacks found three causes, all fixed:
+
+- **Depth with stencil.** `TextureFormat::Depth24` was bgfx's D24S8. Clearing only the depth of a depth + stencil
+  buffer has to keep the stencil, and llvmpipe does that pixel by pixel; nothing here uses a stencil. The device now
+  picks depth-only D24 where the device can draw into it and sample it, else D32F (bgfx's OpenGL lists D24 as not
+  sampleable, so OpenGL gets D32F), else D24S8 (`BgfxDevice.cpp ToBgfx`).
+- **One clear per shadow tile.** Each cascade and each local tile was its own view with its own clear, a scissored clear
+  that llvmpipe cannot turn into a fast clear. Now every shadow view covers its whole atlas with a scissor on its tile
+  (`ViewDesc::scissor*`, new), only the first clears, and the tile's projection is folded into the draw
+  (`TileClip`: x' = x / cols + (2 col + 1) / cols - 1, y' likewise from the top), so each draw lands on the pixels the
+  tile's own viewport gave it. Removing the clears entirely took `simple` from 29 to 14 ms in a test run.
+- **Animated meshes.** A mesh that changes every frame (the water scene's waves) was hashed, expanded, de-duplicated
+  (`IndexCorners`) and uploaded again each frame: a tenth of that scene's frame. After 3 changing frames in a row it
+  gets its own entry refilled with plain corners (`SceneRenderer::MeshFor`, `MeshLink::changeRun`).
+
+| Scene | Old GL | OkayRenderer before part 3 | after |
+|---|---|---|---|
+| simple | 62.0 | 37.0 | 61.2 |
+| many_objects | 7.6 | 8.6 | 9.6 |
+| many_lights | 59.0 | 54.6 | 57.6 |
+| shadows | 47.1 | 27.5 | 46.0 |
+| terrain | 18.5 | 14.4 | 19.1 |
+| water | 36.4 | 23.0 | 29.1 |
+| particles | 31.4 | 23.0 | 28.4 |
+| post | 39.7 | 27.9 | 38.0 |
+| sky_fog | 51.4 | 33.8 | 47.7 |
+
+(Frames per second. "Before" is from a paired run of the same kind with the three changes switched off by a temporary
+switch, since removed; the other two columns from the final paired run.) OkayRenderer is now faster on every scene than
+before part 3. Against the old renderer it is ahead on `many_objects` and `terrain`, and within 1-4 % on `simple`,
+`many_lights`, `shadows` and `post`, which is less than this machine's noise. It is **still behind on `water` (about
+20 %), `particles` (about 10 %) and `sky_fog` (about 7 %)**, so parity is not reached. The stack samples there are
+inside the GL driver: the main thread waits for llvmpipe's rendering at the MSAA resolve, and llvmpipe runs vertex work
+on that thread. What makes OkayRenderer's share of that work larger is not found yet; a GPU (not a CPU rasterizer)
+may also order these differently. Pictures: all nine "close" to `tests/render_bench/baseline/gl`, with the same
+differences as before; the pixel tests unchanged (local shadow tiles against the old GL renderer still 0.99).
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -288,7 +328,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 |---|---|---|
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
-| Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here) |
+| Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
@@ -357,7 +397,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
-| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1 and 2 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL. Parts 3 and 4 not started |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: see its section |
 
 ## Tests
 

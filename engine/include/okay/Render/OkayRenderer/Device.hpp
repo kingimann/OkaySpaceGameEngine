@@ -150,6 +150,10 @@ struct ViewDesc {
     bool clearDepth = false;
     float clearDepthValue = 1.0f;
     bool sequential = true;      ///< draw in submit order (the scene sorts its items itself)
+    /// Pixels outside this rectangle (same coordinates as x, y) are not drawn; scissorWidth 0: no scissor. The clear
+    /// still covers the whole view rectangle. Lets several views draw tiles of one target whose first view clears all
+    /// of it at once (a whole-target clear is far cheaper than one clear per tile on some drivers).
+    int scissorX = 0, scissorY = 0, scissorWidth = 0, scissorHeight = 0;
     /// The view's camera, for programs that read bgfx's own camera uniforms (u_viewProj, u_invViewProj, u_view,
     /// u_proj, u_modelViewProj, ...): column-major, OpenGL clip space as everywhere here. Without it those are identity.
     bool camera = false;

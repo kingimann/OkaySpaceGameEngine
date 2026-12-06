@@ -55,6 +55,19 @@ Mat4 DeviceClip(const Caps& caps) {
     if (!caps.homogeneousDepth) { r.m[10] = 0.5f; r.m[14] = 0.5f; }
     return r;
 }
+// Clip space of one tile to the clip space of the whole grid of `cols` x `rows` tiles it sits in (column `col` from the
+// left, row `row` from the top, as view rectangles count): x' = x / cols + (2 col + 1) / cols - 1 (times w), y' likewise
+// from the top. With the view covering the whole atlas and a scissor on the tile, a draw lands on exactly the pixels the
+// tile's own viewport gave it, and the atlas can be cleared once instead of once per tile (stage 4 part 3: per-tile
+// clears were about half the frame on Mesa llvmpipe, which turns only a whole-surface clear into a fast clear).
+Mat4 TileClip(int col, int row, int cols, int rows) {
+    Mat4 t;
+    t.at(0, 0) = 1.0f / (float)cols;
+    t.at(1, 1) = 1.0f / (float)rows;
+    t.at(3, 0) = (2.0f * (float)col + 1.0f) / (float)cols - 1.0f;
+    t.at(3, 1) = 1.0f - (2.0f * (float)row + 1.0f) / (float)rows;
+    return t;
+}
 // Clip space of a cascade to its shadow-map (u, v, depth), each 0..1: u = x/2 + 1/2, depth = z/2 + 1/2 (what the depth
 // pass stores on every backend), v = y/2 + 1/2 where texture row 0 is the bottom (OpenGL), else 1/2 - y/2.
 Mat4 ShadowTexture(const Caps& caps) {
@@ -810,13 +823,36 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
         if (l.entry) l.entry->lastUse = m_frame;
         return l.entry && l.entry->vertexCount ? l.entry : nullptr;
     }
-    // New or changed: find its content among the uploaded meshes (equal meshes of many objects upload once).
-    const std::uint64_t key = meshhash::MeshFull(mesh) | 1u;   // never 0 (0: no link yet)
+    // New or changed. A mesh that changes every frame (water waves, a mesh a script animates) is animated: hashing its
+    // content and indexing its corners again each frame would cost more than they save, so it gets an entry of its own,
+    // refilled with plain corners (stage 4 part 3: in the bench's water scene the rebuild was a tenth of the frame).
+    constexpr std::uint32_t kAnimatedRun = 3;
+    l.changeRun = (l.key != 0 && l.changedFrame + 1 == m_frame) ? l.changeRun + 1 : 1;
+    l.changedFrame = m_frame;
+    const bool animated = l.changeRun >= kAnimatedRun;
     l.vp = mesh.vertices.data();  l.vn = mesh.vertices.size();
     l.tp = mesh.triangles.data(); l.tn = mesh.triangles.size();
     l.np = mesh.normals.data();   l.nn = mesh.normals.size();
     l.up = mesh.uvs.data();       l.un = mesh.uvs.size();
     l.sampleHash = sample ? sample : meshhash::MeshSample(mesh);
+    if (animated) {
+        // The link's own key: the top bit set (content keys never have it), from the link's address (stable: a map node).
+        const std::uint64_t own = (std::uint64_t{1} << 63) | ((std::uint64_t)(std::uintptr_t)&l << 1) | 1u;
+        if (l.key != own) { DropLinkEntry(l); l.key = own; l.entry = &m_meshes[own]; l.entry->refs = 1; }
+        MeshEntry& e = *l.entry;
+        e.lastUse = m_frame;
+        m_dev.Destroy(e.vb);
+        m_dev.Destroy(e.ib);
+        e.vb = VertexBufferHandle{}; e.ib = IndexBufferHandle{};
+        ExpandMesh(mesh, m_scratch, &e.slotRanges);
+        e.indexCount = 0;
+        e.vertexCount = (std::uint32_t)(m_scratch.size() / kFloatsPerVertex);
+        if (e.vertexCount) e.vb = m_dev.CreateVertexBuffer(SceneVertexLayout(), m_scratch.data(), e.vertexCount);
+        ++m_stats.meshUploads;
+        return e.vb.Valid() ? &e : nullptr;
+    }
+    // Find its content among the uploaded meshes (equal meshes of many objects upload once).
+    const std::uint64_t key = (meshhash::MeshFull(mesh) & ~(std::uint64_t{1} << 63)) | 1u;   // never 0 (0: no link yet)
     if (l.key == key && l.entry) { l.entry->lastUse = m_frame; return l.entry->vertexCount ? l.entry : nullptr; }
     if (l.entry) DropLinkEntry(l);
     l.key = key;
@@ -1031,12 +1067,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (plan.cascades > 0 && S > 0 && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = true;
             for (int c = 0; c < plan.cascades; ++c) {
+                // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
                 ViewDesc v;
                 v.target = m_shadow;
-                v.x = c * S; v.y = 0; v.width = S; v.height = S;
-                v.clearDepth = true;
+                v.width = S * plan.cascades; v.height = S;
+                v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
+                v.clearDepth = c == 0;
                 m_dev.SetView((std::uint16_t)c, v);
-                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, toDevice, nullptr);
+                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, TileClip(c, 0, plan.cascades, 1) * toDevice, nullptr);
             }
             m_stats.cascades = (std::uint32_t)plan.cascades;
         }
@@ -1052,13 +1090,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     const int t = ls.firstTile + f;
                     if (t < 0 || t >= ShadowPlan::kMaxLocalTiles) continue;
                     const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
-                    ViewDesc v;
+                    ViewDesc v;   // the whole atlas, scissored to the tile; the first tile's view clears it once
                     v.target = m_local;
-                    v.x = (t % G) * T; v.y = (t / G) * T; v.width = T; v.height = T;
-                    v.clearDepth = true;
+                    v.width = T * G; v.height = T * G;
+                    v.scissorX = (t % G) * T; v.scissorY = (t / G) * T; v.scissorWidth = T; v.scissorHeight = T;
+                    v.clearDepth = m_stats.localShadowTiles == 0;
                     m_dev.SetView(view, v);
                     ++m_stats.localShadowTiles;
-                    DrawCasters(view, scene, ignore, ls.vp[f], toDevice, &L[ls.light]);
+                    DrawCasters(view, scene, ignore, ls.vp[f], TileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
                 }
             }
         }

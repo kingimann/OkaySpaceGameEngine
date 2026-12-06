@@ -306,6 +306,29 @@ int main() {
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
 
+            TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
+            {
+                MeshRenderer* boxMr = nullptr;
+                for (const auto& up : b.s.Objects()) if (up->name == "Box") boxMr = up->GetComponent<MeshRenderer>();
+                CHECK(boxMr != nullptr);
+                if (boxMr && sc) {
+                    const std::uint32_t draws0 = dev->LastFrame().draws;
+                    for (int f = 0; f < 6; ++f) {   // a wave: every vertex moves each frame
+                        for (Vec3& v : boxMr->mesh.vertices) v.y += 0.01f;
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        CHECK(sc->LastStats().meshUploads == 1);   // the box only (the floor is unchanged)
+                        CHECK(sc->LastStats().items == 2);
+                        CHECK(dev->LastFrame().draws == draws0);   // drawn in the colour pass and every shadow view as before
+                    }
+                    for (int f = 0; f < 2; ++f) {   // it stops: nothing is uploaded again
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        CHECK(sc->LastStats().meshUploads == 0);
+                    }
+                    for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                }
+            }
+
             TEST_STEP("instancing: copies of one mesh with one material are one draw (colour and shadows)");
             {
                 Scene many{"many cubes"};

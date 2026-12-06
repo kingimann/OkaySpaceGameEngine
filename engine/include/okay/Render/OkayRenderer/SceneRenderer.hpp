@@ -158,8 +158,11 @@ private:
         const void* up = nullptr; std::size_t un = 0;
         std::uint64_t sampleHash = 0;
         std::uint64_t lastUse = 0;
-        std::uint64_t key = 0;        // the content hash: m_meshes' key
+        std::uint64_t key = 0;        // the content hash: m_meshes' key (or the link's own key once animated)
         MeshEntry* entry = nullptr;   // null: the mesh has nothing to draw
+        std::uint64_t changedFrame = 0;   // the last frame its content changed
+        std::uint32_t changeRun = 0;      // frames in a row it changed; from kAnimatedRun on it is animated: its own
+                                          // entry, refilled as plain corners (no content hash, no IndexCorners)
     };
     /// Set `e`'s buffers for the next draw: all of it, or corners [first, first + count).
     void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);

@@ -4645,7 +4645,8 @@ gained the shared input sequence, count line and timing helpers the five tests u
   `okayscript/engine/math/` is `okayscript/engine/math/engine/math/vec3.okay`. So `bounds.okay` declares the three-float
   `Vec3` layout itself (needed at the C boundary anyway) and writes its few vector steps per component, including
   Vec3::Normalized inside Raycast. When a package root exists it should import `engine.math.vec3` and drop them.
-- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation).
+- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation). (`~` done in
+  section 82.)
 - No values computed while compiling (the CRC and Base64 tables are built on first use, behind a flag).
 - An object (`--emit obj`) cannot hold a module variable over 1 MiB (section 56); none of these needed one.
 
@@ -6440,7 +6441,8 @@ The engine keeps running its C++; nothing calls the OkayScript copies yet.
   and three structs by value across the C boundary); navmesh paths 11.5x (`--release`) to 19-37x (debug), because the port builds the lookup grid (up to
   600 x 600 cells on the widest test meshes) and its scratch lists on every call, where the C++ keeps them in the mesh:
   the C interface has no mesh handle yet. No speed work was done.
-- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no
+- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002; done in
+  section 82); no
   priority queue in `okay.collections`; C-library float functions cannot be matched bit for bit; `export "C"` refused
   in windows-x64 programs; export lists only of the own module; no package root; no `List` of n copies of a value.
 
@@ -6493,3 +6495,83 @@ The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmes
 **Written from** our own C++ (`NavMesh::Finalize`, `BuildGrid`, `Contains`, `Raycast` in `engine/src/AI/NavMesh.cpp`,
 the same float operations in the same order and the same constants), the general counting sort, and plain geometry
 (where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.
+
+## 82. Language gaps from the ports: the `for` head, `~`, constant arrays, RoundEven, MinOrFirst (2026-12-06)
+
+Five gaps the comparative ports (sections 59, 80, 81 and the animation port) ran into, closed in the native compiler
+(`okayscript/native/`) and okay.math. Native programs on linux-x64, linux-arm64 and windows-x64; the script VM is not
+changed (it already had `~`; it has no `for i in a..b`, constant arrays or these okay.math functions).
+
+- **The head of `for i in a..b`.** `for i in 0..fx.LINES {` was read as the struct literal `fx.LINES { .. }` (a dotted
+  name whose last part starts with a capital, then `{` on the same line), so the body became the literal's fields and
+  the program failed to parse; `for i in 0..Color.Count {` (an enum's case count) failed the same way. The rule now:
+  while the head is read, a `{` after an expression starts the body, not a struct literal (nor `with { .. }`); inside
+  `( )` or `[ ]` deeper than the head, inside any block (a lambda's body) and in the arms of a `match` value,
+  literals are read as usual (`ModuleParser.cpp`: `noStructAt_`, the head's bracket depth, cleared by `Block` and
+  `MatchArms`). So a struct literal in the head goes
+  in parentheses: `for i in 0..(Span { n = 4 }).n {`. Written without them, the body is the literal's braces and a `.`
+  or `{` follows them on the same line; the parser then says so (OS1002, "the `{` after `P` starts the loop's body; a
+  struct literal there goes in parentheses") instead of a bare syntax error. `if`, `while`, `switch`, `match` and
+  `foreach` have their condition in parentheses in this grammar, so the question does not come up there; `when` takes
+  build constants only. This is the rule Rust and Swift use for their unparenthesised heads. Every `.okay` file in the
+  repository (1,199) was checked with the rule instrumented: none reaches it, so every existing program parses the same.
+- **`~x` (bitwise not).** The lexer already had the token (`Tok::BitNot`, also in `selfhost/lexer.okay`); the parser
+  now reads it with `-`, `!`, `*`, `&` (level 2). The checker takes every integer type and gives the operand's type
+  (`~` of an `unsigned char` is an `unsigned char`: no promotion to `int` as in C); a type parameter needs
+  `T: math.Integer` (OS2124); a float, `bool` (the message points to `!`), `char`, `string_view` or a SIMD vector (the
+  message points to `Not()`) is OS2012. Constants fold (`~v` on 128 bits, cut to the type: the same bits as at run
+  time; `const unsigned int ALL = ~0`), and the while-compiling interpreter already had it (section 57). Lowered as
+  `x XOR -1` cut to the width (`Fit`), one instruction.
+- **Constant arrays.** `const T[N] NAME = value` and `const T[] NAME = [a, b, ..]` at module level. The parser makes a
+  module variable marked `constArray` (`GlobalDecl`); `T[]` takes N from the literal (an empty one, or a value that is
+  not a literal, is OS2020: write `T[N]`, whose value may be a call run while compiling, section 57). It is laid out as
+  any module variable with a starting value (data, not a copy per use), so indexing, `.length`, `foreach` and copying
+  (`var t = NAME`) are what an array has. The checker refuses (OS2022, "`NAME` is a constant array: ...", ending "copy it
+  into a variable to change the copy: `var t = NAME`") every way it could change: assignment of an item or the whole
+  (also from another module, `tables.SEEDS[0] = 1`), `+=`, `++`, `ref` arguments, `ref var` locals, `foreach (ref ..)`,
+  `&` (a pointer could write), lending it where a slice `T[]` is wanted and `NAME[a..b]` (a slice can change its
+  items; there is no read-only slice type yet). One helper, `ConstArrayRoot`, walks fields and array items down to the
+  name, so a field of an item (`kPoints[1].x = 0`) is caught too. Inside a function a constant array is OS2011 (declare
+  it in the module). Not done: placing them in a read-only section (they are in `.data` like module variables; only
+  `unsafe` pointer casts could write them), and lending them as a read-only view.
+- **`math.RoundEven`.** IEEE 754-2019 roundToIntegralTiesToEven, on the bits as `Round` is: |x| >= 2^52 (and inf) is
+  returned, a NaN as `x + x` (so a signaling NaN comes back quiet, as the standard and `nearbyint` do); |x| < 0.5 gives
+  a zero of x's sign; 0.5 <= |x| < 1 gives a signed 0 for exactly 0.5 and 1 otherwise; otherwise the integer's lowest
+  bit is `unit = 2^52 >> e` (for 1 <= |x| < 2 that is the exponent's lowest bit, which is 1 there, so the integer 1 is
+  odd as it should be), the bits below it are the fraction, and the bits are cut and `unit` added when the fraction
+  is above half, or exactly half with `unit` set (the carry into the exponent gives the next power of two). The float
+  version rounds in double and converts back, exact because a float's halves and integers are doubles.
+- **`math.MinOrFirst` / `MaxOrFirst`.** C++'s `std::min` / `std::max` exactly: `b < a ? b : a` and `a < b ? b : a`, on
+  every `Ordered` type. When neither is smaller (equal values, two zeros of either sign, a NaN on either side) the
+  answer is the first argument, so the order of the arguments matters. `Min`/`Max` (IEEE 754 minimumNumber /
+  maximumNumber: a NaN counts as missing, -0 below +0, the same answer in either order) are unchanged. The names say
+  what they do; `MinNum` was not used because IEEE 754-2008's minNum ignores NaNs (it is `Min`'s rule, not std::min's).
+- **Tests.** `tests/run/for_range_qualified/` (another module's constants and struct type in the head, literals in
+  parentheses, a call with a literal argument, a body without braces, literals and `with` in the body),
+  `run/bit_not.okay` (every width signed and unsigned at run time, folded constants, `~a & b`, `~~x`, 2,001 values
+  against `-x - 1` and `MAX - x`, a generic over `math.Integer`, a CRC-32 step against Python's `binascii.crc32`),
+  `run/const_arrays/` (numbers, chars, bools, structs, `string_view`s, a public table read from another module, one
+  computed while compiling, copies changed and lent as slices), `run/math_round_even.okay` (18 shown values: halves,
+  one bit off them, 2^52 - 0.5, 1e300, zeros, infinities, NaN; then 200,000 random inputs, double and float, against the
+  rule worked out with Floor and the distance to it), `run/math_min_or_first.okay` (NaN and zero orders, float,
+  integers, text, a struct whose equal values differ in another field). All on the three targets (`build.sh --test`),
+  plus `--release`. Bad programs: `for_head_struct_literal`, `for_head_struct_literal_body`, `bit_not_float`, `_bool`,
+  `_char`, `_vector`, `_generic`, and `const_array_write`, `_step`, `_assign`, `_slice_arg`, `_slicing`, `_ref_arg`,
+  `_ref_local`, `_address`, `_foreach_ref`, `_empty`, `_no_literal`, `_local`, `_wrong_count`, `_other_module/`.
+  `tests/math/run_math.sh` has ids 28-30 (and 60-62 for float): `RoundEven` against `std::nearbyint`, which
+  `math_ref` itself checks against the ties-to-even rule written separately on every record; `MinOrFirst`/`MaxOrFirst`
+  against `std::min`/`std::max`; these three must match bit for bit (any difference fails, not only one over 1 ulp).
+  The input generator gives the rounding functions halves k + 0.5 at every scale up to 2^53 and values one to two bits
+  off them. 1,000,000 records each, linux-x64, 0 differences; `--quick` on linux-arm64 and windows-x64, 0 differences.
+  A mutation (ties away from zero) fails 488 of 20,000 float records.
+- **Docs.** Wiki: Language Reference (operators, the `for` row, declarations, constant arrays), Data Types and
+  Variables (Constant arrays), Functions and Control Flow (the head rule), Standard Library Reference (RoundEven,
+  MinOrFirst, MaxOrFirst, the exact list, the example), C++ migration guide (`~` without promotion, std::min/max,
+  nearbyint, constexpr tables), and the stale "no `~`" lines (Home, FAQ, Common Errors, Scripts and Programs).
+  Try it: `docs/try_it/okayscript-lang-gaps-2.md` with `examples/okayscript_native/language_gaps.okay`.
+
+**Written from** the IEEE 754-2019 standard (roundToIntegralTiesToEven, minimumNumber, the quiet-NaN rule), the C++
+standard's definitions of `std::min` and `std::max` (the comparison `b < a`, returning the first when false), the
+binary64 and binary32 layouts, and our own parser and checker. The `for`-head rule is the general idea of keeping a
+`{` for the body in an unparenthesised condition, written for our parser. No code was taken from another compiler or
+library. Our own code. Possible IP conflicts: none found.

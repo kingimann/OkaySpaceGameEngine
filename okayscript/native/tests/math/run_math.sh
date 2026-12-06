@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The okay.math comparison with g++'s <cmath> (docs/scripting/okayscript_systems_design.md section 24).
 #   run_math.sh [--quick] [--bench] [--target linux-x64|linux-arm64|windows-x64] [--count N] [--only "ids"]
-# For each function (f64 ids 0..27, f32 ids 32..59; the table below) it writes cfg.okay, builds acc.okay with
+# For each function (f64 ids 0..30, f32 ids 32..62; the table below) it writes cfg.okay, builds acc.okay with
 # `okayscript build` (imports fns.okay and okay.math), runs it, and pipes its records (argument bits and result bits) into
 # math_ref, which computes <cmath>'s answer for every record and prints: records, max and mean difference in ulps,
 # how many differ, how many differ by more than 1 ulp, special-value mismatches (NaN, infinities, zeros: must be 0),
@@ -63,6 +63,9 @@ TABLE="
 25 IsNan -10 10 -1074 1023
 26 IsInf -10 10 -1074 1023
 27 IsFinite -10 10 -1074 1023
+28 RoundEven -100 100 -5 60
+29 MinOrFirst -10 10 -1074 1023
+30 MaxOrFirst -10 10 -1074 1023
 "
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

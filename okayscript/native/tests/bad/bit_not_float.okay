@@ -1,0 +1,6 @@
+module bad_bit_not
+
+function main() {
+    double d = 1.5
+    print(~d)
+}

@@ -681,8 +681,8 @@ round once; the old names are listed [below](#names-kept-for-now)). The constrai
 ([above](#built-in-functions-compiler-intrinsics)), and so do `Bits` and `FromBits`. Status: **Implemented**.
 
 **Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
-table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `Fmod`, `Abs`, `Min`, `Max`,
-`Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
+table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Fmod`, `Abs`, `Min`,
+`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
 rounded in nearly every case. Results can differ from the C library's in the last bit; they are the same on every
 target.
 
@@ -697,9 +697,11 @@ target.
 | `Abs` | `function Abs<T: Number>(T x) -> T` | absolute value: on `float` and `double` it also clears the sign of -0 and NaN; on a whole number `-x` below zero (which panics on the smallest value in a debug build, as `-x` does); an unsigned value as it is |
 | `CopySign` | `function CopySign<T: Floating>(T x, T s) -> T` | `x` with the sign of `s` |
 | `Min`, `Max` | `function Min<T: Ordered>(T a, T b) -> T` | on `float` and `double` IEEE 754-2019 minimumNumber/maximumNumber: a NaN counts as missing, -0 is below +0; on the other types the smaller (larger) one, the first when neither is |
+| `MinOrFirst`, `MaxOrFirst` | `function MinOrFirst<T: Ordered>(T a, T b) -> T` | design note 82: exactly C++'s `std::min` / `std::max`, `b < a ? b : a` and `a < b ? b : a`: when neither is smaller (equal, two zeros, or a NaN on either side, where every comparison is false) the answer is the **first** argument, so `MinOrFirst(NAN, 1.0)` is NaN and `MinOrFirst(1.0, NAN)` is 1. For ports that must give the C++ answer bit for bit; `Min`/`Max` give the same answer in either order. (Not named `MinNum`: IEEE 754-2008's minNum ignores NaNs, like `Min`.) |
 | `Clamp` | `function Clamp<T: Ordered>(T x, T lo, T hi) -> T` | `lo` when below, `hi` when above, else `x` (a NaN `x` stays NaN); `lo <= hi` is the caller's promise |
 | `Trunc`, `Ceil` | `function Trunc<T: Floating>(T x) -> T` | round toward zero / up |
 | `Round` | `function Round<T: Floating>(T x) -> T` | nearest whole number, halves away from zero (as C's `round`) |
+| `RoundEven` | `function RoundEven<T: Floating>(T x) -> T` | design note 82: nearest whole number, halves to the **even** one (IEEE 754 roundToIntegralTiesToEven; C's `nearbyint`/`rint` in the default rounding mode): 0.5 and -0.5 give 0.0 and -0.0, 1.5 and 2.5 give 2.0; infinities and whole numbers stay, a NaN comes back quiet |
 | `Fmod` | `function Fmod<T: Floating>(T x, T y) -> T` | `x - n*y` with `n = trunc(x/y)`, exact; the result has `x`'s sign |
 | `Hypot` | `function Hypot<T: Floating>(T x, T y) -> T` | `sqrt(x² + y²)` without overflow on the way; infinity if either is infinite |
 | `Sin`, `Cos`, `Tan` | `function Sin<T: Floating>(T x) -> T` | radians; exact argument reduction for every size of `x` |
@@ -724,8 +726,12 @@ print(math.Pow(-8.0, 1.0 / 3.0))
 print(math.Log10(1000.0))
 print(math.Atan2(1.0, -1.0))
 print(math.Round(-2.5))
+print(math.RoundEven(-2.5))
+print(math.RoundEven(3.5))
 print(math.Fmod(-7.0, 3.0))
 print(math.Min(math.NAN, 1.0))
+print(math.MinOrFirst(math.NAN, 1.0))
+print(math.MinOrFirst(1.0, math.NAN))
 print(math.IsNan(0.0 / 0.0))
 print(math.Hypot(3.0, 4.0))
 print(math.Sin(1.0 as float))
@@ -745,7 +751,11 @@ nan
 3.0
 2.356194490192345
 -3.0
+-2.0
+4.0
 -1.0
+1.0
+nan
 1.0
 true
 5.0

@@ -1,0 +1,26 @@
+import okay.collections
+import okay.text
+
+// `okayscript debug` (tests/debug/run_debug.sh): gdb stops at the `print` line and shows each value through the
+// OkayScript printers: a List as its items, a Map as its keys and values, a string and a string_view as text. Then it
+// stops in Scaled after the last use of its parameters: a debug build keeps them readable to the function's end.
+
+function Scaled(int n, int by) -> int {
+    int r = n * by
+    print(r)
+    return r
+}
+
+function main() {
+    var names = List<int>()
+    names.Push(10)
+    names.Push(20)
+    var ages = Map<string_view, int>()
+    ages.Set("ann", 31)
+    string s = string("hello")
+    string_view view = "hi"
+    print(names.Length())
+    print(s)
+    print(view)
+    print(Scaled(6, 7))
+}

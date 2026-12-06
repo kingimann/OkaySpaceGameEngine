@@ -6329,12 +6329,90 @@ the engine are not changed. Not numbered, so it does not clash with the expressi
   every millisecond with tgkill, PTRACE_GETREGS for the instruction pointer, the SIGSTOP dropped on PTRACE_CONT); the
   samples are mapped to functions and lines with the program's own trace table. Linux x86-64 and the main thread only.
   Tested by `tests/profile/run_profile.sh` (a slow and a fast function: the slow one must be on top).
-- **Not done:** `okayscript debug`; location lists with more than one range (a value that moves between a register and
-  its slot around calls is shown only from its register); DWARF on linux-arm64 (the arm64 selector records no variables) and
-  PDB/CodeView for Windows; profiling other threads.
+- **Not done:** location lists with more than one range (a value that moves between a register and its slot around
+  calls is shown only from its register); profiling other threads.
 - **Written from** the DWARF 5 standard, the System V AMD64 psABI (DWARF register numbers), the Language Server
   Protocol 3.17 (rename, prepareRename, formatting, WorkspaceEdit), the Linux man pages ptrace(2), tgkill(2), waitpid(2),
   and this design note's lexer rules; our own code. No formatter, debugger or profiler code was looked at.
+
+### Stage 12 debugging: arm64 DWARF, the Windows PDB, `okayscript debug` (2026-12-06)
+
+Branch `claude2/okayscript-debug` (on top of `claude2/okayscript-tools`).
+
+- **DWARF for linux-arm64.** The x86-64 selector's `recordDebug` became `recordDebugFunction` (`obj/debug_info.cpp`),
+  given a `DebugFrameMap` (the frame register and, per value, its integer or float home register and its slot, in DWARF
+  numbers). The AArch64 selector calls it with AADWARF64's numbers (x0-x30 0-30, v0-v31 64-95; frame base x29) and the
+  arm64 ELF writer passes the module's debug types, so `.debug_info` and `.debug_loclists` are written as on x86-64.
+  `NAME.vars` files are checked on linux-arm64 too. Not tried with a debugger on ARM64 (no machine, no gdb-multiarch).
+- **The PDB** (`tools/okaycodegen/obj/pdb.cpp`). `peExecutable(m, error, options, pdb)` with `PeOptions::pdbPath`
+  writes the .exe with a debug directory (okay-link's `LinkOptions::debug`, which now takes the PDB path, GUID and
+  age) and returns the PDB: an MSF 7.00 file of 4096-byte blocks (superblock, two free block maps, the directory) with
+  the PDB info stream (version 7.0, GUID, age, the named stream `/names`, feature VC140), TPI (simple types; `LF_POINTER`,
+  `LF_ARRAY`, `LF_STRUCTURE`, `LF_UNION`, `LF_ENUM` with `LF_FIELDLIST`; a forward reference first for every structure,
+  union and enum, which pointers and members name, so a structure that points at itself needs no later index; the full
+  records hashed by name in the hash stream, so a debugger finds them; `LF_PROCEDURE` with the result type, which the
+  lowering now records as `Function::debugResult`), an empty IPI, DBI (one module, its section contribution, the section
+  map, the file list, EC names, the PE's section headers in a stream), the module's CodeView symbols (`S_OBJNAME`,
+  `S_COMPILE3` as C, per function `S_GPROC32`, `S_FRAMEPROC` (rbp), per variable `S_LOCAL` and `S_DEFRANGE_REGISTER`
+  (a home register, over its live range) or `S_DEFRANGE_REGISTER_REL` (memory at rbp or a register plus an offset),
+  `S_END`), its C13 lines (`DEBUG_S_FILECHKSMS` without checksums, one `DEBUG_S_LINES` per function, a row at the
+  function's first byte at its own line), the globals (`S_PROCREF`) and publics (`S_PUB32`) with their 4096-bucket
+  hash tables and the address map. The GUID is a hash of the COFF object and the PDB path, so a build is repeatable.
+  Every function symbol of the code is described (the start code and adapters too, with no variables). Places come from
+  the same DWARF expressions the selector records (read back: `DW_OP_reg*`, `DW_OP_breg*`, `DW_OP_fbreg`); "the address
+  in a stack slot" (`DW_OP_fbreg` then `DW_OP_deref`) has no CodeView record and is written as optimized out.
+  `okayscript build --target windows-x64` writes `prog.pdb` beside `prog.exe`; source paths are made absolute.
+  okay-link puts the debug directory's section before `.reloc`: `.reloc` is reserved at its largest and shrinks once the
+  relocations are known, so a section after it was left behind a hole, and Windows refused the program (found by the
+  first CI run on Windows; `check_pdb` now checks that the sections are adjacent).
+  Line rows that repeat the line before them are merged (the trace table has one per expression): the Windows SDK's
+  `cdb` read the PDB on the second CI run, found `debug_me.okay:22` at six addresses and refused the breakpoint as
+  ambiguous. `check_pdb` now refuses a repeated row. On the third run cdb stopped at that line and listed `bonus = 0n2`, `total =
+  0n47`, `p`, `hits`, `seen` and `title` with their types, but its stack ended at `Score`: the .exe had no unwind
+  tables. Every windows-x64 .exe now carries `.pdata` and `.xdata` (`unwindTables`, as the `--emit obj` objects already
+  did), the tables Windows debuggers and the system unwinder walk the stack with.
+- **Checks.** `tests/check_pdb.cpp`, our own reader (MSF, every stream above, the hash tables found with its own hash
+  function), runs on every windows-x64 test program's PDB and compares its rows with the trace table of the .exe (every
+  row, every address) and `NAME.vars`. `tools/okaycodegen/tests/test_pdb.cpp` builds a small module by hand. LLDB reads
+  `debug_info.okay`'s PDB in `tests/pdb/run_lldb_pdb.sh` (a breakpoint at a line, the function, variables, types); LLVM's
+  `llvm-pdbutil dump -all` reads it without an error. Found that way: a procedure type whose result is "no type" makes
+  LLDB drop the function (hence `debugResult`, and `void` for functions without one), and `XMMnL` (the low 64 bits) is
+  unknown to LLVM's tools (a float in xmm is now named by the whole register, as clang-cl does).
+- **Variables to the end in a debug build.** A `--no-opt` build sets `Function::debugKeepVars`; `assignRegs` then
+  stretches each named variable's live interval to the function's last instruction, so its home keeps the value and the
+  location (DWARF and PDB) covers the rest of the function. Before this a parameter read after its last use showed as
+  `<optimized out>` even in a debug build. Optimized builds are unchanged.
+- **`okayscript debug <file.okay> [args]`** (`okayscript/native/src/Debug.cpp`). Builds for this machine with
+  `--no-opt` into `<name>-debug` (Linux) or `<name>-debug.exe` and `.pdb` (Windows), then starts the debugger:
+  - Linux: gdb from `PATH` (or `OKAYSCRIPT_DEBUGGER`, `--debugger`) with `-x <name>-debug.printers.py` (pretty printers
+    in gdb's Python API: `string` and `string_view` as text through lazy strings, `List<T>` as its items, `Map<K, V>` as
+    its full slots' keys and values, at most 200), `--directory` the source folder and `--args`. We chose gdb over a
+    debugger of our own over ptrace: gdb already reads all of our DWARF, steps, breaks at lines, follows threads and
+    signals; ours would be a large project (a roadmap item of its own, not started).
+  - Windows: the first of `OKAYSCRIPT_DEBUGGER`, WinDbg (`%LOCALAPPDATA%\Microsoft\WindowsApps\WinDbgX.exe` or on
+    `PATH`), Visual Studio (`vswhere -latest -property productPath`, then `devenv /DebugExe prog.exe`), the Windows SDK's
+    `windbg.exe` and `cdb.exe`. WinDbg and cdb get `-y <exe folder> -srcpath <source folder> -c "bu main; g"`. With none,
+    the install and by-hand steps, exit code 69.
+  - For a front end: `--no-launch` prints `exe`, `pdb`, `printers`, `debugger` and `command` lines and starts nothing;
+    `--mi` starts gdb with `--interpreter=mi3`. The Script Editor's Debugger panel can drive it that way (not wired
+    here: another branch owns the Script Editor).
+  Tested by `tests/debug/run_debug.sh` (the plan, no debugger, a gdb session printing a List, a Map, a string and a
+  string_view, `--mi`). On Windows, `--no-launch` runs on CI (it found Visual Studio on GitHub's runner); starting a debugger window has not been tried.
+- **CI on Windows** (`okaycodegen-run.yml`, the Windows job): `okayscript.exe debug --no-launch debug_me.okay` on
+  Windows (the .exe and .pdb written, the program's output), then, when the runner has the Windows SDK's `cdb.exe`, cdb
+  loads the program with our PDB, breaks at the `print` line of `Score` by source line and must list `bonus = 0n2` and
+  `total = 0n47` and the stack. It passes since the fixes above (run on 2026-12-06: `Score` at line 22, then `main` at
+  line 28; the frame under `main`, the start code, has no function symbol and borrows the nearest name before it).
+- **Not done:** trying the PDB in Visual Studio and WinDbg's window; a function symbol for the start code; source checksums in the PDB; locations for a
+  variable whose address is kept in a stack slot; a caller's frame (`up` in a debugger) may show a wrong value for a
+  variable whose home is a caller-saved register, since the slot it is saved in around a call is not described (not
+  checked); a debugger of our own.
+- **Written from** Microsoft's "PE Format" (the debug directory and the RSDS record), Microsoft's published CodeView
+  definitions (record kinds and layouts, register numbers), the LLVM project's documentation "The PDB File Format" (MSF,
+  PDB info, TPI/IPI and their hashes, DBI and module information, the global and public symbol streams, the string
+  table) and its CodeView pages, AADWARF64 (Arm's DWARF register numbers), the gdb manual (command line, pretty-printer
+  API, MI), Microsoft Learn's pages on the WinDbg and cdb command lines, `devenv /DebugExe` and vswhere. Descriptions
+  only: no PDB writer, reader or debugger code was looked at; our own code.
 
 ## 74. Script tasks in the engine, once a frame (2026-12-05)
 
@@ -6629,6 +6707,57 @@ The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmes
 the same float operations in the same order and the same constants), the general counting sort, and plain geometry
 (where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.
 
+## 82. Gameplay port: inventory rules and combat maths (2026-12-06)
+
+The fourth group of comparative ports (section 59, docs/status/okayscript_migration.md row "Gameplay (inventory,
+combat)"): the engine's inventory rules and combat maths in OkayScript, beside the C++, which stays the engine's code.
+
+- **First, one C++ text the engine and the test share.** The rules were mixed with engine calls (the item database,
+  instance data, events, network notices, the scene). They moved, unchanged, into two headers that use only the
+  standard library: `engine/include/okay/Inventory/InventoryLogic.hpp` (templates over any inventory type: Count,
+  TotalWeight, WeightFit, CanAdd, AddRaw, RemoveRaw, Add, AddPartial, Remove, Exchange, and InventoryOps's Move,
+  Split, QuickMove, Transfer, TransferAll, TransferMatching, SortByName, Drop, Craft, Wear, Repair) and
+  `engine/include/okay/Combat/CombatLogic.hpp` (SaneDamage, the Health Stat's and Survival Stats' hit, healing,
+  resistance, WeaponBook's clean-up and number checks, the Melee Attacker's swing, combo, damage and reach, the Ranged
+  Weapon's magazine, reload and fire timing). `okay::Inventory`, `InventoryOps`, `ItemDatabase::StackLimit`,
+  `HealthStat`, `SurvivalStats`, `WeaponBook`, `MeleeAttacker` and `RangedWeapon` call them with their own data; the
+  events, network notices and scene walks stay where they were and happen at the same points. The comparison tests use
+  the same templates on plain data, so what is compared is the engine's own text. The engine's own tests pass with the moved
+  C++ (Release build, Linux): inventory core, ops, moves, durability, persist and craft, gameplay, use, equipment, grid
+  inventory, NPC crafting, weapons, damage, survival and death lock (14 programs, 881 checks, 0 failures).
+- **The ports.** `okayscript/engine/gameplay/inventory.okay` works on the caller's slot buffer through pointers (two
+  bags may be the same buffer, as in the C++), with items and instance data as numbers and their facts in tables (stack
+  size, weight, definition or none, display-name rank; empty, unique, stacks at all). `combat.okay` is plain functions
+  on small structs laid out as CombatLogic.hpp's. Both were written from the C++ above: the same tests in the same
+  order, the same IEEE 754 single-precision operations, std::max/min and Mathf::Max/Min kept apart (they differ for NaN
+  and signed zero), and wrapping adds (`+%=`) where the C++ sums can pass INT_MAX.
+- **Results.** `tests/okayscript_compare/interop/inventory_compare.cpp`: 64,256 cases (every operation on random bags
+  with random item and data facts: full bags, weight limits at the edge, counts near INT_MAX, zero and negative counts
+  and amounts, bad slots, moves inside one bag), bags compared slot for slot with the events they fired: 0
+  differences. `combat_compare.cpp`: 254,000 cases and call sequences with NaN, infinities, signed zeros and edges on
+  the cone and box: 0 differences, floats bit for bit (a NaN's sign is not compared). Both run on linux-x64, as a
+  shared library and as windows-x64 code through the stand-ins. Changing one comparison in either port makes the tests
+  fail (checked by hand for eleven such changes).
+- **Speed** (measured, not worked on): through the C boundary against inlined C++, `--release`, a loaded machine:
+  inventory move + shift-click + sort 2.7x the C++ time, a hit's damage 1.9x, the reach test 3.2x.
+- **Language gaps found** (not worked around in the compiler; each has a workaround here):
+  1. `List.SortBy` is not stable, and there is no stable sort. SortByName needs std::stable_sort's order: the port sorts
+     by (name rank, first place).
+  2. A call that changes a `List` cannot read that list in its arguments: `split.Push(Sorted { order =
+     split.Length() as long })` is OS2049. The port reads the length first.
+  3. No C++ `std::string` or `std::vector` at the C boundary: the engine's item ids and instance data have to become
+     numbers and its slots a plain buffer before an OkayScript inventory can run in the engine.
+  4. No bit-exact C library `cosf`: `okay.math`'s Cos is our own and can differ in the last bit, so the cone's cosine
+     is computed by the caller (as in the C++, once per test).
+- **C++ problems found and kept** (the port does the same, so the engine does not change): QuickMove, TransferAll,
+  TransferMatching and Craft add counts in `int` and can pass INT_MAX (undefined in C++; wraps in practice, and
+  QuickMove then reports "no room" after moving items); SortByName splits every packed stack by its stack size before
+  it checks the room, so a stack of two billion with a stack size of 1 builds two billion slots (the test keeps its
+  counts below 5000).
+- **Not done:** the grid bag (GridInventory, the grid moves, ToGrid and FromGrid), Use (it walks the scene), loot
+  tables, recipes, equipment, weapon file reading and writing; running the OkayScript side in the engine (a CMake
+  switch like `OKAY_OKAYSCRIPT_INPUT`); a Windows run.
+
 ## 83. Comparative ports: audio spatial effects, WAV decoding and mixer arithmetic (2026-12-06)
 
 The first pieces of "Audio" (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80: written
@@ -6775,6 +6904,32 @@ reduction, IMDCT and windows, polyphase synthesis), plus the public Xing/Info/LA
 writer is written from the same standards. No other decoder's code was read. Our own code. Possible IP conflicts: none
 found.
 
+## 85.1 The MP3 tables without the C library's sin and cos (2026-12-06)
+
+**Why.** CI's real Windows run (MinGW) failed `mp3_compare`: 33 of the 10,682 table entries differed, all where the
+true value is near 0 (cos of an odd multiple of pi/2, for example 6.12303177e-17 from MinGW's `cos` against
+6.12323426e-17 from glibc's and from `math.Cos`), and through those tables 1,329 of the 1,500 files' samples. The C++
+built its tables with `std::cos` and `std::sin`, whose last bits are the C library's own, so the engine itself decoded a
+hair differently on Windows and Linux, and no port can match both.
+
+**What.** The tables now come from `okay::SinCosPiFraction(num, den)` (`engine/include/okay/Audio/PiFractionTrig.hpp`):
+the angle num pi / den is reduced exactly in whole numbers (steps of pi / (4 den)) to t in [0, pi/4], and sin t and cos t
+come from their Taylor series by Horner's rule in plain double arithmetic (no C library call; terms left out below
+1e-19). Whole quarter and half turns give exactly 0 and 1, so the tiny values near 0 are now 0. Every angle of the
+tables is such a fraction: the synthesis cosines m (2k+1) pi / 64, the IMDCT cosines (2i+19)(2k+1) pi / 72 and
+(2i+7)(2k+1) pi / 24, the windows (2i+1) pi / 72 and (2i+1) pi / 24, and the intensity ratios p pi / 12. The port's
+`okayscript/engine/audio/pi_trig.okay` does the same operations in the same order. `pow43` still uses `std::pow`
+(`math.Pow` in the port): all 8,208 entries were the same on Windows.
+
+**Checked.** `mp3_compare`: tables 0 differ; a new line compares `SinCosPiFraction` with the port as doubles (every num in
+-600 .. 600 for every den in 1 .. 160, and 20,000 random pairs with num up to 2^40: 212,160, 0 differ; a one-ulp change
+to one Taylor coefficient in the port is caught there, though the float tables hide it); files and streams 0 differ.
+`mp3_files_compare` passes. The engine's `test_mp3_decoder` (built by hand with g++ from the test, Mp3Decoder.cpp and
+AudioByteSource.cpp): 7,633 checks, 0 failures.
+The real Windows and linux-arm64 results are CI's okaycodegen-run on the branch.
+
+**Written from** the Taylor series of sin and cos and the quadrant identities. Our own code.
+
 ## 86. Comparative port: the Ogg Vorbis decoder (2026-12-06)
 
 Audio part 4, the same way as sections 83 to 85: the engine's Ogg Vorbis decoder written again in OkayScript beside
@@ -6823,6 +6978,18 @@ same limits and messages) and the Vorbis I specification it was written from (Og
 headers, codebooks, floors 0 and 1, residues 0 to 2, mappings and coupling, windows, the inverse MDCT and overlap-add).
 The test's Vorbis writer is written from the same specification. No other decoder's code was read. Our own code.
 Possible IP conflicts: none found.
+
+## 86.1 The Vorbis FFT twiddles without the C library's sin and cos (2026-12-06)
+
+CI's real Windows run (MinGW) failed `vorbis_compare` on 8 table entries, all the cosine of a quarter turn
+(6.12303177e-17 from MinGW's `cos`, 6.12323426e-17 from glibc's and `math.Cos`), the same cause as 85.1. The IMDCT's
+twiddles exp(-i pi (k + 1/8) / N) and the FFT's exp(-2 pi i j / H) are fractions of pi, so the C++ now takes them from
+`okay::SinCosPiFraction(-(8k + 1), 8N)` and `SinCosPiFraction(-2j, H)` (85.1) and the port from `pi_trig.SinCos`, the
+same steps; a quarter turn gives exactly 0. Still from the C library (and `math.Cos`, `math.Sin`, `math.Exp` in the
+port): the window's sin(pi/2 sin^2(...)) and floor 0's cosines and exponentials, which are not fractions of pi and
+gave the same bits on Windows in that run (window tables, 448,976 floor 0 Bark map entries and 1,500 files, 0 differ).
+`vorbis_compare`, `vorbis_files_compare` and `mp3_compare` pass on linux-x64; the engine's `test_vorbis_decoder` (built
+by hand with g++): 38,884 checks, 0 failures. The Windows and linux-arm64 results are CI's okaycodegen-run.
 
 ## 87. Comparative port: the audio clip conversions (2026-12-06)
 

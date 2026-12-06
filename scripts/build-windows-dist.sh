@@ -287,7 +287,8 @@ cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okay
 # decoders, clip conversions, spatial effects, mixer arithmetic) the same way (docs/try_it/osaudio-*.md through
 # osaudio5-*.md); again not their *_c.okay C interfaces.
 cp okayscript/engine/audio/wav.okay okayscript/engine/audio/spatial_fx.okay okayscript/engine/audio/mixer_math.okay \
-   okayscript/engine/audio/flac.okay okayscript/engine/audio/mp3.okay okayscript/engine/audio/vorbis.okay \
+   okayscript/engine/audio/flac.okay okayscript/engine/audio/mp3.okay okayscript/engine/audio/pi_trig.okay \
+   okayscript/engine/audio/vorbis.okay \
    okayscript/engine/audio/clip.okay \
    "$OUT_DIR/examples/okayscript_audio/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).

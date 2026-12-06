@@ -192,6 +192,34 @@ jobs:
           Same "okayscript run hello.okay" (.\okayscript.exe run hello.okay) "hello.expected.txt"
           if ($bad -ne 0) { exit 1 }
 
+      # `okayscript debug` on Windows (stage 12): --no-launch builds debug_me-debug.exe and its PDB and starts nothing;
+      # then, when the runner has the Windows SDK's console debugger (cdb), cdb loads the program with our PDB, stops at
+      # the `print` line of Score by its source line and lists the variables (dv) and the stack (k).
+      - name: okayscript debug on Windows (the PDB in cdb)
+        shell: pwsh
+        run: |
+          Set-Location .\out\osnative
+          $plan = .\okayscript.exe debug --no-launch debug_me.okay
+          $plan | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path .\debug_me-debug.exe) -or -not (Test-Path .\debug_me-debug.pdb)) {
+            Write-Host "FAIL okayscript debug --no-launch: no debug_me-debug.exe and .pdb"; exit 1
+          }
+          if (-not ($plan -match '^pdb ')) { Write-Host "FAIL okayscript debug --no-launch: no 'pdb' line"; exit 1 }
+          $want = [System.IO.File]::ReadAllText((Resolve-Path .\debug_me.expected.txt)).Replace("`r`n", "`n")
+          $got = ((.\debug_me-debug.exe) -join "`n") + "`n"
+          if ($got -cne $want) { Write-Host "FAIL debug_me-debug.exe printed '$got'"; exit 1 }
+          $cdb = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (-not (Test-Path $cdb)) { Write-Host "::notice::no cdb.exe on this runner: the PDB was not loaded by a Windows debugger"; exit 0 }
+          $line = (Select-String -Path .\debug_me.okay -Pattern 'print\(\$"\{title\}').LineNumber
+          $here = (Get-Location).Path
+          $out = & $cdb -lines -y $here -srcpath $here -c ('bp `debug_me.okay:' + $line + '`;g;dv /t;k;q') .\debug_me-debug.exe 2>&1 | Out-String
+          Write-Host $out
+          $bad = 0
+          foreach ($w in @('Breakpoint 0 hit', 'bonus = 0n2', 'total = 0n47', 'Score', 'main')) {
+            if (-not $out.Contains($w)) { Write-Host "FAIL cdb: no '$w' in its output"; $bad++ }
+          }
+          if ($bad -ne 0) { exit 1 }
+
   arm64:
     needs: build
     runs-on: ubuntu-24.04-arm

@@ -1,5 +1,6 @@
 module vorbis
 import okay.math
+import pi_trig as pt
 
 // The engine's Ogg Vorbis decoder (engine/src/Audio/VorbisDecoder.cpp, engine/include/okay/Audio/VorbisDecoder.hpp:
 // DecodeVorbis and VorbisStream) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
@@ -951,16 +952,20 @@ function NewMdct(int n) -> Mdct {
         m.rev.Push(r)
     }
     for (int k = 0; k < H; k++) {
-        double a = -PI * ((k as double) + 0.125) / (n as double)
-        m.tw.Push(math.Cos(a) as float)
-        m.tw.Push(math.Sin(a) as float)
+        double s = 0.0   // of -pi (k + 1/8) / n, the C++'s steps (pi_trig.okay)
+        double c = 0.0
+        pt.SinCos(-(8 * (k as long) + 1), 8 * (n as long), ref s, ref c)
+        m.tw.Push(c as float)
+        m.tw.Push(s as float)
     }
     int ftwLen = math.Max(H, 2)
     for (int j = 0; j < ftwLen; j++) { m.ftw.Push(0.0) }
     for (int j = 0; j < H / 2; j++) {
-        double a = -2.0 * PI * (j as double) / (H as double)
-        m.ftw[(2 * j) as unsigned long] = math.Cos(a) as float
-        m.ftw[(2 * j + 1) as unsigned long] = math.Sin(a) as float
+        double s = 0.0   // of -2 pi j / H
+        double c = 0.0
+        pt.SinCos(-2 * (j as long), H as long, ref s, ref c)
+        m.ftw[(2 * j) as unsigned long] = c as float
+        m.ftw[(2 * j + 1) as unsigned long] = s as float
     }
     for (int i = 0; i < n; i++) {
         m.work.Push(0.0)

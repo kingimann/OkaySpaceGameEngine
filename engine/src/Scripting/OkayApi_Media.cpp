@@ -11,6 +11,9 @@
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/CameraFollow.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/ParticleSystem.hpp"
+#include "okay/Core/SafeCast.hpp"
 #include "okay/Components/SpriteRenderer.hpp"
 #include "okay/Components/TextRenderer.hpp"
 #include "okay/Components/UIAnchor.hpp"
@@ -116,6 +119,44 @@ V AudioSetMasterVolume(GameObject*, Args& a) {
 }
 V AudioMasterVolume(GameObject*, Args&) { return V(AudioMixer::masterVolume); }
 V AudioSetMuted(GameObject*, Args& a) { AudioMixer::muted = a[0].AsBool(); return V(); }
+V AudioMuteGroup(GameObject*, Args& a) { AudioMixer::groupMuted[GroupOf(a[0])] = a[1].AsBool(); return V(); }
+V AudioSetDucking(GameObject*, Args& a) {
+    AudioMixer::duckMusicUnderVoice = a[0].AsBool();
+    const float level = a[1].AsFloat();
+    if (level >= 0.0f) AudioMixer::duckLevel = Mathf::Clamp(level, 0.0f, 1.0f);   // -1 (and NaN) keep the level
+    return V();
+}
+
+// ---- Audio: the scene's MusicPlayer (the first one, wherever it sits) ----
+MusicPlayer& MusicOf(GameObject* self) {
+    std::vector<MusicPlayer*> all = NeedScene(self).FindObjectsOfType<MusicPlayer>();
+    if (all.empty()) throw ScriptApiError("the scene has no MusicPlayer (add one in the Inspector)");
+    return *all.front();
+}
+V AudioMusicPlay(GameObject* self, Args& a) {
+    MusicPlayer& m = MusicOf(self);
+    if (a[0].IsString() && !a[0].AsString().empty()) return V(m.Play(a[0].AsString()));
+    if (a[0].IsNumber()) return V(m.Play(SafeInt(a[0].AsFloat())));
+    return V(m.Play(m.CurrentIndex() < 0 ? 0 : m.CurrentIndex()));
+}
+V AudioMusicNext(GameObject* self, Args&) { MusicOf(self).Next(); return V(); }
+V AudioMusicPrevious(GameObject* self, Args&) { MusicOf(self).Previous(); return V(); }
+V AudioMusicStop(GameObject* self, Args& a) { MusicOf(self).Stop(a[0].AsFloat()); return V(); }
+V AudioMusicPause(GameObject* self, Args&) { MusicOf(self).Pause(); return V(); }
+V AudioMusicResume(GameObject* self, Args&) { MusicOf(self).Resume(); return V(); }
+
+// ---- Particles ----
+V ParticlesEmit(GameObject* self, Args& a) {
+    Need<ParticleSystem>(Me(self, a[1]), "ParticleSystem").Emit(SafeInt(a[0].AsFloat()));
+    return V();
+}
+V ParticlesSetPlaying(GameObject* self, Args& a) {
+    // Play(), not the raw flag: it starts a new cycle on a stopped or finished one-shot.
+    ParticleSystem& ps = Need<ParticleSystem>(Me(self, a[1]), "ParticleSystem");
+    if (a[0].AsBool()) ps.Play(); else ps.Stop();
+    return V();
+}
+V ParticlesAlive(GameObject* self, Args& a) { return V((float)Need<ParticleSystem>(Me(self, a[0]), "ParticleSystem").AliveCount()); }
 
 V AnimationSetNumber(GameObject* self, Args& a) { MachineOf(Me(self, a[2])).SetFloat(a[0].AsString(), a[1].AsFloat()); return V(); }
 V AnimationNumber(GameObject* self, Args& a) { return V(MachineOf(Me(self, a[1])).GetFloat(a[0].AsString())); }

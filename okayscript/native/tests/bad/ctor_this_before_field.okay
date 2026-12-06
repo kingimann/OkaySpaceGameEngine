@@ -1,0 +1,19 @@
+module ctor_this_before_field
+import okay.fs
+
+// Design note 22.1: a method called before the constructor sets the File field could read or close its zero bytes.
+struct Log {
+    fs.File file
+
+    constructor() {
+        Reset()
+        file = fs.File()
+    }
+    function Reset(ref this) {
+        file = fs.File()
+    }
+}
+
+function main() {
+    var l = Log()
+}

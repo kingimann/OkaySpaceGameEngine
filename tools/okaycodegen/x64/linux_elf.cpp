@@ -37,6 +37,7 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error) {
 
 std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, const ExecutableOptions& options) {
     Image im;
+    im.debugTypes = m.debugTypes;  // for .debug_info (obj/debug_info.hpp); the selector records the functions
     for (const Function& f : m.funcs) selectFunction(im, f);
     std::size_t entry = 0;
     std::vector<std::string> inits, finis;

@@ -1,0 +1,13 @@
+section: OkayScript
+roadmap: OkayScript tools: okayscript fmt, rename in the editor, variables in gdb, okayscript profile
+---
+- OkayScript: `okayscript fmt` puts .okay files in one standard layout
+  (indentation, spaces, blank lines) without changing what they do;
+  `--check` lists the files that need it.
+- OkayScript in VS Code: Format Document and Rename Symbol (F2) work; a
+  rename changes every file of the project and refuses a name that is
+  already taken.
+- OkayScript on Linux: programs carry their types and variables for
+  debuggers, so gdb shows `info locals` and prints structs, arrays and
+  enums; `okayscript profile` runs a program and lists its busiest
+  functions and lines.

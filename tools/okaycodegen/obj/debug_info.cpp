@@ -3,7 +3,10 @@
 // 7.6). Our own code.
 #include "obj/debug_info.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <map>
+#include <set>
 
 namespace okaycodegen {
 
@@ -130,6 +133,81 @@ void dwarfOpFbreg(std::vector<unsigned char>& e, std::int64_t offset) {
 }
 
 void dwarfOpDeref(std::vector<unsigned char>& e) { e.push_back(0x06); }
+
+void recordDebugFunction(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff,
+                         const RegHomes& homes, const DebugFrameMap& map) {
+    Image::DebugFunc df;
+    df.name = f.debugName.empty() ? f.name : f.debugName;
+    df.start = start;
+    df.end = im.bytes.size();
+    df.file = f.debugFile;
+    df.line = f.debugLine;
+    dwarfOpBreg(df.frameBase, map.frameReg, 0);
+    std::set<int> seen;
+    std::map<int, int> localAt;  // the value a Local makes -> its place from the frame base
+    std::size_t k = 0;
+    auto see = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) seen.insert(o.reg);
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.dst >= 0) seen.insert(in.dst);
+            see(in.a);
+            see(in.b);
+            for (const Operand& o : in.args) see(o);
+            for (const Operand& o : in.memArgs) see(o);
+            for (const Operand& o : in.fpArgs) see(o);
+            if (in.op == Inst::Op::Local && k < localOff.size()) localAt[in.dst] = localOff[k++];
+        }
+    for (int i = 0; i < f.params; ++i) seen.insert(i);
+    for (int r : f.fpParams) seen.insert(r);
+    const std::vector<char> vec = vectorRegs(f);
+    const auto ep = im.labels.find(f.name + "_epilogue");
+    const std::size_t epilogueAt = ep != im.labels.end() ? ep->second : im.bytes.size();
+    for (const DebugVar& v : f.debugVars) {
+        Image::DebugVarLoc d;
+        d.name = v.name;
+        d.type = v.type;
+        d.param = v.param;
+        d.line = v.line;
+        const int r = v.reg;
+        const bool vector = r >= 0 && static_cast<std::size_t>(r) < vec.size() && vec[static_cast<std::size_t>(r)];
+        if (r >= 0 && seen.count(r) && !vector) {
+            auto local = localAt.find(r);
+            const int ireg = map.intReg(r), freg = map.fpReg(r);
+            if (v.indirect && local != localAt.end()) {
+                dwarfOpFbreg(d.loc, local->second);
+            } else if (ireg >= 0 || freg >= 0) {
+                if (ireg >= 0) {
+                    if (v.indirect) dwarfOpBreg(d.loc, ireg, 0);
+                    else dwarfOpReg(d.loc, ireg);
+                } else if (!v.indirect) {
+                    dwarfOpReg(d.loc, freg);
+                }
+                // A home register holds the value only over its live interval (the allocator gives the register to
+                // other values outside it): the location is a list with that one range, from the instruction that
+                // starts the interval (the function's start for a parameter) to the end of the one that ends it.
+                const std::size_t ri = static_cast<std::size_t>(r);
+                const int b = ri < homes.liveBegin.size() ? homes.liveBegin[ri] : -2;
+                const int e = ri < homes.liveEnd.size() ? homes.liveEnd[ri] : -2;
+                if (b < -1 || e < 0 || static_cast<std::size_t>(e) >= im.instStarts.size()) {
+                    d.loc.clear();
+                } else {
+                    const bool param = r < f.params || std::find(f.fpParams.begin(), f.fpParams.end(), r) != f.fpParams.end();
+                    d.from = param || b <= 0 ? start : im.instStarts[static_cast<std::size_t>(b)];
+                    d.to = static_cast<std::size_t>(e) + 1 < im.instStarts.size() ? im.instStarts[static_cast<std::size_t>(e) + 1]
+                                                                              : epilogueAt;
+                    if (d.to <= d.from) d.loc.clear();
+                }
+            } else {
+                dwarfOpFbreg(d.loc, map.slot(r));
+                if (v.indirect) dwarfOpDeref(d.loc);
+            }
+        }
+        df.vars.push_back(std::move(d));
+    }
+    im.debugFuncs.push_back(std::move(df));
+}
 
 DebugInfoSections writeDebugInfo(const Image& im, const std::vector<std::string>& files, std::size_t codeEnd,
                                  std::uint64_t payloadAddress) {

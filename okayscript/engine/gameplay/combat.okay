@@ -36,19 +36,19 @@ public function SaneDamage(float a) -> float {
 
 // A Health Stat's numbers that one hit reads and changes (CombatLogic.hpp's HealthHit, field for field).
 public struct HealthHit {
-    float health
-    float armor
-    float equipArmor
-    float resistance
-    float minDamage
-    float typeRes
-    float amount
-    unsigned char blocked
-    unsigned char took
-    unsigned char killed
+    public float health
+    public float armor
+    public float equipArmor
+    public float resistance
+    public float minDamage
+    public float typeRes
+    public float amount
+    public unsigned char blocked
+    public unsigned char took
+    public unsigned char killed
     unsigned char pad
-    float dealt
-    float sane
+    public float dealt
+    public float sane
 }
 
 public function HealthDamage(ref HealthHit h) -> bool {
@@ -116,25 +116,25 @@ public function ResistanceValue(float r, ref float out) -> bool {
 
 // A weapon definition's numbers, in WeaponDefinition's order.
 public struct WeaponNumbers {
-    float damage
-    float range
-    float knockback
-    float swingTime
-    float arc
-    float hitStart
-    float hitEnd
-    int combo
-    float comboWindow
-    float comboScale
-    float hitboxWidth
-    float hitboxHeight
-    float hitboxDepth
-    float fireRate
-    int magazine
-    int ammo
-    float reload
-    float spread
-    float projectileSpeed
+    public float damage
+    public float range
+    public float knockback
+    public float swingTime
+    public float arc
+    public float hitStart
+    public float hitEnd
+    public int combo
+    public float comboWindow
+    public float comboScale
+    public float hitboxWidth
+    public float hitboxHeight
+    public float hitboxDepth
+    public float fireRate
+    public int magazine
+    public int ammo
+    public float reload
+    public float spread
+    public float projectileSpeed
 }
 
 function Finite(float v, float fallback) -> float { return if (math.IsFinite(v)) v else fallback }
@@ -183,22 +183,22 @@ public function WeaponIssues(WeaponNumbers w, bool gun) -> int {
 // ---- Melee Attacker -------------------------------------------------------------------------------------------------
 
 public struct MeleeTiming {
-    float damage
-    float recovery
-    float swing
-    float hitStart
-    float hitEnd
-    float comboWindow
-    float comboScale
-    int combo
+    public float damage
+    public float recovery
+    public float swing
+    public float hitStart
+    public float hitEnd
+    public float comboWindow
+    public float comboScale
+    public int combo
 }
 
 public struct MeleeState {
-    float timer
-    float swing
-    float comboTimer
-    int comboStep
-    unsigned char swinging
+    public float timer
+    public float swing
+    public float comboTimer
+    public int comboStep
+    public unsigned char swinging
     unsigned char pad0
     unsigned char pad1
     unsigned char pad2
@@ -283,14 +283,14 @@ public function MeleeInside(bool hitbox, float width, float height, float depth,
 // ---- Ranged Weapon --------------------------------------------------------------------------------------------------
 
 public struct GunState {
-    float cooldown
-    float reloadLeft
-    int mag
-    int reserve
-    int shots
-    unsigned char ready
-    unsigned char reloading
-    unsigned char infinite
+    public float cooldown
+    public float reloadLeft
+    public int mag
+    public int reserve
+    public int shots
+    public unsigned char ready
+    public unsigned char reloading
+    public unsigned char infinite
     unsigned char pad
 }
 

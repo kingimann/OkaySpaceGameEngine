@@ -22,51 +22,51 @@ import okay.math
 // does through its own.
 
 public struct Slot {
-    int item
-    int count
-    int data
+    public int item
+    public int count
+    public int data
 }
 
 public struct InvState {
-    ptr<Slot> slots
-    long size
-    long room
-    int capacity
-    int maxStack
-    float weightLimit
-    float wornWeight
-    int enforceWeight
-    int changed
-    int fullEvents
-    int lastFullItem
-    int lastFullCount
-    int overflow
+    public ptr<Slot> slots
+    public long size
+    public long room
+    public int capacity
+    public int maxStack
+    public float weightLimit
+    public float wornWeight
+    public int enforceWeight
+    public int changed
+    public int fullEvents
+    public int lastFullItem
+    public int lastFullCount
+    public int overflow
 }
 
 public struct Tables {
-    ptr<int> itemMaxStack
-    ptr<float> itemWeight
-    ptr<unsigned char> itemHasDef
-    ptr<int> nameRank
+    public ptr<int> itemMaxStack
+    public ptr<float> itemWeight
+    public ptr<unsigned char> itemHasDef
+    public ptr<int> nameRank
     long items
-    ptr<unsigned char> dataPlain
-    ptr<unsigned char> dataUnique
-    ptr<unsigned char> dataStacks
+    public ptr<unsigned char> dataPlain
+    public ptr<unsigned char> dataUnique
+    public ptr<unsigned char> dataStacks
     long datas
 }
 
 // status 0 Ok, 1 Partial, 2 Rejected; reason as InventoryLogic.hpp's Reason.
 public struct Result {
-    int status
-    int moved
-    int reason
-    int broke
+    public int status
+    public int moved
+    public int reason
+    public int broke
 }
 
 // One {item, count} of a crafting list.
 public struct Stack {
-    int item
-    int count
+    public int item
+    public int count
 }
 
 const int kBadSlot = 1
@@ -742,9 +742,9 @@ unsafe function TransferMatching(ptr<InvState> from, ptr<InvState> to, ptr<Table
 
 // A slot to sort: the display name's rank, then the place it had (List.SortBy is not stable; this makes it so).
 struct Sorted {
-    Slot s
-    int rank
-    long order
+    public Slot s
+    public int rank
+    public long order
 }
 
 unsafe function SortByName(ptr<InvState> inv, ptr<Tables> t) -> bool {

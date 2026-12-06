@@ -1,0 +1,12 @@
+section: Fixes and new things
+roadmap: Updates download only the programs that changed; a build with the same programs is not offered
+---
+- Launcher, editor and installer: before an update downloads anything, each
+  program is compared with the one you have (by its published checksum).
+  When none of them changed, you get no update prompt and nothing is
+  downloaded; the version you have is just marked as the new one. When some
+  changed, only those are downloaded. This works for releases and test builds.
+- If the checksum list is missing or wrong, the update is offered as before:
+  it never skips a real update silently.
+- okay_update.log says what was decided, for example "update check: vX has no
+  changed program files; nothing to download".

@@ -3,6 +3,7 @@
 #include "okayinstall/Operations.hpp"
 #include "okayinstall/LongPath.hpp"
 #include "LongPathForm.hpp"   // ListDir / WalkTree / RemoveAll / IsEmptyDir: folder walks safe past MAX_PATH (stage 8)
+#include "ChangedFiles.hpp"   // shared/: okaychanged::Decide, which files an update really changes (the launcher and the editor share it)
 
 #include <algorithm>
 #include <map>
@@ -169,20 +170,32 @@ OpReport Execute(const fs::path& root, const Change& ch, Context& ctx) {
 
     std::vector<const FileEntry*> puts;
     std::vector<std::string> removes;
-    for (const FileEntry* f : ch.next ? ch.next->FilesOf(ch.selection) : std::vector<const FileEntry*>()) {
+    const std::vector<const FileEntry*> wanted = ch.next ? ch.next->FilesOf(ch.selection) : std::vector<const FileEntry*>();
+    std::map<std::string, fs::path> targets;   // by the manifest's path
+    for (const FileEntry* f : wanted) {
         std::string why;
         const fs::path target = ResolveInside(root, f->path, &why);
         if (target.empty()) { rep.outcome = Outcome::BadPlan; rep.error = "\"" + f->path + "\": " + why; return rep; }
-        bool need = true;
-        if (ch.kind == TxnKind::Repair) {
-            need = !SameSizeAndHash(target, *f, true);
-            if (need) rep.badFiles.push_back(f->path);
-        } else {
-            auto o = oldFiles.find(FoldNameCase(f->path));
-            const bool sameAsRecorded = o != oldFiles.end() && o->second->sha256 == f->sha256;
-            need = !SameSizeAndHash(target, *f, !sameAsRecorded);   // unchanged files are only size-checked (Repair hashes all)
-        }
-        if (need) puts.push_back(f);
+        targets[f->path] = target;
+    }
+    if (ch.kind == TxnKind::Repair) {
+        for (const FileEntry* f : wanted)
+            if (!SameSizeAndHash(targets[f->path], *f, true)) { rep.badFiles.push_back(f->path); puts.push_back(f); }
+    } else if (!wanted.empty()) {
+        // Only the files whose size or SHA-256 differ from the installed ones are put (okaychanged::Decide, the rule the launcher's and the
+        // editor's update checks share). A file the record already has with the same SHA-256 is only size-checked (Repair hashes all).
+        std::vector<okaychanged::Published> list;
+        std::map<std::string, const FileEntry*> byPath;
+        for (const FileEntry* f : wanted) { list.push_back({f->path, f->size, f->sha256}); byPath[f->path] = f; }
+        const okaychanged::Decision d = okaychanged::Decide(list, true, [&](const okaychanged::Published& p) {
+            const FileEntry& f = *byPath[p.name];
+            auto o = oldFiles.find(FoldNameCase(f.path));
+            const bool sameAsRecorded = o != oldFiles.end() && o->second->sha256 == f.sha256;
+            return SameSizeAndHash(targets[f.path], f, !sameAsRecorded) ? okaychanged::InstalledFile::Same : okaychanged::InstalledFile::Changed;
+        });
+        for (const FileEntry* f : wanted)   // (Unknown cannot happen for a validated manifest; it would put every file, as before)
+            if (d.verdict != okaychanged::Verdict::NothingChanged && (d.verdict == okaychanged::Verdict::Unknown || d.Changed(f->path))) puts.push_back(f);
+        if (ch.kind == TxnKind::Update) LogLine(ctx, LogLevel::Info, okaychanged::DecisionLogLine(ch.next->version, d));
     }
     for (const auto& kv : oldFiles)
         if (!newFiles.count(kv.first)) removes.push_back(kv.second->path);

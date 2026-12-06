@@ -59,8 +59,7 @@ only an order.
     the library's symbols, which carry the module name: `okay.core.PanicSite` for `std.core.PanicSite`).
   - **Familiar syntax:** `function Name(...) -> type`, `constructor`/`destructor`, `async`/`await` and events are
     **Implemented** in both the native compiler and the script VM (2026-12-05); `for i in a..b` and the
-    queries are in the native compiler. Visibility words, named arguments and properties are **Implemented** too (next
-    point); list literals and `repeat` are still **Incomplete** (one side has them). The tracker below has each point.
+    queries are in the native compiler. List literals and `repeat` are still **Incomplete** (one side has them). The tracker below has each point.
   - **Visibility, named arguments and properties: done on 2026-12-05** (**Implemented**, all three targets and the
     script VM; tracker rows 3, 8 and 9 below; design note 75). Members are private to their type unless `public` or
     `internal`; `protected` is refused (no inheritance). Every file was migrated by step 9 of

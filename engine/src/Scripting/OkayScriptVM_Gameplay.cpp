@@ -299,10 +299,7 @@ void OkayScriptVM::Impl::RegisterNamedObjectBuiltins(BuiltinCtx& c) {
             GameObject* g = findNamed(a.empty() ? Value{std::string()} : a[0]);
             return Value{(g && g->transform) ? g->transform->Position() : Vec3{0, 0, 0}};
         };
-        b["tag_of"] = [findNamed](std::vector<Value>& a) {
-            GameObject* g = findNamed(a.empty() ? Value{std::string()} : a[0]);
-            return Value{g ? g->tag : std::string()};
-        };
+        c.alias("tag_of", "Okay.Objects.tag");   // tag_of("Door"): the shared function with the object named
         b["set_active_of"] = [sceneOf](std::vector<Value>& a) {   // finds inactive objects too
             if (a.empty()) return Value{};
             Scene* s = sceneOf(); if (!s) return Value{};

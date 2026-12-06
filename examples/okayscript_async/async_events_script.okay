@@ -1,4 +1,4 @@
-// async, await and events in an OkayScript script (the script VM, design note 72).
+// async, await and events in an OkayScript script (the script VM, design note 73).
 // Try it: okayscript script async_events_script.okay
 async function Step(name, n) {
     for (var i = 0; i < n; i++) {

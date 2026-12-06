@@ -1,0 +1,7 @@
+// Round E8: a view parameter lent with `ref` that a `defer` uses cannot be set to another view before the `defer` runs.
+function F(ref string_view name, string_view other) {
+    defer print(name)
+    name = other
+}
+string_view a = "a"
+F(ref a, "b")

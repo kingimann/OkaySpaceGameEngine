@@ -1,4 +1,4 @@
-// Design note 72: an async function runs on the worker threads: the race check covers it.
+// Design note 73: an async function runs on the worker threads: the race check covers it.
 module main
 import okay.async
 long count = 0

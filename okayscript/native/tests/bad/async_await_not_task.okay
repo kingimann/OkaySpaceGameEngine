@@ -1,4 +1,4 @@
-// Design note 72: await takes a task.
+// Design note 73: await takes a task.
 import okay.async
 async function Go() -> long {
     long x = 5

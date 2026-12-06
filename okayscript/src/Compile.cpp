@@ -348,12 +348,12 @@ private:
             }
             case ExprKind::Call: {
                 auto& e = static_cast<const CallExpr&>(ex);
-                if (e.name == "__await" && e.args.size() == 1) {   // `await task` (design note 72)
+                if (e.name == "__await" && e.args.size() == 1) {   // `await task` (design note 73)
                     Expression(*e.args[0]);
                     Emit(Op::Await, e.line);
                     return;
                 }
-                if (e.name == "__emit" && !e.args.empty()) {   // `emit Died(args)` (design note 72)
+                if (e.name == "__emit" && !e.args.empty()) {   // `emit Died(args)` (design note 73)
                     for (auto& a : e.args) Expression(*a);
                     const std::size_t at = Emit(Op::Emit, (int)e.args.size() - 1);
                     c.code[at].b = e.line;

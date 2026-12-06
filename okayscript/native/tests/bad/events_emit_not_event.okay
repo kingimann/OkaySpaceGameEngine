@@ -1,4 +1,4 @@
-// Design note 72: `emit` raises an event, not a plain function.
+// Design note 73: `emit` raises an event, not a plain function.
 function Show(int v) {
     print(v)
 }

@@ -1,4 +1,4 @@
-// Design note 72: async and await.
+// Design note 73: async and await.
 import okay.async
 
 enum LoadError {

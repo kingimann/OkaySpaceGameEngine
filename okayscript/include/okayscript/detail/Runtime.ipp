@@ -642,7 +642,7 @@ template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& t
     if (type == "vector" || type == "Vector3" || type == "Vector2") return v.IsVec3();
     if (type == "function") return IsLambda(v) || detail::IsCallableValue(v);
     if (type == "event") { auto m = v.AsMap(); return m && m->count("__event"); }
-    if (type == "task") { auto m = v.AsMap(); return m && m->count("__task"); }   // design note 72
+    if (type == "task") { auto m = v.AsMap(); return m && m->count("__task"); }   // design note 73
     if (type == "list" || type == "List" || type == "array") return v.IsArray();
     if (type == "map" || type == "Dictionary") {
         auto m = v.AsMap();
@@ -668,7 +668,7 @@ template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b)
                     else for (std::size_t i = list->size(); i-- > 0;)   // the most recent one that is the same
                         if (detail::SameListener((*list)[i], b)) {
                             // while an emit runs over the list its indexes stay: the handler is blanked out, and the
-                            // outermost emit erases it (design note 72)
+                            // outermost emit erases it (design note 73)
                             if (m->count("__emitting")) (*list)[i] = V{};
                             else list->erase(list->begin() + (std::ptrdiff_t)i);
                             break;
@@ -736,7 +736,7 @@ template <class V> void BasicRuntime<V>::AddSub(const std::string& event, const 
 template <class V> void BasicRuntime<V>::RemoveSub(const std::string& event, const V& fn) {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    for (std::size_t i = subs.size(); i-- > 0;)   // the most recent one that is the same (design note 72)
+    for (std::size_t i = subs.size(); i-- > 0;)   // the most recent one that is the same (design note 73)
         if (canon(subs[i].name) == c && detail::SameListener(subs[i].fn, fn)) {
             if (fireDepth > 0) subs[i].fn = V{};   // an emit is running: blanked out, erased when it ends
             else subs.erase(subs.begin() + (std::ptrdiff_t)i);
@@ -752,7 +752,7 @@ template <class V> bool BasicRuntime<V>::HasSub(const std::string& event) const 
 template <class V> void BasicRuntime<V>::FireSubs(const std::string& event, std::vector<V>& args) {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    // design note 72: one added while this runs is not called by it; one removed while it runs is blanked out (not
+    // design note 73: one added while this runs is not called by it; one removed while it runs is blanked out (not
     // called if it has not run yet) and erased when the outermost run ends
     struct Depth {
         BasicRuntime& rt;
@@ -920,7 +920,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
         curLine = callerLine; curCol = callerCol;
         return MakeGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
     }
-    if (code.async) {   // an async function: the call makes a task, run by the scheduler (design note 72)
+    if (code.async) {   // an async function: the call makes a task, run by the scheduler (design note 73)
         curLine = callerLine; curCol = callerCol;
         return StartTask(NewGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed));
     }
@@ -1033,7 +1033,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         }
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
-        if (name == "delay") return Delay(args, line);   // a task that ends after this many milliseconds (design note 72)
+        if (name == "delay") return Delay(args, line);   // a task that ends after this many milliseconds (design note 73)
         throw RuntimeError("call to undefined function '" + name + "'", line);
     }
 }
@@ -1103,7 +1103,7 @@ template <class V> V BasicRuntime<V>::CallValue(const V& fn, std::vector<V>& arg
     if (auto m = fn.AsMap()) {   // an event (`event Hit`): calling it raises it
         auto it = m->find("__event");
         if (it != m->end()) {
-            EmitEvent(fn, args, curLine);   // the same as `emit` (design note 72)
+            EmitEvent(fn, args, curLine);   // the same as `emit` (design note 73)
             return V{};
         }
     }

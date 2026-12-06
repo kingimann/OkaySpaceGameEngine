@@ -1,4 +1,4 @@
-// Design note 72: async methods are not done yet.
+// Design note 73: async methods are not done yet.
 import okay.async
 struct Box {
     long v

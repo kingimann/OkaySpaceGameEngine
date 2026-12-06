@@ -118,7 +118,7 @@ inside it). It reads the module grammar (summary in [Language Reference](Languag
 - Statements end at a newline or `;`. An expression continues over a line break inside brackets, or when the next line
   starts with a binary operator (other than `*`).
 - Words of later stages are refused with OS2011 and the stage that brings them (`ptr<void>`). `async`/`await` and
-  `event`/`emit` are in (design note 72): an async function is lowered to a resume function over a heap block, and
+  `event`/`emit` are in (design note 73): an async function is lowered to a resume function over a heap block, and
   `emit` is written out by the checker as a loop over okay.core's `Event<F>`. `dynamic` is a type name; when a module uses it, the front end adds `okay.dynamic` to the prelude, and the
   checker turns its conversions, `as`, indexing, operators and `foreach` into calls of that module (design note 62).
 - **`when` blocks are decided here** (design note 48). The front end gives the parser the build constants (`os` and

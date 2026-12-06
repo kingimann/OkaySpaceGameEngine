@@ -2,7 +2,7 @@
 id: async-events
 row: | async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async` | New on `claude2/okayscript-async-events`, not merged or released; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
 ---
-## async-events. OkayScript async/await and events (design note 72, branch `claude2/okayscript-async-events`, not merged or released yet)
+## async-events. OkayScript async/await and events (design note 73, branch `claude2/okayscript-async-events`, not merged or released yet)
 
 OkayScript has two new language features, in compiled programs (`okayscript run`) and in scripts (`okayscript
 script`, the same VM the engine's scripts use):

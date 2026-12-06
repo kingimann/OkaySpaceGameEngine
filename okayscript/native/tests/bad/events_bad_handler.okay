@@ -1,4 +1,4 @@
-// Design note 72: a handler has the event's function type.
+// Design note 73: a handler has the event's function type.
 event Tick(int n)
 function Show(string_view s) {
     print(s)

@@ -1,4 +1,4 @@
-// Design note 72: no `ref` or `own` on an emit's arguments.
+// Design note 73: no `ref` or `own` on an emit's arguments.
 event Tick(int n)
 int k = 1
 emit Tick(ref k)

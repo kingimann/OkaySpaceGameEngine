@@ -1,0 +1,8 @@
+// Round E8 (X25): a panic ends the program at once: the `defer`s of the blocks it leaves do not run (no unwinding).
+function Divide(int a, int b) -> int {
+    defer print($"Divide({a}, {b}) left")
+    return a / b
+}
+defer print("the top-level code left")
+print(Divide(6, 3))
+print(Divide(1, 0))

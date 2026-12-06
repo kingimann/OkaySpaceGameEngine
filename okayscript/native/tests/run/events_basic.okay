@@ -1,4 +1,4 @@
-// Design note 72: events with `event`, `emit`, `+=` and `-=`: handlers run in the order they were subscribed.
+// Design note 73: events with `event`, `emit`, `+=` and `-=`: handlers run in the order they were subscribed.
 struct Player {
     string name
     int hp

@@ -1,4 +1,4 @@
-// async/await on the script's own scheduler, and events with emit (design note 72).
+// async/await on the script's own scheduler, and events with emit (design note 73).
 async function Square(n) {
     return n * n
 }

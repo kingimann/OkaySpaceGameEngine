@@ -1,4 +1,4 @@
-// Design note 72: emit names the event through a name or a field, not a call.
+// Design note 73: emit names the event through a name or a field, not a call.
 struct Door {
     event Opened(int n)
 }

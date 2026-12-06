@@ -4,7 +4,7 @@ import okay.mem
 import okay.os
 import okay.thread
 
-// async and await (design note 72): the scheduler and the tasks it runs. Our own code, written from the design note
+// async and await (design note 73): the scheduler and the tasks it runs. Our own code, written from the design note
 // and the general idea of stackless coroutines run by a pool of worker threads (a compiler turns each `async function`
 // into a state machine; a run queue hands ready tasks to the workers; a task that waits for another is put back on the
 // queue when that one ends). Linux futex(2) for sleeping; on Windows the compiler's OS layer does the futex calls.

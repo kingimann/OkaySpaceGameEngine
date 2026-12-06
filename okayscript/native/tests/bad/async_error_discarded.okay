@@ -1,4 +1,4 @@
-// Design note 72: a failing task thrown away would lose its error.
+// Design note 73: a failing task thrown away would lose its error.
 import okay.async
 enum Bad { No }
 async function Work() -> long throws Bad {

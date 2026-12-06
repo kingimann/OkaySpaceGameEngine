@@ -455,7 +455,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         break;
                     }
                     case Op::Import: bp[sp] = Import(strs[in.k], in.a); ++sp; break;
-                    case Op::Await: {   // design note 72
+                    case Op::Await: {   // design note 73
                         TaskEntry* t = TaskOf(bp[sp - 1]);
                         if (!t)
                             throw RuntimeError(std::string("`await` needs a task (a call of an async function, or "
@@ -477,7 +477,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         bp[sp - 1] = t->result;
                         break;
                     }
-                    case Op::Emit: {   // design note 72
+                    case Op::Emit: {   // design note 73
                         std::vector<V> args((std::size_t)in.a);
                         for (int k = in.a - 1; k >= 0; --k) args[(std::size_t)k] = std::move(bp[--sp]);
                         const V ev = std::move(bp[--sp]);

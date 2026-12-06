@@ -1,0 +1,5 @@
+// Round E8: a view could see its text changed (or moved) before the `defer` runs.
+string s = string("abc")
+string_view v = s.AsStr()
+defer print(v)
+s.Append("d")

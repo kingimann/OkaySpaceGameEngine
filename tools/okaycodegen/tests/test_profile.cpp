@@ -206,12 +206,15 @@ void removal() {
     obj.funcs.erase(obj.funcs.begin());  // no main
     obj.funcs.push_back(func("local_helper", 0, {block("entry", {ret(n(1))})}));
     obj.funcs.back().localSym = true;
+    // a Windows object's `export "C"` body: local, called only by the entry the back end writes
+    obj.funcs.push_back(func("__okay_cbody.okay_f", 0, {block("entry", {ret(n(2))})}));
+    obj.funcs.back().localSym = true;
     for (Global& g : obj.globals) g.localSym = g.name == "local_unused";
     gone = opt::removeUnused(obj, true);
     fn.clear();
     for (const Function& f : obj.funcs) fn.insert(f.name);
     check("removal: an object keeps its exports", gone == 1 && fn.count("used") && fn.count("unused") &&
-                                                      !fn.count("local_helper"));
+                                                      !fn.count("local_helper") && fn.count("__okay_cbody.okay_f"));
 }
 
 }  // namespace

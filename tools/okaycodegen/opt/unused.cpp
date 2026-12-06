@@ -1,8 +1,10 @@
 // Removal of the functions and data a whole program never reaches (design note P). OkayScript's compiler sees the whole
 // program at once: every module and the parts of okayscript/okay it imports are lowered into one Module, so a
-// function nothing reaches from the program's roots can go. The roots are main, the global objects' init and fini
-// functions, the Windows stand-ins' entry points, every name a back end calls itself (they start with "__okay_"), and
-// in an object file every function and global other code can link to (not localSym: the `export "C"` functions).
+// function nothing reaches from the program's roots can go. The roots are main, every function and global whose name
+// starts with "__okay_" (the names a back end or the start code calls by itself: the global objects' init and fini
+// functions, the Windows stand-ins' entry points, the bodies of a Windows object's `export "C"` entries,
+// `__okay_cbody.<name>`, which only the entry the back end writes calls), and in an object file every function and
+// global other code can link to (not localSym: the `export "C"` functions).
 // Reached is what a reached function calls, takes the address of or reads (Call, LeaSym, GLoad, GStore) and what a
 // reached global's relocations point at. A plain mark-and-sweep over that graph (the textbook reachability walk; the
 // same idea as a linker's removal of unreferenced sections). Our own code.
@@ -33,8 +35,7 @@ int removeUnused(Module& m, bool objectFile) {
     };
     reach("main");
     for (const Function& f : m.funcs)
-        if (startsWith(f.name, "__okay_init_") || startsWith(f.name, "__okay_fini_") ||
-            startsWith(f.name, "__okay_standin_") || (objectFile && !f.localSym))
+        if (startsWith(f.name, "__okay_") || (objectFile && !f.localSym))
             reach(f.name);
     for (const Global& g : m.globals)
         if (startsWith(g.name, "__okay_") || (objectFile && !g.localSym)) reach(g.name);

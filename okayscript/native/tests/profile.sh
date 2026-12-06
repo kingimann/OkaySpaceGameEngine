@@ -139,5 +139,8 @@ EOF
 "$OK" build --release --emit obj lib.okay -o lib.o > lib.err 2>&1 || bad "object build: $(cat lib.err)"
 if grep -q okay_exported_zq lib.o; then ok; else bad "--release removed an exported function"; fi
 if grep -q InternalUnusedZq lib.o; then bad "--release kept an unexported function nothing calls in an object"; else ok; fi
+# a windows-x64 object: each `export "C"` entry calls its body (__okay_cbody.<name>, local), which must stay
+"$OK" build --release --target windows-x64 --emit obj --ir lib.okay -o lib.obj > lib.ir 2> lib.err || bad "windows object: $(cat lib.err)"
+if grep -q "^func __okay_cbody.okay_exported_zq" lib.ir; then ok; else bad "--release removed a windows-x64 export's body"; fi
 echo "okayscript profile: $pass passed, $fail failed"
 [[ "$fail" == 0 ]]

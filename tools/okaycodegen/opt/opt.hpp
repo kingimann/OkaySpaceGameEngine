@@ -120,8 +120,8 @@ void placeColdBlocks(Function& f);
 // loop-invariant code motion (level 2) and at the end.
 void rotateLoops(Function& f);
 
-// Whole-program removal (opt/unused.cpp): the functions and globals nothing reaches from the program's roots (main, the
-// init and fini functions, names starting with "__okay_", and in an object file whatever is not localSym) are dropped.
+// Whole-program removal (opt/unused.cpp): the functions and globals nothing reaches from the program's roots (main,
+// every name starting with "__okay_", and in an object file whatever is not localSym) are dropped.
 // Returns how many functions went. Run it on a whole program after optimizeModule (inlining leaves callees unused).
 int removeUnused(Module& m, bool objectFile);
 // Drops a block's last jump when it goes to the block that follows (opt/cfg.cpp).

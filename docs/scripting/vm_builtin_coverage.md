@@ -17,19 +17,24 @@
 | Mark | Built-ins | Meaning |
 |---|---|---|
 | same | 0 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
-| differs | 76 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
-| component | 166 | the same engine call as a generated component binding: becomes an alias of it |
+| differs | 75 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
+| component | 162 | the same engine call as a generated component binding: becomes an alias of it |
 | language | 37 | calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library |
 | missing | 909 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
 | remove | 23 | a second copy: a name okay_api.json already retired, or the same body as another built-in |
-| **all** | **1211** | |
+| **all** | **1206** | |
 
-Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 141 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
+Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 146 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
 
-**Already aliases of the OkayEngine API: 16.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
+**Already aliases of the OkayEngine API: 21.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
 
 | Name | Now calls | Where |
 |---|---|---|
+| `anim_set_float` | `Okay.Animation.set_number` | `OkayScriptVM_Animation.cpp:173` |
+| `anim_set_bool` | `Okay.Animation.set_flag` | `OkayScriptVM_Animation.cpp:174` |
+| `anim_trigger` | `Okay.Animation.fire` | `OkayScriptVM_Animation.cpp:175` |
+| `anim_get_float` | `Okay.Animation.number` | `OkayScriptVM_Animation.cpp:176` |
+| `anim_state` | `Okay.Animation.state` | `OkayScriptVM_Animation.cpp:450` |
 | `set_text` | `Okay.UI.set_text` | `OkayScriptVM_Camera.cpp:239` |
 | `hit_stop` | `Okay.Time.hit_stop` | `OkayScriptVM_Gameplay.cpp:127` |
 | `mouse_wheel` | `Okay.Input.mouse_wheel` | `OkayScriptVM_Gameplay.cpp:137` |
@@ -52,7 +57,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | File | same | differs | component | language | missing | remove |
 |---|---|---|---|---|---|---|
 | `OkayScriptVM_Alias.cpp` | 0 | 0 | 0 | 19 | 8 | 3 |
-| `OkayScriptVM_Animation.cpp` | 0 | 1 | 40 | 0 | 53 | 0 |
+| `OkayScriptVM_Animation.cpp` | 0 | 0 | 36 | 0 | 53 | 0 |
 | `OkayScriptVM_Camera.cpp` | 0 | 1 | 2 | 0 | 28 | 0 |
 | `OkayScriptVM_Gameplay.cpp` | 0 | 15 | 20 | 1 | 97 | 7 |
 | `OkayScriptVM_Input.cpp` | 0 | 7 | 1 | 3 | 85 | 1 |
@@ -134,73 +139,68 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `clip_duration` | 139 | component | `Character.ClipDuration` | same engine call as the generated binding |
 | `has_clip` | 146 | component | `Character.HasClip` | same engine call as the generated binding |
 | `play_clip_once` | 156 | component | `Character.PlayClip` | same engine call as the generated binding |
-| `anim_set_float` | 172 | component | `AnimStateMachine.SetFloat` | same engine call as the generated binding |
-| `anim_set_bool` | 176 | component | `AnimStateMachine.SetBool` | same engine call as the generated binding |
-| `anim_trigger` | 180 | component | `AnimStateMachine.SetTrigger` | same engine call as the generated binding |
-| `anim_get_float` | 184 | component | `AnimStateMachine.GetFloat` | same engine call as the generated binding |
-| `anim_get_bool` | 189 | component | `AnimStateMachine.GetBool` | same engine call as the generated binding |
-| `anim_get_int` | 194 | component | `AnimStateMachine.GetInt` | same engine call as the generated binding |
-| `anim_set_layer_weight` | 205 | missing |  | no OkayEngine API entry does this yet |
-| `anim_get_layer_weight` | 212 | missing |  | no OkayEngine API entry does this yet |
-| `set_root_motion` | 217 | missing |  | no OkayEngine API entry does this yet |
-| `set_character_model` | 221 | missing |  | no OkayEngine API entry does this yet |
-| `play_action` | 227 | missing |  | no OkayEngine API entry does this yet |
-| `is_in_action` | 232 | missing |  | no OkayEngine API entry does this yet |
-| `action_time` | 235 | missing |  | no OkayEngine API entry does this yet |
-| `die` | 238 | missing |  | no OkayEngine API entry does this yet |
-| `revive` | 254 | missing |  | no OkayEngine API entry does this yet |
-| `is_dead` | 259 | component | `Stats.IsDead` | same engine call as the generated binding |
-| `ragdoll` | 274 | component | `Ragdoll.Activate` | same engine call as the generated binding |
-| `ragdoll_push` | 280 | component | `Ragdoll.Push` | same engine call as the generated binding |
-| `is_ragdoll` | 288 | component | `Ragdoll.IsActive` | same engine call as the generated binding |
-| `active_ragdoll` | 296 | component | `Ragdoll.Trigger` | same engine call as the generated binding |
-| `active_ragdoll_push` | 301 | component | `Ragdoll.Push` | same engine call as the generated binding |
-| `active_ragdoll_shoot` | 309 | component | `Ragdoll.Shoot` | same engine call as the generated binding |
-| `active_ragdoll_explode` | 316 | component | `Ragdoll.Explode` | same engine call as the generated binding |
-| `active_ragdoll_state` | 322 | component | `Ragdoll.Ready` | same engine call as the generated binding |
-| `dive` | 326 | missing |  | no OkayEngine API entry does this yet |
-| `can_dive` | 330 | missing |  | no OkayEngine API entry does this yet |
-| `sit` | 335 | missing |  | no OkayEngine API entry does this yet |
-| `stand_up` | 355 | missing |  | no OkayEngine API entry does this yet |
-| `is_sitting` | 359 | missing |  | no OkayEngine API entry does this yet |
-| `interact` | 362 | missing |  | no OkayEngine API entry does this yet |
-| `seat_prompt` | 366 | missing |  | no OkayEngine API entry does this yet |
-| `hit_react` | 370 | missing |  | no OkayEngine API entry does this yet |
-| `roll` | 391 | missing |  | no OkayEngine API entry does this yet |
-| `weapon_set` | 397 | missing |  | no OkayEngine API entry does this yet |
-| `dodge` | 407 | missing |  | no OkayEngine API entry does this yet |
-| `vault` | 412 | missing |  | no OkayEngine API entry does this yet |
-| `mantle` | 415 | missing |  | no OkayEngine API entry does this yet |
-| `ledge_grab` | 418 | missing |  | no OkayEngine API entry does this yet |
-| `climb_up` | 421 | missing |  | no OkayEngine API entry does this yet |
-| `let_go` | 424 | missing |  | no OkayEngine API entry does this yet |
-| `is_hanging` | 428 | missing |  | no OkayEngine API entry does this yet |
-| `shimmy` | 431 | missing |  | no OkayEngine API entry does this yet |
-| `blend_shape` | 450 | component | `BlendShapes.SetWeight` | same engine call as the generated binding |
-| `blend_shape_get` | 457 | component | `BlendShapes.Weight` | same engine call as the generated binding |
-| `anim_state` | 463 | differs |  | also finds the AnimStateMachine on a child model and answers "" without one; the API reads this object's and reports a missing one |
-| `ik_enable` | 494 | missing |  | no OkayEngine API entry does this yet |
-| `ik_set_weight` | 500 | missing |  | no OkayEngine API entry does this yet |
-| `ik_set_target` | 510 | missing |  | no OkayEngine API entry does this yet |
-| `ik_clear_target` | 526 | missing |  | no OkayEngine API entry does this yet |
-| `ik_hand` | 552 | missing |  | no OkayEngine API entry does this yet |
-| `ik_foot` | 553 | missing |  | no OkayEngine API entry does this yet |
-| `ik_look_at` | 557 | missing |  | no OkayEngine API entry does this yet |
-| `recoil` | 578 | component | `AimOffset.Recoil` | same engine call as the generated binding |
-| `capture_pose` | 589 | component | `PoseCapture.CaptureFrame` | same engine call as the generated binding |
-| `set_stance` | 617 | missing |  | no OkayEngine API entry does this yet |
-| `crouch` | 620 | missing |  | no OkayEngine API entry does this yet |
-| `prone` | 621 | missing |  | no OkayEngine API entry does this yet |
-| `stand` | 622 | missing |  | no OkayEngine API entry does this yet |
-| `ik_look` | 623 | missing |  | no OkayEngine API entry does this yet |
-| `ik_reached` | 642 | component | `FullBodyIK.Reached` | same engine call as the generated binding |
-| `ik_release` | 652 | missing |  | no OkayEngine API entry does this yet |
-| `hold_pickup` | 667 | component | `ProceduralObjectHolding.Pickup` | same engine call as the generated binding |
-| `hold_nearest` | 673 | component | `ProceduralObjectHolding.PickupNearest` | same engine call as the generated binding |
-| `hold_drop` | 677 | component | `ProceduralObjectHolding.Drop` | same engine call as the generated binding |
-| `hold_throw` | 681 | component | `ProceduralObjectHolding.Throw` | same engine call as the generated binding |
-| `hold_charge` | 686 | component | `ProceduralObjectHolding.ThrowCharge` | same engine call as the generated binding |
-| `hold_object` | 690 | component | `ProceduralObjectHolding.Held` | same engine call as the generated binding |
+| `anim_get_bool` | 177 | component | `AnimStateMachine.GetBool` | same engine call as the generated binding |
+| `anim_get_int` | 182 | component | `AnimStateMachine.GetInt` | same engine call as the generated binding |
+| `anim_set_layer_weight` | 193 | missing |  | no OkayEngine API entry does this yet |
+| `anim_get_layer_weight` | 200 | missing |  | no OkayEngine API entry does this yet |
+| `set_root_motion` | 205 | missing |  | no OkayEngine API entry does this yet |
+| `set_character_model` | 209 | missing |  | no OkayEngine API entry does this yet |
+| `play_action` | 215 | missing |  | no OkayEngine API entry does this yet |
+| `is_in_action` | 220 | missing |  | no OkayEngine API entry does this yet |
+| `action_time` | 223 | missing |  | no OkayEngine API entry does this yet |
+| `die` | 226 | missing |  | no OkayEngine API entry does this yet |
+| `revive` | 242 | missing |  | no OkayEngine API entry does this yet |
+| `is_dead` | 247 | component | `Stats.IsDead` | same engine call as the generated binding |
+| `ragdoll` | 262 | component | `Ragdoll.Activate` | same engine call as the generated binding |
+| `ragdoll_push` | 268 | component | `Ragdoll.Push` | same engine call as the generated binding |
+| `is_ragdoll` | 276 | component | `Ragdoll.IsActive` | same engine call as the generated binding |
+| `active_ragdoll` | 284 | component | `Ragdoll.Trigger` | same engine call as the generated binding |
+| `active_ragdoll_push` | 289 | component | `Ragdoll.Push` | same engine call as the generated binding |
+| `active_ragdoll_shoot` | 297 | component | `Ragdoll.Shoot` | same engine call as the generated binding |
+| `active_ragdoll_explode` | 304 | component | `Ragdoll.Explode` | same engine call as the generated binding |
+| `active_ragdoll_state` | 310 | component | `Ragdoll.Ready` | same engine call as the generated binding |
+| `dive` | 314 | missing |  | no OkayEngine API entry does this yet |
+| `can_dive` | 318 | missing |  | no OkayEngine API entry does this yet |
+| `sit` | 323 | missing |  | no OkayEngine API entry does this yet |
+| `stand_up` | 343 | missing |  | no OkayEngine API entry does this yet |
+| `is_sitting` | 347 | missing |  | no OkayEngine API entry does this yet |
+| `interact` | 350 | missing |  | no OkayEngine API entry does this yet |
+| `seat_prompt` | 354 | missing |  | no OkayEngine API entry does this yet |
+| `hit_react` | 358 | missing |  | no OkayEngine API entry does this yet |
+| `roll` | 379 | missing |  | no OkayEngine API entry does this yet |
+| `weapon_set` | 385 | missing |  | no OkayEngine API entry does this yet |
+| `dodge` | 395 | missing |  | no OkayEngine API entry does this yet |
+| `vault` | 400 | missing |  | no OkayEngine API entry does this yet |
+| `mantle` | 403 | missing |  | no OkayEngine API entry does this yet |
+| `ledge_grab` | 406 | missing |  | no OkayEngine API entry does this yet |
+| `climb_up` | 409 | missing |  | no OkayEngine API entry does this yet |
+| `let_go` | 412 | missing |  | no OkayEngine API entry does this yet |
+| `is_hanging` | 416 | missing |  | no OkayEngine API entry does this yet |
+| `shimmy` | 419 | missing |  | no OkayEngine API entry does this yet |
+| `blend_shape` | 437 | component | `BlendShapes.SetWeight` | same engine call as the generated binding |
+| `blend_shape_get` | 444 | component | `BlendShapes.Weight` | same engine call as the generated binding |
+| `ik_enable` | 479 | missing |  | no OkayEngine API entry does this yet |
+| `ik_set_weight` | 485 | missing |  | no OkayEngine API entry does this yet |
+| `ik_set_target` | 495 | missing |  | no OkayEngine API entry does this yet |
+| `ik_clear_target` | 511 | missing |  | no OkayEngine API entry does this yet |
+| `ik_hand` | 537 | missing |  | no OkayEngine API entry does this yet |
+| `ik_foot` | 538 | missing |  | no OkayEngine API entry does this yet |
+| `ik_look_at` | 542 | missing |  | no OkayEngine API entry does this yet |
+| `recoil` | 563 | component | `AimOffset.Recoil` | same engine call as the generated binding |
+| `capture_pose` | 574 | component | `PoseCapture.CaptureFrame` | same engine call as the generated binding |
+| `set_stance` | 602 | missing |  | no OkayEngine API entry does this yet |
+| `crouch` | 605 | missing |  | no OkayEngine API entry does this yet |
+| `prone` | 606 | missing |  | no OkayEngine API entry does this yet |
+| `stand` | 607 | missing |  | no OkayEngine API entry does this yet |
+| `ik_look` | 608 | missing |  | no OkayEngine API entry does this yet |
+| `ik_reached` | 627 | component | `FullBodyIK.Reached` | same engine call as the generated binding |
+| `ik_release` | 637 | missing |  | no OkayEngine API entry does this yet |
+| `hold_pickup` | 652 | component | `ProceduralObjectHolding.Pickup` | same engine call as the generated binding |
+| `hold_nearest` | 658 | component | `ProceduralObjectHolding.PickupNearest` | same engine call as the generated binding |
+| `hold_drop` | 662 | component | `ProceduralObjectHolding.Drop` | same engine call as the generated binding |
+| `hold_throw` | 666 | component | `ProceduralObjectHolding.Throw` | same engine call as the generated binding |
+| `hold_charge` | 671 | component | `ProceduralObjectHolding.ThrowCharge` | same engine call as the generated binding |
+| `hold_object` | 675 | component | `ProceduralObjectHolding.Held` | same engine call as the generated binding |
 
 ### `OkayScriptVM_Camera.cpp`
 
@@ -1477,6 +1477,11 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `double.Parse` | `float.Parse` | `OkayScriptVM_Alias.cpp:309` |
 | `Convert.ToInt32` | `int.Parse` | `OkayScriptVM_Alias.cpp:310` |
 | `Convert.ToSingle` | `float.Parse` | `OkayScriptVM_Alias.cpp:311` |
+| `anim_set_float` | `Okay.Animation.set_number` | `OkayScriptVM_Animation.cpp:173` |
+| `anim_set_bool` | `Okay.Animation.set_flag` | `OkayScriptVM_Animation.cpp:174` |
+| `anim_trigger` | `Okay.Animation.fire` | `OkayScriptVM_Animation.cpp:175` |
+| `anim_get_float` | `Okay.Animation.number` | `OkayScriptVM_Animation.cpp:176` |
+| `anim_state` | `Okay.Animation.state` | `OkayScriptVM_Animation.cpp:450` |
 | `set_text` | `Okay.UI.set_text` | `OkayScriptVM_Camera.cpp:239` |
 | `hit_stop` | `Okay.Time.hit_stop` | `OkayScriptVM_Gameplay.cpp:127` |
 | `mouse_wheel` | `Okay.Input.mouse_wheel` | `OkayScriptVM_Gameplay.cpp:137` |

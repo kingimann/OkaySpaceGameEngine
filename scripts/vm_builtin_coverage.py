@@ -232,7 +232,6 @@ CHECKED_DIFFERENT = {
     "set_progress": "the bar's own SetValue; the API clamps to 0-1 and also fills a slider",
     "ui_set_text": "the object's name comes first; the API takes the text first",
     "ui_set_interactable": "the object's name comes first; the API takes yes / no first",
-    "anim_state": "also finds the AnimStateMachine on a child model and answers \"\" without one; the API reads this object's and reports a missing one",
     "after": "the VM's own timers (no id back); Okay.Timer.after schedules an engine timer and returns its id",
     "every": "the VM's own timers (no id back); Okay.Timer.every schedules an engine timer and returns its id",
     "spawn": "instantiates a prefab file here; Okay.Net.spawn spawns over the network",

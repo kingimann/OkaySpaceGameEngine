@@ -7,6 +7,8 @@
 //   hit_stop -> Okay.Time.hit_stop (negative numbers now count as 0)
 //   name / set_name / tag / set_tag / has_tag / tag_of -> Okay.Objects.*
 //   set_text / set_image / ui_get_text / ui_clicked -> Okay.UI.set_text / set_image / text / was_clicked
+//   anim_set_float / anim_set_bool / anim_trigger / anim_get_float / anim_state -> Okay.Animation.* (which now finds
+//   the state machine on a child model too, as the VM always did)
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
@@ -145,6 +147,28 @@ static void UiNames() {
     CHECK(image->texture == "ui/heart.png");
 }
 
+static void AnimNames() {
+    RUN_SUITE("animation state machine on the model");
+    Script s("var f1 = 0; var f2 = 0; var st1 = \"x\"; var st2 = \"x\";\n"
+             "function on_update(dt) {\n"
+             "  anim_set_float(\"speed\", 2.5); f1 = anim_get_float(\"speed\"); f2 = Okay.Animation.number(\"speed\");\n"
+             "  anim_set_bool(\"grounded\", 1); Okay.Animation.set_flag(\"crouch\", true);\n"
+             "  anim_trigger(\"jump\");\n"
+             "  st1 = anim_state(); st2 = Okay.Animation.state();\n"
+             "}\n");
+    GameObject* model = s.scene.CreateGameObject("Model");
+    model->transform->SetParent(s.sc->gameObject->transform, false);
+    auto* sm = model->AddComponent<AnimStateMachine>();
+    CHECK(s.ok);
+    s.Frame();
+    CHECK_NEAR(sm->GetFloat("speed"), 2.5f, 1e-6f);
+    CHECK_NEAR(s.F("f1"), 2.5f, 1e-6f);
+    CHECK_NEAR(s.F("f2"), 2.5f, 1e-6f);
+    CHECK(sm->GetBool("grounded") && sm->GetBool("crouch"));
+    CHECK(s.sc->VM()->GetGlobal("st1").AsString() == sm->Current());
+    CHECK(s.sc->VM()->GetGlobal("st2").AsString() == sm->Current());
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -152,5 +176,6 @@ int main() {
     HitStopNames();
     ObjectNames();
     UiNames();
+    AnimNames();
     TEST_MAIN_RESULT();
 }

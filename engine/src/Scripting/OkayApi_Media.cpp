@@ -4,6 +4,7 @@
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Audio/AudioLoad.hpp"
 #include "okay/Audio/AudioMixer.hpp"
+#include "okay/Components/AnimControl.hpp"
 #include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/Animator.hpp"
 #include "okay/Components/AudioSource.hpp"
@@ -62,7 +63,12 @@ void OneShot(GameObject* self, const std::string& path, float volume, const Vec3
 }
 
 // ---- Animation ----
-AnimStateMachine& MachineOf(GameObject* g) { return Need<AnimStateMachine>(g, "AnimStateMachine"); }
+// The object's state machine, else one on its model (a child) or above it: where a character keeps it, and what
+// OkayScript's anim_* and the visual-script nodes have always looked at (AnimControl.hpp).
+AnimStateMachine& MachineOf(GameObject* g) {
+    if (AnimStateMachine* m = FindAnimComponent<AnimStateMachine>(g)) return *m;
+    throw ScriptApiError("'" + g->name + "' has no AnimStateMachine (add one in the Inspector)");
+}
 
 // ---- Camera ----
 Camera& CameraOf(GameObject* self, const V& v) {

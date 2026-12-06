@@ -280,6 +280,14 @@ read the same way, and none is a true match: one-number getters (`scale_x`, `for
 against API entries that answer a vector, the VM's own timers against engine timers (`after`, `every`), slot facts
 (`save_date`) matched to `Okay.Save.label`, a child model's animation machine (`anim_state`). So every row the name
 match called "same" is now either an alias (17 built-ins so far) or **differs** (76), and the page's "same" count is 0.
+Area 4, animation: `anim_set_float`, `anim_set_bool`, `anim_trigger`, `anim_get_float` and `anim_state` are now
+aliases of `Okay.Animation.set_number` / `set_flag` / `fire` / `number` / `state`. To make them match, the API took
+the VM's better rule: `Okay.Animation.*` now finds the AnimStateMachine on the object, then on its children (a child
+model), then on its parents, like `FindAnimComponent`. Visible changes: `Okay.Animation.*` now works when the machine
+sits on a child model; the old `anim_*` names now warn once when there is no machine instead of doing nothing quietly.
+`anim_get_bool` (answers 1 / 0) and `anim_get_int` stay hand-written. Checked by running script in
+`test_script_vm_aliases` (suite "animation state machine on the model").
+
 What is left of step 5 is the 166 "component" rows (the same check against the generated bindings) and the 909
 "missing" ones (the API has to grow first).
 

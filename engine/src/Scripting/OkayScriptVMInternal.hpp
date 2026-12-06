@@ -478,13 +478,17 @@ struct BuiltinAliasFn {
 };
 // aliasTargetFirst("from", "Okay.Area.fn"): an old name that takes the object first, as fn(widget, x, y), for a shared
 // function that takes it last, as fn(x, y, widget). The call moves the first argument to the object's place, filling
-// left-out optional arguments in between with their defaults, so both names run the same shared code.
+// left-out optional arguments in between with their defaults, so both names run the same shared code. A first
+// argument of "" or "self" means this object, as it did for the old built-ins.
 struct TargetFirstCall {
     std::function<Value(std::vector<Value>&)> to;
     std::shared_ptr<const ScriptApiEntry> entry;
     Value operator()(std::vector<Value>& a) const {
         if (a.empty() || entry->params.empty()) return to(a);
         const std::size_t before = entry->params.size() - 1;   // the arguments ahead of the object
+        // The old built-ins read "" and "self" as this object (FindNamedFn); the shared entry reads its default.
+        const bool self = a[0].IsString() && (a[0].AsString().empty() || a[0].AsString() == "self");
+        const Value target = self ? entry->params.back().def : a[0];
         std::vector<Value> r(a.begin() + 1, a.end());
         if (r.size() > before) r.resize(before);                // the old built-ins ignored extra arguments
         while (r.size() < before) {
@@ -492,7 +496,7 @@ struct TargetFirstCall {
             if (!p.optional) return to(r);                     // reports the missing argument
             r.push_back(p.def);
         }
-        r.push_back(a[0]);
+        r.push_back(target);
         return to(r);
     }
 };
@@ -504,13 +508,56 @@ struct BuiltinTargetFirstFn {
         if (it != table->end() && e) (*table)[from] = TargetFirstCall{it->second, std::make_shared<const ScriptApiEntry>(*e)};
     }
 };
+// aliasNameFirst("from", "Okay.Area.fn"): an old name that takes an optional object first, as fn("Guard", x, y, z) or
+// fn(x, y, z), and answers yes / no as 1 / 0, for a shared function that takes the object last and answers a bool.
+// A leading text or object reference is the object ("" and "self" mean this object); a leading number is the first
+// argument. Extra arguments are dropped, as the old built-ins ignored them.
+struct NameFirstCall {
+    std::function<Value(std::vector<Value>&)> to;
+    std::shared_ptr<const ScriptApiEntry> entry;
+    Value operator()(std::vector<Value>& a) const {
+        if (entry->params.empty()) return to(a);
+        const std::size_t before = entry->params.size() - 1;   // the arguments ahead of the object
+        const bool named = !a.empty() && (a[0].IsString() || a[0].IsObject());
+        Value target = entry->params.back().def;
+        if (named && !(a[0].IsString() && (a[0].AsString().empty() || a[0].AsString() == "self"))) target = a[0];
+        const std::vector<Value> in(a.begin() + (named ? 1 : 0), a.end());
+        // The arguments ahead of the object, as the shared call reads them: a vector is one vector or three numbers.
+        std::vector<Value> r;
+        std::size_t j = 0;
+        for (std::size_t i = 0; i < before; ++i) {
+            const ScriptApiParam& p = entry->params[i];
+            if (j >= in.size()) {
+                if (!p.optional) return NumberBool(to(r));    // reports the missing argument
+                r.push_back(p.def);
+                continue;
+            }
+            const bool numbers = p.type == ScriptApiType::Vector3 && !in[j].IsVec3();
+            if (numbers && in.size() - j < 3) return NumberBool(to(r));   // a point needs all three numbers
+            const std::size_t n = numbers ? 3 : 1;
+            r.insert(r.end(), in.begin() + j, in.begin() + j + n);
+            j += n;
+        }
+        r.push_back(target);
+        return NumberBool(to(r));
+    }
+    Value NumberBool(Value v) const { return entry->ret == ScriptApiType::Bool ? Value{v.AsBool() ? 1.0f : 0.0f} : v; }
+};
+struct BuiltinNameFirstFn {
+    BuiltinTable* table;
+    void operator()(const char* from, const char* to) const {
+        auto it = table->find(to);
+        const ScriptApiEntry* e = FindScriptApi(to);
+        if (it != table->end() && e) (*table)[from] = NameFirstCall{it->second, std::make_shared<const ScriptApiEntry>(*e)};
+    }
+};
 template <class T> struct HostAnimFn {
     HostObjectFn self;
     T* operator()() const { return FindAnimComponent<T>(self()); }
 };
 struct BuiltinCtx {
     explicit BuiltinCtx(Runtime& r)
-        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins}, aliasTargetFirst{&r.builtins},
+        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins}, aliasTargetFirst{&r.builtins}, aliasNameFirst{&r.builtins},
           selfObj{&r}, charSelf{HostObjectFn{&r}}, modelSelf{HostObjectFn{&r}}, smSelf{HostObjectFn{&r}} {}
     BuiltinTable& b;
     HostTransformFn tf;
@@ -519,6 +566,7 @@ struct BuiltinCtx {
     FindNamedFn findNamed;
     BuiltinAliasFn alias;
     BuiltinTargetFirstFn aliasTargetFirst;
+    BuiltinNameFirstFn aliasNameFirst;
     HostObjectFn selfObj;
     HostAnimFn<Character> charSelf;
     HostAnimFn<ModelAnimator> modelSelf;

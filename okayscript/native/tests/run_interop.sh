@@ -45,6 +45,8 @@
 set -u
 cd "$(dirname "$0")"
 ROOT="$(cd ../../.. && pwd)"
+# The repository root, for the programs that read repository files as inputs (compare_util.hpp ReadRepoFile).
+export OKAY_INTEROP_ROOT="$ROOT"
 source ./interop_sources.sh
 source ./expected_result.sh
 OK="${1:-../build/okayscript}"

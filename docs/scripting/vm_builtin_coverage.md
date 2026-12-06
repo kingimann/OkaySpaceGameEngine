@@ -18,15 +18,15 @@
 |---|---|---|
 | same | 0 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
 | differs | 76 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
-| component | 160 | the same engine call as a generated component binding: becomes an alias of it |
+| component | 153 | the same engine call as a generated component binding: becomes an alias of it |
 | language | 37 | calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library |
-| missing | 897 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
+| missing | 893 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
 | remove | 23 | a second copy: a name okay_api.json already retired, or the same body as another built-in |
-| **all** | **1193** | |
+| **all** | **1182** | |
 
-Read against 210 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 159 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
+Read against 221 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 170 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
 
-**Already aliases of the OkayEngine API: 34.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
+**Already aliases of the OkayEngine API: 45.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
 
 | Name | Now calls | Where |
 |---|---|---|
@@ -61,9 +61,20 @@ Read against 210 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `ui_get_text` | `Okay.UI.text` | `OkayScriptVM_Ui.cpp:113` |
 | `ui_clicked` | `Okay.UI.was_clicked` | `OkayScriptVM_Ui.cpp:121` |
 | `set_image` | `Okay.UI.set_image` | `OkayScriptVM_World.cpp:93` |
-| `set_volume` | `Okay.Audio.set_master_volume` | `OkayScriptVM_World.cpp:185` |
-| `volume` | `Okay.Audio.master_volume` | `OkayScriptVM_World.cpp:186` |
-| `mute` | `Okay.Audio.set_muted` | `OkayScriptVM_World.cpp:187` |
+| `emit` | `Okay.Particles.emit` | `OkayScriptVM_World.cpp:101` |
+| `particles_on` | `Okay.Particles.set_playing` | `OkayScriptVM_World.cpp:102` |
+| `particles_alive` | `Okay.Particles.alive` | `OkayScriptVM_World.cpp:129` |
+| `set_volume` | `Okay.Audio.set_master_volume` | `OkayScriptVM_World.cpp:170` |
+| `volume` | `Okay.Audio.master_volume` | `OkayScriptVM_World.cpp:171` |
+| `mute` | `Okay.Audio.set_muted` | `OkayScriptVM_World.cpp:172` |
+| `music_play` | `Okay.Audio.music_play` | `OkayScriptVM_World.cpp:572` |
+| `music_next` | `Okay.Audio.music_next` | `OkayScriptVM_World.cpp:573` |
+| `music_previous` | `Okay.Audio.music_previous` | `OkayScriptVM_World.cpp:574` |
+| `music_stop` | `Okay.Audio.music_stop` | `OkayScriptVM_World.cpp:575` |
+| `music_pause` | `Okay.Audio.music_pause` | `OkayScriptVM_World.cpp:576` |
+| `music_resume` | `Okay.Audio.music_resume` | `OkayScriptVM_World.cpp:577` |
+| `set_ducking` | `Okay.Audio.set_ducking` | `OkayScriptVM_World.cpp:578` |
+| `mute_group` | `Okay.Audio.mute_group` | `OkayScriptVM_World.cpp:579` |
 
 ## By file
 
@@ -82,7 +93,7 @@ Read against 210 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `OkayScriptVM_Scene.cpp` | 0 | 2 | 0 | 5 | 7 | 10 |
 | `OkayScriptVM_Tween.cpp` | 0 | 0 | 0 | 0 | 83 | 0 |
 | `OkayScriptVM_Ui.cpp` | 0 | 7 | 50 | 0 | 100 | 0 |
-| `OkayScriptVM_World.cpp` | 0 | 10 | 27 | 0 | 92 | 0 |
+| `OkayScriptVM_World.cpp` | 0 | 10 | 20 | 0 | 88 | 0 |
 
 ## Every built-in
 
@@ -1229,125 +1240,114 @@ Read against 210 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `bounce_in_box` | 67 | missing |  | no OkayEngine API entry does this yet |
 | `add_explosion_force` | 80 | component | `Rigidbody2D.AddExplosionForce` | same engine call as the generated binding |
 | `set_interactable` | 95 | missing |  | no OkayEngine API entry does this yet |
-| `emit` | 101 | component | `ParticleSystem.Emit` | same engine call as the generated binding |
-| `particles_on` | 106 | missing |  | no OkayEngine API entry does this yet |
-| `explode` | 116 | missing |  | no OkayEngine API entry does this yet |
-| `set_visible` | 132 | missing |  | no OkayEngine API entry does this yet |
-| `show` | 133 | differs |  | shows the renderer; Okay.UI.show switches the object on |
-| `hide` | 134 | differs |  | hides the renderer; Okay.UI.hide switches the object off |
-| `blink` | 135 | missing |  | no OkayEngine API entry does this yet |
-| `particles_alive` | 140 | component | `ParticleSystem.AliveCount` | same engine call as the generated binding |
-| `play_anim` | 146 | missing |  | no OkayEngine API entry does this yet |
-| `stop_anim` | 152 | missing |  | no OkayEngine API entry does this yet |
-| `tile_resize` | 158 | component | `Tilemap.Resize` | same engine call as the generated binding |
-| `set_tile` | 164 | component | `Tilemap.SetTile` | same engine call as the generated binding |
-| `get_tile` | 170 | component | `Tilemap.GetTile` | same engine call as the generated binding |
-| `tile_w` | 176 | missing |  | no OkayEngine API entry does this yet |
-| `tile_h` | 177 | missing |  | no OkayEngine API entry does this yet |
-| `save_slots` | 194 | missing |  | no OkayEngine API entry does this yet |
-| `save_valid` | 199 | missing |  | no OkayEngine API entry does this yet |
-| `save_scene` | 200 | differs |  | the slot's scene; Okay.Save.label is the slot's label |
-| `save_play_time` | 201 | differs |  | the slot's play time; Okay.Save.label is the slot's label |
-| `save_play_text` | 202 | differs |  | the slot's play time as text; Okay.Save.label is the slot's label |
-| `save_date` | 206 | differs |  | the slot's date; Okay.Save.label is the slot's label |
-| `save_ago` | 210 | differs |  | how long ago the slot was saved; Okay.Save.label is the slot's label |
-| `game_save` | 220 | missing |  | no OkayEngine API entry does this yet |
-| `game_load` | 224 | missing |  | no OkayEngine API entry does this yet |
-| `game_continue` | 228 | missing |  | no OkayEngine API entry does this yet |
-| `game_autosave` | 232 | missing |  | no OkayEngine API entry does this yet |
-| `game_delete_slot` | 236 | missing |  | no OkayEngine API entry does this yet |
-| `game_slot_exists` | 237 | missing |  | no OkayEngine API entry does this yet |
-| `game_slot_age` | 238 | missing |  | no OkayEngine API entry does this yet |
-| `game_slot_text` | 239 | missing |  | no OkayEngine API entry does this yet |
-| `game_slot_label` | 240 | missing |  | no OkayEngine API entry does this yet |
-| `game_can_continue` | 241 | missing |  | no OkayEngine API entry does this yet |
-| `get_monitor` | 250 | missing |  | no OkayEngine API entry does this yet |
-| `get_monitors` | 251 | missing |  | no OkayEngine API entry does this yet |
-| `set_monitor` | 256 | missing |  | no OkayEngine API entry does this yet |
-| `get_display_mode` | 270 | missing |  | no OkayEngine API entry does this yet |
-| `set_display_mode` | 271 | missing |  | no OkayEngine API entry does this yet |
-| `get_display_width` | 281 | missing |  | no OkayEngine API entry does this yet |
-| `get_display_height` | 282 | missing |  | no OkayEngine API entry does this yet |
-| `set_display_resolution` | 283 | missing |  | no OkayEngine API entry does this yet |
-| `get_refresh_rate` | 288 | missing |  | no OkayEngine API entry does this yet |
-| `set_refresh_rate` | 289 | missing |  | no OkayEngine API entry does this yet |
-| `get_display_resolutions` | 294 | missing |  | no OkayEngine API entry does this yet |
-| `get_refresh_rates` | 299 | missing |  | no OkayEngine API entry does this yet |
-| `begin_display_confirm` | 306 | missing |  | no OkayEngine API entry does this yet |
-| `keep_display_settings` | 307 | missing |  | no OkayEngine API entry does this yet |
-| `revert_display_settings` | 312 | missing |  | no OkayEngine API entry does this yet |
-| `get_display_confirm_seconds` | 317 | missing |  | no OkayEngine API entry does this yet |
-| `loc` | 329 | missing |  | no OkayEngine API entry does this yet |
-| `set_language` | 339 | missing |  | no OkayEngine API entry does this yet |
-| `get_language` | 346 | missing |  | no OkayEngine API entry does this yet |
-| `languages` | 347 | missing |  | no OkayEngine API entry does this yet |
-| `language_name` | 352 | missing |  | no OkayEngine API entry does this yet |
-| `play_sequence` | 358 | missing |  | no OkayEngine API entry does this yet |
-| `stop_sequence` | 363 | missing |  | no OkayEngine API entry does this yet |
-| `sequence_playing` | 364 | missing |  | no OkayEngine API entry does this yet |
-| `sequence_time` | 368 | component | `SequencePlayer.Time` | same engine call as the generated binding |
-| `start_dialogue` | 378 | component | `DialogueRunner.StartDialogue` | same engine call as the generated binding |
-| `stop_dialogue` | 385 | missing |  | no OkayEngine API entry does this yet |
-| `dialogue_active` | 386 | missing |  | no OkayEngine API entry does this yet |
-| `set_story` | 387 | missing |  | no OkayEngine API entry does this yet |
-| `get_story` | 391 | missing |  | no OkayEngine API entry does this yet |
-| `has_story` | 395 | missing |  | no OkayEngine API entry does this yet |
-| `set_story_flag` | 399 | component | `StoryState.SetFlag` | same engine call as the generated binding |
-| `story_flag` | 403 | component | `StoryState.HasFlag` | same engine call as the generated binding |
-| `start_quest` | 407 | component | `QuestLog.StartQuest` | same engine call as the generated binding |
-| `complete_objective` | 411 | component | `QuestLog.CompleteObjective` | same engine call as the generated binding |
-| `add_quest_progress` | 415 | component | `QuestLog.AddProgress` | same engine call as the generated binding |
-| `complete_quest` | 419 | component | `QuestLog.CompleteQuest` | same engine call as the generated binding |
-| `fail_quest` | 423 | component | `QuestLog.FailQuest` | same engine call as the generated binding |
-| `quest_state` | 427 | missing |  | no OkayEngine API entry does this yet |
-| `quest_active` | 431 | component | `QuestLog.IsActive` | same engine call as the generated binding |
-| `quest_completed` | 435 | component | `QuestLog.IsCompleted` | same engine call as the generated binding |
-| `toggle_journal` | 439 | component | `QuestLog.ToggleJournal` | same engine call as the generated binding |
-| `post_set` | 443 | missing |  | no OkayEngine API entry does this yet |
-| `fog_set` | 452 | missing |  | no OkayEngine API entry does this yet |
-| `weather_set` | 472 | missing |  | no OkayEngine API entry does this yet |
-| `wind_speed` | 489 | missing |  | no OkayEngine API entry does this yet |
-| `wind_x` | 490 | missing |  | no OkayEngine API entry does this yet |
-| `wind_y` | 491 | missing |  | no OkayEngine API entry does this yet |
-| `wind_z` | 492 | missing |  | no OkayEngine API entry does this yet |
-| `wind_set` | 493 | component | `WindZone.Aim` | same engine call as the generated binding |
-| `wind_gust` | 503 | missing |  | no OkayEngine API entry does this yet |
-| `time_of_day` | 511 | component | `DayNightCycle.Hour` | same engine call as the generated binding |
-| `save_audio_settings` | 519 | missing |  | no OkayEngine API entry does this yet |
-| `spline_point` | 541 | component | `Spline.Length` | same engine call as the generated binding |
-| `spline_length` | 548 | component | `Spline.Length` | same engine call as the generated binding |
-| `follower_set_speed` | 553 | missing |  | no OkayEngine API entry does this yet |
-| `line_set_points` | 560 | missing |  | no OkayEngine API entry does this yet |
-| `trail_clear` | 572 | missing |  | no OkayEngine API entry does this yet |
-| `music_play` | 591 | component | `MusicPlayer.CurrentIndex` | same engine call as the generated binding |
-| `music_next` | 598 | component | `MusicPlayer.Next` | same engine call as the generated binding |
-| `music_previous` | 599 | component | `MusicPlayer.Previous` | same engine call as the generated binding |
-| `music_stop` | 600 | missing |  | no OkayEngine API entry does this yet |
-| `music_pause` | 601 | component | `MusicPlayer.Pause` | same engine call as the generated binding |
-| `music_resume` | 602 | component | `MusicPlayer.Resume` | same engine call as the generated binding |
-| `set_ducking` | 604 | missing |  | no OkayEngine API entry does this yet |
-| `mute_group` | 609 | missing |  | no OkayEngine API entry does this yet |
-| `raycast_hit` | 622 | missing |  | no OkayEngine API entry does this yet |
-| `raycast` | 634 | missing |  | no OkayEngine API entry does this yet |
-| `ray_hit` | 658 | missing |  | no OkayEngine API entry does this yet |
-| `ray_object` | 659 | missing |  | no OkayEngine API entry does this yet |
-| `ray_x` | 660 | missing |  | no OkayEngine API entry does this yet |
-| `ray_y` | 661 | missing |  | no OkayEngine API entry does this yet |
-| `ray_nx` | 662 | missing |  | no OkayEngine API entry does this yet |
-| `ray_ny` | 663 | missing |  | no OkayEngine API entry does this yet |
-| `ray_dist` | 664 | missing |  | no OkayEngine API entry does this yet |
-| `raycast_all` | 667 | missing |  | no OkayEngine API entry does this yet |
-| `overlap` | 692 | missing |  | no OkayEngine API entry does this yet |
-| `set_gravity` | 698 | missing |  | no OkayEngine API entry does this yet |
-| `load_scene` | 709 | missing |  | no OkayEngine API entry does this yet |
-| `load_scene_index` | 716 | missing |  | no OkayEngine API entry does this yet |
-| `load_scene_name` | 721 | missing |  | no OkayEngine API entry does this yet |
-| `load_next_scene` | 731 | missing |  | no OkayEngine API entry does this yet |
-| `load_scene_additive` | 739 | missing |  | no OkayEngine API entry does this yet |
-| `reload_scene` | 754 | missing |  | no OkayEngine API entry does this yet |
-| `scene_count` | 758 | missing |  | no OkayEngine API entry does this yet |
-| `scene_index` | 759 | missing |  | no OkayEngine API entry does this yet |
-| `scene_name` | 760 | missing |  | no OkayEngine API entry does this yet |
+| `explode` | 105 | missing |  | no OkayEngine API entry does this yet |
+| `set_visible` | 121 | missing |  | no OkayEngine API entry does this yet |
+| `show` | 122 | differs |  | shows the renderer; Okay.UI.show switches the object on |
+| `hide` | 123 | differs |  | hides the renderer; Okay.UI.hide switches the object off |
+| `blink` | 124 | missing |  | no OkayEngine API entry does this yet |
+| `play_anim` | 131 | missing |  | no OkayEngine API entry does this yet |
+| `stop_anim` | 137 | missing |  | no OkayEngine API entry does this yet |
+| `tile_resize` | 143 | component | `Tilemap.Resize` | same engine call as the generated binding |
+| `set_tile` | 149 | component | `Tilemap.SetTile` | same engine call as the generated binding |
+| `get_tile` | 155 | component | `Tilemap.GetTile` | same engine call as the generated binding |
+| `tile_w` | 161 | missing |  | no OkayEngine API entry does this yet |
+| `tile_h` | 162 | missing |  | no OkayEngine API entry does this yet |
+| `save_slots` | 179 | missing |  | no OkayEngine API entry does this yet |
+| `save_valid` | 184 | missing |  | no OkayEngine API entry does this yet |
+| `save_scene` | 185 | differs |  | the slot's scene; Okay.Save.label is the slot's label |
+| `save_play_time` | 186 | differs |  | the slot's play time; Okay.Save.label is the slot's label |
+| `save_play_text` | 187 | differs |  | the slot's play time as text; Okay.Save.label is the slot's label |
+| `save_date` | 191 | differs |  | the slot's date; Okay.Save.label is the slot's label |
+| `save_ago` | 195 | differs |  | how long ago the slot was saved; Okay.Save.label is the slot's label |
+| `game_save` | 205 | missing |  | no OkayEngine API entry does this yet |
+| `game_load` | 209 | missing |  | no OkayEngine API entry does this yet |
+| `game_continue` | 213 | missing |  | no OkayEngine API entry does this yet |
+| `game_autosave` | 217 | missing |  | no OkayEngine API entry does this yet |
+| `game_delete_slot` | 221 | missing |  | no OkayEngine API entry does this yet |
+| `game_slot_exists` | 222 | missing |  | no OkayEngine API entry does this yet |
+| `game_slot_age` | 223 | missing |  | no OkayEngine API entry does this yet |
+| `game_slot_text` | 224 | missing |  | no OkayEngine API entry does this yet |
+| `game_slot_label` | 225 | missing |  | no OkayEngine API entry does this yet |
+| `game_can_continue` | 226 | missing |  | no OkayEngine API entry does this yet |
+| `get_monitor` | 235 | missing |  | no OkayEngine API entry does this yet |
+| `get_monitors` | 236 | missing |  | no OkayEngine API entry does this yet |
+| `set_monitor` | 241 | missing |  | no OkayEngine API entry does this yet |
+| `get_display_mode` | 255 | missing |  | no OkayEngine API entry does this yet |
+| `set_display_mode` | 256 | missing |  | no OkayEngine API entry does this yet |
+| `get_display_width` | 266 | missing |  | no OkayEngine API entry does this yet |
+| `get_display_height` | 267 | missing |  | no OkayEngine API entry does this yet |
+| `set_display_resolution` | 268 | missing |  | no OkayEngine API entry does this yet |
+| `get_refresh_rate` | 273 | missing |  | no OkayEngine API entry does this yet |
+| `set_refresh_rate` | 274 | missing |  | no OkayEngine API entry does this yet |
+| `get_display_resolutions` | 279 | missing |  | no OkayEngine API entry does this yet |
+| `get_refresh_rates` | 284 | missing |  | no OkayEngine API entry does this yet |
+| `begin_display_confirm` | 291 | missing |  | no OkayEngine API entry does this yet |
+| `keep_display_settings` | 292 | missing |  | no OkayEngine API entry does this yet |
+| `revert_display_settings` | 297 | missing |  | no OkayEngine API entry does this yet |
+| `get_display_confirm_seconds` | 302 | missing |  | no OkayEngine API entry does this yet |
+| `loc` | 314 | missing |  | no OkayEngine API entry does this yet |
+| `set_language` | 324 | missing |  | no OkayEngine API entry does this yet |
+| `get_language` | 331 | missing |  | no OkayEngine API entry does this yet |
+| `languages` | 332 | missing |  | no OkayEngine API entry does this yet |
+| `language_name` | 337 | missing |  | no OkayEngine API entry does this yet |
+| `play_sequence` | 343 | missing |  | no OkayEngine API entry does this yet |
+| `stop_sequence` | 348 | missing |  | no OkayEngine API entry does this yet |
+| `sequence_playing` | 349 | missing |  | no OkayEngine API entry does this yet |
+| `sequence_time` | 353 | component | `SequencePlayer.Time` | same engine call as the generated binding |
+| `start_dialogue` | 363 | component | `DialogueRunner.StartDialogue` | same engine call as the generated binding |
+| `stop_dialogue` | 370 | missing |  | no OkayEngine API entry does this yet |
+| `dialogue_active` | 371 | missing |  | no OkayEngine API entry does this yet |
+| `set_story` | 372 | missing |  | no OkayEngine API entry does this yet |
+| `get_story` | 376 | missing |  | no OkayEngine API entry does this yet |
+| `has_story` | 380 | missing |  | no OkayEngine API entry does this yet |
+| `set_story_flag` | 384 | component | `StoryState.SetFlag` | same engine call as the generated binding |
+| `story_flag` | 388 | component | `StoryState.HasFlag` | same engine call as the generated binding |
+| `start_quest` | 392 | component | `QuestLog.StartQuest` | same engine call as the generated binding |
+| `complete_objective` | 396 | component | `QuestLog.CompleteObjective` | same engine call as the generated binding |
+| `add_quest_progress` | 400 | component | `QuestLog.AddProgress` | same engine call as the generated binding |
+| `complete_quest` | 404 | component | `QuestLog.CompleteQuest` | same engine call as the generated binding |
+| `fail_quest` | 408 | component | `QuestLog.FailQuest` | same engine call as the generated binding |
+| `quest_state` | 412 | missing |  | no OkayEngine API entry does this yet |
+| `quest_active` | 416 | component | `QuestLog.IsActive` | same engine call as the generated binding |
+| `quest_completed` | 420 | component | `QuestLog.IsCompleted` | same engine call as the generated binding |
+| `toggle_journal` | 424 | component | `QuestLog.ToggleJournal` | same engine call as the generated binding |
+| `post_set` | 428 | missing |  | no OkayEngine API entry does this yet |
+| `fog_set` | 437 | missing |  | no OkayEngine API entry does this yet |
+| `weather_set` | 457 | missing |  | no OkayEngine API entry does this yet |
+| `wind_speed` | 474 | missing |  | no OkayEngine API entry does this yet |
+| `wind_x` | 475 | missing |  | no OkayEngine API entry does this yet |
+| `wind_y` | 476 | missing |  | no OkayEngine API entry does this yet |
+| `wind_z` | 477 | missing |  | no OkayEngine API entry does this yet |
+| `wind_set` | 478 | component | `WindZone.Aim` | same engine call as the generated binding |
+| `wind_gust` | 488 | missing |  | no OkayEngine API entry does this yet |
+| `time_of_day` | 496 | component | `DayNightCycle.Hour` | same engine call as the generated binding |
+| `save_audio_settings` | 504 | missing |  | no OkayEngine API entry does this yet |
+| `spline_point` | 526 | component | `Spline.Length` | same engine call as the generated binding |
+| `spline_length` | 533 | component | `Spline.Length` | same engine call as the generated binding |
+| `follower_set_speed` | 538 | missing |  | no OkayEngine API entry does this yet |
+| `line_set_points` | 545 | missing |  | no OkayEngine API entry does this yet |
+| `trail_clear` | 557 | missing |  | no OkayEngine API entry does this yet |
+| `raycast_hit` | 587 | missing |  | no OkayEngine API entry does this yet |
+| `raycast` | 599 | missing |  | no OkayEngine API entry does this yet |
+| `ray_hit` | 623 | missing |  | no OkayEngine API entry does this yet |
+| `ray_object` | 624 | missing |  | no OkayEngine API entry does this yet |
+| `ray_x` | 625 | missing |  | no OkayEngine API entry does this yet |
+| `ray_y` | 626 | missing |  | no OkayEngine API entry does this yet |
+| `ray_nx` | 627 | missing |  | no OkayEngine API entry does this yet |
+| `ray_ny` | 628 | missing |  | no OkayEngine API entry does this yet |
+| `ray_dist` | 629 | missing |  | no OkayEngine API entry does this yet |
+| `raycast_all` | 632 | missing |  | no OkayEngine API entry does this yet |
+| `overlap` | 657 | missing |  | no OkayEngine API entry does this yet |
+| `set_gravity` | 663 | missing |  | no OkayEngine API entry does this yet |
+| `load_scene` | 674 | missing |  | no OkayEngine API entry does this yet |
+| `load_scene_index` | 681 | missing |  | no OkayEngine API entry does this yet |
+| `load_scene_name` | 686 | missing |  | no OkayEngine API entry does this yet |
+| `load_next_scene` | 696 | missing |  | no OkayEngine API entry does this yet |
+| `load_scene_additive` | 704 | missing |  | no OkayEngine API entry does this yet |
+| `reload_scene` | 719 | missing |  | no OkayEngine API entry does this yet |
+| `scene_count` | 723 | missing |  | no OkayEngine API entry does this yet |
+| `scene_index` | 724 | missing |  | no OkayEngine API entry does this yet |
+| `scene_name` | 725 | missing |  | no OkayEngine API entry does this yet |
 
 ## Second names (`alias`)
 
@@ -1509,6 +1509,17 @@ Read against 210 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `ui_get_text` | `Okay.UI.text` | `OkayScriptVM_Ui.cpp:113` |
 | `ui_clicked` | `Okay.UI.was_clicked` | `OkayScriptVM_Ui.cpp:121` |
 | `set_image` | `Okay.UI.set_image` | `OkayScriptVM_World.cpp:93` |
-| `set_volume` | `Okay.Audio.set_master_volume` | `OkayScriptVM_World.cpp:185` |
-| `volume` | `Okay.Audio.master_volume` | `OkayScriptVM_World.cpp:186` |
-| `mute` | `Okay.Audio.set_muted` | `OkayScriptVM_World.cpp:187` |
+| `emit` | `Okay.Particles.emit` | `OkayScriptVM_World.cpp:101` |
+| `particles_on` | `Okay.Particles.set_playing` | `OkayScriptVM_World.cpp:102` |
+| `particles_alive` | `Okay.Particles.alive` | `OkayScriptVM_World.cpp:129` |
+| `set_volume` | `Okay.Audio.set_master_volume` | `OkayScriptVM_World.cpp:170` |
+| `volume` | `Okay.Audio.master_volume` | `OkayScriptVM_World.cpp:171` |
+| `mute` | `Okay.Audio.set_muted` | `OkayScriptVM_World.cpp:172` |
+| `music_play` | `Okay.Audio.music_play` | `OkayScriptVM_World.cpp:572` |
+| `music_next` | `Okay.Audio.music_next` | `OkayScriptVM_World.cpp:573` |
+| `music_previous` | `Okay.Audio.music_previous` | `OkayScriptVM_World.cpp:574` |
+| `music_stop` | `Okay.Audio.music_stop` | `OkayScriptVM_World.cpp:575` |
+| `music_pause` | `Okay.Audio.music_pause` | `OkayScriptVM_World.cpp:576` |
+| `music_resume` | `Okay.Audio.music_resume` | `OkayScriptVM_World.cpp:577` |
+| `set_ducking` | `Okay.Audio.set_ducking` | `OkayScriptVM_World.cpp:578` |
+| `mute_group` | `Okay.Audio.mute_group` | `OkayScriptVM_World.cpp:579` |

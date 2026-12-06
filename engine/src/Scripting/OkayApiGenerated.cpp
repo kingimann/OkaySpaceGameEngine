@@ -119,6 +119,17 @@ V AudioGroupVolume(GameObject* self, Args& a);
 V AudioSetMasterVolume(GameObject* self, Args& a);
 V AudioMasterVolume(GameObject* self, Args& a);
 V AudioSetMuted(GameObject* self, Args& a);
+V AudioMuteGroup(GameObject* self, Args& a);
+V AudioSetDucking(GameObject* self, Args& a);
+V AudioMusicPlay(GameObject* self, Args& a);
+V AudioMusicNext(GameObject* self, Args& a);
+V AudioMusicPrevious(GameObject* self, Args& a);
+V AudioMusicStop(GameObject* self, Args& a);
+V AudioMusicPause(GameObject* self, Args& a);
+V AudioMusicResume(GameObject* self, Args& a);
+V ParticlesEmit(GameObject* self, Args& a);
+V ParticlesSetPlaying(GameObject* self, Args& a);
+V ParticlesAlive(GameObject* self, Args& a);
 V AnimationSetNumber(GameObject* self, Args& a);
 V AnimationNumber(GameObject* self, Args& a);
 V AnimationSetFlag(GameObject* self, Args& a);
@@ -559,6 +570,39 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Audio", "set_muted", {Opt("on", T::Bool, V(true))}, T::Void, static_cast<ScriptApiFnPtr>(&AudioSetMuted), false,
         "Mute or unmute every sound (the mixer's mute switch).",
         "AudioMixer::muted"));
+    out.push_back(Entry("Audio", "mute_group", {P("group", T::String), Opt("on", T::Bool, V(true))}, T::Void, static_cast<ScriptApiFnPtr>(&AudioMuteGroup), false,
+        "Mute or unmute one mixer group (\"Music\", \"SFX\", \"UI\" or \"Voice\").",
+        "AudioMixer::groupMuted"));
+    out.push_back(Entry("Audio", "set_ducking", {Opt("on", T::Bool, V(true)), Opt("level", T::Float, V(-1.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&AudioSetDucking), false,
+        "Dip the Music group while a Voice sound plays; the level (0 to 1) is how loud the music stays (-1 keeps the level).",
+        "AudioMixer::duckMusicUnderVoice, AudioMixer::duckLevel"));
+    out.push_back(Entry("Audio", "music_play", {Opt("track", T::Any, V())}, T::Bool, static_cast<ScriptApiFnPtr>(&AudioMusicPlay), false,
+        "Play a track of the scene's MusicPlayer: a track number from 0, a file (added to the list when new), or nothing for the current track. False when it cannot be played.",
+        "MusicPlayer::Play"));
+    out.push_back(Entry("Audio", "music_next", {}, T::Void, static_cast<ScriptApiFnPtr>(&AudioMusicNext), false,
+        "Go to the MusicPlayer's next track.",
+        "MusicPlayer::Next"));
+    out.push_back(Entry("Audio", "music_previous", {}, T::Void, static_cast<ScriptApiFnPtr>(&AudioMusicPrevious), false,
+        "Go back to the MusicPlayer's track before.",
+        "MusicPlayer::Previous"));
+    out.push_back(Entry("Audio", "music_stop", {Opt("fade", T::Float, V(1.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&AudioMusicStop), false,
+        "Stop the music, fading out over some seconds (0 = at once).",
+        "MusicPlayer::Stop"));
+    out.push_back(Entry("Audio", "music_pause", {}, T::Void, static_cast<ScriptApiFnPtr>(&AudioMusicPause), false,
+        "Pause the music.",
+        "MusicPlayer::Pause"));
+    out.push_back(Entry("Audio", "music_resume", {}, T::Void, static_cast<ScriptApiFnPtr>(&AudioMusicResume), false,
+        "Go on with paused music.",
+        "MusicPlayer::Resume"));
+    out.push_back(Entry("Particles", "emit", {Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&ParticlesEmit), false,
+        "Send out a burst of particles at once.",
+        "ParticleSystem::Emit"));
+    out.push_back(Entry("Particles", "set_playing", {Opt("on", T::Bool, V(true)), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&ParticlesSetPlaying), false,
+        "Start the effect (a finished one-shot starts again) or stop it sending out particles.",
+        "ParticleSystem::Play, ParticleSystem::Stop"));
+    out.push_back(Entry("Particles", "alive", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&ParticlesAlive), true,
+        "How many of its particles are alive now.",
+        "ParticleSystem::AliveCount"));
     out.push_back(Entry("Animation", "set_number", {P("parameter", T::String), P("value", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&AnimationSetNumber), false,
         "Set a number parameter of the object's animation state machine.",
         "AnimStateMachine::SetFloat"));

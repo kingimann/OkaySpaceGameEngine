@@ -13,13 +13,20 @@
 //   turn_by / set_local_rotation / local_rotation
 //   add_force3 / add_impulse3 / set_velocity3 -> Okay.Physics.push / kick / set_velocity
 //   set_volume / volume / mute -> Okay.Audio.set_master_volume / master_volume / set_muted
+//   music_play / music_next / music_previous / music_stop / music_pause / music_resume / set_ducking / mute_group
+//   -> Okay.Audio.* (the scene's MusicPlayer and the mixer)
+//   emit / particles_on / particles_alive -> Okay.Particles.emit / set_playing / alive
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
+#include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/ParticleSystem.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
 #include "okay/Scripting/ScriptApiRegistry.hpp"
 #include <cmath>
+#include <cstdint>
+#include <fstream>
 #include <cstdio>
 #include <string>
 
@@ -281,6 +288,93 @@ static void AudioNames() {
     AudioMixer::masterVolume = oldVolume; AudioMixer::muted = oldMuted;
 }
 
+// A short silent track: 16-bit mono PCM, laid out as the RIFF/WAVE format describes it.
+static std::string SilentTrack(const char* file) {
+    const std::uint32_t rate = 8000, samples = 8000;   // one second
+    auto put = [](std::ofstream& o, std::uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) o.put(static_cast<char>((v >> (8 * i)) & 0xffu));
+    };
+    std::ofstream o(file, std::ios::binary);
+    o.write("RIFF", 4); put(o, 36 + samples * 2, 4); o.write("WAVEfmt ", 8);
+    put(o, 16, 4); put(o, 1, 2); put(o, 1, 2); put(o, rate, 4); put(o, rate * 2, 4); put(o, 2, 2); put(o, 16, 2);
+    o.write("data", 4); put(o, samples * 2, 4);
+    for (std::uint32_t i = 0; i < samples; ++i) put(o, 0, 2);
+    return file;
+}
+
+static void MusicNames() {
+    RUN_SUITE("music player, ducking and group mute");
+    const std::string a = SilentTrack("vm_alias_music_a.wav"), b = SilentTrack("vm_alias_music_b.wav");
+    Script s("var step = 0; var p1 = false; var p2 = false;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { p1 = music_play(1); }\n"
+             "  if (step == 2) { p2 = Okay.Audio.music_play(0); }\n"
+             "  if (step == 3) music_next();\n"
+             "  if (step == 4) Okay.Audio.music_previous();\n"
+             "  if (step == 5) music_pause();\n"
+             "  if (step == 6) Okay.Audio.music_resume();\n"
+             "  if (step == 7) { music_stop(0); set_ducking(true, 0.2); mute_group(\"SFX\"); }\n"
+             "  if (step == 8) { Okay.Audio.set_ducking(false); Okay.Audio.mute_group(\"SFX\", false); }\n"
+             "  if (step == 9) { p1 = music_play(\"vm_alias_music_new.wav\"); p2 = Okay.Audio.music_play(\"vm_alias_music_new.wav\"); }\n"
+             "}\n");
+    auto* mp = s.scene.CreateGameObject("Music")->AddComponent<MusicPlayer>();
+    mp->tracks = {a, b};
+    mp->playOnStart = false;
+    mp->stream = false;
+    mp->crossfade = 0.0f;
+    CHECK(s.ok);
+    const bool oldDuck = AudioMixer::duckMusicUnderVoice; const float oldLevel = AudioMixer::duckLevel;
+    const bool oldSfx = AudioMixer::groupMuted[(int)AudioGroup::SFX];
+    s.Frame(); CHECK(s.B("p1") && mp->CurrentIndex() == 1);
+    s.Frame(); CHECK(s.B("p2") && mp->CurrentIndex() == 0);
+    s.Frame(); CHECK(mp->CurrentIndex() == 1);
+    s.Frame(); CHECK(mp->CurrentIndex() == 0);
+    s.Frame(); CHECK(!mp->IsPlaying());
+    s.Frame(); CHECK(mp->IsPlaying());
+    s.Frame(); CHECK(!mp->IsPlaying());
+    CHECK(AudioMixer::duckMusicUnderVoice && std::fabs(AudioMixer::duckLevel - 0.2f) < 1e-6f);
+    CHECK(AudioMixer::groupMuted[(int)AudioGroup::SFX]);
+    s.Frame(); CHECK(!AudioMixer::duckMusicUnderVoice && std::fabs(AudioMixer::duckLevel - 0.2f) < 1e-6f);
+    CHECK(!AudioMixer::groupMuted[(int)AudioGroup::SFX]);
+    s.Frame();   // a file that is not there: added to the list once, and both names answer false
+    CHECK(!s.B("p1") && !s.B("p2") && mp->tracks.size() == 3);
+    AudioMixer::duckMusicUnderVoice = oldDuck; AudioMixer::duckLevel = oldLevel;
+    AudioMixer::groupMuted[(int)AudioGroup::SFX] = oldSfx;
+    std::remove(a.c_str()); std::remove(b.c_str());
+
+    // No MusicPlayer in the scene: both names answer false (and warn once).
+    Script none("var p1 = true; var p2 = true;\nfunction on_update(dt) { p1 = music_play(0); p2 = Okay.Audio.music_play(0); music_next(); }\n");
+    CHECK(none.ok);
+    none.Frame();
+    CHECK(!none.B("p1") && !none.B("p2"));
+}
+
+static void ParticleNames() {
+    RUN_SUITE("particles");
+    Script s("var step = 0; var n1 = -1; var n2 = -1;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) emit(5);\n"
+             "  if (step == 2) Okay.Particles.emit(3);\n"
+             "  if (step == 3) particles_on(false);\n"
+             "  if (step == 4) Okay.Particles.set_playing(true);\n"
+             "  n1 = particles_alive(); n2 = Okay.Particles.alive();\n"
+             "}\n");
+    auto* ps = s.sc->gameObject->AddComponent<ParticleSystem>();
+    ps->playing = false;
+    ps->startLifetime = 100.0f;
+    CHECK(s.ok);
+    s.Frame(); const int after1 = ps->AliveCount();
+    CHECK(after1 == 5);
+    CHECK(s.F("n1") == (float)after1 && s.F("n2") == (float)after1);
+    s.Frame(); CHECK(ps->AliveCount() == 8);
+    CHECK(s.F("n1") == 8.0f && s.F("n2") == 8.0f);
+    ps->playing = true;
+    s.Frame(); CHECK(!ps->playing);
+    s.Frame(); CHECK(ps->playing);
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -292,5 +386,7 @@ int main() {
     TransformNames();
     PhysicsNames();
     AudioNames();
+    MusicNames();
+    ParticleNames();
     TEST_MAIN_RESULT();
 }

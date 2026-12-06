@@ -1306,6 +1306,34 @@ Maths helpers.
 | `Okay.Audio.MasterVolume()` | `Okay.Audio.MasterVolume/0` | value | - | Result (Number) | The volume of every sound together, 0 to 1. |
 | `Okay.Audio.SetMuted()` | `Okay.Audio.SetMuted/0` | step | - | - | Mute or unmute every sound (the mixer's mute switch). |
 | `Okay.Audio.SetMuted(on)` | `Okay.Audio.SetMuted/1` | step | on (Bool) | - | Mute or unmute every sound (the mixer's mute switch). |
+| `Okay.Audio.MuteGroup(group)` | `Okay.Audio.MuteGroup/1` | step | group (Text) | - | Mute or unmute one mixer group ("Music", "SFX", "UI" or "Voice"). |
+| `Okay.Audio.MuteGroup(group, on)` | `Okay.Audio.MuteGroup/2` | step | group (Text), on (Bool) | - | Mute or unmute one mixer group ("Music", "SFX", "UI" or "Voice"). |
+| `Okay.Audio.SetDucking()` | `Okay.Audio.SetDucking/0` | step | - | - | Dip the Music group while a Voice sound plays; the level (0 to 1) is how loud the music stays (-1 keeps the level). |
+| `Okay.Audio.SetDucking(on)` | `Okay.Audio.SetDucking/1` | step | on (Bool) | - | Dip the Music group while a Voice sound plays; the level (0 to 1) is how loud the music stays (-1 keeps the level). |
+| `Okay.Audio.SetDucking(on, level)` | `Okay.Audio.SetDucking/2` | step | on (Bool), level (Number) | - | Dip the Music group while a Voice sound plays; the level (0 to 1) is how loud the music stays (-1 keeps the level). |
+| `Okay.Audio.MusicPlay()` | `Okay.Audio.MusicPlay/0` | step | - | Result (Bool) | Play a track of the scene's MusicPlayer: a track number from 0, a file (added to the list when new), or nothing for the current track. False when it cannot be played. |
+| `Okay.Audio.MusicPlay(track)` | `Okay.Audio.MusicPlay/1` | step | track (Any) | Result (Bool) | Play a track of the scene's MusicPlayer: a track number from 0, a file (added to the list when new), or nothing for the current track. False when it cannot be played. |
+| `Okay.Audio.MusicNext()` | `Okay.Audio.MusicNext/0` | step | - | - | Go to the MusicPlayer's next track. |
+| `Okay.Audio.MusicPrevious()` | `Okay.Audio.MusicPrevious/0` | step | - | - | Go back to the MusicPlayer's track before. |
+| `Okay.Audio.MusicStop()` | `Okay.Audio.MusicStop/0` | step | - | - | Stop the music, fading out over some seconds (0 = at once). |
+| `Okay.Audio.MusicStop(fade)` | `Okay.Audio.MusicStop/1` | step | fade (Number) | - | Stop the music, fading out over some seconds (0 = at once). |
+| `Okay.Audio.MusicPause()` | `Okay.Audio.MusicPause/0` | step | - | - | Pause the music. |
+| `Okay.Audio.MusicResume()` | `Okay.Audio.MusicResume/0` | step | - | - | Go on with paused music. |
+
+## Okay.Particles
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Particles.Emit()` | `Okay.Particles.Emit/0` | step | - | - | Send out a burst of particles at once. |
+| `Okay.Particles.Emit(count)` | `Okay.Particles.Emit/1` | step | count (Number) | - | Send out a burst of particles at once. |
+| `Okay.Particles.Emit(count, target)` | `Okay.Particles.Emit/2` | step | count (Number), target (Object) | - | Send out a burst of particles at once. |
+| `Okay.Particles.SetPlaying()` | `Okay.Particles.SetPlaying/0` | step | - | - | Start the effect (a finished one-shot starts again) or stop it sending out particles. |
+| `Okay.Particles.SetPlaying(on)` | `Okay.Particles.SetPlaying/1` | step | on (Bool) | - | Start the effect (a finished one-shot starts again) or stop it sending out particles. |
+| `Okay.Particles.SetPlaying(on, target)` | `Okay.Particles.SetPlaying/2` | step | on (Bool), target (Object) | - | Start the effect (a finished one-shot starts again) or stop it sending out particles. |
+| `Okay.Particles.Alive()` | `Okay.Particles.Alive/0` | value | - | Result (Number) | How many of its particles are alive now. |
+| `Okay.Particles.Alive(target)` | `Okay.Particles.Alive/1` | value | target (Object) | Result (Number) | How many of its particles are alive now. |
 
 ## Okay.Animation
 

@@ -302,7 +302,16 @@ nothing quietly; a call with no numbers at all warns instead of moving by 0. Che
 (a missing axis is 1, the API's 0), `set_gravity3` (3D only; the API also sets 2D gravity), `move_to`,
 `on_key_move`, `on_key_move3`, `look_at3` and `move_toward3` (an object, not a point).
 
-What is left of step 5 is the 160 "component" rows (the same check against the generated bindings) and the 897
+Component rows, group 2 (music player and particles, branch `claude2/okayscript-one-front-4`): new entries
+`Okay.Audio.music_play` / `music_next` / `music_previous` / `music_stop` / `music_pause` / `music_resume` (the scene's
+first MusicPlayer), `Okay.Audio.set_ducking` and `mute_group` (AudioMixer), and a new area `Okay.Particles` with
+`emit`, `set_playing` and `alive` (ParticleSystem). The VM's `music_*`, `set_ducking`, `mute_group`, `emit`,
+`particles_on` and `particles_alive` are now aliases of them. Visible: with no MusicPlayer in the scene or no
+ParticleSystem on the object they warn once instead of doing nothing (`music_play` still answers false);
+`music_play("")` replays the current track instead of adding an empty track; `mute_group` with an unknown group name
+warns. Checked in `test_script_vm_aliases` (suites "music player, ducking and group mute" and "particles").
+
+What is left of step 5 is the 153 "component" rows (the same check against the generated bindings) and the 893
 "missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a

@@ -902,7 +902,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | Function overloading | not in the language (by design, design note 23.4) | different names, or default argument values |
 | Multiple inheritance of interfaces (`interface C : A, B`), `extend` of a generic type | not done (OS2011) | one base per interface (a chain is fine); for a generic type, list the interface in its declaration |
 | `async`/`await`, coroutines | **Planned** (stage 14) | threads and channels |
-| Networking (`okay.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
+| Networking (`okay.net`) | **Done** (stage 14): TCP, UDP, addresses, name lookup, a poller; no TLS | |
 | `constexpr` tables, compile-time evaluation beyond `const` | **Implemented** (design notes 57 and 67): a module variable or `const` from a call run while compiling (`const long K = F(5)`, `int[256] t = Table()`), with match, methods, List and string inside | |
 | `bool operator==(const T&) const = default;`, `std::hash<T>`, `operator<=>` = default, a copy constructor, `operator<<` | **Implemented** (round E3): `struct T : Equality, Hashing, Ordered, Copying, Text`, each made field by field | |
 | `#pragma pack(1)`, `alignas(16)` | **Implemented** (round E3): `@packed`, `@align(16)` before the struct | |

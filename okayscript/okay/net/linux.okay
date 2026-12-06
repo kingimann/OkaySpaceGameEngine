@@ -1,0 +1,400 @@
+module okay.net.layer
+import okay.arch.linux_x64 as sys
+
+// okay.net's operating system layer for Linux (linux-x64 and linux-arm64), stage 14. okay.net imports
+// `okay.net.layer`; the compiler gives it this file for a Linux target and okay/net/windows.okay for windows-x64. Both
+// files have the same public functions with the same meaning, so okay.net names no OS (except for name lookup).
+// A socket is a Linux file descriptor. Addresses come and go as the system's socket address bytes (struct sockaddr_in,
+// 16 bytes, or sockaddr_in6, 28 bytes), which okay.net writes and reads; only the IPv6 family number differs between
+// the systems (Inet6 below). A failure is the Linux error number made negative, as in okay.os.layer; okay.net turns it
+// into a net.NetError. Every call goes through okay.arch.linux_x64 with a Linux x86-64 number; the compiler turns it
+// into the arm64 number of the same call (Target.cpp). Calls arm64 lacks are not used: poll (ppoll does it), accept
+// (accept4), epoll_wait (epoll_pwait).
+// Our own code, written from the Linux man pages socket(2), connect(2), bind(2), listen(2), accept4(2), sendto(2),
+// recvfrom(2), shutdown(2), getsockname(2), getpeername(2), setsockopt(2) with socket(7), ip(7), ipv6(7) and tcp(7),
+// fcntl(2), ppoll(2), epoll_create1(2), epoll_ctl(2), epoll_pwait(2) and eventfd(2), and the kernel's UAPI headers for the
+// structure layouts (struct pollfd, struct epoll_event: packed on x86-64, 16 bytes on arm64).
+
+const long kCloexec = 524288   // SOCK_CLOEXEC, EPOLL_CLOEXEC, EFD_CLOEXEC (all O_CLOEXEC)
+const long kNonBlock = 2048    // O_NONBLOCK, SOCK_NONBLOCK, EFD_NONBLOCK
+const long kNoSignal = 16384   // MSG_NOSIGNAL: a write to a closed connection is EPIPE, not the signal SIGPIPE
+
+// The address family numbers okay.net writes into socket addresses: AF_INET is 2 on both systems, AF_INET6 is 10 here.
+public function Inet6() -> unsigned short {
+    return 10 as unsigned short
+}
+
+// Nothing to start on Linux (Windows starts Winsock here). 0.
+public function Start() -> long {
+    return 0
+}
+
+// A new socket: `family` 2 (IPv4) or Inet6(), `kind` 1 (a stream: TCP) or 2 (datagrams: UDP). The socket, or the error.
+public function Socket(long family, long kind) -> long {
+    unsafe {
+        return sys.Syscall3(sys.SOCKET, family, kind | kCloexec, 0)
+    }
+}
+
+public unsafe function Connect(long s, ptr<unsigned char> address, long length) -> long {
+    long r = sys.Syscall3(sys.CONNECT, s, address as long, length)
+    if (r == -4) {
+        // EINTR: the connection goes on being made in the background (connect(2)); wait for it and take its outcome
+        long w = WaitConnected(s, -1)
+        if (w < 0) {
+            return w
+        }
+        return SocketError(s)
+    }
+    return r
+}
+
+public unsafe function Bind(long s, ptr<unsigned char> address, long length) -> long {
+    return sys.Syscall3(sys.BIND, s, address as long, length)
+}
+
+public function Listen(long s, long backlog) -> long {
+    unsafe {
+        return sys.Syscall2(sys.LISTEN, s, backlog)
+    }
+}
+
+// The next connection on listening socket `s`: the new socket, its peer's address in `address` (room for `length`
+// bytes; `length` becomes the size written), or the error.
+public unsafe function Accept(long s, ptr<unsigned char> address, ref long length) -> long {
+    unsigned int n = length as unsigned int
+    while (true) {
+        long r = sys.Syscall4(sys.ACCEPT4, s, address as long, &n as long, kCloexec)
+        if (r != -4) {
+            length = n as long
+            return r
+        }
+    }
+    return 0
+}
+
+// Up to `n` bytes from p on a connected socket: how many were sent, or the error.
+public unsafe function Send(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    while (true) {
+        long r = sys.Syscall6(sys.SENDTO, s, p as long, n as long, kNoSignal, 0, 0)
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
+// Up to `n` bytes into p: how many (0: the other end closed its side), or the error.
+public unsafe function Recv(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    while (true) {
+        long r = sys.Syscall6(sys.RECVFROM, s, p as long, n as long, 0, 0, 0)
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
+// One datagram of `n` bytes from p to `address`.
+public unsafe function SendTo(long s, ptr<unsigned char> p, unsigned long n, ptr<unsigned char> address, long length) -> long {
+    while (true) {
+        long r = sys.Syscall6(sys.SENDTO, s, p as long, n as long, kNoSignal, address as long, length)
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
+// One datagram into p (at most `n` bytes; the rest of a longer one is lost), its sender in `address`.
+public unsafe function RecvFrom(long s, ptr<unsigned char> p, unsigned long n, ptr<unsigned char> address, ref long length) -> long {
+    unsigned int size = length as unsigned int
+    while (true) {
+        long r = sys.Syscall6(sys.RECVFROM, s, p as long, n as long, 0, address as long, &size as long)
+        if (r != -4) {
+            length = size as long
+            return r
+        }
+    }
+    return 0
+}
+
+public function Close(long s) -> long {
+    unsafe {
+        return sys.Syscall1(sys.CLOSE, s)
+    }
+}
+
+// Stop reading (0), writing (1) or both (2) (SHUT_RD, SHUT_WR, SHUT_RDWR; Windows' SD_ values are the same).
+public function Shutdown(long s, long how) -> long {
+    unsafe {
+        return sys.Syscall2(sys.SHUTDOWN, s, how)
+    }
+}
+
+function SetInt(long s, long level, long name, int value) -> long {
+    int v = value
+    unsafe {
+        return sys.Syscall5(sys.SETSOCKOPT, s, level, name, &v as long, 4)
+    }
+}
+
+// TCP_NODELAY (tcp(7), level IPPROTO_TCP 6, option 1): small writes go out at once instead of waiting to be joined.
+public function SetNoDelay(long s, bool on) -> long {
+    return SetInt(s, 6, 1, if (on) 1 else 0)
+}
+
+// SO_REUSEADDR (SOL_SOCKET 1, option 2): a listening address can be bound again while old connections wait out
+// TIME_WAIT (Windows has SO_EXCLUSIVEADDRUSE instead, which its layer sets).
+public function SetReuseAddress(long s) -> long {
+    return SetInt(s, 1, 2, 1)
+}
+
+// IPV6_V6ONLY (IPPROTO_IPV6 41, option 26): an IPv6 socket takes IPv6 only (the same on every system, not a setting).
+public function SetV6Only(long s) -> long {
+    return SetInt(s, 41, 26, 1)
+}
+
+// O_NONBLOCK on or off (fcntl F_GETFL 3, F_SETFL 4): a call that would wait gives -11 (EAGAIN) instead.
+public function SetNonBlocking(long s, bool on) -> long {
+    unsafe {
+        long flags = sys.Syscall3(sys.FCNTL, s, 3, 0)
+        if (flags < 0) {
+            return flags
+        }
+        flags = if (on) flags | kNonBlock else flags & (-1 - kNonBlock)
+        return sys.Syscall3(sys.FCNTL, s, 4, flags)
+    }
+}
+
+// The socket's own address (getsockname) or its peer's (getpeername), as Accept gives one.
+public unsafe function LocalName(long s, ptr<unsigned char> address, ref long length) -> long {
+    unsigned int n = length as unsigned int
+    long r = sys.Syscall3(sys.GETSOCKNAME, s, address as long, &n as long)
+    length = n as long
+    return r
+}
+
+public unsafe function PeerName(long s, ptr<unsigned char> address, ref long length) -> long {
+    unsigned int n = length as unsigned int
+    long r = sys.Syscall3(sys.GETPEERNAME, s, address as long, &n as long)
+    length = n as long
+    return r
+}
+
+// The socket's pending error (SO_ERROR, SOL_SOCKET 1 option 4), made negative; 0 when there is none.
+public function SocketError(long s) -> long {
+    int v = 0
+    unsigned int n = 4
+    unsafe {
+        long r = sys.Syscall5(sys.GETSOCKOPT, s, 1, 4, &v as long, &n as long)
+        if (r < 0) {
+            return r
+        }
+    }
+    return -(v as long)
+}
+
+struct TimeSpec {
+    long sec
+    long nsec
+}
+
+// Wait until `s` can be read (or, with `write`, written) without waiting, at most `ms` milliseconds (less than 0: as
+// long as it takes): 1 when it can (also when an error or the other end's close is waiting there: the call then says
+// it), 0 when the time ran out, or the error. ppoll(2) with one struct pollfd { int fd; short events; short revents },
+// POLLIN 1, POLLOUT 4.
+public function WaitReady(long s, bool write, long ms) -> long {
+    int[2] fd
+    fd[0] = s as int
+    fd[1] = if (write) 4 else 1  // events; revents (the high half) starts at 0
+    var t = TimeSpec { sec = 0, nsec = 0 }
+    while (true) {
+        long r = 0
+        unsafe {
+            if (ms < 0) {
+                r = sys.Syscall5(sys.PPOLL, &fd[0] as long, 1, 0, 0, 8)
+            } else {
+                t = TimeSpec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
+                r = sys.Syscall5(sys.PPOLL, &fd[0] as long, 1, &t as long, 0, 8)
+            }
+        }
+        if (r != -4) {
+            return if (r > 0) 1 else r
+        }
+    }
+    return 0
+}
+
+// Wait for a connection that a non-blocking connect started, at most `ms` milliseconds: 1 when it is made or has
+// failed (SocketError says which), 0 when the time ran out, or the error. On Linux a socket that can be written is one
+// whose connection attempt is over.
+public function WaitConnected(long s, long ms) -> long {
+    return WaitReady(s, true, ms)
+}
+
+// ---- the poller (net.Poller): epoll, level-triggered, and an eventfd that Wake writes to
+
+// The epoll descriptor and the eventfd. Both -1 when closed.
+public struct PollerData {
+    long epoll
+    long wake
+
+    public constructor() {
+        epoll = -1
+        wake = -1
+    }
+}
+
+const unsigned long kWakeToken = 18446744073709551615  // the eventfd's token (all ones: net.Poller refuses it)
+
+// The size of one struct epoll_event and where its data is: x86-64 packs it (12 bytes, data at 4), arm64 does not (16,
+// data at 8).
+function EventSize() -> unsigned long {
+    when arch == arm64 {
+        return 16
+    } else {
+        return 12
+    }
+}
+
+function DataAt() -> unsigned long {
+    when arch == arm64 {
+        return 8
+    } else {
+        return 4
+    }
+}
+
+// epoll_ctl(epoll, op, fd, event) with the interest (1 readable, 2 writable) as EPOLLIN 1 | EPOLLOUT 4 and the token
+// as the event's data. EPOLLRDHUP (0x2000) too, so the other end's close is seen as a hangup.
+function Control(long epoll, long op, long fd, unsigned long token, int interest) -> long {
+    unsigned long[2] ev
+    ev[0] = 0
+    ev[1] = 0
+    unsigned int events = 8192
+    if ((interest & 1) != 0) {
+        events = events | 1
+    }
+    if ((interest & 2) != 0) {
+        events = events | 4
+    }
+    unsafe {
+        ptr<unsigned char> e = &ev[0] as ptr<unsigned char>
+        (e as ptr<unsigned int>)[0] = events
+        ((e + DataAt()) as ptr<unsigned long>)[0] = token
+        return sys.Syscall4(sys.EPOLL_CTL, epoll, op, fd, &ev[0] as long)
+    }
+}
+
+// A new poller in `d`: 0 or the error.
+public function PollerOpen(ref PollerData d) -> long {
+    d.epoll = -1
+    d.wake = -1
+    unsafe {
+        long e = sys.Syscall1(sys.EPOLL_CREATE1, kCloexec)
+        if (e < 0) {
+            return e
+        }
+        long w = sys.Syscall2(sys.EVENTFD2, 0, kCloexec | kNonBlock)
+        if (w < 0) {
+            sys.Syscall1(sys.CLOSE, e)
+            return w
+        }
+        d.epoll = e
+        d.wake = w
+    }
+    long r = Control(d.epoll, 1, d.wake, kWakeToken, 1)
+    if (r < 0) {
+        PollerClose(ref d)
+    }
+    return r
+}
+
+// Watch socket `s` (op 1), change what is watched (op 3) or stop (op 2). 0 or the error.
+public function PollerControl(ref PollerData d, long op, long s, unsigned long token, int interest) -> long {
+    return Control(d.epoll, op, s, token, interest)
+}
+
+// Wait at most `ms` milliseconds (less than 0: until something happens) and write up to `max` events: their tokens
+// to `tokens` and what happened to `flags` (1 readable, 2 writable, 4 the other end closed, 8 an error). How many, 0
+// when the time ran out or only Wake came, or the error. A Wake is used up here and not reported.
+public unsafe function PollerWait(ref PollerData d, ptr<unsigned long> tokens, ptr<unsigned int> flags, long max, long ms) -> long {
+    unsigned char[1536] buffer  // 96 events of 16 bytes
+    long room = 96
+    if (max < room) {
+        room = max
+    }
+    long n = 0
+    while (true) {
+        n = sys.Syscall6(sys.EPOLL_PWAIT, d.epoll, &buffer[0] as long, room, if (ms < 0) -1 else ms, 0, 8)
+        if (n != -4) {
+            break
+        }
+    }
+    if (n < 0) {
+        return n
+    }
+    long out = 0
+    for (long i = 0; i < n; i++) {
+        ptr<unsigned char> e = &buffer[0] + (i as unsigned long) * EventSize()
+        unsigned int events = (e as ptr<unsigned int>)[0]
+        unsigned long token = ((e + DataAt()) as ptr<unsigned long>)[0]
+        if (token == kWakeToken) {
+            unsigned long count = 0
+            sys.Syscall3(sys.READ, d.wake, &count as long, 8)  // non-blocking: empties it
+            continue
+        }
+        unsigned int f = 0
+        if ((events & 1) != 0) {
+            f = f | 1
+        }
+        if ((events & 4) != 0) {
+            f = f | 2
+        }
+        if ((events & (16 | 8192)) != 0) {  // EPOLLHUP, EPOLLRDHUP
+            f = f | 4
+        }
+        if ((events & 8) != 0) {  // EPOLLERR
+            f = f | 8
+        }
+        tokens[out] = token
+        flags[out] = f
+        out++
+    }
+    return out
+}
+
+// Make a PollerWait that is waiting (or the next one) return.
+public function PollerWake(ref PollerData d) -> long {
+    unsafe {
+        return WakeWith(d.wake, 0 as ptr<unsigned char>)
+    }
+}
+
+// What a Waker needs: the eventfd (no address here).
+public unsafe function PollerWakeInfo(ref PollerData d, ptr<unsigned char> address) -> long {
+    return d.wake
+}
+
+// Wake through the eventfd `wake`: add 1 to its counter. From any thread.
+public unsafe function WakeWith(long wake, ptr<unsigned char> address) -> long {
+    unsigned long one = 1
+    long r = sys.Syscall3(sys.WRITE, wake, &one as long, 8)
+    return if (r == -11 || r > 0) 0 else r  // EAGAIN: the counter is full, a wake is waiting already
+}
+
+public function PollerClose(ref PollerData d) -> long {
+    long r = 0
+    unsafe {
+        if (d.wake >= 0) {
+            sys.Syscall1(sys.CLOSE, d.wake)
+        }
+        if (d.epoll >= 0) {
+            r = sys.Syscall1(sys.CLOSE, d.epoll)
+        }
+    }
+    d.wake = -1
+    d.epoll = -1
+    return r
+}

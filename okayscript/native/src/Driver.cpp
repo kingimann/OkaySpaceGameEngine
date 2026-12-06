@@ -141,8 +141,9 @@ int CheckOrReport(const std::string& input, const std::string& source, Target ta
     return 0;
 }
 
-// The kernel32.dll functions a windows-x64 program imports: the compiler's operating system layer's (WindowsOs.hpp),
-// then the program's `extern "C"` functions (okay.os.layer's Windows file, design note 28), each once; with the argument
+// The DLL functions a windows-x64 program imports: the compiler's operating system layer's (WindowsOs.hpp), then the
+// program's `extern "C"` functions (okay.os.layer's Windows file, design note 28; okay.net.layer's, whose Winsock
+// functions come from ws2_32.dll: WindowsImportDll), each once; with the argument
 // counts of those that take more than 6 (their adapters copy the rest from the stack).
 std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string, int>& args) {
     std::vector<std::string> names = WindowsImports(p.usesThreads);
@@ -255,6 +256,8 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         okaycodegen::x64::PeOptions po;
         po.systemVInside = true;
         po.imports = Kernel32Imports(*p, po.importArgs);
+        for (const std::string& n : po.imports)
+            if (std::string(WindowsImportDll(n)) != "kernel32.dll") po.importDlls[n] = WindowsImportDll(n);
         po.stackReserve = 8u << 20;
         kernel32 = po.imports;
         if (o.standIns && po.imports.size() > WindowsImports(p->usesThreads).size()) {
@@ -452,7 +455,7 @@ int NativeMain(int argc, char** argv) {
             for (const MapEntry& e : map) mf << e.kind << " " << e.name << " " << e.module << "\n";
             if (!o.emitObj) mf << "start _start okaycodegen\n";
             if (o.target == Target::WindowsX64)
-                for (const std::string& n : kernel32) mf << "import " << n << " kernel32.dll\n";
+                for (const std::string& n : kernel32) mf << "import " << n << " " << WindowsImportDll(n) << "\n";
             if (!mf) {
                 std::cerr << "okayscript: can't write " << o.mapPath << "\n";
                 return 73;

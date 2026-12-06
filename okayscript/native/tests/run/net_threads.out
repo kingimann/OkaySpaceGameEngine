@@ -1,0 +1,5 @@
+server thread served 10, echoes right 10
+woken by another thread: 0 events, before the 5 s timeout: true
+game.test: 10.20.30.40 2001:db8::7
+nope.test: name not found
+big.test: 1.2.3.4 2001:db8::b16

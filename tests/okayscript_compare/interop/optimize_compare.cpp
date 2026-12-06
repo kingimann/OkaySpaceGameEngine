@@ -123,10 +123,7 @@ namespace {
 
 InputRandom rnd(0x0B7A1C0DE5ULL);
 
-float Range(float lo, float hi) { return lo + (hi - lo) * float(rnd.Below(1u << 20)) / float(1u << 20); }
-int IRange(int lo, int hi) { return lo + int(rnd.Below(uint32_t(hi - lo + 1))); }
-bool OneIn(uint32_t n) { return rnd.Below(n) == 0; }
-Vec3 RV(float s) { return Vec3{Range(-s, s), Range(-s, s), Range(-s, s)}; }
+Vec3 RV(float s) { return Vec3{rnd.Range(-s, s), rnd.Range(-s, s), rnd.Range(-s, s)}; }
 
 bool SameInt(long long a, long long b, const char* what, int i) { return SameIntShown(a, b, what, i); }
 bool SamePlane(const VisPlane& a, const VisPlane& b, const char* what, int i) {
@@ -139,25 +136,25 @@ bool SameBox(const Bounds& a, const Bounds& b, const char* what, int i) {
 }
 
 Mat4 CameraAt(const Vec3& eye, const Vec3& target) {
-    const Vec3 up = OneIn(5) ? RV(1.0f) : Vec3{0, 1, 0};
-    return Mat4::Perspective(Range(20.0f, 120.0f), Range(0.5f, 2.5f), Range(0.05f, 2.0f), Range(10.0f, 400.0f)) *
+    const Vec3 up = rnd.OneIn(5) ? RV(1.0f) : Vec3{0, 1, 0};
+    return Mat4::Perspective(rnd.Range(20.0f, 120.0f), rnd.Range(0.5f, 2.5f), rnd.Range(0.05f, 2.0f), rnd.Range(10.0f, 400.0f)) *
            Mat4::LookAt(eye, target, up);
 }
 Mat4 RandomCamera(const Vec3& eye) {
     Vec3 target = eye + RV(10.0f);
-    if (OneIn(10)) target = eye + Vec3{0, Range(1, 5), 0};   // looking straight up (LookAt's up falls back)
+    if (rnd.OneIn(10)) target = eye + Vec3{0, rnd.Range(1, 5), 0};   // looking straight up (LookAt's up falls back)
     return CameraAt(eye, target);
 }
 Mat4 RandomMatrix() {
     Mat4 m;
-    for (float& f : m.m) f = Range(-2.0f, 2.0f);
+    for (float& f : m.m) f = rnd.Range(-2.0f, 2.0f);
     return m;
 }
 Bounds RandomBox(float spread, float size) {
     Bounds b;
     b.center = RV(spread);
-    b.extents = Vec3{Range(0, size), Range(0, size), Range(0, size)};
-    if (OneIn(30)) b.extents.y = -1.0f;   // empty
+    b.extents = Vec3{rnd.Range(0, size), rnd.Range(0, size), rnd.Range(0, size)};
+    if (rnd.OneIn(30)) b.extents.y = -1.0f;   // empty
     return b;
 }
 
@@ -165,22 +162,22 @@ Bounds RandomBox(float spread, float size) {
 
 std::vector<VisPlane> RandomRegion() {
     std::vector<VisPlane> r;
-    if (OneIn(3)) {
+    if (rnd.OneIn(3)) {
         r = ConvexRegion::FromViewProjection(RandomCamera(RV(5.0f))).planes;
     } else {
-        const int n = IRange(0, 8);
+        const int n = rnd.Between(0, 8);
         for (int i = 0; i < n; ++i) {
             Vec3 nn = RV(1.0f);
             const float l = nn.Magnitude();
             if (l > 1e-3f) nn = nn * (1.0f / l);
-            r.push_back(VisPlane{nn, Range(-3.0f, 3.0f)});
+            r.push_back(VisPlane{nn, rnd.Range(-3.0f, 3.0f)});
         }
     }
     return r;
 }
 std::vector<Vec3> RandomPolygon() {
     std::vector<Vec3> p;
-    const int n = IRange(OneIn(10) ? 0 : 3, 8);
+    const int n = rnd.Between(rnd.OneIn(10) ? 0 : 3, 8);
     const Vec3 c = RV(4.0f), u = RV(3.0f), v = RV(3.0f);
     for (int i = 0; i < n; ++i) {
         const float a = 6.2831853f * float(i) / float(n);
@@ -195,8 +192,8 @@ int ComparePortalPieces(int& count) {
     for (int i = 0; i < 30000; ++i, ++count) {
         bool ok = true;
         {   // the six planes of a matrix (cameras and arbitrary matrices, zero rows included)
-            Mat4 m = OneIn(2) ? RandomCamera(RV(20.0f)) : RandomMatrix();
-            if (OneIn(20)) for (int k = 0; k < 4; ++k) m.m[k * 4] = m.m[k * 4 + 3];   // a degenerate plane
+            Mat4 m = rnd.OneIn(2) ? RandomCamera(RV(20.0f)) : RandomMatrix();
+            if (rnd.OneIn(20)) for (int k = 0; k < 4; ++k) m.m[k * 4] = m.m[k * 4 + 3];   // a degenerate plane
             const std::vector<VisPlane> a = ConvexRegion::FromViewProjection(m).planes;
             VisPlane b[6];
             okay_portal_from_view_projection(m, b, 6);
@@ -208,7 +205,7 @@ int ComparePortalPieces(int& count) {
         const uint64_t rn = reg.planes.size();
         const Vec3 p = RV(5.0f);
         const Bounds bx = RandomBox(5.0f, 3.0f);
-        const float r = Range(-1.0f, 3.0f);
+        const float r = rnd.Range(-1.0f, 3.0f);
         ok = SameInt(reg.ContainsPoint(p), okay_portal_contains_point(rp, rn, p), "ContainsPoint", i) && ok;
         ok = SameInt(reg.IntersectsBounds(bx), okay_portal_intersects_bounds(rp, rn, bx), "IntersectsBounds", i) && ok;
         ok = SameInt(reg.IntersectsSphere(p, r), okay_portal_intersects_sphere(rp, rn, p, r), "IntersectsSphere", i) && ok;
@@ -231,8 +228,8 @@ struct PortalStats {
 
 // A grid of box rooms (nx by nz, one or two floors), doors between neighbours, a few odd portals and overlaps.
 void BuildWorld(PortalCells& a, uint64_t h, int w, int& bad) {
-    const int nx = IRange(1, 5), ny = IRange(1, 2), nz = IRange(1, 5);
-    const float sx = Range(2.0f, 8.0f), sy = Range(2.5f, 4.0f), sz = Range(2.0f, 8.0f);
+    const int nx = rnd.Between(1, 5), ny = rnd.Between(1, 2), nz = rnd.Between(1, 5);
+    const float sx = rnd.Range(2.0f, 8.0f), sy = rnd.Range(2.5f, 4.0f), sz = rnd.Range(2.0f, 8.0f);
     auto id = [&](int x, int y, int z) { return (y * nz + z) * nx + x; };
     for (int y = 0; y < ny; ++y)
         for (int z = 0; z < nz; ++z)
@@ -242,14 +239,14 @@ void BuildWorld(PortalCells& a, uint64_t h, int w, int& bad) {
                 b.extents = Vec3{sx * 0.5f, sy * 0.5f, sz * 0.5f};
                 if (!SameInt(a.AddCell(b), okay_portal_add_cell(h, b), "AddCell", w)) ++bad;
             }
-    if (OneIn(3)) {   // an overlapping smaller cell (FindCell picks the smallest)
+    if (rnd.OneIn(3)) {   // an overlapping smaller cell (FindCell picks the smallest)
         Bounds b;
         b.center = Vec3{sx * 0.5f, sy * 0.5f, sz * 0.5f};
         b.extents = Vec3{sx * 0.25f, sy * 0.25f, sz * 0.25f};
         if (!SameInt(a.AddCell(b), okay_portal_add_cell(h, b), "AddCell", w)) ++bad;
     }
     auto door = [&](int ca, int cb, Vec3 c, Vec3 hu, Vec3 hv) {
-        const bool open = !OneIn(6);
+        const bool open = !rnd.OneIn(6);
         if (!SameInt(a.AddPortalRect(ca, cb, c, hu, hv, open), okay_portal_add_portal_rect(h, ca, cb, c, hu, hv, open),
                      "AddPortalRect", w))
             ++bad;
@@ -257,32 +254,32 @@ void BuildWorld(PortalCells& a, uint64_t h, int w, int& bad) {
     for (int y = 0; y < ny; ++y)
         for (int z = 0; z < nz; ++z)
             for (int x = 0; x < nx; ++x) {
-                const float dw = Range(0.2f, 0.45f), dh = Range(0.2f, 0.45f);
-                if (x + 1 < nx && !OneIn(5))
-                    door(id(x, y, z), id(x + 1, y, z), Vec3{float(x + 1) * sx, (float(y) + 0.5f) * sy, (float(z) + Range(0.3f, 0.7f)) * sz},
+                const float dw = rnd.Range(0.2f, 0.45f), dh = rnd.Range(0.2f, 0.45f);
+                if (x + 1 < nx && !rnd.OneIn(5))
+                    door(id(x, y, z), id(x + 1, y, z), Vec3{float(x + 1) * sx, (float(y) + 0.5f) * sy, (float(z) + rnd.Range(0.3f, 0.7f)) * sz},
                          Vec3{0, 0, sz * dw}, Vec3{0, sy * dh, 0});
-                if (z + 1 < nz && !OneIn(5))
-                    door(id(x, y, z), id(x, y, z + 1), Vec3{(float(x) + Range(0.3f, 0.7f)) * sx, (float(y) + 0.5f) * sy, float(z + 1) * sz},
+                if (z + 1 < nz && !rnd.OneIn(5))
+                    door(id(x, y, z), id(x, y, z + 1), Vec3{(float(x) + rnd.Range(0.3f, 0.7f)) * sx, (float(y) + 0.5f) * sy, float(z + 1) * sz},
                          Vec3{sx * dw, 0, 0}, Vec3{0, sy * dh, 0});
-                if (y + 1 < ny && OneIn(2))
+                if (y + 1 < ny && rnd.OneIn(2))
                     door(id(x, y, z), id(x, y + 1, z), Vec3{(float(x) + 0.5f) * sx, float(y + 1) * sy, (float(z) + 0.5f) * sz},
                          Vec3{sx * dw, 0, 0}, Vec3{0, 0, sz * dh});
             }
     // Odd portals: random outlines (some degenerate: all on a line, fewer than 3 points), bad cell ids.
-    const int odd = IRange(0, 3);
+    const int odd = rnd.Between(0, 3);
     const int cells = a.CellCount();
     for (int k = 0; k < odd; ++k) {
         std::vector<Vec3> poly = RandomPolygon();
-        if (OneIn(4) && poly.size() >= 3) for (Vec3& v : poly) v = poly[0] + Vec3{1, 1, 1} * float(&v - &poly[0]);
-        const int ca = IRange(-1, cells), cb = IRange(-1, cells);
-        const bool open = !OneIn(4);
+        if (rnd.OneIn(4) && poly.size() >= 3) for (Vec3& v : poly) v = poly[0] + Vec3{1, 1, 1} * float(&v - &poly[0]);
+        const int ca = rnd.Between(-1, cells), cb = rnd.Between(-1, cells);
+        const bool open = !rnd.OneIn(4);
         if (!SameInt(a.AddPortal(ca, cb, poly, open), okay_portal_add_portal(h, ca, cb, poly.data(), poly.size(), open),
                      "AddPortal", w))
             ++bad;
     }
-    if (a.PortalCount() > 0 && OneIn(3)) {
-        const int p = IRange(-1, a.PortalCount());
-        const bool open = OneIn(2);
+    if (a.PortalCount() > 0 && rnd.OneIn(3)) {
+        const int p = rnd.Between(-1, a.PortalCount());
+        const bool open = rnd.OneIn(2);
         a.SetPortalOpen(p, open);
         okay_portal_set_open(h, p, open);
     }
@@ -302,14 +299,14 @@ void ComparePortalWorlds(PortalStats& st) {
             Vec3 eye;
             const uint32_t kind = rnd.Below(8);
             if (kind == 0 && a.PortalCount() > 0) {
-                const Portal& p = a.GetPortal(IRange(0, a.PortalCount() - 1));
+                const Portal& p = a.GetPortal(rnd.Between(0, a.PortalCount() - 1));
                 Vec3 c{0, 0, 0};
                 for (const Vec3& q : p.polygon) c += q;
                 eye = c * (1.0f / float(p.polygon.size())) + RV(0.1f);
-                if (OneIn(2) && p.polygon.size() >= 3) {
+                if (rnd.OneIn(2) && p.polygon.size() >= 3) {
                     // Just inside or just outside one edge of the doorway (the inside-polygon tolerance), a little
                     // in front of or behind the portal's plane.
-                    const size_t e = size_t(IRange(0, int(p.polygon.size()) - 1));
+                    const size_t e = size_t(rnd.Between(0, int(p.polygon.size()) - 1));
                     const Vec3 q0 = p.polygon[e], q1 = p.polygon[(e + 1) % p.polygon.size()];
                     const Vec3 mid = (q0 + q1) * 0.5f;
                     Vec3 in = c * (1.0f / float(p.polygon.size())) - mid;
@@ -318,23 +315,23 @@ void ComparePortalWorlds(PortalStats& st) {
                     Vec3 n = Vec3::Cross(q1 - q0, p.polygon[(e + 2) % p.polygon.size()] - q0);
                     const float nl = n.Magnitude();
                     if (nl > 1e-6f) n = n * (1.0f / nl);
-                    eye = mid + in * Range(-0.001f, 0.001f) + n * Range(-0.14f, 0.14f);
+                    eye = mid + in * rnd.Range(-0.001f, 0.001f) + n * rnd.Range(-0.14f, 0.14f);
                 }
                 ++st.doorway;
             } else if (kind == 1) {
                 eye = RV(60.0f);
             } else {
-                const Bounds& b = a.Cell(IRange(0, a.CellCount() - 1)).bounds;
-                eye = b.center + Vec3{b.extents.x * Range(-0.95f, 0.95f), b.extents.y * Range(-0.95f, 0.95f),
-                                      b.extents.z * Range(-0.95f, 0.95f)};
+                const Bounds& b = a.Cell(rnd.Between(0, a.CellCount() - 1)).bounds;
+                eye = b.center + Vec3{b.extents.x * rnd.Range(-0.95f, 0.95f), b.extents.y * rnd.Range(-0.95f, 0.95f),
+                                      b.extents.z * rnd.Range(-0.95f, 0.95f)};
             }
             Mat4 vp = RandomCamera(eye);
-            if (a.PortalCount() > 0 && OneIn(2)) {   // looking at a doorway: the walk goes further
-                const Portal& p = a.GetPortal(IRange(0, a.PortalCount() - 1));
+            if (a.PortalCount() > 0 && rnd.OneIn(2)) {   // looking at a doorway: the walk goes further
+                const Portal& p = a.GetPortal(rnd.Between(0, a.PortalCount() - 1));
                 if (!p.polygon.empty()) vp = CameraAt(eye, p.polygon[0] + RV(1.0f));
             }
-            const int maxDepth = OneIn(5) ? IRange(0, 3) : 32;
-            const int maxVisits = OneIn(5) ? IRange(1, 10) : 4096;
+            const int maxDepth = rnd.OneIn(5) ? rnd.Between(0, 3) : 32;
+            const int maxVisits = rnd.OneIn(5) ? rnd.Between(1, 10) : 4096;
             const PortalVisibility va = a.ComputeVisibility(eye, vp, maxDepth, maxVisits);
             PortalSummary vb{};
             okay_portal_compute(h, eye, vp, maxDepth, maxVisits, &vb);
@@ -376,11 +373,11 @@ void ComparePortalWorlds(PortalStats& st) {
                 }
             }
             for (int q = 0; q < 8; ++q) {
-                const int cell = IRange(-1, a.CellCount());
+                const int cell = rnd.Between(-1, a.CellCount());
                 const Bounds b = RandomBox(30.0f, 4.0f);
                 ok = SameInt(va.CellVisible(cell), okay_portal_cell_visible(h, cell), "CellVisible", id) && ok;
                 ok = SameInt(va.BoundsVisible(cell, b), okay_portal_bounds_visible(h, cell, b), "BoundsVisible", id) && ok;
-                const Vec3 p = OneIn(3) ? RV(40.0f) : a.Cell(IRange(0, a.CellCount() - 1)).bounds.center + RV(3.0f);
+                const Vec3 p = rnd.OneIn(3) ? RV(40.0f) : a.Cell(rnd.Between(0, a.CellCount() - 1)).bounds.center + RV(3.0f);
                 ok = SameInt(a.FindCell(p), okay_portal_find_cell(h, p), "FindCell", id) && ok;
             }
             st.visible += (long long)va.visibleCells.size();
@@ -424,47 +421,47 @@ bool SameBuffer(const OcclusionBuffer& a, uint64_t h, int id) {
 Mat4 RandomModel() {
     switch (rnd.Below(5)) {
     case 0: return Mat4::Identity();
-    case 1: return Mat4::TRS(RV(5.0f), Quat::Euler(Range(-180, 180), Range(-180, 180), Range(-180, 180)), Vec3{-1, 1, 1});   // mirrored
+    case 1: return Mat4::TRS(RV(5.0f), Quat::Euler(rnd.Range(-180, 180), rnd.Range(-180, 180), rnd.Range(-180, 180)), Vec3{-1, 1, 1});   // mirrored
     case 2: {   // a projective last row: MultiplyPoint divides by w
-        Mat4 m = Mat4::TRS(RV(5.0f), Quat::Euler(Range(-90, 90), 0, 0), Vec3{1, 1, 1});
-        m.m[3] = Range(-0.1f, 0.1f);
+        Mat4 m = Mat4::TRS(RV(5.0f), Quat::Euler(rnd.Range(-90, 90), 0, 0), Vec3{1, 1, 1});
+        m.m[3] = rnd.Range(-0.1f, 0.1f);
         return m;
     }
     default:
-        return Mat4::TRS(RV(8.0f), Quat::Euler(Range(-180, 180), Range(-180, 180), Range(-180, 180)),
-                         Vec3{Range(0.2f, 3.0f), Range(0.2f, 3.0f), Range(0.2f, 3.0f)});
+        return Mat4::TRS(RV(8.0f), Quat::Euler(rnd.Range(-180, 180), rnd.Range(-180, 180), rnd.Range(-180, 180)),
+                         Vec3{rnd.Range(0.2f, 3.0f), rnd.Range(0.2f, 3.0f), rnd.Range(0.2f, 3.0f)});
     }
 }
 
 void CompareOcclusion(OccStats& st) {
     std::vector<char> text(70000);
     for (int round = 0; round < 1500; ++round) {
-        const int W = OneIn(10) ? IRange(1, 4) : IRange(16, 320), H = OneIn(10) ? IRange(1, 4) : IRange(8, 200);
+        const int W = rnd.OneIn(10) ? rnd.Between(1, 4) : rnd.Between(16, 320), H = rnd.OneIn(10) ? rnd.Between(1, 4) : rnd.Between(8, 200);
         OcclusionBuffer a(W, H);
         const uint64_t h = okay_occlusion_create(W, H);
         const Vec3 eye = RV(10.0f);
         Vec3 dir = RV(1.0f);
         if (dir.Magnitude() < 0.1f) dir = Vec3{0, 0, 1};
         dir = dir * (1.0f / dir.Magnitude());
-        const Mat4 vp = OneIn(15) ? RandomMatrix() : CameraAt(eye, eye + dir * 10.0f);
+        const Mat4 vp = rnd.OneIn(15) ? RandomMatrix() : CameraAt(eye, eye + dir * 10.0f);
         // Most things go in front of the camera, so that occluders hide test boxes; some anywhere.
-        auto ahead = [&](float lo, float hi, float side) { return OneIn(5) ? eye + RV(15.0f) : eye + dir * Range(lo, hi) + RV(side); };
+        auto ahead = [&](float lo, float hi, float side) { return rnd.OneIn(5) ? eye + RV(15.0f) : eye + dir * rnd.Range(lo, hi) + RV(side); };
         a.SetViewProjection(vp);
         okay_occlusion_set_view_projection(h, vp);
-        if (OneIn(2)) {
-            const float bias = OneIn(2) ? -Range(0.0f, 0.05f) : Range(0.0f, 0.05f);
+        if (rnd.OneIn(2)) {
+            const float bias = rnd.OneIn(2) ? -rnd.Range(0.0f, 0.05f) : rnd.Range(0.0f, 0.05f);
             a.SetDepthBias(bias);
             okay_occlusion_set_depth_bias(h, bias);
         }
         bool ok = true;
         const int id = round;
-        const int occluders = IRange(0, 12);
+        const int occluders = rnd.Between(0, 12);
         std::vector<Bounds> drawn;   // the plain boxes drawn: tested again below, where only the depth bias decides
         for (int k = 0; k < occluders && ok; ++k) {
             const Vec3 base = ahead(1.0f, 12.0f, 3.0f);
             switch (rnd.Below(5)) {
             case 0: {
-                const Vec3 p0 = base + RV(6.0f), p1 = base + RV(6.0f), p2 = OneIn(10) ? p0 : base + RV(6.0f);
+                const Vec3 p0 = base + RV(6.0f), p1 = base + RV(6.0f), p2 = rnd.OneIn(10) ? p0 : base + RV(6.0f);
                 a.RasterizeTriangle(p0, p1, p2);
                 okay_occlusion_triangle(h, p0, p1, p2);
                 break;
@@ -479,7 +476,7 @@ void CompareOcclusion(OccStats& st) {
             case 2: {
                 Bounds b;
                 b.center = base;
-                b.extents = Vec3{Range(0, 4), Range(0, 4), Range(0, 4)};
+                b.extents = Vec3{rnd.Range(0, 4), rnd.Range(0, 4), rnd.Range(0, 4)};
                 a.RasterizeBox(b);
                 okay_occlusion_box(h, b, Mat4::Identity());
                 drawn.push_back(b);
@@ -488,7 +485,7 @@ void CompareOcclusion(OccStats& st) {
             case 3: {
                 Bounds b;
                 b.center = RV(2.0f);
-                b.extents = Vec3{Range(0, 3), Range(0, 3), Range(0, 3)};
+                b.extents = Vec3{rnd.Range(0, 3), rnd.Range(0, 3), rnd.Range(0, 3)};
                 Mat4 model = RandomModel();
                 model.m[12] += base.x;
                 model.m[13] += base.y;
@@ -499,15 +496,15 @@ void CompareOcclusion(OccStats& st) {
             }
             default: {
                 okay::Mesh mesh;
-                const int nv = IRange(0, 12), nt = IRange(0, 10);
+                const int nv = rnd.Between(0, 12), nt = rnd.Between(0, 10);
                 for (int q = 0; q < nv; ++q) mesh.vertices.push_back(RV(4.0f));
-                for (int q = 0; q < nt * 3; ++q) mesh.triangles.push_back(OneIn(15) ? IRange(-2, nv + 2) : IRange(0, std::max(nv - 1, 0)));
-                if (OneIn(5)) mesh.triangles.push_back(0);   // a stray index past the last whole triangle
+                for (int q = 0; q < nt * 3; ++q) mesh.triangles.push_back(rnd.OneIn(15) ? rnd.Between(-2, nv + 2) : rnd.Between(0, std::max(nv - 1, 0)));
+                if (rnd.OneIn(5)) mesh.triangles.push_back(0);   // a stray index past the last whole triangle
                 Mat4 model = RandomModel();
                 model.m[12] += base.x;
                 model.m[13] += base.y;
                 model.m[14] += base.z;
-                const bool cull = OneIn(2);
+                const bool cull = rnd.OneIn(2);
                 a.RasterizeMesh(mesh, model, cull);
                 okay_occlusion_mesh(h, mesh.vertices.data(), mesh.vertices.size(), mesh.triangles.data(),
                                     mesh.triangles.size(), model, cull);
@@ -519,10 +516,10 @@ void CompareOcclusion(OccStats& st) {
         }
         for (int q = 0; q < 40 && ok; ++q) {
             Bounds b;
-            b.center = OneIn(3) ? eye + RV(OneIn(2) ? 60.0f : 20.0f) : ahead(5.0f, 40.0f, 4.0f);
-            const float s = OneIn(5) ? Range(0.0f, 0.05f) : (OneIn(10) ? Range(10.0f, 50.0f) : Range(0.1f, 3.0f));
-            b.extents = Vec3{Range(0, s), Range(0, s), Range(0, s)};
-            if (OneIn(10)) b.center = eye + RV(0.5f);   // around the eye: near plane
+            b.center = rnd.OneIn(3) ? eye + RV(rnd.OneIn(2) ? 60.0f : 20.0f) : ahead(5.0f, 40.0f, 4.0f);
+            const float s = rnd.OneIn(5) ? rnd.Range(0.0f, 0.05f) : (rnd.OneIn(10) ? rnd.Range(10.0f, 50.0f) : rnd.Range(0.1f, 3.0f));
+            b.extents = Vec3{rnd.Range(0, s), rnd.Range(0, s), rnd.Range(0, s)};
+            if (rnd.OneIn(10)) b.center = eye + RV(0.5f);   // around the eye: near plane
             const OcclusionResult ra = a.Test(b);
             const int rb = okay_occlusion_test(h, b);
             ok = SameInt(int(ra), rb, "Test", id) && ok;
@@ -537,7 +534,7 @@ void CompareOcclusion(OccStats& st) {
         for (const Bounds& d : drawn) {
             for (int q = 0; q < 3; ++q) {
                 Bounds b = d;
-                b.extents = b.extents * (q == 0 ? 1.0f : Range(0.8f, 1.0f));
+                b.extents = b.extents * (q == 0 ? 1.0f : rnd.Range(0.8f, 1.0f));
                 b.center = b.center + RV(q == 2 ? 0.05f : 0.0f);
                 ok = SameInt(int(a.Test(b)), okay_occlusion_test(h, b), "Test drawn box", id) && ok;
                 ++st.selfTests;
@@ -546,11 +543,11 @@ void CompareOcclusion(OccStats& st) {
         ok = ok && SameBuffer(a, h, id);
         ok = SameBits(a.Coverage(), okay_occlusion_coverage(h), "Coverage", id) && ok;
         for (int q = 0; q < 6; ++q) {
-            const int x = IRange(-2, W + 1), y = IRange(-2, H + 1);
+            const int x = rnd.Between(-2, W + 1), y = rnd.Between(-2, H + 1);
             ok = SameBits(a.InverseDepthAt(x, y), okay_occlusion_inverse_depth_at(h, x, y), "InverseDepthAt", id) && ok;
         }
         {
-            const int cols = IRange(-1, 80), rows = IRange(-1, 30);
+            const int cols = rnd.Between(-1, 80), rows = rnd.Between(-1, 30);
             const std::string ta = a.ToAscii(cols, rows);
             const uint64_t n = okay_occlusion_to_ascii(h, cols, rows, text.data(), text.size());
             ok = SameInt((long long)ta.size(), (long long)n, "ToAscii length", id) && ok;
@@ -559,17 +556,17 @@ void CompareOcclusion(OccStats& st) {
         for (int y = 0; y < a.Height(); ++y)
             for (int x = 0; x < a.Width(); ++x) st.pixels += a.Covered(x, y) ? 1 : 0;
         // Between rounds: clear or resize, then one more occluder and test.
-        if (OneIn(2)) {
+        if (rnd.OneIn(2)) {
             a.Clear();
             okay_occlusion_clear(h);
         } else {
-            const int w2 = IRange(-1, 100), h2 = IRange(-1, 60);
+            const int w2 = rnd.Between(-1, 100), h2 = rnd.Between(-1, 60);
             a.Resize(w2, h2);
             okay_occlusion_resize(h, w2, h2);
         }
         Bounds b;
         b.center = ahead(2.0f, 10.0f, 2.0f);
-        b.extents = Vec3{Range(0, 3), Range(0, 3), Range(0, 3)};
+        b.extents = Vec3{rnd.Range(0, 3), rnd.Range(0, 3), rnd.Range(0, 3)};
         a.RasterizeBox(b);
         okay_occlusion_box(h, b, Mat4::Identity());
         ok = SameInt(int(a.Test(b)), okay_occlusion_test(h, b), "Test after", id) && ok;
@@ -591,41 +588,41 @@ void CompareBatches(BatchTotals& st) {
     std::vector<CBatch> cb(1024);
     std::vector<int32_t> order(4096);
     for (int i = 0; i < 6000; ++i) {
-        const int n = OneIn(20) ? 0 : IRange(1, 300);
-        const int states = IRange(1, 4), materials = IRange(1, 6), meshes = IRange(1, 8);
+        const int n = rnd.OneIn(20) ? 0 : rnd.Between(1, 300);
+        const int states = rnd.Between(1, 4), materials = rnd.Between(1, 6), meshes = rnd.Between(1, 8);
         std::vector<DrawItem> items;
         std::vector<CDrawItem> citems;
-        const float spread = OneIn(5) ? 0.0f : Range(1.0f, 200.0f);   // 0: every item at one spot
+        const float spread = rnd.OneIn(5) ? 0.0f : rnd.Range(1.0f, 200.0f);   // 0: every item at one spot
         for (int k = 0; k < n; ++k) {
             DrawItem it;
             it.id = k + 100;
-            it.meshId = IRange(0, meshes - 1);
-            it.materialId = IRange(0, materials - 1);
-            it.stateKey = (uint64_t(IRange(0, states - 1)) << 40) | (OneIn(3) ? 0x8000000000000000ULL : 0);
-            it.isStatic = !OneIn(3);
-            it.transparent = OneIn(8);
-            it.skinned = OneIn(12);
+            it.meshId = rnd.Between(0, meshes - 1);
+            it.materialId = rnd.Between(0, materials - 1);
+            it.stateKey = (uint64_t(rnd.Between(0, states - 1)) << 40) | (rnd.OneIn(3) ? 0x8000000000000000ULL : 0);
+            it.isStatic = !rnd.OneIn(3);
+            it.transparent = rnd.OneIn(8);
+            it.skinned = rnd.OneIn(12);
             it.bounds.center = RV(spread);
-            it.bounds.extents = Vec3{Range(0, 3), Range(0, 3), Range(0, 3)};
-            if (OneIn(40)) it.bounds.extents.x = -Range(0, 3);   // a bad (inside-out) box: the union keeps |max - min|
-            it.vertexCount = OneIn(10) ? IRange(20000, 90000) : IRange(0, 4000);
-            it.triangleCount = IRange(0, 3000);
+            it.bounds.extents = Vec3{rnd.Range(0, 3), rnd.Range(0, 3), rnd.Range(0, 3)};
+            if (rnd.OneIn(40)) it.bounds.extents.x = -rnd.Range(0, 3);   // a bad (inside-out) box: the union keeps |max - min|
+            it.vertexCount = rnd.OneIn(10) ? rnd.Between(20000, 90000) : rnd.Between(0, 4000);
+            it.triangleCount = rnd.Between(0, 3000);
             items.push_back(it);
             citems.push_back(CDrawItem{it.stateKey, it.id, it.meshId, it.materialId, it.isStatic, it.transparent,
                                        it.skinned, it.bounds, it.vertexCount, it.triangleCount});
         }
         BatchOptions o;
-        o.enableInstancing = !OneIn(4);
-        o.minInstances = IRange(-1, 5);
-        o.maxInstancesPerBatch = OneIn(3) ? IRange(-1, 4) : 1024;
-        o.mergeStatic = !OneIn(4);
-        o.staticVertexBudget = OneIn(3) ? IRange(-1, 5000) : 65535;
-        o.minMergeItems = IRange(-1, 5);
-        o.staticInstancingThreshold = IRange(0, 12);
+        o.enableInstancing = !rnd.OneIn(4);
+        o.minInstances = rnd.Between(-1, 5);
+        o.maxInstancesPerBatch = rnd.OneIn(3) ? rnd.Between(-1, 4) : 1024;
+        o.mergeStatic = !rnd.OneIn(4);
+        o.staticVertexBudget = rnd.OneIn(3) ? rnd.Between(-1, 5000) : 65535;
+        o.minMergeItems = rnd.Between(-1, 5);
+        o.staticInstancingThreshold = rnd.Between(0, 12);
         o.cameraPosition = RV(100.0f);
-        o.shaderChangeCost = Range(0, 8);
-        o.materialChangeCost = Range(0, 4);
-        o.meshChangeCost = Range(0, 2);
+        o.shaderChangeCost = rnd.Range(0, 8);
+        o.materialChangeCost = rnd.Range(0, 4);
+        o.meshChangeCost = rnd.Range(0, 2);
         const CBatchOptions co{o.enableInstancing, o.minInstances, o.maxInstancesPerBatch, o.mergeStatic,
                                o.staticVertexBudget, o.minMergeItems, o.staticInstancingThreshold, o.cameraPosition,
                                o.shaderChangeCost, o.materialChangeCost, o.meshChangeCost};

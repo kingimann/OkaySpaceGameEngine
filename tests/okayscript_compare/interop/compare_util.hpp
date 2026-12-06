@@ -48,6 +48,10 @@ struct InputRandom {
         return s * 0x2545F4914F6CDD1DULL;
     }
     uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
+    // A float in [lo, hi) on a grid of 2^20 steps, a whole number in [lo, hi], true once in n calls on average.
+    float Range(float lo, float hi) { return lo + (hi - lo) * float(Below(1u << 20)) / float(1u << 20); }
+    int Between(int lo, int hi) { return lo + int(Below(uint32_t(hi - lo + 1))); }
+    bool OneIn(uint32_t n) { return Below(n) == 0; }
 };
 
 // The same for whole numbers (counts, indexes, flags): equal, else the first 10 differences are printed.

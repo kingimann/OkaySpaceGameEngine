@@ -124,9 +124,6 @@ namespace {
 
 InputRandom rnd(0x5EED57AE4A11ULL);
 
-float Range(float lo, float hi) { return lo + (hi - lo) * float(rnd.Below(1u << 20)) / float(1u << 20); }
-int IRange(int lo, int hi) { return lo + int(rnd.Below(uint32_t(hi - lo + 1))); }
-bool OneIn(uint32_t n) { return rnd.Below(n) == 0; }
 
 bool SameCell(const CellCoord& a, const CellCoord& b, const char* what, int i) {
     if (a == b) return true;
@@ -148,38 +145,38 @@ bool SameCells(const std::vector<CellCoord>& a, const CellCoord* b, uint64_t nb,
 StreamingConfig RandomConfig() {
     StreamingConfig c;
     const uint32_t kind = rnd.Below(10);
-    c.cellSize = kind == 0 ? Range(0.0f, 0.002f) : (kind == 1 ? float(IRange(1, 4) * 16) : Range(0.5f, 64.0f));
+    c.cellSize = kind == 0 ? rnd.Range(0.0f, 0.002f) : (kind == 1 ? float(rnd.Between(1, 4) * 16) : rnd.Range(0.5f, 64.0f));
     c.plane = GridPlane(rnd.Below(3));
-    c.loadRadius = OneIn(12) ? Range(-5.0f, 0.0f) : c.cellSize * Range(0.0f, 4.0f);
-    c.unloadRadius = OneIn(8) ? c.loadRadius * Range(0.0f, 1.0f) : c.loadRadius + c.cellSize * Range(0.0f, 2.0f);
-    if (OneIn(10)) c.unloadRadius = c.loadRadius;
-    c.maxLoadsPerFrame = IRange(-1, 6);
-    c.maxLoadCostPerFrame = OneIn(2) ? 0.0f : Range(0.5f, 6.0f);
-    c.maxInFlight = IRange(-1, 8);
-    c.maxUnloadsPerFrame = IRange(-1, 5);
-    c.memoryBudget = OneIn(2) ? 0.0f : Range(0.5f, 30.0f);
-    c.viewDirectionWeight = OneIn(5) ? 0.0f : (OneIn(10) ? Range(-1.0f, 0.0f) : Range(0.0f, 2.0f));
-    c.retryDelayFrames = IRange(-2, 8);
-    c.ringDistance = OneIn(3);
+    c.loadRadius = rnd.OneIn(12) ? rnd.Range(-5.0f, 0.0f) : c.cellSize * rnd.Range(0.0f, 4.0f);
+    c.unloadRadius = rnd.OneIn(8) ? c.loadRadius * rnd.Range(0.0f, 1.0f) : c.loadRadius + c.cellSize * rnd.Range(0.0f, 2.0f);
+    if (rnd.OneIn(10)) c.unloadRadius = c.loadRadius;
+    c.maxLoadsPerFrame = rnd.Between(-1, 6);
+    c.maxLoadCostPerFrame = rnd.OneIn(2) ? 0.0f : rnd.Range(0.5f, 6.0f);
+    c.maxInFlight = rnd.Between(-1, 8);
+    c.maxUnloadsPerFrame = rnd.Between(-1, 5);
+    c.memoryBudget = rnd.OneIn(2) ? 0.0f : rnd.Range(0.5f, 30.0f);
+    c.viewDirectionWeight = rnd.OneIn(5) ? 0.0f : (rnd.OneIn(10) ? rnd.Range(-1.0f, 0.0f) : rnd.Range(0.0f, 2.0f));
+    c.retryDelayFrames = rnd.Between(-2, 8);
+    c.ringDistance = rnd.OneIn(3);
     return c;
 }
 
 Vec3 RandomPoint(const StreamingConfig& c, float span) {
-    Vec3 p{Range(-span, span), Range(-span, span), Range(-span, span)};
-    if (OneIn(5)) {   // right on a cell edge
+    Vec3 p{rnd.Range(-span, span), rnd.Range(-span, span), rnd.Range(-span, span)};
+    if (rnd.OneIn(5)) {   // right on a cell edge
         const float s = c.cellSize < 1e-3f ? 1e-3f : c.cellSize;
-        p.x = float(IRange(-20, 20)) * s;
-        if (OneIn(2)) p.z = float(IRange(-20, 20)) * s;
-        if (OneIn(2)) p.y = float(IRange(-20, 20)) * s;
+        p.x = float(rnd.Between(-20, 20)) * s;
+        if (rnd.OneIn(2)) p.z = float(rnd.Between(-20, 20)) * s;
+        if (rnd.OneIn(2)) p.y = float(rnd.Between(-20, 20)) * s;
     }
     return p;
 }
 Vec3 RandomDir() {
     switch (rnd.Below(6)) {
     case 0: return {0, 0, 0};
-    case 1: return {0, Range(-1, 1), 0};   // straight up or down
+    case 1: return {0, rnd.Range(-1, 1), 0};   // straight up or down
     case 2: return {1e-7f, 0, 0};          // too short to count
-    default: return {Range(-1, 1), Range(-1, 1), Range(-1, 1)};
+    default: return {rnd.Range(-1, 1), rnd.Range(-1, 1), rnd.Range(-1, 1)};
     }
 }
 
@@ -195,9 +192,9 @@ void ComparePure() {
         for (int q = 0; q < 100; ++q, ++pureCount) {
             const Vec3 p = RandomPoint(cfg, span), d = RandomDir();
             CellCoord c = a.CellOf(p);
-            c.x += IRange(-5, 5);
-            c.y += IRange(-5, 5);
-            c.z += IRange(-5, 5);
+            c.x += rnd.Between(-5, 5);
+            c.y += rnd.Between(-5, 5);
+            c.z += rnd.Between(-5, 5);
             bool ok = SameCell(a.CellOf(p), okay_stream_grid_cell_of(h, p), "CellOf", pureCount);
             ok = SameBits(a.DistanceToCell(p, c), okay_stream_grid_distance_to_cell(h, p, c), "DistanceToCell", pureCount) && ok;
             ok = SameBits(a.Reach(p, c), okay_stream_grid_reach(h, p, c), "Reach", pureCount) && ok;
@@ -261,9 +258,9 @@ struct WorldStats {
 
 CellCoord RandomCellNear(const StreamingGrid& g, const Vec3& p, int spread) {
     CellCoord c = g.CellOf(p);
-    c.x += IRange(-spread, spread);
-    c.y += IRange(-spread, spread);
-    c.z += IRange(-spread, spread);
+    c.x += rnd.Between(-spread, spread);
+    c.y += rnd.Between(-spread, spread);
+    c.z += rnd.Between(-spread, spread);
     return c;
 }
 
@@ -271,9 +268,9 @@ bool RunWorld(int w, WorldStats& st) {
     StreamingConfig cfg = RandomConfig();
     if (cfg.cellSize < 0.5f) cfg.cellSize = 0.5f + float(w % 7);   // worlds of usable cells
     HookLog la, lb;
-    la.refuse = lb.refuse = OneIn(3) ? 0 : IRange(2, 9);
-    la.keep = lb.keep = OneIn(3) ? 0 : IRange(2, 9);
-    const uint32_t present = OneIn(6) ? 15u : rnd.Below(16);
+    la.refuse = lb.refuse = rnd.OneIn(3) ? 0 : rnd.Between(2, 9);
+    la.keep = lb.keep = rnd.OneIn(3) ? 0 : rnd.Between(2, 9);
+    const uint32_t present = rnd.OneIn(6) ? 15u : rnd.Below(16);
     StreamingGrid a(cfg);
     a.SetHooks(CppHooks(la, present));
     const uint64_t h = okay_stream_grid_create(cfg, present, OkayHook, uint64_t(reinterpret_cast<uintptr_t>(&lb)));
@@ -287,33 +284,33 @@ bool RunWorld(int w, WorldStats& st) {
     };
 
     // The world's cells: a box (named cell_x_y_z), some single cells with their own names and costs, a repeat.
-    const int ext = IRange(2, 12), ey = cfg.plane == GridPlane::XZ ? IRange(0, 2) : IRange(0, 4);
-    const CellCoord lo{-ext, -ey, -ext}, hi{ext + IRange(0, 6), ey, ext + IRange(0, 6)};
-    const float rangeCost = OneIn(3) ? Range(0.0f, 3.0f) : 1.0f;
+    const int ext = rnd.Between(2, 12), ey = cfg.plane == GridPlane::XZ ? rnd.Between(0, 2) : rnd.Between(0, 4);
+    const CellCoord lo{-ext, -ey, -ext}, hi{ext + rnd.Between(0, 6), ey, ext + rnd.Between(0, 6)};
+    const float rangeCost = rnd.OneIn(3) ? rnd.Range(0.0f, 3.0f) : 1.0f;
     check(SameInt(a.RegisterRange(lo, hi, rangeCost), okay_stream_grid_register_range(h, lo, hi, rangeCost), "RegisterRange", w));
-    const int singles = IRange(0, 40);
+    const int singles = rnd.Between(0, 40);
     for (int i = 0; i < singles; ++i) {
-        const CellCoord c{IRange(-ext - 8, ext + 8), IRange(-4, 4), IRange(-ext - 8, ext + 8)};
-        const std::string name = OneIn(4) ? std::string() : "single_" + std::to_string(i) + "_w" + std::to_string(w);
-        const float cost = OneIn(8) ? Range(-2.0f, 0.0f) : Range(0.0f, 4.0f);
+        const CellCoord c{rnd.Between(-ext - 8, ext + 8), rnd.Between(-4, 4), rnd.Between(-ext - 8, ext + 8)};
+        const std::string name = rnd.OneIn(4) ? std::string() : "single_" + std::to_string(i) + "_w" + std::to_string(w);
+        const float cost = rnd.OneIn(8) ? rnd.Range(-2.0f, 0.0f) : rnd.Range(0.0f, 4.0f);
         check(SameInt(a.RegisterCell(c, name, cost), okay_stream_grid_register(h, c, name.data(), name.size(), cost), "RegisterCell", w));
     }
     check(SameInt(a.RegisteredCount(), okay_stream_grid_registered_count(h), "RegisteredCount", w));
 
-    Vec3 pos{Range(-10, 10) * cfg.cellSize, Range(-2, 2) * cfg.cellSize, Range(-10, 10) * cfg.cellSize};
+    Vec3 pos{rnd.Range(-10, 10) * cfg.cellSize, rnd.Range(-2, 2) * cfg.cellSize, rnd.Range(-10, 10) * cfg.cellSize};
     std::vector<CellCoord> ol(4096), ou(4096), oc(4096);
     const int frames = 200;
     for (int f = 0; f < frames; ++f) {
         // Move: walk, run, jump, or stand on an edge.
         const uint32_t move = rnd.Below(20);
-        if (move == 0) pos = Vec3{Range(-14, 14) * cfg.cellSize, Range(-4, 4) * cfg.cellSize, Range(-14, 14) * cfg.cellSize};
+        if (move == 0) pos = Vec3{rnd.Range(-14, 14) * cfg.cellSize, rnd.Range(-4, 4) * cfg.cellSize, rnd.Range(-14, 14) * cfg.cellSize};
         else if (move == 1) pos.x = std::floor(pos.x / cfg.cellSize) * cfg.cellSize;
-        else if (move < 12) pos = pos + Vec3{Range(-0.3f, 0.3f), Range(-0.1f, 0.1f), Range(-0.3f, 0.3f)} * cfg.cellSize;
-        else pos = pos + Vec3{Range(-1.5f, 1.5f), Range(-0.5f, 0.5f), Range(-1.5f, 1.5f)} * cfg.cellSize;
+        else if (move < 12) pos = pos + Vec3{rnd.Range(-0.3f, 0.3f), rnd.Range(-0.1f, 0.1f), rnd.Range(-0.3f, 0.3f)} * cfg.cellSize;
+        else pos = pos + Vec3{rnd.Range(-1.5f, 1.5f), rnd.Range(-0.5f, 0.5f), rnd.Range(-1.5f, 1.5f)} * cfg.cellSize;
         const Vec3 dir = RandomDir();
         Vec3 look{0, 0, 0};
-        if (OneIn(3)) look = Vec3{Range(-3, 3), Range(-1, 1), Range(-3, 3)} * cfg.cellSize;
-        if (OneIn(40)) look = Vec3{0, 0, 1e-6f};   // a tiny look-ahead still takes the full-scan path
+        if (rnd.OneIn(3)) look = Vec3{rnd.Range(-3, 3), rnd.Range(-1, 1), rnd.Range(-3, 3)} * cfg.cellSize;
+        if (rnd.OneIn(40)) look = Vec3{0, 0, 1e-6f};   // a tiny look-ahead still takes the full-scan path
         la.tick = lb.tick = uint64_t(w) * 1000 + uint64_t(f);
         la.calls.clear();
         lb.calls.clear();
@@ -367,24 +364,24 @@ bool RunWorld(int w, WorldStats& st) {
                 ++st.failed;
             }
         }
-        if (OneIn(4)) {
+        if (rnd.OneIn(4)) {
             const CellCoord c = RandomCellNear(a, pos, 4);
             check(SameInt(a.NotifyLoaded(c), okay_stream_grid_notify_loaded(h, c), "NotifyLoaded (not loading)", id));
             a.NotifyLoadFailed(c);
             okay_stream_grid_notify_failed(h, c);
         }
         // The world changes now and then: a cell removed (hooks called), a cell added, the settings changed.
-        if (OneIn(10)) {
-            const CellCoord c = OneIn(2) && !loaded.empty() ? loaded[rnd.Below(uint32_t(loaded.size()))] : RandomCellNear(a, pos, 3);
+        if (rnd.OneIn(10)) {
+            const CellCoord c = rnd.OneIn(2) && !loaded.empty() ? loaded[rnd.Below(uint32_t(loaded.size()))] : RandomCellNear(a, pos, 3);
             check(SameInt(a.UnregisterCell(c), okay_stream_grid_unregister(h, c), "UnregisterCell", id));
         }
-        if (OneIn(10)) {
+        if (rnd.OneIn(10)) {
             const CellCoord c = RandomCellNear(a, pos, 6);
             const std::string name = "late_" + std::to_string(f);
-            const float cost = Range(0.0f, 3.0f);
+            const float cost = rnd.Range(0.0f, 3.0f);
             check(SameInt(a.RegisterCell(c, name, cost), okay_stream_grid_register(h, c, name.data(), name.size(), cost), "RegisterCell late", id));
         }
-        if (OneIn(40)) {
+        if (rnd.OneIn(40)) {
             StreamingConfig nc = RandomConfig();
             nc.cellSize = cfg.cellSize;
             nc.plane = cfg.plane;   // the stored cells were folded for this plane
@@ -437,19 +434,19 @@ struct LodGroupCase {
 
 LodGroupCase RandomLod() {
     LodGroupCase c;
-    const int n = IRange(0, 5);
-    float t = OneIn(6) ? Range(0.5f, 1.5f) : Range(0.3f, 1.0f);
+    const int n = rnd.Between(0, 5);
+    float t = rnd.OneIn(6) ? rnd.Range(0.5f, 1.5f) : rnd.Range(0.3f, 1.0f);
     for (int i = 0; i < n; ++i) {
-        if (OneIn(8)) t = Range(-0.2f, 1.2f);          // out of order or out of range: an invalid group
-        else t *= Range(0.2f, 0.9f);
-        c.thr.push_back(OneIn(12) ? 0.0f : t);
+        if (rnd.OneIn(8)) t = rnd.Range(-0.2f, 1.2f);          // out of order or out of range: an invalid group
+        else t *= rnd.Range(0.2f, 0.9f);
+        c.thr.push_back(rnd.OneIn(12) ? 0.0f : t);
     }
-    c.p.size = OneIn(10) ? Range(-1.0f, 0.0f) : Range(0.01f, 50.0f);
-    c.p.cullScreenHeight = OneIn(3) ? 0.0f : (OneIn(10) ? Range(-0.1f, 0.0f) : Range(0.0f, 0.1f));
-    c.p.minPixelHeight = OneIn(2) ? 0.0f : Range(0.0f, 40.0f);
+    c.p.size = rnd.OneIn(10) ? rnd.Range(-1.0f, 0.0f) : rnd.Range(0.01f, 50.0f);
+    c.p.cullScreenHeight = rnd.OneIn(3) ? 0.0f : (rnd.OneIn(10) ? rnd.Range(-0.1f, 0.0f) : rnd.Range(0.0f, 0.1f));
+    c.p.minPixelHeight = rnd.OneIn(2) ? 0.0f : rnd.Range(0.0f, 40.0f);
     c.p.fadeMode = int32_t(rnd.Below(2));
-    c.p.fadeWidth = OneIn(6) ? Range(-0.5f, 0.0f) : Range(0.0f, 0.6f);
-    c.p.hysteresis = OneIn(6) ? (OneIn(2) ? Range(-0.5f, 0.0f) : Range(0.9f, 1.5f)) : Range(0.0f, 0.3f);
+    c.p.fadeWidth = rnd.OneIn(6) ? rnd.Range(-0.5f, 0.0f) : rnd.Range(0.0f, 0.6f);
+    c.p.hysteresis = rnd.OneIn(6) ? (rnd.OneIn(2) ? rnd.Range(-0.5f, 0.0f) : rnd.Range(0.9f, 1.5f)) : rnd.Range(0.0f, 0.3f);
     for (int i = 0; i < n; ++i) {
         LodLevel l;
         l.screenHeight = c.thr[size_t(i)];
@@ -464,23 +461,23 @@ LodGroupCase RandomLod() {
     c.g.hysteresis = c.p.hysteresis;
     switch (rnd.Below(8)) {
     case 0: c.v.fovYDeg = 0.0f; break;
-    case 1: c.v.fovYDeg = float(IRange(-1, 4) * 90); break;
-    case 2: c.v.fovYDeg = Range(-10.0f, 0.01f); break;
-    default: c.v.fovYDeg = Range(20.0f, 120.0f); break;
+    case 1: c.v.fovYDeg = float(rnd.Between(-1, 4) * 90); break;
+    case 2: c.v.fovYDeg = rnd.Range(-10.0f, 0.01f); break;
+    default: c.v.fovYDeg = rnd.Range(20.0f, 120.0f); break;
     }
-    c.v.viewportHeightPx = OneIn(10) ? (OneIn(2) ? 0.0f : -100.0f) : Range(100.0f, 2200.0f);
+    c.v.viewportHeightPx = rnd.OneIn(10) ? (rnd.OneIn(2) ? 0.0f : -100.0f) : rnd.Range(100.0f, 2200.0f);
     return c;
 }
 float RandomDistance() {
     switch (rnd.Below(10)) {
     case 0: return 0.0f;
-    case 1: return Range(-5.0f, 0.0f);
-    case 2: return Range(0.0f, 1e-5f);
-    case 3: return Range(1000.0f, 1e6f);
-    default: return Range(0.0f, 300.0f);
+    case 1: return rnd.Range(-5.0f, 0.0f);
+    case 2: return rnd.Range(0.0f, 1e-5f);
+    case 3: return rnd.Range(1000.0f, 1e6f);
+    default: return rnd.Range(0.0f, 300.0f);
     }
 }
-float RandomBias() { return OneIn(8) ? Range(-1.0f, 0.0f) : (OneIn(3) ? 1.0f : Range(0.2f, 3.0f)); }
+float RandomBias() { return rnd.OneIn(8) ? rnd.Range(-1.0f, 0.0f) : (rnd.OneIn(3) ? 1.0f : rnd.Range(0.2f, 3.0f)); }
 
 bool SameSel(const LodSelection& a, const LodSelection& b, const char* what, int i) {
     bool ok = SameInt(a.level, b.level, what, i);
@@ -531,10 +528,10 @@ void CompareLod(int& cases, int& bad, int& walks, int& walkBad, int& byDistance,
         ok = TanFloat([&] { return c.v.FovHeightPx(); }, okay_lod_fov_height_px(c.v), "FovHeightPx", i) && ok;
         for (int k = 0; k < 4; ++k) {
             const float d = RandomDistance(), bias = RandomBias();
-            const int prev = IRange(-2, int(n) + 2);
+            const int prev = rnd.Between(-2, int(n) + 2);
             ok = TanFloat([&] { return LodGroupScreenHeight(c.g, d, c.v, bias); },
                           okay_lod_group_screen_height(t, n, c.p, d, c.v, bias), "LodGroupScreenHeight", i) && ok;
-            const float sz = Range(0.0f, 30.0f), sh = OneIn(8) ? 0.0f : Range(0.0f, 1.2f);
+            const float sz = rnd.Range(0.0f, 30.0f), sh = rnd.OneIn(8) ? 0.0f : rnd.Range(0.0f, 1.2f);
             ok = TanFloat([&] { return LodScreenHeightFor(sz, d, c.v.fovYDeg); },
                           okay_lod_screen_height_for(sz, d, c.v.fovYDeg), "LodScreenHeightFor", i) && ok;
             ok = TanFloat([&] { return LodDistanceFor(sz, sh, c.v.fovYDeg); }, okay_lod_distance_for(sz, sh, c.v.fovYDeg),
@@ -542,11 +539,11 @@ void CompareLod(int& cases, int& bad, int& walks, int& walkBad, int& byDistance,
             ok = TanSel([&] { return SelectLod(c.g, d, c.v, bias, prev); }, okay_lod_select(t, n, c.p, d, c.v, bias, prev),
                         "SelectLod", i) && ok;
             // By height: no tangent, so exact.
-            const float hgt = OneIn(10) ? Range(-0.5f, 0.0f) : Range(0.0f, 1.2f);
-            const float cullH = OneIn(2) ? -1.0f : Range(-0.05f, 0.2f);
+            const float hgt = rnd.OneIn(10) ? rnd.Range(-0.5f, 0.0f) : rnd.Range(0.0f, 1.2f);
+            const float cullH = rnd.OneIn(2) ? -1.0f : rnd.Range(-0.05f, 0.2f);
             ok = SameSel(SelectLodByHeight(c.g, hgt, prev, cullH), okay_lod_select_by_height(t, n, c.p, hgt, prev, cullH),
                          "SelectLodByHeight", i) && ok;
-            const int level = IRange(-1, int(n));
+            const int level = rnd.Between(-1, int(n));
             ok = TanFloat([&] { return LodSwitchDistance(c.g, level, c.v, bias); },
                           okay_lod_switch_distance(t, n, c.p, level, c.v, bias), "LodSwitchDistance", i) && ok;
         }
@@ -559,11 +556,11 @@ void CompareLod(int& cases, int& bad, int& walks, int& walkBad, int& byDistance,
         const float* t = c.thr.data();
         const uint64_t n = c.thr.size();
         int sa = -1, sb = -1;
-        float d = Range(0.0f, 200.0f);
-        const float step = Range(0.1f, 8.0f);
+        float d = rnd.Range(0.0f, 200.0f);
+        const float step = rnd.Range(0.1f, 8.0f);
         bool ok = true;
         for (int f = 0; f < 200; ++f) {
-            d += (f < 100 ? -step : step) * Range(0.0f, 1.0f);
+            d += (f < 100 ? -step : step) * rnd.Range(0.0f, 1.0f);
             const LodSelection b = okay_lod_select(t, n, c.p, d, c.v, 1.0f, sb);
             LodSelection a;
             if (!TanSel([&] { return SelectLod(c.g, d, c.v, 1.0f, sa); }, b, "SelectLod walk", i, &a)) {
@@ -579,17 +576,17 @@ void CompareLod(int& cases, int& bad, int& walks, int& walkBad, int& byDistance,
     // Distance mode.
     for (int i = 0; i < 60000; ++i) {
         std::vector<float> sd;
-        const int n = IRange(0, 6);
-        float v = Range(0.0f, 20.0f);
+        const int n = rnd.Between(0, 6);
+        float v = rnd.Range(0.0f, 20.0f);
         for (int k = 0; k < n; ++k) {
-            if (OneIn(6)) v = Range(-5.0f, 40.0f);   // not rising, or below the 0.05 floor
-            else v += Range(0.0f, 40.0f);
-            sd.push_back(OneIn(15) ? 0.0f : v);
+            if (rnd.OneIn(6)) v = rnd.Range(-5.0f, 40.0f);   // not rising, or below the 0.05 floor
+            else v += rnd.Range(0.0f, 40.0f);
+            sd.push_back(rnd.OneIn(15) ? 0.0f : v);
         }
-        const float cull = OneIn(3) ? 0.0f : (OneIn(8) ? Range(0.0f, 0.1f) : Range(0.0f, 200.0f));
-        const float hy = OneIn(6) ? Range(-0.5f, 1.5f) : Range(0.0f, 0.3f);
-        const float d = OneIn(10) ? Range(-3.0f, 1e-4f) : Range(0.0f, 300.0f);
-        const int prev = IRange(-2, n + 2);
+        const float cull = rnd.OneIn(3) ? 0.0f : (rnd.OneIn(8) ? rnd.Range(0.0f, 0.1f) : rnd.Range(0.0f, 200.0f));
+        const float hy = rnd.OneIn(6) ? rnd.Range(-0.5f, 1.5f) : rnd.Range(0.0f, 0.3f);
+        const float d = rnd.OneIn(10) ? rnd.Range(-3.0f, 1e-4f) : rnd.Range(0.0f, 300.0f);
+        const int prev = rnd.Between(-2, n + 2);
         const bool ok = SameSel(SelectLodByDistance(sd, cull, hy, d, prev),
                                 okay_lod_select_by_distance(sd.data(), sd.size(), cull, hy, d, prev), "SelectLodByDistance", i);
         ++byDistance;
@@ -618,34 +615,34 @@ MipTexture RandomTexture(int id) {
     t.id = id;
     auto dim = [] {
         switch (rnd.Below(6)) {
-        case 0: return 1 << IRange(0, 13);
-        case 1: return IRange(0, 3);
-        default: return IRange(1, 4096);
+        case 0: return 1 << rnd.Between(0, 13);
+        case 1: return rnd.Between(0, 3);
+        default: return rnd.Between(1, 4096);
         }
     };
     t.width = dim();
-    t.height = OneIn(3) ? t.width : dim();
-    t.mipCount = OneIn(2) ? 0 : IRange(-1, 15);
+    t.height = rnd.OneIn(3) ? t.width : dim();
+    t.mipCount = rnd.OneIn(2) ? 0 : rnd.Between(-1, 15);
     const float bpps[] = {0.5f, 1.0f, 4.0f, 8.0f, 16.0f};
-    t.bytesPerPixel = OneIn(6) ? Range(0.0f, 6.0f) : bpps[rnd.Below(5)];
+    t.bytesPerPixel = rnd.OneIn(6) ? rnd.Range(0.0f, 6.0f) : bpps[rnd.Below(5)];
     switch (rnd.Below(6)) {
     case 0: t.screenPixels = 0.0f; break;
-    case 1: t.screenPixels = Range(-10.0f, 0.0f); break;
-    case 2: t.screenPixels = float(1 << IRange(0, 12)); break;   // exact powers of two: log2 lands on whole numbers
-    default: t.screenPixels = Range(0.01f, 3000.0f); break;
+    case 1: t.screenPixels = rnd.Range(-10.0f, 0.0f); break;
+    case 2: t.screenPixels = float(1 << rnd.Between(0, 12)); break;   // exact powers of two: log2 lands on whole numbers
+    default: t.screenPixels = rnd.Range(0.01f, 3000.0f); break;
     }
-    t.uvScale = OneIn(8) ? Range(-1.0f, 0.0f) : (OneIn(2) ? 1.0f : Range(0.1f, 8.0f));
-    t.importance = OneIn(8) ? Range(-1.0f, 0.0f) : Range(0.0f, 5.0f);
-    t.previousMip = OneIn(2) ? -1 : IRange(-1, 14);
-    t.pinned = OneIn(12);
+    t.uvScale = rnd.OneIn(8) ? rnd.Range(-1.0f, 0.0f) : (rnd.OneIn(2) ? 1.0f : rnd.Range(0.1f, 8.0f));
+    t.importance = rnd.OneIn(8) ? rnd.Range(-1.0f, 0.0f) : rnd.Range(0.0f, 5.0f);
+    t.previousMip = rnd.OneIn(2) ? -1 : rnd.Between(-1, 14);
+    t.pinned = rnd.OneIn(12);
     return t;
 }
 MipOptions RandomOptions() {
     MipOptions o;
     o.budgetBytes = 0.0f;
-    o.mipBias = OneIn(3) ? 0.0f : Range(-2.0f, 2.0f);
-    o.minDimension = OneIn(4) ? IRange(-2, 1) : 1 << IRange(0, 7);
-    o.hysteresis = OneIn(6) ? Range(-0.5f, 0.0f) : Range(0.0f, 1.0f);
+    o.mipBias = rnd.OneIn(3) ? 0.0f : rnd.Range(-2.0f, 2.0f);
+    o.minDimension = rnd.OneIn(4) ? rnd.Between(-2, 1) : 1 << rnd.Between(0, 7);
+    o.hysteresis = rnd.OneIn(6) ? rnd.Range(-0.5f, 0.0f) : rnd.Range(0.0f, 1.0f);
     return o;
 }
 
@@ -654,7 +651,7 @@ void CompareMips(int& singles, int& singleBad, int& plans, int& planBad, long lo
         const MipTexture t = RandomTexture(i);
         const MipOptions o = RandomOptions();
         bool ok = SameInt(FullMipCount(t.width, t.height), okay_mip_full_mip_count(t.width, t.height), "FullMipCount", i);
-        const int from = IRange(-2, 16), count = IRange(0, 16);
+        const int from = rnd.Between(-2, 16), count = rnd.Between(0, 16);
         ok = SameBits(MipChainBytes(t.width, t.height, t.bytesPerPixel, from, count),
                       okay_mip_chain_bytes(t.width, t.height, t.bytesPerPixel, from, count), "MipChainBytes", i) && ok;
         const int a = DesiredMip(t, o), b = okay_mip_desired_mip(t, o);
@@ -664,11 +661,11 @@ void CompareMips(int& singles, int& singleBad, int& plans, int& planBad, long lo
     }
     std::vector<MipChoice> out(64);
     for (int i = 0; i < 20000; ++i, ++plans) {
-        const int n = OneIn(20) ? 0 : IRange(1, 48);
+        const int n = rnd.OneIn(20) ? 0 : rnd.Between(1, 48);
         std::vector<MipTexture> tex;
         for (int k = 0; k < n; ++k) tex.push_back(RandomTexture(k * 3 + 1));
-        if (n > 1 && OneIn(4)) {   // copies of a few textures: equal scores, so the smaller index must go first
-            const int m = IRange(1, std::min(n - 1, 4));
+        if (n > 1 && rnd.OneIn(4)) {   // copies of a few textures: equal scores, so the smaller index must go first
+            const int m = rnd.Between(1, std::min(n - 1, 4));
             for (int k = m; k < n; ++k) {
                 const int id = tex[size_t(k)].id;
                 tex[size_t(k)] = tex[size_t(k % m)];
@@ -680,9 +677,9 @@ void CompareMips(int& singles, int& singleBad, int& plans, int& planBad, long lo
         // Budgets: none, roomy, tight, impossible.
         switch (rnd.Below(5)) {
         case 0: o.budgetBytes = 0.0f; break;
-        case 1: o.budgetBytes = free.desiredBytes * Range(1.0f, 1.5f); break;
-        case 2: o.budgetBytes = free.desiredBytes * Range(0.001f, 0.05f); break;
-        default: o.budgetBytes = free.desiredBytes * Range(0.05f, 1.0f); break;
+        case 1: o.budgetBytes = free.desiredBytes * rnd.Range(1.0f, 1.5f); break;
+        case 2: o.budgetBytes = free.desiredBytes * rnd.Range(0.001f, 0.05f); break;
+        default: o.budgetBytes = free.desiredBytes * rnd.Range(0.05f, 1.0f); break;
         }
         const MipPlan a = PlanMips(tex, o);
         PlanTotals tb{};

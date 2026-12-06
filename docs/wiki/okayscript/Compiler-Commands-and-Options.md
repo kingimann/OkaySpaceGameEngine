@@ -1,7 +1,7 @@
 # Compiler Commands and Options
 
 This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`,
-`fmt`, `profile` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
+`fmt`, `profile`, `debug` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
 one environment variable, the default output names, and how the VS Code extension calls the compiler. Every option
 below was run with the compiler built from this repository on 2026-12-04; outputs shown are copied from those runs.
 
@@ -24,6 +24,8 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [Environment variables](#environment-variables)
 - [okayscript fmt](#okayscript-fmt)
 - [Debugging with gdb](#debugging-with-gdb)
+- [Debugging on Windows: the PDB](#debugging-on-windows-the-pdb)
+- [okayscript debug](#okayscript-debug)
 - [okayscript profile](#okayscript-profile)
 - [okayscript lsp (the language server)](#okayscript-lsp-the-language-server)
 - [The VS Code extension](#the-vs-code-extension)
@@ -589,8 +591,10 @@ function main() {
 |---|---|---|
 | `OKAYSCRIPT_LIBRARY` | `okayscript lsp` | the folder of the standard library's `.okay` files, for hover and go to definition into `okay/`. Without it the server looks for `okay/` beside the program, then the source tree's `okayscript/okay`. Compiling never needs it (the library is inside the compiler). |
 | `TEMP` | `okayscript run` on Windows | where the temporary `.exe` is written (else the current folder) |
+| `OKAYSCRIPT_DEBUGGER` | `okayscript debug` | the debugger to start (a full path; `--debugger` wins over it). Without it: gdb on `PATH` (Linux); WinDbg, Visual Studio, then the Windows SDK's windbg and cdb (Windows) |
+| `PATH`, `LOCALAPPDATA`, `ProgramFiles(x86)` | `okayscript debug` | where it looks for gdb (Linux), and for WinDbg, `vswhere` and the Windows SDK debuggers (Windows) |
 
-The compiler reads no other variables. A compiled program reads only what its own code asks for (`os.Env`). The test
+The compiler reads no other variables (`debug` reads the three above to find a debugger). A compiled program reads only what its own code asks for (`os.Env`). The test
 scripts use their own: `OKAY_TEST_DIR` (an empty folder per test program), `TARGETS`/`OKAYSCRIPT_TARGET` (which
 targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step count), `OKAYSCRIPT` (the compiler
 `scripts/wiki_examples.py` uses).
@@ -656,10 +660,11 @@ The language server does the same for **Format Document** (`textDocument/formatt
 
 ## Debugging with gdb
 
-**Status: Implemented for linux-x64** 2026-12-05 (tested with gdb 15 by `tests/gdb/run_gdb.sh`); linux-arm64 programs
-have the line table and unwind tables only; Windows programs have no debug information yet.
+**Status: Implemented for linux-x64** 2026-12-05 (tested with gdb 15 by `tests/gdb/run_gdb.sh`). linux-arm64 programs
+carry the same information since 2026-12-06 (checked by our own reader, `check_dwarf`, on every test program; **not
+tried with a debugger on a real ARM64 machine**). Windows programs: see [Debugging on Windows](#debugging-on-windows-the-pdb).
 
-Every linux-x64 program `okayscript build` writes carries DWARF 5 debug information: the line table (`.debug_line`),
+Every linux-x64 and linux-arm64 program `okayscript build` writes carries DWARF 5 debug information: the line table (`.debug_line`),
 unwind tables (`.eh_frame`), and since 2026-12-05 the types and variables (`.debug_info`, `.debug_abbrev`): each
 function with its parameters and local variables, numbers, `bool`, `char`, structs, classes (a pointer to the object),
 enums (an enum with data is a union of its `tag` and one struct per case), arrays, `ptr<T>`, `string_view` and slices
@@ -678,31 +683,116 @@ Breakpoint 1, Area (p=..., scale=2) at ./debug_info.okay:29
 p = {x = 3, y = 4}
 scale = 2
 (gdb) continue
-Breakpoint 2, Area (p=..., scale=<optimized out>) at ./debug_info.okay:30
+Breakpoint 2, Area (p=..., scale=2) at ./debug_info.okay:30
 30          print($"{label} {total} {half} {color as int}")
 (gdb) info locals
 weights = {1, 2, 3}
 color = Green
 shape = {tag = Box, Box = {w = 3, h = 4}}
-label = {data = 0x42f1f8 "area", length = 4}
+label = {data = 0x4308b8 "area", length = 4}
 half = 0.5
 total = 26
 w = <optimized out>
 h = <optimized out>
 (gdb) bt
-#0  Area (p=..., scale=<optimized out>) at ./debug_info.okay:30
-#1  0x0000000000400675 in main () at ./debug_info.okay:39
+#0  Area (p=..., scale=2) at ./debug_info.okay:30
+#1  0x00000000004007c0 in main () at ./debug_info.okay:39
 ```
 
 (`tests/run/debug_info.okay`, run with GNU gdb 15.1 on 2026-12-06; `tests/gdb/run_gdb.sh` checks these lines.) Limits:
 
-- A value kept in a register is shown only while it is in use (a DWARF location list with that one range): after its
-  last use the register holds other values, so gdb says `<optimized out>` (above: `scale` at the second stop, and `w`
-  and `h`, which are not set yet). A value kept in memory has one place for the whole function, so before its first
+- A value kept in a register is shown from where it is set (a DWARF location list with that one range). A `--no-opt`
+  build keeps every named variable's value in its register to the end of the function, so a parameter is still
+  readable after its last use (above: `scale` at the second stop); before a variable is set gdb says
+  `<optimized out>` (above: `w` and `h`). A normal build gives the register to other values after the last use, and
+  gdb then says `<optimized out>`. A value kept in memory has one place for the whole function, so before its first
   assignment it shows an old value.
 - A normal build runs the optimizer, which folds constants and splits small structs: such variables show
   `<optimized out>` (in the example, `label` and `total`). Build with `--no-opt` to keep every variable.
-- There is no `okayscript debug` command of our own yet.
+- `okayscript debug` (below) does the build with `--no-opt` and starts gdb with printers that show a `List`, a `Map`,
+  a `string` and a `string_view` as their items and text.
+
+## Debugging on Windows: the PDB
+
+**Status: Implemented; read by the Windows SDK's debugger `cdb` on CI, not yet tried in the Visual Studio or WinDbg windows** (2026-12-06). Every windows-x64 program
+`okayscript build` writes gets a PDB beside it (`prog.exe`, `prog.pdb`), the file Microsoft's debuggers read; the .exe
+names it (with its full path) in its debug directory. It holds the functions, the source lines, the parameters and local
+variables with their places (a register over the stretch of code where the value is there, or the frame), and their
+types: numbers, `bool`, `char`, structs, enums, enums with data (a union), arrays, pointers, `string_view`, `List`,
+`string`. Each function's result type is in it too.
+
+Tested here (Linux), without Windows: our own reader `check_pdb` reads the PDB of every windows-x64 test program and
+checks it against the .exe and its trace table (`tests/run_tests.sh`), LLVM's `llvm-pdbutil` reads it without errors,
+and LLDB (a real debugger, with its own PDB reader) loads `prog.exe` with its PDB: a breakpoint at a source line finds
+its address, and at that address it shows the function, the line, the variables with their types, a struct's fields
+and an enum's names (`tests/pdb/run_lldb_pdb.sh`; the enum values are checked by OkayCodegen's `test_pdb`). Running a program under WinDbg or Visual Studio has **not** been
+done yet (no Windows machine here). A CI check (`okaycodegen-run.yml`, Windows job) runs the Windows SDK's console
+debugger `cdb` on `debug_me.okay` with its PDB when the runner has it: it stops at a source line and must list the
+variables with their values. Its first runs: cdb stopped at the source line and listed the variables with their types
+and values (`bonus = 0n2`, `total = 0n47`). The programs now also carry Windows unwind tables (`.pdata`, `.xdata`), so
+a debugger can walk the call stack past the current function. Limits:
+
+- The source paths in the PDB are the full paths as they were when it was built; standard library files
+  (`okay/core.okay` ...) are inside the compiler and not on disk, so a debugger has no text for them.
+- A value whose place is "the address kept in a stack slot" has no CodeView record; such a variable is listed as
+  optimized out. Build with `--no-opt` (or use `okayscript debug`) to keep every variable.
+- The program has no checksums of its source files in the PDB (a debugger does not warn when the file changed).
+
+## okayscript debug
+
+**Status: Implemented** on Linux (gdb; tested by `tests/debug/run_debug.sh` with gdb 15.1 on 2026-12-06). On Windows
+`--no-launch` runs on every CI run (on GitHub's runner it found Visual Studio); actually starting WinDbg or Visual Studio
+has not been tried.
+
+```text
+okayscript debug [--no-launch] [--mi] [--debugger <path>] [-o <exe>] <file.okay> [args...]
+```
+
+Builds the program for this machine with `--no-opt` (every variable keeps a place a debugger can read) and opens it in
+a debugger; the arguments after the file go to the program. The program is written beside the source as
+`<name>-debug` (Linux) or `<name>-debug.exe` with `<name>-debug.pdb` (Windows); `-o` picks another name.
+
+- **Linux:** starts gdb (found on `PATH`) with a small Python file of OkayScript printers, written beside the program
+  as `<name>-debug.printers.py`. gdb then shows a `List` as its items, a `Map` as its keys and values, a `string` and a
+  `string_view` as text. A session, as run (gdb 15.1, 2026-12-06; the commands typed after `(gdb)`):
+
+```text
+$ okayscript debug examples/okayscript_native/debug_me.okay
+okayscript debug: OkayScript printers loaded (string, string_view, List, Map).
+  break <file.okay>:<line>   run   next   step   continue   info args   info locals   print <name>   bt   quit
+(gdb) break debug_me.okay:22
+Breakpoint 1 at 0x4002a0: file ./debug_me.okay, line 22.
+(gdb) run
+Breakpoint 1, Score (p=..., bonus=2) at ./debug_me.okay:22
+22          print($"{title} {p.name}: {total}")
+(gdb) info args
+p = {name = "ann", level = 4}
+bonus = 2
+(gdb) info locals
+hits = List<int>, 2 items = {3, 5}
+seen = Map<string_view, int>, 1 items = {["ann"] = 4}
+title = "hero"
+total = 47
+(gdb) bt
+#0  Score (p=..., bonus=2) at ./debug_me.okay:22
+#1  0x00000000004006f8 in main () at ./debug_me.okay:28
+```
+
+- **Windows:** writes the .exe and its PDB and opens the program in the first debugger it finds: the one
+  `OKAYSCRIPT_DEBUGGER` or `--debugger` names, WinDbg from the Microsoft Store (`WinDbgX.exe`), Visual Studio (found with
+  `vswhere`; opened with `/DebugExe`, press F10 or F11 to start stepping), then the Windows SDK's `windbg.exe` and
+  `cdb.exe`. WinDbg and cdb are started with `-y` (the PDB's folder), `-srcpath` (the source's folder) and `bu main; g`,
+  so they stop at `main`. With no debugger it says how to install WinDbg (`winget install Microsoft.WinDbg`) or Visual
+  Studio, and how to open the program by hand, and exits 69.
+- **For editors and tools** (the Script Editor's Debugger panel): `--no-launch` builds, starts nothing and prints one
+  `key value` line per fact: `exe`, `pdb` (Windows), `printers` (Linux), `debugger` (a path, or `none`) and `command`
+  (the command line it would run). `--mi` starts gdb with its machine interface (`--interpreter=mi3`) for a front end.
+
+Exit codes: as `build` for a mistake in the program (2, 64, 66, 73); 69 when no debugger was found (the program is
+built); otherwise the debugger's own exit code (Windows' window debuggers are left running and the command returns 0).
+`debug` builds for this machine only, like `run`. We start gdb rather than a debugger of our own over ptrace: gdb
+already reads all of our DWARF (types, location lists), steps, stops at any line and follows threads and signals; a
+debugger of ours that did as much would be a large project of its own.
 
 ## okayscript profile
 

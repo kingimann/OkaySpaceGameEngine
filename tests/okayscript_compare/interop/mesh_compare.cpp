@@ -227,19 +227,40 @@ bool SameSkin(const SkinData& a, uint64_t h, uint64_t k, int i) {
 
 // ---------------------------------------------------------------------------------------------- matrices
 
+// A rotation: a random unit quaternion (no sine or cosine, whose last bits differ between platforms and would change
+// the counts this prints).
+Quat RandomRotation() {
+    const float x = rnd.Range(-1, 1), y = rnd.Range(-1, 1), z = rnd.Range(-1, 1), w = rnd.Range(-1, 1);
+    return Quat{x, y, z, w}.Normalized();
+}
+// A rotation about the X axis by at most 90 degrees either way: the half angle's cosine and sine from t = tan(angle / 4).
+Quat RandomRotationX() {
+    const float t = rnd.Range(-0.4142f, 0.4142f), d = 1.0f + t * t;
+    return Quat{2.0f * t / d, 0.0f, 0.0f, (1.0f - t * t) / d};
+}
+
 Mat4 RandomMatrix() {
     Mat4 m;
     switch (rnd.Below(5)) {
     case 0: for (float& f : m.m) f = rnd.Range(-3.0f, 3.0f); break;
-    case 1: m = Mat4::TRS(RV(10.0f), Quat::Euler(rnd.Range(-180, 180), rnd.Range(-180, 180), rnd.Range(-180, 180)),
-                          Vec3{rnd.Range(-3, 3), rnd.Range(-3, 3), rnd.Range(-3, 3)}); break;
+    case 1: {
+        const Vec3 t = RV(10.0f);
+        const Quat q = RandomRotation();
+        m = Mat4::TRS(t, q, Vec3{rnd.Range(-3, 3), rnd.Range(-3, 3), rnd.Range(-3, 3)});
+        break;
+    }
     case 2: for (float& f : m.m) f = rnd.Range(-1.0f, 1.0f) * 0.0001f; break;   // tiny but well formed or not
     case 3: {   // singular: two equal columns
         for (float& f : m.m) f = rnd.Range(-3.0f, 3.0f);
         for (int r = 0; r < 4; ++r) m.m[4 + r] = m.m[r];
         break;
     }
-    default: m = Mat4::TRS(RV(5.0f), Quat::Euler(rnd.Range(-90, 90), 0, 0), Vec3{1, 1, 1}); m.m[3] = rnd.Range(-0.2f, 0.2f); break;
+    default: {
+        const Vec3 t = RV(5.0f);
+        m = Mat4::TRS(t, RandomRotationX(), Vec3{1, 1, 1});
+        m.m[3] = rnd.Range(-0.2f, 0.2f);
+        break;
+    }
     }
     return m;
 }
@@ -360,6 +381,22 @@ void Attributes(Made& md, bool uv, bool cornerUV, bool normals, bool colours, bo
     }
 }
 
+// Sine and cosine for making inputs, with only + - * / in double (so the same bits on every platform, where the C
+// library's sinf and cosf differ in the last bit): the angle less a whole number of turns, then the Taylor series.
+float Sin(float a) {
+    const double turn = 6.283185307179586;
+    double x = double(a);
+    const double k = x / turn;
+    x -= turn * double((long long)(k < 0 ? k - 0.5 : k + 0.5));
+    double term = x, sum = x;
+    for (int n = 1; n < 14; ++n) {
+        term *= -x * x / double((2 * n) * (2 * n + 1));
+        sum += term;
+    }
+    return float(sum);
+}
+float Cos(float a) { return Sin(float(double(a) + 1.5707963267948966)); }
+
 Made Grid() {
     Made md;
     const int nx = rnd.Between(1, 24), nz = rnd.Between(1, 24);
@@ -367,7 +404,7 @@ Made Grid() {
     for (int z = 0; z <= nz; ++z)
         for (int x = 0; x <= nx; ++x) {
             const float fx = float(x) / float(nx) * 4.0f - 2.0f, fz = float(z) / float(nz) * 4.0f - 2.0f;
-            md.mesh.vertices.push_back(Vec3{fx, bump * std::sin(fx * 2.0f) * std::cos(fz * 1.5f) + (rnd.OneIn(10) ? rnd.Range(-0.05f, 0.05f) : 0.0f), fz});
+            md.mesh.vertices.push_back(Vec3{fx, bump * Sin(fx * 2.0f) * Cos(fz * 1.5f) + (rnd.OneIn(10) ? rnd.Range(-0.05f, 0.05f) : 0.0f), fz});
         }
     for (int z = 0; z < nz; ++z)
         for (int x = 0; x < nx; ++x) {
@@ -384,9 +421,9 @@ Made Sphere() {
     for (int i = 0; i <= lat; ++i)
         for (int j = 0; j <= lon; ++j) {   // the last column repeats the first: a UV seam
             const float th = 3.14159265f * float(i) / float(lat), ph = 6.2831853f * float(j) / float(lon);
-            md.mesh.vertices.push_back(Vec3{r * std::sin(th) * std::cos(ph), r * std::cos(th), r * std::sin(th) * std::sin(ph)});
+            md.mesh.vertices.push_back(Vec3{r * Sin(th) * Cos(ph), r * Cos(th), r * Sin(th) * Sin(ph)});
             md.mesh.uvs.push_back(Vec2{float(j) / float(lon), float(i) / float(lat)});
-            md.mesh.normals.push_back(Vec3{std::sin(th) * std::cos(ph), std::cos(th), std::sin(th) * std::sin(ph)});
+            md.mesh.normals.push_back(Vec3{Sin(th) * Cos(ph), Cos(th), Sin(th) * Sin(ph)});
         }
     for (int i = 0; i < lat; ++i)
         for (int j = 0; j < lon; ++j) {
@@ -447,7 +484,10 @@ Made RandomMesh(bool badIndices) {
     const bool uv = !md.mesh.uvs.empty() ? !rnd.OneIn(4) : rnd.OneIn(2);
     const bool normals = !md.mesh.normals.empty() ? !rnd.OneIn(4) : rnd.OneIn(3);
     // Skins with split corner UVs too: each split vertex takes the skin of the vertex it came from (design note 88).
-    Attributes(md, uv, rnd.OneIn(6), normals, rnd.OneIn(3), rnd.OneIn(4));
+    const bool cornerUV = rnd.OneIn(6);
+    const bool colors = rnd.OneIn(3);
+    const bool skin = rnd.OneIn(4);
+    Attributes(md, uv, cornerUV, normals, colors, skin);
     if (rnd.OneIn(3)) {   // move it all somewhere
         const Vec3 off = RV(50.0f);
         for (Vec3& v : md.mesh.vertices) v = v + off;

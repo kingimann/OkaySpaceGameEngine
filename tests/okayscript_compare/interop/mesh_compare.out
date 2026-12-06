@@ -1,10 +1,10 @@
 matrices (product, Inverse, Transpose, MultiplyPoint, MultiplyVector, Normalized, LookAt, Perspective, SetCamera): 40000 compared, 0 differ
 SplitCornerUVs and ComputeSmoothNormals: 1500 compared, 0 differ
-simplified: 304116 triangles to 187518 in 56813 collapses; 373 skinned (45 of them with corner UVs), 80 refused or mismatched
+simplified: 281188 triangles to 173359 in 52824 collapses; 309 skinned, 61 refused or mismatched
 SimplifyMesh and MeshSurfaceArea: 1500 compared, 0 differ
-LOD chains: 781 levels
+LOD chains: 709 levels
 GenerateLodChain and MakeLodGroup: 300 compared, 0 differ
-merges: 282240 vertices, 1265 inputs skipped; 1830 merged meshes from plans
+merges: 325365 vertices, 1248 inputs skipped; 1684 merged meshes from plans
 MergeStaticMeshes: 800 compared, 0 differ
 BuildMergedMeshes: 400 compared, 0 differ
 identical

@@ -1,0 +1,7 @@
+// Round E8 (X27): the method must exist.
+struct P {
+    long x
+}
+export "C" "okay_p_" {
+    y = P.Y
+}

@@ -1,0 +1,1 @@
+bad/export_list_text_param.okay:4:5: error OS2041: string_view cannot cross the C boundary: use numbers, bool, pointers, or structs of them (a string_view is ptr<unsigned char> and a length; a char is an unsigned int)

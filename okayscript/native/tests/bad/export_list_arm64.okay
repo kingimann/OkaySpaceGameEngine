@@ -1,0 +1,5 @@
+// Round E8 (X27): an `export "C"` list makes `export "C"` functions, which a linux-arm64 executable cannot have.
+function A() -> long { return 1 }
+export "C" "okay_" {
+    a = A
+}

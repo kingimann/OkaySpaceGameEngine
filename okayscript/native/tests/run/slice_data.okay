@@ -1,0 +1,18 @@
+// Round E8: `s.Data()` is a slice's first item as a pointer (as on a string_view): safe to take, `unsafe` to use. The
+// pattern it is for: check a slice's length once, then a hot loop through the pointer (engine.core.base64).
+function SumPairs(long[] xs) -> long {
+    long t = 0
+    unsigned long n = xs.length - xs.length % 2
+    ptr<long> p = xs.Data()
+    unsafe {
+        for (unsigned long i = 0; i < n; i += 2) {
+            t += p[i] * p[i + 1]
+        }
+    }
+    return t
+}
+long[5] a = [1, 2, 3, 4, 5]
+print(SumPairs(a))
+print(SumPairs(a[1..]))
+long[] none = a[0..0]
+print(SumPairs(none))

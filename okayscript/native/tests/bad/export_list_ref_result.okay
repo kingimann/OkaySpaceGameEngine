@@ -1,0 +1,8 @@
+// Round E8 (X27): a `ref` result is a place, which C cannot hold.
+struct P {
+    long x
+    function X(ref this) -> ref long { return x }
+}
+export "C" "okay_p_" {
+    x = P.X
+}

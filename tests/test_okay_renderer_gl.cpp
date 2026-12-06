@@ -16,6 +16,7 @@
 #include "gl_test_context.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
@@ -557,6 +558,86 @@ int main() {
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
     oldGl.reset();
     glWin.reset();
+
+    TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");
+    if (Device* dev = r->GetDevice()) {
+        const ComputeCaps cc = dev->GetComputeCaps();
+        std::printf("  compute %s, indirect draws %s\n", cc.compute ? "yes" : "no", cc.drawIndirect ? "yes" : "no");
+        ShaderTarget target;
+        if (!cc.compute || !cc.drawIndirect || !ShaderTargetFor(dev->GetCaps().backend, target)) {
+            std::printf("  (no compute or indirect draws on this device: the step is not run)\n");
+        } else {
+            // 16 quads in a 4 x 4 grid; the compute pass places them and keeps the even ones (instance count 1, the odd
+            // ones 0), one indexed command per quad whose first instance is the quad's record in the buffer it wrote.
+            const char* kCull =
+                "shader \"Test/PlaceQuads\";\nprogram;\nuniform vec4 u_count;\nbuffer quads write;\nindirect draws;\n"
+                "compute(8) {\n"
+                "    float i = globalId.x;\n"
+                "    if (i < u_count.x) {\n"
+                "        quads[i] = vec4(-0.75 + mod(i, 4.0) * 0.5, -0.75 + floor(i / 4.0) * 0.5, 0.15, 1.0);\n"
+                "        drawIndexedIndirect(draws, i, 6.0, mod(i, 2.0) < 0.5 ? 1.0 : 0.0, 0.0, 0.0, i);\n"
+                "    }\n"
+                "}\n";
+            const char* kQuad =
+                "shader \"Test/Quad\";\nprogram;\nattribute vec3 a_position;\nattribute vec4 i_data0;\n"
+                "vertex { clip = vec4(a_position.xy * i_data0.z + i_data0.xy, 0.5, 1.0); }\n"
+                "fragment { color = vec4(1.0, 1.0, 1.0, 1.0); }\n";
+            const ProgramBinaries cb = BuildProgram(kCull, oshader::ProgramOptions(), target);
+            const ProgramBinaries qb = BuildProgram(kQuad, oshader::ProgramOptions(), target);
+            if (!cb.ok) std::printf("  compute program: %s\n", cb.error.c_str());
+            if (!qb.ok) std::printf("  quad program: %s\n", qb.error.c_str());
+            CHECK(cb.ok && cb.info.isCompute && cb.info.buffers.size() == 2 && qb.ok);
+            const ProgramHandle cp = cb.ok ? dev->CreateComputeProgram(ToComputeProgramDesc(cb)) : ProgramHandle{};
+            const ProgramHandle qp = qb.ok ? dev->CreateProgram(ToProgramDesc(qb)) : ProgramHandle{};
+            if (!cp.Valid()) std::printf("  CreateComputeProgram: %s\n", dev->LastError().c_str());
+            CHECK(cp.Valid() && qp.Valid());
+            if (cp.Valid() && qp.Valid() && cb.info.buffers.size() == 2) {
+                const float corners[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+                const std::uint32_t idx[6] = {0, 1, 2, 0, 2, 3};
+                VertexLayout vl; vl.Add(Attrib::Position, 3);
+                const VertexBufferHandle vb = dev->CreateVertexBuffer(vl, corners, 4);
+                const IndexBufferHandle ib = dev->CreateIndexBuffer(idx, 6);
+                const ComputeBufferHandle quads = dev->CreateComputeBuffer(16);
+                const IndirectBufferHandle draws = dev->CreateIndirectBuffer(16);
+                RenderTargetDesc td; td.width = 64; td.height = 64; td.depth = false; td.readBack = true;
+                const RenderTargetHandle rt = dev->CreateRenderTarget(td);
+                CHECK(vb.Valid() && ib.Valid() && quads.Valid() && draws.Valid() && rt.Valid());
+                ViewDesc cv; cv.target = rt; cv.width = 64; cv.height = 64;
+                dev->SetView(200, cv);
+                ViewDesc dv; dv.target = rt; dv.width = 64; dv.height = 64; dv.clearColor = true;
+                dev->SetView(201, dv);
+                const float count[4] = {16, 0, 0, 0};
+                dev->SetUniform(dev->FindUniform(cp, "u_count"), count);
+                dev->SetComputeBuffer((std::uint8_t)cb.info.buffers[0].stage, quads, BufferAccess::Write);
+                dev->SetComputeBuffer((std::uint8_t)cb.info.buffers[1].stage, draws, BufferAccess::Write);
+                dev->Dispatch(200, cp, 2);   // 2 workgroups of 8
+                dev->SetVertexBuffer(vb);
+                dev->SetIndexBuffer(ib);
+                dev->SetInstanceBuffer(quads, 0, 16);
+                RenderState st; st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+                dev->SetState(st);
+                dev->SubmitIndirect(201, qp, draws, 0, 16);
+                std::vector<std::uint8_t> px(64 * 64 * 4, 0);
+                CHECK(dev->ReadRenderTarget(rt, px.data()));
+                int right = 0;
+                for (int i = 0; i < 16; ++i) {   // each quad's centre: white where it was kept, the clear colour where not
+                    const float cx = -0.75f + (float)(i % 4) * 0.5f, cy = -0.75f + (float)(i / 4) * 0.5f;
+                    const int x = (int)((cx * 0.5f + 0.5f) * 64.0f), y = (int)((0.5f - cy * 0.5f) * 64.0f);
+                    const std::uint8_t v = px[((std::size_t)y * 64 + (std::size_t)x) * 4];
+                    const bool kept = i % 2 == 0;
+                    if ((kept && v > 200) || (!kept && v < 50)) ++right;
+                }
+                int white = 0;
+                for (std::size_t k = 0; k < px.size(); k += 4) white += px[k] > 200 ? 1 : 0;
+                std::printf("  quads right: %d of 16; white pixels %d (8 quads of about %d)\n", right, white, (int)(0.15f * 32 * 0.15f * 32 * 4));
+                CHECK(right == 16);
+                dev->Destroy(vb); dev->Destroy(ib); dev->Destroy(quads); dev->Destroy(draws); dev->Destroy(rt);
+                dev->SetView(200, ViewDesc{}); dev->SetView(201, ViewDesc{});   // the views no longer name the target
+            }
+            if (cp.Valid()) dev->Destroy(cp);
+            if (qp.Valid()) dev->Destroy(qp);
+        }
+    }
 
     TEST_STEP("shut down");
     r.reset();

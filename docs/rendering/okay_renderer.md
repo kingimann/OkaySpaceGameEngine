@@ -328,6 +328,26 @@ OpenGL on llvmpipe): 96,816 triangles per frame with the camera's levels, 54,360
 23-28 ms per frame in three runs; picture mean difference 0.87 (17 of 19,200 pixels off by more than 40, at shadow
 edges). The nine bench scenes have no LOD Group, so their pictures and times do not change (`check_backend.py` PASS).
 
+## Stage 5: GPU-driven rendering (compute, indirect draws, culling on the GPU)
+
+The owner (2026-12-06): features first, speed after; this stage builds what culling on the GPU needs, then the culling.
+In order: (1) compute and indirect draws in `okr::Device` and a `compute` stage in the `.okayshader` compiler, (2) small
+casters out of a cascade, (3) occlusion against last frame's depth (Hi-Z), (4) culling in a compute pass that writes
+the indirect draws, (5) LOD levels made at import.
+
+**Piece 1: compute and indirect draws (done).** The `.okayshader` compiler takes compute programs
+(`docs/rendering/okay_renderer_shaders.md`, "Compute programs") and emits GLSL, HLSL, MSL and SPIR-V for them; the bgfx
+container writer and reader take compute containers ('C', with Metal's workgroup size and Vulkan's buffer entries);
+`BuildProgram` makes them and the shader cache keeps them. `okr::Device` (its own block in `Device.hpp`) gains
+`GetComputeCaps`, `CreateComputeProgram`, compute buffers (vec4 arrays, also usable as per-instance data with
+`SetInstanceBuffer`), indirect buffers, `SetComputeBuffer`, `Dispatch` and `SubmitIndirect`; `BgfxDevice` maps them to
+bgfx's dynamic vertex buffers with compute access, `createIndirectBuffer`, `setBuffer`, `dispatch` and the indirect
+`submit`. Checked on Linux, OpenGL on Mesa llvmpipe: `okay_renderer_gl`'s new step runs a compute pass that places 16
+quads in a buffer and writes one indexed draw command per quad (instance count 1 for the even ones, 0 for the odd ones,
+first instance = the quad's record), then one indirect draw reads both; all 16 quad centres are right. Direct3D 11 / 12
+(HLSL through `D3DCompile` with `cs_5_0`), Vulkan and Metal are written and checked as text or by our SPIR-V checker
+only: unverified until the WARP job runs this step on Direct3D.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -431,6 +451,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
+| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Piece 1 done** (compute programs in the compiler, compute and indirect draws in the device, tested on OpenGL); pieces 2-5 not started |
 | 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started |
 
 ## Tests

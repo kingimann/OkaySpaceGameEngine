@@ -229,6 +229,33 @@ struct DeviceOptions {
     bool softwareAdapter = false;
 };
 
+// ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
+// A compute program is an .okayshader `compute(x, y, z) { }` program (OkayShader.hpp), built by ShaderCompile's
+// BuildProgram and handed over as a ComputeProgramDesc (okr::ToComputeProgramDesc). Its buffers are vec4 arrays
+// (ComputeBuffer) and draw-command arrays (IndirectBuffer); both bind at the stage the compiler gave them
+// (oshader::ProgramBuffer::stage, after the textures). A compute buffer is also usable as per-instance data
+// (SetInstanceBuffer), so a compute pass can write what a draw reads without a trip through the CPU.
+struct ComputeBufferHandle  { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+struct IndirectBufferHandle { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+enum class BufferAccess : std::uint8_t { Read, Write, ReadWrite };
+/// What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
+struct ComputeCaps {
+    bool compute = false;        ///< compute programs, compute buffers and Dispatch
+    bool drawIndirect = false;   ///< indirect buffers and SubmitIndirect
+};
+/// One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
+struct ComputeBinary {
+    ShaderLanguage language = ShaderLanguage::None;
+    std::vector<std::uint8_t> code;
+};
+struct ComputeProgramDesc {
+    std::string name;
+    std::vector<ComputeBinary> binaries;   ///< the device takes the one for its language
+    std::vector<UniformDecl> uniforms;     ///< every uniform and sampler it reads (okr::UniformsOf)
+};
+/// One indirect draw command's size in bytes (bgfx's BGFX_CONFIG_DRAW_INDIRECT_STRIDE): two uint4.
+constexpr std::uint32_t kIndirectCommandBytes = 32;
+
 /// The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
 class Device {
 public:
@@ -299,6 +326,32 @@ public:
     /// The GPU time of API frame `apiFrame` (FrameStats::apiFrame) once the timer queries have answered for it (a frame
     /// or two later). False while unknown or when the device has no timer.
     virtual bool GpuTime(std::uint64_t apiFrame, double& ms) const = 0;
+
+    // ---- compute and indirect draws (the block above the class) ----
+    virtual ComputeCaps GetComputeCaps() const = 0;
+    /// Invalid (LastError) without compute, without a build for the device's language, or when the driver refuses it.
+    virtual ProgramHandle CreateComputeProgram(const ComputeProgramDesc& desc) = 0;
+    /// `count` vec4 elements, filled from `data` (count * 16 bytes) or zero when null; read and written by compute
+    /// programs, read by draws as per-instance data.
+    virtual ComputeBufferHandle CreateComputeBuffer(std::uint32_t count, const float* data = nullptr) = 0;
+    /// Elements [first, first + count) from the CPU (count * 16 bytes), seen by the next dispatch or draw.
+    virtual void UpdateComputeBuffer(ComputeBufferHandle b, std::uint32_t first, const float* data, std::uint32_t count) = 0;
+    /// `commands` draw commands (kIndirectCommandBytes each), written by compute programs.
+    virtual IndirectBufferHandle CreateIndirectBuffer(std::uint32_t commands) = 0;
+    virtual void Destroy(ComputeBufferHandle h) = 0;
+    virtual void Destroy(IndirectBufferHandle h) = 0;
+    /// Bind a buffer for the next Dispatch at `stage` (the program's ProgramBuffer::stage).
+    virtual void SetComputeBuffer(std::uint8_t stage, ComputeBufferHandle b, BufferAccess access) = 0;
+    virtual void SetComputeBuffer(std::uint8_t stage, IndirectBufferHandle b, BufferAccess access) = 0;
+    /// Run `program` over x * y * z workgroups in `view` (in view order with the draws; uniforms and textures are set as
+    /// for a draw). Clears the dispatch's settings.
+    virtual void Dispatch(std::uint16_t view, ProgramHandle program, std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) = 0;
+    /// Per-instance data for the next draw from a compute buffer: records [first, first + count), one vec4 each (i_data0).
+    virtual void SetInstanceBuffer(ComputeBufferHandle b, std::uint32_t first, std::uint32_t count) = 0;
+    /// Draw with commands [first, first + count) of `indirect` (indexed when an index buffer is set, as by
+    /// SetIndexBuffer, else plain). The vertex / index buffers, state and instance data are set as for Submit.
+    virtual void SubmitIndirect(std::uint16_t view, ProgramHandle program, IndirectBufferHandle indirect, std::uint32_t first,
+                                std::uint32_t count) = 0;
 };
 
 const char* BackendName(Backend b);

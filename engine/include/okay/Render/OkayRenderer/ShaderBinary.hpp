@@ -26,6 +26,7 @@
 //       stage, | 0x20 a sampler), u16 num (array length), u16 regIndex (byte offset in the block; a sampler's texture
 //       stage, plus 2 on Vulkan where it is the image's binding), u16 regCount (16-byte registers; 4 per mat4),
 //       u8 texComponent (0 float), u8 texDimension (2 = 2D), u16 texFormat (0)
+//   (compute containers for Metal only: u16 x 3, the workgroup size; bgfx's Metal renderer reads it before the code)
 //   u32 code size, the code, one 0 byte
 //   u8 attribute count, u16 bgfx attribute id each (vertexlayout.cpp's ids: a_position 0x0001, ...)
 //   u16 uniform block size in bytes
@@ -53,6 +54,8 @@ constexpr std::uint32_t kFragDataValid = 0x80000000u;
 // bgfx UniformType values and type-byte flags.
 constexpr std::uint8_t kUniformSampler = 0, kUniformVec4 = 2, kUniformMat4 = 4;
 constexpr std::uint8_t kUniformFragmentBit = 0x10, kUniformSamplerBit = 0x20;
+constexpr std::uint8_t kUniformBuffer = 1;         ///< bgfx's UniformType::End: in a Vulkan container, a storage buffer entry
+constexpr std::uint16_t kVulkanStorageBuffer = 7;  ///< bgfx's descriptor type id of a storage buffer (a buffer entry's regCount on Vulkan)
 constexpr std::uint8_t kUniformCompareBit = 0x80;   ///< a sampler read with a depth compare (bgfx masks it off; its WebGPU renderer reads it)
 constexpr std::uint16_t kVulkanBindShift = 2;              ///< bgfx's Vulkan model: texture stage t is the image at binding 2 + t
 constexpr std::uint16_t kVulkanSamplerShift = 16;          ///< ... and its sampler at binding 2 + t + 16
@@ -67,7 +70,7 @@ struct BinaryUniform {
 };
 
 struct ShaderBinary {
-    char kind = 'V';                         ///< 'V' vertex, 'F' fragment
+    char kind = 'V';                         ///< 'V' vertex, 'F' fragment, 'C' compute
     std::uint8_t version = kBgfxShaderVersion;
     std::uint32_t hashIn = 0, hashOut = 0;
     std::uint32_t rawSrvMask = 0, rawUavMask = 0;
@@ -75,11 +78,14 @@ struct ShaderBinary {
     std::vector<std::uint8_t> code;
     std::vector<std::uint16_t> attributes;   ///< bgfx attribute ids, in input order
     std::uint16_t blockSize = 0;
+    bool hasNumThreads = false;              ///< a Metal compute container: numThreads is written before the code
+    std::uint16_t numThreads[3] = {1, 1, 1};
 };
 
 /// The container's bytes.
 std::vector<std::uint8_t> WriteShaderBinary(const ShaderBinary& b);
-/// Read a container (versions 12 to 14, as bgfx does). False and `error` set on anything malformed: a short file, a
+/// Read a container (versions 12 to 14, as bgfx does). A compute container is read with or without Metal's workgroup
+/// size (the one that fits the file exactly). False and `error` set on anything malformed: a short file, a
 /// bad magic, a name longer than the file, trailing bytes. Never reads past `size`.
 bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& out, std::string* error = nullptr);
 

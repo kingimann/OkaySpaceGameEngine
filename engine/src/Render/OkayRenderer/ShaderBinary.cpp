@@ -73,6 +73,7 @@ std::vector<std::uint8_t> WriteShaderBinary(const ShaderBinary& b) {
         Put8(o, u.texDimension);
         Put16(o, u.texFormat);
     }
+    if (b.kind == 'C' && b.hasNumThreads) for (int k = 0; k < 3; ++k) Put16(o, b.numThreads[k]);
     Put32(o, (std::uint32_t)b.code.size());
     o.insert(o.end(), b.code.begin(), b.code.end());
     Put8(o, 0);
@@ -82,7 +83,8 @@ std::vector<std::uint8_t> WriteShaderBinary(const ShaderBinary& b) {
     return o;
 }
 
-bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& out, std::string* error) {
+namespace {
+bool ReadShaderBinaryAs(const std::uint8_t* data, std::size_t size, ShaderBinary& out, std::string* error, bool numThreads) {
     auto fail = [&](const char* why) { if (error) *error = why; return false; };
     if (!data && size) return fail("no data");
     Reader r{data, size};
@@ -90,7 +92,6 @@ bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& 
     const std::uint8_t k = r.U8(), s1 = r.U8(), s2 = r.U8(), ver = r.U8();
     if (!r.ok) return fail("shorter than the magic");
     if ((k != 'V' && k != 'F' && k != 'C') || s1 != 'S' || s2 != 'H') return fail("not a bgfx shader (bad magic)");
-    if (k == 'C') return fail("a compute shader (not made here)");
     if (ver < 12) return fail("a container version older than 12 (bgfx refuses those)");
     out.kind = (char)k; out.version = ver;
     out.hashIn = r.U32();
@@ -115,6 +116,10 @@ bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& 
         if (!r.ok) return fail("a uniform runs past the end");
         out.uniforms.push_back(u);
     }
+    if (k == 'C' && numThreads) {
+        out.hasNumThreads = true;
+        for (int q = 0; q < 3; ++q) out.numThreads[q] = r.U16();
+    }
     const std::uint32_t codeSize = r.U32();
     if (!r.ok || !r.Need((std::size_t)codeSize + 1)) return fail("the code runs past the end");
     out.code.assign(data + r.at, data + r.at + codeSize);
@@ -127,6 +132,16 @@ bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& 
     if (!r.ok) return fail("the attribute list or the block size is cut short");
     if (r.at != size) return fail("bytes after the end of the shader");
     return true;
+}
+} // namespace
+
+bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& out, std::string* error) {
+    if (ReadShaderBinaryAs(data, size, out, error, false)) return true;
+    if (size >= 1 && data && data[0] == 'C') {   // a Metal compute container carries the workgroup size before the code
+        std::string second;
+        if (ReadShaderBinaryAs(data, size, out, &second, true)) { if (error) error->clear(); return true; }
+    }
+    return false;
 }
 
 std::uint16_t AttributeId(const std::string& n) {
@@ -168,9 +183,18 @@ ShaderBinary MakeStageBinary(const oshader::CompiledProgram& p, oshader::Stage s
     using oshader::ProgramUniform;
     const bool frag = stage == oshader::Stage::Fragment;
     const oshader::ProgramStage& L = p.StageOf(stage);
+    const bool comp = stage == oshader::Stage::Compute;
     ShaderBinary b;
-    b.kind = frag ? 'F' : 'V';
-    if (frag) {
+    b.kind = comp ? 'C' : frag ? 'F' : 'V';
+    if (comp) {   // no stage pairs with it: both hashes name the program's buffers
+        std::string bufs;
+        for (const oshader::ProgramBuffer& pb : p.buffers) bufs += pb.name + ";";
+        b.hashIn = b.hashOut = Fnv32("compute:" + bufs) | 1u;
+        if (target == ShaderTarget::Msl) {
+            b.hasNumThreads = true;
+            for (int k = 0; k < 3; ++k) b.numThreads[k] = (std::uint16_t)p.localSize[k];
+        }
+    } else if (frag) {
         b.hashIn = VaryingHash(p);
         b.hashOut = kFragDataValid | (p.writesColor ? 1u : 0u);   // colour 0 is a float vec4 (2 bits per output, 1 = float)
     } else {
@@ -198,7 +222,19 @@ ShaderBinary MakeStageBinary(const oshader::CompiledProgram& p, oshader::Stage s
         if (frag) bu.type = (std::uint8_t)(bu.type | kUniformFragmentBit);
         b.uniforms.push_back(bu);
     }
-    if (!frag)
+    // Vulkan finds a compute stage's buffers in the table (bgfx renderer_vk.cpp: type End, regIndex = binding 2 + stage,
+    // regCount = the storage buffer descriptor id). The other renderers bind buffers by stage alone.
+    if (comp && target == ShaderTarget::Spirv)
+        for (const oshader::ProgramBuffer& pb : p.buffers) {
+            BinaryUniform bu;
+            bu.name = "okb_" + pb.name;
+            bu.type = kUniformBuffer;
+            bu.num = 1;
+            bu.regIndex = (std::uint16_t)(pb.stage + kVulkanBindShift);
+            bu.regCount = kVulkanStorageBuffer;
+            b.uniforms.push_back(bu);
+        }
+    if (!frag && !comp)
         for (const oshader::ProgramAttribute& a : p.attributes) b.attributes.push_back(AttributeId(a.name));
     b.blockSize = (std::uint16_t)L.blockSize;
     switch (target) {

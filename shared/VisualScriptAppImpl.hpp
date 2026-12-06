@@ -130,6 +130,10 @@ struct VisualScriptApp::Impl {
     float menuX = 0, menuY = 0;
     bool canvasFocused = false;
     int refit = 0;                                // Frame All asked: fit again in this many next frames (negative: the selection)
+    // Frame All's last fit: the tab, the stored-unit box it fitted, the canvas size it fitted to and the view it gave. While the tab's
+    // view is still exactly that one, a canvas that changes size (a loading bar comes or goes, a panel or the window is resized) is
+    // fitted again, so the graph stays centred; a pan or zoom by the person ends it.
+    struct FrameFit { int tab = -1; float x0 = 0, y0 = 0, x1 = 0, y1 = 0, w = 0, h = 0, zoom = 0, panX = 0, panY = 0; } lastFit;
     bool wantsKeys = false;
     double lastCheckAt = -1.0;
 
@@ -243,6 +247,7 @@ struct VisualScriptApp::Impl {
     void buildPaletteAll();
     void toggleFavourite(std::size_t index);
     void frameAll(bool selectionOnly);
+    void fitBox(float x0, float y0, float x1, float y1);   // the view that shows this stored-unit box centred on the canvas
     float scale() const;
     UI::Vec2 toScreen(float wx, float wy) const;
     UI::Vec2 toWorld(float sx, float sy) const;

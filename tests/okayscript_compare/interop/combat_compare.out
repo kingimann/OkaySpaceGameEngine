@@ -1,0 +1,8 @@
+sane_damage: 50000 compared, 0 differ
+health_and_survival_damage: 50000 compared, 0 differ
+heal_and_resistance: 50000 compared, 0 differ
+weapon_sanitize_and_issues: 50000 compared, 0 differ
+melee_swing_runs: 2000 compared, 0 differ
+melee_reach: 50000 compared, 0 differ
+gun_runs: 2000 compared, 0 differ
+identical

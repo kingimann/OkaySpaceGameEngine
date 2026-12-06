@@ -4815,6 +4815,51 @@ Unverified: a real Windows run, an ARM64 run, quiet-machine timings, the whole e
 conflicts: none found in the new code; the RFC's dictionary and transform list stay where they were recorded
 (`docs/status/THIRD_PARTY.md`, `engine/src/Core/BrotliDictionary-LICENSE.txt`) and are not copied.
 
+### 59.12 Animation: the keyframe curves and the humanoid's procedural motion (2026-12-06)
+
+Row "Animation" of `docs/status/okayscript_migration.md`, the part with no scene: `okayscript/engine/animation/animation.okay`.
+
+- **What moved.** AnimationCurve's `Locate`, `Evaluate` (linear, and the monotone cubic Hermite with Fritsch-Butland
+  tangents) and `Reduce` (keyframe reduction of a linear curve); and all of `HumanoidMotion` (the walk and run strides,
+  the old and the natural gait, the crouch walk and the crawl, idle, jump, fall, hang, the gestures and emotions, the
+  landing's knee give, the kneeling poses). The C++ is the reference and the fallback: the curve functions moved into
+  `engine/include/okay/Animation/AnimationLogic.hpp` (`Curve...Cpp`, the class calls them), HumanoidMotion's into
+  `HumanoidMotion::cpp`; the public functions dispatch.
+- **Run-time choice**, as in the Input port (59.11, PR #1597): an engine built with `OKAY_OKAYSCRIPT_ANIMATION` has both and runs the C++
+  unless `OKAY_OKAYSCRIPT_ANIMATION=1` is set at start, because the OkayScript copy is slower per call (rule 2b). The
+  player and the editor log `[anim] animation math: ...` once.
+- **The C library's math.** The motion calls sin, cos, atan2, acos and pow; the C library chooses their last bit, and
+  okay.math's are correctly rounded (float) or within 1 ulp, so the two copies cannot agree to the bit with different
+  libraries. HumanoidMotion.cpp names those five through `OKAY_HUMANOID_MOTION_MATH` (std by default), and the
+  comparison test compiles it with okay.math's (exported by `animation_compare.okay`): then every value must be the
+  same. The engine test measures the real difference: at most 0.000069 degrees on 20,000 poses (78% the same bits).
+- **The segment search** is written out in both copies (halving for the first key not before t, what std::lower_bound
+  is specified to return), so a curve with a NaN time is searched the same way too.
+- **No language capability was missing.** `in` is a keyword (parameters are named `mi`); a struct local must be set
+  before use, so a pose starts from `ZeroPose()` (an array without a value is zeros).
+
+Checked: `tests/okayscript_compare/interop/animation_compare.cpp`: 360,000 curve readings and locates (6,000 curves of up
+to 40 keys: repeated and nearly repeated times, flat and straight runs, a NaN or an infinity in one in fifty; times
+inside, outside, on a key and odd; every wrap mode and out-of-range ones; linear and smooth), 24,000 reductions at nine
+tolerances and odd ones, 120,000 each of poses, hip heights, stride frequencies, start phases and landing gives (every
+state and invalid ones, random and edge clocks, speeds, phases, blends, angles, landing envelopes; old and natural
+gait), the kneeling poses, and 3,904 edges (phase sixty-fourths, a phase exactly at lift-off and touch-down, a curve
+spanning exactly Mathf::Epsilon): 0 differences on linux-x64 (debug and `--release`), linux-x64-shared and the windows-x64
+stand-ins; the arm64 objects build; the windows-x64 objects link into a MinGW program (not run). Changing the OkayScript
+in ten places (the tangent's peak test, the search's `<`, the reduction's `>`, the stance end, the crawl and flight
+thresholds, the landing's angle sign, a walk clamp, the wrap's span test) made the test fail each time, except the
+idle glance's start (`cyc > 6` against `>=`), which changes nothing: the glance's weight is sin 0 there. Engine
+(Release, `tests/test_okayscript_systems.cpp`): 120,000 curve readings and 3,000 reductions the same bits through
+AnimationCurve; time per call, best of 5, a machine with load about 5: `AnimationCurve::Evaluate` on 300 smooth keys
+25.6-31.9 ns against 49.0-62.6 ns (1.9-2.0x), `HumanoidMotion::Pose` (walk-run blend) 446-571 against 1,143-1,461 ns
+(2.6x); interop with `--release`, 2.1x for the curve. The engine's animation tests (`test_animation`, `test_anim_playback`,
+`test_animclip`, `test_gait_continuity`, `test_walk_vs_run`, `test_locomotion`, `test_char_anim`, `test_anim_jitter`,
+`test_humanoid_template`, `test_stance`, `test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_ANIMATION=1` and `=0`.
+Unverified: a real Windows run, quiet-machine timings.
+
+**Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
+found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

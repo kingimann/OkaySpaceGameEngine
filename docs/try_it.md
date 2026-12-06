@@ -855,10 +855,13 @@ checked for syntax. Nothing was run in a real editor or on Windows, so every "yo
 6. Windows: in File Explorer, make a folder `Café` inside the project's `Assets` folder and put a picture in it, and a folder `日本`
    with a file in it. Wait two seconds (the panel looks at the disk every few seconds). **You should see** both folders with their
    names written correctly in the tree and the grid, and their files inside. Click them: the path at the top shows the names correctly.
+7. Windows: right-click in the Project panel > Create > Scene and type the name `日本` (or `Café`), then Create. **You should see** a
+   new scene `日本.okayscene` in the folder, and the editor keeps running. Before, a name the Windows code page cannot hold stopped the
+   editor, and an accented name became a garbled scene name or script class. The same goes for Create > Script and Create > Prefab.
 
 **Verified and not.** The layout rules (`DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown` in `editor/ProjectLayout.hpp`)
 are tested headless (`ctest -R project_layout`), and the UTF-8 / ANSI path text (`ToNative`, `FromNative` in `editor/ProjectPaths.hpp`)
-in `ctest -R project_context_model`, which CI now also runs on a real Windows machine (the `windows-export` job). The double-click time is tested in `ctest -R okayui_values`; reading Windows' own setting (`GetDoubleClickTime`) is only compiled, not run. `editor/main.cpp` was
+in `ctest -R project_context_model`, and the names typed for a new scene or script (`Utf8Stem`, `Utf8FileName`), which CI now also runs on a real Windows machine (the `windows-export` job). The double-click time is tested in `ctest -R okayui_values`; reading Windows' own setting (`GetDoubleClickTime`) is only compiled, not run. `editor/main.cpp` was
 compiled (syntax check) on Linux only. The editor could not be run on the machine that made this change (it was too loaded to build
 the editor), so **nothing above was seen in a real window**, and nothing was run on Windows except that CI test. Favourites (the star list) also use UTF-8 now. Not changed yet:
 other editor windows that open a file by a non-Latin path on Windows (they still use the ANSI code page).

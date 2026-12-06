@@ -124,6 +124,9 @@ release job or the installer build for this change.
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
 | osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
+| osone6 | OkayScript: spawners, logic switches and Actions lists through `Okay.Spawners` and `Okay.Logic`; the old names (`spawner_start`, `logic_press`, `run_action` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-6`; tested headless (`script_vm_aliases`, `vs_registry_effect`), the editor steps are unverified |
+| osone7 | OkayScript: inventory leftovers, the selected hotbar item and the grid inventory through `Okay.Inventory`; the old names (`inv_add`, `inv_selected`, `grid_add` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-7`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
+| osone8 | OkayScript: walking agents, grid paths, grid costs and blocked cells through `Okay.Navigation`; the old names (`nav_move_to`, `grid_block` ...) still take a name first and answer 1 / 0 | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-8`; tested headless (`script_vm_aliases`), the editor steps are unverified |
 | osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
@@ -2879,6 +2882,103 @@ What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` f
 simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
 `ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
 ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
+
+## osone6. OkayScript: spawners and logic switches through Okay.*
+
+What changed: spawners, Logic Sources and the no-code Actions lists can now be driven through the shared engine API, by
+OkayScript and by the visual-script nodes alike: `Okay.Spawners.start / stop / alive` and `Okay.Logic.press / state /
+fire_output / send_message / run_action / load_actions`. The old OkayScript names (`spawner_start`, `spawner_stop`,
+`spawner_alive`, `logic_press`, `logic_state`, `fire_output`, `send_message`, `run_action`, `actions_load`) are now
+second names for the same code, so both spellings do exactly the same thing. The full list is in
+[okay_api.md](../scripting/okay_api.md) and [engine_api.md](../engine_api.md).
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene.
+
+1. **GameObject > 3D Object > Cube**, name it `Gate`. **Add Component > Logic Source** and set its kind to **Relay**.
+2. Make a second cube. **Add Component > Spawner**, turn **Auto Start** off, and give it a template or a prefab.
+3. On the second cube **Add Component > Script**, choose OkayScript, and type:
+   ```
+   var t = 0; var step = 0;
+   function on_update(dt) {
+     t = t + dt;
+     if (step == 0 && t > 1) { step = 1; Okay.Spawners.start(); Okay.Logic.press("Gate"); }
+     if (step == 1 && t > 4) { step = 2; spawner_stop(); print(Okay.Spawners.alive()); print(logic_state("Gate")); }
+     if (step == 2 && t > 5) { step = 3; Okay.Logic.run_action("move 0 1 0"); }
+   }
+   ```
+   Press **Play**. You should see the spawner start making copies after one second, stop after four, and the Console
+   print how many are alive, then `true` (the Relay was switched on). After five seconds the cube jumps up by one unit.
+4. Change `Okay.Spawners.start()` to `Okay.Spawners.start("Gate")` and press **Play** again. The Console shows one
+   warning, `'Gate' has no Spawner (add one in the Inspector)`, and the script keeps running.
+
+Kept as they are, on purpose: the build-mode names (`build_enter`, `build_toggle` ...) still drive the scene's first
+Build Mode, and the navigation names (`nav_move_to`, `grid_move_to` ...) still take an optional name first and answer
+1 or 0. Old game scripts that use them behave as before.
+
+Verified here: the headless tests `script_vm_aliases` (suite "spawner and logic names": old and new names side by side)
+and `vs_registry_effect` (each new node changes the scene). Not verified: the editor steps above (no editor window is
+opened in these sessions).
+
+## osone7. OkayScript: inventory and grid inventory through Okay.Inventory
+
+What changed: five inventory functions are now shared engine API entries, so OkayScript and the visual-script nodes use
+the same code: `Okay.Inventory.add_some` (adds what fits, gives back how many did not fit), `Okay.Inventory.selected_item`,
+`Okay.Inventory.grid_add`, `Okay.Inventory.grid_fits` and `Okay.Inventory.grid_weight`. The old OkayScript names
+`inv_add`, `inv_selected`, `grid_add`, `grid_fits` and `grid_weight` are second names for them and take the same
+arguments as before.
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene.
+
+1. **GameObject > 3D Object > Cube**. **Add Component > Inventory**, set Capacity to 1 and Max Stack to 4. Then
+   **Add Component > Inventory UI**.
+2. **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     print(inv_add("pebble", 3));
+     print(Okay.Inventory.add_some("pebble", 2));
+     print(Okay.Inventory.selected_item());
+   }
+   ```
+   Press **Play**. The Console should show `0` (all three fitted), `1` (one slot of 4 is full, so one is left over) and
+   `pebble` (the item in the selected hotbar slot).
+3. Make a second cube named `Bag` with **Add Component > Grid Inventory** (Cols 2, Rows 1). Add to the script:
+   `print(grid_add("pebble", 1, "Bag")); print(Okay.Inventory.grid_add("pebble", 1, "Bag")); print(grid_fits("pebble", "Bag"));`
+   Press **Play**. You should see `true`, `true`, then `false` (both cells are used).
+
+Verified here: the headless tests `script_vm_aliases` (suite "inventory and grid inventory names": old and new names side
+by side) and `inventory_script` (the old names in a full inventory scene). Not verified: the editor steps above (no
+editor window is opened in these sessions), and whether the Console prints `true` or `1` for a yes.
+
+## osone8. OkayScript: navigation through Okay.Navigation
+
+What changed: the navigation functions are now shared engine API entries, so OkayScript and the visual-script nodes
+use the same code: `Okay.Navigation.move_to`, `stop`, `arrived`, `remaining` (Nav Mesh Agent), `grid_move_to`,
+`grid_move_cell`, `grid_stop`, `grid_arrived` (Grid Path Agent 2D), `set_tile_cost`, `set_cell_cost` (Grid Cost Layer),
+`block_cells` and `unblock_cells` (Grid Obstacle 2D). The object they act on is the last argument, like every `Okay.*`
+call. The old OkayScript names (`nav_move_to`, `nav_stop`, `nav_arrived`, `nav_remaining`, `grid_move_to`,
+`grid_move_cell`, `grid_stop`, `grid_arrived`, `grid_set_tile_cost`, `grid_set_cell_cost`, `grid_block`,
+`grid_clear`) run the same code and still work as before: an object name may come first, and they answer 1 or 0.
+The one difference: a missing agent now writes one warning to the Console (the answer is still 0).
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene with a floor (a large plane is enough).
+
+1. **GameObject > 3D Object > Capsule**, name it `Guard`. **Add Component > Nav Mesh Agent**.
+2. Make a cube. **Add Component > Script**, choose OkayScript, and type:
+   ```
+   var step = 0;
+   function on_update(dt) {
+     if (step == 0) { step = 1; print(nav_move_to("Guard", 5, 0, 5)); }
+     if (step == 1 && Okay.Navigation.arrived("Guard")) { step = 2; print("arrived"); Okay.Navigation.move_to(Vector3(0, 0, 0), "Guard"); }
+   }
+   ```
+   Press **Play**. The Console should show `1`. The capsule walks to (5, 0, 5), the Console shows `arrived`, and it
+   walks back to the middle.
+3. Change the first call to `nav_move_to("Cube", 5, 0, 5)` (the cube has no agent). Press **Play**. The Console shows
+   `0` and one warning that the cube has no NavMeshAgent; the script keeps running.
+
+Verified here: the headless test `script_vm_aliases` (suite "navigation names": the old names with and without a
+leading name, their 1 / 0 answers, and the new names side by side). Not verified: the editor steps above (no editor
+window is opened in these sessions), in particular whether the capsule walks without a baked navmesh.
 
 ## osport-gameplay. Inventory and combat in OkayScript, compared with the C++ (branch `claude2/okayscript-port-gameplay`)
 

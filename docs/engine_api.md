@@ -1699,6 +1699,18 @@ Maths helpers.
 | `Okay.Inventory.Craft(output, times, target)` | `Okay.Inventory.Craft/3` | step | output (Text), times (Number), target (Object) | Result (Bool) | Craft a recipe of the object's Crafting component from its Inventory. |
 | `Okay.Inventory.CanCraft(output)` | `Okay.Inventory.CanCraft/1` | value | output (Text) | Result (Bool) | True when the Inventory has what the recipe needs. |
 | `Okay.Inventory.CanCraft(output, target)` | `Okay.Inventory.CanCraft/2` | value | output (Text), target (Object) | Result (Bool) | True when the Inventory has what the recipe needs. |
+| `Okay.Inventory.AddSome(item)` | `Okay.Inventory.AddSome/1` | step | item (Text) | Result (Number) | Put as many of the items as fit in the object's Inventory (on it or its root); the item may be an id or a name. Gives how many did not fit (all of them when there is no Inventory). |
+| `Okay.Inventory.AddSome(item, count)` | `Okay.Inventory.AddSome/2` | step | item (Text), count (Number) | Result (Number) | Put as many of the items as fit in the object's Inventory (on it or its root); the item may be an id or a name. Gives how many did not fit (all of them when there is no Inventory). |
+| `Okay.Inventory.AddSome(item, count, target)` | `Okay.Inventory.AddSome/3` | step | item (Text), count (Number), target (Object) | Result (Number) | Put as many of the items as fit in the object's Inventory (on it or its root); the item may be an id or a name. Gives how many did not fit (all of them when there is no Inventory). |
+| `Okay.Inventory.SelectedItem()` | `Okay.Inventory.SelectedItem/0` | value | - | Result (Text) | The item in the selected hotbar slot of the object's Inventory UI ("" for an empty slot). |
+| `Okay.Inventory.SelectedItem(target)` | `Okay.Inventory.SelectedItem/1` | value | target (Object) | Result (Text) | The item in the selected hotbar slot of the object's Inventory UI ("" for an empty slot). |
+| `Okay.Inventory.GridAdd(item)` | `Okay.Inventory.GridAdd/1` | step | item (Text) | Result (Bool) | Put items in the object's Grid Inventory, all or nothing (turned when that is the only way they fit); fewer than 1 adds one. |
+| `Okay.Inventory.GridAdd(item, count)` | `Okay.Inventory.GridAdd/2` | step | item (Text), count (Number) | Result (Bool) | Put items in the object's Grid Inventory, all or nothing (turned when that is the only way they fit); fewer than 1 adds one. |
+| `Okay.Inventory.GridAdd(item, count, target)` | `Okay.Inventory.GridAdd/3` | step | item (Text), count (Number), target (Object) | Result (Bool) | Put items in the object's Grid Inventory, all or nothing (turned when that is the only way they fit); fewer than 1 adds one. |
+| `Okay.Inventory.GridFits(item)` | `Okay.Inventory.GridFits/1` | value | item (Text) | Result (Bool) | True when one more of the item has room in the Grid Inventory (either way round) and its weight is allowed. |
+| `Okay.Inventory.GridFits(item, target)` | `Okay.Inventory.GridFits/2` | value | item (Text), target (Object) | Result (Bool) | True when one more of the item has room in the Grid Inventory (either way round) and its weight is allowed. |
+| `Okay.Inventory.GridWeight()` | `Okay.Inventory.GridWeight/0` | value | - | Result (Number) | What everything in the Grid Inventory weighs together. |
+| `Okay.Inventory.GridWeight(target)` | `Okay.Inventory.GridWeight/1` | value | target (Object) | Result (Number) | What everything in the Grid Inventory weighs together. |
 | `Okay.Inventory.SetBuilding(on)` | `Okay.Inventory.SetBuilding/1` | step | on (Bool) | - | Switch the object's BuildMode on or off. |
 | `Okay.Inventory.SetBuilding(on, target)` | `Okay.Inventory.SetBuilding/2` | step | on (Bool), target (Object) | - | Switch the object's BuildMode on or off. |
 | `Okay.Inventory.IsBuilding()` | `Okay.Inventory.IsBuilding/0` | value | - | Result (Bool) | True while BuildMode is on. |
@@ -1739,6 +1751,69 @@ Maths helpers.
 | `Okay.Story.QuestActive(quest)` | `Okay.Story.QuestActive/1` | value | quest (Text) | Result (Bool) | True while a quest is going. |
 | `Okay.Story.QuestCompleted(quest)` | `Okay.Story.QuestCompleted/1` | value | quest (Text) | Result (Bool) | True once a quest is finished. |
 | `Okay.Story.ToggleJournal()` | `Okay.Story.ToggleJournal/0` | step | - | - | Show or hide the quest journal. |
+
+## Okay.Spawners
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Spawners.Start()` | `Okay.Spawners.Start/0` | step | - | Result (Bool) | Start the object's Spawner sending its waves. True when it has one. |
+| `Okay.Spawners.Start(target)` | `Okay.Spawners.Start/1` | step | target (Object) | Result (Bool) | Start the object's Spawner sending its waves. True when it has one. |
+| `Okay.Spawners.Stop()` | `Okay.Spawners.Stop/0` | step | - | Result (Bool) | Stop the object's Spawner (what it already made stays). True when it has one. |
+| `Okay.Spawners.Stop(target)` | `Okay.Spawners.Stop/1` | step | target (Object) | Result (Bool) | Stop the object's Spawner (what it already made stays). True when it has one. |
+| `Okay.Spawners.Alive()` | `Okay.Spawners.Alive/0` | value | - | Result (Number) | How many objects the Spawner made are still in the scene ("3 enemies left"). |
+| `Okay.Spawners.Alive(target)` | `Okay.Spawners.Alive/1` | value | target (Object) | Result (Number) | How many objects the Spawner made are still in the scene ("3 enemies left"). |
+
+## Okay.Logic
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Logic.Press()` | `Okay.Logic.Press/0` | step | - | Result (Bool) | Press the object's Logic Source: a button presses, any other source flips its output. True when it has one. |
+| `Okay.Logic.Press(target)` | `Okay.Logic.Press/1` | step | target (Object) | Result (Bool) | Press the object's Logic Source: a button presses, any other source flips its output. True when it has one. |
+| `Okay.Logic.State()` | `Okay.Logic.State/0` | value | - | Result (Bool) | A Logic Target's on / off state, or a Logic Source's output. False when the object has neither. |
+| `Okay.Logic.State(target)` | `Okay.Logic.State/1` | value | target (Object) | Result (Bool) | A Logic Target's on / off state, or a Logic Source's output. False when the object has neither. |
+| `Okay.Logic.FireOutput(output)` | `Okay.Logic.FireOutput/1` | step | output (Text) | Result (Number) | Raise a named output ("OnOpened") on the object's Logic Sources, running their links. Gives how many links it reached. |
+| `Okay.Logic.FireOutput(output, value)` | `Okay.Logic.FireOutput/2` | step | output (Text), value (Text) | Result (Number) | Raise a named output ("OnOpened") on the object's Logic Sources, running their links. Gives how many links it reached. |
+| `Okay.Logic.FireOutput(output, value, target)` | `Okay.Logic.FireOutput/3` | step | output (Text), value (Text), target (Object) | Result (Number) | Raise a named output ("OnOpened") on the object's Logic Sources, running their links. Gives how many links it reached. |
+| `Okay.Logic.SendMessage(message)` | `Okay.Logic.SendMessage/1` | step | message (Text) | - | Send a named message to every Actions list in the scene (their On Message steps run). |
+| `Okay.Logic.RunAction(step)` | `Okay.Logic.RunAction/1` | step | step (Text) | - | Run one step of the no-code Actions ("move 1 0 0") on the object, now. |
+| `Okay.Logic.RunAction(step, target)` | `Okay.Logic.RunAction/2` | step | step (Text), target (Object) | - | Run one step of the no-code Actions ("move 1 0 0") on the object, now. |
+| `Okay.Logic.LoadActions(text)` | `Okay.Logic.LoadActions/1` | step | text (Text) | - | Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice. |
+| `Okay.Logic.LoadActions(text, target)` | `Okay.Logic.LoadActions/2` | step | text (Text), target (Object) | - | Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice. |
+
+## Okay.Navigation
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Navigation.MoveTo(point)` | `Okay.Navigation.MoveTo/1` | step | point (Vector3) | Result (Bool) | Send the object's Nav Mesh Agent walking to a point over the navmesh. True once it has the new destination. |
+| `Okay.Navigation.MoveTo(point, target)` | `Okay.Navigation.MoveTo/2` | step | point (Vector3), target (Object) | Result (Bool) | Send the object's Nav Mesh Agent walking to a point over the navmesh. True once it has the new destination. |
+| `Okay.Navigation.Stop()` | `Okay.Navigation.Stop/0` | step | - | Result (Bool) | Stop the Nav Mesh Agent where it is (it keeps its destination). True when it has one. |
+| `Okay.Navigation.Stop(target)` | `Okay.Navigation.Stop/1` | step | target (Object) | Result (Bool) | Stop the Nav Mesh Agent where it is (it keeps its destination). True when it has one. |
+| `Okay.Navigation.Arrived()` | `Okay.Navigation.Arrived/0` | value | - | Result (Bool) | True once the Nav Mesh Agent reached its last destination. |
+| `Okay.Navigation.Arrived(target)` | `Okay.Navigation.Arrived/1` | value | target (Object) | Result (Bool) | True once the Nav Mesh Agent reached its last destination. |
+| `Okay.Navigation.Remaining()` | `Okay.Navigation.Remaining/0` | value | - | Result (Number) | How far the Nav Mesh Agent still has to walk along its path (0 when it has none). |
+| `Okay.Navigation.Remaining(target)` | `Okay.Navigation.Remaining/1` | value | target (Object) | Result (Number) | How far the Nav Mesh Agent still has to walk along its path (0 when it has none). |
+| `Okay.Navigation.GridMoveTo(x, y)` | `Okay.Navigation.GridMoveTo/2` | step | x (Number), y (Number) | Result (Bool) | Send the object's Grid Path Agent 2D walking to the grid cell that holds this world point. True once it has the goal. |
+| `Okay.Navigation.GridMoveTo(x, y, target)` | `Okay.Navigation.GridMoveTo/3` | step | x (Number), y (Number), target (Object) | Result (Bool) | Send the object's Grid Path Agent 2D walking to the grid cell that holds this world point. True once it has the goal. |
+| `Okay.Navigation.GridMoveCell(x, y)` | `Okay.Navigation.GridMoveCell/2` | step | x (Number), y (Number) | Result (Bool) | Send the Grid Path Agent 2D walking to this grid cell. True once it has the goal. |
+| `Okay.Navigation.GridMoveCell(x, y, target)` | `Okay.Navigation.GridMoveCell/3` | step | x (Number), y (Number), target (Object) | Result (Bool) | Send the Grid Path Agent 2D walking to this grid cell. True once it has the goal. |
+| `Okay.Navigation.GridStop()` | `Okay.Navigation.GridStop/0` | step | - | Result (Bool) | Stop the Grid Path Agent 2D. True when it has one. |
+| `Okay.Navigation.GridStop(target)` | `Okay.Navigation.GridStop/1` | step | target (Object) | Result (Bool) | Stop the Grid Path Agent 2D. True when it has one. |
+| `Okay.Navigation.GridArrived()` | `Okay.Navigation.GridArrived/0` | value | - | Result (Bool) | True once the Grid Path Agent 2D reached its goal. |
+| `Okay.Navigation.GridArrived(target)` | `Okay.Navigation.GridArrived/1` | value | target (Object) | Result (Bool) | True once the Grid Path Agent 2D reached its goal. |
+| `Okay.Navigation.SetTileCost(tile, cost)` | `Okay.Navigation.SetTileCost/2` | step | tile (Number), cost (Number) | Result (Bool) | Make every cell of this tile kind cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.SetTileCost(tile, cost, target)` | `Okay.Navigation.SetTileCost/3` | step | tile (Number), cost (Number), target (Object) | Result (Bool) | Make every cell of this tile kind cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.SetCellCost(x, y, cost)` | `Okay.Navigation.SetCellCost/3` | step | x (Number), y (Number), cost (Number) | Result (Bool) | Make one grid cell cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.SetCellCost(x, y, cost, target)` | `Okay.Navigation.SetCellCost/4` | step | x (Number), y (Number), cost (Number), target (Object) | Result (Bool) | Make one grid cell cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none). |
+| `Okay.Navigation.BlockCells(x, y)` | `Okay.Navigation.BlockCells/2` | step | x (Number), y (Number) | Result (Bool) | Block grid cells with the object's Grid Obstacle 2D (added when it has none), starting at this cell; agents whose route used them find a new one. |
+| `Okay.Navigation.BlockCells(x, y, target)` | `Okay.Navigation.BlockCells/3` | step | x (Number), y (Number), target (Object) | Result (Bool) | Block grid cells with the object's Grid Obstacle 2D (added when it has none), starting at this cell; agents whose route used them find a new one. |
+| `Okay.Navigation.UnblockCells()` | `Okay.Navigation.UnblockCells/0` | step | - | Result (Bool) | Stop the object's Grid Obstacle 2D blocking its cells. |
+| `Okay.Navigation.UnblockCells(target)` | `Okay.Navigation.UnblockCells/1` | step | target (Object) | Result (Bool) | Stop the object's Grid Obstacle 2D blocking its cells. |
 
 ## Okay.Math
 

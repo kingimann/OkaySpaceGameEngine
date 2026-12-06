@@ -233,6 +233,7 @@ node_playground
 obj_texture_paths
 okayscript_ai
 okayscript_async
+okayscript_core
 okayscript_bytecode
 okayscript_native
 okayscript_old_project
@@ -287,6 +288,11 @@ cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okay
 # mip budget the same way (docs/try_it.md, "osstream"); not their *_c.okay C interfaces.
 cp okayscript/engine/stream/streaming_grid.okay okayscript/engine/stream/lod.okay okayscript/engine/stream/mip_budget.okay \
    "$OUT_DIR/examples/okayscript_stream/"
+# examples/okayscript_core/text_demo.okay imports the engine's OkayScript ports of the text helpers and the CSS colour
+# reader (`import engine.core.text_util`), found as engine/core/text_util.okay beside the program (docs/try_it/oscore-*.md);
+# not their *_c.okay files.
+mkdir -p "$OUT_DIR/examples/okayscript_core/engine/core"
+cp okayscript/engine/core/text_util.okay okayscript/engine/core/css_color.okay "$OUT_DIR/examples/okayscript_core/engine/core/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 

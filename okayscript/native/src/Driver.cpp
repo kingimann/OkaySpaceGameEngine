@@ -244,6 +244,8 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
     // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
     if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
+    else
+        for (okaycodegen::Function& f : m.funcs) f.debugKeepVars = true;  // a debugger can read every variable to the end
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     if (o.printAsm && o.target == Target::LinuxX64) std::cout << okaycodegen::x64::listing(m);
     std::string error;

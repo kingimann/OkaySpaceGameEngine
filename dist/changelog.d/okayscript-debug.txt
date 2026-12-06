@@ -1,0 +1,16 @@
+section: OkayScript
+roadmap: OkayScript debugging: okayscript debug, PDB files for Windows programs, variables on ARM64 Linux
+---
+- OkayScript: new command `okayscript debug <file.okay>`. It builds the
+  program for debugging and opens it in a debugger: gdb on Linux (lists,
+  maps and strings are shown as their contents), WinDbg or Visual Studio
+  on Windows. If no debugger is installed it says how to get one.
+- OkayScript on Windows: every program `okayscript build` makes now gets a
+  .pdb file beside the .exe, so Windows debuggers can show its functions,
+  source lines and variables (not yet tried in Visual Studio or WinDbg).
+- OkayScript: in a build without optimization (--no-opt, or okayscript
+  debug) a debugger can now read every variable until the end of its
+  function, not only up to its last use.
+- OkayScript on ARM64 Linux: programs carry their variables and types for
+  debuggers, as x86-64 programs already did.
+- New example `examples\okayscript_native\debug_me.okay` to try it on.

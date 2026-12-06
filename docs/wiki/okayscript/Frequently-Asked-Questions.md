@@ -181,8 +181,10 @@ and `tools/okayscript-vscode/` is a VS Code extension that starts it. See
 Panics print a stack trace with file, line and column. linux-x64 executables carry DWARF 5 debug information (lines,
 types, functions, parameters and local variables) and unwind tables, so gdb can stop at a line, show `info locals` and
 print a struct (build with `--no-opt` to keep every variable; tested with gdb 15.1 on 2026-12-06; see [Compiler Commands and Options](Compiler-Commands-and-Options#debugging-with-gdb)).
-`okayscript profile` lists the busiest functions and lines (Linux x86-64). Windows programs have no debug information
-yet, and an `okayscript debug` command of our own is **Planned** (stage 12). `okayscript build --ir` prints the compiler's intermediate code, `--asm` the x86-64 assembly, and `--map`
+`okayscript debug <file.okay>` builds with `--no-opt` and opens the program in gdb (Linux, with printers for `List`,
+`Map` and `string`) or in WinDbg or Visual Studio (Windows: every windows-x64 .exe gets a PDB beside it; **not yet tried
+in those debuggers**, see [okayscript debug](Compiler-Commands-and-Options#okayscript-debug)). `okayscript profile`
+lists the busiest functions and lines (Linux x86-64). `okayscript build --ir` prints the compiler's intermediate code, `--asm` the x86-64 assembly, and `--map`
 writes which functions came from which module.
 
 **Why does the compiler stop at the first error?**

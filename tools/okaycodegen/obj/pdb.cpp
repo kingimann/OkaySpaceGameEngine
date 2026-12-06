@@ -1036,7 +1036,7 @@ std::vector<unsigned char> writePdb(const PdbInput& in, std::string& error) {
     put32(ecNames, 0);  // no names
     pad4(ecNames);
     Bytes optHeader;
-    for (int i = 0; i < 11; ++i) put16(optHeader, i == 5 ? kStreamSectionHeaders : kNoStream);
+    for (int i = 0; i < 11; ++i) put16(optHeader, i == 5 ? static_cast<std::uint32_t>(kStreamSectionHeaders) : static_cast<std::uint32_t>(kNoStream));
     Bytes dbi;
     put32(dbi, 0xFFFFFFFFu);
     put32(dbi, 19990903);  // version 7.0

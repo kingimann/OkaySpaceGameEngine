@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # The native compiler's exit test (docs/scripting/okayscript_systems_design.md, stages 2, 3a and 3b, and section 20).
-#   run_tests.sh <okayscript> <check_exe> <check_dwarf> [<arm64_run> <check_pe>]
+#   run_tests.sh <okayscript> <check_exe> <check_dwarf> [<arm64_run> <check_pe> <check_pdb>]
 # OKAYSCRIPT_TARGET picks the target every program is built for (default linux-x64):
 #   linux-arm64  each program is built with --target linux-arm64 and run in OkayCodegen's AArch64 simulator
 #                (arm64_run); check_exe checks an AArch64 ELF, check_dwarf its line table as on x86-64.
 #   windows-x64  each program is built twice: with --windows-stand-ins (the Windows code, adapters and operating
 #                system layer as a Linux ELF whose kernel32 functions are stand-ins, OkayCodegen x64/windows_pe.hpp),
 #                which runs here and must give the same output, exit code and trace; and as the real .exe, which
-#                check_pe checks (PE32+ console program, kernel32.dll imports, and ws2_32.dll for okay.net). The .exe files cannot run here;
+#                check_pe checks (PE32+ console program, kernel32.dll imports, and ws2_32.dll for okay.net), and its PDB, which
+#                check_pdb reads and checks against the .exe's trace table (and NAME.vars). The .exe files cannot run here;
 #                with OKAYSCRIPT_EXE_DIR set they are kept there (the okaycodegen-run workflow runs some on Windows).
 #                The stand-in ELF has no .debug_line, so check_dwarf is not run for it.
 # run/NAME.okay    is compiled with `okayscript build`, the program runs as a real process, and its standard output and
@@ -49,12 +50,13 @@ CHECK="${2:-../build/check_exe}"
 DWARF="${3:-../build/check_dwarf}"
 ARM64RUN="${4:-../build/arm64_run}"
 CHECKPE="${5:-../build/check_pe}"
+CHECKPDB="${6:-../build/check_pdb}"
 TARGET="${OKAYSCRIPT_TARGET:-linux-x64}"
 TOOLS=("$OK" "$CHECK" "$DWARF")
 case "$TARGET" in
   linux-x64) ;;
   linux-arm64) TOOLS+=("$ARM64RUN") ;;
-  windows-x64) TOOLS+=("$CHECKPE") ;;
+  windows-x64) TOOLS+=("$CHECKPE" "$CHECKPDB") ;;
   *) echo "FAIL: unknown OKAYSCRIPT_TARGET $TARGET"; exit 1 ;;
 esac
 for tool in "${TOOLS[@]}"; do
@@ -112,6 +114,10 @@ build_and_run() {
       problem="$problem; the .exe did not compile: $(head -n 1 "$exe.pecerr")"
     elif ! pe_out="$("$CHECKPE" "$pe" "$exe.pemap" 2>&1)"; then
       problem="$problem; PE check: $pe_out"
+    else
+      local vars=()
+      [[ -f "$base.vars" ]] && vars=("$base.vars")
+      if ! pdb_out="$("$CHECKPDB" "$pe" "${pe%.exe}.pdb" "${vars[@]}" 2>&1)"; then problem="$problem; PDB check: $pdb_out"; fi
     fi
     return 0
   fi

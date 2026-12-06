@@ -407,8 +407,9 @@ int Launch(DebugPlan& plan) {
 
 int LaunchDebugger(DebugPlan& plan) {
 #ifndef _WIN32
-    // the printers beside the program: `<exe>-gdb.py`
-    plan.printers = plan.exe + "-gdb.py";
+    // the printers beside the program: `<exe>.printers.py` (not `<exe>-gdb.py`, which gdb would also try to load by
+    // itself and refuse, with a warning, outside its safe path)
+    plan.printers = plan.exe + ".printers.py";
     std::ofstream out(plan.printers);
     out << GdbPrinters();
     out.close();

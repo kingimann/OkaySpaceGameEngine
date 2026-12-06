@@ -237,6 +237,9 @@ struct Function {
     int debugLine = 0;
     std::vector<DebugVar> debugVars;
     int debugResult = -1;  // the result's type (index into Module::debugTypes), -1 for none or not known
+    // A build for debugging (no optimization): every named variable's value stays in its home until the function's last
+    // instruction (assignRegs), so a debugger can read a parameter or local after its last use instead of "optimized out".
+    bool debugKeepVars = false;
 };
 
 struct Global {

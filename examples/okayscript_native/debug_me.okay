@@ -1,0 +1,29 @@
+import okay.collections
+import okay.text
+
+// A program to try `okayscript debug` on (docs/try_it.md, "osdebug"): stop at the `print` line of Score and look at
+// the parameters, the locals, a struct, a List, a Map and a string.
+//   Windows:  Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay
+//   Linux:    okayscript debug examples/okayscript_native/debug_me.okay
+
+struct Player {
+    string_view name
+    int level
+}
+
+function Score(Player p, int bonus) -> long {
+    var hits = List<int>()
+    hits.Push(3)
+    hits.Push(5)
+    var seen = Map<string_view, int>()
+    seen.Set(p.name, p.level)
+    string title = string("hero")
+    long total = p.level * 10 + bonus + hits.Get(1)
+    print($"{title} {p.name}: {total}")
+    return total
+}
+
+function main() {
+    var p = Player { name = "ann", level = 4 }
+    print(Score(p, 2))
+}

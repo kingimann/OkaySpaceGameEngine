@@ -106,6 +106,7 @@ release job or the installer build for this change.
 | content-delivery | Downloadable game content: signed models, textures, scripts and data that an exported game fetches (off by default) | `okay-content.exe` in `Tools/`, or `content.okayconfig` / `OKAY_CONTENT_URL` for the player | Built; Linux-tested only |
 | editor-fps | Editor frame-time overlay and speed switches | Editor menu **View > Rendering**: Frame-time overlay, Frame rate limit, Slow down when idle, Viewport resolution, Performance mode. Heavy test scenes: `examples\perf\` | New in this change. Real Direct3D 11 numbers on a Windows machine are unverified; sent back by the owner |
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
+| fix-add-part | + Add Part adds the part you click (bug fix) | Editor: select an object, Inspector > + Add Part | Tested on the branch (okayui_port_addpart); not opened on Windows |
 | hw | Hardware detection (okay::hw, infrastructure H1-H2): CPU, instruction sets, cores, memory, Windows version, drives, graphics cards, quality profile | Editor: Help > System Information; player: F3, Settings > Quality "(recommended)", `OKAY_QUALITY=low` | Linux-tested only |
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
@@ -2231,6 +2232,33 @@ second (faster at higher frame rates), because the fade was multiplied again on 
 Test: `ctest -R fix_140_141_142_131` (runs each repro headless: fade at 30, 60 and 144 fps; rename with a real
 EditorState and files on disk; the quit prompt's state machine; the input field with a real Input feed).
 Not verified on Windows; the editor GUI steps above were not run here (the editor files were only syntax-checked).
+
+## + Add Part adds the part you click (bug fix)
+
+**What was wrong** (owner, 2026-12-06: "add part doesnt work"): the **+ Add Part** list opened, but clicking a part did nothing.
+The editor asked for a 680-pixel-wide list window. Our UI toolkit (OkayUI) ignored that size for this kind of pop-up, so the window
+was only as wide as its title and search box. The list of parts sits to the right of the groups, so it got no width at all. The rows
+were drawn, but no click could land on them. Two more problems were in the same place. The search box did not get the keys when the
+list opened, so typing did nothing until you clicked in it. Rows scrolled out of view inside a pop-up list could still catch a click
+meant for something drawn over them.
+
+**Try it** (editor, `Tools\OkayEngine.exe`):
+
+1. Open any scene, or **File > New Scene**, and select an object in the **Hierarchy** (for example a cube).
+2. In the **Inspector**, click **+ Add Part** at the bottom. The Part browser opens **in the middle of the window, about 680 pixels
+   wide**. Groups are on the left and that group's parts on the right.
+3. Click **Physics** on the left, then click **Physics Body** on the right. The browser closes, and a **Physics Body** section is now
+   in the Inspector.
+4. Select another object and click **+ Add Part** again. Without clicking anywhere, type `rigid` and press **Enter**. The first
+   match is added (Physics Body, or the 2D one if the object is 2D), and the browser closes.
+5. The same browser opens from the Hierarchy: right-click an object > **Add Component...**. Clicking a row adds the part there too.
+6. Optional, a list inside a pop-up: in a project with many folders, right-click a file in the **Project** panel > **Move to...**.
+   Scroll the folder list down, then click the grey line "Pick a folder..." just above the list. **No folder is picked** (the line
+   under the list still says "No folder picked yet."). Before the fix, a folder scrolled out of view under that line could be picked.
+
+**Checked:** the test `okayui_port_addpart` (a headless copy of the browser drawn through the same UI code as the editor, with the
+editor's settings) clicks a row, a group, types a search with Enter, and clicks above a scrolled list in a pop-up and in a modal.
+Before the fix 9 of its checks failed; now all 28 pass. **Not checked:** the real editor on Windows (not opened there).
 
 ## hw. Hardware detection: what this PC is, and the quality profile that fits
 

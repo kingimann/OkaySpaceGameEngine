@@ -671,7 +671,7 @@ int main() {
     {
         // No light, the sky one grey C everywhere and the ambient C: a non-metal shows C at every angle and roughness
         // (what it reflects of the environment it does not also diffuse); a white metal shows C x (A + B) of the split-sum
-        // table (Pbr.hpp SplitSumBrdf), the one-bounce GGX energy.
+        // table (Pbr.hpp EnvironmentBrdf), the one-bounce GGX energy.
         const float C = 0.5f;
         struct Case { float metal, shin; const char* name; };
         const Case cases[3] = {{0.0f, 256.0f, "smooth non-metal"}, {0.0f, 2.0f, "rough non-metal"}, {1.0f, 2.0f, "rough white metal"}};
@@ -694,7 +694,7 @@ int main() {
             float want = C * 255.0f;
             if (c.metal > 0.5f) {   // the centre faces the camera: n.v about 1
                 float A = 0, B = 0;
-                pbr::SplitSumBrdf(0.984f, pbr::RoughnessFromShininess(c.shin), 256, A, B);
+                pbr::EnvironmentBrdf(0.984f, pbr::RoughnessFromShininess(c.shin), 256, A, B);
                 want *= A + B;
             }
             std::printf("  %s: mean %.1f over %d pixels, centre %d (expected %.1f), grey within %d\n", c.name, mean, n, px[centre * 4], want, worst);

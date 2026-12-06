@@ -123,7 +123,7 @@ inline Vec3 SampleGgxHalf(float u1, float u2, float alpha) {
 
 /// The split-sum table entry for (n.v, roughness): the environment's specular reflection is prefiltered x (F0 A + B)
 /// (Karis 2013), with the height-correlated Smith term. `samples` Hammersley points.
-inline void SplitSumBrdf(float nv, float roughness, int samples, float& A, float& B) {
+inline void EnvironmentBrdf(float nv, float roughness, int samples, float& A, float& B) {
     nv = std::max(1e-4f, std::min(1.0f, nv));
     const float a = std::max(kMinRoughness, roughness), alpha = a * a;
     const Vec3 v{std::sqrt(1.0f - nv * nv), 0.0f, nv};

@@ -193,7 +193,7 @@ bool ProbeGridTexture::Update(Device& dev, const LightProbeGrid* grid) {
     // The grid's identity: its size, place and every coefficient.
     const float head[7] = {(float)grid->nx, (float)grid->ny, (float)grid->nz, grid->origin.x, grid->origin.y, grid->origin.z, grid->spacing};
     std::uint64_t h = StringId::HashOf(std::string_view((const char*)head, sizeof head));
-    h ^= StringId::HashOf(std::string_view((const char*)grid->sh.data(), grid->sh.size() * sizeof(float))) * 1099511628211ull;
+    h = (h << 1 | h >> 63) ^ StringId::HashOf(std::string_view((const char*)grid->sh.data(), grid->sh.size() * sizeof(float)));
     if (m_tex.Valid() && h == m_hash) return true;
     pbr::ProbeTexture pt;
     if (!pbr::PackProbeGrid(*grid, pt)) { Destroy(); return false; }

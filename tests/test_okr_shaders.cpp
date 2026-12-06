@@ -276,17 +276,17 @@ int main() {
         // The split-sum table: a mirror reflects everything at normal incidence; rough surfaces lose a little (one bounce);
         // never more than all of it; the grazing part B is small facing the light and large at grazing angles.
         float A = 0, B = 0;
-        SplitSumBrdf(1.0f, kMinRoughness, 256, A, B);
+        EnvironmentBrdf(1.0f, kMinRoughness, 256, A, B);
         std::printf("  split sum n.v 1 roughness 0.045: A %.3f B %.3f\n", A, B);
         CHECK(std::fabs(A + B - 1.0f) < 0.02f && B < 0.01f);
         for (float r : {0.25f, 0.5f, 0.75f, 1.0f})
             for (float nv : {0.1f, 0.5f, 1.0f}) {
-                SplitSumBrdf(nv, r, 256, A, B);
+                EnvironmentBrdf(nv, r, 256, A, B);
                 CHECK(A >= 0.0f && B >= 0.0f && A + B <= 1.001f);
             }
         float Ag = 0, Bg = 0;
-        SplitSumBrdf(0.1f, 0.3f, 256, Ag, Bg);
-        SplitSumBrdf(1.0f, 0.3f, 256, A, B);
+        EnvironmentBrdf(0.1f, 0.3f, 256, Ag, Bg);
+        EnvironmentBrdf(1.0f, 0.3f, 256, A, B);
         CHECK(Bg > B + 0.1f);
         // The same table as a numeric integral of the BRDF (white furnace with F = 1): pi x D x V x n.l over the hemisphere.
         for (float r : {0.3f, 0.8f}) {
@@ -300,7 +300,7 @@ int main() {
                     const Vec3 l{(float)(std::sin(th) * std::cos(ph)), (float)(std::sin(th) * std::sin(ph)), (float)std::cos(th)};
                     sum += SpecularTerm(n, v, l, r, 1.0f) / kPi * std::cos(th) * std::sin(th) * (kPi * 0.5 / T) * (2.0 * kPi / P);
                 }
-            SplitSumBrdf(nv, r, 1024, A, B);
+            EnvironmentBrdf(nv, r, 1024, A, B);
             std::printf("  roughness %.1f n.v 0.7: integral %.4f, table A + B %.4f\n", r, sum, A + B);
             CHECK(sum <= 1.0 && std::fabs(sum - (A + B)) < 0.02);
         }

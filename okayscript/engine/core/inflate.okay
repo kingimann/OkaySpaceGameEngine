@@ -1,5 +1,6 @@
 module engine.core.inflate
 import okay.mem
+import engine.core.checksum  // CRC-32 and Adler-32 for the zlib and gzip trailers (design note 78)
 
 // The engine's DEFLATE decoder in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
 // 59) of okay::inflate in engine/include/okay/Core/Inflate.hpp: raw DEFLATE (RFC 1951), zlib (RFC 1950) and one gzip
@@ -869,10 +870,6 @@ unsafe function Le32(ptr<unsigned char> p) -> unsigned int {
     }
 }
 
-// The engine's checksums (CRC-32 and Adler-32 are ported in checksum.okay; these are its C names).
-extern "C" function okay_crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc) -> unsigned int
-extern "C" function okay_adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler) -> unsigned int
-
 // zlib (RFC 1950). With checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
 unsafe function ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op) -> int {
     unsigned int cmf = 0
@@ -900,7 +897,7 @@ unsafe function ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output o
         return kZlibTrailer
     }
     unsigned int want = ((input[off] as unsigned int) << 24) | ((input[off + 1] as unsigned int) << 16) | ((input[off + 2] as unsigned int) << 8) | (input[off + 3] as unsigned int)
-    if (want != okay_adler32(out.data, out.size, 1)) {
+    if (want != checksum.Adler32(out.data[0..out.size], 1)) {
         return kZlibChecksum
     }
     return kOk
@@ -951,7 +948,7 @@ unsafe function GzipInto(ptr<unsigned char> p, unsigned long n, ref Output out, 
     if (n - off != 8) {
         return kGzipTrailing
     }
-    if (Le32(p + off) != okay_crc32(out.data, out.size, 0) || Le32(p + off + 4) != (out.size & 0xFFFFFFFF) as unsigned int) {
+    if (Le32(p + off) != checksum.Crc32(out.data[0..out.size], 0) || Le32(p + off + 4) != (out.size & 0xFFFFFFFF) as unsigned int) {
         return kGzipChecksum
     }
     return kOk

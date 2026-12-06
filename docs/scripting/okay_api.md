@@ -43,8 +43,8 @@ Rules it follows:
 Okay.<Area>.<name>(arguments ..., target)
 ```
 
-- `Okay` is the root. Areas are `Time`, `Objects`, `Transform`, `Physics`, `Input`, `Audio`, `Animation`, `UI`,
-  `Camera`, `Net`, `Timer`, `Events`, `Store`, `Scripts`, `Scenes`, `Save`, `Inventory`, `Math`. Three functions sit
+- `Okay` is the root. Areas are `Time`, `Objects`, `Transform`, `Physics`, `Input`, `Audio`, `Particles`, `Animation`, `UI`,
+  `Camera`, `Net`, `Timer`, `Events`, `Store`, `Scripts`, `Scenes`, `Save`, `Inventory`, `Story`, `Math`. Three functions sit
   on the root itself: `Okay.log`, `Okay.warn`, `Okay.error`.
 - **The object a call acts on is the last argument, and it may be left out.** Left out, it is the script's own
   object. So `Okay.Transform.move_by(step)` moves this object and `Okay.Transform.move_by(step, door)` moves `door`.

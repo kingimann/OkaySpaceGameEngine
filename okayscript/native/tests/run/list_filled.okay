@@ -1,0 +1,28 @@
+module main
+// design note 85: List<T>().Filled(n, value), a list of n copies (each a Copy: text and lists are not shared)
+
+struct P {
+    public int x
+}
+
+function main() {
+    var zeros = List<float>().Filled(4, 0.0)
+    print(zeros.Length())
+    print(zeros[3])
+    var words = List<string>().Filled(3, string("ab"))
+    words[0].Append("c")
+    print(words[0])
+    print(words[2])
+    var none = List<int>().Filled(0, 7)
+    print(none.Length())
+    var more = List<int>()
+    more.Push(1)
+    var both = more.Filled(2, 9)
+    print(both.Length())
+    print(both[2])
+    var ps = List<P>().Filled(2, P { x = 5 })
+    print(ps[1].x)
+    var grid = List<List<int>>().Filled(2, List<int>().Filled(3, 1))
+    grid[0][0] = 4
+    print(grid[1][0])
+}

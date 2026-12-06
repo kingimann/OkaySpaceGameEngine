@@ -1,3 +1,3 @@
 panic: an OrderedMap key cannot be NaN (it is neither below nor above any key)
-  at okay.collections.OrderedMap<double,int>.Set (okay/collections.okay:672:17)
+  at okay.collections.OrderedMap<double,int>.Set (okay/collections.okay:687:17)
   at main (panic/ordered_map_nan.okay:10:7)

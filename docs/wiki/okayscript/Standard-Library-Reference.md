@@ -273,6 +273,7 @@ mia 31
 | `Insert` | `function Insert(ref this, unsigned long i, own T value)` | inserts at i (0 to Length()) | `index out of bounds` |
 | `RemoveAt` | `function RemoveAt(ref this, unsigned long i) -> T` | takes item i out | `index out of bounds` |
 | `Clear` | `function Clear(ref this)` | cleans up every item; keeps the room | |
+| `Filled` | `function Filled(own this, unsigned long n, own T value) -> List<T>` | design note 85: the list with n copies of `value` added (each the item's `Copy`); `List<int>().Filled(n, 0)` makes a list of n zeros in one line (there are no static methods) | `out of memory` |
 | `Join` | `function Join(this, string_view sep) -> string` | round E5: the items' text (their AppendText) with `sep` between them, the reverse of okay.text's `Split` | |
 | `Swap` | `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | `index out of bounds` |
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |

@@ -1,0 +1,13 @@
+// A list of n copies in one line (design note 85): List<T>().Filled(n, value).
+// Run: okayscript run list_filled.okay (docs/try_it/okayscript-list-filled.md says what it prints).
+module main
+
+function main() {
+    var scores = List<int>().Filled(5, 0)
+    scores[2] = 7
+    print(scores.Length())
+    print(scores[2] + scores[4])
+    var rows = List<List<float>>().Filled(2, List<float>().Filled(3, 0.5))
+    rows[0][0] = 9.0
+    print(rows[1][0])
+}

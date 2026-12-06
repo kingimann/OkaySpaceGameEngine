@@ -1,3 +1,3 @@
 panic: Pop on an empty PriorityQueue
-  at okay.collections.PriorityQueue<int>.Pop (okay/collections.okay:819:13)
+  at okay.collections.PriorityQueue<int>.Pop (okay/collections.okay:834:13)
   at main (panic/priority_queue_empty.okay:9:13)

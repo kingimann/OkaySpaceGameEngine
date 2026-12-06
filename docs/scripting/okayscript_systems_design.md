@@ -6829,3 +6829,25 @@ conflicts: none found.
 
 **Written from** our own parser and checker and the ports' own code. No code was taken from another compiler or
 library. Our own code. Possible IP conflicts: none found.
+
+## 85. `List.Filled`, and what was found about zeroed arrays (2026-12-06)
+
+- **`List<T>().Filled(n, value)`** (okay.collections): the list with n copies of `value` added at the end, as a new
+  list in one line. The language has no static methods (`List<T>.Filled(..)` cannot be written), so it is a method that
+  takes the list it is called on (`own this`, usually a new empty one) and gives it back. The first n - 1 items are
+  `value.Copy()` (round E3's Copy: text, lists and structs that own memory are copied, never shared) and the last is
+  `value` itself; `n == 0` gives the list back unchanged. Tests: `run/list_filled.okay` (floats, text copied
+  separately, an empty fill, a fill after an item, structs, a list of lists whose rows are separate).
+  Shipped example `examples/okayscript_native/list_filled.okay`.
+- **Zeroed local arrays (asked for as a gap; already the rule).** `T[N] x` without a value already starts as zeros,
+  every time it is declared (also inside a loop, in `unsafe` functions, with `--release`, and on every target; a type
+  that cannot start as zeros is OS2054). Arrays and Collections says so ("An array without a value starts as zeros").
+  Only a single value (`int x`) must be set before it is read (OS2007). The zeroing loops in the brotli and deflate
+  ports (`count[l] = 0` after `unsigned long[16] count`) are therefore not needed; they were left as they are, since
+  this branch stopped here (the owner moved the work to porting, 2026-12-06).
+- **Dropped** (the owner's change of direction, 2026-12-06: a language gap is fixed only when a port is blocked by it):
+  `in`/`as` as plain names, a heap box owned by C, a package root (`engine.ai.navmesh`), `export "C"` lists in modules
+  that Windows programs import, string literal against `string` comparison, string constants, a checked byte view of a
+  string, and design notes for sum types and function values.
+
+**Written from** our own library code. No code was taken from another library. Our own code.

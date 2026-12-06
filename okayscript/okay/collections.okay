@@ -176,6 +176,21 @@ public struct List<T> {
         }
         return out
     }
+    // This list with n copies of `value` added at the end (design note 85): `var row = List<float>().Filled(n, 0.0)`,
+    // a list of n items in one line (the language has no static methods, so it is called on a new, empty list). Each
+    // copy is the item's own Copy (text and lists are copied, not shared); the last one is `value` itself.
+    public function Filled(own this, unsigned long n, own T value) -> List<T> {
+        List<T> out = this
+        if (n == 0) {
+            return out
+        }
+        out.Reserve(out.count + n)
+        for i in 1..n {
+            out.Push(value.Copy())
+        }
+        out.Push(value)
+        return out
+    }
     // The items' text with `sep` between them (round E5, X8): `words.Join(", ")`, the reverse of okay.text's Split.
     public function Join(this, string_view sep) -> string {
         string out = string()

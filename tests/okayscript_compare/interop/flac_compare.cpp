@@ -324,7 +324,7 @@ bool CompareDecode(const Bytes& f, Counts& n, int i) {
     const int start = d.AskPort(
         [&](float* out, uint64_t room) { return okay_flac_decode(f.data(), f.size(), out, room, &info); },
         [&] { return info.samples; }, Message, a.samples.size(), i, f.size(), n.files, n.refused);
-    if (start <= 0) return start == 0;
+    if (start <= 0) return start == 0;  // dup-allow: the same DecodeSides glue as the Vorbis test, around this port's own C call
     ++n.decoded;
     if (a.sampleRate != info.sampleRate || a.channels != info.channels) return d.Show("format differs");
     if (a.samples.size() != d.s.size()) return d.Show("sample count differs");

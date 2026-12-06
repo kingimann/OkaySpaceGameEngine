@@ -108,7 +108,7 @@ inline bool CompareDecode(const Bytes& f, bool allStreams, uint64_t maxSamples, 
             return okay_vorbis_decode(f.data(), f.size(), allStreams, maxSamples, out, room, &info);
         },
         [&] { return info.samples; }, Message, a.samples.size(), i, f.size(), n.files, n.refused);
-    if (start <= 0) return start == 0;
+    if (start <= 0) return start == 0;  // dup-allow: the FLAC test's DecodeSides glue, around this port's own C call
     ++n.decoded;
     if (a.sampleRate != info.sampleRate || a.channels != info.channels) return d.Show("format differs");
     if (a.streamsFound != info.streamsFound || a.streamsDecoded != info.streamsDecoded) return d.Show("stream counts differ");
@@ -149,20 +149,13 @@ inline bool CompareStream(const Bytes& f, InputRandom& r, int ops, Counts& n, in
         ++n.calls;
         const uint32_t kind = r.Below(10);
         if (kind < 3) {
-            int64_t frame = total > 0 ? int64_t(r.Next() % uint64_t(total + 1)) : 0;
-            const uint32_t odd = r.Below(10);
-            if (odd == 0) frame = -int64_t(r.Below(100)) - 1;
-            if (odd == 1) frame = total + int64_t(r.Below(5000));
+            const int64_t frame = RandomSeekFrame(r, total);
             if (c.Seek(frame) != okay_vorbis_stream_seek(h, frame)) return fail("seek answer differs");
         } else {
-            const uint32_t small = r.Below(4);
-            const size_t want = small == 0 ? r.Below(10) : r.Below(9000);
-            std::vector<float> a(want * ch + 1), b(want * ch + 1);
-            const size_t ga = c.Read(a.data(), want);
-            const size_t gb = size_t(okay_vorbis_stream_read(h, b.data(), b.size(), want));
-            if (ga != gb) return fail("read count differs");
-            if (!SameSamples(a.data(), b.data(), ga * ch, "stream sample")) return fail("stream samples differ");
-            n.streamSamples += (long long)(ga * ch);
+            const char* bad = ReadBoth(
+                r, 9000, ch, [&](float* dst, size_t want) { return c.Read(dst, want); },
+                [&](float* dst, uint64_t room, uint64_t want) { return okay_vorbis_stream_read(h, dst, room, want); }, n.streamSamples);
+            if (bad) return fail(bad);
         }
     }
     okay_vorbis_stream_close(h);

@@ -64,25 +64,7 @@ int main() {
         // Damaged copies: cut, bits flipped, a run of bytes overwritten; now and then a small sample cap.
         for (int k = 0; k < 12; ++k) {
             Bytes g = f;
-            const uint32_t how = rnd.Below(3);
-            if (how == 0) {
-                const uint32_t keep = rnd.Below(uint32_t(g.size()));
-                g.resize(keep);
-            } else if (how == 1) {
-                const uint32_t flips = 1 + rnd.Below(20);
-                for (uint32_t j = 0; j < flips; ++j) {
-                    const uint32_t at = rnd.Below(uint32_t(g.size()));
-                    const uint32_t bit = rnd.Below(8);
-                    g[at] ^= (unsigned char)(1u << bit);
-                }
-            } else {
-                const uint32_t at = rnd.Below(uint32_t(g.size()));
-                const uint32_t len = rnd.Below(400);
-                for (uint32_t j = 0; j < len && at + j < g.size(); ++j) {
-                    const uint32_t v = rnd.Below(256);
-                    g[at + j] = (unsigned char)v;
-                }
-            }
+            DamageCopy(rnd, g);
             ++damaged;
             const uint32_t cap = rnd.Below(6);
             const uint64_t maxSamples = cap == 0 ? uint64_t(1000 + rnd.Below(50000)) : (uint64_t(1) << 28);

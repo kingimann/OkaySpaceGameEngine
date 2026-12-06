@@ -336,11 +336,12 @@ Bytes AudioPacket() {
 }
 
 // The Ogg CRC-32 (polynomial 0x04C11DB7, no reflection, zero start), one bit at a time.
+// Not okay::ImageWrite::Crc32: that is the reflected zlib CRC. The writer keeps its own so a wrong decoder table shows.
 uint32_t OggCrc(const unsigned char* p, size_t n) {
     uint32_t crc = 0;
     for (size_t i = 0; i < n; ++i) {
         crc ^= uint32_t(p[i]) << 24;
-        for (int k = 0; k < 8; ++k) crc = (crc & 0x80000000u) != 0 ? (crc << 1) ^ 0x04C11DB7u : crc << 1;
+        for (int k = 0; k < 8; ++k) crc = (crc & 0x80000000u) != 0 ? (crc << 1) ^ 0x04C11DB7u : crc << 1;  // dup-allow: Ogg's unreflected CRC
     }
     return crc;
 }

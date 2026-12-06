@@ -171,3 +171,50 @@ struct DecodeSides {
         return 1;
     }
 };
+
+// The audio decoder ports' repository tests: a damaged copy of a real file, in place. One of: cut at a random length,
+// 1 to 20 bits flipped, or a run of up to 400 bytes overwritten with noise.
+inline void DamageCopy(InputRandom& rnd, std::vector<unsigned char>& g) {
+    const uint32_t how = rnd.Below(3);
+    if (how == 0) {
+        const uint32_t keep = rnd.Below(uint32_t(g.size()));
+        g.resize(keep);
+    } else if (how == 1) {
+        const uint32_t flips = 1 + rnd.Below(20);
+        for (uint32_t j = 0; j < flips; ++j) {
+            const uint32_t at = rnd.Below(uint32_t(g.size()));
+            const uint32_t bit = rnd.Below(8);
+            g[at] ^= (unsigned char)(1u << bit);
+        }
+    } else {
+        const uint32_t at = rnd.Below(uint32_t(g.size()));
+        const uint32_t len = rnd.Below(400);
+        for (uint32_t j = 0; j < len && at + j < g.size(); ++j) {
+            const uint32_t v = rnd.Below(256);
+            g[at + j] = (unsigned char)v;
+        }
+    }
+}
+// A seek target for the audio stream tests: mostly inside 0 .. total, now and then before the start or past the end.
+inline int64_t RandomSeekFrame(InputRandom& r, int64_t total) {
+    int64_t frame = total > 0 ? int64_t(r.Next() % uint64_t(total + 1)) : 0;
+    const uint32_t odd = r.Below(10);
+    if (odd == 0) frame = -int64_t(r.Below(100)) - 1;
+    if (odd == 1) frame = total + int64_t(r.Below(5000));
+    return frame;
+}
+// One random-length read on both sides of an audio stream test: `cppRead(dst, frames)` and `portRead(dst, room,
+// frames)` each return the frames read. Returns nullptr when they agree, else what differs.
+template <class CppRead, class PortRead>
+const char* ReadBoth(InputRandom& r, size_t maxFrames, size_t ch, CppRead cppRead, PortRead portRead,
+                     long long& samples) {
+    const uint32_t small = r.Below(4);
+    const size_t want = small == 0 ? r.Below(10) : r.Below(uint32_t(maxFrames));
+    std::vector<float> a(want * ch + 1), b(want * ch + 1);
+    const size_t ga = cppRead(a.data(), want);
+    const size_t gb = size_t(portRead(b.data(), uint64_t(b.size()), uint64_t(want)));
+    if (ga != gb) return "read count differs";
+    if (!SameSamples(a.data(), b.data(), ga * ch, "stream sample")) return "stream samples differ";
+    samples += (long long)(ga * ch);
+    return nullptr;
+}

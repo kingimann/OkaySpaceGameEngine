@@ -138,10 +138,7 @@ inline bool CompareStream(const Bytes& f, bool trim, bool index, InputRandom& r,
         ++n.calls;
         const uint32_t kind = r.Below(10);
         if (kind < 2) {
-            int64_t frame = total > 0 ? int64_t(r.Next() % uint64_t(total + 1)) : 0;
-            const uint32_t odd = r.Below(10);
-            if (odd == 0) frame = -int64_t(r.Below(100)) - 1;
-            if (odd == 1) frame = total + int64_t(r.Below(5000));
+            const int64_t frame = RandomSeekFrame(r, total);
             if (c.Seek(frame) != okay_mp3_stream_seek(h, frame)) return fail("seek answer differs");
         } else if (kind == 2) {
             c.Rewind();
@@ -158,14 +155,10 @@ inline bool CompareStream(const Bytes& f, bool trim, bool index, InputRandom& r,
                 n.streamSamples += (long long)a.size();
             }
         } else {
-            const uint32_t small = r.Below(4);
-            const size_t want = small == 0 ? r.Below(10) : r.Below(6000);
-            std::vector<float> a(want * ch + 1), b(want * ch + 1);
-            const size_t ga = c.Read(a.data(), want);
-            const size_t gb = size_t(okay_mp3_stream_read(h, b.data(), b.size(), want));
-            if (ga != gb) return fail("read count differs");
-            if (!SameSamples(a.data(), b.data(), ga * ch, "stream sample")) return fail("stream samples differ");
-            n.streamSamples += (long long)(ga * ch);
+            const char* bad = ReadBoth(
+                r, 6000, ch, [&](float* dst, size_t want) { return c.Read(dst, want); },
+                [&](float* dst, uint64_t room, uint64_t want) { return okay_mp3_stream_read(h, dst, room, want); }, n.streamSamples);
+            if (bad) return fail(bad);
         }
         if (!sameInfo()) return fail("counts differ after a call");
     }

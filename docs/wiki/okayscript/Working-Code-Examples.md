@@ -1135,8 +1135,8 @@ enum LoadError {
 }
 
 struct Asset {
-    string name
-    long bytes
+    public string name
+    public long bytes
 }
 
 // Pretend to load a file: wait a little, then give its size, or fail for a name that does not exist.
@@ -1196,10 +1196,10 @@ left. Works in compiled programs and, with `new` and untyped parameters, in game
 // A score counter that raises events; an achievement that removes itself once it has fired.
 class Score {
     long points
-    event Changed(long total)
-    event Milestone(long total)
+    public event Changed(long total)
+    public event Milestone(long total)
 
-    function Add(ref this, long n) {
+    public function Add(ref this, long n) {
         long before = points
         points += n
         emit Changed(points)
@@ -1253,16 +1253,16 @@ import okay.json
 @json(names) enum Difficulty { Easy, Normal, Hard }
 
 struct Item : json.Fields {
-    string name
-    int count = 1
+    public string name
+    public int count = 1
 }
 
 struct SaveGame : json.Fields {
     int version = 2
-    string player
-    Difficulty difficulty = Difficulty.Normal
-    List<Item> bag
-    Map<string, int> flags
+    public string player
+    public Difficulty difficulty = Difficulty.Normal
+    public List<Item> bag
+    public Map<string, int> flags
     @json(skip) bool dirty = false
 }
 
@@ -1305,7 +1305,7 @@ enum SaveError {
 }
 
 struct Slot {
-    long id
+    public long id
 }
 
 function Save(Slot slot, long size) -> long throws SaveError {
@@ -1347,10 +1347,10 @@ be empty. Compiled programs only (game scripts have `map`, `filter` and `reduce`
 ```okayscript run
 // A sales report: a List of structs, queries compiled into loops, interpolation with widths.
 struct Sale {
-    string_view region
-    string_view item
-    long units
-    long cents
+    public string_view region
+    public string_view item
+    public long units
+    public long cents
 }
 
 List<Sale> sales = List<Sale>()

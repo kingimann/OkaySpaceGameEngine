@@ -795,6 +795,7 @@ int main(int argc, char** argv) {
 #include "OkayThreads.hpp"  // okay::thr: the sign-in check runs on a worker (rule 21a)
 #include "okay/Platform/Account/Account.hpp"   // okay::Account: the shared account service (the launcher's saved session)
 #include "EditorLayoutMath.hpp"   // overlay anchoring, label placement, density, toolbar plan, maximize, view prefs (tested)
+#include "SceneGizmos.hpp"        // light and camera gizmo shapes, handles and icon picking (tested, no UI library)
 #include "okay/Scripting/OkayScriptVM.hpp"   // editor plugins
 #include "okay/Animation/HumanoidActions.hpp"
 #include "okay/Components/Seat.hpp"
@@ -2092,8 +2093,8 @@ GameObject* g_hoverBone = nullptr;   // bone under the cursor (picked before mes
 // of the meshes they're inside).
 struct SkelDraw { ImVec2 q[4]; ImVec2 head; bool shape; ImU32 fill, edge; float thick, dot; };
 static std::vector<SkelDraw> g_skelDraw;
-// Look-at cone / label and foot rays, queued with the gizmos and drawn after
-// the scene image so the character mesh does not cover them.
+// Look-at cone / label and foot rays, and the light and camera gizmo shapes,
+// queued with the gizmos and drawn after the scene image so meshes do not cover them.
 struct IkOverlay {
     int kind = 0;   // 0 line, 1 text, 2 marker
     okay::Vec3 a{}, b{};
@@ -4241,6 +4242,17 @@ static void SetMeshEditMode(EditorState& ed, GameObject* go, bool on) {
 // collider in the 3D view to hand-fit it to the model ("Edit Collider").
 bool  g_colliderEdit = false;         // collider edit mode active
 int   g_colliderDragAxis = -1;        // 0=X 1=Y 2=Z, -1 = none held
+// A light or camera handle being dragged in the Scene view (editor/SceneGizmos.hpp): which object, which handle, the
+// line it slides along and the values when the mouse went down. obj == nullptr = no drag.
+struct LightCamHandleDrag {
+    GameObject* obj = nullptr;
+    oked::gizmo::HandleKind kind = oked::gizmo::HandleKind::Range;
+    Vec3 axisO{0, 0, 0}, axisD{0, 0, 1};
+    oked::gizmo::Values start;
+    float drawDist = 0.0f;
+    int index = -1;   // which of the handles was grabbed (its label is drawn beside that one)
+};
+LightCamHandleDrag g_lcDrag;
 int   g_colliderDragSign = 1;         // which face (+1 or -1 along the axis)
 GameObject* g_uiDragTarget = nullptr; // UI widget being dragged in the viewport
 std::string g_uiDragTargetGuid;       // its GUID (see LiveAs)
@@ -38413,6 +38425,104 @@ Rc CameraPreviewRect(ImVec2 canvasSize, ImVec2 canvasEnd) {
     const float pw = Mathf::Clamp(canvasSize.x * 0.28f, 140.0f, 320.0f), ph = pw * 9.0f / 16.0f;
     return okay::edlayout::MakeRc(canvasEnd.x - pw - 10, canvasEnd.y - ph - 28, pw, ph + 28);
 }
+
+// ---- Light and camera gizmos: the engine's components turned into editor/SceneGizmos.hpp inputs, and handle drags
+// written back. A Light shines along +Z; a Camera looks down -Z of its eye matrix (which adds the dutch roll).
+oked::gizmo::Frame LightGizmoFrame(const Transform& t) {
+    oked::gizmo::Frame f;
+    f.pos = t.Position(); f.right = t.Right().Normalized(); f.up = t.Up().Normalized(); f.fwd = t.Forward().Normalized();
+    return f;
+}
+oked::gizmo::LightShape LightGizmoShape(const Light& l) {
+    oked::gizmo::LightShape s;
+    s.kind = (oked::gizmo::LightKind)(int)l.type;
+    s.range = l.range; s.spotAngleDeg = l.spotAngle; s.spotSoftness = l.spotSoftness;
+    s.areaW = l.areaWidth; s.areaH = l.areaHeight;
+    return s;
+}
+oked::gizmo::Frame CameraGizmoFrame(const Camera& c) {
+    const Mat4 m = c.EyeMatrix();
+    oked::gizmo::Frame f;
+    f.pos = m.MultiplyPoint(Vec3{0, 0, 0});
+    f.right = m.MultiplyVector(Vec3{1, 0, 0}).Normalized();
+    f.up = m.MultiplyVector(Vec3{0, 1, 0}).Normalized();
+    f.fwd = m.MultiplyVector(Vec3{0, 0, -1}).Normalized();
+    return f;
+}
+oked::gizmo::Lens CameraGizmoLens(const Camera& c) {
+    oked::gizmo::Lens l;
+    l.ortho = c.projection == Camera::Projection::Orthographic;
+    l.aspect = c.viewportAspect > 0.05f ? c.viewportAspect : 16.0f / 9.0f;   // the aspect it last drew at (16:9 before that)
+    l.vfovDeg = c.VerticalFovDegrees(l.aspect);
+    l.orthoHalf = c.EffectiveOrthoSize();
+    l.nearClip = c.nearClip; l.farClip = c.farClip;
+    return l;
+}
+oked::gizmo::Values LightCamValues(GameObject* go) {
+    oked::gizmo::Values v;
+    if (auto* l = go ? go->GetComponent<Light>() : nullptr) {
+        v.range = l->range; v.spotAngleDeg = l->spotAngle; v.spotSoftness = l->spotSoftness;
+        v.areaW = l->areaWidth; v.areaH = l->areaHeight;
+    }
+    if (auto* c = go ? go->GetComponent<Camera>() : nullptr) {
+        const oked::gizmo::Lens l = CameraGizmoLens(*c);
+        v.vfovDeg = l.vfovDeg; v.orthoHalf = l.orthoHalf; v.nearClip = c->nearClip; v.farClip = c->farClip;
+    }
+    return v;
+}
+// Write the value handle `k` owns back to the component. The lens goes back into the field the camera really uses:
+// the focal length for a physical camera, else the field of view (horizontal when that option is on), with zoom undone.
+void ApplyLightCamHandle(GameObject* go, oked::gizmo::HandleKind k, const oked::gizmo::Values& v) {
+    using HK = oked::gizmo::HandleKind;
+    if (auto* l = go->GetComponent<Light>()) {
+        switch (k) {
+        case HK::Range: l->range = v.range; break;
+        case HK::SpotOuter: l->spotAngle = v.spotAngleDeg; break;
+        case HK::SpotInner: l->spotSoftness = v.spotSoftness; break;
+        case HK::AreaWidth: l->areaWidth = v.areaW; break;
+        case HK::AreaHeight: l->areaHeight = v.areaH; break;
+        default: break;
+        }
+    }
+    if (auto* c = go->GetComponent<Camera>()) {
+        switch (k) {
+        case HK::CamFov:
+            if (c->physicalCamera && c->focalLength > 1e-3f) c->focalLength = oked::gizmo::FocalLengthFromVertical(v.vfovDeg, c->zoom, c->sensorHeight);
+            else c->fieldOfView = oked::gizmo::FieldOfViewFromVertical(v.vfovDeg, c->zoom, c->fovAxisHorizontal, CameraGizmoLens(*c).aspect);
+            break;
+        case HK::CamOrthoSize: c->orthographicSize = v.orthoHalf * (c->zoom > 0.01f ? c->zoom : 0.01f); break;
+        case HK::CamNear: c->nearClip = v.nearClip; break;
+        case HK::CamFar: c->farClip = v.farClip; break;
+        default: break;
+        }
+    }
+}
+// The label shown next to a handle while it is hovered or dragged.
+std::string LightCamHandleLabel(GameObject* go, oked::gizmo::HandleKind k) {
+    using HK = oked::gizmo::HandleKind;
+    char b[96] = {0};
+    const Light* l = go->GetComponent<Light>();
+    const Camera* c = go->GetComponent<Camera>();
+    switch (k) {
+    case HK::Range: if (l) std::snprintf(b, sizeof(b), "Range %.2f m", l->range); break;
+    case HK::SpotOuter: if (l) std::snprintf(b, sizeof(b), "Spot angle %.1f deg", l->spotAngle); break;
+    case HK::SpotInner: if (l) std::snprintf(b, sizeof(b), "Inner %.1f deg (softness %.2f)",
+                                            oked::gizmo::Rad2Deg(oked::gizmo::SpotInnerHalf(l->spotAngle, l->spotSoftness)) * 2.0f, l->spotSoftness); break;
+    case HK::AreaWidth: if (l) std::snprintf(b, sizeof(b), "Width %.2f m", l->areaWidth); break;
+    case HK::AreaHeight: if (l) std::snprintf(b, sizeof(b), "Height %.2f m", l->areaHeight); break;
+    case HK::CamFov:
+        if (c && c->physicalCamera) std::snprintf(b, sizeof(b), "Focal length %.1f mm", c->focalLength);
+        else if (c) std::snprintf(b, sizeof(b), "%s %.1f deg", c->fovAxisHorizontal ? "Horizontal FOV" : "FOV", c->fieldOfView);
+        break;
+    case HK::CamOrthoSize: if (c) std::snprintf(b, sizeof(b), "Size %.2f", c->orthographicSize); break;
+    case HK::CamNear: if (c) std::snprintf(b, sizeof(b), "Near %.3f m", c->nearClip); break;
+    case HK::CamFar:
+        if (c && c->farClip > oked::gizmo::kFrustumDrawCap) std::snprintf(b, sizeof(b), "Far %.0f m (drawn at %.0f m)", c->farClip, oked::gizmo::kFrustumDrawCap);
+        else if (c) std::snprintf(b, sizeof(b), "Far %.2f m", c->farClip);
+        break;
+    }
+    return b;
+}
 } // namespace
 
 void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canvasSize,
@@ -38607,6 +38717,54 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
     // Editor gizmos for non-visual objects (Scene view only): a wireframe
     // frustum for cameras, a sun + direction arrow for lights, so you can see
     // and place them even though they don't render a mesh.
+    // Light and camera icons drawn this frame, so a click on one selects it (before the mesh under it).
+    std::vector<std::pair<GameObject*, oked::gizmo::IconHit>> gizmoIcons;
+    // The icons to paint after the scene image (type -1 = camera, else the Light::Type).
+    struct GizmoIconDraw { ImVec2 s; ImU32 col; int type; bool sel; float k; };
+    std::vector<GizmoIconDraw> gizmoIconDraws;
+    // A fixed-size camera glyph (body + lens) centered at screen point `s`.
+    // `k` scales the icon (oked::gizmo::IconScale: a little bigger near, smaller far).
+    auto paintCameraIcon = [&](ImVec2 s, ImU32 col, bool sel, float k = 1.0f) {
+        float bw = 11.0f * k, bh = 8.0f * k;         // body half-size
+        ImVec2 a(s.x - bw, s.y - bh), b(s.x + bw * 0.4f, s.y + bh);
+        if (sel) dl->AddRectFilled(ImVec2(a.x-2,a.y-2), ImVec2(b.x+2,b.y+2), IM_COL32(255,220,90,60), 2.0f);
+        dl->AddRectFilled(a, b, IM_COL32(30, 34, 42, 220), 2.0f);
+        dl->AddRect(a, b, col, 2.0f, 0, 1.6f);
+        ImVec2 lp[3] = { ImVec2(b.x, s.y - 5 * k), ImVec2(b.x + 7 * k, s.y - 8 * k), ImVec2(b.x + 7 * k, s.y + 8 * k) };
+        dl->AddTriangleFilled(lp[0], lp[1], lp[2], IM_COL32(30, 34, 42, 220));
+        dl->AddTriangle(lp[0], lp[1], lp[2], col, 1.4f);
+    };
+    // A fixed-size light glyph whose shape hints at the light type.
+    auto paintLightIcon = [&](ImVec2 s, ImU32 col, int type, bool sel, float k = 1.0f) {
+        float r = 6.0f * k;
+        if (sel) dl->AddCircleFilled(s, r + 4.0f * k, IM_COL32(255, 220, 90, 60));
+        if (type == (int)Light::Type::Directional) {   // sun: filled disc + 8 rays
+            dl->AddCircleFilled(s, r, col, 16);
+            for (int q = 0; q < 8; ++q) {
+                float a = q / 8.0f * 6.2831853f;
+                ImVec2 d(Mathf::Cos(a), Mathf::Sin(a));
+                dl->AddLine(ImVec2(s.x + d.x * (r + 2 * k), s.y + d.y * (r + 2 * k)),
+                            ImVec2(s.x + d.x * (r + 6 * k), s.y + d.y * (r + 6 * k)), col, 1.6f);
+            }
+        } else if (type == (int)Light::Type::Spot) {   // spotlight: bulb + downward cone
+            dl->AddCircleFilled(s, r, col, 16);
+            dl->AddTriangleFilled(ImVec2(s.x - r, s.y + r), ImVec2(s.x + r, s.y + r),
+                                  ImVec2(s.x, s.y + r + 8 * k), IM_COL32(((col>>0)&0xFF),((col>>8)&0xFF),((col>>16)&0xFF),90));
+        } else if (type == (int)Light::Type::Area) {    // area: a lit panel with a short beam
+            const float hw = r * 1.1f, hh = r * 0.75f;
+            dl->AddRectFilled(ImVec2(s.x - hw, s.y - hh), ImVec2(s.x + hw, s.y + hh), IM_COL32(30, 34, 42, 220), 1.5f);
+            dl->AddRect(ImVec2(s.x - hw, s.y - hh), ImVec2(s.x + hw, s.y + hh), col, 1.5f, 0, 1.8f);
+            for (int q = -1; q <= 1; ++q)
+                dl->AddLine(ImVec2(s.x + q * hw * 0.6f, s.y + hh + 1.5f * k), ImVec2(s.x + q * hw * 0.6f, s.y + hh + 5.5f * k), col, 1.4f);
+        } else {                                        // point: hollow bulb + base
+            dl->AddCircleFilled(s, r, IM_COL32(30, 34, 42, 220), 16);
+            dl->AddCircle(s, r, col, 16, 1.8f);
+            dl->AddLine(ImVec2(s.x - 3 * k, s.y + r + 1), ImVec2(s.x + 3 * k, s.y + r + 1), col, 1.6f);
+        }
+    };
+    // The overlay queues are rebuilt every frame: with Gizmos off they must not keep last frame's lines.
+    g_skelDraw.clear();
+    g_ikOverlay.clear();
     if (!gameView && g_showGizmos) {
         auto line = [&](const Vec3& a, const Vec3& b, ImU32 col, float th = 1.5f) {
             clipLine(vp * Vec4{a, 1}, vp * Vec4{b, 1}, col, th);   // near-clipped
@@ -38641,39 +38799,10 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
             out = projClip(cs);
             return true;
         };
-        // A fixed-size camera glyph (body + lens) centered at screen point `s`.
-        auto cameraIcon = [&](ImVec2 s, ImU32 col, bool sel) {
-            float bw = 11.0f, bh = 8.0f;                 // body half-size
-            ImVec2 a(s.x - bw, s.y - bh), b(s.x + bw * 0.4f, s.y + bh);
-            if (sel) dl->AddRectFilled(ImVec2(a.x-2,a.y-2), ImVec2(b.x+2,b.y+2), IM_COL32(255,220,90,60), 2.0f);
-            dl->AddRectFilled(a, b, IM_COL32(30, 34, 42, 220), 2.0f);
-            dl->AddRect(a, b, col, 2.0f, 0, 1.6f);
-            ImVec2 lp[3] = { ImVec2(b.x, s.y - 5), ImVec2(b.x + 7, s.y - 8), ImVec2(b.x + 7, s.y + 8) };
-            dl->AddTriangleFilled(lp[0], lp[1], lp[2], IM_COL32(30, 34, 42, 220));
-            dl->AddTriangle(lp[0], lp[1], lp[2], col, 1.4f);
-        };
-        // A fixed-size light glyph whose shape hints at the light type.
-        auto lightIcon = [&](ImVec2 s, ImU32 col, int type, bool sel) {
-            float r = 6.0f;
-            if (sel) dl->AddCircleFilled(s, r + 4.0f, IM_COL32(255, 220, 90, 60));
-            if (type == (int)Light::Type::Directional) {   // sun: filled disc + 8 rays
-                dl->AddCircleFilled(s, r, col, 16);
-                for (int k = 0; k < 8; ++k) {
-                    float a = k / 8.0f * 6.2831853f;
-                    ImVec2 d(Mathf::Cos(a), Mathf::Sin(a));
-                    dl->AddLine(ImVec2(s.x + d.x * (r + 2), s.y + d.y * (r + 2)),
-                                ImVec2(s.x + d.x * (r + 6), s.y + d.y * (r + 6)), col, 1.6f);
-                }
-            } else if (type == (int)Light::Type::Spot) {   // spotlight: bulb + downward cone
-                dl->AddCircleFilled(s, r, col, 16);
-                dl->AddTriangleFilled(ImVec2(s.x - r, s.y + r), ImVec2(s.x + r, s.y + r),
-                                      ImVec2(s.x, s.y + r + 8), IM_COL32(((col>>0)&0xFF),((col>>8)&0xFF),((col>>16)&0xFF),90));
-            } else {                                        // point: hollow bulb + base
-                dl->AddCircleFilled(s, r, IM_COL32(30, 34, 42, 220), 16);
-                dl->AddCircle(s, r, col, 16, 1.8f);
-                dl->AddLine(ImVec2(s.x - 3, s.y + r + 1), ImVec2(s.x + 3, s.y + r + 1), col, 1.6f);
-            }
-        };
+        // Light and camera icons are queued and painted after the scene image (with the other overlays), so a mesh
+        // in front of or behind one on screen does not cover it, and a click on a visible icon is what selects it.
+        auto cameraIcon = [&](ImVec2 sc, ImU32 col, bool sel, float k = 1.0f) { gizmoIconDraws.push_back({sc, col, -1, sel, k}); };
+        auto lightIcon = [&](ImVec2 sc, ImU32 col, int type, bool sel, float k = 1.0f) { gizmoIconDraws.push_back({sc, col, type, sel, k}); };
         // A small name label under an icon.
         auto iconLabel = [&](ImVec2 s, const char* nm, ImU32 col) {
             if (!g_view.showNames) return;
@@ -38684,8 +38813,6 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
         // tapered bone with a joint at its head. Bones under the cursor highlight
         // and are picked before meshes (the mesh box covers the whole character).
         g_hoverBone = nullptr;
-        g_skelDraw.clear();
-        g_ikOverlay.clear();
         if (g_skeletonMode > 0 && g_showGizmos) {
             auto topOf = [](Transform* t) { while (t && t->Parent()) t = t->Parent(); return t; };
             Transform* selTop = ed.selected() ? topOf(ed.selected()->transform) : nullptr;
@@ -38936,21 +39063,25 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 }
             }
 
-            if (up->GetComponent<Camera>()) {
-                ImU32 col = (up.get() == ed.selected()) ? IM_COL32(255, 220, 90, 255)
-                                                        : IM_COL32(120, 200, 255, 255);
-                // A camera looks down its local -Z, so the frustum must extend along
-                // -Forward (it used to point the opposite way to the actual view).
-                Vec3 f = t->Forward() * -1.0f, r = t->Right(), u = t->Up();
-                float d = 1.4f, w = 0.5f, h = 0.35f;
-                Vec3 c[4] = { p + f * d + r * w + u * h, p + f * d - r * w + u * h,
-                              p + f * d - r * w - u * h, p + f * d + r * w - u * h };
-                for (int i = 0; i < 4; ++i) {
-                    line(p, c[i], col);
-                    line(c[i], c[(i + 1) % 4], col);
-                }
+            // Camera gizmo (feature map 15.3.14): the real view frustum from the camera's lens
+            // (perspective from its field of view, aspect, near and far; orthographic as a box from its size), the far
+            // rectangle drawn no further than oked::gizmo::kFrustumDrawCap, with a small "up" triangle on top. Dim when
+            // not selected. The shapes come from editor/SceneGizmos.hpp (tested).
+            if (auto* camc = up->GetComponent<Camera>()) {
+                const bool selc = (up.get() == ed.selected());
+                const ImU32 col = selc ? IM_COL32(255, 220, 90, 255) : IM_COL32(120, 200, 255, 255);
+                const ImU32 dim = selc ? IM_COL32(255, 220, 90, 150) : IM_COL32(120, 200, 255, 70);
+                const oked::gizmo::Frame cf = CameraGizmoFrame(*camc);
+                const oked::gizmo::Lens lens = CameraGizmoLens(*camc);
+                for (const oked::gizmo::Seg& sg : oked::gizmo::CameraFrustum(cf, lens))   // on top of the meshes, like the icons
+                    QueueIkLine(sg.a, sg.b, sg.strong ? (selc ? col : dim) : dim, selc ? 1.5f : 1.0f);
                 ImVec2 sp;   // billboard icon + name at the camera's position
-                if (project(p, sp)) { cameraIcon(sp, col, up.get() == ed.selected()); if (up.get() != ed.selected()) iconLabel(sp, up->name.c_str(), col); }   // the selected one has its name chip
+                if (project(p, sp)) {
+                    const float k = oked::gizmo::IconScale((p - eye).Magnitude());
+                    cameraIcon(sp, col, selc, k);
+                    if (!selc) iconLabel(sp, up->name.c_str(), col);   // the selected one has its name chip
+                    if (!up->editorLocked) gizmoIcons.push_back({up.get(), {sp.x, sp.y, 13.0f * k}});
+                }
             }
 
             // Camera Rig gizmo (docs/gameplay/cameras.md): the shot's frustum, and for the selected rig its dead zone (green) and
@@ -39015,7 +39146,12 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                     }
                 }
                 ImVec2 spv;
-                if (project(ip, spv)) { cameraIcon(spv, col, selv); if (!selv) iconLabel(spv, up->name.c_str(), col); }
+                if (project(ip, spv)) {
+                    const float k = oked::gizmo::IconScale((ip - eye).Magnitude());
+                    cameraIcon(spv, col, selv, k);
+                    if (!selv) iconLabel(spv, up->name.c_str(), col);
+                    if (!up->editorLocked && !up->GetComponent<Camera>()) gizmoIcons.push_back({up.get(), {spv.x, spv.y, 13.0f * k}});
+                }
             }
             if (auto* czg = up->GetComponent<CameraZone>()) {
                 const ImU32 zc = (up.get() == ed.selected()) ? IM_COL32(90, 230, 255, 255) : IM_COL32(70, 170, 200, 150);
@@ -39049,42 +39185,28 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 }
             }
 
+            // Light gizmo (feature map 15.3.14), tinted by the light's own colour and bright
+            // when selected, dim otherwise: point = range sphere (three rings and the outline facing the view), spot = outer
+            // cone with the inner (full-brightness) cone inside it, directional = arrow and parallel rays, area = the panel
+            // with its facing arrow and the range sphere. The shapes come from editor/SceneGizmos.hpp (tested).
             if (auto* lt = up->GetComponent<Light>()) {
-                // Tint the gizmo by the light's own color (so lights are
-                // distinguishable), brightening to yellow when selected.
+                const bool sell = (up.get() == ed.selected());
                 auto chan = [](float v) { return (int)(Mathf::Clamp(v, 0.0f, 1.0f) * 185.0f) + 70; };
-                ImU32 col = (up.get() == ed.selected())
-                    ? IM_COL32(255, 220, 90, 255)
-                    : IM_COL32(chan(lt->color.r), chan(lt->color.g), chan(lt->color.b), 255);
-                // Sun: short rays around the light's position.
-                Vec3 ax[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-                for (auto& a : ax) { line(p - a * 0.25f, p + a * 0.25f, col); }
-                Vec3 f = t->Forward(), r = t->Right(), u = t->Up();
-                if (lt->type == Light::Type::Point) {
-                    // Range sphere: three rings so the reach is readable in 3D.
-                    ring(p, Vec3{1,0,0}, Vec3{0,1,0}, lt->range, col);
-                    ring(p, Vec3{1,0,0}, Vec3{0,0,1}, lt->range, col);
-                    ring(p, Vec3{0,1,0}, Vec3{0,0,1}, lt->range, col);
-                } else if (lt->type == Light::Type::Spot) {
-                    // Cone: apex at the light, base ring at `range` with a radius
-                    // from the half-angle; four edge lines to the rim.
-                    float half = Mathf::Clamp(lt->spotAngle * 0.5f, 1.0f, 89.0f) * Mathf::Deg2Rad;
-                    float rad = lt->range * Mathf::Tan(half);
-                    Vec3 baseC = p + f * lt->range;
-                    ring(baseC, r, u, rad, col);
-                    line(p, baseC + r * rad, col);
-                    line(p, baseC - r * rad, col);
-                    line(p, baseC + u * rad, col);
-                    line(p, baseC - u * rad, col);
-                } else {
-                    // Directional: an arrow along forward (the sun's direction).
-                    Vec3 tip = p + f * 1.4f;
-                    line(p, tip, col, 2.0f);
-                    line(tip, tip - f * 0.3f + u * 0.15f, col);
-                    line(tip, tip - f * 0.3f - u * 0.15f, col);
-                }
+                const Color lc = lt->EffectiveColor();
+                const int cr = chan(lc.r), cg = chan(lc.g), cb = chan(lc.b);
+                const ImU32 col = IM_COL32(cr, cg, cb, sell ? 255 : 150);
+                const ImU32 dim = IM_COL32(cr, cg, cb, sell ? 140 : 60);
+                const oked::gizmo::Frame lf = LightGizmoFrame(*t);
+                const oked::gizmo::LightShape ls = LightGizmoShape(*lt);
+                for (const oked::gizmo::Seg& sg : oked::gizmo::LightGizmo(lf, ls, &eye))   // on top of the meshes, like the icons
+                    QueueIkLine(sg.a, sg.b, sg.strong ? col : dim, sell ? 1.6f : 1.0f);
                 ImVec2 sp;   // billboard icon + name at the light's position
-                if (project(p, sp)) { lightIcon(sp, col, (int)lt->type, up.get() == ed.selected()); if (up.get() != ed.selected()) iconLabel(sp, up->name.c_str(), col); }
+                if (project(p, sp)) {
+                    const float k = oked::gizmo::IconScale((p - eye).Magnitude());
+                    lightIcon(sp, sell ? IM_COL32(255, 220, 90, 255) : IM_COL32(cr, cg, cb, 255), (int)lt->type, sell, k);
+                    if (!sell) iconLabel(sp, up->name.c_str(), col);
+                    if (!up->editorLocked && !up->GetComponent<Camera>()) gizmoIcons.push_back({up.get(), {sp.x, sp.y, 12.0f * k}});
+                }
             }
 
             // 3D collider wireframes.
@@ -39343,6 +39465,10 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 dl->AddLine(ImVec2(s.x, s.y - o.th - 3.0f), ImVec2(s.x, s.y + o.th + 3.0f), o.col, 1.4f);
             }
         }
+        for (const GizmoIconDraw& gi : gizmoIconDraws) {   // light and camera icons, over their own lines
+            if (gi.type < 0) paintCameraIcon(gi.s, gi.col, gi.sel, gi.k);
+            else paintLightIcon(gi.s, gi.col, gi.type, gi.sel, gi.k);
+        }
     }
     // Banner so an "empty" viewport is never a mystery.
     if (g_isolate && !gameView) {
@@ -39401,7 +39527,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
         if (g_view.statsLine) hudAvoid.push_back(SceneStatsLineRect(canvasPos, canvasSize, SceneStatsLineText(ed, canvasPos, canvasSize)));
         if (canvasSize.x > 160.0f && canvasSize.y > 120.0f)   // the view-axis gizmo in the top-right corner (drawn after this, in DrawViewport)
             hudAvoid.push_back(okay::edlayout::MakeRc(canvasEnd.x - 94.0f, canvasPos.y + 2.0f, 92.0f, 92.0f));
-        if (ed.selected()) if (auto* pc = ed.selected()->GetComponent<Camera>(); pc && pc->projection == Camera::Projection::Perspective)
+        if (ed.selected() && ed.selected()->GetComponent<Camera>())   // the Camera Preview inset (any projection)
             hudAvoid.push_back(CameraPreviewRect(canvasSize, canvasEnd));
         { const Rc pr = ModePillsRect(ed, canvasPos, canvasSize); if (pr.Area() > 0.0f) hudAvoid.push_back(pr); }   // the Object / Edit mode pills, top centre
         if (g_isolate) {
@@ -39579,12 +39705,11 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
     // overlays the Canvas; only the Game view (what the player sees) draws UI here.
     if (gameView || (g_showUIOverlay && !g_uiOnlyMode)) DrawUIOverlay(ed, dl, canvasPos, canvasSize, gameView);
 
-    // Camera Preview: when a perspective Camera is selected, show what
+    // Camera Preview: when a Camera is selected (perspective or orthographic), show what
     // it sees in a small inset in the corner of the Scene view (slot 2 so it
     // doesn't clobber the Scene/Game textures).
     if (!gameView && ed.selected()) {
-        if (auto* pc = ed.selected()->GetComponent<Camera>();
-            pc && pc->projection == Camera::Projection::Perspective) {
+        if (auto* pc = ed.selected()->GetComponent<Camera>()) {
             float pw = Mathf::Clamp(canvasSize.x * 0.28f, 140.0f, 320.0f);
             float ph = pw * 9.0f / 16.0f;
             ImVec2 pmin(canvasEnd.x - pw - 10, canvasEnd.y - ph - 10);
@@ -41227,6 +41352,91 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
         g_colliderDragAxis = -1;   // selection changed mid-drag
     }
 
+    // ---- Light and camera handles (feature map 15.3.14): on the selected light, dots to
+    // drag its range, spot outer and inner angle, and area panel width and height; on the selected camera, dots for near,
+    // far and the field of view (orthographic: the size). Grabbing one pushes one undo step (the same as the collider
+    // handles above); the value shows next to it while hovered or dragged. The mouse ray is matched to the closest point
+    // on the handle's line, so the handle stays under the cursor (editor/SceneGizmos.hpp).
+    {
+        GameObject* lcSel = (!gameView && g_showGizmos && !meshEditActive && !colliderEditActive) ? ed.selected() : nullptr;
+        if (lcSel && (!lcSel->transform || (!lcSel->GetComponent<Light>() && !lcSel->GetComponent<Camera>()))) lcSel = nullptr;
+        if (g_lcDrag.obj && g_lcDrag.obj != lcSel) g_lcDrag.obj = nullptr;   // selection changed mid-drag
+        if (lcSel) {
+            std::vector<oked::gizmo::Handle> hs;
+            float camDraw = 0.0f;
+            if (auto* l = lcSel->GetComponent<Light>()) hs = oked::gizmo::LightHandles(LightGizmoFrame(*lcSel->transform), LightGizmoShape(*l));
+            if (auto* c = lcSel->GetComponent<Camera>()) {
+                const oked::gizmo::Lens lens = CameraGizmoLens(*c);
+                camDraw = oked::gizmo::DrawFar(lens.ortho ? 0.0f : std::max(lens.nearClip, 1e-3f), lens.farClip);
+                for (const auto& h : oked::gizmo::CameraHandles(CameraGizmoFrame(*c), lens)) hs.push_back(h);
+            }
+            std::vector<ImVec2> hsp(hs.size());
+            std::vector<char> hok(hs.size(), 0);
+            for (std::size_t i = 0; i < hs.size(); ++i) hok[i] = toScreen(vp * Vec4{hs[i].pos, 1}, hsp[i]) ? 1 : 0;
+            // The mouse as a world ray (the same unprojection the waypoint tool uses).
+            auto mouseRay = [&](Vec3& ro, Vec3& rd) {
+                const float nx = (io.MousePos.x - canvasPos.x) / canvasSize.x * 2.0f - 1.0f;
+                const float ny = 1.0f - (io.MousePos.y - canvasPos.y) / canvasSize.y * 2.0f;
+                const Mat4 inv = vp.Inverse();
+                ro = inv.MultiplyPoint({nx, ny, -1.0f});
+                rd = (inv.MultiplyPoint({nx, ny, 1.0f}) - ro).Normalized();
+            };
+            int hover = -1;
+            if (!g_lcDrag.obj && hovered && !g_uiHandled && !g_gizmoGrab) {
+                float best = 9.0f * 9.0f;
+                for (std::size_t i = 0; i < hs.size(); ++i) {
+                    if (!hok[i]) continue;
+                    const float dx = io.MousePos.x - hsp[i].x, dy = io.MousePos.y - hsp[i].y;
+                    if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; hover = (int)i; }
+                }
+                if (hover >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    ed.PushUndo();
+                    const auto& h = hs[(std::size_t)hover];
+                    g_lcDrag.obj = lcSel; g_lcDrag.kind = h.kind; g_lcDrag.axisO = h.axisOrigin; g_lcDrag.axisD = h.axisDir;
+                    g_lcDrag.start = LightCamValues(lcSel); g_lcDrag.drawDist = camDraw; g_lcDrag.index = hover;
+                    g_uiHandled = true;
+                }
+            }
+            if (g_lcDrag.obj) {
+                Vec3 ro, rd; mouseRay(ro, rd);
+                bool ok = false;
+                const float tp = oked::gizmo::ClosestParamToRay(g_lcDrag.axisO, g_lcDrag.axisD, ro, rd, &ok);
+                if (ok) {
+                    const oked::gizmo::Values nv = oked::gizmo::ValueFromAxisParam(g_lcDrag.kind, g_lcDrag.start, tp, g_lcDrag.drawDist);
+                    ApplyLightCamHandle(lcSel, g_lcDrag.kind, nv);
+                    ed.dirty = true;
+                }
+                g_uiHandled = true;
+                if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_lcDrag.obj = nullptr;
+            }
+            for (std::size_t i = 0; i < hs.size(); ++i) {
+                if (!hok[i]) continue;
+                const bool cur = (g_lcDrag.obj && hs[i].kind == g_lcDrag.kind) || (int)i == hover;
+                const ImU32 fill = (hs[i].kind == oked::gizmo::HandleKind::SpotInner) ? IM_COL32(255, 190, 90, 255)
+                                 : (hs[i].kind == oked::gizmo::HandleKind::CamNear || hs[i].kind == oked::gizmo::HandleKind::CamFar) ? IM_COL32(120, 200, 255, 255)
+                                 : IM_COL32(255, 225, 110, 255);
+                dl->AddCircleFilled(hsp[i], cur ? 6.5f : 4.5f, fill);
+                dl->AddCircle(hsp[i], cur ? 6.5f : 4.5f, IM_COL32(20, 20, 24, 230), 12, 1.5f);
+            }
+            // The value beside the handle being dragged, else the one under the mouse.
+            int lab = -1;
+            if (g_lcDrag.obj) {
+                if (g_lcDrag.index >= 0 && g_lcDrag.index < (int)hs.size() && hok[(std::size_t)g_lcDrag.index] && hs[(std::size_t)g_lcDrag.index].kind == g_lcDrag.kind) lab = g_lcDrag.index;
+                else for (std::size_t i = 0; i < hs.size(); ++i) if (hs[i].kind == g_lcDrag.kind && hok[i]) { lab = (int)i; break; }
+            }
+            else lab = hover;
+            if (lab >= 0) {
+                const std::string txt = LightCamHandleLabel(lcSel, hs[(std::size_t)lab].kind);
+                if (!txt.empty()) {
+                    const ImVec2 at(hsp[(std::size_t)lab].x + 10.0f, hsp[(std::size_t)lab].y - 22.0f);
+                    const ImVec2 ts = ImGui::CalcTextSize(txt.c_str());
+                    dl->AddRectFilled(ImVec2(at.x - 4, at.y - 2), ImVec2(at.x + ts.x + 4, at.y + ts.y + 2), IM_COL32(20, 22, 28, 220), 3.0f);
+                    dl->AddText(at, IM_COL32(255, 240, 200, 255), txt.c_str());
+                }
+            }
+        }
+    }
+
     // ---- Transform gizmo: 3 colored axis handles at the selected object
     //. Grab a handle and drag to move/rotate/scale on that
     //      axis. X=red, Y=green, Z=blue. ----
@@ -41565,6 +41775,13 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
     } else if (hovered && !g_uiHandled && !g_gizmoGrab && !grabbedThisClick && !s_vSnapDragging && !vHeld && !g_axisGizmoHot &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         GameObject* hit = g_hoverBone;   // a bone under the cursor wins over the mesh around it
+        if (!hit && !gizmoIcons.empty()) {   // then a light or camera icon: it is drawn on top, so it wins over the mesh behind
+            std::vector<oked::gizmo::IconHit> ih;
+            ih.reserve(gizmoIcons.size());
+            for (const auto& gi : gizmoIcons) ih.push_back(gi.second);
+            const int pi = oked::gizmo::PickIcon(ih, io.MousePos.x, io.MousePos.y);
+            if (pi >= 0) hit = gizmoIcons[(std::size_t)pi].first;
+        }
         float bestDepth = hit ? -1.0f : 1e30f;
         for (const auto& up : objs) {
             if (hit && bestDepth < 0.0f) break;

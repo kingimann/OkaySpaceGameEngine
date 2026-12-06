@@ -27,6 +27,18 @@ namespace okay::automation::detail {
 void AddScriptRunApi(std::vector<ScriptApiEntry>& out);   // engine/src/Automation/ScriptRun.cpp
 }
 
+namespace okay::okayapi {
+// The OkayEngine API's code (OkayApi_*.cpp) that the older names below run: one copy of each job, two names for it
+// (docs/status/duplicates_script_render.md, "Duplicates inside the shared layer").
+vs::VsValue InputKeyHeld(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue InputKeyPressed(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue InputKeyReleased(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue AudioSetGroupVolume(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue AudioGroupVolume(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue TimeSinceStart(GameObject*, std::vector<vs::VsValue>&);
+vs::VsValue TimeFrame(GameObject*, std::vector<vs::VsValue>&);
+} // namespace okay::okayapi
+
 namespace okay::detail {
 
 namespace {
@@ -67,7 +79,6 @@ std::string CheckKeyLiteral(int, const std::string& lit) {
     return "\"" + lit + "\" isn't a key name. Use one of: a-z, 0-9, space, enter, escape, tab, backspace, shift, "
            "ctrl, alt, up, down, left, right, f1-f12, insert, delete, home, end, pageup, pagedown";
 }
-char KeyArg(const Args& a) { return Input::KeyFromName(a[0].AsString()); }
 
 std::string ActionArg(const Args& a) {   // by value: AsString() returns a temporary (ASan stack-use-after-return in CI, #1159)
     std::string n = a[0].AsString();
@@ -96,12 +107,6 @@ Scene& SceneOf(GameObject* g) {
 }
 
 // ---- Audio ----
-int GroupArg(const Args& a) {
-    AudioGroup g;
-    if (!AudioMixer::GroupFromName(a[0].AsString().c_str(), g))
-        throw ScriptApiError("There's no audio group called \"" + a[0].AsString() + "\" (use Music, SFX, UI or Voice)");
-    return (int)g;
-}
 
 } // namespace
 
@@ -112,19 +117,19 @@ void RegisterCoreScriptApis(std::vector<ScriptApiEntry>& out) {
     // ---- Input: keys (the "game" reads: a typing key is off while a text field has the keyboard) ----
     {
         ScriptApiEntry k = Fn("key", "Input", "GetKey", {P("key", T::String)}, T::Bool,
-            [](GameObject*, Args& a) { const char c = KeyArg(a); return V(c != 0 && Input::GetKeyGame(c)); },
+            &okayapi::InputKeyHeld,   // Okay.Input.key_held
             "True while the key is held.");
         k.checkLiteral = CheckKeyLiteral;
         k.pure = true;
         add(k);
         ScriptApiEntry d = Fn("key_down", "Input", "GetKeyDown", {P("key", T::String)}, T::Bool,
-            [](GameObject*, Args& a) { const char c = KeyArg(a); return V(c != 0 && Input::GetKeyDownGame(c)); },
+            &okayapi::InputKeyPressed,   // Okay.Input.key_pressed
             "True on the frame the key is pressed.");
         d.checkLiteral = CheckKeyLiteral;
         d.pure = true;
         add(d);
         ScriptApiEntry u = Fn("key_up", "Input", "GetKeyUp", {P("key", T::String)}, T::Bool,
-            [](GameObject*, Args& a) { const char c = KeyArg(a); return V(c != 0 && Input::GetKeyUp(c)); },
+            &okayapi::InputKeyReleased,   // Okay.Input.key_released
             "True on the frame the key is released.");
         u.checkLiteral = CheckKeyLiteral;
         u.pure = true;
@@ -213,18 +218,18 @@ void RegisterCoreScriptApis(std::vector<ScriptApiEntry>& out) {
     }
     // ---- Audio mixer groups ----
     add(Fn("set_group_volume", "Audio", "SetGroupVolume", {P("group", T::String), P("volume", T::Float)}, T::Void,
-        [](GameObject*, Args& a) { AudioMixer::groupVolume[GroupArg(a)] = Mathf::Clamp(a[1].AsFloat(), 0.0f, 1.0f); return V(); },
+        &okayapi::AudioSetGroupVolume,   // Okay.Audio.set_group_volume
         "Set one group's volume, 0 to 1 (\"Music\", \"SFX\", \"UI\" or \"Voice\")."));
     {
         ScriptApiEntry gv = Fn("group_volume", "Audio", "GetGroupVolume", {P("group", T::String)}, T::Float,
-            [](GameObject*, Args& a) { return V(AudioMixer::groupVolume[GroupArg(a)]); }, "One group's volume.");
+            &okayapi::AudioGroupVolume, "One group's volume.");   // Okay.Audio.group_volume
         gv.pure = true;
         add(gv);
     }
     // ---- Time ----
-    add(Prop("time", "Time", "time", T::Float, [](GameObject*, Args&) { return V(Time::ElapsedTime()); },
+    add(Prop("time", "Time", "time", T::Float, &okayapi::TimeSinceStart,   // Okay.Time.since_start
         "Seconds since the game started."));
-    add(Prop("frame_count", "Time", "frameCount", T::Int, [](GameObject*, Args&) { return V((float)Time::FrameCount()); },
+    add(Prop("frame_count", "Time", "frameCount", T::Int, &okayapi::TimeFrame,   // Okay.Time.frame
         "Frames since the game started."));
     // ---- Screen (UICanvas holds the facts; the editor's device emulator reports the emulated phone) ----
     {

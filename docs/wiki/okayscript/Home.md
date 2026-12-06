@@ -59,32 +59,50 @@ is also run on real Windows x64 and real ARM64 Linux machines by the `okaycodege
 
 | Area | What you get | Page |
 |---|---|---|
-| Numbers | `signed char`, `short`, `int`, `long` and `unsigned char` ... `unsigned long` (C++ names, sizes fixed on every target: `long` is 64-bit), `float`, `double`, `bool`, `char` (a Unicode character) | [Data Types and Variables](Data-Types-and-Variables) |
-| Text | `string_view` (a borrowed UTF-8 view), `string` (owned, growable) | [Data Types and Variables](Data-Types-and-Variables) |
-| Control flow | `if`, `while`, `for`, `do`-`while`, `foreach`, `switch` (no fall-through), `match` (checked to cover every case), `break`, `continue`; `when` blocks chosen while compiling (per OS, CPU, release/debug) | [Functions and Control Flow](Functions-and-Control-Flow) |
-| Functions | default argument values, `ref`/`own` parameters, `ref` results, generics, lambdas and closures | [Functions and Control Flow](Functions-and-Control-Flow) |
-| Types you define | `struct` (values), `enum` (plain or with data), `interface` (with default bodies, a base, type parameters), `extend`, `class` (reference-counted), operators as methods | [Structures and Objects](Structures-and-Objects) |
-| Collections | fixed arrays `T[N]`, slices `T[]`, `List<T>`, `Map<K, V>`, `Box<T>` | [Arrays and Collections](Arrays-and-Collections) |
-| Memory | moves, automatic cleanup, use-after-move errors, `unsafe` pointers, `okay.mem` heap | [Memory Management](Memory-Management) |
+| Numbers | `signed char`, `short`, `int`, `long` and `unsigned char` ... `unsigned long` (C++ names, sizes fixed on every target: `long` is 64-bit), `float`, `double`, `bool`, `char` (a Unicode character); wrapping operators `+%`, `-%`, `*%` | [Data Types and Variables](Data-Types-and-Variables) |
+| Text | `string_view` (a borrowed UTF-8 view), `string` (owned, growable), interpolation `$"hp {hp}, id {id:x8}"`, text methods (`Find`, `Split`, `Trim`, `Replace` ...) | [Data Types and Variables](Data-Types-and-Variables), [Language Reference](Language-Reference#interpolated-strings) |
+| Control flow | `if`, `while`, `for`, `for i in a..b`, `do`-`while`, `foreach`, `switch` (no fall-through), `match` (checked to cover every case), `break`, `continue`; `if` and `match` as values; `defer`; `when` blocks chosen while compiling (per OS, CPU, release/debug) | [Functions and Control Flow](Functions-and-Control-Flow) |
+| Functions | `function Name(..) -> type`, default argument values, `ref`/`own` parameters, `ref` results, generics, lambdas and closures; programs need no `main` | [Functions and Control Flow](Functions-and-Control-Flow) |
+| Types you define | `struct` (values), `enum` (plain or with data), `interface` (with default bodies, bases, type parameters), `extend`, `class` (reference-counted), `constructor`/`destructor`, operators as methods, attributes (`@packed`, `@json("key")`), equality, hashing, copying and text made from the fields | [Structures and Objects](Structures-and-Objects) |
+| Events | `event Died(string_view who)`, `emit`, `+=`, `-=`; handlers run in the order added and may remove themselves during an emit | [Structures and Objects](Structures-and-Objects) |
+| Collections | fixed arrays `T[N]`, slices `T[]`, `List<T>`, `Map<K, V>`, `Box<T>`, tuples; queries (`Keep`, `Convert`, `Total`, `Sorted` ...) compiled into plain loops | [Arrays and Collections](Arrays-and-Collections) |
+| Memory | moves, automatic cleanup, use-after-move errors, `defer`, `unsafe` pointers, `okay.mem` heap | [Memory Management](Memory-Management) |
 | Errors | typed errors: `throws`, `throw`, `try`, `catch` (errors are enums with any data; `main`, interface methods and lambdas may throw); panics for bugs | [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch) |
 | Threads | `spawn`, `Join`, `Atomic`, `Mutex`, `Channel`, `Shared`, `threadlocal`, `thread.Gather`/`Each`/`Scope` (structured threads), compile-time race checks | [Multithreading and Async](Multithreading-and-Async) |
-| C interop | `export "C"`, `extern "C"`, C function pointers, `--emit obj` objects for C and C++ programs | [Native Library Interoperability](Native-Library-Interoperability) |
-| Standard library | `okay.math`, `okay.text`, `okay.collections`, `okay.mem`, `okay.os`, `okay.fs`, `okay.sync`, `okay.thread` | [Standard Library Reference](Standard-Library-Reference) |
-| Tools | `okayscript build`, `check`, `run`, `lsp` (editor support); a VS Code extension | [Compiler Commands and Options](Compiler-Commands-and-Options) |
-| Speed | the target "`--release` within 2x of `g++ -O2` on every benchmark in `okayscript/native/tests/bench/`" was met on 2026-12-03 and is checked on every compiler change; `okay.math` is still slower than the C library | [Performance and Benchmarks](Performance-and-Benchmarks) |
+| Async | `async function`, `await`, `async.Delay`, tasks on a pool of worker threads | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
+| Network | `okay.net`: TCP, UDP, IPv4 and IPv6 addresses, name lookup, a poller for many connections in one thread | [Standard Library Reference](Standard-Library-Reference#okaynet) |
+| Saving data | `okay.json` and `okay.binary` read and write any struct from its fields; `okay.dynamic` for untyped JSON | [Standard Library Reference](Standard-Library-Reference#okayjson) |
+| C interop | `export "C"` (one function or a list), `extern "C"`, C function pointers, `--emit obj` objects for C and C++ programs, `okay.dylib` | [Native Library Interoperability](Native-Library-Interoperability) |
+| Standard library | `okay.core`, `okay.math`, `okay.text`, `okay.collections`, `okay.mem`, `okay.hash`, `okay.meta`, `okay.json`, `okay.binary`, `okay.dynamic`, `okay.os`, `okay.fs`, `okay.sync`, `okay.thread`, `okay.async`, `okay.net`, `okay.dylib` | [Standard Library Reference](Standard-Library-Reference) |
+| Tools | `okayscript build`, `check`, `run`, `script`, `migrate`, `lsp` (editor support); a VS Code extension; Windows releases ship `Tools\okayscript.exe` with the compiler | [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| Speed | `--release` is about even with `g++ -O2` over the 19 benchmarks (geometric mean 0.97 to 1.00 after round F1, 2026-12-05); every benchmark within 2x; `okay.math` is still slower than the C library | [Performance and Benchmarks](Performance-and-Benchmarks), [Faster Than C++](Faster-Than-Cpp) |
 
-The script VM mode (`okayscript file.okay` on a file without a `module` line) is **Implemented** and is what game
-scripts in the engine use today; the engine does not run compiled module files yet.
+**Game scripts.** The script VM mode (`okayscript script file.okay`) is **Implemented** and is what game scripts in
+the engine use today: classes, events, `async`/`await` with tasks run once a frame in game time, hot reload. It reads
+much of the same syntax with different rules (its numbers are floats, so `7 / 2` is `3.5` there and `3` in a compiled
+program). [Scripts and Programs](Scripts-and-Programs) says what works where. Some engine systems are written in
+OkayScript and compiled into the engine; games do not run compiled OkayScript yet.
 
 ## What is not there yet
 
-Status: **Planned** unless said otherwise. The compiler refuses these with error OS2011 ("not in the language yet")
-or a syntax error, so nothing silently half-works: interpolated strings (`$"..."`), `async`/`await`,
-attributes such as `@packed`, `const` type parameters, methods with their own type
-parameters, `extend` of a generic type, an interface with more than one base, slices stored in structs or returned
-from functions, `??`/`?.`, and the `~` operator. Targets other than the three above (macOS, Windows on ARM) are not
-started. [Language Development Roadmap](Language-Development-Roadmap) has the full list and where each plan is
-written down.
+Status: **Planned** unless said otherwise. The compiler refuses each of these with an error (often OS2011, "not in
+the language yet", or a syntax error), so nothing silently half-works. Checked against the compiler on 2026-12-06:
+
+- In compiled programs: `const` type parameters (`struct Buf<const unsigned long N>`), number suffixes (`5L`,
+  OS2011), the `~` operator (write `x ^ -1`), `a ? b : c` (write `if (c) a else b`), `repeat`, named arguments,
+  properties with `get`/`set`, `private`/`protected` on members, `[1, 2]` as a `List` literal (it is an array), a
+  generic function used as a value (OS2011), `ptr<void>`.
+- `async` methods (OS2201), `await` inside a larger expression (OS2203), and awaiting a socket or a file from `async`
+  code (stage 14).
+- TLS (encrypted network connections), buffered `okay.io`, a test runner, a formatter, a debugger command, a package
+  manager.
+- Game scripts compiled to machine code; one parser and one checker for scripts and programs
+  ([Scripts and Programs](Scripts-and-Programs#one-language-later)).
+- Targets other than the three above (macOS, Windows on ARM) are not started.
+
+Some of these are on branches that are not merged yet
+([Language Development Roadmap](Language-Development-Roadmap#coming-next-not-merged)). The roadmap has the full list
+and where each plan is written down.
 
 ## Status words used on every page
 
@@ -117,6 +135,8 @@ written down.
 19. [Language Development Roadmap](Language-Development-Roadmap)
 20. [Frequently Asked Questions](Frequently-Asked-Questions)
 21. [AI Developer Guide](AI-Developer-Guide)
+22. [Scripts and Programs](Scripts-and-Programs): compiled programs and game scripts, what works where
+23. [Faster Than C++](Faster-Than-Cpp): the speed goal against C++ and the plan for it
 
 Every `okayscript` example on these pages is compiled and run with the real compiler by
 `python3 scripts/wiki_examples.py`, and its output is compared with the page.

@@ -909,7 +909,7 @@ void TestEnginePlan(const fs::path& tmp) {
     CHECK(!MakePlan(o, none, src, p, e) && Has(e, "visualstudio.microsoft.com") && Has(e, "winlibs.com"));
     Tools noNinja = win;
     noNinja.ninja.clear();
-    CHECK(!MakePlan(o, noNinja, src, p, e) && Has(e, "ninja-build"));
+    CHECK(!MakePlan(o, noNinja, src, p, e) && Has(e, "Install Ninja") && !Has(e, "github"));
     noNinja.mingwMake = "C:/mingw64/bin/mingw32-make.exe";
     CHECK(MakePlan(o, noNinja, src, p, e) && p.generator == "MinGW Makefiles" && p.makeProgram == noNinja.mingwMake);
     CHECK(MakePlan(o, win, src, p, e) && MakePlan(o, vs, src, p, e));   // no third-party library is asked for

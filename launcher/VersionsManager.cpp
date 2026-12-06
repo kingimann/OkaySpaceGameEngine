@@ -143,13 +143,20 @@ bool IsGitHubUrl(std::string_view url) {
     for (char c : url) u += (char)std::tolower((unsigned char)c);
     std::size_t p = u.find("://");
     std::string host = u.substr(p == std::string::npos ? 0 : p + 3);
-    host = host.substr(0, host.find_first_of("/:?#"));
+    const std::size_t hostEnd = host.find_first_of("/?#");
+    std::string path = hostEnd == std::string::npos ? std::string() : host.substr(hostEnd);
+    host = host.substr(0, hostEnd);
     if (const std::size_t at = host.rfind('@'); at != std::string::npos) host.erase(0, at + 1);
+    host = host.substr(0, host.find(':'));
+    while (!host.empty() && host.back() == '.') host.pop_back();   // "github.com." is the same host
     auto endsWith = [&](const char* d) {
         const std::size_t n = std::strlen(d);
         return host == d + 1 || (host.size() >= n && host.compare(host.size() - n, n, d) == 0);
     };
-    return endsWith(".github.com") || endsWith(".githubusercontent.com") || endsWith(".github.io");   // github-ok: the detector that refuses GitHub addresses
+    if (endsWith(".github.com") || endsWith(".githubusercontent.com") || endsWith(".github.io") ||   // github-ok: the detector that refuses GitHub addresses
+        endsWith(".githubassets.com") || endsWith(".ghcr.io"))                                     // github-ok: (the same detector)
+        return true;
+    return endsWith(".jsdelivr.net") && path.rfind("/gh/", 0) == 0;   // github-ok: jsDelivr's /gh/ route serves files straight from GitHub
 }
 
 LatestRelease ResolveLatestRelease(const std::string& bucketBase, const FetchTextFn& fetch) {

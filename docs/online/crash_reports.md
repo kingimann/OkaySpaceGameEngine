@@ -4,7 +4,10 @@
 >
 > **Status:** Internal record (audit, plan or status): read it as a dated record, newest facts in the code.
 >
-> **Last checked:** 2026-11-29 (the "Report on GitHub" button against `shared/CrashUpload.hpp`: removed; file names exist; the rest was not re-checked).
+> **Last checked:** 2026-12-06 (owner: "send it to supabase instead of GitHub"). Reports stay in our Supabase table `crash_reports`, which only the
+> team reads; the launcher's words say so. The issue maker in `shared/CrashUpload.hpp` (`MakeIssueDraft`) was removed: nothing shipped names or
+> needs GitHub. `.github/workflows/crash-issues.yml` is an internal tool of ours, off by default; it is not part of any program and the steps
+> below that mention it describe that internal tool only.
 
 If the editor crashes, it writes a detailed report. The launcher then (unless you turn it off) sends a cleaned copy to our server, and a
 scheduled GitHub job turns it into an issue that says what happened, with the backtrace in a code block. This page explains each step in
@@ -16,8 +19,7 @@ run on a real Windows machine or against the real server yet; the "Tested" secti
 of this feature (2026-11-15) found eight problems; the section "What the security review found" says what was changed.
 
 **Read this first: what leaves the computer, and where it ends up.** A cleaned copy of the report (the Console lines, the scene's file name,
-the version, your Windows version and hardware) is stored in our Supabase project and then **published as a public GitHub issue that anyone
-can read**. Your name, folders, email, computer name and IP address are removed from the report first, but the server that receives it still
+the version, your Windows version and hardware) is stored in our Supabase project, where **only the team can read it**; it is not published. Your name, folders, email, computer name and IP address are removed from the report first, but the server that receives it still
 sees the network address your connection comes from, as any website does. Sending is **on by default** (the owner's choice); the launcher
 tells you once, before the first report is sent, and you can turn it off at any time.
 
@@ -29,7 +31,7 @@ tells you once, before the first report is sent, and you can turn it off at any 
 2. **The launcher sees it** (within about two seconds if it is open, or the next time it starts): a notification, and a card in
    **Settings > Crash reports** with the time, the version and what the editor was doing.
 3. **The launcher tells you once, then sends it.** The first time a report is about to be sent, a window **Crash reports are sent automatically**
-   appears with the same words as Settings (what is sent, that it becomes a public GitHub issue, how to turn it off) and two buttons, **OK, keep
+   appears with the same words as Settings (what is sent, that it goes to the team's own server, how to turn it off) and two buttons, **OK, keep
    sending** and **Turn it off**. Nothing is sent before you have answered. After that, once the files are 15 seconds old (so the editor has
    finished writing), the launcher removes personal details (see below), sends one row to the `crash_reports` table of our Supabase project using
    the **public** key that is already in every launcher, and writes the report's id to `okay_crash_sent.txt` so it is never sent twice. Offline, it
@@ -110,7 +112,7 @@ exception has the same few frames whatever caused it, so for those the last step
 
 The scrubber is a set of byte-level rules written for this project and is **not perfect**: a name that the rules cannot know (for example a
 project called after a person, in a Console line, or a name that is part of a lower-case word) is not found. That is why you can **read exactly
-what would be sent** first, and why the report becoming public is said in plain words next to the switch.
+what would be sent** first, and why where it goes is said in plain words next to the switch.
 
 The GitHub job scrubs again before it writes an issue (the title and the comments are made from scrubbed text too), treats every byte of a row as
 hostile (anyone with the public key can add a row), puts all of it in code spans or code blocks whose fence is longer than any backtick run

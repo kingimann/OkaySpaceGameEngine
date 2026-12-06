@@ -644,6 +644,12 @@ public:
             if (F.modes[i] != ParamMode::Own || !TypeNeedsCleanup(P, F.params[i])) continue;
             Own(i, true);
         }
+        for (std::size_t v = 0; v < F.vars.size(); ++v) {
+            // a constructor's field that cannot start as zeros: false until its first `=` (Stmt::fieldSetVar)
+            if (!F.vars[v].ctorField) continue;
+            AllocVar(v);
+            SetVar(v, I(0));
+        }
         Stmts(*F.decl->body);
         if (!Terminated()) CleanTo(0, false);
         if (!Terminated()) LeakCheck();
@@ -3087,6 +3093,21 @@ private:
                 if (TypeNeedsCleanup(P, t)) {
                     // the old value ends here (design note 3.1 rule 1: overwrite); a variable whose value moved out, or
                     // that has none yet, has nothing to clean up; memory behind a raw pointer is unsafe code's to manage
+                    if (s.fieldSetVar >= 0) {
+                        // a constructor's field that cannot start as zeros, maybe not set yet (design note 22.1):
+                        // its zero bytes are no value, so only a value set on an earlier path is cleaned up
+                        const std::size_t hv = static_cast<std::size_t>(s.fieldSetVar);
+                        std::string yes = NewLabel(), done = NewLabel();
+                        Operand held = varMem_[hv] ? R(Load(R(varReg_[hv]), Width(F.vars[hv].type), true)) : R(varReg_[hv]);
+                        Branch(held, yes, done);
+                        StartBlock(yes);
+                        DropAt(addr, t);
+                        Jump(done);
+                        StartBlock(done);
+                        StoreValue(addr, v, t);
+                        SetVar(hv, I(1));
+                        return;
+                    }
                     int flag = target.kind == ExprKind::Name && target.global < 0 ? flagOf_[static_cast<std::size_t>(target.var)] : -1;
                     if (flag >= 0) {
                         std::string yes = NewLabel(), done = NewLabel();
@@ -4739,7 +4760,9 @@ private:
             Operand v = Value(arg);
             if (g.modes[first + i - 1] == ParamMode::Read && pt->IsAggregate() && RefersToStorage(arg)) LendOf(arg, false, lends);
             if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
-            if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice) {
+            // A value that holds a lock (design note 22.1) is lent as itself: a copy would be a second lock.
+            const bool lent = g.modes[first + i - 1] == ParamMode::Read && TypeHoldsLock(P, pt);
+            if (pt->IsAggregate() && RefersToStorage(arg) && !arg.toSlice && !lent) {
                 // By value: the callee gets its own copy (it is only read, but `unsafe` code could change the
                 // original while the call runs).
                 int copy = Local(pt->size);

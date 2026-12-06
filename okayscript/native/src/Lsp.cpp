@@ -1495,6 +1495,7 @@ private:
                 for (std::size_t i = 0; i < f->vars.size(); ++i) {
                     const VarInfo& v = f->vars[i];
                     bool param = i < f->params.size();
+                    if (v.ctorField) continue;  // hidden (design note 22.1, "Fields a constructor sets")
                     if (param || v.line <= line)
                         items.push_back({v.name, 6, (v.type ? v.type->name : "?") + " " + v.name + (param ? "   // parameter" : "")});
                 }

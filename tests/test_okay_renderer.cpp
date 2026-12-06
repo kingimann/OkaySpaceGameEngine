@@ -169,7 +169,8 @@ int main() {
         Config cfg; cfg.backend = Backend::Noop;
         auto r = OkayRenderer::Create(cfg);
         CHECK(r->ActiveBackend() == Backend::Software);
-        CHECK(r->GetChoice().requestedFrom == "OKAY_RENDERER");
+        // OKAY_RENDERER_ADAPTER=warp (the Windows WARP job) adds ", WARP from OKAY_RENDERER_ADAPTER" after it.
+        CHECK(r->GetChoice().requestedFrom.rfind("OKAY_RENDERER", 0) == 0);
         r.reset();
         // A value that names no backend: Auto, with the text kept for the report. Auto would start a real device here, so
         // the request is checked with fallback only: on a machine without a working GPU API it lands on software.

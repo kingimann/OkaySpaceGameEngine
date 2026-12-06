@@ -40,7 +40,7 @@ fragment {
     // This texel's direction.
     float sc = st.x * 2.0 - 1.0;
     float tc = st.y * 2.0 - 1.0;
-    float cf = u_envFace.x;
+    float cf = u_envFace.x;   // dup-allow: the cube face table (Pbr.hpp CubePoint) again: .okayshader programs have no functions or includes
     vec3 cp = cf < 0.5 ? vec3(1.0, -tc, -sc) : cf < 1.5 ? vec3(-1.0, -tc, sc) : cf < 2.5 ? vec3(sc, 1.0, tc)
             : cf < 3.5 ? vec3(sc, -1.0, -tc) : cf < 4.5 ? vec3(sc, -tc, 1.0) : vec3(-sc, -tc, -1.0);
     vec3 N = normalize(cp);

@@ -31,6 +31,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.fs](#okayfs)
 - [okay.sync](#okaysync)
 - [okay.thread](#okaythread)
+- [okay.async](#okayasync)
 - [okay.net](#okaynet)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
@@ -1133,6 +1134,47 @@ print(thread.Current())
 0
 ```
 
+## okay.async
+
+File: `okayscript/okay/async.okay`; `import okay.async` (a program with an `async function` must import it: OS2200).
+**Implemented** (2026-12-05, design note 73) on all three targets; linux-arm64 in our simulator and windows-x64 through
+our stand-ins only. The scheduler and the task types that `async function` and `await` use. Not in the script VM:
+scripts have their own `delay(ms)` and tasks with no import (see
+[Multithreading and Async](Multithreading-and-Async#async-and-await-in-the-script-vm)).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Task<T>` | `public struct Task<T>` | what a call of an `async function F() -> T` gives at once; F's body runs on a worker thread |
+| `.Wait()` | `function Wait(own this) -> T` | this thread sleeps until the task ends; gives its result (the task is used up) |
+| `.Done()` | `function Done(this) -> bool` | whether the task has ended |
+| `TaskThrows<T, E>` | `public struct TaskThrows<T, E>` | the same for `async function F() -> T throws E`; `Wait()` throws E (`try t.Wait()`, `t.Wait() catch v`) |
+| `Delay` | `function Delay(long ms) -> Task<Nothing>` | a task that ends `ms` milliseconds from now; `await async.Delay(10)` waits without holding a thread |
+| `Nothing` | `public struct Nothing` | the result of a task whose function gives no value |
+
+Inside an `async function`, `await t` waits for a task and gives its result; elsewhere use `t.Wait()`. A task that is
+neither awaited nor waited for is waited for when its variable ends (its result is cleaned up). The workers (one per
+CPU, at least 2, at most 64) start with the first task and run until the program ends. The other functions of the
+module (`NewTask`, `Start`, `AwaitReady`, `Complete` ...) are `unsafe` and are called by the code the compiler makes
+for `async` and `await`; a program does not call them.
+
+```okayscript run
+import okay.async
+
+async function Twice(long x) -> long {
+    await async.Delay(100)
+    return x * 2
+}
+
+var t = Twice(21)
+print(t.Done())
+print(t.Wait())
+```
+
+```output
+false
+42
+```
+
 ## okay.net
 
 File: `okayscript/okay/net.okay`; `import okay.net`. Networking (stage 14): IPv4 and IPv6 addresses, TCP connections
@@ -1397,10 +1439,11 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- `okay.io` (buffered readers and writers), TLS (encrypted connections), `okay.async` (see
-  [Multithreading and Async](Multithreading-and-Async#async-and-await)), `okay.time` (dates, calendars and time zones),
+- `okay.io` (buffered readers and writers), TLS (encrypted connections), awaiting a socket from `async` code,
+  `okay.time` (dates, calendars and time zones),
   regular expressions, random numbers (write a generator with `*%` and `+%`), `Set<T>`.
-- Formatting with placeholders (`"{} items"`): build text with `string.Append...` instead.
+- Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
+  worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
   the operators `+%`, `-%`, `*%` cover wrapping on purpose.

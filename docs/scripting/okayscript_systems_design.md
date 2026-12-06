@@ -6218,3 +6218,51 @@ named arguments and its properties; no second system.
   (member access control, named arguments matched to parameters, accessor methods); our own code, names and messages.
   The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
   conflicts: none found.
+
+## 80. Comparative ports: AI grid paths, perception and navmesh paths (2026-12-06)
+
+The first pieces of "AI and navigation" (`docs/status/okayscript_migration.md`), ported the way of section 59: written
+again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same inputs.
+The engine keeps running its C++; nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/ai/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `grid_path.okay` (C interface `grid_path_c.okay`) | `Navigation::GridPath`, `GridLineClear`, `SmoothGridPath` (`AI/NavigationGrid.cpp`) and the dense A* of `AI/GridAStar.hpp` | `grid_path_compare` (includes `NavigationGrid.cpp`; `Tilemap` is inline) | 6,000 searches on grids up to 80 x 80 (walls 0-55%, open grids full of equal routes, grids cut in two; 4 and 8 directions; prices including 0, negative, infinite, NaN and lists of the wrong length; smoothing; ends on walls, outside, equal), 7 bad sizes, 50,000 line tests, 6,000 string pulls (found paths and random walks): the same cells in the same order |
+| `perception.okay` (C interface `perception_c.okay`) | `HorizontalDistance`, `InSightCone`, and `Sense` after its ray (`SenseWithLine`), moved from `AI/Perception.cpp` to the new `AI/PerceptionMath.hpp` (inline, only `Vec3`; the cone's cosine is its own function, `SightConeCosine`, which the test reuses for its acos check) so the test can include them; `Perception.cpp` keeps the ray and calls `SenseWithLine` | `perception_compare` | 200,000 cases: targets near, far, behind, on top, exactly on the cone's edge; facings straight up; cones 0-365 degrees; deaf and hearing; line of sight on and off with either ray answer: the same distance bits and flags |
+| `navmesh.okay` (C interface `navmesh_c.okay`) | `NavMesh::FindPath` and `FindNearestPoly` with what they call: the lookup grid (`BuildGrid`, `PolysNear`), `HeightAt`, `FindPolyPath` (area mask, area costs, off-mesh edges), `PortalLeftRight`, `StringPull` (`AI/NavMesh.cpp`); the mesh comes in as the C++ keeps it after `Finalize` | `navmesh_compare` (includes `NavMesh.cpp`) | 400 random meshes (irregular grids of rectangles with holes, sloped corners, rectangles of no or 0.0005 width, areas 0-4, partial portals in either order, second floors 3 units up, one empty mesh, some wider than 64 grid cells), 25 queries each (on, beside and off the mesh, either floor, smoothed or not, no filter or a random mask, costs including 0 and below 0, up to 4 off-mesh edges): the same corners, float bits and edge ids; 20,000 nearest-polygon queries |
+
+- **How the search is matched.** The C++ open list is `std::priority_queue` of (f, cell id) under `std::greater`: the
+  smallest f first, the smaller id on a tie. The port keeps its own binary min-heap with that order. Because a cell is
+  only pushed again with a strictly smaller g, two entries are never ordered differently by any correct heap, so the
+  pop sequence, and so every path, is the same. Every float step is the C++'s in its order (`ng = g + step * price`,
+  `f = ng + h`, the octile heuristic `(dx + dy) + (1.41421356 - 2) * min(dx, dy)`, times the cheapest price). Breaking
+  the tie rule on purpose changes 1,107 of the 6,000 paths; the line test's corner rule, 235 paths and 116 lines. The
+  navmesh search uses the same heap (grid_path's `OpenList`, public for it) with the polygon as the id, as the C++'s
+  `std::push_heap` of (f, polygon) pairs; the funnel's `<=` broken on purpose changes 2,970 of the 10,000 navmesh paths,
+  the area cost 514, HeightAt's 1e-4 flat-case limit 134 paths and 192 nearest points.
+- **acos.** `InSightCone` compares `acos(dot)` in degrees with half the cone. glibc 2.39's `acosf` is not correctly
+  rounded (on 40 million floats in [2^-31, 1), 418,088 are off from `acosl` rounded to float, against 4,986 for
+  `math.Acos`), so on the cone's exact edge the C++'s answer depends on the C library (Linux and Windows differ). The
+  test recomputes a differing case with a correctly rounded acos; 53 of 200,000 cases needed it, none differed
+  otherwise. The count goes to standard error only with `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
+- **The C interface in its own file.** A windows-x64 program may not contain `export "C"` (OS2040), and the shipped
+  example `examples/okayscript_ai/path_demo.okay` imports the ports, so each port's export list lives in `*_c.okay`,
+  which imports the port and wraps each function (an export list names only its own module's functions, OS2180).
+  Only the `*_c.okay` file is listed in the test's `.sources`: its object carries the imported port.
+- **Module names.** `grid_path`, `perception` and `navmesh`, not `engine.ai.*`: imports are looked for beside the importing file
+  and beside the program, and there is no package root yet (the "Math" row's plan).
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): the 6,000 searches 0.33x (`--release`)
+  to 0.64x (debug) the C++ time, because the C++ string pulling rebuilds the whole open grid for every line test;
+  one 200 x 200 priced eight-way search 2.2x (`--release`) to 3.0x (debug); `Sense` 1.6-4.6x per call (acos in double,
+  and three structs by value across the C boundary); navmesh paths 11.5x (`--release`) to 19-37x (debug), because the port builds the lookup grid (up to
+  600 x 600 cells on the widest test meshes) and its scratch lists on every call, where the C++ keeps them in the mesh:
+  the C interface has no mesh handle yet. No speed work was done.
+- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no
+  priority queue in `okay.collections`; C-library float functions cannot be matched bit for bit; `export "C"` refused
+  in windows-x64 programs; export lists only of the own module; no package root; no `List` of n copies of a value.
+
+**Written from** our own C++ (the functions named above) and the textbook A* algorithm (Hart, Nilsson and Raphael,
+1968) and binary heap; the line test from plain geometry (where a segment meets the grid lines); the funnel from the
+general string-pulling idea (a funnel from the apex to the portal ends that narrows and drops a corner where its sides
+cross), following our C++'s steps. Our own code. Possible
+IP conflicts: none found.

@@ -8,28 +8,6 @@
 
 namespace okay {
 
-float HorizontalDistance(const Vec3& a, const Vec3& b) {
-    const float dx = a.x - b.x, dz = a.z - b.z;
-    return std::sqrt(dx * dx + dz * dz);
-}
-
-bool InSightCone(const Vec3& origin, const Vec3& forward, const Vec3& targetPosition,
-                 float fieldOfViewDegrees) {
-    if (fieldOfViewDegrees >= 359.0f) return true;
-    const float dx = targetPosition.x - origin.x;
-    const float dz = targetPosition.z - origin.z;
-    const float len = std::sqrt(dx * dx + dz * dz);
-    // On top of the target there is no direction to be outside the cone.
-    if (len <= 1e-5f) return true;
-    const float tx = dx / len, tz = dz / len;
-    const float fm = std::sqrt(forward.x * forward.x + forward.z * forward.z);
-    if (fm < 1e-5f) return true;   // facing straight up or down: no horizontal cone
-    float dot = (tx * forward.x + tz * forward.z) / fm;
-    if (dot > 1.0f) dot = 1.0f;
-    if (dot < -1.0f) dot = -1.0f;
-    return std::acos(dot) * 57.29578f <= fieldOfViewDegrees * 0.5f;
-}
-
 bool SightLineClear(Scene* scene, const Vec3& from, const Vec3& targetPosition,
                     GameObject* self, GameObject* target, float eyeHeight) {
     if (!scene) return true;
@@ -53,16 +31,10 @@ bool SightLineClear(Scene* scene, const Vec3& from, const Vec3& targetPosition,
 SenseResult Sense(Scene* scene, const Vec3& origin, const Vec3& forward,
                   const Vec3& targetPosition, GameObject* self, GameObject* target,
                   const SenseSettings& settings) {
-    SenseResult r;
-    r.distance = HorizontalDistance(origin, targetPosition);
-    r.inRange = r.distance <= settings.sightRange;
-    r.inCone = InSightCone(origin, forward, targetPosition, settings.fieldOfView);
-    if (settings.lineOfSight)
-        r.lineClear = SightLineClear(scene, origin, targetPosition, self, target, settings.eyeHeight);
-    r.canSee = r.inRange && r.inCone && r.lineClear;
-    r.heard = settings.hearingRange > 0.0f && r.distance <= settings.hearingRange;
-    r.noticed = r.canSee || r.heard;
-    return r;
+    // The ray is cast only when line of sight is asked for; the rest is PerceptionMath.hpp.
+    const bool clear = settings.lineOfSight
+        ? SightLineClear(scene, origin, targetPosition, self, target, settings.eyeHeight) : true;
+    return SenseWithLine(origin, forward, targetPosition, settings, clear);
 }
 
 } // namespace okay

@@ -25,6 +25,7 @@
 - [Compiler Architecture](Compiler-Architecture)
 - [Platform Compatibility](Platform-Compatibility)
 - [Performance and Benchmarks](Performance-and-Benchmarks)
+- [Faster Than C++](Faster-Than-Cpp)
 
 **Guides**
 - [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide)

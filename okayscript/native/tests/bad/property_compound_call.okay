@@ -1,0 +1,10 @@
+// Syntax point 9: `+=` on a property reads and sets it, so the value it is on must be a name or a field chain.
+struct P {
+    int hp
+    int Hp {
+        get => hp
+        set => hp = value
+    }
+}
+List<P> ps = [P { hp = 1 }]
+ps.At(0).Hp += 1

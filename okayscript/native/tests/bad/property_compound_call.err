@@ -1,0 +1,1 @@
+bad/property_compound_call.okay:10:13: error OS2246: `+=` on the property `Hp` reads and sets it, so it needs its value written as a name or a field (it is worked out twice): put the value in a variable first

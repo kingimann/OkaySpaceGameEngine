@@ -3481,6 +3481,13 @@ private:
             if (fd.name == name) return &fd;
         return nullptr;
     }
+    // Inside a method: whether `name` is a property of its struct (syntax point 9), so a bare `Hp` is `this.Hp`.
+    bool ThisProperty(const std::string& name) const {
+        const FuncInfo* o = Outermost();
+        if (!o || o->methodOf < 0 || o->defaultOf >= 0) return false;
+        const auto& ms = P.structs[static_cast<std::size_t>(o->methodOf)].methods;
+        return ms.count("get_" + name) || ms.count("set_" + name);
+    }
     // Inside a method made from an interface's default body: whether it may use the method `name` of `this` (only the
     // interface's own methods; everything else of the struct is out of its sight).
     bool DefaultSees(const std::string& name) const {
@@ -3515,7 +3522,8 @@ private:
     }
     // Inside a method a field is named on its own (`x` for `this.x`): turn the name into that field access.
     bool ToThisField(Expr& e) {
-        if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1 || !ThisField(e.text)) return false;
+        if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1 || (!ThisField(e.text) && !ThisProperty(e.text)))
+            return false;
         if (fn && fn->isLambda && Capture(e.text) != -1) return false;
         auto self = std::make_unique<Expr>();
         self->kind = ExprKind::Name;
@@ -3677,6 +3685,7 @@ private:
         }
         case StmtKind::Assign:
         case StmtKind::IncDec: {
+            if (PropertyAssign(s)) return;  // syntax point 9: a property's `set`
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             const Type* t = Target(target, plain);
@@ -5344,8 +5353,10 @@ private:
                         return f.type;
                     }
                 }
+                if (const Type* pt = PropertyRead(e, bt, want)) return pt;
                 Fail("OS2010", e.line, e.col, si.name + " has no field `" + e.text + "`");
             }
+            if (const Type* pt = PropertyRead(e, bt, want)) return pt;  // an interface's or a constraint's property
             if (bt->kind == Type::Kind::Ptr)
                 Fail("OS2010", e.line, e.col, "a pointer has no fields: write (*p)." + e.text);
             if (bt->kind == Type::Kind::Str)
@@ -5728,6 +5739,106 @@ private:
         return n;
     }
     // `recv.method(args...)`: e becomes the call (recv and args are moved in).
+    // ---- properties (syntax point 9): `x.Hp` is x.get_Hp(), `x.Hp = v` is x.set_Hp(v), `x.Hp += v` is
+    // x.set_Hp(x.get_Hp() + v). The accessors are methods the parser made (ModuleParser's Property), so reading or
+    // changing a property is a direct call of a method of the struct (or, through an interface value or a constrained
+    // type parameter, the call of that interface method), which the optimizer can inline.
+    bool HasMethod(const Type* bt, const std::string& m) const {
+        if (!bt) return false;
+        if (bt->kind == Type::Kind::Struct) return P.structs[static_cast<std::size_t>(bt->structId)].methods.count(m) > 0;
+        auto inIface = [&](int id) {
+            for (const FuncInfo& f : P.ifaces[static_cast<std::size_t>(id)].methods)
+                if (f.name == m) return true;
+            return false;
+        };
+        if (bt->kind == Type::Kind::Iface) return inIface(bt->ifaceId);
+        if (bt->kind == Type::Kind::Param)
+            for (int b : bt->bounds)
+                if (inIface(b)) return true;
+        return false;
+    }
+    // A property read: e (a Field whose receiver is checked, of type bt) becomes the call of its `get`.
+    const Type* PropertyRead(Expr& e, const Type* bt, const Type* want) {
+        if (!HasMethod(bt, "get_" + e.text)) {
+            if (HasMethod(bt, "set_" + e.text))
+                FailAt("OS2246", e, "the property `" + e.text + "` has no `get`: it can be set, not read");
+            return nullptr;
+        }
+        std::unique_ptr<Expr> recv = std::move(e.kids[0]);
+        recv->prechecked = true;
+        recv->ty = bt;
+        const std::string name = "get_" + e.text;
+        ToMethodCall(e, std::move(recv), name, {});
+        return CheckInner(e, want);
+    }
+    // Names of properties anywhere in the program (accessor methods `get_X` / `set_X`), so an assignment to a field
+    // that is none of them is never looked at twice.
+    bool PropertyName(const std::string& n) {
+        const std::size_t seen = P.structs.size() + P.ifaces.size();
+        auto it = propNames_.find(n);
+        if (it != propNames_.end() && (it->second.first || it->second.second == seen)) return it->second.first;
+        bool found = false;
+        for (const StructInfo& si : P.structs)
+            if (si.methods.count("get_" + n) || si.methods.count("set_" + n)) found = true;
+        for (const IfaceInfo& ii : P.ifaces)
+            for (const FuncInfo& f : ii.methods)
+                if (f.name == "get_" + n || f.name == "set_" + n) found = true;
+        propNames_[n] = {found, seen};  // a "no" is asked again once more structs (instances of generics) exist
+        return found;
+    }
+    std::map<std::string, std::pair<bool, std::size_t>> propNames_;
+    // `x.P = v`, `x.P += v`, `x.P++` where P is a property: the statement becomes the call of its `set` (with its `get`
+    // for the compound forms, which need a receiver that is a plain name or field chain: it is read twice). True when s
+    // was a property assignment (it is then checked).
+    bool PropertyAssign(Stmt& s) {
+        Expr& target = *s.target;
+        if (target.kind == ExprKind::Name && !(target.qual.empty() && Lookup(target.text) == -1 && ThisProperty(target.text)))
+            return false;
+        if (target.kind == ExprKind::Name) ToThisField(target);
+        if (target.kind != ExprKind::Field || target.kids.empty() || !PropertyName(target.text)) return false;
+        Expr& base = *target.kids[0];
+        if (EnumOfName(base) || IsModuleAlias(base) || (base.kind == ExprKind::Name && IsImportAlias(base.text))) return false;
+        std::unique_ptr<Expr> again = CloneExpr(&base);  // unchecked, for a compound form's `get`
+        const Type* bt = Check(base, nullptr);
+        base.prechecked = true;
+        base.ty = bt;
+        const std::string name = target.text;
+        if (!HasMethod(bt, "get_" + name) && !HasMethod(bt, "set_" + name)) return false;  // a field of that name
+        if (!HasMethod(bt, "set_" + name))
+            Fail("OS2246", s.opLine ? s.opLine : s.line, s.opLine ? s.opCol : s.col,
+                 "the property `" + name + "` has no `set`: it can be read, not changed");
+        std::unique_ptr<Expr> value;
+        if (s.kind == StmtKind::Assign && s.op == "=") {
+            value = std::move(s.expr);
+        } else {
+            if (!PlainArg(*again) || again->kind == ExprKind::Lambda)
+                Fail("OS2246", s.opLine, s.opCol, "`" + s.op + "` on the property `" +
+                                                      name + "` reads and sets it, so it needs its value written as a name or "
+                                                      "a field (it is worked out twice): put the value in a variable first");
+            auto read = std::make_unique<Expr>(MakeNode(ExprKind::Call, target.line, target.col));
+            ToMethodCall(*read, std::move(again), "get_" + name, {});
+            value = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
+            value->op = s.kind == StmtKind::IncDec ? s.op.substr(0, 1) : s.op.substr(0, s.op.size() - 1);
+            value->kids.push_back(std::move(read));
+            if (s.kind == StmtKind::IncDec) {
+                auto one = std::make_unique<Expr>(MakeNode(ExprKind::Int, s.opLine, s.opCol));
+                one->text = "1";
+                value->kids.push_back(std::move(one));
+            } else {
+                value->kids.push_back(std::move(s.expr));
+            }
+        }
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(value));
+        auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, target.line, target.col));
+        ToMethodCall(*call, std::move(s.target->kids[0]), "set_" + name, std::move(args));
+        s.kind = StmtKind::ExprStmt;
+        s.target.reset();
+        s.op.clear();
+        s.expr = std::move(call);
+        Statement(s);
+        return true;
+    }
     static void ToMethodCall(Expr& e, std::unique_ptr<Expr> recv, const std::string& method, std::vector<std::unique_ptr<Expr>> args) {
         auto f = std::make_unique<Expr>(MakeNode(ExprKind::Field, e.line, e.col));
         f->text = method;

@@ -60,6 +60,9 @@ only an order.
     and events (`event`, `emit`, subscribe/unsubscribe), in both the native compiler and the script VM. Each will be
     marked Implemented on these pages only when it runs, is tested and is migrated everywhere. Until then it is
     **Planned** and no page shows it as working code.
+    Since 2026-12-05 the native compiler has `repeat`, List and Map literals with the familiar method names, named
+    arguments and properties (points 5, 6, 8 and 9 in the table below); the script VM side of those points is still
+    open, so they stay **Incomplete**.
 
 ## The owner's syntax points: tracker
 
@@ -79,7 +82,7 @@ pass and the code that uses it is migrated. This table changes in the same chang
 | 6 | `repeat N`, `repeat until`, `for i in a..b` | **Incomplete** (native done 2026-12-05) | yes (2026-12-05): `repeat N { }` (N worked out once; 0 or negative: no rounds), `repeat { } until cond`, `for i in a..b` (round E6); `break`/`continue` in both; the same code as the `for` range loop and `do`-`while`; tests `run/repeat_loops`, `bad/repeat_*` | no: `repeat ...` and `a..b` are refused with "not in OkayScript yet" since 2026-12-04 (before, `repeat 3 { }` ran its block once and `for i in 0..3` ran zero times, without a word); `for i in range(0, 3)` works | [Functions and Control Flow](Functions-and-Control-Flow) |
 | 7 | Default parameters | **Implemented** | yes | yes | [Functions and Control Flow](Functions-and-Control-Flow) |
 | 8 | Named arguments | **Incomplete** (native done 2026-12-05) | yes (2026-12-05): `F(1, b: 5)` for functions, methods, constructors and generics, checked while compiling (unknown name OS2240, given twice OS2241, positional after named OS2242, missing OS2243, a reordering of two arguments with effects OS2244, a call by position only OS2245), with default parameters; the same code as the positional call; not for interface methods through an interface value; tests `run/named_args`, `bad/named_arg_*` | yes (`F(1, b: 5)`, checked at run time) | [Functions and Control Flow](Functions-and-Control-Flow) |
-| 9 | Properties with `get`/`set` | **Incomplete** | no | yes | [Structures and Objects](Structures-and-Objects) |
+| 9 | Properties with `get`/`set` | **Incomplete** (native done 2026-12-05) | yes (2026-12-05): `int Hp { get => hp  set { hp = value } }` in structs and classes, `int Hp { get set }` in interfaces (used through interface values and constrained generics); reads and writes compile to direct calls of the accessor methods (inlined when small); `+=`, `++` on properties; not in `extend`, no auto-properties; tests `run/properties`, `bad/property_*` | yes | [Structures and Objects](Structures-and-Objects) |
 | 10 | `async`/`await` with a real scheduler | **Planned** | no: the words are reserved and refused (OS2011) | no (engine coroutines run one OS thread each) | [Multithreading and Async](Multithreading-and-Async) |
 | 11 | Events: `event`, `emit`, subscribe/unsubscribe | **Incomplete** | no | `event` with `+=`/`-=`, raised by a call; no `emit` | [Structures and Objects](Structures-and-Objects) |
 | 12 | Consistent naming | **Incomplete** | a PascalCase habit, not enforced; `print`, `.length`, `string` are lowercase | the engine's script API is snake_case; `len()`, `Count` | [Language Reference](Language-Reference), [Standard Library Reference](Standard-Library-Reference) |

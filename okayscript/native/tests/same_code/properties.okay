@@ -1,0 +1,29 @@
+// Properties (syntax point 9) compile to direct calls of their accessor methods: the same IR after optimisation as
+// same_code/properties.ref.okay, which calls get_Hp and set_Hp by hand.
+module properties
+
+struct Unit {
+    int hp
+    int Hp {
+        get => hp
+        set {
+            if (value < 0) {
+                hp = 0
+            } else {
+                hp = value
+            }
+        }
+    }
+}
+
+function Hit(ref Unit u, int damage) -> int {
+    u.Hp -= damage
+    return u.Hp
+}
+
+function main() {
+    Unit u = Unit { hp = 10 }
+    u.Hp = 7
+    print(Hit(ref u, 3))
+    print(Hit(ref u, 9))
+}

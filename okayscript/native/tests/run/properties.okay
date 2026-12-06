@@ -1,0 +1,79 @@
+// Syntax point 9: properties with `get` and `set` on structs and classes. `x.Hp` calls the struct's get, `x.Hp = v`
+// its set (`value` is what is given), `x.Hp += v` and `x.Hp++` both; a bare name inside the struct's methods is this
+// one's. Interfaces may declare properties, and a constrained generic may use them. Worked out by hand.
+import okay.math
+
+struct Player {
+    int hp
+    int Health {
+        get => hp
+        set {
+            hp = math.Clamp(value, 0, 100)
+        }
+    }
+    int Double {
+        get {
+            return hp * 2
+        }
+    }
+    function Heal(ref this, int by) {
+        Health += by               // a bare property name inside a method: this.Health
+    }
+}
+
+Player p = Player { hp = 50 }
+print(p.Health)                    // 50
+p.Health = 250
+print(p.hp)                        // 100: set clamped it
+p.Health -= 30
+print(p.Health)                    // 70
+p.Health++
+print(p.Health)                    // 71
+p.Heal(500)
+print(p.Health)                    // 100
+print(p.Double)                    // 200
+
+// a class
+class Counter {
+    long n
+    long Count {
+        get => n
+        set => n = value
+    }
+}
+Counter c = Counter { n = 1 }
+Counter same = c
+same.Count = 41
+c.Count += 1
+print(c.Count)                     // 42: one object
+
+// an interface with a property, through an interface value and through a constraint
+interface Named {
+    string_view Name { get }
+    int Level { get set }
+}
+struct Hero : Named {
+    string_view name
+    int level
+    string_view Name {
+        get => name
+    }
+    int Level {
+        get => level
+        set => level = value
+    }
+}
+function LevelUp<T: Named>(ref T x) {
+    x.Level += 1
+}
+Hero h = Hero { name = "ann", level = 3 }
+LevelUp(ref h)
+print(h.Level)                     // 4
+Named n = h
+print(n.Name)                      // ann
+print(n.Level)                     // 4
+
+// a property of a field of a List item
+List<Player> team = [Player { hp = 10 }, Player { hp = 20 }]
+team.At(1).Health = 33
+print(team[1].Health)              // 33

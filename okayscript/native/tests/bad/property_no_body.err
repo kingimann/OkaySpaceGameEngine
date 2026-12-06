@@ -1,0 +1,1 @@
+bad/property_no_body.okay:4:9: error OS2246: `get` of the property `Hp` needs a body: `get => value` (only an interface lists accessors without bodies)

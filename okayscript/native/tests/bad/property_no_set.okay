@@ -1,0 +1,8 @@
+struct P {
+    int hp
+    int Hp {
+        get => hp
+    }
+}
+P p = P { hp = 1 }
+p.Hp = 3

@@ -15,6 +15,7 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [Structs](#structs)
 - [Field starting values](#field-starting-values)
 - [Methods](#methods)
+- [Properties: get and set](#properties-get-and-set)
 - [Constructor: making a value](#constructor-making-a-value)
 - [Destructor](#destructor)
 - [Layout and size](#layout-and-size)
@@ -222,6 +223,92 @@ main.okay:5:26: error OS2006: this method borrows `this` to read: write `ref thi
 
 `this` exists only in methods (a parameter named `this` elsewhere is OS2055; the word used in a plain function is an unknown name, OS2001). There is no function overloading: two methods (or two functions) of one name
 are refused (OS2004); give them different names, or use [default argument values](Functions-and-Control-Flow).
+
+## Properties: get and set
+
+Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 9, design
+note section 72.4). The script VM has C#-style properties of its own (`public int Hp { get { .. } set { .. } }`, run
+while the program runs); the native ones are written as below.
+
+- A property looks like a field to the code that uses it, but runs code: `int Health { get => hp  set { hp = value } }`.
+  `get` gives the value (`get => expression`, or `get { ... return v }`); `set` takes it in the name `value`
+  (`set => statement`, or `set { ... }`). A property needs a `get` (OS2246); `set` is optional, and a property without
+  one can be read, not changed (OS2246).
+- `x.Health` calls the `get`; `x.Health = v` calls the `set`; `x.Health += v`, `-=`, ..., `++` and `--` call both
+  (the value they are on must then be a name or a field chain, because it is read twice: OS2246 otherwise).
+- Inside the struct's own methods a bare `Health` is `this.Health`, as a bare field name is `this.field`.
+- Each accessor is a method of the struct (`get` reads `this`, `set` takes `ref this`): reading or writing a property
+  compiles to a direct call of it, which the optimizer inlines when it is small. There is no hidden field: a property
+  keeps its value in fields you declare.
+- An interface may declare properties: `int Level { get set }` (or `{ get }`); a struct that implements the interface
+  must have the same accessors, and the property can be used through an interface value (`n.Level`) and in a generic
+  constrained by the interface (`function F<T: Named>(ref T x) { x.Level += 1 }`).
+- Classes have properties the same way.
+- Not done: properties in `extend` blocks, auto-properties (`int Hp { get; set }` with a field made for them), a
+  `set` that is private, and a property that is `static`.
+
+```okayscript run
+import okay.math
+
+struct Player {
+    int hp
+    int Health {
+        get => hp
+        set {
+            hp = math.Clamp(value, 0, 100)
+        }
+    }
+    function Heal(ref this, int by) {
+        Health += by
+    }
+}
+
+interface Named {
+    string_view Name { get }
+}
+struct Hero : Named {
+    string_view name
+    string_view Name {
+        get => name
+    }
+}
+
+Player p = Player { hp = 50 }
+print(p.Health)
+p.Health = 250
+print(p.hp)
+p.Health -= 30
+p.Heal(5)
+print(p.Health)
+Named n = Hero { name = "ann" }
+print(n.Name)
+```
+
+```output
+50
+100
+75
+ann
+```
+
+A property without `set` cannot be changed:
+
+```okayscript error=OS2246
+struct Box {
+    int w
+    int Area {
+        get => w * w
+    }
+}
+Box b = Box { w = 3 }
+b.Area = 10
+```
+
+```text
+main.okay:8:8: error OS2246: the property `Area` has no `set`: it can be read, not changed
+    b.Area = 10
+           ^
+```
 
 ## Constructor: making a value
 

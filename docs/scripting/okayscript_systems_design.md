@@ -5858,3 +5858,27 @@ code was read.
 - **Not done:** names for interface methods called through an interface value and for enum cases with data (OS2245
   today); hoisting arguments into temporaries so any reordering is allowed.
 
+### 72.4 Properties (point 9)
+
+- **Grammar.** In a struct or class body, a member written like a field but followed by `{` on its line is a property:
+  `T Name { get => expr | get { block }  [set => statement | set { block }] }`. In an interface:
+  `T Name { get [set] }` (no bodies; a body would be a default, as for methods). `get` and `set` are plain words there
+  only.
+- **Meaning.** The parser makes one method per accessor: `function get_Name(this) -> T` and
+  `function set_Name(ref this, T value)`; no field is made. The checker turns a read `x.Name` (when `x`'s struct has no
+  field `Name`) into the call `x.get_Name()`, an assignment `x.Name = v` into `x.set_Name(v)`, and `x.Name op= v` /
+  `x.Name++` into `x.set_Name(x.get_Name() op v)` (the receiver must be a name or a field chain, as it is written twice;
+  OS2246 otherwise). A bare `Name` in the struct's own methods is `this.Name`. Through an interface value or a type
+  parameter constrained by an interface, the same names are looked up in the interface's methods, so the accessors go
+  through the vtable or are bound when the generic is made for a type. Since the result is an ordinary method call,
+  the code is that of the call written by hand (`p.get_Health()`), and OkayCodegen inlines it like any small method.
+  The receiver is checked once (the call takes it pre-checked); an assignment only looks at its target twice when the
+  target's name is a property somewhere in the program (a cached lookup), so programs without properties check as
+  before.
+- **Tests.** `run/properties` (get with `=>` and a block, a clamping set, `-=`, `++`, a bare name inside a method, a
+  read-only property, a class, an interface with a get-only and a get/set property used through an interface value and
+  through a constrained generic, a property of a List item reached with `At`), `bad/property_no_set`,
+  `bad/property_no_get`, `bad/property_no_body`, `bad/property_compound_call`, and `same_code/properties`
+  (`u.Hp -= damage` against `u.set_Hp(u.get_Hp() - damage)` written by hand: the same IR on all three targets).
+- **Not done:** properties in `extend` blocks; auto-properties with a made field; a private `set`; `static`
+  properties; the script VM's own property syntax (`public int Hp { get { .. } }`) is not unified with this one.

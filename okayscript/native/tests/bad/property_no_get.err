@@ -1,0 +1,1 @@
+bad/property_no_get.okay:3:9: error OS2246: the property `Hp` needs a `get` (a value that can only be set is a method)

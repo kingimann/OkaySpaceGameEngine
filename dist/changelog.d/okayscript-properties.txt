@@ -1,0 +1,5 @@
+section: OkayScript
+---
+- Compiled OkayScript structs and classes can have properties: `int Health
+  { get => hp  set { hp = value } }` reads and writes like a field but runs
+  your code, for example to keep a value in range. Interfaces can list them.

@@ -1157,6 +1157,85 @@ private:
         FuncRest(f, bodyless);
         return f;
     }
+    // ---- properties (syntax point 9, 2026-12-05): `int Hp { get => hp  set { hp = value } }` in a struct or class,
+    // `int Hp { get set }` in an interface. Each accessor is a method: `get` is `function get_Hp(this) -> int`, `set` is
+    // `function set_Hp(ref this, int value)`; the checker turns `x.Hp` into x.get_Hp() and `x.Hp = v` into
+    // x.set_Hp(v), so a property costs what those calls cost (the optimizer inlines small ones). `typeAt` is where the
+    // type starts: it is read again for each accessor that needs it.
+    bool PropertyAhead() const {  // a type, a name, then `{` on the same line
+        std::size_t o = 0;
+        int depth = 0;
+        for (;; ++o) {
+            const Token& t = Peek(static_cast<int>(o));
+            if (t.type == Tok::End || t.line != Peek().line) return false;
+            if (t.type == Tok::Lt || t.type == Tok::LBracket || t.type == Tok::LParen) ++depth;
+            else if (t.type == Tok::Gt || t.type == Tok::RBracket || t.type == Tok::RParen) --depth;
+            else if (t.type == Tok::LBrace) return depth == 0 && o >= 2 && Peek(static_cast<int>(o) - 1).type == Tok::Ident;
+            else if (t.type == Tok::Assign || t.type == Tok::Function) return false;
+        }
+    }
+    std::unique_ptr<TypeRef> TypeAt(std::size_t at) {
+        const std::size_t saved = pos_;
+        pos_ = at;
+        std::unique_ptr<TypeRef> t = Type();
+        pos_ = saved;
+        return t;
+    }
+    void Property(std::vector<FuncDecl>& out, std::size_t typeAt, const std::string& name, int line, int col,
+                  bool isPublic, bool bodyless) {
+        Expect(Tok::LBrace);
+        bool got = false, set = false;
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::Semicolon)) {
+                Next();
+                continue;
+            }
+            if (!IsWord("get") && !IsWord("set"))
+                Expected("`get` or `set` in the property `" + name + "` (`int " + name + " { get => .. set { .. } }`)");
+            const Token& w = Next();
+            const bool isGet = w.text == "get";
+            if (isGet ? got : set) Fail("OS2246", w.line, w.column, "the property `" + name + "` has two `" + w.text + "`s");
+            (isGet ? got : set) = true;
+            FuncDecl f;
+            f.isMethod = true;
+            f.isPublic = isPublic;
+            f.line = w.line;
+            f.col = w.column;
+            f.name = (isGet ? "get_" : "set_") + name;
+            if (isGet) {
+                f.result = TypeAt(typeAt);
+            } else {
+                f.thisMode = ParamMode::Ref;
+                Param p;
+                p.type = TypeAt(typeAt);
+                p.name = "value";
+                p.line = w.line;
+                p.col = w.column;
+                f.params.push_back(std::move(p));
+            }
+            if (Is(Tok::Arrow)) {  // `get => expr`, `set => statement`
+                Next();
+                f.body = NewStmt(StmtKind::Block, Peek());
+                if (isGet) {
+                    StmtP r = NewStmt(StmtKind::Return, Peek());
+                    r->expr = Expression();
+                    f.body->body.push_back(std::move(r));
+                } else {
+                    f.body->body.push_back(SimpleStatement(Peek(), false));
+                }
+            } else if (Is(Tok::LBrace)) {
+                f.body = Block();
+            } else if (!bodyless) {
+                Fail("OS2246", w.line, w.column, "`" + w.text + "` of the property `" + name + "` needs a body: `" +
+                                                     (isGet ? "get => value" : "set { field = value }") + "` (only an "
+                                                     "interface lists accessors without bodies)");
+            }
+            out.push_back(std::move(f));
+        }
+        Next();  // }
+        if (!got) Fail("OS2246", line, col, "the property `" + name + "` needs a `get` (a value that can only be set is a method)");
+    }
+
     // `constructor(params) { body }` or `destructor() { body }` in a struct, a class or `extend`. Inside the compiler
     // they are the methods named Init and Cleanup (names nobody can write any more), which take `ref this`.
     bool AtSpecial() const { return (IsWord("constructor") || IsWord("destructor")) && Peek(1).type == Tok::LParen; }
@@ -1211,6 +1290,14 @@ private:
             Attributes ma = ReadAttributes();
             if (AtSpecial())
                 Fail("OS2046", Peek().line, Peek().column, "an interface has no " + Peek().text + ": the types that implement it do");
+            if (!Is(Tok::Function) && PropertyAhead()) {  // `int Hp { get set }`: the accessors a type must have
+                const std::size_t typeAt = pos_;
+                Type();
+                const Token& nm = Peek();
+                const std::string pname = ExpectPlainIdent("a property name");
+                Property(d.methods, typeAt, pname, nm.line, nm.column, true, true);
+                continue;
+            }
             FuncDecl f = Method(true, false, true);
             if (!f.typeParams.empty())  // round E6: a call through an interface value cannot pick a copy
                 Fail("OS2160", f.line, f.col, "an interface method cannot have type parameters of its own: a call through "
@@ -1317,6 +1404,12 @@ private:
             fd.name = ExpectPlainIdent("a field name");
             if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line)  // (a `(` on the next line: a function type)
                 OldFunction(start, nameAt, true);
+            if (!weak && Is(Tok::LBrace) && Peek().line == fd.line) {  // `int Hp { get => .. set { .. } }`: a property
+                if (!fd.attrs.empty())
+                    Fail("OS2130", fd.attrs[0]->line, fd.attrs[0]->col, "an attribute cannot stand before a property");
+                Property(s.methods, start, fd.name, fd.line, fd.col, memberPublic, false);
+                continue;
+            }
             if (Is(Tok::Assign)) {  // a starting value
                 Next();
                 fd.init = Expression();

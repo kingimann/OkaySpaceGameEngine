@@ -1,0 +1,1 @@
+bad/property_no_set.okay:8:6: error OS2246: the property `Hp` has no `set`: it can be read, not changed

@@ -1,0 +1,6 @@
+struct P {
+    int hp
+    int Hp {
+        get
+    }
+}

@@ -1,0 +1,28 @@
+// The same program as same_code/properties.okay, with the accessor methods called by hand.
+module properties
+
+struct Unit {
+    int hp
+    int Hp {
+        get => hp
+        set {
+            if (value < 0) {
+                hp = 0
+            } else {
+                hp = value
+            }
+        }
+    }
+}
+
+function Hit(ref Unit u, int damage) -> int {
+    u.set_Hp(u.get_Hp() - damage)
+    return u.get_Hp()
+}
+
+function main() {
+    Unit u = Unit { hp = 10 }
+    u.set_Hp(7)
+    print(Hit(ref u, 3))
+    print(Hit(ref u, 9))
+}

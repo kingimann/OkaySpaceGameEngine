@@ -179,6 +179,14 @@ program. Codes not in this list are not used.
 | OS2173 | a task started with `Start` uses a variable of the Scope's own lambda, or the Scope's `s` | `` a task started with Start uses `mine`, a variable of the Scope's own lambda, which ends before the Scope waits ... `` |
 | OS2174 | a task that can fail is started inside a `try` block or outside the Scope's own lambda, or a Scope's tasks fail with two error types | `` a task that can fail (Bad) is started only in the Scope's own lambda, outside any `try` block ... `` |
 | OS2175 | a `thread.Gather` result type that cannot come back from a thread (a `string_view`) | `` each task's result comes back from its thread to the caller of thread.Gather, and a string_view cannot ... `` |
+| OS2240 | a named argument whose name the function has no parameter for | `` `Box` has no parameter named `depth` (its parameters: w, h) `` |
+| OS2241 | a parameter given twice (by name twice, or by position and by name) | `` the parameter `a` is given twice (the argument in its place, number 1, gives it already) `` |
+| OS2242 | an argument without a name after a named one | `` an argument without a name cannot come after a named one (`b: ..`): name it too, or write it before the named ones `` |
+| OS2243 | named arguments that skip a parameter that has no default value | `` `F` needs a value for its parameter `a`, which has no default value `` |
+| OS2244 | named arguments that would run two arguments with effects in another order than written | `` these named arguments are written in another order than `F`'s parameters, and more than one of them does something ... `` |
+| OS2245 | a named argument for a call that takes arguments by position only (a function value, `print`, an interface method, a C function with `...`) | `` a named argument (`a: ..`) is for a function, a method or a constructor; this call takes its arguments by position `` |
+| OS2246 | a property misused: set without `set`, read without `get`, an accessor without a body, `+=` on a property of a value that is not a name or field | `` the property `Area` has no `set`: it can be read, not changed `` |
+| OS2247 | a List or Map literal where it cannot be: at module level, or an empty `{}` with no Map type known | `` an empty `{}` makes a Map, but its key and value types are not known here ... `` |
 
 ## Common mistakes and fixes
 
@@ -1891,6 +1899,32 @@ thread.Scope((s) => {
 ```
 
 Fix for OS2173: write `long mine = 3` before `thread.Scope((s) => { .. })`.
+
+### OS2240 to OS2247: named arguments, properties, List and Map literals (syntax points 5, 8, 9)
+
+- **OS2240 to OS2245**, named arguments (`F(1, d: 5)`): use a name the function has (the message lists them), give
+  each parameter once, put arguments without names first, give every parameter that has no default, and keep calls
+  in the parameters' order when two named arguments do work (or put their values in variables first). Function values,
+  `print`, interface methods and C functions with `...` take arguments by position.
+- **OS2246**, properties: add a `set` to change a property, a `get` to read it; give each accessor a body (only an
+  interface lists them without); for `+=` on a property of something that is not a plain name, put that in a variable.
+- **OS2247**, literals: make a List or Map literal inside a function (a module variable starts with a value known while
+  compiling), and write the type when the Map literal is empty (`Map<string_view, int> m = {}`).
+
+```okayscript error=OS2241
+function Box(int w, int h = 2) -> int {
+    return w * h
+}
+print(Box(3, w: 4))
+```
+
+```text
+main.okay:4:14: error OS2241: the parameter `w` is given twice (the argument in its place, number 1, gives it already)
+    print(Box(3, w: 4))
+                 ^
+```
+
+Fix: `print(Box(3, h: 4))`.
 
 ## Runtime panics
 

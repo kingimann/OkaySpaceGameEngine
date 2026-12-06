@@ -20,8 +20,8 @@ import okay.math
 
 // One key: time (seconds) and value; okay::Keyframe's layout.
 public struct Keyframe {
-    float time
-    float value
+    public float time
+    public float value
 }
 
 const int wrapClamp = 0
@@ -248,19 +248,19 @@ public unsafe function CurveReduce(ptr<Keyframe> k, long n, bool smooth, float t
 
 // One bone's Euler angles (degrees); okay::Vec3's layout.
 public struct Vec3 {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 // HumanoidMotion::Inputs: what the motion needs besides the state and the clock.
 public struct MotionInputs {
-    float speed
-    float phase
-    float runW
-    float travelYaw
-    float lowerYaw
-    float landK
+    public float speed
+    public float phase
+    public float runW
+    public float travelYaw
+    public float lowerYaw
+    public float landK
 }
 
 // The 15 bones, in the Character's order.
@@ -283,7 +283,7 @@ const int boneCount = 15
 
 // A pose: every bone's angles.
 struct Pose {
-    Vec3[15] b
+    public Vec3[15] b
 }
 
 // A pose with every bone at 0 (an array without a value starts as zeros).
@@ -327,9 +327,9 @@ function Fmin(float a, float b) -> float {
 
 // A two-bone leg's three bones.
 struct Leg {
-    Vec3 thigh
-    Vec3 shin
-    Vec3 foot
+    public Vec3 thigh
+    public Vec3 shin
+    public Vec3 foot
 }
 
 // Two-bone leg IK in the hips' frame: the ankle `fwd` ahead of the hip joint, `down` below it and `side` out to the
@@ -377,20 +377,20 @@ function RockerDrift(float pitch) -> float {
 
 // One stride layout (rig metres, feet at y = 0).
 struct Gait {
-    float speed
-    float freq
-    float beta       // fraction of the cycle each foot is planted (< 0.5: flight, a run)
-    float reach      // how far the planted foot travels under the hip
-    float lift       // the swing foot's peak height
-    float baseDrop   // constant hip lowering
-    float sag        // extra knee give at mid-stance
-    bool crouch
-    bool run
-    float bias       // the planted foot's sweep sits this far behind the hip joint
-    float drift      // 1: the ankle rolls over the planted foot (RockerDrift)
-    float offAdd     // extra toe-off pitch (degrees)
-    float offStart   // the heel rise starts this far through the stance ...
-    float offSpan    // ... and peaks at its end
+    public float speed
+    public float freq
+    public float beta       // fraction of the cycle each foot is planted (< 0.5: flight, a run)
+    public float reach      // how far the planted foot travels under the hip
+    public float lift       // the swing foot's peak height
+    public float baseDrop   // constant hip lowering
+    public float sag        // extra knee give at mid-stance
+    public bool crouch
+    public bool run
+    public float bias       // the planted foot's sweep sits this far behind the hip joint
+    public float drift      // 1: the ankle rolls over the planted foot (RockerDrift)
+    public float offAdd     // extra toe-off pitch (degrees)
+    public float offStart   // the heel rise starts this far through the stance ...
+    public float offSpan    // ... and peaks at its end
 }
 
 function NewGait(int state, float v) -> Gait {
@@ -495,12 +495,12 @@ function SpeedFor(int state, float speed) -> float {
 
 // Where one foot is at a point of the cycle: `sweep` its stride position, `fwd` where the ankle really is.
 struct FootState {
-    float fwd
-    float sweep
-    float lift
-    float pitch
-    bool planted
-    float u
+    public float fwd
+    public float sweep
+    public float lift
+    public float pitch
+    public bool planted
+    public float u
 }
 
 function FootAt(float phase, Gait g) -> FootState {

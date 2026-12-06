@@ -1583,8 +1583,9 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         // signature, 16-byte guid, age, and a PDB name. No PDB file is written.
         OutSection dbg;
         dbg.name = ".debug";
-        dbg.bytes.assign(28u + 33u, 0);
-        dbg.virtual_size = 28u + 33u;
+        const uint32_t record = 24u + static_cast<uint32_t>(options.debug_pdb_path.size()) + 1u;
+        dbg.bytes.assign(28u + record, 0);
+        dbg.virtual_size = 28u + record;
         dbg.any_data = true;
         dbg.characteristics = kScnCntInitData | kScnMemRead;
         outs.push_back(std::move(dbg));
@@ -2482,17 +2483,18 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         auto store32 = [&](uint32_t at, uint32_t value) {
             for (int i = 0; i < 4; ++i) dbg.bytes[at + i] = static_cast<uint8_t>(value >> (8 * i));
         };
+        const uint32_t record = static_cast<uint32_t>(dbg.bytes.size()) - 28u;
         store32(12, 2);
-        store32(16, 33);
+        store32(16, record);
         store32(20, dbg.rva + 28);
         store32(24, dbg.raw_pointer + 28);
         dbg.bytes[28] = 'R';
         dbg.bytes[29] = 'S';
         dbg.bytes[30] = 'D';
         dbg.bytes[31] = 'S';
-        store32(28 + 20, 1);
-        const char pdb[] = "okay.pdb";
-        std::memcpy(dbg.bytes.data() + 28 + 24, pdb, sizeof pdb);
+        std::memcpy(dbg.bytes.data() + 28 + 4, options.debug_guid, 16);
+        store32(28 + 20, options.debug_age);
+        std::memcpy(dbg.bytes.data() + 28 + 24, options.debug_pdb_path.c_str(), options.debug_pdb_path.size() + 1);
         put32(0xC8 + 48, dbg.rva);
         put32(0xC8 + 52, 28);
     }

@@ -142,6 +142,7 @@ struct Image {
         int line = 0;
         std::vector<unsigned char> frameBase;
         std::vector<DebugVarLoc> vars;
+        int result = -1;  // Function::debugResult
     };
     std::vector<DebugFunc> debugFuncs;
     std::vector<DebugType> debugTypes;

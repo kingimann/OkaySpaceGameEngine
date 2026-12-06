@@ -236,6 +236,7 @@ struct Function {
     int debugFile = -1;
     int debugLine = 0;
     std::vector<DebugVar> debugVars;
+    int debugResult = -1;  // the result's type (index into Module::debugTypes), -1 for none or not known
 };
 
 struct Global {

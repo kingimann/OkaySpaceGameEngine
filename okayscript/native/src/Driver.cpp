@@ -7,14 +7,16 @@
 //   okayscript lsp                      the language server for editors (Lsp.hpp, design note 31)
 //   okayscript fmt [--check] <files|folders>  one standard layout (Format.hpp)
 //   okayscript profile <file.okay> [args...]  compile, run and sample it; the busiest functions and lines (Profile.hpp)
+//   okayscript debug <file.okay> [args...]  build with debug information and no optimization, open it in a debugger
+//                                       (gdb on Linux, WinDbg or Visual Studio on Windows; Debug.hpp)
 //   okayscript migrate <folder> [--apply]  upgrade a project's OkayScript (okayscript/src/Migrate.cpp, run by the VM
 //                                       command line; here its upgraded module files are also checked by this compiler)
 // Anything else goes to the VM command line (okayscript/cli/main.cpp) as before, so `okayscript file.okay` is the same
 // as `okayscript script file.okay`. A program file (no `module` line: its top-level statements are the program) or a
 // module file with `function main()` becomes an executable made by OkayCodegen for the
 // target (Target.hpp): a static x86-64 Linux ELF (linux-x64, the default), a static AArch64 Linux ELF (linux-arm64) or
-// a Windows x64 console program (windows-x64, a PE .exe importing only kernel32.dll); nothing from a C library or the
-// engine is in it. The default target is the machine the compiler runs on: windows-x64 for okayscript.exe on Windows,
+// a Windows x64 console program (windows-x64, a PE .exe importing only kernel32.dll, with its PDB written beside it for
+// Microsoft's debuggers: OkayCodegen obj/pdb.hpp); nothing from a C library or the engine is in it. The default target is the machine the compiler runs on: windows-x64 for okayscript.exe on Windows,
 // linux-x64 elsewhere (also on arm64 Linux, until the compiler itself is built for it). `--windows-stand-ins` (for the tests, with --target windows-x64) writes the Windows program's code as
 // a Linux ELF in which each kernel32 function is a stand-in (OkayCodegen x64/windows_pe.hpp, standInElf), so the
 // Windows code path runs here.
@@ -22,6 +24,7 @@
 // 73 the executable can't be written; `run` ends with the program's own exit code.
 // Our own code.
 #include "Check.hpp"
+#include "Debug.hpp"
 #include "Diag.hpp"
 #include "Format.hpp"
 #include "Frontend.hpp"
@@ -79,6 +82,10 @@ struct Options {
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
     std::vector<std::string> runArgs;
+    std::string pdbPath;   // windows-x64 programs: where their PDB goes (obj/pdb.hpp); empty for none
+    std::string debugger;  // debug --debugger <path>
+    bool noLaunch = false;  // debug --no-launch
+    bool mi = false;        // debug --mi
 };
 
 int Usage(const std::string& why) {
@@ -92,6 +99,7 @@ int Usage(const std::string& why) {
                  "       okayscript lsp\n"
                  "       okayscript fmt [--check] <file.okay | folder>...\n"
                  "       okayscript profile <file.okay> [args...]\n"
+                 "       okayscript debug [--no-launch] [--mi] [--debugger <path>] [-o <exe>] <file.okay> [args...]\n"
                  "       okayscript migrate <project folder> [--apply]   (okayscript migrate --help)\n"
                  "targets: " << TargetNames() << " (default " << TargetName(HostTarget()) << ")\n";
     return 64;
@@ -109,6 +117,8 @@ int Help(bool asked) {
          "  lsp                  the language server for editors\n"
          "  fmt    <files|folder> format OkayScript files in place, one standard layout ([--check] changes nothing)\n"
          "  profile <file.okay>  compile, run and sample it: the busiest functions and lines (Linux x86-64; [args...])\n"
+         "  debug  <file.okay>   build with debug information, no optimization, and open it in a debugger: gdb on Linux,\n"
+         "                       WinDbg or Visual Studio on Windows ([--no-launch] [--mi] [--debugger <path>] [args...])\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
@@ -211,7 +221,8 @@ int AddStandIns(okaycodegen::Module& m) {
 
 // Compile one module file to executable bytes; 0, or the exit code after reporting a mistake.
 int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName,
-            std::vector<std::string>& moduleNames, std::vector<MapEntry>& map, std::vector<std::string>& kernel32) {
+            std::vector<std::string>& moduleNames, std::vector<MapEntry>& map, std::vector<std::string>& kernel32,
+            std::vector<unsigned char>& pdb) {
     std::string source;
     if (!ReadFileFromDisk(o.input, source)) {
         std::cerr << "okayscript: can't read " << o.input << "\n";
@@ -271,7 +282,14 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             rc = AddStandIns(m);
             if (rc != 0) return rc;
         }
-        exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po);
+        // the PDB for Microsoft's debuggers (obj/pdb.hpp), named in the .exe's debug directory; source paths made absolute
+        po.pdbPath = o.pdbPath;
+        if (!o.pdbPath.empty()) po.pdbSourceDir = AbsolutePath(".");
+        if (!po.pdbSourceDir.empty() && po.pdbSourceDir.size() > 1 &&
+            (po.pdbSourceDir.back() == '.' && (po.pdbSourceDir[po.pdbSourceDir.size() - 2] == '/' ||
+                                               po.pdbSourceDir[po.pdbSourceDir.size() - 2] == '\\')))
+            po.pdbSourceDir.resize(po.pdbSourceDir.size() - 2);
+        exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po, pdb);
     } else {
         exe = okaycodegen::x64::elfExecutable(m, error, xo);
     }
@@ -387,9 +405,16 @@ int NativeMain(int argc, char** argv) {
     o.command = argv[1];
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
-        if ((o.command == "run" || o.command == "profile") && !o.input.empty()) {
+        if ((o.command == "run" || o.command == "profile" || o.command == "debug") && !o.input.empty()) {
             o.runArgs.push_back(a);
-        } else if (a == "-o" && o.command == "build") {
+        } else if (a == "--no-launch" && o.command == "debug") {
+            o.noLaunch = true;
+        } else if (a == "--mi" && o.command == "debug") {
+            o.mi = true;
+        } else if (a == "--debugger" && o.command == "debug") {
+            if (i + 1 >= argc) return Usage("--debugger needs a program");
+            o.debugger = argv[++i];
+        } else if (a == "-o" && (o.command == "build" || o.command == "debug")) {
             if (i + 1 >= argc) return Usage("-o needs a file name");
             o.output = argv[++i];
         } else if (a == "--map" && o.command == "build") {
@@ -426,7 +451,7 @@ int NativeMain(int argc, char** argv) {
     if (o.input.empty()) return Usage("no source file");
     if (o.panicHook && !o.emitObj) return Usage("--panic-hook is for --emit obj (a program of ours handles its own panics)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
-    if ((o.command == "run" || o.command == "profile") && o.target != HostTarget())
+    if ((o.command == "run" || o.command == "profile" || o.command == "debug") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +
                      " program with `okayscript build --target " + TargetName(o.target) + "` and run it there");
@@ -435,14 +460,49 @@ int NativeMain(int argc, char** argv) {
     std::vector<std::string> moduleNames;
     std::vector<MapEntry> map;
     std::vector<std::string> kernel32;
-    int rc = Compile(o, exe, moduleName, moduleNames, map, kernel32);
+    std::vector<unsigned char> pdb;
+    if (o.command == "debug") o.optimize = false;  // every variable keeps a place a debugger can read
+    if (o.command == "build" && o.output.empty())
+        o.output = o.emitObj ? DefaultOutput(o.input, Target::LinuxX64) + ".o" : DefaultOutput(o.input, o.target);
+    if (o.command == "debug" && o.output.empty()) o.output = DebugOutputFor(o.input);
+    // A Windows program gets its PDB beside it (prog.exe, prog.pdb); the .exe names it by its full path.
+    if ((o.command == "build" || o.command == "debug") && o.target == Target::WindowsX64 && !o.emitObj && !o.standIns) {
+        std::string base = o.output;
+        if (base.size() > 4 && (base.compare(base.size() - 4, 4, ".exe") == 0 || base.compare(base.size() - 4, 4, ".EXE") == 0))
+            base.resize(base.size() - 4);
+        o.pdbPath = AbsolutePath(base + ".pdb");
+    }
+    int rc = Compile(o, exe, moduleName, moduleNames, map, kernel32, pdb);
     if (rc != 0 || o.command == "check") return rc;
-    if (o.command == "build") {
-        if (o.output.empty()) o.output = o.emitObj ? DefaultOutput(o.input, Target::LinuxX64) + ".o" : DefaultOutput(o.input, o.target);
+    if (o.command == "build" || o.command == "debug") {
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;
         }
+        if (!pdb.empty()) {
+            std::ofstream pf(o.pdbPath, std::ios::binary);
+            pf.write(reinterpret_cast<const char*>(pdb.data()), static_cast<std::streamsize>(pdb.size()));
+            pf.close();
+            if (!pf) {
+                std::cerr << "okayscript: can't write " << o.pdbPath << "\n";
+                return 73;
+            }
+        }
+    }
+    if (o.command == "debug") {
+        DebugPlan plan;
+        plan.exe = AbsolutePath(o.output);
+        plan.pdb = pdb.empty() ? std::string() : o.pdbPath;
+        std::string src = AbsolutePath(o.input);
+        const std::size_t slash = src.find_last_of("/\\");
+        plan.sourceDir = slash == std::string::npos ? std::string(".") : src.substr(0, slash);
+        plan.args = o.runArgs;
+        plan.debugger = o.debugger;
+        plan.noLaunch = o.noLaunch;
+        plan.mi = o.mi;
+        return LaunchDebugger(plan);
+    }
+    if (o.command == "build") {
         if (!o.mapPath.empty()) {
             std::ofstream mf(o.mapPath);
             mf << "program " << moduleName << "\n";
@@ -487,7 +547,8 @@ okayscript::migrate::ModuleCheck MigrateCheck(const std::string& path, const std
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) okayscript::migrate::SetModuleChecker(MigrateCheck);
     if (argc >= 2 && (std::strcmp(argv[1], "build") == 0 || std::strcmp(argv[1], "check") == 0 ||
-                      std::strcmp(argv[1], "run") == 0 || std::strcmp(argv[1], "profile") == 0))
+                      std::strcmp(argv[1], "run") == 0 || std::strcmp(argv[1], "profile") == 0 ||
+                      std::strcmp(argv[1], "debug") == 0))
         return okayscript::native::NativeMain(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "fmt") == 0) return okayscript::native::FormatCommand(argc, argv);
     if (argc == 2 && std::strcmp(argv[1], "lsp") == 0) return okayscript::native::RunLanguageServer();

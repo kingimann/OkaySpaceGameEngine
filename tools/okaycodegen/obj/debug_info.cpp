@@ -142,6 +142,7 @@ void recordDebugFunction(Image& im, const Function& f, std::size_t start, const 
     df.end = im.bytes.size();
     df.file = f.debugFile;
     df.line = f.debugLine;
+    df.result = f.debugResult;
     dwarfOpBreg(df.frameBase, map.frameReg, 0);
     std::set<int> seen;
     std::map<int, int> localAt;  // the value a Local makes -> its place from the frame base

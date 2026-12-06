@@ -21722,7 +21722,7 @@ void DrawModeling(EditorState& ed) {
             if (perRow++ % 4 != 0) ImGui::SameLine();
             // Thumbnail tile: rendered mesh preview on top, name underneath.
             char bid[64]; std::snprintf(bid, sizeof(bid), "##add_%s", it);
-            bool hit = ImGui::Button(bid, ImVec2(72, 66));
+            bool hit = ImGui::Button(bid, ImVec2(UiPx(72), UiPx(66)));
             ImVec2 bmn = ImGui::GetItemRectMin(), bmx = ImGui::GetItemRectMax();
             ImDrawList* mdl = ImGui::GetWindowDrawList();
             float cx2 = (bmn.x + bmx.x) * 0.5f;
@@ -21781,7 +21781,7 @@ void DrawModeling(EditorState& ed) {
         // or randomize a deterministic variation of the shape. Stored per object.
         if (Mesh::NameHasVariants(mr->mesh.name)) {
             int v = mr->meshVariant;
-            ImGui::SetNextItemWidth(120);
+            ImGui::SetNextItemWidth(UiPx(120));
             if (ImGui::InputInt("Variant##model", &v)) {
                 if (v < 0) v = 0;
                 mr->meshVariant = v;
@@ -21842,7 +21842,7 @@ void DrawModeling(EditorState& ed) {
         // Slice: cut the whole mesh with N planes across an axis (Mesh::SliceAxis). This was also called "Loop Cut";
         // the real edge-ring Loop Cut is Ctrl+R / the Loop Cut button in Edit Mesh (modeling::LoopCut).
         static int s_loopCount = 1;
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(UiPx(70));
         ImGui::DragInt("##loopn", &s_loopCount, 0.1f, 1, 32, "%d slices", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SameLine(); ImGui::TextDisabled("Slice:");
         ImGui::SameLine();
@@ -21856,7 +21856,7 @@ void DrawModeling(EditorState& ed) {
         ShapeOpButton(ed, mr, okay::modeling::ShapeOp::SmoothRound, false, "##model");
         static float s_relax = 0.5f;
         SectionHeader("Clean up");
-        ImGui::SetNextItemWidth(130); ImGui::SliderFloat("##rlx", &s_relax, 0.05f, 1.0f, "strength %.2f");
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::SliderFloat("##rlx", &s_relax, 0.05f, 1.0f, "strength %.2f");
         ImGui::SameLine();
         if (ImGui::Button("Relax##model")) ModelOp(ed, mr, "Relax", [&](Mesh& m) { m.Smooth(s_relax); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Laplacian smooth: relax every vertex toward its neighbours without adding triangles (evens out sculpts and lumpy imports).");
@@ -21887,7 +21887,7 @@ void DrawModeling(EditorState& ed) {
         symAxis("Z##sym", 2);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Make the mesh perfectly symmetric: keep the positive half (about the pivot) and mirror it over the other side.");
         static float s_snapAll = 0.25f;
-        ImGui::SetNextItemWidth(130); ImGui::DragFloat("##snapall", &s_snapAll, 0.01f, 0.01f, 5.0f, "grid %.2f");
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::DragFloat("##snapall", &s_snapAll, 0.01f, 0.01f, 5.0f, "grid %.2f");
         ImGui::SameLine();
         if (ImGui::Button("Snap Grid##model")) ModelOp(ed, mr, "Snap Grid", [&](Mesh& m) { m.SnapToGrid(s_snapAll); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Quantize every vertex to this grid step — crisp low-poly look, modular kit alignment.");
@@ -21898,14 +21898,14 @@ void DrawModeling(EditorState& ed) {
         if (ImGui::Button("Flat##shade")) ModelOp(ed, mr, "Shade Flat", [&](Mesh& m) { m.normals.clear(); m.autoSmoothAngle = 0.0f; });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Faceted lighting per face (crisp low-poly look).");
         static float s_autoSmooth = 30.0f;
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(UiPx(120));
         ImGui::DragFloat("##asang", &s_autoSmooth, 1.0f, 5.0f, 89.0f, "angle %.0f\xC2\xB0");
         ImGui::SameLine();
         if (ImGui::Button("Auto Smooth##model")) ModelOp(ed, mr, "Auto Smooth", [&](Mesh& m) { m.ComputeAutoSmoothNormals(s_autoSmooth); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Blender's Auto Smooth: smooth across shallow edges, crisp across sharp ones\n(above this angle). A cylinder gets a smooth barrel + hard cap rims in one click.\nSaved with the scene.");
         static float s_jitter = 0.05f; static int s_jitterSeed = 1;
         SectionHeader("Deform");
-        ImGui::SetNextItemWidth(130); ImGui::DragFloat("##jit", &s_jitter, 0.005f, 0.0f, 2.0f, "amount %.3f");
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::DragFloat("##jit", &s_jitter, 0.005f, 0.0f, 2.0f, "amount %.3f");
         ImGui::SameLine();
         if (ImGui::Button("Jitter##model")) {
             const int seed = s_jitterSeed++;
@@ -21913,7 +21913,7 @@ void DrawModeling(EditorState& ed) {
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Nudge every vertex by a random offset — instant hand-made / rocky look (each click varies).");
         static float s_shear = 0.3f;
-        ImGui::SameLine(); ImGui::SetNextItemWidth(80);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80));
         ImGui::DragFloat("##shr", &s_shear, 0.01f, -3.0f, 3.0f, "shear %.2f");
         ImGui::SameLine();
         if (ImGui::Button("Shear X##model")) ModelOp(ed, mr, "Shear X", [&](Mesh& m) { m.Shear(0, 1, s_shear); });
@@ -21945,7 +21945,7 @@ void DrawModeling(EditorState& ed) {
         SectionHeader("UV Unwrap");
         ImGui::TextDisabled("Project texture coordinates onto the mesh:");
         static float s_uvTile = 1.0f;
-        ImGui::SetNextItemWidth(90); ImGui::DragFloat("##uvt", &s_uvTile, 0.05f, 0.1f, 32.0f, "tile %.1f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::DragFloat("##uvt", &s_uvTile, 0.05f, 0.1f, 32.0f, "tile %.1f");
         ImGui::SameLine();
         // Projections fill one UV per face corner. In edit mode the mesh stays welded
         // (corner UVs); otherwise it's split at the new seams so it draws exactly.
@@ -21978,20 +21978,20 @@ void DrawModeling(EditorState& ed) {
         ImGui::SameLine(); if (ImGui::Button("Mirror Z##model")) ModelOp(ed, mr, "Mirror Z", [&](Mesh& m) { m.Mirror(2); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Append a flipped copy across the axis plane so the model is symmetric (seam welded).");
         static float s_spherify = 1.0f, s_twist = 90.0f, s_solid = 0.1f;
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##sph", &s_spherify, 0.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##sph", &s_spherify, 0.0f, 1.0f, "%.2f");
         ImGui::SameLine(); if (ImGui::Button("Spherify##model")) ModelOp(ed, mr, "Spherify", [&](Mesh& m) { m.Spherify(s_spherify); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Round the shape toward a sphere (0 = none, 1 = full).");
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##tw", &s_twist, -360.0f, 360.0f, "%.0f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##tw", &s_twist, -360.0f, 360.0f, "%.0f");
         ImGui::SameLine(); if (ImGui::Button("Twist Y##model")) ModelOp(ed, mr, "Twist Y", [&](Mesh& m) { m.Twist(s_twist, 1); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Wring the mesh around Y (degrees per world unit of height).");
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##sol", &s_solid, 0.01f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##sol", &s_solid, 0.01f, 1.0f, "%.2f");
         ImGui::SameLine(); if (ImGui::Button("Solidify##model")) ModelOp(ed, mr, "Solidify", [&](Mesh& m) { m.Solidify(s_solid); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Give a flat/curved surface thickness (adds an inner shell).");
         static float s_taper = 0.4f, s_bend = 90.0f;
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##tp", &s_taper, 0.0f, 2.0f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##tp", &s_taper, 0.0f, 2.0f, "%.2f");
         ImGui::SameLine(); if (ImGui::Button("Taper Y##model")) ModelOp(ed, mr, "Taper Y", [&](Mesh& m) { m.Taper(1, s_taper); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scale the top toward the centre (cylinder->cone). 1 = no change, 0 = point.");
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##bn", &s_bend, -180.0f, 180.0f, "%.0f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##bn", &s_bend, -180.0f, 180.0f, "%.0f");
         ImGui::SameLine(); if (ImGui::Button("Bend X##model")) ModelOp(ed, mr, "Bend X", [&](Mesh& m) { m.Bend(s_bend, 0); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Curve the mesh into an arc along X (degrees over its length).");
 
@@ -21999,13 +21999,13 @@ void DrawModeling(EditorState& ed) {
         }
         if (s_mdlPage == 3) {
         static int   s_arrayN = 3; static float s_arrayDX = 1.5f;
-        ImGui::SetNextItemWidth(70); ImGui::DragInt("##arrn", &s_arrayN, 0.1f, 1, 64);
-        ImGui::SameLine(); ImGui::SetNextItemWidth(80); ImGui::DragFloat("##arrdx", &s_arrayDX, 0.05f, -50.0f, 50.0f, "dx %.2f");
+        ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragInt("##arrn", &s_arrayN, 0.1f, 1, 64);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80)); ImGui::DragFloat("##arrdx", &s_arrayDX, 0.05f, -50.0f, 50.0f, "dx %.2f");
         ImGui::SameLine(); if (ImGui::Button("Array X##model")) ModelOp(ed, mr, "Array X", [&](Mesh& m) { m.Array(s_arrayN, {s_arrayDX, 0, 0}); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Repeat the mesh N times, each shifted further along X (fences, columns, stairs).");
 
         static float s_voxel = 0.25f;
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##vox", &s_voxel, 0.02f, 2.0f, "voxel %.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##vox", &s_voxel, 0.02f, 2.0f, "voxel %.2f");
         ImGui::SameLine(); if (ImGui::Button("Remesh##model")) {
             ModelOp(ed, mr, "Remesh", [&](Mesh& m) { m.Remesh(s_voxel); });
             ConsoleLog("Remeshed: " + std::to_string(mr->mesh.TriangleCount()) + " tris @ voxel " + std::to_string(s_voxel));
@@ -22014,7 +22014,7 @@ void DrawModeling(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rebuild as a watertight blocky voxelization (Blender's Blocks remesh). Smooth/Subdivide after to round it.");
 
         static float s_decim = 0.3f;
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##dec", &s_decim, 0.02f, 2.0f, "cell %.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##dec", &s_decim, 0.02f, 2.0f, "cell %.2f");
         ImGui::SameLine(); if (ImGui::Button("Decimate##model")) {
             int t = 0; ModelOp(ed, mr, "Decimate", [&](Mesh& m) { t = m.Decimate(s_decim); });
             ConsoleLog("Decimated to " + std::to_string(t) + " triangles");
@@ -22030,14 +22030,14 @@ void DrawModeling(EditorState& ed) {
             static int s_boolTarget = 0;
             if (s_boolTarget >= (int)meshes.size()) s_boolTarget = 0;
             const char* curName = meshes.empty() ? "(none)" : meshes[s_boolTarget]->name.c_str();
-            ImGui::SetNextItemWidth(120);
+            ImGui::SetNextItemWidth(UiPx(120));
             if (ImGui::BeginCombo("Operand##bool", curName)) {
                 for (int i = 0; i < (int)meshes.size(); ++i)
                     if (ImGui::Selectable(meshes[i]->name.c_str(), i == s_boolTarget)) s_boolTarget = i;
                 ImGui::EndCombo();
             }
             static float s_boolVox = 0.15f;
-            ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##bvox", &s_boolVox, 0.02f, 1.0f, "voxel %.2f");
+            ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##bvox", &s_boolVox, 0.02f, 1.0f, "voxel %.2f");
             auto doBool = [&](Mesh::BoolOp op, const char* what) {
                 if (meshes.empty()) return;
                 auto* om = meshes[s_boolTarget]->GetComponent<MeshRenderer>();
@@ -22110,10 +22110,10 @@ void DrawModeling(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cut through the centre and keep BOTH capped halves as separate objects — break a rock apart, make doors from a wall.");
 
         static float s_fatten = 0.1f, s_wire = 0.08f;
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##fat", &s_fatten, -1.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##fat", &s_fatten, -1.0f, 1.0f, "%.2f");
         ImGui::SameLine(); if (ImGui::Button("Shrink/Fatten##model")) ModelOp(ed, mr, "Shrink/Fatten", [&](Mesh& m) { m.ShrinkFatten(s_fatten); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Push every vertex out (+) or in (-) along its normal — inflate or shrink the surface.");
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##wire", &s_wire, 0.01f, 0.5f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##wire", &s_wire, 0.01f, 0.5f, "%.2f");
         ImGui::SameLine(); if (ImGui::Button("Wireframe##model")) {
             ModelOp(ed, mr, "Wireframe", [&](Mesh& m) { m.Wireframe(s_wire); });
             ConsoleLog("Wireframe: " + std::to_string(mr->mesh.TriangleCount()) + " tris");
@@ -22122,19 +22122,19 @@ void DrawModeling(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Turn every edge into a solid beam — a wire lattice / cage version of the mesh.");
 
         static float s_dispAmt = 0.15f, s_dispFreq = 2.0f; static int s_dispSeed = 0;
-        ImGui::SetNextItemWidth(70); ImGui::DragFloat("##dispA", &s_dispAmt, 0.01f, 0.0f, 5.0f, "amt %.2f");
-        ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::DragFloat("##dispF", &s_dispFreq, 0.05f, 0.05f, 20.0f, "frq %.2f");
-        ImGui::SameLine(); ImGui::SetNextItemWidth(60); ImGui::DragInt("##dispS", &s_dispSeed, 0.1f, 0, 9999, "s%d");
+        ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragFloat("##dispA", &s_dispAmt, 0.01f, 0.0f, 5.0f, "amt %.2f");
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragFloat("##dispF", &s_dispFreq, 0.05f, 0.05f, 20.0f, "frq %.2f");
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60)); ImGui::DragInt("##dispS", &s_dispSeed, 0.1f, 0, 9999, "s%d");
         ImGui::SameLine(); if (ImGui::Button("Displace##model")) ModelOp(ed, mr, "Displace", [&](Mesh& m) { m.Displace(s_dispAmt, s_dispFreq, s_dispSeed); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Roughen the surface with value noise along normals (Subdivide first for fine detail).");
 
         static float s_castR = 1.0f;
-        ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##castr", &s_castR, 0.1f, 5.0f, "r %.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##castr", &s_castR, 0.1f, 5.0f, "r %.2f");
         ImGui::SameLine(); if (ImGui::Button("Cast Cyl Y##model")) ModelOp(ed, mr, "Cast Cyl Y", [&](Mesh& m) { m.CastToCylinder(s_castR, 1, 1.0f); });
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Round the cross-section toward a cylinder of this radius around Y.");
 
         static float s_stretch = 1.5f;
-        ImGui::SetNextItemWidth(80); ImGui::SliderFloat("##str", &s_stretch, 0.1f, 4.0f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(80)); ImGui::SliderFloat("##str", &s_stretch, 0.1f, 4.0f, "%.2f");
         ImGui::SameLine(); if (ImGui::Button("Stretch X##model")) ModelOp(ed, mr, "Stretch X", [&](Mesh& m) { m.Stretch(0, s_stretch); });
         ImGui::SameLine(); if (ImGui::Button("Y##str")) ModelOp(ed, mr, "Stretch Y", [&](Mesh& m) { m.Stretch(1, s_stretch); });
         ImGui::SameLine(); if (ImGui::Button("Z##str")) ModelOp(ed, mr, "Stretch Z", [&](Mesh& m) { m.Stretch(2, s_stretch); });
@@ -22151,7 +22151,7 @@ void DrawModeling(EditorState& ed) {
         int removeAt = -1;
         for (int i = 0; i < (int)s_profile.size(); ++i) {
             ImGui::PushID(i);
-            ImGui::SetNextItemWidth(150);
+            ImGui::SetNextItemWidth(UiPx(150));
             ImGui::DragFloat2("##pp", &s_profile[i].x, 0.01f, -10.0f, 10.0f, "%.2f");
             ImGui::SameLine();
             if (oked::TipSmallButton("Remove", "X##pp") && s_profile.size() > 2) removeAt = i;
@@ -22174,7 +22174,7 @@ void DrawModeling(EditorState& ed) {
 
         ImGui::Spacing();
         static int s_latheSegs = 24;
-        ImGui::SetNextItemWidth(90); ImGui::DragInt("##lsegs", &s_latheSegs, 0.1f, 3, 128, "%d segs");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::DragInt("##lsegs", &s_latheSegs, 0.1f, 3, 128, "%d segs");
         ImGui::SameLine();
         if (ImGui::Button("Lathe##gen") && s_profile.size() >= 2) {
             ed.PushUndo(); mr->mesh = Mesh::Lathe(s_profile, s_latheSegs);
@@ -22185,9 +22185,9 @@ void DrawModeling(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Revolve the profile around Y — vases, bottles, goblets, columns.");
 
         static float s_screwTurns = 3.0f, s_screwPitch = 0.4f; static int s_screwSegs = 48;
-        ImGui::SetNextItemWidth(70); ImGui::DragFloat("##sctn", &s_screwTurns, 0.05f, 0.25f, 32.0f, "%.1f turns");
-        ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::DragFloat("##scpt", &s_screwPitch, 0.01f, -5.0f, 5.0f, "pitch %.2f");
-        ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::DragInt("##scsg", &s_screwSegs, 0.2f, 4, 256, "%d segs");
+        ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragFloat("##sctn", &s_screwTurns, 0.05f, 0.25f, 32.0f, "%.1f turns");
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragFloat("##scpt", &s_screwPitch, 0.01f, -5.0f, 5.0f, "pitch %.2f");
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragInt("##scsg", &s_screwSegs, 0.2f, 4, 256, "%d segs");
         ImGui::SameLine();
         if (ImGui::Button("Screw##gen") && s_profile.size() >= 2) {
             ed.PushUndo(); mr->mesh = Mesh::Screw(s_profile, s_screwTurns, s_screwPitch, s_screwSegs);
@@ -22198,7 +22198,7 @@ void DrawModeling(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sweep the profile in a helix around Y — springs, screw threads, spiral ramps.");
 
         static float s_outDepth = 0.5f;
-        ImGui::SetNextItemWidth(90); ImGui::DragFloat("##odep", &s_outDepth, 0.01f, 0.01f, 20.0f, "depth %.2f");
+        ImGui::SetNextItemWidth(UiPx(90)); ImGui::DragFloat("##odep", &s_outDepth, 0.01f, 0.01f, 20.0f, "depth %.2f");
         ImGui::SameLine();
         if (ImGui::Button("Extrude Outline##gen") && s_profile.size() >= 3) {
             ed.PushUndo(); mr->mesh = Mesh::Extrude(s_profile, s_outDepth);
@@ -22213,12 +22213,12 @@ void DrawModeling(EditorState& ed) {
             namespace pmo = okay::modeling;
             ImGui::Checkbox("Show curve in the 3D view##curveshow", &g_curveShow);
             ImGui::SameLine(); ImGui::Checkbox("Closed loop##curveclosed", &g_curveClosed);
-            ImGui::SameLine(); ImGui::SetNextItemWidth(80); ImGui::DragFloat("##curvetens", &g_curveTension, 0.01f, 0.0f, 1.0f, "round %.2f");
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80)); ImGui::DragFloat("##curvetens", &g_curveTension, 0.01f, 0.0f, 1.0f, "round %.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = straight segments between the points, 0.5 = a smooth curve through them.");
             int cdel = -1;
             for (int i = 0; i < (int)g_curvePts.size(); ++i) {
                 ImGui::PushID(i);
-                ImGui::SetNextItemWidth(210); ImGui::DragFloat3("##cpt", &g_curvePts[i].x, 0.02f, -1000.0f, 1000.0f, "%.2f");
+                ImGui::SetNextItemWidth(UiPx(210)); ImGui::DragFloat3("##cpt", &g_curvePts[i].x, 0.02f, -1000.0f, 1000.0f, "%.2f");
                 ImGui::SameLine(); if (oked::TipSmallButton("Remove", "X##cptdel") && g_curvePts.size() > 2) cdel = i;
                 ImGui::PopID();
             }
@@ -22244,12 +22244,12 @@ void DrawModeling(EditorState& ed) {
                 }
             }
             static float s_cRadius = 0.15f, s_cWidth = 0.6f, s_cTaper = 1.0f; static int s_cSides = 12, s_cSpan = 8; static bool s_cCaps = true;
-            ImGui::SetNextItemWidth(70); ImGui::DragFloat("##cradius", &s_cRadius, 0.005f, 0.005f, 20.0f, "r %.3f");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::DragInt("##csides", &s_cSides, 0.2f, 3, 64, "%d sides");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(70); ImGui::DragInt("##cspan", &s_cSpan, 0.2f, 1, 64, "%d / span");
+            ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragFloat("##cradius", &s_cRadius, 0.005f, 0.005f, 20.0f, "r %.3f");
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragInt("##csides", &s_cSides, 0.2f, 3, 64, "%d sides");
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragInt("##cspan", &s_cSpan, 0.2f, 1, 64, "%d / span");
             ImGui::SameLine(); ImGui::Checkbox("End caps##ccaps", &s_cCaps);
-            ImGui::SetNextItemWidth(70); ImGui::DragFloat("##cwidth", &s_cWidth, 0.01f, 0.01f, 50.0f, "w %.2f");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(80); ImGui::DragFloat("##ctaper", &s_cTaper, 0.01f, 0.01f, 5.0f, "taper %.2f");
+            ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragFloat("##cwidth", &s_cWidth, 0.01f, 0.01f, 50.0f, "w %.2f");
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80)); ImGui::DragFloat("##ctaper", &s_cTaper, 0.01f, 0.01f, 5.0f, "taper %.2f");
             auto makeObject = [&](const char* nm, Mesh m) {
                 if (m.TriangleCount() == 0) { ConsoleLog(std::string(nm) + ": the curve needs two or more points and a size above zero", 1); return; }
                 ed.PushUndo();
@@ -22272,10 +22272,10 @@ void DrawModeling(EditorState& ed) {
         static float s_pipeR = 0.2f;
         static int   s_pipeSegs = 12;
         const char* pipePresets[] = {"Straight", "Arc", "Helix", "S-Curve", "Zigzag"};
-        ImGui::SetNextItemWidth(110); ImGui::Combo("##pipep", &s_pipePreset, pipePresets, 5);
-        ImGui::SameLine(); ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(UiPx(110)); ImGui::Combo("##pipep", &s_pipePreset, pipePresets, 5);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80));
         ImGui::DragFloat("##piper", &s_pipeR, 0.01f, 0.02f, 5.0f, "r %.2f");
-        ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
         ImGui::DragInt("##pipes", &s_pipeSegs, 0.1f, 3, 64, "%d segs");
         ImGui::SameLine();
         if (ImGui::Button("Pipe##gen")) {
@@ -22441,12 +22441,12 @@ void DrawModeling(EditorState& ed) {
             ImGui::Checkbox("Soft Select##me", &g_meshSoftSel);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Proportional editing: nearby unselected vertices follow the move with a smooth falloff.");
             if (g_meshSoftSel) {
-                ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                 ImGui::DragFloat("##softr", &g_meshSoftRadius, 0.01f, 0.02f, 20.0f, "r %.2f");
             }
             {
                 static const char* kPivots[] = {"Median Point", "Individual Origins", "Active Vertex"};
-                ImGui::SetNextItemWidth(150);
+                ImGui::SetNextItemWidth(UiPx(150));
                 g_mePivot = std::clamp(g_mePivot, 0, 2);
                 ImGui::Combo("Pivot (.)##mepivot", &g_mePivot, kPivots, 3);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("What R (rotate) and S (scale) turn around: the centre of the selection, each separate part's own centre\n(several faces grow or spin in place), or the last vertex you picked. Press . in the 3D view to cycle.");
@@ -22454,13 +22454,13 @@ void DrawModeling(EditorState& ed) {
 
             SectionHeader("Faces");
             ImGui::Spacing();
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(UiPx(110));
             ImGui::DragFloat("##extdist", &g_extrudeDist, 0.01f, -10.0f, 10.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Extrude Faces##me", !g_meshSelFaces.empty(), kNeedFaces)) {
                 EditUndoPoint(ed, mr); mr->mesh.ExtrudeFaces(g_meshSelFaces, g_extrudeDist); ed.dirty = true;
             }
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(UiPx(110));
             ImGui::DragFloat("##insamt", &g_insetAmt, 0.01f, 0.0f, 1.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Inset Faces##me", !g_meshSelFaces.empty(), kNeedFaces)) {
@@ -22472,21 +22472,21 @@ void DrawModeling(EditorState& ed) {
             // Per-face detailing (Blender's Individual ops): each selected face is
             // poked / extruded / inset on its own — studs, spikes, panels, greebles.
             static float s_indivExt = 0.2f, s_indivInset = 0.3f, s_poke = 0.15f;
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(UiPx(90));
             ImGui::DragFloat("##pokeh", &s_poke, 0.01f, -2.0f, 2.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Poke##me", !g_meshSelFaces.empty(), kNeedFaces)) {
                 EditUndoPoint(ed, mr); mr->mesh.PokeFaces(g_meshSelFaces, s_poke); g_meshSelFaces.clear(); ed.dirty = true;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fan each selected face from a centre point raised by this height — spikes, pyramids, dimples.");
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(UiPx(90));
             ImGui::DragFloat("##indext", &s_indivExt, 0.01f, -5.0f, 5.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Extrude Indiv##me", !g_meshSelFaces.empty(), kNeedFaces)) {
                 EditUndoPoint(ed, mr); mr->mesh.ExtrudeFacesIndividual(g_meshSelFaces, s_indivExt); g_meshSelFaces.clear(); ed.dirty = true;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Push each selected face out along ITS OWN normal as a separate stud (greebles, rivets, spikes).");
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(UiPx(90));
             ImGui::DragFloat("##indins", &s_indivInset, 0.01f, 0.0f, 1.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Inset Indiv##me", !g_meshSelFaces.empty(), kNeedFaces)) {
@@ -22525,7 +22525,7 @@ void DrawModeling(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("One click clean-up: merge doubled vertices, drop collapsed triangles, cap holes and\nmake every face point outward. Painted colours and material slots stay. The result is in the Console.");
             SectionHeader("Corners and edges");
             static float s_bevelAmt = 0.15f;
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(UiPx(110));
             ImGui::DragFloat("##bevamt", &s_bevelAmt, 0.005f, 0.01f, 2.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Bevel Sel##me", !g_meshSelVerts.empty(), kNeedVerts)) {
@@ -22540,14 +22540,14 @@ void DrawModeling(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Laplacian-smooth only the selected vertices (click repeatedly for more).");
             // Shrink/Fatten along normals (Alt+S) + To Sphere (Shift+Alt+S).
             static float s_sfDist = 0.1f, s_toSphere = 0.5f;
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(UiPx(90));
             ImGui::DragFloat("##sfdist", &s_sfDist, 0.005f, -5.0f, 5.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Shrink/Fatten##me", !g_meshSelVerts.empty(), kNeedVerts)) {
                 EditUndoPoint(ed, mr); mr->mesh.ShrinkFattenVertices(g_meshSelVerts, s_sfDist); ed.dirty = true;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move the selected vertices along their own normals — inflate (+) or carve (-) a patch without dragging an axis.");
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(UiPx(90));
             ImGui::DragFloat("##tosph", &s_toSphere, 0.01f, 0.0f, 1.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("To Sphere##me", !g_meshSelVerts.empty(), kNeedVerts)) {
@@ -22582,7 +22582,7 @@ void DrawModeling(EditorState& ed) {
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Insert a midpoint on each selected edge (both neighbour faces are cut) — add detail exactly where you need it.");
             static float s_exEdge = 0.5f;
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(UiPx(110));
             ImGui::DragFloat("##exed", &s_exEdge, 0.01f, -10.0f, 10.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Extrude Edges##me", !g_meshSelEdges.empty(), kNeedEdges)) {
@@ -22637,7 +22637,7 @@ void DrawModeling(EditorState& ed) {
                         {"Ctrl+Z / Ctrl+Y", "Undo / redo mesh edits"}, {"Ctrl+K", "Find and run any modeling tool"},
                         {"Shift+R", "Repeat the last tool"}, {"Right-click", "Tools for the current selection"},
                     };
-                    for (const auto& r : rows) { ImGui::TextUnformatted(r[0]); ImGui::SameLine(130); ImGui::TextDisabled("%s", r[1]); }
+                    for (const auto& r : rows) { ImGui::TextUnformatted(r[0]); ImGui::SameLine(UiPx(130)); ImGui::TextDisabled("%s", r[1]); }
                     ImGui::TreePop();
                 }
             }
@@ -22646,28 +22646,28 @@ void DrawModeling(EditorState& ed) {
                 ImGui::SeparatorText("Snapping and measuring");
                 ImGui::Checkbox("Snap (Ctrl)##msnap", &g_snap);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("While moving (G), rotating (R) or scaling (S) the selection: on, or hold Ctrl.");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                 ImGui::DragFloat("##msnapg", &g_snapSize, 0.01f, 0.01f, 10.0f, "grid %.2f");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move snaps to multiples of this distance (when Snap to is Grid).");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                 ImGui::DragFloat("##msnapr", &g_rotSnapDeg, 0.5f, 1.0f, 90.0f, "turn %.0f deg");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rotate snaps to multiples of this angle. Scale snaps to 0.1.");
-                ImGui::SetNextItemWidth(110); ImGui::DragFloat("Reduce to %##mereduce", &g_reduceRatio, 0.5f, 2.0f, 100.0f, "%.0f%%");
+                ImGui::SetNextItemWidth(UiPx(110)); ImGui::DragFloat("Reduce to %##mereduce", &g_reduceRatio, 0.5f, 2.0f, 100.0f, "%.0f%%");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reduce Polygons (Ctrl+K, type reduce) keeps this percent of the triangles.");
-                ImGui::SetNextItemWidth(110); ImGui::DragFloat("Crease sharpness##mecrease", &g_creaseW, 0.05f, 0.1f, 10.0f, "%.1f");
-                ImGui::SetNextItemWidth(110); ImGui::DragInt("Quads target##mequad", &g_quadTarget, 2.0f, 8, 100000);
+                ImGui::SetNextItemWidth(UiPx(110)); ImGui::DragFloat("Crease sharpness##mecrease", &g_creaseW, 0.05f, 0.1f, 10.0f, "%.1f");
+                ImGui::SetNextItemWidth(UiPx(110)); ImGui::DragInt("Quads target##mequad", &g_quadTarget, 2.0f, 8, 100000);
                 ImGui::SameLine(); ImGui::Checkbox("All quads##mequad2", &g_quadAllQuads);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Used by Quad Remesh (Ctrl+K, type quad): about how many faces to end with, and whether leftover triangles are split into quads.");
-                ImGui::SetNextItemWidth(110); ImGui::SliderFloat("Bevel weight##mebw", &g_bevelWeight, 0.1f, 1.0f, "%.1f");
+                ImGui::SetNextItemWidth(UiPx(110)); ImGui::SliderFloat("Bevel weight##mebw", &g_bevelWeight, 0.1f, 1.0f, "%.1f");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Used by Set Bevel Weight on Selected Edges (Ctrl+K, type bevel weight); the Bevel modifier needs Use edge weights ticked.");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Used by Set Crease on Selected Edges (Ctrl+K, type crease): how many levels of subdivision the edge stays sharp.");
-                ImGui::SetNextItemWidth(110); ImGui::DragFloat("Surface offset##msnapo", &g_wrapOffset, 0.005f, -5.0f, 5.0f, "%.3f");
+                ImGui::SetNextItemWidth(UiPx(110)); ImGui::DragFloat("Surface offset##msnapo", &g_wrapOffset, 0.005f, -5.0f, 5.0f, "%.3f");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Snap to Surface and Shrinkwrap (Ctrl+K, type shrinkwrap) leave the vertices this far off the other object's surface.");
                 const char* targets[] = {"Grid (increments)", "Vertex", "Edge", "Face"};
-                ImGui::SetNextItemWidth(150); ImGui::Combo("Snap to##msnapt", &g_snapTarget, targets, 4);
+                ImGui::SetNextItemWidth(UiPx(150)); ImGui::Combo("Snap to##msnapt", &g_snapTarget, targets, 4);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("What a Move (G) sticks to when Snap is on: grid steps, or the nearest vertex, edge or face of this mesh\n(the vertices you are moving are ignored).");
                 if (g_snapTarget > 0) {
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(80);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80));
                     ImGui::DragFloat("##msnapp", &g_snapRadiusPct, 0.1f, 0.5f, 30.0f, "reach %.1f%%");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("How close the moved point has to come before it sticks (percent of the camera distance).");
                 }
@@ -22694,7 +22694,7 @@ void DrawModeling(EditorState& ed) {
                 }
             }
             static float s_snapSel = 0.25f;
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(UiPx(110));
             ImGui::DragFloat("##snapsel", &s_snapSel, 0.01f, 0.01f, 5.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Snap Sel##me", !g_meshSelVerts.empty(), kNeedVerts)) {
@@ -22726,12 +22726,12 @@ void DrawModeling(EditorState& ed) {
 
                 static int s_cuts = 1;
                 static float s_cutPos = 0.5f;
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 ImGui::InputInt("##cuts", &s_cuts);
                 s_cuts = std::clamp(s_cuts, 1, 32);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("How many loops to cut");
                 if (s_cuts == 1) {
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                     ImGui::SliderFloat("##cutpos", &s_cutPos, 0.05f, 0.95f, "at %.2f");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where along the ring's edges the cut goes (0.5 = the middle)");
                 }
@@ -22753,14 +22753,14 @@ void DrawModeling(EditorState& ed) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Slide the selected edge loop along the faces beside it: move the mouse in the 3D view, click to confirm.\nIn the 3D view: G twice.");
 
                 static float s_bevelW = 0.1f;
-                ImGui::SetNextItemWidth(90);
+                ImGui::SetNextItemWidth(UiPx(90));
                 ImGui::DragFloat("##bevelw", &s_bevelW, 0.005f, 0.001f, 10.0f, "width %.3f");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(110);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(110));
                 ImGui::InputInt("##bevelseg", &g_bevelSegments);
                 g_bevelSegments = std::clamp(g_bevelSegments, 1, 32);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Segments: faces across each beveled edge (1 = a flat chamfer, more = rounded)");
                 if (g_bevelSegments > 1) {
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(100);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(100));
                     ImGui::SliderFloat("##bevelprof", &g_bevelProfile, 0.0f, 1.0f, "profile %.2f");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Profile: 0.5 is round, lower is flatter, 1 pulls out toward the old sharp corner");
                 }
@@ -22834,10 +22834,10 @@ void DrawModeling(EditorState& ed) {
                     static int s_spinAxis = 1, s_spinSteps = 16;
                     static float s_spinAngle = 360.0f, s_spinCentre[3] = {0, 0, 0};
                     const char* axes[] = {"X axis", "Y axis", "Z axis"};
-                    ImGui::SetNextItemWidth(80); ImGui::Combo("##spinax", &s_spinAxis, axes, 3);
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(80);
+                    ImGui::SetNextItemWidth(UiPx(80)); ImGui::Combo("##spinax", &s_spinAxis, axes, 3);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80));
                     ImGui::DragFloat("##spinang", &s_spinAngle, 1.0f, -720.0f, 720.0f, "%.0f deg");
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                     ImGui::DragInt("##spinst", &s_spinSteps, 0.2f, 1, 256, "%d steps");
                     ImGui::SameLine();
                     if (ToolButton("Spin##me", haveEdges, kNeedSomeEdges)) {
@@ -22851,19 +22851,19 @@ void DrawModeling(EditorState& ed) {
                         else ConsoleLog("Spin: " + err, 1);
                     }
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Turn the selected edges around an axis through the object's centre (or the point below) and\nfill the sweep with faces: a lathe of any edges you drew. 360 deg closes into a ring.\nIf the faces point inward, press Flip Normals.");
-                    ImGui::SetNextItemWidth(200);
+                    ImGui::SetNextItemWidth(UiPx(200));
                     ImGui::DragFloat3("Spin centre##spinc", s_spinCentre, 0.01f, -1000.0f, 1000.0f, "%.2f");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("A point the spin axis passes through (object space). Default: the object's origin.");
 
                     static int s_pathKind = 1, s_pathSteps = 6;
                     static float s_pathLen = 2.0f, s_pathBend = 90.0f;
                     const char* kinds[] = {"Straight", "Arc", "S-Curve", "Spiral"};
-                    ImGui::SetNextItemWidth(90); ImGui::Combo("##pathk", &s_pathKind, kinds, 4);
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                    ImGui::SetNextItemWidth(UiPx(90)); ImGui::Combo("##pathk", &s_pathKind, kinds, 4);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                     ImGui::DragFloat("##pathl", &s_pathLen, 0.02f, 0.05f, 100.0f, "len %.2f");
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                     ImGui::DragFloat("##pathb", &s_pathBend, 1.0f, -720.0f, 720.0f, "bend %.0f");
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                     ImGui::DragInt("##paths", &s_pathSteps, 0.1f, 1, 64, "%d steps");
                     ImGui::SameLine();
                     if (ToolButton("Extrude Along Path##me", !g_meshSelFaces.empty(), kNeedFaces)) {
@@ -22919,7 +22919,7 @@ void DrawModeling(EditorState& ed) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close a hole with one face across its rim.");
                 ImGui::SameLine();
                 static int s_gridSpan = 0;
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 ImGui::InputInt("##gridspan", &s_gridSpan);
                 s_gridSpan = std::clamp(s_gridSpan, 0, 64);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Span: quads along the first side of the grid (0 = automatic)");
@@ -23031,7 +23031,7 @@ void DrawModeling(EditorState& ed) {
                     ConsoleLog("Cleared all " + std::to_string(n) + " seams");
                 }
                 static float s_seamAngle = 66.0f;
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 ImGui::DragFloat("##seamang", &s_seamAngle, 0.5f, 1.0f, 180.0f, "%.0f deg");
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Seams from Angle##uv")) {
@@ -23077,7 +23077,7 @@ void DrawModeling(EditorState& ed) {
                     ConsoleLog("Packed UV islands");
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Arrange the existing UV islands into the 0-1 square without reshaping them.");
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 ImGui::DragFloat("##uvmargin", &s_uvMargin, 0.001f, 0.0f, 0.2f, "margin %.3f");
                 ImGui::SameLine();
                 if (ImGui::SmallButton("UV Editor##uv")) g_showUVEditor = true;
@@ -23105,7 +23105,7 @@ void DrawModeling(EditorState& ed) {
                 ImGui::DragFloat("Blend##paint", &g_paintBlend, 0.01f, 0.05f, 1.0f, "%.2f");
                 ImGui::Checkbox("Vertex colours (smooth)##paint", &g_paintVertex);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: the brush paints colours on the vertices, blended smoothly across each face (all four renderers).\nOff: it colours whole faces. Vertex and face colours multiply together.");
-                if (g_paintVertex) { ImGui::SetNextItemWidth(120); ImGui::DragFloat("Hardness##paint", &g_paintHardness, 0.01f, 0.0f, 0.95f, "%.2f"); }
+                if (g_paintVertex) { ImGui::SetNextItemWidth(UiPx(120)); ImGui::DragFloat("Hardness##paint", &g_paintHardness, 0.01f, 0.0f, 0.95f, "%.2f"); }
                 ImGui::TextDisabled(g_paintVertex ? "Drag over the mesh to paint its vertices (radius, blend and hardness shape the brush)." : "Drag over the mesh to color its faces.");
             }
             if (ToolButton("Fill Vertices##paint", !g_meshSelVerts.empty() || !g_meshSelFaces.empty(), "Select vertices (key 1) or faces (key 3) first.")) {
@@ -23165,7 +23165,7 @@ void DrawModeling(EditorState& ed) {
                 {
                     char tb[256];
                     std::strncpy(tb, mr->slotTextures[i].c_str(), sizeof(tb) - 1); tb[sizeof(tb) - 1] = '\0';
-                    ImGui::SetNextItemWidth(170);
+                    ImGui::SetNextItemWidth(UiPx(170));
                     if (ImGui::InputTextWithHint("##slottex", "picture path (optional)", tb, sizeof(tb))) {
                         ed.PushUndo(); mr->slotTextures[i] = tb; ed.dirty = true;
                     }
@@ -23175,7 +23175,7 @@ void DrawModeling(EditorState& ed) {
             }
             {
                 namespace pmo = okay::modeling;
-                ImGui::SetNextItemWidth(150);
+                ImGui::SetNextItemWidth(UiPx(150));
                 if (ImGui::BeginCombo("##matlib", "Material library")) {
                     const char* group = "";
                     for (const auto& lm : pmo::MaterialLibrary()) {
@@ -23194,7 +23194,7 @@ void DrawModeling(EditorState& ed) {
                     ImGui::EndCombo();
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Give the chosen slot a ready colour (wood, stone, metal, cloth, nature, paint, glass).");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(120);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(120));
                 if (ImGui::BeginCombo("##slotpal", "Palette")) {
                     for (const auto& pal : pmo::SlotPalettes())
                         if (ImGui::Selectable(pal.name)) {
@@ -23269,7 +23269,7 @@ void DrawModeling(EditorState& ed) {
         {
             SectionHeader("Reference images (blueprints)");
             static char s_refPath[260] = "";
-            ImGui::SetNextItemWidth(220); ImGui::InputTextWithHint("##refpath", "picture path, e.g. Assets/front.png", s_refPath, sizeof(s_refPath));
+            ImGui::SetNextItemWidth(UiPx(220)); ImGui::InputTextWithHint("##refpath", "picture path, e.g. Assets/front.png", s_refPath, sizeof(s_refPath));
             ImGui::SameLine();
             if (ImGui::Button("Add##refimg") && s_refPath[0]) {
                 RefImage ri; ri.path = s_refPath;
@@ -23285,11 +23285,11 @@ void DrawModeling(EditorState& ed) {
                 ImGui::TextUnformatted(r.path.c_str());
                 if (GetThumb(r.path) == nullptr) { ImGui::SameLine(); ImGui::TextDisabled("(cannot load)"); }
                 const char* planes[] = {"Front (XY)", "Side (ZY)", "Top (XZ)"};
-                ImGui::SetNextItemWidth(100); ImGui::Combo("##refplane", &r.plane, planes, 3);
-                ImGui::SameLine(); ImGui::SetNextItemWidth(60); ImGui::DragFloat("##refw", &r.width, 0.05f, 0.1f, 500.0f, "w %.1f");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(60); ImGui::DragFloat("##refo", &r.opacity, 0.01f, 0.0f, 1.0f, "a %.2f");
+                ImGui::SetNextItemWidth(UiPx(100)); ImGui::Combo("##refplane", &r.plane, planes, 3);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60)); ImGui::DragFloat("##refw", &r.width, 0.05f, 0.1f, 500.0f, "w %.1f");
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60)); ImGui::DragFloat("##refo", &r.opacity, 0.01f, 0.0f, 1.0f, "a %.2f");
                 ImGui::SameLine(); ImGui::Checkbox("flip##refflip", &r.flipX);
-                ImGui::SetNextItemWidth(220); ImGui::DragFloat3("##refc", &r.centre.x, 0.05f, -1000.0f, 1000.0f, "%.2f");
+                ImGui::SetNextItemWidth(UiPx(220)); ImGui::DragFloat3("##refc", &r.centre.x, 0.05f, -1000.0f, 1000.0f, "%.2f");
                 ImGui::SameLine(); if (ImGui::SmallButton("Remove##refdel")) refDel = ri;
                 ImGui::PopID();
             }
@@ -23304,7 +23304,7 @@ void DrawModeling(EditorState& ed) {
             const fsl::path assetsDir = ed.projectDir().empty() ? fsl::path("Assets") : fsl::path(ed.projectDir()) / "Assets";
             const bool libRefresh = ImGui::Button("Refresh##meshlib");
             if (!s_libLoaded || libRefresh) { s_lib = okay::modeling::ListMeshAssets(assetsDir.string()); s_libLoaded = true; }
-            ImGui::SameLine(); ImGui::SetNextItemWidth(150); ImGui::InputTextWithHint("##libfilter", "filter by name", s_libFilter, sizeof(s_libFilter));
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(150)); ImGui::InputTextWithHint("##libfilter", "filter by name", s_libFilter, sizeof(s_libFilter));
             const auto shown = okay::modeling::FilterMeshAssets(s_lib, s_libFilter);
             if (s_lib.empty()) ImGui::TextDisabled("No .okaymesh files under %s yet. Save a model with Save as Mesh Asset and it appears here.", assetsDir.string().c_str());
             ImGui::BeginChild("##meshlibbox", ImVec2(0, std::min(180.0f, 24.0f * (float)std::max<std::size_t>(1, shown.size()) + 8.0f)), true);
@@ -23341,7 +23341,7 @@ void DrawModeling(EditorState& ed) {
             SectionHeader("Add to scene as object");
             static int s_addCol = 2;
             const char* cols[] = {"No collider", "Box (bounds)", "Exact mesh"};
-            ImGui::SetNextItemWidth(140); ImGui::Combo("Collider##addobj", &s_addCol, cols, 3);
+            ImGui::SetNextItemWidth(UiPx(140)); ImGui::Combo("Collider##addobj", &s_addCol, cols, 3);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("No collider: scenery you walk through. Box: a fitted box (fast, loose). Exact mesh: collides with the real triangles (floors, walls, ramps).");
             ImGui::SameLine();
             if (ImGui::Button("Add Copy to Scene##addobj")) {

@@ -1739,11 +1739,11 @@ named like a field or method of its type. Interfaces have no properties yet.
 
 ```okayscript run
 struct Player {
-    string name
-    int hp
-    event Died(string_view who, int lastHit)
+    public string name
+    public int hp
+    public event Died(string_view who, int lastHit)
 
-    function Hit(ref this, int damage) {
+    public function Hit(ref this, int damage) {
         hp -= damage
         if (hp <= 0) {
             emit Died(name, damage)
@@ -1776,7 +1776,7 @@ A handler that removes another, and one subscribed during an emit:
 
 ```okayscript run
 class Bus {
-    event Changed(int v)
+    public event Changed(int v)
 }
 
 function Second(int v) {

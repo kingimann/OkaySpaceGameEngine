@@ -1519,6 +1519,10 @@ private:
             if (!weak && !memberUnsafe && AtEvent()) {  // `event Died(int hp)`: a field of the event type
                 FieldDecl ev;
                 ev.attrs = std::move(ma);
+                ev.vis = vis;  // design note 74: an event field is a field (private unless a word says otherwise)
+                ev.visWritten = visWritten;
+                ev.declLine = start.line;
+                ev.declCol = start.column;
                 ev.type = EventType(ev.name, ev.line, ev.col);
                 ev.init = NewExpr(ExprKind::StructLit, ev.line, ev.col);  // starts empty
                 ev.init->text = "$event";

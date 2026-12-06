@@ -40,7 +40,7 @@ public struct Nothing {
 // The task of a call of an `async function` that cannot fail (or async.Delay). `await t` (in an async function) or
 // t.Wait() (anywhere) gives its result once it has ended. A Task that ends without either waits for its task there.
 public struct Task<T> {
-    unsigned long block
+    internal unsigned long block
 
     // Wait (this thread sleeps) until the task has ended; its result.
     public function Wait(own this) -> T {

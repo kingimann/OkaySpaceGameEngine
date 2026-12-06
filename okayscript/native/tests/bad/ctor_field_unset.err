@@ -1,0 +1,1 @@
+bad/ctor_field_unset.okay:8:5: error OS2250: the constructor of Log can reach its end without setting `file`, which cannot start as zeros (File is made by its constructor: write File(..) with the constructor's arguments): set it on every path before then

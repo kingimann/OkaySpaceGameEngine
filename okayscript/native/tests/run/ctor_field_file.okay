@@ -1,0 +1,49 @@
+module ctor_field_file
+import okay.os
+import okay.fs
+
+// Design note 22.1, "Fields a constructor sets": an okay.fs File kept in a struct field and opened by the constructor.
+// The field starts as zero bytes, which are not a File (handle 0 is standard input on Linux); before this was fixed the
+// constructor's `file = ..` first closed that handle 0. Now the first `=` closes nothing, a later `=` closes the file it
+// replaces, and the File is closed once when the Log ends.
+struct Log {
+    fs.File file
+    long lines
+
+    constructor(string_view path) {
+        lines = 0
+        file = fs.Create(path) catch fs.File()
+    }
+    function Line(ref this, string_view text) {
+        try {
+            try file.Write(text)
+            try file.Write("\n")
+            lines += 1
+        } catch (os.IoError e) {
+            print($"write failed: {os.ErrorText(e)}")
+        }
+    }
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    string path = fs.Join(base.AsStr(), "ctor_field_file.txt")
+    {
+        var log = Log(path.AsStr())
+        print(log.file.IsOpen())
+        log.Line("first")
+        log.Line("second")
+        print(log.lines)
+    }
+    string text = fs.ReadAll(path.AsStr()) catch string("(not read)")
+    os.Write(1, text.AsStr())
+    {
+        var bad = Log(fs.Join(base.AsStr(), "no/such/folder/x.txt").AsStr())
+        print(bad.file.IsOpen())  // the File() of the `catch`: not open, and nothing to close
+    }
+    try { try fs.Remove(path.AsStr()) } catch (os.IoError e) { }
+    print("done")
+}

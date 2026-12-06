@@ -161,6 +161,24 @@ ApiMethod Ctx::sharedMethod(std::string n, const char* okayApiName) {
     return m;
 }
 
+void Ctx::sharedSetter(ApiProperty& p, const char* okayApiName) {
+    auto e = OkayApiEntry(okayApiName);
+    p.set = [e](const Value& self, const Value& v, CallContext& c) { std::vector<Value> a{v}; CallShared(*e, self, a, c); };
+}
+
+void Ctx::addSharedOverloads(std::vector<ApiMethod>& list, const std::string& n, const char* okayApiName) {
+    const ApiMethod all = sharedMethod(n, okayApiName);
+    auto e = OkayApiEntry(okayApiName);
+    std::size_t fewest = 0;
+    for (const ScriptApiParam& p : e->params) if (!p.optional) ++fewest;
+    for (std::size_t k = fewest; k <= all.params.size(); ++k) {
+        ApiMethod m = all;
+        m.params.resize(k);
+        m.paramNames.resize(k);
+        list.push_back(std::move(m));
+    }
+}
+
 ApiProperty Ctx::sharedProp(std::string n, const char* okayApiName) {
     auto e = OkayApiEntry(okayApiName);
     ApiProperty p; p.name = std::move(n); p.type = TypeOf(e->ret); p.doc = e->doc;
@@ -172,6 +190,7 @@ void Ctx::Init() {
     // ---- GameObject ----
     api.gameObject = (int)api.types.size();
     api.types.push_back({});
+    g_goType = api.gameObject;   // sharedMethod / sharedProp members made before AddSharedBindings can return objects
     // ---- Transform ----
     api.transform = (int)api.types.size();
     api.types.push_back({});

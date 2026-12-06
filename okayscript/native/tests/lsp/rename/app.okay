@@ -1,0 +1,12 @@
+import geometry
+
+// Area in a comment and "Area" in a string stay as they are.
+function Twice(int n) -> int {
+    int doubled = n * 2
+    return doubled
+}
+
+var corner = geometry.Point { x = geometry.SIDE, y = 2 }
+print(geometry.Area(corner))
+print(Twice(corner.x))
+print("Area")

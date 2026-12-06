@@ -69,6 +69,7 @@ const OpInfo kOps[] = {
     {OpSampledImage, "OpSampledImage", true, true, "ii"},
     {OpImageSampleImplicitLod, "OpImageSampleImplicitLod", true, true, "ii"},
     {OpImageSampleExplicitLod, "OpImageSampleExplicitLod", true, true, "iilI"},
+    {OpImageSampleDrefExplicitLod, "OpImageSampleDrefExplicitLod", true, true, "iiilI"},
     {OpConvertFToS, "OpConvertFToS", true, true, "i"},
     {OpConvertSToF, "OpConvertSToF", true, true, "i"},
     {OpFNegate, "OpFNegate", true, true, "i"},
@@ -206,9 +207,10 @@ Id Module::TSampledImage2D() {
     const Id img = Type({OpTypeImage, f, 1, 0, 0, 0, 1, 0}, OpTypeImage, {f, 1, 0, 0, 0, 1, 0});
     return Type({OpTypeSampledImage, img}, OpTypeSampledImage, {img});
 }
-Id Module::TImage2D() {
+Id Module::TImage2D(bool depth) {
     const Id f = TFloat();
-    return Type({OpTypeImage, f, 1, 0, 0, 0, 1, 0}, OpTypeImage, {f, 1, 0, 0, 0, 1, 0});
+    const std::uint32_t d = depth ? 1u : 0u;
+    return Type({OpTypeImage, f, 1, d, 0, 0, 1, 0}, OpTypeImage, {f, 1, d, 0, 0, 1, 0});
 }
 Id Module::TSampler() { return Type({OpTypeSampler}, OpTypeSampler, {}); }
 Id Module::TArray(Id elem, std::uint32_t n, std::uint32_t stride) {
@@ -356,8 +358,8 @@ Id Module::SampledImage(std::uint32_t set, std::uint32_t binding, const char* na
     Decorate(var, DecBinding, {binding});
     return var;
 }
-Id Module::ImageVar(std::uint32_t set, std::uint32_t binding, const char* name) {
-    const Id var = GlobalVar(UniformConstant, TImage2D(), name);
+Id Module::ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth) {
+    const Id var = GlobalVar(UniformConstant, TImage2D(depth), name);
     Decorate(var, DecDescriptorSet, {set});
     Decorate(var, DecBinding, {binding});
     return var;
@@ -491,6 +493,12 @@ Id Module::SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod) {
     const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, TImage2D()}, OpTypeSampledImage, {TImage2D()}), {img, smp});
     if (!lod) return Emit(OpImageSampleImplicitLod, TVec(4), {si, uv});
     return Emit(OpImageSampleExplicitLod, TVec(4), {si, uv, 0x2u /* Image Operands: Lod */, lod});
+}
+Id Module::SampleCompare(Id imageVar, Id samplerVar, Id uv, Id dref) {
+    const Id img = Load(imageVar), smp = Load(samplerVar);
+    const Id it = TImage2D(true);
+    const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, it}, OpTypeSampledImage, {it}), {img, smp});
+    return Emit(OpImageSampleDrefExplicitLod, TFloat(), {si, uv, dref, 0x2u /* Image Operands: Lod */, CFloat(0.0f)});
 }
 Id Module::FloatToInt(Id f) { return Emit(OpConvertFToS, TInt(), {f}); }
 
@@ -919,6 +927,18 @@ private:
                 // Image operands (section 3.14): only Lod (0x2) is known here, and it takes exactly one float scalar.
                 if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");
                 if (in.ids.size() != 3 || !IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the Lod operand is not one float");
+                break;
+            }
+            case OpImageSampleDrefExplicitLod: {   // a depth compare: a float result from a Depth image's sampled image
+                if (!IsFloatScalar(rt)) return Fail(i, "result must be a float scalar");
+                const Ins* st = DefIns(TypeOfValue(in.ids[0]));
+                if (!st || st->op != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
+                const Ins* im = DefIns(st->ids[0]);
+                if (!im || im->op != OpTypeImage || im->lits[1] != 1u) return Fail(i, "a depth compare needs a Depth image (Depth 1)");
+                if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+                if (!IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the depth reference is not one float");
+                if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");
+                if (in.ids.size() != 4 || !IsFloatScalar(TypeOfValue(in.ids[3]))) return Fail(i, "the Lod operand is not one float");
                 break;
             }
             case OpVectorTimesScalar:

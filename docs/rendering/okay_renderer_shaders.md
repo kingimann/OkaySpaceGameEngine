@@ -10,7 +10,7 @@
 > Direct3D bytecode can only be made on Windows and has never been made (no Windows here): **unverified**. The
 > OkayRenderer scene path draws with `lit.okayshader` and `shadow.okayshader` on every backend (see "The scene path").
 >
-> **Last checked:** 2026-12-05.
+> **Last checked:** 2026-12-06.
 
 ## The pieces
 
@@ -72,6 +72,17 @@ fragment {
   stage that never writes it is depth-only, like the shadow pass).
 - **New types and calls:** `mat4` (from uniforms; `mat4 * vec4`, `mat4 * mat4`), `sampleLevel(texture, uv, lod)`
   (both stages; `sample` stays fragment-only).
+- **Compare textures (shadow maps):** `texture shadowMap compare;` declares a depth texture read with the hardware depth
+  compare; `sampleCompare(shadowMap, uv, depth)` gives a float: the share of the 2 x 2 nearest texels whose stored depth
+  passes the sampler's compare (the renderer binds it with less-or-equal), blended bilinearly; level 0, so any stage.
+  A compare texture is read only with `sampleCompare`, and `sampleCompare` reads only compare textures; programs only.
+  Per target: GLSL `highp sampler2DShadow` and `textureLod(t, vec3(uv, depth), 0.0)`; HLSL `SamplerComparisonState` and
+  `SampleCmpLevelZero`; MSL `depth2d<float>` and `sample_compare(..., level(0))`; SPIR-V an image with Depth 1 and
+  `OpImageSampleDrefExplicitLod` (Lod 0). The container marks its sampler with bgfx's compare bit (0x80; bgfx masks it
+  off, its WebGPU renderer reads it), and `okr::UniformsOf` lists it as `UniformType::ShadowSampler`. Written from the
+  GLSL 4.30 and ESSL 3.00 specifications (shadow samplers, `textureLod`), Microsoft's HLSL reference
+  (`SamplerComparisonState`, `SampleCmpLevelZero`), Apple's MSL specification (depth textures, `sample_compare`) and the
+  SPIR-V specification (`OpTypeImage` Depth, `OpImageSampleDrefExplicitLod`).
 - **Array indexes are safe by construction:** a whole number or a loop variable is checked against the array when
   compiling; any other float (a bone index from an attribute) is truncated and clamped into the array on every backend.
 - **Defines and dead branches:** an `if` whose condition is only numbers and defines is decided when compiling. The branch
@@ -214,8 +225,10 @@ spliced into. OkayRenderer calls `Poll` once a frame.
 `EngineShaders.hpp`: the copies built into the engine, or `OKAY_SHADER_DIR`'s) and hands them to the device as
 `ProgramDesc::binaries`. It folds the device's depth range into its matrices (`u_viewProjection`, `u_shadowMvp`) and builds
 `u_cascadeMatrix` straight to shadow-map coordinates with the caps, so the program text is the same on every backend; it
-binds the white picture to every map a material lacks and reads the shadow atlas without hardware compare (the program
-compares). With `OKAY_SHADER_DIR` set (a folder with `lit.okayshader` and `shadow.okayshader`), it polls the files every
+binds the white picture to every map a material lacks and binds the two shadow atlases with a less-or-equal compare
+sampler and bilinear filtering (`SamplerDesc::compareLessEqual`): `lit` declares them `compare` and reads each tap with
+`sampleCompare`, one hardware compare of the 2 x 2 nearest texels (stage 4; until then the program read four depths per
+tap and compared them itself). With `OKAY_SHADER_DIR` set (a folder with `lit.okayshader` and `shadow.okayshader`), it polls the files every
 250 ms through `ShaderLibrary`: an edit that compiles replaces the program at once; one that does not keeps the old one
 and logs `[okr shader] file:line:col: error: ...`. The hand-written GLSL / HLSL (`SceneShaders.cpp`) is deleted.
 

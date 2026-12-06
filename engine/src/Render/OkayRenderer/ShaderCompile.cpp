@@ -120,8 +120,9 @@ std::vector<UniformDecl> UniformsOf(const ProgramBinaries& b) {
             UniformDecl d;
             d.name = u.name;
             const std::uint8_t t = (std::uint8_t)(u.type & 0x0F);
-            d.type = (u.type & kUniformSamplerBit) || t == kUniformSampler ? UniformType::Sampler : t == kUniformMat4 ? UniformType::Mat4 : UniformType::Vec4;
-            d.count = d.type == UniformType::Sampler ? 1 : u.num;
+            d.type = (u.type & kUniformSamplerBit) || t == kUniformSampler ? ((u.type & kUniformCompareBit) ? UniformType::ShadowSampler : UniformType::Sampler)
+                     : t == kUniformMat4 ? UniformType::Mat4 : UniformType::Vec4;
+            d.count = d.type == UniformType::Sampler || d.type == UniformType::ShadowSampler ? 1 : u.num;
             out.push_back(d);
         }
     }

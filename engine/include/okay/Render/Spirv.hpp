@@ -64,7 +64,7 @@ enum Op : std::uint16_t {
     OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65,
     OpDecorate = 71, OpMemberDecorate = 72,
     OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCompositeInsert = 82,
-    OpSampledImage = 86, OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88,
+    OpSampledImage = 86, OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88, OpImageSampleDrefExplicitLod = 89,
     OpConvertFToS = 110, OpConvertSToF = 111,
     OpFNegate = 127, OpIAdd = 128, OpFAdd = 129, OpFSub = 131, OpFMul = 133, OpFDiv = 136,
     OpVectorTimesScalar = 142, OpMatrixTimesVector = 145, OpMatrixTimesMatrix = 146, OpDot = 148,
@@ -123,7 +123,7 @@ public:
     Id TPtr(StorageClass sc, Id pointee);
     Id TFn(Id ret);                              ///< a function taking nothing
     Id TSampledImage2D();                        ///< a sampled 2D float image (a combined image and sampler)
-    Id TImage2D();                               ///< a 2D float image that is sampled (the image of TSampledImage2D)
+    Id TImage2D(bool depth = false);             ///< a 2D float image that is sampled (the image of TSampledImage2D); depth: a Depth image (compare sampling)
     Id TSampler();                               ///< a sampler (separate from its image: bgfx's Vulkan binding model)
     /// An array of `n` `elem` with ArrayStride `stride` (made once per element, length and stride).
     Id TArray(Id elem, std::uint32_t n, std::uint32_t stride);
@@ -153,7 +153,7 @@ public:
     /// A sampled 2D image variable (UniformConstant) at `set`, `binding`.
     Id SampledImage(std::uint32_t set, std::uint32_t binding, const char* name);
     /// A separate 2D image variable / a sampler variable (UniformConstant) at `set`, `binding`.
-    Id ImageVar(std::uint32_t set, std::uint32_t binding, const char* name);
+    Id ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth = false);
     Id SamplerVar(std::uint32_t set, std::uint32_t binding, const char* name);
     Id Input(Id type, int location, const char* name);    ///< a stage input at `location`
     Id Output(Id type, int location, const char* name);   ///< a stage output at `location`
@@ -189,6 +189,9 @@ public:
     /// vec4: a separate image and sampler combined (OpSampledImage), then sampled. lod = 0: implicit LOD (fragment
     /// stage only); else an explicit level of detail (the float value `lod`), allowed in every stage.
     Id SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod = 0);
+    /// float: a depth image (ImageVar with depth) and a sampler combined, then compared against `dref` at level 0
+    /// (OpImageSampleDrefExplicitLod; the sampler's compare function decides, its filter blends), allowed in every stage.
+    Id SampleCompare(Id imageVar, Id samplerVar, Id uv, Id dref);
     Id FloatToInt(Id f);                                     ///< OpConvertFToS (a float scalar to a 32-bit int)
 
     // Structured control flow.

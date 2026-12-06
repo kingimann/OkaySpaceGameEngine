@@ -15,9 +15,12 @@
 > read-back (window swap chains; the Direct3D 11 painter's texture as a trial), index buffers and instancing, per-pass
 > timing, the shader tool chain (export precompile, hot reload of everything, the editor's file watch). Tested here on
 > OpenGL only (Mesa llvmpipe under Xvfb); the editor's Scene view and the player's frame there are the same as the old renderers'. **Direct3D 11 / 12 have never run** (no Windows here): the owner's first Windows
-> run is the real test. Nothing old was deleted (what deleting needs: the last section).
+> run is the real test. Nothing old was deleted (what deleting needs: the last section). Stage 4 parts 1 and 2 (section
+> "Stage 4"): a CI job that runs the tests and the bench on Direct3D 11 / 12 with Windows' software adapter WARP (written,
+> runnable on a branch by hand, never run yet), and shadow maps read with the hardware depth compare (same pictures, faster
+> on every bench scene here).
 >
-> **Last checked:** 2026-12-05.
+> **Last checked:** 2026-12-06.
 
 ## Why
 
@@ -201,6 +204,56 @@ Written from: the bgfx API documentation and headers (`bgfx.h`: `createFrameBuff
 documentation (sharing one device and its immediate context), and the engine's own read-back and Direct3D 11 painter paths.
 The vertex de-duplication is an open-addressed hash table of our own (FNV-1a over the vertex bytes).
 
+## Stage 4 (taken over from Claude 2's `claude2/okayrenderer-4`)
+
+**Part 1: Direct3D on Windows' software adapter (WARP) in CI.** `DeviceOptions::softwareAdapter` (set by
+`OKAY_RENDERER_ADAPTER=warp`) starts Direct3D 11 / 12 on DXGI's Microsoft Basic Render Driver (vendor 0x1414, device
+0x008C) even when a GPU is present; a device asked for WARP that gets another adapter refuses to start, and the reason
+names the adapter it got. `test_okay_renderer_gl` takes `OKAY_RENDERER_TEST_BACKEND` (`d3d11`, `d3d12`, ...): the same
+pixel checks on that backend; the comparisons with the old OpenGL renderer run only where there is a display (`$DISPLAY`).
+`tools/render_bench/check_backend.py` runs the bench on one backend and fails when the run did not draw on the expected
+API (a software fallback fails), a scene has an error, or a picture is not "same" or "close" to
+`tests/render_bench/baseline/gl`. CI: the Windows cross-compile also builds `test_okay_renderer.exe` and
+`test_okay_renderer_gl.exe`; the job "OkayRenderer on Windows (WARP)" runs them and the bench on Direct3D 11 (required)
+and Direct3D 12 (continue-on-error until it has been seen green). It runs with the full suite (nightly, on main, any
+manual run) and alone on a branch: a manual run of CI with `pr_check_only` and `okayrenderer_warp` runs only the
+cross-compile and this job, so a renderer branch is checked on Direct3D before it merges. Not on pull requests (they run
+the cross-compile only, CLAUDE.md rule 6). **The job has never run** (no Windows here): everything Direct3D is unverified
+until it does.
+
+**Part 2: the shadow compare sampler.** The sun's cascades and the local shadow tiles were read four depths per tap
+(12 Poisson taps and the 6-tap blocker ring), compared in the program and blended: the GL renderer's filtered depth
+compare written out by hand, 72 reads for a shadowed pixel. Now both atlases are compare textures (`texture shadowMap
+compare;`, `sampleCompare`, docs/rendering/okay_renderer_shaders.md) bound with a less-or-equal compare sampler and
+bilinear filtering (`SamplerDesc::compareLessEqual`): one hardware compare per tap, which compares the same 2 x 2 texels
+at the same positions and blends them with the same weights, so the picture is the same. The depth targets were already
+made with bgfx's compare flag; the binding no longer turns it off. Every backend bgfx drives has compare samplers
+(OpenGL `GL_TEXTURE_COMPARE_MODE`, Direct3D comparison filters, Vulkan `compareEnable`, Metal `compareFunction`), so
+there is no second path; the software renderer does not run programs. On Direct3D, Vulkan and Metal this is written and
+checked as text (HLSL, MSL) and by our SPIR-V checker only, never run.
+
+Measured on this machine (Mesa llvmpipe under Xvfb, `OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer
+--samples 4 --size 320x180 --warmup 5 --frames 60`, the machine shared with another build, load about 4.5 on 4 threads),
+one run before and two after (frames per second; colour pass GPU ms, where the shadow filter runs):
+
+| Scene | FPS before / after / after again | Colour pass GPU ms before / after / after again |
+|---|---|---|
+| simple | 22.1 / 24.1 / 24.3 | 10.5 / 7.9 / 7.9 |
+| many_objects | 5.3 / 6.3 / 5.5 | 93.1 / 75.8 / 88.0 |
+| many_lights | 29.8 / 38.3 / 40.6 | 5.6 / 4.8 / 4.6 |
+| shadows | 16.1 / 20.5 / 20.9 | 18.3 / 11.9 / 11.8 |
+| terrain | 9.7 / 10.6 / 10.8 | 45.2 / 40.8 / 40.3 |
+| water | 12.3 / 13.9 / 15.0 | 36.2 / 30.2 / 28.6 |
+| particles | 14.3 / 15.8 / 17.1 | 32.6 / 31.1 / 27.0 |
+| post | 15.9 / 20.2 / 18.6 | 17.7 / 11.9 / 12.6 |
+| sky_fog | 19.6 / 24.3 / 19.9 | 15.2 / 11.1 / 12.3 |
+
+Faster or equal on every scene in both runs (the `shadows` scene 16.1 -> 20.5 fps, its colour pass 18.3 -> 11.9 ms); the
+"shadows" pass itself (drawing the depth atlas, about 25-40 ms on llvmpipe) does not change, only the reading does.
+Pictures: before against after, all nine "same" or "close" (largest pixel difference 1 except `sky_fog`, 7, which moves
+between any two runs); against `tests/render_bench/baseline/gl`, all nine "close", the same mean differences as stage 3.
+Not measured on a GPU.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -235,7 +288,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 |---|---|---|
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
-| Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Next lever: the sun's shadow filter (hardware compare) |
+| Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
@@ -303,7 +356,8 @@ programs; both a present path instead of read-back.
 | 1 | Vendor bgfx / bx / bimg as our fork, the OkayRenderer API, isolation lint, backend choice with the software fallback, `OKAY_RENDERER`, the C interface, the scene path, editor and player behind the switch, tests | **Done** (#1564) |
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
-| 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the WARP CI test, the deletion |
+| 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1 and 2 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL. Parts 3 and 4 not started |
 
 ## Tests
 
@@ -312,6 +366,8 @@ programs; both a present path instead of read-back.
 | `okay_renderer` | names and the request, the order per OS, `CheckCaps`, the shader container (written and read back), the scene programs built for GLSL, SPIR-V and MSL and the vertex layout, the software renderer requested (same picture as `RenderMeshesSS`), a backend the build lacks (refused with the reason, then software), the `OKAY_RENDERER` override and a bad value, the scene path end to end on Noop (items, cascades, casters, draws, no second upload), one device per process, a program without a build for the device's language refused, the C interface on Noop and on software | headless, every platform |
 | `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer and against the old OpenGL renderer's frame, the unlit colour exact, a red point light, the sun's shadow (on vs off), a picture, a transparent object; stage 2, each against the old OpenGL renderer's frame of the same scene: the procedural sky (mean difference 0.21), the whole post chain in HDR with bloom, grading, vignette, AO, depth of field and edge smoothing (0.11, 22 passes), MSAA x4 (0.00; partly covered edge pixels appear only with samples), particles inside the frame (0.14; the hidden puff stays hidden), spot and point light shadow tiles (0.99; 7 tiles; the floor behind the pillar darker), a rectangle area panel with a light mask on a spot (0.83), toon and gradient (1.41), a custom `.okayshader` surface (its property's colour exact), the frame statistics and the GPU frame timer | Linux with Xvfb (skips otherwise) |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
+| `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
+| OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
 

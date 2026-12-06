@@ -1286,11 +1286,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Bind("s_aoMap", aoTex.Valid() ? aoTex : m_white, SamplerFor(aoTex, false));
         Bind("s_mrMap", mrTex.Valid() ? mrTex : m_white, SamplerFor(mrTex, false));
         Bind("s_emissiveMap", eTex.Valid() ? eTex : m_white, SamplerFor(eTex, false));
-        // The shadow atlas: depth values read as they are (the program compares them itself), nearest, clamped.
-        SamplerDesc depthRead;
-        depthRead.clamp = true; depthRead.linear = false;
-        Bind("s_shadowMap", shadowTex, depthRead);   // without the atlas: the stand-in (never read: u_shadow says off)
-        Bind("s_localShadowMap", localTex, depthRead);
+        // The shadow atlases: the hardware depth compare (less or equal) with bilinear filtering, clamped: one tap
+        // compares the 2 x 2 nearest texels and blends them, the GL renderer's filtered depth compare (lit.okayshader's
+        // compare textures, sampleCompare).
+        SamplerDesc depthCompare;
+        depthCompare.clamp = true; depthCompare.linear = true; depthCompare.compareLessEqual = true;
+        Bind("s_shadowMap", shadowTex, depthCompare);   // without the atlas: the stand-in (never read: u_shadow says off)
+        Bind("s_localShadowMap", localTex, depthCompare);
         SamplerDesc maskSmp; maskSmp.clamp = true;
         Bind("s_lightMasks", masksTex, maskSmp);
     };

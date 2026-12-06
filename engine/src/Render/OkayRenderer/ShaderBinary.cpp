@@ -184,7 +184,7 @@ ShaderBinary MakeStageBinary(const oshader::CompiledProgram& p, oshader::Stage s
         bu.name = u.name;
         bu.num = (std::uint16_t)u.count;
         if (u.kind == ProgramUniform::Kind::Sampler) {
-            bu.type = (std::uint8_t)(kUniformSampler | kUniformSamplerBit);
+            bu.type = (std::uint8_t)(kUniformSampler | kUniformSamplerBit | (u.compare ? kUniformCompareBit : 0));
             bu.regIndex = (std::uint16_t)(u.offset + (target == ShaderTarget::Spirv ? kVulkanBindShift : 0));
             bu.regCount = target == ShaderTarget::Spirv ? 0 : 1;
             bu.texComponent = 0x00;   // float

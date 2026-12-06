@@ -5,10 +5,13 @@
 // normal map, a metallic-roughness map, emission, an ambient-occlusion map, the sky-gradient reflection with a
 // Schlick term, linear / exponential / height fog, and the filmic (ACES fit) output with sRGB encoding.
 // Sun shadows: up to 4 cascades side by side in one depth atlas, the OpenGL renderer's filter (a blocker ring of six
-// taps, then 12 taps of a Poisson disk turned per pixel, each tap a 2 x 2 compare blended bilinearly as the GL renderer's
-// filtered depth compare does), the outer 18 % of each cascade blended into the next (the last one fades out).
+// taps, then 12 taps of a Poisson disk turned per pixel, each tap one hardware depth compare with bilinear filtering:
+// the 2 x 2 nearest texels compared and blended, as the GL renderer's filtered depth compare does), the outer 18 % of
+// each cascade blended into the next (the last one fades out).
 // Spot / point / area light shadows: one tile per spot light, six cube-face tiles per point or area light, in a 4 x 4
-// atlas, the sun's 12-tap Poisson disk with 2 x 2 compares.
+// atlas, the sun's 12-tap Poisson disk with the same hardware compares.
+// Both atlases are compare textures (`texture <name> compare;`, sampleCompare): the renderer binds them with a
+// less-or-equal compare sampler (SamplerDesc::compareLessEqual), so a tap is lit where its depth <= the stored depth.
 // Rectangle Area-light panels (3 x 3 points) and light masks (cookies) for the sun and spot lights.
 // The sun filter's blocker ring: six taps on a ring first; where none is shadowed the point is lit, where some are the
 // disk widens by the sun's Soft Edges (u_sunSoft.x) times the share shadowed (the OpenGL renderer's sunCascade).
@@ -126,8 +129,8 @@ texture normalMap;
 texture mrMap;
 texture emissiveMap;
 texture aoMap;
-texture shadowMap;
-texture localShadowMap;
+texture shadowMap compare;
+texture localShadowMap compare;
 texture glossMap;
 texture lightMasks;   // the light masks (LightCookies): 64 x 64 each, one row per mask, the value in every channel
 
@@ -265,9 +268,6 @@ fragment {
                 float rot = 52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 6.2831853;
                 float rc = cos(rot);
                 float rs = sin(rot);
-                // One texel of the atlas, for the 2 x 2 comparison each tap makes (the OpenGL renderer samples its shadow
-                // map with linear filtering and a depth compare: the four nearest texels compared and blended).
-                vec2 atlasTexel = vec2(1.0 / (u_shadow.y * u_shadow.z), 1.0 / u_shadow.z);
                 float sPick = 1.0;
                 float sNext = 1.0;
                 for c in 0..4 {
@@ -288,14 +288,7 @@ fragment {
                                 vec2 o = (k < 0.5 ? vec2(0.0, 1.0) : k < 1.5 ? vec2(0.866, 0.5) : k < 2.5 ? vec2(0.866, -0.5)
                                         : k < 3.5 ? vec2(0.0, -1.0) : k < 4.5 ? vec2(-0.866, -0.5) : vec2(-0.866, 0.5)) * sr;
                                 vec2 tp = clamp(q.xy + vec2(rc * o.x - rs * o.y, rs * o.x + rc * o.y), vec2(e), vec2(1.0 - e));
-                                vec2 tc = vec2((c + tp.x) / u_shadow.y, tp.y) / atlasTexel - 0.5;
-                                vec2 fr = fract(tc);
-                                vec2 b0 = (floor(tc) + 0.5) * atlasTexel;
-                                float s00 = q.z <= sampleLevel(shadowMap, b0, 0.0).r ? 1.0 : 0.0;
-                                float s10 = q.z <= sampleLevel(shadowMap, b0 + vec2(atlasTexel.x, 0.0), 0.0).r ? 1.0 : 0.0;
-                                float s01 = q.z <= sampleLevel(shadowMap, b0 + vec2(0.0, atlasTexel.y), 0.0).r ? 1.0 : 0.0;
-                                float s11 = q.z <= sampleLevel(shadowMap, b0 + atlasTexel, 0.0).r ? 1.0 : 0.0;
-                                bl += 1.0 - mix(mix(s00, s10, fr.x), mix(s01, s11, fr.x), fr.y);
+                                bl += 1.0 - sampleCompare(shadowMap, vec2((c + tp.x) / u_shadow.y, tp.y), q.z);
                             }
                             float r = r0 * (1.0 + 2.0 * u_sunSoft.x * (bl / 6.0));
                             s = 12.0;   // no ring tap shadowed: lit
@@ -307,14 +300,7 @@ fragment {
                                             : k < 6.5 ? vec2(0.519, 0.767) : k < 7.5 ? vec2(0.185, -0.893) : k < 8.5 ? vec2(0.507, 0.064)
                                             : k < 9.5 ? vec2(0.896, 0.412) : k < 10.5 ? vec2(-0.322, -0.933) : vec2(-0.792, -0.598)) * r;
                                     vec2 tp = clamp(q.xy + vec2(rc * o.x - rs * o.y, rs * o.x + rc * o.y), vec2(e), vec2(1.0 - e));
-                                    vec2 tc = vec2((c + tp.x) / u_shadow.y, tp.y) / atlasTexel - 0.5;
-                                    vec2 fr = fract(tc);
-                                    vec2 b0 = (floor(tc) + 0.5) * atlasTexel;
-                                    float s00 = q.z <= sampleLevel(shadowMap, b0, 0.0).r ? 1.0 : 0.0;
-                                    float s10 = q.z <= sampleLevel(shadowMap, b0 + vec2(atlasTexel.x, 0.0), 0.0).r ? 1.0 : 0.0;
-                                    float s01 = q.z <= sampleLevel(shadowMap, b0 + vec2(0.0, atlasTexel.y), 0.0).r ? 1.0 : 0.0;
-                                    float s11 = q.z <= sampleLevel(shadowMap, b0 + atlasTexel, 0.0).r ? 1.0 : 0.0;
-                                    s += mix(mix(s00, s10, fr.x), mix(s01, s11, fr.x), fr.y);
+                                    s += sampleCompare(shadowMap, vec2((c + tp.x) / u_shadow.y, tp.y), q.z);
                                 }
                             }
                         }
@@ -461,22 +447,14 @@ fragment {
                             float lrot = 52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 6.2831853;
                             float lc0 = cos(lrot);
                             float ls0 = sin(lrot);
-                            float lt = 1.0 / (4.0 * u_localAtlas.y);   // one texel of the 4 x 4 atlas
                             float ls = 0.0;
-                            for k in 0..12 {   // the sun's Poisson disk turned per pixel, inside the tile, 2 x 2 compares
+                            for k in 0..12 {   // the sun's Poisson disk turned per pixel, inside the tile, hardware compares
                                 vec2 o = (k < 0.5 ? vec2(-0.326, -0.406) : k < 1.5 ? vec2(-0.840, -0.074) : k < 2.5 ? vec2(-0.696, 0.457)
                                         : k < 3.5 ? vec2(-0.203, 0.621) : k < 4.5 ? vec2(0.962, -0.195) : k < 5.5 ? vec2(0.473, -0.480)
                                         : k < 6.5 ? vec2(0.519, 0.767) : k < 7.5 ? vec2(0.185, -0.893) : k < 8.5 ? vec2(0.507, 0.064)
                                         : k < 9.5 ? vec2(0.896, 0.412) : k < 10.5 ? vec2(-0.322, -0.933) : vec2(-0.792, -0.598)) * lr;
                                 vec2 tp = clamp(lq.xy + vec2(lc0 * o.x - ls0 * o.y, ls0 * o.x + lc0 * o.y), vec2(le), vec2(1.0 - le));
-                                vec2 tc = (org + tp * 0.25) / lt - 0.5;
-                                vec2 fr = fract(tc);
-                                vec2 b0 = (floor(tc) + 0.5) * lt;
-                                float s00 = lq.z <= sampleLevel(localShadowMap, b0, 0.0).r ? 1.0 : 0.0;
-                                float s10 = lq.z <= sampleLevel(localShadowMap, b0 + vec2(lt, 0.0), 0.0).r ? 1.0 : 0.0;
-                                float s01 = lq.z <= sampleLevel(localShadowMap, b0 + vec2(0.0, lt), 0.0).r ? 1.0 : 0.0;
-                                float s11 = lq.z <= sampleLevel(localShadowMap, b0 + vec2(lt, lt), 0.0).r ? 1.0 : 0.0;
-                                ls += mix(mix(s00, s10, fr.x), mix(s01, s11, fr.x), fr.y);
+                                ls += sampleCompare(localShadowMap, org + tp * 0.25, lq.z);
                             }
                             lsh = 1.0 - linfo.y * (1.0 - ls / 12.0);
                         }

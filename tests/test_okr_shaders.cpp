@@ -104,7 +104,10 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind == ProgramUniform::Kind::Sampler) {
                 CHECK(Has(L.hlsl, u.name + "Texture : register(t" + std::to_string(u.offset) + ")"));
-                CHECK(Has(L.glsl, "uniform sampler2D " + u.name + ";"));
+                // A compare texture (a shadow map): the comparison sampler types of each language.
+                CHECK(Has(L.glsl, u.compare ? "uniform highp sampler2DShadow " + u.name + ";" : "uniform sampler2D " + u.name + ";"));
+                CHECK(Has(L.hlsl, (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s"));
+                CHECK(Has(L.msl, (u.compare ? "depth2d<float> " : "texture2d<float> ") + u.name + " [[texture("));
             } else {
                 CHECK(Has(L.hlsl, " " + u.name) && Has(L.hlsl, "packoffset(c" + std::to_string(u.offset / 16) + ")"));
                 CHECK(Has(L.msl, " " + u.name));
@@ -131,6 +134,7 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
                 CHECK(bu.num == u.count);
                 if (u.kind == ProgramUniform::Kind::Sampler) {
                     CHECK((bu.type & 0x0F) == okr::kUniformSampler && (bu.type & okr::kUniformSamplerBit));
+                    CHECK(((bu.type & okr::kUniformCompareBit) != 0) == u.compare);
                     CHECK(bu.regIndex == u.offset + (t == okr::ShaderTarget::Spirv ? 2 : 0));
                     CHECK(bu.texDimension == 2);
                 } else {
@@ -224,11 +228,15 @@ int main() {
         CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
         CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
         CHECK(!plain.hasSurface);
-        // Lit's samplers: its nine textures at stages 0..8; the shadow map is sampled with an explicit level.
+        // Lit's samplers: its nine textures at stages 0..8; the two shadow atlases are compare textures, each tap one
+        // hardware depth compare at level 0.
         CHECK(plain.textures.size() == 9);
-        CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap"));
-        CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleLevel(s_shadowMapSampler"));
-        CHECK(Has(plain.fragment.msl, "s_shadowMap.sample(s_shadowMapSampler"));
+        int compareTextures = 0;
+        for (const auto& t : plain.textures) compareTextures += t.compare ? 1 : 0;
+        CHECK(compareTextures == 2);
+        CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap, vec3(") && Has(plain.fragment.glsl, "textureLod(s_localShadowMap, vec3("));
+        CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleCmpLevelZero(s_shadowMapSampler"));
+        CHECK(Has(plain.fragment.msl, "s_shadowMap.sample_compare(s_shadowMapSampler"));
         // A surface's textures come first: terrain's three, then lit's nine.
         const CompiledProgram terr = CompileFile("lit", surfaces[3]);
         CHECK(terr.textures.size() == 12 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
@@ -314,6 +322,35 @@ int main() {
         // A program is not a surface, and sampleLevel is not in surfaces.
         CHECK(Has(oshader::Compile(Prog("", kClip, "")).FirstError(), "CompileProgram"));
         CHECK(Has(oshader::Compile("texture t; surface { albedo = sampleLevel(t, uv, 0.0).rgb; }").FirstError(), "only in programs"));
+        // Compare textures (shadow maps): read only with sampleCompare, which reads only them; a float in every stage.
+        {
+            const CompiledProgram c = oshader::CompileProgram(Prog("texture sm compare;", "float v = sampleCompare(sm, vec2(0.5), 0.25); " + kClip,
+                                                                   "color = vec4(sampleCompare(sm, fragcoord.xy * 0.01, 0.5));"));
+            CheckProgram(c, "compare texture");
+            CHECK(c.ok && c.textures.size() == 1 && c.textures[0].compare);
+            if (c.ok) {
+                CHECK(c.fragment.uniforms.size() == 1 && c.fragment.uniforms[0].compare);
+                CHECK(Has(c.fragment.glsl, "textureLod(s_sm, vec3("));
+                CHECK(Has(c.fragment.hlsl, "s_smTexture.SampleCmpLevelZero(s_smSampler, "));
+                CHECK(Has(c.fragment.msl, "s_sm.sample_compare(s_smSampler, ") && Has(c.fragment.msl, "level(0))"));
+                spirv::ModuleInfo info;
+                CHECK(spirv::Validate(c.vertex.spirv, &info).empty());
+                bool dref = false;
+                for (std::size_t w = 5; w < c.fragment.spirv.size(); w += std::max<std::uint32_t>(1u, c.fragment.spirv[w] >> 16))
+                    if ((c.fragment.spirv[w] & 0xFFFFu) == spirv::OpImageSampleDrefExplicitLod) dref = true;
+                CHECK(dref);
+                const okr::ProgramBinaries b = okr::BuildProgram(c, okr::ShaderTarget::Glsl);
+                const std::vector<okr::UniformDecl> ud = okr::UniformsOf(b);
+                CHECK(ud.size() == 1 && ud[0].type == okr::UniformType::ShadowSampler && ud[0].name == "s_sm");
+            }
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = sample(sm, vec2(0.5));")), "read with sampleCompare"));
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = sampleLevel(sm, vec2(0.5), 0.0);")), "read with sampleCompare"));
+            CHECK(Has(ErrorOf(Prog("texture t;", kClip, "color = vec4(sampleCompare(t, vec2(0.5), 0.5));")), "texture <name> compare"));
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = sampleCompare(sm, vec2(0.5), 0.5);")), "float"));
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = vec4(sampleCompare(sm, vec3(0.5), 0.5));")), "no version"));
+            CHECK(Has(oshader::Compile("texture sm compare; surface { albedo = vec3(1.0); }").FirstError(), "only in programs"));
+            CHECK(Has(oshader::Compile("texture t; surface { albedo = vec3(sampleCompare(t, uv, 0.5)); }").FirstError(), "only in programs"));
+        }
         // Defines: from the options, with a file default, overriding it; the compiler's own names are refused.
         ProgramOptions o; o.defines = {{"FANCY", 1.0f}};
         CHECK(Has(ErrorOf(Prog("", kClip, "color = vec4(FANCY);")), "unknown name"));

@@ -238,6 +238,7 @@ enum class Bi : std::uint8_t {
     Length, Distance, Dot, Luminance,
     Cross, Noise, Hash, Sample,
     SampleLod,   // programs only: sampleLevel(texture, uv, lod)
+    SampleCmp,   // programs only: sampleCompare(compare texture, uv, depth), the hardware depth compare (0..1)
 };
 struct BiInfo { const char* name; Bi id; int args; };
 const BiInfo kBuiltins[] = {
@@ -251,7 +252,7 @@ const BiInfo kBuiltins[] = {
     {"clamp", Bi::Clamp, 3}, {"mix", Bi::Mix, 3}, {"smoothstep", Bi::Smoothstep, 3},
     {"length", Bi::Length, 1}, {"distance", Bi::Distance, 2}, {"dot", Bi::Dot, 2}, {"luminance", Bi::Luminance, 1},
     {"cross", Bi::Cross, 2}, {"noise", Bi::Noise, 1}, {"hash", Bi::Hash, 1}, {"sample", Bi::Sample, 2},
-    {"sampleLevel", Bi::SampleLod, 3},
+    {"sampleLevel", Bi::SampleLod, 3}, {"sampleCompare", Bi::SampleCmp, 3},
 };
 const BiInfo* FindBuiltin(const std::string& n) {
     for (const BiInfo& b : kBuiltins) if (n == b.name) return &b;
@@ -528,7 +529,11 @@ private:
         CheckNewName(n);
         if ((int)m_out.textures.size() >= maxTextures) Error(n, "too many textures (at most " + std::to_string(maxTextures) + ")");
         TextureSlot ts; ts.name = n.text;
-        if (IsP("=")) { Next(); ts.defaultPath = Expect(Tk::String, "a quoted picture path").text; }
+        if (IsWord("compare")) {   // a depth texture read with the hardware depth compare (sampleCompare), programs only
+            if (!m_program) Error(Peek(), "a compare texture is only in programs");
+            Next();
+            ts.compare = true;
+        } else if (IsP("=")) { Next(); ts.defaultPath = Expect(Tk::String, "a quoted picture path").text; }
         ExpectP(";", "after the texture");
         AddSym(n.text, SymKind::Texture, Type::Texture, (int)m_out.textures.size());
         m_out.textures.push_back(ts);
@@ -1183,6 +1188,7 @@ private:
         }
         const BiInfo* bi = FindBuiltin(fn.text);
         if (bi && bi->id == Bi::SampleLod && !m_program) Error(fn, "sampleLevel is only in programs (a surface uses sample)");
+        if (bi && bi->id == Bi::SampleCmp && !m_program) Error(fn, "sampleCompare is only in programs");
         std::vector<int> args = ParseArgs();
         if (!bi) {
             TypeError(fn.line, fn.col, "unknown function '" + fn.text + "'");
@@ -1194,11 +1200,18 @@ private:
             return NewNode(NK::Num, fn, Type::Void);
         }
         for (int a : args) if (T(a) == Type::Void) return NewNode(NK::Num, fn, Type::Void);
-        const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod;
+        const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod || bi->id == Bi::SampleCmp;
         if (bi->id == Bi::Sample && m_program && m_stage != 2) Error(fn, "sample needs the fragment stage (the vertex stage uses sampleLevel(texture, uv, lod))");
         if (sampling) {
             const Node& t0 = nodes[(std::size_t)args[0]];
             if (t0.t != Type::Texture) { TypeError(t0.line, t0.col, "the first argument of " + std::string(bi->name) + " must be a texture"); return NewNode(NK::Num, fn, Type::Void); }
+            // A compare texture (a shadow map) is read only with sampleCompare, and sampleCompare reads only those.
+            const bool cmpTex = m_out.textures[(std::size_t)syms[(std::size_t)t0.sym].index].compare;
+            if (cmpTex != (bi->id == Bi::SampleCmp)) {
+                TypeError(t0.line, t0.col, cmpTex ? "compare texture '" + syms[(std::size_t)t0.sym].name + "' is read with sampleCompare(texture, uv, depth)"
+                                                  : "sampleCompare needs a texture declared `texture <name> compare;`");
+                return NewNode(NK::Num, fn, Type::Void);
+            }
         }
         RejectTextures(args, sampling ? 1 : 0);
         for (int a : args) if (T(a) == Type::Texture && !sampling) return NewNode(NK::Num, fn, Type::Void);
@@ -1251,6 +1264,9 @@ private:
             case Bi::SampleLod:
                 if (at[1] == Type::Vec2 && at[2] == Type::Float) { ty = Type::Vec4; promote = Type::Vec2; } else noVersion();
                 break;
+            case Bi::SampleCmp:   // the share of the 2 x 2 nearest texels whose depth passes `depth <= texel`, bilinearly blended
+                if (at[1] == Type::Vec2 && at[2] == Type::Float) { ty = Type::Float; promote = Type::Vec2; } else noVersion();
+                break;
             default:   // one generic argument
                 if (G(at[0])) ty = promote = at[0]; else noVersion();
                 break;
@@ -1301,7 +1317,9 @@ public:
                 if (cp.writesColor) o += "out vec4 bgfx_FragColor;\n";
             }
             for (const ProgramUniform& u : L.uniforms)
-                o += u.kind == ProgramUniform::Kind::Sampler ? "uniform sampler2D " + u.name + ";\n" : "uniform " + decl(u) + ";\n";
+                o += u.kind != ProgramUniform::Kind::Sampler ? "uniform " + decl(u) + ";\n"
+                     : u.compare ? "uniform highp sampler2DShadow " + u.name + ";\n"   // ESSL has no default precision for it
+                                 : "uniform sampler2D " + u.name + ";\n";
             o += Helpers();
             o += "void main() {\n";
         } else if (H) {
@@ -1313,8 +1331,8 @@ public:
             }
             for (const ProgramUniform& u : L.uniforms)
                 if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\nSamplerState " + u.name +
-                         "Sampler : register(s" + std::to_string(u.offset) + ");\n";
+                    o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\n" +
+                         (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s" + std::to_string(u.offset) + ");\n";
             if (m_vert) {
                 o += "struct OkayVsIn {\n";
                 for (const ProgramAttribute& a : cp.attributes) o += "  " + Ty(a.type) + " " + a.name + " : " + HlslSemantic(a.name) + ";\n";
@@ -1356,8 +1374,8 @@ public:
             if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
             for (const ProgramUniform& u : L.uniforms)
                 if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += ", texture2d<float> " + u.name + " [[texture(" + std::to_string(u.offset) + ")]], sampler " + u.name + "Sampler [[sampler(" +
-                         std::to_string(u.offset) + ")]]";
+                    o += std::string(u.compare ? ", depth2d<float> " : ", texture2d<float> ") + u.name + " [[texture(" + std::to_string(u.offset) +
+                         ")]], sampler " + u.name + "Sampler [[sampler(" + std::to_string(u.offset) + ")]]";
             o += ") {\n";
             if (retOut) o += "  xlatMtlMain_out _out = {};\n";
         }
@@ -1611,6 +1629,12 @@ private:
                 if (H) return tex + "Texture.SampleLevel(" + tex + "Sampler, " + arg(1) + ", " + lod + ")";
                 return "textureLod(" + tex + ", " + arg(1) + ", " + lod + ")";
             }
+            case Bi::SampleCmp: {   // programs only; level 0 (a shadow map has one), so any stage and any control flow
+                const std::string tex = Expr(nd.kids[0]), ref = Expr(nd.kids[2]);
+                if (M) return tex + ".sample_compare(" + tex + "Sampler, " + arg(1) + ", " + ref + ", level(0))";
+                if (H) return tex + "Texture.SampleCmpLevelZero(" + tex + "Sampler, " + arg(1) + ", " + ref + ")";
+                return "textureLod(" + tex + ", vec3(" + arg(1) + ", " + ref + "), 0.0)";
+            }
             case Bi::Sample: {
                 const std::string tex = Expr(nd.kids[0]);
                 if (m_cp) {
@@ -1711,7 +1735,7 @@ public:
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind != ProgramUniform::Kind::Sampler) continue;
             const std::uint32_t b = 2u + (std::uint32_t)u.offset;
-            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str()), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
+            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str(), u.compare), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
         }
         if (m_vert) {
             for (std::size_t i = 0; i < cp.attributes.size(); ++i)
@@ -2039,6 +2063,12 @@ private:
                     return M.SampleSeparate(it->second.first, it->second.second, uv, lod);
                 }
                 return M.Sample(m_tex[(std::size_t)slot], uv);
+            }
+            case Bi::SampleCmp: {   // programs only (m_cp)
+                const int slot = P.syms[(std::size_t)P.nodes[(std::size_t)nd.kids[0]].sym].index;
+                auto it = m_imgs.find(slot);
+                if (it == m_imgs.end()) return M.CFloat(1.0f);
+                return M.SampleCompare(it->second.first, it->second.second, arg(1), Expr(nd.kids[2]));
             }
             default: break;
         }
@@ -2543,6 +2573,7 @@ CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& 
             pu.kind = ProgramUniform::Kind::Sampler;
             pu.offset = sy.index;
             pu.index = sy.index;
+            pu.compare = out.textures[(std::size_t)sy.index].compare;
             L.uniforms.push_back(pu);
         }
         L.blockSize = off;

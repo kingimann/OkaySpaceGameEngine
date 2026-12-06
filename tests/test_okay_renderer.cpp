@@ -101,9 +101,13 @@ int main() {
             }
         }
         const ProgramBinaries lit = BuildSceneProgram("lit", ShaderTarget::Glsl);
-        int samplers = 0;
-        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) samplers += u.type == UniformType::Sampler;
-        CHECK(samplers == 9);   // albedo, normal, metal-roughness, emissive, AO, the sun and local shadow atlases, gloss, light masks
+        int samplers = 0, shadowSamplers = 0;
+        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) {
+            samplers += u.type == UniformType::Sampler;
+            if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
+        }
+        CHECK(samplers == 7);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks
+        CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
         Mesh cube = Mesh::Cube(1.0f);

@@ -80,6 +80,10 @@ struct Property {
 struct TextureSlot {
     std::string name;
     std::string defaultPath;
+    /// Programs only (`texture shadowMap compare;`): a depth texture read with the hardware depth compare
+    /// (`sampleCompare(texture, uv, depth)`): GLSL sampler2DShadow, HLSL SamplerComparisonState, MSL depth2d and
+    /// sample_compare, SPIR-V a Depth image and OpImageSampleDrefExplicitLod. Bound with SamplerDesc::compareLessEqual.
+    bool compare = false;
 };
 
 struct CpuProgram;   // the software renderer's form (opaque)
@@ -239,6 +243,7 @@ struct ProgramUniform {
     int offset = 0;
     /// Property uniforms: the property's index in CompiledProgram::props (else -1). Sampler: the texture index.
     int index = -1;
+    bool compare = false;      ///< Sampler: a compare texture (TextureSlot::compare)
 };
 struct ProgramAttribute { std::string name; Type type = Type::Vec3; };
 struct ProgramVarying { std::string name; Type type = Type::Vec4; };

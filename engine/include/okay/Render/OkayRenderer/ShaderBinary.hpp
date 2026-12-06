@@ -53,6 +53,7 @@ constexpr std::uint32_t kFragDataValid = 0x80000000u;
 // bgfx UniformType values and type-byte flags.
 constexpr std::uint8_t kUniformSampler = 0, kUniformVec4 = 2, kUniformMat4 = 4;
 constexpr std::uint8_t kUniformFragmentBit = 0x10, kUniformSamplerBit = 0x20;
+constexpr std::uint8_t kUniformCompareBit = 0x80;   ///< a sampler read with a depth compare (bgfx masks it off; its WebGPU renderer reads it)
 constexpr std::uint16_t kVulkanBindShift = 2;              ///< bgfx's Vulkan model: texture stage t is the image at binding 2 + t
 constexpr std::uint16_t kVulkanSamplerShift = 16;          ///< ... and its sampler at binding 2 + t + 16
 

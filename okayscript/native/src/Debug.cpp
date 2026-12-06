@@ -118,7 +118,7 @@ gdb.write("okayscript debug: OkayScript printers loaded (string, string_view, Li
 }
 
 std::string QuoteWindowsArgument(const std::string& q) {
-    std::string out = "\"";
+    std::string out = "\"";  // dup-allow: the native compiler is built alone, without the engine's shared/
     std::size_t slashes = 0;
     for (char c : q) {
         if (c == '\\') {

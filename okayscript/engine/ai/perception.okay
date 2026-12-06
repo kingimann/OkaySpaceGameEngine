@@ -18,7 +18,7 @@ import okay.math
 // okay::Vec3: three floats.
 public struct Vec3 {
     public float x
-    float y
+    public float y
     public float z
 }
 
@@ -27,7 +27,7 @@ public struct SenseSettings {
     public float sightRange
     public float fieldOfView
     public bool lineOfSight
-    float eyeHeight
+    public float eyeHeight
     public float hearingRange
 }
 

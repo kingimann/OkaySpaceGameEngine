@@ -36,15 +36,15 @@ public struct Poly {
     public float maxX
     public float minZ
     public float maxZ
-    float minY
-    float maxY
+    public float minY
+    public float maxY
     public Vec3 center
     public int area
 }
 
 // okay::NavMesh::Link: a portal from polygon `from` to polygon `to`.
 public struct Link {
-    int from
+    public int from
     public int to
     public Vec3 a
     public Vec3 b

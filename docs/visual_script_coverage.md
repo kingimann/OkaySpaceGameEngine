@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1897 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1902 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -120,14 +120,19 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Input.typing` | `Fn.Okay.Input.typing` |
 | `Okay.Inventory.add` | `Fn.Okay.Inventory.add` |
 | `Okay.Inventory.add_build_piece` | `Fn.Okay.Inventory.add_build_piece` |
+| `Okay.Inventory.add_some` | `Fn.Okay.Inventory.add_some` |
 | `Okay.Inventory.build_at` | `Fn.Okay.Inventory.build_at` |
 | `Okay.Inventory.can_craft` | `Fn.Okay.Inventory.can_craft` |
 | `Okay.Inventory.choose_build_piece` | `Fn.Okay.Inventory.choose_build_piece` |
 | `Okay.Inventory.count` | `Fn.Okay.Inventory.count` |
 | `Okay.Inventory.craft` | `Fn.Okay.Inventory.craft` |
 | `Okay.Inventory.empty_out` | `Fn.Okay.Inventory.empty_out` |
+| `Okay.Inventory.grid_add` | `Fn.Okay.Inventory.grid_add` |
+| `Okay.Inventory.grid_fits` | `Fn.Okay.Inventory.grid_fits` |
+| `Okay.Inventory.grid_weight` | `Fn.Okay.Inventory.grid_weight` |
 | `Okay.Inventory.is_building` | `Fn.Okay.Inventory.is_building` |
 | `Okay.Inventory.is_full` | `Fn.Okay.Inventory.is_full` |
+| `Okay.Inventory.selected_item` | `Fn.Okay.Inventory.selected_item` |
 | `Okay.Inventory.set_building` | `Fn.Okay.Inventory.set_building` |
 | `Okay.Inventory.take` | `Fn.Okay.Inventory.take` |
 | `Okay.Logic.fire_output` | `Fn.Okay.Logic.fire_output` |

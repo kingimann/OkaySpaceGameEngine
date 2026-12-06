@@ -516,6 +516,8 @@ inline const VsRule kBuiltinRules[] = {
     // ---- The OkayEngine API's widget, music and particle functions, by the job they do (above the per-area rows)
     {"Okay.Story.start_dialogue", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.stop_dialogue", "Quests & Dialogue", "Dialogue"},
     {"Okay.Story.dialogue_active", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.*", "Quests & Dialogue", "Quests"},
+    {"Okay.Inventory.add_some", "Inventory & Items", "Inventory Slots"}, {"Okay.Inventory.selected_item", "Inventory & Items", "Inventory Slots"},
+    {"Okay.Inventory.grid_*", "Inventory & Items", "Inventory Slots"},
     {"Okay.Spawners.*", "Create & Destroy", "Spawners & Pools"}, {"Okay.Logic.send_message", "Messages & Signals", ""},
     {"Okay.Logic.run_action", "Functions & Calls", ""}, {"Okay.Logic.load_actions", "Functions & Calls", ""},
     {"Okay.Logic.*", "Doors & Switches", ""},
@@ -1106,6 +1108,8 @@ inline const VsRule kApiRules[] = {
     // The widget, music, particle and local-transform entries (component rows of the VM coverage, step 5).
     {"Okay.Story.StartDialogue*", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.StopDialogue*", "Quests & Dialogue", "Dialogue"},
     {"Okay.Story.DialogueActive*", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.*", "Quests & Dialogue", "Quests"},
+    {"Okay.Inventory.AddSome*", "Inventory & Items", "Inventory Slots"}, {"Okay.Inventory.SelectedItem*", "Inventory & Items", "Inventory Slots"},
+    {"Okay.Inventory.Grid*", "Inventory & Items", "Inventory Slots"},
     {"Okay.Spawners.*", "Create & Destroy", "Spawners & Pools"}, {"Okay.Logic.SendMessage*", "Messages & Signals", ""},
     {"Okay.Logic.RunAction*", "Functions & Calls", ""}, {"Okay.Logic.LoadActions*", "Functions & Calls", ""},
     {"Okay.Logic.*", "Doors & Switches", ""},

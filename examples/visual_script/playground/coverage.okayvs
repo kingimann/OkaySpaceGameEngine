@@ -1918,3 +1918,8 @@ node 1992 Fn.Okay.Logic.state
 node 1993 Fn.Okay.Spawners.alive
 node 1994 Fn.Okay.Spawners.start
 node 1995 Fn.Okay.Spawners.stop
+node 1996 Fn.Okay.Inventory.add_some
+node 1997 Fn.Okay.Inventory.grid_add
+node 1998 Fn.Okay.Inventory.grid_fits
+node 1999 Fn.Okay.Inventory.grid_weight
+node 2000 Fn.Okay.Inventory.selected_item

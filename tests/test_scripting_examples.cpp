@@ -201,6 +201,17 @@ bool WriteMixedScene(const fs::path& dir) {
     std::printf("  wrote %s%s%s\n", (dir / "mixed.okayscene").string().c_str(), ok ? "" : ": ", err.c_str());
     return ok;
 }
+// examples/okayscript_async/hopper.okayscene: a cube whose async function hops it one unit a second (design note 74).
+bool WriteAsyncScene(const fs::path& dir) {
+    Scene s("OkayScript async example (a hopping cube)");
+    AddWorld(s);
+    GameObject* cube = Box(s, "Hopper", {-2, 0.5f, 0}, {1, 1, 1}, {0.9f, 0.6f, 0.2f, 1});
+    AddScript(cube, dir, "okayscript", "hopper.okay");
+    std::string err;
+    const bool ok = SceneSerializer::SaveToFile(s, (dir / "hopper.okayscene").string(), &err);
+    std::printf("  wrote %s%s%s\n", (dir / "hopper.okayscene").string().c_str(), ok ? "" : ": ", err.c_str());
+    return ok;
+}
 int WriteScenes(const fs::path& root) {
     bool ok = true;
     ok &= WritePlayerScene(root / "okayscript", "okayscript", "player.okay", "target.okay", "okayscript.okayscene");
@@ -209,6 +220,7 @@ int WriteScenes(const fs::path& root) {
     ok &= WritePlayerScene(root / "csharp", "csharp", "Player.cs", "Target.cs", "csharp.okayscene");
     ok &= WritePlayerScene(root / "visual", "visual", "player.okayvs", "target.okayvs", "visual.okayscene");
     ok &= WriteMixedScene(root / "mixed");
+    ok &= WriteAsyncScene(root.parent_path() / "okayscript_async");
     return ok ? 0 : 1;
 }
 }
@@ -279,6 +291,23 @@ int main(int argc, char** argv) {
         for (const char* n : {"Relay OkayScript", "Relay Lua", "Relay JavaScript", "Relay CSharp", "Relay Visual"}) {
             std::printf("  mixed: %s got %.0f\n", n, got(n));
             CHECK(got(n) >= 3);
+        }
+    }
+    {   // OkayScript async: the cube hops one unit per second of game time, and its Landed event fires each time
+        ExportedGame g(root.parent_path() / "okayscript_async", "hopper.okayscene", "okayscript_async");
+        CHECK(g.loaded);
+        if (!g.loaded) std::fprintf(stderr, "  okayscript_async: %s\n", g.error.c_str());
+        GameObject* cube = g.scene.Find("Hopper");
+        ScriptComponent* sc = cube ? cube->GetComponent<ScriptComponent>() : nullptr;
+        CHECK(sc && sc->VM());
+        if (cube && sc && sc->VM()) {
+            const float x0 = cube->transform->Position().x;
+            g.Run(150, 0);   // 2.5 s: two hops
+            std::printf("  okayscript_async: %.0f hops, %.0f landings, x %.2f -> %.2f\n", Num(sc->VM(), "hops"),
+                        Num(sc->VM(), "landings"), x0, cube->transform->Position().x);
+            CHECK(Num(sc->VM(), "hops") == 2.0);
+            CHECK(Num(sc->VM(), "landings") == 2.0);   // the event's handler ran once per landing
+            CHECK(std::fabs(cube->transform->Position().x - (x0 + 2.0f)) < 1e-3f);
         }
     }
     TEST_MAIN_RESULT();

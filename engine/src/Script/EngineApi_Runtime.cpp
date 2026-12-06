@@ -30,12 +30,14 @@ void Ctx::BindRuntime() {
             },
             "Draw bodies between physics steps so motion stays smooth at any frame rate."));
         // time and frameCount come from the shared table (Scripting/ScriptApiCore.cpp).
-        t.staticProps.push_back(prop("timeScale", tFloat,
-            [](const Value&, CallContext&) { return Value{Time::TimeScale()}; },
-            [](const Value&, const Value& v, CallContext& c) {
-                if (F(v) < 0.0f) throw RuntimeError("timeScale can't be negative", c.loc);
-                Time::SetTimeScale(F(v));
-            }, "How fast time passes: 1 normal, 0.5 slow motion, 0 paused."));
+        // Reading it is the OkayEngine API's Okay.Time.scale; setting it stays here (its error text differs from
+        // Okay.Time.set_scale's: docs/status/duplicates_script_render.md, "One checker").
+        ApiProperty timeScale = sharedProp("timeScale", "Okay.Time.scale");
+        timeScale.set = [](const Value&, const Value& v, CallContext& c) {
+            if (F(v) < 0.0f) throw RuntimeError("timeScale can't be negative", c.loc);
+            Time::SetTimeScale(F(v));
+        };
+        t.staticProps.push_back(std::move(timeScale));
         // Since this Play began. Time.time and Time.frameCount are the process's own clocks and keep counting
         // across Stop and Play; these start again from 0 with each Play (or scene load).
         t.staticProps.push_back(ro("sessionTime", tFloat, [](const Value&, CallContext&) { return Value{(float)Time::SessionTime()}; },
@@ -46,8 +48,7 @@ void Ctx::BindRuntime() {
                 const std::uint64_t n = Time::SessionFrameCount();
                 return Value{(std::int32_t)(n > 2147483647ull ? 2147483647ull : n)};
             }, "Frames since this Play began."));
-        t.staticProps.push_back(ro("unscaledDeltaTime", tFloat, [](const Value&, CallContext&) { return Value{Time::UnscaledDeltaTime()}; },
-            "Real seconds since the last frame: not slowed by timeScale, a hit stop or a pause (animate a menu with it)."));
+        t.staticProps.push_back(sharedProp("unscaledDeltaTime", "Okay.Time.real_delta"));   // the OkayEngine API's
         t.staticProps.push_back(ro("unscaledTime", tFloat, [](const Value&, CallContext&) { return Value{(float)Time::UnscaledTime()}; },
             "Real seconds since the game started: a pause, slow motion and hit stops do not change it."));
         t.staticProps.push_back(ro("fps", tFloat, [](const Value&, CallContext&) {

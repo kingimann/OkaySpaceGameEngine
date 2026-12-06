@@ -38,6 +38,8 @@ std::string RelativePath(std::string module) {
 // The operating system layer (design note 8 and 28): one module name, one file per operating system; the target picks
 // the file. okay.os and okay.fs import it and never name an OS.
 const char* const kOsLayer = "okay.os.layer";
+// okay.net's operating system layer (stage 14), chosen the same way: okay/net/linux.okay or okay/net/windows.okay.
+const char* const kNetLayer = "okay.net.layer";
 
 // `a.b` is the file a/b.okay: beside the importing file, then beside the program, then in the standard library.
 bool FindModule(const std::string& module, const std::string& importer, const std::string& rootDir, Target target,
@@ -50,6 +52,7 @@ bool FindModule(const std::string& module, const std::string& importer, const st
     if (IsLibraryModule(module)) {
         std::string stdRel = rel.substr(5);
         if (module == kOsLayer) stdRel = target == Target::WindowsX64 ? "os/windows.okay" : "os/linux.okay";
+        if (module == kNetLayer) stdRel = target == Target::WindowsX64 ? "net/windows.okay" : "net/linux.okay";
         for (const StdFile& f : StdFiles())
             if (stdRel == f.name) {
                 path = "okay/" + stdRel;

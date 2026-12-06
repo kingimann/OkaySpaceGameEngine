@@ -23,7 +23,7 @@ inline int fail(const std::string& why) {
 // The map (`okayscript build --map`) lists everything the executable was made from, one "kind name module" line each;
 // every module must be the program's own module, one it imports ("module NAME" lines), the prelude okay.core,
 // OkayCodegen's start code ("okaycodegen") or a windows-x64 program's operating system layer ("okayscript-os").
-// "import NAME DLL" lines (windows-x64) are the functions the executable imports; they go to `imports`.
+// "import NAME DLL" lines (windows-x64) are the functions the executable imports; they go to `imports` as "DLL NAME".
 // Returns "" when the map is right, else what is wrong.
 inline std::string checkMap(const std::string& path, std::vector<std::string>* imports = nullptr) {
     std::ifstream mapFile(path);
@@ -45,7 +45,7 @@ inline std::string checkMap(const std::string& path, std::vector<std::string>* i
             continue;
         }
         if (kind == "import") {
-            if (imports) imports->push_back(name);
+            if (imports) imports->push_back(module + " " + name);
             continue;
         }
         ++entries;

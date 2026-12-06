@@ -1003,3 +1003,152 @@ public function ParseHex(string_view s) -> unsigned long throws ParseError {
     }
     return v
 }
+
+// ---- float32 from text (design note 87): what C's strtof gives
+
+// The bits of a float, and the float with these bits.
+function F32Bits(float v) -> unsigned int {
+    float x = v
+    unsafe {
+        return (&x as ptr<unsigned int>)[0]
+    }
+}
+function F32FromBits(unsigned int b) -> float {
+    unsigned int x = b
+    unsafe {
+        return (&x as ptr<float>)[0]
+    }
+}
+// |v| as a double, with an infinity counted as 2^128 (the next step above the largest float).
+function F32Size(float v) -> double {
+    double d = v as double
+    if (d < 0.0) { d = 0.0 - d }
+    if (!(d - d == 0.0)) { return 340282366920938463463374607431768211456.0 }
+    return d
+}
+
+// The sign of |x| - |m|, where x is the decimal number `s` (ParseF64's grammar) and m a finite double: exact, on big
+// integers. Only the first 800 significant digits are kept; a nonzero digit after them stands as a 1 in place 801
+// (a float's midpoint has far fewer significant digits, so the answer is the same).
+function DecimalVsDouble(string_view s, double m) -> int {
+    unsigned char[801] dig
+    unsigned long nd = 0
+    long exp10 = 0
+    bool more = false
+    bool dot = false
+    unsigned long i = 0
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) { i++ }
+    while (i < s.length) {
+        unsigned char c = s[i]
+        if (c == 46 && !dot) {
+            dot = true
+        } else if (c >= 48 && c <= 57) {
+            if (nd == 0 && c == 48) {
+                if (dot) { exp10-- }
+            } else if (nd < 800) {
+                dig[nd] = c - 48
+                nd++
+                if (dot) { exp10-- }
+            } else {
+                if (c != 48) { more = true }
+                if (!dot) { exp10++ }
+            }
+        } else {
+            break
+        }
+        i++
+    }
+    if (i < s.length && (s[i] == 101 || s[i] == 69)) {
+        i++
+        bool neg = false
+        if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+            neg = s[i] == 45
+            i++
+        }
+        long ev = 0
+        while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+            if (ev < 100000) { ev = ev * 10 + (s[i] - 48) as long }
+            i++
+        }
+        if (neg) { exp10 = exp10 - ev } else { exp10 = exp10 + ev }
+    }
+    if (more) {
+        dig[nd] = 1
+        nd++
+        exp10--
+    }
+    double am = m
+    if (am < 0.0) { am = 0.0 - am }
+    if (nd == 0) {
+        if (am == 0.0) { return 0 }
+        return -1
+    }
+    if (am == 0.0) { return 1 }
+    // far apart: decided by size alone (x is at least 10^(exp10 + nd - 1); m is below 2^1024)
+    long top = exp10 + nd as long
+    if (top > 400) { return 1 }
+    if (top < -400) { return -1 }
+    double y = am
+    unsigned long bits = 0
+    unsafe {
+        bits = (&y as ptr<unsigned long>)[0]
+    }
+    unsigned long ex = (bits >> 52) & 2047
+    unsigned long mant = bits & 4503599627370495
+    long e2 = -1074
+    if (ex != 0) {
+        mant = mant + 4503599627370496
+        e2 = (ex as long) - 1075
+    }
+    unsigned int[160] left
+    unsigned int[160] right
+    unsafe {
+        BigSet(&left[0], 160, 0)
+        for j in 0..nd {
+            BigMul(&left[0], 160, 10)
+            BigAddSmall(&left[0], 160, dig[j] as unsigned long)
+        }
+        BigSet(&right[0], 160, mant)
+        if (exp10 >= 0) { BigMulPow10(&left[0], 160, exp10 as unsigned long) } else { BigMulPow10(&right[0], 160, (0 - exp10) as unsigned long) }
+        if (e2 >= 0) { BigShl(&right[0], 160, e2 as unsigned long) } else { BigShl(&left[0], 160, (0 - e2) as unsigned long) }
+        long c = BigCmp(&left[0], &right[0], 160)
+        if (c > 0) { return 1 }
+        if (c < 0) { return -1 }
+    }
+    return 0
+}
+
+// ParseF64's text as the nearest float (ties to even), as C's strtof reads it, and what it found: 0 a number in range;
+// 1 not a number (out unchanged); 2 out of range as strtof sets ERANGE: the result is an infinity, or it is below the
+// smallest normal float (2^-126) and not exact. `out` is set for 0 and 2. How: the nearest double (ParseF64Status) rounded
+// to a float is the nearest float, except when that double is exactly halfway between two floats (a decimal on either
+// side of the halfway point, or on it, can round to it); then the decimal is compared with the halfway point exactly.
+// Our own code, from IEEE 754's rounding rule and the C standard's strtof (7.22.1.3).
+public function ParseF32Status(string_view s, ref float out) -> int {
+    double d = 0.0
+    int st = ParseF64Status(s, ref d)
+    if (st == 1) { return 1 }
+    float f = d as float
+    if (!(d - d == 0.0)) {
+        out = f
+        return 2
+    }
+    if ((f as double) != d) {
+        double ad = d
+        if (ad < 0.0) { ad = 0.0 - ad }
+        unsigned int b = F32Bits(f)
+        float g = f
+        if (ad > F32Size(f)) { g = F32FromBits(b + 1) } else { g = F32FromBits(b - 1) }
+        double m = (F32Size(f) + F32Size(g)) / 2.0
+        if (ad == m) {
+            int c = DecimalVsDouble(s, m)
+            bool gBigger = F32Size(g) > F32Size(f)
+            if ((c > 0 && gBigger) || (c < 0 && !gBigger)) { f = g }
+        }
+    }
+    out = f
+    double af = F32Size(f)
+    if (af == 340282366920938463463374607431768211456.0) { return 2 }
+    if (af < 1.1754943508222875e-38 && DecimalVsDouble(s, f as double) != 0) { return 2 }
+    return 0
+}

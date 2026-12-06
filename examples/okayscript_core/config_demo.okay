@@ -1,0 +1,60 @@
+// The engine's JSON reader and writer, its tolerant float reader and its command-line parser, written in OkayScript:
+// ports of the C++ okay::json (Json.hpp), okay::ParseTolerantFloat (TolerantNumbers.cpp) and okay::CommandLine
+// (CommandLine.cpp) (okayscript/engine/core/json.okay, tolerant_numbers.okay and command_line.okay in the source tree;
+// the release puts copies in engine\core beside this file, scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_core\config_demo.okay   (it prints config_demo.out)
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/json_compare.cpp,
+// tolerant_numbers_compare.cpp and command_line_compare.cpp check that both give the same answers.
+// Our own code.
+import engine.core.json as js
+import engine.core.tolerant_numbers as tn
+import engine.core.command_line as cl
+
+// The bytes of `s` (the ports take bytes, as the C++ takes any bytes).
+function Bytes(string_view s) -> List<unsigned char> {
+    List<unsigned char> b = List<unsigned char>()
+    for i in 0..s.length { b.Push(s[i]) }
+    return b
+}
+
+function main() {
+    // A settings file: read it, look at two values, write it back indented.
+    List<unsigned char> text = Bytes("{\"name\": \"Okay \\u00e9\", \"volume\": 0.8, \"size\": [1280, 720], \"big\": 1e21, \"tiny\": 5e-324}")
+    js.Value v = js.Null()
+    string why = string()
+    if (js.Parse(text.Items(), ref v, ref why)) {
+        print($"read {v.object.Length()} keys; size has {v.object.Get(2).value.array.Length()} numbers")
+        string out = string()
+        js.Write(v, ref out, 0, 2)
+        print(out.AsStr())
+    }
+    // Mistakes say where they are.
+    string_view[4] bad = ["{\"a\": 01}", "[1, 2,]", "\"\\ud800\"", "{\"a\" 1}"]
+    foreach (b in bad) {
+        js.Value x = js.Null()
+        string err = string()
+        if (!js.Parse(Bytes(b).Items(), ref x, ref err)) { print($"{b} -> {err}") }
+    }
+    // Numbers as the scene loader reads them: nan and inf are numbers; trailing text is not.
+    string_view[6] nums = [" 1.5 ", "-inf", "NaN(1)", "1e", "3.4e39", "0.1"]
+    foreach (n in nums) {
+        float f = 0.0
+        if (tn.ParseTolerantFloat(Bytes(n).Items(), ref f)) { print($"'{n}' -> {f}") } else { print($"'{n}' -> not one number") }
+    }
+    // A command line as the player reads one.
+    cl.CommandLine c = cl.CommandLine()
+    c.Flag("windowed", "run in a window")
+    c.Short(119)
+    c.Value("width", "N", "window width in pixels", "1280")
+    c.Value("cvar", "NAME=VALUE", "set a console variable (repeatable)")
+    List<string> args = List<string>()
+    args.Push(string("-w"))
+    args.Push(string("--cvar"))
+    args.Push(string("god=1"))
+    args.Push(string("--cvar=fps=1"))
+    args.Push(string("level1.okayscene"))
+    if (c.Parse(args)) {
+        print($"windowed {c.GetBool("windowed")}, width {c.GetInt("width")}, cvars {c.GetAll("cvar").Length()}, scene {c.Positionals().Get(0)}")
+    }
+    print(c.Usage("OkaySpacePlayer").AsStr())
+}

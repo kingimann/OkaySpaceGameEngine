@@ -314,6 +314,7 @@ the `string` exists and is not changed. **The compiler checks that** (round E5, 
 | `ParseI64` | `function ParseI64(string_view s, ref long out) -> bool` | an optional `+`/`-` and digits 0-9 into `out`; `false` (out unchanged) if not a number or it does not fit | |
 | `ParseF64` | `function ParseF64(string_view s, ref double out) -> bool` | a decimal number (optional sign, digits, optional `.` and digits, optional `e`/`E` exponent) into `out`, correctly rounded (ties to even); `false` if not a number | |
 | `ParseF64Status` | `function ParseF64Status(string_view s, ref double out) -> int` | `ParseF64` that says what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or a tiny inexact result) | |
+| `ParseF32Status` | `function ParseF32Status(string_view s, ref float out) -> int` | the nearest float, as C's strtof reads it (ties to even, never rounded twice through a double), and what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or below the smallest normal float and not exact) | design note 87 |
 | `AppendUtf16` (function) | `function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool` | appends the UTF-16 units of `s` to `out`; `false` at the first invalid UTF-8 byte | |
 
 `ParseI64` and `ParseF64` take the whole text: spaces, `0x` prefixes, `inf` and `nan` are not numbers; `.5` and `5.`
@@ -1520,7 +1521,7 @@ exactly as described on this page, under these names, until the owner decides:
 
 | Kept name | Where | The type it is about |
 |---|---|---|
-| `ParseI64`, `ParseF64`, `ParseF64Status` | okay.text | `long`, `double` |
+| `ParseI64`, `ParseF64`, `ParseF64Status`, `ParseF32Status` | okay.text | `long`, `double`, `float` |
 | `AppendI64`, `AppendU64`, `AppendF64` | `string` methods | `long`, `unsigned long`, `double` |
 | `AsStr` | `string` method | `string_view` |
 | `PrintI64`, `PrintU64`, `PrintF64`, `PrintF32`, `PrintStr`, `FormatF64` | okay.core | `long`, `unsigned long`, `double`, `float`, `string_view` |

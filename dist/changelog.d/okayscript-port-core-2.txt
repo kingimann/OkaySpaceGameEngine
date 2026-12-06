@@ -1,0 +1,9 @@
+section: OkayScript
+---
+- The engine's JSON reader and writer, its forgiving number reader
+  and its command-line parser now also exist in OkayScript, side by
+  side with the C++ (which stays in use). Tests show both give the
+  same answers. Try the demo:
+  Tools\okayscript.exe run examples\okayscript_core\config_demo.okay
+- Fixed: a number option on the command line with a hidden NUL byte
+  inside it was read as the part before the NUL; it is now refused.

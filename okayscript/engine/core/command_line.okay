@@ -1,0 +1,576 @@
+module engine.core.command_line
+import okay.text
+
+// The engine's command-line parser (engine/include/okay/Core/CommandLine.hpp, engine/src/Core/CommandLine.cpp,
+// okay::CommandLine: the player, the editor and the tools read their arguments with it) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 87). Declare the options, Parse, read them back; Usage builds the
+// --help text from the same declarations. Accepted forms: `--flag`, `--key=value`, `--key value`, `-k`, `-k value`,
+// `-abc` (grouped short flags), bare positionals, `--` (everything after it a positional); a lone `-` is a positional.
+// Numbers are read as the C++ reads them: strtol (base 10) and strtod (decimal, hexadecimal with a 'p' exponent,
+// "inf"/"infinity"; NaN refused), the whole text, out of range refused. Written from the C++ (the same steps in the same
+// order), the C standard's strtol and strtod (7.22.1.3, 7.22.1.4) and IEEE 754's rounding. Our own code.
+// tests/okayscript_compare/interop/command_line_compare.cpp checks it against the C++.
+
+public const int FLAG = 0
+public const int VALUE = 1
+public const int OPTIONAL_VALUE = 2
+
+struct Option {
+    internal string name
+    internal unsigned char shortName
+    internal int kind
+    internal string valueName
+    internal string help
+    internal string defaultValue
+}
+
+struct Seen {
+    internal string name
+    internal string value
+}
+
+// The parser: options declared, then what one Parse found.
+public struct CommandLine {
+    List<Option> options
+    List<Seen> seen
+    List<string> positionals
+    string error
+    bool allowUnknown
+
+    public constructor() {
+        options = List<Option>()
+        seen = List<Seen>()
+        positionals = List<string>()
+        error = string()
+        allowUnknown = false
+    }
+
+    function Add(ref this, string_view name, int kind, string_view valueName, string_view help, string_view def) {
+        options.Push(Option {
+            name = string(name),
+            shortName = 0,
+            kind = kind,
+            valueName = string(valueName),
+            help = string(help),
+            defaultValue = string(def)
+        })
+    }
+    public function Flag(ref this, string_view name, string_view help = "") { Add(name, FLAG, "", help, "") }
+    public function Value(ref this, string_view name, string_view valueName, string_view help = "", string_view def = "") {
+        Add(name, VALUE, valueName, help, def)
+    }
+    public function OptionalValue(ref this, string_view name, string_view valueName, string_view help = "") {
+        Add(name, OPTIONAL_VALUE, valueName, help, "")
+    }
+    // A one-letter alias (`-w`) for the most recently declared option.
+    public function Short(ref this, unsigned char letter) {
+        if (options.Length() > 0) { options.At(options.Length() - 1).shortName = letter }
+    }
+    // Unknown `--options` are kept instead of being an error (`--k=v` records k=v, a bare `--k` a flag).
+    public function AllowUnknown(ref this, bool allow = true) { allowUnknown = allow }
+
+    function FindLong(this, string_view n) -> long {
+        for k in 0..options.Length() {
+            if (options.Get(k).name.AsStr() == n) { return k as long }
+        }
+        return -1
+    }
+    function FindShort(this, unsigned char c) -> long {
+        for k in 0..options.Length() {
+            if (options.Get(k).shortName == c) { return k as long }
+        }
+        return -1
+    }
+    function Fail(ref this, own string why) -> bool {
+        error = why
+        return false
+    }
+    function Note(ref this, string_view name, string_view value) { seen.Push(Seen { name = string(name), value = string(value) }) }
+
+    // The value of option `o` from "=value" (hasInline) or from the next argument; false when a Value option has none.
+    function Take(ref this, long o, bool hasInline, string_view inlineVal, List<string> args, ref unsigned long i, ref string out) -> bool {
+        if (hasInline) {
+            out = string(inlineVal)
+            return true
+        }
+        int kind = options.Get(o as unsigned long).kind
+        if (kind == VALUE) {
+            if (i + 1 >= args.Length()) {
+                string why = string("--")
+                why.Append(options.Get(o as unsigned long).name.AsStr())
+                why.Append(" needs a value")
+                if (options.Get(o as unsigned long).valueName.Length() > 0) {
+                    why.Append(" (")
+                    why.Append(options.Get(o as unsigned long).valueName.AsStr())
+                    why.Append(")")
+                }
+                return Fail(why)
+            }
+            i++
+            out = args.Get(i).Copy()
+            return true
+        }
+        // OptionalValue: the next argument unless it starts with a dash (and is more than "-")
+        if (i + 1 < args.Length() && !(args.Get(i + 1).Length() > 1 && args.Get(i + 1).AsStr()[0] == 45)) {
+            i++
+            out = args.Get(i).Copy()
+        } else {
+            out = string()
+        }
+        return true
+    }
+
+    // Parse the arguments (without the program name). Replaces any earlier result. False on a bad command line; Error says
+    // why.
+    public function Parse(ref this, List<string> args) -> bool {
+        seen = List<Seen>()
+        positionals = List<string>()
+        error = string()
+        bool onlyPositionals = false
+        unsigned long i = 0
+        while (i < args.Length()) {
+            string_view a = args.Get(i).AsStr()
+            if (onlyPositionals || a.length < 2 || a[0] != 45) {
+                positionals.Push(string(a))
+                i++
+                continue
+            }
+            if (a == "--") {
+                onlyPositionals = true
+                i++
+                continue
+            }
+            if (a[1] == 45) {
+                string name = Sub(a, 2, a.length)
+                string val = string()
+                bool hasInline = false
+                long eq = name.AsStr().Find("=")
+                if (eq >= 0) {
+                    val = Sub(name.AsStr(), eq as unsigned long + 1, name.Length())
+                    name = Sub(name.AsStr(), 0, eq as unsigned long)
+                    hasInline = true
+                }
+                long opt = FindLong(name.AsStr())
+                if (opt < 0) {
+                    if (!allowUnknown) {
+                        string why = string("unknown option --")
+                        why.Append(name.AsStr())
+                        return Fail(why)
+                    }
+                    if (hasInline) { Note(name.AsStr(), val.AsStr()) } else { Note(name.AsStr(), "true") }
+                    i++
+                    continue
+                }
+                if (options.Get(opt as unsigned long).kind == FLAG) {
+                    if (hasInline && val.Length() == 0) {
+                        string why = string("--")
+                        why.Append(name.AsStr())
+                        why.Append(" does not take a value")
+                        return Fail(why)
+                    }
+                    if (hasInline) { Note(name.AsStr(), val.AsStr()) } else { Note(name.AsStr(), "true") }
+                    i++
+                    continue
+                }
+                string got = string()
+                if (!Take(opt, hasInline, val.AsStr(), args, ref i, ref got)) { return false }
+                Note(name.AsStr(), got.AsStr())
+            } else {
+                // -x, -x value, or grouped flags -abc
+                string whole = string(a)
+                for k in 1..whole.Length() {
+                    unsigned char c = whole.AsStr()[k]
+                    long opt = FindShort(c)
+                    if (opt < 0) {
+                        string why = string("unknown option -")
+                        why.PushByte(c)
+                        return Fail(why)
+                    }
+                    string optName = options.Get(opt as unsigned long).name.Copy()
+                    if (options.Get(opt as unsigned long).kind == FLAG) {
+                        Note(optName.AsStr(), "true")
+                        continue
+                    }
+                    string val = string()
+                    if (k + 1 < whole.Length()) {
+                        unsigned long from = k + 1
+                        if (whole.AsStr()[from] == 61) { from++ }
+                        val = Sub(whole.AsStr(), from, whole.Length())
+                    } else if (!Take(opt, false, "", args, ref i, ref val)) {
+                        return false
+                    }
+                    Note(optName.AsStr(), val.AsStr())
+                    break
+                }
+            }
+            i++
+        }
+        return true
+    }
+
+    public function Error(this) -> string_view { return error.AsStr() }
+    public function Positionals(this) -> List<string> { return positionals.Copy() }
+
+    // Present on the command line.
+    public function Has(this, string_view name) -> bool {
+        for k in 0..seen.Length() {
+            if (seen.Get(k).name.AsStr() == name) { return true }
+        }
+        return false
+    }
+    // The last value given; else the declared default when there is one; else `def`.
+    public function Get(this, string_view name, string_view def = "") -> string {
+        unsigned long k = seen.Length()
+        while (k > 0) {
+            k--
+            if (seen.Get(k).name.AsStr() == name) { return seen.Get(k).value.Copy() }
+        }
+        long o = FindLong(name)
+        if (o >= 0 && options.Get(o as unsigned long).defaultValue.Length() > 0) {
+            return options.Get(o as unsigned long).defaultValue.Copy()
+        }
+        return string(def)
+    }
+    // Every value given for a repeatable option, in order.
+    public function GetAll(this, string_view name) -> List<string> {
+        List<string> out = List<string>()
+        for k in 0..seen.Length() {
+            if (seen.Get(k).name.AsStr() == name) { out.Push(seen.Get(k).value.Copy()) }
+        }
+        return out
+    }
+    public function GetInt(this, string_view name, int def = 0) -> int {
+        long v = 0
+        string s = Get(name)
+        if (ParseIntStrict(s.AsStr(), ref v) && v >= -2147483648 && v <= 2147483647) { return v as int }
+        return def
+    }
+    public function GetFloat(this, string_view name, float def = 0.0) -> float {
+        double v = 0.0
+        string s = Get(name)
+        if (ParseFloatStrict(s.AsStr(), ref v)) { return v as float }
+        return def
+    }
+    // A flag is true when present; a value 0 / false / off / no (any case) is false. Absent: the declared default read
+    // the same way, else `def`.
+    public function GetBool(this, string_view name, bool def = false) -> bool {
+        string v = string()
+        if (Has(name)) {
+            v = Get(name)
+        } else {
+            long o = FindLong(name)
+            if (o >= 0 && options.Get(o as unsigned long).defaultValue.Length() > 0) {
+                v = options.Get(o as unsigned long).defaultValue.Copy()
+            } else {
+                return def
+            }
+        }
+        string low = string()
+        string_view vs = v.AsStr()
+        for j in 0..vs.length {
+            unsigned char c = vs[j]
+            if (c >= 65 && c <= 90) { c = c + 32 }
+            low.PushByte(c)
+        }
+        string_view l = low.AsStr()
+        if (l == "0" || l == "false" || l == "off" || l == "no") { return false }
+        return true
+    }
+    // With a range check: false (and Error set) when given but malformed or out of range.
+    public function TryGetInt(ref this, string_view name, int lo, int hi, ref int out) -> bool {
+        if (!Has(name)) { return true }
+        long v = 0
+        string s = Get(name)
+        if (!ParseIntStrict(s.AsStr(), ref v) || v < lo as long || v > hi as long) {
+            string why = string("--")
+            why.Append(name)
+            why.Append(" needs a whole number from ")
+            why.AppendI64(lo as long)
+            why.Append(" to ")
+            why.AppendI64(hi as long)
+            return Fail(why)
+        }
+        out = v as int
+        return true
+    }
+    public function TryGetFloat(ref this, string_view name, float lo, float hi, ref float out) -> bool {
+        if (!Has(name)) { return true }
+        double v = 0.0
+        string s = Get(name)
+        if (!ParseFloatStrict(s.AsStr(), ref v) || v < lo as double || v > hi as double) {
+            string why = string("--")
+            why.Append(name)
+            why.Append(" needs a number from ")
+            why.AppendFixed(lo as double, 6)  // std::to_string(float): "%f"
+            why.Append(" to ")
+            why.AppendFixed(hi as double, 6)
+            return Fail(why)
+        }
+        out = v as float
+        return true
+    }
+
+    // "Usage: program [options]" plus an aligned option table.
+    public function Usage(this, string_view program, string_view summary = "") -> string {
+        string out = string("Usage: ")
+        out.Append(program)
+        out.Append(" [options]\n")
+        if (summary.length > 0) {
+            out.Append(summary)
+            out.Append("\n")
+        }
+        List<string> left = List<string>()
+        unsigned long width = 0
+        for k in 0..options.Length() {
+            string l = string("  ")
+            unsigned char sn = options.Get(k).shortName
+            if (sn != 0) {
+                l.PushByte(45)
+                l.PushByte(sn)
+                l.Append(", ")
+            } else {
+                l.Append("    ")
+            }
+            l.Append("--")
+            l.Append(options.Get(k).name.AsStr())
+            int kind = options.Get(k).kind
+            string_view vn = options.Get(k).valueName.AsStr()
+            if (vn.length == 0) { vn = "VALUE" }
+            if (kind == VALUE) {
+                l.Append(" ")
+                l.Append(vn)
+            } else if (kind == OPTIONAL_VALUE) {
+                l.Append(" [")
+                l.Append(vn)
+                l.Append("]")
+            }
+            if (l.Length() > width) { width = l.Length() }
+            left.Push(l)
+        }
+        if (options.Length() > 0) { out.Append("\nOptions:\n") }
+        for k in 0..options.Length() {
+            out.Append(left.Get(k).AsStr())
+            string_view help = options.Get(k).help.AsStr()
+            string_view def = options.Get(k).defaultValue.AsStr()
+            if (help.length > 0 || def.length > 0) {
+                for z in 0..width - left.Get(k).Length() + 2 { out.PushByte(32) }
+                out.Append(help)
+                if (def.length > 0) {
+                    if (help.length > 0) { out.Append(" ") }
+                    out.Append("(default ")
+                    out.Append(def)
+                    out.Append(")")
+                }
+            }
+            out.Append("\n")
+        }
+        return out
+    }
+}
+
+// The bytes from..to of `s` as a new text (a string_view slice must end on a character boundary; these texts are any
+// bytes).
+function Sub(string_view s, unsigned long from, unsigned long to) -> string {
+    string out = string()
+    unsafe {
+        out.AppendBytes(s.Data() + from, to - from)
+    }
+    return out
+}
+
+// ---- strtol and strtod, the whole text
+
+function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+function HexValue(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    return -1
+}
+
+// strtol(s, &end, 10) read the whole of `s` without going out of range (a 64-bit long, as on Linux; on Windows long is
+// 32 bits, but every caller here checks the int range after, which gives the same answer).
+public function ParseIntStrict(string_view s, ref long v) -> bool {
+    if (s.length == 0) { return false }
+    unsigned long i = 0
+    while (i < s.length && IsSpace(s[i])) { i++ }
+    bool neg = false
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        neg = s[i] == 45
+        i++
+    }
+    unsigned long start = i
+    unsigned long mag = 0
+    bool over = false
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        unsigned long d = (s[i] - 48) as unsigned long
+        if (mag > (9223372036854775808 - d) / 10) { over = true } else { mag = mag * 10 + d }
+        i++
+    }
+    if (i == start || i != s.length) { return false }
+    if (over || (!neg && mag > 9223372036854775807) || mag > 9223372036854775808) { return false }
+    if (neg) { v = 0 -% mag as long } else { v = mag as long }
+    return true
+}
+
+// The double of the hexadecimal significand `mant` (with `sticky`: nonzero bits below it) times 2^e2, rounded to
+// nearest even (subnormals and overflow too); 2 when strtod would set ERANGE (an infinity, or below the smallest normal
+// double and not exact), else 0.
+function HexToDouble(unsigned long mant, bool sticky, long e2, bool neg, ref double out) -> int {
+    if (mant == 0) {
+        unsigned long zb = 0
+        if (neg) { zb = 9223372036854775808 }
+        unsafe {
+            out = (&zb as ptr<double>)[0]
+        }
+        return 0
+    }
+    unsigned long len = 64
+    while ((mant >> (len - 1)) == 0) { len-- }
+    long top = len as long - 1 + e2  // the power of two of the highest bit
+    long shift = len as long - 53
+    if (top < -1022) { shift = -1074 - e2 }
+    unsigned long m = mant
+    bool inexact = sticky
+    long e = e2
+    if (shift > 0) {
+        unsigned long dropped = 0
+        bool half = false
+        bool below = sticky
+        if (shift >= 64) {
+            below = below || mant != 0
+            m = 0
+        } else {
+            unsigned long one = 1
+            unsigned long mask = (one << shift as unsigned long) - 1
+            dropped = mant & mask
+            half = ((mant >> (shift - 1) as unsigned long) & 1) == 1
+            below = below || (dropped & ((one << (shift - 1) as unsigned long) - 1)) != 0
+            m = mant >> shift as unsigned long
+        }
+        if (shift == 64) { half = (mant >> 63) == 1 }
+        inexact = half || below
+        if (half && (below || (m & 1) == 1)) { m++ }
+        e = e2 + shift
+        if (m == 9007199254740992) {
+            m = 4503599627370496
+            e++
+        }
+    } else if (shift < 0) {
+        m = mant << (0 - shift) as unsigned long
+        e = e2 + shift
+    }
+    // m * 2^e with m below 2^53
+    unsigned long bits = 0
+    int status = 0
+    if (m == 0) {
+        bits = 0
+        status = 2
+    } else {
+        unsigned long l2 = 64
+        while ((m >> (l2 - 1)) == 0) { l2-- }
+        long t = l2 as long - 1 + e
+        if (t > 1023) {
+            bits = 9218868437227405312
+            status = 2
+        } else if (t < -1022) {
+            bits = m  // a subnormal: e is -1074 here
+            if (inexact) { status = 2 }
+        } else {
+            bits = (((t + 1023) as unsigned long) << 52) | (m & 4503599627370495)
+        }
+    }
+    if (neg) { bits = bits | 9223372036854775808 }
+    unsafe {
+        out = (&bits as ptr<double>)[0]
+    }
+    return status
+}
+
+function LowerIs(string_view s, unsigned long at, string_view word) -> bool {
+    if (at + word.length > s.length) { return false }
+    for k in 0..word.length {
+        unsigned char c = s[at + k]
+        if (c >= 65 && c <= 90) { c = c + 32 }
+        if (c != word[k]) { return false }
+    }
+    return true
+}
+
+// strtod(s, &end) read the whole of `s`, without ERANGE, and not a NaN (ParseFloatStrict of the C++).
+public function ParseFloatStrict(string_view s, ref double v) -> bool {
+    if (s.length == 0) { return false }
+    unsigned long i = 0
+    while (i < s.length && IsSpace(s[i])) { i++ }
+    bool neg = false
+    unsigned long signAt = i
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        neg = s[i] == 45
+        i++
+    }
+    if (LowerIs(s, i, "infinity") && i + 8 == s.length) {
+        if (neg) { v = 0.0 - 1.0 / 0.0 } else { v = 1.0 / 0.0 }
+        return true
+    }
+    if (LowerIs(s, i, "inf") && i + 3 == s.length) {
+        if (neg) { v = 0.0 - 1.0 / 0.0 } else { v = 1.0 / 0.0 }
+        return true
+    }
+    if (LowerIs(s, i, "nan")) { return false }  // a NaN is refused, whatever follows
+    if (i + 1 < s.length && s[i] == 48 && (s[i + 1] == 120 || s[i + 1] == 88)) {
+        unsigned long j = i + 2
+        unsigned long mant = 0
+        bool sticky = false
+        long e2 = 0
+        bool any = false
+        bool dot = false
+        while (j < s.length) {
+            unsigned char c = s[j]
+            int h = HexValue(c)
+            if (h >= 0) {
+                any = true
+                if (mant >> 60 == 0) {
+                    mant = mant * 16 + h as unsigned long
+                    if (dot) { e2 = e2 - 4 }
+                } else {
+                    if (h != 0) { sticky = true }
+                    if (!dot) { e2 = e2 + 4 }
+                }
+            } else if (c == 46 && !dot) {
+                dot = true
+            } else {
+                break
+            }
+            j++
+        }
+        if (!any) { return false }  // "0x" alone: strtod reads the "0" and stops at the 'x'
+        if (j < s.length && (s[j] == 112 || s[j] == 80)) {
+            unsigned long q = j + 1
+            bool eneg = false
+            if (q < s.length && (s[q] == 43 || s[q] == 45)) {
+                eneg = s[q] == 45
+                q++
+            }
+            if (q < s.length && s[q] >= 48 && s[q] <= 57) {
+                long ev = 0
+                while (q < s.length && s[q] >= 48 && s[q] <= 57) {
+                    if (ev < 100000) { ev = ev * 10 + (s[q] - 48) as long }
+                    q++
+                }
+                if (eneg) { e2 = e2 - ev } else { e2 = e2 + ev }
+                j = q
+            }
+        }
+        if (j != s.length) { return false }
+        double d = 0.0
+        if (HexToDouble(mant, sticky, e2, neg, ref d) != 0) { return false }
+        v = d
+        return true
+    }
+    double d = 0.0
+    string rest = Sub(s, signAt, s.length)
+    if (text.ParseF64Status(rest.AsStr(), ref d) != 0) { return false }
+    if (!(d == d)) { return false }
+    v = d
+    return true
+}

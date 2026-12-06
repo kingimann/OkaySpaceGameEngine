@@ -3,6 +3,7 @@
 // floor types 0 and 1, residue types 0/1/2, channel coupling, windows with block size
 // switching, the inverse MDCT and overlap-add. See VorbisDecoder.hpp.
 #include "okay/Audio/VorbisDecoder.hpp"
+#include "okay/Audio/PiFractionTrig.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -708,15 +709,17 @@ struct Mdct {
         }
         tw.resize(static_cast<std::size_t>(H) * 2);
         for (int k = 0; k < H; ++k) {
-            const double a = -kPi * (k + 0.125) / N;
-            tw[2 * k] = static_cast<float>(std::cos(a));
-            tw[2 * k + 1] = static_cast<float>(std::sin(a));
+            double s, c;   // of -pi (k + 1/8) / N, without the C library (PiFractionTrig.hpp)
+            SinCosPiFraction(-(8LL * k + 1), 8LL * N, s, c);
+            tw[2 * k] = static_cast<float>(c);
+            tw[2 * k + 1] = static_cast<float>(s);
         }
         ftw.resize(static_cast<std::size_t>(std::max(H, 2)));
         for (int j = 0; j < H / 2; ++j) {
-            const double a = -2.0 * kPi * j / H;
-            ftw[2 * j] = static_cast<float>(std::cos(a));
-            ftw[2 * j + 1] = static_cast<float>(std::sin(a));
+            double s, c;   // of -2 pi j / H
+            SinCosPiFraction(-2LL * j, H, s, c);
+            ftw[2 * j] = static_cast<float>(c);
+            ftw[2 * j + 1] = static_cast<float>(s);
         }
         work.assign(static_cast<std::size_t>(N), 0.0f);
         dct.assign(static_cast<std::size_t>(N), 0.0f);

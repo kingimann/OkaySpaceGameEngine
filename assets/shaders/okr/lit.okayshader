@@ -19,7 +19,8 @@
 // the 2 x 2 nearest texels compared and blended, as the GL renderer's filtered depth compare does), the outer 18 % of
 // each cascade blended into the next (the last one fades out).
 // Spot / point / area light shadows: one tile per spot light, six cube-face tiles per point or area light, in a 4 x 4
-// atlas, the sun's 12-tap Poisson disk with the same hardware compares.
+// atlas (CLUSTERED: up to 8 x 8, the tiles' matrices after the lights in the lights buffer), the sun's 12-tap Poisson
+// disk with the same hardware compares.
 // Both atlases are compare textures (`texture <name> compare;`, sampleCompare): the renderer binds them with a
 // less-or-equal compare sampler (SamplerDesc::compareLessEqual), so a tap is lit where its depth <= the stored depth.
 // Rectangle Area-light panels (3 x 3 points) and light masks (cookies) for the sun and spot lights.
@@ -42,6 +43,7 @@
 //   w), u_clusterD the depth plane (xyz forward, w -forward.eye), u_clusterGrid x tiles across, y tiles up, z depth
 //   slices, w lights; u_clusterDepth x near, y far, z log(far / near), w a cluster's record count (1 + 32);
 //   lights[8 i + k] light i's u_lightPos, Dir, Color, Cone, Rect, Right, Up, u_localShadow (k = 0..7);
+//   then, from lights[8 n], 4 records per local shadow tile (its world -> tile matrix, column by column);
 //   clusters[c * stride] x the cluster's light count, then one light index per record (x)
 //   u_lightPos[i]   xyz position, w type (0 directional, 1 point, 2 spot, 3 area)
 //   u_lightDir[i]   xyz the way the light points, w range
@@ -118,7 +120,7 @@ uniform vec4 u_cascadeSphere[4];
 uniform vec4 u_cascadeInfo[4];
 uniform mat4 u_localMatrix[16];   // world -> a local shadow tile's (u, v, depth), each 0..1 inside the tile
 uniform vec4 u_localShadow[16];   // per light: x first tile (-1: no shadow), y strength, z bias scale, w texel size at 1 m
-uniform vec4 u_localAtlas;
+uniform vec4 u_localAtlas;      // x on, y texels per tile, z rows from the bottom (OpenGL), w tiles per side (4; 8 with CLUSTERED)
 uniform vec4 u_lightRect[16];     // per light: x panel half width, y half height (an Area light with both > 0 is a
                                   // rectangle), z light-mask row in lightMasks plus one (0: none, so unset means none), w mask scale (sun)
 uniform vec4 u_lightRight[16];    // xyz the light's right axis (panel and mask)
@@ -609,13 +611,20 @@ fragment {
                             tile += fv.z > 0.0 ? 4.0 : 5.0;
                         }
                     }
-                    vec4 sc = u_localMatrix[tile] * vec4(sp0, 1.0);
+                    vec4 sc = vec4(0.0);
+                    if (CLUSTERED > 0.5) {   // the tile's matrix, column by column, after the lights
+                        float tr = u_clusterGrid.w * 8.0 + tile * 4.0;
+                        sc = lights[tr] * sp0.x + lights[tr + 1.0] * sp0.y + lights[tr + 2.0] * sp0.z + lights[tr + 3.0];
+                    } else {
+                        sc = u_localMatrix[tile] * vec4(sp0, 1.0);
+                    }
                     if (sc.w > 0.00001) {
                         vec3 lq = sc.xyz / sc.w;
                         if (lq.x >= 0.0 && lq.x <= 1.0 && lq.y >= 0.0 && lq.y <= 1.0 && lq.z < 1.0) {
-                            float col4 = mod(tile, 4.0);
-                            float row4 = floor(tile / 4.0 + 0.01);
-                            vec2 org = vec2(col4, u_localAtlas.z > 0.5 ? 3.0 - row4 : row4) * 0.25;
+                            float lgrid = max(u_localAtlas.w, 1.0);
+                            float col4 = mod(tile, lgrid);
+                            float row4 = floor(tile / lgrid + 0.01);
+                            vec2 org = vec2(col4, u_localAtlas.z > 0.5 ? lgrid - 1.0 - row4 : row4) / lgrid;
                             float le = 1.0 / u_localAtlas.y;
                             float lr = u_shadow.w / u_localAtlas.y;
                             float lrot = 52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 6.2831853;
@@ -628,7 +637,7 @@ fragment {
                                         : k < 6.5 ? vec2(0.519, 0.767) : k < 7.5 ? vec2(0.185, -0.893) : k < 8.5 ? vec2(0.507, 0.064)
                                         : k < 9.5 ? vec2(0.896, 0.412) : k < 10.5 ? vec2(-0.322, -0.933) : vec2(-0.792, -0.598)) * lr;
                                 vec2 tp = clamp(lq.xy + vec2(lc0 * o.x - ls0 * o.y, ls0 * o.x + lc0 * o.y), vec2(le), vec2(1.0 - le));
-                                ls += sampleCompare(localShadowMap, org + tp * 0.25, lq.z);
+                                ls += sampleCompare(localShadowMap, org + tp / lgrid, lq.z);
                             }
                             lsh = 1.0 - linfo.y * (1.0 - ls / 12.0);
                         }

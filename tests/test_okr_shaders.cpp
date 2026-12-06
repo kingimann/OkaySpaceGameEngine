@@ -546,6 +546,13 @@ int main() {
         CHECK(p.ok);
         if (!p.ok) std::cerr << "  read buffers: " << p.FirstError() << "\n";
         CHECK(p.buffers.size() == 2 && p.buffers[0].inFragment && !p.buffers[0].inVertex && !p.buffers[1].inFragment);
+        CHECK(p.buffers[0].stage == 0 && p.buffers[1].stage == -1);   // a buffer nothing reads takes no stage
+        {   // textures and read buffers share bgfx's 16 stages; a buffer nothing reads does not count
+            std::string many;
+            for (int k = 0; k < 16; ++k) many += "texture t" + std::to_string(k) + ";\n";
+            CHECK(ErrorOf(Prog(many + "buffer b read;\ndefine USE_B = 0;", kClip, "vec4 c = sample(t0, vec2(0.0)); if (USE_B > 0.5) { c += b[0.0]; } color = c;")) == "");
+            CHECK(Has(ErrorOf(Prog(many + "buffer b read;", kClip, "color = sample(t0, vec2(0.0)) + b[0.0];")), "too many textures and buffers"));
+        }
         CHECK(Has(p.fragment.glsl, "readonly buffer OkayBuf_list") && !Has(p.fragment.glsl, "okb_spare"));
         CHECK(!Has(p.vertex.glsl, "okb_list"));
         CHECK(Has(p.fragment.hlsl, "Buffer<float4> okb_list : register(t0)"));

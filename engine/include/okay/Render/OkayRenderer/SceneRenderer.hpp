@@ -4,11 +4,12 @@
 //
 // Written only against Device.hpp: no graphics API and no bgfx here. Per frame (the OpenGL renderer's frame plan):
 //   views 0..3    the sun's shadow cascades (PlanShadows, ShadowSetup.hpp), side by side in one depth atlas;
-//   views 4..19   the spot / point / area lights' shadow tiles (one view per tile) in the local atlas;
-//   view 20       the colour pass: the sky (FramePasses.hpp SkyPass) when the scene wants it in the frame, every visible
+//   views 4..67   the spot / point / area lights' shadow tiles (one view per tile) in the local atlas (4 x 4, or 8 x 8 with the
+//                 light clusters when more than 16 tiles are wanted);
+//   view 68       the colour pass: the sky (FramePasses.hpp SkyPass) when the scene wants it in the frame, every visible
 //                 item (visibility::Build), then the particles inside the frame (SetDrawParticles);
-//   view 21       the opaque meshes' linear depth at half size, when ambient occlusion or depth of field runs;
-//   views 22..    the post chain (PostPasses.hpp), one view per pass, into an RGBA8 picture;
+//   view 69       the opaque meshes' linear depth at half size, when ambient occlusion or depth of field runs;
+//   views 70..    the post chain (PostPasses.hpp), one view per pass, into an RGBA8 picture;
 //   the last view the read-back copy (inside the device).
 // The colour pass is RGBA16F (linear light) when the post chain runs with filmic tone mapping, multisampled when asked.
 // The lit material is the GL renderer's standard material (GLRendererShaders.cpp): base colour x vertex colour x picture,

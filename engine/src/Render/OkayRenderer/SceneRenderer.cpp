@@ -46,9 +46,9 @@ namespace okr {
 namespace {
 // Views 0..3: the sun's cascades; 4..19: the local lights' shadow tiles (SceneRenderer.hpp).
 constexpr std::uint16_t kLocalViewBase = 4;
-constexpr std::uint16_t kColorView = 20;
-constexpr std::uint16_t kDepthView = 21;   // linear depth for the post chain
-constexpr std::uint16_t kPostView = 22;    // the post chain's first pass
+constexpr std::uint16_t kColorView = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles
+constexpr std::uint16_t kDepthView = kColorView + 1;   // linear depth for the post chain
+constexpr std::uint16_t kPostView = kColorView + 2;    // the post chain's first pass
 constexpr int kFloatsPerVertex = kSceneFloatsPerVertex;   // SceneVertexLayout: position 3, normal 3, tangent 3, uv 2, colour 4
 
 // The engine's clip space (OpenGL's: z from -w to w) to the device's: 0..w where the device wants it (Caps::homogeneousDepth).
@@ -951,16 +951,16 @@ void SceneRenderer::ClustersOff() {
 // along the camera's forward axis (from the view-projection: its w row, or its z row for an orthographic camera).
 bool SceneRenderer::ClustersPrepare(const std::vector<LightSample>& lights, const std::vector<float>& lightData, const Mat4& vp, const Vec3& eye) {
     if (!m_clusterOn || !m_clusterProg.Valid() || lights.empty()) return false;
-    const std::uint32_t n = (std::uint32_t)lights.size();
+    const std::uint32_t n = (std::uint32_t)lights.size(), records = (std::uint32_t)(lightData.size() / 4);
     const std::uint32_t clusters = kClusterTiles * kClusterTilesY * kClusterSlices, stride = 1 + kMaxClusterList;
-    if (!m_clusterLights.Valid() || m_clusterLightsCap < n * 8) {
+    if (!m_clusterLights.Valid() || m_clusterLightsCap < records) {
         m_dev.Destroy(m_clusterLights);
-        m_clusterLightsCap = std::max(n * 8, std::max(m_clusterLightsCap * 2, 64u * 8u));
+        m_clusterLightsCap = std::max(records, std::max(m_clusterLightsCap * 2, 64u * 8u + 4u * (std::uint32_t)ShadowPlan::kMaxLocalTilesAll));
         m_clusterLights = m_dev.CreateComputeBuffer(m_clusterLightsCap);
     }
     if (!m_clusterLists.Valid()) m_clusterLists = m_dev.CreateComputeBuffer(clusters * stride);
-    if (!m_clusterLights.Valid() || !m_clusterLists.Valid()) return false;
-    m_dev.UpdateComputeBuffer(m_clusterLights, 0, lightData.data(), n * 8);
+    if (!m_clusterLights.Valid() || !m_clusterLists.Valid() || records < n * 8) return false;
+    m_dev.UpdateComputeBuffer(m_clusterLights, 0, lightData.data(), records);
     auto row = [&](int r, float* o) { for (int c = 0; c < 4; ++c) o[c] = vp.m[c * 4 + r]; };
     float rz[4];
     row(0, m_clusterU[0]); row(1, m_clusterU[1]); row(3, m_clusterU[2]); row(2, rz);
@@ -1534,7 +1534,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     bool shadowOn = false, localOn = false;
     if (ShadowsEnabled()) {
         const int maxTex = (int)std::min<std::uint32_t>(caps.maxTextureSize ? caps.maxTextureSize : 4096u, 8192u);
-        PlanShadows(scene, vp, eye, plan, maxTex);
+        // With the light clusters every light may cast and the local atlas may grow to 8 x 8 tiles; the fixed list: 16, 4 x 4.
+        PlanShadows(scene, vp, eye, plan, maxTex, m_clusterOn ? ShadowPlan::kMaxLocalGrid : ShadowPlan::kLocalGrid,
+                    m_clusterOn ? (int)lights.size() : 16);
         const int S = plan.cascadeSize;
         if (plan.cascades > 0 && S > 0 && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = true;
@@ -1557,7 +1559,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
         // Spot / point / area lights: one perspective tile per spot light, six per point / area light (cube faces), in
         // the local atlas (PlanShadows assigns the tiles; the OpenGL renderer's local pass). One view per tile.
-        const int T = plan.tileSize, G = ShadowPlan::kLocalGrid;
+        const int T = plan.tileSize, G = plan.localGrid;
         if (!plan.local.empty() && T > 0 && EnsureLocalAtlas(T * G)) {
             localOn = true;
             const auto& L = SceneLights::List();
@@ -1565,7 +1567,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 if (ls.light < 0 || ls.light >= (int)L.size()) continue;
                 for (int f = 0; f < ls.tiles; ++f) {
                     const int t = ls.firstTile + f;
-                    if (t < 0 || t >= ShadowPlan::kMaxLocalTiles) continue;
+                    if (t < 0 || t >= G * G) continue;
                     const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
                     ViewDesc v;   // the whole atlas, scissored to the tile; the first tile's view clears it once
                     v.target = m_local;
@@ -1671,7 +1673,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         casInfo[c * 4] = plan.cascade[c].texelWorld;
     }
     // Local shadow tiles: per light the first tile (-1: none), strength, bias, texel size at 1 m; per tile its matrix.
-    float localM[16 * ShadowPlan::kMaxLocalTiles];
+    float localM[16 * ShadowPlan::kMaxLocalTilesAll];
     std::memset(localM, 0, sizeof localM);
     for (std::size_t i = 0; i < NL; ++i) localL[i * 4] = -1.0f;
     if (localOn) {
@@ -1681,20 +1683,23 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             localL[ls.light * 4 + 1] = lights[ls.light].shadowStrength;
             localL[ls.light * 4 + 2] = lights[ls.light].shadowBias;
             localL[ls.light * 4 + 3] = ls.texelAt1;
-            for (int f = 0; f < ls.tiles && ls.firstTile + f < ShadowPlan::kMaxLocalTiles; ++f) {
+            for (int f = 0; f < ls.tiles && ls.firstTile + f < plan.localGrid * plan.localGrid; ++f) {
                 const Mat4 m = toTexture * ls.vp[f];
                 std::memcpy(&localM[(ls.firstTile + f) * 16], m.m, sizeof(float) * 16);
             }
         }
     }
     // The light clusters: every light's eight records (lit's CLUSTERED layout), then the compute pass in view 0.
+    // After the lights, the local shadow tiles' matrices (4 records each, up to 8 x 8 tiles): lit CLUSTERED reads them there.
     if (m_clusterOn) {
-        m_clusterData.resize(lights.size() * 32);
+        m_clusterData.resize(lights.size() * 32 + 16 * ShadowPlan::kMaxLocalTilesAll);
         for (std::size_t i = 0; i < lights.size(); ++i)
             for (int k = 0; k < 8; ++k) std::memcpy(&m_clusterData[i * 32 + (std::size_t)k * 4], &m_lightArrays[(std::size_t)k][i * 4], 4 * sizeof(float));
+        std::memcpy(&m_clusterData[lights.size() * 32], localM, sizeof localM);
     }
     m_stats.clustered = ClustersPrepare(lights, m_clusterData, vp, eye);
-    const float localAtlasU[4] = {localOn ? 1.0f : 0.0f, (float)std::max(plan.tileSize, 1), caps.originBottomLeft ? 1.0f : 0.0f, 0.0f};
+    const float localAtlasU[4] = {localOn ? 1.0f : 0.0f, (float)std::max(plan.tileSize, 1), caps.originBottomLeft ? 1.0f : 0.0f,
+                                  (float)plan.localGrid};
     const TextureHandle localTex = m_dev.RenderTargetDepth(localOn ? m_local : m_noShadow);
     const Mat4 viewProj = toDevice * vp;
     // Flat contact shadows stand in for real ones only when the sun casts but its shadow map is not drawn (Shadows off).
@@ -1737,7 +1742,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_cascadeMatrix", casM, 4);
         Uniform("u_cascadeSphere", casSphere, 4);
         Uniform("u_cascadeInfo", casInfo, 4);
-        Uniform("u_localMatrix", localM, ShadowPlan::kMaxLocalTiles);
+        Uniform("u_localMatrix", localM, ShadowPlan::kMaxLocalTiles);   // the fixed list's 4 x 4 (CLUSTERED: in the lights buffer)
         Uniform("u_localShadow", localL.data(), 16);
         Uniform("u_localAtlas", localAtlasU);
         Uniform("u_lightRect", lrect.data(), 16);

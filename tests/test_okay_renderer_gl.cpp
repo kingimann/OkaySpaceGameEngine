@@ -1153,6 +1153,45 @@ int main() {
                 CHECK(stC.clustered && stC.lights == 160 && stC.lightsDropped == 0);
                 CHECK(lumC > lumD + 5.0);
             }
+            // More than two shadowed point lights: the local atlas grows to 8 x 8 tiles with the clusters (the fixed list
+            // keeps 4 x 4: two point lights' twelve faces). Five lamps, each with a pillar beside it; the floor behind the
+            // farthest pillar is in its lamp's shadow only where that lamp has tiles.
+            Scene s5{"five shadowed lamps"};
+            AddLightFloor(s5, 40.0f);
+            for (int i = 0; i < 5; ++i) {
+                const float z = 4.0f - 4.0f * (float)i;
+                GameObject* lamp = s5.CreateGameObject("Lamp");
+                auto* l = lamp->AddComponent<Light>();
+                l->type = Light::Type::Point; l->range = 6.0f; l->intensity = 2.0f;
+                lamp->transform->localPosition = Vec3{0.0f, 2.0f, z};
+                GameObject* pillar = s5.CreateGameObject("Pillar");
+                pillar->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                pillar->transform->localPosition = Vec3{1.2f, 1.0f, z};
+                pillar->transform->localScale = Vec3{0.4f, 2.0f, 0.4f};
+            }
+            s5.renderSettings.skybox = false;
+            s5.Start(); s5.Update(0.0f); ApplySceneLight(s5);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            std::vector<std::uint8_t> withC(CW * CH * 4), withF(CW * CH * 4);
+            const Vec3 eye5{0, 12, 12};
+            const Mat4 vp5 = Mat4::Perspective(60.0f, (float)CW / (float)CH, 0.1f, 150.0f) * Mat4::LookAt(eye5, Vec3{0, 0, -4}, Vec3{0, 1, 0});
+            clusteredR->Render(s5, vp5, eye5, CW, CH, clear, nullptr, withC.data());
+            const SceneRenderer::Stats stT = clusteredR->LastStats();
+            fixedR.Render(s5, vp5, eye5, CW, CH, clear, nullptr, withF.data());
+            const SceneRenderer::Stats stF = fixedR.LastStats();
+            ShadowsEnabled() = wasOn;
+            auto pix5 = [&](Vec3 p) { const Vec4 c = vp5 * Vec4{p, 1.0f};
+                const int x = (int)((c.x / c.w * 0.5f + 0.5f) * CW), y = (int)((0.5f - c.y / c.w * 0.5f) * CH);
+                return ((std::size_t)y * CW + (std::size_t)x) * 4; };
+            const Vec3 behindFar{2.4f, 0.0f, -12.0f};   // behind the farthest pillar, seen from its lamp
+            std::printf("  five shadowed point lights: clustered %u local tiles, behind the far pillar %.1f; the fixed list %u tiles, %.1f\n",
+                        stT.localShadowTiles, Luma(withC, pix5(behindFar)), stF.localShadowTiles, Luma(withF, pix5(behindFar)));
+            CHECK(stF.localShadowTiles == 12);
+            if (canCluster) {
+                CHECK(stT.localShadowTiles == 30);
+                CHECK(Luma(withC, pix5(behindFar)) < Luma(withF, pix5(behindFar)) - 8.0f);
+            }
         }
     }
 

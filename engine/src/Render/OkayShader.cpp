@@ -508,8 +508,8 @@ public:
                     else Error(a, "a buffer is read, write or readwrite, not '" + a.text + "'");
                 }
                 ExpectP(";", ind ? "after the indirect buffer" : "after the buffer");
-                if ((int)(m_out.textures.size() + bufSyms.size()) >= kMaxProgramTextures)
-                    Error(n, "too many textures and buffers together (at most " + std::to_string(kMaxProgramTextures) + ")");
+                if ((int)bufSyms.size() >= kMaxProgramTextures)   // with the textures: checked once the stages are known
+                    Error(n, "too many buffers (at most " + std::to_string(kMaxProgramTextures) + ")");
                 const int b = AddSym(n.text, ind ? SymKind::Indirect : SymKind::Buffer, Type::Vec4, (int)bufSyms.size());
                 syms[(std::size_t)b].access = acc;
                 bufSyms.push_back(b);
@@ -2894,15 +2894,22 @@ CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& 
     for (int v : p.varySyms) out.varyings.push_back({p.syms[(std::size_t)v].name, p.syms[(std::size_t)v].type});
     out.isCompute = p.cbody >= 0;
     for (int k = 0; k < 3; ++k) out.localSize[k] = p.localSize[k];
-    for (std::size_t i = 0; i < p.bufSyms.size(); ++i) {   // buffer stages follow the texture stages (bgfx shares them)
+    // Buffer stages follow the texture stages (bgfx shares them). A vertex / fragment program's buffer that no stage reads
+    // (one in a branch a define turned off) takes no stage, so it costs none of the 16.
+    int nextStage = (int)out.textures.size();
+    for (std::size_t i = 0; i < p.bufSyms.size(); ++i) {
         const Symbol& sy = p.syms[(std::size_t)p.bufSyms[i]];
         ProgramBuffer b;
         b.name = sy.name;
         b.indirect = sy.kind == SymKind::Indirect;
         b.access = b.indirect ? ProgramBuffer::Access::Write : (ProgramBuffer::Access)sy.access;
-        b.stage = (int)out.textures.size() + (int)i;
         if (!out.isCompute) { b.inVertex = usedIn(1, p.bufSyms[i]); b.inFragment = usedIn(2, p.bufSyms[i]); }
+        b.stage = (out.isCompute || b.inVertex || b.inFragment) ? nextStage++ : -1;
         out.buffers.push_back(b);
+    }
+    if (nextStage > kMaxProgramTextures) {
+        out.errors.push_back({1, 1, "too many textures and buffers together (at most " + std::to_string(kMaxProgramTextures) + ")", ""});
+        return out;
     }
     const std::vector<int> stages = out.isCompute ? std::vector<int>{3} : std::vector<int>{1, 2};
     // Each stage's uniform block: bgfx's own uniforms, then the file's, then the properties; 16 bytes per vec4, 64 per

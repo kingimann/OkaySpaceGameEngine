@@ -55,7 +55,7 @@ rendering foundation are not used.
 |---|---|---|
 | `okr::Device` | `engine/include/okay/Render/OkayRenderer/Device.hpp` | Buffers, textures, render targets (colour and/or depth; a sampled depth is a shadow map; read-back), programs (built `.okayshader` containers per shading language, their uniforms), views (numbered passes drawn in order), draw state, submit, frame, read-back, caps, last-frame counts. Matrices column-major, clip space OpenGL's; pictures RGBA8 top-down. |
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
-| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
+| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the local light tiles (views 4-67), the colour pass (view 68), read-back. |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
 | Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
 | C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (`.okayshader` text, compiled for the backend), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
@@ -131,10 +131,10 @@ has run here (no Vulkan driver, no Mac): unverified.
 | Views | What | Program |
 |---|---|---|
 | 0-3 | the sun's cascades in one depth atlas (`PlanShadows`) | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters) |
-| 4-19 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (one tile per spot, six cube faces per point / area light) | the same |
-| 20 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 21 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 22+ | the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light) | the same |
+| 68 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
+| 69 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 70+ | the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
 | last | the read-back copy | (device) |
 
@@ -445,6 +445,21 @@ difference 0.000); 160 lights: all 160 shade with clusters (mean brightness 129.
 scenes stay close. Speed: "Known, for later" below. Written from Olsson, Billeter and Assarsson 2012 ("Clustered
 Deferred and Forward Shading") as an idea; the code is our own. Direct3D, Vulkan and Metal unverified.
 
+**Piece 3: more lights cast local shadows (done).** With the light clusters, every light (not only the first 16) may cast
+spot / point / area shadows, and when the casting lights want more than 16 tiles the local atlas grows from 4 x 4 to
+8 x 8 tiles (`PlanShadows`' new `maxLocalGrid` and `maxLocalLights`; `ShadowPlan::localGrid`) at the same tile size,
+at most 4096 texels wide (the tiles halve only if they must): up to ten shadowed point lights instead of two. lit reads
+the grid from `u_localAtlas.w`, and with `CLUSTERED` the tiles' matrices from the lights buffer (after the lights), so
+the fixed list's 16 `u_localMatrix` uniforms stay as they were. The local tiles now take views 4-67, so the colour pass
+moved to view 68, the linear depth to 69 and the post chain to 70+ (`CheckCaps` asks for 128 views; this bgfx has
+4096). The old OpenGL and Direct3D 11 renderers call `PlanShadows` with the old values, unchanged. Also in the shader
+compiler: a read buffer no stage reads takes no texture stage, and the 16-stage limit is checked once the stages are
+known (lit's plain form with a 3-texture surface keeps its room). Checked in `okay_renderer_gl` (OpenGL on llvmpipe): five
+shadowed point lamps beside five pillars: 30 local tiles with the clusters, 12 with the fixed list; the floor behind the
+farthest pillar 165 against 201 (in its lamp's shadow only with the clusters). The local-shadow step against the old GL
+renderer (7 tiles) is unchanged; bench `check_backend.py` PASS, 9 of 9 close. The bigger atlas is 4096 x 4096 depth
+(64 MB at 32 bits) only while more than 16 tiles are wanted.
+
 ## Physically based light (branch `local/okr-pbr`, 2026-12-06)
 
 **What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with
@@ -521,7 +536,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
    Instancing groups per LOD.
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
-   replaces today's fixed view numbers (0-3, 4-19, 20, 21, 22+) and makes per-pass timing and new passes cheap to add.
+   replaces today's fixed view numbers (0-3, 4-67, 68, 69, 70+) and makes per-pass timing and new passes cheap to add.
 4. **Screen-space reflections.** From the linear depth and a normal / roughness picture written by the colour pass (a
    second render target): a ray march in screen space with a hierarchical depth step, fading at the screen edges and with
    roughness, mixed with the sky reflection the material already has. Off on the software renderer.

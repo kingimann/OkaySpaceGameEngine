@@ -13,12 +13,12 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Animation | 13 | 118 | [code_index/engine-Animation.md](code_index/engine-Animation.md) |
 | engine-AntiCheat | 19 | 256 | [code_index/engine-AntiCheat.md](code_index/engine-AntiCheat.md) |
 | engine-Audio | 12 | 36 | [code_index/engine-Audio.md](code_index/engine-Audio.md) |
-| engine-Automation | 4 | 60 | [code_index/engine-Automation.md](code_index/engine-Automation.md) |
+| engine-Automation | 6 | 95 | [code_index/engine-Automation.md](code_index/engine-Automation.md) |
 | engine-Backend | 10 | 80 | [code_index/engine-Backend.md](code_index/engine-Backend.md) |
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |
 | engine-Combat | 1 | 6 | [code_index/engine-Combat.md](code_index/engine-Combat.md) |
 | engine-Components | 261 | 761 | [code_index/engine-Components.md](code_index/engine-Components.md) |
-| engine-Core | 87 | 570 | [code_index/engine-Core.md](code_index/engine-Core.md) |
+| engine-Core | 87 | 572 | [code_index/engine-Core.md](code_index/engine-Core.md) |
 | engine-Crypto | 2 | 21 | [code_index/engine-Crypto.md](code_index/engine-Crypto.md) |
 | engine-Debug | 11 | 89 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |
 | engine-Environment | 5 | 51 | [code_index/engine-Environment.md](code_index/engine-Environment.md) |

@@ -46,7 +46,8 @@ constexpr int   kFrames = 900;       // 15 s at 60 fps
 // flight was designed for about kDesignFramesPerCell, and a machine that needs more flies the same path more slowly by the
 // same factor: the streamer then has the same work per frame of flight as on the design machine, and the 10% limit proves
 // the same thing. At most kMaxSlower times slower (the flight then takes 45 s); a machine slower than that has its pop-in
-// reported and NOT checked, and the test prints that it did not check it.
+// reported and NOT checked, and the test prints that it did not check it. The heavy world flies by the same factor (the
+// machine's speed is measured once, on the typical world), so its residency check also proves the same thing anywhere.
 constexpr double kDesignFramesPerCell = 6.0;   // measured: 4.3 to 5.9 on the Linux machines the flight was tuned on
 constexpr double kMaxSlower = 3.0;
 
@@ -333,6 +334,9 @@ int main() {
         say(buf);
     };
 
+    // How much slower than the design machine this one is (see kDesignFramesPerCell), measured on the typical world
+    // in pass 0 and used for both worlds' flights.
+    double slower = 1.0, perCell = 0.0;
     const int passes = std::getenv("OKAY_STRESS_LIGHT_ONLY") ? 1 : 2;
     for (int pass = 0; pass < passes; ++pass) {
         const bool heavy = pass == 1;
@@ -340,17 +344,28 @@ int main() {
         fs::remove_all(dir);
         BuildWorld(dir, heavy);
 
-        // The flight's length (see kDesignFramesPerCell). Only the typical world's pop-in is checked, so only its flight
-        // is lengthened; the heavy world flies at the design speed and its pop-in is reported.
-        int frames = kFrames;
-        double slower = 1.0;
+        // The flight's length (see kDesignFramesPerCell). The machine's speed is measured once, on the typical world, and
+        // both worlds fly the same path that much more slowly. The heavy world needs it too: its residency check (fewer
+        // than 60% of the objects at once) counts every object in the scene, and on a slower machine a design-speed flight
+        // leaves the streamer further behind, so more heavy cells are being made or waiting to be unloaded at once
+        // (CI's Ubuntu machine, 1.33x the design's work: 69% of the objects resident). Flown at the same work per
+        // frame as on the design machine, the 60% limit proves the same thing everywhere: the streamer keeps only the
+        // cells around the camera, not the world. The heavy world is scaled by the machine's factor, not by its own cost
+        // per cell, because its flight was tuned at the design speed on the design machines, where a heavy cell's cost is
+        // whatever it is there; only how much slower this machine is changes. Its pop-in is still only reported.
         if (!heavy) {
-            const double perCell = FramesPerCell(dir, am.FrameBudgetMs());
+            perCell = FramesPerCell(dir, am.FrameBudgetMs());
             slower = perCell / kDesignFramesPerCell;
-            frames = static_cast<int>(kFrames * std::min(std::max(slower, 1.0), kMaxSlower));
+        }
+        const int frames = static_cast<int>(kFrames * std::min(std::max(slower, 1.0), kMaxSlower));
+        {
             char buf[256];
-            std::snprintf(buf, sizeof buf, "  a cell costs %.1f frames of the %.1f ms budget here (design %.1f): %.2fx the design's work, flight %d frames",
-                          perCell, am.FrameBudgetMs(), kDesignFramesPerCell, slower, frames);
+            if (!heavy)
+                std::snprintf(buf, sizeof buf, "  a cell costs %.1f frames of the %.1f ms budget here (design %.1f): %.2fx the design's work, flight %d frames",
+                              perCell, am.FrameBudgetMs(), kDesignFramesPerCell, slower, frames);
+            else
+                std::snprintf(buf, sizeof buf, "  heavy world: flight %d frames (%.2fx the design's work, measured on the typical world)",
+                              frames, slower);
             say(buf);
         }
 

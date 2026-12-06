@@ -412,10 +412,12 @@ Pages PagesOf(const std::string& family) {
     if (family == "msvc")
         return {"https://visualstudio.microsoft.com/visual-cpp-build-tools/", "https://visualstudio.microsoft.com/license-terms/"};
     if (family == "mingw-w64") return {"https://www.mingw-w64.org/downloads/", "https://www.mingw-w64.org/"};
-    if (family == "gdk") return {"https://github.com/microsoft/GDK", "https://github.com/microsoft/GDK"};
+    // Each vendor's own site, never a code host (CLAUDE.md rule 19b: nothing we ship sends the person to GitHub).
+    if (family == "gdk")   // Microsoft Learn's GDK pages; the GDK's licence is shown by its installer
+        return {"https://learn.microsoft.com/gaming/gdk/", "https://learn.microsoft.com/gaming/gdk/"};
     if (family == "emscripten")
         return {"https://emscripten.org/docs/getting_started/downloads.html",
-                "https://github.com/emscripten-core/emscripten/blob/main/LICENSE"};
+                "https://emscripten.org/docs/introducing_emscripten/emscripten_license.html"};
     return {nullptr, nullptr};   // Android: the pages come from sdks.json (the Android tools'), never from us
 }
 

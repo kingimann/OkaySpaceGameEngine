@@ -65,7 +65,7 @@ program. Codes not in this list are not used.
 | OS2008 | missing return | `\`f\` can reach its end without returning a value` |
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
-| OS2011 | not in the language yet (planned), or not in module files | `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
+| OS2011 | not in the language yet (planned), or not in module files | `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)` (only in a function type, `(long[]) => long[]`; a function may return a slice since round E6); `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a constraint on an interface's type parameter is not in the language yet`; `` `Id` cannot be used as a value: it is generic ``. (Methods with their own type parameters, `extend` of a generic type and interfaces with several bases were OS2011 before round E6.) |
 | OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare bool values`; `\`foreach\` needs an array, a slice, a string_view or a dynamic, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
 | OS2014 | nothing to run, or a wrong `main` | `nothing to run: write statements at the top of the file, or a \`function main()\``; `\`main\` takes no parameters`; `\`main\` returns int or nothing`; `a top-level \`return\` gives the exit code: an int, found long` |
@@ -200,6 +200,7 @@ program. Codes not in this list are not used.
 | OS2222 | `ref`, `own` or `borrow` on an event's parameter or on an emit's argument | `` an event's parameters are read only: its handlers get the values lent ... `` |
 | OS2223 | an event with a result | `` an event gives no result: its handlers return nothing ... `` |
 | OS2224 | an event reached other than through a name or fields of one | `` `emit` raises an event named by a name or a field (`emit player.Died(5)`) `` |
+| OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
 
 ## Common mistakes and fixes
 
@@ -1959,6 +1960,97 @@ s.Append("d")
 
 Fix for OS2186: `string kept = string(v)` before the `defer`, then `defer print(kept)`.
 
+### OS2250: a constructor field that has no value yet
+
+A new value starts as zeros, then its constructor runs. A field whose type needs cleanup and has a constructor of its
+own (an `fs.File`, a class reference, a function value) has no value of its type until the constructor sets it: its
+zero bytes are not a File (handle 0 is standard input on Linux). So the constructor must set such a field on every path,
+and must not read it, or call a method of `this`, before it has. The first `=` cleans up nothing; a later one cleans up
+the value it replaces.
+
+```okayscript error=OS2250
+import okay.fs
+
+struct Log {
+    fs.File file
+    long lines
+
+    constructor(string_view path, bool open) {
+        lines = 0
+        if (open) {
+            file = fs.Create(path) catch fs.File()
+        }
+    }
+}
+
+var l = Log("log.txt", false)
+print(l.lines)
+```
+
+Fix: set the field on every path (`else { file = fs.File() }`), or give it a starting value in the struct
+(`fs.File file = fs.File()`).
+
+```okayscript run
+import okay.fs
+
+struct Log {
+    fs.File file
+    long lines
+
+    constructor(string_view path, bool open) {
+        lines = 0
+        if (open) {
+            file = fs.Create(path) catch fs.File()
+        } else {
+            file = fs.File()
+        }
+    }
+}
+
+var l = Log("log.txt", false)
+print(l.file.IsOpen())
+```
+
+```output
+false
+```
+
+### A Mutex, an Atomic or a Channel is never copied
+
+An okay.sync value is shared state that threads use through its address, so it is lent or moved, never copied. A
+plain parameter (`function Bump(sync.Mutex<long> m)`) lends the caller's own Mutex. `var b = a` moves it (OS2059 if `a`
+is used again), and a field, a module variable or a plain parameter cannot give it away (OS2058, OS2057). `spawn F(m)`
+with a plain parameter is refused (OS2081): share it through a module variable, `sync.Shared`, or a lambda of
+`thread.Scope`, `Gather` or `Each`.
+
+```okayscript error=OS2059
+import okay.sync
+
+sync.Mutex<long> a = sync.Mutex<long>(0)
+var b = a
+var g = a.Lock()
+print(g.Get())
+```
+
+```okayscript run
+import okay.sync
+
+function Bump(sync.Mutex<long> m, long step) {
+    var g = m.Lock()
+    g.At() += step
+}
+
+sync.Mutex<long> m = sync.Mutex<long>(0)
+Bump(m, 5)
+Bump(m, 6)
+var g = m.Lock()
+print(g.Get())
+```
+
+```output
+11
+```
+
 ## Runtime panics
 
 A panic ends the program with exit code 70. The first line on standard error is `panic: <message>` (or
@@ -1980,7 +2072,7 @@ innermost first. Panics cannot be caught.
 | `this slot of the Map is empty` | `KeyAt`/`ValueAt` on an empty slot | yes |
 | `out of memory` | the heap could not get memory from the operating system | yes |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | a class object changed through another reference while it is borrowed | yes |
-| `the constructor of X did not set \`f\` (a reference to a class object is never empty)` | a class's constructor left a class-reference field unset | yes |
+| `the constructor of X did not set \`f\` (a reference to a class object is never empty)` | a class's constructor left a class-reference field unset; since 2026-12-06 the checker refuses this first (OS2250), so the panic is a last guard | yes |
 | `a thread could not be started`, `out of memory for a thread's stack`, `a thread's guard page could not be made` | `spawn` failed in the operating system | yes |
 | `stack overflow: the calls went too deep (does a function call itself without end?)` | a call needed more stack than was left, usually a function that calls itself without end (linux-x64 only; elsewhere the system ends the program, exit status 139 on Linux); see [Memory Management](Memory-Management#what-panics) | yes |
 | `a Channel needs room for at least 1 item` | `Channel` made with size 0 | yes |

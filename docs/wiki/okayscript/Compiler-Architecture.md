@@ -92,7 +92,17 @@ The language server passes the editor's unsaved text through the same function (
 
 ## 2. The lexer
 
-The module files use the same lexer as the script VM, `okayscript/src/Lexer.cpp`, unchanged. `LexModule` in
+**One lexer for everything** (since 2026-12-05, #1576). The lexer cuts the text into tokens: names, numbers, strings,
+operators. There is one, `okayscript/src/Lexer.cpp`, and three readers use it: the native compiler's module files, the
+script VM, and the engine's typed front end (`engine/src/Script/`, the base of the engine's C# interpreter), which reads
+with it in its own dialect (`LexOptions::engine` and `LexOptions::csharp`: its extra words, verbatim strings, how it
+reports a mistake). The engine's second lexer (`engine/src/Script/Lexer.cpp`, 388 lines) was deleted. Before the switch
+a test fed the old and the new lexer 3.3 million texts in both engine dialects and found no difference in tokens,
+messages or positions, and the VM dialect was checked unchanged on 1.1 million texts, so no script reads differently.
+This is step 1 of the plan for one OkayScript front end; the next steps (one parser, one checker, one run-time) are
+**Planned** ([Scripts and Programs](Scripts-and-Programs#one-language-later), `docs/status/duplicates_script_render.md`).
+
+The module files use that lexer unchanged. `LexModule` in
 `ModuleParser.cpp` then fixes what the module language reads differently: `..` ranges, hexadecimal, binary and
 exponent number literals (`1e5`), character literals and escapes (`'\u{1F600}'`). Lexer mistakes are `OS1001`.
 Nesting deeper than 512 levels of brackets, blocks or operators is refused (`OS1002`), so deep input cannot overflow
@@ -214,7 +224,9 @@ build, **level 2** for `--release`, **none** for `--no-opt`.
 | `cse.cpp` | redundancy elimination over the dominator tree: repeated computations and loads, a compare a branch already decided (a bounds check after a loop test of the same index disappears), store-to-load forwarding, value ranges (drops `table[k & 63]`'s bounds check) | 1 |
 | `dce.cpp` | dead code removal from liveness | 1 |
 | `inline.cpp` | inlining of small functions and leaves called in loops (an inlined call has no frame in a panic trace) | 2 |
-| `licm.cpp` | loop-invariant code motion (loads too, when the loop writes no memory); copies of read-only values into innermost loops so they stay in registers | 2 |
+| `licm.cpp` | loop-invariant code motion (loads too, when the loop writes no memory); copies of read-only values into innermost loops so they stay in registers; constants too wide for a 32-bit immediate put in a register in front of innermost loops | 2 |
+| `select.cpp` | if-conversion: a small `if`, `if`/`else` or two returning sides of integer work becomes `select` (CMOVcc on x86-64, CSEL on AArch64), after Allen, Kennedy, Porterfield and Warren (1983) | 2 |
+| `version.cpp` | loop versioning: a loop counting up by 1 gets a copy without bounds checks, picked by one test in front of the loop that proves every check would pass (after ABCD, Bodik, Gupta and Sarkar 2000) | 2 |
 
 Level 1 runs `promote`, then up to 8 rounds of block clean-up, propagation, redundancy elimination and dead code
 until nothing changes, then loop rotation and cold-block placement. Level 2 adds two rounds of inlining with the
@@ -316,8 +328,18 @@ With `--release` (as run): `panic: index out of bounds (index 9, length 4)` then
 
 Debug information: Linux programs carry DWARF `.debug_line` (address to line), checked against the trace table by
 `tests/check_dwarf.cpp`, and `.eh_frame` with `.eh_frame_hdr`, so gdb and perf can walk the stack through OkayScript
-frames. There is no DWARF type or variable information yet, so a debugger shows addresses and lines but not local
-variables (design note stage 12, **Planned**). Windows programs have no `.pdata` yet (objects do).
+frames. Since 2026-12-05 (stage 12) linux-x64 programs also carry `.debug_info` and `.debug_abbrev` (DWARF 5): one
+compile unit with the program's types (numbers, `bool`, `char`, structs, classes as pointers to their objects, plain
+enums, enums with data as a union of the tag and one struct per case, arrays, `ptr<T>`, `string_view` and slices as
+`{data, length}`, `List` and `string` as the structs they are) and one subprogram per function with its parameters and
+local variables and where each lives (`DebugTypes.cpp` makes the types; OkayCodegen's x86-64 selector records the
+places, `obj/debug_info.cpp` writes the sections). A value in a register is described by a location list
+(`.debug_loclists`) with one range, its live interval from the register allocator, so after its last use gdb shows
+`<optimized out>` rather than whatever the register holds next; a value in memory has one place for the whole function,
+so read before it is set it shows an old value; one the optimizer folded away shows `<optimized out>`. gdb
+shows `info args`, `info locals` and `print` of structs, arrays and enums (tested by `tests/gdb/run_gdb.sh`).
+linux-arm64 programs have the line table only; Windows programs have no debug information (that needs PDB files, not
+started) and no `.pdata` yet (objects do).
 
 ## 11. The language server
 
@@ -333,7 +355,7 @@ the last version that checked cleanly. JSON is read and written with the languag
 **Status: Implemented.** The same `okayscript` command runs dynamic scripts when its first word is not `build`,
 `check`, `run` or `lsp` (`okayscript/cli/main.cpp`). This is the engine's game scripting language: untyped values,
 dynamic scoping, a budget of instructions, memory and depth for sandboxing. It shares only the lexer with the native
-compiler.
+compiler. What each way can do: [Scripts and Programs](Scripts-and-Programs).
 
 ```text
 script.okay ─> Lexer.cpp ─> Parser.cpp ─> Ast ─> Compile.cpp ─> bytecode chunks ─> stack machine (detail/Vm.ipp)

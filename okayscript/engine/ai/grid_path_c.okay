@@ -1,0 +1,34 @@
+module grid_path_c
+import grid_path as gp
+
+// The C interface of grid_path.okay (docs/scripting/okayscript_systems_design.md section 21; round E8: an `export "C"`
+// list), in its own file: a windows-x64 program (`okayscript run` on Windows, as the shipped example
+// examples/okayscript_ai/path_demo.okay is) may not hold `export "C"` (OS2040), so the module it imports has none; only
+// the object built for C++ (`--emit obj`) is built from this file. An export list names only its own module's
+// functions (OS2180), so each one here calls the port. Each slice is a pointer and a count in C (`out` too: its room,
+// in cells); a Cell is okay::GridCell. A missing `costs` is a null pointer with a count of 0.
+//   int64_t okay_gridpath_find(const uint8_t* walkable, uint64_t n, int32_t width, int32_t height, int32_t sx,
+//                              int32_t sy, int32_t gx, int32_t gy, bool diagonal, const float* costs, uint64_t nc,
+//                              bool smooth, GridCell* out, uint64_t room)
+//   bool okay_gridpath_line_clear(const uint8_t* walkable, uint64_t n, int32_t width, int32_t height, GridCell a,
+//                                 GridCell b)
+//   int64_t okay_gridpath_smooth(const uint8_t* walkable, uint64_t n, int32_t width, int32_t height,
+//                                const GridCell* path, uint64_t np, GridCell* out, uint64_t room)
+// Our own code.
+
+function Find(unsigned char[] walkable, int width, int height, int sx, int sy, int gx, int gy, bool diagonal,
+              float[] costs, bool smooth, gp.Cell[] out) -> long {
+    return gp.GridPath(walkable, width, height, sx, sy, gx, gy, diagonal, costs, smooth, out)
+}
+function LineClear(unsigned char[] walkable, int width, int height, gp.Cell a, gp.Cell b) -> bool {
+    return gp.LineClear(walkable, width, height, a, b)
+}
+function Smooth(unsigned char[] walkable, int width, int height, gp.Cell[] path, gp.Cell[] out) -> long {
+    return gp.Smooth(walkable, width, height, path, out)
+}
+
+export "C" "okay_gridpath_" {
+    find = Find
+    line_clear = LineClear
+    smooth = Smooth
+}

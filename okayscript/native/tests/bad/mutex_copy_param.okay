@@ -1,0 +1,12 @@
+module mutex_copy_param
+import okay.sync
+
+// Design note 22.1: a plain parameter only lends its Mutex, so it cannot be copied into a variable.
+function Keep(sync.Mutex<long> m) {
+    var mine = m
+}
+
+function main() {
+    sync.Mutex<long> a = sync.Mutex<long>(0)
+    Keep(a)
+}

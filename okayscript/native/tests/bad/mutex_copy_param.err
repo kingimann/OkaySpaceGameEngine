@@ -1,0 +1,1 @@
+bad/mutex_copy_param.okay:6:16: error OS2057: `m` is only lent here (a parameter without `own`): its value cannot move out of it

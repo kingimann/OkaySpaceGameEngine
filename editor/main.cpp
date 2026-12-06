@@ -23635,7 +23635,7 @@ void DrawInspector(EditorState& ed) {
         static char newTag[okay::Tags::kMaxLength * 4 + 1] = "";
         static std::string newTagErr;
         if (ImGui::IsWindowAppearing()) newTagErr.clear();
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(UiPx(120));
         bool entered = ImGui::InputTextWithHint("##newtag", "new tag...", newTag, sizeof(newTag),
                                                 ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
@@ -24107,7 +24107,7 @@ void DrawInspector(EditorState& ed) {
             char tex[256];
             std::strncpy(tex, sr->texture.c_str(), sizeof(tex) - 1);
             tex[sizeof(tex) - 1] = '\0';
-            ImGui::SetNextItemWidth(210);
+            ImGui::SetNextItemWidth(UiPx(210));
             if (ImGui::InputText("##spritetex", tex, sizeof(tex))) { sr->texture = tex; ed.dirty = true; }
             oked::FieldTip("##spritetex");
             if (AcceptAssetPathField(sr->texture)) ed.dirty = true;   // drop from Project
@@ -24481,7 +24481,7 @@ void DrawInspector(EditorState& ed) {
             char tex[256];
             std::strncpy(tex, mr->texture.c_str(), sizeof(tex) - 1);
             tex[sizeof(tex) - 1] = '\0';
-            ImGui::SetNextItemWidth(210);
+            ImGui::SetNextItemWidth(UiPx(210));
             if (ImGui::InputText("##meshtex", tex, sizeof(tex))) { mr->texture = tex; ed.dirty = true; }
             oked::FieldTip("##meshtex");
             if (AcceptAssetPathField(mr->texture)) ed.dirty = true;   // drop from Project
@@ -24507,7 +24507,7 @@ void DrawInspector(EditorState& ed) {
                             if (ImGui::ImageButton(("##pt" + pn).c_str(), (ImTextureID)th, ImVec2(48, 48))) {
                                 ed.PushUndo(); mr->texture = id; ed.dirty = true; ImGui::CloseCurrentPopup();
                             }
-                        } else if (ImGui::Button((pn + "##pt").c_str(), ImVec2(54, 54))) {
+                        } else if (ImGui::Button((pn + "##pt").c_str(), ImVec2(UiPx(54), UiPx(54)))) {
                             ed.PushUndo(); mr->texture = id; ed.dirty = true; ImGui::CloseCurrentPopup();
                         }
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", id.c_str());
@@ -24695,7 +24695,7 @@ void DrawInspector(EditorState& ed) {
             ImGui::Checkbox("Sculpt##terr", &g_terrainSculpt);
             ImGui::SameLine(); ImGui::TextDisabled("(Shift = lower/invert)");
             const char* brushes[] = {"Raise / Lower", "Smooth", "Flatten", "Set Height", "Noise", "Erode"};
-            ImGui::SetNextItemWidth(160);
+            ImGui::SetNextItemWidth(UiPx(160));
             ImGui::Combo("Mode##terrbr", &g_terrainBrush, brushes, 6);
             ImGui::SliderFloat("Radius##terr", &g_terrainRadius, 0.5f, 30.0f);
             ImGui::SliderFloat("Strength##terr", &g_terrainStrength, 0.1f, 20.0f);
@@ -24707,7 +24707,7 @@ void DrawInspector(EditorState& ed) {
             SectionHeader("Generate (procedural noise)");
             const char* gens[] = {"Mountains", "Hills", "Plains", "Plateau", "Islands",
                                   "Ridged Mountains", "Canyons"};
-            ImGui::SetNextItemWidth(160);
+            ImGui::SetNextItemWidth(UiPx(160));
             ImGui::Combo("Type##terrgen", &g_terrainGenType, gens, 7);
             ImGui::SliderFloat("Amplitude##terrgen", &g_terrainGenAmp, 1.0f, 60.0f);
             ImGui::SliderFloat("Frequency##terrgen", &g_terrainGenFreq, 0.5f, 12.0f);
@@ -24919,24 +24919,24 @@ void DrawInspector(EditorState& ed) {
                     VoxelTerrain::VoxelMaterial& m = v->materials[mi];
                     ImGui::PushID((int)mi);
                     char nm[64]; std::strncpy(nm, m.name.c_str(), sizeof(nm) - 1); nm[sizeof(nm) - 1] = '\0';
-                    ImGui::SetNextItemWidth(90);
+                    ImGui::SetNextItemWidth(UiPx(90));
                     if (ImGui::InputText("##mname", nm, sizeof(nm))) { m.name = nm; changed = true; }
                     ImGui::SameLine();
                     float mc[4] = {m.color.r, m.color.g, m.color.b, m.color.a};
                     if (ImGui::ColorEdit4("##mcol", mc, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) { m.color = {mc[0], mc[1], mc[2], mc[3]}; changed = true; }
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                     if (ImGui::DragFloat("hard##mh", &m.hardness, 0.05f, 0.1f, 50.0f, "%.1f")) { changed = true; ed.dirty = true; }
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hardness: how slowly it digs. A tool with less power than this cannot dig it at all.");
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                     if (ImGui::DragFloat("kg/m3##md", &m.density, 10.0f, 1.0f, 30000.0f, "%.0f")) ed.dirty = true;
                     ImGui::SameLine();
                     if (ImGui::Checkbox("loose##ml", &m.loose)) ed.dirty = true;
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loose ground (sand, dirt, snow) slumps down to its angle of repose when you dig next to it.");
                     char dr[64]; std::strncpy(dr, m.drop.c_str(), sizeof(dr) - 1); dr[sizeof(dr) - 1] = '\0';
-                    ImGui::SetNextItemWidth(90);
+                    ImGui::SetNextItemWidth(UiPx(90));
                     if (ImGui::InputText("drop item##mdr", dr, sizeof(dr))) { m.drop = dr; ed.dirty = true; }
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inventory item name handed out when this material is collected (Voxel Digger: Give Items). Empty = none.");
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                     if (ImGui::DragFloat("per m3##mpm", &m.dropPerM3, 0.5f, 0.0f, 1000.0f, "%.1f")) ed.dirty = true;
                     ImGui::PopID();
                 }
@@ -25283,7 +25283,7 @@ void DrawInspector(EditorState& ed) {
         if (CompHeader("Skinned Mesh", skm, &toRemove)) {
             skm->ResolveJoints();
             const char* methods[] = {"Linear (fast, GPU)", "Dual quaternion (keeps volume)"};
-            ImGui::SetNextItemWidth(230);
+            ImGui::SetNextItemWidth(UiPx(230));
             if (ImGui::Combo("Skinning##skm", &skm->method, methods, 2)) { ed.dirty = true; skm->Skin(); }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Linear blends bone matrices: fastest, skinned on the GPU, but twisting\n"
@@ -25334,7 +25334,7 @@ void DrawInspector(EditorState& ed) {
             // Morph targets: one slider per shape (faces carry dozens, so filterable).
             static char bsFilter[64] = "";
             ImGui::TextDisabled("%d shapes. Clips animate them with \"weights.<n>\" tracks.", (int)bsh->shapes.size());
-            ImGui::SetNextItemWidth(160);
+            ImGui::SetNextItemWidth(UiPx(160));
             ImGui::InputTextWithHint("##bsfilter", "Filter shapes", bsFilter, sizeof(bsFilter));
             ImGui::SameLine();
             bool changed = false;
@@ -25419,7 +25419,7 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Also turn the object with the root bone's turning — turn-in-place\nand curved-walk clips really rotate the character.");
                 const char* tgts[] = {"This object", "Parent (player / controller)"};
-                ImGui::SetNextItemWidth(220);
+                ImGui::SetNextItemWidth(UiPx(220));
                 if (ImGui::Combo("Moves##marm", &ma->rootMotionApplyTo, tgts, 2)) ed.dirty = true;
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("What the root motion moves. Pick Parent when this model sits under a\nplayer object. A Rigidbody3D there gets it as velocity, so walls still stop it.");
@@ -25431,7 +25431,7 @@ void DrawInspector(EditorState& ed) {
             if (ma->rootMotion && ma->active >= 0 && ma->active < (int)ma->clips.size()) {
                 // Bone picker: nodes of the active clip that carry position tracks.
                 const char* curLbl = ma->rootMotionNode.empty() ? "(auto)" : ma->rootMotionNode.c_str();
-                ImGui::SetNextItemWidth(220);
+                ImGui::SetNextItemWidth(UiPx(220));
                 if (ImGui::BeginCombo("Root Bone##ma", curLbl)) {
                     if (ImGui::Selectable("(auto)", ma->rootMotionNode.empty())) { ma->rootMotionNode.clear(); ed.dirty = true; }
                     for (const auto& nc : ma->clips[ma->active].nodes) {
@@ -25629,7 +25629,7 @@ void DrawInspector(EditorState& ed) {
             // Entry state picker.
             {
                 const char* cur = sm->entry.empty() ? "(first state)" : sm->entry.c_str();
-                ImGui::SetNextItemWidth(200);
+                ImGui::SetNextItemWidth(UiPx(200));
                 if (ImGui::BeginCombo("Entry##asm", cur)) {
                     if (ImGui::Selectable("(first state)", sm->entry.empty())) { sm->entry.clear(); ed.dirty = true; }
                     for (const auto& st : sm->states)
@@ -25669,13 +25669,13 @@ void DrawInspector(EditorState& ed) {
                 ImGui::PushID(4000 + si);
                 ImGui::Separator();
                 char nb[48]; std::snprintf(nb, sizeof(nb), "%s", st.name.c_str());
-                ImGui::SetNextItemWidth(140);
+                ImGui::SetNextItemWidth(UiPx(140));
                 if (ImGui::InputText("State##asm", nb, sizeof(nb))) { st.name = nb; ed.dirty = true; }
                 oked::FieldTip("State##asm");
                 ImGui::SameLine();
                 // Clip picker (from the Model Animator's or the Character's clips); a
                 // blend tree is edited in the graph.
-                ImGui::SetNextItemWidth(150);
+                ImGui::SetNextItemWidth(UiPx(150));
                 if (st.blendTree) {
                     ImGui::TextDisabled("blend tree, %d clips", (int)st.motions.size());
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open Animator Graph to edit its motions.");
@@ -25685,7 +25685,7 @@ void DrawInspector(EditorState& ed) {
                     ImGui::EndCombo();
                 }
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 if (ImGui::DragFloat("##asmspd", &st.speed, 0.02f, 0.05f, 5.0f, "x%.2f")) ed.dirty = true;
                 oked::FieldTip("##asmspd");
                 ImGui::SameLine();
@@ -25727,7 +25727,7 @@ void DrawInspector(EditorState& ed) {
                     AnimStateMachine::Transition& tr = st.transitions[ti];
                     ImGui::PushID(5000 + ti);
                     ImGui::TextDisabled("  ->"); ImGui::SameLine();
-                    ImGui::SetNextItemWidth(120);
+                    ImGui::SetNextItemWidth(UiPx(120));
                     if (ImGui::BeginCombo("##trto", tr.to.empty() ? "(state)" : tr.to.c_str())) {
                         for (const auto& st2 : sm->states)
                             if (ImGui::Selectable(st2.name.c_str(), tr.to == st2.name)) { tr.to = st2.name; ed.dirty = true; }
@@ -25735,24 +25735,24 @@ void DrawInspector(EditorState& ed) {
                     }
                     ImGui::SameLine();
                     int cd = (int)tr.cond;
-                    ImGui::SetNextItemWidth(110);
+                    ImGui::SetNextItemWidth(UiPx(110));
                     if (ImGui::Combo("##trcond", &cd, kCondNames, 6)) { tr.cond = (okay::AnimStateMachine::Cond)cd; ed.dirty = true; }
                     oked::FieldTip("##trcond");
                     if (tr.cond != AnimStateMachine::Cond::OnClipEnd) {
                         ImGui::SameLine();
                         char pb[32]; std::snprintf(pb, sizeof(pb), "%s", tr.param.c_str());
-                        ImGui::SetNextItemWidth(90);
+                        ImGui::SetNextItemWidth(UiPx(90));
                         if (ImGui::InputTextWithHint("##trparam", "param", pb, sizeof(pb))) { tr.param = pb; ed.dirty = true; }
                         oked::FieldTip("##trparam");
                     }
                     if (tr.cond == AnimStateMachine::Cond::FloatGreater || tr.cond == AnimStateMachine::Cond::FloatLess) {
                         ImGui::SameLine();
-                        ImGui::SetNextItemWidth(60);
+                        ImGui::SetNextItemWidth(UiPx(60));
                         if (ImGui::DragFloat("##trval", &tr.value, 0.05f)) ed.dirty = true;
                         oked::FieldTip("##trval");
                     }
                     ImGui::SameLine();
-                    ImGui::SetNextItemWidth(60);
+                    ImGui::SetNextItemWidth(UiPx(60));
                     if (ImGui::DragFloat("##trblend", &tr.blend, 0.01f, 0.0f, 2.0f, "%.2fs")) ed.dirty = true;
                     oked::FieldTip("##trblend");
                     ImGui::SameLine();
@@ -26299,7 +26299,7 @@ void DrawInspector(EditorState& ed) {
                 auto bindCombo = [&](const char* label, std::string& field) {
                     int cur = 0;
                     for (size_t i = 0; i < clips.size(); ++i) if (clips[i] == field) { cur = (int)i + 1; break; }
-                    ImGui::SetNextItemWidth(150);
+                    ImGui::SetNextItemWidth(UiPx(150));
                     if (ImGui::Combo(label, &cur, opts.data(), (int)opts.size())) {
                         field = (cur == 0) ? std::string() : clips[cur - 1];
                         ed.dirty = true;
@@ -26312,16 +26312,16 @@ void DrawInspector(EditorState& ed) {
                     bindCombo("Walk##charstate", ch->clipWalk);
                     bindCombo("Run##charstate",  ch->clipRun);
                 }
-                ImGui::SetNextItemWidth(150);
+                ImGui::SetNextItemWidth(UiPx(150));
                 if (ImGui::SliderFloat("Blend (s)##charblend", &ch->blendTime, 0.0f, 0.6f, "%.2f")) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Crossfade time when switching animations (idle/walk/run or any clip).\n0 = snap instantly.");
             }
 
             SectionHeader("Clothing");
             const char* shirts[] = {"Tank (bare arms)","Short sleeve","Long sleeve"};
-            ImGui::SetNextItemWidth(150); c |= ImGui::Combo("Shirt##char", &ch->shirtStyle, shirts, 3);
+            ImGui::SetNextItemWidth(UiPx(150)); c |= ImGui::Combo("Shirt##char", &ch->shirtStyle, shirts, 3);
             const char* legs[] = {"Trousers","Shorts"};
-            ImGui::SetNextItemWidth(150); c |= ImGui::Combo("Legs##char", &ch->legStyle, legs, 2);
+            ImGui::SetNextItemWidth(UiPx(150)); c |= ImGui::Combo("Legs##char", &ch->legStyle, legs, 2);
             c |= ImGui::Checkbox("Belt##char", &ch->hasBelt);
             ImGui::SameLine(); c |= ImGui::Checkbox("Jacket##char", &ch->hasJacket);
             ImGui::SameLine(); c |= ImGui::Checkbox("Gloves##char", &ch->hasGloves);
@@ -26330,19 +26330,19 @@ void DrawInspector(EditorState& ed) {
             c |= ImGui::Checkbox("Hair##char", &ch->hasHair);
             if (ch->hasHair) {
                 const char* hs[]={"Short","Long","Mohawk","Bun","Spiky","Afro","Ponytail","Buzz"};
-                ImGui::SameLine(); ImGui::SetNextItemWidth(120); c |= ImGui::Combo("##hairstyle", &ch->hairStyle, hs, 8);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(120)); c |= ImGui::Combo("##hairstyle", &ch->hairStyle, hs, 8);
             }
             const char* beards[] = {"None","Full","Goatee","Mustache"};
-            ImGui::SetNextItemWidth(150); c |= ImGui::Combo("Beard##char", &ch->beardStyle, beards, 4);
+            ImGui::SetNextItemWidth(UiPx(150)); c |= ImGui::Combo("Beard##char", &ch->beardStyle, beards, 4);
 
             SectionHeader("Accessories");
             c |= ImGui::Checkbox("Hat##char", &ch->hasHat);
             if (ch->hasHat) {
                 const char* ht[]={"Cap","Helmet","Top Hat","Wizard","Beanie","Cowboy","Crown","Bandana"};
-                ImGui::SameLine(); ImGui::SetNextItemWidth(120); c |= ImGui::Combo("##hatstyle", &ch->hatStyle, ht, 8);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(120)); c |= ImGui::Combo("##hatstyle", &ch->hatStyle, ht, 8);
             }
             const char* gl[] = {"None","Glasses","Sunglasses"};
-            ImGui::SetNextItemWidth(150); c |= ImGui::Combo("Eyewear##char", &ch->glassesStyle, gl, 3);
+            ImGui::SetNextItemWidth(UiPx(150)); c |= ImGui::Combo("Eyewear##char", &ch->glassesStyle, gl, 3);
             c |= ImGui::Checkbox("Mask##char", &ch->hasMask);
             ImGui::SameLine(); c |= ImGui::Checkbox("Scarf##char", &ch->hasScarf);
             c |= ImGui::Checkbox("Shoulder Pads##char", &ch->hasShoulderPads);
@@ -26361,7 +26361,7 @@ void DrawInspector(EditorState& ed) {
             const char* anims[] = {"None","Idle","Walk","Run","Wave","Jump","Crouch","Prone",
                                    "Point","Clap","Thumbs Up","Salute","Wave Both",
                                    "Cheer (happy)","Sad","Angry","Think","Crouch Walk","Fall","Hang"};
-            ImGui::SetNextItemWidth(150);
+            ImGui::SetNextItemWidth(UiPx(150));
             ImGui::Combo("Animation##char", &ch->anim, anims, IM_ARRAYSIZE(anims));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Idle/walk/run/jump are driven by the controllers; the gestures and emotions (Point...Think) are poses you can trigger from scripts (set a Character's anim) or preview here.");
             if (ch->anim != 0) ImGui::SliderFloat("Anim Speed##char", &ch->animSpeed, 0.1f, 3.0f);
@@ -26422,7 +26422,7 @@ void DrawInspector(EditorState& ed) {
                 ImGui::SetTooltip("Non-destructive: the object's own mesh is kept and still editable;\n"
                                   "the modifiers below build what's drawn, collided with and exported.\n"
                                   "Apply bakes one into the mesh for good.");
-            ImGui::SetNextItemWidth(160);
+            ImGui::SetNextItemWidth(UiPx(160));
             if (ImGui::BeginCombo("##addmod", "+ Add Modifier")) {
                 for (int t = 0; t < (int)MT::Count; ++t)
                     if (ImGui::Selectable(okay::MeshModifier::TypeName((MT)t))) {
@@ -26560,7 +26560,7 @@ void DrawInspector(EditorState& ed) {
                             int rm = -1;
                             for (int pi = 0; pi < (int)m.path.size(); ++pi) {
                                 ImGui::PushID(pi);
-                                ImGui::SetNextItemWidth(190);
+                                ImGui::SetNextItemWidth(UiPx(190));
                                 if (ImGui::DragFloat3("##cp", &m.path[pi].x, 0.02f, -1000.0f, 1000.0f, "%.2f")) ed.dirty = true;
                                 ImGui::SameLine();
                                 if (oked::TipSmallButton("Remove", "X##cpx") && m.path.size() > 2) rm = pi;
@@ -26950,7 +26950,7 @@ void DrawInspector(EditorState& ed) {
             ImGui::Spacing();
             if (ImGui::Checkbox("Main", &cam->main)) ed.dirty = true;
             oked::FieldTip("Main");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
             if (ImGui::DragFloat("Depth", &cam->depth, 0.1f)) ed.dirty = true;
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Draw order: lower Depth draws first, higher Depth on top.\n"
@@ -27491,11 +27491,11 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Head-turn ease speed (per second): swings smoothly onto a new target. 0 = snap.");
             if (ImGui::DragFloat("Clamp (deg)##look", &l->clampAngle, 1.0f, 0.0f, 180.0f)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Furthest the whole look may swing from where the animation points\nthe first chain bone. A target behind is watched from the corner\nof the eye instead of the head turning round. 0 = no limit.");
-            ImGui::SetNextItemWidth(90); if (ImGui::DragFloat("Max Distance##look", &l->maxDistance, 0.1f, 0.0f, 100.0f, "%.1f")) ed.dirty = true;
+            ImGui::SetNextItemWidth(UiPx(90)); if (ImGui::DragFloat("Max Distance##look", &l->maxDistance, 0.1f, 0.0f, 100.0f, "%.1f")) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop looking at a target further away than this (0 = any distance).");
             if (l->maxDistance > 0.0f) {
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); if (ImGui::DragFloat("Fade##look", &l->fadeDistance, 0.05f, 0.0f, 20.0f, "%.2f")) ed.dirty = true;
+                ImGui::SetNextItemWidth(UiPx(90)); if (ImGui::DragFloat("Fade##look", &l->fadeDistance, 0.05f, 0.0f, 20.0f, "%.2f")) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("The look fades out over the last stretch of Max Distance, so nothing pops.");
             }
             ImGui::Separator();
@@ -27504,7 +27504,7 @@ void DrawInspector(EditorState& ed) {
             for (std::size_t i = 0; i < l->chainNames.size(); ++i) {
                 ImGui::PushID((int)i);
                 char nb[64]; std::strncpy(nb, l->chainNames[i].c_str(), sizeof(nb) - 1); nb[sizeof(nb) - 1] = '\0';
-                ImGui::SetNextItemWidth(150.0f);
+                ImGui::SetNextItemWidth(UiPx(150.0f));
                 if (ImGui::InputText("##cb", nb, sizeof(nb))) { l->chainNames[i] = nb; ed.dirty = true; }
                 oked::FieldTip("##cb");
                 ImGui::SameLine();
@@ -27512,7 +27512,7 @@ void DrawInspector(EditorState& ed) {
                 // without an entry ramp up to the tip.
                 const std::size_t n = l->chainNames.size();
                 float share = LookAtIK::ShareOf(l->boneWeights, i, n);
-                ImGui::SetNextItemWidth(56.0f);
+                ImGui::SetNextItemWidth(UiPx(56.0f));
                 if (i + 1 < n) {
                     if (ImGui::DragFloat("##sh", &share, 0.01f, 0.0f, 1.0f, "%.2f")) {
                         while (l->boneWeights.size() <= i) l->boneWeights.push_back(LookAtIK::ShareOf(l->boneWeights, l->boneWeights.size(), n));
@@ -27537,7 +27537,7 @@ void DrawInspector(EditorState& ed) {
             for (std::size_t i = 0; i < l->eyeNames.size(); ++i) {
                 ImGui::PushID(1000 + (int)i);
                 char nb[64]; std::strncpy(nb, l->eyeNames[i].c_str(), sizeof(nb) - 1); nb[sizeof(nb) - 1] = '\0';
-                ImGui::SetNextItemWidth(150.0f);
+                ImGui::SetNextItemWidth(UiPx(150.0f));
                 if (ImGui::InputText("##eye", nb, sizeof(nb))) { l->eyeNames[i] = nb; l->eyes.clear(); ed.dirty = true; }
                 oked::FieldTip("##eye");
                 ImGui::SameLine();
@@ -27591,9 +27591,9 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::Checkbox("Toe & Heel Rays##fik", &f->stepProbes)) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Also probe the ground under the toes and the heel: on a stair edge the foot\nrests on the higher step and tilts over it instead of sinking its toes in;\na slope tilts the sole from heel to toe.");
                 if (f->stepProbes) {
-                    ImGui::SetNextItemWidth(90); if (ImGui::DragFloat("Toe Reach##fik", &f->toeReach, 0.005f, 0.0f, 0.5f)) ed.dirty = true;
+                    ImGui::SetNextItemWidth(UiPx(90)); if (ImGui::DragFloat("Toe Reach##fik", &f->toeReach, 0.005f, 0.0f, 0.5f)) ed.dirty = true;
                     ImGui::SameLine();
-                    ImGui::SetNextItemWidth(90); if (ImGui::DragFloat("Heel Reach##fik", &f->heelReach, 0.005f, 0.0f, 0.5f)) ed.dirty = true;
+                    ImGui::SetNextItemWidth(UiPx(90)); if (ImGui::DragFloat("Heel Reach##fik", &f->heelReach, 0.005f, 0.0f, 0.5f)) ed.dirty = true;
                 }
                 if (f->alignToGround) {
                     float ul[3] = {f->footUpAxis.x, f->footUpAxis.y, f->footUpAxis.z};
@@ -27716,7 +27716,7 @@ void DrawInspector(EditorState& ed) {
                 ImGui::Checkbox("Orient Bones##lik", &lb->orient);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Joints that aren't parented in a chain: also rotate the upper/lower\nbones toward the moved joints. A bone chain always turns.");
                 ImGui::Checkbox("IK Active##lik", &lb->ikActive); ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); ImGui::DragFloat("Fade (s)##lik", &lb->fadeTime, 0.01f, 0.0f, 3.0f);
+                ImGui::SetNextItemWidth(UiPx(90)); ImGui::DragFloat("Fade (s)##lik", &lb->fadeTime, 0.01f, 0.0f, 3.0f);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Seconds to blend IK in/out when IK Active changes (scripts: ik_enable).");
             }
         }
@@ -27771,7 +27771,7 @@ void DrawInspector(EditorState& ed) {
                 ImGui::DragFloat("Max Joint Bend##cik", &ci->maxJointBend, 1.0f, 0.0f, 180.0f, ci->maxJointBend <= 0.0f ? "unlimited" : "%.0f deg");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cap how sharply any joint may bend (0 = no limit). A per-bone limit\nbelow replaces it for that joint.");
                 ImGui::Checkbox("IK Active##cik", &ci->ikActive); ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); ImGui::DragFloat("Fade (s)##cik", &ci->fadeTime, 0.01f, 0.0f, 3.0f);
+                ImGui::SetNextItemWidth(UiPx(90)); ImGui::DragFloat("Fade (s)##cik", &ci->fadeTime, 0.01f, 0.0f, 3.0f);
                 if (ed.isPlaying()) ImGui::TextDisabled("Tip error: %.3f", ci->Error());
                 ImGui::Separator();
                 ImGui::Text("Bones root->tip (%d)", (int)ci->boneNames.size());
@@ -27823,7 +27823,7 @@ void DrawInspector(EditorState& ed) {
                 }
                 ImGui::DragFloat("Weight##fbik", &fb->weight, 0.01f, 0.0f, 1.0f);
                 ImGui::Checkbox("IK Active##fbik", &fb->ikActive); ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); ImGui::DragFloat("Fade (s)##fbik", &fb->fadeTime, 0.01f, 0.0f, 3.0f);
+                ImGui::SetNextItemWidth(UiPx(90)); ImGui::DragFloat("Fade (s)##fbik", &fb->fadeTime, 0.01f, 0.0f, 3.0f);
                 ImGui::DragFloat("Soft Reach##fbik", &fb->softness, 0.005f, 0.0f, 0.3f, "%.3f");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ease limbs into full stretch instead of snapping straight (fraction of limb length).");
                 if (ImGui::DragFloat("Stretch##fbik", &fb->stretch, 0.005f, 0.0f, 0.5f, "%.2f")) ed.dirty = true;
@@ -27853,7 +27853,7 @@ void DrawInspector(EditorState& ed) {
                     ImGui::Checkbox("##en", &e.enabled); ImGui::SameLine();
                     const bool open = ImGui::TreeNode(kLimb[l]);
                     if (ed.isPlaying()) {   // live: how strongly it's applied, and whether it got there
-                        ImGui::SameLine(160.0f);
+                        ImGui::SameLine(UiPx(160.0f));
                         ImGui::ProgressBar(fb->EffectiveWeight(l), ImVec2(60.0f, 0.0f), "");
                         if (fb->Reached(l)) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.55f, 1), "reached"); }
                     }
@@ -28583,7 +28583,7 @@ void DrawInspector(EditorState& ed) {
             float bc[4] = {bb->blockColor.r, bb->blockColor.g, bb->blockColor.b, bb->blockColor.a};
             if (ImGui::ColorEdit4("Block Color##bb", bc)) { bb->blockColor = {bc[0], bc[1], bc[2], bc[3]}; ed.dirty = true; }
             oked::FieldTip("Block Color##bb");
-            ImGui::Text("Texture"); ImGui::SameLine(120);
+            ImGui::Text("Texture"); ImGui::SameLine(UiPx(120));
             if (AssetSlot("bbtex", bb->blockTexture, "Texture", {".png", ".jpg", ".jpeg", ".bmp"})) ed.dirty = true;
             char tagbuf[64]; std::snprintf(tagbuf, sizeof(tagbuf), "%s", bb->blockTag.c_str());
             if (ImGui::InputText("Block Tag##bb", tagbuf, sizeof(tagbuf))) { bb->blockTag = tagbuf; ed.dirty = true; }
@@ -28626,7 +28626,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Pillar Thickness##sb");
             if (ImGui::DragFloat("Reach##sb", &sb->reach, 0.25f, 1.0f, 200.0f)) ed.dirty = true;
             oked::FieldTip("Reach##sb");
-            ImGui::Text("Texture"); ImGui::SameLine(120);
+            ImGui::Text("Texture"); ImGui::SameLine(UiPx(120));
             if (AssetSlot("sbtex", sb->structureTexture, "Texture", {".png", ".jpg", ".jpeg", ".bmp"})) ed.dirty = true;
             char tagbuf[64]; std::snprintf(tagbuf, sizeof(tagbuf), "%s", sb->structureTag.c_str());
             if (ImGui::InputText("Structure Tag##sb", tagbuf, sizeof(tagbuf))) { sb->structureTag = tagbuf; ed.dirty = true; }
@@ -28638,9 +28638,9 @@ void DrawInspector(EditorState& ed) {
                 oked::FieldTip("Refund on demolish##sb");
                 auto matRow = [&](const char* lbl, std::string& item, int& cost, const char* id) {
                     char b[64]; std::snprintf(b, sizeof(b), "%s", item.c_str());
-                    ImGui::SetNextItemWidth(110);
+                    ImGui::SetNextItemWidth(UiPx(110));
                     if (ImGui::InputText((std::string(lbl) + "##mi" + id).c_str(), b, sizeof(b))) { item = b; ed.dirty = true; }
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                     if (ImGui::DragInt((std::string("cost##mc") + id).c_str(), &cost, 0.2f, 0, 9999)) ed.dirty = true;
                 };
                 matRow("Wood",  sb->woodItem,  sb->costWood,  "w");
@@ -28682,7 +28682,7 @@ void DrawInspector(EditorState& ed) {
             float pc[4] = {bm->partColor.r, bm->partColor.g, bm->partColor.b, bm->partColor.a};
             if (ImGui::ColorEdit4("Part Color##bm", pc)) { bm->partColor = {pc[0], pc[1], pc[2], pc[3]}; ed.dirty = true; }
             oked::FieldTip("Part Color##bm");
-            ImGui::Text("Texture"); ImGui::SameLine(120);
+            ImGui::Text("Texture"); ImGui::SameLine(UiPx(120));
             if (AssetSlot("bmtex", bm->partTexture, "Texture", {".png", ".jpg", ".jpeg", ".bmp"})) ed.dirty = true;
             char tagbuf[64]; std::snprintf(tagbuf, sizeof(tagbuf), "%s", bm->buildTag.c_str());
             if (ImGui::InputText("Build Tag##bm", tagbuf, sizeof(tagbuf))) { bm->buildTag = tagbuf; ed.dirty = true; }
@@ -28693,7 +28693,7 @@ void DrawInspector(EditorState& ed) {
                 char mn[96]; std::snprintf(mn, sizeof(mn), "%s", bm->modelName.c_str());
                 if (ImGui::InputText("Model Name##bm", mn, sizeof(mn))) { bm->modelName = mn; ed.dirty = true; }
                 oked::FieldTip("Model Name##bm");
-                ImGui::Text("Prefab"); ImGui::SameLine(120);
+                ImGui::Text("Prefab"); ImGui::SameLine(UiPx(120));
                 if (AssetSlot("bmprefab", bm->prefabPath, "Prefab", {".okayprefab"})) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("The Prefab brush stamps this file; Save (P) writes the model here if set.");
                 char mp[160]; std::snprintf(mp, sizeof(mp), "%s", bm->mapPath.c_str());
@@ -28733,7 +28733,7 @@ void DrawInspector(EditorState& ed) {
     // One-letter key field ("" = unbound), mouse button and gamepad button pickers.
     auto bmKey = [&](const char* label, char& key) {
         char b[2] = {static_cast<char>(key > ' ' ? key : (key == ' ' ? '_' : 0)), 0};
-        ImGui::SetNextItemWidth(40);
+        ImGui::SetNextItemWidth(UiPx(40));
         if (ImGui::InputText(label, b, sizeof(b))) {
             char c = b[0];
             if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
@@ -28745,13 +28745,13 @@ void DrawInspector(EditorState& ed) {
     auto bmMouse = [&](const char* label, int& btn) {
         const char* names[] = {"(none)", "Left", "Right", "Middle"};
         int cur = btn < 0 || btn > 2 ? 0 : btn + 1;
-        ImGui::SetNextItemWidth(96);
+        ImGui::SetNextItemWidth(UiPx(96));
         if (ImGui::Combo(label, &cur, names, 4)) { btn = cur - 1; ed.dirty = true; }
     };
     auto bmPad = [&](const char* label, int& btn) {
         const char* names[] = {"(none)", "A", "B", "X", "Y", "Back", "Start", "L", "R"};
         int cur = btn < 0 || btn > 7 ? 0 : btn + 1;
-        ImGui::SetNextItemWidth(96);
+        ImGui::SetNextItemWidth(UiPx(96));
         if (ImGui::Combo(label, &cur, names, 9)) { btn = cur - 1; ed.dirty = true; }
     };
     if (auto* bm = dynamic_cast<BuildMode*>(curComp)) {
@@ -28764,14 +28764,14 @@ void DrawInspector(EditorState& ed) {
                     BuildPaletteItem& it = bm->palette[i];
                     ImGui::PushID((int)i);
                     char nb[64]; std::snprintf(nb, sizeof(nb), "%s", it.name.c_str());
-                    ImGui::SetNextItemWidth(120);
+                    ImGui::SetNextItemWidth(UiPx(120));
                     if (ImGui::InputTextWithHint("##name", "name", nb, sizeof(nb))) { it.name = nb; ed.dirty = true; }
                     oked::FieldTip("##name");
                     ImGui::SameLine();
                     if (oked::TipSmallButton("Remove", "x")) del = (int)i;
-                    ImGui::Text("Prefab"); ImGui::SameLine(120);
+                    ImGui::Text("Prefab"); ImGui::SameLine(UiPx(120));
                     if (AssetSlot("bmdpf", it.prefab, "Prefab", {".okayprefab"})) ed.dirty = true;
-                    ImGui::Text("Icon"); ImGui::SameLine(120);
+                    ImGui::Text("Icon"); ImGui::SameLine(UiPx(120));
                     if (AssetSlot("bmdic", it.icon, "Texture", {".png", ".jpg", ".jpeg"})) ed.dirty = true;
                     ImGui::Separator();
                     ImGui::PopID();
@@ -28919,7 +28919,7 @@ void DrawInspector(EditorState& ed) {
                 ImGui::SameLine();
                 textField("Output##io", l.output, "OnTurnedOn", 120);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(24);
+                ImGui::SetNextItemWidth(UiPx(24));
                 if (ImGui::BeginCombo("##iooutp", "", ImGuiComboFlags_NoPreview)) {
                     for (const auto& n : LogicSource::BuiltInOutputs())
                         if (ImGui::Selectable(n.c_str(), l.output == n)) { l.output = n; ed.dirty = true; }
@@ -28927,7 +28927,7 @@ void DrawInspector(EditorState& ed) {
                 }
                 textField("Target##io", l.target, "(this object)", 140);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(24);
+                ImGui::SetNextItemWidth(UiPx(24));
                 if (ImGui::BeginCombo("##iotgt", "", ImGuiComboFlags_NoPreview)) {
                     if (ImGui::Selectable("(this object)", l.target.empty())) { l.target.clear(); ed.dirty = true; }
                     for (const auto& up : ed.scene().Objects()) {
@@ -28939,7 +28939,7 @@ void DrawInspector(EditorState& ed) {
                 }
                 textField("Input##io", l.input, "Enable / event name", 140);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(24);
+                ImGui::SetNextItemWidth(UiPx(24));
                 if (ImGui::BeginCombo("##ioinp", "", ImGuiComboFlags_NoPreview)) {
                     for (const auto& n : LogicSource::InputNames())
                         if (ImGui::Selectable(n.c_str(), l.input == n)) { l.input = n; ed.dirty = true; }
@@ -28947,7 +28947,7 @@ void DrawInspector(EditorState& ed) {
                 }
                 textField("Param##io", l.param, "optional", 120);
                 oked::FieldTip("Param");
-                ImGui::SetNextItemWidth(80);
+                ImGui::SetNextItemWidth(UiPx(80));
                 if (ImGui::DragFloat("Delay (s)##io", &l.delay, 0.05f, 0.0f, 3600.0f)) { if (l.delay < 0.0f) l.delay = 0.0f; ed.dirty = true; }
                 oked::FieldTip("Delay (s)");
                 ImGui::SameLine();
@@ -29008,7 +29008,7 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::ColorEdit4("Glow When On##lt", g)) { lt->onEmissive = {g[0], g[1], g[2], g[3]}; ed.dirty = true; }
                 oked::FieldTip("Glow When On##lt");
             } else if (lt->kind == LogicTarget::Kind::Spawner) {
-                ImGui::Text("Prefab"); ImGui::SameLine(120);
+                ImGui::Text("Prefab"); ImGui::SameLine(UiPx(120));
                 if (AssetSlot("ltpf", lt->spawnPrefab, "Prefab", {".okayprefab"})) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Empty: uses a Spawner component on this object.");
                 float o[3] = {lt->spawnOffset.x, lt->spawnOffset.y, lt->spawnOffset.z};
@@ -29080,13 +29080,13 @@ void DrawInspector(EditorState& ed) {
             float bgc[4] = {ls->backgroundColor.r, ls->backgroundColor.g, ls->backgroundColor.b, ls->backgroundColor.a};
             if (ImGui::ColorEdit4("Background##ls", bgc)) { ls->backgroundColor = {bgc[0], bgc[1], bgc[2], bgc[3]}; ed.dirty = true; }
             oked::FieldTip("Background##ls");
-            ImGui::Text("Background image"); ImGui::SameLine(150);
+            ImGui::Text("Background image"); ImGui::SameLine(UiPx(150));
             if (AssetSlot("lsbg", ls->backgroundImage, "Image", {".png", ".jpg", ".jpeg", ".bmp"})) ed.dirty = true;
             if (!ls->backgroundImage.empty()) {
                 if (ImGui::Checkbox("Slow zoom##ls", &ls->kenBurns)) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("The background image slowly zooms in while the screen is up.");
             }
-            ImGui::Text("Logo"); ImGui::SameLine(150);
+            ImGui::Text("Logo"); ImGui::SameLine(UiPx(150));
             if (AssetSlot("lslogo", ls->logoImage, "Image", {".png", ".jpg", ".jpeg", ".bmp"})) ed.dirty = true;
             if (!ls->logoImage.empty()) {
                 if (ImGui::SliderFloat("Logo size##ls", &ls->logoSize, 0.05f, 0.8f)) ed.dirty = true;
@@ -29323,11 +29323,11 @@ void DrawInspector(EditorState& ed) {
                     for (std::size_t i = 0; i < ui->rarities.size(); ++i) {
                         ImGui::PushID((int)i);
                         char nb[64]; std::snprintf(nb, sizeof(nb), "%s", ui->rarities[i].item.c_str());
-                        ImGui::SetNextItemWidth(120);
+                        ImGui::SetNextItemWidth(UiPx(120));
                         if (ImGui::InputText("##rn", nb, sizeof(nb))) { ui->rarities[i].item = nb; ed.dirty = true; }
                         oked::FieldTip("##rn");
                         ImGui::SameLine(); float rv[4] = {ui->rarities[i].color.r, ui->rarities[i].color.g, ui->rarities[i].color.b, ui->rarities[i].color.a};
-                        ImGui::SetNextItemWidth(150);
+                        ImGui::SetNextItemWidth(UiPx(150));
                         if (ImGui::ColorEdit4("##rc", rv, ImGuiColorEditFlags_NoInputs)) { ui->rarities[i].color = {rv[0], rv[1], rv[2], rv[3]}; ed.dirty = true; }
                         oked::FieldTip("##rc");
                         ImGui::SameLine();
@@ -29380,18 +29380,18 @@ void DrawInspector(EditorState& ed) {
                             if (!d->loose) { it.w = d->gridW; it.h = d->gridH; it.weight = d->weight; moved = true; }
                         ed.dirty = true;
                     }
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(150);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(150));
                     int wh[2] = {it.w, it.h};
                     if (ImGui::DragInt2("wxh##s", wh, 0.1f, 1, 12)) { it.w = wh[0]; it.h = wh[1]; moved = true; }
                     oked::FieldTip("wxh##s");
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                     if (ImGui::DragInt("##c", &it.count, 0.2f, 1, 9999)) ed.dirty = true;
                     oked::FieldTip("##c");
-                    ImGui::SetNextItemWidth(110); ImGui::Indent(110);
+                    ImGui::SetNextItemWidth(UiPx(110)); ImGui::Indent(110);
                     int xy[2] = {it.x, it.y};
                     if (ImGui::DragInt2("x,y##p", xy, 0.1f, 0, 63)) { it.x = xy[0]; it.y = xy[1]; moved = true; }
                     oked::FieldTip("x,y##p");
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                     if (ImGui::DragFloat("kg##w", &it.weight, 0.05f, 0.0f, 10000.0f, "%.2f")) ed.dirty = true;
                     oked::FieldTip("kg##w");
                     ImGui::Unindent(110);
@@ -29509,11 +29509,11 @@ void DrawInspector(EditorState& ed) {
                     for (std::size_t i = 0; i < gu->rarities.size(); ++i) {
                         ImGui::PushID((int)i);
                         char nb[64]; std::snprintf(nb, sizeof(nb), "%s", gu->rarities[i].item.c_str());
-                        ImGui::SetNextItemWidth(120);
+                        ImGui::SetNextItemWidth(UiPx(120));
                         if (ImGui::InputText("##rn", nb, sizeof(nb))) { gu->rarities[i].item = nb; ed.dirty = true; }
                         oked::FieldTip("##rn");
                         ImGui::SameLine(); float rv[4] = {gu->rarities[i].color.r, gu->rarities[i].color.g, gu->rarities[i].color.b, gu->rarities[i].color.a};
-                        ImGui::SetNextItemWidth(150);
+                        ImGui::SetNextItemWidth(UiPx(150));
                         if (ImGui::ColorEdit4("##rc", rv, ImGuiColorEditFlags_NoInputs)) { gu->rarities[i].color = {rv[0], rv[1], rv[2], rv[3]}; ed.dirty = true; }
                         oked::FieldTip("##rc");
                         ImGui::SameLine();
@@ -29571,7 +29571,7 @@ void DrawInspector(EditorState& ed) {
                     auto& rec = cs->recipes[i];
                     ImGui::PushID((int)i);
                     if (ItemPicker("out##o", rec.output, 110)) ed.dirty = true;
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                     if (ImGui::DragInt("x##oc", &rec.outputCount, 0.1f, 1, 999)) ed.dirty = true;
                     oked::FieldTip("x##oc");
                     ImGui::SameLine();
@@ -29580,7 +29580,7 @@ void DrawInspector(EditorState& ed) {
                     for (std::size_t j = 0; j < rec.inputs.size(); ++j) {
                         ImGui::PushID((int)j);
                         if (ItemPicker("##in", rec.inputs[j].item, 100)) ed.dirty = true;
-                        ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                         if (ImGui::DragInt("##ic", &rec.inputs[j].count, 0.1f, 1, 999)) ed.dirty = true;
                         oked::FieldTip("##ic");
                         ImGui::SameLine();
@@ -30250,10 +30250,10 @@ void DrawInspector(EditorState& ed) {
                 const char* verbs[] = { "Eat", "Drink", "Heal", "Breathe", "Warm", "Damage",
                                         "Poison", "Cure", "Bandage", "TakeAntiRad", "DryOff", "Restore", "Rest" };
                 int vi = 0; for (int k = 0; k < IM_ARRAYSIZE(verbs); ++k) if (r.action == verbs[k]) vi = k;
-                ImGui::SetNextItemWidth(100);
+                ImGui::SetNextItemWidth(UiPx(100));
                 if (ImGui::Combo("##act", &vi, verbs, IM_ARRAYSIZE(verbs))) { r.action = verbs[vi]; ed.dirty = true; }
                 oked::FieldTip("##act");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                 if (ImGui::DragFloat("##amt", &r.amount, 0.5f, 0.0f, 100000.0f)) ed.dirty = true;
                 oked::FieldTip("##amt");
                 ImGui::SameLine();
@@ -30428,7 +30428,7 @@ void DrawInspector(EditorState& ed) {
                 for (int i = 0; i < (int)c->waypoints.size(); ++i) {
                     ImGui::PushID(i);
                     float p[3] = { c->waypoints[i].x, c->waypoints[i].y, c->waypoints[i].z };
-                    ImGui::SetNextItemWidth(180);
+                    ImGui::SetNextItemWidth(UiPx(180));
                     if (ImGui::DragFloat3("##wp", p, 0.1f)) { c->waypoints[i] = { p[0], p[1], p[2] }; ed.dirty = true; }
                     oked::FieldTip("##wp");
                     ImGui::SameLine(); if (ImGui::SmallButton("X")) removeWp = i;
@@ -30499,7 +30499,7 @@ void DrawInspector(EditorState& ed) {
                 ImGui::PushID(i);
                 auto& r = c->recipes[i];
                 if (ItemPicker("##out", r.output, 110)) ed.dirty = true;
-                ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                 if (ImGui::DragInt("x##outc", &r.outputCount, 0.1f, 1, 999)) ed.dirty = true;
                 oked::FieldTip("x##outc");
                 ImGui::SameLine();
@@ -30512,7 +30512,7 @@ void DrawInspector(EditorState& ed) {
                     auto& in = r.inputs[j];
                     ImGui::Indent(16.0f);
                     if (ItemPicker("##ing", in.item, 100)) ed.dirty = true;
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                     if (ImGui::DragInt("##ingc", &in.count, 0.1f, 1, 999)) ed.dirty = true;
                     oked::FieldTip("##ingc");
                     ImGui::SameLine();
@@ -30791,7 +30791,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Invert Y##fp");
             if (ImGui::Checkbox("Can Jump##fp", &fp->canJump)) ed.dirty = true;
             oked::FieldTip("Can Jump##fp");
-            if (fp->canJump) { ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            if (fp->canJump) { ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                 if (ImGui::DragInt("Max Jumps##fp", &fp->maxJumps, 0.1f, 1, 5)) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("1 = single, 2 = double jump, ..."); }
             if (ImGui::Checkbox("Drive Animation##fp", &fp->driveAnimation)) ed.dirty = true;
@@ -30850,11 +30850,11 @@ void DrawInspector(EditorState& ed) {
                 const char* padBtns[] = {"None","A","B","X","Y","Back","Start","L","R","D-pad Up","D-pad Down","D-pad Left","D-pad Right"};
                 int sel = fp->stanceGamepadButton + 1;
                 if (sel < 0 || sel > 12) sel = 0;
-                ImGui::SetNextItemWidth(130);
+                ImGui::SetNextItemWidth(UiPx(130));
                 if (ImGui::Combo("Stance Pad Button##fp", &sel, padBtns, IM_ARRAYSIZE(padBtns))) { fp->stanceGamepadButton = sel - 1; ed.dirty = true; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gamepad: tap to crouch / stand up, hold to go prone.");
                 if (fp->allowProne) {
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                     if (ImGui::DragFloat("Hold For Prone##fp", &fp->proneHoldTime, 0.02f, 0.1f, 2.0f, "%.2fs")) ed.dirty = true;
                     oked::FieldTip("Hold For Prone##fp");
                 }
@@ -30885,7 +30885,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::Checkbox("Right-mouse Zoom##fp", &fp->zoomWithRightMouse)) ed.dirty = true;
             oked::FieldTip("Right-mouse Zoom##fp");
             if (fp->zoomWithRightMouse) {
-                ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                 if (ImGui::DragFloat("FOV##fpz", &fp->zoomFov, 0.5f, 5.0f, 90.0f, "%.0f")) ed.dirty = true;
                 oked::FieldTip("FOV##fpz");
                 if (ImGui::DragFloat("Zoom Sensitivity##fp", &fp->zoomSensitivity, 0.01f, 0.05f, 1.0f)) ed.dirty = true;
@@ -31078,12 +31078,12 @@ void DrawInspector(EditorState& ed) {
                     ImGui::SetTooltip("Locked hides the cursor (Esc releases, click the Game view to recapture).\nConfined keeps it visible inside the Game view.\nNone leaves it free.");
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hide and lock the mouse to the window while playing. Off keeps a normal pointer for clicking UI.");
-            if (tp->canJump) { ImGui::SetNextItemWidth(90);
+            if (tp->canJump) { ImGui::SetNextItemWidth(UiPx(90));
                 if (ImGui::DragInt("Max Jumps##tp", &tp->maxJumps, 0.1f, 1, 5)) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("1 = single, 2 = double jump, ..."); }
             const char* faceModes[] = {"Face Movement", "Face Camera"};
             int fm = (int)tp->faceMode;
-            ImGui::SetNextItemWidth(160);
+            ImGui::SetNextItemWidth(UiPx(160));
             if (ImGui::Combo("Body Facing##tp", &fm, faceModes, 2)) { tp->faceMode = (ThirdPersonController::FaceMode)fm; ed.dirty = true; }
             oked::FieldTip("Body Facing##tp");
 
@@ -31160,11 +31160,11 @@ void DrawInspector(EditorState& ed) {
                 const char* padBtns[] = {"None","A","B","X","Y","Back","Start","L","R","D-pad Up","D-pad Down","D-pad Left","D-pad Right"};
                 int sel = tp->stanceGamepadButton + 1;
                 if (sel < 0 || sel > 12) sel = 0;
-                ImGui::SetNextItemWidth(130);
+                ImGui::SetNextItemWidth(UiPx(130));
                 if (ImGui::Combo("Stance Pad Button##tp", &sel, padBtns, IM_ARRAYSIZE(padBtns))) { tp->stanceGamepadButton = sel - 1; ed.dirty = true; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gamepad: tap to crouch / stand up, hold to go prone.");
                 if (tp->allowProne) {
-                    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                     if (ImGui::DragFloat("Hold For Prone##tp", &tp->proneHoldTime, 0.02f, 0.1f, 2.0f, "%.2fs")) ed.dirty = true;
                     oked::FieldTip("Hold For Prone##tp");
                 }
@@ -31323,7 +31323,7 @@ void DrawInspector(EditorState& ed) {
                 const char* padBtns[] = {"None","A","B","X","Y","Back","Start","L","R","D-pad Up","D-pad Down","D-pad Left","D-pad Right"};
                 int sel = pv->toggleGamepadButton + 1;
                 if (sel < 0 || sel > 12) sel = 0;
-                ImGui::SetNextItemWidth(130);
+                ImGui::SetNextItemWidth(UiPx(130));
                 if (ImGui::Combo("Toggle Pad Button##pv", &sel, padBtns, IM_ARRAYSIZE(padBtns))) {
                     pv->toggleGamepadButton = sel - 1; ed.dirty = true;
                 }
@@ -31686,7 +31686,7 @@ void DrawInspector(EditorState& ed) {
                 const char* padBtns[] = {"None","A","B","X","Y","Back","Start","L","R","D-pad Up","D-pad Down","D-pad Left","D-pad Right"};
                 int sel = pc->stanceGamepadButton + 1;
                 if (sel < 0 || sel > 12) sel = 0;
-                ImGui::SetNextItemWidth(130);
+                ImGui::SetNextItemWidth(UiPx(130));
                 if (ImGui::Combo("Stance Pad Button##p25", &sel, padBtns, IM_ARRAYSIZE(padBtns))) { pc->stanceGamepadButton = sel - 1; ed.dirty = true; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gamepad: tap to crouch / stand up, hold to go prone.");
             }
@@ -32003,7 +32003,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::DragFloat("Turn Speed##ctm", &cm->turnSpeed, 0.1f, 0.0f, 40.0f)) ed.dirty = true;
             oked::FieldTip("Turn Speed##ctm");
             const char* btns[] = {"Left", "Right", "Middle"};
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(UiPx(110));
             if (ImGui::Combo("Click Button##ctm", &cm->mouseButton, btns, 3)) ed.dirty = true;
             oked::FieldTip("Click Button##ctm");
             if (ImGui::Checkbox("Hold To Move##ctm", &cm->holdToMove)) ed.dirty = true;
@@ -32180,7 +32180,7 @@ void DrawInspector(EditorState& ed) {
             char cb[256];
             std::strncpy(cb, a->clipPath.c_str(), sizeof(cb) - 1);
             cb[sizeof(cb) - 1] = '\0';
-            ImGui::SetNextItemWidth(210);
+            ImGui::SetNextItemWidth(UiPx(210));
             if (ImGui::InputText("##audiowav", cb, sizeof(cb))) { a->clipPath = cb; ed.dirty = true; }
             oked::FieldTip("##audiowav");
             if (AcceptAssetPathField(a->clipPath)) ed.dirty = true;   // drop from Project
@@ -32264,7 +32264,7 @@ void DrawInspector(EditorState& ed) {
                 char tb[256];
                 std::strncpy(tb, mp->tracks[i].c_str(), sizeof(tb) - 1);
                 tb[sizeof(tb) - 1] = '\0';
-                ImGui::SetNextItemWidth(200);
+                ImGui::SetNextItemWidth(UiPx(200));
                 if (ImGui::InputText("##track", tb, sizeof(tb))) { mp->tracks[i] = tb; ed.dirty = true; }
                 oked::FieldTip("##track");
                 if (AcceptAssetPathField(mp->tracks[i])) ed.dirty = true;   // drop from Project
@@ -32352,7 +32352,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Also heal the collector this much (needs a Health component).");
             if (ImGui::Checkbox("Respawn##co", &co->respawn)) ed.dirty = true;
             oked::FieldTip("Respawn##co");
-            if (co->respawn) { ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            if (co->respawn) { ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                 if (ImGui::DragFloat("Delay##cord", &co->respawnDelay, 0.05f, 0.0f, 10000.0f)) ed.dirty = true; }
             strField("Collector Tag##co", co->collectorTag, "coCT");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Who can collect it: a tag or name text. Empty = anyone.");
@@ -32435,12 +32435,12 @@ void DrawInspector(EditorState& ed) {
             SectionHeader("Vitals");
             if (ImGui::DragFloat("Health##st", &st->health, 1.0f, 0.0f, 100000.0f)) ed.dirty = true;
             oked::FieldTip("Health##st");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
             if (ImGui::DragFloat("Max##sthp", &st->maxHealth, 1.0f, 1.0f, 100000.0f)) ed.dirty = true;
             oked::FieldTip("Max##sthp");
             if (ImGui::DragFloat("Mana##st", &st->mana, 1.0f, 0.0f, 100000.0f)) ed.dirty = true;
             oked::FieldTip("Mana##st");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
             if (ImGui::DragFloat("Max##stmp", &st->maxMana, 1.0f, 0.0f, 100000.0f)) ed.dirty = true;
             oked::FieldTip("Max##stmp");
             ImGui::ProgressBar(st->HealthFraction(), ImVec2(-1, 0), "HP");
@@ -32449,7 +32449,7 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Level##st");
             if (ImGui::DragInt("XP##st", &st->xp, 1.0f, 0, 1000000)) ed.dirty = true;
             oked::FieldTip("XP##st");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
             if (ImGui::DragInt("To Next##st", &st->xpToNext, 1.0f, 1, 1000000)) ed.dirty = true;
             oked::FieldTip("To Next##st");
             SectionHeader("Attributes");
@@ -32517,7 +32517,7 @@ void DrawInspector(EditorState& ed) {
                     if (inv->slots[i].count > cap) inv->slots[i].count = (int)cap;
                     ed.dirty = true;
                 }
-                ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
                 if (ImGui::DragInt("##invn", &inv->slots[i].count, 0.2f, 0, 9999)) {
                     const long long cap = inv->StackCap(inv->slots[i].item);
                     if (inv->slots[i].count > cap) inv->slots[i].count = (int)cap;
@@ -32547,7 +32547,7 @@ void DrawInspector(EditorState& ed) {
                 char pb[64]; std::strncpy(pb, tm->participants[i].c_str(), sizeof(pb) - 1); pb[sizeof(pb)-1] = '\0';
                 if (active) ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.6f, 1), ">");
                 else ImGui::TextUnformatted(" ");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(160);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(160));
                 if (ImGui::InputText("##part", pb, sizeof(pb))) { tm->participants[i] = pb; ed.dirty = true; }
                 oked::FieldTip("##part");
                 ImGui::SameLine();
@@ -32719,7 +32719,7 @@ void DrawInspector(EditorState& ed) {
             for (std::size_t gi = 0; gi < vc->groupTargets.size(); ++gi) {
                 char gb[128];
                 std::strncpy(gb, vc->groupTargets[gi].c_str(), sizeof(gb) - 1); gb[sizeof(gb) - 1] = '\0';
-                ImGui::SetNextItemWidth(180.0f);
+                ImGui::SetNextItemWidth(UiPx(180.0f));
                 if (ImGui::InputText(("##vcg" + std::to_string(gi)).c_str(), gb, sizeof(gb))) { vc->groupTargets[gi] = gb; ed.dirty = true; }
                 ImGui::SameLine();
                 if (ImGui::SmallButton(("Remove##vcg" + std::to_string(gi)).c_str())) { vc->groupTargets.erase(vc->groupTargets.begin() + (long)gi); ed.dirty = true; break; }
@@ -33053,7 +33053,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::Checkbox("Visible##cv", &cv->visible)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hide/show every widget under this canvas at once.");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(150);
+            ImGui::SetNextItemWidth(UiPx(150));
             if (ImGui::SliderFloat("Opacity##cv", &cv->opacity, 0.0f, 1.0f)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Master fade for this canvas's UI (drive at runtime for fade in/out).");
             ImGui::Separator();
@@ -33233,7 +33233,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::Combo("Auto Start##nm", &m, modes, 4)) { nm->autoStart = (NetworkManager::AutoStart)m; ed.dirty = true; }
             oked::FieldTip("Auto Start##nm");
             int port = nm->autoPort;
-            ImGui::SetNextItemWidth(120);
+            ImGui::SetNextItemWidth(UiPx(120));
             if (ImGui::InputInt("Port##nm", &port)) { nm->autoPort = (std::uint16_t)(port < 0 ? 0 : port); ed.dirty = true; }
             oked::FieldTip("Port##nm");
             if (nm->autoStart == NetworkManager::AutoStart::Join) {
@@ -33715,7 +33715,7 @@ void DrawInspector(EditorState& ed) {
             for (int i = 0; i < (int)dd->options.size(); ++i) {
                 ImGui::PushID(i);
                 char ob[96]; std::strncpy(ob, dd->options[i].c_str(), sizeof(ob) - 1); ob[sizeof(ob)-1] = '\0';
-                ImGui::SetNextItemWidth(160);
+                ImGui::SetNextItemWidth(UiPx(160));
                 if (ImGui::InputText("##opt", ob, sizeof(ob))) { dd->options[i] = ob; ed.dirty = true; }
                 oked::FieldTip("##opt");
                 ImGui::SameLine();
@@ -33760,7 +33760,7 @@ void DrawInspector(EditorState& ed) {
                 for (int i = 0; i < (int)dd->options.size(); ++i) {
                     ImGui::PushID(1000 + i);
                     char ib[8]; std::strncpy(ib, dd->IconOf(i).c_str(), sizeof(ib) - 1); ib[sizeof(ib) - 1] = '\0';
-                    ImGui::SetNextItemWidth(48);
+                    ImGui::SetNextItemWidth(UiPx(48));
                     if (ImGui::InputText((std::string("Icon##") + std::to_string(i)).c_str(), ib, sizeof(ib))) {
                         dd->SetOptionIcon(i, ib); ed.dirty = true;
                     }
@@ -33851,7 +33851,7 @@ void DrawInspector(EditorState& ed) {
                         if (ImGui::Selectable(n.c_str(), n == curClock)) { ta->clock = n; ed.dirty = true; }
                     ImGui::Separator();
                     static char customClock[64] = "";
-                    ImGui::SetNextItemWidth(130);
+                    ImGui::SetNextItemWidth(UiPx(130));
                     const bool entered = ImGui::InputTextWithHint("##taclockname", "custom channel...", customClock, sizeof(customClock),
                                                                   ImGuiInputTextFlags_EnterReturnsTrue);
                     ImGui::SameLine();
@@ -34474,7 +34474,7 @@ void DrawInspector(EditorState& ed) {
                     ImGui::PushID(20000 + (int)i);
                     auto& sh = mm->mapShapes[i];
                     int ki = (int)sh.kind;
-                    ImGui::SetNextItemWidth(80);
+                    ImGui::SetNextItemWidth(UiPx(80));
                     if (ImGui::Combo("##shk", &ki, kinds, 3)) { sh.kind = (Minimap::MapShape::Kind)ki; ed.dirty = true; }
                     oked::FieldTip("##shk");
                     ImGui::SameLine();
@@ -34482,7 +34482,7 @@ void DrawInspector(EditorState& ed) {
                     if (ImGui::ColorEdit4("##shc", sc, ImGuiColorEditFlags_NoInputs)) { sh.color = {sc[0],sc[1],sc[2],sc[3]}; ed.dirty = true; }
                     oked::FieldTip("##shc");
                     ImGui::SameLine();
-                    ImGui::SetNextItemWidth(70);
+                    ImGui::SetNextItemWidth(UiPx(70));
                     if (ImGui::DragFloat("##sht", &sh.thickness, 0.2f, 0.5f, 64.0f, "w%.1f")) ed.dirty = true;
                     oked::FieldTip("##sht");
                     if (sh.kind != Minimap::MapShape::Kind::Line) { ImGui::SameLine(); if (ImGui::Checkbox("Fill##shf", &sh.filled)) ed.dirty = true; }
@@ -34493,7 +34493,7 @@ void DrawInspector(EditorState& ed) {
                     for (std::size_t p = 0; p < sh.points.size(); ++p) {
                         ImGui::PushID((int)p);
                         float pv[2] = {sh.points[p].x, sh.points[p].y};
-                        ImGui::SetNextItemWidth(160);
+                        ImGui::SetNextItemWidth(UiPx(160));
                         if (ImGui::DragFloat2("##shp", pv, 0.25f)) { sh.points[p] = {pv[0], pv[1]}; ed.dirty = true; }
                         oked::FieldTip("##shp");
                         ImGui::SameLine();
@@ -34772,7 +34772,7 @@ void DrawInspector(EditorState& ed) {
         if (CompHeader("UI Raw Image", ri, &toRemove)) {
             AnchorCombo("Anchor##uri", ri->anchor, ed);
             UIRectFields("uri", ri->anchor, ri->position, ri->size, ed);
-            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Texture"); ImGui::SameLine(80);
+            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Texture"); ImGui::SameLine(UiPx(80));
             if (AssetSlot("uritex", ri->texture, "Image", {".png", ".jpg", ".jpeg", ".bmp", ".tga"})) ed.dirty = true;
             TexFieldThumb(ri->texture);
             int tw = 0, th = 0;
@@ -34814,7 +34814,7 @@ void DrawInspector(EditorState& ed) {
         if (CompHeader("UI Image", im, &toRemove)) {
             AnchorCombo("Anchor##uim", im->anchor, ed);
             UIRectFields("uim", im->anchor, im->position, im->size, ed);
-            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Image"); ImGui::SameLine(80);
+            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Image"); ImGui::SameLine(UiPx(80));
             if (AssetSlot("uimtex", im->texture, "Image", {".png", ".jpg", ".jpeg", ".bmp", ".tga"})) ed.dirty = true;
             TexFieldThumb(im->texture);
             if (!im->texture.empty()) {
@@ -35177,7 +35177,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::Checkbox("Animate##utb", &tb->animate)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The selection slides to the new tab");
             if (tb->animate) {
-                ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                 if (ImGui::DragFloat("Speed##utbanim", &tb->animSpeed, 0.2f, 1.0f, 60.0f)) ed.dirty = true;
                 oked::FieldTip("Speed##utbanim");
             }
@@ -35186,10 +35186,10 @@ void DrawInspector(EditorState& ed) {
             if (tb->hotkeys) {
                 char pk[16]; std::strncpy(pk, tb->prevKey.c_str(), sizeof(pk) - 1); pk[sizeof(pk) - 1] = '\0';
                 char nk[16]; std::strncpy(nk, tb->nextKey.c_str(), sizeof(nk) - 1); nk[sizeof(nk) - 1] = '\0';
-                ImGui::SetNextItemWidth(60);
+                ImGui::SetNextItemWidth(UiPx(60));
                 if (ImGui::InputText("Prev##utbkey", pk, sizeof(pk))) { tb->prevKey = pk; ed.dirty = true; }
                 oked::FieldTip("Prev##utbkey");
-                ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                 if (ImGui::InputText("Next##utbkey", nk, sizeof(nk))) { tb->nextKey = nk; ed.dirty = true; }
                 oked::FieldTip("Next##utbkey");
                 ImGui::SameLine();
@@ -35204,14 +35204,14 @@ void DrawInspector(EditorState& ed) {
             for (int i = 0; i < (int)tb->tabs.size(); ++i) {
                 ImGui::PushID(i);
                 char ob[64]; std::strncpy(ob, tb->tabs[i].c_str(), sizeof(ob) - 1); ob[sizeof(ob) - 1] = '\0';
-                ImGui::SetNextItemWidth(120);
+                ImGui::SetNextItemWidth(UiPx(120));
                 if (ImGui::InputText("##tab", ob, sizeof(ob))) { tb->tabs[i] = ob; ed.dirty = true; }
                 oked::FieldTip("##tab");
                 ImGui::SameLine();
                 // Page (content object) for this tab. Accepts a name typed in or a
                 // GameObject dropped from the Hierarchy.
                 char pb[96]; std::strncpy(pb, tb->pages[i].c_str(), sizeof(pb) - 1); pb[sizeof(pb) - 1] = '\0';
-                ImGui::SetNextItemWidth(150);
+                ImGui::SetNextItemWidth(UiPx(150));
                 if (ImGui::InputText("Page##pg", pb, sizeof(pb))) { tb->pages[i] = pb; ed.dirty = true; }
                 oked::FieldTip("Page##pg");
                 if (ImGui::BeginDragDropTarget()) {
@@ -35228,7 +35228,7 @@ void DrawInspector(EditorState& ed) {
                 // badge (0 none, -1 dot, N number) and whether the tab can be picked.
                 char ib[192]; std::strncpy(ib, tb->IconOf(i).c_str(), sizeof(ib) - 1); ib[sizeof(ib) - 1] = '\0';
                 ImGui::Indent(12.0f);
-                ImGui::SetNextItemWidth(120);
+                ImGui::SetNextItemWidth(UiPx(120));
                 if (ImGui::InputText("Icon##ic", ib, sizeof(ib))) { tb->SetIcon(i, ib); ed.dirty = true; }
                 oked::FieldTip("Icon##ic");
                 if (ImGui::BeginDragDropTarget()) {
@@ -35237,7 +35237,7 @@ void DrawInspector(EditorState& ed) {
                     }
                     ImGui::EndDragDropTarget();
                 }
-                ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                 int bdg = tb->BadgeOf(i);
                 if (ImGui::DragInt("Badge##bd", &bdg, 0.1f, -1, 999)) { tb->SetBadge(i, bdg); ed.dirty = true; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = none, -1 = a dot, N = a number");
@@ -35465,7 +35465,7 @@ void DrawInspector(EditorState& ed) {
                 static const Opt opts[] = {{"(none)", 0}, {"Escape", 27}, {"Space", ' '}, {"Enter", '\r'}, {"Tab", '\t'}, {"Backspace", 8}, {"E", 'e'}, {"Q", 'q'}, {"F", 'f'}};
                 int cur = 0;
                 for (int i = 0; i < (int)(sizeof(opts) / sizeof(opts[0])); ++i) if (opts[i].code == sp->skipKey) cur = i;
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 if (ImGui::BeginCombo("Skip Key##sp", opts[cur].name)) {
                     for (int i = 0; i < (int)(sizeof(opts) / sizeof(opts[0])); ++i)
                         if (ImGui::Selectable(opts[i].name, cur == i)) { sp->skipKey = opts[i].code; ed.dirty = true; }
@@ -35549,7 +35549,7 @@ void DrawInspector(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
         // The Inspector's main action: the full width of the panel's content (round 6; it was a 260-pixel button over a full-width red
         // Delete bar, the owner: "the delete gameobject is bigger then the add component").
-        acClicked = ImGui::Button(("+  " + okay::displaynames::Word("Add Component")).c_str(), ImVec2(-1, 32));   // "Add Part"
+        acClicked = ImGui::Button(("+  " + okay::displaynames::Word("Add Component")).c_str(), ImVec2(-1, UiPx(32)));   // "Add Part"
         ImGui::PopStyleColor(4);
     }
     if (acClicked) {
@@ -36147,9 +36147,9 @@ void DrawInspector(EditorState& ed) {
                 ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f),
                                    "Already exists — the existing file will be attached.");
         }
-        bool create = ImGui::Button("Create and Add", ImVec2(140, 0)) || enter;
+        bool create = ImGui::Button("Create and Add", ImVec2(UiPx(140), 0)) || enter;
         ImGui::SameLine();
-        bool cancel = ImGui::Button("Cancel", ImVec2(100, 0));
+        bool cancel = ImGui::Button("Cancel", ImVec2(UiPx(100), 0));
         if (create && g_newScriptName[0] && g_newScriptGO) {
             namespace fs = std::filesystem;
             fs::path assets = ed.projectDir().empty() ? fs::path("Assets")
@@ -36198,10 +36198,10 @@ void DrawInspector(EditorState& ed) {
             else ImGui::Text("Delete \"%s\" and its children?", go ? go->name.c_str() : "");
             ImGui::TextDisabled("Ctrl+Z brings it back.");
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.20f, 0.20f, 1.0f));
-            if (ImGui::Button("Delete", ImVec2(110, 0))) { ImGui::CloseCurrentPopup(); ed.DeleteSelected(); }
+            if (ImGui::Button("Delete", ImVec2(UiPx(110), 0))) { ImGui::CloseCurrentPopup(); ed.DeleteSelected(); }
             ImGui::PopStyleColor();
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(110, 0))) ImGui::CloseCurrentPopup();
+            if (ImGui::Button("Cancel", ImVec2(UiPx(110), 0))) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
     }

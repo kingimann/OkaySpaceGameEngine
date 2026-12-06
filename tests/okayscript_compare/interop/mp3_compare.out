@@ -1,4 +1,5 @@
 mp3 tables: 10682 entries compared, 0 differ
+pi fraction sin and cos: 212160 compared, 0 differ
 mp3 made-up files: 1500 compared (1384 decoded, 116 refused, 227 with a LAME tag; 7145 frames, 67 as silence; 9418518 samples), 0 differ
 mp3 streams: 454 opened, 10896 calls, 7037974 samples
 identical

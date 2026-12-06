@@ -15,6 +15,7 @@
 #include "arm64/abi_aapcs64.hpp"
 #include "arm64/encode.hpp"
 #include "arm64/vector.hpp"
+#include "obj/debug_info.hpp"
 
 #include <cstdint>
 #include <map>
@@ -861,6 +862,16 @@ void selectFunction(Image& im, const Function& f) {
     im.frames.back().epilog = im.bytes.size();
     ret(im);
     im.frames.back().end = im.bytes.size();
+    if (!f.debugVars.empty() || !f.debugName.empty()) {
+        // DWARF for AArch64 (Arm's "DWARF for the Arm 64-bit Architecture", AADWARF64, register numbers): x0-x30 are
+        // 0-30, v0-v31 are 64-95. The frame base is x29 and every slot and Local is counted from it.
+        DebugFrameMap map;
+        map.frameReg = 29;
+        map.intReg = [](int v) { return homeOf(v) >= 0 ? static_cast<int>(kPhys[homeOf(v)]) : -1; };
+        map.fpReg = [](int v) { return fpHome(v) >= 0 ? 64 + fpHome(v) : -1; };
+        map.slot = [](int v) { return slotDisp(v); };
+        recordDebugFunction(im, f, start, localOff, homes, map);
+    }
     curHomes = nullptr;
     addFunctionSymbol(im, f, start);
 }

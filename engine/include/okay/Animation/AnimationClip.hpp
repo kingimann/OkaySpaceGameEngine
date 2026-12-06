@@ -1,5 +1,6 @@
 #pragma once
 #include "okay/Animation/AnimationCurve.hpp"
+#include "okay/Animation/ClipGraphLogic.hpp"
 #include "okay/Math/Vec3.hpp"
 #include "okay/Math/Quat.hpp"
 #include <string>
@@ -243,9 +244,7 @@ public:
             if (SlerpQuat(c, t, r)) { rot = r; return; }
             float x = c.q[0] ? c.q[0]->Evaluate(t) : 0.0f, y = c.q[1] ? c.q[1]->Evaluate(t) : 0.0f;
             float z = c.q[2] ? c.q[2]->Evaluate(t) : 0.0f, w = c.q[3] ? c.q[3]->Evaluate(t) : 0.0f;
-            float ln = std::sqrt(x * x + y * y + z * z + w * w);
-            if (ln < 1e-8f) { w = 1.0f; ln = 1.0f; }
-            rot = Quat{x / ln, y / ln, z / ln, w / ln};
+            rot = cliplogic::TrackQuat(x, y, z, w);
         } else if (c.anyEuler) {
             rot = Quat::Euler(c.e[0] ? c.e[0]->Evaluate(t) : 0.0f, c.e[1] ? c.e[1]->Evaluate(t) : 0.0f,
                               c.e[2] ? c.e[2]->Evaluate(t) : 0.0f);
@@ -335,30 +334,12 @@ public:
 private:
     /// Unit quaternion from four raw key values (zero-length -> identity).
     static Quat KeyQuat(const AnimationCurve* const q[4], std::size_t k) {
-        float x = q[0]->Keys()[k].value, y = q[1]->Keys()[k].value, z = q[2]->Keys()[k].value, w = q[3]->Keys()[k].value;
-        float n = std::sqrt(x * x + y * y + z * z + w * w);
-        if (n < 1e-8f) return Quat{0.0f, 0.0f, 0.0f, 1.0f};
-        return Quat{x / n, y / n, z / n, w / n};
+        return cliplogic::KeyQuat(q[0]->Keys()[k].value, q[1]->Keys()[k].value, q[2]->Keys()[k].value,
+                                  q[3]->Keys()[k].value);
     }
-    /// Spherical interpolation from a to b by u along the shorter arc. Written
-    /// from the definition: with cos(theta) = a.b (b negated first when the dot
-    /// is negative, since q and -q are the same rotation), the point at angle
-    /// u*theta on the great circle is a*sin((1-u)theta)/sin(theta) +
-    /// b*sin(u*theta)/sin(theta). Very small arcs fall back to a normalised
-    /// lerp, which is exact to float precision there.
-    static Quat SlerpShort(const Quat& a, Quat b, float u) {
-        double d = (double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z + (double)a.w * b.w;
-        if (d < 0.0) { b = Quat{-b.x, -b.y, -b.z, -b.w}; d = -d; }
-        double wa = 1.0 - u, wb = u;
-        if (d < 0.99999) {
-            double th = std::acos(d > 1.0 ? 1.0 : d), s = std::sin(th);
-            wa = std::sin((1.0 - u) * th) / s; wb = std::sin(u * th) / s;
-        }
-        double x = wa * a.x + wb * b.x, y = wa * a.y + wb * b.y, z = wa * a.z + wb * b.z, w = wa * a.w + wb * b.w;
-        double n = std::sqrt(x * x + y * y + z * z + w * w);
-        if (n < 1e-12) return a;
-        return Quat{(float)(x / n), (float)(y / n), (float)(z / n), (float)(w / n)};
-    }
+    /// Spherical interpolation from a to b by u along the shorter arc
+    /// (cliplogic::SlerpShortCpp in ClipGraphLogic.hpp says how).
+    static Quat SlerpShort(const Quat& a, const Quat& b, float u) { return cliplogic::SlerpShort(a, b, u); }
     /// The four quaternion curves when they can be slerped as one rotation:
     /// all present, all linear, same key count and the same key times.
     /// Null otherwise (the caller keeps the per-component path).
@@ -391,10 +372,7 @@ private:
         return true;
     }
     /// Angle in radians between two unit quaternions (as rotations).
-    static float QuatAngle(const Quat& a, const Quat& b) {
-        double d = std::fabs((double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z + (double)a.w * b.w);
-        return (float)(2.0 * std::acos(d > 1.0 ? 1.0 : d));
-    }
+    static float QuatAngle(const Quat& a, const Quat& b) { return cliplogic::QuatAngle(a, b); }
     /// Greedy reduction of the linear quaternion rotation: extend each kept
     /// segment while the slerp between its ends stays within `tolRad` of every
     /// original key it skips. First and last keys stay; all four curves keep
@@ -406,28 +384,14 @@ private:
         if (n < 3) return 0;
         std::vector<Quat> qs(n); std::vector<float> ts(n);
         for (std::size_t i = 0; i < n; ++i) { qs[i] = KeyQuat(q, i); ts[i] = q[3]->Keys()[i].time; }
-        std::vector<std::size_t> keep{0};
-        std::size_t a = 0;
-        while (a + 1 < n) {
-            std::size_t b = a + 1;
-            while (b + 1 < n) {
-                std::size_t c = b + 1;
-                float span = ts[c] - ts[a];
-                bool fits = span > 0.0f;
-                for (std::size_t i = a + 1; i < c && fits; ++i)
-                    if (QuatAngle(SlerpShort(qs[a], qs[c], (ts[i] - ts[a]) / span), qs[i]) > tolRad) fits = false;
-                if (!fits) break;
-                b = c;
-            }
-            keep.push_back(b);
-            a = b;
-        }
+        std::vector<long long> keep(n);
+        keep.resize((std::size_t)cliplogic::ReduceQuat(qs.data(), ts.data(), (long long)n, tolRad, keep.data()));
         if (keep.size() == n) return 0;
         static const char* names[4] = {"rotation.qx", "rotation.qy", "rotation.qz", "rotation.qw"};
         for (const char* nm : names) {
             AnimationCurve& src = m_tracks[nm];
             AnimationCurve nc; nc.wrap = src.wrap; nc.smooth = src.smooth;
-            for (std::size_t k : keep) nc.AddKey(src.Keys()[k].time, src.Keys()[k].value);   // raw values: file data unchanged
+            for (long long k : keep) nc.AddKey(src.Keys()[k].time, src.Keys()[k].value);   // raw values: file data unchanged
             src = std::move(nc);
         }
         m_chan.valid = false;

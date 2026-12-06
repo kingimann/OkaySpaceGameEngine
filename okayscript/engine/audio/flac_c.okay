@@ -1,0 +1,92 @@
+module flac_c
+import okay.mem
+import flac
+
+// The C interface of flac.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
+// own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Each slice is a pointer and a count.
+//   int32_t  okay_flac_decode(const uint8_t* data, uint64_t n, float* out, uint64_t room, FlacInfo* info)
+//            0, or an error code (okay_flac_message gives its text); `info` gets the rate, channels and sample count,
+//            at most `room` samples are copied, so a first call with no room asks for the size.
+//   uint64_t okay_flac_message(int32_t code, char* buf, uint64_t cap)   the text's length (cap bytes copied)
+//   uint64_t okay_flac_stream_open(const uint8_t* data, uint64_t n, int32_t* error)   a handle, or 0 with *error set;
+//            the bytes must outlive the handle
+//   void     okay_flac_stream_close(uint64_t h)
+//   int32_t  okay_flac_stream_rate(h), okay_flac_stream_channels(h)     int64_t okay_flac_stream_total(h)
+//   uint64_t okay_flac_stream_read(uint64_t h, float* dst, uint64_t room, uint64_t maxFrames)
+//   bool     okay_flac_stream_seek(uint64_t h, int64_t frame)
+// Our own code.
+
+public struct FlacInfo {
+    public int sampleRate
+    public int channels
+    public unsigned long samples
+}
+
+function Decode(unsigned char[] data, float[] out, ref FlacInfo info) -> int {
+    var a = flac.FlacAudio { sampleRate = 0, channels = 0, samples = List<float>() }
+    int r = flac.DecodeFlac(data, ref a)
+    info.sampleRate = a.sampleRate
+    info.channels = a.channels
+    info.samples = a.samples.Length()
+    for (unsigned long i = 0; i < out.length && i < a.samples.Length(); i++) { out[i] = a.samples[i] }
+    return r
+}
+
+function Message(int code, unsigned char[] buf) -> unsigned long {
+    string_view m = flac.Message(code)
+    unsigned long n = m.length
+    if (n > buf.length) { n = buf.length }
+    for (unsigned long i = 0; i < n; i++) { buf[i] = m[i] as unsigned char }
+    return m.length
+}
+
+function Open(unsigned char[] data, ref int error) -> unsigned long {
+    var s = flac.Stream(data)
+    error = s.Open()
+    if (error != flac.OK) { return 0 }
+    unsafe {
+        ptr<flac.Stream> h = mem.Alloc(SizeOf<flac.Stream>()) as ptr<flac.Stream>
+        *h = s
+        return h as unsigned long
+    }
+}
+function Close(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<flac.Stream> p = h as ptr<flac.Stream>
+        flac.Stream s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<flac.Stream>())
+    }
+}
+function Rate(unsigned long h) -> int {
+    unsafe { return (*(h as ptr<flac.Stream>)).Rate() }
+}
+function Channels(unsigned long h) -> int {
+    unsafe { return (*(h as ptr<flac.Stream>)).Channels() }
+}
+function Total(unsigned long h) -> long {
+    unsafe { return (*(h as ptr<flac.Stream>)).Total() }
+}
+function Read(unsigned long h, float[] dst, unsigned long maxFrames) -> unsigned long {
+    unsafe {
+        ptr<flac.Stream> p = h as ptr<flac.Stream>
+        unsigned long ch = (*p).Channels() as unsigned long
+        unsigned long most = if (ch == 0) 0 else dst.length / ch
+        return (*p).Read(dst, if (maxFrames < most) maxFrames else most)
+    }
+}
+function SeekTo(unsigned long h, long frame) -> bool {
+    unsafe { return (*(h as ptr<flac.Stream>)).SeekTo(frame) }
+}
+
+export "C" "okay_flac_" {
+    decode = Decode
+    message = Message
+    stream_open = Open
+    stream_close = Close
+    stream_rate = Rate
+    stream_channels = Channels
+    stream_total = Total
+    stream_read = Read
+    stream_seek = SeekTo
+}

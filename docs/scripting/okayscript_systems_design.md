@@ -6421,3 +6421,43 @@ order and the same constants and messages), the papers `SpatialFx.hpp` cites for
 WAVEFORMAT layouts, ITU-T G.711, the Microsoft and IMA ADPCM block layouts with the IMA step table), and plain
 arithmetic for the mixer (linear interpolation, a one-pole low-pass, an exponential follower). No other program's code
 was read. Our own code. Possible IP conflicts: none found.
+
+## 84. Comparative ports: the FLAC decoder and WAV streaming (2026-12-06)
+
+Audio part 2, the same way as section 83: written again in OkayScript beside the C++, linked into one C++ test program
+with the C++ original, run on the same inputs. Nothing in the engine calls the OkayScript copies.
+
+| Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `flac.okay` (C interface `flac_c.okay`, the stream as a `uint64_t` handle) | all of `Audio/FlacDecoder.cpp`: `DecodeFlac` and `FlacStream` (`Open`, `Read`, `Seek`, `TotalFrames`, `SampleRate`, `Channels`) | `flac_compare` (includes `AudioByteSource.cpp` and `FlacDecoder.cpp`) | 6,000 files made by the test's own FLAC writer: STREAMINFO with and without a length, other metadata blocks before and after it, ID3v2 tags (with footers) in front, every block-size, rate, channel and bit-depth code (4 to 32 bits), constant, verbatim, fixed (orders 0-4) and LPC (orders 1-32, every precision and shift) subframes, wasted bits, Rice partitions of order 0-15 with 4 and 5-bit parameters and escapes, residuals that wrap, the three stereo modes; damaged ones: bad CRC-8 and CRC-16, reserved bits and codes, garbage between frames, cut files, flipped bits, noise. Result or error text, rate, channels, every sample's bits (3,730 decoded, 18,582,907 samples). Every third file also as a stream: 30 random reads and seeks each (1,238 opened, 37,140 calls, 8,379,172 samples) |
+| `wav.okay`, `WavStream` (C interface `wav_c.okay`) | `WavStream` in `Audio/WavDecoder.cpp` (`Open`, `Read` a 64 KiB window or an ADPCM block at a time, `Seek`, `Position`, `Error`, `Warnings`, the format getters) | `wav_compare` (now includes `AudioByteSource.cpp` too) | every third of its 30,000 files, with the same `Limits`: open result or error text, the format, the open warnings, then 24 random reads (0 to 40,000 frames) and seeks (past the end too), each with the same count, samples, position and stop reason, and the warnings at the end (4,620 opened, 5,380 refused, 110,880 calls, 3,810 after a stop, 22,724,296 samples). Its own random numbers, so the file lines did not change |
+
+- **The byte source.** The C++ reads through `AudioByteSource` (memory, a pointer or a file). The ports read bytes in
+  memory (a view): the tests give the C++ `AudioByteSource::FromPointer` over the same bytes. To let a test include the
+  sources without `AudioStream.cpp`'s thread and ring, `PointerSource`, `MemorySource`, `FileSource` and the three
+  `AudioByteSource::From*` functions moved unchanged into the new `engine/src/Audio/AudioByteSource.cpp` (listed in
+  `engine/CMakeLists.txt`); nothing else changed in the engine.
+- **No split borrows.** Inside a method that changes `this`, one call cannot pass a field by `ref` and read another
+  field (`ReadFrame(data, ref bits, info, ref pcm, ...)` is OS2049, "`this` is lent to be changed in this call"); several
+  `ref` fields in one call are accepted. The port copies the byte view and `Info` into locals first. Listed as a gap in
+  the tracker row; the language was not changed here.
+- **Errors as numbers.** As in `wav.okay`, the ports return error codes; `Message` gives the C++'s exact text and the
+  tests compare the texts. `WavStream`'s two stop reasons ("the file ended before its data chunk did", "ADPCM block
+  shorter than its header says") are codes 25 and 26.
+- **Mutations seen failing:** FLAC mid/side with the side's low bit dropped; the side/right mode's side channel read
+  one bit narrower (files 11, 28, 38, ...: wrong sample counts); a wasted-bits, escape, LPC or fixed-order coefficient
+  change; the stream's total clamp one frame long; `WavStream` noting the IMA clamp warning more than once, a `Seek`
+  that leaves the stream stopped, or a window one frame larger. Not seen: seeking from the mark before the wanted frame
+  instead of one at it (it decodes forward to the same samples), and `WavStream`'s "ADPCM block shorter than its header
+  says" stop, which none of the test's files reached (`CheckFormat` seems to make it unreachable; unverified).
+- **Time** (`OKAY_INTEROP_TIMING=1`, debug objects, a machine shared with other builds): FLAC decoding of a stereo
+  16-bit file of the test's frames 2.6x the C++ time per byte. No speed work was done.
+- **The demo.** `examples/okayscript_audio/audio_demo.okay` now also streams its WAV 3 frames at a time and seeks back,
+  and decodes a 68-byte FLAC file written into it byte by byte (computed with the format's CRCs), then the same file
+  with one bit flipped (refused: no frame passes its CRC-16). The release copies `flac.okay` beside it.
+
+**Written from** our own C++ (`FlacDecoder.cpp` and `WavStream`: the same steps, integer arithmetic, limits and
+messages) and the FLAC format specification (the stream, metadata block, frame header, subframe and residual layouts,
+the CRC polynomials, the fixed predictor coefficients, the stereo decorrelation) that `FlacDecoder.hpp` cites. The
+test's FLAC writer is written from the same specification. No other program's code was read. Our own code. Possible IP
+conflicts: none found.

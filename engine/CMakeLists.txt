@@ -413,6 +413,7 @@ add_library(okay_engine
     src/Audio/AudioClip.cpp
     src/Audio/AudioDecode.cpp
     src/Audio/AudioStream.cpp
+    src/Audio/AudioByteSource.cpp
     src/Audio/VorbisDecoder.cpp
     src/Audio/Mp3Decoder.cpp
     src/Audio/FlacDecoder.cpp

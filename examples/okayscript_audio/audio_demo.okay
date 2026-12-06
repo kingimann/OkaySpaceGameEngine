@@ -1,15 +1,16 @@
-// The engine's audio maths, written in OkayScript: ports of the C++ WAV decoder (okay::wav::DecodeWav, ToS16), the
-// spatial effects (RoomReverb, DopplerRatio, DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic
-// (distance fade, pan, voice mixing at another rate, low-pass). The ports are okayscript/engine/audio/wav.okay,
-// spatial_fx.okay and mixer_math.okay in the source tree; the release puts copies beside this file
-// (scripts/build-windows-dist.sh).
+// The engine's audio maths, written in OkayScript: ports of the C++ WAV decoder (okay::wav::DecodeWav, ToS16,
+// WavStream), the FLAC decoder (okay::DecodeFlac, FlacStream), the spatial effects (RoomReverb, DopplerRatio,
+// DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic (distance fade, pan, voice mixing at another rate,
+// low-pass). The ports are okayscript/engine/audio/wav.okay, flac.okay, spatial_fx.okay and mixer_math.okay in the
+// source tree; the release puts copies beside this file (scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay   (it prints audio_demo.out)
-// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/wav_compare.cpp,
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/wav_compare.cpp, flac_compare.cpp,
 // spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
 // Our own code.
 import wav
 import spatial_fx as fx
 import mixer_math as mm
+import flac
 
 // ---- a WAV file made here: RIFF, a 16-byte "fmt " chunk (PCM, mono, 8000 Hz, 16 bit) and 8 samples of data
 function Put16(ref List<unsigned char> b, unsigned int v) {
@@ -59,6 +60,39 @@ print($"  back to 16 bit:{line}")
 // The same file cut after 20 bytes: refused with the C++'s message.
 int cut = wav.DecodeWav(bytes[0..20], wav.DefaultLimits(), ref sound)
 print($"Cut file: result {cut} ({wav.Message(cut)})")
+
+// ---- the same WAV streamed (okay::wav::WavStream): 3 frames at a time, then back to frame 2
+var wstream = wav.WavStream(bytes)
+int wopen = wstream.Open(wav.DefaultLimits())
+print($"WAV stream: open {wopen}, {wstream.TotalFrames()} frames")
+float[3] piece
+line = string()
+unsigned long gotFrames = wstream.Read(piece, 3)
+while (gotFrames > 0) {
+    line.Append(" |")
+    for (unsigned long i = 0; i < gotFrames; i++) { line.Append($" {piece[i]:.4}") }
+    gotFrames = wstream.Read(piece, 3)
+}
+print($"  in pieces of 3:{line}")
+wstream.Seek(2)
+gotFrames = wstream.Read(piece, 3)
+print($"  after a seek to frame 2: {piece[0]:.4} {piece[1]:.4} {piece[2]:.4}, now at frame {wstream.Position()}")
+
+// ---- a FLAC file of the same 8 samples, written out byte by byte from the FLAC format: the "fLaC" marker, a
+// STREAMINFO block (8000 Hz, mono, 16 bit, 8 samples) and one frame holding a verbatim subframe, with its CRC-8 and
+// CRC-16 (okay::DecodeFlac and okay::FlacStream in the C++)
+unsigned char[68] flacFile = [102, 76, 97, 67, 128, 0, 0, 34, 0, 8, 0, 8, 0, 0, 0, 0, 0, 0, 1, 244, 0, 240, 0, 0, 0, 8,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 248, 96, 8, 0, 7, 174, 2, 0, 0, 64,
+                              0, 127, 255, 64, 0, 0, 0, 192, 0, 128, 0, 224, 0, 63, 68]
+var fsound = flac.FlacAudio { sampleRate = 0, channels = 0, samples = List<float>() }
+int fcode = flac.DecodeFlac(flacFile, ref fsound)
+line = string()
+for (unsigned long i = 0; i < fsound.samples.Length(); i++) { line.Append($" {fsound.samples[i]:.4}") }
+print($"FLAC: result {fcode} (0 is success), {fsound.channels} channel, {fsound.sampleRate} Hz, samples:{line}")
+// One bit changed in the middle of the samples: the frame's CRC-16 no longer matches, so no frame is found.
+flacFile[55] = flacFile[55] ^ 1
+int fbad = flac.DecodeFlac(flacFile, ref fsound)
+print($"FLAC with one bit flipped: result {fbad} ({flac.Message(fbad)})")
 
 // ---- the room reverb: a Hall at 48 kHz, one click in, then 2 seconds of tail
 var hall = fx.RoomReverb()

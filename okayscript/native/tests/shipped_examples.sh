@@ -41,12 +41,12 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
     echo "FAIL shipped example okayscript_ai/path_demo ($flags): output differs from path_demo.out"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path_demo.out"
-# examples/okayscript_audio (docs/try_it/osaudio-*.md): the same for the audio ports (WAV decoder, spatial effects,
-# mixer arithmetic), which the release copies beside the demo.
+# examples/okayscript_audio (docs/try_it/osaudio-*.md): the same for the audio ports (WAV decoder and stream, spatial
+# effects, mixer arithmetic, FLAC decoder), which the release copies beside the demo.
 AU="$(cd "$EX/../okayscript_audio" && pwd)"
 mkdir -p "$W/audio"
 cp "$AU"/*.okay "$W/audio/"
-for f in wav spatial_fx mixer_math; do cp "$EX/../../okayscript/engine/audio/$f.okay" "$W/audio/"; done
+for f in wav spatial_fx mixer_math flac; do cp "$EX/../../okayscript/engine/audio/$f.okay" "$W/audio/"; done
 au_pass=0
 for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
   # shellcheck disable=SC2086

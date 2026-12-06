@@ -714,6 +714,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
+| `flac_compare` | the port of the engine's FLAC decoder: a byte slice in, samples written into a caller slice (a first call with no room asks for the size), a stream behind a `uint64_t` handle read and seeked at random, an 8-byte struct written through a pointer (design note 84) |
 | `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |
 | `mixer_math_compare` | the port of the audio mixer's arithmetic (`Audio/MixerMath.hpp`): `ref` float and `double` parameters, float slices written in place, a `Vec3` returned by value; where glibc's `logf`/`expf` rounding decides, compared with the correctly rounded value (design note 83) |
 | `navmesh_compare` | the port of the engine's navmesh queries: the C++ mesh's own arrays (structs holding a fixed array, `int[4]`) read as slices, a 132-byte struct by value, results written into two slices (design note 80); a kept mesh behind a `uint64_t` handle (an OkayScript struct of lists on the `okay.mem` heap, made by `create`, ended by `destroy`), its `Finalize`, paths, nearest polygons and raycasts (design note 81) |
@@ -726,7 +727,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `typed_errors` | errors caught inside exports and returned as values |
 | `varargs` | calls of a C function with `...` and the promotions |
 | `vec3_compare` | the port of the engine's `Vec3`, 23 functions compared on 100,000 inputs |
-| `wav_compare` | the port of the engine's WAV decoder: a byte slice in, a 32-byte `Limits` struct by value, samples and warning codes written into caller slices (a first call with no room asks for the sizes), error texts copied out (design note 83) |
+| `wav_compare` | the port of the engine's WAV decoder: a byte slice in, a 32-byte `Limits` struct by value, samples and warning codes written into caller slices (a first call with no room asks for the sizes), error texts copied out; `WavStream` behind a `uint64_t` handle, read and seeked at random, a 24-byte info struct written through a pointer (design notes 83, 84) |
 
 `bash okayscript/native/tests/interop_windows.sh` links the Windows objects with MinGW and checks the resulting
 programs' structure; running them on Windows is the `okaycodegen-run` workflow's job.

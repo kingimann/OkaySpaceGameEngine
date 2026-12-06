@@ -4,8 +4,8 @@ import okay.math
 // The engine's WAV decoder (engine/src/Audio/WavDecoder.cpp, engine/include/okay/Audio/WavDecoder.hpp: DecodeWav with its
 // chunk walk, format checks and per-encoding decode, ToS16, and the IMA tables) in OkayScript, a comparative port
 // (docs/scripting/okayscript_systems_design.md, "Audio port"; docs/status/okayscript_migration.md, "Audio"). The C++ stays
-// the engine's code; nothing in the engine calls this yet. WavStream (the same decode fed from a byte source a window
-// at a time) is not ported.
+// the engine's code; nothing in the engine calls this yet. WavStream (the same decode fed a window or an ADPCM block at a
+// time) is ported over bytes in memory: the C++ reads them from an AudioByteSource, here they are a view.
 //
 // Written from our own C++ (the same steps, the same integer and float arithmetic, the same messages) and the public
 // format documents it was written from: the RIFF/WAVE container and the "fmt " layouts (WAVEFORMAT, WAVEFORMATEX,
@@ -51,6 +51,8 @@ public const int E_IMA_ALIGN = 21
 public const int E_FORMAT_TAG = 22
 public const int E_OUTPUT_BUDGET = 23
 public const int E_MS_PREDICTOR = 24
+public const int E_FILE_ENDED = 25      // WavStream only: why Read stopped
+public const int E_BLOCK_SHORT = 26     // WavStream only
 // ---- warnings
 public const int W_DATA_CUT = 101
 public const int W_BLOCK_ALIGN = 102
@@ -85,6 +87,8 @@ public function Message(int code) -> string_view {
         case 22: return "unsupported WAV format tag"
         case 23: return "decoded size over the budget"
         case 24: return "MS ADPCM predictor index out of range"
+        case 25: return "the file ended before its data chunk did"
+        case 26: return "ADPCM block shorter than its header says"
         case 101: return "data chunk longer than the file: cut at the end of the file"
         case 102: return "block align smaller than one frame: ignored"
         case 103: return "half a frame at the end of the data dropped"
@@ -569,5 +573,156 @@ public function ToS16(float[] samples, short[] out) {
         float v = samples[i] * 32768.0
         float r = RoundHalfEven(v)
         out[i] = if (r <= -32768.0) -32768 as short else if (r >= 32767.0) 32767 as short else r as short
+    }
+}
+
+// ---- WavStream: the same layout and decode functions, a window (flat formats) or an ADPCM block at a time
+const unsigned long WINDOW_BYTES = 64 * 1024
+const unsigned long NO_BLOCK = 0xFFFFFFFFFFFFFFFF
+
+public struct WavStream {
+    internal unsigned char[] data
+    internal Layout lay
+    internal List<int> warnings   // W_ codes
+    internal int error            // why Read stopped (OK when it did not)
+    internal List<float> flat     // flat formats: one decoded window
+    internal List<float> pcm      // ADPCM: the decoded current block
+    internal unsigned long curBlock
+    internal unsigned long curFrames
+    internal unsigned long pos
+    internal bool stopped         // the data ended early or a block was damaged: nothing more until a Seek
+    internal bool warnedClamp
+    internal bool open
+
+    // Over `bytes`, which must outlive the stream.
+    public constructor(unsigned char[] bytes) {
+        data = bytes
+        lay = NewLayout()
+        warnings = List<int>()
+        error = OK
+        flat = List<float>()
+        pcm = List<float>()
+        curBlock = NO_BLOCK
+        curFrames = 0
+        pos = 0
+        stopped = false
+        warnedClamp = false
+        open = false
+    }
+
+    // Reads the header: OK, or the same error code DecodeWav gives. (No input-size or output budget: the stream
+    // holds one window at a time, as in the C++.)
+    public function Open(ref this, Limits L) -> int {
+        unsigned char[] d = data
+        Layout l = NewLayout()
+        var w = List<int>()
+        int r = ReadLayout(d, L, ref l, ref w)
+        if (r == OK) { r = CheckFormat(ref l, L, ref w) }
+        warnings = w
+        if (r != OK) { return r }
+        lay = l
+        if (Adpcm(l)) {
+            for (unsigned long i = 0; i < l.spb * l.ch; i++) { pcm.Push(0.0) }
+        } else {
+            for (unsigned long i = 0; i < WindowFrames() * l.ch; i++) { flat.Push(0.0) }
+        }
+        open = true
+        return OK
+    }
+
+    public function IsOpen(this) -> bool { return open }
+    public function SampleRate(this) -> int { return if (open) lay.f.rate as int else 0 }
+    public function Channels(this) -> int { return if (open) lay.f.channels else 0 }
+    public function Encoding(this) -> int { return if (open) lay.enc else PCM }
+    public function BitsPerSample(this) -> int { return if (open) lay.bits else 0 }
+    public function TotalFrames(this) -> unsigned long { return if (open) lay.frames else 0 }
+    public function Position(this) -> unsigned long { return if (open) pos else 0 }
+    public function Error(this) -> int { return if (open) error else OK }
+    public function WarningCount(this) -> unsigned long { return warnings.Length() }
+    public function Warning(this, unsigned long i) -> int { return warnings[i] }
+
+    function WindowFrames(this) -> unsigned long { return math.Max(1 as unsigned long, WINDOW_BYTES / lay.stride) }
+
+    function Stop(ref this, int why) {
+        stopped = true
+        error = why
+    }
+
+    // The C++ source's Read: up to n bytes from `off`, fewer at the end of the data.
+    function Available(this, unsigned long off, unsigned long n) -> unsigned long {
+        unsigned long size = data.length
+        if (off >= size) { return 0 }
+        return math.Min(n, size - off)
+    }
+
+    function LoadBlock(ref this, unsigned long blk) -> bool {
+        Layout l = lay
+        unsigned long len = BlockLen(l, blk)
+        unsigned long at = l.dataOff + blk * (l.f.blockAlign as unsigned long)
+        if (Available(at, len) != len) {
+            Stop(E_FILE_ENDED)
+            return false
+        }
+        unsigned char[] d = data
+        int clamped = 0
+        unsigned long frames = 0
+        int r = DecodeAdpcmBlock(l, d, at, len, ref pcm, 0, ref frames, ref clamped)
+        curFrames = frames
+        if (r != OK) {
+            curBlock = NO_BLOCK
+            stopped = true
+            error = r
+            return false
+        }
+        if (clamped != 0 && !warnedClamp) {
+            warnings.Push(W_IMA_CLAMP)
+            warnedClamp = true
+        }
+        curBlock = blk
+        return true
+    }
+
+    // Up to `maxFrames` frames (Channels() floats each) into `dst`; fewer only at the end or when stopped.
+    public function Read(ref this, float[] dst, unsigned long maxFrames) -> unsigned long {
+        if (!open) { return 0 }
+        Layout l = lay
+        unsigned char[] d = data
+        unsigned long ch = l.ch
+        unsigned long done = 0
+        while (done < maxFrames && pos < l.frames && !stopped) {
+            if (!Adpcm(l)) {
+                unsigned long n = math.Min(math.Min(maxFrames - done, WindowFrames()), l.frames - pos)
+                unsigned long at = l.dataOff + pos * l.stride
+                unsigned long got = Available(at, n * l.stride)
+                unsigned long frames = got / l.stride
+                DecodeFlatFrames(l, d, at, frames, ref flat)
+                for (unsigned long k = 0; k < frames * ch; k++) { dst[done * ch + k] = flat[k] }
+                done += frames
+                pos += frames
+                if (frames < n) { Stop(E_FILE_ENDED) }
+                continue
+            }
+            unsigned long blk = pos / l.spb
+            if (blk != curBlock && !LoadBlock(blk)) { break }
+            unsigned long off = pos - blk * l.spb
+            if (off >= curFrames) {
+                Stop(E_BLOCK_SHORT)
+                break
+            }
+            unsigned long n = math.Min(maxFrames - done, curFrames - off)
+            for (unsigned long k = 0; k < n * ch; k++) { dst[done * ch + k] = pcm[off * ch + k] }
+            done += n
+            pos += n
+        }
+        return done
+    }
+
+    // Moves to `frame` (clamped to TotalFrames()).
+    public function Seek(ref this, unsigned long frame) -> bool {
+        if (!open) { return false }
+        pos = math.Min(frame, lay.frames)
+        stopped = false
+        error = OK
+        return true
     }
 }

@@ -9,7 +9,8 @@
 // checked on the decoded samples and on values on and around each rounding half. With OKAY_INTEROP_TIMING=1 it also
 // times decoding on both sides. Our own code.
 #include "c_abi.hpp"
-#include "../../../engine/src/Audio/WavDecoder.cpp"   // the decoder (AudioByteSource.hpp is only declared; WavStream is not used)
+#include "../../../engine/src/Audio/AudioByteSource.cpp"   // the memory source WavStream reads (standard library only)
+#include "../../../engine/src/Audio/WavDecoder.cpp"       // the decoder and WavStream
 
 #include "compare_util.hpp"
 
@@ -27,6 +28,10 @@ struct WavInfo {
     int32_t sampleRate, channels, encoding, bitsPerSample;
     uint64_t samples, warnings;
 };
+struct WavStreamInfo {
+    int32_t sampleRate, channels, encoding, bitsPerSample;
+    uint64_t totalFrames;
+};
 
 extern "C" {
 OKAY_C int32_t okay_wav_decode(const uint8_t* data, uint64_t n, wav::Limits limits, float* out, uint64_t room,
@@ -35,6 +40,14 @@ OKAY_C uint64_t okay_wav_message(int32_t code, char* buf, uint64_t cap);
 OKAY_C void okay_wav_to_s16(const float* samples, uint64_t n, int16_t* out, uint64_t room);
 OKAY_C int32_t okay_wav_ima_step(int32_t i);
 OKAY_C int32_t okay_wav_ima_index_adjust(int32_t i);
+OKAY_C uint64_t okay_wav_stream_open(const uint8_t* data, uint64_t n, wav::Limits limits, int32_t* error);
+OKAY_C void okay_wav_stream_close(uint64_t h);
+OKAY_C void okay_wav_stream_info(uint64_t h, WavStreamInfo* info);
+OKAY_C uint64_t okay_wav_stream_read(uint64_t h, float* dst, uint64_t room, uint64_t maxFrames);
+OKAY_C bool okay_wav_stream_seek(uint64_t h, uint64_t frame);
+OKAY_C uint64_t okay_wav_stream_position(uint64_t h);
+OKAY_C int32_t okay_wav_stream_error(uint64_t h);
+OKAY_C uint64_t okay_wav_stream_warnings(uint64_t h, int32_t* out, uint64_t room);
 }
 
 namespace {
@@ -296,12 +309,89 @@ bool CompareFile(const Bytes& f, const wav::Limits& L, Counts& n, int i) {
     return true;
 }
 
+// WavStream over the same bytes: the open result (or error text), the format, a random mix of Read and Seek calls with
+// the same counts, samples, positions and stop reasons, and the same warnings. Its own random numbers, so the files
+// above stay the same.
+InputRandom streamRnd(0x5743A7E3ULL);
+
+struct StreamCounts {
+    int streams = 0, refused = 0, calls = 0, stops = 0, bad = 0;
+    long long samples = 0;
+};
+
+bool SameWarnings(const std::vector<std::string>& c, uint64_t h) {
+    std::vector<int32_t> w(size_t(okay_wav_stream_warnings(h, nullptr, 0)));
+    okay_wav_stream_warnings(h, w.data(), w.size());
+    if (c.size() != w.size()) return false;
+    for (size_t k = 0; k < w.size(); ++k)
+        if (c[k] != Message(w[k])) return false;
+    return true;
+}
+
+bool CompareStream(const Bytes& f, const wav::Limits& L, StreamCounts& n, int i) {
+    wav::WavStream c;
+    std::string err;
+    const bool okC = c.Open(okay::AudioByteSource::FromPointer(f.data(), f.size()), &err, &L);
+    int32_t code = -1;
+    const uint64_t h = okay_wav_stream_open(f.data(), f.size(), L, &code);
+    static int shown = 0;
+    auto fail = [&](const char* what) {
+        if (shown++ < 10) std::printf("  stream #%d (%zu bytes): %s\n", i, f.size(), what);
+        okay_wav_stream_close(h);
+        return false;
+    };
+    if (okC != (h != 0)) return fail("open differs");
+    if (!okC) {
+        ++n.refused;
+        return err == Message(code) ? true : fail("open error text differs");
+    }
+    ++n.streams;
+    WavStreamInfo info{};
+    okay_wav_stream_info(h, &info);
+    if (c.SampleRate() != info.sampleRate || c.Channels() != info.channels || int(c.GetEncoding()) != info.encoding ||
+        c.BitsPerSample() != info.bitsPerSample || c.TotalFrames() != info.totalFrames)
+        return fail("format differs");
+    if (!SameWarnings(c.Warnings(), h)) return fail("open warnings differ");
+    const size_t ch = size_t(c.Channels());
+    const uint64_t total = c.TotalFrames();
+    for (int op = 0; op < 24; ++op) {
+        ++n.calls;
+        if (streamRnd.Below(4) == 0) {
+            uint64_t frame = total ? streamRnd.Next() % (total + 1) : 0;
+            if (streamRnd.Below(8) == 0) frame = total + streamRnd.Below(1000);
+            if (c.Seek(frame) != okay_wav_stream_seek(h, frame)) return fail("seek answer differs");
+        } else {
+            const size_t want = streamRnd.Below(4) == 0 ? streamRnd.Below(10) : streamRnd.Below(40000);
+            std::vector<float> a(want * ch + 1), b(want * ch + 1);
+            const size_t ga = c.Read(a.data(), want);
+            const size_t gb = size_t(okay_wav_stream_read(h, b.data(), b.size(), want));
+            if (ga != gb) return fail("read count differs");
+            bool ok = true;
+            for (size_t k = 0; k < ga * ch; ++k) ok = SameBits(a[k], b[k], "stream sample", int(k)) && ok;
+            if (!ok) return fail("stream samples differ");
+            n.samples += (long long)(ga * ch);
+        }
+        if (c.Position() != okay_wav_stream_position(h)) return fail("position differs");
+        if (c.Error() != Message(okay_wav_stream_error(h))) return fail("stop reason differs");
+        if (!c.Error().empty()) ++n.stops;
+    }
+    if (!SameWarnings(c.Warnings(), h)) return fail("warnings differ");
+    okay_wav_stream_close(h);
+    return true;
+}
+
 void CompareFiles() {
     Counts n;
+    StreamCounts sn;
     for (int i = 0; i < 30000; ++i) {
         const Bytes f = MakeFile();
-        if (!CompareFile(f, MakeLimits(), n, i)) ++n.bad;
+        const wav::Limits L = MakeLimits();
+        if (!CompareFile(f, L, n, i)) ++n.bad;
+        if (i % 3 == 0 && !CompareStream(f, L, sn, i)) ++sn.bad;
     }
+    std::printf("wav streams: %d opened, %d refused, %d read and seek calls (%d after a stop), %lld samples read, %d differ\n",
+                sn.streams, sn.refused, sn.calls, sn.stops, sn.samples, sn.bad);
+    DifferTotal() += sn.bad;
     std::printf("wav files: %d compared (%d decoded, %d refused; %d samples, %d warnings), %d differ\n", n.files, n.decoded,
                 n.refused, n.samples, n.warnings, n.bad);
     std::printf("  decoded by encoding: PCM %d, float %d, A-law %d, mu-law %d, MS ADPCM %d, IMA ADPCM %d\n", n.byEncoding[0],

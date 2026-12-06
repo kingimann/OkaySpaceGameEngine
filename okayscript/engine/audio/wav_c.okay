@@ -1,4 +1,5 @@
 module wav_c
+import okay.mem
 import wav
 
 // The C interface of wav.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
@@ -12,6 +13,12 @@ import wav
 //   uint64_t okay_wav_message(int32_t code, char* buf, uint64_t cap)   the text's length (cap bytes copied)
 //   void okay_wav_to_s16(const float* samples, uint64_t n, int16_t* out, uint64_t room)
 //   int32_t okay_wav_ima_step(int32_t i)   (0 .. 88)      int32_t okay_wav_ima_index_adjust(int32_t i)   (0 .. 7)
+// WavStream over bytes in memory (they must outlive the handle):
+//   uint64_t okay_wav_stream_open(const uint8_t* data, uint64_t n, Limits limits, int32_t* error)   a handle, or 0
+//   void okay_wav_stream_close(h)      void okay_wav_stream_info(h, WavStreamInfo* info)
+//   uint64_t okay_wav_stream_read(h, float* dst, uint64_t room, uint64_t maxFrames)
+//   bool okay_wav_stream_seek(h, uint64_t frame)   uint64_t okay_wav_stream_position(h)   int32_t okay_wav_stream_error(h)
+//   uint64_t okay_wav_stream_warnings(h, int32_t* out, uint64_t room)
 // Our own code.
 
 public struct WavInfo {
@@ -46,6 +53,70 @@ function Message(int code, unsigned char[] buf) -> unsigned long {
 }
 
 function ToS16(float[] samples, short[] out) { wav.ToS16(samples, out) }
+
+// The stream (a handle; the bytes must outlive it).
+public struct WavStreamInfo {
+    public int sampleRate
+    public int channels
+    public int encoding
+    public int bitsPerSample
+    public unsigned long totalFrames
+}
+
+function StreamOpen(unsigned char[] data, wav.Limits limits, ref int error) -> unsigned long {
+    var s = wav.WavStream(data)
+    error = s.Open(limits)
+    if (error != wav.OK) { return 0 }
+    unsafe {
+        ptr<wav.WavStream> h = mem.Alloc(SizeOf<wav.WavStream>()) as ptr<wav.WavStream>
+        *h = s
+        return h as unsigned long
+    }
+}
+function StreamClose(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<wav.WavStream> p = h as ptr<wav.WavStream>
+        wav.WavStream s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<wav.WavStream>())
+    }
+}
+function StreamInfo(unsigned long h, ref WavStreamInfo info) {
+    unsafe {
+        ptr<wav.WavStream> p = h as ptr<wav.WavStream>
+        info.sampleRate = (*p).SampleRate()
+        info.channels = (*p).Channels()
+        info.encoding = (*p).Encoding()
+        info.bitsPerSample = (*p).BitsPerSample()
+        info.totalFrames = (*p).TotalFrames()
+    }
+}
+function StreamRead(unsigned long h, float[] dst, unsigned long maxFrames) -> unsigned long {
+    unsafe {
+        ptr<wav.WavStream> p = h as ptr<wav.WavStream>
+        unsigned long ch = (*p).Channels() as unsigned long
+        unsigned long most = if (ch == 0) 0 else dst.length / ch
+        return (*p).Read(dst, if (maxFrames < most) maxFrames else most)
+    }
+}
+function StreamSeek(unsigned long h, unsigned long frame) -> bool {
+    unsafe { return (*(h as ptr<wav.WavStream>)).Seek(frame) }
+}
+function StreamPosition(unsigned long h) -> unsigned long {
+    unsafe { return (*(h as ptr<wav.WavStream>)).Position() }
+}
+function StreamError(unsigned long h) -> int {
+    unsafe { return (*(h as ptr<wav.WavStream>)).Error() }
+}
+// The stream's warning codes so far (the count; at most out.length copied).
+function StreamWarnings(unsigned long h, int[] out) -> unsigned long {
+    unsafe {
+        ptr<wav.WavStream> p = h as ptr<wav.WavStream>
+        unsigned long n = (*p).WarningCount()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*p).Warning(i) }
+        return n
+    }
+}
 function ImaStep(int i) -> int { return wav.ImaStep(i) }
 function ImaIndexAdjust(int i) -> int { return wav.ImaIndexAdjust(i) }
 
@@ -55,4 +126,12 @@ export "C" "okay_wav_" {
     to_s16 = ToS16
     ima_step = ImaStep
     ima_index_adjust = ImaIndexAdjust
+    stream_open = StreamOpen
+    stream_close = StreamClose
+    stream_info = StreamInfo
+    stream_read = StreamRead
+    stream_seek = StreamSeek
+    stream_position = StreamPosition
+    stream_error = StreamError
+    stream_warnings = StreamWarnings
 }

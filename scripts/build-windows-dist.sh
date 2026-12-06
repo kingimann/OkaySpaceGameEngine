@@ -283,9 +283,10 @@ done
 # are for objects linked into C++ only.
 cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okayscript/engine/ai/navmesh.okay \
    "$OUT_DIR/examples/okayscript_ai/"
-# examples/okayscript_audio/audio_demo.okay imports the audio ports (WAV decoder, spatial effects, mixer arithmetic) the
-# same way (docs/try_it/osaudio-*.md); again not their *_c.okay C interfaces.
+# examples/okayscript_audio/audio_demo.okay imports the audio ports (WAV decoder and stream, FLAC decoder, spatial
+# effects, mixer arithmetic) the same way (docs/try_it/osaudio-*.md, osaudio2-*.md); again not their *_c.okay C interfaces.
 cp okayscript/engine/audio/wav.okay okayscript/engine/audio/spatial_fx.okay okayscript/engine/audio/mixer_math.okay \
+   okayscript/engine/audio/flac.okay \
    "$OUT_DIR/examples/okayscript_audio/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"

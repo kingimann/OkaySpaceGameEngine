@@ -1,0 +1,655 @@
+module flac
+import okay.math
+
+// The engine's FLAC decoder (engine/src/Audio/FlacDecoder.cpp, engine/include/okay/Audio/FlacDecoder.hpp: DecodeFlac and
+// FlacStream's Open, Read, Seek and TotalFrames, all through its frame reader) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 84; docs/status/okayscript_migration.md, "Audio"). The C++ stays
+// the engine's code; nothing in the engine calls this yet. It reads bytes in memory (the C++ reads an AudioByteSource;
+// over memory the two see the same bytes).
+//
+// Written from our own C++ (the same steps, the same integer arithmetic, the same messages) and the public FLAC format
+// specification it was written from (xiph.org/flac/format.html): the fLaC marker and an ID3v2 tag before it, the
+// metadata blocks and STREAMINFO, the frame header with its UTF-8-coded number and CRC-8 (polynomial 0x07), constant,
+// verbatim, fixed and LPC subframes, wasted bits, Rice and escaped residuals, left/side, side/right and mid/side stereo,
+// the CRC-16 (polynomial 0x8005) over the frame. No other decoder was read. Our own code.
+//
+// Errors are numbers here (the C++ keeps strings); Message gives the C++'s text.
+// tests/okayscript_compare/interop/flac_compare.cpp checks it against the C++ on made-up files and damaged ones. Its C
+// interface is flac_c.okay beside it.
+
+public const int OK = 0
+public const int E_NO_DATA = 1
+public const int E_NOT_FLAC = 2
+public const int E_TRUNCATED_METADATA = 3
+public const int E_BAD_STREAM_INFO = 4
+public const int E_UNSUPPORTED = 5
+public const int E_NO_STREAM_INFO = 6
+public const int E_NOT_READABLE = 7
+
+public function Message(int code) -> string_view {
+    switch (code) {
+        case 0: return ""
+        case 1: return "no audio data"
+        case 2: return "not a FLAC file"
+        case 3: return "truncated FLAC metadata"
+        case 4: return "bad FLAC stream info"
+        case 5: return "unsupported FLAC stream"
+        case 6: return "FLAC file has no stream info"
+        case 7: return "not a readable FLAC file"
+    }
+    return "unknown"
+}
+
+const int MAX_CHANNELS = 8
+const int MAX_BLOCK = 65535
+const int MAX_ORDER = 32
+const unsigned long MAX_FRAME_BYTES = 4 * 1024 * 1024
+const unsigned long MAX_SAMPLES = 1 << 28
+const int MAX_UNARY = 1 << 22
+
+// ---- the bit reader: most significant bit first. A read past the end fails it, and a failed reader reads zeros.
+struct Bits {
+    internal unsigned long size
+    internal unsigned long byte
+    internal int bit
+    internal bool ok
+}
+
+function NewBits(unsigned long size) -> Bits { return Bits { size = size, byte = 0, bit = 0, ok = true } }
+
+function Seek(ref Bits b, unsigned long pos) {
+    b.byte = pos
+    b.bit = 0
+    b.ok = pos <= b.size
+}
+
+function ReadBits(unsigned char[] d, ref Bits b, int n) -> unsigned int {
+    if (n <= 0) { return 0 }
+    unsigned int v = 0
+    for (int i = 0; i < n; i++) {
+        if (!b.ok) { return 0 }
+        if (b.byte >= b.size) {
+            b.ok = false
+            return 0
+        }
+        unsigned int bit = ((d[b.byte] as unsigned int) >> ((7 - b.bit) as unsigned int)) & 1
+        v = (v << 1) | bit
+        b.bit += 1
+        if (b.bit == 8) {
+            b.bit = 0
+            b.byte += 1
+        }
+    }
+    return v
+}
+function ReadBit(unsigned char[] d, ref Bits b) -> bool { return ReadBits(d, ref b, 1) != 0 }
+
+// Two's complement of n bits (32 bits: the whole word).
+function ReadSigned(unsigned char[] d, ref Bits b, int n) -> int {
+    if (n <= 0) { return 0 }
+    if (n >= 32) { return ReadBits(d, ref b, 32) as int }
+    unsigned int u = ReadBits(d, ref b, n)
+    unsigned int sign = (1 as unsigned int) << ((n - 1) as unsigned int)
+    if ((u & sign) != 0) { return (u | ((sign - 1) ^ 0xFFFFFFFF)) as int }   // u | ~(sign - 1)
+    return u as int
+}
+
+// The bits left in the current byte must be zero.
+function PadToByte(unsigned char[] d, ref Bits b) -> bool {
+    if (!b.ok || b.bit == 0) { return b.ok }
+    int left = 8 - b.bit
+    if (ReadBits(d, ref b, left) != 0) {
+        b.ok = false
+        return false
+    }
+    return b.ok
+}
+
+// ---- checksums
+function Crc8Byte(unsigned int crcIn, unsigned int data) -> unsigned int {
+    unsigned int crc = (crcIn ^ data) & 0xFF
+    for (int i = 0; i < 8; i++) {
+        crc = if ((crc & 0x80) != 0) ((crc << 1) ^ 0x07) & 0xFF else (crc << 1) & 0xFF
+    }
+    return crc
+}
+function Crc16Byte(unsigned int crcIn, unsigned int data) -> unsigned int {
+    unsigned int crc = (crcIn ^ (data << 8)) & 0xFFFF
+    for (int i = 0; i < 8; i++) {
+        crc = if ((crc & 0x8000) != 0) ((crc << 1) ^ 0x8005) & 0xFFFF else (crc << 1) & 0xFFFF
+    }
+    return crc
+}
+function Crc8Range(unsigned char[] d, unsigned long begin, unsigned long end) -> unsigned int {
+    unsigned int crc = 0
+    for (unsigned long at = begin; at < end && at < d.length; at++) { crc = Crc8Byte(crc, d[at] as unsigned int) }
+    return crc
+}
+function Crc16Range(unsigned char[] d, unsigned long begin, unsigned long end) -> unsigned int {
+    unsigned int crc = 0
+    for (unsigned long at = begin; at < end && at < d.length; at++) { crc = Crc16Byte(crc, d[at] as unsigned int) }
+    return crc
+}
+
+// v >> n with the sign copied in (n of 63 or more: -1 or 0).
+function ArithShr(long v, int n) -> long {
+    if (n <= 0) { return v }
+    if (n >= 63) { return if (v < 0) -1 else 0 }
+    return v >> (n as unsigned long)
+}
+
+// ---- header codes
+function BlockSizeFromCode(int code) -> int {
+    if (code == 1) { return 192 }
+    if (code >= 2 && code <= 5) { return 576 << ((code - 2) as unsigned int) }
+    if (code >= 8 && code <= 15) { return 256 << ((code - 8) as unsigned int) }
+    return 0   // 0, 6 and 7 are reserved or given in extra bytes
+}
+int[12] RATES = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+function RateFromCode(int code) -> int {
+    if (code >= 0 && code <= 11) { return RATES[code] }
+    return 0
+}
+int[8] BPS = [0, 8, 12, 0, 16, 20, 24, 32]
+function BpsFromCode(int code) -> int {
+    if (code >= 0 && code <= 7) { return BPS[code] }
+    return 0
+}
+
+// The frame or sample number: UTF-8's lead byte and continuation bytes, up to 36 bits.
+function ReadUtf8(unsigned char[] d, ref Bits b) -> unsigned long {
+    unsigned int first = ReadBits(d, ref b, 8)
+    if (!b.ok) { return 0 }
+    if (first < 0x80) { return first as unsigned long }
+    int extra = 0
+    unsigned long v = 0
+    if ((first & 0xE0) == 0xC0) {
+        extra = 1
+        v = (first & 0x1F) as unsigned long
+    } else if ((first & 0xF0) == 0xE0) {
+        extra = 2
+        v = (first & 0x0F) as unsigned long
+    } else if ((first & 0xF8) == 0xF0) {
+        extra = 3
+        v = (first & 0x07) as unsigned long
+    } else if ((first & 0xFC) == 0xF8) {
+        extra = 4
+        v = (first & 0x03) as unsigned long
+    } else if ((first & 0xFE) == 0xFC) {
+        extra = 5
+        v = (first & 0x01) as unsigned long
+    } else if (first == 0xFE) {
+        extra = 6
+        v = 0
+    } else {
+        b.ok = false
+        return 0
+    }
+    for (int i = 0; i < extra; i++) {
+        unsigned int c = ReadBits(d, ref b, 8)
+        if ((c & 0xC0) != 0x80) {
+            b.ok = false
+            return 0
+        }
+        v = (v << 6) | ((c & 0x3F) as unsigned long)
+    }
+    return v
+}
+
+// The residual of one subframe into res[0 .. block - order).
+function ReadResidual(unsigned char[] d, ref Bits b, int block, int order, ref List<int> res) -> bool {
+    int method = ReadBits(d, ref b, 2) as int
+    int porder = ReadBits(d, ref b, 4) as int
+    if (!b.ok || method > 1) { return false }
+    int paramBits = if (method == 0) 4 else 5
+    int escape = (1 << (paramBits as unsigned int)) - 1
+    if (porder > 15) { return false }
+    int parts = 1 << (porder as unsigned int)
+    if (porder > 0 && (block >> (porder as unsigned int)) <= order) { return false }
+    int at = 0
+    int need = block - order
+    for (int p = 0; p < parts; p++) {
+        int n = if (porder == 0) block - order else block >> (porder as unsigned int)
+        if (porder > 0 && p == 0) { n -= order }
+        if (n < 0 || at + n > need) { return false }
+        int param = ReadBits(d, ref b, paramBits) as int
+        if (!b.ok) { return false }
+        if (param == escape) {
+            int width = ReadBits(d, ref b, 5) as int
+            if (!b.ok || width > 31) { return false }
+            for (int i = 0; i < n; i++) {
+                res[at as unsigned long] = if (width == 0) 0 else ReadSigned(d, ref b, width)
+                at++
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                // The quotient is unary zeros, stopped by a one.
+                int q = 0
+                while (!ReadBit(d, ref b)) {
+                    q++
+                    if (q > MAX_UNARY || !b.ok) { return false }
+                }
+                if (!b.ok) { return false }
+                unsigned int r = if (param > 0) ReadBits(d, ref b, param) else 0
+                unsigned long u = ((q as unsigned long) << (param as unsigned long)) | (r as unsigned long)
+                if (u > 0xFFFFFFFF) { return false }
+                unsigned int uu = u as unsigned int
+                res[at as unsigned long] = if ((uu & 1) != 0) -((uu >> 1) as int) - 1 else (uu >> 1) as int
+                at++
+            }
+        }
+        if (!b.ok) { return false }
+    }
+    return at == need
+}
+
+int[20] FIXED = [0, 0, 0, 0, 1, 0, 0, 0, 2, -1, 0, 0, 3, -3, 1, 0, 4, -6, 4, -1]   // fixed predictors, 4 per order
+
+// One subframe of `block` samples of `bps` bits into out[base ..].
+function ReadSubframe(unsigned char[] d, ref Bits b, int block, int bps, ref List<int> out, unsigned long base,
+                      ref List<int> res) -> bool {
+    if (ReadBit(d, ref b)) { return false }   // the leading bit is reserved and must be 0
+    int kind = ReadBits(d, ref b, 6) as int
+    int wasted = 0
+    if (ReadBit(d, ref b)) {
+        // k-1 zeros, then a one; k itself is the wasted-bit count.
+        int k = 0
+        while (!ReadBit(d, ref b)) {
+            k++
+            if (k > 30 || !b.ok) { return false }
+        }
+        wasted = k + 1
+    }
+    if (!b.ok || wasted >= bps) { return false }
+    int width = bps - wasted
+    int[32] coef
+    if (kind == 0) {                                   // constant
+        int s = ReadSigned(d, ref b, width)
+        if (!b.ok) { return false }
+        for (int i = 0; i < block; i++) { out[base + i as unsigned long] = s }
+    } else if (kind == 1) {                            // verbatim
+        for (int i = 0; i < block; i++) { out[base + i as unsigned long] = ReadSigned(d, ref b, width) }
+        if (!b.ok) { return false }
+    } else if ((kind & 0x38) == 0x08 && (kind & 7) <= 4) {   // fixed predictor
+        int order = kind & 7
+        if (order > block) { return false }
+        for (int i = 0; i < order; i++) { out[base + i as unsigned long] = ReadSigned(d, ref b, width) }
+        if (!ReadResidual(d, ref b, block, order, ref res)) { return false }
+        for (int j = 0; j < order; j++) { coef[j] = FIXED[order * 4 + j] }
+        for (int i = order; i < block; i++) {
+            long sum = 0
+            for (int j = 0; j < order; j++) {
+                sum += (coef[j] as long) * (out[base + (i - 1 - j) as unsigned long] as long)
+            }
+            out[base + i as unsigned long] = (sum + (res[(i - order) as unsigned long] as long)) as int
+        }
+    } else if (kind >= 32) {                           // LPC
+        int order = (kind & 31) + 1
+        if (order > block || order > MAX_ORDER) { return false }
+        for (int i = 0; i < order; i++) { out[base + i as unsigned long] = ReadSigned(d, ref b, width) }
+        int precRaw = ReadBits(d, ref b, 4) as int
+        if (precRaw == 15 || !b.ok) { return false }
+        int prec = precRaw + 1   // the field stores precision minus one
+        int rawShift = ReadBits(d, ref b, 5) as int
+        int shift = if (rawShift >= 16) rawShift - 32 else rawShift
+        if (shift < 0) { return false }   // the format forbids a negative shift
+        for (int j = 0; j < order; j++) { coef[j] = ReadSigned(d, ref b, prec) }
+        if (!b.ok || !ReadResidual(d, ref b, block, order, ref res)) { return false }
+        for (int i = order; i < block; i++) {
+            long sum = 0
+            for (int j = 0; j < order; j++) {
+                sum += (coef[j] as long) * (out[base + (i - 1 - j) as unsigned long] as long)
+            }
+            long pred = ArithShr(sum, shift)
+            out[base + i as unsigned long] = (pred + (res[(i - order) as unsigned long] as long)) as int
+        }
+    } else {
+        return false
+    }
+    if (wasted > 0) {
+        for (int i = 0; i < block; i++) {
+            unsigned long k = base + i as unsigned long
+            out[k] = ((out[k] as unsigned int) << (wasted as unsigned int)) as int
+        }
+    }
+    return b.ok
+}
+
+// ---- the stream
+struct Info {
+    internal int rate
+    internal int channels
+    internal int bps
+    internal long total          // sample frames, 0 when the file does not say
+    internal unsigned long audioAt
+}
+
+struct Mark {
+    internal long sample
+    internal unsigned long byte
+}
+
+// One decoded frame: its samples interleaved in `pcm`.
+function ReadFrame(unsigned char[] d, ref Bits b, Info info, ref List<float> pcm, ref List<int> chans,
+                   ref List<int> res, ref int blockOut, ref unsigned long next) -> bool {
+    unsigned long size = d.length
+    unsigned long start = b.byte
+    if (start + 6 > size) { return false }
+    if (ReadBits(d, ref b, 15) != 0x7FFC) { return false }   // sync and the reserved 0
+    ReadBits(d, ref b, 1)                                     // blocking strategy (not needed)
+    int blockCode = ReadBits(d, ref b, 4) as int
+    int rateCode = ReadBits(d, ref b, 4) as int
+    int chanCode = ReadBits(d, ref b, 4) as int
+    int bpsCode = ReadBits(d, ref b, 3) as int
+    if (ReadBits(d, ref b, 1) != 0 || !b.ok) { return false }   // reserved
+    ReadUtf8(d, ref b)
+    if (!b.ok) { return false }
+    int block = BlockSizeFromCode(blockCode)
+    if (blockCode == 6) {
+        block = (ReadBits(d, ref b, 8) as int) + 1
+    } else if (blockCode == 7) {
+        block = (ReadBits(d, ref b, 16) as int) + 1
+    }
+    int rate = RateFromCode(rateCode)
+    if (rateCode == 12) {
+        rate = (ReadBits(d, ref b, 8) as int) * 1000
+    } else if (rateCode == 13) {
+        rate = ReadBits(d, ref b, 16) as int
+    } else if (rateCode == 14) {
+        rate = (ReadBits(d, ref b, 16) as int) * 10
+    }
+    int bps = BpsFromCode(bpsCode)
+    if (bps == 0) { bps = info.bps }
+    if (rate == 0) { rate = info.rate }
+    if (!b.ok || block < 1 || block > MAX_BLOCK || rate < 1 || bps < 4 || bps > 32) { return false }
+    if (chanCode > 10) { return false }
+    int channels = if (chanCode < 8) chanCode + 1 else 2
+    if (channels < 1 || channels > MAX_CHANNELS) { return false }
+    if (info.channels != 0 && channels != info.channels) { return false }
+    if (info.rate != 0 && rate != info.rate) { return false }
+    unsigned long crcAt = b.byte
+    unsigned int crc8 = ReadBits(d, ref b, 8)
+    if (!b.ok || Crc8Range(d, start, crcAt) != crc8) { return false }
+    if (b.byte > start + MAX_FRAME_BYTES) { return false }
+
+    unsigned long blk = block as unsigned long
+    unsigned long need = blk * (channels as unsigned long)
+    while (chans.Length() < need) { chans.Push(0) }
+    if (res.Length() < blk) {
+        res.Reserve(blk)
+        while (res.Length() < blk) { res.Push(0) }
+    }
+    for (int c = 0; c < channels; c++) {
+        int cbps = bps
+        if ((chanCode == 8 || chanCode == 10) && c == 1) { cbps = bps + 1 }
+        if (chanCode == 9 && c == 0) { cbps = bps + 1 }
+        if (cbps > 32) { return false }
+        if (!ReadSubframe(d, ref b, block, cbps, ref chans, (c as unsigned long) * blk, ref res)) { return false }
+    }
+    if (b.byte > start + MAX_FRAME_BYTES) { return false }
+    if (!PadToByte(d, ref b)) { return false }   // the unused bits up to the next byte are in the CRC and must be 0
+    unsigned long crc16At = b.byte
+    unsigned int stored = ReadBits(d, ref b, 16)
+    if (!b.ok || crc16At < start || crc16At - start > MAX_FRAME_BYTES) { return false }
+    if (Crc16Range(d, start, crc16At) != stored) { return false }
+
+    if (chanCode == 8) {              // left + side; side was the right channel
+        for (unsigned long i = 0; i < blk; i++) { chans[blk + i] = chans[i] -% chans[blk + i] }
+    } else if (chanCode == 9) {       // side + right
+        for (unsigned long i = 0; i < blk; i++) { chans[i] = chans[blk + i] +% chans[i] }
+    } else if (chanCode == 10) {      // mid + side
+        for (unsigned long i = 0; i < blk; i++) {
+            long mid = chans[i] as long
+            long side = chans[blk + i] as long
+            long t = (mid << 1) | (side & 1)
+            chans[i] = ArithShr(t + side, 1) as int
+            chans[blk + i] = ArithShr(t - side, 1) as int
+        }
+    }
+
+    float scale = math.FromBits(((127 + 1 - bps) as unsigned int) << 23)   // 2^(1 - bps), what ldexp(1, 1 - bps) gives
+    pcm.Clear()
+    pcm.Reserve(need)
+    for (unsigned long i = 0; i < blk; i++) {
+        for (unsigned long c = 0; c < (channels as unsigned long); c++) { pcm.Push((chans[c * blk + i] as float) * scale) }
+    }
+    blockOut = block
+    next = b.byte
+    return true
+}
+
+function ParseInfo(unsigned char[] d, ref Info info) -> int {
+    unsigned long size = d.length
+    if (size < 4) { return E_NOT_FLAC }
+    unsigned long pos = 0
+    if (size >= 10 && d[0] == 0x49 && d[1] == 0x44 && d[2] == 0x33) {   // "ID3": an ID3v2 tag before the marker
+        unsigned int tag = (((d[6] & 0x7F) as unsigned int) << 21) | (((d[7] & 0x7F) as unsigned int) << 14) |
+                           (((d[8] & 0x7F) as unsigned int) << 7) | ((d[9] & 0x7F) as unsigned int)
+        pos = 10 + (tag as unsigned long) + (if ((d[5] & 0x10) != 0) 10 else 0)
+        if (pos > size) { return E_NOT_FLAC }
+    }
+    if (pos + 4 > size || d[pos] != 0x66 || d[pos + 1] != 0x4C || d[pos + 2] != 0x61 || d[pos + 3] != 0x43) {
+        return E_NOT_FLAC   // "fLaC"
+    }
+    pos += 4
+    bool sawInfo = false
+    bool last = false
+    for (int guard = 0; !last && guard < 128; guard++) {
+        if (pos + 4 > size) { return E_TRUNCATED_METADATA }
+        last = (d[pos] & 0x80) != 0
+        int kind = (d[pos] & 0x7F) as int
+        unsigned long len = ((d[pos + 1] as unsigned long) << 16) | ((d[pos + 2] as unsigned long) << 8) |
+                            (d[pos + 3] as unsigned long)
+        if (len > 16 * 1024 * 1024 || pos + 4 + len > size) { return E_TRUNCATED_METADATA }
+        if (kind == 0) {
+            if (sawInfo || len < 34) { return E_BAD_STREAM_INFO }
+            // 16+16+24+24 bits of block and frame sizes, then 20+3+5+36 bits.
+            unsigned long word = 0
+            for (unsigned long i = 0; i < 8; i++) { word = (word << 8) | (d[pos + 4 + 10 + i] as unsigned long) }
+            info.rate = (word >> 44) as int
+            info.channels = ((word >> 41) & 7) as int + 1
+            info.bps = ((word >> 36) & 31) as int + 1
+            info.total = (word & (((1 as unsigned long) << 36) - 1)) as long
+            if (info.rate < 1 || info.rate > 655350 || info.channels < 1 || info.channels > MAX_CHANNELS ||
+                info.bps < 4 || info.bps > 32) { return E_UNSUPPORTED }
+            sawInfo = true
+        }
+        pos += 4 + len
+    }
+    if (!sawInfo || !last) { return E_NO_STREAM_INFO }
+    info.audioAt = pos
+    return OK
+}
+
+// A FLAC stream over bytes in memory: the C++ Engine (what DecodeFlac and FlacStream run).
+public struct Stream {
+    internal unsigned char[] data
+    internal Info info
+    internal Bits bits
+    internal unsigned long byte
+    internal long nextSample
+    internal long served
+    internal bool ended
+    internal bool open
+    internal List<float> pending
+    internal unsigned long pendPos
+    internal List<Mark> marks
+    internal List<float> pcm        // the frame reader's scratch
+    internal List<int> chans
+    internal List<int> res
+
+    // Over `bytes`, which must outlive the stream.
+    public constructor(unsigned char[] bytes) {
+        data = bytes
+        info = Info { rate = 0, channels = 0, bps = 0, total = 0, audioAt = 0 }
+        bits = NewBits(bytes.length)
+        byte = 0
+        nextSample = 0
+        served = 0
+        ended = false
+        open = false
+        pending = List<float>()
+        pendPos = 0
+        marks = List<Mark>()
+        pcm = List<float>()
+        chans = List<int>()
+        res = List<int>()
+    }
+
+    // OK, or the error code.
+    public function Open(ref this) -> int {
+        if (data.length == 0) { return E_NO_DATA }
+        unsigned char[] d = data   // a copy of the view: `this` is lent whole to a call (no split borrows of fields)
+        var got = Info { rate = 0, channels = 0, bps = 0, total = 0, audioAt = 0 }
+        int r = ParseInfo(d, ref got)
+        if (r != OK) { return r }
+        info = got
+        byte = info.audioAt
+        if (!Pull()) { return E_NOT_READABLE }
+        Rewind()
+        open = true
+        return OK
+    }
+
+    public function Rate(this) -> int { return info.rate }
+    public function Channels(this) -> int { return info.channels }
+    public function Total(this) -> long { return if (info.total > 0) info.total else -1 }
+
+    internal function Rewind(ref this) {
+        byte = info.audioAt
+        nextSample = 0
+        served = 0
+        ended = false
+        pending.Clear()
+        pendPos = 0
+        marks.Clear()
+    }
+
+    // The next frame into `pending`. A bad sync (or a CRC miss) steps one byte and tries again, at most 4 MiB on.
+    function Pull(ref this) -> bool {
+        if (ended) { return false }
+        unsigned long size = data.length
+        if (byte + 4 > size) {
+            ended = true
+            return false
+        }
+        long sampleAt = nextSample
+        unsigned long limit = math.Min(size, byte + MAX_FRAME_BYTES)
+        bool got = false
+        int block = 0
+        unsigned long next = 0
+        unsigned char[] d = data
+        Info inf = info
+        while (byte + 4 <= limit) {
+            Seek(ref bits, byte)
+            if (ReadFrame(d, ref bits, inf, ref pcm, ref chans, ref res, ref block, ref next)) {
+                got = true
+                break
+            }
+            byte += 1
+        }
+        if (!got) {
+            ended = true
+            return false
+        }
+        if (marks.Length() == 0 || marks[marks.Length() - 1].sample < sampleAt) {
+            unsigned long at = byte
+            marks.Push(Mark { sample = sampleAt, byte = at })
+        }
+        pending.Clear()
+        for (unsigned long i = 0; i < pcm.Length(); i++) { pending.Push(pcm[i]) }
+        pendPos = 0
+        nextSample += block as long
+        byte = next
+        return true
+    }
+
+    // Up to `maxFrames` frames (Channels() floats each) into `dst`; the count read.
+    public function Read(ref this, float[] dst, unsigned long maxFrames) -> unsigned long {
+        if (!open || maxFrames == 0) { return 0 }
+        unsigned long ch = info.channels as unsigned long
+        unsigned long done = 0
+        while (done < maxFrames) {
+            if (info.total > 0 && served >= info.total) { break }
+            if (pendPos >= pending.Length()) {
+                if (!Pull()) { break }
+            }
+            unsigned long have = (pending.Length() - pendPos) / ch
+            if (info.total > 0) { have = math.Min(have, (info.total - served) as unsigned long) }
+            unsigned long n = math.Min(maxFrames - done, have)
+            if (n == 0) { break }
+            for (unsigned long k = 0; k < n * ch; k++) { dst[done * ch + k] = pending[pendPos + k] }
+            pendPos += n * ch
+            served += n as long
+            done += n
+        }
+        return done
+    }
+
+    // Moves to `frame`: decodes forward from the nearest frame already visited.
+    public function SeekTo(ref this, long wanted) -> bool {
+        if (!open) { return false }
+        long frame = wanted
+        if (frame < 0) { frame = 0 }
+        if (info.total > 0 && frame > info.total) { frame = info.total }
+        unsigned long at = info.audioAt
+        long sample = 0
+        for (unsigned long i = 0; i < marks.Length(); i++) {
+            Mark m = marks[i]
+            if (m.sample <= frame && m.sample >= sample) {
+                sample = m.sample
+                at = m.byte
+            }
+        }
+        byte = at
+        nextSample = sample
+        ended = false
+        pending.Clear()
+        pendPos = 0
+        served = sample
+        unsigned long ch = info.channels as unsigned long
+        while (served < frame) {
+            if (pendPos >= pending.Length()) {
+                if (!Pull()) { break }
+            }
+            unsigned long have = (pending.Length() - pendPos) / ch
+            unsigned long need = (frame - served) as unsigned long
+            unsigned long n = math.Min(have, need)
+            pendPos += n * ch
+            served += n as long
+            if (n == 0) { break }
+        }
+        return true
+    }
+}
+
+// The decoded file.
+public struct FlacAudio {
+    public int sampleRate
+    public int channels
+    public List<float> samples   // interleaved
+}
+
+// Decodes a whole in-memory FLAC file into `out`. OK, or the error code.
+public function DecodeFlac(unsigned char[] d, ref FlacAudio out) -> int {
+    out = FlacAudio { sampleRate = 0, channels = 0, samples = List<float>() }
+    if (d.length == 0) { return E_NO_DATA }
+    var s = Stream(d)
+    int r = s.Open()
+    if (r != OK) { return r }
+    s.Rewind()
+    out.sampleRate = s.info.rate
+    out.channels = s.info.channels
+    unsigned long ch = s.info.channels as unsigned long
+    var chunk = List<float>()
+    chunk.Reserve(4096 * ch)
+    for (unsigned long i = 0; i < 4096 * ch; i++) { chunk.Push(0.0) }
+    while (true) {
+        if (out.samples.Length() / ch >= MAX_SAMPLES) { break }
+        unsigned long n = s.Read(chunk.Items(), 4096)
+        if (n == 0) { break }
+        for (unsigned long i = 0; i < n * ch; i++) { out.samples.Push(chunk[i]) }
+    }
+    if (out.samples.Length() / ch == 0) { return E_NOT_READABLE }
+    return OK
+}

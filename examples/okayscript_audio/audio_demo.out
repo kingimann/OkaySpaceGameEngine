@@ -2,6 +2,11 @@ WAV: result 0 (0 is success), 1 channel, 8000 Hz, 16 bit, 8 samples
   samples: 0.0000 0.5000 1.0000 0.5000 0.0000 -0.5000 -1.0000 -0.2500
   back to 16 bit: 0 16384 32767 16384 0 -16384 -32768 -8192
 Cut file: result 4 (fmt chunk too short)
+WAV stream: open 0, 8 frames
+  in pieces of 3: | 0.0000 0.5000 1.0000 | 0.5000 0.0000 -0.5000 | -1.0000 -0.2500
+  after a seek to frame 2: 1.0000 0.5000 0.0000, now at frame 5
+FLAC: result 0 (0 is success), 1 channel, 8000 Hz, samples: 0.0000 0.5000 1.0000 0.5000 0.0000 -0.5000 -1.0000 -0.2500
+FLAC with one bit flipped: result 7 (not a readable FLAC file)
 Reverb Hall: decay 3.92 s, delay lines (samples): 1061 1163 1277 1381 1511 1657 1801 1973
   loudest echo 0.01286 at sample 1575; after 2 s the tail is -0.00000378; silent: false
 Doppler, source coming at 30 m/s: pitch x1.0958

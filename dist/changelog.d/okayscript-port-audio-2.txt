@@ -1,0 +1,8 @@
+section: OkayScript
+---
+- The engine's FLAC music reader and its WAV streaming reader now also
+  exist in OkayScript, side by side with the C++ (which stays in use).
+  Tests show both give exactly the same sound on thousands of made-up
+  files. The OkayScript audio demo now also streams a WAV and decodes a
+  small FLAC file:
+  Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay

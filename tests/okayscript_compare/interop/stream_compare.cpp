@@ -135,12 +135,7 @@ bool SameCell(const CellCoord& a, const CellCoord& b, const char* what, int i) {
         std::printf("  %s #%d: C++ (%d,%d,%d), OkayScript (%d,%d,%d)\n", what, i, a.x, a.y, a.z, b.x, b.y, b.z);
     return false;
 }
-bool SameInt(long long a, long long b, const char* what, int i) {
-    if (a == b) return true;
-    static int shown = 0;
-    if (shown++ < 10) std::printf("  %s #%d: C++ %lld, OkayScript %lld\n", what, i, a, b);
-    return false;
-}
+bool SameInt(long long a, long long b, const char* what, int i) { return SameIntShown(a, b, what, i); }
 bool SameCells(const std::vector<CellCoord>& a, const CellCoord* b, uint64_t nb, const char* what, int i) {
     if (!SameInt((long long)a.size(), (long long)nb, what, i)) return false;
     bool ok = true;
@@ -433,15 +428,15 @@ auto Rounded(F f) {
     return r;
 }
 
-struct LodCase {
+struct LodGroupCase {
     std::vector<float> thr;
     GroupParams p;
     LodGroup g;
     LodView v;
 };
 
-LodCase RandomLod() {
-    LodCase c;
+LodGroupCase RandomLod() {
+    LodGroupCase c;
     const int n = IRange(0, 5);
     float t = OneIn(6) ? Range(0.5f, 1.5f) : Range(0.3f, 1.0f);
     for (int i = 0; i < n; ++i) {
@@ -529,7 +524,7 @@ bool TanSel(F f, const LodSelection& b, const char* what, int i, LodSelection* u
 
 void CompareLod(int& cases, int& bad, int& walks, int& walkBad, int& byDistance, int& byDistanceBad) {
     for (int i = 0; i < 40000; ++i) {
-        const LodCase c = RandomLod();
+        const LodGroupCase c = RandomLod();
         const float* t = c.thr.data();
         const uint64_t n = c.thr.size();
         bool ok = SameInt(c.g.Valid(), okay_lod_valid(t, n, c.p), "Valid", i);
@@ -560,7 +555,7 @@ void CompareLod(int& cases, int& bad, int& walks, int& walkBad, int& byDistance,
     }
     // Walks: an object approaching and leaving, each side feeding its own state back.
     for (int i = 0; i < 2000; ++i) {
-        const LodCase c = RandomLod();
+        const LodGroupCase c = RandomLod();
         const float* t = c.thr.data();
         const uint64_t n = c.thr.size();
         int sa = -1, sb = -1;

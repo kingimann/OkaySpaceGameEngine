@@ -8,6 +8,7 @@
 #include "opt/opt.hpp"
 #include "switch_programs.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -1300,9 +1301,9 @@ void unknownTests() {
         optimizeModule(m);
         check("setjmp function left alone", text(m) == before, text(m));
     }
-    // A function that refuses to be understood keeps its code: every opcode here is known, so this checks the
-    // floating-point flag instead: an fp add of two constants is not folded as an integer add.
-    Inst fadd = op(Op::Add, 0, n(1), n(2));
+    // The floating-point flag: an fp add is never folded as an integer add. Its operands here are a NaN (all exponent
+    // bits, fraction 1) and 2, which as integers would give 0x7FF0000000000003; a NaN is not folded at all.
+    Inst fadd = op(Op::Add, 0, n(0x7FF0000000000001LL), n(2));
     fadd.fp = true;
     fadd.extra = 8;
     Module m = one(func("f", 0, {block("entry", {fadd, ret(v(0))})}));
@@ -1310,6 +1311,149 @@ void unknownTests() {
     bool kept = false;
     for (const Inst& in : m.funcs[0].blocks[0].code) kept = kept || (in.op == Op::Add && in.fp);
     check("fp add not folded as integer", kept, text(m));
+}
+
+// Float constant folding (opt/scalar.cpp foldFloatConstant, and opt/ctfe.cpp through it): the result is the bits the host's
+// IEEE 754 arithmetic gives, worked out here the same way with volatile operands (one rounding per operation); NaN
+// results and out-of-range conversions stay for run time.
+std::int64_t dbits(double d) {
+    std::int64_t b = 0;
+    std::memcpy(&b, &d, 8);
+    return b;
+}
+std::int64_t fbits32(float f) {
+    std::uint32_t b = 0;
+    std::memcpy(&b, &f, 4);
+    return static_cast<std::int64_t>(b);
+}
+Inst fop(Op o, int dst, Operand a, Operand b, int width) {
+    Inst in = op(o, dst, a, b);
+    in.fp = true;
+    in.extra = width;
+    return in;
+}
+Inst fcvt(int dst, Operand a, int src, int code) {
+    Inst in = op(Op::Cvt, dst, a, n(code));
+    in.fp = true;
+    in.extra = src;
+    return in;
+}
+// Optimizes "code; ret v<last>" and gives the returned constant, or says it was not one (fpLeft: float ops left).
+bool foldsTo(std::vector<Inst> code, int last, std::int64_t& value, int* fpLeft = nullptr) {
+    Inst r = ret(v(last));
+    code.push_back(r);
+    Module m = one(func("f", 0, {block("entry", code)}));
+    optimizeModule(m);
+    int left = 0;
+    bool constant = false;
+    for (const Block& b : m.funcs[0].blocks)
+        for (const Inst& in : b.code) {
+            if (in.fp && in.op != Op::Ret) ++left;
+            if (in.op == Op::Ret && in.a.kind == Operand::Kind::Imm) {
+                constant = true;
+                value = in.a.imm;
+            }
+        }
+    if (fpLeft) *fpLeft = left;
+    return constant && left == 0;
+}
+
+void floatFoldTests() {
+    volatile double a = 0.1, b = 0.2, three = 3.0, zero = 0.0, two = 2.0;
+    volatile float fa = 0.1f, fb = 0.2f;
+    std::int64_t got = 0;
+    int left = 0;
+    {
+        const double sum = a + b;
+        const double want = sum * three;
+        check("float: 0.1 + 0.2, then * 3, folds bit for bit",
+              foldsTo({fop(Op::Add, 0, n(dbits(0.1)), n(dbits(0.2)), 8), fop(Op::Mul, 1, v(0), n(dbits(3.0)), 8)}, 1, got) &&
+                  got == dbits(want),
+              std::to_string(got));
+    }
+    {
+        const float want = fa + fb;
+        check("float: f32 0.1 + 0.2 folds to its own bits",
+              foldsTo({fop(Op::Add, 0, n(fbits32(0.1f)), n(fbits32(0.2f)), 4)}, 0, got) && got == fbits32(want),
+              std::to_string(got));
+    }
+    check("float: 1 / 0 is +inf", foldsTo({fop(Op::Div, 0, n(dbits(1.0)), n(dbits(0.0)), 8)}, 0, got) &&
+                                       got == 0x7FF0000000000000LL, std::to_string(got));
+    check("float: 0 / 0 (a NaN) is left for run time",
+          !foldsTo({fop(Op::Div, 0, n(dbits(0.0)), n(dbits(zero)), 8)}, 0, got, &left) && left == 1, std::to_string(left));
+    check("float: sqrt(-1) (a NaN) is left", !foldsTo({fop(Op::Sqrt, 0, n(dbits(-1.0)), Operand::none(), 8)}, 0, got));
+    check("float: sqrt(2) is the correctly rounded root",
+          foldsTo({fop(Op::Sqrt, 0, n(dbits(2.0)), Operand::none(), 8)}, 0, got) && got == dbits(std::sqrt(static_cast<double>(two))));
+    check("float: -0 + 0 is +0 and -0 + -0 is -0",
+          foldsTo({fop(Op::Add, 0, n(dbits(-0.0)), n(dbits(0.0)), 8)}, 0, got) && got == 0 &&
+              foldsTo({fop(Op::Add, 0, n(dbits(-0.0)), n(dbits(-0.0)), 8)}, 0, got) && got == INT64_MIN);
+    check("float: a subnormal result is kept (no flush to zero)",
+          foldsTo({fop(Op::Mul, 0, n(dbits(2.2250738585072014e-308)), n(dbits(0.5)), 8)}, 0, got) &&
+              got == dbits(1.1125369292536007e-308));
+    check("float: sign flip is the bits", foldsTo({fop(Op::Xor, 0, n(dbits(1.5)), n(INT64_MIN), 8)}, 0, got) &&
+                                               got == dbits(-1.5));
+    check("float: 3.9 and -3.9 to long are 3 and -3",
+          foldsTo({fcvt(0, n(dbits(3.9)), 8, -8)}, 0, got) && got == 3 && foldsTo({fcvt(0, n(dbits(-3.9)), 8, -8)}, 0, got) &&
+              got == -3);
+    check("float: 1e19 to long (out of range) is left", !foldsTo({fcvt(0, n(dbits(1e19)), 8, -8)}, 0, got));
+    check("float: 3e9 to int (out of range) is left, -2^31 folds",
+          !foldsTo({fcvt(0, n(dbits(3e9)), 8, -4)}, 0, got) && foldsTo({fcvt(0, n(dbits(-2147483648.0)), 8, -4)}, 0, got) &&
+              got == -2147483648LL);
+    check("float: 2^53 + 1 to double rounds to even (2^53)",
+          foldsTo({fcvt(0, n(9007199254740993LL), 0, 8)}, 0, got) && got == dbits(9007199254740992.0));
+    check("float: 2^24 + 1 to float rounds once (2^24)",
+          foldsTo({fcvt(0, n(16777217), 0, 4)}, 0, got) && got == fbits32(16777216.0f));
+    check("float: double 1 + 2^-24 to float is a tie, to even (1)",
+          foldsTo({fcvt(0, n(dbits(1.0 + 1.0 / 16777216.0)), 8, 4)}, 0, got) && got == fbits32(1.0f));
+    check("float: float 0.1 to double is exact",
+          foldsTo({fcvt(0, n(fbits32(0.1f)), 4, 8)}, 0, got) && got == dbits(static_cast<double>(0.1f)));
+    check("float: compares fold (1.5 < 2.5, -0 == 0)",
+          foldsTo({fop(Op::Clt, 0, n(dbits(1.5)), n(dbits(2.5)), 8)}, 0, got) && got == 1 &&
+              foldsTo({fop(Op::Ceq, 0, n(dbits(-0.0)), n(dbits(0.0)), 8)}, 0, got) && got == 1 &&
+              foldsTo({fop(Op::Cgt, 0, n(fbits32(1.0f)), n(fbits32(2.0f)), 4)}, 0, got) && got == 0);
+    check("float: a compare with a NaN is left", !foldsTo({fop(Op::Clt, 0, n(0x7FF8000000000000LL), n(dbits(1.0)), 8)}, 0, got));
+    {  // compile-time calls with float arguments: sq(x) = x * x + 1 with x = 3 is 10; with x a NaN the call or its
+       // inlined code stays
+        auto sq = [] {
+            Inst r = ret(v(2));
+            r.fp = true;
+            r.extra = 8;
+            Function f = func("sq", 0, {block("entry", {fop(Op::Mul, 1, v(0), v(0), 8), fop(Op::Add, 2, v(1), n(dbits(1.0)), 8), r})});
+            f.fpParams = {0};
+            f.fpParamWidths = {8};
+            return f;
+        };
+        auto main = [](std::int64_t x) {
+            Inst c = call("sq", 0, {});
+            c.fp = true;
+            c.fpArgs = {n(x)};
+            c.fpWidths = {8};
+            Inst r = ret(v(0));
+            r.fp = true;
+            r.extra = 8;
+            return func("main", 0, {block("entry", {c, r})});
+        };
+        Module m;
+        m.funcs.push_back(sq());
+        m.funcs.push_back(main(dbits(3.0)));
+        optimizeModule(m);
+        const Function& mf = *find(m, "main");
+        bool ten = countOp(mf, Op::Call) == 0;
+        for (const Block& bl : mf.blocks)
+            for (const Inst& in : bl.code)
+                if (in.op == Op::Ret) ten = ten && in.a.kind == Operand::Kind::Imm && in.a.imm == dbits(10.0);
+        check("float: sq(3.0) folds to 10.0", ten, text(m));
+        // the interpreter itself (foldConstantCalls), before any inlining
+        Module m2;
+        m2.funcs.push_back(sq());
+        m2.funcs.push_back(main(dbits(3.0)));
+        check("float: foldConstantCalls runs a float function", opt::foldConstantCalls(m2) && countOp(*find(m2, "main"), Op::Call) == 0,
+              text(m2));
+        Module m3;
+        m3.funcs.push_back(sq());
+        m3.funcs.push_back(main(0x7FF8000000000000LL));
+        check("float: foldConstantCalls leaves a NaN argument's call", !opt::foldConstantCalls(m3), text(m3));
+    }
 }
 
 void differentialTests() {
@@ -1860,6 +2004,7 @@ int main() {
     licmTests();
     levelTests();
     unknownTests();
+    floatFoldTests();
     differentialTests();
     return okaycodegen_test::finish("opt");
 }

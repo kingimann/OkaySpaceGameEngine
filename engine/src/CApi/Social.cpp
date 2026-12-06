@@ -18,6 +18,7 @@
 #include "okay/Platform/TextFilter.hpp"
 #include "ChatEmoji.hpp"      // shared/: the reaction palette (its keys)
 
+#include "okay/Core/FileCopy.hpp"   // okay::CopyFileOver: MinGW copy_file with overwrite_existing fails over an existing file
 #include "okay/Core/StringId.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Core/Utf8.hpp"
@@ -881,7 +882,7 @@ int okay_account_chat_send_file(okay_account* a, const char* key, const char* pa
         if (picture) {   // shown at once from this device's copy, not downloaded again
             const fs::path cached = ImageCacheFile(a, url);
             fs::create_directories(cached.parent_path(), ec);
-            fs::copy_file(file, cached, fs::copy_options::overwrite_existing, ec);
+            okay::CopyFileOver(file, cached, ec);   // the cached picture may already be there
         }
         const std::string body = picture ? url : okay::Messages::FileMessageBody(fs::path(file).filename().string(), bytes, url);
         const int r = okay_account_chat_reply(a, key, body.c_str(), 0);

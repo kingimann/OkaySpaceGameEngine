@@ -40,6 +40,9 @@ struct PeOptions {
     // places (above the shadow space and the 5th and 6th). Imports not listed take at most 6.
     std::map<std::string, int> importArgs;
     std::uint64_t stackReserve = 0;    // bytes of address space for the stack; 0 is the linker's default (1 MiB)
+    // The DLL of an import that is not from kernel32.dll (for example "ws2_32.dll" for Winsock's functions); every
+    // import not listed here is kernel32.dll's. The adapters are the same whatever the DLL.
+    std::map<std::string, std::string> importDlls;
 };
 std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options);
 

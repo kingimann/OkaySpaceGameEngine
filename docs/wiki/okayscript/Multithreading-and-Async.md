@@ -817,7 +817,10 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 
 **Status: Implemented** (design note 73, `docs/scripting/okayscript_systems_design.md`) on linux-x64, linux-arm64 and
 windows-x64 executables. Our own design, written from compiler texts on stackless coroutines and work queues, not from
-another compiler or runtime.
+another compiler or runtime. Networking is in `okay.net`: blocking sockets with timeouts and `net.Poller`, the readiness
+poller (epoll on Linux, `WSAPoll` on Windows) ([Standard Library Reference](Standard-Library-Reference#okaynet)). Async
+code does not yet await socket readiness: a server serves many connections from one thread with a `Poller`, or uses a
+thread per connection.
 
 - `async function F(..) -> T` is a function whose call does not run it at once: the call gives a **task**,
   `async.Task<T>` (or `async.TaskThrows<T, E>` when F `throws E`), and F's body runs on one of `okay.async`'s worker

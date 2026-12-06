@@ -116,6 +116,7 @@ release job or the installer build for this change.
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
+| osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
@@ -2562,6 +2563,40 @@ Unverified: a whole release built with this change (the release job was not run)
 Windows, and Windows Defender's view of a freshly made `.exe` (unsigned programs can be held for a scan the first time).
 If the compiler ever fails to build for a release, the release keeps the script-only `okayscript.exe`, which says
 "`build` is not here" (the build log shows a warning "OkayScript compiler not shipped").
+
+## osnet. OkayScript networking (`okay.net`)
+
+What it is: OkayScript programs built with the native compiler can now open TCP connections, listen for them, send
+UDP datagrams, look up names and serve many connections from one thread with `net.Poller`. Guide: the wiki's
+Standard Library Reference, section `okay.net`.
+
+Where: the release (from the first release after this is merged) and the test build from the "Dev build" workflow.
+Both ship `Tools\okayscript.exe` with the native compiler and the example folder `examples\okayscript_net`.
+
+Steps on Windows:
+1. Open a Command Prompt in the folder where you unpacked the release or test build (the one with `OkaySpace.exe`).
+2. Run `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay`.
+   This compiles the example to a Windows program and runs it. The program starts a small echo server on this
+   computer (127.0.0.1 only), connects five clients to it, sends one UDP message between two sockets and looks up the
+   name `localhost`.
+3. The first time, **Windows Firewall may ask** whether to allow the program on networks. Everything stays on this
+   computer, so it works either way: Cancel is fine (Allow makes no difference here).
+4. You should see exactly these seven lines (the same as `examples\okayscript_net\net_echo.out`):
+   ```
+   echo: hello from client 0
+   echo: hello from client 1
+   echo: hello from client 2
+   echo: hello from client 3
+   echo: hello from client 4
+   udp: udp ping (from the sender: true)
+   localhost is 127.0.0.1
+   ```
+   If something fails, it prints `network error: ` and the reason instead (for example a refused connection).
+
+What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` for linux-x64, linux-arm64 (our
+simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
+`ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
+ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
 
 ## own-switch. One place to switch our own code on and off (all on by default)
 

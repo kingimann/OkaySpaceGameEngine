@@ -781,7 +781,7 @@ module (`print`, `println`, `panic`, `assert`, `String`, `str`, `List`, `Map`, `
 | `okay.os` | args, environment, process (run, wait, exit), time and clocks, sleep | 7 |
 | `okay.thread`, `okay.sync` | threads, atomics, mutex, channel | 10 |
 | `okay.async` | executor, timers, async I/O | 14 |
-| `okay.net` | TCP, UDP, DNS lookups over the OS; HTTP over our own code later | 14 |
+| `okay.net` | TCP, UDP, DNS lookups over the OS; HTTP over our own code later. **Done 2026-12-06** (networking half of stage 14): `okayscript/okay/net.okay`, `net/linux.okay` (system calls, epoll), `net/windows.okay` (ws2_32, `WSAPoll`), `net/dns.okay` (RFC 1035, our own); see the wiki's Standard Library Reference | 14 |
 | `okay.ffi` | C strings, `extern` helpers | 9 |
 | `okay.crypto` | **not written by us** (rule 18): hashing and signatures call libsodium through C interop when needed | owner decides |
 

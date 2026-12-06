@@ -1,0 +1,11 @@
+sent: 9
+received: 9 hello udp
+from the sender: true
+answer: reply, from the receiver: true
+cut short: 4 0123
+then: 4 next
+empty: 0
+fifty datagrams in order: 50
+receive with nothing sent: timed out
+send on a closed socket: the socket is closed
+ipv6 loopback: checked

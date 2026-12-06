@@ -1,0 +1,9 @@
+section: OkayScript
+roadmap: OkayScript async I/O: await sockets, files and child programs
+---
+- OkayScript async code can now wait on network sockets (ReadAsync,
+  WriteAsync, AcceptAsync, ConnectAsync), on files (async.ReadFile,
+  WriteFile, AppendFile) and on other programs (the new okay.process:
+  start a program without waiting, talk to it through pipes, wait with a
+  time limit, kill it, or await it). Try it: Tools\okayscript.exe run
+  examples\okayscript_async\async_echo_server.okay demo

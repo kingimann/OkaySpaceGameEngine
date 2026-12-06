@@ -1,0 +1,11 @@
+echo: one
+echo: two two
+echo: three three three
+server read 27 bytes
+drained 1000000 bytes, sum 12499916
+wrote 1000000 bytes, sum 12499916; read 1000000
+refused: connection refused
+async: first
+blocking after async: second
+blocking accept after async: true
+closed: the socket is closed

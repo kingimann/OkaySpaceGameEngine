@@ -1,0 +1,18 @@
+key and track quaternions: 200000 compared, 0 differ
+slerp of two keys: 200000 compared, 0 differ
+angle between rotations: 200000 compared, 0 differ
+rotation reduction (4000 rotations, 6 tolerances each; 2000 at their own angle): 26000 compared, 0 differ
+2D blend weights: 150000 compared, 0 differ
+1D blend pairs: 150000 compared, 0 differ
+speed-matched rates: 150000 compared, 0 differ
+IK weight curves: 200000 compared, 0 differ
+exit times: 200000 compared, 0 differ
+conditions: 200000 compared, 0 differ
+int rounding against its specification: 17 compared, 0 differ
+layer times, layer phases, blend phases: 200000 compared, 0 differ
+directional blend pairs: 150000 compared, 0 differ
+pair order kept: 150000 compared, 0 differ
+crossfades: 200000 compared, 0 differ
+weighted pose sums: 100000 compared, 0 differ
+sums landed on the bone (override and additive, every amount): 100000 compared, 0 differ
+identical

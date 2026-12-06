@@ -35,7 +35,7 @@ only an order.
 - **Partly done:** real-hardware testing of ARM64 and Windows (a selected 36 programs), `okay.math` speed (about 2.1x
   the C library, goal 2x), self-hosting (the lexer only), debug information (lines and unwind tables, no variables),
   some borrow checks.
-- **Planned:** awaiting sockets from `async` code (`async`/`await` and `okay.net` are done), a debugger, profiler, formatter, test runner, documentation tool and package
+- **Planned:** an IOCP / io_uring backend for async I/O (awaiting sockets, files and programs works since 2026-12-06), a debugger, profiler, formatter, test runner, documentation tool and package
   manager, macOS and Windows on ARM, engine scripts compiled natively.
 - **In the engine and releases:** since 2026-12-05 (#1581) the Windows releases carry the native compiler in
   `Tools\okayscript.exe`, so `okayscript build` works there; the engine's own build compiles some engine systems
@@ -184,7 +184,7 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 11 | Optimizer | **Done for the speed target** | 2026-12-02/03 (sections 25, 26, 32, 39, 45) | (round F1, #1575: conditional moves and loop versioning for bounds checks; round I1, #1579: devirtualization, inlining, calls run while compiling) specialization for function values, struct results in registers, AArch64 division by a constant and addressing modes; the IR stays non-SSA (decided, see below) |
 | 12 | Debug and tools | **Mostly done** (2026-12-05) | language server 2026-12-03 (section 31); unwind tables (44); `migrate` 2026-12-05; `fmt`, rename and formatting in the language server, DWARF types and variables (linux-x64), `profile` (Linux x86-64) 2026-12-05, register locations as location lists 2026-12-06 (design note "Stage 12 tools") | `okayscript debug`; a variable that moves between a register and memory is shown only while in its register (one range per variable); DWARF for linux-arm64 and PDB for Windows; `profile` of other threads and other machines |
 | 13 | ARM64 | **Done in our simulator; partly on real ARM64** | 2026-12-02/03 (sections 18, 20, 37) | the exit test asks for the whole test set on an ARM64 runner: 36 programs and 11 interop programs run there today |
-| 14 | Async and networking | **In part** | async 2026-12-05: the executor, `async`/`await` and timers (and in game scripts, tasks once a frame in game time); networking 2026-12-06: `okay.net` (TCP, UDP, IPv4/IPv6 addresses, DNS of our own on Linux, `GetAddrInfoW` on Windows, `net.Poller` over epoll / `WSAPoll`), linux-x64, linux-arm64, windows-x64 in our simulator and stand-ins over loopback | awaiting socket readiness from `async` code (an executor that waits on `net.Poller`), an IOCP backend; `okay.net` not yet run on real Windows or real ARM64; no TLS |
+| 14 | Async and networking | **In part** | async 2026-12-05: the executor, `async`/`await` and timers (and in game scripts, tasks once a frame in game time); networking 2026-12-06: `okay.net` (TCP, UDP, IPv4/IPv6 addresses, DNS of our own on Linux, `GetAddrInfoW` on Windows, `net.Poller` over epoll / `WSAPoll`), linux-x64, linux-arm64, windows-x64 in our simulator and stand-ins over loopback; async I/O 2026-12-06: `ReadAsync`/`WriteAsync`/`AcceptAsync`/`ConnectAsync` on a reactor thread over `net.Poller`, `async.ReadFile`/`WriteFile`/`AppendFile` and `async.Offload` on a blocking pool, `okay.process` (start a program without waiting, pipes, `WaitTimeout`, `Kill`, `WaitAsync`), tests run/async_net, async_files, async_process, thread_async_echo on all three targets | an IOCP / io_uring backend (Windows sockets use `WSAPoll`, files a thread pool), async socket time limits and cancelling; `okay.net` not yet run on real Windows or real ARM64; no TLS |
 | 15 | Self-hosting; engine scripts native | **Started** (step 1 of 5) | lexer 2026-12-03 (section 27) | the parser, checker, lowering and back end in OkayScript; `GameScripts.dll` for engine scripts |
 
 "Done in our simulator / stand-ins" is explained on [Platform Compatibility](Platform-Compatibility).
@@ -308,9 +308,9 @@ The plan for the `okayscript` command (design note 10):
 
 None of these compile today; the design note gives the intended shape (as `text` sketches only):
 
-- Awaiting socket readiness from `async` code and an IOCP backend (stage 14). `async`/`await`, the executor, timers
-  and `okay.net` (TCP, UDP, DNS, the poller; see [Standard Library Reference](Standard-Library-Reference#okaynet)) are
-  done.
+- An IOCP backend on Windows and io_uring on Linux (stage 14). `async`/`await`, the executor, timers, `okay.net` (TCP,
+  UDP, DNS, the poller; see [Standard Library Reference](Standard-Library-Reference#okaynet)) and awaiting sockets,
+  files and programs (2026-12-06, design note 73.7) are done.
 - A constraint on an interface's own type parameter (OS2011). (`extend List<T>`, several bases and methods with their
   own type parameters came in round E6; `??` and `?.` in round E1.)
 - `@c_layout` (the grammar sketch of section 1.4; the compiler never reorders fields, so every struct already has C's

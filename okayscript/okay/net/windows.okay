@@ -1,5 +1,6 @@
 module okay.net.layer
 import okay.os.layer as oslayer
+import okay.arch.linux_x64 as sys
 
 // okay.net's operating system layer for Windows (windows-x64), stage 14: the same public functions, with the same
 // meaning, as okay/net/linux.okay. Windows sockets are Winsock 2 (ws2_32.dll), declared below with `extern "C"`: in a
@@ -113,8 +114,10 @@ unsigned long started = 0
 // Start Winsock 2.2 (WSAStartup with a WSADATA of 408 bytes on x64; 512 here) the first time; 0 or the error. Two
 // threads that start it at once call WSAStartup twice, which Winsock counts and allows.
 public function Start() -> long {
-    if (started != 0) {
-        return 0
+    unsafe {
+        if (sys.AtomicLoad(&started) != 0) {  // atomic: async tasks start sockets from worker threads
+            return 0
+        }
     }
     unsigned char[512] data
     int r = 0
@@ -124,7 +127,9 @@ public function Start() -> long {
     if (r != 0) {
         return ErrnoOf(r)  // WSAStartup gives its error, not through WSAGetLastError
     }
-    started = 1
+    unsafe {
+        sys.AtomicStore(&started, 1)
+    }
     return 0
 }
 
@@ -164,6 +169,25 @@ public unsafe function Accept(long s, ptr<unsigned char> address, ref long lengt
     }
     length = n as long
     return c as long
+}
+
+// Recv and Send that never wait (okay.net's async calls, design note 73.7): Winsock has no per-call MSG_DONTWAIT, so
+// the socket is made non-blocking first (ioctlsocket FIONBIO) and stays so; okay.net's blocking calls wait for
+// readiness and try again when they meet WSAEWOULDBLOCK on a socket the program did not make non-blocking.
+public unsafe function RecvNow(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    long r = SetNonBlocking(s, true)
+    if (r < 0) {
+        return r
+    }
+    return Recv(s, p, n)
+}
+
+public unsafe function SendNow(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    long r = SetNonBlocking(s, true)
+    if (r < 0) {
+        return r
+    }
+    return Send(s, p, n)
 }
 
 // At most 1 GiB in one call (an int count); the callers go on with the rest.

@@ -116,6 +116,8 @@ release job or the installer build for this change.
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | osai | The engine's grid pathfinding, NPC sight check and navmesh paths written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay` | New on `claude2/okayscript-port-ai` and `claude2/okayscript-port-ai-2`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | osanim | The animation math with no scene (keyframe curves, the built-in humanoid's walk, run, crouch, crawl, gestures) in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Ctrl, Space: everything as before | Same results as the C++ on random inputs when both use the same sin/cos (Linux, and the Windows code through our stand-ins), within 0.05 degrees with the C library's; off by default (slower per call); nothing run on Windows |
+| osanimgraph | Clip sampling and blending, blend trees, layers and the Animator's transition tests in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Space, Ctrl: the same states and motion as before; an imported model with clips blends as before | Same results as the C++ on about 2.6 million random cases when both use the same sin, cos and acos (Linux, and the Windows code through our stand-ins); within 0.00000015 with the C library's; off by default (slower per call); no animated imported model ships, so the blending part needs your own; nothing run on Windows |
+| osasyncio | OkayScript async I/O: `async` code awaits sockets (`ReadAsync`, `WriteAsync`, `AcceptAsync`, `ConnectAsync`), files (`async.ReadFile`, `WriteFile`, `AppendFile`) and other programs (`okay.process`) without a thread per waiting task | `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo` | New on `claude2/okayscript-async-io`, not merged or released; tested on Linux (all three targets; Windows through our stand-ins); real Windows is unverified |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
@@ -2550,6 +2552,84 @@ same values as the C++ on about 1.4 million random cases when the C++ is given O
 on linux-x64 and on the windows-x64 code through our stand-ins; the engine's own test (`test_okayscript_systems`) checks
 the engine build with the C library within a bound. Unverified: a real Windows run (steps 2 to 6). Builds for other systems
 than Linux and Windows (MSVC, macOS, the web) have only the C++ version.
+
+## osanimgraph. Clip sampling, blending and the Animator's transitions in OkayScript (switch it on to try it)
+
+**What it is.** More of the engine's animation code that works on plain numbers is now also written in OkayScript (the
+"clip graph" part of `okayscript/engine/animation/animation.okay`):
+
+- how a clip is sampled: a rotation key made unit length, the smooth turn between two rotation keys, and dropping rotation
+  keys the turn already gives (Reduce);
+- the Animator's blend trees: the 2D weights, which two motions a 1D value falls between, and the playback rate of a
+  speed-matched tree; an IK weight curve;
+- the Animator's transitions: whether the exit time has come and whether a float, int or bool condition holds;
+- layers: a layer motion's clip time and phase, how many clips' samples are summed for one bone and how that lands on the
+  bone (override at an amount, or added on top for an additive layer);
+- the Model Animator's crossfade of two clips, the shared blend phase, and the directional walk/strafe blend (which two
+  clips play and how much of each).
+
+It is the same switch as the keyframe curves and the humanoid's motion (try-it `osanim`): one variable turns all of it
+on. The release has both versions and runs the C++ one unless you ask, because the OkayScript one is slower per call
+(rule 2b; numbers in `docs/status/okayscript_migration.md`, row "Animation").
+
+**Steps (Windows release).**
+1. Open a Command Prompt in the install folder (the one with `OkayEngine.exe`).
+2. `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`.
+3. Open the Console. Expected line: `[anim] animation math: OkayScript (okayscript/engine/animation/animation.okay)`.
+4. In the launcher make a new project from the **Third Person** template and press **Play**. Stand still, then hold **W**
+   (walk), **Shift+W** (run), press **Space** (jump, fall, land) and hold **Ctrl** (crouch). The Animator moves between
+   its states (Idle, Walk, Run, Jump, Fall, landing) at the same moments as without the variable: those switches are the
+   transition tests that now run in OkayScript, and the foot IK weight follows its curve.
+5. The blending part (crossfades, blend trees, layers, the walk/strafe blend) runs on a model with its own animation
+   clips under a **Model Animator**. No such model ships with the release today, so this step needs your own: import a
+   character with clips (for example a Mixamo FBX or glTF with idle, walk and run), give it a Model Animator, press Play
+   and move it. It must blend exactly as it does without the variable.
+6. `set OKAY_OKAYSCRIPT_ANIMATION=` to go back to the default (C++).
+
+**What you should see.** The same states and the same motion as before; only the log line changes. The OkayScript sine,
+cosine and arc cosine are its own (correctly rounded), so a rotation can differ from the C++ one in its last digits (at
+most 0.00000015 of a unit quaternion in the tests), far below anything visible. If a transition fires at a different
+moment, or a blend looks different, please say which: that is a bug in the OkayScript version.
+
+**Status.** Checked on Linux: the comparison test (`tests/okayscript_compare/interop/clipgraph_compare.cpp`) gives the
+same values as the C++ on about 2.6 million random cases when the C++ is given OkayScript's sin, cos and acos, on
+linux-x64 (debug and release), as a shared library, and on the windows-x64 code through our stand-ins; the arm64 objects
+build and the windows-x64 objects link into a MinGW program (not run). The engine's own test (`test_okayscript_systems`)
+checks the engine build with the C library within a bound, and the engine's animation tests pass with the switch on and
+off. Unverified: a real Windows run (steps 2 to 5). Not shipped: an animated imported model for step 5.
+
+## osasyncio. OkayScript async I/O: awaiting sockets, files and programs (design note 73.7, branch `claude2/okayscript-async-io`, not merged or released yet)
+
+An `async` function can now wait for a socket, a file or another program with `await`. A waiting task holds no thread:
+sockets are watched by one reactor thread (epoll on Linux, `WSAPoll` on Windows); files and programs wait on a small
+pool of blocking threads (`async.Offload`; Windows has no IOCP backend yet, Linux no io_uring). `okay.process` starts a
+program without waiting for it: write to its input, read its output and errors as they come, wait with a time limit,
+`Kill` it, or `await p.WaitAsync()`. No TLS (encryption stays with libsodium, rule 18). Guides:
+[Multithreading and Async](../wiki/okayscript/Multithreading-and-Async.md#waiting-on-sockets-files-and-programs) and
+[Standard Library Reference](../wiki/okayscript/Standard-Library-Reference.md#okayprocess).
+
+1. Open a Command Prompt in the install folder and run
+   `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo`. You should see
+   `demo: 60 of 60 lines came back` and then `server stopped: 21 clients served, 60 lines echoed`. (The server and 20
+   client tasks run in one program; no thread waits for a socket.)
+2. Two windows: in the first run `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay`. It
+   prints `echo server on 127.0.0.1:7878: waiting for clients (stop it with async_echo_client.okay, or Ctrl+C)`.
+   Windows may ask whether to allow network access; loopback works either way.
+3. In the second window run `Tools\okayscript.exe run examples\okayscript_async\async_echo_client.okay`. You should
+   see `50 clients, 150 of 150 lines came back (N ms)` and `server said: bye`; the first window then prints
+   `server stopped: 51 clients served, 150 lines echoed` and ends.
+4. Without the server running, step 3 prints `client: connection refused (is async_echo_server.okay running?)`.
+   (Windows before 10 version 2004 may report this differently: unverified.)
+5. Files and programs: the runnable examples on the guide page above (a file written and read back with `await`, a
+   child program started with `okay.process.Start` and read through a pipe) can be pasted into a file and run with
+   `Tools\okayscript.exe run`.
+
+Verified: all of the above on Linux (steps 1 to 3 run by hand with the compiler built here; step 1 is also in
+`okayscript/native/tests/shipped_examples.sh`); the native tests `run/async_net`, `run/async_files`,
+`run/async_process` and `run/thread_async_echo` pass on linux-x64, on linux-arm64 in our simulator and on windows-x64
+through our stand-ins of the Windows calls (the echo test 1000 times on each). Unverified: a real Windows PC (`WSAPoll`,
+non-blocking sockets, `CreateProcessW` pipes, `TerminateProcess`), real ARM64 hardware, and that the release copies
+the two new example files (`examples/okayscript_async` is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`).
 
 ## oscript. One table of engine functions for OkayScript and C#
 

@@ -1,0 +1,9 @@
+section: OkayScript
+---
+- More of the animation code is now also written in OkayScript: how clips
+  are sampled and blended (blend trees, crossfades, layers, additive
+  layers) and how the Animator decides a transition (conditions and exit
+  times). The C++ version still runs by default; set
+  OKAY_OKAYSCRIPT_ANIMATION=1 before starting the editor or the player to
+  run the OkayScript one (the same switch as the keyframe curves and the
+  humanoid's motion). Nothing should look different.

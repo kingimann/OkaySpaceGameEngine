@@ -44,8 +44,8 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/AnimStateMachine.hpp`
 
-- `AnimStateMachine` class, line 62
-- `StanceTimesOf` function, line 1104: How long stance changes take on the body 'go' (its own base Animator, or
+- `AnimStateMachine` class, line 63
+- `StanceTimesOf` function, line 1058: How long stance changes take on the body 'go' (its own base Animator, or
 
 ## `engine/include/okay/Components/Animator.hpp`
 

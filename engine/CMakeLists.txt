@@ -951,6 +951,9 @@ okay_okayscript_system(okay_engine NAME BASE64 SOURCE okayscript/engine/core/bas
 # default: the same strings as the C++, but 1.3x to 1.9x its time (docs/status/okayscript_migration.md); the Windows
 # test run (.github/workflows/windows-tests.yml) turns it on so it is still tested on real Windows.
 okay_okayscript_system(okay_engine NAME UTF8 SOURCE okayscript/engine/core/utf8.okay DEFAULT_OFF)
+# The input glue's decisions (engine/include/okay/Input/InputLogic.hpp): TapHold, the physical-key glue, the touch
+# controls and game input; the scene walks and OkayInput calls stay C++.
+okay_okayscript_system(okay_engine NAME INPUT SOURCE okayscript/engine/input/input.okay)
 
 add_library(okay::engine ALIAS okay_engine)
 

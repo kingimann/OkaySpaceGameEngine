@@ -3,13 +3,19 @@
 
 Checks, all run in CI (tests/scripts/test_no_github_runtime.py):
 
-1. Code: no GitHub web address (github.com, api.github.com, *.githubusercontent.com, ".../releases/download",
-   ".../releases/latest") in the code of launcher/, editor/, player/, shared/ and okayui/, outside comments.
-   Tests, CMakeLists.txt (build-time fetches) and third_party folders are not shipped code and are skipped.
-   A line that really must name GitHub (a player's own profile link prefix) carries the marker "github-ok:" and a reason.
+1. Code: no GitHub web address (github.com and its subdomains such as api. and codeload., *.githubusercontent.com such as
+   raw. and objects., *.github.io, *.githubassets.com, ghcr.io, jsDelivr's /gh/ route that serves GitHub files, a
+   git@github.com: remote, ".../releases/download", ".../releases/latest") in the code of every shipped program
+   (CODE_DIRS: the launcher, editor, player, engine, installer, browser, okay command line, platform code, the script
+   and visual script editors, OkayUI, shared code, the OkaySpace app's Rust code), outside comments. Tests,
+   CMakeLists.txt (build-time fetches), shell and Python build scripts and third_party folders are not shipped code and are
+   skipped. Only the detector code that refuses GitHub hosts (and a public-suffix table) may name one, with the marker
+   "github-ok:" and a reason on the line.
 
-1b. Words: no "GitHub" inside a string literal in launcher/, shared/ and okayui/ (anything the launcher can show).
-1c. Shipped files: no GitHub address in dist/, supabase/auth-pages/ or the installer script.
+1b. Words: no "GitHub" inside a string literal in any program a person sees (WORD_DIRS): the launcher, editor, player,
+   installer, browser, okay command line, OkayUI and shared code. A person is never told to go to GitHub.
+1c. Shipped files: no GitHub address in dist/, supabase/auth-pages/ or the installer script. In dist/THIRD_PARTY_NOTICES.txt
+   only the "Source:" field of a licence notice quoted word for word may name where the upstream project lives.
 
 2. Build: every release and test build bakes in the update server. CMakeLists.txt refuses a release configure
    (OKAY_REQUIRE_SODIUM=ON marks one) without an https://<project>.supabase.co OKAY_DEFAULT_ACCOUNT_URL;
@@ -26,10 +32,14 @@ import os
 import re
 import sys
 
-CODE_DIRS = ("launcher", "editor", "player", "shared", "okayui")
-CODE_EXT = (".cpp", ".hpp", ".h", ".cc", ".c", ".inl", ".mm")
-URL_RE = re.compile(r"(?i)(?:[a-z0-9.-]*\.)?(?:github\.com|githubusercontent\.com)|releases/download/|releases/latest\b")
+CODE_DIRS = ("launcher", "editor", "player", "shared", "okayui", "engine", "installer", "browser", "tools/okay-cli",
+             "platform", "scripteditor", "visualscript", "console", "steam", "rust/src")
+CODE_EXT = (".cpp", ".hpp", ".h", ".cc", ".c", ".inl", ".mm", ".rs")
+URL_RE = re.compile(r"(?i)(?:[a-z0-9.-]*\.)?(?:github\.com|githubusercontent\.com|github\.io|githubassets\.com|ghcr\.io)\b"
+                    r"|jsdelivr\.net/gh/|releases/download/|releases/latest\b")
 MARKER = "github-ok:"
+SKIP_DIRS = ("tests", "test", "third_party", "build")
+NOTICES = "dist/THIRD_PARTY_NOTICES.txt"   # licence notices quoted word for word: their "Source:" field may name the upstream home
 
 
 def strip_comments(text):
@@ -75,9 +85,9 @@ def code_findings(root):
     for d in CODE_DIRS:
         top = os.path.join(root, d)
         for dirpath, dirnames, filenames in os.walk(top):
-            dirnames[:] = sorted(x for x in dirnames if x not in ("tests", "test", "third_party", "build") and not x.startswith("."))
+            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS and not x.startswith("."))
             for fn in sorted(filenames):
-                if not fn.endswith(CODE_EXT) or fn.startswith("test_"):
+                if not fn.endswith(CODE_EXT) or fn.startswith("test_") or fn == "tests.rs":
                     continue
                 path = os.path.join(dirpath, fn)
                 try:
@@ -95,17 +105,17 @@ def code_findings(root):
 
 
 STRING_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
-WORD_DIRS = ("launcher", "shared", "okayui")
+WORD_DIRS = ("launcher", "shared", "okayui", "editor", "player", "installer", "browser", "tools/okay-cli", "scripteditor", "visualscript")
 SHIPPED_FILES_DIRS = ("dist", "supabase/auth-pages")
 SHIPPED_FILES = ("scripts/okayspace-installer.nsi",)
 
 
 def word_findings(root):
-    """The word "GitHub" in a string literal of the launcher (and the shared and OkayUI code it shows): every visible mention."""
+    """The word "GitHub" in a string literal of a program a person sees: every visible mention."""
     found = []
     for d in WORD_DIRS:
         for dirpath, dirnames, filenames in os.walk(os.path.join(root, d)):
-            dirnames[:] = sorted(x for x in dirnames if x not in ("tests", "test", "third_party", "build") and not x.startswith("."))
+            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS and not x.startswith("."))
             for fn in sorted(filenames):
                 if not fn.endswith(CODE_EXT) or fn.startswith("test_"):
                     continue
@@ -119,7 +129,7 @@ def word_findings(root):
                         continue
                     for lit in STRING_RE.findall(line):
                         if "github" in lit.lower() and not lit.startswith('"github_pat_') and not lit.startswith('"gh'):
-                            found.append("%s:%d: the word GitHub in a string the launcher can show: %s" % (os.path.relpath(path, root), no, lit[:120]))
+                            found.append("%s:%d: the word GitHub in a string a program can show: %s" % (os.path.relpath(path, root), no, lit[:120]))
     return found
 
 
@@ -135,7 +145,10 @@ def shipped_file_findings(root):
             text = open(path, encoding="utf-8", errors="replace").read()
         except OSError:
             continue
+        notices = os.path.relpath(path, root).replace(os.sep, "/") == NOTICES
         for no, line in enumerate(text.split("\n"), 1):
+            if notices and line.startswith("Source:"):
+                continue
             if URL_RE.search(line) and MARKER not in line:
                 found.append("%s:%d: a GitHub address in a shipped file: %s" % (os.path.relpath(path, root), no, line.strip()[:160]))
     return found

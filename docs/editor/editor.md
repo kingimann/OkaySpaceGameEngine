@@ -173,9 +173,9 @@ Recent additions (v2.12–2.14):
   your model. Adjusts the collider's size + offset; undoable.
 - **Scene gizmos** — **snapping** for Move/Rotate/Scale (grid + 15° detents) and
   a **Local/Global** toggle (X); a live **Camera Preview** inset for a selected
-  perspective camera; colored **light gizmos** (range sphere / spot cone).
+  camera (perspective or orthographic); light and camera gizmos (feature map 15.3.14).
   **billboard icons** with name labels mark every camera and light in
-  the Scene (a camera glyph; a sun/bulb/spot glyph by light type), so lights and
+  the Scene (a camera glyph; a sun/bulb/spot/panel glyph by light type), so lights and
   cameras are easy to see and pick even with no mesh.
 - **Project Settings** (Edit ▸ Project Settings) and a larger **Build** dialog
   (Quit-on-Escape, Master Volume, Show-FPS).

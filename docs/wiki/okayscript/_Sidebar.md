@@ -4,6 +4,7 @@
 - [Home](Home)
 - [Getting Started](Getting-Started)
 - [Working Code Examples](Working-Code-Examples)
+- [Scripts and Programs](Scripts-and-Programs)
 - [Frequently Asked Questions](Frequently-Asked-Questions)
 
 **The language**

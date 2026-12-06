@@ -65,7 +65,7 @@ bool IsSharedSuffix(const std::string& domain) {
     static const char* const kShared[] = {
         "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk", "ltd.uk", "plc.uk", "com.au", "net.au", "org.au", "edu.au",
         "gov.au", "co.nz", "org.nz", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "com.br", "com.cn", "net.cn", "org.cn",
-        "co.in", "co.kr", "or.kr", "com.mx", "com.tr", "co.za", "com.sg", "com.hk", "com.tw", "github.io", "blogspot.com",
+        "co.in", "co.kr", "or.kr", "com.mx", "com.tr", "co.za", "com.sg", "com.hk", "com.tw", "github.io", "blogspot.com",   // github-ok: a public suffix (cookies of one site there never reach another), not an address
         "herokuapp.com", "appspot.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev", "web.app", "firebaseapp.com"};
     if (domain.find('.') == std::string::npos) return true;
     for (const char* k : kShared) if (domain == k) return true;

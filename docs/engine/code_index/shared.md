@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 91 headers, 1193 names.
+Back to the [code index](../code_index.md). 91 headers, 1188 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -382,11 +382,6 @@ Back to the [code index](../code_index.md). 91 headers, 1193 names.
 - `Result` struct, line 400
 - `Pending` function, line 419: Reports that would be tried now (not sent, not refused, not too old). 'reports' is newest first.
 - `Run` function, line 434: Send what is waiting: newest first, one request each, stopping at the first sign that the next would fail the same way.
-- `PercentEncode` function, line 506: ---- An issue draft (made into an issue on the server side) -------------------------------------------------------------------------------------
-- `TitleText` function, line 518: A title is plain text on GitHub (no markdown), but "@name" and "#12" still turn into links and pings in other places it is shown, so they go,
-- `CodeCell` function, line 531: A value inside a table cell: one line in a code span (so @mentions, #links, HTML and markdown do nothing), no backtick or pipe that could end it.
-- `IssueDraft` struct, line 537
-- `MakeIssueDraft` function, line 542: A readable GitHub issue from a report: a short title, the facts in a table, the backtrace and the last Console lines in code blocks,
 
 ## `shared/DownloadQueue.hpp`
 

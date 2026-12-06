@@ -187,7 +187,7 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->tryKind = e->tryKind;
     c->orElse = CloneExpr(e->orElse.get());
     c->typeArgs = CloneTypes(e->typeArgs);
-    c->argNames = e->argNames;  // design note 73
+    c->argNames = e->argNames;  // design note 74
     c->argNameLines = e->argNameLines;
     c->argNameCols = e->argNameCols;
     c->qual = e->qual;
@@ -274,7 +274,7 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.line = f.line;
     c.col = f.col;
     c.isPublic = f.isPublic;
-    c.vis = f.vis;  // design note 73
+    c.vis = f.vis;  // design note 74
     c.visWritten = f.visWritten;
     c.declLine = f.declLine;
     c.declCol = f.declCol;
@@ -299,6 +299,7 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.isMethod = f.isMethod;
     c.thisMode = f.thisMode;
     c.attrs = f.attrs;
+    c.isAsync = f.isAsync;
     // type parameters are not copied (an instance has none), except a method's own (round E6): a generic struct's
     // instance copies its methods, and a method with type parameters stays a template there (InstFunc drops them)
     if (f.isMethod) c.typeParams = f.typeParams;
@@ -316,7 +317,7 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
         c.isWeak = f.isWeak;
         c.isFrom = f.isFrom;
         c.attrs = f.attrs;
-        c.vis = f.vis;  // design note 73
+        c.vis = f.vis;  // design note 74
         c.visWritten = f.visWritten;
         c.declLine = f.declLine;
         c.declCol = f.declCol;
@@ -614,7 +615,7 @@ private:
     // Lambdas being checked (section 29), outermost first: each keeps the context around it and the names it captures.
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
-    std::set<std::string> propertyNames_;  // design note 73: every property's name (most names are not one: no lookups)
+    std::set<std::string> propertyNames_;  // design note 74: every property's name (most names are not one: no lookups)
     // The `is` test being checked that may name what it finds (`if (x is Circle c)`, `while (x is Has(v))`): a test of
     // an `if` or `while` condition or of an `if` used as a value, alone or joined by `&&` (round E1); null elsewhere.
     const Expr* bindAt_ = nullptr;
@@ -1019,6 +1020,7 @@ private:
             instCol_ = r.col;
             return InstStruct(t->second, args);
         }
+        if (n == "$event") return EventOf(r, ms);  // `event Died(int hp)` (design note 73)
         // the module's own names first (an `enum List` of the module hides the library's List), then the prelude's
         int sid = -1, eid = -1;
         if (n.find('.') == std::string::npos && ms.enums.count(n)) {
@@ -1473,7 +1475,7 @@ private:
                     m = si.methods.find(want.name);
                 }
                 const FuncInfo& have = P.funcs[static_cast<std::size_t>(m->second)];
-                if (have.decl->vis != Visibility::Public) {  // design note 73: anyone holding the interface may call it
+                if (have.decl->vis != Visibility::Public) {  // design note 74: anyone holding the interface may call it
                     const int dl = have.decl->declLine ? have.decl->declLine : have.decl->line;
                     const int dc = have.decl->declLine ? have.decl->declCol : have.decl->col;
                     const std::string at = P.files[static_cast<std::size_t>(have.file)]->path + ":" + std::to_string(dl) + ":" +
@@ -1714,7 +1716,7 @@ private:
         decl->isShareable = tp.decl->isShareable;
         decl->fields = CloneFields(tp.decl->fields);
         for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
-        decl->props = CloneProps(tp.decl->props);  // design note 73
+        decl->props = CloneProps(tp.decl->props);  // design note 74
         decl->implements = tp.decl->implements;  // read with the instance's type arguments (Implements)
         decl->attrs = tp.decl->attrs;
         StructInfo si;
@@ -2256,7 +2258,7 @@ private:
         if (si.isClass && md.thisMode == ParamMode::Own)
             Fail("OS2096", md.line, md.col, "a method of the class " + si.name + " cannot take `own this`: `this` is a "
                                             "reference to the object, which other references may share");
-        for (const PropertyDecl& pd : si.decl->props)  // design note 73: one name for one member
+        for (const PropertyDecl& pd : si.decl->props)  // design note 74: one name for one member
             if (pd.name == md.name)
                 Fail("OS2199", md.line, md.col, "`" + md.name + "` is already a property of " + si.name + " (line " +
                                                     std::to_string(pd.line) + ")");
@@ -2602,7 +2604,7 @@ private:
                      "`" + bt->name + "` has no method `" + member + "`: a type parameter has only the methods of the interfaces it is constrained by");
             Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
         }
-        if (!e.argNames.empty()) NameArgs(e, ParamsOf(*g->decl), g->display, callee.line, callee.col);  // design note 73
+        if (!e.argNames.empty()) NameArgs(e, ParamsOf(*g->decl), g->display, callee.line, callee.col);  // design note 74
         std::size_t nargs = e.kids.size() - 1;
         if (nargs != g->params.size() - 1)
             Fail("OS2005", callee.line, callee.col,
@@ -2706,6 +2708,9 @@ private:
             return FuncOf(g.params, g.result, true);
         }
         if (g.isUnsafe) refuse("it is unsafe, and a call through a value is not marked `unsafe`");
+        if (g.decl && g.decl->isAsync)  // design note 73
+            FailAt("OS2207", e, "`" + e.text + "` is an async function: call it (the call gives its task), or wrap the call "
+                                "in a lambda (`() => " + e.text + "(..)`)");
         if (g.refResult) refuse("it returns a `ref` place");
         for (ParamMode m : g.modes)
             if (m != ParamMode::Read) refuse("a function value's parameters are read only, and it has a `ref` or `own` parameter");
@@ -2718,7 +2723,7 @@ private:
     // OkayScript function value, or a C function pointer (design note 41), whose call is unsafe as a call of an
     // `extern "C"` function is (the code is C's) and passes its arguments by value with the C convention.
     const Type* CallValue(Expr& e, const Type* ft) {
-        if (!e.argNames.empty()) NoNames(e, "a function value (its type has no parameter names)");  // design note 73
+        if (!e.argNames.empty()) NoNames(e, "a function value (its type has no parameter names)");  // design note 74
         Expr& callee = *e.kids[0];
         const bool c = ft->kind == Type::Kind::CFunc;
         std::size_t nargs = e.kids.size() - 1;
@@ -3621,6 +3626,7 @@ private:
             std::unique_ptr<Expr> d = CloneExpr(f.decl->params[i].def.get());
             CheckOutside(*d, f.params[i + off], f.module, &f.tbind);
         }
+        if (f.decl->isAsync && !f.templateCheck) AsyncDecl(f);  // design note 73
         const int unrolledBefore = unrolled_;
         BlockStmts(*f.decl->body);
         // the generated `main` of a program file (design note 65) may end without `return`: the exit code is then 0
@@ -3675,7 +3681,7 @@ private:
             if (fd.name == name) return &fd;
         return nullptr;
     }
-    // ---- visibility (owner point 3, design note 73)
+    // ---- visibility (owner point 3, design note 74)
     int RootStruct(int sid) const { return native::RootStruct(P, sid); }
     // Whether the code being checked may use a member of struct `sid` that has visibility `vis` and is declared in module
     // `declModule`: a public one anywhere; an internal one in that module; a private one in the code of the type itself
@@ -3736,7 +3742,7 @@ private:
         Hidden(line, col, what, owner, d.vis, g.module, g.file, d.declLine ? d.declLine : d.line,
                d.declLine ? d.declCol : d.col);
     }
-    // The fields of struct sid that okay.meta shows here (design note 73): those visible at the use site, in declaration
+    // The fields of struct sid that okay.meta shows here (design note 74): those visible at the use site, in declaration
     // order. Inside the type (and in the default bodies it took) that is every field.
     std::vector<std::size_t> MetaFields(int sid) const {
         const StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
@@ -3746,7 +3752,7 @@ private:
         return out;
     }
 
-    // Inside a method, whether `name` is a property of the struct it belongs to (design note 73): written on its own, it
+    // Inside a method, whether `name` is a property of the struct it belongs to (design note 74): written on its own, it
     // is `this.name`, as a field is.
     bool ThisProperty(const std::string& name) const {
         if (!propertyNames_.count(name)) return false;
@@ -3776,7 +3782,7 @@ private:
         call->kids.push_back(std::move(callee));
         return call;
     }
-    // `x.Area` where Area is a property of x's struct (design note 73): the call of its `get` accessor, the same tree as
+    // `x.Area` where Area is a property of x's struct (design note 74): the call of its `get` accessor, the same tree as
     // a method call `x.Area()`, so it costs what that call costs (nothing once the accessor is inlined).
     const Type* PropertyRead(Expr& e, const Type* bt) {
         const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
@@ -3799,7 +3805,7 @@ private:
             if (k && HasCall(*k)) return true;
         return false;
     }
-    // `x.Area = v`, `x.Hp += v`, `x.Hp++` (or `Hp = v` inside a method) where the name is a property (design note 73):
+    // `x.Area = v`, `x.Hp += v`, `x.Hp++` (or `Hp = v` inside a method) where the name is a property (design note 74):
     // the statement becomes a call of its `set` accessor with the new value (for `op=` and `++`/`--`, the value its
     // `get` gives, changed). False (nothing changed) when the target is not a property.
     bool PropertyWrite(Stmt& s) {
@@ -4078,6 +4084,8 @@ private:
     }
 
     void Statement(Stmt& s) {
+        awaitAt_ = AwaitSlot(s);  // design note 73
+        discardAt_ = s.kind == StmtKind::ExprStmt ? s.expr.get() : nullptr;
         switch (s.kind) {
         case StmtKind::Block:
             BlockStmts(s);
@@ -4108,6 +4116,8 @@ private:
             const Type* t = nullptr;
             if (s.declType) {
                 t = Resolve(*s.declType, *mod);
+                if (s.expr && s.expr->kind == ExprKind::StructLit && s.expr->text == "$event")  // a local `event`
+                    s.expr->text = TypeRefOf(t, s.line, s.col)->name;
                 if (s.expr) Require(*s.expr, Check(*s.expr, t), t);
             } else {
                 t = Check(*s.expr, nullptr);
@@ -4154,7 +4164,7 @@ private:
         }
         case StmtKind::Assign:
         case StmtKind::IncDec: {
-            if (PropertyWrite(s)) return;  // design note 73: a property's `set`
+            if (PropertyWrite(s)) return;  // design note 74: a property's `set`
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             const Type* t = Target(target, plain);
@@ -4194,6 +4204,9 @@ private:
                     int root = TargetRoot(target, shared);
                     KeepView(roots, root, shared, *s.expr, "`" + PlaceText(target) + "`");
                 }
+            } else if (s.kind == StmtKind::Assign && (s.op == "+=" || s.op == "-=") && IsEvent(t)) {
+                EventAssign(s);  // `x.Died += f` subscribes, `-= f` unsubscribes (design note 73)
+                return;
             } else if (t->kind == Type::Kind::Struct && !WrapOpName(s.op.substr(0, s.op.size() - 1))) {
                 // `a += b` on a struct: `a = a + b` (the operator's method, section 29)
                 auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
@@ -4226,8 +4239,12 @@ private:
             return;
         }
         case StmtKind::ExprStmt:
+            if (s.expr->kind == ExprKind::Call && s.expr->op == "emit") {  // `emit x.Died(5)` (design note 73)
+                Emit(s);
+                return;
+            }
             if (InterpAppendStmt(s)) return;  // `s.Append($"..")`: the pieces straight into s (round E5)
-            if (s.expr->kind != ExprKind::Call && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?."))
+            if (s.expr->kind != ExprKind::Call && s.expr->kind != ExprKind::Await && !(s.expr->kind == ExprKind::IfExpr && s.expr->op == "?."))
                 Fail("OS2013", s.line, s.col, "this statement does nothing");
             Check(*s.expr, nullptr);
             Consume(*s.expr, false);
@@ -5450,6 +5467,7 @@ private:
         const Type* t = CheckInner(e, want);
         e.ty = t;
         if (e.kind == ExprKind::Call) CallError(e, t);
+        if (e.kind == ExprKind::Await) AwaitError(e, t);
         if (e.kind == ExprKind::Call && e.callee >= 0) {
             FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
             if (g.lazy && !g.used) g.usedAt = Where(e);  // its mistakes say where it was first called
@@ -5613,6 +5631,12 @@ private:
         return nullptr;
     }
     void CallError(Expr& e, const Type* t) {
+        if (e.builtin == kAsyncCall) {  // design note 73: the error comes at the `await` (or Wait) of the task
+            if (e.tryKind)
+                FailAt("OS2208", e, "a call of an async function gives its task at once and cannot fail here: the error "
+                                    "comes at `try await t` (or `try t.Wait()`)");
+            return;
+        }
         const FuncInfo* called = CalledFunc(e);
         const Type* err = called ? called->error : nullptr;
         std::string display = called ? called->display : std::string(), name = called ? called->name : std::string();
@@ -5779,7 +5803,8 @@ private:
         case ExprKind::Binary: return Binary(e, want);
         case ExprKind::Lambda: return LambdaExpr(e, want);
         case ExprKind::IsType: return IsType(e);
-        case ExprKind::Call: return e.spawn ? Spawn(e) : Call(e);
+        case ExprKind::Call: return e.spawn ? Spawn(e) : AsyncCall(e, Call(e));
+        case ExprKind::Await: return Await(e);
         case ExprKind::Field: {
             if (e.caseField >= 0) return CaseFieldRead(e);  // round E3: f.Get(v) over a case's values
             if (e.caseMake >= 0) return CaseMake(e);
@@ -5818,7 +5843,7 @@ private:
                 for (std::size_t k = 0; k < si.fields.size(); ++k) {
                     const FieldInfo& f = si.fields[k];
                     if (f.name == e.text) {
-                        if (!e.metaField && e.qual != "$tuple") NeedField(bt->structId, k, e.line, e.col);  // design note 73
+                        if (!e.metaField && e.qual != "$tuple") NeedField(bt->structId, k, e.line, e.col);  // design note 74
                         e.fieldOffset = f.offset;
                         if (f.type->kind == Type::Kind::Weak) {  // read as `T?` (design note 38)
                             e.weakField = true;
@@ -5828,7 +5853,7 @@ private:
                     }
                 }
                 if (HasAccessor(si, e.text, true) || HasAccessor(si, e.text, false))
-                    return PropertyRead(e, bt);  // design note 73
+                    return PropertyRead(e, bt);  // design note 74
                 Fail("OS2010", e.line, e.col, si.name + " has no field `" + e.text + "`");
             }
             if (bt->kind == Type::Kind::Ptr)
@@ -5947,7 +5972,9 @@ private:
             return at;
         }
         case ExprKind::Cast: return Cast(e);
-        case ExprKind::StructLit: return StructLit(e);
+        case ExprKind::StructLit:
+            if (e.text == "$event" && IsEvent(want)) e.text = TypeRefOf(want, e.line, e.col)->name;  // an empty event
+            return StructLit(e);
         case ExprKind::IfExpr: return IfValue(e, want);
         case ExprKind::MatchExpr: return MatchValue(e, want);
         case ExprKind::Coalesce: return CoalesceValue(e, want);
@@ -6280,7 +6307,7 @@ private:
         if (!m.decl || m.decl->params.size() == nargs) return false;
         return FindNamed(name, *mod, kFindFunc, 0, 0) >= 0;
     }
-    // A call (design note 73: a callee that takes no named arguments is refused after it is looked at).
+    // A call (design note 74: a callee that takes no named arguments is refused after it is looked at).
     const Type* Call(Expr& e) {
         const Type* t = CallInner(e);
         if (!e.argNames.empty()) {
@@ -6518,7 +6545,7 @@ private:
             }
             int mid = m->second;
             NameArgs(e, ParamsOf(*P.funcs[static_cast<std::size_t>(mid)].decl), P.funcs[static_cast<std::size_t>(mid)].display,
-                     callee.line, callee.col);  // design note 73
+                     callee.line, callee.col);  // design note 74
             nargs = e.kids.size() - 1;
             std::vector<const Type*> pre;
             if (P.funcs[static_cast<std::size_t>(mid)].isGeneric) {  // round E6 (X10): a method's own type parameters
@@ -6528,7 +6555,7 @@ private:
                                                             "` takes no type arguments");
             }
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(mid)];
-            NeedMethod(bt->structId, g, callee.line, callee.col);  // design note 73
+            NeedMethod(bt->structId, g, callee.line, callee.col);  // design note 74
             if (g.isUnsafe && unsafeDepth == 0)
                 Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
             if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
@@ -6730,6 +6757,7 @@ private:
                e.kind == ExprKind::With ||  // round E1: a new value made of the branch's or the fields' values
                e.kind == ExprKind::Interp ||  // round E5: $"..", a new string
                e.kind == ExprKind::Query ||   // round E6: a query's result, a new value
+               e.kind == ExprKind::Await ||   // design note 73: a task's result, moved out of its block
                e.kind == ExprKind::Lambda || (e.kind == ExprKind::Name && e.builtin == kFuncName) ||
                e.weakField ||  // a `weak` field read is a new `T?` (design note 38)
                (e.kind == ExprKind::Cast && e.ty && e.ty->kind == Type::Kind::Enum && e.ty->payload);  // `x as C`: a new C?
@@ -7160,13 +7188,13 @@ private:
                                                             tp.name + "`: write " + tp.name + "<" + ParamList(tp.decl->typeParams) + ">()");
             std::vector<const TypeRef*> params;
             std::size_t needed = 0;
-            if (init) NameArgs(e, ParamsOf(*init), tp.name + ".constructor", callee.line, callee.col);  // design note 73
+            if (init) NameArgs(e, ParamsOf(*init), tp.name + ".constructor", callee.line, callee.col);  // design note 74
             if (init) {
                 for (const Param& p : init->params) {
                     params.push_back(p.type.get());
                     if (!p.def && needed == params.size() - 1) needed = params.size();
                 }
-            } else if (!e.argNames.empty()) {  // `Pair(first: 1, second: "a")` (design note 73): each named field's type
+            } else if (!e.argNames.empty()) {  // `Pair(first: 1, second: "a")` (design note 74): each named field's type
                 for (std::size_t i = 0; i + 1 < e.kids.size(); ++i) {
                     const std::string n = i < e.argNames.size() ? e.argNames[i] : std::string();
                     const TypeRef* ft = nullptr;
@@ -7217,7 +7245,7 @@ private:
             auto init = si.methods.find("Init");
             if (init != si.methods.end()) {
                 const FuncInfo& g = P.funcs[static_cast<std::size_t>(init->second)];
-                NeedMethod(t->structId, g, callee.line, callee.col);  // design note 73
+                NeedMethod(t->structId, g, callee.line, callee.col);  // design note 74
                 NameArgs(e, ParamsOf(*g.decl), g.display, callee.line, callee.col);
                 nargs = e.kids.size() - 1;
                 if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
@@ -7479,6 +7507,9 @@ private:
         if (e.callee < 0 || e.builtin != kNoBuiltin)
             Fail("OS2080", callee.line, callee.col, "`spawn` takes a call of a function of the program: spawn Worker(x)");
         const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (g.decl && g.decl->isAsync)  // design note 73
+            Fail("OS2207", callee.line, callee.col, "`" + g.display + "` is an async function: call it without `spawn` "
+                                                    "(its task runs on okay.async's worker threads)");
         if (g.error)
             Fail("OS2095", callee.line, callee.col,
                  "`" + g.display + "` throws " + g.error->name + ", and a thread has no caller to pass it to: spawn a "
@@ -7550,6 +7581,148 @@ private:
         e.made = res;
         return h;
     }
+    // ---- async and await (design note 73). Codes OS2200 to OS2209.
+    std::set<int> asyncRoots_;        // async functions already made roots of the race walk
+    const Expr* awaitAt_ = nullptr;   // the one `await` the statement being checked may be (its whole value)
+    const Expr* discardAt_ = nullptr; // the value of the expression statement being checked (it is thrown away)
+    // Where a statement may hold an `await`: as a statement, a variable's value, the value of `=` or of `return`.
+    static const Expr* AwaitSlot(const Stmt& s) {
+        const Expr* e = nullptr;
+        if (s.kind == StmtKind::ExprStmt || s.kind == StmtKind::Return || s.kind == StmtKind::VarDecl ||
+            (s.kind == StmtKind::Assign && s.op == "="))
+            e = s.expr.get();
+        return e && e->kind == ExprKind::Await ? e : nullptr;
+    }
+    ModScope* AsyncScope() {
+        ModScope* as = FindScope("okay.async");
+        return as && as->structs.count("Task") && as->structs.count("TaskThrows") && as->structs.count("Nothing") ? as : nullptr;
+    }
+    void AsyncUses(ModScope& as, std::initializer_list<const char*> names, const Expr& e) {
+        for (const char* n : names) {
+            auto f = as.funcs.find(n);
+            if (f == as.funcs.end()) Fail("OS2001", e.line, e.col, std::string("okay.async has no ") + n);
+            P.funcs[static_cast<std::size_t>(f->second)].used = true;
+            P.asyncFn[n] = f->second;
+        }
+    }
+    // What an async function's task may take and give: it runs on okay.async's worker threads and outlives the call, so
+    // every argument moves into it (no `ref`, no borrow of something that needs cleanup) and must be Transferable, and
+    // so must its result.
+    void AsyncDecl(FuncInfo& f) {
+        const FuncDecl& d = *f.decl;
+        if (f.symbol == "main" || d.generated)
+            Fail("OS2201", d.line, d.col, "`main` cannot be async: it starts the program's tasks and waits for them "
+                                          "(call an async function and `Wait()` for its task)");
+        if (f.refResult) Fail("OS2205", d.line, d.col, "an async function cannot return a `ref` place: its task outlives the call");
+        const std::size_t off = f.methodOf >= 0 ? 1 : 0;
+        for (std::size_t i = off; i < f.params.size(); ++i) {
+            const Param& p = d.params[i - off];
+            const Type* t = f.params[i];
+            if (f.modes[i] == ParamMode::Ref)
+                Fail("OS2205", p.line, p.col, "`" + p.name + "` is a `ref` parameter, and an async function's task outlives "
+                                              "the call that lends it: take the value with `own`");
+            if (f.modes[i] == ParamMode::Read && NeedsCleanup(t))
+                Fail("OS2205", p.line, p.col, "`" + p.name + "` borrows " + A(t->name) + ", and an async function's task "
+                                              "outlives the call that lends it: take it with `own " + t->name + " " + p.name + "`");
+            std::string why;
+            if (!Transferable(t, why))
+                Fail("OS2206", p.line, p.col, A(t->name) + " cannot go to an async function (`" + p.name + "`): its task "
+                                              "runs on okay.async's worker threads, and " + why);
+        }
+        std::string why;
+        if (f.result != voidT && !Transferable(f.result, why)) {
+            const TypeRef& r = *d.result;
+            Fail("OS2206", r.line, r.col, "the result of " + f.display + ", " + A(f.result->name) + ", cannot come back "
+                                          "from okay.async's worker threads: " + why);
+        }
+    }
+    // A call of an async function gives its Task (TaskThrows when it throws) at once; the task is on the run queue.
+    const Type* AsyncCall(Expr& e, const Type* r) {
+        if (e.builtin != kNoBuiltin || e.callee < 0) return r;
+        FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (!g.decl || !g.decl->isAsync) return r;
+        ModScope* as = AsyncScope();
+        if (!as) FailAt("OS2200", e, "calling an `async function` needs `import okay.async` (its Task is the value of the call)");
+        if (P.objectMode)
+            FailAt("OS2200", e, "async functions are not done yet in an object for a C or C++ program (--emit obj)");
+        if (&e == discardAt_ && g.error)
+            FailAt("OS2209", e, "`" + g.display + "` can fail with " + g.error->name + ", and its task is thrown away here, "
+                                "so the error would be lost: keep the task and `try await` it (or `try t.Wait()`)");
+        AsyncUses(*as, {"NewTask", "Start", "AwaitReady", "FreeTask"}, e);
+        const Type* res = r == voidT ? P.structs[static_cast<std::size_t>(as->structs.at("Nothing"))].type : r;
+        instLine_ = e.line;
+        instCol_ = e.col;
+        const Type* task = g.error ? InstStruct(as->structs.at("TaskThrows"), {res, g.error})
+                                   : InstStruct(as->structs.at("Task"), {res});
+        if (asyncRoots_.insert(e.callee).second) spawnAt_.push_back({e.callee, fn ? fn->file : mod->file, e.line, "async"});
+        P.usesThreads = true;
+        e.builtin = kAsyncCall;
+        e.made = res;
+        return task;
+    }
+    // `await t` (in an async function, standing on its own): t's result once its task has ended; t is used up.
+    const Type* Await(Expr& e) {
+        if (!fn || !fn->decl || !fn->decl->isAsync || fn->isLambda)
+            FailAt("OS2202", e, "`await` is only inside an `async function` (elsewhere `t.Wait()` waits for a task, "
+                                "and this thread sleeps meanwhile)");
+        if (&e != awaitAt_)
+            FailAt("OS2203", e, "`await` stands on its own: as a statement (`await t`), a variable's value (`var x = await "
+                                "t`), the value of `=` (`x = await t`) or of `return` (put the rest on a line of its own)");
+        awaitAt_ = nullptr;
+        Expr& t = *e.kids[0];
+        const Type* tt = Check(t, nullptr);
+        ModScope* as = AsyncScope();
+        const Type* res = nullptr;
+        const Type* err = nullptr;
+        if (as && tt && tt->kind == Type::Kind::Struct && tt->structId >= 0) {
+            const StructInfo& si = P.structs[static_cast<std::size_t>(tt->structId)];
+            if (si.templ == as->structs.at("Task")) {
+                res = si.targs[0];
+            } else if (si.templ == as->structs.at("TaskThrows")) {
+                res = si.targs[0];
+                err = si.targs[1];
+            }
+        }
+        if (!res)
+            FailAt("OS2204", t, "`await` takes a task (the value of a call of an async function, or async.Delay(ms)), not " +
+                                    A(tt ? tt->name : std::string("this")));
+        Consume(t, true);
+        AsyncUses(*as, {"AwaitReady", "FreeTask"}, e);
+        e.made = err;
+        return res == P.structs[static_cast<std::size_t>(as->structs.at("Nothing"))].type ? voidT : res;
+    }
+    // What happens to the error of an awaited task that can fail: `try await t` passes it on, `await t catch v` gives v
+    // instead (OS2090, as for a call).
+    void AwaitError(Expr& e, const Type* t) {
+        const Type* err = e.made;
+        if (!err) {
+            if (e.tryKind)
+                FailAt("OS2094", e, "this task cannot fail (its async function does not throw): remove `" +
+                                        std::string(e.tryKind == 1 ? "try" : "catch") + "`");
+            return;
+        }
+        if (e.tryKind == 0)
+            FailAt("OS2090", e, "the task can fail with " + err->name + ", and the error cannot be ignored: write `try await "
+                                "t` to pass it on, or `await t catch value` to use a value instead");
+        if (e.tryKind == 1) {
+            PassError(err, e.line, e.col, "the awaited task", &e);
+            return;
+        }
+        if (e.orElse->kind == ExprKind::Leave) {
+            e.orElse->ty = t;
+            Flow before = flow;
+            LeaveCheck(*e.orElse);
+            flow = before;
+            return;
+        }
+        if (t == voidT)
+            FailAt("OS2090", *e.orElse, "the task gives no value, so `catch` has none to give instead: put the `await` in "
+                                        "`try { } catch (" + err->name + " e) { }`");
+        Expr& d = *e.orElse;
+        Require(d, Check(d, t), t);
+        Consume(d, true);
+    }
+
     struct SpawnAt {
         int callee, file, line;
         std::string what;  // design note 71: "thread.Gather" (..) for a lambda okay.thread runs; "" for `spawn F(..)`
@@ -7603,6 +7776,7 @@ private:
         if (g.decl->isThreadLocal) return;
         const std::string spawnFn = P.funcs[static_cast<std::size_t>(s.callee)].display;
         const std::string starter = s.what.empty() ? "the thread `spawn " + spawnFn + "` starts"
+                                    : s.what == "async" ? "okay.async's worker threads, as the task of `" + spawnFn + "`"
                                     : s.what[0] == '`' ? "the thread " + s.what + " starts" : "the threads " + s.what + " starts";
         const std::string where = "`" + f.display + "` runs on " + starter + " (" +
                                   P.files[static_cast<std::size_t>(s.file)]->path + ":" + std::to_string(s.line) + ")";
@@ -8219,7 +8393,7 @@ private:
         targs.insert(targs.end() - 1, err);
         return t;
     }
-    // ---- named arguments (owner point 8, design note 73)
+    // ---- named arguments (owner point 8, design note 74)
     // `F(1, height: 4)`: the arguments put in parameter order, each named one where its parameter is, a parameter left
     // out before the last one given taking its default value (as FillDefaults does after it), so the call is the same
     // tree a positional call gives (the same code). `params` are the parameters after `this`. The arguments run in
@@ -8804,7 +8978,7 @@ private:
         const Type* owner = nullptr;  // the struct or the enum
         int index = 0;                // the field, the case, or the value in the case
         int caseIndex = -1;           // kind 2: its case
-        int shown = -1;               // kind 0: its place among the fields seen here (design note 73), f.index
+        int shown = -1;               // kind 0: its place among the fields seen here (design note 74), f.index
     };
     std::vector<MetaItem> metaItems_;  // round E4: the copies being checked now (innermost last)
     bool IsMetaAlias(const Expr& base) const {
@@ -9209,7 +9383,7 @@ private:
         int kind = 0, ci = -1;
         std::set<std::string> guards;
         std::size_t n = 0;
-        std::vector<std::size_t> seen;  // kind 0: the fields walked (design note 73)
+        std::vector<std::size_t> seen;  // kind 0: the fields walked (design note 74)
         if (s.walkCase >= 0) {
             owner = s.walkType;
             kind = 2;
@@ -9239,7 +9413,7 @@ private:
                                                                 (owner->kind == Type::Kind::Enum ? " (an enum's cases: meta.Cases)" : ""));
                 if (!owner->isClass) Layout(owner->structId);
                 n = P.structs[static_cast<std::size_t>(owner->structId)].fields.size();
-                seen = MetaFields(owner->structId);  // design note 73: only the fields visible here
+                seen = MetaFields(owner->structId);  // design note 74: only the fields visible here
             } else {
                 if (owner->kind != Type::Kind::Enum)
                     Fail("OS2131", callee.line, callee.col, "meta.Cases walks the cases of an enum, not " + A(owner->name));
@@ -9310,7 +9484,7 @@ private:
             need(0, "meta.Count<T>()");
             if (param) return u64;
             std::size_t n = 0;
-            if (t->kind == Type::Kind::Struct) n = MetaFields(t->structId).size();  // design note 73: those seen here
+            if (t->kind == Type::Kind::Struct) n = MetaFields(t->structId).size();  // design note 74: those seen here
             else if (t->kind == Type::Kind::Enum) n = P.enums[static_cast<std::size_t>(t->enumId)].variants.size();
             else Fail("OS2131", callee.line, callee.col, "meta.Count counts a struct's fields or an enum's cases, not " + A(t->name));
             e = std::move(*MetaNumber(e, static_cast<i128>(n)));
@@ -9338,7 +9512,7 @@ private:
                 Fail("OS2131", callee.line, callee.col, "meta.All walks the fields of a struct or class, not " + A(t->name));
             if (!t->isClass) Layout(t->structId);
             std::unique_ptr<Expr> chain;
-            const std::vector<std::size_t> seen = MetaFields(t->structId);  // design note 73: the fields seen here
+            const std::vector<std::size_t> seen = MetaFields(t->structId);  // design note 74: the fields seen here
             for (std::size_t j = 0; j < seen.size(); ++j) {
                 const std::size_t i = seen[j];
                 MetaItem it{0, t, static_cast<int>(i), -1, static_cast<int>(j)};
@@ -9385,7 +9559,7 @@ private:
                                                             (t->kind == Type::Kind::Enum ? " (a case: c.Make in a meta.Cases loop)" : ""));
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             if (!t->isClass) Layout(t->structId);
-            for (std::size_t k = 0; k < si.fields.size(); ++k)  // design note 73: it sets every field
+            for (std::size_t k = 0; k < si.fields.size(); ++k)  // design note 74: it sets every field
                 NeedField(t->structId, k, callee.line, callee.col,
                           "; meta.Make sets every field, so it makes " + si.name + " only where all of them are seen (inside " +
                               si.name + ", or in an interface's default body it lists)");
@@ -10182,10 +10356,16 @@ private:
     }
     // ---- round E6 (X18): `var (a, b) = value` takes a tuple apart: `var $t = value`, then each name is a copy of its
     // item (a `ref` into $t for an item that owns something, which $t keeps and cleans up). `_` skips an item.
-    bool IsTuple(const Type* t) const {
-        if (!t || t->kind != Type::Kind::Struct || t->isClass) return false;
+    // The name of the okay.core generic struct `t` is made from (Tuple2, Event, ...), or null when it is not one.
+    const std::string* CoreTemplateName(const Type* t) const {
+        if (!t || t->kind != Type::Kind::Struct || t->isClass) return nullptr;
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-        return si.templ >= 0 && si.module == "okay.core" && P.structs[static_cast<std::size_t>(si.templ)].name.compare(0, 5, "Tuple") == 0;
+        if (si.templ < 0 || si.module != "okay.core") return nullptr;
+        return &P.structs[static_cast<std::size_t>(si.templ)].name;
+    }
+    bool IsTuple(const Type* t) const {
+        const std::string* n = CoreTemplateName(t);
+        return n && n->compare(0, 5, "Tuple") == 0;
     }
     void Destructure(Stmt& s) {
         const int line = s.line, col = s.col;
@@ -10374,6 +10554,118 @@ private:
         }
         return false;
     }
+    // ---- events (design note 73, section 73.9) -------------------------------------------------------------------
+    // `event Name(T a)` is okay.core's Event<(T) => void>; `+=` and `-=` on one call Subscribe and Unsubscribe; `emit`
+    // is written out here as the loop over its handlers. Error codes OS2220-OS2229.
+    const Type* EventOf(const TypeRef& r, const ModScope& ms) {
+        const ModScope& core = ScopeOf("okay.core");
+        auto t = core.structs.find("Event");
+        if (t == core.structs.end()) Fail("OS2001", r.line, r.col, "okay.core has no Event");
+        const Type* f = Resolve(*r.args[0], ms);
+        for (const Type* p : f->fparams)
+            if (p == voidT) Fail("OS2222", r.line, r.col, "an event's parameter cannot be void");
+        instLine_ = r.line;
+        instCol_ = r.col;
+        return InstStruct(t->second, {f});
+    }
+    bool IsEvent(const Type* t) const {
+        const std::string* n = CoreTemplateName(t);
+        return n && *n == "Event";
+    }
+    // The function type (T, U) => void an event's handlers have.
+    const Type* EventFn(const Type* ev) const {
+        return P.structs[static_cast<std::size_t>(ev->structId)].targs[0];
+    }
+    // A place `emit` and `+=` may name again: a name, or fields of one (`this.Died`, `player.hud.Changed`).
+    static bool EventPlace(const Expr& e) {
+        if (e.kind == ExprKind::Name) return true;
+        return e.kind == ExprKind::Field && e.kids.size() == 1 && EventPlace(*e.kids[0]);
+    }
+    void EventAssign(Stmt& s) {
+        Expr& target = *s.target;
+        if (!EventPlace(target))
+            FailAt("OS2224", target, "subscribe to an event through a name or a field (`player.Died += f`)");
+        const bool add = s.op == "+=";
+        std::vector<std::unique_ptr<Expr>> args;
+        args.push_back(std::move(s.expr));
+        auto call = QCall(CloneExpr(&target), add ? "Subscribe" : "Unsubscribe", std::move(args), target);
+        s.kind = StmtKind::ExprStmt;
+        s.op.clear();
+        s.target.reset();
+        s.expr = std::move(call);
+        Statement(s);
+    }
+    void Emit(Stmt& s) {
+        Expr& call = *s.expr;
+        Expr& callee = *call.kids[0];
+        if (!EventPlace(callee))
+            FailAt("OS2224", callee, "`emit` raises an event named by a name or a field (`emit player.Died(5)`)");
+        const Type* ev = nullptr;
+        {
+            auto probe = CloneExpr(&callee);
+            ev = Check(*probe, nullptr);
+        }
+        if (!IsEvent(ev))
+            FailAt("OS2220", callee, "`emit` raises an event; `" + PlaceText(callee) + "` is " + ev->name +
+                                         " (declare one with `event " + callee.text + "(..)`)");
+        const Type* fnT = EventFn(ev);
+        const std::size_t nargs = call.kids.size() - 1;
+        if (nargs != fnT->fparams.size())
+            FailAt("OS2221", call, "this event takes " + Plural(fnT->fparams.size(), "argument") + " (" + ev->name +
+                                       "), got " + std::to_string(nargs));
+        for (std::size_t i = 1; i < call.kids.size(); ++i)
+            if (call.kids[i]->refArg || call.kids[i]->ownArg)
+                FailAt("OS2222", *call.kids[i], "an event's handlers get its arguments lent: leave out `ref` and `own`");
+        const Expr& at = call;
+        const std::string tag = std::to_string(++interpCount_);
+        std::vector<std::unique_ptr<Stmt>> body;
+        // each argument once, before any handler runs: a name, a field of one or a constant as it is, else a hidden
+        // variable of the parameter's type
+        std::vector<std::unique_ptr<Expr>> vals;
+        for (std::size_t i = 1; i < call.kids.size(); ++i) {
+            std::unique_ptr<Expr>& a = call.kids[i];
+            if (EventPlace(*a) || IsAnyLiteral(*a)) {
+                vals.push_back(std::move(a));
+                continue;
+            }
+            const std::string vn = "$emitArg" + tag + "_" + std::to_string(i);
+            body.push_back(QDecl(vn, std::move(a), fnT->fparams[i - 1], at));
+            vals.push_back(QName(vn, at));
+        }
+        const std::string nName = "$emitN" + tag, iName = "$emitI" + tag, hName = "$emitH" + tag;
+        body.push_back(QDecl(nName, QCall(CloneExpr(&callee), "EmitBegin", {}, at), u64, at));
+        auto loop = QStmt(StmtKind::For, at);
+        loop->init = QDecl(iName, MetaLiteral(ExprKind::Int, at, "0"), u64, at);
+        loop->expr = QBin("<", QName(iName, at), QName(nName, at), at);
+        loop->step = QStep1(iName, "++", at);
+        std::vector<std::unique_ptr<Stmt>> then;
+        {
+            auto unsafeS = QStmt(StmtKind::Unsafe, at);
+            std::vector<std::unique_ptr<Expr>> idx;
+            idx.push_back(QName(iName, at));
+            unsafeS->body.push_back(QDecl(hName, QCall(CloneExpr(&callee), "EmitAt", std::move(idx), at), nullptr, at));
+            auto fn = MetaLiteral(ExprKind::Index, at, "");
+            fn->kids.push_back(QName(hName, at));
+            fn->kids.push_back(MetaLiteral(ExprKind::Int, at, "0"));
+            auto run = std::make_unique<Expr>(MakeNode(ExprKind::Call, at.line, at.col));
+            run->kids.push_back(std::move(fn));
+            for (auto& v : vals) run->kids.push_back(std::move(v));
+            unsafeS->body.push_back(QExprStmt(std::move(run), at));
+            then.push_back(std::move(unsafeS));
+        }
+        std::vector<std::unique_ptr<Expr>> liveArgs;
+        liveArgs.push_back(QName(iName, at));
+        std::vector<std::unique_ptr<Stmt>> loopBody;
+        loopBody.push_back(QIf(QCall(CloneExpr(&callee), "EmitLive", std::move(liveArgs), at), std::move(then), {}, false, at));
+        loop->loop = QBlock(std::move(loopBody), at);
+        body.push_back(std::move(loop));
+        body.push_back(QExprStmt(QCall(CloneExpr(&callee), "EmitEnd", {}, at), at));
+        s.kind = StmtKind::Block;
+        s.expr.reset();
+        s.body = std::move(body);
+        Statement(s);
+    }
+
     // ---- code the query is made of (each node at the step's position, so a message points at the step)
     static std::unique_ptr<Stmt> QStmt(StmtKind k, const Expr& at) {
         auto s = std::make_unique<Stmt>();
@@ -12137,7 +12429,7 @@ private:
 
     // `P(a, b)` for a struct or class with no constructor (X3): made from its fields in the order they are written;
     // fields with a starting value may be left off the end. Becomes the struct literal `P { x = a, y = b }`.
-    // The checks of `P(x: 1, y: 2)` made from the fields with names (design note 73) that come before the field
+    // The checks of `P(x: 1, y: 2)` made from the fields with names (design note 74) that come before the field
     // values are looked at: each name a field's, none twice, none unnamed after a named one.
     template <class Decl>
     void NamedFieldArgs(const Expr& e, const Decl& sd, const Expr& callee) {
@@ -12175,7 +12467,7 @@ private:
     const Type* MadeFromFields(Expr& e, Expr& callee, const Type* t, const std::vector<const Type*>& pre) {
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
         const std::size_t nargs = e.kids.size() - 1;
-        const bool named = !e.argNames.empty();  // `P(x: 1, y: 2)` (design note 73): the values go to those fields
+        const bool named = !e.argNames.empty();  // `P(x: 1, y: 2)` (design note 74): the values go to those fields
         if (named) {
             NamedFieldArgs(e, si, callee);
         } else {
@@ -12266,7 +12558,7 @@ private:
                 at = k;
             }
         if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
-        // design note 73: a value made or copied here sets only the fields this code may use (a tuple's items have no
+        // design note 74: a value made or copied here sets only the fields this code may use (a tuple's items have no
         // names to use: OS2162)
         if (si.name.compare(0, 1, "(") != 0)
             NeedField(si.type->structId, at, e.fieldLines[i], e.fieldCols[i],

@@ -1,0 +1,1 @@
+bad/events_borrowing_handler.okay:4:9: error OS2064: this lambda borrows `total`: it can only be passed to a parameter or kept in a local variable, not kept longer (write `own (..) => ..` to keep copies)

@@ -949,7 +949,7 @@ and, in module files, a run of `s.Append(..)`, `s.AppendU64(..)`, `s.PushByte(..
 bracket, not UTF-8, a result the parser or the compiler would refuse) is listed as refused and left as it is; while
 one is refused `--apply` writes nothing unless `--skip-refused`. Running it again after `--apply` changes nothing.
 In module files the `okayscript` built with the native compiler also writes `public` before each member that code
-outside its type uses (members are private to their type by default since design note 73); the VM-only `okayscript`
+outside its type uses (members are private to their type by default since design note 74); the VM-only `okayscript`
 says in its report that it could not. All options:
 [Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate).
 

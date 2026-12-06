@@ -365,7 +365,7 @@ std::string Signature(const FuncDecl& f, const std::string& owner = "") {
     return s;
 }
 
-// `public double Area { get set }` (design note 73).
+// `public double Area { get set }` (design note 74).
 std::string PropertyText(const PropertyDecl& p) {
     return std::string(p.visWritten ? std::string(VisibilityWord(p.vis)) + " " : "") + TypeRefText(p.type.get()) + " " + p.name +
            " {" + (p.hasGet ? " get" : "") + (p.hasSet ? " set" : "") + " }";
@@ -379,7 +379,7 @@ std::string StructText(const StructDecl& d) {
     for (const FieldDecl& f : d.fields)
         s += "\n    " + std::string(f.visWritten ? std::string(VisibilityWord(f.vis)) + " " : "") + (f.isWeak ? "weak " : "") +
              TypeRefText(f.type.get()) + " " + f.name;
-    for (const PropertyDecl& p : d.props) s += "\n    " + PropertyText(p);  // design note 73
+    for (const PropertyDecl& p : d.props) s += "\n    " + PropertyText(p);  // design note 74
     return s + (d.fields.empty() && d.props.empty() ? "}" : "\n}");
 }
 
@@ -1341,7 +1341,7 @@ private:
         return nullptr;
     }
 
-    // The members of a value of type `t` that code in function `at` may use (design note 73: what is private to
+    // The members of a value of type `t` that code in function `at` may use (design note 74: what is private to
     // another type, or internal to another module, is not offered).
     static void TypeMembers(const Program& P, const Type* t, std::vector<Item>& out, const FuncInfo* at) {
         if (!t) return;
@@ -1581,7 +1581,7 @@ private:
                 if (f.propertyOf.empty())
                     kids += (kids.empty() ? "" : ",") + Symbol(d.text, MemberWord(f.name), Signature(f, s.name),
                                                                f.name == "Init" ? 9 : 6, f.line, f.col, "");  // 9: Constructor
-            for (const PropertyDecl& p : s.props)  // design note 73; 7: Property
+            for (const PropertyDecl& p : s.props)  // design note 74; 7: Property
                 kids += (kids.empty() ? "" : ",") + Symbol(d.text, p.name, PropertyText(p), 7, p.line, p.col, "");
             list.push_back(Symbol(d.text, s.name, StructWord(s), s.isClass ? 5 : 23, s.line, s.col, kids));  // 5: Class
         }

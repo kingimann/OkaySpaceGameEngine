@@ -95,7 +95,7 @@ using ReadText = std::function<bool(const std::string& path, std::string& text)>
 using ModuleChecker = std::function<ModuleCheck(const std::string& path, const std::string& source, const ReadText& read)>;
 void SetModuleChecker(ModuleChecker check);
 
-/// Step 9 (visibility, design note 73): a member with no visibility word is private to its type, so old code that uses
+/// Step 9 (visibility, design note 74): a member with no visibility word is private to its type, so old code that uses
 /// one outside its type is refused (OS2190, OS2192). The native compiler lists the declarations that need a word
 /// (`okayscript check --visibility-list`); this tool writes the word there. `file` is the path as the compiler printed
 /// it (`okay/...` for the library, which this tool never edits); `line` and `col` are 1-based.

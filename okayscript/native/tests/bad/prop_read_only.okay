@@ -1,4 +1,4 @@
-// Owner point 9 (design note 73): a property without `set` can only be read
+// Owner point 9 (design note 74): a property without `set` can only be read
 struct Rect {
     public double w
     public double h

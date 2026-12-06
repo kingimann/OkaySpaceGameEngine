@@ -35,6 +35,7 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [Shareable classes](#shareable-classes)
 - [Visibility: public, internal, private](#visibility-public-internal-private)
 - [Properties: get and set](#properties-get-and-set)
+- [Events: event, emit, subscribe and unsubscribe](#events-event-emit-subscribe-and-unsubscribe)
 - [Not done yet](#not-done-yet)
 - [Sources](#sources)
 
@@ -1559,7 +1560,7 @@ by starting values (OS2098); what changes goes through an `Atomic` or a `Mutex` 
 
 ## Visibility: public, internal, private
 
-**Status: Implemented** (owner point 3, design note 73): checked while compiling, for top-level names and for every
+**Status: Implemented** (owner point 3, design note 74): checked while compiling, for top-level names and for every
 member (field, method, constructor, property and accessor), on every target, and by the script VM while it runs.
 
 | Word | On a member (field, method, constructor, property, accessor) | On a top-level name |
@@ -1654,7 +1655,7 @@ Their own helpers are not: `Map.Find` (the slot of a key) and a List's memory ar
 
 ## Properties: get and set
 
-**Status: Implemented** (owner point 9, design note 73) in structs and classes, generic ones included, on every target;
+**Status: Implemented** (owner point 9, design note 74) in structs and classes, generic ones included, on every target;
 the script VM has the same form.
 
 A property is a member read and set like a field that runs code: `T Name { get { .. } set { .. } }`. `get` gives the
@@ -1719,6 +1720,128 @@ twice (once for `get`, once for `set`), so it may not call anything (OS2198: put
 `{ get; set; }` without bodies (write a field) and `set => ..` (write `set { .. }`) are OS2199, and so is a property
 named like a field or method of its type. Interfaces have no properties yet.
 
+## Events: event, emit, subscribe and unsubscribe
+
+**Status: Implemented** (design note 73) in compiled code and in the script VM.
+
+- `event Died(string_view who, int lastHit)` in a struct or a class, or as a local variable, declares an **event**: a
+  list of handlers, empty to start with. It is a value of okay.core's `Event<(string_view, int) => void>`.
+- `x.Died += handler` subscribes a function or an `own` lambda; `x.Died -= handler` removes the most recently
+  subscribed handler that is the same function value. `x.Died.Subscribe(f)` gives a number that `x.Died.Cancel(n)`
+  removes; `Count()` and `Clear()` too.
+- `emit x.Died(args)` calls every handler with the arguments, **in the order they were subscribed**. Each argument is
+  worked out once, before the first handler runs.
+- **Changing an event while it is emitted is safe.** A handler subscribed during an emit is not called by that emit; a
+  handler removed during it is not called if it has not run yet. A handler may remove itself, subscribe others, or
+  emit the same event again (the removed ones are cleaned up when the outermost emit ends).
+- An event's parameters are read only (no `ref` or `own`: OS2222) and it gives no result (OS2223). A handler is kept by
+  the event, so a lambda that borrows local names cannot be one (OS2064: write `own (..) => ..`).
+
+```okayscript run
+struct Player {
+    string name
+    int hp
+    event Died(string_view who, int lastHit)
+
+    function Hit(ref this, int damage) {
+        hp -= damage
+        if (hp <= 0) {
+            emit Died(name, damage)
+        }
+    }
+}
+
+function Announce(string_view who, int lastHit) {
+    print($"{who} died (last hit {lastHit})")
+}
+
+Player p = Player { name = string("Ada"), hp = 10 }
+p.Died += Announce
+p.Died += own (who, hit) => print("a second handler")
+p.Hit(4)
+p.Hit(7)
+p.Died -= Announce
+p.Hit(1)
+print(p.Died.Count())
+```
+
+```output
+Ada died (last hit 7)
+a second handler
+a second handler
+1
+```
+
+A handler that removes another, and one subscribed during an emit:
+
+```okayscript run
+class Bus {
+    event Changed(int v)
+}
+
+function Second(int v) {
+    print($"second {v}")
+}
+
+Bus bus = Bus()
+Bus same = bus
+bus.Changed += own (v) => {
+    print($"first {v}")
+    same.Changed -= Second
+    same.Changed += own (n) => print($"added {n}")
+}
+bus.Changed += Second
+emit bus.Changed(1)
+emit bus.Changed(2)
+bus.Changed.Clear()
+```
+
+```output
+first 1
+first 2
+added 2
+```
+
+What the compiler refuses:
+
+```okayscript error=OS2221
+event Moved(int x, int y)
+emit Moved(1)
+```
+
+| Code | Refused |
+|---|---|
+| OS2220 | `emit` of something that is not an event, or without its arguments in parentheses |
+| OS2221 | the wrong number of arguments to `emit` |
+| OS2222 | `ref`, `own` or `borrow` on an event's parameter or on an emit's argument |
+| OS2223 | a result on an event |
+| OS2224 | an event reached other than through a name or fields of one (`emit Make().Died(1)`) |
+
+In the script VM, `event Died` (no parameter list: script values have no fixed types) declares an event in a script or
+a class; `+=`, `-=` and `emit Died(args)` work the same way, with the same order and removal rule, and calling the
+event (`Died(args)`) raises it as `emit` does.
+
+```okayscript vm
+class Enemy {
+    public event Died
+}
+var e = new Enemy()
+function Report(who) {
+    print("report " + who)
+}
+e.Died += who => print("died: " + who)
+e.Died += Report
+emit e.Died("orc")
+e.Died -= Report
+emit e.Died("elf")
+```
+
+```output
+died: orc
+report orc
+died: elf
+```
+
 ## Not done yet
 
 - A constraint on an interface's own type parameter (OS2011); an interface method with type parameters of its own
@@ -1735,14 +1858,14 @@ named like a field or method of its type. Interfaces have no properties yet.
 
 - Design: `docs/scripting/okayscript_systems_design.md` sections 1.4 (grammar), 2 (types, generics, interfaces),
   22 (methods, enums, match, generics), 23.4 (operator names), 29 (interfaces, operators, starting values), 38 (classes), 47 (default bodies, `extend`, interface bases, generic
-  interfaces), 73 (visibility, named arguments, properties).
+  interfaces), 72 (events), 74 (visibility, named arguments, properties).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
-- Standard library: `okayscript/okay/core.okay` (`Optional<T>`; Equality, Hashing, Ordered, Copying, Text and the enum
+- Standard library: `okayscript/okay/core.okay` (`Optional<T>`; `Event<F>`; Equality, Hashing, Ordered, Copying, Text and the enum
   and array helpers, round E3), `okayscript/okay/math.okay` (Fieldwise), `okayscript/okay/meta.okay`.
 - Tests: `okayscript/native/tests/run/` `structs_basic`, `field_starting_values`, `methods_basic`, `enum_match`,
   `enum_layout`, `generics_basic`, `interfaces`, `interface_default`, `interface_extends`, `generic_interface`,
   `generic_implements`, `extend_local`, `extend_modules/`, `operators`, `operators_class`, `class_*`; round E3:
   `derive_basic`, `derive_map_key`, `derive_cleanup`, `fieldwise`, `enum_reflect`, `enum_array`, `print_text`,
-  `attributes`, `meta_fields`, `meta_cases`; `tests/bad/` for the
+  `attributes`, `meta_fields`, `meta_cases`; design note 73: `events_basic`, `events_order`; `tests/bad/` for the
   refusals.

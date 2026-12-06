@@ -49,7 +49,7 @@ function climb(Node n) -> int {
     return m.depth
 }
 
-// design note 73: completion offers only what this code may use (raw and Hidden are private to Gauge)
+// design note 74: completion offers only what this code may use (raw and Hidden are private to Gauge)
 struct Gauge {
     long raw = 5
     public long Level { get { return raw * 2 } }

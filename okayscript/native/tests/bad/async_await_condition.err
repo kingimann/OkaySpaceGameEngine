@@ -1,0 +1,1 @@
+bad/async_await_condition.okay:7:9: error OS2203: `await` stands on its own: as a statement (`await t`), a variable's value (`var x = await t`), the value of `=` (`x = await t`) or of `return` (put the rest on a line of its own)

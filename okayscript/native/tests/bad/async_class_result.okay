@@ -1,0 +1,8 @@
+// Design note 73: a plain class object cannot come back from the worker threads.
+import okay.async
+class Node {
+    long v
+}
+async function Make() -> Node {
+    return Node { v = 1 }
+}

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/ValueMethods.ipp"
+#include <algorithm>
 
 namespace okayscript {
 
@@ -272,7 +273,7 @@ template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) if (detail::AssignIn(*it, n, v)) return;
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
-    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 73: `Hp = 4` in a method runs its `set`
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 74: `Hp = 4` in a method runs its `set`
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }   // a static field of the class
     Global().vars[n] = v;   // a new name becomes a global
 }
@@ -312,7 +313,7 @@ template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, cons
     }
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
-    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 73
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 74
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }
     auto& slot = Global().vars[n];   // a new name becomes a global
     slot = v;
@@ -550,7 +551,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
     while (withCtors && withCtors->ctors.empty() && !withCtors->base.empty()) withCtors = BaseOf(*withCtors);
     if (!withCtors) withCtors = &c;
     auto ct = withCtors->ctors.find((int)args.size());
-    if (ct == withCtors->ctors.end())  // a constructor with default values may take fewer (design note 73, as native)
+    if (ct == withCtors->ctors.end())  // a constructor with default values may take fewer (design note 74, as native)
         for (auto it = withCtors->ctors.begin(); it != withCtors->ctors.end(); ++it) {
             const FunctionDecl& d = it->second.decl;
             if (d.params.size() < args.size()) continue;
@@ -560,7 +561,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
             if (fits && (ct == withCtors->ctors.end() || it->first < ct->first)) ct = it;
         }
     if (ct != withCtors->ctors.end()) {
-        // design note 73: a constructor is private unless written otherwise (only the class's own code uses it)
+        // design note 74: a constructor is private unless written otherwise (only the class's own code uses it)
         if (!MaySee(ct->second.isPublic, ct->second.isInternal, withCtors)) {
             const std::string who = withCtors->name;
             throw RuntimeError(who + "'s constructor is private: only " + who + "'s own code may make objects with it "
@@ -680,10 +681,11 @@ template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& t
     if (type == "vector" || type == "Vector3" || type == "Vector2") return v.IsVec3();
     if (type == "function") return IsLambda(v) || detail::IsCallableValue(v);
     if (type == "event") { auto m = v.AsMap(); return m && m->count("__event"); }
+    if (type == "task") { auto m = v.AsMap(); return m && m->count("__task"); }   // design note 73
     if (type == "list" || type == "List" || type == "array") return v.IsArray();
     if (type == "map" || type == "Dictionary") {
         auto m = v.AsMap();
-        return m && !m->count("__lambda") && !m->count("__fn") && !m->count("__event") && !m->count("__gen");
+        return m && !m->count("__lambda") && !m->count("__fn") && !m->count("__event") && !m->count("__gen") && !m->count("__task");
     }
     if (type == "generator") return GeneratorOf(v) != nullptr;
     if (type == "object") return v.IsObject();
@@ -702,8 +704,14 @@ template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b)
                 auto list = subs->second.AsArray();
                 if (list) {
                     if (op == Tok::Plus) list->push_back(b);
-                    else for (auto it = list->begin(); it != list->end(); ++it)
-                        if (detail::SameListener(*it, b)) { list->erase(it); break; }
+                    else for (std::size_t i = list->size(); i-- > 0;)   // the most recent one that is the same
+                        if (detail::SameListener((*list)[i], b)) {
+                            // while an emit runs over the list its indexes stay: the handler is blanked out, and the
+                            // outermost emit erases it (design note 73)
+                            if (m->count("__emitting")) (*list)[i] = V{};
+                            else list->erase(list->begin() + (std::ptrdiff_t)i);
+                            break;
+                        }
                 }
                 return a;
             }
@@ -767,21 +775,37 @@ template <class V> void BasicRuntime<V>::AddSub(const std::string& event, const 
 template <class V> void BasicRuntime<V>::RemoveSub(const std::string& event, const V& fn) {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    for (auto it = subs.begin(); it != subs.end(); ++it)
-        if (canon(it->name) == c && detail::SameListener(it->fn, fn)) { subs.erase(it); return; }
+    for (std::size_t i = subs.size(); i-- > 0;)   // the most recent one that is the same (design note 73)
+        if (canon(subs[i].name) == c && detail::SameListener(subs[i].fn, fn)) {
+            if (fireDepth > 0) subs[i].fn = V{};   // an emit is running: blanked out, erased when it ends
+            else subs.erase(subs.begin() + (std::ptrdiff_t)i);
+            return;
+        }
 }
 template <class V> bool BasicRuntime<V>::HasSub(const std::string& event) const {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    for (const auto& s : subs) if (canon(s.name) == c) return true;
+    for (const auto& s : subs) if (canon(s.name) == c && detail::IsCallableValue(s.fn)) return true;
     return false;
 }
 template <class V> void BasicRuntime<V>::FireSubs(const std::string& event, std::vector<V>& args) {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    const std::vector<Sub> snap = subs;
-    for (const Sub& s : snap) {
-        if (canon(s.name) != c) continue;
+    // design note 73: one added while this runs is not called by it; one removed while it runs is blanked out (not
+    // called if it has not run yet) and erased when the outermost run ends
+    struct Depth {
+        BasicRuntime& rt;
+        explicit Depth(BasicRuntime& r) : rt(r) { ++rt.fireDepth; }
+        ~Depth() {
+            if (--rt.fireDepth > 0) return;
+            auto& v = rt.subs;
+            v.erase(std::remove_if(v.begin(), v.end(), [](const Sub& s) { return !detail::IsCallableValue(s.fn); }), v.end());
+        }
+    } depth(*this);
+    const std::size_t n = subs.size();
+    for (std::size_t i = 0; i < n && i < subs.size(); ++i) {
+        const Sub s = subs[i];
+        if (canon(s.name) != c || !detail::IsCallableValue(s.fn)) continue;
         auto m = s.fn.AsMap();
         if (!m) continue;
         if (m->count("__fn")) {
@@ -897,7 +921,7 @@ template <class V>
 V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names) {
     auto what = [&fn] { return fn.name + "()"; };
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, what);
-    const Chunk& code = CodeFor(fn.params, fn.body, fn.code);
+    const Chunk& code = CodeFor(fn.params, fn.body, fn.code, fn.isAsync);
     detail::Frame<V> frame(code);   // the locals: slots, not a scope map
     const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
@@ -934,6 +958,10 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     if (code.generator) {   // a `yield value` in it: the call makes a generator, the body runs as it is asked
         curLine = callerLine; curCol = callerCol;
         return MakeGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
+    }
+    if (code.async) {   // an async function: the call makes a task, run by the scheduler (design note 73)
+        curLine = callerLine; curCol = callerCol;
+        return StartTask(NewGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed));
     }
     V ret;
     // A stray break/continue (no loop around it) ends the function, like return.
@@ -1020,6 +1048,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             if (ok && detail::IsClassInstance(obj)) return CallMethod(obj, method, args, true);
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;
+            if (ok && TaskMethod(obj, method, args, out)) return out;
             if (ok && obj.AsMap()) {   // a lambda kept in a map (m.handler(1)), a module's function (mod.add(1, 2))
                 auto it = obj.AsMap()->find(method);
                 if (it != obj.AsMap()->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, args, names);
@@ -1043,6 +1072,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         }
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
+        if (name == "delay") return Delay(args, line);   // a task that ends after this many milliseconds (design note 73)
         throw RuntimeError("call to undefined function '" + name + "'", line);
     }
 }
@@ -1112,13 +1142,7 @@ template <class V> V BasicRuntime<V>::CallValue(const V& fn, std::vector<V>& arg
     if (auto m = fn.AsMap()) {   // an event (`event Hit`): calling it raises it
         auto it = m->find("__event");
         if (it != m->end()) {
-            auto own = m->find("__subs");
-            if (own != m->end() && own->second.AsArray()) {   // an object's own event: its listeners, in order
-                const std::vector<V> snap = *own->second.AsArray();
-                for (const V& fnv : snap) { std::vector<V> a = args; CallValue(fnv, a); }
-                return V{};
-            }
-            FireSubs(it->second.AsString(), args);
+            EmitEvent(fn, args, curLine);   // the same as `emit` (design note 73)
             return V{};
         }
     }

@@ -1,0 +1,1 @@
+bad/events_arg_count.okay:3:6: error OS2221: this event takes 2 arguments (Event<(int, int) => void>), got 1

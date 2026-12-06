@@ -148,6 +148,10 @@ int main() {
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
     const char* shots = std::getenv("OKAY_TEST_SHOTS");   // optional: save the pictures there
+    // The comparisons below are with the CPU renderer's and the old OpenGL renderer's pictures, which have neither temporal
+    // anti-aliasing nor screen-space reflections (both on by default): this test draws in the host's mode (MSAA as asked,
+    // the scene's FXAA) with SSR off, except the steps that set a mode themselves; "the defaults" step checks them.
+    if (SceneRenderer* sc0 = r->Scene3D()) { sc0->Screen().antiAliasing = AntiAliasing::Host; sc0->Screen().ssr.on = false; }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
     rhitest::BoxScene b;
@@ -1045,7 +1049,38 @@ int main() {
         sc->Screen() = keep;
     }
 
-    TEST_STEP("screen-space reflections: a mirror floor reflects a red cube; a rough floor does not");
+    TEST_STEP("the defaults: TAA and SSR on, the picture close to the host's mode; OKAY_ANTIALIAS / OKAY_SSR go back");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const SceneRenderer::ScreenSettings defaults;   // what a new renderer starts with (the environment unset)
+        CHECK(defaults.antiAliasing == AntiAliasing::Temporal && defaults.ssr.on);
+        rhitest::BoxScene bb;
+        sc->Screen() = defaults;
+        std::vector<std::uint8_t> d;
+        for (int f = 0; f < 8; ++f) d = rhitest::Bytes(r->RenderScene(bb.s, bb.vp, bb.eye, bb.W, bb.H, clear), bb.W, bb.H);
+        CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().samples == 1);
+        sc->Screen() = keep;
+        const std::vector<std::uint8_t> h = rhitest::Bytes(r->RenderScene(bb.s, bb.vp, bb.eye, bb.W, bb.H, clear), bb.W, bb.H);
+        CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);
+        int big = 0;
+        const double mean = MeanAbs(d, h, &big);
+        std::printf("  box scene, defaults (TAA, SSR) against the host's mode: mean %.2f, %d off by > 40\n", mean, big);
+        CHECK(mean < 3.0);
+        // The switches back: what the environment variables give a new renderer's settings.
+        setenv("OKAY_ANTIALIAS", "msaa", 1); setenv("OKAY_SSR", "0", 1);
+        const SceneRenderer::ScreenSettings fromEnv;
+        CHECK(fromEnv.antiAliasing == AntiAliasing::Msaa && !fromEnv.ssr.on);
+        setenv("OKAY_ANTIALIAS", "host", 1); setenv("OKAY_SSR", "off", 1);
+        const SceneRenderer::ScreenSettings fromEnv2;
+        CHECK(fromEnv2.antiAliasing == AntiAliasing::Host && !fromEnv2.ssr.on);
+        setenv("OKAY_ANTIALIAS", "edge", 1); setenv("OKAY_SSR", "1", 1);
+        const SceneRenderer::ScreenSettings fromEnv3;
+        CHECK(fromEnv3.antiAliasing == AntiAliasing::EdgeSmoothing && fromEnv3.ssr.on);
+        unsetenv("OKAY_ANTIALIAS"); unsetenv("OKAY_SSR");
+    }
+
+    TEST_STEP("screen-space reflections: a mirror floor reflects a red cube in place of the sky; a rough floor keeps the sky");
     {
         SceneRenderer* sc = r->Scene3D();
         const SceneRenderer::ScreenSettings keep = sc->Screen();
@@ -1054,8 +1089,7 @@ int main() {
             auto* fr = floor->AddComponent<MeshRenderer>();
             fr->mesh = Mesh::Cube(1.0f);
             fr->color = Color::FromBytes(90, 90, 90);
-            fr->unlit = true;
-            fr->reflectivity = 1.0f;
+            fr->reflectivity = 1.0f;   // lit: all sky reflection at this strength, which SSR shares
             fr->shininess = shininess;
             floor->transform->localPosition = Vec3{0, -0.1f, 0};
             floor->transform->localScale = Vec3{20.0f, 0.2f, 20.0f};
@@ -1065,7 +1099,7 @@ int main() {
             cr->color = Color::FromBytes(230, 30, 30);
             cr->unlit = true;
             cube->transform->localPosition = Vec3{0, 0.8f, 0};
-            s.renderSettings.skybox = false;
+            s.renderSettings.skybox = true;   // lit reflects the sky gradient
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
         };
         const Vec3 eye{0, 1.2f, 5.0f};
@@ -1097,10 +1131,10 @@ int main() {
         std::printf("  redness: SSR off %d, mirror %d, half rough %d, rough %d; %.1f ms a frame without, %.1f with SSR\n", off, mirror,
                     half, rough, msOff, msOn);
         CHECK(sc->LastStats().ssr);
-        CHECK(std::abs(off) < 10);        // a grey floor
-        CHECK(mirror > 120);              // the red cube in the mirror
-        CHECK(half > 10 && half < mirror);   // fainter on a rougher floor
-        CHECK(std::abs(rough) < 10);      // gone on a rough one
+        CHECK(off < 0);                   // lit's sky reflection: a bluish floor
+        CHECK(mirror > 120);              // the red cube in the mirror, in place of the sky
+        CHECK(half > off + 20 && half < mirror);   // a rougher floor: some of the cube, the rest stays sky
+        CHECK(std::abs(rough - off) < 10);         // a rough floor keeps lit's sky reflection only (no double reflection)
         sc->Screen() = keep;
     }
 

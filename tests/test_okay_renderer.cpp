@@ -289,6 +289,9 @@ int main() {
         if (Device* dev = r->GetDevice()) {
             CHECK(dev->GetCaps().backend == Backend::Noop);
             CHECK(dev->GetCaps().rendererName == "Noop");
+            // The draw counts below are the colour and shadow passes': TAA and SSR (on by default) add their own passes, so
+            // they are off here; the "screen effects" step turns them on and counts them.
+            if (SceneRenderer* s0 = r->Scene3D()) { s0->Screen().antiAliasing = AntiAliasing::Host; s0->Screen().ssr.on = false; }
             rhitest::BoxScene b;
             const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
             const std::uint32_t* px = r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
@@ -374,15 +377,16 @@ int main() {
                 const Mat4 j = JitterMatrix(0.25f, -0.5f);
                 const Vec4 c = j * Vec4{1.0f, 2.0f, 3.0f, 2.0f};
                 CHECK(std::fabs(c.x - 1.5f) < 1e-6f && std::fabs(c.y - 1.0f) < 1e-6f && std::fabs(c.z - 3.0f) < 1e-6f && std::fabs(c.w - 2.0f) < 1e-6f);
-                AntiAliasing aa = AntiAliasing::Default;
+                AntiAliasing aa = AntiAliasing::Host;
                 CHECK(ParseAntiAliasing("TAA", aa) && aa == AntiAliasing::Temporal && ParseAntiAliasing("fxaa", aa) && aa == AntiAliasing::EdgeSmoothing);
                 CHECK(!ParseAntiAliasing("smaa", aa));
+                CHECK(ParseAntiAliasing("default", aa) && aa == AntiAliasing::Temporal && ParseAntiAliasing("host", aa) && aa == AntiAliasing::Host);
                 SceneRenderer::ScreenSettings keep = sc->Screen();
                 sc->Screen().antiAliasing = AntiAliasing::Temporal;
                 sc->Screen().ssr.on = true;
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
-                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 4);   // motion, surface, SSR, TAA
+                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 5);   // motion, surface, weight, SSR, TAA
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
                 sc->Screen() = keep;
                 r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);

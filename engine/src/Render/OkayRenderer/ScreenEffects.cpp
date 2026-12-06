@@ -39,23 +39,23 @@ Mat4 JitterMatrix(float ndcX, float ndcY) {
 
 const char* AntiAliasingName(AntiAliasing a) {
     switch (a) {
-        case AntiAliasing::Default: return "default";
+        case AntiAliasing::Host: return "host";
         case AntiAliasing::Msaa: return "msaa";
         case AntiAliasing::EdgeSmoothing: return "edge";
         case AntiAliasing::Temporal: return "taa";
         case AntiAliasing::Off: return "off";
     }
-    return "default";
+    return "taa";
 }
 
 bool ParseAntiAliasing(const char* text, AntiAliasing& out) {
     if (!text) return false;
     std::string s(text);
     for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    if (s == "default" || s == "auto") { out = AntiAliasing::Default; return true; }
+    if (s == "host" || s == "legacy") { out = AntiAliasing::Host; return true; }
     if (s == "msaa") { out = AntiAliasing::Msaa; return true; }
     if (s == "edge" || s == "fxaa") { out = AntiAliasing::EdgeSmoothing; return true; }
-    if (s == "taa" || s == "temporal") { out = AntiAliasing::Temporal; return true; }
+    if (s == "taa" || s == "temporal" || s == "default" || s == "auto") { out = AntiAliasing::Temporal; return true; }
     if (s == "off" || s == "none") { out = AntiAliasing::Off; return true; }
     return false;
 }
@@ -72,21 +72,23 @@ bool ScreenEffects::Init(Device& dev) {
 
 void ScreenEffects::Destroy() {
     if (m_dev) {
-        for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_ssrOut, &m_hist[0], &m_hist[1]})
+        for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_weight, &m_ssrOut})
             if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
+        for (History& h : m_hist)
+            for (RenderTargetHandle& t : h.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
     }
     m_taa.Destroy();
     m_ssr.Destroy();
     m_quad.Destroy();
-    m_mw = m_mh = m_sw = m_sh = m_hw = m_hh = 0;
-    m_histValid = false;
+    m_mw = m_mh = m_sw = m_sh = 0;
+    for (History& h : m_hist) h = History{};
     m_dev = nullptr;
 }
 
 bool ScreenEffects::EnsureTargets(int w, int h, bool surface) {
     if (!m_dev || w <= 0 || h <= 0) return false;
     if (m_mw != w || m_mh != h) {
-        for (RenderTargetHandle* t : {&m_motion, &m_surface}) if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
+        for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_weight}) if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
         m_mw = w; m_mh = h;
     }
     RenderTargetDesc d;
@@ -95,7 +97,8 @@ bool ScreenEffects::EnsureTargets(int w, int h, bool surface) {
     d.depth = true;
     if (!m_motion.Valid()) m_motion = m_dev->CreateRenderTarget(d);
     if (surface && !m_surface.Valid()) m_surface = m_dev->CreateRenderTarget(d);
-    if (!m_motion.Valid() || (surface && !m_surface.Valid())) { m_error = "motion targets: " + m_dev->LastError(); return false; }
+    if (surface && !m_weight.Valid()) m_weight = m_dev->CreateRenderTarget(d);
+    if (!m_motion.Valid() || (surface && (!m_surface.Valid() || !m_weight.Valid()))) { m_error = "motion targets: " + m_dev->LastError(); return false; }
     return true;
 }
 
@@ -116,9 +119,10 @@ void ScreenEffects::Pass(std::uint16_t view, RenderTargetHandle dst, int w, int 
 
 RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
                                            const Mat4& vp, const Vec3& eye, const SsrSettings& s, float startOffset,
-                                           const float skyTop[3], const float skyHorizon[3], const float skyBottom[3]) {
+                                           const float skyTop[3], const float skyHorizon[3], const float skyBottom[3],
+                                           bool litSkyReflection) {
     m_passes = 0;
-    if (!m_dev || !frame.Valid() || !m_motion.Valid() || !m_surface.Valid()) return {};
+    if (!m_dev || !frame.Valid() || !m_motion.Valid() || !m_surface.Valid() || !m_weight.Valid()) return {};
     if (!m_ssrOut.Valid() || m_sw != w || m_sh != h || m_sf != format) {
         if (m_ssrOut.Valid()) m_dev->Destroy(m_ssrOut);
         RenderTargetDesc d;
@@ -141,35 +145,38 @@ RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle fr
     m_ssr.Texture("frame", frame, nearest);
     m_ssr.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
     m_ssr.Texture("surface", m_dev->RenderTargetColor(m_surface), nearest);
+    m_ssr.Texture("weight", m_dev->RenderTargetColor(m_weight), nearest);
+    m_ssr.Uniform4("u_ssrMode", litSkyReflection ? 1.0f : 0.0f);
     Pass(view++, m_ssrOut, w, h, m_ssr);
     return m_ssrOut;
 }
 
-RenderTargetHandle ScreenEffects::ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s) {
+RenderTargetHandle ScreenEffects::ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s, int slot) {
     m_passes = 0;
-    if (!m_dev || !frame.Valid() || !m_motion.Valid()) return {};
-    if (!m_hist[0].Valid() || m_hw != w || m_hh != h) {
-        for (RenderTargetHandle* t : {&m_hist[0], &m_hist[1]}) if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
+    if (!m_dev || !frame.Valid() || !m_motion.Valid() || slot < 0 || slot >= kViews) return {};
+    History& H = m_hist[slot];
+    if (!H.t[0].Valid() || H.w != w || H.h != h) {
+        for (RenderTargetHandle& t : H.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
         RenderTargetDesc d;
         d.width = w; d.height = h; d.depth = false; d.readBack = true;
-        m_hist[0] = m_dev->CreateRenderTarget(d);
-        m_hist[1] = m_dev->CreateRenderTarget(d);
-        m_hw = w; m_hh = h;
-        m_histValid = false;
-        if (!m_hist[0].Valid() || !m_hist[1].Valid()) { m_error = "taa history: " + m_dev->LastError(); return {}; }
+        H.t[0] = m_dev->CreateRenderTarget(d);
+        H.t[1] = m_dev->CreateRenderTarget(d);
+        H.w = w; H.h = h;
+        H.valid = false;
+        if (!H.t[0].Valid() || !H.t[1].Valid()) { m_error = "taa history: " + m_dev->LastError(); return {}; }
     }
-    const int prev = m_cur;
-    m_cur ^= 1;
+    const int prev = H.cur;
+    H.cur ^= 1;
     SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
     SamplerDesc linear; linear.clamp = true;
-    m_taa.Uniform4("u_taa", 1.0f / (float)w, 1.0f / (float)h, m_histValid ? s.historyWeight : 0.0f, 0.0f);
+    m_taa.Uniform4("u_taa", 1.0f / (float)w, 1.0f / (float)h, H.valid ? s.historyWeight : 0.0f, 0.0f);
     m_taa.Uniform4("u_taa2", s.sharpen, 0.0f, 0.0f, 0.0f);
     m_taa.Texture("cur", frame, nearest);
-    m_taa.Texture("hist", m_dev->RenderTargetColor(m_hist[prev]), linear);
+    m_taa.Texture("hist", m_dev->RenderTargetColor(H.t[prev]), linear);
     m_taa.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
-    Pass(view++, m_hist[m_cur], w, h, m_taa);
-    m_histValid = true;
-    return m_hist[m_cur];
+    Pass(view++, H.t[H.cur], w, h, m_taa);
+    H.valid = true;
+    return H.t[H.cur];
 }
 
 } // namespace okr

@@ -377,12 +377,13 @@ cell-load hook from `WorldStreamer` into `SceneRenderer`; not started.
 `taa.okayshader`, `ssr.okayshader`; owner: "Forget about speed. We can fix that after", so the cost is measured, not
 fought).
 
-- **Anti-aliasing mode** (`SceneRenderer::Screen().antiAliasing`, `OKAY_ANTIALIAS=default|msaa|edge|taa|off`): `Default`
-  is the behaviour before (the host's MSAA count, the scene's FXAA box); `Msaa` at least 4 samples and no edge smoothing;
-  `EdgeSmoothing` one sample and the post chain's edge smoothing (the chain runs for it); `Temporal` one sample (MSAA off)
-  and TAA; `Off` one sample, nothing. The default stays `Default`, so every picture before is unchanged; making TAA the
-  default is the owner's call (it changes every picture, and its history is per renderer: two views drawn alternately
-  by one renderer would share it).
+- **Anti-aliasing mode** (`SceneRenderer::Screen().antiAliasing`, `OKAY_ANTIALIAS=taa|msaa|edge|host|off`): **`Temporal`
+  is the default** (owner rule 17, new features ship on; the coordinator's decision 2026-12-06): one sample, MSAA off.
+  `Msaa` at least 4 samples, no edge smoothing; `EdgeSmoothing` one sample and the post chain's edge smoothing (the chain
+  runs for it); `Host` what the frame was before TAA (the host's MSAA count, the scene's FXAA box); `Off` one sample. The
+  history is kept per view (up to 4): one renderer draws the editor's Scene and Game views in turn, so each frame's camera
+  picks the view whose last view-projection is close and of the same size (else the least recently used view starts
+  afresh), with its own history, last camera and last object matrices.
 - **Motion vectors.** The shading language has one colour output, so instead of a second target of the colour pass a
   second geometry pass (`motion.okayshader`, like the linear depth pass; `lit.okayshader` untouched) writes each opaque
   surface's screen motion (this frame's position under this frame's matrices minus its position under the last frame's
@@ -398,19 +399,27 @@ fought).
   3 x 3 neighbourhood), clamped into the neighbourhood's YCoCg box, dropped when it comes from outside the picture or on
   the first frame, blended with weight 0.9; the new frame sharpened first by an unsharp mask (`TaaSettings::sharpen`,
   0.25). Two history targets, ping-pong; it starts again on a size change.
-- **Screen-space reflections** (`ssr.okayshader`, `SsrSettings`, `OKAY_SSR=1`): a second run of the motion program
-  (`MODE 1`) writes each surface's world normal and how much it mirrors (the material's reflectivity or metalness, times
-  (1 - roughness)^2 with roughness from the gloss as `lit` computes it). For each such pixel the view ray reflected about
-  the normal is marched (40 steps over 30 world units) through the motion pass's distances; a point behind the surface seen
-  there by less than 0.6 units is a hit, refined by four halvings, and the frame's colour there is the reflection, faded
-  near the picture's edges; a ray that leaves the picture takes the sky gradient's colour in its direction. Mixed in by
-  the strength, less where the ray turns back to the camera. Rough surfaces fade (no blur). With TAA on, the march starts
-  at a different offset each frame and the TAA history smooths it. It runs before the post chain, on the frame.
-  **Off by default:** `lit.okayshader` already adds the sky's reflection by the same reflectivity, so with SSR on a mirror
-  counts it twice where SSR falls back to the sky; the PBR / IBL work (`local/okr-pbr`) replaces that lighting, and the
-  split between the material's environment reflection and SSR is decided with it (SSR should then replace the
-  environment term where it hits, not be mixed over it).
-- Views: the motion and surface passes, SSR, then the post chain, then TAA, all from view 22 on (`kPostView`).
+- **Screen-space reflections** (`ssr.okayshader`, `SsrSettings`; **on by default**, `OKAY_SSR=0` turns it off): a second
+  run of the motion program (`MODE 1`) writes each surface's world normal, a third (`MODE 2`) the weight `lit.okayshader`
+  gives its sky reflection, by lit's own rule (kk = reflK + (1 - reflK)(1 - n.v)^5 with reflK = max(reflectivity,
+  metalness), f0 = mix(1, colour, metalness)), times a fade by the roughness the gloss implies. For each such pixel the
+  view ray reflected about the normal is marched (40 steps over 30 world units) through the motion pass's distances; a
+  point behind the surface seen there by less than 0.6 units is a hit, refined by four halvings. **SSR and lit share the
+  reflectivity:** where the ray hits, what it hits takes the place of lit's sky term (colour + weight x (hit - sky in that
+  direction), the sky gradient lit uses); where it misses, lit's sky term stays, so nothing is counted twice. With lit's
+  sky reflection off (no skybox) a hit is mixed in by the same weight. Faded near the picture's edges and where the ray
+  turns back to the camera; a rough surface keeps more of the sky (no blur). With TAA the march starts at a different
+  offset each frame and the history smooths it. Before the post chain. Approximations: the weight uses the geometric
+  normal and the material colour (no normal, gloss, metal-roughness or albedo maps), and in the filmic path without the
+  post chain the sky term is replaced in the encoded colour, not in linear light. When the PBR / IBL work replaces lit's
+  sky reflection, `MODE 2` follows its new weight.
+- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 22 on (`kPostView`).
+- **Pictures:** `tests/render_bench/baseline/gl` is the old OpenGL renderer's pictures, which has neither TAA nor SSR, so
+  it is not replaced: `check_backend.py` compares like for like (`OKAY_ANTIALIAS=host`, `OKAY_SSR=0` unless the caller
+  sets them; 9 of 9 close). With the real defaults every bench scene moves, from TAA alone (mean 0.4-5.5 against the
+  4-sample MSAA baseline; SSR changes none of them: no bench material reflects). `okay_renderer` and `okay_renderer_gl`
+  pick the host's mode with SSR off for their comparisons with the CPU and old OpenGL renderers, and check the defaults in
+  their own steps. No stored picture was changed.
 
 The resolve reads the history through a Catmull-Rom filter (nine bilinear reads; one bilinear read softened a moving
 picture frame after frame), clamps it by variance (the neighbourhood's mean plus or minus 1.25 standard deviations, inside

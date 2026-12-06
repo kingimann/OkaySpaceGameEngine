@@ -8,9 +8,9 @@
 //    taa.okayshader blends the new frame into the earlier ones read where each pixel was last frame, with the history
 //    clamped to the new frame's 3 x 3 neighbourhood in YCoCg and dropped where it comes from outside the picture. It runs
 //    on the finished display picture (after the post chain), so its history is never touched by the post passes.
-//  * Screen-space reflections (SSR): ssr.okayshader marches the reflected view ray through the motion pass's distances and
-//    takes the frame's colour where it hits, the sky's colour where it leaves the picture; mixed in by how much the
-//    surface mirrors (the motion pass's MODE 1: normal and strength, faded by roughness). Before the post chain.
+//  * Screen-space reflections (SSR): ssr.okayshader marches the reflected view ray through the motion pass's distances;
+//    where it hits, what it hits takes the place of the sky term lit.okayshader added (the same weight: the motion pass's
+//    MODE 2), where it misses lit's sky term stays. Before the post chain.
 // Our own code, written from the general descriptions of these techniques (see each .okayshader file).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
@@ -33,12 +33,13 @@ void TaaJitter(std::uint64_t frame, int count, float* x, float* y);
 /// shifts by ndcX * width / 2 pixels.
 Mat4 JitterMatrix(float ndcX, float ndcY);
 
-/// How the frame's edges are smoothed. Default: as before (the host's MSAA sample count and the scene's FXAA setting).
-/// Msaa: multisampling (the host's count, at least 4), no edge smoothing. EdgeSmoothing: one sample, the post chain's edge
-/// smoothing. Temporal: one sample, TAA (MSAA is turned off). Off: one sample, nothing.
-enum class AntiAliasing : std::uint8_t { Default, Msaa, EdgeSmoothing, Temporal, Off };
+/// How the frame's edges are smoothed. Temporal (the default, owner rule 17: new features ship on): one sample, TAA (MSAA is
+/// turned off). Msaa: multisampling (the host's count, at least 4), no edge smoothing. EdgeSmoothing: one sample, the post
+/// chain's edge smoothing. Host: what it was before TAA (the host's MSAA sample count and the scene's FXAA setting).
+/// Off: one sample, nothing.
+enum class AntiAliasing : std::uint8_t { Temporal, Msaa, EdgeSmoothing, Host, Off };
 const char* AntiAliasingName(AntiAliasing a);
-/// "default", "msaa", "edge" / "fxaa", "taa" / "temporal", "off" / "none" (any case).
+/// "taa" / "temporal" / "default", "msaa", "edge" / "fxaa", "host" / "legacy", "off" / "none" (any case).
 bool ParseAntiAliasing(const char* text, AntiAliasing& out);
 
 struct TaaSettings {
@@ -48,8 +49,8 @@ struct TaaSettings {
 };
 
 struct SsrSettings {
-    bool on = false;              ///< OKAY_SSR=1 turns it on (off by default: see okay_renderer.md, part 6)
-    float strength = 1.0f;        ///< times each surface's own (reflectivity or metalness, faded by roughness)
+    bool on = true;               ///< OKAY_SSR=0 turns it off
+    float strength = 1.0f;        ///< times lit's own sky-reflection weight (reflectivity or metalness, Fresnel, faded by roughness)
     float maxDistance = 30.0f;    ///< the march length in world units
     float thickness = 0.6f;       ///< how far behind a surface a ray point still counts as a hit (world units)
     int steps = 40;               ///< march steps (at most 48)
@@ -68,21 +69,26 @@ public:
     bool Ready() const { return m_dev != nullptr; }
     const std::string& Error() const { return m_error; }
 
-    /// The motion target (RGBA16F with depth: motion, distance) and, when `surface`, the surface target (normal, mirror
-    /// strength), w x h. False when they cannot be made.
+    /// The motion target (RGBA16F with depth: motion, distance) and, when `surface`, the surface target (normal) and the
+    /// reflection weight target (lit's sky-reflection weight), w x h. False when they cannot be made.
     bool EnsureTargets(int w, int h, bool surface);
     RenderTargetHandle Motion() const { return m_motion; }
     RenderTargetHandle Surface() const { return m_surface; }
+    RenderTargetHandle Weight() const { return m_weight; }   ///< lit's sky-reflection weight (motion.okayshader MODE 2)
 
     /// SSR from `frame` (its colour texture) into a target of the same size and format; returns it (invalid on failure).
     /// `vp` / `eye` the frame's camera (OpenGL clip space, without the jitter); `startOffset` 0..1 moves the first step.
     RenderTargetHandle ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, const Mat4& vp,
                                 const Vec3& eye, const SsrSettings& s, float startOffset, const float skyTop[3],
-                                const float skyHorizon[3], const float skyBottom[3]);
-    /// TAA of the display picture `frame` (RGBA8, w x h) into the next history target; returns it (the frame to show; it can
-    /// be read back). The history starts again when the size changes or after ResetHistory.
-    RenderTargetHandle ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s);
-    void ResetHistory() { m_histValid = false; }
+                                const float skyHorizon[3], const float skyBottom[3], bool litSkyReflection);
+    /// Views one renderer draws in turn (the editor's Scene and Game views share it) each keep their own history: `slot`
+    /// 0 .. kViews - 1 (SceneRenderer picks it by the camera).
+    static constexpr int kViews = 4;
+    /// TAA of the display picture `frame` (RGBA8, w x h) into the slot's next history target; returns it (the frame to show;
+    /// it can be read back). The history starts again when the size changes or after ResetHistory.
+    RenderTargetHandle ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s, int slot = 0);
+    void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = false; }
+    void ResetHistory() { for (auto& h : m_hist) h.valid = false; }
     int LastPasses() const { return m_passes; }
 
 private:
@@ -90,14 +96,13 @@ private:
     Device* m_dev = nullptr;
     PassProgram m_taa, m_ssr;
     ScreenQuad m_quad;
-    RenderTargetHandle m_motion, m_surface;
+    RenderTargetHandle m_motion, m_surface, m_weight;
     int m_mw = 0, m_mh = 0;
     RenderTargetHandle m_ssrOut;
     int m_sw = 0, m_sh = 0;
     TextureFormat m_sf = TextureFormat::RGBA8;
-    RenderTargetHandle m_hist[2];
-    int m_hw = 0, m_hh = 0, m_cur = 0;
-    bool m_histValid = false;
+    struct History { RenderTargetHandle t[2]; int w = 0, h = 0, cur = 0; bool valid = false; };
+    History m_hist[kViews];
     int m_passes = 0;
     std::string m_error;
 };

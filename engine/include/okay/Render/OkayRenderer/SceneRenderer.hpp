@@ -147,9 +147,9 @@ public:
 
     // ---- anti-aliasing mode, temporal anti-aliasing and screen-space reflections (ScreenEffects.hpp) ----
     struct ScreenSettings {
-        AntiAliasing antiAliasing = AntiAliasing::Default;   ///< OKAY_ANTIALIAS=default|msaa|edge|taa|off
+        AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
         TaaSettings taa;
-        SsrSettings ssr;                                     ///< OKAY_SSR=1 turns it on
+        SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }
@@ -257,12 +257,20 @@ private:
     // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
     ScreenSettings m_screenSettings;
     ScreenEffects m_screenFx;
-    PassProgram m_motionProg[2], m_motionSkinProg[2];   // motion.okayshader MODE 0 / 1, plain and SKINNED
+    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
     bool m_screenTried = false, m_screenOk = false;
-    Mat4 m_prevVp;
-    bool m_havePrevVp = false;
+    // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
+    // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
     struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
-    std::unordered_map<const GameObject*, PrevModel> m_prevModels;
+    struct ViewState {
+        Mat4 vp;
+        int w = 0, h = 0;
+        std::uint64_t lastFrame = 0;   // 0: free
+        std::unordered_map<const GameObject*, PrevModel> models;
+    };
+    ViewState m_views[ScreenEffects::kViews];
+    int m_viewSlot = 0;
+    int PickViewSlot(const Mat4& vp, int w, int h);
     PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned);
     void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
 

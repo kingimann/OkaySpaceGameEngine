@@ -190,6 +190,7 @@ void Ctx::Init() {
     // ---- GameObject ----
     api.gameObject = (int)api.types.size();
     api.types.push_back({});
+    g_goType = api.gameObject;   // sharedMethod / sharedProp members made before AddSharedBindings can return objects
     // ---- Transform ----
     api.transform = (int)api.types.size();
     api.types.push_back({});

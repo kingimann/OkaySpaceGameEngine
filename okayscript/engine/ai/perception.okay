@@ -17,29 +17,29 @@ import okay.math
 
 // okay::Vec3: three floats.
 public struct Vec3 {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 // okay::SenseSettings, laid out the same (four floats and a bool, in the C++ order).
 public struct SenseSettings {
-    float sightRange
-    float fieldOfView
-    bool lineOfSight
-    float eyeHeight
-    float hearingRange
+    public float sightRange
+    public float fieldOfView
+    public bool lineOfSight
+    public float eyeHeight
+    public float hearingRange
 }
 
 // okay::SenseResult, laid out the same.
 public struct SenseResult {
-    float distance
-    bool inRange
-    bool inCone
-    bool lineClear
-    bool canSee
-    bool heard
-    bool noticed
+    public float distance
+    public bool inRange
+    public bool inCone
+    public bool lineClear
+    public bool canSee
+    public bool heard
+    public bool noticed
 }
 
 // Distance on X/Z only: a target on a ledge is not "far" because it is above you.

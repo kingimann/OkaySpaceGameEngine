@@ -1,10 +1,10 @@
 module class_lend_reach
 class Inner {
-    long v
+    public long v
 }
 class Outer {
-    Inner inner
-    constructor() {
+    public Inner inner
+    public constructor() {
         inner = Inner()
     }
 }

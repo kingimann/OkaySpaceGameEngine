@@ -23,7 +23,7 @@ function AddMany(sync.Mutex<long> m, long n) {
 struct Res {
     long id
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
     destructor() {
@@ -32,9 +32,9 @@ struct Res {
 }
 
 struct Holder {
-    Res r
+    public Res r
 
-    constructor(long i) {
+    public constructor(long i) {
         r = Res(i)
     }
 }

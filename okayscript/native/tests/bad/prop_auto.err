@@ -1,0 +1,1 @@
+bad/prop_auto.okay:3:27: error OS2199: a property's accessors have bodies (`get => w`, `set { w = value }`): one without them is a field, written `T name`

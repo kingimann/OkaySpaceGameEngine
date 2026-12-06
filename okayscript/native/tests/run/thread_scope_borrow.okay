@@ -5,7 +5,7 @@ import okay.sync
 // thread.Scope (design note 71): s.Start starts a task on a thread of its own; every task has ended when Scope returns,
 // so the tasks borrow the caller's locals in place (read only while they run) and give results through okay.sync.
 struct Grid {
-    long[8] cells
+    public long[8] cells
 }
 
 function Total(Grid g, unsigned long first, unsigned long end) -> long {

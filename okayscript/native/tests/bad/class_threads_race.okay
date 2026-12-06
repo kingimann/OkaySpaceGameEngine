@@ -1,7 +1,7 @@
 module class_threads_race
 import okay.thread
 class Counter {
-    long n
+    public long n
 }
 function Bump(own Counter c) -> long {
     c.n += 1

@@ -152,7 +152,7 @@ int main() {
              std::string("3\n"));
     CHECK_EQ(oktest::Run("function Half(int n) -> int { return n / 2 }\nprint(Half(7))"), std::string("3\n"));
     CHECK_EQ(oktest::Run("function Same(x) { return x }\nprint(Same(2.5))"), std::string("2.5\n"));   // no `->`: as it comes
-    CHECK_EQ(oktest::Run("class R {\n  public var n = 0\n  constructor(int k) { n = k }\n  destructor() { print(\"end\", n) }\n}\n"
+    CHECK_EQ(oktest::Run("class R {\n  public var n = 0\n  public constructor(int k) { n = k }\n  destructor() { print(\"end\", n) }\n}\n"
                  "function Use() { var r = new R(4)\n print(r.n) }\nUse()\nprint(\"after\")"),
              std::string("4\nend 4\nafter\n"));   // the last reference ends with the call
     CHECK_EQ(Err("class P {\n  function destructor() { }\n}"),

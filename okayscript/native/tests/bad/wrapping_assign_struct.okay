@@ -2,7 +2,7 @@ module wrapping_assign_struct
 // OS2012: `+%=` wraps whole numbers; it is not a struct operator
 
 struct V {
-    long x
+    public long x
     function Plus(V o) -> V {
         return V { x = x + o.x }
     }

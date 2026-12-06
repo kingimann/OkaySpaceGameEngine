@@ -1,0 +1,4 @@
+struct Rect {
+    double w
+    public double Width { get => w  get => 2.0 * w }
+}

@@ -2,14 +2,14 @@ module gennest
 
 // A generic used with five types, generics inside generics, a generic calling a generic, and a recursive generic.
 struct Cell<T> {
-    T value
-    function With(T v) -> Cell<T> { return Cell<T> { value = v } }
+    public T value
+    public function With(T v) -> Cell<T> { return Cell<T> { value = v } }
 }
 
 struct Grid<T> {
     Cell<T>[3] cells
-    function At(int i) -> T { return cells[i].value }
-    function Put(ref this, int i, T v) { cells[i] = cells[i].With(v) }
+    public function At(int i) -> T { return cells[i].value }
+    public function Put(ref this, int i, T v) { cells[i] = cells[i].With(v) }
 }
 
 function Pick<T>(bool first, T a, T b) -> T {

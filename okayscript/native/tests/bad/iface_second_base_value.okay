@@ -8,10 +8,10 @@ interface B {
 interface C : A, B {
 }
 struct S : C {
-    function F(this) -> long {
+    public function F(this) -> long {
         return 1
     }
-    function G(this) -> long {
+    public function G(this) -> long {
         return 2
     }
 }

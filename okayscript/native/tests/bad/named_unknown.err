@@ -1,0 +1,1 @@
+bad/named_unknown.okay:5:14: error OS2193: `Box` has no parameter `depth` (its parameters: width, height)

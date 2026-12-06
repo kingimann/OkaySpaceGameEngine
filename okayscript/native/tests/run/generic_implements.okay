@@ -15,22 +15,22 @@ interface Describe {
 }
 
 struct Stack<T> : Sized, Describe {
-    List<T> items
-    function Push(ref this, T v) {
+    public List<T> items
+    public function Push(ref this, T v) {
         items.Push(v)
     }
-    function Count(this) -> unsigned long {
+    public function Count(this) -> unsigned long {
         return items.Length()
     }
-    function Show(this) {
+    public function Show(this) {
         print(items.Length())
     }
 }
 
 struct Pair<A, B> : Sized {
-    A first
-    B second
-    function Count(this) -> unsigned long {
+    public A first
+    public B second
+    public function Count(this) -> unsigned long {
         return 2
     }
 }

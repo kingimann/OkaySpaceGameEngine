@@ -1,0 +1,1 @@
+bad/prop_write_only.okay:6:9: error OS2198: the property `Last` of Sink has no `get`: it can only be set

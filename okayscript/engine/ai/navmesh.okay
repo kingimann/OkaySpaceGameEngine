@@ -25,49 +25,49 @@ const float EPS = 0.0001   // kEps
 
 // okay::Vec3.
 public struct Vec3 {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 // okay::NavMesh::Poly, laid out the same (64 bytes).
 public struct Poly {
-    int[4] v            // corners: (minX,minZ) (maxX,minZ) (maxX,maxZ) (minX,maxZ)
-    int firstLink
-    int linkCount
-    float minX
-    float maxX
-    float minZ
-    float maxZ
-    float minY
-    float maxY
-    Vec3 center
-    int area
+    public int[4] v            // corners: (minX,minZ) (maxX,minZ) (maxX,maxZ) (minX,maxZ)
+    public int firstLink
+    public int linkCount
+    public float minX
+    public float maxX
+    public float minZ
+    public float maxZ
+    public float minY
+    public float maxY
+    public Vec3 center
+    public int area
 }
 
 // okay::NavMesh::Link: a portal from polygon `from` to polygon `to`.
 public struct Link {
-    int from
-    int to
-    Vec3 a
-    Vec3 b
+    public int from
+    public int to
+    public Vec3 a
+    public Vec3 b
 }
 
 // okay::NavOffMeshEdge: leave the mesh at `from` (on fromPoly), arrive at `to` (on toPoly).
 public struct OffMeshEdge {
-    Vec3 from
-    Vec3 to
-    int fromPoly
-    int toPoly
-    float cost
-    int area
-    int id
+    public Vec3 from
+    public Vec3 to
+    public int fromPoly
+    public int toPoly
+    public float cost
+    public int area
+    public int id
 }
 
 // okay::NavQueryFilter without its edge pointer (the edges come as their own slice): an area mask and a cost per area.
 public struct Filter {
-    unsigned int areaMask
-    float[32] areaCost
+    public unsigned int areaMask
+    public float[32] areaCost
 }
 
 const int AREA_COUNT = 32
@@ -135,36 +135,36 @@ function U(int i) -> unsigned long { return i as unsigned long }
 // the corners, the areas and the links' from, to, a and b are read) or FromFinalized (from arrays Finalize already
 // filled in); the queries take it by `ref` and reuse its lists, so a query allocates nothing once they have grown.
 public struct Mesh {
-    List<Vec3> vertices
-    List<Poly> polys
-    List<Link> links
-    Vec3 boundsMin
-    Vec3 boundsMax
+    public List<Vec3> vertices
+    public List<Poly> polys
+    public List<Link> links
+    public Vec3 boundsMin
+    public Vec3 boundsMax
     // The lookup grid (NavMesh::BuildGrid): cell (x, z) lists the polygons whose bounds touch it, in polygon order, at
     // gridItems[gridStart[c] .. gridStart[c + 1]].
-    int gridW
-    int gridH
-    float gridCell
-    List<int> gridStart
-    List<int> gridItems
+    public int gridW
+    public int gridH
+    public float gridCell
+    public List<int> gridStart
+    public List<int> gridItems
     // NavMesh::Scratch: the search's per-polygon state, valid where epoch[i] == stamp (so a query clears nothing), the
     // de-duplication marks of PolysNear (valid where mark[i] == markStamp), the open list and the result lists.
-    List<float> g
-    List<int> parent
-    List<int> parentLink
-    List<unsigned int> epoch
-    List<bool> closed
-    List<unsigned int> mark
-    unsigned int stamp
-    unsigned int markStamp
-    gp.OpenList heap
-    List<int> near
-    List<int> pathPolys
-    List<int> pathLinks
-    List<Vec3> left
-    List<Vec3> right
-    List<Vec3> corners
-    List<int> legs
+    public List<float> g
+    public List<int> parent
+    public List<int> parentLink
+    public List<unsigned int> epoch
+    public List<bool> closed
+    public List<unsigned int> mark
+    public unsigned int stamp
+    public unsigned int markStamp
+    public gp.OpenList heap
+    public List<int> near
+    public List<int> pathPolys
+    public List<int> pathLinks
+    public List<Vec3> left
+    public List<Vec3> right
+    public List<Vec3> corners
+    public List<int> legs
 }
 
 function EmptyMesh() -> Mesh {

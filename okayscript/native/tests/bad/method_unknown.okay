@@ -1,6 +1,6 @@
 module m
 
-struct P { int x }
+struct P { public int x }
 
 function main() {
     var p = P { x = 1 }

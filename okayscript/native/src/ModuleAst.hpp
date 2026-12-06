@@ -22,6 +22,16 @@ struct Pattern;
 struct Attribute;  // below Expr
 using Attributes = std::vector<std::shared_ptr<Attribute>>;
 
+// Who may use a declaration (owner point 3, design note 75). A member (field, method, constructor, property, accessor)
+// with no word is Private: only the code of its own type (its methods, constructor, destructor, accessors, and the
+// `extend` blocks of the module that declares it) may use it. Internal: any code of the same module. Public: any code.
+// A top-level item with no word is visible in its own module only (Private and Internal mean the same there).
+// `protected` is refused (OS2191): OkayScript types do not inherit, so there is nothing for it to mean.
+enum class Visibility : unsigned char { Private, Internal, Public };
+inline const char* VisibilityWord(Visibility v) {
+    return v == Visibility::Public ? "public" : v == Visibility::Internal ? "internal" : "private";
+}
+
 struct TypeRef {
     enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
     std::string name;               // Named: int, bool, Vec2, ...
@@ -116,6 +126,11 @@ struct Expr {
     int tryKind = 0;
     std::unique_ptr<Expr> orElse;
     std::vector<std::unique_ptr<TypeRef>> typeArgs;  // Name or Field callee: `Max<long>(..)`, `List<int>()`
+    // Call (owner point 8, design note 75): `F(1, height: 4)`: argNames[i] names kids[i + 1] ("" for a positional
+    // argument), at argNameLines/argNameCols. Empty when no argument is named. The checker puts the arguments in
+    // parameter order (the same tree a positional call gives) and clears these.
+    std::vector<std::string> argNames;
+    std::vector<int> argNameLines, argNameCols;
 
     // Filled by the checker.
     const Type* ty = nullptr;
@@ -312,6 +327,14 @@ struct FuncDecl {
     int line = 0;
     int col = 0;
     bool isPublic = false;
+    // A member's visibility (design note 75; isPublic is vis == Public), and where its declaration starts (after its
+    // attributes: the visibility word if written, else the first word), which the migration tool's `public` goes before.
+    Visibility vis = Visibility::Private;
+    bool visWritten = false;
+    int declLine = 0, declCol = 0;
+    // An accessor of a property (design note 75): the property's name; the method is named "get_Name" or "set_Name"
+    // (as the script VM names them; a struct cannot have a property and a method of that name).
+    std::string propertyOf;
     bool isUnsafe = false;
     std::unique_ptr<TypeRef> result;  // null: void
     std::unique_ptr<TypeRef> errorType;  // `throws E` (design note 35): the error the function can give, null: none
@@ -354,6 +377,24 @@ struct FieldDecl {
     // error E of a `try` call becomes this case (expressiveness round E1, X14).
     bool isFrom = false;
     Attributes attrs;  // round E3: `@name` before the field
+    Visibility vis = Visibility::Private;  // design note 75
+    bool visWritten = false;
+    int declLine = 0, declCol = 0;
+};
+
+// `double Area { get { return w * h } }`, `long Hp { get => hp  private set { hp = value } }` (owner point 9, design
+// note 75): a member read like a field that runs its `get` accessor, and set like one that runs its `set` accessor
+// (`value` is the new value). The accessors are methods of the struct named "get_Name" and "set_Name"; each may say a
+// visibility of its own, no wider than the property's.
+struct PropertyDecl {
+    std::unique_ptr<TypeRef> type;
+    std::string name;
+    int line = 0;
+    int col = 0;
+    Visibility vis = Visibility::Private;
+    bool visWritten = false;
+    int declLine = 0, declCol = 0;
+    bool hasGet = false, hasSet = false;
 };
 
 struct StructDecl {
@@ -363,6 +404,7 @@ struct StructDecl {
     bool isPublic = false;
     std::vector<FieldDecl> fields;
     std::vector<FuncDecl> methods;
+    std::vector<PropertyDecl> props;    // design note 75: their accessors are in `methods`
     std::vector<TypeParam> typeParams;  // a generic struct
     std::vector<std::shared_ptr<TypeRef>> implements;  // `struct Circle : Shape, Named` (section 29)
     // `class Node { .. }` (design note 38): values are references to one object on the heap with a reference count;

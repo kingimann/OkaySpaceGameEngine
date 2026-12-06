@@ -1,0 +1,62 @@
+// Named arguments (owner point 8, design note 75): `name: value` after the positional ones, in any order, with default
+// values filling what is left out; the call becomes the positional call it stands for (the same code).
+struct Size {
+    public long w
+    public long h = 1
+}
+
+class Lamp {
+    public long watts
+    public string name
+    public constructor(string_view label, long power = 60) {
+        name = string(label)
+        watts = power
+    }
+    public function Dimmed(this, long by = 10, long floor = 5) -> long {
+        long w = watts - by
+        return if (w < floor) floor else w
+    }
+}
+
+interface Shape {
+    function Scaled(this, long by, long plus) -> long
+}
+struct Square : Shape {
+    public long side
+    public function Scaled(this, long by, long plus) -> long {
+        return side * by + plus
+    }
+}
+
+function Box(long width, long height = 2, long depth = 1) -> long {
+    return width * 100 + height * 10 + depth
+}
+
+function Pick<T>(T first, T second, bool takeSecond = false) -> T {
+    return if (takeSecond) second else first
+}
+
+function Noisy(long n) -> long {
+    print(n)
+    return n
+}
+
+print(Box(1, depth: 5))                    // 125: height takes its default
+print(Box(height: 3, width: 2))            // 231: any order
+print(Box(width: 4))                       // 421
+print(Box(7, 8, depth: 9))                 // 789
+var lamp = Lamp(power: 100, label: "desk")
+print(lamp.watts)                          // 100
+print(lamp.Dimmed(floor: 95))              // 95
+print(lamp.Dimmed(by: 30))                 // 70
+print(Lamp("hall").Dimmed(by: 100))        // 5: power 60, by 100, floor 5
+print(Pick(second: 2.5, first: 1.5, takeSecond: true))  // 2.5: T from the named arguments
+print(Pick<long>(3, 4))                    // 3
+var s = Size(h: 4, w: 3)                   // made from its fields, by name
+print(s.w * 10 + s.h)                      // 34
+var t = Size(w: 9)                         // h keeps its starting value
+print(t.h)                                 // 1
+Square sq = Square(side: 5)
+Shape sh = sq
+print(sh.Scaled(plus: 1, by: 3))           // 16: through the interface
+print(Box(width: Noisy(1), depth: Noisy(2)))  // 1, 2, then 122: written in the parameters' order, run in it

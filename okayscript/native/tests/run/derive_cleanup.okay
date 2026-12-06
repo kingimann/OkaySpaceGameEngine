@@ -3,9 +3,9 @@
 import okay.mem
 
 struct Doc : Copying, Equality, Text {
-    string title
-    List<string> lines
-    string? note
+    public string title
+    public List<string> lines
+    public string? note
 }
 
 function Run() {

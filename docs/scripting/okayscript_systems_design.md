@@ -6185,6 +6185,104 @@ far as they could go when the script loaded. Now the engine runs them every fram
   hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
 - **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.
 
+## 75. Syntax wave 3: visibility, named arguments, properties (owner points 3, 8, 9; 2026-12-05)
+
+The third wave of the owner's 15 syntax points (the tracker on the wiki's Language Development Roadmap page), in the
+native compiler (`okayscript/native/src/`) and the script VM (`okayscript/src/`, `okayscript/include/okayscript/`).
+Sections 72, 73 and 74 are round E8, async/events and script tasks in the engine, so this is 75 (it was 73 on its
+branch). Error codes OS2190 to OS2199. It extends what was
+there (rule 19d): the parser's `public` on members (accepted, never checked), the VM's run-time privacy check, its
+named arguments and its properties; no second system.
+
+- **Visibility, the rule (point 3).** The coordinator's announced default: a member (field, method, constructor,
+  property, accessor) with no word is **private**, as in a C++ class; `internal` is its module; `public` everyone.
+  "Private" means the type's own code: its methods, constructor, destructor and accessors, the lambdas written in
+  them, and the methods of an `extend` of the type written in the type's module, on any value of the type (a
+  `Richer(Account other)` method reads `other.cents`); the instances of one generic template are one type for this.
+  Top-level names keep their rule (`public`, else the module; `private` and `internal` may be written and mean the
+  same). The library's modules (`okay.*`) are one module for `internal`, because they are built and shipped together
+  and read each other's internals (okay.dynamic a List's items, okay.json a string's bytes); without that, List's
+  memory would have had to be `public`. **`protected` is refused** (OS2191) in both front ends: native types do not
+  inherit (interfaces and `extend` only), and in the VM the classes that extend a class already count as its own code,
+  so there is nothing left for it to mean. A destructor takes no word (it runs wherever the value ends, OS2192), an
+  interface's methods take none (they are public), and a method that implements an interface method must be `public`
+  (anyone holding the interface may call it; OS2192 names its declaration). An accessor may be less visible than its
+  property, never more (OS2192). One word per declaration (OS2192).
+- **Where it is checked (Check.cpp).** `Sees(sid, vis, module)`, built on `MemberSeen` (Check.hpp, shared with the
+  language server): a field read or written (`x.f`, a bare field name inside a method becomes `this.f` first), a method
+  call, `P(args)` (the constructor), a struct literal, `with`, `P(a, b)` made from the fields (each field they set),
+  `meta.Make` (it sets every field). A miss is **OS2190**, which names the member, the type and its declaration's
+  place, and the word that would make it visible there (`internal` when the use is in the member's module). Compiler-made
+  accesses are not checked: okay.meta's `f.Get(v)` (already filtered, below), a tuple's items (`$tuple`, and tuple
+  types' literals), `$init`, and the lowering's own field reads (foreach over a List reads its items in Lower.cpp).
+- **okay.meta and the made methods.** `meta.Fields<T>()`, `meta.Count<T>()` and `meta.All<T>()` see only the fields
+  visible at the use site, renumbered (`f.index` counts the fields seen, so `index < Count` stays true); a free generic
+  over a type with private fields sees only its public ones. An interface's default body that a type takes by listing
+  the interface is that type's own code (the type asked for it), so `Equality`, `Hashing`, `Ordered`, `Copying`, `Text`,
+  `json.Fields`, `binary.Fields` and `Fieldwise` work on every field: **json.Fields saves and loads private fields too**
+  (the decision the brief left open; the safe default it named). The copies of default bodies are public methods.
+- **Named arguments (point 8).** `F(1, height: 4)`, the VM's form. The parser keeps the names beside the arguments
+  (`Expr::argNames`); the checker's `NameArgs` puts the arguments in parameter order before anything else looks at them
+  (generic inference included) and fills a skipped parameter with its default value (the same `defaultArg` copy
+  FillDefaults makes, checked in the function's module), then clears the names: the tree is the positional call's, so
+  the IR is too (`same_code/named_args`). Functions, methods, constructors (generic ones: the template's constructor),
+  interface methods through an interface value, and `P(name: v)` made from the fields (which becomes a struct literal
+  with those names, its values worked out as written). Refused: an unknown name (OS2193, listing the parameters), a
+  parameter given twice (OS2194), a positional argument after a named one (OS2195), a required parameter left out, and
+  names for a callee that has none, a function value or a built-in (OS2196; `Call` refuses any names a path did not
+  take). **Evaluation order:** the arguments run in parameter order (zero cost: no temporaries). When named arguments
+  are written in another order and two of the moved ones contain a call, the order the program runs them in would
+  differ from the written one: OS2197 (decided instead of silently running them out of written order, or adding
+  temporaries that would change ownership and the code).
+- **Properties (point 9).** The VM's form, used in both: `T Name { get { .. } set { .. } }`, `get => expr`, a
+  visibility word before an accessor. The parser makes the accessors methods named `get_Name` (`this` read, result T)
+  and `set_Name` (`ref this`, one parameter `T value`), the names the VM gives them, so they show in traces and can be
+  called by name, and a struct cannot have a property and a method of those names. The checker turns `x.Name` into the
+  call `x.get_Name()` (`PropertyRead`), `x.Name = v` into `x.set_Name(v)`, and `x.Name op= v` / `x.Name++` into
+  `x.set_Name(x.get_Name() op v)` (`PropertyWrite`; refused when the code before `.Name` calls something, since it would
+  run twice, OS2198); a property's name alone inside a method is `this.Name`. A property is not a place: `ref x.Name`
+  is OS2198, okay.meta does not list it, literals do not set it. Zero cost: the same trees as the method calls, so the
+  same IR once inlined (`same_code/properties` compares a program with properties against the same program calling
+  `get_`/`set_` methods by hand). Not done: properties in interfaces; `{ get; set; }` without bodies is OS2199 (it would
+  be a field).
+- **The script VM, made to agree.** Private was "the same object only" (`SameInstance`); it is now the class's own code
+  (`methodClass` or a class extending it is the member's owner) on any object, as native. `internal` (the whole script
+  file, one module) is kept per member (`FieldDef`/`MethodDef::isInternal`) and is not shown in the Inspector. A
+  constructor was always public; it now has the written visibility, private by default, checked in `MakeInstance`. An
+  accessor's own word (`private set`) was ignored; it is kept. `protected` is OS2191 and a word on a destructor OS2192,
+  at parse time. A property's name alone inside a method was read as an unknown global; it now runs the accessor
+  (`SelfProperty` in `Get`, `Assign`, `AssignCached`). `new P(y: 4, x: 1)` takes named arguments (`NewExpr::argNames`,
+  `Op::New` with its name list in `c`), and a constructor with default values takes fewer values (it needed the exact
+  count). Bytecode files are language version 3 (a visibility byte may be 2, `new` may carry names); version 2 files
+  are refused with "compile again".
+- **Migration (point 14's tool, rule 19c: one tool).** Step 9 of `scripts/okayscript_migrate_types.py`, `--visibility`:
+  it runs `okayscript check --visibility-list` on each program (the checker notes, instead of failing, each declaration a
+  use needs made visible, `file:line:col: word`), writes `public` before the declaration (after its attributes; a wider
+  word replaces `internal`/`private`, never the reverse), `internal` in the library when the use is in the library, and
+  handles test folders, `.flags` files, `--emit obj` programs and the wiki's ```okayscript blocks. Run over the
+  library (rebuilt between runs), the native tests, the engine ports, the self-hosted lexer and the wiki. Results:
+  1,154 declaration lines in 238 files: 11 library files (only `internal` words, apart from okay.fs's `Info` fields
+  `size`, `isDir`, `modifiedNs`, which programs read and are `public`), 15 wiki pages, the rest tests and engine ports. Fixed by hand: one
+  test that read a List's memory (`os_cmdline`, now copies the items), one that used okay.meta on a type with private
+  fields (`when_type_kinds`, fields made `public`), a destructor written `public` (`err_cleanup`), the tuple types'
+  items (`internal`), the expected columns of 9 tests whose line gained a word, and the VM scripts with a constructor
+  (`public constructor`, 14 places: CLI cases, the bytecode example, C++ test strings, one wiki block). The known gap is
+  closed: `m.Find(1)` on a Map from user code is OS2190 (`bad/vis_map_find`), and so is a List's `items`.
+  `okayscript migrate` (a person's own project) has the same step as its step 9: in the native compiler's `okayscript`
+  it checks each native file with the list on (`SetVisibilityLister` in `okayscript/native/src/Driver.cpp`) and writes
+  `public` in the project's own files; the words and the refusal codes are in `okayscript/src/MigrateRules.inc`
+  (`[visibility]`, `refused`), which the script reads too. Written from the script's step, compared with it on the
+  same project (`commands.sh`, `test_okayscript_migrate_cmd.py`).
+- **Language server.** Completion after `value.` offers only the members visible at the cursor (the enclosing
+  function's module and type), and properties as properties; hover and the outline show the words and the properties.
+- **Tests.** `run/visibility` (two modules), `run/named_args`, `run/properties`, `panic/property_get_panic`, 35
+  `bad/` tests (`vis_*`, `named_*`, `prop_*`), `same_code/named_args` and `same_code/properties`, one LSP check; VM:
+  `test_classes.cpp` (visibility, accessors, `new` with names), `tests/okayscript_cli/members`, `vm_expected.txt`.
+- **Written from** the owner's points 3, 8 and 9, the syntax inspection of 2026-12-04, and general language ideas
+  (member access control, named arguments matched to parameters, accessor methods); our own code, names and messages.
+  The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
+  conflicts: none found.
+
 ## 80. Comparative ports: AI grid paths, perception and navmesh paths (2026-12-06)
 
 The first pieces of "AI and navigation" (`docs/status/okayscript_migration.md`), ported the way of section 59: written

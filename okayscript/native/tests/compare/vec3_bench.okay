@@ -6,16 +6,16 @@ import okay.math
 // a target which flips every 64 steps, with a cross product, a normalize, a reflect and a distance per step.
 
 struct V3 {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 
-    function Plus(this, V3 o) -> V3 { return V3 { x = x + o.x, y = y + o.y, z = z + o.z } }
-    function Minus(this, V3 o) -> V3 { return V3 { x = x - o.x, y = y - o.y, z = z - o.z } }
-    function Times(this, float s) -> V3 { return V3 { x = x * s, y = y * s, z = z * s } }
-    function Negate(this) -> V3 { return V3 { x = -x, y = -y, z = -z } }
-    function Length(this) -> float { return math.Sqrt(x * x + y * y + z * z) }
-    function Unit(this) -> V3 {
+    public function Plus(this, V3 o) -> V3 { return V3 { x = x + o.x, y = y + o.y, z = z + o.z } }
+    public function Minus(this, V3 o) -> V3 { return V3 { x = x - o.x, y = y - o.y, z = z - o.z } }
+    public function Times(this, float s) -> V3 { return V3 { x = x * s, y = y * s, z = z * s } }
+    public function Negate(this) -> V3 { return V3 { x = -x, y = -y, z = -z } }
+    public function Length(this) -> float { return math.Sqrt(x * x + y * y + z * z) }
+    public function Unit(this) -> V3 {
         float m = Length()
         if (m > 0.000001) {
             return V3 { x = x / m, y = y / m, z = z / m }

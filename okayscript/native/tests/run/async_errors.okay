@@ -7,8 +7,8 @@ enum LoadError {
 }
 
 struct Point {
-    long x
-    long y
+    public long x
+    public long y
 }
 
 async function Name(long id) -> string throws LoadError {

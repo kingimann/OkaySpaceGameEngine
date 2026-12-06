@@ -1,0 +1,6 @@
+// a List's memory is private to okay.collections
+List<long> xs = List<long>()
+xs.Push(1)
+unsafe {
+    print(xs.items[0])
+}

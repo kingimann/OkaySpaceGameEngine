@@ -3,7 +3,7 @@ module move_out_of_field
 // A value that needs cleanup cannot move out of a field: the struct keeps it.
 
 struct Holder {
-    string name
+    public string name
 }
 
 function main() {

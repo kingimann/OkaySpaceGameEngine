@@ -1,0 +1,1 @@
+emit_not_event.okay:5:1: `emit` needs an event (declared with `event Name`), got a number

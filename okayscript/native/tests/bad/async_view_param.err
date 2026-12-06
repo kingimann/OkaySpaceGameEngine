@@ -1,0 +1,1 @@
+bad/async_view_param.okay:3:33: error OS2206: a string_view cannot go to an async function (`text`): its task runs on okay.async's worker threads, and a string_view may point into a string that ends while the thread runs (send a string, or a literal "...")

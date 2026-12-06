@@ -1,4 +1,4 @@
-// Members (owner points 3, 8, 9; design note 73): private to the class's own code unless `public` (or `internal`, the
+// Members (owner points 3, 8, 9; design note 74): private to the class's own code unless `public` (or `internal`, the
 // whole script file), properties with `get`/`set` (an accessor may be less visible), and named arguments.
 class Meter {
     int raw = 0                 // private: Meter's own code, on any Meter

@@ -1,4 +1,4 @@
-// Named arguments (owner point 8, design note 73) cost nothing: the call written with names is put in parameter order
+// Named arguments (owner point 8, design note 74) cost nothing: the call written with names is put in parameter order
 // with the default values filled in, the same tree as the positional call of same_code/named_args.ref.okay, so the IR
 // after optimisation is the same.
 module named_args

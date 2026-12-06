@@ -651,3 +651,34 @@ ERROR syntax 1: this is a module file (`module foo`): the script runner can't ru
 ERROR syntax 6: ranges (`0..3`) are not in OkayScript script files yet: use range(from, to) (`for i in range(0, 3)`)
 #### cli:repeat_loop.okay
 ERROR syntax 3: `repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` or `while (...) { ... }`
+#### cli:emit_not_event.okay
+ERROR runtime 5: `emit` needs an event (declared with `event Name`), got a number
+#### cli:async_yield.okay
+ERROR syntax 3: an async function cannot `yield` values: return its result, and `await` it
+#### cli:await_not_task.okay
+ERROR runtime 3: `await` needs a task (a call of an async function, or delay(ms)), got a number
+[n=5]
+#### cli:await_plain_function.okay
+ERROR syntax 6: `await` only works in an `async function` (or at the top level of the script, where it runs the tasks until this one ends)
+#### cli:async_events.okay
+30
+start a
+start b
+end b
+end a
+ab
+true true
+caught: bad 3
+false
+81 true
+first1 remover 
+first2 remover first2 
+died: orc
+top level done
+
+[a={__task: 6}]
+[b={__task: 7}]
+[t={__task: 13}]
+#### cli:async_unawaited_error.okay
+started
+

@@ -1,0 +1,88 @@
+// Design note 73: async and await.
+import okay.async
+
+enum LoadError {
+    Missing(long id),
+    TooBig,
+}
+
+struct Point {
+    public long x
+    public long y
+}
+
+async function Name(long id) -> string throws LoadError {
+    if (id < 0) {
+        throw LoadError.Missing(id)
+    }
+    if (id > 100) {
+        throw LoadError.TooBig
+    }
+    await async.Delay(1)
+    string s = string("item ")
+    s.AppendI64(id)
+    return s
+}
+
+async function Both(long a, long b) -> string throws LoadError {
+    var ta = Name(a)
+    var tb = Name(b)
+    string first = try await ta
+    string second = try await tb
+    first.Append(" and ")
+    first.Append(second.AsStr())
+    return first
+}
+
+async function Safe(long id) -> string {
+    string s = await Name(id) catch string("none")
+    return s
+}
+
+async function Count(own List<long> xs) -> long {
+    long n = 0
+    foreach (x in xs) {
+        await async.Delay(0)
+        n += x
+    }
+    return n
+}
+
+async function Shout(own string text) {
+    await async.Delay(2)
+    print(text.AsStr())
+}
+
+async function Mid(long a, long b) -> Point {
+    await async.Delay(1)
+    return Point { x = (a + b) / 2, y = a * b }
+}
+
+async function Tries(long id) -> long {
+    try {
+        string s = try await Name(id)
+        return s.Length() as long
+    } catch (LoadError e) {
+        print(e)
+        return -1
+    }
+}
+
+try {
+    print(try Both(1, 2).Wait())
+    print(Safe(-5).Wait())
+    var l = List<long>()
+    for i in 0..100 {
+        l.Push(i as long)
+    }
+    print(Count(l).Wait())
+    Shout(string("hello")).Wait()
+    Point p = Mid(4, 10).Wait()
+    print(p.x)
+    print(p.y)
+    print(Tries(7).Wait())
+    print(Tries(700).Wait())
+    print(try Both(3, -9).Wait())
+} catch (LoadError e) {
+    print(e)
+}

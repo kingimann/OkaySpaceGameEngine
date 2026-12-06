@@ -1,4 +1,4 @@
-// Named arguments (owner point 8, design note 73): `name: value` after the positional ones, in any order, with default
+// Named arguments (owner point 8, design note 74): `name: value` after the positional ones, in any order, with default
 // values filling what is left out; the call becomes the positional call it stands for (the same code).
 struct Size {
     public long w

@@ -225,7 +225,7 @@ def main():
     c = labels(complete(good, "p.Sum", 2))
     check("completion after value.", {"x", "y", "Sum"} <= c and "main" not in c, sorted(c))
     c = labels(complete(good, "g.Level", 2))
-    check("completion hides private members, offers properties (design note 73)",
+    check("completion hides private members, offers properties (design note 74)",
           "Level" in c and "raw" not in c and "Hidden" not in c, sorted(c))
     c = labels(complete(good, "math.PI", 5))
     check("completion after module alias.", {"PI", "TAU", "Sqrt"} <= c and "total" not in c, sorted(c)[:40])

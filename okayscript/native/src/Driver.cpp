@@ -81,7 +81,7 @@ struct Options {
     std::vector<std::string> inputs;  // --emit runtime: every system file
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
-    bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 73)
+    bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 74)
     std::vector<std::string> runArgs;
 };
 
@@ -468,7 +468,7 @@ int NativeMain(int argc, char** argv) {
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
         } else if (a == "--visibility-list" && o.command == "check") {
-            // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 73): each declaration a
+            // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 74): each declaration a
             // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190
             o.visibilityList = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
@@ -552,7 +552,7 @@ okayscript::migrate::ModuleCheck MigrateCheck(const std::string& path, const std
     return mc;
 }
 
-// Step 9 of `okayscript migrate` (visibility, design note 73): the same check with the list on, as
+// Step 9 of `okayscript migrate` (visibility, design note 74): the same check with the list on, as
 // `okayscript check --visibility-list` (a module with no main as an object).
 std::vector<okayscript::migrate::VisibilityMark> MigrateVisibility(const std::string& path, const std::string& source,
                                                                    const okayscript::migrate::ReadText& read) {

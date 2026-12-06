@@ -72,12 +72,7 @@ InputRandom rnd(0xC11B6A9F00DULL);
 
 float RandF(float lo, float hi) { return RandIn(rnd, lo, hi); }
 bool SameShown(float a, float b, const char* what, int i) { return SameValueShown(a, b, what, i); }
-bool SameInt(long long a, long long b, const char* what, int i) {
-    if (a == b) return true;
-    static int shown = 0;
-    if (shown++ < 10) std::printf("  %s #%d: C++ %lld, OkayScript %lld\n", what, i, a, b);
-    return false;
-}
+bool SameInt(long long a, long long b, const char* what, int i) { return SameIntShown(a, b, what, i); }
 bool SameQ(const Quat& a, const Quat& b, const char* what, int i) {
     bool ok = SameShown(a.x, b.x, what, i);
     ok = SameShown(a.y, b.y, what, i) && ok;

@@ -61,6 +61,13 @@ inline bool SameValueShown(float a, float b, const char* name, int i) {
     if (shown++ < 10) std::printf("  %s #%d: C++ %.9g (%08x), OkayScript %.9g (%08x)\n", name, i, a, Bits(a), b, Bits(b));
     return false;
 }
+// The same for whole numbers (counts, indexes, flags): equal, else the first 10 differences are printed.
+inline bool SameIntShown(long long a, long long b, const char* name, int i) {
+    if (a == b) return true;
+    static int shown = 0;
+    if (shown++ < 10) std::printf("  %s #%d: C++ %lld, OkayScript %lld\n", name, i, a, b);
+    return false;
+}
 
 // "name: N compared, M differ", and the total of differences for the last line.
 inline int& DifferTotal() {

@@ -60,7 +60,25 @@ template <class V> void BasicInterpreter<V>::Run(const std::string& source, cons
     LimitScope limits(m_rt.limits);
     try {
         m_rt.RunBody(prog.top, prog.topCode);   // `return` (or a stray break) at the top level ends the program
+        m_rt.RunTasks(false);                   // the tasks it started, as far as they can go now (design note 73)
         m_rt.RunDestructors();                  // objects the top-level code let go of
+    } catch (RuntimeError& e) {
+        m_rt.Stamp(e);
+        m_rt.scopes.resize(1);
+        m_rt.BumpVars();
+        throw;
+    } catch (ScriptError& e) {
+        m_rt.Stamp(e);
+        m_rt.scopes.resize(1);
+        m_rt.BumpVars();
+        throw RuntimeError(e);
+    }
+}
+
+template <class V> void BasicInterpreter<V>::RunTasks(bool waitForDelays) {
+    LimitScope limits(m_rt.limits);
+    try {
+        m_rt.RunTasks(waitForDelays);
     } catch (RuntimeError& e) {
         m_rt.Stamp(e);
         m_rt.scopes.resize(1);

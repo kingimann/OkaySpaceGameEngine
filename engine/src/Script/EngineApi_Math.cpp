@@ -7,7 +7,7 @@ void Ctx::BindMathf() {
     // ---- Mathf ----
     {
         ApiType m; m.name = "Mathf"; m.isStatic = true; m.doc = "Maths helpers.";
-        m.staticProps.push_back(ro("PI", tFloat, [](const Value&, CallContext&) { return Value{Mathf::PI}; }, "3.14159..."));
+        m.staticProps.push_back(sharedProp("PI", "Okay.Math.pi"));   // the OkayEngine API's (scripts/okay_api.json)
         auto f1 = [&](const char* n, float (*fn)(float), const char* doc) {
             m.staticMethods.push_back(method(n, {tFloat}, {"value"}, tFloat,
                 [fn](const Value&, std::vector<Value>& a, CallContext&) { return Value{fn(F(a[0]))}; }, doc));
@@ -34,8 +34,8 @@ void Ctx::BindMathf() {
             m.staticMethods.push_back(method(n, {tFloat, tFloat, tFloat}, std::move(names), tFloat,
                 [fn](const Value&, std::vector<Value>& x, CallContext&) { return Value{fn(F(x[0]), F(x[1]), F(x[2]))}; }, doc));
         };
-        f3("Clamp", [](float v, float lo, float hi) { return Mathf::Clamp(v, lo, hi); }, {"value", "min", "max"}, "Keep between min and max.");
-        f3("Lerp", [](float a, float b, float t) { return a + (b - a) * Mathf::Clamp(t, 0.0f, 1.0f); }, {"a", "b", "t"}, "Blend from a (t = 0) to b (t = 1).");
+        m.staticMethods.push_back(sharedMethod("Clamp", "Okay.Math.clamp"));   // the OkayEngine API's
+        m.staticMethods.push_back(sharedMethod("Lerp", "Okay.Math.lerp"));
         f3("MoveTowards", [](float c, float t, float d) { return std::fabs(t - c) <= d ? t : c + (t > c ? d : -d); },
            {"current", "target", "maxDelta"}, "Step from current toward target by at most maxDelta.");
         api.types.push_back(std::move(m));

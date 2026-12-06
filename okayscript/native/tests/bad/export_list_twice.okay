@@ -1,0 +1,7 @@
+// Round E8 (X27): two entries cannot make one C name.
+function A() -> long { return 1 }
+function B() -> long { return 2 }
+export "C" "okay_" {
+    one = A
+    one = B
+}

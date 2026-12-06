@@ -1,0 +1,48 @@
+// Round E8: the safe forms that replace the ports' unsafe pointer code compile to the same code as the unsafe code
+// they replace (safe_forms.ref.okay): a `ref` parameter instead of a pointer to a local (engine.math.noise's ridged
+// weight), math.Bits and math.FromBits instead of a pointer cast (okay.hash, okay.text), plain functions given to C by
+// an `export "C"` list, and a slice made from C's pointer and count walked with foreach (engine.core.checksum's CRC-32
+// loop) instead of a pointer loop. (A safe function that takes a slice and is also kept as a function of its own,
+// not only inlined, receives the slice by its address: two loads more at its entry, its loop the same; design note 72.)
+module safe_forms
+import okay.math
+
+function Combine(float n, ref float weight) -> float {
+    float out = n * weight
+    weight = math.Clamp(out * 2.0, 0.0, 1.0)
+    return out
+}
+public function Layers(float x, int count) -> float {
+    float sum = 0.0
+    float weight = 1.0
+    for o in 0..count {
+        sum += Combine(x + o as float, ref weight)
+    }
+    return sum
+}
+
+public function HashBits(double x) -> unsigned long { return math.Bits(x + 0.0) *% 31 }
+public function FromHigh(unsigned long bits) -> double { return math.FromBits(bits | 9223372036854775808) }
+
+export "C" "okay_sf_" {
+    layers = Layers
+    hash_bits = HashBits
+    from_high = FromHigh
+}
+
+unsigned int[4] table = [7, 11, 13, 17]
+// A slice from C's pointer and count, walked with foreach (what an `export "C"` list's function does with a slice
+// parameter once the safe function it calls is inlined), against a pointer loop.
+export "C" function okay_sf_mix(ptr<unsigned char> p, unsigned long n) -> unsigned int {
+    unsigned int c = 0
+    unsafe {
+        if (p as unsigned long == 0 && n > 0) {
+            panic("okay_sf_mix: `p` is a null pointer with a count above 0")
+        }
+        unsigned char[] bytes = p[0..n]
+        foreach (b in bytes) {
+            c = table[((c ^ (b as unsigned int)) & 3) as unsigned long] ^ (c >> 8)
+        }
+    }
+    return c
+}

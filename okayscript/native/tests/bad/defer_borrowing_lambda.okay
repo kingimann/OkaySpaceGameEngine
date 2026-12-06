@@ -1,0 +1,4 @@
+// Round E8: a lambda that borrows names cannot be used by a `defer` (what it borrows may move first).
+long n = 1
+var f = () => n + 1
+defer print(f())

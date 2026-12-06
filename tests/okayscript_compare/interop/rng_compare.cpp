@@ -37,9 +37,9 @@ OKAY_C bool okay_rng_chance(OkayRng* r, float p);
 OKAY_C float okay_rng_gaussian(OkayRng* r, float mean, float stddev);
 OKAY_C void okay_rng_shuffle_i32(OkayRng* r, int32_t* p, uint64_t n);
 OKAY_C int32_t okay_rng_weighted_index(OkayRng* r, const float* weights, uint64_t n);
-OKAY_C OkayRng okay_rng_fork(OkayRng* r, uint64_t id);
-OKAY_C OkayRng okay_rng_fork_named(OkayRng* r, const char* name, uint64_t n);
-OKAY_C uint64_t okay_rng_get_state(OkayRng* r, char* out);
+OKAY_C OkayRng okay_rng_fork(OkayRng r, uint64_t id);
+OKAY_C OkayRng okay_rng_fork_named(OkayRng r, const char* name, uint64_t n);
+OKAY_C uint64_t okay_rng_get_state(OkayRng r, char* out, uint64_t room);
 OKAY_C bool okay_rng_set_state(OkayRng* r, const char* text, uint64_t n);
 OKAY_C uint32_t okay_rng_bench(OkayRng* r, int32_t n);
 }
@@ -50,7 +50,7 @@ InputRandom rnd(0xA54FF53A5F1D36F1ULL);
 
 std::string State(OkayRng& r) {
     char buf[80];
-    uint64_t n = okay_rng_get_state(&r, buf);
+    uint64_t n = okay_rng_get_state(r, buf, sizeof buf);
     return std::string(buf, n);
 }
 bool SameState(const okay::Rng& a, OkayRng& b) { return a.GetState() == State(b); }
@@ -157,10 +157,10 @@ int main() {
         // Forks: by number and by name; both must not move the parent.
         uint64_t id = rnd.Next();
         okay::Rng fa = a.Fork(id);
-        OkayRng fb = okay_rng_fork(&b, id);
+        OkayRng fb = okay_rng_fork(b, id);
         std::string name = "loot" + std::to_string(rnd.Below(1000));
         okay::Rng na = a.Fork(name);
-        OkayRng nb = okay_rng_fork_named(&b, name.data(), name.size());
+        OkayRng nb = okay_rng_fork_named(b, name.data(), name.size());
         if (!SameState(fa, fb) || fa.NextUInt32() != okay_rng_next_u32(&fb) || !SameState(na, nb) || !SameState(a, b)) ++bad[3];
     }
     for (int k = 0; k < 4; ++k) ReportCount(names[k], k == 0 || k == 3 ? kPairs : kPairs * kDraws, bad[k]);

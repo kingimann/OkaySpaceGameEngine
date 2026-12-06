@@ -66,9 +66,10 @@ No. The executable is static and self-contained: on Linux it uses system calls d
 `kernel32.dll`. The standard library is OkayScript code compiled into each program.
 
 **Can the compiler itself run on Windows?**
-`bash okayscript/native/build.sh --windows` cross-compiles `okayscript.exe` with MinGW, and the engine's Windows test
-builds carry it as `Tools/okayscript.exe`. Running it on Windows has not been checked on a real machine yet
-(**Experimental**). There is no macOS build of the compiler.
+`bash okayscript/native/build.sh --windows` cross-compiles `okayscript.exe` with MinGW, and the engine's Windows
+releases and test builds carry it as `Tools\okayscript.exe` (`Tools\okayscript.exe build hello.okay` makes `hello.exe`;
+`examples\okayscript_native` has a hello program and a small benchmark). GitHub's okaycodegen-run job builds and runs
+those examples with it on a real Windows machine (**Experimental**: nothing more than that has run on Windows). There is no macOS build of the compiler.
 
 **Can the engine run compiled OkayScript yet?**
 Not yet. Game scripts in the editor and player run on the VM. Compiled module files are used today as stand-alone

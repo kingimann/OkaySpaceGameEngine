@@ -1,0 +1,5 @@
+// Design note 73: the task outlives the call, so it cannot borrow with ref.
+import okay.async
+async function Add(ref long total) {
+    total += 1
+}

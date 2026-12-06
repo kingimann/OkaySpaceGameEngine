@@ -194,6 +194,7 @@ string escapes `\n \t \" \\ \u{...}`.
 | Generics with lambdas (round E6) | a lambda given to a generic (or to a `(T) => R` parameter) gets its own copy of the function, called directly; `F: (T) => R` type parameters; methods with their own type parameters `function Map<U>(this, (T) => U f)`; `extend List<T> { .. }` for every List; `interface C : A, B` |
 | Tuples, `ref` locals, slices (round E6) | `-> (long, long)`, `var (q, r) = DivMod(a, b)` (no `.0`: OS2162); `ref var x = list.At(i)` names the item (ended when the List changes, OS2059); a slice can be a struct field and a result (of what the caller gave), `list.Items()` is a `T[]` |
 | Structured threads (round E7) | `List<R> r = thread.Gather(n, (i) => Work(i))` (results in order), `thread.Each(count, parts, (first, end) => ..)`, `thread.Scope((s) => { s.Start(() => ..) })`: every thread ends before the call returns, so lambdas read the caller's locals in place; they cannot change them (OS2171: use an Atomic/Mutex or Gather's results), a task of `Start` cannot use the Scope lambda's own locals or `s` (OS2173); a lambda that throws makes the call throw the first error in task order after all ended; `spawn () => ..` copies what it uses into a thread that may outlive its caller |
+| Interop and safety (round E8) | `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` makes one C function per entry (a method's `this` by value, `ref this` and `ref` parameters as pointers, a slice as a pointer and a count; null pointers panic); write the code behind it with slices and `ref`, not `ptr<T>` (OS2180, OS2181); `defer stmt` runs at every way out of its block, latest first (for `mem.Free`, C handles), directly in a block (OS2183), it cannot leave itself (OS2184), what it uses cannot move before it runs (OS2185) and cannot be a view (OS2186); `math.Bits(x)` instead of `(&x as ptr<unsigned long>)[0]`; `hash.Fnv1aBytes(bytes)`, `Utf8DecodeAt`/`Utf8EncodeAt` take slices |
 | `switch` | integers, chars, enums; no fall-through; `case` values are constants |
 
 ## The mistakes that cost the most (with error codes)
@@ -465,7 +466,8 @@ More idioms, each shown working on another page:
 - Errors with data, from interface methods, lambdas and `main`:
   [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - Lists, maps, sorting with `SortBy`: [Arrays and Collections](Arrays-and-Collections).
-- Threads with `thread.Gather`, `thread.Each`, `thread.Scope`, `spawn`, `Mutex`, `Atomic`, `Channel`: [Multithreading and Async](Multithreading-and-Async).
+- Threads with `thread.Gather`, `thread.Each`, `thread.Scope`, `spawn`, `Mutex`, `Atomic`, `Channel`, and tasks with `async`/`await`: [Multithreading and Async](Multithreading-and-Async).
+- Events (`event`, `emit`, `+=`, `-=`): [Structures and Objects](Structures-and-Objects#events-event-emit-subscribe-and-unsubscribe).
 - Calling C and being called from C: [Native Library Interoperability](Native-Library-Interoperability).
 - C++ equivalents side by side: [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide).
 
@@ -475,9 +477,9 @@ Writing these gives an error; the compiler names a later stage for some of them.
 
 - `for (x in xs)` (use `foreach (x in xs)`; `for i in a..b` is for ranges), `.0`/`.1` on a tuple (OS2162), a query
   view kept in a variable (OS2165), a lambda with statements inside a query (OS2164).
-- `defer`, `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
+- `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
   is the way, round E5), `s.find`/`startsWith`/`endsWith` (now `Find`, `StartsWith`, `EndsWith`, OS2153).
-- `async`, `await` (OS2011, "not in the language yet"); an interface method with its own type parameters and
+- `await` inside a larger expression (OS2203: give it its own statement), an async method (OS2201); an interface method with its own type parameters and
   `extend List<long>` for one instance (OS2160). (`do`-`while`, `when`, `extend`, interface default bodies and generic
   interfaces exist since 2026-12-03; `extend List<T>`, interfaces with several bases and methods with their own type
   parameters since round E6.)
@@ -617,7 +619,7 @@ and every page that mentions it (`grep -rn 'Planned' docs/wiki/okayscript/`).
 ## Sources
 
 - Grammar: `okayscript/native/src/ModuleParser.cpp`; the design's sketch in `docs/scripting/okayscript_systems_design.md`
-  section 1.4 (which also lists planned forms not in the parser, such as `defer` and attributes).
+  section 1.4 (which also lists planned forms; `defer` (round E8) and attributes (round E3) are in the parser now).
 - Rules and messages: `okayscript/native/src/Check.cpp`; the tests `okayscript/native/tests/bad/*.err`.
 - Behaviour: `okayscript/native/tests/run/*.okay` and `.out`.
 - Test layout: `okayscript/native/tests/run_tests.sh` (header comment).

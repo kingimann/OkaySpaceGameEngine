@@ -1,0 +1,1 @@
+await_plain_function.okay:6:12: `await` only works in an `async function` (or at the top level of the script, where it runs the tasks until this one ends)

@@ -1,0 +1,49 @@
+module export_list
+
+// Round E8 (X27): an `export "C"` list, called from C++ (export_list.cpp) on every target. A counter struct of whole
+// numbers (no floats, so every run has the same layout rules), its methods by value and through a pointer, a `ref`
+// parameter, and slices from a pointer and a count, read and written.
+public struct Counter {
+    long total
+    long steps
+
+    function Add(ref this, long by) {
+        total += by
+        steps += 1
+    }
+    function Average(this) -> long { return if (steps == 0) 0 else total / steps }
+}
+
+function Sum(long[] items) -> long {
+    long t = 0
+    foreach (x in items) { t += x }
+    return t
+}
+
+// Copies `from` into `to` (as much as fits), backwards; returns how many.
+function Reverse(long[] from, long[] to) -> unsigned long {
+    unsigned long n = if (from.length < to.length) from.length else to.length
+    for i in 0..n {
+        to[i] = from[n - 1 - i]
+    }
+    return n
+}
+
+function MinMax(long[] items, ref long low, ref long high) -> bool {
+    if (items.length == 0) { return false }
+    low = items[0]
+    high = items[0]
+    foreach (x in items) {
+        low = if (x < low) x else low
+        high = if (x > high) x else high
+    }
+    return true
+}
+
+export "C" "okay_el_" {
+    add = Counter.Add
+    average = Counter.Average
+    sum = Sum
+    reverse = Reverse
+    min_max = MinMax
+}

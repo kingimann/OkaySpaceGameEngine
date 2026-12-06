@@ -1,7 +1,29 @@
 #include "okay/Animation/HumanoidMotion.hpp"
+#include "okay/Animation/AnimationLogic.hpp"   // UseOkayScript: this C++ or the OkayScript copy
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+
+// The math functions whose last bit is the C library's own choice (sin, cos, atan2, acos, pow): the comparison test
+// (tests/okayscript_compare/interop/animation_compare.cpp) compiles this file with OkayScript's okay.math in their place,
+// so the two copies must then agree to the bit; with the C library they agree to about a thousandth of a degree.
+#ifndef OKAY_HUMANOID_MOTION_MATH
+#define OKAY_HUMANOID_MOTION_MATH std
+#endif
+
+// The OkayScript copy (okayscript/engine/animation/animation.okay): a pose is B_COUNT Vec3s, Inputs six floats.
+#if defined(OKAY_OKAYSCRIPT_ANIMATION)
+extern "C" {
+OKAY_OKAYSCRIPT_CALL void okay_anim_motion_pose(int state, float t, const okay::HumanoidMotion::Inputs* in, bool oldGait, okay::Vec3* out);
+OKAY_OKAYSCRIPT_CALL float okay_anim_motion_hip_y(int state, const okay::HumanoidMotion::Inputs* in, bool oldGait);
+OKAY_OKAYSCRIPT_CALL float okay_anim_motion_natural_speed(int state);
+OKAY_OKAYSCRIPT_CALL float okay_anim_motion_cycle_freq(int state, float speed, float runW, bool oldGait);
+OKAY_OKAYSCRIPT_CALL float okay_anim_motion_jog_weight(float speed);
+OKAY_OKAYSCRIPT_CALL float okay_anim_motion_start_phase(int state, float speed, bool oldGait);
+OKAY_OKAYSCRIPT_CALL float okay_anim_motion_absorb_landing(okay::Vec3* pose, float landK);
+OKAY_OKAYSCRIPT_CALL float okay_anim_motion_kneel_pose(int which, okay::Vec3* out);
+}
+#endif
 
 namespace okay {
 namespace HumanoidMotion {
@@ -14,6 +36,8 @@ namespace HumanoidMotion {
 // toward the ribs and spreads the RIGHT arm out. Leg: hip joint 0.92 above the
 // soles, knee 0.55, ankle 0.12.
 namespace {
+namespace hm = OKAY_HUMANOID_MOTION_MATH;
+static_assert(sizeof(Vec3) == 3 * sizeof(float) && sizeof(Inputs) == 6 * sizeof(float), "the OkayScript copy reads these as floats");
 constexpr float kThigh = 0.37f, kShin = 0.43f, kHipToAnkle = 0.80f, kAnkleH = 0.12f;
 constexpr float kToeAhead = 0.20f, kHeelBehind = 0.10f;   // the foot: toe tip ahead of the ankle, heel behind it
 constexpr float kPi = 3.14159265f, kRad2Deg = 57.2957795f;
@@ -27,11 +51,11 @@ float smooth01(float u) { u = clampf(u, 0.0f, 1.0f); return u * u * (3.0f - 2.0f
 void LegIK(float fwd, float down, float side, float pitch, Vec3& thigh, Vec3& shin, Vec3& foot) {
     const float a = kThigh, b = kShin;
     float dz = std::sqrt(down * down + side * side);
-    float abd = std::atan2(side, down);
+    float abd = hm::atan2(side, down);
     float d = clampf(std::sqrt(fwd * fwd + dz * dz), 0.12f, (a + b) * 0.9995f);
-    float phi = std::atan2(fwd, dz);                                         // + = ankle ahead of the hip
-    float alpha = std::acos(clampf((a * a + d * d - b * b) / (2.0f * a * d), -1.0f, 1.0f));
-    float gamma = std::acos(clampf((a * a + b * b - d * d) / (2.0f * a * b), -1.0f, 1.0f));
+    float phi = hm::atan2(fwd, dz);                                         // + = ankle ahead of the hip
+    float alpha = hm::acos(clampf((a * a + d * d - b * b) / (2.0f * a * d), -1.0f, 1.0f));
+    float gamma = hm::acos(clampf((a * a + b * b - d * d) / (2.0f * a * b), -1.0f, 1.0f));
     float tx = -(phi + alpha) * kRad2Deg;                                    // thigh forward (knee leads)
     float kx = (kPi - gamma) * kRad2Deg;                                     // knee flexion
     thigh = {tx, 0.0f, abd * kRad2Deg};
@@ -42,8 +66,8 @@ void LegIK(float fwd, float down, float side, float pitch, Vec3& thigh, Vec3& sh
 // toe (0.2 ahead) or heel (0.1 behind) as the contact point.
 float AnkleLiftForPitch(float pitch) {
     float r = pitch * (kPi / 180.0f);
-    return r >= 0.0f ? kAnkleH * std::cos(r) + kToeAhead * std::sin(r) - kAnkleH
-                     : kAnkleH * std::cos(r) - kHeelBehind * std::sin(r) - kAnkleH;
+    return r >= 0.0f ? kAnkleH * hm::cos(r) + kToeAhead * hm::sin(r) - kAnkleH
+                     : kAnkleH * hm::cos(r) - kHeelBehind * hm::sin(r) - kAnkleH;
 }
 // How far the ankle moves FORWARD over a planted foot when the foot is pitched `pitch` degrees from flat
 // (+ = toes down, heel up). A planted foot rolls about its toe (pitch > 0) or its heel (pitch < 0) and stays
@@ -52,9 +76,9 @@ float AnkleLiftForPitch(float pitch) {
 // Worked out from the foot's own shape (toe 0.20 ahead of the ankle, heel 0.10 behind it, ankle 0.12 up).
 float RockerDrift(float pitch) {
     const float r = pitch * (kPi / 180.0f);
-    if (r >= 0.0f) return kToeAhead * (1.0f - std::cos(r)) + kAnkleH * std::sin(r);
+    if (r >= 0.0f) return kToeAhead * (1.0f - hm::cos(r)) + kAnkleH * hm::sin(r);
     const float f = -r;
-    return kHeelBehind * (std::cos(f) - 1.0f) - kAnkleH * std::sin(f);
+    return kHeelBehind * (hm::cos(f) - 1.0f) - kAnkleH * hm::sin(f);
 }
 
 // One stride layout. Distances are in the rig's metres (feet at y = 0).
@@ -171,7 +195,7 @@ Gait GaitForNatural(int state, float v) {
 
 Gait GaitFor(int state, float v) { return OldGait() ? GaitForOld(state, v) : GaitForNatural(state, v); }
 
-float SpeedFor(int state, float speed) { return speed >= 0.0f ? speed : NaturalSpeed(state); }
+float SpeedFor(int state, float speed) { return speed >= 0.0f ? speed : cpp::NaturalSpeed(state); }
 
 // `sweep` is the stride's position of the foot (the swing in -reach/2 .. +reach/2): the arms and the pelvis
 // follow it. `fwd` is where the ankle really is: the sweep, moved back by the gait's bias and forward by the
@@ -199,15 +223,15 @@ FootState FootAt(float p, const Gait& g) {
         // The heel folds up behind first (toward the seat when running), then the
         // knee brings the foot through and the leg reaches forward to land.
         float k = run ? clampf((speed - 2.0f) / 4.0f, 0.0f, 1.0f) : 0.0f;
-        f.sweep = reach * (smooth01(std::pow(u, 1.0f + 0.35f * k)) - 0.5f);
+        f.sweep = reach * (smooth01(hm::pow(u, 1.0f + 0.35f * k)) - 0.5f);
         // A runner's foot keeps travelling back after push-off, then the knee drives
         // it well ahead before it comes back to land: the legs scissor in the air.
-        f.sweep += k * (-0.14f * std::sin(kPi * clampf(u / 0.4f, 0.0f, 1.0f))
-                        + 0.16f * std::sin(kPi * clampf((u - 0.4f) / 0.6f, 0.0f, 1.0f)));
+        f.sweep += k * (-0.14f * hm::sin(kPi * clampf(u / 0.4f, 0.0f, 1.0f))
+                        + 0.16f * hm::sin(kPi * clampf((u - 0.4f) / 0.6f, 0.0f, 1.0f)));
         // u^0.75 rises with an infinite slope at lift-off, and at the end of a run's push-off the leg is straight, where
         // a two-bone leg's knee changes with the square root of the distance: the knee snapped 3 to 7 degrees in a
         // fraction of a frame. Easing the first tenth of the swing in removes the kink (the rest is unchanged).
-        f.lift = g.lift * std::sin(kPi * std::pow(u, 0.75f - 0.2f * k) * smooth01(u / 0.1f));
+        f.lift = g.lift * hm::sin(kPi * hm::pow(u, 0.75f - 0.2f * k) * smooth01(u / 0.1f));
         f.pitch = off * (1.0f - u) * (1.0f - u) + land * u * u;
         f.lift += AnkleLiftForPitch(f.pitch);   // same rule as stance: no seam at lift-off / touch-down
     }
@@ -225,7 +249,7 @@ float GaitHipYFor(const Gait& g, float ph) {
     // 3-10 cm at every step (the jitter in a slow walk).
     auto need = [&](const FootState& f) {
         float n = kHipToAnkle - std::sqrt(std::fmax(0.0f, maxLeg * maxLeg - f.fwd * f.fwd)) - f.lift;
-        return f.planted ? n + g.sag * std::sin(kPi * f.u) : n;
+        return f.planted ? n + g.sag * hm::sin(kPi * f.u) : n;
     };
     // The largest need over both feet at cycle phase p (the hips follow it while a foot is down).
     auto support = [&](float p, bool& planted) {
@@ -281,10 +305,10 @@ void GaitPoseFor(std::vector<Vec3>& r, const Gait& g, float ph, float hipY, cons
     float narrow = g.run ? clampf((v - 2.0f) * 0.012f, 0.0f, 0.05f) : 0.0f;
     // Feet are placed in the travel frame, then brought into the twisting pelvis's
     // frame: the hip joints absorb the pelvis turn, so a planted foot stays put.
-    float tw = twist * sl * (kPi / 180.0f), c = std::cos(tw), sn = std::sin(tw);
+    float tw = twist * sl * (kPi / 180.0f), c = hm::cos(tw), sn = hm::sin(tw);
     // Past the hips' turn limit the rest of the travel angle is a side-step: the
     // stride runs along the real travel direction (+ = the body's right = rig -X).
-    float rho = (in.travelYaw - in.lowerYaw) * (kPi / 180.0f), rs = std::sin(rho), rc = std::cos(rho);
+    float rho = (in.travelYaw - in.lowerYaw) * (kPi / 180.0f), rs = hm::sin(rho), rc = hm::cos(rho);
     auto place = [&](const FootState& f, float hipX, float side, Vec3& th, Vec3& sh, Vec3& ft) {
         float x = hipX + side - f.fwd * rs, z = f.fwd * rc;  // foot, relative to the pelvis centre
         float lx = x * c - z * sn, lz = x * sn + z * c;      // in the pelvis frame
@@ -354,6 +378,8 @@ bool OldGait() {
 
 void SetOldGait(int mode) { g_oldGaitMode = mode < 0 ? -1 : (mode > 0 ? 1 : 0); }
 
+namespace cpp {
+
 float NaturalSpeed(int state) {
     return state == 3 ? 4.8f : (state == 17 ? 1.0f : (state == 7 ? 0.8f : 1.5f));
 }
@@ -381,13 +407,13 @@ float AbsorbLanding(std::vector<Vec3>& r, float landK) {
     auto resolve = [&](Vec3& thigh, Vec3& shin, Vec3& foot) {
         const float a = kThigh, b = kShin, d2r = kPi / 180.0f;
         const float gamma = kPi - shin.x * d2r;
-        const float d = std::sqrt(std::fmax(a * a + b * b - 2.0f * a * b * std::cos(gamma), 1e-6f));
-        const float alpha = std::acos(clampf((a * a + d * d - b * b) / (2.0f * a * d), -1.0f, 1.0f));
+        const float d = std::sqrt(std::fmax(a * a + b * b - 2.0f * a * b * hm::cos(gamma), 1e-6f));
+        const float alpha = hm::acos(clampf((a * a + d * d - b * b) / (2.0f * a * d), -1.0f, 1.0f));
         const float phi = -thigh.x * d2r - alpha;
-        const float dz = d * std::cos(phi), abd = thigh.z * d2r;
+        const float dz = d * hm::cos(phi), abd = thigh.z * d2r;
         const float pitch = foot.x + thigh.x + shin.x;
         Vec3 th, sh, ft;
-        LegIK(d * std::sin(phi), dz * std::cos(abd) - drop, dz * std::sin(abd), pitch, th, sh, ft);
+        LegIK(d * hm::sin(phi), dz * hm::cos(abd) - drop, dz * hm::sin(abd), pitch, th, sh, ft);
         thigh.x = th.x; thigh.z = th.z; shin.x = sh.x; foot.x = ft.x;
     };
     resolve(r[B_LTHIGH], r[B_LSHIN], r[B_LFOOT]);
@@ -440,7 +466,7 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
     std::vector<Vec3>& r = out;
     r.assign(B_COUNT, Vec3{0, 0, 0});
     if (state == 1) {                       // idle
-        float s = std::sin(t * 1.8f);
+        float s = hm::sin(t * 1.8f);
         r[B_TORSO] = {1.5f * s, 0, 0};
         // Relaxed hang: a little forward, elbows softly bent, hands clear of the
         // thighs. The breathe narrows them slightly and never pulls them into the hip.
@@ -452,12 +478,12 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
         // torso counter-rolls to stay balanced) plus an occasional glance to one
         // side — alternating sides each ~9s cycle — so a standing character reads
         // as alive rather than a breathing statue.
-        float sway = std::sin(t * 0.45f);
+        float sway = hm::sin(t * 0.45f);
         r[B_HIPS].z  += 2.2f * sway;
         r[B_TORSO].z -= 1.4f * sway;
         float cyc = std::fmod(t, 9.0f);
         if (cyc > 6.0f && cyc < 8.0f) {
-            float e = std::sin((cyc - 6.0f) * 0.5f * 3.14159265f);   // ease 0..1..0
+            float e = hm::sin((cyc - 6.0f) * 0.5f * 3.14159265f);   // ease 0..1..0
             float side = std::fmod(t / 9.0f, 2.0f) < 1.0f ? 1.0f : -1.0f;
             r[B_HEAD].y += side * 22.0f * e;
             r[B_HEAD].x += 2.0f * e;                                 // slight tilt with it
@@ -466,7 +492,7 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
         GaitPose(r, state, in);
     } else if (state == 4) {                // wave
         r[B_RUPARM] = {0, 0, 125};                                 // up and out on the body's right
-        r[B_RFORE]  = {-8, 0, 22 * std::sin(t * 8.0f)};
+        r[B_RFORE]  = {-8, 0, 22 * hm::sin(t * 8.0f)};
         r[B_LUPARM] = {-6, 0, -8};
         r[B_LFORE]  = {-18, 0, 0};
     } else if (state == 5) {                // jump: lead knee driven up, trail leg pushing off, arms swing up
@@ -486,12 +512,12 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
     } else if (state == 19) {               // hang: arms straight up to the ledge, legs hanging loose
         r[B_LUPARM] = {-170, 0, 6};    r[B_RUPARM] = {-170, 0, -6};
         r[B_LFORE]  = {-8, 0, 0};      r[B_RFORE]  = {-8, 0, 0};
-        float s = std::sin(t * 1.6f);  // a slight sway
+        float s = hm::sin(t * 1.6f);  // a slight sway
         LegIK( 0.04f + 0.02f * s, 0.76f, 0.02f, 25.0f, r[B_LTHIGH], r[B_LSHIN], r[B_LFOOT]);
         LegIK(-0.02f + 0.02f * s, 0.77f, -0.02f, 25.0f, r[B_RTHIGH], r[B_RSHIN], r[B_RFOOT]);
         r[B_HEAD]   = {-14, 0, 0};     // looking up at the hands
     } else if (state == 6) {                // crouch: hips back and down, knees forward over the toes, chest low
-        float s = std::sin(t * 2.2f);      // breathing
+        float s = hm::sin(t * 2.2f);      // breathing
         const float down = kHipToAnkle - 0.17f;
         LegIK( 0.12f, down, 0.03f, 0.0f, r[B_LTHIGH], r[B_LSHIN], r[B_LFOOT]);
         LegIK( 0.04f, down, -0.03f, 0.0f, r[B_RTHIGH], r[B_RSHIN], r[B_RFOOT]);   // one foot a little behind
@@ -517,7 +543,7 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
         // Crawling: when the body moves, the elbows reach and pull in turn and the
         // opposite knee drags up along the ground (distance-driven like the walk).
         if (in.speed > 0.15f) {
-            float c = std::sin(in.phase * 2.0f * kPi);
+            float c = hm::sin(in.phase * 2.0f * kPi);
             float kl = std::fmax(0.0f, -c), kr = std::fmax(0.0f, c);
             r[B_LUPARM].x += 20.0f * c;   r[B_RUPARM].x -= 20.0f * c;
             r[B_LFORE].x  -= 25.0f * kr;  r[B_RFORE].x  -= 25.0f * kl;
@@ -527,7 +553,7 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
             // Crawling sideways (travelYaw +-90 = the body's right / left): the arm on
             // that side reaches out wide and the other tucks in to push, the chest
             // bends toward the travel and the knee on that side draws up higher.
-            const float side = std::sin(in.travelYaw * (kPi / 180.0f));
+            const float side = hm::sin(in.travelYaw * (kPi / 180.0f));
             const float toR = std::fmax(0.0f, side), toL = std::fmax(0.0f, -side);
             r[B_LUPARM].z -= 28.0f * toL - 10.0f * toR;   // travel-side arm reaches out
             r[B_RUPARM].z += 28.0f * toR - 10.0f * toL;
@@ -547,7 +573,7 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
         r[B_LFORE]  = {-18, 0, 0};
         r[B_TORSO]  = {0, -6, 0};          // slight turn into the point
     } else if (state == 9) {                // clap (hands meet in front, repeating)
-        float c = 18.0f * (0.5f + 0.5f * std::sin(t * 7.0f));   // 0..18 open/close
+        float c = 18.0f * (0.5f + 0.5f * hm::sin(t * 7.0f));   // 0..18 open/close
         r[B_LUPARM] = {-50, 0, 30 - c};    r[B_RUPARM] = {-50, 0, -30 + c};
         r[B_LFORE]  = {-46, 0, 0};         r[B_RFORE]  = {-46, 0, 0};
         r[B_HEAD]   = {-4, 0, 0};
@@ -564,23 +590,23 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
         r[B_HEAD]   = {-6, 0, 0};
         r[B_TORSO]  = {-2, 0, 0};          // stand tall
     } else if (state == 12) {               // wave-both / surrender-style open hands
-        float s2 = std::sin(t * 6.0f);
+        float s2 = hm::sin(t * 6.0f);
         r[B_LUPARM] = {-8, 0, -125};       r[B_RUPARM] = {-8, 0, 125};   // both arms up and out
         r[B_LFORE]  = {-8, 0, 16 * s2};    r[B_RFORE]  = {-8, 0, -16 * s2};
     } else if (state == 13) {               // happy / cheer (arms up in a V, bouncing)
-        float b = std::sin(t * 6.0f);
+        float b = hm::sin(t * 6.0f);
         r[B_LUPARM] = {-30, 0, -75};       r[B_RUPARM] = {-30, 0, 75};
         r[B_LFORE]  = {-15, 0, 0};         r[B_RFORE]  = {-15, 0, 0};
         r[B_HEAD]   = {-12, 0, 0};         // chin up, upbeat
         r[B_TORSO]  = {-4 + 2.0f * b, 0, 0};
     } else if (state == 14) {               // sad / dejected (slumped, head down)
-        float b = std::sin(t * 1.4f);
+        float b = hm::sin(t * 1.4f);
         r[B_TORSO]  = {20 + 1.0f * b, 0, 0};   // slump forward
         r[B_HEAD]   = {26, 0, 0};              // look down
         r[B_LUPARM] = {-10, 0, -6};        r[B_RUPARM] = {-10, 0, 6};    // arms hang limp, slightly forward
         r[B_LFORE]  = {-8, 0, 0};          r[B_RFORE]  = {-8, 0, 0};
     } else if (state == 15) {               // angry (lean in, fists up)
-        float b = std::sin(t * 5.0f);
+        float b = hm::sin(t * 5.0f);
         r[B_TORSO]  = {14, 1.5f * b, 0};       // hunch + small aggressive sway
         r[B_HEAD]   = {12, 0, 0};              // head down/forward (glaring)
         r[B_LUPARM] = {-22, 0, -10};       r[B_RUPARM] = {-22, 0, 10};   // fists in front of the chest
@@ -608,6 +634,48 @@ void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
         r[B_LUPARM].z -= 10.0f * in.landK;   r[B_RUPARM].z += 10.0f * in.landK;
     }
 }
+
+} // namespace cpp
+
+// ---- What the engine calls: the OkayScript copy when it runs (AnimationLogic.hpp's UseOkayScript), else the C++ ----
+#if defined(OKAY_OKAYSCRIPT_ANIMATION)
+#define OKAY_HM_OKAYSCRIPT(call) if (animlogic::UseOkayScript()) { call; }
+#else
+#define OKAY_HM_OKAYSCRIPT(call)
+#endif
+void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out) {
+    OKAY_HM_OKAYSCRIPT(out.assign(B_COUNT, Vec3{0, 0, 0}); okay_anim_motion_pose(state, t, &in, OldGait(), out.data()); return)
+    cpp::Pose(state, t, in, out);
+}
+float HipY(int state, const Inputs& in) {
+    OKAY_HM_OKAYSCRIPT(return okay_anim_motion_hip_y(state, &in, OldGait()))
+    return cpp::HipY(state, in);
+}
+float NaturalSpeed(int state) {
+    OKAY_HM_OKAYSCRIPT(return okay_anim_motion_natural_speed(state))
+    return cpp::NaturalSpeed(state);
+}
+float CycleFreq(int state, float speed, float runW) {
+    OKAY_HM_OKAYSCRIPT(return okay_anim_motion_cycle_freq(state, speed, runW, OldGait()))
+    return cpp::CycleFreq(state, speed, runW);
+}
+float JogWeight(float speed) {
+    OKAY_HM_OKAYSCRIPT(return okay_anim_motion_jog_weight(speed))
+    return cpp::JogWeight(speed);
+}
+float StartPhase(int state, float speed) {
+    OKAY_HM_OKAYSCRIPT(return okay_anim_motion_start_phase(state, speed, OldGait()))
+    return cpp::StartPhase(state, speed);
+}
+float AbsorbLanding(std::vector<Vec3>& pose, float landK) {
+    OKAY_HM_OKAYSCRIPT(return landK <= 0.0f || (int)pose.size() < B_COUNT ? 0.0f : okay_anim_motion_absorb_landing(pose.data(), landK))
+    return cpp::AbsorbLanding(pose, landK);
+}
+float KneelPose(int which, std::vector<Vec3>& out) {
+    OKAY_HM_OKAYSCRIPT(out.assign(B_COUNT, Vec3{0, 0, 0}); return okay_anim_motion_kneel_pose(which, out.data()))
+    return cpp::KneelPose(which, out);
+}
+#undef OKAY_HM_OKAYSCRIPT
 
 } // namespace HumanoidMotion
 } // namespace okay

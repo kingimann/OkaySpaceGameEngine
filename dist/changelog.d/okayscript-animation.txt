@@ -1,0 +1,8 @@
+section: OkayScript
+---
+- The engine's animation math that needs no scene (the keyframe curves of
+  every clip, and the built-in humanoid's walk, run, crouch, crawl, idle,
+  jump, gestures and landing) is now also written in OkayScript. The C++
+  version still runs by default; set OKAY_OKAYSCRIPT_ANIMATION=1 before
+  starting the editor or the player to run the OkayScript one. The motion
+  should look exactly as before; the log says which one runs.

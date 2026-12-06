@@ -27,6 +27,7 @@
 #include "Frontend.hpp"
 #include "Lower.hpp"
 #include "Lsp.hpp"
+#include "SharedRuntime.hpp"
 #include "Profile.hpp"
 #include "StdFiles.hpp"
 #include "Target.hpp"
@@ -39,6 +40,7 @@
 #include "x64/listing.hpp"
 #include "x64/windows_pe.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -76,6 +78,11 @@ struct Options {
     bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
     bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 58)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
+    // --emit runtime (design note 78): the one standard library object the --shared-runtime objects of a program
+    // share, written for the systems named (`inputs`); emitObj is set too (it is an object like theirs)
+    bool emitRuntime = false;
+    bool sharedRuntime = false;  // --shared-runtime: an object without its own copy of the standard library
+    std::vector<std::string> inputs;  // --emit runtime: every system file
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
     bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 75)
@@ -86,7 +93,7 @@ int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
                  " [--no-opt] [--release]\n"
-                 "                        [--emit exe|obj]\n"
+                 "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj]\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
@@ -103,7 +110,7 @@ int Help(bool asked) {
     std::ostream& o = asked ? std::cout : std::cerr;
     o << "usage: okayscript <command> <file.okay> ...\n"
          "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
-         "                       [--map <file>] [--no-opt] [--emit exe|obj])\n"
+         "                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
@@ -210,17 +217,56 @@ int AddStandIns(okaycodegen::Module& m) {
     return 0;
 }
 
+// The shared runtime and its objects (design note 78): an adapter only for the kernel32 functions this object's code
+// calls (the runtime's own adapters are private to it).
+void KeepCalledImports(const okaycodegen::Module& m, std::vector<std::string>& imports) {
+    std::set<std::string> called;
+    for (const okaycodegen::Function& f : m.funcs)
+        for (const okaycodegen::Block& b : f.blocks)
+            for (const okaycodegen::Inst& in : b.code)
+                if (!in.func.empty()) called.insert(in.func);
+    std::vector<std::string> kept;
+    for (const std::string& n : imports)
+        if (called.count(okaycodegen::x64::kWin64AdapterPrefix + n) || called.count(n)) kept.push_back(n);
+    imports = kept;
+}
+
+// The AAPCS64 export stubs of functions this object still has the body of (the runtime has no system's).
+std::vector<okaycodegen::arm64::CEdge> PresentEdges(const okaycodegen::Module& m, std::vector<okaycodegen::arm64::CEdge> edges) {
+    std::set<std::string> have;
+    for (const okaycodegen::Function& f : m.funcs) have.insert(f.name);
+    edges.erase(std::remove_if(edges.begin(), edges.end(),
+                               [&](const okaycodegen::arm64::CEdge& e) {
+                                   return e.kind == okaycodegen::arm64::CEdge::Export && !have.count(e.other);
+                               }),
+                edges.end());
+    return edges;
+}
+
 // Compile one module file to executable bytes; 0, or the exit code after reporting a mistake.
 int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName,
             std::vector<std::string>& moduleNames, std::vector<MapEntry>& map, std::vector<std::string>& kernel32) {
     std::string source;
-    if (!ReadFileFromDisk(o.input, source)) {
-        std::cerr << "okayscript: can't read " << o.input << "\n";
-        return 66;
-    }
     FrontendResult r;
-    int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release, o.panicHook);
-    if (rc != 0) return rc;
+    if (o.emitRuntime) {
+        r = CheckRuntimeSources(o.inputs, o.target, ReadFileFromDisk, o.release, o.panicHook);
+        if (r.status == 66 || r.status == 70) {
+            std::cerr << "okayscript: " << r.message << "\n";
+            return r.status;
+        }
+        if (r.status != 0) {
+            const SourceFile& sf = r.files[static_cast<std::size_t>(r.errorFile)];
+            Report(sf.path, sf.source, CompileError(r.code, r.line, r.col, r.message));
+            return 2;
+        }
+    } else {
+        if (!ReadFileFromDisk(o.input, source)) {
+            std::cerr << "okayscript: can't read " << o.input << "\n";
+            return 66;
+        }
+        int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release, o.panicHook);
+        if (rc != 0) return rc;
+    }
     std::unique_ptr<Program> p = std::move(r.program);
     moduleNames.clear();
     for (const auto& f : p->files) moduleNames.push_back(f->name);
@@ -231,9 +277,18 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     lower.objectFile = o.emitObj;
     lower.target = o.target;
     okaycodegen::Module m = LowerProgram(*p, map, lower);
+    std::set<std::string> systems;  // --emit runtime: the modules of the files named (each has its own object)
+    for (std::size_t i = 0; o.emitRuntime && i < r.files.size() && i < p->files.size(); ++i)
+        for (const std::string& in : o.inputs)
+            if (r.files[i].path == in) systems.insert(p->files[i]->name);
+    if (o.emitRuntime) PruneRuntime(*p, m, systems);
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
     // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
     if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
+    // The shared runtime (design note 78): after optimizing, so what was inlined stays inlined.
+    const std::string mark = SharedRuntimeMark(o.target, o.release, o.panicHook);
+    if (o.emitRuntime) FinishRuntime(*p, m, systems, mark);
+    else if (o.sharedRuntime) PartitionSystemObject(*p, m, mark);
     if (o.printIr) std::cout << okaycodegen::printModule(m, true);
     if (o.printAsm && o.target == Target::LinuxX64) std::cout << okaycodegen::x64::listing(m);
     std::string error;
@@ -246,7 +301,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         // a Linux ELF object whose kernel32 functions are stand-ins, for the tests here.
         okaycodegen::x64::WindowsObjectOptions wo;
         wo.imports = Kernel32Imports(*p, wo.importArgs);
+        if (o.emitRuntime || o.sharedRuntime) KeepCalledImports(m, wo.imports);
         wo.exports = WindowsCExports(*p);
+        if (o.emitRuntime) wo.exports.clear();  // the systems' C functions are in their own objects
         kernel32 = wo.imports;
         exe = o.standIns ? okaycodegen::x64::standInObject(m, error, wo) : okaycodegen::x64::coffObject(m, error, wo);
     } else if (o.emitObj) {
@@ -255,7 +312,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         okaycodegen::ObjectOptions oo;
         oo.noteGnuStack = true;
         oo.unwindTables = true;
-        if (o.target == Target::LinuxArm64) exe = okaycodegen::arm64::elfObject(m, error, oo, Arm64CEdges(*p, m));
+        if (o.target == Target::LinuxArm64) exe = okaycodegen::arm64::elfObject(m, error, oo, PresentEdges(m, Arm64CEdges(*p, m)));
         else exe = okaycodegen::x64::elfObject(m, error, oo);
     } else if (o.target == Target::LinuxArm64) {
         exe = okaycodegen::arm64::elfExecutable(m, error, xo);
@@ -269,7 +326,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         po.stackReserve = 8u << 20;
         kernel32 = po.imports;
         if (o.standIns && po.imports.size() > WindowsImports(p->usesThreads).size()) {
-            rc = AddStandIns(m);
+            int rc = AddStandIns(m);
             if (rc != 0) return rc;
         }
         exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po);
@@ -415,9 +472,14 @@ int NativeMain(int argc, char** argv) {
         } else if (a == "--panic-hook" && o.command == "build") {
             o.panicHook = true;
         } else if (a == "--emit" && o.command != "run") {  // check --emit obj: checked as an object (no main of its own)
-            if (i + 1 >= argc || (std::strcmp(argv[i + 1], "obj") != 0 && std::strcmp(argv[i + 1], "exe") != 0))
-                return Usage("--emit takes exe or obj");
-            o.emitObj = std::strcmp(argv[++i], "obj") == 0;
+            if (i + 1 >= argc || (std::strcmp(argv[i + 1], "obj") != 0 && std::strcmp(argv[i + 1], "exe") != 0 &&
+                                  std::strcmp(argv[i + 1], "runtime") != 0))
+                return Usage("--emit takes exe, obj or runtime");
+            ++i;
+            o.emitRuntime = std::strcmp(argv[i], "runtime") == 0;
+            o.emitObj = o.emitRuntime || std::strcmp(argv[i], "obj") == 0;
+        } else if (a == "--shared-runtime" && o.command == "build") {
+            o.sharedRuntime = true;
         } else if (a == "--target") {
             if (i + 1 >= argc) return Usage("--target needs a target (" + TargetNames() + ")");
             if (!ParseTarget(argv[++i], o.target))
@@ -430,13 +492,18 @@ int NativeMain(int argc, char** argv) {
             o.visibilityList = true;
         } else if (!a.empty() && a[0] == '-' && a != "-") {
             return Usage("unknown option " + a);
-        } else if (o.input.empty()) {
-            o.input = a;
         } else {
-            return Usage("one source file at a time (the others are found through `import`)");
+            if (o.input.empty()) o.input = a;
+            o.inputs.push_back(a);  // --emit runtime: every system of the program
         }
     }
-    if (o.input.empty()) return Usage("no source file");
+    if (o.input.empty() && !o.emitRuntime) return Usage("no source file");  // a runtime for no systems: only its mark
+    if (o.inputs.size() > 1 && !o.emitRuntime)
+        return Usage("one source file at a time (the others are found through `import`)");
+    if (o.emitRuntime && o.command != "build") return Usage("--emit runtime is for `okayscript build`");
+    if (o.emitRuntime && o.sharedRuntime) return Usage("--shared-runtime is for the systems' objects, not the runtime itself");
+    if (o.sharedRuntime && !o.emitObj) return Usage("--shared-runtime is for --emit obj (a program of ours has one runtime already)");
+    if (o.emitRuntime && o.output.empty()) return Usage("--emit runtime needs -o <file>");
     if (o.panicHook && !o.emitObj) return Usage("--panic-hook is for --emit obj (a program of ours handles its own panics)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
     if ((o.command == "run" || o.command == "profile") && o.target != HostTarget())

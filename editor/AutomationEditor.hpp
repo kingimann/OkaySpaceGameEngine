@@ -197,6 +197,8 @@ private:
     bool m_forkNext = false;       ///< Claude Code: the next Send forks m_pendingResume instead of resuming the chat's session
 };
 EditorAgent& TheEditorAgent();
+/// Whether the AI Agent tab shows its Settings page instead of the chat (AutomationPanel.cpp; a menu or a test opens it).
+bool& ChatSettingsOpen();
 /// Advance the editor's agent (once a frame; LinkFrame calls it), so a run goes on while the window is closed. Never waits.
 void AgentFrame(okay::editor::EditorState& ed);
 

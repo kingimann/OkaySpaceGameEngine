@@ -118,7 +118,7 @@ struct View {
     bool settingsOpen = false;
     bool sidebar = true;
     char input[8192] = "";
-    bool focusInput = false;
+    bool focusInput = true;     ///< the input box takes the keyboard when the tab opens and after each message
     std::string note;
     char renameBuf[128] = "";
     std::string renameId;
@@ -144,6 +144,19 @@ Layout& LayoutFor(const ch::Conversation& c, std::size_t i, float width, float f
         L.scale = fs;
     }
     return L;
+}
+
+/// `text` cut with "..." so it fits in `maxW` (measured with the window's font).
+std::string FitText(const std::string& text, float maxW) {
+    if (maxW <= 0.0f) return std::string();
+    if (ImGui::CalcTextSize(text.c_str()).x <= maxW) return text;
+    std::string t = text;
+    while (!t.empty()) {
+        do t.pop_back(); while (!t.empty() && (static_cast<unsigned char>(t.back()) & 0xC0) == 0x80);
+        if (!t.empty() && (static_cast<unsigned char>(t.back()) & 0xC0) == 0xC0) t.pop_back();
+        if (ImGui::CalcTextSize((t + "...").c_str()).x <= maxW) return t + "...";
+    }
+    return std::string();
 }
 
 std::string Clock(std::int64_t t) {
@@ -274,7 +287,10 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
         ImGui::SetCursorScreenPos(ImVec2(x, pos.y));
         if (ImGui::SmallButton(buttons[k])) { action = buttons[k]; actionIndex = i; }
     }
-    const float whoX = user ? std::min(bx + 2.0f, pos.x + w - buttonsW - ImGui::CalcTextSize(who.c_str()).x - 10.0f) : bx + 2.0f;
+    // Who and when, left of the buttons (cut short when the row is narrow).
+    float whoX = user ? std::min(bx + 2.0f, x - ImGui::CalcTextSize(who.c_str()).x - 10.0f) : bx + 2.0f;
+    whoX = std::max(pos.x, whoX);
+    who = FitText(who, x - whoX - 10.0f);
     dl->AddText(ImVec2(whoX, pos.y + (g.header - ImGui::GetTextLineHeight()) * 0.5f), kTextMuted, who.c_str());
     // The bubble.
     const float by = pos.y + g.header;
@@ -314,7 +330,7 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
                 dl->AddCircleFilled(ImVec2(bx + 14.0f * fs, y + lh * 0.5f), 3.5f * fs, StepColor(s.state));
                 std::string line = s.plain + "  (" + StepMark(s.state) + ")";
                 if (!s.detail.empty()) line += ": " + s.detail;
-                if (line.size() > 220) line = line.substr(0, 217) + "...";
+                line = FitText(line, (pos.x + w - bx - 30.0f * fs) / fs);
                 dl->AddText(font, ImGui::GetFontSize() * fs, ImVec2(bx + 24.0f * fs, y), s.state == 3 ? Rgba(245, 160, 150) : kTextMuted,
                             line.c_str(), line.c_str() + line.size());
                 y += lh;
@@ -324,6 +340,7 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
     if (g.usage > 0.0f) {
         std::string u = ch::UsageLine(m);
         if (m.undoSteps > 0) u += "  \xC2\xB7  " + std::to_string(m.undoSteps) + (m.undoSteps == 1 ? " undo step" : " undo steps");
+        u = FitText(u, (pos.x + w - bx - 8.0f) / 0.9f);
         dl->AddText(font, ImGui::GetFontSize() * fs * 0.9f, ImVec2(bx + 4.0f, y), kTextMuted, u.c_str(), u.c_str() + u.size());
     }
     ImGui::PopID();
@@ -350,6 +367,7 @@ void DrawSidebar(EditorAgent& a, float height) {
             const bool sel = c->id == a.chats.currentId();
             std::string label = c->title.empty() ? std::string("New chat") : c->title;
             if (a.Running() && a.runningChat == c->id) label = "* " + label;
+            label = FitText(label, ImGui::GetContentRegionAvail().x - 4.0f);
             if (ImGui::Selectable(label.c_str(), sel) && !a.Running()) a.chats.Select(c->id);
             if (ImGui::BeginPopupContextItem("##chatmenu")) {
                 if (ImGui::MenuItem("Rename")) { v.renameId = c->id; std::snprintf(v.renameBuf, sizeof v.renameBuf, "%s", c->title.c_str()); }
@@ -492,6 +510,7 @@ void DrawInput(EditorAgent& a, okay::editor::EditorState& ed) {
         std::string line = okay::automation::Agent::StateName(g.state());
         if (!g.steps().empty()) line += "  \xC2\xB7  step " + std::to_string(g.steps().size());
         if (u.Total() > 0) line += "  \xC2\xB7  " + ch::Grouped(u.Total()) + " tokens";
+        line = FitText(line, ImGui::GetContentRegionAvail().x);
         ImGui::TextColored(g.state() == okay::automation::Agent::State::WaitingApproval ? kAsk : kMuted, "%s", line.c_str());
     }
     DrawApproval(a);
@@ -737,14 +756,22 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
     ch::Conversation* c = a.chats.Current();
     if (ImGui::SmallButton(v.sidebar ? "<< Chats" : ">> Chats")) v.sidebar = !v.sidebar;
     ImGui::SameLine();
-    ImGui::TextUnformatted(c && !c->title.empty() ? c->title.c_str() : "New chat");
-    ImGui::SameLine();
-    ImGui::TextColored(kMuted, "  %s", a.settings.backend == okay::automation::AgentBackend::ClaudeCode ? "Claude Code (your plan)" : a.settings.model.c_str());
-    const float right = ImGui::GetWindowWidth() - 170.0f;
+    // The right side's two buttons decide how much room the title and the model get.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const char* settingsLabel = v.settingsOpen ? "Back to chat" : "Settings";
+    const float buttonsW = ImGui::CalcTextSize("New chat").x + ImGui::CalcTextSize(settingsLabel).x + style.FramePadding.x * 4.0f + style.ItemSpacing.x + 12.0f;
+    const float right = ImGui::GetWindowWidth() - buttonsW;
+    const float room = right - ImGui::GetCursorPosX() - 16.0f;
+    const std::string title = c && !c->title.empty() ? c->title : std::string("New chat");
+    const std::string how = a.settings.backend == okay::automation::AgentBackend::ClaudeCode ? std::string("Claude Code (your plan)") : a.settings.model;
+    const float titleW = std::min(ImGui::CalcTextSize(title.c_str()).x, room * 0.6f);
+    ImGui::TextUnformatted(FitText(title, titleW).c_str());
+    const std::string howFit = FitText(how, room - titleW - 12.0f);
+    if (!howFit.empty()) { ImGui::SameLine(); ImGui::TextColored(kMuted, "%s", howFit.c_str()); }
     ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f, right));
     if (ImGui::SmallButton("New chat") && !a.Running()) { a.NewChat(); v.focusInput = true; v.settingsOpen = false; }
     ImGui::SameLine();
-    if (ImGui::SmallButton(v.settingsOpen ? "Back to chat" : "Settings")) v.settingsOpen = !v.settingsOpen;
+    if (ImGui::SmallButton(settingsLabel)) v.settingsOpen = !v.settingsOpen;
 
     if (v.settingsOpen) { DrawSettings(a); return; }
 
@@ -780,6 +807,8 @@ void DrawAgentTab(okay::editor::EditorState& ed) {
 }
 
 }  // namespace
+
+bool& ChatSettingsOpen() { return V().settingsOpen; }
 
 void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir) {
     s_exeDir = exeDir;

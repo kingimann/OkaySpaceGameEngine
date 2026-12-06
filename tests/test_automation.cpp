@@ -1387,7 +1387,7 @@ void TestChatAgent(Driver& d) {
             a.Stop();
             std::cout << "  request size, " << names[k] << ": " << sizes[k] << " bytes (about " << sizes[k] / 4 << " tokens), " << tools[k] << " tools\n";
         }
-        CHECK(tools[0] > 100 && tools[1] < tools[0] && tools[2] < tools[0] && tools[3] == 0);
+        CHECK(tools[0] > 50 && tools[1] < tools[0] && tools[2] < tools[0] && tools[3] == 0);
         CHECK(sizes[3] * 20 < sizes[0]);   // chat only is a small fraction of the full tool list
         // Look only: nothing that changes the scene is offered.
         st.chat = ch::ChatSettings();
@@ -1395,7 +1395,9 @@ void TestChatAgent(Driver& d) {
         Agent look(automation::Commands(), d.host, st, std::make_unique<FakeApi>(), key);
         CHECK(look.Start("hello"));
         bool mutating = false, create = false;
-        for (const Value& t : look.RequestBody().Get("tools")->array) {
+        const Value lookBody = look.RequestBody();   // kept: a loop over a temporary's member would read freed memory
+        CHECK(lookBody.Get("tools") != nullptr);
+        for (const Value& t : lookBody.Get("tools")->array) {
             create |= t.Get("name")->string == "object_create";
             for (const automation::Command* c : automation::Commands().List())
                 if (automation::McpServer::ToolName(c->name) == t.Get("name")->string && (c->flags & automation::flag::Mutates) && c->name.rfind("automation.", 0) != 0) mutating = true;

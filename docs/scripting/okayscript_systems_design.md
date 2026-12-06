@@ -5983,12 +5983,41 @@ OS2209 (async) and OS2220 to OS2224 (events).
   `async_yield`, `emit_not_event` (each also from bytecode), and `okayscript/tests/test_language.cpp`.
 - **Not done:** async methods; `await` inside a larger expression in compiled code; I/O that suspends a task (epoll,
   I/O completion ports) and the echo server exit test of stage 14; timers finer than the 1 ms poll; stopping the
-  workers; the engine running a script's VM tasks once a frame; events as module-level variables in module files.
+  workers; events as module-level variables in module files.
   Unverified: real Windows and real ARM64 machines (stand-ins and the simulator only).
 - **Possible IP conflicts:** none found. The words `async`, `await`, `event` and `emit` and the observer pattern are
   common to many languages; the design and code here are our own.
 
-## 74. Syntax points 5, 6, 8 and 9 in the native compiler (2026-12-05)
+## 74. Script tasks in the engine, once a frame (2026-12-05)
+
+Section 73 gave the script VM `async function`, `await` and `delay(ms)`, but the engine only ran a script's tasks as
+far as they could go when the script loaded. Now the engine runs them every frame.
+
+- **When.** `OkayScriptVM::CallUpdate` (each Script component's Update, the same in the player and in the editor's Play
+  mode) runs the script's tasks at its end: after `on_update`, the `after()`/`every()` timers and the coroutines, and
+  before the engine's LateUpdate pass (`on_late_update`). A task runs until it ends or stops at an `await` of something
+  not done yet. Tasks also run once at the end of `Load` (the ones the top level started) and at the end of `CallStart`
+  (the ones `on_start` started), so a task's first part does not wait a frame. A task started in an event handler runs
+  at the next of these points.
+- **Game time.** In the engine, `delay(ms)` counts game time, not wall-clock time: the runtime has a game clock
+  (`UseGameClock`, `AdvanceTaskClock`), which `CallUpdate` moves by the frame's scaled time before it runs the tasks. So
+  `await delay(1000)` ends after one second of game time, the delay stops while the game is paused (time scale 0), and
+  a slow-motion time scale slows it down. The command-line `okayscript script` keeps the steady clock.
+- **No waiting inside a frame.** With the game clock, a top-level `await` or `t.wait()` of a delay that has not ended
+  would have to stop the game. It is refused with an error that says to `await` it inside an async function.
+- **Stopping.** A script's tasks live in its runtime: when Play stops or the scene unloads, the Script component and
+  its VM go and the tasks with them; nothing more of them runs. Loading new source (hot reload, a pooled object
+  reused) drops the old program's tasks first (`StopTasks`), so a task never runs code that is no longer loaded.
+- **Errors.** A task error that nobody can await any more (the task value is gone) is reported once, in the Console, as
+  `OkayScript task: line N: message`, with the object and the file from the Script component's Console source, like any
+  other script error. A task whose value is still held keeps its error for the `await` that may come.
+- **Tests.** `tests/test_okayscript_engine_lang.cpp` part 4 (a cube moved one unit per second of game time, its event,
+  a pause, a task error with its line, a reload that ends the old tasks, an object destroyed with a task waiting, the
+  top-level wait refused) and `tests/test_scripting_examples.cpp` (the shipped scene `examples/okayscript_async/
+  hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
+- **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.
+
+## 75. Syntax points 5, 6, 8 and 9 in the native compiler (2026-12-05)
 
 The owner's syntax points (Language-Development-Roadmap, "The owner's syntax points") 5 (List and Map literals and
 the familiar method names), 6 (`repeat`), 8 (named arguments) and 9 (properties), in the native compiler only. The
@@ -5996,7 +6025,7 @@ script VM is another agent's work (the two front ends are being unified), so eac
 until the VM column is done too. Our own code, written from this design note and the wiki pages; no other project's
 code was read.
 
-### 74.1 `repeat` (point 6)
+### 75.1 `repeat` (point 6)
 
 - **Grammar.** `repeat N statement` and `repeat { block } until condition`, at the start of a statement only.
   `repeat` is a loop when a block follows it, or, on the same line, a number, `(`, `-` or a name not followed by `=`;
@@ -6013,7 +6042,7 @@ code was read.
   break and continue in both forms, nested counted loops, `until` with and without parentheses, a variable named
   `repeat`); `bad/repeat_float`, `bad/repeat_until_int`, `bad/repeat_no_until`, `bad/repeat_count_until`.
 
-### 74.2 List and Map literals, and the familiar names (point 5)
+### 75.2 List and Map literals, and the familiar names (point 5)
 
 - **Literals.** `[a, b, ..]` is still an `ArrayLit`; where the checker is asked for a `List<T>` (a declared type, an
   assignment's target, a parameter, a result, an item of another literal) it becomes a List. `{k: v, ..}` is a new
@@ -6043,7 +6072,7 @@ code was read.
   List where nothing asks for one (`var xs = [1, 2]` stays an `int[2]`, as before); duplicate constant keys in one Map
   literal are not reported (the later value wins, as two `Set` calls would).
 
-### 74.3 Named arguments (point 8)
+### 75.3 Named arguments (point 8)
 
 - **Grammar.** A call argument may be written `name: value` (an identifier and `:` at the start of the argument; `ref`
   and `own` come after the colon). The parser keeps the name on the argument (`Expr::argName`).
@@ -6067,7 +6096,7 @@ code was read.
 - **Not done:** names for interface methods called through an interface value and for enum cases with data (OS2245
   today); hoisting arguments into temporaries so any reordering is allowed.
 
-### 74.4 Properties (point 9)
+### 75.4 Properties (point 9)
 
 - **Grammar.** In a struct or class body, a member written like a field but followed by `{` on its line is a property:
   `T Name { get => expr | get { block }  [set => statement | set { block }] }`. In an interface:

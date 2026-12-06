@@ -487,7 +487,7 @@ panic: Pop on an empty List
 ## List and Map literals, and the familiar names
 
 Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 5, design
-note section 74.2). The script VM has its own literals and names (`[1, 2]`, `{"a": 1}`, Add, Count, ...) but no
+note section 75.2). The script VM has its own literals and names (`[1, 2]`, `{"a": 1}`, Add, Count, ...) but no
 `RemoveLast` and no element type checks; the two are not the same language yet.
 
 - `[a, b, c]` where a `List<T>` is wanted (a declared variable, an assignment, an argument, a return, an item of

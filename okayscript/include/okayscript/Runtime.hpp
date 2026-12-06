@@ -514,6 +514,15 @@ public:
     /// nobody awaiting it has its error thrown here (an error is never lost).
     void RunTasks(bool waitTimers);
     V Delay(std::vector<V>& args, int line);
+    /// A host that runs the script in frames (the engine) counts delay(ms) on its own game clock: UseGameClock once,
+    /// then AdvanceTaskClock(dt) every frame. The clock then stops while the game is paused, and a top-level `await` or
+    /// wait() that would have to sleep is refused instead of stopping the frame. -1: the steady clock (the CLI).
+    double gameClockMs = -1;
+    void UseGameClock() { if (gameClockMs < 0) gameClockMs = 1; }
+    void AdvanceTaskClock(double seconds) { if (gameClockMs >= 0 && seconds > 0) gameClockMs += seconds * 1000.0; }
+    long long TaskNowMs() const;
+    /// Drop every task (a script reloaded or gone): nothing more of them runs and their errors are not reported.
+    void StopTasks() { tasks.clear(); readyTasks.clear(); timerTasks.clear(); runningTask = 0; }
     /// t.done(), t.wait() on a task. True when answered.
     bool TaskMethod(const V& v, const std::string& name, std::vector<V>& args, V& out);
 

@@ -192,7 +192,7 @@ print(Add(1, 2, 3))
 ## Named arguments
 
 Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 8, design
-note section 74.3). The script VM has them too, but checks them while the program runs.
+note section 75.3). The script VM has them too, but checks them while the program runs.
 
 - `F(1, d: 5)` gives the argument for the parameter named `d`. Named arguments work for functions, methods,
   constructors (`P(b: 7)`) and generic functions (the type arguments are worked out from them as well).
@@ -607,7 +607,7 @@ nowhile.okay:8:5: error OS1002: expected `while (condition)` after the body of `
 ## repeat
 
 Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 6,
-design note section 74). The script VM does not have it yet: there `repeat` is refused with "not in OkayScript yet".
+design note section 75). The script VM does not have it yet: there `repeat` is refused with "not in OkayScript yet".
 
 - `repeat N statement` runs the statement N times. N is a whole number (`int`, `long`, `unsigned long`, ...; a
   `float` or `double` is OS2002), worked out once before the first round. Zero or a negative N runs it no times.

@@ -228,7 +228,7 @@ are refused (OS2004); give them different names, or use [default argument values
 ## Properties: get and set
 
 Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 9, design
-note section 74.4). The script VM has C#-style properties of its own (`public int Hp { get { .. } set { .. } }`, run
+note section 75.4). The script VM has C#-style properties of its own (`public int Hp { get { .. } set { .. } }`, run
 while the program runs); the native ones are written as below.
 
 - A property looks like a field to the code that uses it, but runs code: `int Health { get => hp  set { hp = value } }`.

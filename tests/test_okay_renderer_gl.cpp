@@ -20,6 +20,7 @@
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -58,6 +59,41 @@ double MeanAbs(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_
 
 float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
+}
+
+// Draw one full-screen pass of `program` (an .okayshader program text with `attribute vec2 a_position;` and a texture
+// slot `tex`) into a w x 1 RGBA8 target and read it back: the device-level probe of the texture checks (cube faces and
+// levels, compressed formats). `lod` goes to the program's u_lod.x. Empty when anything fails (printed).
+std::vector<std::uint8_t> Probe(Device& dev, const std::string& program, okr::TextureHandle tex, const SamplerDesc& sd, float lod, int w) {
+    std::vector<std::uint8_t> out;
+    ShaderTarget target;
+    if (!ShaderTargetFor(dev.GetCaps().backend, target)) return out;
+    const ProgramBinaries b = BuildProgram(program, oshader::ProgramOptions(), target, "probe.okayshader");
+    if (!b.ok) { std::printf("  probe program: %s\n", b.error.c_str()); return out; }
+    const ProgramHandle prog = dev.CreateProgram(ToProgramDesc(b));
+    if (!prog.Valid()) { std::printf("  probe program refused: %s\n", dev.LastError().c_str()); return out; }
+    RenderTargetDesc rd; rd.width = w; rd.height = 1; rd.depth = false; rd.readBack = true;
+    const RenderTargetHandle rt = dev.CreateRenderTarget(rd);
+    const float quad[12] = {-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1};
+    VertexLayout vl; vl.Add(Attrib::Position, 2);
+    const VertexBufferHandle vb = dev.CreateVertexBuffer(vl, quad, 6);
+    ViewDesc v; v.target = rt; v.width = w; v.height = 1; v.clearColor = true;
+    dev.SetView(0, v);
+    const float l[4] = {lod, 0, 0, 0};
+    dev.SetUniform(dev.FindUniform(prog, "u_lod"), l);
+    dev.SetTexture(0, dev.FindUniform(prog, "s_tex"), tex, sd);
+    dev.SetVertexBuffer(vb);
+    RenderState st; st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+    dev.SetState(st);
+    dev.Submit(0, prog);
+    out.assign((std::size_t)w * 4u, 0);
+    if (!dev.ReadRenderTarget(rt, out.data())) { std::printf("  probe read-back: %s\n", dev.LastError().c_str()); out.clear(); }
+    dev.Destroy(vb); dev.Destroy(rt); dev.Destroy(prog);
+    return out;
+}
+
+bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
+    return std::abs(px[0] - r) <= tol && std::abs(px[1] - g) <= tol && std::abs(px[2] - b) <= tol;
 }
 
 } // namespace
@@ -554,6 +590,95 @@ int main() {
             if (r->GetDevice()->GetCaps().gpuTiming) CHECK(got >= 1);
         }
     }
+    TEST_STEP("cube textures: six faces with their levels, sampled by direction");
+    {
+        Device& dev = *r->GetDevice();
+        const Caps& c = dev.GetCaps();
+        std::printf("  cube formats 0x%x, native 2D formats 0x%x, emulated 0x%x\n", c.cubeFormats, c.textureFormats, c.emulatedFormats);
+        CHECK(TextureFormatUsable(c, TextureFormat::RGBA8, true));
+        // Faces 4 x 4 with 3 levels. Level 0 of face f: its own colour, except face 0 (+X) and face 2 (+Y), whose last
+        // row (t > 0.75) is white; level 1: the face colour halved; level 2: black with the face index in blue.
+        const int faceRgb[6][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}, {255, 0, 255}, {0, 255, 255}};
+        std::vector<std::vector<std::uint8_t>> data;
+        std::vector<TextureLevel> levels;
+        for (int f = 0; f < 6; ++f)
+            for (int l = 0, sz = 4; l < 3; ++l, sz /= 2) {
+                std::vector<std::uint8_t> px((std::size_t)sz * sz * 4u);
+                for (int y = 0; y < sz; ++y)
+                    for (int x = 0; x < sz; ++x) {
+                        std::uint8_t* p = &px[((std::size_t)y * sz + x) * 4u];
+                        const bool white = l == 0 && (f == 0 || f == 2) && y == sz - 1;
+                        for (int k = 0; k < 3; ++k) p[k] = white ? 255 : l == 0 ? faceRgb[f][k] : l == 1 ? faceRgb[f][k] / 2 : 0;
+                        if (l == 2) p[2] = (std::uint8_t)(f * 40);
+                        p[3] = 255;
+                    }
+                data.push_back(std::move(px));
+            }
+        for (const auto& d : data) levels.push_back(TextureLevel{d.data(), (std::uint32_t)d.size()});
+        TextureDesc td; td.width = td.height = 4; td.cube = true;
+        const okr::TextureHandle cube = dev.CreateTextureLevels(td, levels.data(), 3);
+        if (!cube.Valid()) std::printf("  cube refused: %s\n", dev.LastError().c_str());
+        CHECK(cube.Valid());
+        // Wrong inputs are refused with a reason.
+        TextureDesc bad = td; bad.height = 2;
+        CHECK(!dev.CreateTextureLevels(bad, levels.data(), 3).Valid() && !dev.LastError().empty());
+        CHECK(!dev.CreateTextureLevels(td, levels.data(), 2).Valid());   // neither 1 level nor the whole chain
+        const std::string program =
+            "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment {\n"
+            "  float i = floor(fragcoord.x);\n"
+            "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
+            "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
+            "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
+            "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
+            "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
+            "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n"
+            "  if (i > 5.5) d = vec3(1.0, -0.6, 0.0);\n"     // +X, below the middle: t = 0.8, the white last row
+            "  if (i > 6.5) d = vec3(0.0, 1.0, 0.6);\n"      // +Y, towards +Z: t = 0.8, the white last row
+            "  color = sampleLevel(tex, d, u_lod.x);\n"
+            "}\n";
+        SamplerDesc sd; sd.linear = false; sd.clamp = true;
+        for (int lod = 0; lod < 3 && cube.Valid(); ++lod) {
+            const std::vector<std::uint8_t> px = Probe(dev, program, cube, sd, (float)lod, 8);
+            CHECK(px.size() == 32);
+            if (px.size() != 32) break;
+            std::printf("  level %d:", lod);
+            for (int i = 0; i < 8; ++i) std::printf(" (%d %d %d)", px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+            std::printf("\n");
+            for (int f = 0; f < 6; ++f) {
+                // Axis directions hit the middle of the face (rows 1 and 2, never the white last row).
+                const bool white = false;
+                const int want[3] = {white ? 255 : lod == 0 ? faceRgb[f][0] : lod == 1 ? faceRgb[f][0] / 2 : 0,
+                                     white ? 255 : lod == 0 ? faceRgb[f][1] : lod == 1 ? faceRgb[f][1] / 2 : 0,
+                                     white ? 255 : lod == 0 ? faceRgb[f][2] : lod == 1 ? faceRgb[f][2] / 2 : f * 40};
+                CHECK(Near(&px[(std::size_t)f * 4u], want[0], want[1], want[2], 2));
+            }
+            if (lod == 0) { CHECK(Near(&px[24], 255, 255, 255, 2)); CHECK(Near(&px[28], 255, 255, 255, 2)); }
+        }
+        {   // the other way, t = 0.2: the face colour (row 0), so a face's rows run from t = 0 as given
+            std::string p2 = program;
+            p2.replace(p2.find("vec3(1.0, -0.6, 0.0)"), 20, "vec3(1.0, 0.6, 0.0)  ");
+            p2.replace(p2.find("vec3(0.0, 1.0, 0.6)"), 19, "vec3(0.0, 1.0, -0.6)");
+            const std::vector<std::uint8_t> px = cube.Valid() ? Probe(dev, p2, cube, sd, 0.0f, 8) : std::vector<std::uint8_t>();
+            CHECK(px.size() == 32 && Near(&px[24], 255, 0, 0, 2) && Near(&px[28], 0, 0, 255, 2));
+        }
+        dev.Destroy(cube);
+        // A 2D texture through the same call (one RGBA16F level, 2 x 1: half floats 1.0 and 0.5).
+        const std::uint16_t half[8] = {0x3C00, 0x3800, 0x0000, 0x3C00, 0x0000, 0x3C00, 0x3800, 0x3C00};
+        TextureDesc t2; t2.width = 2; t2.height = 1; t2.format = TextureFormat::RGBA16F;
+        const TextureLevel hl{half, sizeof(half)};
+        const okr::TextureHandle hdr = dev.CreateTextureLevels(t2, &hl, 1);
+        CHECK(hdr.Valid());
+        const std::string prog2 =
+            "program;\nattribute vec2 a_position;\ntexture tex;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment { color = sampleLevel(tex, vec2((floor(fragcoord.x) + 0.5) / 2.0, 0.5), u_lod.x); }\n";
+        const std::vector<std::uint8_t> px = hdr.Valid() ? Probe(dev, prog2, hdr, sd, 0.0f, 2) : std::vector<std::uint8_t>();
+        CHECK(px.size() == 8 && Near(&px[0], 255, 128, 0, 2) && Near(&px[4], 0, 255, 128, 2));
+        dev.Destroy(hdr);
+    }
+
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
     oldGl.reset();
     glWin.reset();

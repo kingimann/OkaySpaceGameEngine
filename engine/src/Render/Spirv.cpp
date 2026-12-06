@@ -207,10 +207,11 @@ Id Module::TSampledImage2D() {
     const Id img = Type({OpTypeImage, f, 1, 0, 0, 0, 1, 0}, OpTypeImage, {f, 1, 0, 0, 0, 1, 0});
     return Type({OpTypeSampledImage, img}, OpTypeSampledImage, {img});
 }
-Id Module::TImage2D(bool depth) {
+Id Module::TImage2D(bool depth, bool cube) {
+    // Dim (SPIR-V section 3.8): 2D = 1, Cube = 3. A cube image is sampled with a 3-component direction.
     const Id f = TFloat();
-    const std::uint32_t d = depth ? 1u : 0u;
-    return Type({OpTypeImage, f, 1, d, 0, 0, 1, 0}, OpTypeImage, {f, 1, d, 0, 0, 1, 0});
+    const std::uint32_t d = depth ? 1u : 0u, dim = cube ? 3u : 1u;
+    return Type({OpTypeImage, f, dim, d, 0, 0, 1, 0}, OpTypeImage, {f, dim, d, 0, 0, 1, 0});
 }
 Id Module::TSampler() { return Type({OpTypeSampler}, OpTypeSampler, {}); }
 Id Module::TArray(Id elem, std::uint32_t n, std::uint32_t stride) {
@@ -358,8 +359,8 @@ Id Module::SampledImage(std::uint32_t set, std::uint32_t binding, const char* na
     Decorate(var, DecBinding, {binding});
     return var;
 }
-Id Module::ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth) {
-    const Id var = GlobalVar(UniformConstant, TImage2D(depth), name);
+Id Module::ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth, bool cube) {
+    const Id var = GlobalVar(UniformConstant, TImage2D(depth, cube), name);
     Decorate(var, DecDescriptorSet, {set});
     Decorate(var, DecBinding, {binding});
     return var;
@@ -490,7 +491,8 @@ Id Module::MatTimesVec(Id m, Id v) { return Emit(OpMatrixTimesVector, TVec(4), {
 Id Module::MatTimesMat(Id a, Id b) { return Emit(OpMatrixTimesMatrix, TMat4(), {a, b}); }
 Id Module::SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod) {
     const Id img = Load(imageVar), smp = Load(samplerVar);
-    const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, TImage2D()}, OpTypeSampledImage, {TImage2D()}), {img, smp});
+    const Id it = TypeOf(img);   // a 2D or a cube image (ImageVar)
+    const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, it}, OpTypeSampledImage, {it}), {img, smp});
     if (!lod) return Emit(OpImageSampleImplicitLod, TVec(4), {si, uv});
     return Emit(OpImageSampleExplicitLod, TVec(4), {si, uv, 0x2u /* Image Operands: Lod */, lod});
 }
@@ -923,6 +925,13 @@ private:
                 if (!(T(rt).op == OpTypeVector && T(rt).count == 4)) return Fail(i, "result must be a 4-component vector");
                 if (DefOp(TypeOfValue(in.ids[0])) != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
                 if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+                {   // a cube image (Dim Cube = 3) takes a direction: a 3-component float vector
+                    const Ins* st = DefIns(TypeOfValue(in.ids[0]));
+                    const Ins* im = st ? DefIns(st->ids[0]) : nullptr;
+                    if (im && im->op == OpTypeImage && im->lits[0] == 3u &&
+                        !(T(TypeOfValue(in.ids[1])).op == OpTypeVector && T(TypeOfValue(in.ids[1])).count == 3))
+                        return Fail(i, "a cube image is sampled with a 3-component direction");
+                }
                 if (in.op == OpImageSampleImplicitLod) break;
                 // Image operands (section 3.14): only Lod (0x2) is known here, and it takes exactly one float scalar.
                 if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");

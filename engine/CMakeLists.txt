@@ -181,6 +181,7 @@ add_library(okay_engine
     src/Render/OkayRenderer/OkayRendererC.cpp
     src/Render/OkayRenderer/FramePasses.cpp
     src/Render/OkayRenderer/PostPasses.cpp
+    src/Render/OkayRenderer/Textures.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D11Draw2D.cpp
     src/Render/D3D12Renderer.cpp

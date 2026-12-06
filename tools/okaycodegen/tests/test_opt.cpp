@@ -174,6 +174,7 @@ struct Machine {
             case Op::Cle: set(in.uns ? x <= y : sx <= sy); break;
             case Op::Cgt: set(in.uns ? x > y : sx > sy); break;
             case Op::Cge: set(in.uns ? x >= y : sx >= sy); break;
+            case Op::Select: set(x != 0 ? sy : val(in.args.at(0))); break;
             case Op::Jmp: bi = id.at(in.label); ii = 0; break;
             case Op::Br: bi = id.at(x != 0 ? in.label : in.label2); ii = 0; break;
             case Op::Switch: {
@@ -1765,7 +1766,206 @@ void switchTests() {
     }
 }
 
+// If-conversion (opt/select.cpp): the shapes it converts, the ones it must not, and the results on many inputs.
+void selectTests() {
+    auto same = [](const Module& before, const Module& after, std::vector<std::vector<std::int64_t>> inputs) {
+        for (const auto& in : inputs)
+            if (!(runFunction(before, "f", in) == runFunction(after, "f", in))) return false;
+        return true;
+    };
+    const std::vector<std::vector<std::int64_t>> pairs = {{0, 0}, {1, 2}, {2, 1}, {-5, 3}, {3, -5}, {100, 7},
+                                                          {INT64_MIN, 1}, {INT64_MAX, -1}, {7, 7}};
+    {  // a triangle: if (a > b) a = a - b
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", {op(Op::Sub, 0, v(0), v(1)), jmp("j")}), block("j", {ret(v(0))})}));
+        Module before = m;
+        optimizeModule(m);
+        const Function& f = m.funcs[0];
+        check("select: a triangle becomes one select", countOp(f, Op::Select) == 1 && countOp(f, Op::Br) == 0, text(m));
+        check("select: the triangle gives the same results", same(before, m, pairs), text(m));
+    }
+    {  // the mirror image (only the else side), which falls into the join
+        Module m = one(func("f", 2, {block("entry", {op(Op::Clt, 2, v(0), v(1)), br(v(2), "j", "e")}),
+                                     block("e", {op(Op::Add, 0, v(0), n(5))}), block("j", {ret(v(0))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("select: an else-only triangle becomes a select", countOp(m.funcs[0], Op::Br) == 0, text(m));
+        check("select: the else-only triangle gives the same results", same(before, m, pairs), text(m));
+    }
+    {  // an accumulator in a loop: s += i when i & 3 == 0, n += 1 when i > a. The select chooses the amount (or 0), so s
+       // is never a select's result (the chain from one turn to the next stays one add long); n adds the compare itself.
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), op(Op::Mov, 4, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::And, 5, v(4), n(3)), op(Op::Ceq, 6, v(5), n(0)), br(v(6), "add", "j")}),
+                                     block("add", {op(Op::Add, 2, v(2), v(4)), jmp("j")}),
+                                     block("j", {op(Op::Cgt, 7, v(4), v(0)), br(v(7), "cnt", "k")}),
+                                     block("cnt", {op(Op::Add, 3, v(3), n(1)), jmp("k")}),
+                                     block("k", {op(Op::Add, 4, v(4), n(1)), op(Op::Clt, 8, v(4), v(1)), br(v(8), "loop", "done")}),
+                                     block("done", {op(Op::Mul, 9, v(3), n(1000003)), op(Op::Add, 9, v(9), v(2)), ret(v(9))})}));
+        Module before = m;
+        optimizeModule(m);
+        bool zeroNo = countOp(m.funcs[0], Op::Select) == 1 && countOp(m.funcs[0], Op::Br) == 1;
+        for (const Block& b : m.funcs[0].blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Select)
+                    zeroNo = zeroNo && in.args[0].kind == Operand::Kind::Imm && in.args[0].imm == 0 && in.dst != 2 && in.dst != 3;
+        check("select: an accumulator's select chooses the amount or 0, a count adds the compare", zeroNo, text(m));
+        check("select: the accumulators give the same results",
+              same(before, m, {{0, 0}, {5, 10}, {-1, 100}, {50, 30}, {200, 300}, {0, 1}}), text(m));
+    }
+    {  // a condition made by a remainder stays a branch (a predicted branch does not wait for it)
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mod, 3, v(0), n(7)), op(Op::Ceq, 4, v(3), n(0)), br(v(4), "t", "j")}),
+                                     block("t", {op(Op::Add, 1, v(1), v(0)), jmp("j")}), block("j", {ret(v(1))})}));
+        optimizeModule(m);
+        check("select: a remainder-fed condition stays a branch", countOp(m.funcs[0], Op::Select) == 0, text(m));
+    }
+    {  // a count on the else side: n += 1 when not (a < b) becomes n += (a < b) ^ 1
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 4, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Clt, 3, v(4), v(0)), br(v(3), "k", "e")}),
+                                     block("e", {op(Op::Add, 2, v(2), n(1))}),
+                                     block("k", {op(Op::Add, 4, v(4), n(1)), op(Op::Clt, 5, v(4), v(1)), br(v(5), "loop", "done")}),
+                                     block("done", {ret(v(2))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("select: an else-side count has no branch and no select",
+              countOp(m.funcs[0], Op::Br) == 1 && countOp(m.funcs[0], Op::Select) == 0, text(m));
+        check("select: the else-side count gives the same results",
+              same(before, m, {{0, 0, 5}, {1, 2, 5}, {2, 1, 5}, {-5, 3, -1}, {3, 50, INT64_MAX}, {7, 7, INT64_MIN}, {40, 9, 0}}), text(m));
+    }
+    {  // a diamond: r = a < 0 ? -a : a + 1; both sides set two registers
+        Module m = one(func("f", 2, {block("entry", {op(Op::Clt, 2, v(0), n(0)), br(v(2), "t", "e")}),
+                                     block("t", {op(Op::Neg, 3, v(0)), op(Op::Mov, 4, n(1)), jmp("j")}),
+                                     block("e", {op(Op::Add, 3, v(0), n(1)), op(Op::Mov, 4, v(1)), jmp("j")}),
+                                     block("j", {op(Op::Mul, 5, v(3), v(4)), ret(v(5))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("select: a diamond becomes selects", countOp(m.funcs[0], Op::Br) == 0 && countOp(m.funcs[0], Op::Select) >= 1,
+              text(m));
+        check("select: the diamond gives the same results", same(before, m, pairs), text(m));
+    }
+    {  // a side that sets the condition's register: the other selects read the condition as it was
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", {op(Op::Add, 2, v(0), n(10)), op(Op::Sub, 3, v(1), v(0)), jmp("j")}),
+                                     block("j", {op(Op::Mul, 4, v(2), n(1000)), op(Op::Add, 4, v(4), v(3)), ret(v(4))})}));
+        Module before = m;
+        // v3 is read at the join before any set on the else path: give it a value first
+        m.funcs[0].blocks[0].code.insert(m.funcs[0].blocks[0].code.begin(), op(Op::Mov, 3, n(-7)));
+        before = m;
+        optimizeModule(m);
+        check("select: a side that sets the condition register is converted", countOp(m.funcs[0], Op::Br) == 0, text(m));
+        check("select: the condition register's own select comes last", same(before, m, pairs), text(m));
+    }
+    {  // not converted: a side that loads (it may fault when the branch would have skipped it), or divides by a register
+        Module m = one(func("f", 2, {block("entry", {op(Op::Ceq, 2, v(0), n(0)), br(v(2), "j", "t")}),
+                                     block("t", {op(Op::Load, 1, v(0)), jmp("j")}), block("j", {ret(v(1))})}));
+        optimizeModule(m);
+        check("select: a side with a load keeps its branch", countOp(m.funcs[0], Op::Br) == 1, text(m));
+        Module d = one(func("f", 2, {block("entry", {op(Op::Ceq, 2, v(1), n(0)), br(v(2), "j", "t")}),
+                                     block("t", {op(Op::Div, 0, v(0), v(1)), jmp("j")}), block("j", {ret(v(0))})}));
+        Module before = d;
+        optimizeModule(d);
+        check("select: a side that divides by a register keeps its branch", countOp(d.funcs[0], Op::Br) == 1, text(d));
+        check("select: the guarded division still gives the same results", same(before, d, pairs), text(d));
+    }
+    {  // not converted: a side too long to be worth computing every time
+        std::vector<Inst> longSide;
+        for (int k = 0; k < 6; ++k) longSide.push_back(op(Op::Add, 0, v(0), n(k + 1)));
+        longSide.push_back(op(Op::Xor, 0, v(0), v(1)));
+        longSide.push_back(jmp("j"));
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", longSide), block("j", {ret(v(0))})}));
+        optimizeModule(m, 2);
+        check("select: a long side keeps its branch", countOp(m.funcs[0], Op::Br) == 1, text(m));
+    }
+    {  // level 1 (debug builds) does not convert
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", {op(Op::Sub, 0, v(0), v(1)), jmp("j")}), block("j", {ret(v(0))})}));
+        optimizeModule(m, 1);
+        check("select: level 1 keeps the branch", countOp(m.funcs[0], Op::Select) == 0, text(m));
+    }
+    {  // the optimizer folds a select whose condition it knows, and one with the same value on both sides
+        Module m = one(func("f", 2, {block("entry", {select(2, n(1), v(0), v(1)), select(3, v(1), v(0), v(0)),
+                                                     op(Op::Add, 4, v(2), v(3)), ret(v(4))})}));
+        optimizeModule(m);
+        check("select: known condition and equal sides fold to copies", countOp(m.funcs[0], Op::Select) == 0, text(m));
+    }
+}
+
+// Loop versioning (opt/version.cpp): f(n, base, len, start) sums 3 * (base + i) for i = start .. n - 1, each index
+// checked against len; a failed check calls panic (it does not return) and the function returns what it had summed
+// plus a marker, so a check that fails at another turn (or not at all) gives another result.
+Module versionModule(bool unsignedLoop, bool indexIsI) {
+    Inst test = op(Op::Clt, 9, v(5), v(0));
+    test.uns = unsignedLoop;
+    Inst bad = op(Op::Cge, 7, v(6), v(2));
+    bad.uns = true;
+    Inst panic = call("panic", -1, {v(6)});
+    panic.noReturn = true;
+    Module m = one(func("f", 4, {block("entry", {op(Op::Mov, 4, n(0)), op(Op::Mov, 5, v(3)), jmp("loop")}),
+                                 block("loop", {indexIsI ? op(Op::Mov, 6, v(5)) : op(Op::Add, 6, v(1), v(5)), bad,
+                                                br(v(7), "fail", "ok")}),
+                                 block("ok", {op(Op::Mul, 8, v(6), n(3)), op(Op::Add, 4, v(4), v(8)),
+                                              op(Op::Add, 5, v(5), n(1)), test, br(v(9), "loop", "done")}),
+                                 block("done", {ret(v(4))}),
+                                 block("fail", {op(Op::Add, 10, v(4), n(1000000007)), panic, ret(v(10))})}));
+    return m;  // panic is defined elsewhere (the interpreter returns 0 from it): it cannot be inlined
+}
+
+void versionTests() {
+    const std::vector<std::vector<std::int64_t>> inputs = {
+        {10, 0, 10, 0},  {10, 0, 9, 0},   {10, 5, 20, 0},  {10, 5, 14, 0},   {10, -3, 100, 0}, {5, 0, 10, -2},
+        {0, 0, 10, 0},   {1, 0, 1, 0},    {3, 7, 10, 2},   {3, 7, 9, 2},     {-5, 0, 10, 0},   {20, 0, 30, 25},
+        {INT64_MAX, 0, 50, INT64_MAX - 3}, {4, INT64_MAX - 1, -1, 0}, {6, 2, 8, 0}, {6, 2, 7, 0}};
+    for (int variant = 0; variant < 4; ++variant) {
+        const bool uns = variant & 1, plain = (variant & 2) != 0;
+        Module m = versionModule(uns, plain);
+        Module before = m;
+        optimizeModule(m);
+        const std::string what = std::string("version") + (uns ? ", unsigned loop" : "") + (plain ? ", index i" : "");
+        check(what + ": the loop gets a copy without the check", text(m).find(".fast") != std::string::npos, text(m));
+        bool all = true;
+        for (const auto& in : inputs)
+            if (!(runFunction(before, "f", in) == runFunction(m, "f", in))) {
+                all = false;
+                std::fprintf(stderr, "  %s: f(%lld, %lld, %lld, %lld) differs\n", what.c_str(), (long long)in[0],
+                             (long long)in[1], (long long)in[2], (long long)in[3]);
+            }
+        check(what + ": the same results, the check failing at the same turn", all, text(m));
+    }
+    {  // an index with a known range (1 + (x >> 60): 1 to 16), whatever the counter: the test is 16 < len
+        Inst bad = op(Op::Cge, 9, v(8), v(1));
+        bad.uns = true;
+        Inst sh = op(Op::Shr, 7, v(6), n(60));
+        Inst panic = call("panic", -1, {v(8)});
+        panic.noReturn = true;
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 4, n(0)), op(Op::Mov, 5, n(0)), op(Op::Mov, 6, v(2)), jmp("loop")}),
+                                     block("loop", {op(Op::Mul, 6, v(6), n(0x123456789ABCDEFLL)),
+                                                    op(Op::Add, 6, v(6), n(0x0FEDCBA987654321LL)), sh,
+                                                    op(Op::Add, 8, v(7), n(1)), bad, br(v(9), "fail", "ok")}),
+                                     block("ok", {op(Op::Add, 4, v(4), v(8)), op(Op::Add, 5, v(5), n(1)),
+                                                  op(Op::Clt, 10, v(5), v(0)), br(v(10), "loop", "done")}),
+                                     block("done", {ret(v(4))}),
+                                     block("fail", {op(Op::Add, 11, v(4), n(1000000007)), panic, ret(v(11))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("version: an index with a known range gets a copy without its check", text(m).find(".fast") != std::string::npos,
+              text(m));
+        bool all = true;
+        for (const auto& in : std::vector<std::vector<std::int64_t>>{
+                 {50, 17, 1}, {50, 16, 7}, {50, 5, 3}, {0, 17, 9}, {50, 0, 2}, {50, -1, 4}, {200, 12, 11}})
+            all = all && runFunction(before, "f", in) == runFunction(m, "f", in);
+        check("version: the known-range copy gives the same results", all, text(m));
+    }
+    {  // not versioned: the length changes in the loop
+        Module m = versionModule(false, false);
+        m.funcs[0].blocks[2].code.insert(m.funcs[0].blocks[2].code.begin(), op(Op::Add, 2, v(2), n(1)));
+        optimizeModule(m);
+        check("version: a length changed in the loop keeps its check", text(m).find(".fast") == std::string::npos, text(m));
+    }
+}
+
 int main() {
+    versionTests();
+    selectTests();
     switchTests();
     rangeTests();
     coalesceTests();

@@ -1,0 +1,565 @@
+module okay.net.layer
+import okay.os.layer as oslayer
+
+// okay.net's operating system layer for Windows (windows-x64), stage 14: the same public functions, with the same
+// meaning, as okay/net/linux.okay. Windows sockets are Winsock 2 (ws2_32.dll), declared below with `extern "C"`: in a
+// windows-x64 program each is a ws2_32.dll import (the compiler knows these names, WindowsOs.cpp WindowsImportDll),
+// called through OkayCodegen's System V adapter like the kernel32 functions of okay.os.layer.
+// A socket is a Winsock SOCKET (a whole number; INVALID_SOCKET, all ones, is a failure). Winsock's error codes
+// (WSAGetLastError) are turned into the Linux error numbers the Linux layer gives (Errno below). Winsock is started
+// (WSAStartup, version 2.2) by okay.net before its first socket, once (Start).
+// Waiting: WaitReady and the poller use WSAPoll (readiness, as Linux's poll and epoll report it); WaitConnected uses
+// select, because WSAPoll on Windows before Windows 10 version 2004 does not report a connection that failed (the
+// Microsoft documentation of WSAPoll says so), while select reports it in its "except" set on every version. Why WSAPoll
+// and not an I/O completion port for net.Poller: a completion port tells when an operation the program started has
+// finished (it holds the program's buffer meanwhile), not when a socket is ready; readiness through a completion port
+// needs the undocumented AFD driver calls. WSAPoll is documented, says the same as epoll (level-triggered readiness), and
+// costs one pass over the watched sockets per wait, which is fine for the hundreds of connections a game server or tool
+// has. An IOCP backend can come with async/await (stage 14's other half), where completions fit.
+// Our own code, written from Microsoft's Winsock reference pages of the functions below (WSAStartup, WSAGetLastError,
+// WSASocketW, connect, bind, listen, accept, send, recv, sendto, recvfrom, closesocket, shutdown, setsockopt,
+// getsockopt, getsockname, getpeername, ioctlsocket, WSAPoll, select, GetAddrInfoW, FreeAddrInfoW), the structures
+// WSADATA, WSAPOLLFD, fd_set, timeval and ADDRINFOW with their x64 layouts, the constants they name, and "Windows
+// Sockets Error Codes".
+
+extern "C" {
+    function WSAStartup(unsigned short version, ptr<unsigned char> data) -> int
+    function WSAGetLastError() -> int
+    function WSASocketW(int family, int type, int protocol, unsigned long info, unsigned int group, unsigned int flags) -> unsigned long
+    function connect(unsigned long s, ptr<unsigned char> name, int length) -> int
+    function bind(unsigned long s, ptr<unsigned char> name, int length) -> int
+    function listen(unsigned long s, int backlog) -> int
+    function accept(unsigned long s, ptr<unsigned char> name, ptr<int> length) -> unsigned long
+    function send(unsigned long s, ptr<unsigned char> buffer, int length, int flags) -> int
+    function recv(unsigned long s, ptr<unsigned char> buffer, int length, int flags) -> int
+    function sendto(unsigned long s, ptr<unsigned char> buffer, int length, int flags, ptr<unsigned char> to, int toLength) -> int
+    function recvfrom(unsigned long s, ptr<unsigned char> buffer, int length, int flags, ptr<unsigned char> from, ptr<int> fromLength) -> int
+    function closesocket(unsigned long s) -> int
+    function shutdown(unsigned long s, int how) -> int
+    function setsockopt(unsigned long s, int level, int name, ptr<unsigned char> value, int length) -> int
+    function getsockopt(unsigned long s, int level, int name, ptr<unsigned char> value, ptr<int> length) -> int
+    function getsockname(unsigned long s, ptr<unsigned char> name, ptr<int> length) -> int
+    function getpeername(unsigned long s, ptr<unsigned char> name, ptr<int> length) -> int
+    function ioctlsocket(unsigned long s, int command, ptr<unsigned int> argument) -> int
+    function WSAPoll(ptr<unsigned long> fds, unsigned int count, int timeout) -> int
+    function select(int unused, ptr<unsigned long> readSet, ptr<unsigned long> writeSet, ptr<unsigned long> exceptSet, ptr<int> timeout) -> int
+    function GetAddrInfoW(ptr<unsigned short> node, unsigned long service, ptr<unsigned char> hints, ptr<unsigned long> result) -> int
+    function FreeAddrInfoW(unsigned long info)
+}
+
+const unsigned long kInvalidSocket = 18446744073709551615  // INVALID_SOCKET, ~0
+
+// A Winsock error code as the negative Linux error number the Linux layer would give ("Windows Sockets Error Codes";
+// one with no close Linux meaning is -5, an input/output error).
+public function ErrnoOf(int code) -> long {
+    match (code) {
+        10004 => return -4      // WSAEINTR
+        10009 => return -9      // WSAEBADF
+        10013 => return -13     // WSAEACCES
+        10014 => return -14     // WSAEFAULT
+        10022 => return -22     // WSAEINVAL
+        10024 => return -24     // WSAEMFILE
+        10035 => return -11     // WSAEWOULDBLOCK: EAGAIN
+        10036 => return -115    // WSAEINPROGRESS
+        10037 => return -114    // WSAEALREADY
+        10038 => return -88     // WSAENOTSOCK
+        10040 => return -90     // WSAEMSGSIZE
+        10043 => return -93     // WSAEPROTONOSUPPORT
+        10044 => return -94     // WSAESOCKTNOSUPPORT
+        10047 => return -97     // WSAEAFNOSUPPORT
+        10048 => return -98     // WSAEADDRINUSE
+        10049 => return -99     // WSAEADDRNOTAVAIL
+        10050 => return -100    // WSAENETDOWN
+        10051 => return -101    // WSAENETUNREACH
+        10053 => return -103    // WSAECONNABORTED
+        10054 => return -104    // WSAECONNRESET
+        10055 => return -105    // WSAENOBUFS
+        10056 => return -106    // WSAEISCONN
+        10057 => return -107    // WSAENOTCONN
+        10058 => return -32     // WSAESHUTDOWN: EPIPE (a write after shutdown, as Linux says it)
+        10060 => return -110    // WSAETIMEDOUT
+        10061 => return -111    // WSAECONNREFUSED
+        10065 => return -113    // WSAEHOSTUNREACH
+        11001 => return -2      // WSAHOST_NOT_FOUND: no such name
+        11004 => return -2      // WSANO_DATA: the name has no address
+        11002 => return -110    // WSATRY_AGAIN: the name server did not answer
+        _ => return -5
+    }
+}
+
+function Errno() -> long {
+    int code = 0
+    unsafe {
+        code = WSAGetLastError()
+    }
+    return ErrnoOf(code)
+}
+
+// 0 when a Winsock call that gives 0 on success succeeded, else the error.
+function Result(int r) -> long {
+    if (r != 0) {
+        return Errno()
+    }
+    return 0
+}
+
+// AF_INET6 is 23 on Windows (AF_INET is 2 on both systems).
+public function Inet6() -> unsigned short {
+    return 23 as unsigned short
+}
+
+unsigned long started = 0
+
+// Start Winsock 2.2 (WSAStartup with a WSADATA of 408 bytes on x64; 512 here) the first time; 0 or the error. Two
+// threads that start it at once call WSAStartup twice, which Winsock counts and allows.
+public function Start() -> long {
+    if (started != 0) {
+        return 0
+    }
+    unsigned char[512] data
+    int r = 0
+    unsafe {
+        r = WSAStartup(514 as unsigned short, &data[0])  // MAKEWORD(2, 2)
+    }
+    if (r != 0) {
+        return ErrnoOf(r)  // WSAStartup gives its error, not through WSAGetLastError
+    }
+    started = 1
+    return 0
+}
+
+// A new socket (WSASocketW with WSA_FLAG_OVERLAPPED 1, as socket() makes them, and WSA_FLAG_NO_HANDLE_INHERIT 128: a
+// program okay.os.Run starts does not get it). `family` 2 or Inet6(), `kind` 1 (SOCK_STREAM, TCP 6) or 2 (SOCK_DGRAM,
+// UDP 17).
+public function Socket(long family, long kind) -> long {
+    unsigned long s = 0
+    unsafe {
+        s = WSASocketW(family as int, kind as int, if (kind == 1) 6 else 17, 0, 0, 129)
+    }
+    if (s == kInvalidSocket) {
+        return Errno()
+    }
+    return s as long
+}
+
+public unsafe function Connect(long s, ptr<unsigned char> address, long length) -> long {
+    return Result(connect(s as unsigned long, address, length as int))
+}
+
+public unsafe function Bind(long s, ptr<unsigned char> address, long length) -> long {
+    return Result(bind(s as unsigned long, address, length as int))
+}
+
+public function Listen(long s, long backlog) -> long {
+    unsafe {
+        return Result(listen(s as unsigned long, backlog as int))
+    }
+}
+
+public unsafe function Accept(long s, ptr<unsigned char> address, ref long length) -> long {
+    int n = length as int
+    unsigned long c = accept(s as unsigned long, address, &n)
+    if (c == kInvalidSocket) {
+        return Errno()
+    }
+    length = n as long
+    return c as long
+}
+
+// At most 1 GiB in one call (an int count); the callers go on with the rest.
+function Clamp(unsigned long n) -> int {
+    if (n > 1073741824) {
+        return 1073741824
+    }
+    return n as int
+}
+
+public unsafe function Send(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    int r = send(s as unsigned long, p, Clamp(n), 0)
+    if (r < 0) {
+        return Errno()
+    }
+    return r as long
+}
+
+public unsafe function Recv(long s, ptr<unsigned char> p, unsigned long n) -> long {
+    int r = recv(s as unsigned long, p, Clamp(n), 0)
+    if (r < 0) {
+        return Errno()
+    }
+    return r as long
+}
+
+public unsafe function SendTo(long s, ptr<unsigned char> p, unsigned long n, ptr<unsigned char> address, long length) -> long {
+    int r = sendto(s as unsigned long, p, Clamp(n), 0, address, length as int)
+    if (r < 0) {
+        return Errno()
+    }
+    return r as long
+}
+
+// One datagram. A datagram longer than `n` fills p and fails with WSAEMSGSIZE on Windows; Linux gives the bytes that
+// fit and drops the rest, and so does this (the count is n).
+public unsafe function RecvFrom(long s, ptr<unsigned char> p, unsigned long n, ptr<unsigned char> address, ref long length) -> long {
+    int size = length as int
+    int r = recvfrom(s as unsigned long, p, Clamp(n), 0, address, &size)
+    if (r < 0) {
+        long e = Errno()
+        if (e == -90) {
+            length = size as long
+            return Clamp(n) as long
+        }
+        return e
+    }
+    length = size as long
+    return r as long
+}
+
+public function Close(long s) -> long {
+    unsafe {
+        return Result(closesocket(s as unsigned long))
+    }
+}
+
+public function Shutdown(long s, long how) -> long {
+    unsafe {
+        return Result(shutdown(s as unsigned long, how as int))
+    }
+}
+
+function SetInt(long s, int level, int name, int value) -> long {
+    int v = value
+    unsafe {
+        return Result(setsockopt(s as unsigned long, level, name, &v as ptr<unsigned char>, 4))
+    }
+}
+
+// TCP_NODELAY (IPPROTO_TCP 6, option 1).
+public function SetNoDelay(long s, bool on) -> long {
+    return SetInt(s, 6, 1, if (on) 1 else 0)
+}
+
+// Windows' SO_REUSEADDR lets another program take a port that is in use, so a listening socket gets
+// SO_EXCLUSIVEADDRUSE (SOL_SOCKET 0xFFFF, option ~SO_REUSEADDR = -5) instead: no one else may bind it, and Windows
+// already lets a server bind again while old connections wait out TIME_WAIT.
+public function SetReuseAddress(long s) -> long {
+    return SetInt(s, 65535, -5, 1)
+}
+
+// IPV6_V6ONLY (IPPROTO_IPV6 41, option 27 on Windows).
+public function SetV6Only(long s) -> long {
+    return SetInt(s, 41, 27, 1)
+}
+
+// ioctlsocket FIONBIO (0x8004667E, as a 32-bit long: -2147195266).
+public function SetNonBlocking(long s, bool on) -> long {
+    unsigned int v = if (on) 1 else 0
+    unsafe {
+        return Result(ioctlsocket(s as unsigned long, -2147195266, &v))
+    }
+}
+
+public unsafe function LocalName(long s, ptr<unsigned char> address, ref long length) -> long {
+    int n = length as int
+    long r = Result(getsockname(s as unsigned long, address, &n))
+    length = n as long
+    return r
+}
+
+public unsafe function PeerName(long s, ptr<unsigned char> address, ref long length) -> long {
+    int n = length as int
+    long r = Result(getpeername(s as unsigned long, address, &n))
+    length = n as long
+    return r
+}
+
+// SO_ERROR (SOL_SOCKET 0xFFFF, option 0x1007) as a negative Linux error number; 0 when there is none.
+public function SocketError(long s) -> long {
+    int v = 0
+    int n = 4
+    unsafe {
+        long r = Result(getsockopt(s as unsigned long, 65535, 4103, &v as ptr<unsigned char>, &n))
+        if (r < 0) {
+            return r
+        }
+    }
+    if (v == 0) {
+        return 0
+    }
+    return ErrnoOf(v)
+}
+
+// WSAPoll's flags: POLLRDNORM 0x100 and POLLWRNORM 0x10 asked; POLLERR 1, POLLHUP 2, POLLNVAL 4 also come back.
+const unsigned long kPollRead = 256
+const unsigned long kPollWrite = 16
+
+// As the Linux layer's WaitReady, with WSAPoll and one WSAPOLLFD { SOCKET fd; short events; short revents } (16 bytes).
+public function WaitReady(long s, bool write, long ms) -> long {
+    unsigned long[2] fd
+    fd[0] = s as unsigned long
+    fd[1] = if (write) kPollWrite else kPollRead
+    int r = 0
+    unsafe {
+        r = WSAPoll(&fd[0], 1, if (ms < 0) -1 else ms as int)
+    }
+    if (r < 0) {
+        return Errno()
+    }
+    return if (r > 0) 1 else 0
+}
+
+// As the Linux layer's WaitConnected, with select: the socket in the write set (connected) and the except set (the
+// connection failed). fd_set is { u_int fd_count; SOCKET fd_array[64] }: the count, 4 bytes of padding, then the
+// sockets; select reads only fd_count of them, so two words hold a set of one. timeval is two 32-bit longs.
+public function WaitConnected(long s, long ms) -> long {
+    unsigned long[2] writeSet
+    unsigned long[2] exceptSet
+    writeSet[0] = 1
+    writeSet[1] = s as unsigned long
+    exceptSet[0] = 1
+    exceptSet[1] = s as unsigned long
+    int[2] t
+    t[0] = (ms / 1000) as int
+    t[1] = ((ms % 1000) * 1000) as int
+    int r = 0
+    unsafe {
+        ptr<int> wait = &t[0]
+        if (ms < 0) {
+            wait = 0 as ptr<int>
+        }
+        r = select(0, 0 as ptr<unsigned long>, &writeSet[0], &exceptSet[0], wait)
+    }
+    if (r < 0) {
+        return Errno()
+    }
+    return if (r > 0) 1 else 0
+}
+
+// The addresses GetAddrInfoW finds for `name` (the system's resolver: the hosts file, DNS and the rest Windows is set
+// up with), each as the socket address bytes it gives, appended to `out`; 0 or the error (-2: no such name). Asked for
+// any family (AF_UNSPEC 0) and streams (SOCK_STREAM 1), so each address comes once. ADDRINFOW on x64: ai_flags 0,
+// ai_family 4, ai_socktype 8, ai_protocol 12, ai_addrlen 16 (size_t), ai_canonname 24, ai_addr 32, ai_next 40.
+public function Lookup(string_view name, ref List<string> out) -> long {
+    List<unsigned short> w = List<unsigned short>()
+    if (!oslayer.Wide(name, ref w)) {
+        return -22
+    }
+    unsigned char[48] hints
+    for (unsigned long i = 0; i < 48; i++) {
+        hints[i] = 0
+    }
+    hints[8] = 1  // ai_socktype SOCK_STREAM
+    unsigned long first = 0
+    unsafe {
+        int r = GetAddrInfoW(oslayer.Units(ref w), 0, &hints[0], &first)
+        if (r != 0) {
+            return ErrnoOf(r)
+        }
+        unsigned long at = first
+        while (at != 0) {
+            ptr<unsigned char> info = at as ptr<unsigned char>
+            unsigned long length = ((info + 16) as ptr<unsigned long>)[0]
+            ptr<unsigned char> address = ((info + 32) as ptr<unsigned long>)[0] as ptr<unsigned char>
+            if ((address as unsigned long) != 0 && length <= 128) {
+                string one = string("")
+                one.AppendBytes(address, length)
+                out.Push(one)
+            }
+            at = ((info + 40) as ptr<unsigned long>)[0]
+        }
+        FreeAddrInfoW(first)
+    }
+    return 0
+}
+
+// ---- the poller (net.Poller): WSAPoll over a list of WSAPOLLFD, and a UDP socket on 127.0.0.1 that Wake sends to
+
+// The watched sockets, two words each (a WSAPOLLFD: the SOCKET, then events in the low 16 bits and revents in the next
+// 16), with their tokens; entry 0 is the wake socket. `wakeAddress` is its address (a sockaddr_in).
+public struct PollerData {
+    List<unsigned long> fds
+    List<unsigned long> tokens
+    long wake
+    unsigned char[16] wakeAddress
+
+    public constructor() {
+        fds = List<unsigned long>()
+        tokens = List<unsigned long>()
+        wake = -1
+        wakeAddress = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+}
+
+function Events(int interest) -> unsigned long {
+    unsigned long e = 0
+    if ((interest & 1) != 0) {
+        e = e | kPollRead
+    }
+    if ((interest & 2) != 0) {
+        e = e | kPollWrite
+    }
+    return e
+}
+
+public function PollerOpen(ref PollerData d) -> long {
+    d.fds = List<unsigned long>()
+    d.tokens = List<unsigned long>()
+    d.wake = -1
+    long r = Start()
+    if (r < 0) {
+        return r
+    }
+    long s = Socket(2, 2)
+    if (s < 0) {
+        return s
+    }
+    for (unsigned long i = 0; i < 16; i++) {
+        d.wakeAddress[i] = 0
+    }
+    d.wakeAddress[0] = 2    // AF_INET
+    d.wakeAddress[4] = 127  // 127.0.0.1, port 0: the system picks one
+    d.wakeAddress[7] = 1
+    long length = 16
+    unsafe {
+        r = Bind(s, &d.wakeAddress[0], 16)
+        if (r == 0) {
+            r = LocalName(s, &d.wakeAddress[0], ref length)
+        }
+    }
+    if (r == 0) {
+        r = SetNonBlocking(s, true)
+    }
+    if (r < 0) {
+        Close(s)
+        return r
+    }
+    d.wake = s
+    d.fds.Push(s as unsigned long)
+    d.fds.Push(kPollRead)
+    d.tokens.Push(0)
+    return 0
+}
+
+// The entry of socket `s` (from 1: 0 is the wake socket), or 0 when it is not watched.
+function Find(ref PollerData d, long s) -> unsigned long {
+    for (unsigned long i = 1; i < d.tokens.Length(); i++) {
+        if (d.fds.Get(2 * i) == s as unsigned long) {
+            return i
+        }
+    }
+    return 0
+}
+
+// op 1 watch, 3 change, 2 stop, as epoll_ctl: -17 (EEXIST) to watch one twice, -2 (ENOENT) to change or stop one
+// that is not watched.
+public function PollerControl(ref PollerData d, long op, long s, unsigned long token, int interest) -> long {
+    unsigned long i = Find(ref d, s)
+    if (op == 1) {
+        if (i != 0) {
+            return -17
+        }
+        d.fds.Push(s as unsigned long)
+        d.fds.Push(Events(interest))
+        d.tokens.Push(token)
+        return 0
+    }
+    if (i == 0) {
+        return -2
+    }
+    if (op == 3) {
+        d.fds.At(2 * i) = s as unsigned long
+        d.fds.At(2 * i + 1) = Events(interest)
+        d.tokens.At(i) = token
+        return 0
+    }
+    // stop: the last entry takes its place
+    unsigned long last = d.tokens.Length() - 1
+    d.fds.At(2 * i) = d.fds.Get(2 * last)
+    d.fds.At(2 * i + 1) = d.fds.Get(2 * last + 1)
+    d.tokens.At(i) = d.tokens.Get(last)
+    d.fds.Pop()
+    d.fds.Pop()
+    d.tokens.Pop()
+    return 0
+}
+
+public unsafe function PollerWait(ref PollerData d, ptr<unsigned long> tokens, ptr<unsigned int> flags, long max, long ms) -> long {
+    unsigned long count = d.tokens.Length()
+    for (unsigned long i = 0; i < count; i++) {
+        d.fds.At(2 * i + 1) = d.fds.Get(2 * i + 1) & 65535  // revents back to 0
+    }
+    int r = WSAPoll(d.fds.items, count as unsigned int, if (ms < 0) -1 else ms as int)
+    if (r < 0) {
+        return Errno()
+    }
+    long out = 0
+    for (unsigned long i = 0; i < count; i++) {
+        unsigned long revents = (d.fds.Get(2 * i + 1) >> 16) & 65535
+        if (revents == 0) {
+            continue
+        }
+        if (i == 0) {
+            unsigned char[16] drop
+            while (true) {
+                int got = recv(d.wake as unsigned long, &drop[0], 16, 0)
+                if (got <= 0) {
+                    break
+                }
+            }
+            continue
+        }
+        if (out >= max) {
+            continue
+        }
+        unsigned int f = 0
+        if ((revents & kPollRead) != 0) {
+            f = f | 1
+        }
+        if ((revents & kPollWrite) != 0) {
+            f = f | 2
+        }
+        if ((revents & 2) != 0) {  // POLLHUP
+            f = f | 4
+        }
+        if ((revents & 5) != 0) {  // POLLERR, POLLNVAL
+            f = f | 8
+        }
+        tokens[out] = d.tokens.Get(i)
+        flags[out] = f
+        out++
+    }
+    return out
+}
+
+// One byte to the wake socket: a WSAPoll that waits (or the next one) returns.
+public function PollerWake(ref PollerData d) -> long {
+    unsafe {
+        return WakeWith(d.wake, &d.wakeAddress[0])
+    }
+}
+
+// What a Waker needs: the wake socket, and its address (16 bytes) copied to `address`.
+public unsafe function PollerWakeInfo(ref PollerData d, ptr<unsigned char> address) -> long {
+    for (unsigned long i = 0; i < 16; i++) {
+        address[i] = d.wakeAddress[i]
+    }
+    return d.wake
+}
+
+// One byte from socket `wake` to its own address. From any thread.
+public unsafe function WakeWith(long wake, ptr<unsigned char> address) -> long {
+    unsigned char one = 1
+    long r = SendTo(wake, &one, 1, address, 16)
+    return if (r < 0 && r != -11) r else 0
+}
+
+public function PollerClose(ref PollerData d) -> long {
+    long r = 0
+    if (d.wake >= 0) {
+        r = Close(d.wake)
+    }
+    d.wake = -1
+    d.fds.Clear()
+    d.tokens.Clear()
+    return r
+}

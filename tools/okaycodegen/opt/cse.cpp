@@ -113,6 +113,8 @@ bool isCompare(Inst::Op op) {
 bool eligible(const Inst& in, bool plainLoads) {
     if (in.dst < 0) return false;
     switch (in.op) {
+    case Inst::Op::Select:
+        return false;  // its third operand (args[0]) is not in the key
     case Inst::Op::Vec:
         return false;  // a vector operation's key would need its vop, lane and picks (design note 61): not shared
     case Inst::Op::Mov: case Inst::Op::Lea: case Inst::Op::LeaFrame: case Inst::Op::Local:

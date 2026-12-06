@@ -7,6 +7,7 @@
 #include "check.hpp"
 
 #include "float_programs.hpp"
+#include "select_programs.hpp"
 #include "switch_programs.hpp"
 #include "win64_programs.hpp"
 #include "x64/select.hpp"
@@ -96,6 +97,21 @@ void* load(Image& im, const std::string& entry, std::size_t& size) {
     if (mem == MAP_FAILED) return nullptr;
     std::memcpy(mem, im.bytes.data(), im.bytes.size());
     return static_cast<unsigned char*>(mem) + im.labels.at(entry);
+}
+
+// One of the three ways the hand-built programs are selected: variant 0 as written with registers, 1 with every value
+// in its stack slot (no register allocation), 2 after the optimizer. `what` names the target and the variant.
+Image selectVariant(Function f, x64::Target t, int variant, const char* slotsWord, std::string& what) {
+    Module m;
+    m.funcs.push_back(std::move(f));
+    if (variant == 2) optimizeModule(m, 2);
+    setAllocateRegisters(variant != 1);
+    Image im;
+    x64::selectFunction(im, m.funcs[0], t);
+    setAllocateRegisters(true);
+    what = std::string(t == x64::Target::Win64 ? "Windows x64" : "System V") +
+           (variant == 0 ? "" : variant == 1 ? slotsWord : ", optimized");
+    return im;
 }
 
 }  // namespace
@@ -369,15 +385,8 @@ int main() {
         for (x64::Target t : targets) {
             const bool win = t == x64::Target::Win64;
             for (int variant = 0; variant < 3; ++variant) {
-                Module m;
-                m.funcs.push_back(pickFunction("pick"));
-                if (variant == 2) optimizeModule(m, 2);
-                setAllocateRegisters(variant != 1);
-                Image im;
-                x64::selectFunction(im, m.funcs[0], t);
-                setAllocateRegisters(true);
-                const std::string what = std::string(win ? "Windows x64" : "System V") +
-                                         (variant == 0 ? "" : variant == 1 ? ", index in its slot" : ", optimized");
+                std::string what;
+                Image im = selectVariant(pickFunction("pick"), t, variant, ", index in its slot", what);
                 std::size_t size = 0;
                 void* fn = im.bad ? nullptr : load(im, "pick", size);
                 check(what + ": the switch selected and loaded", fn != nullptr, im.why);
@@ -393,6 +402,35 @@ int main() {
                 }
                 check(what + ": the jump table goes to the right block for every argument", all);
                 munmap(static_cast<unsigned char*>(fn) - im.labels.at("pick"), size);
+            }
+        }
+    }
+    {  // Select (cmovcc): fused compares, a condition read as a value, constants, both conventions
+        using namespace select_programs;
+        int count = 0;
+        const long long (*xs)[2] = mixArgs(count);
+        const x64::Target targets[] = {x64::Target::SysV, x64::Target::Win64};
+        for (x64::Target t : targets) {
+            const bool win = t == x64::Target::Win64;
+            for (int variant = 0; variant < 3; ++variant) {
+                std::string what;
+                Image im = selectVariant(mixFunction("mix"), t, variant, ", values in their slots", what);
+                std::size_t size = 0;
+                void* fn = im.bad ? nullptr : load(im, "mix", size);
+                check(what + ": the selects selected and loaded", fn != nullptr, im.why);
+                if (!fn) continue;
+                bool all = true;
+                for (int i = 0; i < count; ++i) {
+                    long long got = win ? reinterpret_cast<MS long long (*)(long long, long long)>(fn)(xs[i][0], xs[i][1])
+                                        : reinterpret_cast<long long (*)(long long, long long)>(fn)(xs[i][0], xs[i][1]);
+                    if (got != mixExpected(xs[i][0], xs[i][1])) {
+                        all = false;
+                        std::fprintf(stderr, "  mix(%lld, %lld) = %lld, want %lld\n", xs[i][0], xs[i][1], got,
+                                     mixExpected(xs[i][0], xs[i][1]));
+                    }
+                }
+                check(what + ": every select picks the right value", all);
+                munmap(static_cast<unsigned char*>(fn) - im.labels.at("mix"), size);
             }
         }
     }

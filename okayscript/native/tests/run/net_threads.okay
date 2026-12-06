@@ -1,0 +1,187 @@
+module net_threads
+import okay.net
+import okay.net.dns as dns
+import okay.os
+import okay.thread
+
+// okay.net with threads (stage 14), over loopback only. linux-x64 and windows-x64 (the AArch64 simulator runs threads
+// in turns on one host thread, so a thread blocked in accept would stop them all): a server thread that blocks in
+// Accept and echoes ten clients; a Waker that wakes a Poller another thread waits on; and net.QueryDns against a
+// pretend name server on 127.0.0.1 run by a thread: two answers (the first reply with a wrong id, which must be
+// ignored), a "no such name", and a reply cut short (TC) that sends the client to TCP for the full answer.
+
+function Put16(ref string out, unsigned long v) {
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+// The reply to `query`: its id (plus `idDelta`, to make a wrong one), `flags`, the question copied, and one answer
+// record (a pointer to the question's name, `type`, class IN, ttl 60, `data`) when `data` is not empty.
+function Reply(string_view query, unsigned long flags, unsigned short type, string_view data, unsigned long idDelta) -> string {
+    string out = string("")
+    Put16(ref out, (((query[0] as unsigned long) << 8) | (query[1] as unsigned long)) + idDelta)
+    Put16(ref out, flags)
+    Put16(ref out, 1)
+    Put16(ref out, if (data.length > 0) 1 else 0)
+    Put16(ref out, 0)
+    Put16(ref out, 0)
+    out.Append(query[12..query.length])  // the question as it came
+    if (data.length > 0) {
+        Put16(ref out, 49164)  // 0xC00C: the name at 12
+        Put16(ref out, type as unsigned long)
+        Put16(ref out, 1)
+        Put16(ref out, 0)
+        Put16(ref out, 60)
+        Put16(ref out, data.length)
+        out.Append(data)
+    }
+    return out
+}
+
+// The question's name and type.
+function Question(string_view query, ref string name) -> unsigned short {
+    unsigned long at = 12
+    dns.ReadName(query, ref at, ref name)
+    return ((query[at] as unsigned short) << 8) | (query[at + 1] as unsigned short)
+}
+
+// The address bytes of `text`.
+function Raw(string_view text) -> string {
+    string out = string("")
+    net.Address a = net.ParseHost(text, 0) catch net.Any4(0)
+    unsigned long n = if (a.IsV4()) 4 else 16
+    for (unsigned long i = 0; i < n; i++) {
+        out.PushByte(a.bytes[i])
+    }
+    return out
+}
+
+// The pretend name server: five UDP questions in the order the client asks them; after each cut-short reply, one TCP
+// connection with the full answer (two bytes of length, then the message).
+function Serve(net.UdpSocket udp, net.TcpListener tcp) throws net.NetError {
+    for (unsigned long q = 0; q < 5; q++) {
+        string query = string("")
+        net.Address from = net.Any4(0)
+        try udp.ReceiveFrom(ref query, 512, ref from)
+        string name = string("")
+        unsigned short type = Question(query.AsStr(), ref name)
+        bool a = type == dns.kTypeA
+        if (dns.SameName(name.AsStr(), "nope.test")) {
+            try udp.SendTo(Reply(query.AsStr(), 33155, type, "", 0).AsStr(), from)  // 0x8183: no such name
+        } else if (dns.SameName(name.AsStr(), "big.test")) {
+            try udp.SendTo(Reply(query.AsStr(), 33664, type, "", 0).AsStr(), from)  // 0x8380: TC, cut short
+            net.TcpStream c = try tcp.Accept()
+            string head = string("")
+            try c.ReadExact(ref head, 2)
+            unsigned long length = ((head.AsStr()[0] as unsigned long) << 8) | (head.AsStr()[1] as unsigned long)
+            string again = string("")
+            try c.ReadExact(ref again, length)
+            string raw = Raw(if (a) "1.2.3.4" else "2001:db8::b16")
+            string msg = Reply(again.AsStr(), 33152, type, raw.AsStr(), 0)  // 0x8180: an answer
+            string framed = string("")
+            Put16(ref framed, msg.Length())
+            framed.Append(msg.AsStr())
+            try c.Write(framed.AsStr())
+        } else {
+            if (q == 0) {
+                // first a reply with the wrong id, which the client must ignore
+                try udp.SendTo(Reply(query.AsStr(), 33152, type, Raw("6.6.6.6").AsStr(), 1).AsStr(), from)
+            }
+            string raw = Raw(if (a) "10.20.30.40" else "2001:db8::7")
+            try udp.SendTo(Reply(query.AsStr(), 33152, type, raw.AsStr(), 0).AsStr(), from)
+        }
+    }
+}
+
+function Show(string_view name, net.Address server) {
+    try {
+        List<net.Address> all = try net.QueryDns(name, server, 2000)
+        string line = string("")
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            line.Append(" ")
+            line.Append(all.Get(i).HostText().AsStr())
+        }
+        print($"{name}:{line.AsStr()}")
+    } catch (net.NetError e) {
+        print($"{name}: {net.ErrorText(e)}")
+    }
+}
+
+// Ten clients one after another; their echoes that came back right.
+function Clients(net.Address at) -> unsigned long throws net.NetError {
+    unsigned long good = 0
+    for (unsigned long i = 0; i < 10; i++) {
+        net.TcpStream c = try net.Connect(at)
+        try c.Write($"hello {i}\n")
+        string back = string("")
+        try c.ReadExact(ref back, $"hello {i}\n".Length())
+        if (back.AsStr() == $"hello {i}\n".AsStr()) {
+            good++
+        }
+    }
+    return good
+}
+
+// The server: ten connections accepted one after another, each line echoed.
+function Echoes(net.TcpListener server) -> long throws net.NetError {
+    long served = 0
+    for (unsigned long i = 0; i < 10; i++) {
+        net.TcpStream s = try server.Accept()
+        string got = string("")
+        while (got.Length() == 0 || got.AsStr()[got.Length() - 1] != 10) {
+            if (try s.Read(ref got, 64) == 0) {
+                break
+            }
+        }
+        try s.Write(got.AsStr())
+        served++
+    }
+    return served
+}
+
+function main() {
+    try {
+        // a server thread blocked in Accept (the listener moves into it), ten clients one after another here
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        net.Address at = try server.LocalAddress()
+        var h = spawn () => Echoes(server) catch -1
+        unsigned long good = try Clients(at)
+        print($"server thread served {h.Join()}, echoes right {good}")
+
+        // a Waker from another thread
+        net.Poller p = try net.NewPoller()
+        net.Waker w = p.MakeWaker()
+        var waker = spawn () => {
+            os.SleepMs(50)
+            try {
+                try w.Wake()
+            } catch (net.NetError e) {
+                print($"wake: {net.ErrorText(e)}")
+            }
+        }
+        List<net.Event> events = List<net.Event>()
+        long before = os.MonotonicNs()
+        try p.Wait(ref events, 5000)
+        long waited = (os.MonotonicNs() - before) / 1000000
+        waker.Join()
+        print($"woken by another thread: {events.Length()} events, before the 5 s timeout: {waited < 4000}")
+
+        // the pretend name server (both sockets move into its thread)
+        net.UdpSocket udp = try net.BindUdp(net.Loopback4(0))
+        net.Address dnsAt = try udp.LocalAddress()
+        net.TcpListener tcp = try net.Listen(dnsAt)
+        var ns = spawn () => {
+            try {
+                try Serve(udp, tcp)
+            } catch (net.NetError e) {
+                print($"name server thread: {net.ErrorText(e)}")
+            }
+        }
+        Show("game.test", dnsAt)
+        Show("nope.test", dnsAt)
+        Show("big.test", dnsAt)
+        ns.Join()
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+}

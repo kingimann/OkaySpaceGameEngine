@@ -119,7 +119,7 @@ std::vector<std::string> UploadArgv(const std::string& steamcmd, const LoginInfo
     if (!login.guardCode.empty()) { a.push_back("+set_steam_guard_code"); a.push_back(login.guardCode); }
     a.push_back("+login");
     a.push_back(login.account);
-    if (!login.password.empty()) a.push_back(login.password);
+    if (!login.password.empty() && login.passwordInArguments) a.push_back(login.password);
     a.push_back("+run_app_build");
     a.push_back(appBuildFile);
     a.push_back("+quit");
@@ -301,6 +301,10 @@ void OutputReader::Feed(const std::string& bytes) {
     }
     // A prompt waits on the same line with no line end: look at the unfinished line too. The prompt texts are unverified.
     const std::string low = okay::str::LowerAscii(partial_);
+    if (Has(low, "password:") && !Has(low, "invalid password")) {
+        passwordPrompt_ = true;
+        p_.phase = Phase::LoggingIn;
+    }
     if (Has(low, "steam guard code") || Has(low, "two-factor code") || Has(low, "two factor code")) {
         p_.phase = Phase::WaitingForGuardCode;
         p_.lastLine = MaskSecrets(partial_, secrets_);

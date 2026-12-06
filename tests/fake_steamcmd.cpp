@@ -7,6 +7,8 @@
 //   guard     asks "Steam Guard code:" and reads it from standard input (ABCDE works)
 //   slow      prints progress for a long time (for Cancel)
 //   leak      echoes the password it was given, to prove the Publishing Manager masks it
+// An account written "pw-<mode>" with no password after it asks "password:" first and reads the password from standard
+// input (how the Publishing Manager sends it by default), then goes on as <mode>.
 // With only "+quit" it prints an update and quits with 0.
 // With "--build-game SCENE OUT_DIR" it stands in for the editor's headless export: writes OUT_DIR/Game.exe and quits with 0,
 // or quits with 1 when SCENE is "broken.okayscene".
@@ -43,6 +45,13 @@ int main(int argc, char** argv) {
         std::cout << "[  0%] Checking for available updates...\n[----] Downloading update (1,024 of 1,024 KB)...\n"
                   << "[----] Update complete, launching Steamcmd...\nSteam Console Client (c) Valve Corporation - version 1700000000\n";
         return 0;
+    }
+    if (account.rfind("pw-", 0) == 0) {
+        account = account.substr(3);
+        if (password.empty()) {
+            std::cout << "password: " << std::flush;
+            if (!std::getline(std::cin, password) || password.empty()) { std::cout << "\nFAILED (Invalid Password)\n"; return 5; }
+        }
     }
     std::cout << "Logging in user '" << account << "' to Steam Public..." << std::flush;
     if (account == "guard" && guard.empty()) {

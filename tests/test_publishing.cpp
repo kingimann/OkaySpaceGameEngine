@@ -221,8 +221,12 @@ void TestScripts() {
 
     // The command line: the password only in argv, masked in the log line.
     steam::LoginInfo login{"builder", "hunter2 pw", "QW3RT"};
-    const auto argv = steam::UploadArgv("/x/steamcmd", login, "/s/app_build_1.vdf");
-    CHECK(argv.size() == 9 && argv[1] == "+set_steam_guard_code" && argv[3] == "+login" && argv[5] == "hunter2 pw" && argv[8] == "+quit");
+    auto argv = steam::UploadArgv("/x/steamcmd", login, "/s/app_build_1.vdf");
+    // The default: the password is not in the argument list (it goes to steamcmd's prompt).
+    CHECK(argv.size() == 8 && argv[1] == "+set_steam_guard_code" && argv[3] == "+login" && argv[4] == "builder" && argv[5] == "+run_app_build");
+    login.passwordInArguments = true;   // the fallback switch: Valve's documented form
+    argv = steam::UploadArgv("/x/steamcmd", login, "/s/app_build_1.vdf");
+    CHECK(argv.size() == 9 && argv[5] == "hunter2 pw" && argv[8] == "+quit");
     const std::string shown = steam::MaskedCommandLine(argv, {login.password});
     CHECK(!Contains(shown, "hunter2") && !Contains(shown, "QW3RT") && Contains(shown, "+login builder ********"));
     steam::LoginInfo cached{"builder", "", ""};
@@ -313,7 +317,7 @@ void TestSteamCmdRuns() {
     {
         steam::Job j;
         steam::RunSpec spec;
-        spec.argv = steam::UploadArgv(fake, {"leak", password, ""}, (dir / "app_build_1172560.vdf").string());
+        spec.argv = steam::UploadArgv(fake, {"leak", password, "", true}, (dir / "app_build_1172560.vdf").string());
         spec.secrets = {password};
         spec.logFile = dir / "logs" / "run1.log";
         std::string err;
@@ -332,6 +336,35 @@ void TestSteamCmdRuns() {
         for (const std::string& l : j.TakeLines()) { any = true; CHECK(!Contains(l, password)); }
         CHECK(any);
     }
+    // The default: the password typed into steamcmd's prompt through standard input, never in the argument list.
+    {
+        steam::Job j;
+        steam::RunSpec spec;
+        spec.argv = steam::UploadArgv(fake, {"pw-leak", password, ""}, "x.vdf");
+        spec.secrets = {password};
+        spec.promptPassword = password;
+        spec.logFile = dir / "logs" / "prompt.log";
+        std::string err;
+        CHECK(j.Start(spec, err));
+        for (const std::string& a : spec.argv) CHECK(a != password);
+        RunToEnd(j);
+        CHECK(j.State().phase == steam::Phase::Succeeded);
+        const std::string log = Get(spec.logFile);
+        CHECK(Contains(log, "(password typed into steamcmd's prompt)") && Contains(log, "debug: signed in with ********") && !Contains(log, password));
+    }
+    // No password to give: steamcmd's prompt gets end of input when it ends, and the run fails in plain words.
+    {
+        steam::Job j;
+        steam::RunSpec spec;
+        spec.argv = steam::UploadArgv(fake, {"pw-ok", "", ""}, "x.vdf");
+        std::string err;
+        CHECK(j.Start(spec, err));
+        for (int w = 0; j.Poll() && w < 3000; w += 10) {
+            if (w == 500) j.Cancel();   // a real steamcmd would wait at its prompt: the admin cancels
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(!j.Running());
+    }
     // status = 6.
     {
         steam::Job j;
@@ -346,7 +379,7 @@ void TestSteamCmdRuns() {
     {
         steam::Job j;
         steam::RunSpec spec;
-        spec.argv = steam::UploadArgv(fake, {"guard", password, ""}, "x.vdf");
+        spec.argv = steam::UploadArgv(fake, {"guard", password, "", true}, "x.vdf");
         spec.secrets = {password};
         spec.logFile = dir / "logs" / "guard.log";
         std::string err;

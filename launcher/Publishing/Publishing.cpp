@@ -33,6 +33,7 @@ bool SteamUpload::Start(const fs::path& configDir, const Product& p, const Uploa
     steam::RunSpec spec;
     spec.argv = steam::UploadArgv(tool.path, login, appFile.string());
     spec.secrets = {login.password, login.guardCode};
+    if (!login.passwordInArguments) spec.promptPassword = login.password;   // the default: typed into its prompt, not in argv
     spec.logFile = log_;
     record_ = BuildRecord();
     record_.store = "steam";

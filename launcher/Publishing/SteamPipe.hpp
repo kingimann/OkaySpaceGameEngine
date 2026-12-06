@@ -58,9 +58,15 @@ struct LoginInfo {
     std::string account;          ///< the build account's name
     std::string password;         ///< "" = use steamcmd's saved sign-in (config.vdf)
     std::string guardCode;        ///< "" = none; else passed first as +set_steam_guard_code <code>
+    /// How the password reaches steamcmd. false (the default): `+login <account>` alone, and the password is typed into
+    /// steamcmd's own "password:" prompt through its standard input, so it never sits in the program's argument list where
+    /// other programs on the PC could read it. true: Valve's documented form `+login <account> <password>` (the fallback switch,
+    /// for a steamcmd that does not read its prompt from a pipe). That steamcmd reads the prompt from a pipe is unverified.
+    bool passwordInArguments = false;
 };
 
 /// argv for an upload: {steamcmd, [+set_steam_guard_code, code,] +login, account, [password,] +run_app_build, file, +quit}.
+/// The password is in the list only with LoginInfo::passwordInArguments.
 std::vector<std::string> UploadArgv(const std::string& steamcmd, const LoginInfo& login, const std::string& appBuildFile);
 /// argv that only starts steamcmd and quits (its first start updates itself): {steamcmd, +quit}.
 std::vector<std::string> CheckArgv(const std::string& steamcmd);
@@ -117,6 +123,10 @@ public:
     void Finish(int exitCode, bool cancelled);
     /// Mask this too from now on (a Steam Guard code typed during the run).
     void AddSecret(const std::string& s) { if (!s.empty()) secrets_.push_back(s); }
+    /// steamcmd printed its password prompt (text from memory, unverified: "password:" on the line being written).
+    bool PasswordPrompted() const { return passwordPrompt_; }
+    /// The password was typed in: wait for the next prompt.
+    void PasswordSent() { passwordPrompt_ = false; partial_.clear(); }
     /// The Steam Guard code was sent: back to signing in.
     void CodeSent() { if (p_.phase == Phase::WaitingForGuardCode) p_.phase = Phase::LoggingIn; partial_.clear(); }
     const Progress& State() const { return p_; }
@@ -130,6 +140,7 @@ private:
     std::string partial_;
     std::vector<std::string> fresh_;
     Progress p_;
+    bool passwordPrompt_ = false;
     bool sawSuccess_ = false;
     bool sawFailure_ = false;
 };

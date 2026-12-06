@@ -69,6 +69,8 @@ struct RunSpec {
     std::string workDir;                 ///< "" = the steamcmd folder
     std::vector<std::string> secrets;    ///< masked in every line and in the logged command line (the password, a code)
     fs::path logFile;                    ///< "" = no log; else the full masked output goes here
+    /// Typed into steamcmd's "password:" prompt through its standard input (once), when it asks. "" = never.
+    std::string promptPassword;
 };
 
 /// One steamcmd run. Start, then Poll() once a frame until it returns false. Not copyable.
@@ -103,7 +105,7 @@ private:
     RunSpec spec_;
     std::string commandLine_;
     std::vector<std::string> pending_;
-    bool running_ = false, cancelled_ = false;
+    bool running_ = false, cancelled_ = false, passwordSent_ = false;
     int exitCode_ = -1;
 };
 

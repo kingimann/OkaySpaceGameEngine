@@ -136,6 +136,7 @@ bool Job::Start(const RunSpec& spec, std::string& error) {
     if (spec.argv.empty()) { error = "Nothing to run."; return false; }
     spec_ = spec;
     cancelled_ = false;
+    passwordSent_ = false;
     exitCode_ = -1;
     pending_.clear();
     reader_.reset(new OutputReader(spec.secrets));
@@ -164,6 +165,12 @@ bool Job::Poll() {
     const bool still = child_->Poll(out, err);
     if (!out.empty()) reader_->Feed(out);
     if (!err.empty()) reader_->Feed(err);
+    if (reader_->PasswordPrompted() && !passwordSent_ && !spec_.promptPassword.empty()) {
+        passwordSent_ = true;   // once: a second prompt means it was refused, and the reader reports that
+        reader_->PasswordSent();
+        Log("(password typed into steamcmd's prompt)\n");
+        child_->WriteInput(spec_.promptPassword + "\n");
+    }
     for (std::string& l : reader_->TakeLines()) { Log(l + "\n"); pending_.push_back(std::move(l)); }
     if (!still) {
         running_ = false;

@@ -385,7 +385,7 @@ void TestWholeUpload() {
     p.name = "G";
     p.version = "1.0";
     p.steam.appId = 1172560;
-    p.steam.buildAccount = "leak";   // the fake echoes the password back
+    p.steam.buildAccount = "pw-leak";   // the fake asks for the password, then echoes it back
     p.steam.depots = {DefaultDepot(1172560, (config / "content").string())};
     c.products.push_back(p);
 
@@ -428,7 +428,7 @@ void TestWholeUpload() {
     CHECK(Contains(Get(up.LogFile()), "debug: signed in with ********"));
 
     // A failed upload is recorded as such, without a branch set live.
-    p.steam.buildAccount = "status6";
+    p.steam.buildAccount = "pw-status6";
     SteamUpload bad;
     CHECK(bad.Start(config, p, req, {FAKE_STEAMCMD, "test"}, &audit, err));
     for (int w = 0; bad.Poll() && w < 20000; w += 10) std::this_thread::sleep_for(std::chrono::milliseconds(10));

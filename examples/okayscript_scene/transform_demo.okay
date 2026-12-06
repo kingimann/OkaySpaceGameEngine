@@ -1,0 +1,59 @@
+// The engine's transform hierarchy (parents and children, local and world positions), written in OkayScript: a port
+// of the C++ okay::Transform (okayscript/engine/scene/transform_tree.okay in the source tree; the release puts a copy
+// beside this file with the vector maths it imports, scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay   (it prints transform_demo.out)
+// The engine itself still uses its C++ Transform; tests/okayscript_compare/interop/transform_tree_compare.cpp checks
+// that both give the same bits on 100,000 random steps. Our own code.
+import okay.math
+import transform_tree as tt
+import engine.math.vec3 as v3
+
+// Two decimals, and no "-0.0".
+function R(float x) -> float { return math.Round(x * 100.0) / 100.0 + 0.0 }
+function Show(string_view label, v3.Vec3 p) { print($"{label}: ({R(p.x)}, {R(p.y)}, {R(p.z)})") }
+
+var t = tt.NewTree()
+int car = t.Add()
+int wheel = t.Add()
+int driver = t.Add()
+int box = t.Add()
+string_view[4] names = ["car", "wheel", "driver", "box"]
+
+// A car at (10, 0, 0), turned 90 degrees to the left about the up axis and scaled 2x. The quaternion is
+// (0, sin 45, 0, cos 45) with both written as the nearest float.
+t.SetLocalPosition(car, v3.V(10.0, 0.0, 0.0))
+t.SetLocalRotation(car, tt.Q(0.0, 0.70710677, 0.0, 0.70710677))
+t.SetLocalScale(car, v3.V(2.0, 2.0, 2.0))
+
+// The wheel is one unit along the car's own x axis. Turned and scaled with the car, that is 2 units along -z.
+t.SetParent(wheel, car, false)
+t.SetLocalPosition(wheel, v3.V(1.0, 0.0, 0.0))
+Show("Wheel in the world", t.Position(wheel))
+Show("A point 1 unit up from the wheel", t.TransformPoint(wheel, v3.V(0.0, 1.0, 0.0)))
+
+// Sibling order: children keep the order they were added in until moved.
+t.SetParent(driver, car, false)
+t.SetParent(box, car, false)
+function Order(ref tt.Tree t, int parent, string_view[4] names) -> string {
+    string s = $"{names[t.GetChild(parent, 0) as unsigned long]}"
+    for (int k = 1; k < t.ChildCount(parent); k++) { s = $"{s}, {names[t.GetChild(parent, k) as unsigned long]}" }
+    return s
+}
+print($"Children of the car: {Order(ref t, car, names)}")
+t.SetSiblingIndex(box, 0)
+print($"After moving the box first: {Order(ref t, car, names)}")
+
+// The wheel falls off: it leaves the car but keeps where it is in the world (worldPositionStays).
+t.SetParent(wheel, -1, true)
+Show("Wheel's own position now (a root)", t.LocalPosition(wheel))
+Show("Wheel's own scale now", t.LocalScale(wheel))
+print($"Children of the car: {Order(ref t, car, names)}")
+
+// Moving the car moves what is still under it.
+t.Translate(car, v3.V(0.0, 0.0, 5.0), 1)
+Show("Driver after the car moved 5 along z", t.Position(driver))
+Show("Wheel (not under the car any more)", t.Position(wheel))
+
+// A transform cannot go under its own child (that would make a loop): refused, nothing changes.
+print($"Put the car under its driver: {t.SetParent(car, driver, false)}")
+print($"Driver is under the car: {t.IsChildOf(driver, car)}, depth {t.Depth(driver)}")

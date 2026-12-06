@@ -56,4 +56,20 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
     echo "FAIL shipped example okayscript_ai/path_demo ($flags): output differs from path_demo.out"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path_demo.out"
+# examples/okayscript_scene (docs/try_it/osscene-*.md): the transform demo imports the engine's transform port and the
+# vector maths it uses, which the release copies beside it (scripts/build-windows-dist.sh); laid out the same way here.
+SC="$(cd "$EX/../okayscript_scene" && pwd)"
+mkdir -p "$W/scene"
+cp "$SC"/*.okay "$W/scene/"
+cp "$EX/../../okayscript/engine/scene/transform_tree.okay" "$EX/../../okayscript/engine/math/vec3.okay" "$W/scene/"
+scene_pass=0
+for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+  # shellcheck disable=SC2086
+  if ! "$OK" build $flags "$W/scene/transform_demo.okay" -o "$W/scene/transform_demo" > "$W/err" 2>&1; then
+    echo "FAIL shipped example okayscript_scene/transform_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+  fi
+  if "$W/scene/transform_demo" | cmp -s - "$SC/transform_demo.out"; then pass=$((pass + 1)); scene_pass=$((scene_pass + 1)); else
+    echo "FAIL shipped example okayscript_scene/transform_demo ($flags): output differs from transform_demo.out"; fail=$((fail + 1)); fi
+done
+echo "shipped examples (examples/okayscript_scene): $scene_pass of 3 builds print transform_demo.out"
 [[ "$fail" == 0 ]]

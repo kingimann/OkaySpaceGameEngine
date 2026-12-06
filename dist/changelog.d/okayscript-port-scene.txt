@@ -1,0 +1,7 @@
+section: OkayScript
+---
+- The engine's transform hierarchy (parents and children, local and
+  world positions, rotations and scales, child order) now also exists
+  in OkayScript, side by side with the C++ (which stays in use). Tests
+  show both give exactly the same numbers. Try the demo:
+  Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay

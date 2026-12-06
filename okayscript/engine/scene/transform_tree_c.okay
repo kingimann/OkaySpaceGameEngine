@@ -1,0 +1,180 @@
+module transform_tree_c
+import okay.mem
+import engine.math.vec3 as v3
+import transform_tree as tt
+
+// The C interface of transform_tree.okay (docs/scripting/okayscript_systems_design.md sections 21 and 91; an `export "C"`
+// list), in its own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. A tree is a handle (0: none);
+// a transform is its number in the tree. Vec3 is okay::Vec3 and Quat okay::Quat by value (x y z, x y z w floats).
+//   uint64_t okay_tt_new()                       void okay_tt_free(uint64_t h)
+//   int32_t  okay_tt_add(h)                      a new root transform; its number
+//   void     okay_tt_set_local(h, i, Vec3 p, Quat r, Vec3 s)     void okay_tt_get_local(h, i, Vec3*, Quat*, Vec3*)
+//   bool     okay_tt_set_parent(h, i, int32_t parent, bool worldPositionStays)   parent -1: a root
+//   int32_t  okay_tt_parent(h, i)
+//   Vec3     okay_tt_position(h, i)   Quat okay_tt_rotation(h, i)   Vec3 okay_tt_lossy_scale(h, i)
+//   void     okay_tt_matrix(h, i, float* out16)  uint64_t okay_tt_world_version(h, i)
+//   void     okay_tt_set_position / set_rotation / set_lossy_scale(h, i, value)
+//   void     okay_tt_translate(h, i, Vec3 delta, int32_t space)   0 Local, 1 World
+//   Vec3     okay_tt_convert(h, i, int32_t what, Vec3 v)   0 TransformPoint, 1 TransformVector, 2 TransformDirection,
+//            3 InverseTransformPoint, 4 InverseTransformVector, 5 InverseTransformDirection
+//   int32_t  okay_tt_child_count(h, i)   okay_tt_get_child(h, i, index)   okay_tt_sibling_index(h, i)
+//   void     okay_tt_set_sibling_index(h, i, index)   okay_tt_move_child(h, i, child, dir)
+//   void     okay_tt_move_child_to_edge(h, i, child, bool toFront)   okay_tt_reorder_child(h, i, child, anchor, bool after)
+//   void     okay_tt_detach_children(h, i)
+//   bool     okay_tt_is_child_of(h, i, ancestor)   int32_t okay_tt_root(h, i)   int32_t okay_tt_depth(h, i)
+//   void     okay_tt_counters(h, uint64_t* walkSteps, uint64_t* rebuilds, uint64_t* childWork)
+// Our own code.
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<tt.Tree> h = mem.Alloc(SizeOf<tt.Tree>()) as ptr<tt.Tree>
+        *h = tt.NewTree()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<tt.Tree> p = h as ptr<tt.Tree>
+        tt.Tree t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<tt.Tree>())
+    }
+}
+function Add(unsigned long h) -> int {
+    unsafe { return (*(h as ptr<tt.Tree>)).Add() }
+}
+function SetLocal(unsigned long h, int i, v3.Vec3 p, tt.Quat r, v3.Vec3 s) {
+    unsafe {
+        ptr<tt.Tree> t = h as ptr<tt.Tree>
+        (*t).SetLocalPosition(i, p)
+        (*t).SetLocalRotation(i, r)
+        (*t).SetLocalScale(i, s)
+    }
+}
+function GetLocal(unsigned long h, int i, ref v3.Vec3 p, ref tt.Quat r, ref v3.Vec3 s) {
+    unsafe {
+        ptr<tt.Tree> t = h as ptr<tt.Tree>
+        p = (*t).LocalPosition(i)
+        r = (*t).LocalRotation(i)
+        s = (*t).LocalScale(i)
+    }
+}
+function SetParent(unsigned long h, int i, int parent, bool stays) -> bool {
+    unsafe { return (*(h as ptr<tt.Tree>)).SetParent(i, parent, stays) }
+}
+function ParentOf(unsigned long h, int i) -> int {
+    unsafe { return (*(h as ptr<tt.Tree>)).Parent(i) }
+}
+function Position(unsigned long h, int i) -> v3.Vec3 {
+    unsafe { return (*(h as ptr<tt.Tree>)).Position(i) }
+}
+function Rotation(unsigned long h, int i) -> tt.Quat {
+    unsafe { return (*(h as ptr<tt.Tree>)).Rotation(i) }
+}
+function LossyScale(unsigned long h, int i) -> v3.Vec3 {
+    unsafe { return (*(h as ptr<tt.Tree>)).LossyScale(i) }
+}
+function Matrix(unsigned long h, int i, float[] out) {
+    tt.Mat4 m = tt.MIdentity()
+    unsafe { m = (*(h as ptr<tt.Tree>)).LocalToWorldMatrix(i) }
+    for (unsigned long k = 0; k < 16 && k < out.length; k++) { out[k] = m.m[k] }
+}
+function WorldVersion(unsigned long h, int i) -> unsigned long {
+    unsafe { return (*(h as ptr<tt.Tree>)).WorldVersion(i) }
+}
+function SetPosition(unsigned long h, int i, v3.Vec3 v) {
+    unsafe { (*(h as ptr<tt.Tree>)).SetPosition(i, v) }
+}
+function SetRotation(unsigned long h, int i, tt.Quat q) {
+    unsafe { (*(h as ptr<tt.Tree>)).SetRotation(i, q) }
+}
+function SetLossyScale(unsigned long h, int i, v3.Vec3 v) {
+    unsafe { (*(h as ptr<tt.Tree>)).SetLossyScale(i, v) }
+}
+function Translate(unsigned long h, int i, v3.Vec3 delta, int space) {
+    unsafe { (*(h as ptr<tt.Tree>)).Translate(i, delta, space) }
+}
+function Convert(unsigned long h, int i, int what, v3.Vec3 v) -> v3.Vec3 {
+    unsafe {
+        ptr<tt.Tree> t = h as ptr<tt.Tree>
+        if (what == 0) { return (*t).TransformPoint(i, v) }
+        if (what == 1) { return (*t).TransformVector(i, v) }
+        if (what == 2) { return (*t).TransformDirection(i, v) }
+        if (what == 3) { return (*t).InverseTransformPoint(i, v) }
+        if (what == 4) { return (*t).InverseTransformVector(i, v) }
+        return (*t).InverseTransformDirection(i, v)
+    }
+}
+function ChildCount(unsigned long h, int i) -> int {
+    unsafe { return (*(h as ptr<tt.Tree>)).ChildCount(i) }
+}
+function GetChild(unsigned long h, int i, int index) -> int {
+    unsafe { return (*(h as ptr<tt.Tree>)).GetChild(i, index) }
+}
+function SiblingIndex(unsigned long h, int i) -> int {
+    unsafe { return (*(h as ptr<tt.Tree>)).GetSiblingIndex(i) }
+}
+function SetSiblingIndex(unsigned long h, int i, int index) {
+    unsafe { (*(h as ptr<tt.Tree>)).SetSiblingIndex(i, index) }
+}
+function MoveChild(unsigned long h, int i, int child, int dir) {
+    unsafe { (*(h as ptr<tt.Tree>)).MoveChild(i, child, dir) }
+}
+function MoveChildToEdge(unsigned long h, int i, int child, bool toFront) {
+    unsafe { (*(h as ptr<tt.Tree>)).MoveChildToEdge(i, child, toFront) }
+}
+function ReorderChild(unsigned long h, int i, int child, int anchor, bool after) {
+    unsafe { (*(h as ptr<tt.Tree>)).ReorderChild(i, child, anchor, after) }
+}
+function DetachChildren(unsigned long h, int i) {
+    unsafe { (*(h as ptr<tt.Tree>)).DetachChildren(i) }
+}
+function IsChildOf(unsigned long h, int i, int ancestor) -> bool {
+    unsafe { return (*(h as ptr<tt.Tree>)).IsChildOf(i, ancestor) }
+}
+function RootOf(unsigned long h, int i) -> int {
+    unsafe { return (*(h as ptr<tt.Tree>)).Root(i) }
+}
+function DepthOf(unsigned long h, int i) -> int {
+    unsafe { return (*(h as ptr<tt.Tree>)).Depth(i) }
+}
+function Counters(unsigned long h, ref unsigned long walk, ref unsigned long rebuilds, ref unsigned long childWork) {
+    unsafe {
+        ptr<tt.Tree> t = h as ptr<tt.Tree>
+        walk = (*t).walkSteps
+        rebuilds = (*t).rebuilds
+        childWork = (*t).childWork
+    }
+}
+
+export "C" "okay_tt_" {
+    new = New
+    free = Free
+    add = Add
+    set_local = SetLocal
+    get_local = GetLocal
+    set_parent = SetParent
+    parent = ParentOf
+    position = Position
+    rotation = Rotation
+    lossy_scale = LossyScale
+    matrix = Matrix
+    world_version = WorldVersion
+    set_position = SetPosition
+    set_rotation = SetRotation
+    set_lossy_scale = SetLossyScale
+    translate = Translate
+    convert = Convert
+    child_count = ChildCount
+    get_child = GetChild
+    sibling_index = SiblingIndex
+    set_sibling_index = SetSiblingIndex
+    move_child = MoveChild
+    move_child_to_edge = MoveChildToEdge
+    reorder_child = ReorderChild
+    detach_children = DetachChildren
+    is_child_of = IsChildOf
+    root = RootOf
+    depth = DepthOf
+    counters = Counters
+}

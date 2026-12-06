@@ -6757,3 +6757,102 @@ combat)"): the engine's inventory rules and combat maths in OkayScript, beside t
 - **Not done:** the grid bag (GridInventory, the grid moves, ToGrid and FromGrid), Use (it walks the scene), loot
   tables, recipes, equipment, weapon file reading and writing; running the OkayScript side in the engine (a CMake
   switch like `OKAY_OKAYSCRIPT_INPUT`); a Windows run.
+
+## 91. The scene while it moves: a C boundary, and the transform hierarchy port (2026-12-06)
+
+The first step of the "Scenes, objects and components" row (docs/status/okayscript_migration.md). The scene is the
+part everything else reads (physics, rendering, audio, AI, gameplay all walk objects, transforms and components), so it
+cannot move in one go. This note says how C++ and OkayScript share it while it moves, then reports the first pure part
+ported: the transform hierarchy. The C++ scene stays the engine's scene; nothing here is switched on.
+
+**Who owns what, in three stages.**
+1. *Now: C++ owns the scene.* `okay::Scene` keeps its objects, transforms and components. A system ported to
+   OkayScript (an OkayScript physics step, an OkayScript animator, ...) does not reach into C++ objects: it calls a small
+   set of C functions the engine exports (below). The pure kernels (this note's transform tree) run only in the
+   comparison tests and the demo.
+2. *Next: the data moves, the C++ classes become views.* One table at a time moves into OkayScript behind the same C
+   functions: first the transform tree (a `transform_tree.Tree` holds every transform; `okay::Transform` keeps its
+   number in the tree and forwards to it), then the object table (ids, names, active flags), then component lists. Each
+   move is behind a CMake switch, off by default, like `OKAY_OKAYSCRIPT_INPUT`, and is switched on only with the owner's
+   approval, after the engine's own tests and the comparison tests pass with it on.
+3. *Last: C++ is the view.* The C functions are implemented in OkayScript, and what is left of the C++ classes calls them.
+
+**The C boundary** (proposed; written in C terms so either side can implement it; not built yet). Rules: no C++
+pointers cross it, only numbers; floats in `okay::Vec3` and `okay::Quat` layout by value (x y z; x y z w); one thread
+(the main thread; the C++ registry's mutex stays C++'s business); no callbacks into OkayScript in stage 1. Names start
+with `okay_scene_`.
+- *Objects.* An object is its InstanceId (`uint64_t`, from 1 up, never reused in a run; 0 means none), which the engine
+  already has (`GameObject::InstanceId`, `GameObject::FromInstanceId`). `okay_scene_alive(id)`,
+  `okay_scene_create(name) -> id`, `okay_scene_destroy(id)` (at the end of the frame, as `Scene::Destroy`),
+  `okay_scene_active_self(id)`, `okay_scene_active_in_hierarchy(id)`, `okay_scene_set_active(id, bool)`,
+  `okay_scene_layer(id)`, `okay_scene_structure_version()` (moves whenever objects or component lists change, as
+  `Scene::StructureVersion`, so an OkayScript system can keep its own lists and rebuild them only then).
+- *Transforms.* Through the object id, the same calls as `transform_tree_c.okay` below (local get and set, world
+  position, rotation and lossy scale, the matrix, set parent with or without keeping the world pose, child count and
+  child, sibling index and moves, the point and direction conversions), plus `okay_scene_world_version(id)`, the
+  transform's world stamp: a system that cached a world value can check it with one call instead of reading it again.
+- *Components.* A component type is a number the engine gives out by name (`okay_scene_type("Rigidbody") -> type`,
+  with `okay_scene_type_base(type)` for the parent type, so "this type or one derived from it" can be answered on
+  either side). A component is (object id, component serial): the serial is a new per-component number given out when
+  it is added, never reused, because a list position changes when a component before it is removed.
+  `okay_scene_get_component(id, type) -> serial` (the first of that type or a derived type, in list order, the Transform
+  first, as `GetComponent<T>`), `okay_scene_components(id, type, out, max) -> count`, `okay_scene_add_component(id,
+  type) -> serial` (applying RequireComponent and DisallowMultipleComponent as `AddComponent<T>` does),
+  `okay_scene_remove_component(id, serial) -> bool`, `okay_scene_component_alive(id, serial)`.
+- *Component data.* A ported component keeps its own fields in an OkayScript table indexed by serial; the C++ component
+  keeps the serial. A C++ system that reads a ported component's field calls a getter that component's port exports
+  (as the audio and AI ports do now). No general reflection crosses the boundary.
+
+**Why numbers and not pointers.** A pointer to an `okay::Transform` is only good while the object lives and the scene
+does not move it; an id can be checked (`okay_scene_alive`) and the C++ and OkayScript sides can each keep their own
+storage behind it. The transform port below already works this way (transforms are numbers in a Tree).
+
+**The transform hierarchy port.** `okayscript/engine/scene/transform_tree.okay` (module `transform_tree`, 727 lines)
+is `engine/src/Scene/Transform.cpp` and the maths it uses (Mat4 and Quat from `okay/Math`) written again from our own
+C++: transforms are numbers in a `Tree` instead of pointers; everything else is the C++'s steps in the C++'s order, so
+every float has the same bits:
+- local position, rotation and scale; the world matrix, rotation and lossy scale built root first;
+- the world cache: no dirty flag (the C++'s local fields are public and written directly), but a per-transform copy of
+  the local values' bits, the parent and the parent's stamp the cache was built from; a read checks the chain up to the
+  root and rebuilds from the first level that changed. The stamps and the C++'s three counters (walk steps, rebuilds,
+  child-list work) move exactly as the C++'s do, so the comparison checks the cost as well as the answers;
+- reparenting with and without keeping the world pose (the parent's inverse when it has one, else the per-axis undo),
+  loops refused; the child lists, where a child leaving a list of 64 or more leaves a hole that is swept out in bulk once
+  holes pass half the list; sibling index, move by one, move to an edge, reorder next to another child, detach all;
+- conversions of points, vectors and directions to and from the world (the pseudo-inverse for a collapsed axis).
+Not ported (they need the scene or the C library's sin and cos, or are not pure): the sibling order of a scene's root
+objects (the port gives -1 for a root's sibling index), names and Find, LookAt, Rotate by angles, Euler angles, and
+Translate in Self space (its two world reads are one C++ expression whose order the compiler picks, the problem of
+note 85.1's random draws).
+
+`transform_tree_c.okay` exports it as `okay_tt_*` (a tree is a handle; 29 functions). This is the shape stage 2's
+`okay_scene_*` transform calls will have.
+
+**Results.** `tests/okayscript_compare/interop/transform_tree_compare.cpp` includes the engine's own
+`engine/src/Scene/Transform.cpp` (with two stand-in definitions for the two Scene functions it names but that a
+parented transform never calls: the root sibling order) and runs both on 400 random forests (80 of them wide: 70 to
+150 children under one parent, to make holes), 250 random steps each over 22 kinds of step (locals with zero,
+negative, tiny and huge scales, and zero, NaN and non-unit quaternions; world sets; translate; parenting with and without keeping the pose,
+loops; every child-order call; every conversion), comparing after every step and in full at the end: parent, local
+values, child order and the three counters, floats bit for bit (a NaN's sign is not compared). Two fixed cases are
+added because random steps would not reach them: a rotation of length exactly Mathf::Epsilon (1e-6 as a float; it must
+be scaled up, not reset), and 60 children leaving a list of 100 with no lookup between (the sweep must happen exactly
+when holes pass half). Result: 100,000 steps and 2 fixed cases, 0 differences; counters 107,711 walk steps, 26,379
+rebuilds, 100,295 child-list work on both sides. Run on linux-x64, as a shared library and as windows-x64 code
+through the stand-ins.
+
+**Planted bugs.** 22 one-line changes to the port; the test catches 20. The 2 it misses cannot change any result:
+`rw != 1.0` before the perspective divide (dividing by exactly 1.0 changes no bits), and the sibling-index fast path
+that trusts a child's stored slot (the slot is always right; the C++ keeps a slow search behind it, "should always
+be", and both give the same number).
+
+**Speed.** Not measured yet.
+
+**Language gaps found.** None new. Two known ones cost lines here: a list index must be `unsigned long`, so every
+`nodes[i]` is `nodes[i as unsigned long]`; and a call that changes `this` cannot read `this` in its arguments (OS2049,
+note 82 gap 2): `SetPosition(i, Position(i) + delta)` needs a local first.
+
+**Not done:** the object table (ids, registry, FromInstanceId), the component lists and their lookups and rules
+(the next step; their C++ first moves into a standard-library header the engine and the test share, as note 82 did for
+the inventory, because GameObject.cpp cannot be linked on its own), the C boundary itself (above is the design),
+running any of it in the engine, a Windows run of the comparison.

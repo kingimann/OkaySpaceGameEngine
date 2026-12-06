@@ -76,7 +76,7 @@ private:
     const VecEnv& env_;
 
     int w() const { return in_.extra == 1 || in_.extra == 2 || in_.extra == 8 ? in_.extra : 4; }
-    // SSE4.1 and SSE4.2 forms (design note 72), only when the program is built for a CPU that has them (--cpu
+    // SSE4.1 and SSE4.2 forms (design note 73), only when the program is built for a CPU that has them (--cpu
     // x86-64-v2 and above): the default output stays SSE2.
     static bool sse41() { return targetCpu().sse41; }
     static bool sse42() { return targetCpu().sse42; }
@@ -550,7 +550,7 @@ private:
         }
         put(0);
     }
-    // A 64-bit lane compare in SSE2 registers (SSE2 has no PCMPGTQ; design note 72 replaced the lane path here). A lane
+    // A 64-bit lane compare in SSE2 registers (SSE2 has no PCMPGTQ; design note 73 replaced the lane path here). A lane
     // is two 32-bit halves: a > b when the high halves compare greater, or are equal and the low halves compare greater
     // as unsigned numbers. PCMPGTD compares signed halves, so the top bit of each half that must compare unsigned is
     // flipped first in both operands (the low half always, the high half too for unsigned lanes); then one PCMPGTD gives

@@ -14,6 +14,7 @@
 # fatal: an object without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
 # must equal NAME.out and NAME.code (default 0); its standard error must equal NAME.err (default: empty).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt or --release).
+# OKAY_INTEROP_NAMES="a b" runs only the programs of those names (while working on them; the full run has none).
 # OKAY_INTEROP_TARGET=windows-stand-ins runs the same programs with the windows-x64 objects' code (section 33): each
 # object is built with `--target windows-x64 --windows-stand-ins` (the same code as the COFF object, written as an ELF
 # object whose kernel32 functions are Linux stand-ins that check the Microsoft x64 convention), and the C++ side calls it
@@ -100,6 +101,7 @@ for cpp in "${programs[@]}"; do
   name="$(basename "$cpp" .cpp)"
   base="${cpp%.cpp}"
   if [[ -f "$base.only" ]] && ! grep -qE -- "(^|[[:space:]])$RUN([[:space:]]|\$)" "$base.only"; then continue; fi
+  if [[ -n "${OKAY_INTEROP_NAMES:-}" && " $OKAY_INTEROP_NAMES " != *" $name "* ]]; then continue; fi
   problem=""
   interop_sources "$base" "$ROOT"
   objs=()

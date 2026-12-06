@@ -336,7 +336,7 @@ bool emitAtomic(Image& im, const std::string& name) {
         return true;
     }
     if (targetCpu().lse && (kind == "xadd" || kind == "xchg" || kind == "cas")) {
-        // --cpu armv8.1-a and up (design note 72): one LSE instruction instead of an exclusive loop.
+        // --cpu armv8.1-a and up (design note 73): one LSE instruction instead of an exclusive loop.
         if (kind == "xadd") {
             ldaddal(im, X1, X2, X0, size);
         } else if (kind == "xchg") {

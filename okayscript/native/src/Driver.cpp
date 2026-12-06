@@ -75,8 +75,8 @@ struct Options {
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
-    std::string cpu = "generic";  // --cpu: the instructions beyond the target's baseline (design note 72)
-    bool vectorize = true;        // --no-vectorize: no loop vectorizer (design note 72)
+    std::string cpu = "generic";  // --cpu: the instructions beyond the target's baseline (design note 73)
+    bool vectorize = true;        // --no-vectorize: no loop vectorizer (design note 73)
     std::vector<std::string> runArgs;
 };
 

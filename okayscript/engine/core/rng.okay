@@ -98,32 +98,33 @@ public struct Rng {
     }
 
     // ---- collections
-    // Shuffle `n` numbers at `p` in place (Fisher-Yates).
-    public unsafe function ShuffleI32(ref this, ptr<int> p, unsigned long n) {
+    // Shuffle the numbers in place (Fisher-Yates).
+    public function ShuffleI32(ref this, int[] items) {
+        unsigned long n = items.length
         if (n < 2) { return }
         unsigned long i = n - 1
         while (i > 0) {
             unsigned long j = Below((i + 1) as unsigned int) as unsigned long
-            int t = p[i]
-            p[i] = p[j]
-            p[j] = t
+            int t = items[i]
+            items[i] = items[j]
+            items[j] = t
             i -= 1
         }
     }
     // An index chosen with probability in proportion to weights[i] (negative and NaN weights count as 0); -1 when no
     // weight is positive.
-    public unsafe function WeightedIndex(ref this, ptr<float> weights, unsigned long n) -> int {
+    public function WeightedIndex(ref this, float[] weights) -> int {
         double total = 0.0
-        for i in 0..n {
-            if (weights[i] > 0.0) { total += weights[i] as double }
+        foreach (w in weights) {
+            if (w > 0.0) { total += w as double }
         }
         if (!(total > 0.0)) { return -1 }
         double r = ValueDouble() * total
         double acc = 0.0
         int last = -1
-        for i in 0..n {
-            if (!(weights[i] > 0.0)) { continue }
-            acc += weights[i] as double
+        foreach (i, w in weights) {
+            if (!(w > 0.0)) { continue }
+            acc += w as double
             last = i as int
             if (r < acc) { return i as int }
         }
@@ -139,36 +140,41 @@ public struct Rng {
         return r
     }
     public function ForkNamed(this, string_view name) -> Rng { return Fork(hash.Fnv1a(name)) }
+    // The same with the name's bytes (what C gives).
+    public function ForkNamedBytes(this, unsigned char[] name) -> Rng { return Fork(hash.Fnv1aBytes(name)) }
 
     // ---- state (save games, replays)
-    // The state as text into `out` (STATE_TEXT_LENGTH bytes); returns the length.
-    public unsafe function GetState(this, ptr<unsigned char> out) -> unsigned long {
+    // The state as text into `out` (room for STATE_TEXT_LENGTH bytes); returns the length.
+    public function GetState(this, unsigned char[] out) -> unsigned long {
         string text = $"pcg32:{state:x16}:{inc:x16}:{seed:x16}:{stream:x16}"
-        CopyBytes(out, text.AsStr().Data(), text.Length())
-        return text.Length()
+        string_view t = text.AsStr()
+        for i in 0..t.length {
+            out[i] = t[i]
+        }
+        return t.length
     }
-    // Restore from GetState text (`n` bytes at `text`). False, and nothing changed, when it is not such text (also when
-    // the increment is even, which no generator has).
-    public unsafe function SetState(ref this, ptr<unsigned char> text, unsigned long n) -> bool {
+    // Restore from GetState text. False, and nothing changed, when it is not such text (also when the increment is
+    // even, which no generator has).
+    public function SetState(ref this, unsigned char[] text) -> bool {
         string_view prefix = "pcg32:"
-        ptr<unsigned char> pre = prefix.Data()
+        unsigned long n = text.length
         if (n < 6) { return false }
-        for (unsigned long i = 0; i < 6; i++) {
-            if (text[i] != pre[i]) { return false }
+        for i in 0..6 {
+            if (text[i] != prefix[i]) { return false }
         }
         unsigned long[4] v = [0, 0, 0, 0]
         unsigned long pos = 6
-        for (unsigned long k = 0; k < 4; k++) {
+        for k in 0..4 {
             unsigned long end = n
             if (k < 3) {  // the next ':'
                 end = pos
-                while (end < n && text[end] != 58) { end += 1 }
+                while (end < n && text[end] != ':') { end += 1 }
                 if (end >= n) { return false }
             }
             if (end < pos || end - pos != 16) { return false }
             unsigned long value = 0
-            for (unsigned long i = pos; i < end; i++) {
-                int d = HexValue(text[i])
+            foreach (c in text[pos..end]) {
+                int d = HexValue(c)
                 if (d < 0) { return false }
                 value = (value << 4) | (d as unsigned long)
             }
@@ -185,65 +191,35 @@ public struct Rng {
     public function Equals(this, Rng o) -> bool { return state == o.state && inc == o.inc }
 }
 
-// ---- the C interface (section 21): an Rng is four unsigned long (32 bytes) the C++ side keeps; every call takes a pointer to it.
-export "C" function okay_rng_seed(ptr<Rng> r, unsigned long seed, unsigned long stream) {
-    unsafe { r[0].Seed(seed, stream) }
-}
-export "C" function okay_rng_next_u32(ptr<Rng> r) -> unsigned int {
-    unsafe { return r[0].NextUInt32() }
-}
-export "C" function okay_rng_next_u64(ptr<Rng> r) -> unsigned long {
-    unsafe { return r[0].NextUInt64() }
-}
-export "C" function okay_rng_value(ptr<Rng> r) -> float {
-    unsafe { return r[0].Value() }
-}
-export "C" function okay_rng_value_double(ptr<Rng> r) -> double {
-    unsafe { return r[0].ValueDouble() }
-}
-export "C" function okay_rng_range_f32(ptr<Rng> r, float min, float max) -> float {
-    unsafe { return r[0].RangeF32(min, max) }
-}
-export "C" function okay_rng_range_i32(ptr<Rng> r, int min, int max) -> int {
-    unsafe { return r[0].RangeI32(min, max) }
-}
-export "C" function okay_rng_below(ptr<Rng> r, unsigned int n) -> unsigned int {
-    unsafe { return r[0].Below(n) }
-}
-export "C" function okay_rng_bool(ptr<Rng> r) -> bool {
-    unsafe { return r[0].Bool() }
-}
-export "C" function okay_rng_chance(ptr<Rng> r, float p) -> bool {
-    unsafe { return r[0].Chance(p) }
-}
-export "C" function okay_rng_gaussian(ptr<Rng> r, float mean, float stddev) -> float {
-    unsafe { return r[0].Gaussian(mean, stddev) }
-}
-export "C" function okay_rng_shuffle_i32(ptr<Rng> r, ptr<int> p, unsigned long n) {
-    unsafe { r[0].ShuffleI32(p, n) }
-}
-export "C" function okay_rng_weighted_index(ptr<Rng> r, ptr<float> weights, unsigned long n) -> int {
-    unsafe { return r[0].WeightedIndex(weights, n) }
-}
-export "C" function okay_rng_fork(ptr<Rng> r, unsigned long id) -> Rng {
-    unsafe { return r[0].Fork(id) }
-}
-// `name` is `n` bytes of UTF-8 (no 0 at the end needed).
-export "C" function okay_rng_fork_named(ptr<Rng> r, ptr<unsigned char> name, unsigned long n) -> Rng {
-    unsafe { return r[0].Fork(hash.Fnv1aBytes(name, n)) }
-}
-export "C" function okay_rng_get_state(ptr<Rng> r, ptr<unsigned char> out) -> unsigned long {
-    unsafe { return r[0].GetState(out) }
-}
-export "C" function okay_rng_set_state(ptr<Rng> r, ptr<unsigned char> text, unsigned long n) -> bool {
-    unsafe { return r[0].SetState(text, n) }
-}
 // A loop on the OkayScript side, for the timing: `n` draws of NextUInt32, summed.
-export "C" function okay_rng_bench(ptr<Rng> r, int n) -> unsigned int {
+function Bench(ref Rng r, int n) -> unsigned int {
     unsigned int sum = 0
-    unsafe {
-        for (int i = 0; i < n; i++) { sum = sum +% r[0].NextUInt32() }
+    for i in 0..n {
+        sum = sum +% r.NextUInt32()
     }
     return sum
 }
 
+// ---- the C interface (section 21; round E8: an `export "C"` list): an Rng is four unsigned long (32 bytes) the C++
+// side keeps; a method that changes it takes a pointer to it, one that only reads it takes it by value; a slice is a
+// pointer and a count (GetState's `out` too: its room).
+export "C" "okay_rng_" {
+    seed = Rng.Seed
+    next_u32 = Rng.NextUInt32
+    next_u64 = Rng.NextUInt64
+    value = Rng.Value
+    value_double = Rng.ValueDouble
+    range_f32 = Rng.RangeF32
+    range_i32 = Rng.RangeI32
+    below = Rng.Below
+    bool = Rng.Bool
+    chance = Rng.Chance
+    gaussian = Rng.Gaussian
+    shuffle_i32 = Rng.ShuffleI32
+    weighted_index = Rng.WeightedIndex
+    fork = Rng.Fork
+    fork_named = Rng.ForkNamedBytes
+    get_state = Rng.GetState
+    set_state = Rng.SetState
+    bench = Bench
+}

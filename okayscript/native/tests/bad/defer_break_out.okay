@@ -1,0 +1,6 @@
+// Round E8: `break` inside a `defer` cannot leave the `defer` for a loop around it.
+for i in 0..3 {
+    defer {
+        if (i == 1) { break }
+    }
+}

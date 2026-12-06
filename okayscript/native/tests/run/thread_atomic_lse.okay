@@ -3,7 +3,7 @@ import okay.thread
 import okay.sync
 
 // thread_atomic_ops.okay built with --cpu armv8.1-a (thread_atomic_lse.flags; AArch64 only, .targets): the atomics are
-// then single LSE instructions (LDADDAL, SWPAL, CASAL; design note 72) instead of exclusive loops, with the same
+// then single LSE instructions (LDADDAL, SWPAL, CASAL; design note 73) instead of exclusive loops, with the same
 // results.
 // Compare-exchange, exchange, and/or/xor and narrow widths: a maximum kept with a CAS loop by 4 threads, a flag
 // handed over with Exchange, bit sets with Or, and a signed char and unsigned short that wrap.

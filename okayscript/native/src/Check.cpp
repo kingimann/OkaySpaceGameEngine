@@ -415,6 +415,7 @@ public:
         signaturesDone = true;
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             InFile(ScopeOf(P.structs[i].module).file, [&] { Implements(static_cast<int>(i)); });
+        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ExportLists(mods[i], *P.files[i]); });
         // a generic function with constraints is checked once against them (design note 2.3): an instance whose type
         // arguments are the type parameters themselves, which have only what their interfaces give (never compiled)
         for (std::size_t i = 0, n = P.funcs.size(); i < n; ++i) {
@@ -544,6 +545,20 @@ private:
         std::vector<Flow> fails;
     };
     std::vector<TryCtx> tries;
+    // Round E8 (`defer`): the `defer`s of the blocks around the statement being checked, oldest first, with the variables
+    // each uses (they cannot move until it has run); and, while a deferred statement is checked (deferDepth_ > 0), the
+    // variables from outside it that it uses (firstVar: the first variable declared inside it), innermost last.
+    struct DeferUse {
+        std::set<int> vars;
+        int line = 0;
+    };
+    struct DeferSet {
+        std::set<int> vars;
+        int firstVar = 0;
+    };
+    std::vector<DeferUse> defers_;
+    std::vector<DeferSet> deferSets_;
+    int deferDepth_ = 0;
     // Lambdas being checked (section 29), outermost first: each keeps the context around it and the names it captures.
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
@@ -1942,25 +1957,10 @@ private:
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
             // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
             // edge stubs, at the edge of an object).
-            if ((fd.cExport || fd.cExtern) && !kernel32 && target != Target::LinuxX64 && !P.objectMode)
-                Fail("OS2040", fd.line, fd.col,
-                     "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
-                     "(`--emit obj`) (sections 21, 33 and 37)");
             if ((fd.cExport || fd.cExtern) && !fd.typeParams.empty())
                 Fail("OS2040", fd.line, fd.col,
                      "a generic function has no one C signature: `export \"C\"` a function with fixed types that calls it");
-            if (fd.cExport || fd.cExtern) {
-                // The C name is the function's own name; two C functions of that name would be one symbol.
-                auto prev = cSymbols.find(fd.name);
-                if (prev != cSymbols.end())
-                    Fail("OS2042", fd.line, fd.col,
-                         "the C name `" + fd.name + "` is already used (" + prev->second + ")");
-                cSymbols[fd.name] = ms.name + " line " + std::to_string(fd.line);
-                fi.symbol = fd.name;
-                fi.cAbi = true;
-                fi.isExtern = fd.cExtern;
-                fi.kernel32 = kernel32;
-            }
+            if (fd.cExport || fd.cExtern) CSymbol(fd, ms, fi, kernel32);
             symbols.insert(fi.symbol);
             ms.funcs[fd.name] = static_cast<int>(P.funcs.size());
             P.funcs.push_back(std::move(fi));
@@ -1993,6 +1993,177 @@ private:
                 P.globals.push_back(std::move(gi));
             }
         }
+    }
+
+    // An `export "C"` or `extern "C"` function's C symbol: its own name (one C function of a name), where C functions may
+    // be (sections 21, 33 and 37). Also for the functions of `export "C"` lists (round E8).
+    void CSymbol(const FuncDecl& fd, const ModScope& ms, FuncInfo& fi, bool kernel32) {
+        if (!kernel32 && target != Target::LinuxX64 && !P.objectMode)
+            Fail("OS2040", fd.line, fd.col,
+                 "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
+                 "(`--emit obj`) (sections 21, 33 and 37)");
+        auto prev = cSymbols.find(fd.name);
+        if (prev != cSymbols.end())
+            Fail("OS2042", fd.line, fd.col, "the C name `" + fd.name + "` is already used (" + prev->second + ")");
+        cSymbols[fd.name] = ms.name + " line " + std::to_string(fd.line);
+        fi.symbol = fd.name;
+        fi.cAbi = true;
+        fi.isExtern = fd.cExtern;
+        fi.kernel32 = kernel32;
+    }
+
+    // ---- `export "C"` lists (round E8, X27)
+    // `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }`: for each entry an `export "C"` function named the prefix
+    // and the entry's name, made here as if written by hand (then checked and lowered as one), after every signature and
+    // interface default body is known (so `Vec3.Plus` from math.Fieldwise is found). Its C parameters, in order: a
+    // method's `this` (the struct by value; `ptr<T>` for `ref this`), then each parameter: by value, `ptr<T>` for `ref`,
+    // and `ptr<T>` and an `unsigned long` count for a slice `T[]`. Its body checks each pointer (a null one, or a null
+    // slice with a count above 0, is a panic that names the entry and the parameter) and calls the target with the
+    // places and slices they give. Only a function or method of this module (OS2180); not a generic, a constructor or
+    // destructor, a C function, one that throws or has a `ref` result (OS2181); the types are checked as for any
+    // `export "C"` (OS2041), at the entry.
+    void ExportLists(const ModScope& msc, const ModuleFile& file) {
+        ModScope& ms = const_cast<ModScope&>(msc);
+        for (const ExportList& l : file.exportLists) {
+            bool okPrefix = !l.prefix.empty() && !std::isdigit(static_cast<unsigned char>(l.prefix[0]));
+            for (char c : l.prefix) okPrefix = okPrefix && (std::isalnum(static_cast<unsigned char>(c)) || c == '_');
+            if (!okPrefix)
+                Fail("OS2180", l.line, l.col, "the prefix \"" + l.prefix + "\" is not the start of a C name (letters, digits "
+                                              "and '_', not a digit first)");
+            for (const ExportListEntry& en : l.entries) ExportEntryFunc(ms, l, en);
+        }
+    }
+    void ExportEntryFunc(ModScope& ms, const ExportList& l, const ExportListEntry& en) {
+        const std::string cname = l.prefix + en.name;
+        const std::string shown = en.target.size() == 1 ? en.target[0] : en.target[0] + "." + en.target[1];
+        auto refuse = [&](const char* code, const std::string& why) {
+            Fail(code, en.targetLine, en.targetCol, "`" + cname + " = " + shown + "`: " + why);
+        };
+        int gi = -1;
+        if (en.target.size() == 1) {
+            auto it = ms.funcs.find(en.target[0]);
+            if (it == ms.funcs.end())
+                refuse("OS2180", "no function `" + en.target[0] + "` in this module (an `export \"C\"` list names functions "
+                                 "and methods of its own module)");
+            gi = it->second;
+        } else {
+            auto st = ms.structs.find(en.target[0]);
+            if (st == ms.structs.end() && ms.imports.count(en.target[0]))
+                refuse("OS2180", "`" + en.target[0] + "` is another module: an `export \"C\"` list names functions and methods "
+                                 "of its own module (write a function here that calls it, and list that)");
+            if (st == ms.structs.end())
+                refuse("OS2180", "no struct `" + en.target[0] + "` in this module (an `export \"C\"` list names functions "
+                                 "and methods of its own module)");
+            const StructInfo& si = P.structs[static_cast<std::size_t>(st->second)];
+            if (si.isGeneric) refuse("OS2181", si.name + " is generic: it has no one C signature");
+            if (en.target[1] == "Init" || en.target[1] == "Cleanup")
+                refuse("OS2181", "a constructor or destructor is not called by name: export a function that makes or ends the value");
+            auto m = si.methods.find(en.target[1]);
+            if (m == si.methods.end()) refuse("OS2180", si.name + " has no method `" + en.target[1] + "`");
+            gi = m->second;
+        }
+        {
+            const FuncInfo& g = P.funcs[static_cast<std::size_t>(gi)];
+            if (g.isGeneric) refuse("OS2181", "a generic function has no one C signature (list a function with fixed types that calls it)");
+            if (g.cAbi) refuse("OS2181", "`" + shown + "` is already a C function");
+            if (g.error)
+                refuse("OS2181", "`" + shown + "` throws " + g.error->name + ", which C cannot see (export a function that "
+                                 "catches it and returns a number)");
+            if (g.refResult) refuse("OS2181", "a `ref` result cannot cross the C boundary (export a function that returns a pointer)");
+            if (ContainsSlice(g.result)) refuse("OS2181", "a slice result cannot cross the C boundary (return a count and fill a slice C gives)");
+        }
+        Expr at = MakeNode(ExprKind::Name, en.line, en.col);
+        auto d = std::make_shared<FuncDecl>();
+        d->name = cname;
+        d->line = en.line;
+        d->col = en.col;
+        d->cExport = true;
+        d->body = QStmt(StmtKind::Block, at);
+        std::vector<std::unique_ptr<Stmt>> checks;  // in `unsafe`: the null pointer checks, then the call
+        std::vector<std::unique_ptr<Expr>> args;
+        std::unique_ptr<Expr> recv;
+        auto param = [&](const std::string& name, const Type* t) {
+            Param p;
+            p.name = name;
+            p.line = en.line;
+            p.col = en.col;
+            p.type = TypeRefOf(t, en.line, en.col);
+            d->params.push_back(std::move(p));
+        };
+        auto nullPanic = [&](std::unique_ptr<Expr> bad, const std::string& what) {
+            auto call = std::make_unique<Expr>(MakeNode(ExprKind::Call, en.line, en.col));
+            call->kids.push_back(QName("panic", at));
+            call->kids.push_back(MetaLiteral(ExprKind::Str, at, cname + ": " + what));
+            std::vector<std::unique_ptr<Stmt>> then;
+            then.push_back(QExprStmt(std::move(call), at));
+            checks.push_back(QIf(std::move(bad), std::move(then), {}, false, at));
+        };
+        auto isNull = [&](const std::string& name) { return QBin("==", CastTo(QName(name, at), "unsigned long"), MetaLiteral(ExprKind::Int, at, "0"), at); };
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(gi)];
+        const std::vector<const Type*> gparams = g.params;
+        const std::vector<ParamMode> gmodes = g.modes;
+        const Type* gresult = g.result;
+        const bool method = g.methodOf >= 0;
+        for (std::size_t i = 0; i < gparams.size(); ++i) {
+            const Type* t = gparams[i];
+            const bool self = method && i == 0;
+            const std::string name = self ? "$this" : g.decl->params[i - (method ? 1 : 0)].name;
+            std::unique_ptr<Expr> arg;
+            if (t->kind == Type::Kind::Slice) {  // a pointer and a count
+                const std::string count = name + "$count";
+                param(name, PtrTo(t->elem));
+                param(count, u64);
+                nullPanic(QBin("&&", isNull(name), QBin(">", QName(count, at), MetaLiteral(ExprKind::Int, at, "0"), at), at),
+                          "`" + name + "` is a null pointer with a count above 0");
+                arg = MetaLiteral(ExprKind::Slice, at, "");
+                arg->kids.push_back(QName(name, at));
+                arg->kids.push_back(MetaLiteral(ExprKind::Int, at, "0"));
+                arg->kids.push_back(QName(count, at));
+            } else if (gmodes[i] == ParamMode::Ref && !t->isClass) {  // a pointer to the place
+                param(name, PtrTo(t));
+                nullPanic(isNull(name), "`" + (self ? std::string("this") : name) + "` is a null pointer");
+                arg = MetaLiteral(ExprKind::Index, at, "");
+                arg->kids.push_back(QName(name, at));
+                arg->kids.push_back(MetaLiteral(ExprKind::Int, at, "0"));
+                if (!self) arg->refArg = true;
+            } else {
+                param(name, t);
+                arg = QName(name, at);
+            }
+            if (self) recv = std::move(arg);
+            else args.push_back(std::move(arg));
+        }
+        if (gresult != voidT) d->result = TypeRefOf(gresult, en.line, en.col);
+        std::unique_ptr<Expr> call;
+        if (method) {
+            call = QCall(std::move(recv), en.target[1], std::move(args), at);
+        } else {
+            call = std::make_unique<Expr>(MakeNode(ExprKind::Call, en.line, en.col));
+            call->kids.push_back(QName(en.target[0], at));
+            for (auto& a : args) call->kids.push_back(std::move(a));
+        }
+        auto last = QStmt(gresult != voidT ? StmtKind::Return : StmtKind::ExprStmt, at);
+        last->expr = std::move(call);
+        checks.push_back(std::move(last));
+        auto un = QBlock(std::move(checks), at);
+        un->kind = StmtKind::Unsafe;
+        d->body->body.push_back(std::move(un));
+        // declared as `export "C" function <cname>(..)` would be
+        if (ms.funcs.count(cname) || ms.structs.count(cname) || ms.globals.count(cname) || ms.consts.count(cname))
+            Fail("OS2004", en.line, en.col, "`" + cname + "` is already defined in this module");
+        FuncInfo fi;
+        fi.name = cname;
+        fi.display = cname;
+        fi.module = ms.name;
+        fi.file = ms.file;
+        fi.decl = d.get();
+        fi.ownDecl = d;
+        CSymbol(*d, ms, fi, false);
+        symbols.insert(fi.symbol);
+        const int idx = static_cast<int>(P.funcs.size());
+        ms.funcs[cname] = idx;
+        P.funcs.push_back(std::move(fi));
+        Signature(P.funcs[static_cast<std::size_t>(idx)]);
     }
 
     // A method of struct `sid` (a non-generic struct, or an instance of a generic one): a function whose first
@@ -2073,8 +2244,13 @@ private:
         std::vector<LoopCtx> loops;
         const std::map<std::string, const Type*>* bind;
         std::vector<TryCtx> tries;
+        int deferDepth;
+        std::vector<DeferUse> defers;
+        std::vector<DeferSet> deferSets;
     };
-    Context SaveContext() { return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops, bind, tries}; }
+    Context SaveContext() {
+        return Context{fn, mod, scopes, flow, unsafeDepth, localConsts, loops, bind, tries, deferDepth_, defers_, deferSets_};
+    }
     void RestoreContext(Context& c) {
         fn = c.fn;
         mod = c.mod;
@@ -2085,6 +2261,9 @@ private:
         loops = std::move(c.loops);
         bind = c.bind;
         tries = std::move(c.tries);
+        deferDepth_ = c.deferDepth;
+        defers_ = std::move(c.defers);
+        deferSets_ = std::move(c.deferSets);
     }
     void EnterModule(const std::string& module) {
         fn = nullptr;
@@ -2245,6 +2424,9 @@ private:
             localConsts.clear();
             loops.clear();
             tries.clear();  // a `try` in a lambda passes its error to the lambda's caller (if it throws) or its own block
+            deferDepth_ = 0;  // round E8: a lambda's `return` leaves the lambda, not a `defer` around it
+            defers_.clear();
+            deferSets_.clear();
             BlockStmts(*d.body);
             if (!L.result) L.result = voidT;
             if (!flow.dead && L.result != voidT)
@@ -3334,6 +3516,9 @@ private:
         localConsts.clear();
         loops.clear();
         tries.clear();
+        deferDepth_ = 0;
+        defers_.clear();
+        deferSets_.clear();
         // each default value is checked here once, so a mistake in one is found even if no call uses it
         const std::size_t off = f.methodOf >= 0 ? 1 : 0;
         for (std::size_t i = 0; i < f.decl->params.size(); ++i) {
@@ -3457,8 +3642,97 @@ private:
 
     void BlockStmts(const Stmt& block) {
         scopes.emplace_back();
-        for (const auto& s : block.body) Statement(*s);
+        const std::size_t defersBefore = defers_.size();
+        for (const auto& s : block.body) {
+            if (s->kind == StmtKind::Defer) DeferStmt(*s);  // round E8: only here, directly in a block
+            else Statement(*s);
+        }
+        defers_.resize(defersBefore);  // the block's `defer`s have run: what they used may move again
         scopes.pop_back();
+    }
+
+    // ---- `defer` (round E8, X25)
+    // `defer statement`: the statement is checked here, where it is written (every name it uses must be set here), and
+    // runs at every way out of the block (Lower.cpp: an Owned entry of kind kDefer, run by CleanTo). So that what it
+    // reads is still there when it runs: it cannot leave its own code (return, throw, a `try` without its own `try`
+    // block, break or continue to a loop outside it: OS2184); it cannot move a value out of a variable from outside it,
+    // and no variable it uses can be moved until its block ends (OS2185); it cannot use a name that points into another
+    // variable or a view (a `match` or `is` name, a `ref` local, a string_view, slice or a struct holding one, a lambda
+    // that borrows: OS2186), whose target could change before it runs. A string_view or slice parameter may be used
+    // (what it looks into belongs to the caller), and cannot then be set again (OS2185).
+    void LeaveDefer(int line, int col, const std::string& what) {
+        Fail("OS2184", line, col, what + ": a `defer` runs while its block is being left, so it cannot leave it itself "
+                                  "(it may return, throw or break only inside its own code)");
+    }
+    void DeferStmt(Stmt& s) {
+        Stmt& inner = *s.body[0];
+        if (inner.kind == StmtKind::VarDecl || inner.kind == StmtKind::Const || inner.kind == StmtKind::Defer)
+            Fail("OS2183", inner.line, inner.col,
+                 std::string("`defer` runs a statement when its block ends: ") +
+                     (inner.kind == StmtKind::Defer ? "a `defer` of a `defer` would run at once (write both in the block)"
+                                                    : "a declaration there would end at once (declare it before the `defer`)"));
+        std::vector<LoopCtx> savedLoops = std::move(loops);
+        std::vector<TryCtx> savedTries = std::move(tries);
+        loops.clear();
+        tries.clear();
+        const Flow before = flow;
+        ++deferDepth_;
+        deferSets_.push_back(DeferSet{{}, static_cast<int>(fn->vars.size())});
+        try {
+            Scoped(inner);
+        } catch (...) {
+            --deferDepth_;
+            deferSets_.pop_back();
+            loops = std::move(savedLoops);
+            tries = std::move(savedTries);
+            throw;
+        }
+        --deferDepth_;
+        DeferSet used = std::move(deferSets_.back());
+        deferSets_.pop_back();
+        loops = std::move(savedLoops);
+        tries = std::move(savedTries);
+        flow = before;  // it runs later: nothing it sets or ends counts here
+        for (int v : used.vars) {
+            const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
+            std::string why;
+            if (vi.lentFrom >= 0 || vi.refLocal || (vi.isRef && !vi.isParam))
+                why = "points into `" + (vi.lentFrom >= 0 ? fn->vars[static_cast<std::size_t>(vi.lentFrom)].name : std::string("a place")) +
+                      "`, which may change before the `defer` runs";
+            else if (vi.borrowingClosure)
+                why = "holds a lambda that borrows names, which may move before the `defer` runs";
+            else if (SeesText(vi.type) && !vi.isParam)
+                why = "is a view (" + vi.type->name + "), and what it looks into may change before the `defer` runs";
+            if (!why.empty())
+                Fail("OS2186", s.line, s.col, "this `defer` uses `" + vi.name + "`, which " + why +
+                                                  ": use the value it stands for (copy it into a variable of its own first)");
+        }
+        // in an outer `defer` being checked (a `defer` inside a deferred block), what this one uses is used by that one too
+        for (DeferSet& outer : deferSets_)
+            for (int v : used.vars)
+                if (v < outer.firstVar) outer.vars.insert(v);
+        defers_.push_back(DeferUse{std::move(used.vars), s.line});
+    }
+    // Name `v` is used here (CheckInner): a `defer` being checked records it (round E8).
+    void DeferUsesVar(int v) {
+        for (DeferSet& d : deferSets_)
+            if (v < d.firstVar) d.vars.insert(v);
+    }
+    // Variable v's value moves out, or (`set`) a view parameter gets a new value, at line:col: refused while a `defer`
+    // that uses it waits, or from inside a `defer` (round E8).
+    void DeferMoveCheck(int v, int line, int col, bool set) {
+        const std::string& name = fn->vars[static_cast<std::size_t>(v)].name;
+        if (!set)
+            for (const DeferSet& d : deferSets_)
+                if (v < d.firstVar)
+                    Fail("OS2185", line, col, "a `defer` cannot move `" + name + "`: it runs when its block ends, and `" +
+                                                  name + "` would then be left without a value (pass it without moving)");
+        for (const DeferUse& d : defers_)
+            if (d.vars.count(v))
+                Fail("OS2185", line, col, "`" + name + "` is used by the `defer` on line " + std::to_string(d.line) +
+                                              ", which runs when its block ends: " +
+                                              (set ? std::string("this view cannot be set to another one before then")
+                                                   : std::string("its value cannot move out before then")));
     }
     void Scoped(Stmt& s) {
         scopes.emplace_back();
@@ -3532,6 +3806,8 @@ private:
             BlockStmts(s);
             --unsafeDepth;
             return;
+        case StmtKind::Defer:  // round E8: a `defer` directly in a block is DeferStmt (BlockStmts)
+            Fail("OS2183", s.line, s.col, "`defer` goes directly in a block (`{ .. }`): here it would run at once");
         case StmtKind::VarDecl: {
             if (!s.names.empty()) {  // `var (a, b) = tuple` (round E6, X18)
                 Destructure(s);
@@ -3595,6 +3871,8 @@ private:
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
             const Type* t = Target(target, plain);
             const int changedRoot = RootVar(&target);  // the names that point into it end after the value is read
+            if (!defers_.empty() && changedRoot >= 0 && SeesText(fn->vars[static_cast<std::size_t>(changedRoot)].type))
+                DeferMoveCheck(changedRoot, s.line, s.col, true);  // round E8: a view parameter a `defer` uses
             if (target.weakField) {
                 // `x.parent = p` (design note 38): the weak field refers to p's object without keeping it; `= none` (a
                 // `T?`) empties it
@@ -3872,6 +4150,7 @@ private:
                     break;
                 }
             }
+            if (at < 0 && deferDepth_ > 0) LeaveDefer(s.line, s.col, isBreak ? "`break` would leave the `defer`" : "`continue` would leave the `defer`");
             if (at < 0)
                 Fail("OS2024", s.line, s.col,
                      isBreak ? "`break` is only allowed inside a loop or a switch" : "`continue` is only allowed inside a loop");
@@ -3924,6 +4203,7 @@ private:
             return;
         }
         case StmtKind::Throw: {  // design note 35
+            if (deferDepth_ > 0 && tries.empty()) LeaveDefer(s.line, s.col, "`throw` would leave the `defer`");
             const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
             const Type* et = Check(*s.expr, want);
             if (!want && TakesTopLevelError()) ErrorType(et, s.expr->line, s.expr->col);
@@ -3956,6 +4236,7 @@ private:
             return;
         }
         case StmtKind::Return: {
+            if (deferDepth_ > 0) LeaveDefer(s.line, s.col, "`return` would leave the `defer`");
             if (s.op == "=>" && s.expr && fn->result == voidT) {  // `(..) => f(x)` where nothing is returned
                 s.kind = StmtKind::ExprStmt;
                 Statement(s);
@@ -5094,6 +5375,7 @@ private:
     // leaves the top-level code, and ends through MainError like a `main` that throws (design note 51).
     bool TakesTopLevelError() const { return fn && fn->decl && fn->decl->generated && tries.empty() && !fn->error; }
     void PassError(const Type* err, int line, int col, const std::string& what, Expr* call = nullptr) {
+        if (deferDepth_ > 0 && tries.empty()) LeaveDefer(line, col, what + " would pass its error out of the `defer`");
         if (TakesTopLevelError()) fn->error = err;
         if (fn && fn->inferError && !fn->error && tries.empty()) fn->error = err;  // design note 71: a task's error
         const Type* want = !tries.empty() ? tries.back().error : fn ? fn->error : nullptr;
@@ -5202,6 +5484,7 @@ private:
                                                   ": it cannot be used until it is set again");
             }
             e.var = v;
+            if (!deferSets_.empty()) DeferUsesVar(v);
             return fn->vars[static_cast<std::size_t>(v)].type;
         }
         case ExprKind::Unary: return Unary(e, want);
@@ -5891,6 +6174,11 @@ private:
             e.builtin = member == "Find" ? kStrFind : member == "StartsWith" ? kStrStarts : kStrEnds;
             return member == "Find" ? i64 : boolT;
         }
+        if (bt->kind == Type::Kind::Slice && member == "Data") {  // round E8: a slice's first item, as string_view's
+            if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`Data` takes no arguments, got " + std::to_string(nargs));
+            e.builtin = kStrData;  // the pointer is the first word of both
+            return PtrTo(bt->elem);
+        }
         if (bt == strT && (member == "Length" || member == "Data")) {
             if (nargs != 0)
                 Fail("OS2005", callee.line, callee.col, "`" + member + "` takes no arguments, got " + std::to_string(nargs));
@@ -6006,6 +6294,7 @@ private:
                 FailAt("OS2057", e, "`" + e.text + "` is only lent here (" +
                                         (v.isParam ? std::string("a parameter without `own`") : std::string("a `foreach` or `match` name")) +
                                         "): its value cannot move out of it");
+            if (!deferSets_.empty() || !defers_.empty()) DeferMoveCheck(e.var, e.line, e.col, false);
             e.moveFrom = true;
             v.everMoved = true;
             MarkMoved(e.var, e.line, e.col);
@@ -8057,7 +8346,7 @@ private:
     }
     static bool Declares(const Stmt& b) {
         for (const auto& k : b.body)
-            if (k->kind == StmtKind::VarDecl || k->kind == StmtKind::Const) return true;
+            if (k->kind == StmtKind::VarDecl || k->kind == StmtKind::Const || k->kind == StmtKind::Defer) return true;
         return false;
     }
     void Tidy(Stmt& s) {

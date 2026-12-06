@@ -116,7 +116,7 @@ is the same, `tests/same_code/queries.okay`). Its numbers are a sawtooth: with r
 coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, so a branchy loop is about 3x the C++
 there, written as a query or by hand.
 
-### The loop vectorizer and `--cpu` (design note 72, 2026-12-05)
+### The loop vectorizer and `--cpu` (design note 73, 2026-12-05)
 
 `--release` now turns simple counted loops into 16-byte SIMD loops (SSE2 on x86-64, Advanced SIMD on AArch64) with
 checks in front that send any other case to the original loop; results are the same bit for bit. Measured on
@@ -136,7 +136,7 @@ so only matmul's change (0.067 s to 0.045 s, ratio 1.54 to about 1.0) stands cle
 instruction counts (below) are the reliable measure: on AArch64 matmul -63%, query -7.7%, list -7.5%, json_typed
 -4.4%, json -3.7%, map -3.0%, derive -1.9%, scene -1.7%, crc -1.3%, every other benchmark the same or lower.
 
-Register compaction (design note 72, later the same day): `--release` frames no longer keep a stack slot for every
+Register compaction (design note 73, later the same day): `--release` frames no longer keep a stack slot for every
 register number inlining made (okay.dynamic.JsonObject's frame went from 14.6 KB to 4.1 KB, which fixed a stack
 overflow when reading JSON nested 512 deep). AArch64 instruction counts went down on every benchmark: dispatch -2.4%,
 derive -1.5%, text -1.3%, raster -1.0%, string -0.8%, json -0.7%, scene -0.7%, json_typed -0.5%, the rest 0.
@@ -355,7 +355,7 @@ these runs); see [What is still slow](#what-is-still-slow-and-why).
 From design note 32.3, 34.4 and 39 (all **Planned** compiler work):
 
 - **matmul**: the inner loop is now vectorized, its two bounds checks proven once in front of the vector loop (design
-  note 72); g++ -O3 and clang -O3 are still faster (they use wider steps and keep more in registers).
+  note 73); g++ -O3 and clang -O3 are still faster (they use wider steps and keep more in registers).
 - **dispatch**: three `Shape` implementations, so the interface calls stay indirect (round I1 tests at most two
   targets; three measured slower than the call).
 - **lexer**: byte classification goes through `string.At` with its bounds check.

@@ -1,0 +1,1 @@
+bad/export_list_throws.okay:8:11: error OS2181: `okay_get = Get`: `Get` throws E, which C cannot see (export a function that catches it and returns a number)

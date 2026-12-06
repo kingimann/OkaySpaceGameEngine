@@ -24,7 +24,8 @@ Contents
 Status: **Implemented** (building the compiler on Linux x86-64). **Experimental**: the Windows build of the compiler.
 
 - A Linux machine (x86-64) with `bash` and a C++17 compiler (`g++`). The compiler is built by a plain shell script,
-  not CMake. It is outside the engine's CMake build, CI checks and releases.
+  not CMake. (The engine's CMake build runs the same script with `--compiler-only` when it compiles engine systems
+  written in OkayScript, and the Windows releases carry a ready `Tools\okayscript.exe`.)
 - About 300 MB of free disk space for the build folder (`okayscript/native/build/` was 262 MB here).
 - To build `okayscript.exe` for Windows: the MinGW cross-compiler `x86_64-w64-mingw32-g++`. Windows releases and test
   builds of the engine carry it as `Tools\okayscript.exe`, so on Windows you can skip building it:
@@ -280,7 +281,12 @@ hi there
 The same text can mean different things in the two modes: `7 / 2` is `3` natively (integer division) and `3.5` on the
 VM, and a top-level variable is a local of the program natively but a global on the VM. So always say which one you
 want: `okayscript run` or `okayscript script`. `okayscript script` on a module file is refused ("this is a module
-file"). This wiki documents the native compiler; the script mode is described in `docs/scripting/okayscript.md`.
+file"). [Scripts and Programs](Scripts-and-Programs) has the table of what works in each way and the same job written
+both ways; the script mode's own guide is `docs/scripting/okayscript.md`.
+
+**Upgrading old files.** A project written with the older syntax (`i32`, `void F()`, `std.math`) is upgraded by
+`okayscript migrate <project folder>`: a report first, then `--apply` with a backup
+([Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate)).
 
 ## Editor support
 
@@ -294,7 +300,9 @@ definition"). The VS Code extension in `tools/okayscript-vscode/` starts it. Det
 
 - [Language Reference](Language-Reference): every rule of the language in one place.
 - [Data Types and Variables](Data-Types-and-Variables) and [Functions and Control Flow](Functions-and-Control-Flow).
-- [Working Code Examples](Working-Code-Examples): complete programs.
+- [Working Code Examples](Working-Code-Examples): complete programs, including async tasks, events, JSON, networking
+  and a game script.
+- [Scripts and Programs](Scripts-and-Programs): compiled programs and game scripts side by side.
 - [Common Errors and Solutions](Common-Errors-and-Solutions) when the compiler says no.
 
 Sources: `okayscript/native/build.sh`, `okayscript/native/src/Driver.cpp` (commands, exit codes, default output

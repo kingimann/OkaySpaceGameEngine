@@ -84,7 +84,7 @@ std::vector<std::uint8_t> WriteShaderBinary(const ShaderBinary& b) {
 }
 
 namespace {
-bool ParseContainer(const std::uint8_t* data, std::size_t size, ShaderBinary& out, std::string* error, bool numThreads) {
+bool ReadBgfxContainer(const std::uint8_t* data, std::size_t size, ShaderBinary& out, std::string* error, bool numThreads) {
     auto fail = [&](const char* why) { if (error) *error = why; return false; };
     if (!data && size) return fail("no data");
     Reader r{data, size};
@@ -136,10 +136,10 @@ bool ParseContainer(const std::uint8_t* data, std::size_t size, ShaderBinary& ou
 } // namespace
 
 bool ReadShaderBinary(const std::uint8_t* data, std::size_t size, ShaderBinary& out, std::string* error) {
-    if (ParseContainer(data, size, out, error, false)) return true;
+    if (ReadBgfxContainer(data, size, out, error, false)) return true;
     if (size >= 1 && data && data[0] == 'C') {   // a Metal compute container carries the workgroup size before the code
         std::string second;
-        if (ParseContainer(data, size, out, &second, true)) { if (error) error->clear(); return true; }
+        if (ReadBgfxContainer(data, size, out, &second, true)) { if (error) error->clear(); return true; }
     }
     return false;
 }

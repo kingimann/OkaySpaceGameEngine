@@ -118,6 +118,7 @@ release job or the installer build for this change.
 | osanim | The animation math with no scene (keyframe curves, the built-in humanoid's walk, run, crouch, crawl, gestures) in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Ctrl, Space: everything as before | Same results as the C++ on random inputs when both use the same sin/cos (Linux, and the Windows code through our stand-ins), within 0.05 degrees with the C library's; off by default (slower per call); nothing run on Windows |
 | osanimgraph | Clip sampling and blending, blend trees, layers and the Animator's transition tests in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Space, Ctrl: the same states and motion as before; an imported model with clips blends as before | Same results as the C++ on about 2.6 million random cases when both use the same sin, cos and acos (Linux, and the Windows code through our stand-ins); within 0.00000015 with the C library's; off by default (slower per call); no animated imported model ships, so the blending part needs your own; nothing run on Windows |
 | osasyncio | OkayScript async I/O: `async` code awaits sockets (`ReadAsync`, `WriteAsync`, `AcceptAsync`, `ConnectAsync`), files (`async.ReadFile`, `WriteFile`, `AppendFile`) and other programs (`okay.process`) without a thread per waiting task | `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo` | New on `claude2/okayscript-async-io`, not merged or released; tested on Linux (all three targets; Windows through our stand-ins); real Windows is unverified |
+| oscore | The engine's small text helpers, safe file-name check, StringId hash and CSS colour reader written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay` | New on `claude2/okayscript-port-core-1`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osdebug | Debugging compiled OkayScript: `okayscript debug` opens a program in a debugger; every Windows .exe gets a .pdb beside it | `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay` (needs WinDbg or Visual Studio) | New on `claude2/okayscript-debug`, not merged or released; tested on Linux (gdb, LLDB) and on GitHub's Windows runner with the console debugger cdb (a breakpoint by source line, the variables, the stack); the WinDbg and Visual Studio windows are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
@@ -2635,6 +2636,46 @@ Verified: all of the above on Linux (steps 1 to 3 run by hand with the compiler 
 through our stand-ins of the Windows calls (the echo test 1000 times on each). Unverified: a real Windows PC (`WSAPoll`,
 non-blocking sockets, `CreateProcessW` pipes, `TerminateProcess`), real ARM64 hardware, and that the release copies
 the two new example files (`examples/okayscript_async` is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`).
+
+## oscore. OkayScript ports of Core text helpers and the CSS colour reader (comparative, not switched on)
+
+**What it is.** The first pieces of the engine's "Core" written again in OkayScript, beside the C++: the small text
+helpers (lower and upper case, trimming, splitting, `key=value` settings lines, escaping text for XML), the check
+that a save-file or asset name is safe on every system (no `..`, no drive letters, no `CON` or `NUL`), the StringId
+hash the engine uses for names, and the CSS colour reader the in-game browser and the SVG reader use (`#f80`,
+`rgb(...)`, `hsl(...)`, `rebeccapurple`). The engine still runs the C++ copies. A test program runs both copies on the
+same inputs, including the repository's own files, and shows they give the same answers. Tracker row: "Core" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay`.
+   It compiles the demo (with the two port files the release puts in `examples\okayscript_core\engine\core`) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_core\text_demo.out`: three settings
+(`setting 'volume ' -> ' 0.8' (trimmed: 6 and 3 bytes)`, then `name` and `fullscreen`; the comment line is skipped),
+the pieces `red`, `green`, `blue`, the XML line `&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&apos;s&lt;/a&gt;`, six
+file names with their verdicts (`slot1.sav: ok`, `../secret.sav: contains '..'`, `CON.txt: a reserved device name`,
+`saves/slot 2.sav: ok`, `c:boot.sav: contains ':'`, `dots.: a part ends in a dot or a space`),
+`StringId of 'PlayerSpawn': #d47391899405cdef`, and seven colours: `#f80` is `255 136 0 255`, `#11223344` is
+`17 34 51 68`, `rgb(255 128 0 / 50%)` is `255 128 0 128`, `hsl(120, 100%, 25%)` is `0 128 0 255`, `RebeccaPurple` is
+`102 51 153 255`, `transparent` is `0 0 0 0`, and `rgb(1, 2)` is `not a colour`.
+
+**The C++ fix in this change.** A colour with a NUL byte inside a number (`rgb(10<NUL>px, 0, 0)`) used to be read as
+`rgb(10, 0, 0)`; now it is not a colour. Nothing a person types can contain a NUL, so this is not visible in the
+editor; `tests/test_css_color.cpp` checks it.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. On Linux:
+`okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="text_util_compare css_color_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+Every line must end in `0 differ` and the last line must say `identical`. With `OKAY_INTEROP_TIMING=1` it also prints
+how long both take (and the number of repository inputs) to standard error. In GitHub's `okaycodegen-run` workflow the
+"Windows" job runs the same programs on a real Windows machine.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and both comparisons on linux-x64, as a shared library and as Windows code through the stand-ins
+(about 120,000 generated text inputs, 175,000 repository inputs, 400,000 colours: 0 differences). Unverified: a real
+Windows run of the demo and of the comparison programs. Not done: the engine does not use these copies.
 
 ## oscript. One table of engine functions for OkayScript and C#
 

@@ -22,49 +22,49 @@ const float EPS = 0.0001   // kEps
 
 // okay::Vec3.
 public struct Vec3 {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 // okay::NavMesh::Poly, laid out the same (64 bytes).
 public struct Poly {
-    int[4] v            // corners: (minX,minZ) (maxX,minZ) (maxX,maxZ) (minX,maxZ)
-    int firstLink
-    int linkCount
-    float minX
-    float maxX
-    float minZ
-    float maxZ
+    public int[4] v            // corners: (minX,minZ) (maxX,minZ) (maxX,maxZ) (minX,maxZ)
+    public int firstLink
+    public int linkCount
+    public float minX
+    public float maxX
+    public float minZ
+    public float maxZ
     float minY
     float maxY
-    Vec3 center
-    int area
+    public Vec3 center
+    public int area
 }
 
 // okay::NavMesh::Link: a portal from polygon `from` to polygon `to`.
 public struct Link {
     int from
-    int to
-    Vec3 a
-    Vec3 b
+    public int to
+    public Vec3 a
+    public Vec3 b
 }
 
 // okay::NavOffMeshEdge: leave the mesh at `from` (on fromPoly), arrive at `to` (on toPoly).
 public struct OffMeshEdge {
-    Vec3 from
-    Vec3 to
-    int fromPoly
-    int toPoly
-    float cost
-    int area
-    int id
+    public Vec3 from
+    public Vec3 to
+    public int fromPoly
+    public int toPoly
+    public float cost
+    public int area
+    public int id
 }
 
 // okay::NavQueryFilter without its edge pointer (the edges come as their own slice): an area mask and a cost per area.
 public struct Filter {
-    unsigned int areaMask
-    float[32] areaCost
+    public unsigned int areaMask
+    public float[32] areaCost
 }
 
 const int AREA_COUNT = 32
@@ -124,16 +124,16 @@ function Cost(Filter f, int area) -> float {
 // The mesh as given, and the lookup grid built from it (NavMesh::BuildGrid): cell (x, z) lists the polygons whose
 // bounds touch it, in polygon order, at items[start[c] .. start[c + 1]].
 struct Mesh {
-    Vec3[] vertices
-    Poly[] polys
-    Link[] links
-    Vec3 boundsMin
-    Vec3 boundsMax
-    int gridW
-    int gridH
-    float gridCell
-    List<int> start
-    List<int> items
+    public Vec3[] vertices
+    public Poly[] polys
+    public Link[] links
+    public Vec3 boundsMin
+    public Vec3 boundsMax
+    public int gridW
+    public int gridH
+    public float gridCell
+    public List<int> start
+    public List<int> items
 }
 
 // The grid cells a polygon's bounds touch: x0..x1, z0..z1.
@@ -271,8 +271,8 @@ function FindNearestPoly(ref Mesh m, Vec3 p, Vec3 ext, ref Vec3 nearest) -> int 
 // The search's result: the polygons from start to end and, per polygon, how it was entered (-1: the start, a link
 // index, or -2 - e for off-mesh edge e).
 struct PolyPath {
-    List<int> polys
-    List<int> links
+    public List<int> polys
+    public List<int> links
 }
 
 // A* over the polygon graph (NavMesh::FindPolyPath).

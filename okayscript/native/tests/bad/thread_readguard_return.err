@@ -1,0 +1,1 @@
+bad/thread_readguard_return.okay:5:19: error OS2088: the result of `Get` cannot hold a ReadGuard<long>: a Guard points into its Mutex, so it stays in the function that called Lock (keep it in a local variable there)

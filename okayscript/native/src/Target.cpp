@@ -56,7 +56,9 @@ const std::vector<OsCall>& OsCalls() {
         {"UNLINKAT", 263, 35, nullptr, 3, nullptr},
         {"RENAMEAT2", 316, 276, nullptr, 5, nullptr},
         {"GETCWD", 79, 17, nullptr, 2, nullptr},
-        {"CLOCK_GETTIME", 228, 113, nullptr, 2, nullptr},
+        // clock_gettime(clock, ts); on windows-x64 CLOCK_MONOTONIC only, with the thread part of the OS layer
+        // (QueryPerformanceCounter, WindowsOs.cpp): okay.sync's timed waits measure the time left with it.
+        {"CLOCK_GETTIME", 228, 113, "__okay_os_clock_gettime", 2, nullptr},
         {"NANOSLEEP", 35, 101, nullptr, 2, nullptr},
         {"SCHED_GETAFFINITY", 204, 123, nullptr, 3, nullptr},
         {"PIPE2", 293, 59, nullptr, 2, nullptr},

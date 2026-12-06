@@ -2816,9 +2816,9 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 
 - Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
   calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
-  `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
+  a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
-  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (`Once`, `WaitGroup`, `Condition`, read-write locks, timed waits and a thread pool: section 74.2.) (User `class` types: only a `shareable class`
   is Transferable or Shareable, section 38.)
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
@@ -6017,3 +6017,39 @@ OS2209 (async) and OS2220 to OS2224 (events).
   Learn's pages of SetEnvironmentVariableW, SetFilePointerEx, GetStdHandle, ReadFile, WriteFile and CreateProcessW.
   Our own code; no code from any C library or other project. Unverified on a real Windows machine and a real ARM64
   machine.
+
+### 74.2 Stage 10: Once, WaitGroup, Condition, RwLock, timed waits, a thread pool
+
+- `okay.sync`: `Mutex.LockFor(ms)` and `TryLock()` give a Guard whose `Held()` says whether the lock was got (`At` and
+  `Get` panic when not); `Condition` (`Wait`, `WaitFor(ms)`, `NotifyAll`, `NotifyOne`; a counter of notices, as the
+  Channel's waits); `Once` (one word: not run, running, running with waiters, done); `WaitGroup` (`Add`, `Done`,
+  `Wait`, `WaitFor(ms)`, `Count`; `Done` past zero panics); `RwLock<T>` with `Read`/`ReadFor` (a `ReadGuard<T>`) and
+  `Write`/`WriteFor` (a Guard). A writer takes the lock word, so new readers wait behind it, then waits for the readers
+  inside to leave (the last one notifies it); readers cannot starve a writer.
+- Timed waits measure a deadline on the monotonic clock: clock_gettime(CLOCK_MONOTONIC) on Linux; on windows-x64 a new
+  `__okay_os_clock_gettime` in the thread part of the OS layer answers it from QueryPerformanceCounter and
+  QueryPerformanceFrequency (CLOCK_MONOTONIC only). futex(FUTEX_WAIT) gets the time left as a relative timespec and
+  answers ETIMEDOUT (-110); the Windows layer's futex now honours that timeout through SleepConditionVariableSRW's
+  milliseconds (rounded up) and returns -110 when it fails with the time out.
+- `okay.thread.Pool(count)`: `count` worker threads (at least 1) that take jobs from a `sync.Channel`. `pool.Gather`
+  and `pool.Each` (and their `..Throwing` twins: every job ends, then the first error in job order) send one job per
+  index or range and wait on a `WaitGroup`; the checker treats them as `thread.Gather` and `thread.Each` (the same
+  lambda rules), because it knows these names in `okay.thread`. A worker knows no types: a job carries the code of a
+  capture-free lambda that calls the generic job function for the call's types. When the Pool ends its queue closes
+  and its workers are joined.
+- Checker: `RwLock<T>` needs T Transferable (OS2082) and Shareable (OS2083); a `ReadGuard` cannot leave the function
+  that took it (OS2088, as a Guard); `RwLock`, `Once`, `WaitGroup` and `Condition` module variables are synchronized
+  (no OS2084).
+- Test stand-ins: SleepConditionVariableSRW with a timeout (futex with a timespec; ERROR_TIMEOUT 1460); every
+  stand-in program with threads gets the OkayScript stand-ins (Driver.cpp). The AArch64 simulator's futex takes a
+  timeout: a timed wait ends with ETIMEDOUT when every thread is waiting (the simulator has no real clock between
+  threads; the earliest deadline expires first), so timed waits are tested there for their result, not their length.
+- Found on the way, not fixed (compiler): a Mutex or RwLock passed as a plain parameter is copied, so the callee locks
+  its own copy. The tests and the wiki use module variables, `Shared`, or lambdas of Gather, Each, Scope and Pool.
+- Tests: `run/thread_once_waitgroup`, `run/thread_rwlock`, `run/thread_timed_waits`, `run/thread_pool` (same output
+  on linux-x64, linux-arm64 in the simulator and windows-x64 on the stand-ins; also in `thread_stress.sh`), and
+  `bad/thread_readguard_return`, `bad/thread_rwlock_pointer`, `bad/thread_rwlock_class`.
+- Written from: the futex(2), clock_gettime(2) man pages; Microsoft Learn's SleepConditionVariableSRW,
+  QueryPerformanceCounter and QueryPerformanceFrequency pages; the general ideas of a once flag, a counting wait group
+  and a writer-preferring read-write lock, in our own words and structure. No code from any other project.
+  Unverified on a real Windows machine and a real ARM64 machine.

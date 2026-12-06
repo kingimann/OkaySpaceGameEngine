@@ -1,0 +1,85 @@
+module thread_rwlock
+import okay.thread
+import okay.sync
+
+// sync.RwLock (2026-12-05): readers read at the same time, writers one at a time and alone. Four writer threads each
+// add 1 to a counter and push its new value 2,000 times through Write(); four reader threads read 2,000 times through
+// Read() and check that what they see is whole (the list's length equals the counter: a reader never sees a writer
+// half done). Then a reader inside a Read() while another thread reads too (two readers at once), and the module
+// variable form. Expected values worked out by hand.
+struct Table {
+    long counter
+    List<long> values
+}
+
+sync.RwLock<long> settings  // starts as 0; main sets 7
+
+function main() {
+    sync.RwLock<Table> table = sync.RwLock<Table>(Table { counter = 0, values = List<long>() })
+    sync.Atomic<long> torn = sync.Atomic<long>(0)
+    sync.Atomic<long> reads = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        for w in 0..4 {
+            s.Start(() => {
+                for i in 0..2000 {
+                    var g = table.Write()
+                    g.At().counter += 1
+                    long c = g.Get().counter
+                    g.At().values.Push(c)
+                }
+            })
+        }
+        for r in 0..4 {
+            s.Start(() => {
+                for i in 0..2000 {
+                    var g = table.Read()
+                    if (g.Get().values.Length() as long != g.Get().counter) {
+                        torn.Add(1, sync.Order.Relaxed)
+                    }
+                    reads.Add(1, sync.Order.Relaxed)
+                }
+            })
+        }
+    })
+    var g = table.Read()
+    print(g.Get().counter)                    // 8000
+    print(g.Get().values.Length())            // 8000
+    print(g.Get().values.Get(7999))           // 8000
+    print(torn.Load(sync.Order.SeqCst))       // 0
+    print(reads.Load(sync.Order.SeqCst))      // 8000
+
+    // two readers inside at once: the main thread holds a ReadGuard while a task reads (ReadFor gets in at once)
+    sync.Atomic<long> other = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        s.Start(() => {
+            var r = table.ReadFor(60000)
+            if (r.Held()) {
+                other.Store(r.Get().counter, sync.Order.SeqCst)
+            }
+        })
+    })
+    print(other.Load(sync.Order.SeqCst))      // 8000, read while g was held
+
+    // a module RwLock used from threads (a synchronized module variable)
+    {
+        var w = settings.Write()
+        w.At() = 7
+    }
+    List<long> seen = thread.Gather(4, (i) => {
+        if (i == 0) {
+            var w = settings.Write()
+            w.At() += 1
+        }
+        var r = settings.Read()
+        long v = r.Get()
+        long one = if (v == 7 || v == 8) 1 else 0
+        return one
+    })
+    long ok = 0
+    foreach (v in seen) {
+        ok += v
+    }
+    print(ok)                                 // 4
+    var last = settings.Read()
+    print(last.Get())                         // 8
+}

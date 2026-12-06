@@ -475,3 +475,233 @@ function RunNothing<F: () => void>(F task) {
 public unsafe function Detach<T>(own Handle<T> h) {
     h.block = 0
 }
+
+// ---- Pool: a fixed set of worker threads that run the work they are given (2026-12-05). `thread.Pool(4)` starts
+// four workers; `pool.Gather(count, (i) => ..)` and `pool.Each(count, parts, (first, end) => ..)` hand the work to them
+// as jobs and return when every job has ended, as thread.Gather and thread.Each do, but without starting a thread per
+// call. The lambda is checked as thread.Gather's and thread.Each's are (the checker treats these methods by their names,
+// design note 71): what it uses from outside is read only, Shareable, and it may read the caller's variables in place,
+// since the call waits. A job that throws: every job ends, then the first error in job order is thrown (the
+// ..Throwing twins). When the Pool ends, its workers finish the jobs they hold and stop (their threads are joined).
+// The jobs go through a sync.Channel; each call counts its own jobs with a sync.WaitGroup. A job is the address of
+// the call's lambda, its index or range, where its result goes, and `run`: the code of a lambda without captures that
+// calls the generic job function for this call's types (PoolGatherOne<R, F> ...), so the workers, which know no
+// types, call it through a function value made from that code. Our own code, from this design note.
+
+const unsigned long kPoolQueue = 256
+
+struct PoolJob {
+    unsigned long run    // the code of a `(unsigned long) => void` lambda that takes this job's address
+    unsigned long task   // the address of the call's lambda value
+    unsigned long first
+    unsigned long end
+    unsigned long out    // Gather: where the result goes (an R? that starts as None)
+    unsigned long slot   // ..Throwing: the job's error slot (an E? that starts as None), else 0
+    unsigned long done   // the address of the call's WaitGroup
+}
+
+public struct Pool {
+    unsigned long queue  // the address of the workers' sync.Channel<PoolJob> (a block of its own)
+    List<Handle<NoResult>> workers
+
+    // A pool of `count` worker threads (at least 1), started now.
+    public constructor(unsigned long count) {
+        unsigned long n = if (count == 0) 1 else count
+        unsafe {
+            unsigned long size = SizeOf<sync.Channel<PoolJob>>()
+            ptr<unsigned char> b = mem.Alloc(size)
+            for i in 0..size {
+                b[i] = 0  // a Channel of zero bytes has nothing to clean up
+            }
+            ptr<sync.Channel<PoolJob>> q = b as ptr<sync.Channel<PoolJob>>
+            q[0] = sync.Channel<PoolJob>(kPoolQueue)
+            unsigned long at = b as unsigned long
+            queue = at
+            for i in 0..n {
+                workers.Push(spawn PoolWorker(at))
+            }
+        }
+    }
+    // How many worker threads it has.
+    public function Workers(this) -> unsigned long {
+        return workers.Length()
+    }
+    // Run task(i) for i in 0..count as jobs of the pool; the results in order of i, once every job has ended.
+    public function Gather<R, F: (unsigned long) => R>(this, unsigned long count, F task) -> List<R> {
+        List<R> out = List<R>()
+        if (count == 0) {
+            return out
+        }
+        out.Reserve(count)
+        unsafe {
+            ptr<R?> results = NewOptionals<R>(count)
+            var runner = (unsigned long j) => PoolGatherOne<R, F>(j)
+            sync.WaitGroup wg = sync.WaitGroup()
+            wg.Add(count as unsigned int)
+            for i in 0..count {
+                PoolSend(queue, CodeOf(&runner as unsigned long), &task as unsigned long, i, 0,
+                         (results + i) as unsigned long, 0, &wg as unsigned long)
+            }
+            wg.Wait()
+            for i in 0..count {
+                R? got = results[i]
+                out.Push(got ?? Missing<R>())
+            }
+            mem.Free(results as ptr<unsigned char>, count * SizeOf<R?>())
+        }
+        return out
+    }
+    // Run task(first, end) over 0..count cut into `parts` ranges of nearly equal length, each a job of the pool;
+    // returns when all have ended.
+    public function Each<F: (unsigned long, unsigned long) => void>(this, unsigned long count, unsigned long parts, F task) {
+        unsigned long n = Parts(count, parts)
+        unsafe {
+            var runner = (unsigned long j) => PoolEachOne<F>(j)
+            sync.WaitGroup wg = sync.WaitGroup()
+            wg.Add(n as unsigned int)
+            for p in 0..n {
+                PoolSend(queue, CodeOf(&runner as unsigned long), &task as unsigned long, count * p / n,
+                         count * (p + 1) / n, 0, 0, &wg as unsigned long)
+            }
+            wg.Wait()
+        }
+    }
+    // Gather for a lambda that can fail (what the checker calls for one): every job ends, then the first error in
+    // job order is thrown.
+    public function GatherThrowing<R, E, F: (unsigned long) => R throws E>(this, unsigned long count, F task) -> List<R> throws E {
+        List<R> out = List<R>()
+        if (count == 0) {
+            return out
+        }
+        out.Reserve(count)
+        List<unsigned long> slots = NewSlots<E>(count)
+        bool failed = false
+        unsafe {
+            ptr<R?> results = NewOptionals<R>(count)
+            var runner = (unsigned long j) => PoolGatherOneCatching<R, E, F>(j)
+            sync.WaitGroup wg = sync.WaitGroup()
+            wg.Add(count as unsigned int)
+            for i in 0..count {
+                PoolSend(queue, CodeOf(&runner as unsigned long), &task as unsigned long, i, 0,
+                         (results + i) as unsigned long, slots.Get(i), &wg as unsigned long)
+            }
+            wg.Wait()
+            for i in 0..count {
+                R? got = results[i]
+                if (got is None) {
+                    failed = true
+                } else if (!failed) {
+                    out.Push(got ?? Missing<R>())
+                }
+            }
+            mem.Free(results as ptr<unsigned char>, count * SizeOf<R?>())
+        }
+        try ThrowFirst<E>(slots)
+        return out
+    }
+    public function EachThrowing<E, F: (unsigned long, unsigned long) => void throws E>(this, unsigned long count,
+                                                                                    unsigned long parts, F task) throws E {
+        unsigned long n = Parts(count, parts)
+        List<unsigned long> slots = NewSlots<E>(n)
+        unsafe {
+            var runner = (unsigned long j) => PoolEachOneCatching<E, F>(j)
+            sync.WaitGroup wg = sync.WaitGroup()
+            wg.Add(n as unsigned int)
+            for p in 0..n {
+                PoolSend(queue, CodeOf(&runner as unsigned long), &task as unsigned long, count * p / n,
+                         count * (p + 1) / n, 0, slots.Get(p), &wg as unsigned long)
+            }
+            wg.Wait()
+        }
+        try ThrowFirst<E>(slots)
+    }
+    destructor() {
+        unsafe {
+            if (queue != 0) {
+                ptr<sync.Channel<PoolJob>> q = queue as ptr<sync.Channel<PoolJob>>
+                q[0].Close()
+                while (workers.Length() > 0) {
+                    workers.Pop().Join()
+                }
+                CleanupAt(q)
+                mem.Free(queue as ptr<unsigned char>, SizeOf<sync.Channel<PoolJob>>())
+                queue = 0
+            }
+        }
+    }
+}
+
+// The code address of a function value (its first word; the second is its captures, which the job lambdas have none of).
+unsafe function CodeOf(unsigned long value) -> unsigned long {
+    return (value as ptr<unsigned long>)[0]
+}
+
+// n values of R? that start as None (zero bytes: None is the first case), in a block of their own.
+unsafe function NewOptionals<R>(unsigned long n) -> ptr<R?> {
+    unsigned long size = n * SizeOf<R?>()
+    ptr<unsigned char> b = mem.Alloc(size)
+    for i in 0..size {
+        b[i] = 0
+    }
+    return b as ptr<R?>
+}
+
+unsafe function PoolSend(unsigned long queue, unsigned long run, unsigned long task, unsigned long first, unsigned long end,
+                         unsigned long out, unsigned long slot, unsigned long done) {
+    PoolJob job = PoolJob { run = run, task = task, first = first, end = end, out = out, slot = slot, done = done }
+    if (!(queue as ptr<sync.Channel<PoolJob>>)[0].Send(job)) {
+        panic("a Pool's queue is closed")
+    }
+}
+
+function PoolNoJob(unsigned long job) {}
+
+// A worker: take jobs until the queue is closed and empty; run each through its `run` code, then count it done.
+function PoolWorker(unsigned long queue) {
+    unsafe {
+        ptr<sync.Channel<PoolJob>> q = queue as ptr<sync.Channel<PoolJob>>
+        PoolJob job = PoolJob { run = 0, task = 0, first = 0, end = 0, out = 0, slot = 0, done = 0 }
+        while (q[0].Receive(ref job)) {
+            (unsigned long) => void call = PoolNoJob
+            ptr<unsigned long> w = &call as ptr<unsigned long>
+            w[0] = job.run
+            w[1] = 0
+            call(&job as unsigned long)
+            (job.done as ptr<sync.WaitGroup>)[0].Done()
+        }
+    }
+}
+
+function PoolGatherOne<R, F: (unsigned long) => R>(unsigned long j) {
+    unsafe {
+        ptr<PoolJob> job = j as ptr<PoolJob>
+        F task = *(job[0].task as ptr<F>)
+        R value = task(job[0].first)
+        *(job[0].out as ptr<R?>) = value
+    }
+}
+
+function PoolEachOne<F: (unsigned long, unsigned long) => void>(unsigned long j) {
+    unsafe {
+        ptr<PoolJob> job = j as ptr<PoolJob>
+        F task = *(job[0].task as ptr<F>)
+        task(job[0].first, job[0].end)
+    }
+}
+
+function PoolGatherOneCatching<R, E, F: (unsigned long) => R throws E>(unsigned long j) {
+    unsafe {
+        ptr<PoolJob> job = j as ptr<PoolJob>
+        F task = *(job[0].task as ptr<F>)
+        R? value = RunIndexCatching(task, job[0].first, job[0].slot)
+        *(job[0].out as ptr<R?>) = value
+    }
+}
+
+function PoolEachOneCatching<E, F: (unsigned long, unsigned long) => void throws E>(unsigned long j) {
+    unsafe {
+        ptr<PoolJob> job = j as ptr<PoolJob>
+        F task = *(job[0].task as ptr<F>)
+        RunRangeCatching(task, job[0].first, job[0].end, job[0].slot)
+    }
+}

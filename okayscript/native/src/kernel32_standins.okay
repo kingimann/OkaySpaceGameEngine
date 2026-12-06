@@ -14,8 +14,8 @@ import okay.os.cmdline as cmdline
 // its thread get handles above 2^40 that hold the process id. What is not modelled: handle inheritance flags
 // (SetHandleInformation; every pipe end is closed in a started program except those put on its descriptors 0 to 2),
 // FILE_SHARE flags, file times other than the last write (all three FILETIMEs are the modification time), sizes and
-// times in WIN32_FIND_DATAW (only the attributes and the name are filled: what the layer reads), wait times other
-// than INFINITE, and Windows' search for a program (only a path, or PATH with the name as given).
+// times in WIN32_FIND_DATAW (only the attributes and the name are filled: what the layer reads), WaitForSingleObject
+// times other than INFINITE, and Windows' search for a program (only a path, or PATH with the name as given).
 // Started programs get their exact command line through the environment variable OKAY_STANDIN_COMMAND_LINE (a Linux
 // program gets argv, not one line); GetCommandLineW gives it back, and GetEnvironmentStringsW leaves it out.
 // Our own code, written from Microsoft's Win32 API reference pages of these functions and "System Error Codes", and
@@ -398,6 +398,44 @@ export "C" function __okay_standin_GetSystemInfo(ptr<unsigned long> a) -> long {
         ((a[0] + 32) as ptr<unsigned int>)[0] = linux.CpuCount() as unsigned int
     }
     return 0
+}
+
+// ---- threads (design note 30; 2026-12-05)
+
+// SleepConditionVariableSRW(cv, lock, ms, flags) with a timeout: the machine-code stand-in of windows_pe.cpp waits
+// without one (INFINITE), so this one replaces it in every stand-in program with threads. The same steps: the cv's
+// 32-bit sequence read while the lock is held, the lock (the SRWLOCK's low 32 bits, a three-state futex lock: 0 free,
+// 1 held, 2 held with waiters, as the machine-code AcquireSRWLockExclusive and ReleaseSRWLockExclusive keep it) let go,
+// futex(cv, FUTEX_WAIT_PRIVATE, sequence, timeout), the lock taken again. FALSE with ERROR_TIMEOUT (1460) when the
+// time ran out, as Windows says; TRUE otherwise (a wake, or a wake that came before the wait).
+export "C" function __okay_standin_SleepConditionVariableSRW(ptr<unsigned long> a) -> long {
+    long r = 0
+    unsafe {
+        ptr<unsigned int> cv = a[0] as ptr<unsigned int>
+        ptr<unsigned int> lock = a[1] as ptr<unsigned int>
+        unsigned long ms = a[2] & 4294967295
+        unsigned int seq = sys.AtomicLoad(cv)
+        if (sys.AtomicExchange(lock, 0) == 2) {
+            sys.Syscall6(sys.FUTEX, lock as long, 129, 1, 0, 0, 0)  // FUTEX_WAKE_PRIVATE one
+        }
+        long[2] ts
+        ts[0] = (ms / 1000) as long
+        ts[1] = ((ms % 1000) * 1000000) as long
+        long timeout = &ts[0] as long
+        if (ms == 4294967295) {
+            timeout = 0  // INFINITE
+        }
+        r = sys.Syscall6(sys.FUTEX, cv as long, 128, seq as long, timeout, 0, 0)  // FUTEX_WAIT_PRIVATE
+        if (sys.AtomicCompareExchange(lock, 0, 1) != 0) {
+            while (sys.AtomicExchange(lock, 2) != 0) {
+                sys.Syscall6(sys.FUTEX, lock as long, 128, 2, 0, 0, 0)
+            }
+        }
+    }
+    if (r == -110) {  // ETIMEDOUT
+        return Fail(1460)
+    }
+    return 1
 }
 
 // ---- files

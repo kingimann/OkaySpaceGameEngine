@@ -1,8 +1,8 @@
 ---
 id: os-stdlib
-row: | os-stdlib | OkayScript native compiler: buffered reading and writing (`okay.io`), seek and reads at an offset, environment changes, a working folder for a started program | Test build only: `Tools\okayscript.exe run okayscript\native\tests\run\io_buffered.okay` (needs the repository's test files); section os-stdlib below | Not in a release: the release's `okayscript.exe` is the script runner; test builds carry the native compiler. Tested on Linux (linux-x64, linux-arm64 in our simulator, windows-x64 on our stand-ins); real Windows unverified |
+row: | os-stdlib | OkayScript native compiler: buffered reading and writing (`okay.io`), seek and reads at an offset, environment changes, a working folder for a started program; `Once`, `WaitGroup`, `Condition`, read-write locks, timed waits and `thread.Pool` | Test build only: `Tools\okayscript.exe run okayscript\native\tests\run\io_buffered.okay` (needs the repository's test files); section os-stdlib below | Not in a release: the release's `okayscript.exe` is the script runner; test builds carry the native compiler. Tested on Linux (linux-x64, linux-arm64 in our simulator, windows-x64 on our stand-ins); real Windows unverified |
 ---
-## os-stdlib. OkayScript native standard library: `okay.io`, seek, environment, working folder
+## os-stdlib. OkayScript native standard library: `okay.io`, seek, environment, working folder, threads
 
 **Read this first: the release zip does not have the native compiler.** The release's `Tools\okayscript.exe` is the
 script runner. A test build (Versions page, "Get test builds") replaces it with the native compiler, which has
@@ -20,3 +20,6 @@ on our stand-ins of the Windows functions.
    (compare with `os_env_change.out`).
 5. For your own program: `import okay.io as io`, then `var r = io.Stdin()` and `try r.ReadLine(line)` in a loop;
    `var w = io.Stdout()`, `try w.WriteLine("...")`, `try w.Flush()`.
+6. `Tools\okayscript.exe run thread_pool.okay`, `thread_rwlock.okay`, `thread_once_waitgroup.okay` and
+   `thread_timed_waits.okay` print what their `.out` files next to them say (for example `thread_pool.okay` starts
+   with `4`, `10`, `81`, `285`).

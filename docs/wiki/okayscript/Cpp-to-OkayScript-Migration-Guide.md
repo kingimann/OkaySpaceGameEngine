@@ -831,9 +831,9 @@ function main() {
 main.okay:7:5: error OS2084: `counter` is a module variable that every thread shares, and `Bump` runs on the thread `spawn Bump` starts (main.okay:11) and uses it without synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value
 ```
 
-Not there yet: spawning a lambda or a method (write a function that takes the value with `own`), `std::condition_variable`
-style waits other than Channel, read-write locks, thread pools, timed waits. See [Multithreading and
-Async](Multithreading-and-Async).
+Not there yet: spawning a method (write a function that takes the value with `own`). `std::condition_variable` is
+`sync.Condition`, `std::shared_mutex` is `sync.RwLock`, `std::call_once` is `sync.Once`, `try_lock_for` is
+`Mutex.LockFor`, and a thread pool is `thread.Pool`. See [Multithreading and Async](Multithreading-and-Async).
 
 ## Raw pointers: unsafe and ptr<T>
 

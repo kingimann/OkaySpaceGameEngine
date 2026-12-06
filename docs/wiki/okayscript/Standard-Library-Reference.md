@@ -1197,8 +1197,9 @@ function main() {
 ## okay.sync
 
 File: `okayscript/okay/sync.okay`; `import okay.sync`. Tools to share data between threads. All three targets (locks
-wait with `futex` on Linux, with SRW locks and condition variables on Windows). Rules and examples:
-[Multithreading and Async](Multithreading-and-Async).
+wait with `futex` on Linux, with SRW locks and condition variables on Windows). Timed waits (`LockFor`, `WaitFor`,
+`ReadFor`, `WriteFor`) take milliseconds and measure them on the monotonic clock (`clock_gettime`; on Windows
+`QueryPerformanceCounter`). Rules and examples: [Multithreading and Async](Multithreading-and-Async).
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
@@ -1217,7 +1218,26 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Lock` | `function Lock(this) -> Guard<T>` | waits for the lock; holds it until the Guard ends | |
 | `Guard<T>` | `public struct Guard<T>` | access while the lock is held; cannot leave the function that locked (OS2088) | |
 | `Guard.At` | `function At(ref this) -> ref T` | the data, to change, inside one statement | |
-| `Guard.Get` | `function Get(this) -> ref T` | the data, to read, inside one statement | |
+| `Guard.Get` | `function Get(this) -> ref T` | the data, to read, inside one statement | when the Guard does not hold its lock |
+| `Guard.Held` | `function Held(this) -> bool` | does the Guard hold its lock? (`false` only from `LockFor` or `TryLock` when the lock was not got) | |
+| `LockFor` | `function LockFor(this, long ms) -> Guard<T>` | waits at most `ms` milliseconds for the lock; check `Held()` | |
+| `TryLock` | `function TryLock(this) -> Guard<T>` | takes the lock only if it is free now; check `Held()` | |
+| `Condition` | `public struct Condition` | threads wait for a change to a Mutex's data; check the data again in a loop (a wait can end without a Notify) | |
+| `Condition.Wait` | `function Wait<T>(this, ref Guard<T> g)` | lets the lock go and sleeps in one step; holds the lock again when it returns | when `g` does not hold its lock |
+| `Condition.WaitFor` | `function WaitFor<T>(this, ref Guard<T> g, long ms) -> bool` | as `Wait`, at most `ms` milliseconds: `false` when the time ran out | as `Wait` |
+| `NotifyAll`, `NotifyOne` | `function NotifyAll(this)` | wakes every waiter (at least one) | |
+| `Once` | `public struct Once` | work done once, by whichever thread asks first | |
+| `Once.Do` | `function Do<F: () => void>(this, F f)` | runs `f()` if no `Do` ran before; returns once it has run (others wait) | |
+| `Once.Done` | `function Done(this) -> bool` | has the work been done? | |
+| `WaitGroup` | `public struct WaitGroup` | waits until a count of pieces of work is done | |
+| `Add`, `Done` | `function Add(this, unsigned int n)` | `n` more pieces; `Done()`: one piece ended | `Done` more often than `Add` |
+| `WaitGroup.Wait`, `WaitFor` | `function WaitFor(this, long ms) -> bool` | until the count is 0 (`WaitFor`: at most `ms` milliseconds; `false` when the time ran out) | |
+| `Count` | `function Count(this) -> unsigned int` | the pieces not done yet | |
+| `RwLock<T>` | `public struct RwLock<T>` | many readers at once or one writer, with the data inside (T Transferable and Shareable: OS2082, OS2083). A waiting writer keeps new readers out. | |
+| `RwLock<T>(value)` | `constructor(own T value)` | | |
+| `Read`, `ReadFor` | `function Read(this) -> ReadGuard<T>` | read access until the ReadGuard ends; `ReadFor(ms)` waits at most `ms` milliseconds (check `Held()`) | |
+| `Write`, `WriteFor` | `function Write(this) -> Guard<T>` | write access, as `Mutex.Lock`; `WriteFor(ms)` waits at most `ms` milliseconds (check `Held()`) | |
+| `ReadGuard<T>` | `public struct ReadGuard<T>` | read access; `Get()` and `Held()`; cannot leave the function that took it (OS2088) | `Get` when not held |
 | `Guard` constructor | `constructor(ptr<T> d, ptr<unsigned int> l)` | **internal** (what `Lock` calls) | |
 | `Channel<T>` | `public struct Channel<T>` | a bounded queue between threads (many senders, many receivers) | |
 | `Channel<T>(capacity)` | `constructor(unsigned long capacity)` | | `a Channel needs room for at least 1 item` |
@@ -1228,6 +1248,44 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |
 | `Get` | `function Get(this) -> ref T` | the T, to read only (changing it through `Get` is OS2006) | |
+
+```okayscript run
+module sync_example
+import okay.thread
+import okay.sync
+
+sync.Once once
+sync.WaitGroup group
+sync.Mutex<long> total
+
+function Piece(long n) {
+    {
+        var g = total.Lock()
+        g.At() += n
+    }
+    group.Done()
+}
+
+function main() {
+    once.Do(() => print("once"))
+    once.Do(() => print("not again"))
+    group.Add(3)
+    var a = spawn Piece(1)
+    var b = spawn Piece(2)
+    var c = spawn Piece(3)
+    print(group.WaitFor(5000))
+    var g = total.Lock()
+    print(g.Get())
+    print(total.TryLock().Held())
+}
+```
+
+```output
+once
+true
+6
+false
+```
 
 ## okay.thread
 
@@ -1249,6 +1307,12 @@ File: `okayscript/okay/thread.okay`; `import okay.thread` (required to use `spaw
 | `Tasks` | `public struct Tasks` | a Scope's tasks; only lent to the Scope's lambda (it cannot be kept or given to a task) |
 | `Start<F>` | `function Start<F: () => void>(this, F task)` | starts `task()` on a thread of its own; the Scope waits for it |
 | `GatherThrowing`, `EachThrowing`, `ScopeThrowing`, `Tasks.StartThrowing` | (as above, with `throws E`) | what a call of `Gather`, `Each`, `Scope` or `Start` becomes when its lambda throws: every task ends, then the first error in task order is thrown. Written as `Gather` (..) in programs. |
+| `Pool` | `public struct Pool` | a fixed set of worker threads that run jobs; when it ends its workers finish and are joined |
+| `Pool(count)` | `constructor(unsigned long count)` | starts `count` workers (at least 1) |
+| `Pool.Gather` | `function Gather<R, F: (unsigned long) => R>(this, unsigned long count, F task) -> List<R>` | as `thread.Gather`, but the jobs run on the pool's workers (no thread started per call); the same lambda rules |
+| `Pool.Each` | `function Each<F: (unsigned long, unsigned long) => void>(this, unsigned long count, unsigned long parts, F task)` | as `thread.Each`, on the pool's workers |
+| `Pool.Workers` | `function Workers(this) -> unsigned long` | how many workers |
+| `Pool.GatherThrowing`, `Pool.EachThrowing` | (with `throws E`) | what `pool.Gather` and `pool.Each` become when the lambda throws: every job ends, then the first error in job order |
 | `RunOwned`, `RunOwnedNothing` | `function RunOwned<R, F: () => R>(own F task) -> R` | **internal**: what `spawn () => body` starts |
 | `SpawnBlock`, `SpawnStart`, `ThreadEnter`, `ThreadLeave` | `unsafe` | **internal**: what the compiler's `spawn` calls |
 
@@ -1277,6 +1341,28 @@ print(thread.Current())
 2
 499999500000
 0
+```
+
+A Pool keeps its workers between calls, so many small rounds of work do not start a thread each time:
+
+```okayscript run
+import okay.thread
+
+var pool = thread.Pool(4)
+long total = 0
+for round in 0..3 {
+    List<long> squares = pool.Gather(10, (i) => (i * i) as long)
+    foreach (v in squares) {
+        total += v
+    }
+}
+print(pool.Workers())
+print(total)
+```
+
+```output
+4
+855
 ```
 
 ## okay.os.cmdline
@@ -1384,7 +1470,6 @@ Planned or missing; none of these exist today (the design note's section 8 lists
   [Multithreading and Async](Multithreading-and-Async#async-and-await)), `okay.time` (dates, calendars and time zones),
   regular expressions, random numbers (write a generator with `*%` and `+%`), `Set<T>`.
 - Formatting with placeholders (`"{} items"`): build text with `string.Append...` instead.
-- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
   the operators `+%`, `-%`, `*%` cover wrapping on purpose.
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data

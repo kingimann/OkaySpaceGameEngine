@@ -781,13 +781,15 @@ private:
         return t->kind == Type::Kind::Array && ContainsSlice(t->elem);
     }
 
-    // A okay.sync Guard (or an array of them): it points into its Mutex, so it stays in the function that locked
-    // (design note 30.2): no result, field, or type argument outside okay.sync may hold one (OS2088).
+    // A okay.sync Guard or ReadGuard (or an array of them): it points into its Mutex or RwLock, so it stays in the
+    // function that locked (design note 30.2): no result, field, or type argument outside okay.sync may hold one (OS2088).
     bool ContainsGuard(const Type* t) const {
         if (t->kind == Type::Kind::Array) return ContainsGuard(t->elem);
         if (t->kind != Type::Kind::Struct) return false;
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
-        return si.templ >= 0 && si.module == "okay.sync" && P.structs[static_cast<std::size_t>(si.templ)].name == "Guard";
+        if (si.templ < 0 || si.module != "okay.sync") return false;
+        const std::string& n = P.structs[static_cast<std::size_t>(si.templ)].name;
+        return n == "Guard" || n == "ReadGuard";
     }
     void GuardStays(const Type* t, const std::string& where, int line, int col) {
         if (ContainsGuard(t))
@@ -4930,7 +4932,8 @@ private:
             FailAt("OS2031", number,
                    "system call " + std::string(c->name) + " does not exist on target " + tn + " (" + c->noArm64 + ")");
         // the thread part of the Windows OS layer (WindowsOs.hpp) comes with a program that uses one of its calls
-        if (target == native::Target::WindowsX64 && (c->x64 == 202 || c->x64 == 24 || c->x64 == 10)) P.usesThreads = true;
+        if (target == native::Target::WindowsX64 && (c->x64 == 202 || c->x64 == 24 || c->x64 == 10 || c->x64 == 228))
+            P.usesThreads = true;
         if (target == native::Target::WindowsX64 && !c->windows) {
             std::string done;  // the calls the compiler does through kernel32, from the one table (Target.cpp)
             for (const OsCall& k : OsCalls())
@@ -7037,7 +7040,8 @@ private:
         }
         const std::string tn = StdTemplate(t);
         // The standard library's promises (its raw pointers are owned, or the type synchronizes itself).
-        if (tn == "okay.sync.Atomic" || tn == "okay.sync.Mutex" || tn == "okay.sync.Channel" || tn == "okay.sync.Shared")
+        if (tn == "okay.sync.Atomic" || tn == "okay.sync.Mutex" || tn == "okay.sync.Channel" || tn == "okay.sync.Shared" ||
+            tn == "okay.sync.RwLock" || SyncWord(tn))
             return true;  // what they hold was checked when the type was made (InstStruct)
         if (tn == "okay.thread.Tasks") {
             why = "a Scope's Tasks start threads from the Scope's own lambda only";
@@ -7066,12 +7070,17 @@ private:
             }
         return true;
     }
-    // A module variable that threads may use without a data race: an Atomic, a Mutex, or arrays and structs of them.
+    // okay.sync's types that are only words changed with atomic operations (2026-12-05): Once, WaitGroup, Condition.
+    static bool SyncWord(const std::string& tn) {
+        return tn == "okay.sync.Once" || tn == "okay.sync.WaitGroup" || tn == "okay.sync.Condition";
+    }
+    // A module variable that threads may use without a data race: an Atomic, a Mutex, an RwLock, a Once, a WaitGroup,
+    // a Condition, or arrays and structs of them.
     bool SyncGlobal(const Type* t) {
         if (t->kind == Type::Kind::Array) return SyncGlobal(t->elem);
         if (t->kind != Type::Kind::Struct) return false;
         const std::string tn = StdTemplate(t);
-        if (tn == "okay.sync.Atomic" || tn == "okay.sync.Mutex") return true;
+        if (tn == "okay.sync.Atomic" || tn == "okay.sync.Mutex" || tn == "okay.sync.RwLock" || SyncWord(tn)) return true;
         if (!tn.empty()) return false;
         Layout(t->structId);
         const auto& fs = P.structs[static_cast<std::size_t>(t->structId)].fields;
@@ -7096,6 +7105,15 @@ private:
         if (tn == "okay.sync.Shared" && !Shareable(a, why))
             Fail("OS2083", instLine_, instCol_,
                  "Shared<" + a->name + ">: several threads read what it holds at once, and " + A(a->name) + " cannot be "
+                 "shared: " + why);
+        // an RwLock's readers read what it holds at once, and its writers change it from any thread (2026-12-05)
+        if (tn == "okay.sync.RwLock" && !Transferable(a, why))
+            Fail("OS2082", instLine_, instCol_,
+                 "RwLock<" + a->name + ">: what it holds is changed by one thread after another, and " + A(a->name) +
+                     " cannot: " + why);
+        if (tn == "okay.sync.RwLock" && !Shareable(a, why))
+            Fail("OS2083", instLine_, instCol_,
+                 "RwLock<" + a->name + ">: several threads read what it holds at once, and " + A(a->name) + " cannot be "
                  "shared: " + why);
     }
 

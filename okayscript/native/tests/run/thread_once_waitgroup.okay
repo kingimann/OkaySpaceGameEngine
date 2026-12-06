@@ -1,0 +1,94 @@
+module thread_once_waitgroup
+import okay.thread
+import okay.sync
+
+// sync.Once and sync.WaitGroup (2026-12-05). Eight threads race to run one setup through a module-level Once: it runs
+// exactly once and every thread sees its result. A WaitGroup counts eight pieces of work done on other threads; Wait
+// returns only once all are done. Expected values worked out by hand.
+sync.Once setup
+sync.Atomic<long> setupRuns
+sync.Atomic<long> config
+sync.WaitGroup group
+sync.Atomic<long> work
+
+function Configure() {
+    setupRuns.Add(1, sync.Order.SeqCst)
+    config.Store(42, sync.Order.SeqCst)
+}
+
+function UseConfig(long id) -> long {
+    setup.Do(() => Configure())
+    return config.Load(sync.Order.SeqCst) + id - id  // 42 on every thread: Do returned after Configure ended
+}
+
+function Piece(long n) {
+    long s = 0
+    for i in 0..n {
+        s += i
+    }
+    work.Add(s, sync.Order.Relaxed)
+    group.Done()
+}
+
+function main() {
+    print(setup.Done())
+    List<thread.Handle<long>> hs = List<thread.Handle<long>>()
+    for i in 0..8 {
+        hs.Push(spawn UseConfig(i as long))
+    }
+    long total = 0
+    while (hs.Length() > 0) {
+        total += hs.Pop().Join()
+    }
+    print(total)                                   // 8 * 42 = 336
+    print(setupRuns.Load(sync.Order.SeqCst))       // 1
+    print(setup.Done())
+    setup.Do(() => Configure())                    // already done: nothing runs
+    print(setupRuns.Load(sync.Order.SeqCst))       // 1
+
+    group.Add(8)
+    print(group.Count())                           // 8
+    for i in 0..8 {
+        spawn Piece(1000)                          // the Handles end here: their threads are joined at once ...
+    }
+    group.Wait()                                   // ... so the count is 0 already; Wait returns at once
+    print(group.Count())
+    print(work.Load(sync.Order.SeqCst))            // 8 * 499500 = 3996000
+
+    // the threads keep running while main waits: the Handles are kept, Wait is what waits
+    group.Add(4)
+    List<thread.Handle<thread.NoResult>> running = List<thread.Handle<thread.NoResult>>()
+    for i in 0..4 {
+        running.Push(spawn Piece(2000))
+    }
+    group.Wait()
+    print(group.Count())
+    print(work.Load(sync.Order.SeqCst))            // 3996000 + 4 * 1999000 = 11992000
+    print(group.WaitFor(10))                       // already 0: true at once
+
+    // a local Once and WaitGroup with thread.Gather and Scope (structured threads read them in place)
+    sync.Once local = sync.Once()
+    sync.Atomic<long> localRuns = sync.Atomic<long>(0)
+    List<long> got = thread.Gather(6, (i) => {
+        local.Do(() => { localRuns.Add(1, sync.Order.SeqCst) })
+        return localRuns.Load(sync.Order.SeqCst) * 10 + (i as long)
+    })
+    long sum = 0
+    foreach (v in got) {
+        sum += v
+    }
+    print(sum)                                     // 6 * 10 + (0+1+...+5) = 75
+    sync.WaitGroup wg = sync.WaitGroup()
+    sync.Atomic<long> seen = sync.Atomic<long>(0)
+    wg.Add(3)
+    thread.Scope((s) => {
+        for k in 0..3 {
+            s.Start(() => {
+                seen.Add(1, sync.Order.SeqCst)
+                wg.Done()
+            })
+        }
+        wg.Wait()                                  // the Scope's own lambda waits for its three tasks
+        print(seen.Load(sync.Order.SeqCst))        // 3
+    })
+}

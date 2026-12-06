@@ -294,8 +294,12 @@ function main() {
 ```
 
 Locks are a 32-bit word with three states (free, held, held with waiters); a thread that waits sleeps in the
-operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There are no timed waits, no
-read-write locks and no recursive locking: locking a Mutex twice on one thread waits forever.
+operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There is no recursive locking:
+locking a Mutex twice on one thread waits forever. Since 2026-12-06 `okay.sync` also has timed waits
+(`Mutex.LockFor(ms)`, `TryLock()`; check the Guard's `Held()`), `Condition` (`Wait`, `WaitFor`, `NotifyAll`,
+`NotifyOne`), `Once`, `WaitGroup` and `RwLock<T>` (many readers or one writer), and `okay.thread` has `Pool` (fixed
+worker threads with `pool.Gather` and `pool.Each`, the same lambda rules as `thread.Gather` and `thread.Each`). See
+[Standard Library Reference](Standard-Library-Reference#okaysync).
 
 ## Channel
 
@@ -1001,9 +1005,10 @@ an engine script run only as far as they can when the script is loaded).
   through `Gather`, an `Atomic` or a `Mutex`.
 - `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan); async methods; `await` inside
   a larger expression in compiled code; asynchronous file and network I/O (epoll, I/O completion ports).
-- Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
-  done.
-- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
+- Starting a structured task costs a new OS thread each time (a stack from `mmap`); `thread.Pool` reuses its workers,
+  but `Scope` does not use a pool.
+- A `Mutex` or `RwLock` passed to a function as a plain parameter is copied (the function locks its own copy): use a
+  module variable, a `Shared`, or the lock from a lambda of `Gather`, `Each`, `Scope` or a Pool.
 - Thread-local variables that need cleanup; threads in `--emit obj` objects.
 - A message when a thread runs off its stack.
 - A heap lock that sleeps (it spins; with more threads than cores a waiting thread waits out the holder's time slice).

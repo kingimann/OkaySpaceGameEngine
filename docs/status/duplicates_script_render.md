@@ -311,7 +311,22 @@ ParticleSystem on the object they warn once instead of doing nothing (`music_pla
 `music_play("")` replays the current track instead of adding an empty track; `mute_group` with an unknown group name
 warns. Checked in `test_script_vm_aliases` (suites "music player, ducking and group mute" and "particles").
 
-What is left of step 5 is the 153 "component" rows (the same check against the generated bindings) and the 893
+Component rows, group 3 (UI widgets, same branch): 66 new `Okay.UI` entries in a new file
+`engine/src/Scripting/OkayApi_Widgets.cpp`, written from the widgets' own headers (each body is one call of the
+widget): sliders, toggles, dropdowns, tabs (`select_tab`, `set_tab_badge`, `close_tab` ...), search bar, date picker,
+accordion, breadcrumbs, pager, skeleton, bottom sheet, crosshair, ring progress, scroll view, tooltip, text field,
+and the scene-wide toast (`show_toast`), modal, dialogue box and damage numbers. The API keeps its rule that the
+object comes last (`Okay.UI.set_tab_badge(tab, badge, widget)`); the old names take the widget first
+(`ui_set_tab_badge(widget, tab, badge)`), so a new VM helper, `aliasTargetFirst`, moves the first argument to the
+object's place (filling left-out optional arguments with their defaults) and calls the same shared function. 73 VM
+built-ins became aliases this way or plainly (`set_tab_badge(tab, n)`, `slider_value()`, `toggle_on()`,
+`set_toggle`, `tab_value`, `set_tab` on the script's own object). Visible: a missing widget, a missing argument or
+a scene with no toast / modal now warns once instead of doing nothing. Not aliased: `set_slider` (it uses
+`UISlider::SetValue`, which snaps and fires on_change; `ui_set_slider` sets the value as it is), `ui_radio_value`
+(a radio group by name), and the ones whose "nothing there" answer is -1 (`slot_value`, `swatch_value`,
+`ui_dialogue_choice`). Checked in `test_script_vm_aliases` (suite "ui widgets").
+
+What is left of step 5 is the 106 "component" rows (the same check against the generated bindings) and the 867
 "missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a

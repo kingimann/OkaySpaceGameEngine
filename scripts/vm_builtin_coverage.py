@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The coverage list of the script VM's hand-written built-ins (plan step 5, "one API").
 
-Reads every `b["name"] = ...` built-in in engine/src/Scripting/OkayScriptVM_*.cpp and every `alias("a", "b")`, and
+Reads every `b["name"] = ...` built-in in engine/src/Scripting/OkayScriptVM_*.cpp and every `alias("a", "b")` (and
+`aliasTargetFirst`, the same with the object moved from first to last), and
 maps each one against:
   - the OkayEngine API (scripts/okay_api.json: its entries, their `engine` field, and the names it retired),
   - the shared registry's own entries (engine/src/Scripting/ScriptApiCore.cpp, `Fn/Method/Prop("snake_name", ...)`),
@@ -119,7 +120,7 @@ def aliases():
     out = []
     for path in vm_files():
         text = read(path)
-        for m in re.finditer(r'\balias\("([^"]+)",\s*"([^"]+)"\)', text):
+        for m in re.finditer(r'\balias(?:TargetFirst)?\("([^"]+)",\s*"([^"]+)"\)', text):
             out.append((m.group(1), m.group(2), rel(path), text.count("\n", 0, m.start()) + 1))
     return out
 
@@ -210,6 +211,8 @@ def component_hit(name, body, comps):
 # tests/test_script_vm_aliases.cpp) showed a different job, argument shape or answer. Each needs its own API entry
 # (or a decision) before it can go; an alias would change what scripts do.
 CHECKED_DIFFERENT = {
+    "ui_radio_value": "the chosen toggle of a radio group by group name; Okay.UI.toggle_value reads one toggle",
+    "set_slider": "UISlider::SetValue (snaps and fires on_change); Okay.UI.set_slider sets the value as ui_set_slider does",
     "move_to": "walks toward a 2D point at a speed this frame; Okay.Transform.move_local_by moves by an offset",
     "on_key_move": "reads WASD and moves on the XY plane (or drives a 2D body); no API entry does that",
     "on_key_move3": "reads WASD and moves on the XZ ground (or drives a 3D body); no API entry does that",

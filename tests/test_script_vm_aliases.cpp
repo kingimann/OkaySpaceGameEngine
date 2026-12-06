@@ -16,12 +16,24 @@
 //   music_play / music_next / music_previous / music_stop / music_pause / music_resume / set_ducking / mute_group
 //   -> Okay.Audio.* (the scene's MusicPlayer and the mixer)
 //   emit / particles_on / particles_alive -> Okay.Particles.emit / set_playing / alive
+//   the widget built-ins (ui_set_slider(widget, v), ui_set_tab_badge(widget, tab, n), set_radial_thickness(widget, px),
+//   toast_push, set_modal_title ...) -> Okay.UI.* (which takes the widget last; aliasTargetFirst moves it there)
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
 #include "okay/Components/ParticleSystem.hpp"
+#include "okay/Components/Crosshair.hpp"
+#include "okay/Components/UIBottomSheet.hpp"
+#include "okay/Components/UIInputField.hpp"
+#include "okay/Components/UIModal.hpp"
+#include "okay/Components/UIPagination.hpp"
+#include "okay/Components/UIRadialProgress.hpp"
+#include "okay/Components/UISlider.hpp"
+#include "okay/Components/UITabs.hpp"
+#include "okay/Components/UIToggle.hpp"
+#include "okay/Components/UITooltip.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
 #include "okay/Scripting/ScriptApiRegistry.hpp"
 #include <cmath>
@@ -375,6 +387,67 @@ static void ParticleNames() {
     s.Frame(); CHECK(ps->playing);
 }
 
+// Each widget sits on its own object; the old names take it first, the Okay.UI names last. Odd steps use the old name,
+// even steps the new one, with other numbers, so each check shows which call wrote the value.
+static void WidgetNames() {
+    RUN_SUITE("ui widgets: old names take the widget first, Okay.UI last");
+    Script s("var step = 0; var v1 = -1; var v2 = -1; var p1 = -1; var p2 = -1;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { ui_set_slider(\"Slider\", 0.25); ui_set_toggle(\"Toggle\", true); ui_set_tab(\"Tabs\", 2);\n"
+             "    ui_set_tab_badge(\"Tabs\", 1, 7); ui_set_page(\"Pager\", 3); set_radial_thickness(\"Ring\", 5);\n"
+             "    set_spread(\"Cross\", 9); set_tooltip_delay(\"Tip\", 2); set_input_limit(\"Field\", 10);\n"
+             "    ui_sheet_open(\"Sheet\"); set_modal_title(\"Are you sure?\");\n"
+             "    v1 = ui_slider_value(\"Slider\"); v2 = Okay.UI.slider_value(\"Slider\"); p1 = ui_page(\"Pager\"); p2 = Okay.UI.page(\"Pager\"); }\n"
+             "  if (step == 2) { Okay.UI.set_slider(0.75, \"Slider\"); Okay.UI.set_toggle(false, \"Toggle\"); Okay.UI.select_tab(1, \"Tabs\");\n"
+             "    Okay.UI.set_tab_badge(1, 3, \"Tabs\"); Okay.UI.set_page(2, \"Pager\"); Okay.UI.set_radial_thickness(8, \"Ring\");\n"
+             "    Okay.UI.set_spread(4, \"Cross\"); Okay.UI.set_tooltip_delay(1, \"Tip\"); Okay.UI.set_input_limit(20, \"Field\");\n"
+             "    Okay.UI.close_sheet(\"Sheet\"); Okay.UI.set_modal_title(\"Really?\");\n"
+             "    v1 = ui_slider_value(\"Slider\"); v2 = Okay.UI.slider_value(\"Slider\"); p1 = ui_page(\"Pager\"); p2 = Okay.UI.page(\"Pager\"); }\n"
+             "  if (step == 3) { ui_set_tab_badge(\"Tabs\", 0); set_tab_badge(2, 5); set_tab(2); set_toggle(true);\n"
+             "    v1 = tab_value(); v2 = toggle_on(); p1 = slider_value(); }\n"
+             "}\n");
+    auto add = [&](const char* name) { return s.scene.CreateGameObject(name); };
+    auto* slider = add("Slider")->AddComponent<UISlider>();
+    auto* toggle = add("Toggle")->AddComponent<UIToggle>();
+    auto* tabs = add("Tabs")->AddComponent<UITabs>();
+    auto* pager = add("Pager")->AddComponent<UIPagination>();
+    pager->pageCount = 5;
+    auto* ring = add("Ring")->AddComponent<UIRadialProgress>();
+    auto* cross = add("Cross")->AddComponent<Crosshair>();
+    auto* tip = add("Tip")->AddComponent<UITooltip>();
+    auto* field = add("Field")->AddComponent<UIInputField>();
+    auto* sheet = add("Sheet")->AddComponent<UIBottomSheet>();
+    auto* modal = add("Modal")->AddComponent<UIModal>();
+    auto* ownTabs = s.sc->gameObject->AddComponent<UITabs>();   // set_tab_badge(tab, n) works on the script's own object
+    auto* ownToggle = s.sc->gameObject->AddComponent<UIToggle>();
+    auto* ownSlider = s.sc->gameObject->AddComponent<UISlider>();
+    ownSlider->value = 0.4f;
+    CHECK(s.ok);
+    s.Frame();
+    CHECK(slider->value == 0.25f && s.F("v1") == 0.25f && s.F("v2") == 0.25f);
+    CHECK(toggle->on);
+    CHECK(tabs->value == 2 && tabs->BadgeOf(1) == 7);
+    CHECK(pager->Page() == 3 && s.F("p1") == 3.0f && s.F("p2") == 3.0f);
+    CHECK(ring->thickness == 5.0f && cross->spread == 9.0f && tip->delay == 2.0f && field->maxLength == 10);
+    CHECK(sheet->IsOpen() && modal->titleText == "Are you sure?");
+    s.Frame();
+    CHECK(slider->value == 0.75f && s.F("v1") == 0.75f && s.F("v2") == 0.75f);
+    CHECK(!toggle->on);
+    CHECK(tabs->value == 1 && tabs->BadgeOf(1) == 3);
+    CHECK(pager->Page() == 2 && s.F("p1") == 2.0f && s.F("p2") == 2.0f);
+    CHECK(ring->thickness == 8.0f && cross->spread == 4.0f && tip->delay == 1.0f && field->maxLength == 20);
+    CHECK(!sheet->IsOpen() && modal->titleText == "Really?");
+    s.Frame();
+    // A left-out argument before the widget: the old built-in did nothing; now it is reported (the badge stays).
+    CHECK(tabs->BadgeOf(0) == 0);
+    CHECK(ownTabs->BadgeOf(2) == 5);
+    // The names without a widget argument work on the script's own object.
+    CHECK(ownTabs->value == 2 && s.F("v1") == 2.0f);
+    CHECK(ownToggle->on && s.B("v2"));
+    CHECK(s.F("p1") == ownSlider->value);
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -388,5 +461,6 @@ int main() {
     AudioNames();
     MusicNames();
     ParticleNames();
+    WidgetNames();
     TEST_MAIN_RESULT();
 }

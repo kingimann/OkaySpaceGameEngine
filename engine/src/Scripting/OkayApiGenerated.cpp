@@ -148,6 +148,72 @@ V UIHide(GameObject* self, Args& a);
 V UISetProgress(GameObject* self, Args& a);
 V UIProgress(GameObject* self, Args& a);
 V UISetClickable(GameObject* self, Args& a);
+V UISliderValue(GameObject* self, Args& a);
+V UISetSlider(GameObject* self, Args& a);
+V UIToggleValue(GameObject* self, Args& a);
+V UISetToggle(GameObject* self, Args& a);
+V UIDropdownValue(GameObject* self, Args& a);
+V UIDropdownText(GameObject* self, Args& a);
+V UISetDropdown(GameObject* self, Args& a);
+V UISetDropdownSearch(GameObject* self, Args& a);
+V UISetDropdownMax(GameObject* self, Args& a);
+V UISetDropdownIcon(GameObject* self, Args& a);
+V UITab(GameObject* self, Args& a);
+V UITabText(GameObject* self, Args& a);
+V UISelectTab(GameObject* self, Args& a);
+V UISetTabBadge(GameObject* self, Args& a);
+V UISetTabEnabled(GameObject* self, Args& a);
+V UISetTabsClosable(GameObject* self, Args& a);
+V UICloseTab(GameObject* self, Args& a);
+V UISearchText(GameObject* self, Args& a);
+V UISetSearchText(GameObject* self, Args& a);
+V UISearchMatches(GameObject* self, Args& a);
+V UISetDate(GameObject* self, Args& a);
+V UISetTime(GameObject* self, Args& a);
+V UIDateText(GameObject* self, Args& a);
+V UIToggleSection(GameObject* self, Args& a);
+V UISectionOpen(GameObject* self, Args& a);
+V UISelectCrumb(GameObject* self, Args& a);
+V UICrumbPath(GameObject* self, Args& a);
+V UIPage(GameObject* self, Args& a);
+V UIPageCount(GameObject* self, Args& a);
+V UISetPage(GameObject* self, Args& a);
+V UISetLoading(GameObject* self, Args& a);
+V UIOpenSheet(GameObject* self, Args& a);
+V UICloseSheet(GameObject* self, Args& a);
+V UISheetIsOpen(GameObject* self, Args& a);
+V UIKickSpread(GameObject* self, Args& a);
+V UISetSpread(GameObject* self, Args& a);
+V UISetSpreadRecover(GameObject* self, Args& a);
+V UISetRadial(GameObject* self, Args& a);
+V UISetRadialThickness(GameObject* self, Args& a);
+V UISetRadialStart(GameObject* self, Args& a);
+V UISetRadialSpin(GameObject* self, Args& a);
+V UISetRadialClockwise(GameObject* self, Args& a);
+V UISetRadialPercent(GameObject* self, Args& a);
+V UISetScrollInertia(GameObject* self, Args& a);
+V UISetScrollElastic(GameObject* self, Args& a);
+V UISetScrollBar(GameObject* self, Args& a);
+V UISetTooltipRich(GameObject* self, Args& a);
+V UISetTooltipOffset(GameObject* self, Args& a);
+V UISetTooltipDelay(GameObject* self, Args& a);
+V UISetInputMultiline(GameObject* self, Args& a);
+V UISetInputLimit(GameObject* self, Args& a);
+V UISetInputType(GameObject* self, Args& a);
+V UIShowToast(GameObject* self, Args& a);
+V UISetToastDuration(GameObject* self, Args& a);
+V UISetToastCorner(GameObject* self, Args& a);
+V UISetToastMax(GameObject* self, Args& a);
+V UIToastCount(GameObject* self, Args& a);
+V UIOpenModal(GameObject* self, Args& a);
+V UICloseModal(GameObject* self, Args& a);
+V UISetModalCard(GameObject* self, Args& a);
+V UISetModalTitle(GameObject* self, Args& a);
+V UISetModalMessage(GameObject* self, Args& a);
+V UISetModalConfirm(GameObject* self, Args& a);
+V UISetModalCancel(GameObject* self, Args& a);
+V UIDialogueOpen(GameObject* self, Args& a);
+V UIDamageNumber(GameObject* self, Args& a);
 V CameraMain(GameObject* self, Args& a);
 V CameraSetMain(GameObject* self, Args& a);
 V CameraFollow(GameObject* self, Args& a);
@@ -657,6 +723,204 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("UI", "set_clickable", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetClickable), false,
         "Let the button be clicked, or grey it out.",
         "UIButton::interactable"));
+    out.push_back(Entry("UI", "slider_value", {Opt("target", T::Object, DefaultTarget())}, T::Float, static_cast<ScriptApiFnPtr>(&UISliderValue), true,
+        "A slider's value.",
+        "UISlider::value"));
+    out.push_back(Entry("UI", "set_slider", {P("value", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetSlider), false,
+        "Set a slider's value.",
+        "UISlider::value"));
+    out.push_back(Entry("UI", "toggle_value", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&UIToggleValue), false,
+        "True while a toggle is on.",
+        "UIToggle::on"));
+    out.push_back(Entry("UI", "set_toggle", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetToggle), false,
+        "Switch a toggle on or off.",
+        "UIToggle::on"));
+    out.push_back(Entry("UI", "dropdown_value", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&UIDropdownValue), true,
+        "The chosen option of a dropdown (0 = the first).",
+        "UIDropdown::value"));
+    out.push_back(Entry("UI", "dropdown_text", {Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&UIDropdownText), true,
+        "The text of a dropdown's chosen option.",
+        "UIDropdown::Selected"));
+    out.push_back(Entry("UI", "set_dropdown", {P("option", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetDropdown), false,
+        "Choose a dropdown's option (0 = the first).",
+        "UIDropdown::SetValue"));
+    out.push_back(Entry("UI", "set_dropdown_search", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetDropdownSearch), false,
+        "Give a dropdown a search box.",
+        "UIDropdown::SetSearchable"));
+    out.push_back(Entry("UI", "set_dropdown_max", {P("count", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetDropdownMax), false,
+        "How many options a dropdown's list shows before it scrolls.",
+        "UIDropdown::SetMaxVisible"));
+    out.push_back(Entry("UI", "set_dropdown_icon", {P("option", T::Int), P("icon", T::String), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetDropdownIcon), false,
+        "Put an icon next to one dropdown option.",
+        "UIDropdown::SetOptionIcon"));
+    out.push_back(Entry("UI", "tab", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&UITab), true,
+        "The chosen tab of a tab bar (0 = the first).",
+        "UITabs::value"));
+    out.push_back(Entry("UI", "tab_text", {Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&UITabText), true,
+        "The label of a tab bar's chosen tab.",
+        "UITabs::SelectedLabel"));
+    out.push_back(Entry("UI", "select_tab", {P("tab", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISelectTab), false,
+        "Choose a tab (0 = the first).",
+        "UITabs::Select"));
+    out.push_back(Entry("UI", "set_tab_badge", {P("tab", T::Int), P("badge", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetTabBadge), false,
+        "Badge a tab: 0 none, -1 a dot, a number shows the number.",
+        "UITabs::SetBadge"));
+    out.push_back(Entry("UI", "set_tab_enabled", {P("tab", T::Int), P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetTabEnabled), false,
+        "Let a tab be chosen, or grey it out.",
+        "UITabs::SetTabEnabled"));
+    out.push_back(Entry("UI", "set_tabs_closable", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetTabsClosable), false,
+        "Give each tab a close button.",
+        "UITabs::SetClosable"));
+    out.push_back(Entry("UI", "close_tab", {P("tab", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UICloseTab), false,
+        "Close a tab.",
+        "UITabs::CloseTab"));
+    out.push_back(Entry("UI", "search_text", {Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&UISearchText), true,
+        "What is typed in a search bar.",
+        "UISearchBar::query"));
+    out.push_back(Entry("UI", "set_search_text", {P("query", T::String), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetSearchText), false,
+        "Type into a search bar.",
+        "UISearchBar::SetQuery"));
+    out.push_back(Entry("UI", "search_matches", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&UISearchMatches), true,
+        "How many entries a search bar's text matches.",
+        "UISearchBar::MatchCount"));
+    out.push_back(Entry("UI", "set_date", {P("year", T::Int), P("month", T::Int), P("day", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetDate), false,
+        "Set a date picker's day.",
+        "UIDateTimePicker::SetDate"));
+    out.push_back(Entry("UI", "set_time", {P("hour", T::Int), P("minute", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetTime), false,
+        "Set a date picker's time of day.",
+        "UIDateTimePicker::SetTime"));
+    out.push_back(Entry("UI", "date_text", {Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&UIDateText), true,
+        "A date picker's date and time as text.",
+        "UIDateTimePicker::Text"));
+    out.push_back(Entry("UI", "toggle_section", {P("section", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UIToggleSection), false,
+        "Open or close one section of an accordion.",
+        "UIAccordion::Toggle"));
+    out.push_back(Entry("UI", "section_open", {P("section", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&UISectionOpen), true,
+        "True while an accordion's section is open.",
+        "UIAccordion::IsExpanded"));
+    out.push_back(Entry("UI", "select_crumb", {P("crumb", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISelectCrumb), false,
+        "Go back to one step of a breadcrumb trail.",
+        "UIBreadcrumbs::Select"));
+    out.push_back(Entry("UI", "crumb_path", {Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&UICrumbPath), true,
+        "A breadcrumb trail as one text.",
+        "UIBreadcrumbs::Path"));
+    out.push_back(Entry("UI", "page", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&UIPage), true,
+        "The page a pager shows.",
+        "UIPagination::Page"));
+    out.push_back(Entry("UI", "page_count", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&UIPageCount), true,
+        "How many pages a pager has.",
+        "UIPagination::PageCount"));
+    out.push_back(Entry("UI", "set_page", {P("page", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetPage), false,
+        "Go to a page.",
+        "UIPagination::SetPage"));
+    out.push_back(Entry("UI", "set_loading", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetLoading), false,
+        "Show a skeleton's loading shimmer, or the content.",
+        "UISkeleton::SetLoading"));
+    out.push_back(Entry("UI", "open_sheet", {Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UIOpenSheet), false,
+        "Slide a bottom sheet up.",
+        "UIBottomSheet::Open"));
+    out.push_back(Entry("UI", "close_sheet", {Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UICloseSheet), false,
+        "Slide a bottom sheet down.",
+        "UIBottomSheet::Close"));
+    out.push_back(Entry("UI", "sheet_is_open", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&UISheetIsOpen), true,
+        "True while a bottom sheet is up.",
+        "UIBottomSheet::IsOpen"));
+    out.push_back(Entry("UI", "kick_spread", {P("amount", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UIKickSpread), false,
+        "Open a crosshair up for a moment (a shot's kick).",
+        "Crosshair::KickSpread"));
+    out.push_back(Entry("UI", "set_spread", {P("spread", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetSpread), false,
+        "Set how far open a crosshair is.",
+        "Crosshair::SetSpread"));
+    out.push_back(Entry("UI", "set_spread_recover", {P("speed", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetSpreadRecover), false,
+        "How fast a crosshair closes again.",
+        "Crosshair::SetSpreadRecover"));
+    out.push_back(Entry("UI", "set_radial", {P("value", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetRadial), false,
+        "Fill a ring progress, 0 to 1.",
+        "UIRadialProgress::SetValue"));
+    out.push_back(Entry("UI", "set_radial_thickness", {P("thickness", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetRadialThickness), false,
+        "How thick a ring progress is.",
+        "UIRadialProgress::SetThickness"));
+    out.push_back(Entry("UI", "set_radial_start", {P("degrees", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetRadialStart), false,
+        "Where a ring progress starts filling, in degrees.",
+        "UIRadialProgress::SetStartAngle"));
+    out.push_back(Entry("UI", "set_radial_spin", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetRadialSpin), false,
+        "Spin a ring progress (a busy sign).",
+        "UIRadialProgress::SetSpin"));
+    out.push_back(Entry("UI", "set_radial_clockwise", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetRadialClockwise), false,
+        "Fill a ring progress clockwise or the other way.",
+        "UIRadialProgress::SetClockwise"));
+    out.push_back(Entry("UI", "set_radial_percent", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetRadialPercent), false,
+        "Show the percent in the middle of a ring progress.",
+        "UIRadialProgress::SetShowPercent"));
+    out.push_back(Entry("UI", "set_scroll_inertia", {P("amount", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetScrollInertia), false,
+        "How long a scroll view keeps gliding after a flick.",
+        "UIScrollView::SetInertia"));
+    out.push_back(Entry("UI", "set_scroll_elastic", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetScrollElastic), false,
+        "Let a scroll view stretch past its ends and spring back.",
+        "UIScrollView::SetElastic"));
+    out.push_back(Entry("UI", "set_scroll_bar", {P("style", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetScrollBar), false,
+        "A scroll view's bar style (a number).",
+        "UIScrollView::SetBarStyle"));
+    out.push_back(Entry("UI", "set_tooltip_rich", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetTooltipRich), false,
+        "Read a tooltip's text as rich text (colours, bold).",
+        "UITooltip::SetRichText"));
+    out.push_back(Entry("UI", "set_tooltip_offset", {P("x", T::Float), P("y", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetTooltipOffset), false,
+        "Where a tooltip sits next to the pointer.",
+        "UITooltip::SetOffset"));
+    out.push_back(Entry("UI", "set_tooltip_delay", {P("seconds", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetTooltipDelay), false,
+        "How long the pointer rests before a tooltip shows.",
+        "UITooltip::SetDelay"));
+    out.push_back(Entry("UI", "set_input_multiline", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetInputMultiline), false,
+        "Let a text field take several lines.",
+        "UIInputField::SetMultiline"));
+    out.push_back(Entry("UI", "set_input_limit", {P("count", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetInputLimit), false,
+        "The most characters a text field takes.",
+        "UIInputField::SetMaxLength"));
+    out.push_back(Entry("UI", "set_input_type", {P("type", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&UISetInputType), false,
+        "What a text field takes (a number: any text, numbers, a password ...).",
+        "UIInputField::SetContentType"));
+    out.push_back(Entry("UI", "show_toast", {Opt("title", T::String, V(std::string(""))), Opt("message", T::String, V(std::string(""))), Opt("kind", T::Int, V(0.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&UIShowToast), false,
+        "Slide in a toast card on the scene's UIToast.",
+        "UIToast::Push"));
+    out.push_back(Entry("UI", "set_toast_duration", {Opt("seconds", T::Float, V(4.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetToastDuration), false,
+        "How long a toast stays.",
+        "UIToast::SetDuration"));
+    out.push_back(Entry("UI", "set_toast_corner", {Opt("corner", T::Int, V(0.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetToastCorner), false,
+        "Which screen corner toasts come in at (a number, 0 to 4).",
+        "UIToast::SetCorner"));
+    out.push_back(Entry("UI", "set_toast_max", {Opt("count", T::Int, V(4.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetToastMax), false,
+        "The most toasts shown at once.",
+        "UIToast::SetMaxStack"));
+    out.push_back(Entry("UI", "toast_count", {}, T::Int, static_cast<ScriptApiFnPtr>(&UIToastCount), true,
+        "How many toasts are showing.",
+        "UIToast::Count"));
+    out.push_back(Entry("UI", "open_modal", {}, T::Void, static_cast<ScriptApiFnPtr>(&UIOpenModal), false,
+        "Open the scene's UIModal.",
+        "UIModal::Open"));
+    out.push_back(Entry("UI", "close_modal", {}, T::Void, static_cast<ScriptApiFnPtr>(&UICloseModal), false,
+        "Close the scene's UIModal.",
+        "UIModal::Close"));
+    out.push_back(Entry("UI", "set_modal_card", {Opt("on", T::Bool, V(true))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetModalCard), false,
+        "Draw the modal as a card (or plain).",
+        "UIModal::SetStyleCard"));
+    out.push_back(Entry("UI", "set_modal_title", {Opt("title", T::String, V(std::string("")))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetModalTitle), false,
+        "The modal's title.",
+        "UIModal::SetTitle"));
+    out.push_back(Entry("UI", "set_modal_message", {Opt("message", T::String, V(std::string("")))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetModalMessage), false,
+        "The modal's message.",
+        "UIModal::SetMessage"));
+    out.push_back(Entry("UI", "set_modal_confirm", {Opt("label", T::String, V(std::string("")))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetModalConfirm), false,
+        "The modal's confirm button label.",
+        "UIModal::SetConfirmText"));
+    out.push_back(Entry("UI", "set_modal_cancel", {Opt("label", T::String, V(std::string("")))}, T::Void, static_cast<ScriptApiFnPtr>(&UISetModalCancel), false,
+        "The modal's cancel button label.",
+        "UIModal::SetCancelText"));
+    out.push_back(Entry("UI", "dialogue_open", {}, T::Bool, static_cast<ScriptApiFnPtr>(&UIDialogueOpen), true,
+        "True while the scene's dialogue box shows a line.",
+        "UIDialogueBox::IsOpen"));
+    out.push_back(Entry("UI", "damage_number", {P("text", T::String), P("x", T::Float), P("y", T::Float), Opt("kind", T::String, V(std::string("")))}, T::Void, static_cast<ScriptApiFnPtr>(&UIDamageNumber), false,
+        "A rising number at a screen point on the scene's UIDamageNumbers (kind: crit, heal, miss or info).",
+        "UIDamageNumbers::Spawn"));
     out.push_back(Entry("Camera", "main", {}, T::Object, static_cast<ScriptApiFnPtr>(&CameraMain), true,
         "The camera the game is seen through.",
         "Camera::Main"));

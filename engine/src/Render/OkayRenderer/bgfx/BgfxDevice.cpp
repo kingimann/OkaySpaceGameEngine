@@ -131,13 +131,15 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
         case TextureFormat::RGBA8:    return bgfx::TextureFormat::RGBA8;
         case TextureFormat::RGBA16F:  return bgfx::TextureFormat::RGBA16F;
         case TextureFormat::Depth24: {
-            // Depth only (no stencil: nothing here uses one), where the device can draw into it and sample it: 24-bit,
-            // else 32-bit float. Clearing the depth of a depth + stencil buffer must keep the stencil, which some
+            // Depth only (no stencil: nothing here uses one), where the device can draw into it and sample it: 32-bit
+            // float, else 24-bit. The float one first so every API keeps the same depth precision (OpenGL on Mesa offers no
+            // sampleable D24 and always took D32F; Direct3D took D24, and its shadow edges and bias then differed from
+            // OpenGL's). Both are 32 bits a texel (D24 is D24X8). Clearing the depth of a depth + stencil buffer must keep the stencil, which some
             // drivers do pixel by pixel instead of as a fast clear (Mesa llvmpipe: about a third of the frame in the
             // shadowed bench scenes, stage 4 part 3). Depth + stencil stays the last choice.
             const std::uint16_t need = BGFX_CAPS_FORMAT_TEXTURE_2D | BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER;
             const bgfx::Caps* c = bgfx::getCaps();
-            for (bgfx::TextureFormat::Enum f : {bgfx::TextureFormat::D24, bgfx::TextureFormat::D32F})
+            for (bgfx::TextureFormat::Enum f : {bgfx::TextureFormat::D32F, bgfx::TextureFormat::D24})
                 if (c && (c->formats[f] & need) == need) return f;
             return bgfx::TextureFormat::D24S8;
         }

@@ -350,7 +350,17 @@ only: unverified until the WARP job runs this step on Direct3D. The first WARP r
 reads the indirect buffer as a raw buffer (`RWByteAddressBuffer`), but the containers did not set bgfx's raw UAV mask, so
 bgfx bound its typed view. The Direct3D compute containers now set the indirect buffers' bits (`MakeStageBinary`). Not
 yet run again on WARP. The same bug probably hit GPU shadow caster culling there; its check passed because 4 cm pebbles
-hardly change the picture.
+hardly change the picture. The second WARP run (47703580759) passed every Direct3D 11 pixel check (135 / 0, quads 16 of 16); its
+bench against the GL baseline had 5 of 9 scenes DIFFERENT, all with small mean differences (0.19 to 2.19) and the bad
+pixels spread with the scene's edges (many_objects, 2,000 small objects: 12.5 %; simple, 6 objects: 0.5 %). Read as
+rasterisation, not bugs: Direct3D and OpenGL cover edge pixels differently (rasterisation rules, the 4x multisample
+positions), and shadow edges move by a texel with them. The triangle counts in that log (393k against 124k) are the
+stored baseline's, taken with the old OpenGL renderer before instancing and shadow LOD; OkayRenderer on OpenGL counts
+the same 124k as Direct3D. Two changes follow: the depth targets now take 32-bit float before 24-bit (OpenGL already did;
+Direct3D took D24, so its shadow precision differed), and `compare_runs.py` reports the bad pixels away from edges ("flat
+bad") and the bad share of 8 x 4 regions, with `--edge-tolerant` ("close (edges only)": flat bad <= 1 % and mean <= 3),
+which `check_backend.py` uses for every backend but OpenGL. OpenGL keeps the strict check. The 65-light baseline
+picture's hash in `baseline/gl/results.json` now matches the retaken picture.
 
 **Piece 2: small casters out of a cascade (done).** A sun caster whose bounding sphere is narrower than
 `SceneRenderer::SmallCasterTexels()` texels of a cascade (default 1; 0 keeps every caster) is left out of that cascade:

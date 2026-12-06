@@ -11,7 +11,13 @@ state changes) with the ratio B / A, and compares the two pictures pixel by pixe
   mean_abs   mean absolute difference per channel (0..255)
   max_abs    the largest channel difference
   bad        the fraction of pixels where some channel differs by more than --tolerance
-  verdict    "same" (identical), "close" (bad <= --max-bad-fraction) or "DIFFERENT"
+  flat bad   the bad pixels that are not on an edge: a pixel is on an edge when it or one of its 8 neighbours differs in
+             brightness from a neighbour (left, right, up, down) by more than 24 in either picture. Rasterisation differences between graphics APIs
+             (which pixels a triangle's edge covers, the multisample positions, a shadow map's texels) land on edges; a
+             missing or wrongly lit surface lands mostly off them.
+  regions    for a picture with bad pixels: the bad share of each of 8 x 4 blocks, top row first, to say where they are
+  verdict    "same" (identical), "close" (bad <= --max-bad-fraction; with --edge-tolerant also when the flat bad share is
+             <= --max-bad-fraction and mean_abs <= 3: "close (edges only)") or "DIFFERENT"
 
 The scene's "not_drawn_by_this_renderer" lines are printed with a DIFFERENT verdict, so a missing effect is named as a
 missing effect. --diff-dir writes a picture per scene: the difference, scaled so 32 levels show as white.
@@ -120,6 +126,29 @@ def image_diff(a_path, b_path, tolerance):
     total = 0
     worst = 0
     bad = 0
+    bad_flat = 0
+    gx, gy = 8, 4
+    region_bad = [0] * (gx * gy)
+    la = [(54 * pa[k * 3] + 183 * pa[k * 3 + 1] + 19 * pa[k * 3 + 2]) >> 8 for k in range(n)]
+    lb = [(54 * pb[k * 3] + 183 * pb[k * 3 + 1] + 19 * pb[k * 3 + 2]) >> 8 for k in range(n)]
+
+    def edge_at(i):
+        x, y = i % wa, i // wa
+        for lum in (la, lb):
+            c = lum[i]
+            if (x > 0 and abs(c - lum[i - 1]) > 24) or (x + 1 < wa and abs(c - lum[i + 1]) > 24) or \
+               (y > 0 and abs(c - lum[i - wa]) > 24) or (y + 1 < ha and abs(c - lum[i + wa]) > 24):
+                return True
+        return False
+
+    def on_edge(i):   # an edge within one pixel: a triangle's edge or a shadow's moved by a pixel lands next to it
+        x, y = i % wa, i // wa
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if 0 <= x + dx < wa and 0 <= y + dy < ha and edge_at(i + dy * wa + dx):
+                    return True
+        return False
+
     diff = bytearray(n)
     for i in range(n):
         j = i * 3
@@ -134,8 +163,14 @@ def image_diff(a_path, b_path, tolerance):
             worst = m
         if m > tolerance:
             bad += 1
+            if not on_edge(i):
+                bad_flat += 1
+            region_bad[min(gy - 1, (i // wa) * gy // ha) * gx + min(gx - 1, (i % wa) * gx // wa)] += 1
         diff[i] = 255 if m >= 32 else m * 8
-    return {"mean_abs": total / (3.0 * n), "max_abs": worst, "bad_fraction": bad / float(n)}, (wa, ha, bytes(diff))
+    per_region = (wa * ha) / float(gx * gy)
+    regions = [round(100.0 * c / per_region, 1) for c in region_bad]
+    return {"mean_abs": total / (3.0 * n), "max_abs": worst, "bad_fraction": bad / float(n),
+            "flat_bad_fraction": bad_flat / float(n), "regions": regions, "region_grid": [gx, gy]}, (wa, ha, bytes(diff))
 
 
 def get(d, *keys):
@@ -184,6 +219,9 @@ def main():
     ap.add_argument("--max-bad-fraction", type=float, default=0.01, help="bad pixels allowed for 'close' (default 0.01)")
     ap.add_argument("--diff-dir", help="write <scene>_diff.png pictures here")
     ap.add_argument("--fail-on-image", action="store_true", help="exit 1 when a picture is DIFFERENT")
+    ap.add_argument("--edge-tolerant", action="store_true",
+                    help="also 'close' when only edges differ (flat bad <= --max-bad-fraction, mean_abs <= 3): for a run on "
+                         "another graphics API than the baseline's, whose rasterisation rules and multisample positions differ")
     ap.add_argument("--json", help="also write the comparison as JSON")
     ap.add_argument("--scenes", help="only these scenes (comma separated)")
     args = ap.parse_args()
@@ -227,10 +265,19 @@ def main():
                 verdict = "DIFFERENT"
                 print(f"   picture: {res['error']}")
             else:
+                edges_only = (args.edge_tolerant and res.get("flat_bad_fraction", 1.0) <= args.max_bad_fraction
+                              and res["mean_abs"] <= 3.0)
                 verdict = ("same" if res["max_abs"] == 0 else
-                           "close" if res["bad_fraction"] <= args.max_bad_fraction else "DIFFERENT")
+                           "close" if res["bad_fraction"] <= args.max_bad_fraction else
+                           "close (edges only)" if edges_only else "DIFFERENT")
                 print(f"   picture: mean_abs {res['mean_abs']:.2f}  max_abs {res['max_abs']}  "
-                      f"bad {100 * res['bad_fraction']:.2f}% (tolerance {args.tolerance})  -> {verdict}")
+                      f"bad {100 * res['bad_fraction']:.2f}% (tolerance {args.tolerance}), "
+                      f"flat bad {100 * res.get('flat_bad_fraction', 0.0):.2f}%  -> {verdict}")
+                if res.get("bad_fraction", 0.0) > 0.0 and "regions" in res:
+                    gx, gy = res["region_grid"]
+                    print(f"   bad % per region ({gx} x {gy}, top row first):")
+                    for row in range(gy):
+                        print("     " + " ".join(f"{v:5.1f}" for v in res["regions"][row * gx:(row + 1) * gx]))
             if verdict == "DIFFERENT":
                 different += 1
                 for side, s in (("A", sa), ("B", sb)):

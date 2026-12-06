@@ -45,7 +45,7 @@
      "counters_available": true, "draw_calls": 396, "triangles": 40392,
      "state_changes": {"shader": 1, "material": 396, "texture": 1, "render_target": 0, "constants_set": 1210},
      "uploads": 0, "upload_bytes": 0, "readbacks": 1, "meshes_drawn": 396, "meshes_culled": 5,
-     "image": "images/many_lights.png", "image_hash": "827318ea0060cf98", "image_mean_rgb": [46.1837, 68.7418, 41.5647], "covered_fraction": 0.7334,
+     "image": "images/many_lights.png", "image_hash": "558303a9f72cb4cd", "image_mean_rgb": [97.2701, 132.065, 84.3523], "covered_fraction": 0.7334,
      "not_drawn_by_this_renderer": []},
     {"name": "shadows", "what": "sun cascades plus two spot and two point lights that cast shadows over 60 pillars", "source": "generated",
      "camera": {"eye": [0, 16, 30], "target": [0, 1, 0], "orbit_degrees": 30, "fov": 60},

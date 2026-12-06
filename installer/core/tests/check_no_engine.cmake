@@ -3,7 +3,7 @@
 set(allowed
     "okay/Crypto/Sha256.hpp" "okay/Core/Json.hpp" "okay/Core/StringUtil.hpp" "okay/Platform/OwnHttpDownload.hpp"
     "okay/Platform/Hardware.hpp" "ProjectCreate.hpp" "ProjectDelete.hpp" "ProjectVersion.hpp" "LongPathForm.hpp"
-    "FileLock.hpp")   # shared/FileLock.hpp: the file lock (no engine; it uses shared/OkayThreads.hpp for its short sleeps)
+    "FileLock.hpp" "ChangedFiles.hpp")   # shared/ChangedFiles.hpp: which files an update changes (standard library only); shared/FileLock.hpp: the file lock (no engine; it uses shared/OkayThreads.hpp for its short sleeps)
 file(GLOB_RECURSE sources "${DIR}/src/*.cpp" "${DIR}/include/*.hpp")
 set(bad "")
 foreach(f ${sources})

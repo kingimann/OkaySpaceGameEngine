@@ -1,0 +1,1 @@
+bad/prop_compound_call.okay:7:10: error OS2198: `+=` on the property `Width` reads it and then sets it, so the code before `.Width` would run twice: put that value in a variable first

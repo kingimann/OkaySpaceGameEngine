@@ -15,8 +15,8 @@ enum Color {
 }
 
 struct Pair {
-    int a
-    long b
+    public int a
+    public long b
 }
 
 function SmallI8(bool fail) -> signed char throws Oops {

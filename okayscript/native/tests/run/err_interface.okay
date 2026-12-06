@@ -20,9 +20,9 @@ interface Source {
 }
 
 struct Count : Source {
-    long n
-    long limit
-    function Next(ref this) -> long throws ReadError {
+    public long n
+    public long limit
+    public function Next(ref this) -> long throws ReadError {
         if (n >= limit) {
             throw ReadError.Done
         }
@@ -32,8 +32,8 @@ struct Count : Source {
 }
 
 struct Picky : Source {
-    long at
-    function Next(ref this) -> long throws ReadError {
+    public long at
+    public function Next(ref this) -> long throws ReadError {
         at += 1
         if (at == 3) {
             throw ReadError.Bad(at as int)
@@ -44,7 +44,7 @@ struct Picky : Source {
 
 class Fixed : Source {
     double unused
-    function Next(ref this) -> long throws ReadError {
+    public function Next(ref this) -> long throws ReadError {
         return 7
     }
 }

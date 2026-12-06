@@ -1,0 +1,8 @@
+// Owner point 9 (design note 75): a property without `set` can only be read
+struct Rect {
+    public double w
+    public double h
+    public double Area { get => w * h }
+}
+var r = Rect(1.0, 2.0)
+r.Area = 3.0

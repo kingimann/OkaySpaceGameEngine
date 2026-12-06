@@ -69,15 +69,15 @@ function Width<T: math.Number>() -> long {
 
 // a struct is Ordered by listing it, with Compare taking Self (its own type)
 struct Version : Ordered {
-    int major
-    int minor
-    function Compare(this, Self other) -> int {
+    public int major
+    public int minor
+    public function Compare(this, Self other) -> int {
         if (major != other.major) {
             return major.Compare(other.major)
         }
         return minor.Compare(other.minor)
     }
-    function Next(this) -> Self { return Version(major, minor + 1) }
+    public function Next(this) -> Self { return Version(major, minor + 1) }
 }
 
 // Self in an interface: the implementing type
@@ -85,9 +85,9 @@ interface Joinable {
     function Join(this, Self other) -> Self
 }
 struct Span : Joinable {
-    long from
-    long to
-    function Join(this, Span other) -> Span { return Span(math.Min(from, other.from), math.Max(to, other.to)) }
+    public long from
+    public long to
+    public function Join(this, Span other) -> Span { return Span(math.Min(from, other.from), math.Max(to, other.to)) }
 }
 function JoinAll<T: Joinable>(T first, T second, T third) -> T { return first.Join(second).Join(third) }
 

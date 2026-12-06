@@ -177,8 +177,8 @@ then sorting the entries with `SortBy` (by count, then alphabetically). See
 
 ```okayscript run
 struct Entry {
-    string word
-    long count
+    public string word
+    public long count
 }
 
 function IsLetter(unsigned char b) -> bool {
@@ -306,8 +306,8 @@ enum CsvError {
 }
 
 struct Row {
-    string_view name
-    double score
+    public string_view name
+    public double score
 }
 
 function ParseLine(string_view line, int number) -> Row throws CsvError {
@@ -659,19 +659,19 @@ under gravity and bouncing off the floor. See [Structures and Objects](Structure
 import okay.math
 
 struct Vec2 {
-    double x
-    double y
-    function Plus(this, Vec2 o) -> Vec2 { return Vec2 { x = x + o.x, y = y + o.y } }
-    function Minus(this, Vec2 o) -> Vec2 { return Vec2 { x = x - o.x, y = y - o.y } }
-    function Times(this, double s) -> Vec2 { return Vec2 { x = x * s, y = y * s } }
-    function Negate(this) -> Vec2 { return Vec2 { x = -x, y = -y } }
-    function Equals(this, Vec2 o) -> bool { return x == o.x && y == o.y }
-    function Length(this) -> double { return math.Sqrt(x * x + y * y) }
+    public double x
+    public double y
+    public function Plus(this, Vec2 o) -> Vec2 { return Vec2 { x = x + o.x, y = y + o.y } }
+    public function Minus(this, Vec2 o) -> Vec2 { return Vec2 { x = x - o.x, y = y - o.y } }
+    public function Times(this, double s) -> Vec2 { return Vec2 { x = x * s, y = y * s } }
+    public function Negate(this) -> Vec2 { return Vec2 { x = -x, y = -y } }
+    public function Equals(this, Vec2 o) -> bool { return x == o.x && y == o.y }
+    public function Length(this) -> double { return math.Sqrt(x * x + y * y) }
 }
 
 struct Ball {
-    Vec2 pos
-    Vec2 vel
+    public Vec2 pos
+    public Vec2 vel
 }
 
 function Step(ref Ball b, double dt) {
@@ -724,12 +724,12 @@ const H = 8
 struct Grid {
     bool[64] cells
 
-    function Get(this, int x, int y) -> bool {
+    public function Get(this, int x, int y) -> bool {
         int cx = (x + W) % W
         int cy = (y + H) % H
         return cells[cy * W + cx]
     }
-    function Set(ref this, int x, int y, bool v) {
+    public function Set(ref this, int x, int y, bool v) {
         cells[y * W + x] = v
     }
 }
@@ -809,23 +809,23 @@ interface Shape {
 }
 
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return math.PI * r * r }
-    function Name(this) -> string_view { return "circle" }
+    public double r
+    public function Area(this) -> double { return math.PI * r * r }
+    public function Name(this) -> string_view { return "circle" }
 }
 
 struct Rect : Shape {
-    double w
-    double h
-    function Area(this) -> double { return w * h }
-    function Name(this) -> string_view { return "rect" }
+    public double w
+    public double h
+    public function Area(this) -> double { return w * h }
+    public function Name(this) -> string_view { return "rect" }
 }
 
 struct Triangle : Shape {
-    double base
-    double height
-    function Area(this) -> double { return base * height / 2.0 }
-    function Name(this) -> string_view { return "triangle" }
+    public double base
+    public double height
+    public function Area(this) -> double { return base * height / 2.0 }
+    public function Name(this) -> string_view { return "triangle" }
 }
 
 function Twice<T: Shape>(T s) -> double {
@@ -1016,14 +1016,14 @@ See [Memory Management](Memory-Management#classes-shared-objects-with-reference-
 import okay.mem
 
 class Node {
-    string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
-    weak Node parent
-    List<Node> children
+    public string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
+    public weak Node parent
+    public List<Node> children
 
-    constructor(string_view n) {
+    public constructor(string_view n) {
         name = string(n)
     }
-    function Add(Node child) {
+    public function Add(Node child) {
         Detach(child)
         children.Push(child)
         child.parent = this
@@ -1135,8 +1135,8 @@ enum LoadError {
 }
 
 struct Asset {
-    string name
-    long bytes
+    public string name
+    public long bytes
 }
 
 // Pretend to load a file: wait a little, then give its size, or fail for a name that does not exist.
@@ -1196,10 +1196,10 @@ left. Works in compiled programs and, with `new` and untyped parameters, in game
 // A score counter that raises events; an achievement that removes itself once it has fired.
 class Score {
     long points
-    event Changed(long total)
-    event Milestone(long total)
+    public event Changed(long total)
+    public event Milestone(long total)
 
-    function Add(ref this, long n) {
+    public function Add(ref this, long n) {
         long before = points
         points += n
         emit Changed(points)
@@ -1253,16 +1253,16 @@ import okay.json
 @json(names) enum Difficulty { Easy, Normal, Hard }
 
 struct Item : json.Fields {
-    string name
-    int count = 1
+    public string name
+    public int count = 1
 }
 
 struct SaveGame : json.Fields {
     int version = 2
-    string player
-    Difficulty difficulty = Difficulty.Normal
-    List<Item> bag
-    Map<string, int> flags
+    public string player
+    public Difficulty difficulty = Difficulty.Normal
+    public List<Item> bag
+    public Map<string, int> flags
     @json(skip) bool dirty = false
 }
 
@@ -1305,7 +1305,7 @@ enum SaveError {
 }
 
 struct Slot {
-    long id
+    public long id
 }
 
 function Save(Slot slot, long size) -> long throws SaveError {
@@ -1347,10 +1347,10 @@ be empty. Compiled programs only (game scripts have `map`, `filter` and `reduce`
 ```okayscript run
 // A sales report: a List of structs, queries compiled into loops, interpolation with widths.
 struct Sale {
-    string_view region
-    string_view item
-    long units
-    long cents
+    public string_view region
+    public string_view item
+    public long units
+    public long cents
 }
 
 List<Sale> sales = List<Sale>()

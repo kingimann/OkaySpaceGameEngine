@@ -1,7 +1,7 @@
 // OS2155 (round E5): a method that keeps the view it is given in `this` makes `this` look into that string
 struct Holder {
-    string_view v
-    function Keep(ref this, string_view t) {
+    public string_view v
+    public function Keep(ref this, string_view t) {
         v = t
     }
 }

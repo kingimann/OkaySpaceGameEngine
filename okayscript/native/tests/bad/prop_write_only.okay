@@ -1,0 +1,6 @@
+struct Sink {
+    long last = 0
+    public long Last { set { last = value } }
+}
+var s = Sink()
+print(s.Last)

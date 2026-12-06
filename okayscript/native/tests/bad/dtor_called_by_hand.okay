@@ -1,7 +1,7 @@
 module dtor_called_by_hand
 
 struct P {
-    long x
+    public long x
     destructor() { }
 }
 function main() {

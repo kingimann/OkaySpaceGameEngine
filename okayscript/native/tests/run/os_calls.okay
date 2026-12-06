@@ -4,13 +4,13 @@ import okay.arch.linux_x64 as sys
 // The system calls of okay.arch.linux_x64 that every target has (design note 20): the same results on linux-x64,
 // linux-arm64 (the arm64 numbers) and windows-x64 (kernel32 through the compiler's operating system layer).
 struct Piece {
-    ptr<unsigned char> base
-    unsigned long len
+    public ptr<unsigned char> base
+    public unsigned long len
 }
 
 struct Two {
-    Piece a
-    Piece b
+    public Piece a
+    public Piece b
 }
 
 function main() {

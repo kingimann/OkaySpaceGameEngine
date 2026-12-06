@@ -1,0 +1,1 @@
+bad/vis_accessor_wider.okay:3:39: error OS2192: an accessor can be less visible than its property, not more: `Level` is internal, so its `set` cannot be public

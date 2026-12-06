@@ -5,8 +5,8 @@ import okay.mem
 // strong references, made at two places, and objects that end normally (not listed).
 
 class Node {
-    long id
-    Node? next
+    public long id
+    public Node? next
 }
 
 function Pair(long a, long b) {

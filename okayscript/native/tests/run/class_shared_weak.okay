@@ -7,18 +7,18 @@ import okay.thread
 // reference into a strong one (an atomic compare-and-swap on the count) while the object is alive, and gets None
 // after the last strong reference has gone. Copies made on several threads at once keep the count exact.
 shareable class Config {
-    long level
-    constructor(long l) {
+    public long level
+    public constructor(long l) {
         level = l
     }
 }
 
 shareable class Watcher {
     weak Config target
-    constructor(Config c) {
+    public constructor(Config c) {
         target = c
     }
-    function Look() -> long {
+    public function Look() -> long {
         match (target) {
             Has(c) => return c.level
             None => return -1

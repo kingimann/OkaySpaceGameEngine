@@ -8,7 +8,7 @@ enum Fault {
 
 class Tracked {
     int id
-    constructor(int n) {
+    public constructor(int n) {
         id = n
     }
     destructor() {

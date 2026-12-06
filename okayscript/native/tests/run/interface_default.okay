@@ -21,30 +21,30 @@ interface Shape {
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double {
+    public double side
+    public function Area(this) -> double {
         return side * side
     }
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "square"
     }
-    function Grow(ref this, double by) {
+    public function Grow(ref this, double by) {
         side = side + by
     }
 }
 
 struct Dot : Shape {
-    function Area(this) -> double {
+    public function Area(this) -> double {
         return 0.0
     }
 }
 
 class Circle : Shape {
     double r
-    constructor(double r0) {
+    public constructor(double r0) {
         r = r0
     }
-    function Area(this) -> double {
+    public function Area(this) -> double {
         return 3.0 * r * r
     }
 }

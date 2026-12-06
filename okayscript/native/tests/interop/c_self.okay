@@ -4,10 +4,10 @@ module c_self
 // 21, 33 and 37), so this runs both sides of the edge (on linux-arm64 the two AAPCS64 stubs, arm64/c_edge.hpp) with no
 // struct crossing to C++, and runs in every interop mode. The C++ side (c_self.cpp) prints the result.
 
-struct V2 { double x; double y }                    // HFA of 2 doubles: v0, v1
-struct V4 { float a; float b; float c; float d }      // HFA of 4 floats: v0..v3
-struct Big { long a; long b; long c; double d }     // 32 bytes: by reference as an argument, through x8 as a result
-struct Pair { long a; long b }                  // 16 bytes: x0, x1
+struct V2 { public double x; public double y }                    // HFA of 2 doubles: v0, v1
+struct V4 { public float a; public float b; public float c; public float d }      // HFA of 4 floats: v0..v3
+struct Big { public long a; public long b; public long c; public double d }     // 32 bytes: by reference as an argument, through x8 as a result
+struct Pair { public long a; public long b }                  // 16 bytes: x0, x1
 
 export "C" function okay_v2_add(V2 a, V2 b) -> V2 { return V2 { x = a.x + b.x, y = a.y + b.y } }
 export "C" function okay_v4_rev(V4 v, float k) -> V4 { return V4 { a = v.d * k, b = v.c * k, c = v.b * k, d = v.a * k } }

@@ -436,7 +436,9 @@ JobResult Session::Run(const JobRequest& req) {
             copyMaintenance();
             bytesTotal_.store(m->BytesOf(std::set<std::string>()));
             rep = Update(root, *m, ctx);
-            if (rep.ok()) r.message = "Updated to " + m->version + ".";
+            if (rep.ok())   // only the files whose SHA-256 differ were put (okaychanged::Decide); none: the version label moved forward
+                r.message = rep.filesWritten == 0 ? "Updated to " + m->version + ": no program files changed, so nothing was downloaded."
+                                                  : "Updated to " + m->version + " (" + std::to_string(rep.filesWritten) + " changed files).";
             break;
         }
         case Action::Uninstall: {

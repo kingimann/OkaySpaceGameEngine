@@ -1,7 +1,7 @@
 module m
 // OS2010 (round E1, X3): `with` changes fields the struct has
 
-struct P { long x }
+struct P { public long x }
 
 function main() {
     P a = P(1)

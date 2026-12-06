@@ -5,10 +5,10 @@ interface Shape {
 }
 struct Circle : Shape {
     double r
-    function Area(this) -> double { return r }
+    public function Area(this) -> double { return r }
 }
 struct Rock {
-    int w
+    public int w
 }
 function main() {
     Shape s = Rock { w = 1 }

@@ -1,0 +1,1 @@
+bad/prop_twice.okay:3:37: error OS2199: `Width` already has a `get` accessor

@@ -9,11 +9,11 @@ import okay.hash
 // the length of the text written and a hash of it. Our own code.
 
 struct Record : json.Fields {
-    long id
-    string name
+    public long id
+    public string name
     double score
     List<string> tags
-    bool ok
+    public bool ok
 }
 
 

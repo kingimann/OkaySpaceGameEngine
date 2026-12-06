@@ -494,7 +494,7 @@ void DrawProducts(const Results& R) {
     auto heightOf = [&](size_t first) {
         int most = 0;
         for (size_t k = first; k < P.cat.products.size() && k < first + (size_t)cols; ++k) most = std::max(most, linesOf(P.cat.products[k]));
-        return 28.0f + lineH * 1.3f + ImGui::GetFrameHeight() + lineH * (float)most + UiPx(16.0f) + 10.0f + UiPx(30.0f) + 14.0f;
+        return 28.0f + lineH * 1.3f + ImGui::GetFrameHeight() + lineH * (float)(most + 1) + UiPx(8.0f) + 10.0f + UiPx(30.0f) + 14.0f;
     };
     for (size_t i = 0; i < P.cat.products.size(); ++i) {
         const pub::Product& p = P.cat.products[i];
@@ -532,8 +532,8 @@ void DrawProducts(const Results& R) {
         if (R.waitingMobile.count(p.id)) ImGui::TextColored(okaytheme::Current().warning, "Waiting for approval in the Steam Mobile app");
         const int done = StepsDone(p);
         ImGui::Dummy(ImVec2(0, 2));
-        char prog[48]; std::snprintf(prog, sizeof prog, "%d of 10 steps to release", done);
-        ImGui::ProgressBar(done / 10.0f, ImVec2(-1.0f, UiPx(16.0f)), prog);
+        ImGui::TextDisabled("%d of 10 steps to release", done);
+        ImGui::ProgressBar(done / 10.0f, ImVec2(-1.0f, UiPx(8.0f)), "");
         ImGui::Dummy(ImVec2(0, 4));
         if (MainBtn("Open")) { P.open = p.id; P.screen = 1; P.productTab = 0; P.forceTab = 2; }
         ImGui::EndChild();

@@ -104,10 +104,25 @@ unsigned PickTag() {
 Plan MakePlan() {
     Plan p;
     p.tag = PickTag();
-    p.channels = rnd.Below(8) == 0 ? rnd.Below(40) : 1 + rnd.Below(2) + (rnd.Below(4) == 0 ? rnd.Below(6) : 0);
+    // One draw a statement where C++ leaves the order of two draws open (operands of + or -, a call's arguments).
+    if (rnd.Below(8) == 0) {
+        p.channels = rnd.Below(40);
+    } else {
+        const unsigned two = rnd.Below(2);
+        const unsigned more = rnd.Below(4) == 0 ? rnd.Below(6) : 0;
+        p.channels = 1 + two + more;
+    }
     p.rate = rnd.Below(10) == 0 ? (rnd.Below(2) ? 0 : 768000 + rnd.Below(3)) : 8000 + rnd.Below(90000);
     switch (p.tag) {
-    case 1: p.bits = rnd.Below(10) == 0 ? rnd.Below(41) : 8 * (1 + rnd.Below(4)) - (rnd.Below(4) == 0 ? rnd.Below(7) : 0); break;
+    case 1:
+        if (rnd.Below(10) == 0) {
+            p.bits = rnd.Below(41);
+        } else {
+            const unsigned bytes = 1 + rnd.Below(4);
+            const unsigned less = rnd.Below(4) == 0 ? rnd.Below(7) : 0;
+            p.bits = 8 * bytes - less;
+        }
+        break;
     case 3: p.bits = rnd.Below(10) == 0 ? 16 : (rnd.Below(2) ? 32 : 64); break;
     case 6: case 7: p.bits = rnd.Below(10) == 0 ? 16 : 8; break;
     case 2: case 0x11: p.bits = rnd.Below(12) == 0 ? 3 + rnd.Below(2) * 5 : (rnd.Below(15) == 0 ? 0 : 4); break;
@@ -174,7 +189,8 @@ Bytes DataBody(const Plan& p) {
         len = blocks * p.blockAlign + (rnd.Below(2) ? rnd.Below(p.blockAlign + 1) : 0);
     } else {
         const size_t stride = p.blockAlign ? p.blockAlign : 1;
-        len = stride * rnd.Below(300) + (rnd.Below(5) == 0 ? rnd.Below(5) : 0);
+        const size_t frames = rnd.Below(300);
+        len = stride * frames + (rnd.Below(5) == 0 ? rnd.Below(5) : 0);
     }
     if (len > 200000) len = 200000;
     Bytes b = RandomBytes(len);
@@ -220,7 +236,12 @@ Bytes MakeFile() {
     Bytes chunks;
     const Bytes fmt = FmtBody(p), data = DataBody(p);
     const bool dataFirst = rnd.Below(6) == 0;
-    auto junk = [&] { if (rnd.Below(4) == 0) Chunk(chunks, rnd.Below(2) ? "LIST" : "fact", RandomBytes(rnd.Below(40)), rnd.Below(5) != 0); };
+    auto junk = [&] {
+        if (rnd.Below(4) != 0) return;
+        const bool pad = rnd.Below(5) != 0;
+        const Bytes body = RandomBytes(rnd.Below(40));
+        Chunk(chunks, rnd.Below(2) ? "LIST" : "fact", body, pad);
+    };
     junk();
     if (rnd.Below(25) != 0 && !dataFirst) { Chunk(chunks, "fmt ", fmt); junk(); }
     if (rnd.Below(25) != 0) {
@@ -243,7 +264,10 @@ Bytes MakeFile() {
     f.insert(f.end(), chunks.begin(), chunks.end());
     if (rnd.Below(10) == 0) f.resize(rnd.Below(unsigned(f.size()) + 1));   // cut anywhere
     if (rnd.Below(10) == 0 && !f.empty())
-        for (int k = 0, n = 1 + int(rnd.Below(4)); k < n; ++k) f[rnd.Below(unsigned(f.size()))] ^= (unsigned char)(1u << rnd.Below(8));
+        for (int k = 0, n = 1 + int(rnd.Below(4)); k < n; ++k) {
+            const unsigned bit = rnd.Below(8);
+            f[rnd.Below(unsigned(f.size()))] ^= (unsigned char)(1u << bit);
+        }
     return f;
 }
 

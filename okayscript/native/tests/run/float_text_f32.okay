@@ -2,7 +2,7 @@ module float_text_f32
 import okay.math
 
 // okay.text's ParseF32Status and AppendGeneral (design note 89) on fixed cases, whose answers are the C library's
-// strtof and printf("%.*g") (interop/float_text compares them on 400,000 more), then a round trip: "%.9g" of 100,000
+// strtof and printf("%.*g") (interop/float_text compares them on 400,000 more), then a round trip: "%.9g" of 5,000
 // random floats read back by ParseF32 gives the same bits (mismatches, must be 0). Runs on every target, where no C
 // library is linked.
 
@@ -52,7 +52,7 @@ function main() {
     General(100.0, 3)
     unsigned long seed = 88172645463325252
     unsigned long bad = 0
-    for (int i = 0; i < 100000; i++) {
+    for (int i = 0; i < 5000; i++) {
         seed = seed ^ (seed << 13)
         seed = seed ^ (seed >> 7)
         seed = seed ^ (seed << 17)

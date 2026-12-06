@@ -23,6 +23,9 @@
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Render/OkayRenderer/ScreenEffects.hpp"
+#include "okay/Render/OkayRenderer/VolumetricFog.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -46,6 +49,8 @@ class Mesh;
 class SkinnedMesh;
 struct LightSample;
 struct ShadowPlan;
+
+namespace visibility { struct Item; }
 
 namespace okr {
 
@@ -134,6 +139,13 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        std::uint32_t streamedTextures = 0;    ///< pictures resident from a level below their top (TextureStreamer)
+        std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
+        std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
+        bool taa = false;                      ///< temporal anti-aliasing resolved this frame
+        bool ssr = false;                      ///< screen-space reflections drawn this frame
+        std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
+        bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
@@ -165,6 +177,18 @@ public:
     /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
     static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
     const Stats& LastStats() const { return m_stats; }
+    /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
+    TextureStreamer& Textures() { return *m_streamer; }
+
+    // ---- anti-aliasing mode, temporal anti-aliasing and screen-space reflections (ScreenEffects.hpp) ----
+    struct ScreenSettings {
+        AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
+        TaaSettings taa;
+        SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
+        VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
+        ScreenSettings();
+    };
+    ScreenSettings& Screen() { return m_screenSettings; }
 
 private:
     struct MeshEntry {
@@ -214,7 +238,7 @@ private:
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
-    std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
+    std::unique_ptr<TextureStreamer> m_streamer;   // the pictures (made in the constructor)
     static TextureHandle TextureForCb(void* self, const std::string& name);
     bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
     /// The frame up to its finished picture (every view submitted, nothing run yet). The picture's target in `picture`.
@@ -277,6 +301,30 @@ private:
     ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
     void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
 
+    // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
+    ScreenSettings m_screenSettings;
+    ScreenEffects m_screenFx;
+    VolumetricFog m_volFog;
+    bool m_volTried = false, m_volOk = false;
+    RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    int m_fdw = 0, m_fdh = 0;
+    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
+    bool m_screenTried = false, m_screenOk = false;
+    // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
+    // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
+    struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
+    struct ViewState {
+        Mat4 vp;
+        int w = 0, h = 0;
+        std::uint64_t lastFrame = 0;   // 0: free
+        std::unordered_map<const GameObject*, PrevModel> models;
+    };
+    ViewState m_views[ScreenEffects::kViews];
+    int m_viewSlot = 0;
+    int PickViewSlot(const Mat4& vp, int w, int h);
+    PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned);
+    void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
+
     Device& m_dev;
     std::string m_error;
     ProgramHandle m_prog, m_shadowProg;
@@ -296,8 +344,6 @@ private:
     int m_libId[2] = {-1, -1};
     std::unordered_map<const Mesh*, MeshLink> m_meshLinks;      // per mesh object
     std::unordered_map<std::uint64_t, MeshEntry> m_meshes;      // per content (MeshFull); node addresses stay put
-    std::unordered_map<std::string, TextureHandle> m_textures;
-    std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
     RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;

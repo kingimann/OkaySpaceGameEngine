@@ -212,7 +212,7 @@ ShaderBinary MakeStageBinary(const oshader::CompiledProgram& p, oshader::Stage s
             bu.regIndex = (std::uint16_t)(u.offset + (target == ShaderTarget::Spirv ? kVulkanBindShift : 0));
             bu.regCount = target == ShaderTarget::Spirv ? 0 : 1;
             bu.texComponent = 0x00;   // float
-            bu.texDimension = 0x02;   // 2D
+            bu.texDimension = u.cube ? kTexDimensionCube : kTexDimension2D;
         } else {
             const bool mat = u.kind == ProgramUniform::Kind::Mat4;
             bu.type = mat ? kUniformMat4 : kUniformVec4;

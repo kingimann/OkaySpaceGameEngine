@@ -25,7 +25,7 @@
 //       u8 name length, the name (no terminator), u8 type (bgfx UniformType: 0 Sampler, 2 Vec4, 4 Mat4; | 0x10 fragment
 //       stage, | 0x20 a sampler), u16 num (array length), u16 regIndex (byte offset in the block; a sampler's texture
 //       stage, plus 2 on Vulkan where it is the image's binding), u16 regCount (16-byte registers; 4 per mat4),
-//       u8 texComponent (0 float), u8 texDimension (2 = 2D), u16 texFormat (0)
+//       u8 texComponent (0 float), u8 texDimension (2 = 2D, 4 = cube), u16 texFormat (0)
 //   (compute containers for Metal only: u16 x 3, the workgroup size; bgfx's Metal renderer reads it before the code)
 //   u32 code size, the code, one 0 byte
 //   u8 attribute count, u16 bgfx attribute id each (vertexlayout.cpp's ids: a_position 0x0001, ...)
@@ -57,6 +57,9 @@ constexpr std::uint8_t kUniformFragmentBit = 0x10, kUniformSamplerBit = 0x20;
 constexpr std::uint8_t kUniformBuffer = 1;         ///< bgfx's UniformType::End: in a Vulkan container, a storage buffer entry
 constexpr std::uint16_t kVulkanStorageBuffer = 7;  ///< bgfx's descriptor type id of a storage buffer (a buffer entry's regCount on Vulkan)
 constexpr std::uint8_t kUniformCompareBit = 0x80;   ///< a sampler read with a depth compare (bgfx masks it off; its WebGPU renderer reads it)
+/// A sampler's texDimension byte: 2 = a 2D texture, 4 = a cube texture (bgfx checks that both stages agree, and its
+/// Vulkan and Direct3D renderers make the matching view).
+constexpr std::uint8_t kTexDimension2D = 0x02, kTexDimensionCube = 0x04;
 constexpr std::uint16_t kVulkanBindShift = 2;              ///< bgfx's Vulkan model: texture stage t is the image at binding 2 + t
 constexpr std::uint16_t kVulkanSamplerShift = 16;          ///< ... and its sampler at binding 2 + t + 16
 

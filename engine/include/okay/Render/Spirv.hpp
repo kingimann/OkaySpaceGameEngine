@@ -126,7 +126,7 @@ public:
     Id TPtr(StorageClass sc, Id pointee);
     Id TFn(Id ret);                              ///< a function taking nothing
     Id TSampledImage2D();                        ///< a sampled 2D float image (a combined image and sampler)
-    Id TImage2D(bool depth = false);             ///< a 2D float image that is sampled (the image of TSampledImage2D); depth: a Depth image (compare sampling)
+    Id TImage2D(bool depth = false, bool cube = false);   ///< a 2D float image that is sampled (the image of TSampledImage2D); depth: a Depth image (compare sampling); cube: Dim Cube (sampled with a direction)
     Id TSampler();                               ///< a sampler (separate from its image: bgfx's Vulkan binding model)
     /// An array of `n` `elem` with ArrayStride `stride` (made once per element, length and stride).
     Id TArray(Id elem, std::uint32_t n, std::uint32_t stride);
@@ -157,7 +157,7 @@ public:
     /// A sampled 2D image variable (UniformConstant) at `set`, `binding`.
     Id SampledImage(std::uint32_t set, std::uint32_t binding, const char* name);
     /// A separate 2D image variable / a sampler variable (UniformConstant) at `set`, `binding`.
-    Id ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth = false);
+    Id ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth = false, bool cube = false);
     Id SamplerVar(std::uint32_t set, std::uint32_t binding, const char* name);
     Id Input(Id type, int location, const char* name);    ///< a stage input at `location`
     Id Output(Id type, int location, const char* name);   ///< a stage output at `location`

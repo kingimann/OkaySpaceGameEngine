@@ -51,7 +51,7 @@ void WriteFile(const std::string& path, const std::string& text) {
     f << text;
 }
 const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
-const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow"};
+const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog_atlas", "volfog_apply"};
 
 int g_modules = 0, g_containers = 0, g_programs = 0;
 
@@ -105,9 +105,12 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
             if (u.kind == ProgramUniform::Kind::Sampler) {
                 CHECK(Has(L.hlsl, u.name + "Texture : register(t" + std::to_string(u.offset) + ")"));
                 // A compare texture (a shadow map): the comparison sampler types of each language.
-                CHECK(Has(L.glsl, u.compare ? "uniform highp sampler2DShadow " + u.name + ";" : "uniform sampler2D " + u.name + ";"));
+                // A cube texture: the cube sampler and texture types of each language.
+                CHECK(Has(L.glsl, u.compare ? "uniform highp sampler2DShadow " + u.name + ";"
+                                  : u.cube  ? "uniform samplerCube " + u.name + ";" : "uniform sampler2D " + u.name + ";"));
                 CHECK(Has(L.hlsl, (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s"));
-                CHECK(Has(L.msl, (u.compare ? "depth2d<float> " : "texture2d<float> ") + u.name + " [[texture("));
+                CHECK(Has(L.hlsl, (u.cube ? "TextureCube " : "Texture2D ") + u.name + "Texture : register(t"));
+                CHECK(Has(L.msl, (u.compare ? "depth2d<float> " : u.cube ? "texturecube<float> " : "texture2d<float> ") + u.name + " [[texture("));
             } else {
                 CHECK(Has(L.hlsl, " " + u.name) && Has(L.hlsl, "packoffset(c" + std::to_string(u.offset / 16) + ")"));
                 CHECK(Has(L.msl, " " + u.name));
@@ -136,7 +139,7 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
                     CHECK((bu.type & 0x0F) == okr::kUniformSampler && (bu.type & okr::kUniformSamplerBit));
                     CHECK(((bu.type & okr::kUniformCompareBit) != 0) == u.compare);
                     CHECK(bu.regIndex == u.offset + (t == okr::ShaderTarget::Spirv ? 2 : 0));
-                    CHECK(bu.texDimension == 2);
+                    CHECK(bu.texDimension == (u.cube ? okr::kTexDimensionCube : okr::kTexDimension2D));
                 } else {
                     const bool mat = u.kind == ProgramUniform::Kind::Mat4;
                     CHECK((bu.type & 0x0F) == (mat ? okr::kUniformMat4 : okr::kUniformVec4));
@@ -359,6 +362,21 @@ int main() {
                 CHECK(rhi::CheckMslText(cull.compute.msl).empty());
             }
         }
+        // The volumetric fog's two passes (scatter, integrate): a compare texture (the sun's cascades) read in a compute
+        // program, two buffers.
+        for (float mode : {0.0f, 1.0f}) {
+            ProgramOptions co; co.defines = {{"MODE", mode}};
+            const CompiledProgram vf = oshader::CompileProgram(ReadFile(kDir + "volfog.okayshader"), co);
+            if (!vf.ok) std::cerr << "  volfog.okayshader: " << vf.FirstError() << "\n";
+            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 2);
+            if (vf.ok) {
+                const std::string bad = spirv::Validate(vf.compute.spirv);
+                if (!bad.empty()) std::cerr << "  volfog MODE " << mode << " SPIR-V: " << bad << "\n";
+                CHECK(bad.empty());
+                CHECK(rhi::CheckMslText(vf.compute.msl).empty());
+                if (mode < 0.5f) { CHECK(Has(vf.compute.glsl, "sampler2DShadow") && Has(vf.compute.hlsl, "SampleCmpLevelZero")); }
+            }
+        }
         // The rules, one error each.
         auto err = [](const std::string& body, const std::string& decls = "buffer b readwrite; indirect d;") {
             return oshader::CompileProgram("program;\n" + decls + "\ncompute(8) {\n" + body + "\n}\n").FirstError();
@@ -460,6 +478,39 @@ int main() {
             CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = vec4(sampleCompare(sm, vec3(0.5), 0.5));")), "no version"));
             CHECK(Has(oshader::Compile("texture sm compare; surface { albedo = vec3(1.0); }").FirstError(), "only in programs"));
             CHECK(Has(oshader::Compile("texture t; surface { albedo = vec3(sampleCompare(t, uv, 0.5)); }").FirstError(), "only in programs"));
+        }
+        // Cube textures: read with a vec3 direction (sample in the fragment stage, sampleLevel anywhere); programs only.
+        {
+            const CompiledProgram c = oshader::CompileProgram(Prog("texture env cube; varying vec3 v_dir;",
+                                                                   "v_dir = a_position; vec4 far = sampleLevel(env, a_position, 2.0); " + kClip,
+                                                                   "color = sample(env, normalize(v_dir)) + sampleLevel(env, v_dir, 1.5);"));
+            CheckProgram(c, "cube texture");
+            CHECK(c.ok && c.textures.size() == 1 && c.textures[0].cube && !c.textures[0].compare);
+            if (c.ok) {
+                CHECK(c.fragment.uniforms.size() == 1 && c.fragment.uniforms[0].cube);
+                CHECK(Has(c.fragment.glsl, "uniform samplerCube s_env;") && Has(c.fragment.glsl, "texture(s_env, ") &&
+                      Has(c.fragment.glsl, "textureLod(s_env, "));
+                CHECK(Has(c.fragment.hlsl, "TextureCube s_envTexture : register(t0)") && Has(c.fragment.hlsl, "s_envTexture.Sample(s_envSampler, ") &&
+                      Has(c.fragment.hlsl, "s_envTexture.SampleLevel(s_envSampler, "));
+                CHECK(Has(c.fragment.msl, "texturecube<float> s_env [[texture(0)]]") && Has(c.fragment.msl, "s_env.sample(s_envSampler, "));
+                CHECK(Has(c.vertex.glsl, "uniform samplerCube s_env;") && Has(c.vertex.glsl, "textureLod(s_env, "));
+                // SPIR-V: the image is Dim Cube (3) in both stages.
+                for (const std::vector<std::uint32_t>* words : {&c.vertex.spirv, &c.fragment.spirv}) {
+                    bool cubeImage = false;
+                    for (std::size_t w = 5; w < words->size(); w += std::max<std::uint32_t>(1u, (*words)[w] >> 16))
+                        if (((*words)[w] & 0xFFFFu) == spirv::OpTypeImage && w + 3 < words->size() && (*words)[w + 3] == 3u) cubeImage = true;
+                    CHECK(cubeImage);
+                }
+                const okr::ProgramBinaries b = okr::BuildProgram(c, okr::ShaderTarget::Glsl);
+                const std::vector<okr::UniformDecl> ud = okr::UniformsOf(b);
+                CHECK(ud.size() == 1 && ud[0].type == okr::UniformType::Sampler && ud[0].name == "s_env");
+            }
+            CHECK(Has(ErrorOf(Prog("texture env cube;", kClip, "color = sample(env, vec2(0.5));")), "no version"));
+            CHECK(Has(ErrorOf(Prog("texture env cube;", kClip, "color = sampleLevel(env, vec2(0.5), 0.0);")), "no version"));
+            CHECK(Has(ErrorOf(Prog("texture t;", kClip, "color = sample(t, vec3(0.5));")), "no version"));
+            CHECK(Has(ErrorOf(Prog("texture env cube;", kClip, "color = vec4(sampleCompare(env, vec2(0.5), 0.5));")), "texture <name> compare"));
+            CHECK(Has(ErrorOf(Prog("texture env cube;", "vec4 c = sample(env, a_position); " + kClip, "")), "fragment stage"));
+            CHECK(Has(oshader::Compile("texture env cube; surface { albedo = vec3(1.0); }").FirstError(), "only in programs"));
         }
         // Defines: from the options, with a file default, overriding it; the compiler's own names are refused.
         ProgramOptions o; o.defines = {{"FANCY", 1.0f}};

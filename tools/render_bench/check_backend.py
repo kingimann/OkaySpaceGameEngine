@@ -13,7 +13,10 @@ and OKAY_RENDERER_ADAPTER=warp in the environment. The check fails (exit 1) when
 Timings are printed, never checked (they depend on the machine). Same settings as the GL baseline: 320x180, 4 samples
 (docs/rendering/okay_renderer.md, "Benchmark against the old OpenGL renderer"), and by default the baseline's own warm-up
 and frame counts: the water and particles scenes move with time, so a shorter run draws a different last picture (8
-frames against the 60-frame GL baseline made both DIFFERENT on Linux OpenGL, 2026-12-06). Standard library only.
+frames against the 60-frame GL baseline made both DIFFERENT on Linux OpenGL, 2026-12-06). Like for like: the baseline is
+the old OpenGL renderer's pictures, which has neither temporal anti-aliasing, screen-space reflections nor volumetric fog
+(OkayRenderer's defaults since stage 4 part 6), so the check draws with OKAY_ANTIALIAS=host (the 4 samples asked for),
+OKAY_SSR=0 and OKAY_VOLUMETRIC_FOG=0 unless the caller set them. Standard library only.
 """
 import argparse
 import json
@@ -48,8 +51,14 @@ def main():
     if a.examples:
         cmd += ["--examples", a.examples]
     print("running: " + " ".join(cmd), flush=True)
+    env = dict(os.environ)
+    env.setdefault("OKAY_ANTIALIAS", "host")
+    env.setdefault("OKAY_SSR", "0")
+    env.setdefault("OKAY_VOLUMETRIC_FOG", "0")
+    print("anti-aliasing " + env["OKAY_ANTIALIAS"] + ", SSR " + env["OKAY_SSR"] + ", volumetric fog " + env["OKAY_VOLUMETRIC_FOG"] +
+          " (the old renderer's baseline has none of them)", flush=True)
     try:
-        r = subprocess.run(cmd, timeout=a.timeout)
+        r = subprocess.run(cmd, timeout=a.timeout, env=env)
     except subprocess.TimeoutExpired:
         print(f"FAIL: okay-render-bench did not finish in {a.timeout} s")
         return 1

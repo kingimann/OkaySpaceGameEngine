@@ -1,0 +1,103 @@
+// OkayRenderer: screen-space reflections (ScreenEffects.hpp). For each pixel of a surface that mirrors (motion.okayshader
+// MODE 1: its normal; MODE 2: the weight lit.okayshader gives its sky reflection), the view ray is reflected about the
+// normal and marched through the frame's distances (motion.okayshader MODE 0, b): a step whose point lies behind the
+// surface seen there (by less than a thickness) is a hit, refined by halving the last step four times; the frame's colour
+// there is the reflection. The reflection shares lit's reflectivity: where the ray hits, what it hits takes the place of
+// the sky term lit added (colour + weight x (hit - sky in that direction)); where it misses, lit's sky term stays. With the
+// sky reflection off in lit (no skybox), a hit is mixed in by the same weight. Faded near the picture's edges and where
+// the ray turns back towards the camera. With temporal anti-aliasing on, each frame starts its
+// march at a different offset inside the first step, and the history smooths the result.
+// Written from the general description of screen-space ray marching against a depth buffer, our own code.
+shader "Okay/SSR";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;     // x = 1 when texture row 0 is the top
+uniform mat4 u_ssrViewProj;     // OpenGL clip space
+uniform mat4 u_ssrInvViewProj;
+uniform vec4 u_ssrEye;     // xyz camera position, w the march length in world units
+uniform vec4 u_ssrParams;  // x thickness (world units), y overall strength, z start offset (0..1), w steps
+uniform vec4 u_ssrSkyTop;
+uniform vec4 u_ssrSkyHorizon;
+uniform vec4 u_ssrSkyBottom;
+uniform vec4 u_ssrMode;    // x 1 when lit added its sky reflection (the skybox is on)
+texture frame;
+texture motion;
+texture surface;
+texture weight;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec4 c = sampleLevel(frame, fl + uv * one, 0.0);
+    vec4 sf = sampleLevel(surface, fl + uv * one, 0.0);
+    vec4 mo = sampleLevel(motion, fl + uv * one, 0.0);
+    vec4 wt = sampleLevel(weight, fl + uv * one, 0.0) * u_ssrParams.y;
+    float k = wt.a;
+    color = c;
+    if (k > 0.001 && mo.a > 0.5) {
+        vec2 ndc = uv * 2.0 - 1.0;
+        vec4 a = u_ssrInvViewProj * vec4(ndc, -1.0, 1.0);
+        vec4 b = u_ssrInvViewProj * vec4(ndc, 1.0, 1.0);
+        vec3 dir = normalize(b.xyz / b.w - a.xyz / a.w);
+        vec3 pos = u_ssrEye.xyz + dir * mo.b;
+        vec3 n = normalize(sf.xyz);
+        vec3 r = reflect(dir, n);
+        // The sky in the reflected direction: the gradient above the horizon towards the top, below towards the bottom.
+        vec3 sky = mix(u_ssrSkyHorizon.rgb, u_ssrSkyTop.rgb, clamp(r.y, 0.0, 1.0));
+        if (r.y < 0.0) sky = mix(u_ssrSkyHorizon.rgb, u_ssrSkyBottom.rgb, clamp(-r.y, 0.0, 1.0));
+        float steps = u_ssrParams.w;
+        float stepLen = u_ssrEye.w / steps;
+        float tRay = stepLen * u_ssrParams.z + 0.02;
+        float hit = 0.0;
+        float lo = 0.0;
+        vec2 hitUv = uv;
+        for i in 0..48 {
+            if (hit < 0.5 && i < steps) {
+                vec3 p = pos + r * tRay;
+                vec4 pc = u_ssrViewProj * vec4(p, 1.0);
+                vec2 puv = pc.xy / pc.w * 0.5 + 0.5;
+                if (pc.w <= 0.0 || puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
+                    hit = 2.0;   // left the picture: the sky
+                } else {
+                    vec4 m = sampleLevel(motion, fl + puv * one, 0.0);
+                    float rayD = length(p - u_ssrEye.xyz);
+                    if (m.a > 0.5 && rayD > m.b && rayD < m.b + u_ssrParams.x) {
+                        hit = 1.0;
+                        hitUv = puv;
+                    } else {
+                        lo = tRay;
+                        tRay = tRay + stepLen;
+                    }
+                }
+            }
+        }
+        vec3 outc = c.rgb;
+        if (hit > 0.5 && hit < 1.5) {
+            // Refine between the last miss and the hit: four halvings.
+            float hi = tRay;
+            for j in 0..4 {
+                float mid = (lo + hi) * 0.5;
+                vec3 p = pos + r * mid;
+                vec4 pc = u_ssrViewProj * vec4(p, 1.0);
+                vec2 puv = pc.xy / pc.w * 0.5 + 0.5;
+                vec4 m = sampleLevel(motion, fl + puv * one, 0.0);
+                if (m.a > 0.5 && length(p - u_ssrEye.xyz) > m.b) { hi = mid; hitUv = puv; } else { lo = mid; }
+            }
+            vec2 e = min(hitUv, vec2(1.0) - hitUv);
+            float edge = clamp(min(e.x, e.y) * 10.0, 0.0, 1.0);
+            float back = 1.0 - smoothstep(0.6, 1.0, dot(r, -dir));   // a ray turned back at the camera sees what is not drawn
+            vec3 hc = sampleLevel(frame, fl + hitUv * one, 0.0).rgb;
+            vec3 replaced = c.rgb + wt.rgb * (hc - sky);
+            if (u_ssrMode.x < 0.5) replaced = c.rgb * (1.0 - clamp(k, 0.0, 1.0)) + wt.rgb * hc;
+            outc = mix(c.rgb, max(replaced, vec3(0.0)), edge * back);
+        }
+        color = vec4(outc, c.a);
+    }
+}

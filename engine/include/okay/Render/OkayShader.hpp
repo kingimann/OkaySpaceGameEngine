@@ -84,6 +84,10 @@ struct TextureSlot {
     /// (`sampleCompare(texture, uv, depth)`): GLSL sampler2DShadow, HLSL SamplerComparisonState, MSL depth2d and
     /// sample_compare, SPIR-V a Depth image and OpImageSampleDrefExplicitLod. Bound with SamplerDesc::compareLessEqual.
     bool compare = false;
+    /// Programs only (`texture env cube;`): a cube texture (six square faces), read with a direction:
+    /// `sample(env, dir)` (fragment stage) and `sampleLevel(env, dir, lod)` with a vec3 `dir`. GLSL samplerCube, HLSL
+    /// TextureCube, MSL texturecube<float>, SPIR-V an image of Dim Cube; the bgfx container marks it as a cube sampler.
+    bool cube = false;
 };
 
 struct CpuProgram;   // the software renderer's form (opaque)
@@ -266,6 +270,7 @@ struct ProgramUniform {
     /// Property uniforms: the property's index in CompiledProgram::props (else -1). Sampler: the texture index.
     int index = -1;
     bool compare = false;      ///< Sampler: a compare texture (TextureSlot::compare)
+    bool cube = false;         ///< Sampler: a cube texture (TextureSlot::cube)
 };
 struct ProgramAttribute { std::string name; Type type = Type::Vec3; };
 /// A compute program's buffer (`buffer <name> read|write|readwrite;`: vec4 elements; `indirect <name>;`: draw commands

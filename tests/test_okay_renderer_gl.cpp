@@ -21,6 +21,13 @@
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Texture/Bc.hpp"
+#include "okay/Texture/Dds.hpp"
+#include "okay/Texture/Mip.hpp"
+#include "okay/Texture/Texture.hpp"
+#include <fstream>
 
 #include <algorithm>
 #include <chrono>
@@ -61,6 +68,61 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
 }
 
+// Draw one full-screen pass of `program` (an .okayshader program text with `attribute vec2 a_position;` and a texture
+// slot `tex`) into a w x 1 RGBA8 target and read it back: the device-level probe of the texture checks (cube faces and
+// levels, compressed formats). `lod` goes to the program's u_lod.x. Empty when anything fails (printed).
+std::vector<std::uint8_t> Probe(Device& dev, const std::string& program, okr::TextureHandle tex, const SamplerDesc& sd, float lod, int w) {
+    std::vector<std::uint8_t> out;
+    ShaderTarget target;
+    if (!ShaderTargetFor(dev.GetCaps().backend, target)) return out;
+    const ProgramBinaries b = BuildProgram(program, oshader::ProgramOptions(), target, "probe.okayshader");
+    if (!b.ok) { std::printf("  probe program: %s\n", b.error.c_str()); return out; }
+    const ProgramHandle prog = dev.CreateProgram(ToProgramDesc(b));
+    if (!prog.Valid()) { std::printf("  probe program refused: %s\n", dev.LastError().c_str()); return out; }
+    RenderTargetDesc rd; rd.width = w; rd.height = 1; rd.depth = false; rd.readBack = true;
+    const RenderTargetHandle rt = dev.CreateRenderTarget(rd);
+    const float quad[12] = {-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1};
+    VertexLayout vl; vl.Add(Attrib::Position, 2);
+    const VertexBufferHandle vb = dev.CreateVertexBuffer(vl, quad, 6);
+    ViewDesc v; v.target = rt; v.width = w; v.height = 1; v.clearColor = true;
+    dev.SetView(0, v);
+    const float l[4] = {lod, 0, 0, 0};
+    dev.SetUniform(dev.FindUniform(prog, "u_lod"), l);
+    dev.SetTexture(0, dev.FindUniform(prog, "s_tex"), tex, sd);
+    dev.SetVertexBuffer(vb);
+    RenderState st; st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+    dev.SetState(st);
+    dev.Submit(0, prog);
+    out.assign((std::size_t)w * 4u, 0);
+    if (!dev.ReadRenderTarget(rt, out.data())) { std::printf("  probe read-back: %s\n", dev.LastError().c_str()); out.clear(); }
+    dev.Destroy(vb); dev.Destroy(rt); dev.Destroy(prog);
+    return out;
+}
+
+// Bits written lowest first into a 16-byte block (the BC7 block's bit order).
+struct BlockBits {
+    std::uint8_t b[16] = {};
+    int at = 0;
+    void Put(std::uint32_t v, int n) { for (int i = 0; i < n; ++i, ++at) if ((v >> i) & 1u) b[at / 8] |= (std::uint8_t)(1u << (at % 8)); }
+};
+
+// A solid BC7 block in mode 6 (written from the BC7 block layout: mode bits 0000001, then 7-bit R0 R1 G0 G1 B0 B1 A0 A1,
+// one p-bit per endpoint, then sixteen indices of 4 bits, 3 for the first): both endpoints (c >> 1, p 1), so every
+// index gives the colour (r, g, b, a) exactly; each channel must be odd.
+void SolidBc7(int r, int g, int b, int a, std::uint8_t out[16]) {
+    BlockBits w;
+    w.Put(1u << 6, 7);
+    for (int c : {r, r, g, g, b, b, a, a}) w.Put((std::uint32_t)(c >> 1), 7);
+    w.Put(1, 1); w.Put(1, 1);
+    w.Put(0, 3);
+    for (int i = 1; i < 16; ++i) w.Put(0, 4);
+    std::memcpy(out, w.b, 16);
+}
+
+bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
+    return std::abs(px[0] - r) <= tol && std::abs(px[1] - g) <= tol && std::abs(px[2] - b) <= tol;
+}
+
 } // namespace
 
 int main() {
@@ -87,6 +149,14 @@ int main() {
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
     const char* shots = std::getenv("OKAY_TEST_SHOTS");   // optional: save the pictures there
+    // The comparisons below are with the CPU renderer's and the old OpenGL renderer's pictures, which have neither temporal
+    // anti-aliasing nor screen-space reflections nor volumetric fog (all on by default): this test draws in the host's mode
+    // (MSAA as asked, the scene's FXAA) with SSR and the froxel fog off, except the steps that set them; "the defaults" and
+    // "volumetric fog" steps check them.
+    if (SceneRenderer* sc0 = r->Scene3D()) {
+        sc0->Screen().antiAliasing = AntiAliasing::Host; sc0->Screen().ssr.on = false;
+        sc0->Screen().fog.on = false;   // the old renderers' fog is the analytic one
+    }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
     rhitest::BoxScene b;
@@ -557,6 +627,668 @@ int main() {
             if (r->GetDevice()->GetCaps().gpuTiming) CHECK(got >= 1);
         }
     }
+    TEST_STEP("cube textures: six faces with their levels, sampled by direction");
+    {
+        Device& dev = *r->GetDevice();
+        const Caps& c = dev.GetCaps();
+        std::printf("  cube formats 0x%x, native 2D formats 0x%x, emulated 0x%x\n", c.cubeFormats, c.textureFormats, c.emulatedFormats);
+        CHECK(TextureFormatUsable(c, TextureFormat::RGBA8, true));
+        // Faces 4 x 4 with 3 levels. Level 0 of face f: its own colour, except face 0 (+X) and face 2 (+Y), whose last
+        // row (t > 0.75) is white; level 1: the face colour halved; level 2: black with the face index in blue.
+        const int faceRgb[6][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}, {255, 0, 255}, {0, 255, 255}};
+        std::vector<std::vector<std::uint8_t>> data;
+        std::vector<TextureLevel> levels;
+        for (int f = 0; f < 6; ++f)
+            for (int l = 0, sz = 4; l < 3; ++l, sz /= 2) {
+                std::vector<std::uint8_t> px((std::size_t)sz * sz * 4u);
+                for (int y = 0; y < sz; ++y)
+                    for (int x = 0; x < sz; ++x) {
+                        std::uint8_t* p = &px[((std::size_t)y * sz + x) * 4u];
+                        const bool white = l == 0 && (f == 0 || f == 2) && y == sz - 1;
+                        for (int k = 0; k < 3; ++k) p[k] = white ? 255 : l == 0 ? faceRgb[f][k] : l == 1 ? faceRgb[f][k] / 2 : 0;
+                        if (l == 2) p[2] = (std::uint8_t)(f * 40);
+                        p[3] = 255;
+                    }
+                data.push_back(std::move(px));
+            }
+        for (const auto& d : data) levels.push_back(TextureLevel{d.data(), (std::uint32_t)d.size()});
+        TextureDesc td; td.width = td.height = 4; td.cube = true;
+        const okr::TextureHandle cube = dev.CreateTextureLevels(td, levels.data(), 3);
+        if (!cube.Valid()) std::printf("  cube refused: %s\n", dev.LastError().c_str());
+        CHECK(cube.Valid());
+        // Wrong inputs are refused with a reason.
+        TextureDesc bad = td; bad.height = 2;
+        CHECK(!dev.CreateTextureLevels(bad, levels.data(), 3).Valid() && !dev.LastError().empty());
+        CHECK(!dev.CreateTextureLevels(td, levels.data(), 2).Valid());   // neither 1 level nor the whole chain
+        const std::string program =
+            "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment {\n"
+            "  float i = floor(fragcoord.x);\n"
+            "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
+            "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
+            "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
+            "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
+            "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
+            "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n"
+            "  if (i > 5.5) d = vec3(1.0, -0.6, 0.0);\n"     // +X, below the middle: t = 0.8, the white last row
+            "  if (i > 6.5) d = vec3(0.0, 1.0, 0.6);\n"      // +Y, towards +Z: t = 0.8, the white last row
+            "  color = sampleLevel(tex, d, u_lod.x);\n"
+            "}\n";
+        SamplerDesc sd; sd.linear = false; sd.clamp = true;
+        for (int lod = 0; lod < 3 && cube.Valid(); ++lod) {
+            const std::vector<std::uint8_t> px = Probe(dev, program, cube, sd, (float)lod, 8);
+            CHECK(px.size() == 32);
+            if (px.size() != 32) break;
+            std::printf("  level %d:", lod);
+            for (int i = 0; i < 8; ++i) std::printf(" (%d %d %d)", px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+            std::printf("\n");
+            for (int f = 0; f < 6; ++f) {
+                // Axis directions hit the middle of the face (rows 1 and 2, never the white last row).
+                const bool white = false;
+                const int want[3] = {white ? 255 : lod == 0 ? faceRgb[f][0] : lod == 1 ? faceRgb[f][0] / 2 : 0,
+                                     white ? 255 : lod == 0 ? faceRgb[f][1] : lod == 1 ? faceRgb[f][1] / 2 : 0,
+                                     white ? 255 : lod == 0 ? faceRgb[f][2] : lod == 1 ? faceRgb[f][2] / 2 : f * 40};
+                CHECK(Near(&px[(std::size_t)f * 4u], want[0], want[1], want[2], 2));
+            }
+            if (lod == 0) { CHECK(Near(&px[24], 255, 255, 255, 2)); CHECK(Near(&px[28], 255, 255, 255, 2)); }
+        }
+        {   // the other way, t = 0.2: the face colour (row 0), so a face's rows run from t = 0 as given
+            std::string p2 = program;
+            p2.replace(p2.find("vec3(1.0, -0.6, 0.0)"), 20, "vec3(1.0, 0.6, 0.0)  ");
+            p2.replace(p2.find("vec3(0.0, 1.0, 0.6)"), 19, "vec3(0.0, 1.0, -0.6)");
+            const std::vector<std::uint8_t> px = cube.Valid() ? Probe(dev, p2, cube, sd, 0.0f, 8) : std::vector<std::uint8_t>();
+            CHECK(px.size() == 32 && Near(&px[24], 255, 0, 0, 2) && Near(&px[28], 0, 0, 255, 2));
+        }
+        dev.Destroy(cube);
+        // A 2D texture through the same call (one RGBA16F level, 2 x 1: half floats 1.0 and 0.5).
+        const std::uint16_t half[8] = {0x3C00, 0x3800, 0x0000, 0x3C00, 0x0000, 0x3C00, 0x3800, 0x3C00};
+        TextureDesc t2; t2.width = 2; t2.height = 1; t2.format = TextureFormat::RGBA16F;
+        const TextureLevel hl{half, sizeof(half)};
+        const okr::TextureHandle hdr = dev.CreateTextureLevels(t2, &hl, 1);
+        CHECK(hdr.Valid());
+        const std::string prog2 =
+            "program;\nattribute vec2 a_position;\ntexture tex;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment { color = sampleLevel(tex, vec2((floor(fragcoord.x) + 0.5) / 2.0, 0.5), u_lod.x); }\n";
+        const std::vector<std::uint8_t> px = hdr.Valid() ? Probe(dev, prog2, hdr, sd, 0.0f, 2) : std::vector<std::uint8_t>();
+        CHECK(px.size() == 8 && Near(&px[0], 255, 128, 0, 2) && Near(&px[4], 0, 255, 128, 2));
+        dev.Destroy(hdr);
+    }
+
+    TEST_STEP("block-compressed textures on the device: BC1-BC5, BC6H and BC7 blocks sampled as their colours");
+    {
+        Device& dev = *r->GetDevice();
+        const Caps& c = dev.GetCaps();
+        const std::string prog2 =
+            "program;\nattribute vec2 a_position;\ntexture tex;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment { color = sampleLevel(tex, vec2(0.375, 0.375), u_lod.x); }\n";
+        SamplerDesc sd; sd.linear = false; sd.clamp = true;
+        // One 4 x 4 level (one block) each: a solid colour from our own encoder, compared with our own decoder's colour.
+        std::vector<std::uint8_t> solid(64);
+        for (int i = 0; i < 16; ++i) { solid[i * 4] = 200; solid[i * 4 + 1] = 120; solid[i * 4 + 2] = 40; solid[i * 4 + 3] = 255; }
+        struct Case { TextureFormat f; tex::BcFormat bc; const char* name; };
+        const Case cases[] = {{TextureFormat::BC1, tex::BcFormat::BC1, "BC1"}, {TextureFormat::BC2, tex::BcFormat::BC2, "BC2"},
+                              {TextureFormat::BC3, tex::BcFormat::BC3, "BC3"}, {TextureFormat::BC4, tex::BcFormat::BC4, "BC4"},
+                              {TextureFormat::BC5, tex::BcFormat::BC5, "BC5"}};
+        for (const Case& k : cases) {
+            const bool native = TextureFormatNative(c, k.f), usable = TextureFormatUsable(c, k.f);
+            std::printf("  %s: %s\n", k.name, native ? "native" : usable ? "decoded by bgfx" : "not on this device");
+            if (c.backend == Backend::OpenGL) CHECK(native);   // Mesa samples S3TC and RGTC
+            if (!usable) continue;
+            const std::vector<std::uint8_t> block = tex::EncodeBc(solid.data(), 4, 4, k.bc);
+            const std::vector<std::uint8_t> want = tex::DecodeBc(block.data(), block.size(), 4, 4, k.bc);
+            TextureDesc td; td.width = td.height = 4; td.format = k.f;
+            const TextureLevel lv{block.data(), (std::uint32_t)block.size()};
+            const okr::TextureHandle t = dev.CreateTextureLevels(td, &lv, 1);
+            CHECK(t.Valid());
+            const std::vector<std::uint8_t> px = t.Valid() ? Probe(dev, prog2, t, sd, 0.0f, 1) : std::vector<std::uint8_t>();
+            if (px.size() == 4) std::printf("    sampled %d %d %d, our decoder %d %d %d\n", px[0], px[1], px[2], want[0], want[1], want[2]);
+            CHECK(px.size() == 4 && Near(px.data(), want[0], want[1], want[2], 3));
+            dev.Destroy(t);
+        }
+        {   // BC7: a mode-6 block of one colour
+            std::uint8_t block[16];
+            SolidBc7(201, 101, 51, 255, block);
+            const bool usable = TextureFormatUsable(c, TextureFormat::BC7);
+            std::printf("  BC7: %s\n", TextureFormatNative(c, TextureFormat::BC7) ? "native" : usable ? "decoded by bgfx" : "not on this device");
+            if (usable) {
+                TextureDesc td; td.width = td.height = 4; td.format = TextureFormat::BC7;
+                const TextureLevel lv{block, 16};
+                const okr::TextureHandle t = dev.CreateTextureLevels(td, &lv, 1);
+                CHECK(t.Valid());
+                const std::vector<std::uint8_t> px = t.Valid() ? Probe(dev, prog2, t, sd, 0.0f, 1) : std::vector<std::uint8_t>();
+                if (px.size() == 4) std::printf("    sampled %d %d %d\n", px[0], px[1], px[2]);
+                CHECK(px.size() == 4 && Near(px.data(), 201, 101, 51, 1));
+                dev.Destroy(t);
+            }
+        }
+        {   // BC6H: an all-zero block (mode 0, every endpoint 0) is black
+            const std::uint8_t block[16] = {};
+            const bool usable = TextureFormatUsable(c, TextureFormat::BC6H);
+            std::printf("  BC6H: %s\n", TextureFormatNative(c, TextureFormat::BC6H) ? "native" : usable ? "decoded by bgfx" : "not on this device");
+            if (usable) {
+                TextureDesc td; td.width = td.height = 4; td.format = TextureFormat::BC6H;
+                const TextureLevel lv{block, 16};
+                const okr::TextureHandle t = dev.CreateTextureLevels(td, &lv, 1);
+                CHECK(t.Valid());
+                const std::vector<std::uint8_t> px = t.Valid() ? Probe(dev, prog2, t, sd, 0.0f, 1) : std::vector<std::uint8_t>();
+                CHECK(px.size() == 4 && Near(px.data(), 0, 0, 0, 1));
+                dev.Destroy(t);
+            }
+        }
+        // A block format whose size is not a multiple of 4 is refused (Direct3D would): such a picture goes up decoded.
+        std::vector<std::uint8_t> six(32);
+        TextureDesc bad; bad.width = 6; bad.height = 4; bad.format = TextureFormat::BC1;
+        const TextureLevel bl{six.data(), 16};
+        CHECK(!dev.CreateTextureLevels(bad, &bl, 1).Valid() && dev.LastError().find("multiple of 4") != std::string::npos);
+    }
+
+    TEST_STEP("DDS pictures in the scene: BC1 and BC3 draw close to their RGBA8 version, compressed on the device");
+    {
+        // 64 x 64: a colour gradient with a soft checker; its BC chain from our own encoder, written as .dds files.
+        const int N = 64;
+        std::vector<std::uint8_t> base((std::size_t)N * N * 4);
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x) {
+                std::uint8_t* p = &base[((std::size_t)y * N + x) * 4];
+                const int chk = ((x / 8) + (y / 8)) % 2 ? 40 : 0;
+                p[0] = (std::uint8_t)(x * 4); p[1] = (std::uint8_t)(y * 3 + chk); p[2] = (std::uint8_t)(200 - chk); p[3] = 255;
+            }
+        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+        SceneRenderer* sc = r->Scene3D();
+        CHECK(sc != nullptr);
+        for (tex::BcFormat bc : {tex::BcFormat::BC1, tex::BcFormat::BC3}) {
+            if (!sc) break;
+            tex::DdsImage dds;
+            dds.format = tex::DdsFormatFromBc(bc);
+            dds.width = dds.height = N;
+            const std::vector<std::vector<std::uint8_t>> chain = tex::GenerateMipsRGBA8(base.data(), N, N);
+            for (std::size_t l = 0; l < chain.size(); ++l) {
+                int w = 0, h = 0;
+                tex::MipSize(N, N, (int)l, &w, &h);
+                dds.mips.push_back(tex::EncodeBc(chain[l].data(), w, h, bc));
+            }
+            const std::string path = dir + "/okr_tex_" + tex::BcName(bc) + ".dds";
+            const std::vector<std::uint8_t> file = tex::WriteDds(dds);
+            { std::ofstream f(path, std::ios::binary); f.write((const char*)file.data(), (std::streamsize)file.size()); }
+            // The reference: the same compressed top level decoded by our own decoder, as an RGBA8 picture.
+            const std::vector<std::uint8_t> dec = tex::DecodeBc(dds.mips[0].data(), dds.mips[0].size(), N, N, bc);
+            Image ref(N, N);
+            std::memcpy(ref.Data(), dec.data(), dec.size());
+            const std::string refName = std::string("@okr_tex_ref_") + tex::BcName(bc);
+            RegisterTexture(refName, ref);
+            Image orig(N, N);
+            std::memcpy(orig.Data(), base.data(), base.size());
+            RegisterTexture("@okr_tex_orig", orig);
+            auto frame = [&](const std::string& picture) {
+                Scene s{"dds"};
+                GameObject* q = s.CreateGameObject("Box");
+                auto* mr = q->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(2.0f);
+                mr->unlit = true;
+                mr->texture = picture;
+                const Vec3 eye{0, 0, 3.2f};
+                const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                s.Start(); s.Update(0.0f);
+                ApplySceneLight(s);
+                return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+            };
+            const std::vector<std::uint8_t> a = frame(path), b = frame(refName), o = frame("@okr_tex_orig");
+            int big = 0, bigO = 0;
+            const double mean = MeanAbs(a, b, &big), meanO = MeanAbs(a, o, &bigO);
+            std::printf("  %s: device texture %s; against the CPU-decoded RGBA8 picture mean %.2f (%d off by > 40); against the"
+                        " uncompressed picture mean %.2f\n", tex::BcName(bc), sc->Textures().Describe(path).c_str(), mean, big, meanO);
+            CHECK(sc->Textures().Describe(path) == tex::DdsFormatName(dds.format));   // compressed on the device, not decoded
+            // The reference's mip chain is built from its decoded top level, the file's from the original picture, so
+            // the levels below the top differ a little: no pixel far off, a small mean.
+            CHECK(mean < 2.5 && big == 0);
+            CHECK(meanO < 6.0);
+            if (oldGl) {   // and against the old OpenGL renderer's upload of the same file
+                Scene s{"dds-old"};
+                GameObject* q = s.CreateGameObject("Box");
+                auto* mr = q->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(2.0f); mr->unlit = true; mr->texture = path;
+                const Vec3 eye{0, 0, 3.2f};
+                const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const std::vector<std::uint8_t> old = oldFrame(s, vp, eye, 64, 64, 1, false);
+                mr->texture = refName;   // the two renderers' usual difference on this scene, with an RGBA8 picture
+                const std::vector<std::uint8_t> oldRef = oldFrame(s, vp, eye, 64, 64, 1, false);
+                if (!old.empty() && !oldRef.empty()) {
+                    int bigRef = 0;
+                    const double m = MeanAbs(a, old, &big), base = MeanAbs(b, oldRef, &bigRef);
+                    std::printf("    against the old OpenGL renderer's frame of the .dds: mean %.2f (%d off by > 40); of the RGBA8"
+                                " picture: %.2f (%d)\n", m, big, base, bigRef);
+                    CHECK(m < base + 1.0 && big <= bigRef + 8);   // the box edges differ between the two renderers in both
+                }
+            }
+            std::remove(path.c_str());
+        }
+    }
+
+    TEST_STEP("texture streaming: far away only the small levels are on the device, close up the finer ones stream in");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const int N = 256;
+        Image img(N, N);
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x) img.SetPixel(x, y, ((x / 16) + (y / 16)) % 2 ? Color::FromBytes(230, 230, 230) : Color::FromBytes(30, 60, 200));
+        RegisterTexture("@okr_stream", img);
+        Scene s{"stream"};
+        GameObject* q = s.CreateGameObject("Box");
+        auto* mr = q->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Cube(1.0f);
+        mr->unlit = true;
+        mr->texture = "@okr_stream";
+        RegisterTexture("@okr_stream2", img);   // a second picture beside it: the upload cap lets one load a frame through
+        GameObject* q2 = s.CreateGameObject("Box2");
+        auto* mr2 = q2->AddComponent<MeshRenderer>();
+        mr2->mesh = Mesh::Cube(1.0f);
+        mr2->unlit = true;
+        mr2->texture = "@okr_stream2";
+        q2->transform->localPosition = Vec3{1.2f, 0, 0};
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        auto at = [&](float dist) {
+            const Vec3 eye{0, 0, dist};
+            const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+        };
+        TextureStreamer& ts = sc->Textures();
+        const std::vector<std::uint8_t> far = at(60.0f);
+        const int farMip = ts.ResidentMip("@okr_stream");
+        std::printf("  60 units away: resident from level %d (%u streamed)\n", farMip, sc->LastStats().streamedTextures);
+        CHECK(farMip >= 4);
+        CHECK(sc->LastStats().streamedTextures >= 1);
+        // The same far frame with every level on the device: the dropped levels were never sampled.
+        ts.GetSettings().on = false;
+        const std::vector<std::uint8_t> farWhole = at(60.0f);
+        CHECK(ts.ResidentMip("@okr_stream") == 0);
+        int big = 0;
+        const double mean = MeanAbs(far, farWhole, &big);
+        std::printf("  far frame streamed vs whole: mean %.2f, %d pixels off by > 40\n", mean, big);
+        CHECK(mean < 1.0 && big == 0);
+        ts.GetSettings().on = true;
+        at(60.0f);
+        CHECK(ts.ResidentMip("@okr_stream") == farMip);
+        // Closer with an upload cap of one byte: the most visible picture's finer levels go up (one load always does),
+        // the other's wait a frame (it keeps its small levels), then come.
+        const int farMip2 = ts.ResidentMip("@okr_stream2");
+        const float cap = ts.GetSettings().plan.uploadBytesPerFrame;
+        ts.GetSettings().plan.uploadBytesPerFrame = 1.0f;
+        at(1.5f);
+        std::printf("  1.5 units away, upload cap 1 byte: levels %d and %d (were %d and %d), %u held back\n", ts.ResidentMip("@okr_stream"),
+                    ts.ResidentMip("@okr_stream2"), farMip, farMip2, ts.LastStats().deferred);
+        CHECK(ts.ResidentMip("@okr_stream") == 0);
+        CHECK(ts.ResidentMip("@okr_stream2") == farMip2);
+        CHECK(ts.LastStats().deferred >= 1);
+        ts.GetSettings().plan.uploadBytesPerFrame = cap;
+        at(1.5f);
+        std::printf("  next frame, cap back: levels %d and %d\n", ts.ResidentMip("@okr_stream"), ts.ResidentMip("@okr_stream2"));
+        CHECK(ts.ResidentMip("@okr_stream") == 0);
+        CHECK(ts.ResidentMip("@okr_stream2") >= 0 && ts.ResidentMip("@okr_stream2") < farMip2);
+        // A small budget holds it back again (the planner drops levels until it fits).
+        const float budget = ts.GetSettings().plan.budgetBytes;
+        ts.GetSettings().plan.budgetBytes = 64.0f * 1024.0f;
+        at(1.5f);
+        std::printf("  with a 64 KB budget: resident from level %d (over budget: %s)\n", ts.ResidentMip("@okr_stream"), ts.LastStats().overBudget ? "yes" : "no");
+        CHECK(ts.ResidentMip("@okr_stream") >= 1);
+        ts.GetSettings().plan.budgetBytes = budget;
+    }
+
+    TEST_STEP("temporal anti-aliasing: a still frame converges to a supersampled reference; a moving box leaves no trail");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const float black[4] = {0, 0, 0, 1};
+        Scene s{"taa"};
+        GameObject* q = s.CreateGameObject("Box");
+        auto* mr = q->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Cube(1.0f);
+        mr->unlit = true;
+        mr->color = Color::FromBytes(240, 240, 240);
+        q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Vec3 eye{0, 0, 4};
+        const int W = 64;
+        auto frame = [&](int size) {
+            const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            return rhitest::Bytes(r->RenderScene(s, vp, eye, size, size, black), size, size);
+        };
+        // The reference: four times the size with no anti-aliasing, each 4 x 4 block averaged (16 samples a pixel).
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        const std::vector<std::uint8_t> big = frame(W * 4);
+        std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x)
+                for (int k = 0; k < 3; ++k) {
+                    int sum = 0;
+                    for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
+                    ref[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
+                }
+        std::vector<std::uint8_t> aliased;
+        const auto a0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < 32; ++f) aliased = frame(W);
+        const double msOff = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count() / 32.0;
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        std::vector<std::uint8_t> taa;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < 32; ++f) taa = frame(W);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 32.0;
+        CHECK(sc->LastStats().taa && sc->LastStats().samples == 1);
+        int bigA = 0, bigT = 0;
+        const double meanA = MeanAbs(aliased, ref, &bigA), meanT = MeanAbs(taa, ref, &bigT);
+        // Edge pixels only (where the reference is between the box and the background) say most about the edges.
+        double edgeA = 0, edgeT = 0; int edges = 0;
+        for (std::size_t i = 0; i < ref.size(); i += 4)
+            if (ref[i] > 20 && ref[i] < 220) { edgeA += std::abs((int)aliased[i] - (int)ref[i]); edgeT += std::abs((int)taa[i] - (int)ref[i]); ++edges; }
+        if (edges) { edgeA /= edges; edgeT /= edges; }
+        std::printf("  still box, against the 16-sample reference: no AA mean %.2f (edge pixels %.1f), TAA after 32 frames mean %.2f"
+                     " (edge pixels %.1f, %d edge pixels); %.1f ms a frame with TAA, %.1f without\n", meanA, edgeA, meanT, edgeT, edges, ms, msOff);
+        CHECK(edges > 20);
+        CHECK(edgeT < edgeA * 0.6);
+        CHECK(meanT < meanA);
+        {   // The camera moving round the still box (as the bench's camera paths): the frame stays as close to the reference
+            // of its own last view as a still one (the history follows the camera through the motion vectors).
+            Vec3 e2 = eye;
+            Mat4 vp2;
+            auto camAt = [&](int f) {
+                const float a = 0.02f * (float)f;
+                e2 = Vec3{4.0f * std::sin(a), 0.3f * (float)f * 0.02f, 4.0f * std::cos(a)};
+                vp2 = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e2, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            };
+            std::vector<std::uint8_t> orbit;
+            for (int f = 0; f < 24; ++f) { camAt(f); orbit = rhitest::Bytes(r->RenderScene(s, vp2, e2, W, W, black), W, W); }
+            sc->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> big2 = rhitest::Bytes(r->RenderScene(s, vp2, e2, W * 4, W * 4, black), W * 4, W * 4);
+            const std::vector<std::uint8_t> one = rhitest::Bytes(r->RenderScene(s, vp2, e2, W, W, black), W, W);
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
+            std::vector<std::uint8_t> ref2((std::size_t)W * W * 4, 255);
+            for (int y = 0; y < W; ++y)
+                for (int x = 0; x < W; ++x)
+                    for (int k = 0; k < 3; ++k) {
+                        int sum = 0;
+                        for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big2[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
+                        ref2[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
+                    }
+            // On the edge pixels (where the reference is between box and background) the moving TAA frame must still be
+            // closer to the reference than one frame without anti-aliasing: the history followed the camera.
+            double eT = 0, eN = 0; int n = 0;
+            for (std::size_t i = 0; i < ref2.size(); i += 4)
+                if (ref2[i] > 20 && ref2[i] < 220) { eT += std::abs((int)orbit[i] - (int)ref2[i]); eN += std::abs((int)one[i] - (int)ref2[i]); ++n; }
+            if (n) { eT /= n; eN /= n; }
+            std::printf("  camera moving round the box (3.5 pixels a frame): edge pixels TAA %.1f, no AA %.1f (%d edge pixels)\n", eT, eN, n);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_taa_orbit.png", rhitest::FlipRows(orbit.data(), W, W), W, W);
+                rhitest::SaveUpright(std::string(shots) + "/okr_taa_orbit_ref.png", rhitest::FlipRows(ref2.data(), W, W), W, W);
+                rhitest::SaveUpright(std::string(shots) + "/okr_taa_orbit_noaa.png", rhitest::FlipRows(one.data(), W, W), W, W);
+            }
+            CHECK(n > 20 && eT < eN * 0.8);
+        }
+        // A box moving right by 1.5 pixels a frame: after it moved on, the floor it left must be the background again.
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        std::vector<std::uint8_t> moving, still;
+        int ghosts = 0, worst = 0;
+        for (int f = 0; f < 20; ++f) {
+            q->transform->localPosition = Vec3{-1.2f + 0.06f * (float)f, 0, 0};
+            moving = frame(W);
+        }
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        still = frame(W);   // the box where it ended, no AA
+        for (int y = 1; y < W - 1; ++y)
+            for (int x = 1; x < W - 1; ++x) {
+                // A background pixel of the final frame, away from the box's edge by more than one pixel...
+                bool nearBox = false;
+                for (int dy = -2; dy <= 2 && !nearBox; ++dy)
+                    for (int dx = -2; dx <= 2 && !nearBox; ++dx) {
+                        const int xx = std::min(std::max(x + dx, 0), W - 1), yy = std::min(std::max(y + dy, 0), W - 1);
+                        nearBox = still[((std::size_t)yy * W + xx) * 4] > 10;
+                    }
+                if (nearBox) continue;
+                const int v = moving[((std::size_t)y * W + x) * 4];   // ...must be the background in the TAA frame too
+                worst = std::max(worst, v);
+                ghosts += v > 24;
+            }
+        std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
+        CHECK(ghosts == 0);
+        sc->Screen() = keep;
+    }
+
+    TEST_STEP("the defaults: TAA and SSR on, the picture close to the host's mode; OKAY_ANTIALIAS / OKAY_SSR go back");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const SceneRenderer::ScreenSettings defaults;   // what a new renderer starts with (the environment unset)
+        CHECK(defaults.antiAliasing == AntiAliasing::Temporal && defaults.ssr.on);
+        rhitest::BoxScene bb;
+        sc->Screen() = defaults;
+        std::vector<std::uint8_t> d;
+        for (int f = 0; f < 8; ++f) d = rhitest::Bytes(r->RenderScene(bb.s, bb.vp, bb.eye, bb.W, bb.H, clear), bb.W, bb.H);
+        CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().samples == 1);
+        sc->Screen() = keep;
+        const std::vector<std::uint8_t> h = rhitest::Bytes(r->RenderScene(bb.s, bb.vp, bb.eye, bb.W, bb.H, clear), bb.W, bb.H);
+        CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);
+        int big = 0;
+        const double mean = MeanAbs(d, h, &big);
+        std::printf("  box scene, defaults (TAA, SSR) against the host's mode: mean %.2f, %d off by > 40\n", mean, big);
+        CHECK(mean < 3.0);
+        // The switches back: what the environment variables give a new renderer's settings.
+        setenv("OKAY_ANTIALIAS", "msaa", 1); setenv("OKAY_SSR", "0", 1);
+        const SceneRenderer::ScreenSettings fromEnv;
+        CHECK(fromEnv.antiAliasing == AntiAliasing::Msaa && !fromEnv.ssr.on);
+        setenv("OKAY_ANTIALIAS", "host", 1); setenv("OKAY_SSR", "off", 1);
+        const SceneRenderer::ScreenSettings fromEnv2;
+        CHECK(fromEnv2.antiAliasing == AntiAliasing::Host && !fromEnv2.ssr.on);
+        setenv("OKAY_ANTIALIAS", "edge", 1); setenv("OKAY_SSR", "1", 1);
+        const SceneRenderer::ScreenSettings fromEnv3;
+        CHECK(fromEnv3.antiAliasing == AntiAliasing::EdgeSmoothing && fromEnv3.ssr.on);
+        unsetenv("OKAY_ANTIALIAS"); unsetenv("OKAY_SSR");
+    }
+
+    TEST_STEP("screen-space reflections: a mirror floor reflects a red cube in place of the sky; a rough floor keeps the sky");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        auto make = [&](Scene& s, float shininess) {
+            GameObject* floor = s.CreateGameObject("Floor");
+            auto* fr = floor->AddComponent<MeshRenderer>();
+            fr->mesh = Mesh::Cube(1.0f);
+            fr->color = Color::FromBytes(90, 90, 90);
+            fr->reflectivity = 1.0f;   // lit: all sky reflection at this strength, which SSR shares
+            fr->shininess = shininess;
+            floor->transform->localPosition = Vec3{0, -0.1f, 0};
+            floor->transform->localScale = Vec3{20.0f, 0.2f, 20.0f};
+            GameObject* cube = s.CreateGameObject("Red");
+            auto* cr = cube->AddComponent<MeshRenderer>();
+            cr->mesh = Mesh::Cube(1.0f);
+            cr->color = Color::FromBytes(230, 30, 30);
+            cr->unlit = true;
+            cube->transform->localPosition = Vec3{0, 0.8f, 0};
+            s.renderSettings.skybox = true;   // lit reflects the sky gradient
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        };
+        const Vec3 eye{0, 1.2f, 5.0f};
+        const int SW = 96, SH = 72;
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.3f, 0}, Vec3{0, 1, 0});
+        const float black[4] = {0, 0, 0, 1};
+        // The floor point whose mirror image is the cube's centre seen from the eye: where the line from the eye to the
+        // centre's reflection (0, -0.8, 0) crosses y = 0.
+        const Vec3 m{0, -0.8f, 0};
+        const float t = eye.y / (eye.y - m.y);
+        const Vec3 hit = eye + (m - eye) * t;
+        const Vec4 c = vp * Vec4{hit, 1.0f};
+        const int px = (int)((c.x / c.w * 0.5f + 0.5f) * SW), py = (int)((0.5f - c.y / c.w * 0.5f) * SH);
+        const std::size_t at = ((std::size_t)py * SW + (std::size_t)px) * 4;
+        auto redness = [&](float shininess, bool on, double* ms) {
+            Scene s{"ssr"};
+            make(s, shininess);
+            sc->Screen().ssr.on = on;
+            std::vector<std::uint8_t> p;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 4; ++f) p = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, black), SW, SH);
+            if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
+            std::printf("    shininess %.0f, SSR %s: floor pixel (%d, %d) = %d %d %d\n", shininess, on ? "on" : "off", px, py, p[at], p[at + 1], p[at + 2]);
+            return (int)p[at] - ((int)p[at + 1] + (int)p[at + 2]) / 2;
+        };
+        double msOff = 0, msOn = 0;
+        const int off = redness(128.0f, false, &msOff), mirror = redness(128.0f, true, &msOn), half = redness(66.0f, true, nullptr),
+                  rough = redness(4.0f, true, nullptr);
+        std::printf("  redness: SSR off %d, mirror %d, half rough %d, rough %d; %.1f ms a frame without, %.1f with SSR\n", off, mirror,
+                    half, rough, msOff, msOn);
+        CHECK(sc->LastStats().ssr);
+        CHECK(off < 0);                   // lit's sky reflection: a bluish floor
+        CHECK(mirror > 120);              // the red cube in the mirror, in place of the sky
+        CHECK(half > off + 20 && half < mirror);   // a rougher floor: some of the cube, the rest stays sky
+        CHECK(std::abs(rough - off) < 10);         // a rough floor keeps lit's sky reflection only (no double reflection)
+        sc->Screen() = keep;
+    }
+
+    TEST_STEP("volumetric fog: the froxel grid matches the analytic fog without lights; the sun's shadow makes shafts");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const ComputeCaps cc = r->GetDevice()->GetComputeCaps();
+        std::printf("  compute: %s\n", cc.compute ? "yes" : "no (the analytic fog stays)");
+        const float sky[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const int FW = 96, FH = 64;
+        // 1. Boxes at 4 .. 40 units in exponential fog, the fog's light scattering off: the same picture as lit's analytic
+        //    fog (the grid's slices are the difference).
+        {
+            Scene s{"fog"};
+            for (int i = 0; i < 6; ++i) {
+                GameObject* b = s.CreateGameObject("Box");
+                auto* mr = b->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(1.0f);   // lit: lit's analytic fog is only on lit surfaces
+                mr->color = Color::FromBytes(230, 120, 40);
+                const float z = -4.0f - 7.2f * (float)i;
+                b->transform->localPosition = Vec3{-3.0f + 1.2f * (float)i, 0, z};
+                b->transform->localScale = Vec3{1.0f + 0.4f * (float)i, 1.0f + 0.4f * (float)i, 1.0f};
+            }
+            GameObject* wall = s.CreateGameObject("Wall");
+            auto* wr = wall->AddComponent<MeshRenderer>();
+            wr->mesh = Mesh::Cube(1.0f); wr->color = Color::FromBytes(40, 60, 90);
+            wall->transform->localPosition = Vec3{0, 0, -48.0f};
+            wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+            s.renderSettings.fog = true;
+            s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+            s.renderSettings.fogDensity = 0.05f;
+            s.renderSettings.fogColor = Color::FromBytes(180, 190, 205);
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye{0, 0, 3};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+            sc->Screen().fog.on = false;
+            const std::vector<std::uint8_t> analytic = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            CHECK(!sc->LastStats().volumetricFog);
+            sc->Screen().fog.on = true;
+            sc->Screen().fog.lightStrength = 0.0f;
+            const std::vector<std::uint8_t> vol = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            if (cc.compute) {
+                CHECK(sc->LastStats().volumetricFog);
+                int big = 0;
+                const double mean = MeanAbs(vol, analytic, &big);
+                std::printf("  froxel fog (no light scattering) against the analytic fog: mean %.2f, %d of %d off by > 40\n", mean, big, FW * FH);
+                CHECK(mean < 4.0 && big < FW * FH / 50);
+                if (shots) {
+                    rhitest::SaveUpright(std::string(shots) + "/okr_volfog_analytic.png", rhitest::FlipRows(analytic.data(), FW, FH), FW, FH);
+                    rhitest::SaveUpright(std::string(shots) + "/okr_volfog_froxel.png", rhitest::FlipRows(vol.data(), FW, FH), FW, FH);
+                }
+            }
+            sc->Screen() = keep;
+        }
+        // 2. Light shafts: the sun straight down, a roof over the left half; the fog under the roof is in the roof's
+        //    shadow, so it scatters no sunlight: darker on the left than on the right, which the analytic fog cannot show.
+        if (cc.compute) {
+            Scene s{"shafts"};
+            GameObject* roof = s.CreateGameObject("Roof");
+            auto* rr = roof->AddComponent<MeshRenderer>();
+            rr->mesh = Mesh::Cube(1.0f); rr->unlit = true; rr->color = Color::FromBytes(20, 20, 20);
+            roof->transform->localPosition = Vec3{-15.0f, 8.0f, -10.0f};
+            roof->transform->localScale = Vec3{30.0f, 0.5f, 40.0f};
+            GameObject* wall = s.CreateGameObject("Wall");
+            auto* wr = wall->AddComponent<MeshRenderer>();
+            wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(10, 10, 10);
+            wall->transform->localPosition = Vec3{0, 0, -30.0f};
+            wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+            GameObject* sunGo = s.CreateGameObject("Sun");
+            Light* sl = sunGo->AddComponent<Light>();
+            sl->type = Light::Type::Directional; sl->intensity = 1.5f;
+            sunGo->transform->localRotation = Quat::Euler(89.0f, 0.0f, 0.0f);
+            s.renderSettings.fog = true;
+            s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+            s.renderSettings.fogDensity = 0.04f;
+            s.renderSettings.fogColor = Color::FromBytes(60, 60, 70);
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            const Vec3 eye{0, 2, 6};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 2, -10}, Vec3{0, 1, 0});
+            auto lumaAt = [&](const std::vector<std::uint8_t>& px, int x, int y) { return Luma(px, ((std::size_t)y * FW + (std::size_t)x) * 4); };
+            sc->Screen().fog.on = true;
+            double msVol = 0, msAna = 0;
+            std::vector<std::uint8_t> vol, ana;
+            auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 4; ++f) vol = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            msVol = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
+            CHECK(sc->LastStats().volumetricFog);
+            sc->Screen().fog.on = false;
+            t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 4; ++f) ana = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            msAna = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
+            const int yMid = FH / 2 + 4;   // a little below the middle: under the roof's height on the left
+            const float vl = lumaAt(vol, FW / 5, yMid), vr = lumaAt(vol, FW * 4 / 5, yMid);
+            const float al = lumaAt(ana, FW / 5, yMid), ar = lumaAt(ana, FW * 4 / 5, yMid);
+            std::printf("  shafts: froxel fog luma left (under the roof) %.1f, right (sunlit) %.1f; analytic %.1f / %.1f;"
+                        " %.1f ms a frame with the froxel fog, %.1f with the analytic\n", vl, vr, al, ar, msVol, msAna);
+            CHECK(vr > vl + 15.0f);              // the sunlit fog scatters the sun, the shadowed fog does not
+            CHECK(std::fabs(ar - al) < 3.0f);    // the analytic fog is the same everywhere
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_volfog_shafts.png", rhitest::FlipRows(vol.data(), FW, FH), FW, FH);
+            ShadowsEnabled() = wasOn;
+            sc->Screen() = keep;
+        }
+        // 3. A point light in the fog: the fog around it glows (no shadow for local lights).
+        if (cc.compute) {
+            auto frameWith = [&](bool light) {
+                Scene s{"glow"};
+                GameObject* wall = s.CreateGameObject("Wall");
+                auto* wr = wall->AddComponent<MeshRenderer>();
+                wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(5, 5, 5);
+                wall->transform->localPosition = Vec3{0, 0, -20.0f};
+                wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+                GameObject* sunGo = s.CreateGameObject("Dim sun");   // a light so the default sun does not light the fog
+                Light* dl = sunGo->AddComponent<Light>();
+                dl->type = Light::Type::Directional; dl->intensity = 0.0f;
+                if (light) {
+                    GameObject* lg = s.CreateGameObject("Lamp");
+                    Light* pl = lg->AddComponent<Light>();
+                    pl->type = Light::Type::Point; pl->range = 6.0f; pl->intensity = 3.0f;
+                    pl->color = Color::FromBytes(255, 160, 60);
+                    lg->transform->localPosition = Vec3{0, 0, -6.0f};
+                }
+                s.renderSettings.fog = true;
+                s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                s.renderSettings.fogDensity = 0.08f;
+                s.renderSettings.fogColor = Color::FromBytes(15, 15, 20);
+                s.renderSettings.skybox = false;
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const Vec3 eye{0, 0, 4};
+                const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+                sc->Screen().fog.on = true;
+                return rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            };
+            const std::vector<std::uint8_t> dark = frameWith(false), glow = frameWith(true);
+            const std::size_t centre = ((std::size_t)(FH / 2) * FW + (std::size_t)(FW / 2)) * 4, corner = ((std::size_t)4 * FW + 4) * 4;
+            std::printf("  a point light in the fog: centre %d %d %d with it, %d %d %d without; a far corner %d with, %d without\n",
+                        glow[centre], glow[centre + 1], glow[centre + 2], dark[centre], dark[centre + 1], dark[centre + 2], glow[corner], dark[corner]);
+            CHECK(glow[centre] > dark[centre] + 30 && glow[centre] > glow[centre + 2]);   // a warm glow where the lamp is
+            CHECK(std::abs((int)glow[corner] - (int)dark[corner]) < 25);                  // fading out of its range
+            sc->Screen() = keep;
+        }
+    }
+
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
     oldGl.reset();
     glWin.reset();

@@ -6,6 +6,7 @@
 //   mouse_up -> Okay.Input.mouse_released           mouse_wheel -> Okay.Input.mouse_wheel
 //   hit_stop -> Okay.Time.hit_stop (negative numbers now count as 0)
 #include "test_framework.hpp"
+#include "okayscript_test_object.hpp"
 #include <Okay.hpp>
 #include <cstdio>
 #include <string>
@@ -13,20 +14,9 @@
 using namespace okay;
 
 namespace {
-struct Script {
-    Scene scene{"S"};
-    ScriptComponent* sc = nullptr;
-    bool ok = false;
-    explicit Script(const std::string& body) {
-        sc = scene.CreateGameObject("Hero")->AddComponent<ScriptComponent>();
-        std::string e;
-        ok = sc->LoadSource(body, &e);
-        if (!ok) std::printf("  parse error: %s\n", e.c_str());
-        scene.Start();
-    }
+struct Script : OkayScriptTestObject {
+    using OkayScriptTestObject::OkayScriptTestObject;
     void Frame() { scene.Update(1.0f / 60.0f); }
-    bool B(const char* n) { return sc->VM()->GetGlobal(n).AsBool(); }
-    float F(const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); }
 };
 
 const char* kMouse =

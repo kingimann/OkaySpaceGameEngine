@@ -38,6 +38,7 @@ v2.904.1
   - Voice chat uses the engine's shared, tested encryption code.
   - On Linux the editor can run on our own window layer instead of SDL (Windows keeps SDL until it is tried there).
   - Many fixes so the full test run passes again, and fixes for names that clash with Windows headers.
+  - Editor: + Add Part works again. Clicking a part in the list adds it, typing a name and pressing Enter adds the first match, and the list opens in the middle of the screen at its full size. Lists inside pop-up windows (such as Move to... in the Project panel) no longer react to rows that are scrolled out of view.
 
 v2.904.0
   The editor works again, and faster

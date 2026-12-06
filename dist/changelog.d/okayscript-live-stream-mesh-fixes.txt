@@ -1,0 +1,9 @@
+section: OkayScript
+---
+- Mesh fixes: smooth normals no longer read past the vertex list when a
+  triangle has a bad index, and simplifying a skinned mesh whose corners
+  have different UVs no longer reads past the end of its skin weights.
+- The live-stream chat code (commands, cooldowns, moderation, the viewer
+  list, the stream simulator) is now also written in OkayScript, beside
+  the C++ the engine still runs. Try it: Tools\okayscript.exe run
+  examples\okayscript_stream\live_demo.okay prints a pretend stream.

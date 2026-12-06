@@ -223,7 +223,8 @@ inline constexpr const char* kNoUpdateServer =
 /// The releases bucket ("https://<project>/storage/v1/object/public/releases/") from the OKAY_UPDATE_SERVER override (wins
 /// when set) or the URL built in with OKAY_DEFAULT_ACCOUNT_URL. "" when neither is an https URL (http only for 127.0.0.1).
 std::string ReleasesBucketBase(std::string_view envOverride, std::string_view builtIn);
-/// True when `url` points at GitHub (github.com, api.github.com, *.githubusercontent.com). Nothing the updater fetches may.
+/// True when `url` points at GitHub: github.com and its subdomains (api., codeload.), *.githubusercontent.com (raw., objects.),
+/// *.github.io, *.githubassets.com, ghcr.io, and jsDelivr's /gh/ route (a mirror of GitHub). Nothing the updater fetches may.
 bool IsGitHubUrl(std::string_view url);
 struct LatestRelease {
     std::string version;                 ///< the newest release ("" = none)

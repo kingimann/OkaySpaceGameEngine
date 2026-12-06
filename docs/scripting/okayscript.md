@@ -432,8 +432,10 @@ what to write instead.
 
 ## What is not there
 
-- No `interface`, `delegate`, generic classes of your own, `async`/`await`, or `is` with a pattern (`x is Enemy e`).
-  Classes, lambdas and events cover those uses; the parser says so when it meets one.
+- No `interface`, `delegate`, generic classes of your own, or `is` with a pattern (`x is Enemy e`). Classes, lambdas
+  and events cover those uses; the parser says so when it meets one. (`async function`, `await`, `delay(ms)` and
+  `emit` arrived on 2026-12-05: see the wiki's Multithreading and Async page; in the engine, tasks run once a frame
+  in game time.)
 - A recursive local function (or a lambda kept in a variable it uses itself) is never freed: reference counting, no
   cycle collector (round VM5).
 - Columns point at the start of the statement, not at the exact operator that failed.

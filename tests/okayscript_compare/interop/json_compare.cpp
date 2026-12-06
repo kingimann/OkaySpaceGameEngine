@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace js = okay::json;
@@ -207,15 +208,7 @@ std::string Deep() {
 
 std::string Damaged(std::string t) {
     static const char kOther[] = "{}[],:\"\\ 0123456789.eE+-tfnu";
-    for (uint32_t r = 0, n = 1 + (rnd.Below(4) == 0 ? rnd.Below(4) : 0); r < n; ++r) {
-        char c = rnd.Below(4) == 0 ? char(rnd.Next() >> 56) : kOther[rnd.Below(sizeof kOther - 1)];
-        switch (rnd.Below(3)) {
-        case 0: if (!t.empty()) t[rnd.Below(uint32_t(t.size()))] = c; break;
-        case 1: t.insert(t.begin() + rnd.Below(uint32_t(t.size() + 1)), c); break;
-        default: if (!t.empty()) t.erase(t.begin() + rnd.Below(uint32_t(t.size())));
-        }
-    }
-    return t;
+    return DamagedText(rnd, std::move(t), kOther, sizeof kOther - 1, true);
 }
 
 double GenDouble() {

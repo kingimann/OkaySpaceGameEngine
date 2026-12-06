@@ -7639,7 +7639,19 @@ static void ApplyModelImportScale(GameObject* root, const std::string& path) {
     const float s = okay::ModelImportScale(path);
     if (root && root->transform && s != 1.0f) root->transform->localScale = root->transform->localScale * s;
 }   // after a rename / move / undo: labels, the open scene
-static std::string NativePath(const std::string& p) { return std::filesystem::path(std::filesystem::u8path(p)).make_preferred().string(); }
+// A UTF-8 path to the editor's native narrow text (the ANSI code page on Windows; a name it cannot hold keeps its UTF-8 text instead of
+// throwing while the panel is drawn). See okaypb::paths::ToNative.
+static std::string NativePath(const std::string& p) { return okaypb::paths::ToNative(p); }
+// The other way: a path as the panel holds it (native narrow text, the ANSI code page on Windows) to the UTF-8 text the asset database
+// and okaypb::Browser expect. The panel passed its native text straight in, so on Windows a folder or project with an accented or
+// non-Latin name was not found in the database (empty folder, no files). On Linux and macOS both are UTF-8 and this changes nothing.
+static std::string DbPath(const std::string& native) { return okaypb::paths::FromNative(native); }
+static std::string DbPath(const std::filesystem::path& p) { return p.generic_u8string(); }
+static std::vector<std::string> DbPaths(const std::vector<std::string>& native) {
+    std::vector<std::string> out; out.reserve(native.size());
+    for (const std::string& n : native) out.push_back(DbPath(n));
+    return out;
+}
 
 // Favorite (pinned) folders shown at the top of the Project panel's tree pane —
 // "Favorites" for one-click jumps to folders you use a lot. Session-lived
@@ -7702,10 +7714,10 @@ static void LoadProjectViewPrefs() {
     }
 }
 
-static bool IsFavFolder(const std::string& p) { return g_fav.Has(p); }   // (a file or a folder)
+static bool IsFavFolder(const std::string& p) { return g_fav.Has(DbPath(p)); }   // (a file or a folder)
 static void ToggleFavFolder(const std::string& p) {
     std::string err;
-    if (!g_fav.Toggle(p, &err)) ConsoleLog("Favourites: " + err, 1);
+    if (!g_fav.Toggle(DbPath(p), &err)) ConsoleLog("Favourites: " + err, 1);
 }
 
 // A friendly category for a file extension, for import logging / quick validation.
@@ -8190,8 +8202,8 @@ static std::string ImportAssetFile(const std::string& srcPath, std::filesystem::
         fs::create_directories(destDir, ec);
         if (!fs::is_directory(destDir, ec)) { ConsoleLog("Import failed: no Assets folder to import into.", 2); return {}; }
     }
-    if (g_pb && okaypb::IsInside(g_pb->Root(), destDir.generic_string())) {   // the safe, undo-able copy (files and folders)
-        const okaypb::Result r = g_pb->ImportFile(srcPath, destDir.generic_string());
+    if (g_pb && okaypb::IsInside(g_pb->Root(), DbPath(destDir))) {   // the safe, undo-able copy (files and folders)
+        const okaypb::Result r = g_pb->ImportFile(DbPath(srcPath), DbPath(destDir));
         if (!r.ok) { ConsoleLog("Import failed: " + r.error, 2); return {}; }
         const std::string out = NativePath(r.paths[0]);
         const char* kind = ImportKindLabel(Lower(fs::path(out).extension().string()));
@@ -8222,7 +8234,7 @@ static void MoveAssetInto(const std::string& src, const std::filesystem::path& d
     if (s.empty() || s.parent_path() == destDir || !fs::is_directory(destDir, ec) || !g_pb) return;
     std::vector<std::string> items{src};   // dragging one of several selected items moves them all
     if (std::find(g_dragMulti.begin(), g_dragMulti.end(), src) != g_dragMulti.end()) items = g_dragMulti;
-    const okaypb::Result r = g_pb->Move(items, destDir.generic_string());
+    const okaypb::Result r = g_pb->Move(DbPaths(items), DbPath(destDir));
     if (!r.ok) { ConsoleLog("Move failed: " + r.error, 2); return; }
     ProjectApplyMoves(r);
     ConsoleLog("Moved " + (items.size() == 1 ? s.filename().string() : std::to_string(items.size()) + " items") + " -> " + destDir.filename().string() +
@@ -8350,7 +8362,7 @@ static void DrawFolderTree(const std::filesystem::path& dir, char* dirBuf, std::
     struct TreeSub { fs::path path; bool hasKids = false; int items = 0; };
     std::vector<TreeSub> subsList;
     if (g_pb && g_pb->Indexed())
-        for (const okaypb::Browser::FolderRow& fr : g_pb->SubFolders(dir.generic_string()))
+        for (const okaypb::Browser::FolderRow& fr : g_pb->SubFolders(DbPath(dir)))
             subsList.push_back({fs::path(NativePath(fr.path)), fr.hasKids, fr.items});
     fs::path cur(dirBuf);
     for (const auto& pr : subsList) {
@@ -8365,7 +8377,7 @@ static void DrawFolderTree(const std::filesystem::path& dir, char* dirBuf, std::
         if (g_treeReq && isCur) { ImGui::SetNextItemOpen(g_treeReq == 1); g_treeReq = 0; }   // Right / Left on the keyboard
         g_treeIds[s.string()] = ImGui::GetID(s.string().c_str());
         TreeApplyAct(s);                                                                       // Expand / Collapse from a folder's menu
-        bool open = ImGui::TreeNodeEx(s.string().c_str(), f, "     %s", s.filename().string().c_str());
+        bool open = ImGui::TreeNodeEx(s.string().c_str(), f, "     %s", s.filename().u8string().c_str());   // (u8string: the UI draws UTF-8)
         TreeNote(s.string(), open);
         {   // drawn folder glyph in the label's leading space + a dim item count on the right
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
@@ -8381,7 +8393,10 @@ static void DrawFolderTree(const std::filesystem::path& dir, char* dirBuf, std::
             }
         }
         if (isCur && reveal) ImGui::SetScrollHereY(0.5f);   // bring the highlight into view
-        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+        // A click on the arrow only opens or closes the folder; a click on the name shows it. (OkayUI toggles on the release and
+        // IsItemClicked is the press, so IsItemToggledOpen alone let an arrow click also jump into the folder.)
+        const bool onArrow = hasKids && ImGui::GetIO().MousePos.x < ImGui::GetItemRectMin().x + ImGui::GetTreeNodeToLabelSpacing();
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() && !onArrow) {
             std::strncpy(dirBuf, s.string().c_str(), bufsz - 1);
             if (search) search[0] = '\0';
             g_treeFocused = true;
@@ -8551,7 +8566,7 @@ static okay::ui2d::Tex ProjectThumb(const std::string& abs) {
     if (!g_pb || !g_sdlRenderer) return nullptr;
     if (!ProjectHasThumb(Lower(std::filesystem::path(abs).extension().string()))) return nullptr;
     ProjectRegisterThumbGenerators();
-    const okaypb::Browser::ThumbResult r = g_pb->Thumb(NativePath(abs));
+    const okaypb::Browser::ThumbResult r = g_pb->Thumb(DbPath(NativePath(abs)));
     if (r.key.empty()) return nullptr;
     auto it = g_thumbTex.find(r.key);
     if (it != g_thumbTex.end()) { it->second.lastUse = g_thumbFrame; return it->second.tex; }
@@ -8584,8 +8599,8 @@ static void ProjectThumbFrame() {
 static void ProjectForgetThumb(const std::string& abs) {
     if (!g_pb) return;
     okay::Guid g; std::uint64_t h = 0;
-    g_pb->ThumbKey(NativePath(abs), g, h);
-    g_pb->ForgetThumb(NativePath(abs));
+    g_pb->ThumbKey(DbPath(NativePath(abs)), g, h);
+    g_pb->ForgetThumb(DbPath(NativePath(abs)));
     const std::string pre = g.ToString() + ":";
     for (auto it = g_thumbTex.begin(); it != g_thumbTex.end();) {
         if (it->first.rfind(pre, 0) == 0) { if (it->second.tex) okay::pb::DestroyTexture(g_sdlRenderer, it->second.tex); it = g_thumbTex.erase(it); } else ++it;
@@ -8671,7 +8686,7 @@ static bool ProjectOpensInEditor(const std::string& extLower, bool isDir) {
 static void ProjectCtxFill(okaypb::ctx::State& st, const std::string& full, bool isDir) {
     st.kind = okaypb::MenuKind(full, isDir);
     st.canOpen = ProjectOpensInEditor(Lower(std::filesystem::path(full).extension().string()), isDir);
-    st.favourite = g_fav.Has(full);
+    st.favourite = g_fav.Has(DbPath(full));
     st.readOnly = !g_projEd || g_projEd->projectDir().empty();
     st.hasClipboard = !g_projClip.empty();
     st.clipboardCount = static_cast<int>(g_projClip.size());
@@ -8693,14 +8708,14 @@ static void ProjectCtxFill(okaypb::ctx::State& st, const std::string& full, bool
         st.label = AssetLabelOf(g_assetLabelsProj, full);
     }
     if (!isDir && g_pb) {
-        st.tags = g_pb->LabelsOf(full);   // (just the tags: Info also walks the dependency graph)
+        st.tags = g_pb->LabelsOf(DbPath(full));   // (just the tags: Info also walks the dependency graph)
         if (st.kind == okaypb::ctx::Kind::Scene) st.isStartScene = IsStartSceneFile(full);
         else {   // "Exclude from Build" shows as "Include in Build" for a file already left out
             std::error_code re; const std::string rel = std::filesystem::relative(std::filesystem::path(okaypb::Slash(full)), std::filesystem::path(g_pb->Root()).parent_path(), re).generic_string();
             st.excludedFromBuild = !re && oked::bsm::IsExcluded(rel, g_build.excludeList);
         }
     }
-    if (isDir && g_pb) st.hasSubfolders = !g_pb->SubFolders(okaypb::Slash(full)).empty();
+    if (isDir && g_pb) st.hasSubfolders = !g_pb->SubFolders(DbPath(full)).empty();
 }
 
 // Search words "t:model", "t:folder"... -> a project filter id (-2 folder, -1 unknown).
@@ -8788,16 +8803,16 @@ void DrawProject(EditorState& ed) {
     const std::string labelProj = ed.projectDir().empty() ? root.string() : ed.projectDir();
     EnsureAssetLabels(labelProj);
     if (!g_pb || g_pbRoot != root.generic_string()) {   // one file-operations object per project
-        g_pb = std::make_unique<okaypb::Browser>(root.generic_string());
+        g_pb = std::make_unique<okaypb::Browser>(DbPath(root));
         g_pbRoot = root.generic_string();
     }
     g_projEd = &ed;
     okaypb::Browser& pb = *g_pb;
     if (g_favRoot != root.generic_string()) {   // this project's stars (an old session-wide list moves in once)
-        g_fav.Load(root.generic_string());
+        g_fav.Load(DbPath(root));   // (the list is UTF-8, as the database)
         g_favRoot = root.generic_string();
         if (!ed.projectDir().empty() && g_fav.List().empty() && !fs::exists(fs::path(ed.projectDir()) / ".okay" / "favourites.txt", ec)) {
-            for (const std::string& f : g_favFolders) if (okaypb::IsInside(root.generic_string(), f)) g_fav.Toggle(f);
+            for (const std::string& f : g_favFolders) if (okaypb::IsInside(DbPath(root), DbPath(f))) g_fav.Toggle(DbPath(f));
             g_favFolders.clear();
         }
     }
@@ -8848,27 +8863,55 @@ void DrawProject(EditorState& ed) {
         s_smart = rem.smart;
         s_tabsSaved = oked::projecttabs::Serialize(rem);
     }
-    ImGui::BeginDisabled(s_navBack.empty());
-    if (ImGui::SmallButton("<##navb")) {
+    // The right-hand toolbar (create, import, type filter, view, options, search) needs the asset actions defined further down,
+    // so its spot is reserved on this row now and it is drawn at the end of the function. Its width comes first: the path row
+    // leaves room for it when both fit, else it goes on a row of its own.
+    const float tbFh = ImGui::GetFrameHeight();
+    const bool tbNarrow = ImGui::GetContentRegionAvail().x < 860.0f;   // a small dock: shorter search box, no slider (it is in "...")
+    // the type filter is as wide as its longest choice and its arrow ("All types" was cut to "All type:")
+    const float tbFilterW = std::ceil(ImGui::CalcTextSize("All types").x + ImGui::CalcTextSize("W").x) + tbFh + ImGui::GetStyle().FramePadding.x * 2.0f;
+    float tbSearchW = tbNarrow ? 130.0f : 170.0f;
+    const float tbImportW = ImGui::CalcTextSize("Import").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float tbSliderW = (g_projView == 0 && !oneCol && !tbNarrow) ? 78.0f : 0.0f;   // (search scope and the column layout are in "...")
+    const float tbFixedW = tbFh * 3.0f + tbImportW + tbFilterW + tbSliderW + ImGui::GetStyle().ItemSpacing.x * (tbSliderW > 0.0f ? 6.0f : 5.0f);
+    const float rowLeft = ImGui::GetWindowContentRegionMin().x, rowRight = ImGui::GetWindowContentRegionMax().x;
+    {   // a very narrow dock (the Scripting layout's left column): the search box gives up width first, down to 80 pixels
+        if (tbFixedW + tbSearchW > rowRight - rowLeft) tbSearchW = std::max(80.0f, rowRight - rowLeft - tbFixedW);
+    }
+    const float tbRightW = tbFixedW + tbSearchW;
+    // Back, Forward and Up: arrow buttons (they were "<" and ">" text, and Up was only Backspace or the menu)
+    auto goBack = [&] {
         s_navFwd.push_back(dirBuf);
-        std::strncpy(dirBuf, s_navBack.back().c_str(), sizeof(dirBuf) - 1);
+        std::strncpy(dirBuf, s_navBack.back().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0';
         s_navBack.pop_back();
         s_navSuppress = true; s_navLast = dirBuf;
-    }
+    };
+    ImGui::BeginDisabled(s_navBack.empty());
+    if (ImGui::ArrowButton("##navb", ImGuiDir_Left)) goBack();
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Back (the folder you were in before)");
     ImGui::SameLine(0, 2);
     ImGui::BeginDisabled(s_navFwd.empty());
-    if (ImGui::SmallButton(">##navf")) {
+    if (ImGui::ArrowButton("##navf", ImGuiDir_Right)) {
         s_navBack.push_back(dirBuf);
-        std::strncpy(dirBuf, s_navFwd.back().c_str(), sizeof(dirBuf) - 1);
+        std::strncpy(dirBuf, s_navFwd.back().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0';
         s_navFwd.pop_back();
         s_navSuppress = true; s_navLast = dirBuf;
     }
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Forward");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Forward");
+    ImGui::SameLine(0, 2);
+    const bool atRoot = fs::path(dirBuf) == root;
+    ImGui::BeginDisabled(atRoot && s_smart < 0);
+    if (ImGui::ArrowButton("##navup", ImGuiDir_Up)) {
+        if (s_smart >= 0) s_smart = -1;   // a smart view (All Models ...): Up leaves it for the folder
+        else { std::strncpy(dirBuf, dir.parent_path().string().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0'; }
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(atRoot && s_smart < 0 ? "Up: you are in Assets, the top folder" : "Up one folder (Backspace)");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Assets")) { std::strncpy(dirBuf, root.string().c_str(), sizeof(dirBuf) - 1); s_smart = -1; }
+    if (ImGui::SmallButton("Assets")) { std::strncpy(dirBuf, root.string().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0'; s_smart = -1; }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The project's top folder");
     {   // the views next to the folders (was a second toolbar row): Favourites and Recent, in a small list under the arrow
         namespace pt = oked::projecttabs;
         ImGui::SameLine(0, 2);
@@ -8886,15 +8929,36 @@ void DrawProject(EditorState& ed) {
             ImGui::EndPopup();
         }
     }
-    {   // breadcrumb of folders between root and the current dir
+    {   // breadcrumb of folders between root and the current dir. A deep path keeps the folder you are in and drops the oldest
+        // folders behind a "..." button (ProjectLayout.hpp, BreadcrumbFirstShown), instead of running under the toolbar.
         fs::path rel = fs::relative(dir, root, ec);
         if (!ec && !rel.empty() && rel.native()[0] != '.') {
+            std::vector<fs::path> parts, accs;
             fs::path acc = root;
-            for (const auto& part : rel) {
-                acc /= part;
+            for (const auto& part : rel) { acc /= part; parts.push_back(part); accs.push_back(acc); }
+            const float sepW = ImGui::CalcTextSize("/").x + 8.0f, padW = ImGui::GetStyle().FramePadding.x * 2.0f;
+            std::vector<float> widths;
+            for (const fs::path& part : parts) widths.push_back(sepW + ImGui::CalcTextSize(part.u8string().c_str()).x + padW);
+            const float usedX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
+            const float smartW = s_smart >= 0 ? 220.0f : 0.0f;
+            // the toolbar shares the row when the panel is wide enough for it and a short path; then the path keeps out of its way
+            const bool tbBeside = oked::projectlayout::ToolbarFitsOnRow(usedX + 160.0f, rowRight, tbRightW, ImGui::GetStyle().ItemSpacing.x);
+            const float budget = rowRight - usedX - smartW - (tbBeside ? tbRightW + ImGui::GetStyle().ItemSpacing.x : 0.0f);
+            const int first = oked::projectlayout::BreadcrumbFirstShown(widths, budget, sepW + ImGui::CalcTextSize("...").x + padW);
+            if (first > 0) {
                 ImGui::SameLine(0, 4); ImGui::TextDisabled("/"); ImGui::SameLine(0, 4);
-                if (ImGui::SmallButton(part.string().c_str()))
-                    std::strncpy(dirBuf, acc.string().c_str(), sizeof(dirBuf) - 1);
+                if (ImGui::SmallButton("...##crumbmore")) {
+                    std::strncpy(dirBuf, accs[(std::size_t)first - 1].string().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0';
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Assets/%s\nClick to go to %s", rel.generic_u8string().c_str(), parts[(std::size_t)first - 1].u8string().c_str());
+            }
+            for (std::size_t i = (std::size_t)first; i < parts.size(); ++i) {
+                ImGui::SameLine(0, 4); ImGui::TextDisabled("/"); ImGui::SameLine(0, 4);
+                ImGui::PushID((int)i);
+                if (ImGui::SmallButton(parts[i].u8string().c_str())) {   // (u8string: the name as UTF-8, as the UI draws it; string() is the ANSI code page on Windows)
+                    std::strncpy(dirBuf, accs[i].string().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0';
+                }
+                ImGui::PopID();
             }
         }
     }
@@ -8905,22 +8969,10 @@ void DrawProject(EditorState& ed) {
         if (ImGui::SmallButton("x##smartoff")) s_smart = -1;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to folder view");
     }
-    // The right-hand toolbar (create, import, type filter, view, options, search)
-    // needs the asset actions defined further down, so reserve its spot on this
-    // row now and draw it at the end of the function.
-    const float tbFh = ImGui::GetFrameHeight();
-    const bool tbNarrow = ImGui::GetContentRegionAvail().x < 860.0f;   // a small dock: shorter search box, no slider (it is in "...")
-    // the type filter is as wide as its longest choice and its arrow ("All types" was cut to "All type:")
-    const float tbFilterW = std::ceil(ImGui::CalcTextSize("All types").x + ImGui::CalcTextSize("W").x) + tbFh + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float tbSearchW = tbNarrow ? 130.0f : 170.0f;
-    const float tbImportW = ImGui::CalcTextSize("Import").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float tbSliderW = (g_projView == 0 && !oneCol && !tbNarrow) ? 78.0f : 0.0f;   // (search scope and the column layout are in "...")
-    const float tbRightW = tbFh * 3.0f + tbImportW + tbFilterW + tbSearchW + tbSliderW +
-                           ImGui::GetStyle().ItemSpacing.x * (tbSliderW > 0.0f ? 6.0f : 5.0f);
-    {
-        float curX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetStyle().ItemSpacing.x;
-        float wantX = ImGui::GetWindowContentRegionMax().x - tbRightW;
-        ImGui::SameLine(wantX > curX ? wantX : 0.0f);
+    {   // right-aligned on the path's row when it fits there, else on a row of its own (it ran past the right edge and covered the path)
+        const float usedX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
+        if (oked::projectlayout::ToolbarFitsOnRow(usedX, rowRight, tbRightW, ImGui::GetStyle().ItemSpacing.x)) ImGui::SameLine(rowRight - tbRightW);
+        else ImGui::SetCursorPosX(std::max(rowLeft, rowRight - tbRightW));
     }
     const ImVec2 tbPos = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(tbRightW, tbFh));
@@ -9033,7 +9085,7 @@ void DrawProject(EditorState& ed) {
                 std::error_code fe;
                 const bool fdir = fs::is_directory(fp, fe);
                 ImGui::PushID((int)i);
-                std::string nm = "     " + fs::path(fp).filename().string();
+                std::string nm = "     " + fs::path(fp).filename().u8string();
                 if (ImGui::Selectable(nm.c_str(), fdir ? fs::path(dirBuf) == fs::path(fp) : selected == fp)) {
                     if (fdir) { std::strncpy(dirBuf, fp.c_str(), sizeof(dirBuf) - 1); search[0] = '\0'; s_smart = -1; }
                     else g_pingAsset = fp;   // a file: show it in its folder
@@ -9068,7 +9120,8 @@ void DrawProject(EditorState& ed) {
     TreeApplyAct(root);
     bool ro = ImGui::TreeNodeEx("Assets##root", rootF);
     TreeNote(root.string(), ro);
-    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() &&
+        ImGui::GetIO().MousePos.x >= ImGui::GetItemRectMin().x + ImGui::GetTreeNodeToLabelSpacing()) {   // (the arrow only opens / closes)
         std::strncpy(dirBuf, root.string().c_str(), sizeof(dirBuf) - 1);
         search[0] = '\0';
         g_treeFocused = true;
@@ -9078,7 +9131,7 @@ void DrawProject(EditorState& ed) {
             fresh.where = okaypb::ctx::Where::Tree;
             ProjectCtxFill(fresh, root.string(), true);
             fresh.atRoot = true;
-            fresh.hasSubfolders = !pb.SubFolders(root.generic_string()).empty();
+            fresh.hasSubfolders = !pb.SubFolders(DbPath(root)).empty();
         });
         const std::string act = oked::projectpanel::DrawContextMenu(okaypb::ctx::FolderTreeMenu(st));
         if (!act.empty()) g_projReq = {act, root.string()};
@@ -9130,7 +9183,7 @@ void DrawProject(EditorState& ed) {
         if (s_assetClip.empty()) return;
         okaypb::Clipboard cb;
         cb.Set(s_assetClip, s_assetClipCut);
-        const okaypb::Result r = cb.Paste(pb, into.generic_string());
+        const okaypb::Result r = cb.Paste(pb, DbPath(into));
         if (!r.ok) { ConsoleLog("Paste failed: " + r.error, 2); return; }
         if (s_assetClipCut) { ProjectApplyMoves(r); s_assetClip.clear(); }
         if (!r.paths.empty()) { selected = NativePath(r.paths.back()); s_multi.clear(); for (const auto& p : r.paths) s_multi.insert(NativePath(p)); }
@@ -9154,10 +9207,10 @@ void DrawProject(EditorState& ed) {
         oked::projectpanel::NameRequest rq;
         rq.title = title; rq.hint = hint; rq.suffix = ext;
         // A folder's own menu (grid or tree) creates in that folder; the toolbar and the empty-space menu in the one being shown.
-        const std::string createDir = g_createIn.empty() ? dir.generic_string() : okaypb::Slash(g_createIn);
+        const std::string createDir = g_createIn.empty() ? DbPath(dir) : DbPath(g_createIn);
         std::string first = okaypb::UniqueName(createDir, base, ext);
         rq.initial = first.substr(0, first.size() - ext.size());
-        const std::string dirS = createDir, w = what, shownDir = dir.generic_string();
+        const std::string dirS = createDir, w = what, shownDir = DbPath(dir);
         rq.accept = [dirS, shownDir, w, make, after](const std::string& full) -> std::string {
             const okaypb::Result r = make(dirS, full);
             if (!r.ok) return r.error;
@@ -9178,13 +9231,13 @@ void DrawProject(EditorState& ed) {
     };
     auto mkScript = [&]{
         askCreate("New script", "A script you attach to objects.", "NewScript", ".okay", "script", [](const std::string& d, const std::string& n) {
-            std::string stem = fs::path(fs::u8path(n)).stem().string();
+            std::string stem = okaypb::paths::Utf8Stem(n);
             return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("okayscript"), extide::ClassIdent(stem)));
         }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
     };
     auto mkCSharpScript = [&]{   // a C# MonoBehaviour (our own interpreter, docs/scripting/csharp.md)
         askCreate("New C# script", "A C# script (a MonoBehaviour) you attach to objects.", "NewScript", ".cs", "C# script", [](const std::string& d, const std::string& n) {
-            std::string stem = fs::path(fs::u8path(n)).stem().string();
+            std::string stem = okaypb::paths::Utf8Stem(n);
             return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("csharp"), extide::ClassIdent(stem)));
         }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
     };
@@ -9202,7 +9255,7 @@ void DrawProject(EditorState& ed) {
     // A new scene starts usable: a Main Camera, plus a sun in 3D.
     auto mkScene = [&]{
         askCreate("New scene", "An empty level with a camera.", "New Scene", ".okayscene", "scene", [](const std::string& d, const std::string& n) {
-            okay::Scene sc(fs::path(fs::u8path(n)).stem().string());
+            okay::Scene sc(okaypb::paths::Utf8Stem(n));
             const bool v3 = g_projEd && g_projEd->view3D;
             okay::EnsureSceneCamera(sc, !v3);
             if (v3) {
@@ -9219,7 +9272,7 @@ void DrawProject(EditorState& ed) {
                   fromSel ? ed.selected()->name : std::string("New Prefab"), ".okayprefab", "prefab", [](const std::string& d, const std::string& n) {
             GameObject* sel = g_projEd ? g_projEd->selected() : nullptr;
             okay::Scene tmp("prefab");
-            GameObject* go = sel ? sel : tmp.CreateGameObject(fs::path(fs::u8path(n)).stem().string());
+            GameObject* go = sel ? sel : tmp.CreateGameObject(okaypb::paths::Utf8Stem(n));
             okaypb::Result r = g_pb->MakeFile(d, n, SceneSerializer::SerializeObject(*go));
             if (r.ok && sel) sel->prefabSource = r.paths[0];   // the object becomes an instance of it, as before
             return r;
@@ -9231,10 +9284,10 @@ void DrawProject(EditorState& ed) {
         }, [](const std::string& p) { okay::editor::vsed::OpenFile(NativePath(p)); g_showVisualScript = true; });
     };
     auto mkStdFolders = [&]{   // all or nothing, inside Assets (links that point out are refused), one Ctrl+Z takes them away
-        const std::string base = g_createIn.empty() ? dir.generic_string() : okaypb::Slash(g_createIn);
+        const std::string base = g_createIn.empty() ? DbPath(dir) : DbPath(g_createIn);
         const okaypb::Result r = g_pb->CreateFolders(base, {"Scenes", "Scripts", "Prefabs", "Materials", "Models", "Textures", "Audio"});
         if (!r.ok) { ConsoleLog("Standard folders: " + r.error, 2); return; }
-        ConsoleLog("Created " + std::to_string(r.paths.size()) + " standard folder(s) in " + fs::path(fs::u8path(base)).filename().string() +
+        ConsoleLog("Created " + std::to_string(r.paths.size()) + " standard folder(s) in " + okaypb::paths::Utf8FileName(base) +
                    (r.paths.empty() ? "" : " (Ctrl+Z in the Project panel takes them away)"));
         if (!r.note.empty()) ConsoleLog(r.note);
     };
@@ -9293,8 +9346,11 @@ void DrawProject(EditorState& ed) {
     // Reserve room at the bottom for the selected-asset details strip and scroll
     // only the tile grid, so the "inspector" footer stays pinned in view even when
     // the folder has more assets than fit.
-    const float detailsH = selected.empty() ? ImGui::GetFrameHeightWithSpacing() + 4.0f
-                                            : 168.0f;   // (room for the database line: GUID, uses, used by, tags)
+    // The strip wants 168 px with a selection (room for the database line: GUID, uses, used by, tags), but in a short dock the files
+    // come first: the list keeps its share and the strip scrolls (ProjectLayout.hpp, DetailsStripHeight). It is worked out just
+    // before the list (below the list view's column headers).
+    const float detailsSep = ImGui::GetStyle().ItemSpacing.y * 2.0f + 1.0f;   // the line above the strip and the spacing around it
+    const float detailsWant = (selected.empty() ? ImGui::GetFrameHeightWithSpacing() + 4.0f : 168.0f) + detailsSep;
     // List-view column geometry, shared by the header row and each entry row so they line up. The header is drawn above the scrolling
     // list (it stays in view while the rows scroll under it), so the geometry comes from the width the list will have with its scrollbar.
     // The Type, Size and Date columns sit right after the name column, which is about half the row; each border in the header is dragged to
@@ -9362,6 +9418,8 @@ void DrawProject(EditorState& ed) {
         ImGui::Separator();
     }
 
+    const float detailsH = oked::projectlayout::DetailsStripHeight(ImGui::GetContentRegionAvail().y, detailsWant,
+                                                                   ImGui::GetFrameHeightWithSpacing() + 4.0f + detailsSep);
     ImGui::BeginChild("gridscroll", ImVec2(0, -detailsH), false, ImGuiWindowFlags_NoNavInputs);
     const float gridAvailH = ImGui::GetContentRegionAvail().y;   // for fitting the tiles (below)
 
@@ -9406,24 +9464,24 @@ void DrawProject(EditorState& ed) {
                 lo.filter = static_cast<okaypb::Filter>(s_filter);
                 lo.sort = s_sort == 1 ? okaypb::SortKey::Type : s_sort == 2 ? okaypb::SortKey::Size : s_sort == 3 ? okaypb::SortKey::Modified : okaypb::SortKey::Name;
                 lo.descending = s_sort == 2 || s_sort == 3;   // biggest and newest first
-                std::string scope = dir.generic_string();
+                std::string scope = DbPath(dir);   // (the database's UTF-8 text, not the ANSI code page on Windows)
                 if (s_smart >= 0) {   // a smart view lists the whole project, flat
-                    scope = root.generic_string();
+                    scope = DbPath(root);
                     lo.recursive = true; lo.text.clear(); lo.filter = okaypb::Filter::All;
                     if (s_smart >= 1 && s_smart <= 8) lo.filter = static_cast<okaypb::Filter>(s_smart);
                     else if (s_smart == kSmartRecent) { lo.modifiedWithinSeconds = 7 * 24 * 3600; lo.sort = okaypb::SortKey::Modified; lo.descending = true; lo.limit = 200; }
                     else if (s_smart == 101) lo.unusedOnly = true;
                     else if (s_smart == oked::projecttabs::kSmartFavourites) lo.text.clear();
                 } else if (!dbText.empty() || qColor > 0) {
-                    if (s_searchAll) scope = root.generic_string();   // a search looks in this folder and below, or the whole project
+                    if (s_searchAll) scope = DbPath(root);   // a search looks in this folder and below, or the whole project
                     lo.recursive = true;
                 }
                 std::vector<okaypb::Entry> list = pb.List(scope, lo);
                 std::set<std::string> favSet;
                 if (s_smart == oked::projecttabs::kSmartFavourites)
-                    for (const std::string& f : g_fav.List()) favSet.insert(fs::path(f).generic_string());
+                    for (const std::string& f : g_fav.List()) favSet.insert(okaypb::Slash(f));
                 for (okaypb::Entry& e : list) {
-                    if (s_smart == oked::projecttabs::kSmartFavourites) { if (!favSet.count(fs::path(e.path).generic_string())) continue; }
+                    if (s_smart == oked::projecttabs::kSmartFavourites) { if (!favSet.count(okaypb::Slash(e.path))) continue; }
                     else if (s_smart >= 0 && e.isDir) continue;
                     if (s_smart == 101) {   // Unused Assets: the kinds a scene or script points at, that nothing points at
                         const okay::AssetType k = e.kind;
@@ -9441,7 +9499,7 @@ void DrawProject(EditorState& ed) {
                     // One column: folders the user opened show their contents right beneath them (rows come from oked::projectlayout).
                     namespace pl = oked::projectlayout;
                     std::map<std::string, okaypb::Entry> byId;
-                    const std::string rootId = dir.generic_string();
+                    const std::string rootId = DbPath(dir);
                     auto kids = [&](const std::string& id) {
                         std::vector<pl::Item> items;
                         std::vector<okaypb::Entry> got;
@@ -9551,7 +9609,7 @@ void DrawProject(EditorState& ed) {
             if (li >= 0 && li < kAssetLabelCount) for (const std::string& m : targets()) SetAssetLabel(labelProj, m, li);
             return;
         }
-        if (starts("tag:remove:")) { pb.RemoveLabel(NativePath(full), act.substr(11)); return; }
+        if (starts("tag:remove:")) { pb.RemoveLabel(DbPath(full), act.substr(11)); return; }
         if (starts("copy:"))  { ProjectCopyText(act.substr(5), targets()); return; }
         if (starts("tree:"))  { g_treeActMode = act == "tree:expand" ? 1 : act == "tree:collapse" ? 2 : 3; g_treeActPath = full; return; }
         // -- open outside the editor --
@@ -9640,8 +9698,8 @@ void DrawProject(EditorState& ed) {
             std::vector<std::string> items = targets();
             const std::string from = fs::path(full).parent_path().generic_string();
             const bool reselect = g_projTargets.empty();   // the grid's selection moves with its items; a tree folder leaves the selection alone
-            oked::projectpanel::AskFolder(pb, items, from, [items, reselect](const std::string& dest) {
-                const okaypb::Result r = g_pb->Move(items, dest);
+            oked::projectpanel::AskFolder(pb, DbPaths(items), DbPath(from), [items, reselect](const std::string& dest) {
+                const okaypb::Result r = g_pb->Move(DbPaths(items), dest)   /* (dest is the picker's folder: database text already) */;
                 if (!r.ok) { ConsoleLog("Move failed: " + r.error, 2); return; }
                 ProjectApplyMoves(r);
                 if (reselect) {
@@ -9649,7 +9707,7 @@ void DrawProject(EditorState& ed) {
                     for (const std::string& np : r.paths) s_multi.insert(NativePath(np));
                     if (!r.paths.empty()) selected = NativePath(r.paths.back());
                 }
-                ConsoleLog("Moved " + std::to_string(r.paths.size()) + " item" + (r.paths.size() == 1 ? "" : "s") + " into " + fs::path(fs::u8path(dest)).filename().string() + " (Ctrl+Z in the Project panel moves " + (r.paths.size() == 1 ? "it" : "them") + " back)");
+                ConsoleLog("Moved " + std::to_string(r.paths.size()) + " item" + (r.paths.size() == 1 ? "" : "s") + " into " + okaypb::paths::Utf8FileName(dest) + " (Ctrl+Z in the Project panel moves " + (r.paths.size() == 1 ? "it" : "them") + " back)");
                 if (!r.note.empty()) ConsoleLog(r.note, 1);
             });
             return;
@@ -9671,7 +9729,7 @@ void DrawProject(EditorState& ed) {
         if (act == "reimport") { reimportSel = true; return; }
         if (act == "properties") {
             oked::projectpanel::PropertyExtras ex;
-            ex.favourite = g_fav.Has(full);
+            ex.favourite = g_fav.Has(DbPath(full));
             const int li = AssetLabelOf(labelProj, full);
             if (li > 0 && li < kAssetLabelCount) ex.colourLabel = kAssetLabelNames[li];
             ex.startScene = ext == ".okayscene" && IsStartSceneFile(full);
@@ -9680,8 +9738,8 @@ void DrawProject(EditorState& ed) {
         }
         // -- organise --
         if (act == "favourite") {   // the clicked item decides: starred ones are unstarred, the others starred, for the whole selection
-            const bool was = g_fav.Has(full);
-            for (const std::string& t : targets()) if (g_fav.Has(t) == was) ToggleFavFolder(t);
+            const bool was = g_fav.Has(DbPath(full));
+            for (const std::string& t : targets()) if (g_fav.Has(DbPath(t)) == was) ToggleFavFolder(t);
             return;
         }
         if (act == "tag:add") { tagFor = full; return; }
@@ -9831,7 +9889,7 @@ void DrawProject(EditorState& ed) {
                 ImGui::GetWindowDrawList()->AddRect(mn, mx, ImGui::GetColorU32(AccentCol(1.0f)),
                                                     4.0f, 0, 2.5f);
             }
-            if (g_fav.Has(full)) {   // starred: a small star at the top-left of the tile
+            if (g_fav.Has(DbPath(full))) {   // starred: a small star at the top-left of the tile
                 ImVec2 mn = ImGui::GetItemRectMin();
                 DrawStar(ImGui::GetWindowDrawList(), ImVec2(mn.x + 11.0f, mn.y + 11.0f), 7.0f, IM_COL32(255, 204, 64, 240));
             }
@@ -9942,6 +10000,7 @@ void DrawProject(EditorState& ed) {
             }
             float sizeX = mn.x + sizeOff, typeX = mn.x + typeOff, dateX = mn.x + dateOff;
             // Clip the name so a long filename never runs into the Type column.
+            if (hov && c1.x + 7.0f + ImGui::CalcTextSize(name.c_str()).x > typeX - 6.0f) ImGui::SetTooltip("%s", name.c_str());   // a cut-off name: the whole name
             dl->PushClipRect(ImVec2(c1.x + 7.0f, mn.y), ImVec2(typeX - 6.0f, mx.y - 0.0f), true);
             dl->AddText(ImVec2(c1.x + 7.0f, ty), tcol, name.c_str());
             if (e.missingRefs > 0) DrawBrokenBadge(dl, ImVec2(c1.x + 7.0f + ImGui::CalcTextSize(name.c_str()).x + 12.0f, (mn.y + mx.y) * 0.5f), 6.0f);
@@ -9961,9 +10020,13 @@ void DrawProject(EditorState& ed) {
         ++shown;
     }
     if (shown == 0) {
-        ImGui::TextDisabled(ed.projectDir().empty()
-            ? "No project open — File > New Project to create one."
-            : (s_filter == 0 && needle.empty() ? "Empty folder." : "No matching assets."));
+        ImGui::TextDisabled("%s", ed.projectDir().empty()
+            ? "No project open. File > New Project makes one."
+            : !pb.Indexed() ? "Reading the project's files..."
+            : s_smart >= 0 ? "Nothing here yet."
+            : (s_filter == 0 && needle.empty() && qColor <= 0)
+                ? "This folder is empty.\nRight-click here (or press +) to make a folder, script or scene, or drag files here from your file manager."
+                : "Nothing matches the search or the type filter. Clear the search box or pick All types.");
     }
     // Shift+click: select everything between the active item and the clicked one,
     // in display order.
@@ -9998,14 +10061,16 @@ void DrawProject(EditorState& ed) {
     // ---- Details / preview strip (pinned footer) ---------------------------
     // Project panel shows a preview + metadata for the highlighted asset;
     // do the same so this is an inspector, not just a bare file list. Nothing
-    // selected -> just the item count and clipboard hint.
+    // selected -> just the item count and clipboard hint. It is a child of its own: in a short dock its lines scroll
+    // instead of running past the bottom of the panel.
     ImGui::Separator();
+    ImGui::BeginChild("##details", ImVec2(0, 0), false);
     if (selected.empty()) {
         ImGui::TextDisabled("%d item%s", shown, shown == 1 ? "" : "s");
         if (!s_assetClip.empty()) {
             ImGui::SameLine();
             std::string clipLbl = s_assetClip.size() == 1
-                ? fs::path(s_assetClip.front()).filename().string()
+                ? fs::path(s_assetClip.front()).filename().u8string()
                 : std::to_string(s_assetClip.size()) + " items";
             ImGui::TextDisabled("   |   %s: %s  (Ctrl+V to paste here)",
                                 s_assetClipCut ? "Cut" : "Copied", clipLbl.c_str());
@@ -10033,7 +10098,7 @@ void DrawProject(EditorState& ed) {
         // Right: metadata (name heading, type/size/dimensions, path, scene usage, actions).
         ImGui::BeginGroup();
         if (g_headingFont) ImGui::PushFont(g_headingFont);
-        ImGui::TextUnformatted(sp.filename().string().c_str());
+        ImGui::TextUnformatted(sp.filename().u8string().c_str());
         if (g_headingFont) ImGui::PopFont();
         std::string meta = AssetTypeName(sk.icon);
         auto humanSize = [](std::uintmax_t z) {
@@ -10043,7 +10108,7 @@ void DrawProject(EditorState& ed) {
         };
         if (selDir) {
             int nItems = 0;
-            for (const okaypb::Browser::FolderRow& fr : pb.SubFolders(fs::path(sp).parent_path().generic_string()))
+            for (const okaypb::Browser::FolderRow& fr : pb.SubFolders(DbPath(fs::path(sp).parent_path())))
                 if (fs::path(NativePath(fr.path)) == sp) nItems = fr.items;   // from the database, no disk walk
             meta += "   \xe2\x80\xa2   " + std::to_string(nItems) + (nItems == 1 ? " item" : " items");
         } else {
@@ -10064,11 +10129,11 @@ void DrawProject(EditorState& ed) {
         ImGui::TextDisabled("%s", meta.c_str());
         std::error_code re2; fs::path rel = fs::relative(sp, root, re2);
         ImGui::TextDisabled("%s", (re2 || rel.empty() || rel.native()[0] == '.')
-                                      ? sp.string().c_str()
-                                      : ("Assets/" + rel.generic_string()).c_str());
+                                      ? sp.u8string().c_str()
+                                      : ("Assets/" + rel.generic_u8string()).c_str());
         // From the asset database: GUID, dependency counts, tags, and a warning when a reference points at nothing.
         if (!selDir) {
-            const okaypb::Browser::AssetInfo info = pb.Info(selected);
+            const okaypb::Browser::AssetInfo info = pb.Info(DbPath(selected));
             if (info.indexed) {
                 std::string l = "GUID " + info.guidShort + (info.hasMeta ? "" : " (this session)") + "   \xe2\x80\xa2   uses " + std::to_string(info.uses) +
                                 (info.usesAll > info.uses ? " (" + std::to_string(info.usesAll) + " in all)" : std::string()) +
@@ -10101,7 +10166,7 @@ void DrawProject(EditorState& ed) {
                 std::string fn = sp.filename().string();
                 for (const auto& up : ed.scene().Objects()) if (ObjectUsesAsset(up.get(), fn)) ++uses;
             }
-            const int users = pb.UsersOf(selected);
+            const int users = pb.UsersOf(DbPath(selected));
             if (users > 0 || uses > 0) {
                 std::string line = "Used by";
                 if (users > 0) line += " " + std::to_string(users) + (users == 1 ? " asset" : " assets");
@@ -10131,7 +10196,7 @@ void DrawProject(EditorState& ed) {
         }
         ImGui::SetNextWindowSize(ImVec2(UiPx(360), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopup("##impset")) {
-            ImGui::Text("%s", sp.filename().string().c_str());
+            ImGui::Text("%s", sp.filename().u8string().c_str());
             ImGui::Separator();
             if (oked::projectpanel::HasImportSettings(pb, selected)) { if (oked::projectpanel::DrawImportSettings(pb, selected)) ProjectForgetThumb(selected); }
             else ImGui::TextDisabled("This file has no import settings.");
@@ -10140,12 +10205,13 @@ void DrawProject(EditorState& ed) {
         if (!s_assetClip.empty()) {
             ImGui::SameLine();
             std::string clipLbl = s_assetClip.size() == 1
-                ? fs::path(s_assetClip.front()).filename().string()
+                ? fs::path(s_assetClip.front()).filename().u8string()
                 : std::to_string(s_assetClip.size()) + " items";
             ImGui::TextDisabled("(%s: %s)", s_assetClipCut ? "Cut" : "Copied", clipLbl.c_str());
         }
         ImGui::EndGroup();
     }
+    ImGui::EndChild();   // ##details
 
     // ---- Actions: each one goes through okaypb (safe, undo-able, references kept) ---------
     const bool panelFocus = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput &&
@@ -10185,25 +10251,27 @@ void DrawProject(EditorState& ed) {
         std::error_code re;
         const bool tDir = fs::is_directory(target, re);
         oked::projectpanel::NameRequest rq;
-        const std::string fn = fs::path(target).filename().string();
-        const std::string xt = tDir ? std::string() : fs::path(target).extension().string();
+        const std::string fn = fs::path(target).filename().u8string();   // (UTF-8: what the name box shows and gives back)
+        const std::string xt = tDir ? std::string() : fs::path(target).extension().u8string();
         rq.title = "Rename " + fn; rq.okLabel = "Rename"; rq.suffix = xt;
         rq.initial = fn.substr(0, fn.size() - xt.size());
         rq.hint = tDir ? "" : "The file type stays " + xt + ".";
         rq.accept = [target](const std::string& full) -> std::string {
-            const okaypb::Result r = g_pb->Rename(target, full);
+            const okaypb::Result r = g_pb->Rename(DbPath(target), full);
             if (!r.ok) return r.error;
             ProjectApplyMoves(r);
             const std::string np = r.paths.empty() ? target : NativePath(r.paths[0]);
+            const std::string nu = r.paths.empty() ? DbPath(target) : r.paths[0];   // the new name as UTF-8 (the class name and the log)
             const std::string e2 = Lower(fs::path(np).extension().string());
             if (e2 == ".okay" || e2 == ".cs") {   // a renamed script: its class takes the new name
                 std::string srcTxt = extide::ReadFile(np);
-                std::string out = extide::RenameScriptClass(srcTxt, extide::ClassIdent(fs::path(np).stem().string()));
-                if (out != srcTxt && okayproj::WriteTextAtomic(np, out)) ConsoleLog("Renamed class to " + extide::ClassIdent(fs::path(np).stem().string()));
+                const std::string cls = extide::ClassIdent(okaypb::paths::Utf8Stem(nu));
+                std::string out = extide::RenameScriptClass(srcTxt, cls);
+                if (out != srcTxt && okayproj::WriteTextAtomic(np, out)) ConsoleLog("Renamed class to " + cls);
             }
             if (selected == target) selected = np;                 // (a folder renamed from the tree may not be selected at all: then the selection stays)
             if (s_multi.erase(target)) s_multi.insert(np);
-            ConsoleLog("Renamed to " + fs::path(np).filename().string() +
+            ConsoleLog("Renamed to " + okaypb::paths::Utf8FileName(nu) +
                        (r.referencesRewritten ? " (" + std::to_string(r.referencesRewritten) + " reference" + (r.referencesRewritten == 1 ? "" : "s") + " in " +
                                                 std::to_string(r.filesRewritten) + " file" + (r.filesRewritten == 1 ? "" : "s") + " updated)" : std::string()));
             if (!r.note.empty()) ConsoleLog(r.note, 1);
@@ -10221,8 +10289,8 @@ void DrawProject(EditorState& ed) {
         deleteTarget.clear();
         // What really goes: {A, A/x} is just A. The confirmation lists it that way, and so does Trash.
         const std::vector<std::string> outer = okaypb::paths::Outermost(victims);
-        oked::projectpanel::AskDelete(pb, outer, [victims, outer, fromSelection]() {
-            const okaypb::Result r = g_pb->Trash(outer);
+        oked::projectpanel::AskDelete(pb, DbPaths(outer), [victims, outer, fromSelection]() {
+            const okaypb::Result r = g_pb->Trash(DbPaths(outer));
             if (!r.ok) { ConsoleLog("Delete failed: " + r.error, 2); return; }
             for (const std::string& v : victims) s_assetClip.erase(std::remove(s_assetClip.begin(), s_assetClip.end(), v), s_assetClip.end());
             if (fromSelection) { selected.clear(); s_multi.clear(); }
@@ -10240,7 +10308,7 @@ void DrawProject(EditorState& ed) {
     }
     if (duplicateSel) {
         duplicateSel = false;
-        const okaypb::Result r = pb.DuplicateMany(selectionList());   // all or nothing, one Ctrl+Z; {A, A/x} copies A once (the copy has its own x)
+        const okaypb::Result r = pb.DuplicateMany(DbPaths(selectionList()));   // all or nothing, one Ctrl+Z; {A, A/x} copies A once (the copy has its own x)
         if (!r.ok) ConsoleLog("Duplicate failed: " + r.error, 2);
         else if (!r.paths.empty()) {
             if (g_projTargets.empty()) selectPaths(r.paths);   // (the copy of a tree folder is not in the folder on screen: no selection jump)
@@ -10253,13 +10321,13 @@ void DrawProject(EditorState& ed) {
         for (const std::string& p : okaypb::paths::Outermost(selectionList())) {   // (a folder covers what is inside it)
             ProjectForgetThumb(p);                 // the picture is made again
             std::error_code re;
-            if (fs::is_directory(p, re)) n += pb.ReimportFolder(p);   // a folder: every asset in it, below it too
-            else if (pb.Reimport(p)) ++n;
+            if (fs::is_directory(p, re)) n += pb.ReimportFolder(DbPath(p));   // a folder: every asset in it, below it too
+            else if (pb.Reimport(DbPath(p))) ++n;
         }
         ConsoleLog("Reimported " + std::to_string(n) + " asset" + (n == 1 ? "" : "s"));
     }
     if (!findRefsFor.empty()) {
-        oked::projectpanel::ShowReferences(pb, findRefsFor, [](const std::string& p) { g_pingAsset = p; }, oked::projectpanel::RefMode::UsedBy);
+        oked::projectpanel::ShowReferences(pb, DbPath(findRefsFor), [](const std::string& p) { g_pingAsset = p; }, oked::projectpanel::RefMode::UsedBy);
         findRefsFor.clear();
     }
     if (showProblems) {
@@ -10270,7 +10338,7 @@ void DrawProject(EditorState& ed) {
             });
     }
     if (!showDepsFor.empty()) {
-        oked::projectpanel::ShowReferences(pb, showDepsFor, [](const std::string& p) { g_pingAsset = p; }, oked::projectpanel::RefMode::Uses);
+        oked::projectpanel::ShowReferences(pb, DbPath(showDepsFor), [](const std::string& p) { g_pingAsset = p; }, oked::projectpanel::RefMode::Uses);
         showDepsFor.clear();
     }
     if (!tagFor.empty()) {   // tags are labels in the asset database (kept in the .okaymeta; searched with l:tag)
@@ -10279,7 +10347,7 @@ void DrawProject(EditorState& ed) {
         const std::string target = tagFor;
         rq.accept = [target](const std::string& tag) -> std::string {
             std::string err;
-            if (!g_pb->AddLabel(NativePath(target), tag, &err)) return err.empty() ? "The tag could not be saved." : err;
+            if (!g_pb->AddLabel(DbPath(target), tag, &err)) return err.empty() ? "The tag could not be saved." : err;
             ConsoleLog("Tagged " + fs::path(target).filename().string() + " with " + tag);
             return {};
         };

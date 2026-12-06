@@ -6828,6 +6828,12 @@ the audio ports' random draws, on the audio branches).
 `transform_tree_c.okay` exports it as `okay_tt_*` (a tree is a handle; 29 functions). This is the shape stage 2's
 `okay_scene_*` transform calls will have.
 
+The port imports `engine.math.vec3`. Its C interface (`okay_vec3_*` and the timing loop) moved out of `vec3.okay` into
+`vec3_c.okay`, as grid_path_c.okay did for the AI port: a program that imports vec3.okay could not be built for
+windows-x64 while it held `export "C"` functions (OS2040), and the shipped demo is built that way. An export list
+names only its own module's functions (OS2180), so vec3_c.okay has a one-line function per entry that calls
+vec3.okay's. `vec3_compare` now lists `vec3_c.okay` and gives the same output (linux-x64, shared, stand-ins).
+
 **Results.** `tests/okayscript_compare/interop/transform_tree_compare.cpp` includes the engine's own
 `engine/src/Scene/Transform.cpp` (with two stand-in definitions for the two Scene functions it names but that a
 parented transform never calls: the root sibling order) and runs both on 400 random forests (80 of them wide: 70 to

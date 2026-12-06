@@ -7,8 +7,7 @@ import okay.math
 // Every function does the same IEEE 754 single-precision operations in the same order as the C++ one, so the results
 // are bit for bit the same; tests/okayscript_compare/interop/vec3_compare.cpp calls both on random inputs and checks.
 // Not ported: Angle, SignedAngle and Slerp (they call the C library's acos, sin and cos; okay.math has its own, which
-// are not the same bits) and the Vec2 conversions. The `okay_vec3_*` functions are the C interface a C++ program links
-// against. The C++ header stays the engine's code until the owner decides to switch.
+// are not the same bits) and the Vec2 conversions. Its C interface (`okay_vec3_*`, for a C++ program that links it) is in vec3_c.okay. The C++ header stays the engine's code until the owner decides to switch.
 // Ported from our own C++ (same structure and constants); no outside source. Our own code.
 
 public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
@@ -93,47 +92,3 @@ public function SmoothDamp(Vec3 current, Vec3 target0, ref Vec3 velocity, float 
 }
 public function MinV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Min(a.x, b.x), Min(a.y, b.y), Min(a.z, b.z)) }
 public function MaxV(Vec3 a, Vec3 b) -> Vec3 { return Vec3(Max(a.x, b.x), Max(a.y, b.y), Max(a.z, b.z)) }
-
-// ---- the C interface (section 21; round E8: an `export "C"` list): okay::Vec3 is three floats, laid out as this
-// Vec3; SmoothDamp's `ref` velocity is a pointer (Vec3*) in C.
-export "C" "okay_vec3_" {
-    add = Vec3.Plus
-    sub = Vec3.Minus
-    mul = Vec3.Times
-    div = Vec3.Divide
-    neg = Vec3.Negate
-    equals = Vec3.Equals
-    dot = Dot
-    cross = Cross
-    magnitude = Vec3.Magnitude
-    normalized = Vec3.Normalized
-    distance = Distance
-    lerp = Lerp
-    lerp_unclamped = LerpUnclamped
-    move_towards = MoveTowards
-    reflect = Reflect
-    project = Project
-    project_on_plane = ProjectOnPlane
-    clamp_magnitude = ClampMagnitude
-    scale = Vec3.Scale
-    min = MinV
-    max = MaxV
-    abs = Vec3.Abs
-    smooth_damp = SmoothDamp
-}
-// A loop on the OkayScript side, for the timing: n steps of a small simulation, the same as the C++ loop.
-export "C" function okay_vec3_bench(int n) -> float {
-    Vec3 p = V(1.0, 2.0, 3.0)
-    Vec3 vel = Zero()
-    Vec3 target = V(10.0, -4.0, 7.5)
-    float acc = 0.0
-    for i in 0..n {
-        p = SmoothDamp(p, target, ref vel, 0.3, 0.016)
-        Vec3 n2 = Cross(p, target).Normalized()
-        acc = acc + Dot(n2, Reflect(p, Vec3 { x = 0.0, y = 1.0, z = 0.0 })) + Distance(p, target) * 0.001
-        if (i % 64 == 0) {
-            target = -target
-        }
-    }
-    return acc
-}

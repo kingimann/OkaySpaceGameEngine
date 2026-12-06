@@ -182,7 +182,7 @@ unsafe {
 The entries are separated by new lines or commas. A target must be a function or method of the list's own module
 (OS2180: write a function that calls another module's, and list it), not generic, not a constructor or destructor,
 not a C function already, not one that throws or has a `ref` or slice result (OS2181); the types are checked as for any
-`export "C"` function (OS2041, shown at the entry). The engine ports `engine/math/vec3.okay`, `bounds.okay`,
+`export "C"` function (OS2041, shown at the entry). The engine ports `engine/math/vec3.okay` (in `vec3_c.okay`), `bounds.okay`,
 `noise.okay` and `engine/core/rng.okay`, `utf8.okay`, `base64.okay`, `checksum.okay` write their C interface this way.
 
 ```okayscript error=OS2181

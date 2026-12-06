@@ -1,6 +1,6 @@
 // The engine's transform hierarchy (parents and children, local and world positions), written in OkayScript: a port
 // of the C++ okay::Transform (okayscript/engine/scene/transform_tree.okay in the source tree; the release puts a copy
-// beside this file with the vector maths it imports, scripts/build-windows-dist.sh).
+// beside this file, and the vector maths it imports in engine\math\ here, scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay   (it prints transform_demo.out)
 // The engine itself still uses its C++ Transform; tests/okayscript_compare/interop/transform_tree_compare.cpp checks
 // that both give the same bits on 100,000 random steps. Our own code.

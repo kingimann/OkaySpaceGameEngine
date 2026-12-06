@@ -13,7 +13,7 @@ shows they give exactly the same numbers. Tracker row: "Scenes, objects and comp
 **Steps (Windows, release or test build from the first release after this is merged).**
 1. Open a Command Prompt in the folder with `OkaySpace.exe`.
 2. Run `Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay`.
-   It compiles the demo (with the port file and the vector maths file the release puts beside it) and runs it.
+   It compiles the demo (with the port file the release puts beside it and the vector maths file it puts in `engine\math\` there) and runs it.
 
 **What you should see.** Exactly the lines in `examples\okayscript_scene\transform_demo.out`: a car at (10, 0, 0),
 turned 90 degrees and scaled 2x, with a wheel one unit along its own x axis, so

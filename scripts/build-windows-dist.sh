@@ -284,8 +284,11 @@ done
 cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okayscript/engine/ai/navmesh.okay \
    "$OUT_DIR/examples/okayscript_ai/"
 # examples/okayscript_scene/transform_demo.okay imports the engine's OkayScript transform port (`import transform_tree`)
-# and the vector maths it uses (`import engine.math.vec3`, found beside the importing file), docs/try_it/osscene-*.md.
-cp okayscript/engine/scene/transform_tree.okay okayscript/engine/math/vec3.okay "$OUT_DIR/examples/okayscript_scene/"
+# and the vector maths it uses (`import engine.math.vec3`, found as engine/math/vec3.okay beside the importing file),
+# docs/try_it/osscene-*.md.
+cp okayscript/engine/scene/transform_tree.okay "$OUT_DIR/examples/okayscript_scene/"
+mkdir -p "$OUT_DIR/examples/okayscript_scene/engine/math"
+cp okayscript/engine/math/vec3.okay "$OUT_DIR/examples/okayscript_scene/engine/math/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 

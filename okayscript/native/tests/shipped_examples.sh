@@ -61,7 +61,9 @@ echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path
 SC="$(cd "$EX/../okayscript_scene" && pwd)"
 mkdir -p "$W/scene"
 cp "$SC"/*.okay "$W/scene/"
-cp "$EX/../../okayscript/engine/scene/transform_tree.okay" "$EX/../../okayscript/engine/math/vec3.okay" "$W/scene/"
+cp "$EX/../../okayscript/engine/scene/transform_tree.okay" "$W/scene/"
+mkdir -p "$W/scene/engine/math"
+cp "$EX/../../okayscript/engine/math/vec3.okay" "$W/scene/engine/math/"
 scene_pass=0
 for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
   # shellcheck disable=SC2086

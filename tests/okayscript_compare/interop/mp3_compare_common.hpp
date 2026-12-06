@@ -34,6 +34,7 @@ OKAY_C bool okay_mp3_stream_seek(uint64_t h, int64_t frame);
 OKAY_C void okay_mp3_stream_rewind(uint64_t h);
 OKAY_C uint64_t okay_mp3_stream_decode_frame(uint64_t h, float* out, uint64_t room);
 OKAY_C void okay_mp3_tables(float* out, uint64_t room);
+OKAY_C void okay_mp3_sin_cos_pi(int64_t num, int64_t den, double* s, double* c);
 }
 
 namespace mp3cmp {

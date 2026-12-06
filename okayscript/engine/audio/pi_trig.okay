@@ -1,0 +1,83 @@
+module pi_trig
+
+// sin and cos of num * pi / den for whole numbers num and den, the same bits on every platform: the port of
+// engine/include/okay/Audio/PiFractionTrig.hpp (okay::SinCosPiFraction), for the decoders' fixed tables (mp3.okay's
+// synthesis and IMDCT cosines and windows, vorbis.okay's FFT twiddles). See that header: the angle is reduced exactly in
+// whole numbers to t in [0, pi/4], then the Taylor series of sin and cos (1/n! as the nearest doubles) by Horner's
+// rule, the same operations in the same order as the C++, with no C library or okay.math call
+// (docs/scripting/okayscript_systems_design.md section 85.1). Written from the Taylor series and the quadrant
+// identities. Our own code.
+
+function SinSeries(double t) -> double {
+    double z = t * t
+    double p = 2.8114572543455206e-15
+    p = -7.647163731819816e-13 + z * p
+    p = 1.6059043836821613e-10 + z * p
+    p = -2.505210838544172e-08 + z * p
+    p = 2.7557319223985893e-06 + z * p
+    p = -0.0001984126984126984 + z * p
+    p = 0.008333333333333333 + z * p
+    p = -0.16666666666666666 + z * p
+    return t + t * (z * p)
+}
+
+function CosSeries(double t) -> double {
+    double z = t * t
+    double p = -1.5619206968586225e-16
+    p = 4.779477332387385e-14 + z * p
+    p = -1.1470745597729725e-11 + z * p
+    p = 2.08767569878681e-09 + z * p
+    p = -2.755731922398589e-07 + z * p
+    p = 2.48015873015873e-05 + z * p
+    p = -0.001388888888888889 + z * p
+    p = 0.041666666666666664 + z * p
+    p = -0.5 + z * p
+    return 1.0 + z * p
+}
+
+// s = sin(num pi / den), c = cos(num pi / den); den > 0. A negated value is 0.0 - v, so an exact 0 stays +0.
+public function SinCos(long num, long den, ref double s, ref double c) {
+    long turn = 8 * den
+    long q = (4 * num) % turn
+    if (q < 0) { q += turn }
+    long quad = q / (2 * den)
+    long rem = q % (2 * den)
+    double sp = 0.0
+    double cp = 0.0
+    if (rem <= den) {
+        double t = ((rem as double) * 3.141592653589793) / (4.0 * (den as double))
+        sp = SinSeries(t)
+        cp = CosSeries(t)
+    } else {
+        double t = (((2 * den - rem) as double) * 3.141592653589793) / (4.0 * (den as double))
+        sp = CosSeries(t)
+        cp = SinSeries(t)
+    }
+    if (quad == 0) {
+        s = sp
+        c = cp
+    } else if (quad == 1) {
+        s = cp
+        c = 0.0 - sp
+    } else if (quad == 2) {
+        s = 0.0 - sp
+        c = 0.0 - cp
+    } else {
+        s = 0.0 - cp
+        c = sp
+    }
+}
+
+public function Sin(long num, long den) -> double {
+    double s = 0.0
+    double c = 0.0
+    SinCos(num, den, ref s, ref c)
+    return s
+}
+
+public function Cos(long num, long den) -> double {
+    double s = 0.0
+    double c = 0.0
+    SinCos(num, den, ref s, ref c)
+    return c
+}

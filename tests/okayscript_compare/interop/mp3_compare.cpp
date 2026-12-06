@@ -12,8 +12,10 @@
 // time) must give the same answers, sample bits included. mp3_files_compare.cpp does the same on the repository's real
 // MP3 files. With OKAY_INTEROP_TIMING=1 it also times decoding on both sides. Our own code.
 #include "mp3_compare_common.hpp"
+#include "okay/Audio/PiFractionTrig.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 namespace {
@@ -472,12 +474,46 @@ void TimeDecode() {
 
 } // namespace
 
+// okay::SinCosPiFraction (PiFractionTrig.hpp, which builds the tables above) against pi_trig.okay, as doubles: every
+// num in -600 .. 600 over every den in 1 .. 160, then 20,000 random pairs with num up to 2^40. The float tables hide a
+// last-bit change in a double; this does not.
+int ComparePiTrig() {
+    int compared = 0, bad = 0;
+    auto one = [&](long long num, long long den) {
+        double s = 0, c = 0, ps = 0, pc = 0;
+        okay::SinCosPiFraction(num, den, s, c);
+        okay_mp3_sin_cos_pi(num, den, &ps, &pc);
+        ++compared;
+        uint64_t a[4];
+        std::memcpy(&a[0], &s, 8);
+        std::memcpy(&a[1], &ps, 8);
+        std::memcpy(&a[2], &c, 8);
+        std::memcpy(&a[3], &pc, 8);
+        if (a[0] != a[1] || a[2] != a[3]) {
+            if (++bad <= 10)
+                std::printf("  sin/cos of %lld pi / %lld: C++ %.17g %.17g, OkayScript %.17g %.17g\n", num, den, s, c, ps, pc);
+        }
+    };
+    for (long long den = 1; den <= 160; ++den)
+        for (long long num = -600; num <= 600; ++num) one(num, den);
+    InputRandom r(0x7121A7ULL);
+    for (int i = 0; i < 20000; ++i) {
+        const long long den = 1 + (long long)r.Below(5000);
+        const long long num = (long long)(r.Next() >> 23) - (1LL << 40);
+        one(num, den);
+    }
+    std::printf("pi fraction sin and cos: %d compared, %d differ\n", compared, bad);
+    return bad;
+}
+
 int main() {
     using namespace mp3cmp;
     int tableCount = 0;
     const int tableBad = CompareTables(tableCount);
     std::printf("mp3 tables: %d entries compared, %d differ\n", tableCount, tableBad);
     DifferTotal() += tableBad;
+    const int trigBad = ComparePiTrig();
+    DifferTotal() += trigBad;
 
     Counts n;
     InputRandom streamRnd(0x57AE11ULL);

@@ -46,7 +46,7 @@ echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path
 AU="$(cd "$EX/../okayscript_audio" && pwd)"
 mkdir -p "$W/audio"
 cp "$AU"/*.okay "$W/audio/"
-for f in wav spatial_fx mixer_math flac mp3; do cp "$EX/../../okayscript/engine/audio/$f.okay" "$W/audio/"; done
+for f in wav spatial_fx mixer_math flac mp3 pi_trig; do cp "$EX/../../okayscript/engine/audio/$f.okay" "$W/audio/"; done
 au_pass=0
 for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
   # shellcheck disable=SC2086

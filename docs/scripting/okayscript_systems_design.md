@@ -6634,3 +6634,29 @@ frame header, side information, scalefactors, Huffman tables, requantisation, st
 reduction, IMDCT and windows, polyphase synthesis), plus the public Xing/Info/LAME header layout. The test's Layer III
 writer is written from the same standards. No other decoder's code was read. Our own code. Possible IP conflicts: none
 found.
+
+## 85.1 The MP3 tables without the C library's sin and cos (2026-12-06)
+
+**Why.** CI's real Windows run (MinGW) failed `mp3_compare`: 33 of the 10,682 table entries differed, all where the
+true value is near 0 (cos of an odd multiple of pi/2, for example 6.12303177e-17 from MinGW's `cos` against
+6.12323426e-17 from glibc's and from `math.Cos`), and through those tables 1,329 of the 1,500 files' samples. The C++
+built its tables with `std::cos` and `std::sin`, whose last bits are the C library's own, so the engine itself decoded a
+hair differently on Windows and Linux, and no port can match both.
+
+**What.** The tables now come from `okay::SinCosPiFraction(num, den)` (`engine/include/okay/Audio/PiFractionTrig.hpp`):
+the angle num pi / den is reduced exactly in whole numbers (steps of pi / (4 den)) to t in [0, pi/4], and sin t and cos t
+come from their Taylor series by Horner's rule in plain double arithmetic (no C library call; terms left out below
+1e-19). Whole quarter and half turns give exactly 0 and 1, so the tiny values near 0 are now 0. Every angle of the
+tables is such a fraction: the synthesis cosines m (2k+1) pi / 64, the IMDCT cosines (2i+19)(2k+1) pi / 72 and
+(2i+7)(2k+1) pi / 24, the windows (2i+1) pi / 72 and (2i+1) pi / 24, and the intensity ratios p pi / 12. The port's
+`okayscript/engine/audio/pi_trig.okay` does the same operations in the same order. `pow43` still uses `std::pow`
+(`math.Pow` in the port): all 8,208 entries were the same on Windows.
+
+**Checked.** `mp3_compare`: tables 0 differ; a new line compares `SinCosPiFraction` with the port as doubles (every num in
+-600 .. 600 for every den in 1 .. 160, and 20,000 random pairs with num up to 2^40: 212,160, 0 differ; a one-ulp change
+to one Taylor coefficient in the port is caught there, though the float tables hide it); files and streams 0 differ.
+`mp3_files_compare` passes. The engine's `test_mp3_decoder` (built by hand with g++ from the test, Mp3Decoder.cpp and
+AudioByteSource.cpp): 7,633 checks, 0 failures.
+The real Windows and linux-arm64 results are CI's okaycodegen-run on the branch.
+
+**Written from** the Taylor series of sin and cos and the quadrant identities. Our own code.

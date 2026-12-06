@@ -1,5 +1,6 @@
 module mp3
 import okay.math
+import pi_trig as pt
 
 // The engine's MP3 decoder (engine/src/Audio/Mp3Decoder.cpp and its private tables Mp3Tables.hpp,
 // engine/include/okay/Audio/Mp3Decoder.hpp: DecodeMp3 and Mp3Stream) in OkayScript, a comparative port
@@ -323,7 +324,6 @@ function BuildTrie(int id, int[] len, int[] code, int count, int dim) {
     TRIE_USED = start + 2 * nodes
 }
 
-const double PI = 3.14159265358979323846
 
 function MakeTables() {
     if (TABLES_MADE) { return }
@@ -369,28 +369,28 @@ function MakeTables() {
     // Matrixing: C[m] = sum_k S[k] cos(m (2k+1) pi / 64) for m = 0 .. 32.
     for (int m = 0; m <= 32; m++) {
         for (int k = 0; k < 32; k++) {
-            COS_SYNTH[m * 32 + k] = math.Cos(((m * (2 * k + 1)) as double) * PI / 64.0) as float
+            COS_SYNTH[m * 32 + k] = pt.Cos((m * (2 * k + 1)) as long, 64) as float
         }
     }
     for (int i = 0; i < 36; i++) {
         for (int k = 0; k < 18; k++) {
-            COS36[i * 18 + k] = math.Cos(PI / 72.0 * ((2 * i + 1 + 18) as double) * ((2 * k + 1) as double)) as float
+            COS36[i * 18 + k] = pt.Cos(((2 * i + 1 + 18) * (2 * k + 1)) as long, 72) as float
         }
     }
     for (int i = 0; i < 12; i++) {
         for (int k = 0; k < 6; k++) {
-            COS12[i * 6 + k] = math.Cos(PI / 24.0 * ((2 * i + 1 + 6) as double) * ((2 * k + 1) as double)) as float
+            COS12[i * 6 + k] = pt.Cos(((2 * i + 1 + 6) * (2 * k + 1)) as long, 24) as float
         }
     }
     for (int i = 0; i < 36; i++) {
-        WIN_LONG[i] = math.Sin(PI / 36.0 * ((i as double) + 0.5)) as float
+        WIN_LONG[i] = pt.Sin((2 * i + 1) as long, 72) as float
         // the start window
         if (i < 18) {
             WIN_LONG[36 + i] = WIN_LONG[i]
         } else if (i < 24) {
             WIN_LONG[36 + i] = 1.0
         } else if (i < 30) {
-            WIN_LONG[36 + i] = math.Sin(PI / 12.0 * (((i - 18) as double) + 0.5)) as float
+            WIN_LONG[36 + i] = pt.Sin((2 * (i - 18) + 1) as long, 24) as float
         } else {
             WIN_LONG[36 + i] = 0.0
         }
@@ -398,14 +398,14 @@ function MakeTables() {
         if (i < 6) {
             WIN_LONG[108 + i] = 0.0
         } else if (i < 12) {
-            WIN_LONG[108 + i] = math.Sin(PI / 12.0 * (((i - 6) as double) + 0.5)) as float
+            WIN_LONG[108 + i] = pt.Sin((2 * (i - 6) + 1) as long, 24) as float
         } else if (i < 18) {
             WIN_LONG[108 + i] = 1.0
         } else {
             WIN_LONG[108 + i] = WIN_LONG[i]
         }
     }
-    for (int i = 0; i < 12; i++) { WIN_SHORT[i] = math.Sin(PI / 12.0 * ((i as double) + 0.5)) as float }
+    for (int i = 0; i < 12; i++) { WIN_SHORT[i] = pt.Sin((2 * i + 1) as long, 24) as float }
 
     double[8] ci = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037]
     for (int i = 0; i < 8; i++) {
@@ -414,9 +414,9 @@ function MakeTables() {
         ALIAS_CA[i] = (ci[i] / sq) as float
     }
     for (int p = 0; p < 7; p++) {
-        double a = (p as double) * PI / 12.0
-        double s = math.Sin(a)
-        double c = math.Cos(a)
+        double s = 0.0
+        double c = 0.0
+        pt.SinCos(p as long, 12, ref s, ref c)
         IS_RATIO[2 * p] = (s / (s + c)) as float
         IS_RATIO[2 * p + 1] = (c / (s + c)) as float
     }

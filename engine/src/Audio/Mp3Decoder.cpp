@@ -8,6 +8,7 @@
 // bits past the end of its buffer, and every table index is clamped, so
 // truncated or corrupt files only ever produce wrong audio, never a crash.
 #include "okay/Audio/Mp3Decoder.hpp"
+#include "okay/Audio/PiFractionTrig.hpp"
 #include "Mp3Tables.hpp"
 
 #include <algorithm>
@@ -22,7 +23,6 @@ namespace okay {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
 constexpr int kGranuleLines = 576;
 
 // ---------------------------------------------------------------------------
@@ -147,28 +147,28 @@ struct Tables {
         // only m = 0..32 are distinct (C[64 - m] = -C[m], C[128 - m] = C[m]).
         for (int m = 0; m <= 32; ++m)
             for (int k = 0; k < 32; ++k)
-                cosSynth[m][k] = static_cast<float>(std::cos(m * (2 * k + 1) * kPi / 64.0));
+                cosSynth[m][k] = static_cast<float>(CosPiFraction(m * (2 * k + 1), 64));
 
         for (int i = 0; i < 36; ++i)
             for (int k = 0; k < 18; ++k)
-                cos36[i][k] = static_cast<float>(std::cos(kPi / 72.0 * (2 * i + 1 + 18) * (2 * k + 1)));
+                cos36[i][k] = static_cast<float>(CosPiFraction((2 * i + 1 + 18) * (2 * k + 1), 72));
         for (int i = 0; i < 12; ++i)
             for (int k = 0; k < 6; ++k)
-                cos12[i][k] = static_cast<float>(std::cos(kPi / 24.0 * (2 * i + 1 + 6) * (2 * k + 1)));
+                cos12[i][k] = static_cast<float>(CosPiFraction((2 * i + 1 + 6) * (2 * k + 1), 24));
         for (int i = 0; i < 36; ++i) {
-            winLong[0][i] = static_cast<float>(std::sin(kPi / 36.0 * (i + 0.5)));
+            winLong[0][i] = static_cast<float>(SinPiFraction(2 * i + 1, 72));
             // start window
             if (i < 18) winLong[1][i] = winLong[0][i];
             else if (i < 24) winLong[1][i] = 1.0f;
-            else if (i < 30) winLong[1][i] = static_cast<float>(std::sin(kPi / 12.0 * (i - 18 + 0.5)));
+            else if (i < 30) winLong[1][i] = static_cast<float>(SinPiFraction(2 * (i - 18) + 1, 24));
             else winLong[1][i] = 0.0f;
             // stop window
             if (i < 6) winLong[3][i] = 0.0f;
-            else if (i < 12) winLong[3][i] = static_cast<float>(std::sin(kPi / 12.0 * (i - 6 + 0.5)));
+            else if (i < 12) winLong[3][i] = static_cast<float>(SinPiFraction(2 * (i - 6) + 1, 24));
             else if (i < 18) winLong[3][i] = 1.0f;
             else winLong[3][i] = winLong[0][i];
         }
-        for (int i = 0; i < 12; ++i) winShort[i] = static_cast<float>(std::sin(kPi / 12.0 * (i + 0.5)));
+        for (int i = 0; i < 12; ++i) winShort[i] = static_cast<float>(SinPiFraction(2 * i + 1, 24));
 
         static const double ci[8] = {-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037};
         for (int i = 0; i < 8; ++i) {
@@ -177,8 +177,8 @@ struct Tables {
             aliasCa[i] = static_cast<float>(ci[i] / sq);
         }
         for (int p = 0; p < 7; ++p) {
-            const double a = p * kPi / 12.0;
-            const double s = std::sin(a), c = std::cos(a);
+            double s, c;
+            SinCosPiFraction(p, 12, s, c);
             isRatio[p][0] = static_cast<float>(s / (s + c));
             isRatio[p][1] = static_cast<float>(c / (s + c));
         }

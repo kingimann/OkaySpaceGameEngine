@@ -1,6 +1,7 @@
 module mp3_c
 import okay.mem
 import mp3
+import pi_trig as pt
 
 // The C interface of mp3.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
 // own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Each slice is a pointer and a count.
@@ -16,6 +17,7 @@ import mp3
 //   uint64_t okay_mp3_stream_decode_frame(h, float* out, uint64_t room)   one untrimmed frame's sample count
 //            (copied up to room), or UINT64_MAX at the end
 //   void     okay_mp3_tables(float* out, uint64_t room)   the decoder's float tables, in mp3_compare.cpp's order
+//   void     okay_mp3_sin_cos_pi(int64_t num, int64_t den, double* s, double* c)   pi_trig.okay's SinCos
 // Our own code.
 
 public struct Mp3Info {
@@ -112,6 +114,7 @@ function DecodeFrame(unsigned long h, float[] out) -> unsigned long {
     return got.Length()
 }
 function Tables(float[] out) { mp3.CopyTables(out) }
+function SinCosPi(long num, long den, ref double s, ref double c) { pt.SinCos(num, den, ref s, ref c) }
 
 export "C" "okay_mp3_" {
     decode = Decode
@@ -124,4 +127,5 @@ export "C" "okay_mp3_" {
     stream_rewind = Rewind
     stream_decode_frame = DecodeFrame
     tables = Tables
+    sin_cos_pi = SinCosPi
 }

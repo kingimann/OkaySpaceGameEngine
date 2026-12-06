@@ -1,0 +1,60 @@
+module thread_gather
+import okay.thread
+import okay.text
+
+// thread.Gather (design note 71): n tasks on threads, every one ended before Gather returns, the results in order of
+// their index. The lambda reads the caller's locals in place (a List, a string, a struct): nothing is copied.
+struct Range {
+    public unsigned long first
+    public unsigned long step
+}
+
+function Square(unsigned long i) -> long {
+    return (i * i) as long
+}
+
+function Words(unsigned long n) -> List<string> {
+    string base = string()
+    base.Append("w")
+    return thread.Gather(n, (i) => {
+        string s = base.Copy()
+        for k in 0..i {
+            s.Append("+")
+        }
+        return s
+    })
+}
+
+function main() {
+    List<long> weights = List<long>()
+    for i in 0..10 {
+        weights.Push((i as long) * 3)
+    }
+    Range r = Range { first = 2, step = 3 }
+    // each task sums every r.step-th weight from its own start: read only, by every thread at once
+    List<long> sums = thread.Gather(3, (p) => {
+        long s = 0
+        for (unsigned long k = r.first + p; k < weights.Length(); k += r.step) {
+            s += weights[k]
+        }
+        return s
+    })
+    print(sums)                           // [45, 54, 33]
+    print(thread.Gather(5, Square))       // [0, 1, 4, 9, 16]: a function's name
+    print(thread.Gather(0, Square))       // []: no task, no thread
+    print(thread.Gather(1, Square))       // [0]: one task, run on this thread
+    print(Words(3))                       // [w, w+, w++]: results that own memory
+    // a Gather inside a task: its tasks end before the outer task does
+    List<long> nested = thread.Gather(2, (a) => {
+        List<long> inner = thread.Gather(3, (b) => (a * 10 + b) as long + weights[1])
+        long t = 0
+        foreach (v in inner) {
+            t += v
+        }
+        return t
+    })
+    print(nested)                         // [12, 42]
+    // which thread ran each task: the calling thread (0) runs the last; the others run on threads of their own
+    List<bool> own = thread.Gather(4, (i) => thread.Current() != 0)
+    print(own)                            // [true, true, true, false]
+}

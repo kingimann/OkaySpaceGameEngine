@@ -111,6 +111,45 @@ struct Report {
     std::string error;
 };
 
+/// This device's name in conflict copy names ("pc-3fa2", "phone-3fa2"): made once and kept in the account's data folder
+/// (cloud_device.txt), so two devices of one person never name their copies alike. The app and the launcher share it.
+inline std::string CloudDeviceName(const fs::path& dataDir) {
+    const fs::path file = dataDir / "cloud_device.txt";
+    std::string word;
+    {
+        std::ifstream in(file, std::ios::binary);
+        std::getline(in, word);
+    }
+    word = okay::str::Trim(word);
+    if (!word.empty()) return word;
+#if defined(OKAY_IOS) || defined(__ANDROID__)
+    word = "phone-";
+#else
+    word = "pc-";
+#endif
+    word += okay::account::detail::RandomHex(2);
+    okay::account::detail::WriteFileAtomic(file, word + "\n");
+    return word;
+}
+
+/// A Report in plain words for the person (the app's cloud page and the launcher's project menu show the same sentence).
+inline std::string ReportWords(const Report& r) {
+    if (!r.ok) return r.error;
+    auto n = [](int k, const char* one, const char* many) { return std::to_string(k) + " " + (k == 1 ? one : many); };
+    std::string w;
+    if (r.uploaded) w += n(r.uploaded, "file", "files") + " backed up";
+    if (r.downloaded) w += (w.empty() ? "" : ", ") + n(r.downloaded, "file", "files") + " brought down";
+    if (r.deletedRemote) w += (w.empty() ? "" : ", ") + n(r.deletedRemote, "removal", "removals") + " sent";
+    if (r.movedToTrash) w += (w.empty() ? "" : ", ") + n(r.movedToTrash, "file", "files") + " moved to the trash";
+    if (r.merged) w += (w.empty() ? "" : ", ") + n(r.merged, "scene", "scenes") + " merged";
+    w = w.empty() ? std::string("Up to date.") : "Synced: " + w + ".";
+    if (!r.conflicts.empty())
+        w += " " + n((int)r.conflicts.size(), "file was", "files were") +
+             " changed on two devices: both copies are kept, choose which to keep.";
+    if (!r.skipped.empty()) w += " " + n((int)r.skipped.size(), "file was", "files were") + " left out (too big or a name the server can't store).";
+    return w;
+}
+
 /// What to do with one path.
 enum class Action { Upload, DeleteRemote, Download, TrashLocal, Clash };
 struct Step {
@@ -376,6 +415,18 @@ public:
         for (const auto& kv : local) { auto b = base.find(kv.first); if (b == base.end() || b->second != kv.second.sha256) out.push_back(kv.first); }
         for (const auto& kv : base) if (!local.count(kv.first)) out.push_back(kv.first);
         return out;
+    }
+
+    /// Sync, first making this folder a cloud project called `name` when it is not linked to one yet (the "Back up" action).
+    Report LinkAndSync(const std::string& name) {
+        if (LinkedProject().empty()) {
+            Report rep;
+            if (CreateProject(name.empty() ? std::string("Project") : name, &rep.error).empty()) {
+                if (rep.error.empty()) rep.error = "Could not make the cloud project.";
+                return rep;
+            }
+        }
+        return Sync();
     }
 
     /// Bring this folder and the server to the same files. Safe to call any time; offline it only records what waits.

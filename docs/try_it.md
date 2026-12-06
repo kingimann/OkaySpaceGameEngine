@@ -91,11 +91,13 @@ release job or the installer build for this change.
 | 14 | One SHA-256 (file checksums, account passwords, anti-cheat tag, voice key) | Nothing new to click: sign in with an existing local account (Account tab), use the launcher's update check, join an anti-cheat checked server, join a voice room; all must work exactly as before. For the checks themselves see `docs/platform/sha256_comparison.md` section "How to try it" | Tests only (Linux); launcher, Windows and real accounts unverified |
 | 16 | Main menu bar clean-up: one Examples, Edit clipboard commands, GameObject categories, View, Help | The bar at the top of `Tools\OkayEngine.exe` | New in this change; see section 16 for what was and was not seen |
 | 17 | Hierarchy right-click menus: Create Child with every category, Add Component, Select Same Type, "Delete 3 Objects" | Right-click in the Hierarchy panel of `Tools\OkayEngine.exe` | New in this change; see section 17 |
+| 38okr | OkayRenderer: the one renderer (no fallback to the old renderers) | Editor Scene / Game views, the player, `Tools\okay-render-bench.exe` | Linux / OpenGL (Mesa, a CPU rasterizer) run; **Windows never run** |
 | 87 | Project upgrade and saving fixes | Launcher project cards; File > Project Upgrade...; example `examples\old_project` | Tested headless (project_version, project_upgrade, project_state); the launcher and editor windows not run, Windows not run |
 | ac-bans | Anti-cheat: account, address (IP, CIDR) and device bans, with reason and end time; ban and unban tool | `OkaySpacePlayer.exe --server --cheat-sim-only bans --log bans.txt`, and `--server --ban` / `--unban` / `--bans` (Tools folder) | New 2026-11-29; tested headless on Linux over loopback; Windows, a real network and the Supabase part unverified |
 | ac-cheat-sim | Anti-cheat: watch the server catch a cheater (cheat simulator), ban list, audit log | `OkaySpacePlayer.exe --server --cheat-sim --log cheat_sim.txt` (Tools folder), then open the log | New in this change; tested headless on Linux over loopback; Windows and a real network unverified |
 | ac-detect | OkayAntiCheat: signed rule packs, client detectors (memory patch, injection, memory handles), enforcement levels, developer tools only warned | `OkaySpacePlayer.exe --server --cheat-sim-only rulepack,memory,inject,handle,automation,devtool --log okayac.txt` (Tools folder), then open the log | New in this change; tested on Linux (real probes); the Windows probes are compile-checked only, never run on Windows |
 | active-ragdoll | Active Ragdoll: a character that keeps its balance, stumbles, falls, braces and gets up | Editor: File > Open `examples\active_ragdoll\active_ragdoll.okayscene`, press Play, keys J L U O I F E T G K R P; Add Component > Active Ragdoll | Tests pass on Linux (`active_ragdoll`); the editor and the example were not run on Windows or on a screen |
+| async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async`; the scene `examples\okayscript_async\hopper.okayscene` in the editor | Language merged (#1577), not released yet; the engine running script tasks each frame and the scene are new on `claude2/okayscript-async-2` (design note 74), not merged; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
 | audio-slow-frames | Sound stays smooth at a low frame rate (bug fix) | Built game: Build Settings > Display > Frame rate cap > Custom 5; editor: View > Rendering > Frame rate limit > 5 FPS; scene `examples\spatial_audio` | New in this change; tested headless on Linux only, not heard on a real speaker |
 | boat1 | Water waves, floating things and a boat to drive | `examples\boat\boat_lake.okayscene` (File > Open, Play), **GameObject > Vehicles > Boat**, Add Component > Physics 3D > Buoyancy and Gameplay > Boat Controller, Water Inspector > Style | New in this change; headless tests only, Windows and GPU not run |
 | bs2 | Build Settings: search, Game and Advanced pages, checks, history | Editor: File > Build Settings (Ctrl+B) | New in this change; the editor and player were compile-checked on Linux but not run on Windows |
@@ -107,11 +109,19 @@ release job or the installer build for this change.
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
 | names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
+| okayscript-fix-copies | OkayScript compiler fixes: a Mutex given to a function is no longer copied; a File field set in a constructor no longer closes standard input | `Tools\okayscript.exe run examples\okayscript_native\locks_and_fields.okay` | New on `claude2/okayscript-fix-copies`, not merged or released; tested on Linux (linux-x64, linux-arm64 in our simulator, windows-x64 through stand-ins); a real Windows PC unverified |
 | okayui-freeze | OkayUI Inspector: every component answers clicks again; the slow-frame log | Editor with Settings > Experimental "OkayUI screens" + "OkayUI Inspector" on; `okay_editor_perf.log` beside `OkayEngine.exe` | Fixed and verified on Linux; Windows unverified |
 | okayui-round10 | OkayUI round 10: smooth edges, sharp text at every size, a status bar inside the window, a Console row that fits | Launcher sidebar and pages; editor status bar, menu bar and Console at 100%, 125% and 150% | Tested headless and by screenshots on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
+| osai | The engine's grid pathfinding, NPC sight check and navmesh paths written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay` | New on `claude2/okayscript-port-ai` and `claude2/okayscript-port-ai-2`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+| osanim | The animation math with no scene (keyframe curves, the built-in humanoid's walk, run, crouch, crawl, gestures) in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Ctrl, Space: everything as before | Same results as the C++ on random inputs when both use the same sin/cos (Linux, and the Windows code through our stand-ins), within 0.05 degrees with the C library's; off by default (slower per call); nothing run on Windows |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
+| osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
+| osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
+| osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
+| osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
+| ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
@@ -121,6 +131,7 @@ release job or the installer build for this change.
 | pt1 | Physics toys: Conveyor Belt, Force Field, Gravity Zone, Turntable, Moving Platform, Explosion, Breakable | Open `examples\physics_toys\physics_toys.okayscene` and press Play; Add Component > Physics 3D | Tested headless on Linux; menu entry under GameObject not built |
 | pu1 | Physics upgrade: steady towers at any step rate, fast bodies, heavy ropes, callbacks that set speed | Open `examples\physics\physics_upgrade.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; nothing run on Windows or on a screen |
 | security-sec1 | Security plan SEC1: script file paths, update signature status, relay caps, reactions SQL | examples\security_paths\script_paths.okayscene (Play, read Console); Settings > About and Help > About line; SQL and relay are owner steps | Tests on Linux only; editor/launcher lines not run; nothing on Windows or real Supabase |
+| serun1 | Script Editor: a Run button that runs OkayScript programs (live output, Stop, clickable errors) and game scripts, and a sidebar with Files, Outline, Problems, Search, Run and Examples pages | `Tools\OkaySpaceScriptEditor.exe` (and the editor's Script Editor window) | New on `claude2/script-editor-run`, not merged or released; verified on Linux by the Script Editor's OkayUI test and a real run of `hello.okay`; never run on Windows |
 | tex1 | Texture tools (our own): mipmaps, atlas, BC compression, DDS | Windows release: `examples\texture\try_texture.bat` (needs `Tools\okay-texture.exe`); editor: Project panel > pick a picture > Import Settings > "Generate mipmaps / compress" | Unverified on Windows; Linux tests and CLI run |
 | ui-quality-1 | In-game UI looks sharper: crisp text at any scale, smooth soft shadows, filtered pictures, even borders, kerning; a "UI Quality" setting (Fast / Good / Best / Old look) | Open `examples/ui_quality/ui_quality.okayscene` (File > Open), Lighting window > UI Font > **UI Quality**; or start with `OKAY_CLASSIC_UI=1` to see the old look | Written and unit-tested; pictures and numbers come from the headless software renderer on Linux only. Never run in a real editor or player window, on Windows, on an OpenGL or Direct3D 11 renderer, or on a high-DPI screen (unverified) |
 | vehicle-1 | Open-world driving: cars, presets, Driving World | New Project template **Driving World (open-world cars)**, or `examples\driving\driving_world.okayscene`; **GameObject > Vehicles**; Inspector on a Vehicle Controller | New; built and tested on Linux only, not run on Windows or by a person |
@@ -1506,6 +1517,61 @@ items listed as "not clicked" in editor_menus.md section 3b (among them the Orde
 project always has its scene in the list); Help > Documentation and Report a Bug open a browser, which this machine does not
 have, so the page and the clipboard line were not seen. The software renderer was used, so nothing about the GPU path was seen.
 
+## 38okr. OkayRenderer: the one renderer
+
+**What it is.** OkayRenderer (`docs/rendering/okay_renderer.md`) draws the editor's 3D views and the player's frame, on bgfx
+(Direct3D 11 first on Windows). The owner's rule (2026-12-05: "i just want our main renderer no fall back"): when no graphics
+card API starts, **OkayRenderer's own software backend draws**, never the old OpenGL / Direct3D renderers.
+`OKAY_RENDERER=legacy` brings the old renderers back, but only for now: it is removed when OkayRenderer is finished (the finish
+line is in `docs/rendering/okay_renderer.md`, "Deleting the old backends").
+
+**Steps: which renderer draws.**
+1. Open the editor and any scene. Press **F3**: the overlay names the renderer. Expected: `OkayRenderer: Direct3D 11 (GPU)` on a
+   normal Windows PC.
+2. Close the editor. In a Command Prompt in the install folder: `set OKAY_RENDERER=vulkan` (or a name your PC cannot start, such
+   as `metal`), then `OkayEngine.exe`. Expected: F3 says `OkayRenderer: software (CPU)`; the console's first OkayRenderer line
+   says why the backend was refused. It is slow, but it is OkayRenderer, not the old renderer.
+3. `set OKAY_RENDERER=legacy`, then `OkayEngine.exe`. Expected: the old renderer draws (F3 shows `Direct3D 11 (GPU)` without
+   "OkayRenderer"), and the console / `player.log` shows the warning `OKAY_RENDERER=legacy: the old renderers draw. This switch is
+   temporary...`.
+4. `set OKAY_RENDERER=` to go back to the default.
+
+**Steps: speed and draw counts (the benchmark).**
+1. In a Command Prompt in the install folder: `Tools\okay-render-bench.exe --renderer okayrenderer --out bench-okr`.
+   Expected: one line per scene with fps, draws and a second line `passes (mean ms, cpu / gpu): shadows ... colour ... post ...`
+   (the time of each pass). `many_objects` draws far fewer than its 2000 objects: copies of one mesh with one material are
+   one instanced draw. `bench-okr\results.json` has `instanced_draws`, `instances` and `pass_ms` per scene.
+2. `Tools\okay-render-bench.exe --renderer okayrenderer --present window --out bench-okr-window`. Expected: a window shows the
+   frames while they are measured (no read-back to the CPU). On a real graphics card the fps should be higher than step 1
+   (here, on a CPU-only OpenGL, it was about the same). `results.json` says
+   `"presented_to_window": true` per scene and `presents` counts them.
+3. `Tools\okay-render-bench.exe --renderer d3d11 --out bench-d3d11` (the old Direct3D 11 renderer), then compare the two
+   folders' pictures with `tools/render_bench/compare_runs.py bench-d3d11 bench-okr` from the source repository (Python
+   needed; the script is not in the release). Expected: every scene "close" or "same".
+
+**Steps: shaders reload while you edit (editor).**
+1. Open a project, put a `.okayshader` file in its `Assets` (for example a copy of `examples\shaders\lava.okayshader`), and give a
+   cube's Mesh Renderer the Custom shader with that file.
+2. Edit the file in a text editor and save. Expected: within about a second the Console says `[shader] reloaded lava.okayshader`
+   and the Scene view shows the change. Save a mistake (delete a `;`): the Console shows the error with its line and the cube is
+   magenta; fix it and it comes back. `OKAY_SHADER_HOT_RELOAD=0` turns the watch off.
+
+**Steps: the exported game compiles no shaders.**
+1. File > Build Settings > Build for Windows. Expected: the build folder has `data\ShaderCache\` full of `.okrs` files, and the
+   build report lists them as "precompiled OkayRenderer program".
+2. Run the game; `player.log` has the line `OkayRenderer: precompiled programs from ...\ShaderCache`.
+
+**Steps (trial, Windows only): the views with no read-back.**
+1. `set OKAY_RENDERER_DIRECT=1`, then `OkayEngine.exe`. Expected: F3 says `OkayRenderer: Direct3D 11 (GPU), direct to the view`
+   and the Scene / Game views look exactly as without it. If anything looks wrong, close it and `set OKAY_RENDERER_DIRECT=`;
+   please report what you saw. The player takes the same variable (`player.log`: `OKAY_RENDERER_DIRECT=1: OkayRenderer draws
+   the 3D frame straight into the painter's texture.`).
+
+**Checked here:** the test `okay_renderer` ("a failed GPU start goes to OkayRenderer's software backend, never to the old
+renderers"; instancing counts on the Noop device), `okr_shaders` (the file watch, the export precompile, the read-only runtime
+cache), and the benchmark on Linux / Mesa (read-back and `--present window`). **Not checked:** nothing ran on Windows; the
+Direct3D 11 no-read-back trial (`OKAY_RENDERER_DIRECT=1`) has never run anywhere.
+
 ## 87. Project upgrade and saving fixes
 
 **What it is.** The launcher's project cards used to keep saying "older" after you upgraded the project (they were read once and never again), and a plain Open then even picked the old editor from that stale card. They now follow the file. Also fixed: File > Project Upgrade... upgraded the wrong project (or none) when the open scene was a loose file from somewhere else; saving a scene into another project no longer marks that project "up to date"; a zip name with a `\`, `|` or `=` in the build settings came back changed.
@@ -1687,6 +1753,66 @@ struck part, death goes limp and revive gets up. Scripts: `active_ragdoll("knock
 
 **Honest status.** Tested headless on Linux only (`ctest -R active_ragdoll`). Never run in a real editor window or on Windows.
 Its limbs do not collide with other moving bodies yet, and the get-up uses a helper force (see the guide).
+
+## async-events. OkayScript async/await and events (design note 73, merged in #1577, not released yet; the engine part, design note 74, on `claude2/okayscript-async-2`)
+
+OkayScript has two new language features, in compiled programs (`okayscript run`) and in scripts (`okayscript
+script`, the same VM the engine's scripts use):
+
+- `async function` and `await`: work that waits (a delay, another task) runs as a **task**. In a compiled program the
+  tasks run on a pool of worker threads (one per CPU), and a task that waits holds no thread. In a script they run one
+  at a time on the script's own scheduler.
+- **Events**: `event Died(..)` declares one, `+=` and `-=` add and remove handlers, `emit Died(..)` calls them in the
+  order they were added. Removing or adding a handler while an event is being emitted is safe.
+
+Guides: [Multithreading and Async](../wiki/okayscript/Multithreading-and-Async.md#async-and-await) and
+[Structures and Objects](../wiki/okayscript/Structures-and-Objects.md#events-event-emit-subscribe-and-unsubscribe).
+
+Open a Command Prompt in the folder where you unpacked the release (the one with `OkaySpace.exe`).
+
+1. Tasks in a compiled program:
+   `Tools\okayscript.exe run examples\okayscript_async\async_tasks.okay`
+   You should see two lines: `5005000` (1,000 tasks each giving its number times ten, added up) and `-1` (a task that
+   failed, its error turned into -1 by `catch`).
+2. Events in a compiled program:
+   `Tools\okayscript.exe run examples\okayscript_async\events.okay`
+   You should see:
+   ```
+   Ada died (last hit 7)
+   a second handler
+   a second handler
+   1
+   first 1
+   first 2
+   added 2
+   ```
+   The last three lines show the rule: during the first emit, the first handler removes `Second` before it runs (so
+   `second 1` never shows) and adds a new handler, which that emit does not call; the next emit calls it.
+3. The same in a script (the script VM):
+   `Tools\okayscript.exe script examples\okayscript_async\async_events_script.okay`
+   You should see `a 0`, `b 0`, `a 1`, `b 1` (two tasks taking turns), `ab`, `caught: could not load`, then
+   `died: orc`, `report orc`, `died: elf`.
+4. A mistake is caught before the program runs: make a file `bad.okay` with the two lines
+   `event Moved(int x, int y)` and `emit Moved(1)`, then `Tools\okayscript.exe run bad.okay`. You should see
+   `error OS2221: this event takes 2 arguments ..., got 1`.
+
+5. **In the engine: a cube that hops once a second.** Open the editor, **File > Open...**, paste
+   `<install folder>\examples\okayscript_async\hopper.okayscene`, press **Play**. The orange cube moves one unit to
+   the right every second, and turns round after every fourth hop. Each time it lands, the **Console** shows
+   `[script] landed: hop 1`, `landed: hop 2`, and so on. Its script is `examples\okayscript_async\hopper.okay`: an
+   `async function` that loops on `await delay(1000)` and an `event Landed` raised with `emit`.
+   - **Pause** the game: the cube stops, because `delay` counts game time. Resume, and it carries on.
+   - **Stop** Play: the task ends with the scene, and no more lines appear.
+   - **An error in a task:** add `throw "oops"` after the `emit Landed(hops)` line, save, press Play. After one second
+     the Console shows `OkayScript task: line 20: oops`, with the object's name (Hopper) and the file.
+
+Verified: all of the above on Linux with the same programs (the native test suite on linux-x64, on linux-arm64 in
+our simulator and on windows-x64 through stand-ins of the Windows calls; the VM tests `okayscript_cli_async_*`,
+`okayscript_lang_language`). Unverified: a real Windows PC, and that the release copies `examples\okayscript_async`
+(it is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`, not run here). Step 5 is checked by the engine tests
+`test_scripting_examples` (the scene is loaded as an exported game and played for 2.5 seconds: two hops, two landings)
+and `test_okayscript_engine_lang` (pause, reload, an object destroyed with a task waiting, a task error in the Console
+with its line). The editor's Play button itself and the Console panel were not run here.
 
 ## Sound stays smooth at a low frame rate (bug fix)
 
@@ -2161,6 +2287,36 @@ Needs g++, the SDL2 development headers and about 2 GB of disk. Run from a check
 
 Unverified: Windows (the reader and `ctest` were only run on Linux; `ctest` is not done on Windows), MSVC.
 
+## okayscript-fix-copies. OkayScript: locks are lent, not copied; constructor fields start with no value (branch `claude2/okayscript-fix-copies`, not merged or released yet)
+
+Two bugs of the OkayScript compiler (compiled programs, `okayscript run` and `okayscript build`). Scripts the editor
+runs are not affected.
+
+1. A `sync.Mutex` (or Atomic, Channel) given to a function as a plain parameter was copied, so the function locked its
+   own copy: the lock protected nothing and the change was lost. Now the function gets the caller's own Mutex.
+2. A struct field whose type is made by a constructor (an `fs.File`) started as zero bytes, and the constructor's first
+   `file = ..` "cleaned up" those zeros first. For a File that closed handle 0, which is standard input on Linux.
+   Now the first `=` cleans up nothing.
+
+Steps (Windows release that has this branch merged; the program ships in the `examples` folder):
+
+1. Open a Command Prompt in the release folder.
+2. Run `Tools\okayscript.exe run examples\okayscript_native\locks_and_fields.okay`.
+3. You should see exactly the lines of `examples\okayscript_native\locks_and_fields.expected.txt`:
+   `total 11`, `total 20011`, `made a Holder`, `cleanup 1`, `replaced its Res`, `cleanup 2`, `done`.
+   Before the fix it printed `total 0` twice and a `cleanup 0` first.
+4. To see the new checks, write a file `bad.okay` with `import okay.sync`, `sync.Mutex<long> a =
+   sync.Mutex<long>(0)`, `var b = a`, `var g = a.Lock()` (one per line) and run `Tools\okayscript.exe check bad.okay`:
+   error OS2059, "`a` was moved on line 3". A constructor that leaves an `fs.File` field unset on some path gives
+   OS2250 (see the guide below).
+
+Guides: [Common Errors and Solutions](../wiki/okayscript/Common-Errors-and-Solutions.md) (OS2250, "A Mutex, an Atomic
+or a Channel is never copied") and design note 22.1 (`docs/scripting/okayscript_systems_design.md`).
+
+**Status.** Run on Linux: the compiler's whole test set on linux-x64, linux-arm64 (our simulator) and windows-x64
+(through our stand-ins of the Windows calls), and the shipped example through `tests/shipped_examples.sh`. Not run on
+a real Windows PC (unverified).
+
 ## OkayScript: object references, Rigidbody calls and Find (bug fixes, branch `claude2/okayscript-object-refs`, not merged or released yet)
 
 Issue #888, Findings 108 to 111. Before: a bullet that hit the third "Enemy" destroyed the first one,
@@ -2323,6 +2479,78 @@ kept after a restart, the pause menu's Block reaching the typed player), `input_
 the shipped asset's stick bindings for Move and Look lost a second dead zone and Look's curve (the controllers never had
 them), and pushing the "UI" context also turns on the asset's UI map (`docs/engine/input.md`, "One input system").
 
+## osai. OkayScript pathfinding, sight and navmesh ports (comparative, not switched on)
+
+**What it is.** Three pieces of the engine's AI were written again in OkayScript, beside the C++: the 2D grid
+pathfinding (A* search, the line-of-sight test and path smoothing that `GridPathAgent2D` and tilemap games use), the
+NPC sight and hearing check (sight range, view cone, hearing radius) and the navmesh path query NPCs use in 3D scenes
+(nearest polygon, A* over polygons with area costs and jumps, the path pulled tight), with the mesh setup step and the
+straight-line check (raycast). The engine still runs the C++ copies. A test
+program runs both copies on the same inputs and shows they give the same answers. Tracker row: "AI and navigation" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay`.
+   It compiles the demo (with the two port files the release puts beside it) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_ai\path_demo.out`: a small maze with the
+four-direction path drawn as `*` (14 cells, down the left side and along the bottom), the eight-direction smoothed path
+as 3 corners `(1, 1)`, `(1, 5)`, `(10, 5)`, then `With the corridor closed: 0 cells (no path)`, then the sight check:
+`Target in front: sees true, hears false`, `Target close behind: sees false, hears true`,
+`Target far ahead: sees false, noticed false`, then a navmesh path round an L-shaped corridor: pulled tight it is 3
+corners `(0.5, 0.5)`, `(4.0, 1.0)`, `(4.5, 4.5)` (it turns at the inner corner), through the middle of each rectangle
+`(0.5, 0.5)`, `(4.5, 0.5)`, `(4.5, 4.5)`. Last, the same corridor kept as a mesh (set up once, queried four times):
+`Kept mesh, the same path: 3 corners`, then three straight-line checks:
+`Line along A into B: blocked false, ends at (4.5, 0.5) in rectangle 1`,
+`Line from B up C: blocked false, ends at (4.5, 4.5) in rectangle 2` and
+`Line across the corner: blocked true, stops at (1.0, 1.0) in rectangle 0` (the wall of the corridor).
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so it is not something a release can
+run. It runs in GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop programs
+`grid_path_compare.exe`, `perception_compare.exe` and `navmesh_compare.exe`); every line must end in `0 differ` and the last line must say
+`identical`. On Linux: `okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="grid_path_compare perception_compare navmesh_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and the three comparisons (6,000 grid searches, 50,000 line tests, 6,000 smoothings, 200,000 sight checks,
+navmesh setup on 400 meshes, 10,000 navmesh paths through each interface, 20,000 nearest points, 40,000 raycasts: 0 differences). Unverified: a real Windows run of the demo and of the comparison programs (they were linked for Windows
+here but not run), and the release packaging step that copies the three port files beside the demo (not run end to end).
+
+## osanim. The animation math in OkayScript (switch it on to try it)
+
+**What it is.** Two parts of the engine's animation code that need no scene are now also written in OkayScript
+(`okayscript/engine/animation/animation.okay`): the keyframe curves every animation clip is made of (finding a time's
+keys, the smooth or straight curve between them, and dropping keys a straight line already gives), and the built-in
+humanoid's own motion (the walk and run strides, the crouch walk and the prone crawl, idle, jump, fall, hang, the gestures
+and emotions, the landing's knee bend, kneeling). The release has both versions. It runs the C++ one unless you ask for the
+OkayScript one, because the OkayScript one is still slower per call (rule 2b; numbers in
+`docs/status/okayscript_migration.md`, row "Animation"). Nothing should look different with either.
+
+**Steps (Windows release).**
+1. Open a Command Prompt in the install folder (the one with `OkayEngine.exe`).
+2. `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`.
+3. Open the Console. Expected line: `[anim] animation math: OkayScript (okayscript/engine/animation/animation.okay)`.
+   Without the variable it says `[anim] animation math: C++ (OKAY_OKAYSCRIPT_ANIMATION=1 runs the OkayScript version)`.
+4. In the launcher make a new project from the **Third Person** template (as in 7r) and press **Play**. Hold **W** (a
+   walk), **Shift+W** (a run), hold **Ctrl** (crouch; add W for the crouch walk), **Space** (jump and land), and stand still
+   (idle breathing, now and then a glance to the side). Everything must look as it does without the variable.
+5. Open `examples\player\player_feel_lab.okayscene` and **Play**: walk and run over the course; same as before.
+6. The player: in the same Command Prompt, `Tools\OkaySpacePlayer.exe examples\player\player_feel_lab.okayscene`. The file
+   `player.log` (or the console) has the same `[anim] animation math: OkayScript ...` line.
+7. `set OKAY_OKAYSCRIPT_ANIMATION=` to go back to the default (C++).
+
+**What you should see.** The same motion as before; only the log line changes. The OkayScript sine and cosine are its own
+(correctly rounded), so an angle can differ from the C++ one in its last digits, far below anything visible (at most a few
+thousandths of a degree in the tests). If a pose looks different, please say which state: that is a bug in the OkayScript
+version.
+
+**Status.** Checked on Linux: the comparison test (`tests/okayscript_compare/interop/animation_compare.cpp`) gives the
+same values as the C++ on about 1.4 million random cases when the C++ is given OkayScript's sin, cos, atan2, acos and pow,
+on linux-x64 and on the windows-x64 code through our stand-ins; the engine's own test (`test_okayscript_systems`) checks
+the engine build with the C library within a bound. Unverified: a real Windows run (steps 2 to 6). Builds for other systems
+than Linux and Windows (MSVC, macOS, the web) have only the C++ version.
+
 ## oscript. One table of engine functions for OkayScript and C#
 
 What changed: 20 engine functions are now written once and used by both script languages (and by the visual-script
@@ -2348,6 +2576,206 @@ and C# key reads are off while a text field has the keyboard, like OkayScript's 
 
 Verified here: the headless test `script_api_parity` (every shared function called from both languages, same answer and
 same effect). Not verified: the editor steps above (no editor window is opened in these sessions).
+
+## osinput. The engine's input glue in OkayScript (switch it on to try it)
+
+**What it is.** The engine's own input code (`engine/src/Input`, `engine/include/okay/Input`: which key a letter is on, the
+chars a key press gives the game, the mouse buttons, the on-screen joystick, pad and buttons, when a world click or a key is
+blocked, the shared Interact (E) key, who owns a pickup, drop or lean key, and "tap or hold") is now also written in
+OkayScript (`okayscript/engine/input/input.okay`). The release has both versions. It runs the C++ one unless you ask for the
+OkayScript one, because the OkayScript one is still slower per call (rule 2b; numbers in
+`docs/status/okayscript_migration.md`, row "Input"). Nothing should look or feel different with either.
+
+**Steps (Windows release).**
+1. Open a Command Prompt in the install folder (the one with `OkayEngine.exe`).
+2. `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`.
+3. Open the Console. Expected line: `[input] input glue: OkayScript (okayscript/engine/input/input.okay)`. Without the
+   variable it says `[input] input glue: C++ (OKAY_OKAYSCRIPT_INPUT=1 runs the OkayScript version)`.
+4. **File > Open** `examples\input\input_playground.okayscene`, **Play**. Press letters, digits, the arrows, Shift, Ctrl,
+   F1-F12, the numpad and Tab; click with all mouse buttons, the side buttons too. Station A must show the same keys and
+   buttons as without the variable.
+5. Stop. Open `examples\fp_hand\fp_hand_test.okayscene`, **Play**: walk to an item and press **E** to pick it up and
+   again to drop it; press **Q** to lean. E must pick up and drop and not also lean or open a bag, as before.
+6. The player: in the same Command Prompt, `Tools\OkaySpacePlayer.exe examples\input\input_playground.okayscene`. The
+   file `player.log` (or the console) has the same `[input] input glue: OkayScript ...` line.
+7. `set OKAY_OKAYSCRIPT_INPUT=` to go back to the default (C++).
+
+**What you should see.** Everything behaves exactly as before; only the log line changes. If something differs, please say
+what you pressed: that is a bug in the OkayScript version.
+
+**Status.** Checked on Linux: the comparison test (`tests/okayscript_compare/interop/input_compare.cpp`) gives the same
+results as the C++ on about 2.2 million random cases, frame by frame for touch controls and tap-or-hold, with the
+callbacks asked the same questions in the same order, on linux-x64 and on the windows-x64 code through our stand-ins; the
+engine's input tests run here (`test_input_deep`, `test_input_keyboard_mouse`, `test_touch_controls`,
+`test_ui_input_guard`, `test_okayscript_systems`) pass with either version. Unverified: a real Windows run (steps 2 to 6), a real touch screen, a real
+controller. Builds for other systems than Linux and Windows (MSVC, macOS, the web) have only the C++ version.
+
+## osmigrate. OkayScript upgrade tool (`okayscript migrate`, branch `claude2/okayscript-migrate-cmd`, not merged or released yet)
+
+OkayScript's syntax changed in 2026-12 (type names such as `i32` became `int`, `void F()` became `function F()`,
+`import std.math` became `import okay.math`, and more). Scripts written before that are refused by today's compiler
+with errors such as OS2100 and OS2101. The upgrade tool rewrites them for you. It only reports until you ask it to
+write, it copies every file it changes first, and running it again finds nothing more to do.
+
+The example `examples\okayscript_old_project` is written in the old syntax on purpose: a script
+(`Assets\Scripts\player.okay`), a scene whose object holds a script (`Assets\Scenes\old_scripts.okayscene`) and two
+module files for the native compiler (`Tools\stats.okay`, `Tools\report.okay`).
+
+**From the command line.** Open a Command Prompt in the folder where you unpacked the release.
+
+1. Copy the example somewhere you can write: `xcopy /E /I examples\okayscript_old_project %USERPROFILE%\Desktop\oldscripts`
+2. See what would change: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts`
+   You should see `4 file(s) looked at ...: 4 to upgrade, 0 refused, 0 already current.`, one `upgrade` line per
+   file with what changes in it (for example `type names, declarations` for `Assets/Scripts/player.okay`), and at the
+   end `Nothing was written (a dry run).` Add `--diff` to see each changed line (`-` old, `+` new).
+3. Upgrade: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts --apply`
+   You should see `Upgraded 4 file(s). The old files are in ...\oldscripts\.okayscript-backup\<date-time>`. That
+   folder holds the four old files and `MIGRATE.txt`, which lists them. Open `Assets\Scripts\player.okay` in Notepad:
+   `i32 jumps = 0` is now `int jumps = 0` and `void on_start() {` is now `function on_start() {`.
+4. Run it again: `Tools\okayscript.exe migrate %USERPROFILE%\Desktop\oldscripts` says `0 to upgrade` and
+   `Nothing to upgrade.` (`--check` gives exit code 1 when something would change and 0 when nothing would.)
+5. A file it does not understand is left alone: make a file `bad.okay` in the copy with the text
+   `i32 x = 1` on one line and `str s = "never closed` on the next, then run step 3 again. You should see
+   `REFUSED  bad.okay: the tool does not understand it: a string that is never closed on its line (line 2)`, exit
+   code 3, and nothing written. `--skip-refused` upgrades the other files and still leaves that one as it is.
+
+**In the editor.**
+
+6. Copy the example again (a fresh copy), open the editor and **File > Open** its `Assets\Scenes\old_scripts.okayscene`.
+   The Console shows `OkayScript: 4 files in this project use the older syntax. File > Project Upgrade... > Upgrade
+   scripts upgrades them (a backup is made first).` and a window **OkayScript upgrade** asks; **Not now** closes it
+   (set `OKAY_NO_SCRIPT_UPGRADE_OFFER=1` to get only the Console line).
+7. **Show and upgrade...** (or **File > Project Upgrade...**) shows the part **OKAYSCRIPT IN THIS PROJECT** with the
+   four files and what changes in each. **Upgrade scripts** asks to save if needed, upgrades them, says
+   `Upgraded 4 file(s). The old files are in ...` and opens the scene again. **Open scripts backup** shows the copies.
+8. Press **Play**: the Console shows `scene script start: Spinner` and, two frames later, `Spinner ticked 2 times`.
+   Before the upgrade the scene's script did not run: the Console said `` `i32` is not a type in OkayScript any more:
+   write `int` ``.
+
+With the native compiler (the release's `Tools\okayscript.exe` from #1581 on, or `okayscript` built by
+`okayscript/native/build.sh`), each upgraded
+module file is also checked by the compiler, `public` is written before the members of `Limits` in
+`Tools\stats.okay` (report.okay reads them; members are private to their type since 2026-12; the report lists
+`visibility words` for that file), and `okayscript run Tools\report.okay` in the upgraded copy prints `count=3 sum=15`,
+an empty line, `2` and `0`, `1`, `2`. An `okayscript.exe` without the native compiler (a release built when the
+compiler could not be built) does not write the words: its report has a line
+`note: this program has no native compiler, so members used outside their type were not made public ...`.
+Unverified on Windows: this step was run on Linux only.
+
+Verified on Linux: the command on the example and on 771 OkayScript files of the repository as they were on
+2026-12-03 gives, byte for byte, what `scripts/okayscript_migrate_types.py` gives (607 upgraded; the 2 refused are
+the repository's tests of syntax errors); the dry run, the backup, the second run, the refusals, "\r\n" files
+(`okayscript_lang_migrate`, `okayscript_migrate_matches_script`); the native compiler's check and the upgraded
+programs running (`okayscript/native/tests/commands.sh`). The editor file compiles. Not run: the editor windows (steps
+6 to 8 are unverified), Windows, the release zip.
+
+## osnative1. Compiled OkayScript in the release: `okayscript build` on Windows (branch `claude2/okayscript-build-windows`, not merged or released yet)
+
+Until now the release's `Tools\okayscript.exe` could only run scripts. `okayscript build` (which turns an OkayScript
+file into a real Windows program, a `.exe` that runs without OkayScript installed) answered "`build` is not here".
+Now the release ships the `okayscript.exe` that has the compiler in it. It still runs scripts exactly as before.
+OkayScript's standard library is built into the program; a copy of its files is in `Tools\okay\` to read.
+
+Open a Command Prompt (or PowerShell) in the folder where you unpacked the release (the one with `OkaySpace.exe`), then
+go to the example folder: `cd examples\okayscript_native`.
+
+1. Build the hello program: `..\..\Tools\okayscript.exe build hello.okay`
+   You should see no message, and a new file `hello.exe` in the folder.
+2. Run it: `hello.exe`. You should see exactly:
+   ```text
+   Hello from compiled OkayScript!
+   1 + 2 + ... + 100 = 5050
+   ```
+   (the same as `hello.expected.txt`). `hello.exe` is a normal program: copy it anywhere and it runs on its own.
+3. Build and run in one step: `..\..\Tools\okayscript.exe run hello.okay`. The same two lines.
+4. A small benchmark (prime numbers below 5,000,000 with a sieve, 20 times):
+   `..\..\Tools\okayscript.exe build primes.okay -o primes-debug.exe` and
+   `..\..\Tools\okayscript.exe build --release primes.okay -o primes.exe`.
+   Both print
+   ```text
+   primes below 5000000: 348513
+   done
+   ```
+   In PowerShell, `Measure-Command { .\primes.exe }` against `Measure-Command { .\primes-debug.exe }`: the `--release`
+   one should take about half the time (on the Linux machine these were made on: 0.63 s against 1.17 s of CPU time).
+5. Mistakes are reported with the line: change `total` to `totl` in one line of `hello.okay` and build again. You should
+   see `hello.okay:<line>:<column>: error ...` and no new `hello.exe`.
+6. Scripts still run as before: `..\..\Tools\okayscript.exe --version`, or any script from `examples\okayscript_bytecode`.
+
+What is verified: the compiler is built for Windows by MinGW exactly as `scripts/build-windows-dist.sh` builds it, and
+GitHub's `okaycodegen-run` workflow runs steps 1 to 4 on a real Windows machine (`windows-latest`) and compares the
+output with the `.expected.txt` files. On Linux: the examples built and ran with the Linux build of the same compiler,
+and the Windows `okayscript.exe` was checked to be a Windows program that needs only `KERNEL32.dll` and `msvcrt.dll`.
+Unverified: a whole release built with this change (the release job was not run), the installer, step 5 and 6 on
+Windows, and Windows Defender's view of a freshly made `.exe` (unsigned programs can be held for a scan the first time).
+If the compiler ever fails to build for a release, the release keeps the script-only `okayscript.exe`, which says
+"`build` is not here" (the build log shows a warning "OkayScript compiler not shipped").
+
+## osnet. OkayScript networking (`okay.net`)
+
+What it is: OkayScript programs built with the native compiler can now open TCP connections, listen for them, send
+UDP datagrams, look up names and serve many connections from one thread with `net.Poller`. Guide: the wiki's
+Standard Library Reference, section `okay.net`.
+
+Where: the release (from the first release after this is merged) and the test build from the "Dev build" workflow.
+Both ship `Tools\okayscript.exe` with the native compiler and the example folder `examples\okayscript_net`.
+
+Steps on Windows:
+1. Open a Command Prompt in the folder where you unpacked the release or test build (the one with `OkaySpace.exe`).
+2. Run `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay`.
+   This compiles the example to a Windows program and runs it. The program starts a small echo server on this
+   computer (127.0.0.1 only), connects five clients to it, sends one UDP message between two sockets and looks up the
+   name `localhost`.
+3. The first time, **Windows Firewall may ask** whether to allow the program on networks. Everything stays on this
+   computer, so it works either way: Cancel is fine (Allow makes no difference here).
+4. You should see exactly these seven lines (the same as `examples\okayscript_net\net_echo.out`):
+   ```
+   echo: hello from client 0
+   echo: hello from client 1
+   echo: hello from client 2
+   echo: hello from client 3
+   echo: hello from client 4
+   udp: udp ping (from the sender: true)
+   localhost is 127.0.0.1
+   ```
+   If something fails, it prints `network error: ` and the reason instead (for example a refused connection).
+
+What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` for linux-x64, linux-arm64 (our
+simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
+`ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
+ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
+
+## ostools. OkayScript tools: fmt, rename, debugger variables, profile (branch `claude2/okayscript-tools`, not merged or released yet)
+
+These need the native OkayScript compiler, `okayscript.exe` from a **test build** (the dev-build workflow puts it in
+`Tools\`; the release's `Tools\okayscript.exe` is still the script runner and does not have `fmt`). Open a Command
+Prompt in the folder where you unpacked the test build.
+
+**Format files (`okayscript fmt`).**
+
+1. Make a file `messy.okay` on the Desktop with Notepad, with these three lines:
+   `function main() {`, `print(1+2)` and `}`.
+2. Check it: `Tools\okayscript.exe fmt --check %USERPROFILE%\Desktop\messy.okay`. You should see the file's path,
+   then `1 file(s) not formatted (okayscript fmt to format them)`, and exit code 1.
+3. Format it: `Tools\okayscript.exe fmt %USERPROFILE%\Desktop\messy.okay`. You should see `formatted ...messy.okay`.
+   Open it again: the middle line is now `    print(1 + 2)` (four spaces, spaces around `+`).
+4. Run step 3 again: nothing is printed (a second run changes nothing). A whole folder works too:
+   `Tools\okayscript.exe fmt --check examples` lists the files that are not in the standard layout and changes none.
+
+**In VS Code** (with the OkayScript extension installed from `Tools\okayscript-vscode.vsix` and `okayscript.path` set
+to the test build's `Tools\okayscript.exe`):
+
+5. Open `messy.okay` (before step 3, or undo it), press Shift+Alt+F (Format Document): the same layout as step 3.
+6. Make a folder with two files: `geometry.okay` (`module geometry`, then `public function Area(int w, int h) -> int {`,
+   `    return w * h`, `}`) and `app.okay` (`import geometry`, then `print(geometry.Area(3, 4))`). Open the folder,
+   open `app.okay`, put the cursor on `Area` and press F2, type `Surface`, Enter: both files change (`geometry.okay`'s
+   declaration and `app.okay`'s call). Press F2 on `Surface` again and type `while`: VS Code shows that it is not a
+   name that can be used, and nothing changes.
+
+**Not on Windows yet.** The debugger information is DWARF, written into Linux programs only: on Linux,
+`okayscript build --no-opt prog.okay -o prog` then `gdb ./prog`, `break prog.okay:5`, `run`, `info locals`, `print p`
+shows the variables and structs (without `--no-opt` the optimizer removes some, and gdb says `<optimized out>`). A
+Windows .exe has no debug information yet (that needs PDB files, not started). `okayscript profile prog.okay` works on Linux x86-64 only (it uses ptrace); on Windows it says so and stops.
 
 ## own-switch. One place to switch our own code on and off (all on by default)
 
@@ -2618,6 +3046,67 @@ paste it > Run. Check it with `select * from public.reaction_counts('dm', array[
 **Unverified.** Checked on Linux only: the tests `path_safety`, `script_paths`, `update_security`, `update_signature`, `relay_security`,
 `sign_release_script`, and `reactions_sql` against a throwaway local Postgres. The editor and launcher lines are code that compiles
 in the build but was not seen on screen; nothing ran on Windows or against your real Supabase project.
+
+## serun1. Script Editor: Run both kinds of OkayScript, and a more useful sidebar (branch `claude2/script-editor-run`, not merged or released yet)
+
+The Script Editor (`Tools\OkaySpaceScriptEditor.exe`, and the editor's Script Editor window, which is the same app) has a
+**Run** button (a green triangle) and a **Stop** button (a square) at the right end of its menu row, beside a
+**Run as** box. F5 is Run, Shift+F5 is Stop.
+
+* A **program** (an OkayScript file with statements at the top, like `print("hi")`, or with `function main()`) is built
+  and run by the OkayScript compiler, `Tools\okayscript.exe run <file>`. What it prints comes into the **Output** panel
+  at the bottom while it runs. A mistake shows as a red line `file.okay:line:column: error ...`; click it and the file
+  opens at that place. Stop ends the program.
+* A **game script** (one with `on_start` / `on_update`, or that uses `Okay.`) runs in a small sandbox scene: start, then
+  as many frames as the sidebar's Run page says (60 frames = one second of game time). Its `print` and log lines show in
+  the Output panel.
+* **Run as**: Auto (the default; it says which kind it picked), Game script, Program, or Script VM
+  (`okayscript script <file>`). Your choice is remembered for each file.
+
+The left **sidebar** now has pages, picked with the icons on its thin left rail: **Files** (the project tree with New File, New Folder and a "..."
+button for Rename, Delete and Reveal; right-click a row for the same), **Outline** (the functions, classes and fields of
+the open file; click one to go there), **Problems**, **Search** (Find in Files), **Run** (Run as, frames, arguments,
+working folder, which compiler is used, recent runs) and **Examples** (the shipped OkayScript examples). Drag its right
+edge to make it wider; click the icon of the page already shown (or press Alt+1) to fold it so only the rail stays. It remembers its page and
+width.
+
+Steps (in the folder where you unpacked the release, the one with `OkaySpace.exe`):
+
+1. Start `Tools\OkaySpaceScriptEditor.exe`.
+2. Open `examples\okayscript_native\hello.okay`: in the sidebar press **Examples** and click `hello.okay`
+   (or File > Open Folder... and pick `examples\okayscript_native`, then click `hello.okay` in Files).
+   The Run as box should say "Run as: Auto: Program".
+3. Press the green **Run** button (or F5). The Output panel opens and should show, after a moment:
+   ```text
+   > okayscript.exe run hello.okay    (in the folder okayscript_native)
+   Hello from compiled OkayScript!
+   1 + 2 + ... + 100 = 5050
+   Ended with exit code 0 after 0.xx s
+   ```
+4. Make a mistake: change `total = total + i` to `total = totl + i`, press Run. It saves the file first, then a red line
+   `hello.okay:6:...: error ...` appears. Click it: the caret goes to that place. Undo the change and save.
+5. A game script: in Examples click `player.okay` (under `scripting/okayscript`). Run as says "Auto: Game script". Press
+   Run. The Output panel should show the lines the script prints or logs, then
+   "Test run OK: start() + 60 update() frames (sandbox)" (this exact file was not tried on a release yet; the test
+   suite checks the same path with its own small game script). On the sidebar's **Run** page set the frames to 600 (ten seconds
+   of game time) and run again.
+6. Stop: write a program that never ends, for example a new file (Files > New File, `forever.okay`) with
+   `while (true) { }` and run it. Press the red **Stop** square (or Shift+F5): the Output panel says "Stopped after ...".
+7. The sidebar: press **Outline** with `player.okay` open and click `on_update`; try Files > New Folder, rename it with
+   "...", delete it. Drag the sidebar's right edge, close the program and start it again: the width and the page stay.
+
+If Run says "No OkayScript compiler found", the Output panel lists every place it looked (beside the program, its
+`Tools` folder, PATH). Put the path of `okayscript.exe` in the sidebar's Run page ("OkayScript compiler") and run again.
+
+What is verified (Linux, this branch): the Script Editor's OkayUI test (`test_okayui_script_ide_app`) runs programs
+through a stand-in compiler (output read while it runs, the error line opening its file at line 3 column 5, Stop with
+Shift+F5 and with the API, Run as kept per file, the "not found" message), a game script's prints over 10 and 30 frames,
+the Outline, Examples and Files pages, the collapse and the dragged width, with two new golden pictures; and it runs
+`examples/okayscript_native/hello.okay` through the real native compiler built by `okayscript/native/build.sh`
+(both lines seen in the Output panel). The program `okay-script-editor --run hello.okay` was also run under Xvfb.
+Unverified: everything on Windows (the Windows child-process code, `CreateProcessW` with a job object, was written from
+Microsoft's documentation and compiled only by reading; it has not been built or run), the editor's Script Editor window
+(the editor is not built here), and Reveal in File Manager.
 
 ## Stop prompt saves, Timeline keys pass each other, LOD distances on big objects (bug fixes, issue #888 findings 85, 76, 77)
 

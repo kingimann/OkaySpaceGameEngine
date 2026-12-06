@@ -1,6 +1,6 @@
 module ptrarith
 
-struct Four { int a; int b; int c; int d }
+struct Four { public int a; public int b; public int c; public int d }
 
 function main() {
     var f = Four { a = 0, b = 0, c = 0, d = 0 }

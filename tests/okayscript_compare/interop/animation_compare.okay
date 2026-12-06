@@ -1,0 +1,22 @@
+module animation_compare
+
+import okay.math
+
+// okay.math's single-precision sin, cos, atan2, acos and pow as C functions: animation_compare.cpp compiles the
+// engine's HumanoidMotion.cpp with these in place of the C library's, so the C++ and the OkayScript copies of the
+// motion must then agree to the bit. Our own code.
+export "C" function okay_test_anim_sin(float x) -> float {
+    return math.Sin(x)
+}
+export "C" function okay_test_anim_cos(float x) -> float {
+    return math.Cos(x)
+}
+export "C" function okay_test_anim_atan2(float y, float x) -> float {
+    return math.Atan2(y, x)
+}
+export "C" function okay_test_anim_acos(float x) -> float {
+    return math.Acos(x)
+}
+export "C" function okay_test_anim_pow(float x, float y) -> float {
+    return math.Pow(x, y)
+}

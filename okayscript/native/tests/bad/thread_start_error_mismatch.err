@@ -1,0 +1,1 @@
+bad/thread_start_error_mismatch.okay:18:17: error OS2174: this task fails with B, and the Scope's lambda already fails with A: a Scope throws one error type

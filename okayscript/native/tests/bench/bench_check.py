@@ -59,6 +59,7 @@ SCALE = {
     "string_bench": [("i < 200000;", "i < 20000;"), ("i < 300000;", "i < 30000;")],
     "text_bench": [("round < 20;", "round < 2;"), ("i < 20000;", "i < 2000;")],
     "thread_sum": [("unsigned long n = 200000000", "unsigned long n = 4000000")],
+    "thread_scope_bench": [("for round in 0..3000 as unsigned long", "for round in 0..60 as unsigned long")],
     "vec3_bench": [("i < 2000000;", "i < 200000;")],
 }
 

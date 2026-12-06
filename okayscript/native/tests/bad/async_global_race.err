@@ -1,0 +1,1 @@
+bad/async_global_race.okay:6:5: error OS2084: `count` is a module variable that every thread shares, and `Bump` runs on okay.async's worker threads, as the task of `Bump` (bad/async_global_race.okay:9) and uses it without synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value

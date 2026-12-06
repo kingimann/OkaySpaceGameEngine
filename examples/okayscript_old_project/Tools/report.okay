@@ -1,0 +1,18 @@
+// A program for the native compiler that uses stats.okay, in the OkayScript of 2026-11.
+module report
+import stats
+
+void main() {
+    List<i64> values = List<i64>()
+    values.Push(4)
+    values.Push(5)
+    values.Push(6)
+    String line = String("")
+    stats.Describe(ref line, values)
+    print(line)
+    stats.Limits l = stats.LimitsOf(values)
+    print(l.high - l.low)
+    for (int i = 0; i < 3; i++) {
+        print(i)
+    }
+}

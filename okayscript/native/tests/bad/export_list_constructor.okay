@@ -1,0 +1,8 @@
+// Round E8 (X27): a constructor is not called by name.
+struct P {
+    long x
+    constructor(long v) { x = v }
+}
+export "C" "okay_p_" {
+    make = P.Init
+}

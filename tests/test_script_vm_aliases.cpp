@@ -1,0 +1,511 @@
+// OkayScript built-ins that are now aliases of a shared Okay.* function (docs/scripting/vm_builtin_coverage.md).
+// Each check runs a script that calls the old name and the Okay.* name in the same frame, and compares both with
+// what the engine itself says. A row only becomes an alias once a test here shows the two give the same answers.
+//
+//   mouse / mouse_held -> Okay.Input.mouse_held     mouse_down -> Okay.Input.mouse_pressed
+//   mouse_up -> Okay.Input.mouse_released           mouse_wheel -> Okay.Input.mouse_wheel
+//   hit_stop -> Okay.Time.hit_stop (negative numbers now count as 0)
+//   name / set_name / tag / set_tag / has_tag / tag_of -> Okay.Objects.*
+//   set_text / set_image / ui_get_text / ui_clicked -> Okay.UI.set_text / set_image / text / was_clicked
+//   anim_set_float / anim_set_bool / anim_trigger / anim_get_float / anim_state -> Okay.Animation.* (which now finds
+//   the state machine on a child model too, as the VM always did)
+//   move / set_pos / move3 / set_pos3 / rotate3 / set_rot3 / rotation_euler -> Okay.Transform.move_local_by / set_local_position /
+//   turn_by / set_local_rotation / local_rotation
+//   add_force3 / add_impulse3 / set_velocity3 -> Okay.Physics.push / kick / set_velocity
+//   set_volume / volume / mute -> Okay.Audio.set_master_volume / master_volume / set_muted
+//   music_play / music_next / music_previous / music_stop / music_pause / music_resume / set_ducking / mute_group
+//   -> Okay.Audio.* (the scene's MusicPlayer and the mixer)
+//   emit / particles_on / particles_alive -> Okay.Particles.emit / set_playing / alive
+//   the widget built-ins (ui_set_slider(widget, v), ui_set_tab_badge(widget, tab, n), set_radial_thickness(widget, px),
+//   toast_push, set_modal_title ...) -> Okay.UI.* (which takes the widget last; aliasTargetFirst moves it there)
+//   start_dialogue / set_story / get_story / set_story_flag / story_flag / start_quest / complete_objective /
+//   add_quest_progress / complete_quest / fail_quest / quest_state / quest_active / quest_completed ... -> Okay.Story.*
+#include "test_framework.hpp"
+#include "okayscript_test_object.hpp"
+#include <Okay.hpp>
+#include "okay/Audio/AudioMixer.hpp"
+#include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/QuestLog.hpp"
+#include "okay/Components/StoryState.hpp"
+#include "okay/Components/ParticleSystem.hpp"
+#include "okay/Components/Crosshair.hpp"
+#include "okay/Components/UIBottomSheet.hpp"
+#include "okay/Components/UIInputField.hpp"
+#include "okay/Components/UIModal.hpp"
+#include "okay/Components/UIPagination.hpp"
+#include "okay/Components/UIRadialProgress.hpp"
+#include "okay/Components/UISlider.hpp"
+#include "okay/Components/UITabs.hpp"
+#include "okay/Components/UIToggle.hpp"
+#include "okay/Components/UITooltip.hpp"
+#include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Scripting/ScriptApiRegistry.hpp"
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <cstdio>
+#include <string>
+
+using namespace okay;
+
+namespace {
+struct Script : OkayScriptTestObject {
+    using OkayScriptTestObject::OkayScriptTestObject;
+    void Frame() { scene.Update(1.0f / 60.0f); }
+};
+
+const char* kMouse =
+    "var h0 = false; var h0n = false; var m0 = false; var h1 = false; var h1n = false;\n"
+    "var d0 = false; var d0n = false; var u0 = false; var u0n = false; var w = 0; var wn = 0;\n"
+    "function on_update(dt) {\n"
+    "  h0 = mouse_held(0); h0n = Okay.Input.mouse_held(0); m0 = mouse();\n"
+    "  h1 = mouse_held(1); h1n = Okay.Input.mouse_held(1);\n"
+    "  d0 = mouse_down(0); d0n = Okay.Input.mouse_pressed(0);\n"
+    "  u0 = mouse_up(0); u0n = Okay.Input.mouse_released(0);\n"
+    "  w = mouse_wheel(); wn = Okay.Input.mouse_wheel();\n"
+    "}\n";
+} // namespace
+
+static void MouseNames() {
+    RUN_SUITE("mouse names");
+    Script s(kMouse);
+    CHECK(s.ok);
+    auto same = [&]() {
+        CHECK(s.B("h0") == s.B("h0n"));
+        CHECK(s.B("m0") == s.B("h0n"));
+        CHECK(s.B("h1") == s.B("h1n"));
+        CHECK(s.B("d0") == s.B("d0n"));
+        CHECK(s.B("u0") == s.B("u0n"));
+        CHECK(s.F("w") == s.F("wn"));
+        CHECK(s.B("h0") == Input::GetMouseButton(0));
+        CHECK(s.B("d0") == Input::GetMouseButtonDown(0));
+        CHECK(s.B("u0") == Input::GetMouseButtonUp(0));
+        CHECK(s.F("w") == Input::MouseWheel());
+    };
+    Input::FeedMouse({10, 10}, 0u);   s.Frame(); same();
+    CHECK(!s.B("h0") && !s.B("d0") && !s.B("u0"));
+    Input::FeedMouse({10, 10}, 1u);   s.Frame(); same();   // left goes down
+    CHECK(s.B("h0") && s.B("d0") && s.B("m0") && !s.B("h1"));
+    Input::FeedMouse({10, 10}, 3u);   s.Frame(); same();   // left held, right down
+    CHECK(s.B("h0") && !s.B("d0") && s.B("h1"));
+    Input::FeedMouse({10, 10}, 0u);   s.Frame(); same();   // both up
+    CHECK(!s.B("h0") && s.B("u0"));
+    const float before = Input::MouseWheel();
+    Input::FeedMouseWheel(2.0f);      s.Frame(); same();
+    CHECK(s.F("w") == before + 2.0f);
+}
+
+static void MouseOutOfRange() {
+    RUN_SUITE("mouse button out of range");
+    // The old built-in answered false for a button past 4; the shared one warns once and answers nothing (false).
+    Script s("var a = true; var b = true;\nfunction on_update(dt) { a = mouse(7); b = Okay.Input.mouse_held(7); }\n");
+    CHECK(s.ok);
+    Input::FeedMouse({0, 0}, 0xffu);
+    s.Frame();
+    CHECK(!s.B("a"));
+    CHECK(!s.B("b"));
+    Input::FeedMouse({0, 0}, 0u);
+}
+
+static void HitStopNames() {
+    RUN_SUITE("hit_stop");
+    Time::ResetForTesting();
+    {
+        Script s("function on_start() { hit_stop(0.25); }\n");
+        CHECK(s.ok);
+        CHECK(Time::HitStopActive());
+        CHECK(Time::HitStopRemaining() > 0.2f);
+    }
+    Time::CancelHitStop();
+    {
+        Script s("function on_start() { Okay.Time.hit_stop(0.25, 0.5); hit_stop(0.25, 0.5); }\n");
+        CHECK(s.ok);
+        CHECK(Time::HitStopActive());
+    }
+    Time::CancelHitStop();
+    {
+        // A negative length counts as 0: no hit stop at all, from either name.
+        Script s("function on_start() { hit_stop(-1); Okay.Time.hit_stop(-1); }\n");
+        CHECK(s.ok);
+        CHECK(!Time::HitStopActive());
+    }
+    Time::ResetForTesting();
+}
+
+static void ObjectNames() {
+    RUN_SUITE("object names and tags");
+    Script s("var n1 = \"\"; var n2 = \"\"; var t1 = \"\"; var t2 = \"\"; var h1 = false; var h2 = false; var h3 = true;\n"
+             "var d1 = \"\"; var d2 = \"\"; var d3 = \"\";\n"
+             "function on_update(dt) {\n"
+             "  set_tag(\"Player\"); t1 = tag(); t2 = Okay.Objects.tag();\n"
+             "  h1 = has_tag(\"Player\"); h2 = Okay.Objects.has_tag(\"Player\"); h3 = has_tag(\"Enemy\");\n"
+             "  set_name(\"Hero2\"); n1 = name(); n2 = Okay.Objects.name();\n"
+             "  d1 = tag_of(\"Door\"); d2 = Okay.Objects.tag(\"Door\"); d3 = tag(\"Door\");\n"
+             "}\n");
+    GameObject* door = s.scene.CreateGameObject("Door");
+    door->tag = "Exit";
+    CHECK(s.ok);
+    s.Frame();
+    GameObject* hero = s.sc->gameObject;
+    CHECK(hero->tag == "Player");
+    CHECK(s.sc->VM()->GetGlobal("t1").AsString() == "Player" && s.sc->VM()->GetGlobal("t2").AsString() == "Player");
+    CHECK(s.B("h1") && s.B("h2") && !s.B("h3"));
+    CHECK(hero->name == "Hero2");
+    CHECK(s.sc->VM()->GetGlobal("n1").AsString() == "Hero2" && s.sc->VM()->GetGlobal("n2").AsString() == "Hero2");
+    CHECK(s.sc->VM()->GetGlobal("d1").AsString() == "Exit");
+    CHECK(s.sc->VM()->GetGlobal("d2").AsString() == "Exit");
+    CHECK(s.sc->VM()->GetGlobal("d3").AsString() == "Exit");
+}
+
+static void UiNames() {
+    RUN_SUITE("ui text, image and clicks");
+    Script s("var t1 = \"\"; var t2 = \"\"; var c1 = true; var c2 = true; var img = \"\";\n"
+             "function on_update(dt) {\n"
+             "  set_text(\"Score 3\"); t1 = ui_get_text(\"Hero\"); Okay.UI.set_text(\"Score 4\"); t2 = Okay.UI.text();\n"
+             "  c1 = ui_clicked(\"Play\"); c2 = Okay.UI.was_clicked(\"Play\");\n"
+             "  set_image(\"ui/heart.png\");\n"
+             "}\n");
+    GameObject* hero = s.sc->gameObject;
+    auto* text = hero->AddComponent<TextRenderer>();
+    auto* image = hero->AddComponent<UIImage>();
+    s.scene.CreateGameObject("Play")->AddComponent<UIButton>();
+    CHECK(s.ok);
+    s.Frame();
+    CHECK(s.sc->VM()->GetGlobal("t1").AsString() == "Score 3");
+    CHECK(s.sc->VM()->GetGlobal("t2").AsString() == "Score 4");
+    CHECK(text->text == "Score 4");
+    CHECK(!s.B("c1") && !s.B("c2"));
+    CHECK(image->texture == "ui/heart.png");
+}
+
+static void AnimNames() {
+    RUN_SUITE("animation state machine on the model");
+    Script s("var f1 = 0; var f2 = 0; var st1 = \"x\"; var st2 = \"x\";\n"
+             "function on_update(dt) {\n"
+             "  anim_set_float(\"speed\", 2.5); f1 = anim_get_float(\"speed\"); f2 = Okay.Animation.number(\"speed\");\n"
+             "  anim_set_bool(\"grounded\", 1); Okay.Animation.set_flag(\"crouch\", true);\n"
+             "  anim_trigger(\"jump\");\n"
+             "  st1 = anim_state(); st2 = Okay.Animation.state();\n"
+             "}\n");
+    GameObject* model = s.scene.CreateGameObject("Model");
+    model->transform->SetParent(s.sc->gameObject->transform, false);
+    auto* sm = model->AddComponent<AnimStateMachine>();
+    CHECK(s.ok);
+    s.Frame();
+    CHECK_NEAR(sm->GetFloat("speed"), 2.5f, 1e-6f);
+    CHECK_NEAR(s.F("f1"), 2.5f, 1e-6f);
+    CHECK_NEAR(s.F("f2"), 2.5f, 1e-6f);
+    CHECK(sm->GetBool("grounded") && sm->GetBool("crouch"));
+    CHECK(s.sc->VM()->GetGlobal("st1").AsString() == sm->Current());
+    CHECK(s.sc->VM()->GetGlobal("st2").AsString() == sm->Current());
+}
+
+// The hero sits under a moved, turned parent, so "relative to the parent" and "in the world" give different numbers.
+static void TransformNames() {
+    RUN_SUITE("transform: local position and rotation");
+    Script s("var r1 = vec3(0,0,0); var r2 = vec3(0,0,0); var step = 0;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { set_pos3(1, 2, 3); set_rot3(0, 90, 0); }\n"
+             "  if (step == 2) { Okay.Transform.set_local_position(vec3(1, 2, 3)); Okay.Transform.set_local_rotation(vec3(0, 90, 0)); }\n"
+             "  if (step == 3) { move3(1, 0, 0); rotate3(0, 0, 30); }\n"
+             "  if (step == 4) { Okay.Transform.move_local_by(1, 0, 0); Okay.Transform.turn_by(vec3(0, 0, 30)); }\n"
+             "  if (step == 5) move(2, -1);\n"
+             "  if (step == 6) set_pos(4, 5);\n"
+             "  r1 = rotation_euler(); r2 = Okay.Transform.local_rotation();\n"
+             "}\n");
+    GameObject* parent = s.scene.CreateGameObject("Base");
+    parent->transform->localPosition = {10, 0, 0};
+    parent->transform->localRotation = Quat::Euler({0, 45, 0});
+    Transform* t = s.sc->gameObject->transform;
+    t->SetParent(parent->transform, false);
+    CHECK(s.ok);
+    auto near = [](Vec3 a, Vec3 b) { return (a - b).Magnitude() < 1e-3f; };
+    s.Frame();
+    const Vec3 pos1 = t->localPosition; const Quat rot1 = t->localRotation;
+    CHECK(near(pos1, {1, 2, 3}));
+    CHECK(near(rot1 * Vec3::Forward, Quat::Euler({0, 90, 0}) * Vec3::Forward));
+    t->localPosition = {0, 0, 0}; t->localRotation = Quat::Identity;
+    s.Frame();   // the Okay.* names give the same place and turn
+    CHECK(near(t->localPosition, pos1));
+    CHECK(near(t->localRotation * Vec3::Forward, rot1 * Vec3::Forward));
+    s.Frame();
+    const Vec3 pos3 = t->localPosition; const Quat rot3 = t->localRotation;
+    CHECK(near(pos3, {2, 2, 3}));
+    CHECK(near(s.sc->VM()->GetGlobal("r1").AsVec3(), s.sc->VM()->GetGlobal("r2").AsVec3()));
+    CHECK(near(s.sc->VM()->GetGlobal("r1").AsVec3(), t->LocalEulerAngles()));
+    t->localPosition = pos1; t->localRotation = rot1;
+    s.Frame();
+    CHECK(near(t->localPosition, pos3));
+    CHECK(near(t->localRotation * Vec3::Up, rot3 * Vec3::Up));
+    CHECK(near(t->localRotation * Vec3::Forward, rot3 * Vec3::Forward));
+    s.Frame();   // move(dx, dy) moves relative to the parent, Z unchanged
+    CHECK(near(t->localPosition, pos3 + Vec3{2, -1, 0}));
+    s.Frame();   // set_pos(x, y) places relative to the parent with Z 0
+    CHECK(near(t->localPosition, {4, 5, 0}));
+}
+
+static void PhysicsNames() {
+    RUN_SUITE("physics: impulse, force and velocity on a 3D body");
+    Script s("var step = 0;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) add_impulse3(0, 0, 4);\n"
+             "  if (step == 2) Okay.Physics.kick(vec3(0, 0, 4));\n"
+             "  if (step == 3) set_velocity3(1, 2, 3);\n"
+             "  if (step == 4) Okay.Physics.set_velocity(1, 2, 3);\n"
+             "  if (step == 5) add_force3(0, 0, 60);\n"
+             "  if (step == 6) Okay.Physics.push(vec3(0, 0, 60));\n"
+             "}\n");
+    auto* rb = s.sc->gameObject->AddComponent<Rigidbody3D>();
+    rb->gravityScale = 0.0f;
+    rb->drag = 0.0f;
+    CHECK(s.ok);
+    s.Frame(); const float k1 = rb->velocity.z; rb->velocity = Vec3::Zero;
+    s.Frame(); const float k2 = rb->velocity.z; rb->velocity = Vec3::Zero;
+    CHECK(k1 > 0.0f);
+    CHECK(std::fabs(k1 - k2) < 1e-4f);
+    rb->sleeping = true;
+    s.Frame(); const Vec3 v1 = rb->velocity; const bool awake1 = !rb->sleeping; rb->sleeping = true;
+    s.Frame(); const Vec3 v2 = rb->velocity; const bool awake2 = !rb->sleeping;
+    CHECK((v1 - Vec3{1, 2, 3}).Magnitude() < 1e-4f && (v2 - v1).Magnitude() < 1e-4f);
+    CHECK(awake1 && awake2);   // set_velocity3 now wakes the body, as the Okay.* one always did
+    rb->velocity = Vec3::Zero;
+    s.Frame(); const float f1 = rb->velocity.z; rb->velocity = Vec3::Zero;
+    s.Frame(); const float f2 = rb->velocity.z;
+    CHECK(f1 > 0.0f);
+    CHECK(std::fabs(f1 - f2) < 1e-4f);
+}
+
+static void AudioNames() {
+    RUN_SUITE("audio: master volume and mute");
+    const float oldVolume = AudioMixer::masterVolume; const bool oldMuted = AudioMixer::muted;
+    Script s("var v1 = 0; var v2 = 0; var step = 0;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { set_volume(0.25); mute(); }\n"
+             "  if (step == 2) { Okay.Audio.set_master_volume(0.75); Okay.Audio.set_muted(false); }\n"
+             "  if (step == 3) { set_volume(7); mute(false); }\n"
+             "  if (step == 4) set_volume(0.5);\n"
+             "  v1 = volume(); v2 = Okay.Audio.master_volume();\n"
+             "}\n");
+    CHECK(s.ok);
+    s.Frame(); CHECK(std::fabs(AudioMixer::masterVolume - 0.25f) < 1e-6f && AudioMixer::muted);
+    CHECK(s.F("v1") == AudioMixer::masterVolume && s.F("v2") == AudioMixer::masterVolume);
+    s.Frame(); CHECK(std::fabs(AudioMixer::masterVolume - 0.75f) < 1e-6f && !AudioMixer::muted);
+    s.Frame(); CHECK(AudioMixer::masterVolume == 1.0f && !AudioMixer::muted);   // clamped to 1
+    s.Frame(); CHECK(AudioMixer::masterVolume == 0.5f);
+    CHECK(s.F("v1") == 0.5f && s.F("v2") == 0.5f);
+    // A NaN volume is ignored by the shared function (the old built-in did the same, #888 F48).
+    const ScriptApiEntry* e = FindScriptApi("Okay.Audio.set_master_volume");
+    CHECK(e != nullptr);
+    if (e) CallScriptApiDynamic(*e, nullptr, {vs::VsValue(std::nanf(""))}, nullptr);
+    CHECK(AudioMixer::masterVolume == 0.5f);
+    AudioMixer::masterVolume = oldVolume; AudioMixer::muted = oldMuted;
+}
+
+// A short silent track: 16-bit mono PCM, laid out as the RIFF/WAVE format describes it.
+static std::string SilentTrack(const char* file) {
+    const std::uint32_t rate = 8000, samples = 8000;   // one second
+    auto put = [](std::ofstream& o, std::uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) o.put(static_cast<char>((v >> (8 * i)) & 0xffu));
+    };
+    std::ofstream o(file, std::ios::binary);
+    o.write("RIFF", 4); put(o, 36 + samples * 2, 4); o.write("WAVEfmt ", 8);
+    put(o, 16, 4); put(o, 1, 2); put(o, 1, 2); put(o, rate, 4); put(o, rate * 2, 4); put(o, 2, 2); put(o, 16, 2);
+    o.write("data", 4); put(o, samples * 2, 4);
+    for (std::uint32_t i = 0; i < samples; ++i) put(o, 0, 2);
+    return file;
+}
+
+static void MusicNames() {
+    RUN_SUITE("music player, ducking and group mute");
+    const std::string a = SilentTrack("vm_alias_music_a.wav"), b = SilentTrack("vm_alias_music_b.wav");
+    Script s("var step = 0; var p1 = false; var p2 = false;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { p1 = music_play(1); }\n"
+             "  if (step == 2) { p2 = Okay.Audio.music_play(0); }\n"
+             "  if (step == 3) music_next();\n"
+             "  if (step == 4) Okay.Audio.music_previous();\n"
+             "  if (step == 5) music_pause();\n"
+             "  if (step == 6) Okay.Audio.music_resume();\n"
+             "  if (step == 7) { music_stop(0); set_ducking(true, 0.2); mute_group(\"SFX\"); }\n"
+             "  if (step == 8) { Okay.Audio.set_ducking(false); Okay.Audio.mute_group(\"SFX\", false); }\n"
+             "  if (step == 9) { p1 = music_play(\"vm_alias_music_new.wav\"); p2 = Okay.Audio.music_play(\"vm_alias_music_new.wav\"); }\n"
+             "}\n");
+    auto* mp = s.scene.CreateGameObject("Music")->AddComponent<MusicPlayer>();
+    mp->tracks = {a, b};
+    mp->playOnStart = false;
+    mp->stream = false;
+    mp->crossfade = 0.0f;
+    CHECK(s.ok);
+    const bool oldDuck = AudioMixer::duckMusicUnderVoice; const float oldLevel = AudioMixer::duckLevel;
+    const bool oldSfx = AudioMixer::groupMuted[(int)AudioGroup::SFX];
+    s.Frame(); CHECK(s.B("p1") && mp->CurrentIndex() == 1);
+    s.Frame(); CHECK(s.B("p2") && mp->CurrentIndex() == 0);
+    s.Frame(); CHECK(mp->CurrentIndex() == 1);
+    s.Frame(); CHECK(mp->CurrentIndex() == 0);
+    s.Frame(); CHECK(!mp->IsPlaying());
+    s.Frame(); CHECK(mp->IsPlaying());
+    s.Frame(); CHECK(!mp->IsPlaying());
+    CHECK(AudioMixer::duckMusicUnderVoice && std::fabs(AudioMixer::duckLevel - 0.2f) < 1e-6f);
+    CHECK(AudioMixer::groupMuted[(int)AudioGroup::SFX]);
+    s.Frame(); CHECK(!AudioMixer::duckMusicUnderVoice && std::fabs(AudioMixer::duckLevel - 0.2f) < 1e-6f);
+    CHECK(!AudioMixer::groupMuted[(int)AudioGroup::SFX]);
+    s.Frame();   // a file that is not there: added to the list once, and both names answer false
+    CHECK(!s.B("p1") && !s.B("p2") && mp->tracks.size() == 3);
+    AudioMixer::duckMusicUnderVoice = oldDuck; AudioMixer::duckLevel = oldLevel;
+    AudioMixer::groupMuted[(int)AudioGroup::SFX] = oldSfx;
+    std::remove(a.c_str()); std::remove(b.c_str());
+
+    // No MusicPlayer in the scene: both names answer false (and warn once).
+    Script none("var p1 = true; var p2 = true;\nfunction on_update(dt) { p1 = music_play(0); p2 = Okay.Audio.music_play(0); music_next(); }\n");
+    CHECK(none.ok);
+    none.Frame();
+    CHECK(!none.B("p1") && !none.B("p2"));
+}
+
+static void ParticleNames() {
+    RUN_SUITE("particles");
+    Script s("var step = 0; var n1 = -1; var n2 = -1;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) emit(5);\n"
+             "  if (step == 2) Okay.Particles.emit(3);\n"
+             "  if (step == 3) particles_on(false);\n"
+             "  if (step == 4) Okay.Particles.set_playing(true);\n"
+             "  n1 = particles_alive(); n2 = Okay.Particles.alive();\n"
+             "}\n");
+    auto* ps = s.sc->gameObject->AddComponent<ParticleSystem>();
+    ps->playing = false;
+    ps->startLifetime = 100.0f;
+    CHECK(s.ok);
+    s.Frame(); const int after1 = ps->AliveCount();
+    CHECK(after1 == 5);
+    CHECK(s.F("n1") == (float)after1 && s.F("n2") == (float)after1);
+    s.Frame(); CHECK(ps->AliveCount() == 8);
+    CHECK(s.F("n1") == 8.0f && s.F("n2") == 8.0f);
+    ps->playing = true;
+    s.Frame(); CHECK(!ps->playing);
+    s.Frame(); CHECK(ps->playing);
+}
+
+// Each widget sits on its own object; the old names take it first, the Okay.UI names last. Odd steps use the old name,
+// even steps the new one, with other numbers, so each check shows which call wrote the value.
+static void WidgetNames() {
+    RUN_SUITE("ui widgets: old names take the widget first, Okay.UI last");
+    Script s("var step = 0; var v1 = -1; var v2 = -1; var p1 = -1; var p2 = -1;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { ui_set_slider(\"Slider\", 0.25); ui_set_toggle(\"Toggle\", true); ui_set_tab(\"Tabs\", 2);\n"
+             "    ui_set_tab_badge(\"Tabs\", 1, 7); ui_set_page(\"Pager\", 3); set_radial_thickness(\"Ring\", 5);\n"
+             "    set_spread(\"Cross\", 9); set_tooltip_delay(\"Tip\", 2); set_input_limit(\"Field\", 10);\n"
+             "    ui_sheet_open(\"Sheet\"); set_modal_title(\"Are you sure?\");\n"
+             "    v1 = ui_slider_value(\"Slider\"); v2 = Okay.UI.slider_value(\"Slider\"); p1 = ui_page(\"Pager\"); p2 = Okay.UI.page(\"Pager\"); }\n"
+             "  if (step == 2) { Okay.UI.set_slider(0.75, \"Slider\"); Okay.UI.set_toggle(false, \"Toggle\"); Okay.UI.select_tab(1, \"Tabs\");\n"
+             "    Okay.UI.set_tab_badge(1, 3, \"Tabs\"); Okay.UI.set_page(2, \"Pager\"); Okay.UI.set_radial_thickness(8, \"Ring\");\n"
+             "    Okay.UI.set_spread(4, \"Cross\"); Okay.UI.set_tooltip_delay(1, \"Tip\"); Okay.UI.set_input_limit(20, \"Field\");\n"
+             "    Okay.UI.close_sheet(\"Sheet\"); Okay.UI.set_modal_title(\"Really?\");\n"
+             "    v1 = ui_slider_value(\"Slider\"); v2 = Okay.UI.slider_value(\"Slider\"); p1 = ui_page(\"Pager\"); p2 = Okay.UI.page(\"Pager\"); }\n"
+             "  if (step == 3) { ui_set_tab_badge(\"Tabs\", 0); set_tab_badge(2, 5); set_tab(2); set_toggle(true);\n"
+             "    v1 = tab_value(); v2 = toggle_on(); p1 = slider_value(); }\n"
+             "}\n");
+    auto add = [&](const char* name) { return s.scene.CreateGameObject(name); };
+    auto* slider = add("Slider")->AddComponent<UISlider>();
+    auto* toggle = add("Toggle")->AddComponent<UIToggle>();
+    auto* tabs = add("Tabs")->AddComponent<UITabs>();
+    auto* pager = add("Pager")->AddComponent<UIPagination>();
+    pager->pageCount = 5;
+    auto* ring = add("Ring")->AddComponent<UIRadialProgress>();
+    auto* cross = add("Cross")->AddComponent<Crosshair>();
+    auto* tip = add("Tip")->AddComponent<UITooltip>();
+    auto* field = add("Field")->AddComponent<UIInputField>();
+    auto* sheet = add("Sheet")->AddComponent<UIBottomSheet>();
+    auto* modal = add("Modal")->AddComponent<UIModal>();
+    auto* ownTabs = s.sc->gameObject->AddComponent<UITabs>();   // set_tab_badge(tab, n) works on the script's own object
+    auto* ownToggle = s.sc->gameObject->AddComponent<UIToggle>();
+    auto* ownSlider = s.sc->gameObject->AddComponent<UISlider>();
+    ownSlider->value = 0.4f;
+    CHECK(s.ok);
+    s.Frame();
+    CHECK(slider->value == 0.25f && s.F("v1") == 0.25f && s.F("v2") == 0.25f);
+    CHECK(toggle->on);
+    CHECK(tabs->value == 2 && tabs->BadgeOf(1) == 7);
+    CHECK(pager->Page() == 3 && s.F("p1") == 3.0f && s.F("p2") == 3.0f);
+    CHECK(ring->thickness == 5.0f && cross->spread == 9.0f && tip->delay == 2.0f && field->maxLength == 10);
+    CHECK(sheet->IsOpen() && modal->titleText == "Are you sure?");
+    s.Frame();
+    CHECK(slider->value == 0.75f && s.F("v1") == 0.75f && s.F("v2") == 0.75f);
+    CHECK(!toggle->on);
+    CHECK(tabs->value == 1 && tabs->BadgeOf(1) == 3);
+    CHECK(pager->Page() == 2 && s.F("p1") == 2.0f && s.F("p2") == 2.0f);
+    CHECK(ring->thickness == 8.0f && cross->spread == 4.0f && tip->delay == 1.0f && field->maxLength == 20);
+    CHECK(!sheet->IsOpen() && modal->titleText == "Really?");
+    s.Frame();
+    // A left-out argument before the widget: the old built-in did nothing; now it is reported (the badge stays).
+    CHECK(tabs->BadgeOf(0) == 0);
+    CHECK(ownTabs->BadgeOf(2) == 5);
+    // The names without a widget argument work on the script's own object.
+    CHECK(ownTabs->value == 2 && s.F("v1") == 2.0f);
+    CHECK(ownToggle->on && s.B("v2"));
+    CHECK(s.F("p1") == ownSlider->value);
+}
+
+static void StoryNames() {
+    RUN_SUITE("story values, flags and quests");
+    Script s("var step = 0; var a1 = false; var a2 = false; var st1 = \"\"; var st2 = \"\"; var g1 = 0; var g2 = 0;\n"
+             "var f1 = false; var f2 = false; var none1 = true; var none2 = true;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { none1 = quest_active(\"coins\"); none2 = Okay.Story.quest_completed(\"coins\");\n"
+             "    st1 = quest_state(\"coins\"); st2 = Okay.Story.quest_state(\"coins\"); }\n"
+             "  if (step == 2) { a1 = start_quest(\"coins\"); a2 = Okay.Story.start_quest(\"door\");\n"
+             "    set_story(\"gold\", 12); Okay.Story.set_value(\"name\", \"Mara\"); set_story_flag(\"met\"); Okay.Story.set_flag(\"angry\");\n"
+             "    g1 = get_story(\"gold\"); g2 = Okay.Story.value(\"gold\"); f1 = story_flag(\"angry\"); f2 = Okay.Story.flag(\"met\"); }\n"
+             "  if (step == 3) { add_quest_progress(\"coins\", 0, 2); Okay.Story.add_quest_progress(\"coins\", 0, 1);\n"
+             "    complete_quest(\"coins\"); Okay.Story.fail_quest(\"door\");\n"
+             "    st1 = quest_state(\"coins\"); st2 = Okay.Story.quest_state(\"door\"); a1 = quest_completed(\"coins\"); a2 = Okay.Story.quest_active(\"door\"); }\n"
+             "}\n");
+    CHECK(s.ok);
+    s.Frame();   // no QuestLog yet: nothing is active, and no log is made just by asking
+    CHECK(!s.B("none1") && !s.B("none2"));
+    CHECK(s.sc->VM()->GetGlobal("st1").AsString() == "inactive" && s.sc->VM()->GetGlobal("st2").AsString() == "inactive");
+    CHECK(QuestLog::Get(&s.scene, false) == nullptr);
+    QuestLog* log = QuestLog::Get(&s.scene, true);
+    for (const char* id : {"coins", "door"}) {
+        QuestDef d; d.id = id; d.title = id;
+        QuestObjective o; o.count = 3; d.objectives.push_back(o);
+        log->quests.push_back(d);
+    }
+    s.Frame();
+    CHECK(s.B("a1") && s.B("a2"));
+    CHECK(log->IsActive("coins") && log->IsActive("door"));
+    StoryState* st = StoryState::Get(&s.scene, false);
+    CHECK(st && st->Get("gold").AsFloat() == 12.0f && st->Get("name").AsString() == "Mara");
+    CHECK(st && st->HasFlag("met") && st->HasFlag("angry"));
+    CHECK(s.F("g1") == 12.0f && s.F("g2") == 12.0f && s.B("f1") && s.B("f2"));
+    s.Frame();
+    CHECK(log->IsCompleted("coins") && !log->IsActive("door"));
+    CHECK(s.sc->VM()->GetGlobal("st1").AsString() == "completed");
+    CHECK(s.sc->VM()->GetGlobal("st2").AsString() == "failed");
+    CHECK(s.B("a1") && !s.B("a2"));
+}
+
+int main() {
+    RUN_SUITE("script_vm_aliases");
+    MouseNames();
+    MouseOutOfRange();
+    HitStopNames();
+    ObjectNames();
+    UiNames();
+    AnimNames();
+    TransformNames();
+    PhysicsNames();
+    AudioNames();
+    MusicNames();
+    ParticleNames();
+    WidgetNames();
+    StoryNames();
+    TEST_MAIN_RESULT();
+}

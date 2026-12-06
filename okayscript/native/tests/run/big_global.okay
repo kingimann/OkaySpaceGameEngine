@@ -6,9 +6,9 @@ unsigned char[16777216] buffer             // 16 MiB
 long[300000] table               // 2.4 MB
 
 struct Grid {
-    int width
-    int height
-    float[1048576] cells          // 4 MiB inside a struct
+    public int width
+    public int height
+    public float[1048576] cells          // 4 MiB inside a struct
 }
 
 Grid grid

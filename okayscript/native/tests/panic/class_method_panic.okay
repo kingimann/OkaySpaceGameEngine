@@ -3,10 +3,10 @@ module class_method_panic
 // A panic inside a method of a class (design note 38): the trace names the method.
 class Ratio {
     long den
-    constructor(long d) {
+    public constructor(long d) {
         den = d
     }
-    function Div(long v) -> long {
+    public function Div(long v) -> long {
         return v / den
     }
 }

@@ -1,0 +1,73 @@
+module thread_errors
+import okay.thread
+import okay.sync
+
+// Errors of tasks (design note 71): a lambda that throws makes Gather, Each and Scope throw too. Every task has ended
+// before the error comes out; it is the first one in task order (Gather, Each: by index; Scope: the Scope's own
+// lambda's, else by the order the tasks were started). The other errors are cleaned up (an error here owns a string).
+enum LoadError {
+    TooBig(unsigned long at),
+    Named(string what),
+}
+
+function Load(unsigned long i) -> long throws LoadError {
+    if (i > 5) {
+        throw LoadError.TooBig(i)
+    }
+    return (i * 10) as long
+}
+
+function Named(unsigned long i) throws LoadError {
+    string s = string()
+    s.Append("part ")
+    s.AppendU64(i)
+    throw LoadError.Named(s)
+}
+
+function Gathered(unsigned long n) -> long throws LoadError {
+    List<long> r = try thread.Gather(n, (i) => try Load(i))
+    long t = 0
+    foreach (v in r) {
+        t += v
+    }
+    return t
+}
+
+function main() {
+    print(Gathered(4) catch -1)                 // 60: no task failed
+    try {
+        print(try Gathered(9))
+    } catch (LoadError e) {
+        print(e)                                // TooBig(6): tasks 6, 7 and 8 failed; 6 is first
+    }
+    sync.Atomic<long> seen = sync.Atomic<long>(0)
+    try {
+        try thread.Each(100, 4, (a, b) => {
+            seen.Add((b - a) as long, sync.Order.Relaxed)
+            if (a >= 50) {
+                try Named(a)
+            }
+        })
+    } catch (LoadError e) {
+        print(e)                                // Named(part 50): parts from 50 and 75 failed
+    }
+    print(seen.Load(sync.Order.SeqCst))         // 100: every part ran to its end
+    try {
+        try thread.Scope((s) => {
+            s.Start(() => { seen.Add(1, sync.Order.Relaxed) })
+            s.Start(() => { seen.Add(try Load(7), sync.Order.Relaxed) })
+            s.Start(() => { try Named(3) })
+        })
+    } catch (LoadError e) {
+        print(e)                                // TooBig(7): the first task started that failed
+    }
+    try {
+        try thread.Scope((s) => {
+            s.Start(() => { try Named(1) })
+            seen.Add(try Load(9), sync.Order.Relaxed)
+        })
+    } catch (LoadError e) {
+        print(e)                                // TooBig(9): the Scope's own lambda's error comes first
+    }
+    print(seen.Load(sync.Order.SeqCst))         // 101
+}

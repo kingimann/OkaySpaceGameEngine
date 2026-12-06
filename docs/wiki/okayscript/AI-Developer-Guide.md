@@ -79,7 +79,8 @@ file       = program | module
 program    = { import } { item | stmt }                          // no `module` line: the stmts are main's body
 module     = "module" path NEWLINE { import } { item }           // declarations only
 import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
-item       = [ "public" ] ( func | struct | class | enum | interface | const | global )
+item       = [ vis ] ( func | struct | class | enum | interface | const | global )
+vis        = "public" | "internal" | "private"                  // members: private by default; top level: the module
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
            | "export" "\"C\"" func                               // linux-x64 programs, or --emit obj
@@ -90,9 +91,11 @@ dtor       = "destructor" "(" ")" block                            // in a struc
 tparam     = ident [ ":" ident { "+" ident } ]                   // T, T: Shape, T: Shape + Named
 param      = [ "ref" | "own" ] type ident [ "=" expr ]          // default values allowed
            | [ "ref" ] "this"                                    // first parameter of a method
-struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { field | func | ctor | dtor } "}"
-class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { field | func | ctor | dtor } "}"
+struct     = "struct" ident [ tparams ] [ ":" ident { "," ident } ] "{" { member } "}"
+class      = [ "shareable" ] "class" ident [ tparams ] [ ":" interfaces ] "{" { member } "}"
+member     = [ vis ] ( field | func | ctor | property ) | dtor   // a destructor takes no visibility word
 field      = [ "weak" ] type ident [ "=" expr ]                  // fields may be separated by ";" on one line
+property   = type ident "{" { [ vis ] ( "get" ( block | "=>" expr ) | "set" block ) } "}"   // `value` in set
 enum       = "enum" ident [ tparams ] "{" case { "," case } [ "," ] "}"
 case       = ident [ "(" type ident { "," type ident } ")" ] [ "=" number ]
 interface  = "interface" ident [ tparams ] [ ":" type ] "{" { signature | func } "}"   // a func is a default body;
@@ -188,11 +191,15 @@ string escapes `\n \t \" \\ \u{...}`.
 | Errors | `function F() -> T throws E` (E: an enum, data of any size allowed); every call needs `try`, `catch value` or a `try { } catch (E e) { }` block; `main`, interface methods and `(T) => R throws E` values may throw; an error leaving `main` ends the program with exit code 1 |
 | Panics | bugs (bounds, overflow, divide by zero, missing Map key, `double as long` out of range) print a trace and exit 70; not catchable |
 | Module variables | allowed for plain values and `C?` of a class; not for values needing cleanup (OS2060); `threadlocal` per thread |
-| Visibility | functions, types and globals are private to their module unless `public` (OS2030) |
+| Visibility | top-level functions, types and globals are private to their module unless `public` (OS2030). Members (fields, methods, constructors, properties) are **private to their type** unless `public` (everyone) or `internal` (the module): OS2190 names the member and its declaration. So write `public` on what other code uses, including `public constructor(..)`; literals `P { x = 1 }`, `with` and `P(a, b)` set only visible fields; a method that implements an interface is `public` (OS2192); no `protected` (OS2191) |
+| Named arguments | `Box(1, depth: 5)`, `Lamp(power: 100, label: "desk")`: after the positional ones, any order, defaults fill the gaps; functions, methods, constructors, generics, `P(w: 1, h: 2)` from the fields; no names for function values or `print` (OS2196); the same code as the positional call |
+| Properties | `public double Area { get => w * h }`, `public long Hp { get { return hp } private set { hp = value } }`; read and set like fields (`p.Hp`, `Hp -= 3` inside methods); the accessors are the methods `get_Hp`/`set_Hp` (the same code as calling them); no `{ get; set; }` (OS2199: write a field) |
 | `match` | must cover every case or have `_`; a guard `if cond` is allowed |
 | Queries (round E6) | `xs.Keep((x) => x > 3).Convert((x) => x * 2).Total()`, `units.CountOf((u) => u.hp > 0)`, `foreach (i, x in xs.Indexed())`, `names.SortedBy((n) => n.Length())`, `items.Grouped((i) => i.kind)`, `words.Joined(", ")`, `(0..n).Convert(..)`, `Iterate(1, (x) => x * 2).First(10)`: compiled into the hand-written loop (no cost); a lambda in a query is one expression (OS2164); a view is walked where written (`var v = xs.Keep(..)` is OS2165: end it with `.ToList()`) |
 | Generics with lambdas (round E6) | a lambda given to a generic (or to a `(T) => R` parameter) gets its own copy of the function, called directly; `F: (T) => R` type parameters; methods with their own type parameters `function Map<U>(this, (T) => U f)`; `extend List<T> { .. }` for every List; `interface C : A, B` |
 | Tuples, `ref` locals, slices (round E6) | `-> (long, long)`, `var (q, r) = DivMod(a, b)` (no `.0`: OS2162); `ref var x = list.At(i)` names the item (ended when the List changes, OS2059); a slice can be a struct field and a result (of what the caller gave), `list.Items()` is a `T[]` |
+| Structured threads (round E7) | `List<R> r = thread.Gather(n, (i) => Work(i))` (results in order), `thread.Each(count, parts, (first, end) => ..)`, `thread.Scope((s) => { s.Start(() => ..) })`: every thread ends before the call returns, so lambdas read the caller's locals in place; they cannot change them (OS2171: use an Atomic/Mutex or Gather's results), a task of `Start` cannot use the Scope lambda's own locals or `s` (OS2173); a lambda that throws makes the call throw the first error in task order after all ended; `spawn () => ..` copies what it uses into a thread that may outlive its caller |
+| Interop and safety (round E8) | `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` makes one C function per entry (a method's `this` by value, `ref this` and `ref` parameters as pointers, a slice as a pointer and a count; null pointers panic); write the code behind it with slices and `ref`, not `ptr<T>` (OS2180, OS2181); `defer stmt` runs at every way out of its block, latest first (for `mem.Free`, C handles), directly in a block (OS2183), it cannot leave itself (OS2184), what it uses cannot move before it runs (OS2185) and cannot be a view (OS2186); `math.Bits(x)` instead of `(&x as ptr<unsigned long>)[0]`; `hash.Fnv1aBytes(bytes)`, `Utf8DecodeAt`/`Utf8EncodeAt` take slices |
 | `switch` | integers, chars, enums; no fall-through; `case` values are constants |
 
 ## The mistakes that cost the most (with error codes)
@@ -351,7 +358,7 @@ main.okay:3:10: error OS2008: `Sign` can reach its end without returning a value
 ```okayscript error=OS2010
 module m
 
-struct P { int x; int y }
+struct P { public int x; int y }
 
 function main() {
     P p = P { x = 1 }
@@ -363,7 +370,9 @@ function main() {
 main.okay:6:11: error OS2010: field `y` of P is not set (and has no starting value)
 ```
 
-**10. Calling a private function of another module** (OS2030: add `public`). **11. Indexing a `string_view` gives a byte**,
+**10. Using a private member or a private function of another module** (OS2190 for a field, method or constructor
+used outside its type: add `public` before it, or `internal` for its module; OS2030 for a top-level name: add
+`public`). **11. Indexing a `string_view` gives a byte**,
 not a `char` (OS2002 "expected char, found unsigned char"): use `foreach (c in s)` for characters. **12. A data race**: a module
 variable used from a `spawn`ed function without a lock or atomic (OS2084). **13. A plain class sent to another
 thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable** (OS2040: build an object with
@@ -405,9 +414,9 @@ function Parse(string_view s) -> long throws ParseError {
 }
 
 struct Stats {
-    long count
-    long total
-    function Add(ref this, long x) {
+    public long count
+    public long total
+    public function Add(ref this, long x) {
         count += 1
         total += x
     }
@@ -464,7 +473,8 @@ More idioms, each shown working on another page:
 - Errors with data, from interface methods, lambdas and `main`:
   [Functions and Control Flow](Functions-and-Control-Flow#typed-errors-throws-try-catch).
 - Lists, maps, sorting with `SortBy`: [Arrays and Collections](Arrays-and-Collections).
-- Threads with `spawn`, `Mutex`, `Atomic`, `Channel`, `ParallelFor`: [Multithreading and Async](Multithreading-and-Async).
+- Threads with `thread.Gather`, `thread.Each`, `thread.Scope`, `spawn`, `Mutex`, `Atomic`, `Channel`, and tasks with `async`/`await`: [Multithreading and Async](Multithreading-and-Async).
+- Events (`event`, `emit`, `+=`, `-=`): [Structures and Objects](Structures-and-Objects#events-event-emit-subscribe-and-unsubscribe).
 - Calling C and being called from C: [Native Library Interoperability](Native-Library-Interoperability).
 - C++ equivalents side by side: [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide).
 
@@ -474,9 +484,9 @@ Writing these gives an error; the compiler names a later stage for some of them.
 
 - `for (x in xs)` (use `foreach (x in xs)`; `for i in a..b` is for ranges), `.0`/`.1` on a tuple (OS2162), a query
   view kept in a variable (OS2165), a lambda with statements inside a query (OS2164).
-- `defer`, `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
+- `_` in numbers, `printf`-style format strings (interpolation `$"..."` with our own marks `x X + 0 width .N`
   is the way, round E5), `s.find`/`startsWith`/`endsWith` (now `Find`, `StartsWith`, `EndsWith`, OS2153).
-- `async`, `await` (OS2011, "not in the language yet"); an interface method with its own type parameters and
+- `await` inside a larger expression (OS2203: give it its own statement), an async method (OS2201); an interface method with its own type parameters and
   `extend List<long>` for one instance (OS2160). (`do`-`while`, `when`, `extend`, interface default bodies and generic
   interfaces exist since 2026-12-03; `extend List<T>`, interfaces with several bases and methods with their own type
   parameters since round E6.)
@@ -616,7 +626,7 @@ and every page that mentions it (`grep -rn 'Planned' docs/wiki/okayscript/`).
 ## Sources
 
 - Grammar: `okayscript/native/src/ModuleParser.cpp`; the design's sketch in `docs/scripting/okayscript_systems_design.md`
-  section 1.4 (which also lists planned forms not in the parser, such as `defer` and attributes).
+  section 1.4 (which also lists planned forms; `defer` (round E8) and attributes (round E3) are in the parser now).
 - Rules and messages: `okayscript/native/src/Check.cpp`; the tests `okayscript/native/tests/bad/*.err`.
 - Behaviour: `okayscript/native/tests/run/*.okay` and `.out`.
 - Test layout: `okayscript/native/tests/run_tests.sh` (header comment).

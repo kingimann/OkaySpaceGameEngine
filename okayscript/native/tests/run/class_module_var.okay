@@ -6,12 +6,12 @@ import okay.mem
 // alive while a statement uses it, even if the code the statement runs replaces the variable.
 
 class Game {
-    long score
+    public long score
     string name
-    constructor(string_view n) {
+    public constructor(string_view n) {
         name = string(n)
     }
-    function Restart(ref this) {
+    public function Restart(ref this) {
         current = Optional<Game>.Has(Game("next"))  // replaces the object this method runs on
         score += 1                                   // still safe: the statement keeps this object alive
         print(score)

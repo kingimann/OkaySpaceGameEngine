@@ -1,0 +1,3 @@
+panic: okay_t_sum: `xs` is a null pointer with a count above 0
+  at okay_t_sum (panic/export_list_null_slice.okay:9:5)
+  at main (panic/export_list_null_slice.okay:13:11)

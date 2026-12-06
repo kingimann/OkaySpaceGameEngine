@@ -2,7 +2,7 @@
 
 # Code index: engine-Platform
 
-Back to the [code index](../code_index.md). 46 headers, 493 names.
+Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Account/Account.hpp`
 
@@ -358,7 +358,7 @@ Back to the [code index](../code_index.md). 46 headers, 493 names.
 - `NativeAvailable` function, line 154: True where a client exists: an installed platform client (Android, iOS), Windows (WinHTTP), or POSIX built with
 - `NoClientReason` function, line 166: Why a call failed on a build with no native client (the error text of Request, RequestEx and the seam).
 - `RequestOptions` struct, line 177: Extra controls for downloads (the own client on Linux, WinHTTP on Windows; elsewhere RequestEx returns
-- `ExResult` struct, line 216: Result of RequestEx: Result plus what a resumable download needs.
+- `ExResult` struct, line 221: Result of RequestEx: Result plus what a resumable download needs.
 
 ## `engine/include/okay/Platform/Notifications.hpp`
 
@@ -535,16 +535,18 @@ Back to the [code index](../code_index.md). 46 headers, 493 names.
 - `SceneMergeHook` function, line 81: The engine's scene merge (okay::SceneMerge), accepted only when it is clean. Calling this needs the engine linked.
 - `Options` struct, line 90
 - `Report` struct, line 104: What one Sync did, in counts and paths.
-- `Action` enum, line 115: What to do with one path.
-- `Step` struct, line 116
-- `ConflictName` function, line 152: "Assets/Main.okayscene" + "phone" -> "Assets/Main.conflict-phone.okayscene" (pure). The device name is cleaned to letters,
-- `OriginalOfConflict` function, line 171: The file a conflict copy was made from: "Assets/Main.conflict-phone.okayscene" -> "Assets/Main.okayscene" (pure; the inverse
-- `IsNativeCode` function, line 188: A program file: something a device could run as native code, never something a game made with OkaySpace needs (its
-- `FileHead` function, line 214: The first bytes of a file (for IsNativeCode); "" when it cannot be read.
-- `WriteInside` function, line 236: Write 'bytes' as 'rel' inside 'root' (atomically: a temporary file renamed over), refusing any path that would leave the
-- `ListProjects` function, line 246: The projects of the signed-in player, most recently changed first (cloud_projects). 'reached' as in Notifications::Fetch.
-- `UsedBytes` function, line 271: The bytes the signed-in player's cloud projects hold (every live file of each project's latest revision; a content shared
-- `ProjectSync` class, line 290
+- `CloudDeviceName` function, line 116: This device's name in conflict copy names ("pc-3fa2", "phone-3fa2"): made once and kept in the account's data folder
+- `ReportWords` function, line 136: A Report in plain words for the person (the app's cloud page and the launcher's project menu show the same sentence).
+- `Action` enum, line 154: What to do with one path.
+- `Step` struct, line 155
+- `ConflictName` function, line 191: "Assets/Main.okayscene" + "phone" -> "Assets/Main.conflict-phone.okayscene" (pure). The device name is cleaned to letters,
+- `OriginalOfConflict` function, line 210: The file a conflict copy was made from: "Assets/Main.conflict-phone.okayscene" -> "Assets/Main.okayscene" (pure; the inverse
+- `IsNativeCode` function, line 227: A program file: something a device could run as native code, never something a game made with OkaySpace needs (its
+- `FileHead` function, line 253: The first bytes of a file (for IsNativeCode); "" when it cannot be read.
+- `WriteInside` function, line 275: Write 'bytes' as 'rel' inside 'root' (atomically: a temporary file renamed over), refusing any path that would leave the
+- `ListProjects` function, line 285: The projects of the signed-in player, most recently changed first (cloud_projects). 'reached' as in Notifications::Fetch.
+- `UsedBytes` function, line 310: The bytes the signed-in player's cloud projects hold (every live file of each project's latest revision; a content shared
+- `ProjectSync` class, line 329
 
 ## `engine/include/okay/Platform/PullAudio.hpp`
 

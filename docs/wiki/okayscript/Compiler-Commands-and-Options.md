@@ -1,7 +1,7 @@
 # Compiler Commands and Options
 
-This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`
-and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
+This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`,
+`fmt`, `profile` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
 one environment variable, the default output names, and how the VS Code extension calls the compiler. Every option
 below was run with the compiler built from this repository on 2026-12-04; outputs shown are copied from those runs.
 
@@ -22,8 +22,12 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [Exit codes](#exit-codes)
 - [Imports and where files are found](#imports-and-where-files-are-found)
 - [Environment variables](#environment-variables)
+- [okayscript fmt](#okayscript-fmt)
+- [Debugging with gdb](#debugging-with-gdb)
+- [okayscript profile](#okayscript-profile)
 - [okayscript lsp (the language server)](#okayscript-lsp-the-language-server)
 - [The VS Code extension](#the-vs-code-extension)
+- [okayscript migrate](#okayscript-migrate)
 - [The script VM's command line](#the-script-vms-command-line)
 - [Sources](#sources)
 
@@ -45,9 +49,9 @@ One command, `okayscript`, holds two different things. The **command** says whic
 ```text
 usage: okayscript <command> <file.okay> ...
   build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]
-                       [--map <file>] [--no-opt] [--emit exe|obj])
+                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])
   run    <file.okay>   compile natively and run it ([args...])
-  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])
+  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])
   script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])
   lsp                  the language server for editors
 A program file needs no `main` and no `module`: its top-level statements run in written order.
@@ -79,7 +83,9 @@ top-level variable is a local of the program natively but a global on the VM. Al
 ## Getting the compiler
 
 **Status: Experimental.** The native compiler is built by its own script, outside CMake, CI and releases (CLAUDE.md
-rule 24a). Test builds of the editor carry `Tools/okayscript.exe` for Windows (unverified on Windows).
+rule 24a). Windows releases (from `claude2/okayscript-build-windows`, 2026-12-05) and test builds carry it as
+`Tools\okayscript.exe` (`scripts/build-windows-dist.sh`); GitHub's okaycodegen-run job runs `okayscript build` with it on
+a real Windows machine (`examples/okayscript_native`).
 
 ```text
 JOBS=2 bash okayscript/native/build.sh          # builds okayscript/native/build/okayscript and the test tools
@@ -100,7 +106,7 @@ is the benchmark check's instruction counter ([Performance and Benchmarks](Perfo
 
 ```text
 okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
-                             [--emit exe|obj]
+                             [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]
 ```
 
 Compiles one module file and everything it imports into one executable. The program file names only itself; the
@@ -116,6 +122,9 @@ other files are found through `import` ("one source file at a time" is a usage e
 | `--asm` | print the x86-64 code as a listing on standard output (linux-x64 only; prints nothing for other targets) | off |
 | `--map <file>` | write a link map: every function and data symbol and the module it came from | none |
 | `--emit exe` / `--emit obj` | an executable, or a relocatable object for a C or C++ program | `exe` |
+| `--emit runtime` | the one standard library object that `--shared-runtime` objects share; takes every system file of the program ([below](#one-runtime-for-several-objects---emit-runtime-and---shared-runtime)) | |
+| `--shared-runtime` | with `--emit obj`: an object without its own copy of the standard library (below) | off |
+| `--panic-hook` | with `--emit obj`: a panic also calls the host's `okayscript_panic` ([below](#--panic-hook)) | off |
 | `--windows-stand-ins` | test only, with `--target windows-x64` (below) | off |
 
 Options can come before or after the file name. The output name rules, exactly as `Driver.cpp` writes them:
@@ -143,15 +152,20 @@ Hello, world!
 ## okayscript check
 
 ```text
-okayscript check <file.okay> [--target <t>] [--emit exe|obj]
+okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--visibility-list]
 ```
 
 Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct, 2 with the
 first mistake. `--target` matters: some programs are correct for one target only (a raw system call that Windows does
 not have, `extern "C"` outside an object, a `when os == windows` branch). `--emit obj` checks it as an object for C
-or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` takes no other option and always
-reads the program as a debug build (`when debug` is true): `okayscript check x.okay --release` is a usage error
-(exit 64).
+or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` always reads the program as a debug
+build (`when debug` is true): `okayscript check x.okay --release` is a usage error (exit 64).
+
+`--visibility-list` (for the migration tool, design note 75): instead of stopping at a member used where it is not
+visible (OS2190) or an interface method implemented without `public` (OS2192), `check` writes one line per
+declaration that needs a wider word, `file:line:col: public` (or `internal`), on standard output, and goes on.
+`okayscript migrate` (step 9, below) and `scripts/okayscript_migrate_types.py --visibility` read it and write the
+words.
 
 ```okayscript check
 print("Hello, world!")
@@ -460,6 +474,41 @@ program must define it. If the hook returns, the process ends with exit code 70 
 OkayScript systems this way and logs the panic. Without `--emit obj` it is a usage error. In code, `when panic_hook { }`
 is true in such a build.
 
+### One runtime for several objects: --emit runtime and --shared-runtime
+
+**Status: Implemented** on linux-x64 (programs and shared libraries); windows-x64 and linux-arm64 objects
+**Experimental** (checked with the stand-ins, MinGW's linker and the simulator here, not yet run on real machines).
+
+A plain `--emit obj` object carries its own copy of the standard library: its own `okay.core`, its own `okay.mem` heap
+and its own copy of every module it imports. Two such objects cannot hand each other memory, and an object that
+imports another's module holds a second copy of it. For a program with several OkayScript objects (OkayEngine's
+systems), build them like this instead:
+
+```text
+$ okayscript build a.okay --emit obj --shared-runtime -o a.o
+$ okayscript build b.okay --emit obj --shared-runtime -o b.o
+$ okayscript build --emit runtime a.okay b.okay -o okayscript_runtime.o
+$ g++ main.cpp a.o b.o okayscript_runtime.o -o program
+```
+
+- `--shared-runtime` objects hold only their own module's code and data and their `export "C"` functions. Their
+  module's functions and variables are global symbols with hidden visibility (other objects of the same program or
+  shared library see them; a shared library does not export them), so `b.okay` can `import a` and call it directly.
+- `--emit runtime` writes the standard library functions those systems use, once, and one heap: a block one object
+  allocates may be freed by another. It takes every system file of the program (each has its own object); a module a
+  system imports that is not in that list (for example another system that is switched off) goes into the runtime.
+- Small functions are still inlined into each object as before (each object is optimized with everything it
+  imports); only the copies that another object defines are taken out afterwards. Generic instances, lambdas and
+  strings stay private to each object.
+- Build the runtime and the objects with the same `--target`, `--release` and `--panic-hook`: each object refers to
+  a symbol named after them (`okayscript.runtime.linux_x64.release.panic_hook`), so a mix fails to link with that name
+  in the message.
+- The one heap is not locked: as before, OkayScript code in objects must not allocate on two threads at once (threads
+  in objects are not done yet).
+
+Engine modules are imported by their full name, `import engine.core.checksum`: the compiler looks beside the
+importing file, then in the folders above it for `engine/core/checksum.okay` or `okayscript/engine/core/checksum.okay`.
+
 ## Test-only option: --windows-stand-ins
 
 `okayscript build --target windows-x64 --windows-stand-ins` writes the Windows program's exact code as a Linux ELF in
@@ -546,9 +595,145 @@ scripts use their own: `OKAY_TEST_DIR` (an empty folder per test program), `TARG
 targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step count), `OKAYSCRIPT` (the compiler
 `scripts/wiki_examples.py` uses).
 
+## okayscript fmt
+
+**Status: Implemented** 2026-12-05 (native compiler; tested on Linux by `tests/fmt/run_fmt.sh`: two layout cases, and
+the 322 `.okay` files of the library, the run tests and selfhost formatted, formatted again with no change, and the 10
+it changes compiled to the same `--release --ir`; 2026-12-06).
+
+```text
+okayscript fmt [--check] <file.okay | folder>...
+```
+
+Puts each file in the one standard layout, in place; a folder means every `.okay` file under it (folders whose name
+starts with `.` are skipped). `--check` changes nothing: it prints the files that are not in the layout and exits 1
+when there is one. There are no style options. The layout:
+
+- 4 spaces of indent per open `{`, `(` or `[` (several opened on one line count once); a line that starts by closing
+  one goes back to the opening line's indent; `case` and `default` sit one step left of the statements of a `switch`;
+  a line that continues an expression (the line before ends with an operator, or this one starts with `.` or one)
+  gets one more step, except inside `( )` and `[ ]`, where a line written further right (arguments aligned under the
+  line above) keeps its place; the body of `if (...)`, `for (...)`, `while (...)` or `else` written without braces on
+  the next line gets one step. `} while (...)` and `do x while (...)` end a `do` and are not headers.
+- One space around `=` and the binary operators, after `,` and `;`, before `{`, between a keyword and its `(`
+  (`if (`, `while (`); none inside `( )` and `[ ]`, before `,` `;` `)` `]`, or between a name and its call's `(`.
+- `<`, `>`, `.`, `..`, `..=`, `?`, `:`, `++`, `--` and `@` keep the spacing they were written with: `List<int>` and
+  `a < b` look the same to the formatter, and `>>`, `..` and `+%` are two tokens side by side. A `+ - * &` that starts
+  a value (after an operator, `(`, or the `)` of `if (...)`: `if (x < 0) -x else x`) has no space after it; one that
+  starts a line keeps its spacing (`x = x` then `+ 10` on the next line is a sum).
+- At most one blank line in a row, none after a line ending with `{` or before a line starting with `}`; no spaces at
+  line ends; Unix line ends; one line end at the end of the file.
+- Comments stay where they are; a comment after code keeps the gap it was written with (aligned comments stay
+  aligned). The inside of a string or comment that spans lines is never changed. Lines are never joined or split.
+
+Formatting never changes what a program does: before a file is written, the new text is read by the lexer again and must
+give exactly the same tokens (and the same tokens on each line). A file the lexer refuses, or one the formatter would
+change wrongly, is left as it is with a message (exit code 2). Formatting twice gives the same text as formatting once.
+
+Example, as run (`messy.okay` holds `function main() {`, `print(1+2)` and `}`):
+
+```text
+$ okayscript fmt --check messy.okay
+messy.okay
+1 file(s) not formatted (okayscript fmt to format them)
+$ okayscript fmt messy.okay
+formatted messy.okay
+$ cat messy.okay
+function main() {
+    print(1 + 2)
+}
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done (with `--check`: every file is in the layout) |
+| 1 | `--check` only: some file is not in the layout |
+| 2 | a file could not be formatted (the lexer refuses it); it was left as it is |
+| 64 | usage: no file, an unknown option |
+| 66 / 73 | a file cannot be read / written |
+
+The language server does the same for **Format Document** (`textDocument/formatting`, below).
+
+## Debugging with gdb
+
+**Status: Implemented for linux-x64** 2026-12-05 (tested with gdb 15 by `tests/gdb/run_gdb.sh`); linux-arm64 programs
+have the line table and unwind tables only; Windows programs have no debug information yet.
+
+Every linux-x64 program `okayscript build` writes carries DWARF 5 debug information: the line table (`.debug_line`),
+unwind tables (`.eh_frame`), and since 2026-12-05 the types and variables (`.debug_info`, `.debug_abbrev`): each
+function with its parameters and local variables, numbers, `bool`, `char`, structs, classes (a pointer to the object),
+enums (an enum with data is a union of its `tag` and one struct per case), arrays, `ptr<T>`, `string_view` and slices
+(`{data, length}`), `List` and `string` (the structs they are). gdb then stops at a line, shows `info args` and
+`info locals` and prints structs, arrays and enums:
+
+```text
+$ okayscript build --no-opt debug_info.okay -o prog
+$ gdb -q ./prog
+(gdb) break debug_info.okay:29
+(gdb) break debug_info.okay:30
+(gdb) run
+Breakpoint 1, Area (p=..., scale=2) at ./debug_info.okay:29
+29          long total = p.x * p.y * scale + weights[scale - 1]
+(gdb) info args
+p = {x = 3, y = 4}
+scale = 2
+(gdb) continue
+Breakpoint 2, Area (p=..., scale=<optimized out>) at ./debug_info.okay:30
+30          print($"{label} {total} {half} {color as int}")
+(gdb) info locals
+weights = {1, 2, 3}
+color = Green
+shape = {tag = Box, Box = {w = 3, h = 4}}
+label = {data = 0x42f1f8 "area", length = 4}
+half = 0.5
+total = 26
+w = <optimized out>
+h = <optimized out>
+(gdb) bt
+#0  Area (p=..., scale=<optimized out>) at ./debug_info.okay:30
+#1  0x0000000000400675 in main () at ./debug_info.okay:39
+```
+
+(`tests/run/debug_info.okay`, run with GNU gdb 15.1 on 2026-12-06; `tests/gdb/run_gdb.sh` checks these lines.) Limits:
+
+- A value kept in a register is shown only while it is in use (a DWARF location list with that one range): after its
+  last use the register holds other values, so gdb says `<optimized out>` (above: `scale` at the second stop, and `w`
+  and `h`, which are not set yet). A value kept in memory has one place for the whole function, so before its first
+  assignment it shows an old value.
+- A normal build runs the optimizer, which folds constants and splits small structs: such variables show
+  `<optimized out>` (in the example, `label` and `total`). Build with `--no-opt` to keep every variable.
+- There is no `okayscript debug` command of our own yet.
+
+## okayscript profile
+
+**Status: Implemented (simple), Linux x86-64 only** 2026-12-05.
+
+```text
+okayscript profile <file.okay> [args...]
+```
+
+Compiles the program as `run` does (the same options: `--release`, `--no-opt`), runs it, and every millisecond stops
+its main thread for a moment to see where it is (ptrace). When the program ends it prints, on standard error, the
+functions and source lines the samples fell in, the busiest first; the exit code is the program's. Only the main thread
+is sampled, and stopping it each millisecond makes the program run slower (about four times here). On other systems it says `profile works on Linux x86-64 only for now` and exits 64. Example, as run:
+
+```text
+$ okayscript profile busy.okay
+149905800600
+profile: 111 samples of the main thread, one every millisecond
+functions (share of samples, samples, function):
+   98.2%       109  busy.Slow
+    1.8%         2  busy.Fast
+lines:
+   93.7%       104  busy.okay:6  busy.Slow
+    4.5%         5  busy.okay:5  busy.Slow
+    0.9%         1  busy.okay:13  busy.Fast
+    0.9%         1  busy.okay:14  busy.Fast
+```
+
 ## okayscript lsp (the language server)
 
-**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 70 checks passed on 2026-12-05; not yet tried in a real editor
+**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 88 checks passed on 2026-12-06; not yet tried in a real editor
 session).
 
 `okayscript lsp` (with no other argument) speaks the Language Server Protocol 3.17 on standard input and output:
@@ -563,14 +748,23 @@ session).
   imported files and the standard library), **completion** (after `alias.`, `Enum.`, `value.`, `import`, and plain
   names), **document symbols** (the outline; the `main` made from a program file's top-level statements is not
   listed). Hover over a top-level variable says `top-level variable (local of the program's main)`.
-- Not done: rename, find references, signature help, incremental sync, more than one diagnostic at a time.
+- **Rename** (`textDocument/prepareRename`, `textDocument/rename`; 2026-12-05): a variable or parameter in its
+  function; a function, method, struct, class, enum, case, field, constant or module variable in every native `.okay`
+  file of the document's folder and the folders under it (open documents as the editor has them). Only places that
+  mean the same declaration change (not comments, strings, or other names spelled the same). Refused, with the reason:
+  standard library names, `main`, constructors and destructors, keywords and type names, a name already declared in
+  the same place, and any rename after which some file of the project would no longer check.
+- **Formatting** (`textDocument/formatting`; 2026-12-05): the whole document in the layout of
+  [okayscript fmt](#okayscript-fmt), as one edit (none when nothing changes).
+- Not done: find references, signature help, incremental sync, more than one diagnostic at a time.
 
 Its answer to `initialize`, as run:
 
 ```text
 {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,
 "change":1,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"completionProvider":
-{"triggerCharacters":["."]},"documentSymbolProvider":true},"serverInfo":{"name":"okayscript"}}}
+{"triggerCharacters":["."]},"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":
+{"prepareProvider":true}},"serverInfo":{"name":"okayscript"}}}
 ```
 
 (One line in reality; wrapped here.) After opening the `bad.okay` above it published the diagnostic
@@ -593,6 +787,51 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
   program unless a `project.okayproj` in its folder or a folder above makes it an engine script; `program`; `script`).
 - The language client is our own code over the child process's standard input and output; no npm package.
 
+## okayscript migrate
+
+**Status: Implemented** 2026-12-05 (branch `claude2/okayscript-migrate-cmd`), in both `okayscript` programs (the
+VM-only one CMake builds, and the native compiler's, which releases ship as `Tools\okayscript.exe`). It upgrades a project written
+in the older OkayScript syntax to today's:
+
+```text
+okayscript migrate <project folder> [--apply] [--check] [--diff] [--native] [--no-loops] [--no-appends]
+                   [--no-visibility] [--skip-refused] [--backup <folder>]
+okayscript migrate --rules                    print the rules (old name = new name)
+okayscript migrate --convert <file> [--native]   print one file after the rules (no checks, nothing written)
+```
+
+- It looks at every `.okay`, `.okayscene` and `.okayprefab` file under the folder (not in folders whose name starts
+  with `.`). In `.okay` files and in the scripts that scenes hold it rewrites the old type names (`i32` to `int`,
+  `str` to `string_view` ...), declarations (`long Add(..) { }` to `function Add(..) -> long { }`, `Init`/`Cleanup`
+  to `constructor`/`destructor`, a script's `update(dt) { }` to `function update(dt) { }`), `std.*` modules to
+  `okay.*`, `math.WrappingAdd(a, b)` to `a +% b`, okay.math's F32 names (`math.SinF32(x)` to `math.Sin(x)`) and a
+  module's own copies of Clamp, Min, Max and Abs; in module files also runs of appends (one `s.Append($"..")`) and index
+  loops (`foreach`, `for i in 0..n`). `--native`: every `.okay` file is a native file (also program files with no
+  `module` line); without it a file with no `module` line is a script for the VM, which has no ranges.
+- Step 9, visibility (design note 75): a member with no visibility word is private to its type, so older code that uses
+  one outside its type is refused (OS2190; OS2192 for an interface method). In the native compiler's `okayscript`, each
+  native file is checked with `--visibility-list` (every file read as it will be after the other steps) and `public` is
+  written before each declaration the list names, in the project's own files (a wider word replaces `internal` or
+  `private`, never the reverse; the standard library is never edited). The VM-only `okayscript` (the script runner alone, as
+  CMake builds it) cannot do this step: its report says so in a `note:` line when the project has native files, and the
+  compiler's OS2190 message names the declaration and the word. `--no-visibility` skips the step. VM scripts are not
+  covered (the VM checks visibility when the script runs).
+- Without `--apply` it only reports: one line per file to upgrade with what changes in it (`--diff`: each changed
+  line). With `--apply` every file it changes is first copied to `<folder>/.okayscript-backup/<date-time>/` (same
+  relative paths, and `MIGRATE.txt` listing them); then each file is written. A second run finds nothing to do.
+- A file it does not understand is refused and left as it is: not UTF-8, both `\r\n` and `\n` line ends, a string,
+  comment or bracket that is never closed, a result that a second run would change again, or a result the checker
+  would not accept (a script: the VM's parser; a module file, in the native compiler's `okayscript`: `okayscript
+  check`'s front end, with the project's other upgraded files as its imports). While a file is refused `--apply`
+  writes nothing; `--skip-refused` upgrades the others. `\r\n` files keep their line ends, and a BOM stays.
+- Exit codes: 0 done, 1 `--check` found files to upgrade, 3 files refused, 64 usage, 66 the folder can't be read, 73 a
+  file could not be written.
+
+The rules are the ones `scripts/okayscript_migrate_types.py` applies to the repository; the renamings are one file,
+`okayscript/src/MigrateRules.inc`, which both read. The editor runs the same code: when a project with old scripts
+opens it says so in the Console and offers the upgrade, and **File > Project Upgrade... > Upgrade scripts** does it.
+More: [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide#upgrading-older-okayscript-okayscript-migrate).
+
 ## The script VM's command line
 
 **Status: Implemented** (the engine's scripting language; a different, dynamic language from the module files this
@@ -604,6 +843,7 @@ usage: okayscript [script] [limits] <file.okay|file.okbc> [args...]
        okayscript --compile <file.okay> [-o <file.okbc>]
        okayscript --verify <file.okbc>
        okayscript --disasm <file.okay|file.okbc>
+       okayscript migrate <project folder> [--apply] [--check] [--diff]   (okayscript migrate --help)
        okayscript --version
 Runs the program's top level, then main() if it is defined.
 Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.
@@ -656,6 +896,12 @@ front of the file too, and refuses `build`, `run`, `check` and `lsp` with "this 
 - Import search: `okayscript/native/src/Frontend.cpp` (`FindModule`, `LoadImports`).
 - Optimizer levels: `tools/okaycodegen/opt/opt.cpp` (`run`), chosen in `Driver.cpp` (`optimizeModule(m, release ? 2 : 1)`).
 - Language server: `okayscript/native/src/Lsp.cpp`, tests `okayscript/native/tests/lsp/test_lsp.py`; design note section 31.
+- `okayscript fmt`: `okayscript/native/src/Format.cpp`, tests `okayscript/native/tests/fmt/`; `okayscript profile`:
+  `Profile.cpp`; debug information: `DebugTypes.cpp`, `tools/okaycodegen/obj/debug_info.cpp`, `x64/select.cpp`
+  (`recordDebug`), tests `tests/check_dwarf.cpp`, `tests/run/debug_info.vars`, `tests/gdb/run_gdb.sh`; design note
+  section "Stage 12 tools".
 - VS Code: `tools/okayscript-vscode/package.json`, `extension.js`.
 - VM command line: `okayscript/cli/main.cpp`; `docs/scripting/okayscript.md` ("The command line").
+- `okayscript migrate`: `okayscript/src/Migrate.cpp`, the rules `okayscript/src/MigrateRules.inc`; tests
+  `okayscript/tests/test_migrate.cpp`, `tests/scripts/test_okayscript_migrate_cmd.py`, `okayscript/native/tests/commands.sh`.
 - Build script: `okayscript/native/build.sh`.

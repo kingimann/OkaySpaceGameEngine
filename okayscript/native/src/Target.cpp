@@ -69,6 +69,27 @@ const std::vector<OsCall>& OsCalls() {
         {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},
         {"SIGALTSTACK", 131, 132, nullptr, 2, nullptr},
         {"KILL", 62, 129, nullptr, 2, nullptr},
+        // okay.net.layer's Linux file (okayscript/okay/net/linux.okay, stage 14): sockets, waiting for one (ppoll; arm64
+        // has no poll), the non-blocking flag (fcntl), and the poller (epoll_create1, epoll_ctl, epoll_pwait: arm64 has
+        // no epoll_wait; eventfd2 to wake it). Windows does these through ws2_32 in okay/net/windows.okay.
+        {"SOCKET", 41, 198, nullptr, 3, nullptr},
+        {"CONNECT", 42, 203, nullptr, 3, nullptr},
+        {"ACCEPT4", 288, 242, nullptr, 4, nullptr},
+        {"SENDTO", 44, 206, nullptr, 6, nullptr},
+        {"RECVFROM", 45, 207, nullptr, 6, nullptr},
+        {"SHUTDOWN", 48, 210, nullptr, 2, nullptr},
+        {"BIND", 49, 200, nullptr, 3, nullptr},
+        {"LISTEN", 50, 201, nullptr, 2, nullptr},
+        {"GETSOCKNAME", 51, 204, nullptr, 3, nullptr},
+        {"GETPEERNAME", 52, 205, nullptr, 3, nullptr},
+        {"SETSOCKOPT", 54, 208, nullptr, 5, nullptr},
+        {"GETSOCKOPT", 55, 209, nullptr, 5, nullptr},
+        {"FCNTL", 72, 25, nullptr, 3, nullptr},
+        {"PPOLL", 271, 73, nullptr, 5, nullptr},
+        {"EPOLL_CREATE1", 291, 20, nullptr, 1, nullptr},
+        {"EPOLL_CTL", 233, 21, nullptr, 4, nullptr},
+        {"EPOLL_PWAIT", 281, 22, nullptr, 6, nullptr},
+        {"EVENTFD2", 290, 19, nullptr, 2, nullptr},
     };
     return calls;
 }

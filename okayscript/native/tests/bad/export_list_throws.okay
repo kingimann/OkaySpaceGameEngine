@@ -1,0 +1,9 @@
+// Round E8 (X27): C cannot see an OkayScript error.
+enum E { Bad }
+function Get(long x) -> long throws E {
+    if (x < 0) { throw E.Bad }
+    return x
+}
+export "C" "okay_" {
+    get = Get
+}

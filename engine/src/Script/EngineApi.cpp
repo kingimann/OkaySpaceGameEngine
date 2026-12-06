@@ -145,10 +145,52 @@ void AddSharedBindings(EngineApi& api) {
 
 namespace engine_api {
 
+namespace {
+std::shared_ptr<const ScriptApiEntry> OkayApiEntry(const char* okayApiName) {
+    for (const ScriptApiEntry& e : ScriptApis())
+        if (e.name == okayApiName) return std::make_shared<const ScriptApiEntry>(e);
+    throw std::logic_error(std::string("no OkayEngine API entry called ") + okayApiName);   // a typo in this table
+}
+} // namespace
+
+ApiMethod Ctx::sharedMethod(std::string n, const char* okayApiName) {
+    auto e = OkayApiEntry(okayApiName);
+    ApiMethod m; m.name = std::move(n); m.ret = TypeOf(e->ret); m.doc = e->doc; m.pure = e->pure;
+    for (const ScriptApiParam& p : e->params) { m.params.push_back(TypeOf(p.type)); m.paramNames.push_back(p.name); }
+    m.fn = [e](const Value& self, std::vector<Value>& a, CallContext& c) { return CallShared(*e, self, a, c); };
+    return m;
+}
+
+void Ctx::sharedSetter(ApiProperty& p, const char* okayApiName) {
+    auto e = OkayApiEntry(okayApiName);
+    p.set = [e](const Value& self, const Value& v, CallContext& c) { std::vector<Value> a{v}; CallShared(*e, self, a, c); };
+}
+
+void Ctx::addSharedOverloads(std::vector<ApiMethod>& list, const std::string& n, const char* okayApiName) {
+    const ApiMethod all = sharedMethod(n, okayApiName);
+    auto e = OkayApiEntry(okayApiName);
+    std::size_t fewest = 0;
+    for (const ScriptApiParam& p : e->params) if (!p.optional) ++fewest;
+    for (std::size_t k = fewest; k <= all.params.size(); ++k) {
+        ApiMethod m = all;
+        m.params.resize(k);
+        m.paramNames.resize(k);
+        list.push_back(std::move(m));
+    }
+}
+
+ApiProperty Ctx::sharedProp(std::string n, const char* okayApiName) {
+    auto e = OkayApiEntry(okayApiName);
+    ApiProperty p; p.name = std::move(n); p.type = TypeOf(e->ret); p.doc = e->doc;
+    p.get = [e](const Value& self, CallContext& c) { std::vector<Value> none; return CallShared(*e, self, none, c); };
+    return p;
+}
+
 void Ctx::Init() {
     // ---- GameObject ----
     api.gameObject = (int)api.types.size();
     api.types.push_back({});
+    g_goType = api.gameObject;   // sharedMethod / sharedProp members made before AddSharedBindings can return objects
     // ---- Transform ----
     api.transform = (int)api.types.size();
     api.types.push_back({});

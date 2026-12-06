@@ -1,0 +1,9 @@
+// Design note 71: `spawn () => ..` gives the thread copies of what the lambda uses: a class object whose count is not
+// atomic cannot go.
+import okay.thread
+class Node {
+    public long v
+}
+Node n = Node()
+var h = spawn () => n.v
+print(h.Join())

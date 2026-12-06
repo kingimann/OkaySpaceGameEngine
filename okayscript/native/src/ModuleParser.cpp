@@ -29,8 +29,10 @@ namespace {
 using ExprP = std::unique_ptr<Expr>;
 using StmtP = std::unique_ptr<Stmt>;
 
+// Words of a later stage, refused with OS2011 where a statement or an item starts (`async` and `await` came in with
+// design note 73; none are left for now).
 const char* LaterStage(const std::string& word) {
-    if (word == "async" || word == "await") return "a later stage";
+    (void)word;
     return nullptr;
 }
 
@@ -340,10 +342,16 @@ public:
             Peek(1).type == Tok::Ident)
             return true;
         if (IsWord("shareable") && IsWord("class", 1)) return true;
-        if (IsWord("public")) return true;
+        if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73 (async)
+        if (AtVisibility()) return true;  // design note 75 (visibility)
         if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
+    }
+    // `defer statement` (round E8): `defer`, then on the same line a name, `{` or `if` (so `defer` stays a usable name)
+    bool AtDefer() const {
+        return IsWord("defer") && Peek(1).line == Peek().line &&
+               (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LBrace || Peek(1).type == Tok::If);
     }
     void MisplacedImport() {
         if (IsWord("import") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
@@ -371,7 +379,7 @@ public:
             return;
         }
         // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement.
-        if (StartsDeclaration()) {
+        if (StartsDeclaration() && !AtDefer()) {
             const std::size_t start = pos_;
             if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
             if (IsWord("void")) Next();
@@ -506,6 +514,7 @@ private:
     std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
+    bool awaitOperand_ = false;  // reading the operand of `await` (design note 73): `t catch v` is the await's catch
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
     int hidden_ = 0;  // `a?.b`: the names `$o1`, `$o2`, ... of what the `T?` holds (no name of the program has a `$`)
 
@@ -524,6 +533,33 @@ private:
     }
     bool IsWord(const char* w, int o = 0) const { return Peek(o).type == Tok::Ident && Peek(o).text == w; }
     bool Is(Tok k) const { return Peek().type == k; }
+
+    // ---- visibility (owner point 3, design note 75)
+    // A visibility word before a declaration: `public` always is one; `private`, `internal` and `protected` only when a
+    // declaration follows on the same line (they are names elsewhere: `internal = 3`, `print(private)`).
+    bool AtVisibility(int o = 0) const {
+        if (IsWord("public", o)) return true;
+        if (!(IsWord("private", o) || IsWord("internal", o) || IsWord("protected", o))) return false;
+        const Token& n = Peek(o + 1);
+        if (n.line != Peek(o).line) return false;
+        return n.type == Tok::Ident || n.type == Tok::Function || n.type == Tok::Var ||
+               (n.type == Tok::LParen && ArrowAfterParens(o + 1));
+    }
+    // Reads the visibility word, if one is next (`written` says so); without one, the default (Private).
+    Visibility ReadVisibility(bool& written) {
+        written = false;
+        if (!AtVisibility()) return Visibility::Private;
+        const Token& w = Next();
+        written = true;
+        if (w.text == "protected")
+            Fail("OS2191", w.line, w.column,
+                 "`protected` would mean \"seen by the types that inherit from this one\", and OkayScript types do not "
+                 "inherit (a struct or a class takes interfaces, not a base type): write `private` (the type's own code, "
+                 "the default for a member), `internal` (this module) or `public`");
+        if (AtVisibility())
+            Fail("OS2192", Peek().line, Peek().column, "one visibility word is enough: `" + w.text + "` is already written");
+        return w.text == "public" ? Visibility::Public : w.text == "internal" ? Visibility::Internal : Visibility::Private;
+    }
 
     static std::string Describe(const Token& tk) {
         switch (tk.type) {
@@ -967,6 +1003,40 @@ private:
         return c;
     }
 
+    // `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` (round E8, X27): after `export "C"`, the prefix and the
+    // entries, one per line or separated by commas; each is `name = Function` or `name = Type.Method`.
+    void ExportListItem(ModuleFile& m) {
+        ExportList l;
+        l.line = Peek().line;
+        l.col = Peek().column;
+        l.prefix = Next().text;
+        if (!Is(Tok::LBrace)) Expected("'{' after the prefix of an `export \"C\"` list");
+        Next();
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            ExportListEntry e;
+            e.line = Peek().line;
+            e.col = Peek().column;
+            e.name = ExpectPlainIdent("the C name's end after the prefix");
+            if (!Is(Tok::Assign)) Expected("'=' and the function it calls (`" + e.name + " = Function`)");
+            Next();
+            e.targetLine = Peek().line;
+            e.targetCol = Peek().column;
+            const std::string target = ExpectIdent("a function, or a type and its method");  // `Vec3.Plus` is one token
+            const std::size_t dot = target.find('.');
+            e.target.push_back(target.substr(0, dot));
+            if (dot != std::string::npos) e.target.push_back(target.substr(dot + 1));
+            if (e.target.size() == 2 && (e.target[1].empty() || e.target[1].find('.') != std::string::npos))
+                Fail("OS2180", e.targetLine, e.targetCol, "`" + target + "`: write a function, or a type and its method (`Vec3.Plus`)");
+            l.entries.push_back(std::move(e));
+            if (Is(Tok::Comma)) Next();
+            else if (!Is(Tok::RBrace) && !AtLineStart()) Expected("',' or '}'");
+        }
+        Next();
+        if (l.entries.empty()) Fail("OS2180", l.line, l.col, "an `export \"C\"` list needs at least one entry");
+        m.exportLists.push_back(std::move(l));
+    }
+
     void Item(ModuleFile& m, int c = -1) {
         pending_ = ReadAttributes();
         ItemAfterAttributes(m, c);
@@ -978,6 +1048,11 @@ private:
         if (c < 0) {
             // `extern "C" (T) => R name ...`: a module variable or function whose type is a C function pointer
             c = StartsCFuncType() ? 0 : CLinkage();
+            if (c == 1 && Is(Tok::String)) {  // `export "C" "prefix" { name = Target, .. }` (round E8, X27)
+                NoAttributes(pending_, "an `export \"C\"` list");
+                ExportListItem(m);
+                return;
+            }
             if (c == 2 && Is(Tok::LBrace)) {
                 NoAttributes(pending_, "an `extern \"C\" { }` block (put them before each function in it)");
                 Next();
@@ -992,10 +1067,11 @@ private:
         if (c != 0 && (IsWord("struct") || IsWord("class") || IsWord("const") || Is(Tok::Var)))
             Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
         CheckLaterStage(Peek());
-        if (IsWord("public")) {
-            Next();
-            isPublic = true;
-        }
+        // design note 75: `public` lets other modules use the item; `internal` and `private` say what no word says (this
+        // module only)
+        bool visWritten = false;
+        const Token& visAt = Peek();
+        isPublic = ReadVisibility(visWritten) == Visibility::Public;
         if (IsWord("attribute") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
             // `attribute name` (round E3): an attribute this module declares
             NoAttributes(pending_, "an attribute's declaration");
@@ -1040,13 +1116,21 @@ private:
         }
         if (IsWord("extend") && Peek(1).type == Tok::Ident) {
             NoAttributes(pending_, "`extend`");
-            if (isPublic) Fail("OS1002", Peek().line, Peek().column, "`public` goes with the methods inside `extend`, not with `extend`");
+            if (visWritten)
+                Fail("OS2192", visAt.line, visAt.column, "`" + visAt.text + "` goes with the methods inside `extend`, not with `extend`");
             Extend(m);
             return;
         }
         if (IsWord("unsafe")) {
             Next();
             isUnsafe = true;
+        }
+        // `async function F(..)` (design note 73): its calls give a Task; it runs as a state machine on okay.async's workers
+        bool isAsync = false;
+        if (IsWord("async") && Peek(1).type == Tok::Function) {
+            if (c > 0) Fail("OS2201", Peek().line, Peek().column, "an `async function` cannot be a C function (`export \"C\"` or `extern \"C\"`)");
+            Next();
+            isAsync = true;
         }
         // `threadlocal T name`: a module variable with one copy per thread (design note 30)
         bool isThreadLocal = false;
@@ -1083,6 +1167,7 @@ private:
         f.isUnsafe = isUnsafe;
         f.cExport = c == 1;
         f.cExtern = c == 2;
+        f.isAsync = isAsync;
         if (Is(Tok::Function)) {  // `function Name<T>(params) -> R throws E { body }`
             if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
             Next();
@@ -1146,6 +1231,7 @@ private:
         FuncDecl f;
         f.isMethod = true;
         f.isPublic = isPublic;
+        f.vis = isPublic ? Visibility::Public : Visibility::Private;
         f.isUnsafe = isUnsafe;
         f.line = Peek().line;
         f.col = Peek().column;
@@ -1166,6 +1252,7 @@ private:
         FuncDecl f;
         f.isMethod = true;
         f.isPublic = isPublic;
+        f.vis = isPublic ? Visibility::Public : Visibility::Private;
         f.isUnsafe = isUnsafe;
         f.line = w.line;
         f.col = w.column;
@@ -1209,6 +1296,10 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             Attributes ma = ReadAttributes();
+            if (AtVisibility())
+                Fail("OS2192", Peek().line, Peek().column,
+                     "an interface's methods are public (anyone holding the interface may call them): leave out `" +
+                         Peek().text + "`");
             if (AtSpecial())
                 Fail("OS2046", Peek().line, Peek().column, "an interface has no " + Peek().text + ": the types that implement it do");
             FuncDecl f = Method(true, false, true);
@@ -1255,13 +1346,127 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             Attributes ma = ReadAttributes();
-            const bool memberPublic = TakeWord("public");
+            const Token& start = Peek();
+            bool visWritten = false;
+            const Visibility vis = ReadVisibility(visWritten);
             const bool memberUnsafe = TakeWord("unsafe");
+            const bool memberPublic = vis == Visibility::Public;
             d.methods.push_back(AtSpecial() ? Special(memberPublic, memberUnsafe) : Method(memberPublic, memberUnsafe, false));
+            Member(d.methods.back(), vis, visWritten, start);
             d.methods.back().attrs = std::move(ma);
         }
         Next();
         m.extends.push_back(std::move(d));
+    }
+
+    // A method, constructor or destructor read in a struct, a class or `extend`: its visibility and where it starts.
+    void Member(FuncDecl& f, Visibility vis, bool written, const Token& start) {
+        if (written && f.name == "Cleanup")
+            Fail("OS2192", start.line, start.column,
+                 "a destructor has no visibility: it runs wherever the value ends, called by nobody; leave out `" +
+                     start.text + "`");
+        f.vis = vis;
+        f.isPublic = vis == Visibility::Public;
+        f.visWritten = written;
+        f.declLine = start.line;
+        f.declCol = start.column;
+    }
+
+    // `T Name { get { .. } set { .. } }` after the type and the name (design note 75): `get => expr` for a short
+    // getter; an accessor may start with a visibility word of its own (`private set { .. }`), no wider than the
+    // property's (the checker). The accessors become methods named "get_Name" (`this` read) and "set_Name" (`ref this`,
+    // one parameter `T value`).
+    // The type written at token `at` again (an accessor's own copy of the property's type).
+    std::unique_ptr<TypeRef> TypeAgain(std::size_t at) {
+        const std::size_t save = pos_;
+        pos_ = at;
+        std::unique_ptr<TypeRef> t = Type();
+        pos_ = save;
+        return t;
+    }
+    void Property(StructDecl& s, FieldDecl& fd, bool isUnsafe, std::size_t typeAt) {
+        PropertyDecl pd;
+        pd.name = fd.name;
+        pd.line = fd.line;
+        pd.col = fd.col;
+        pd.vis = fd.vis;
+        pd.visWritten = fd.visWritten;
+        pd.declLine = fd.declLine;
+        pd.declCol = fd.declCol;
+        const Token& open = Next();  // {
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            const Token& accStart = Peek();
+            bool accWritten = false;
+            Visibility accVis = pd.vis;
+            if (AtVisibility() || ((IsWord("private") || IsWord("internal") || IsWord("protected")) &&
+                                   (IsWord("get", 1) || IsWord("set", 1)))) {
+                if (IsWord("protected")) ReadVisibility(accWritten);  // refused
+                const Token& w = Next();
+                accWritten = true;
+                accVis = w.text == "public" ? Visibility::Public : w.text == "internal" ? Visibility::Internal : Visibility::Private;
+            }
+            if (!(IsWord("get") || IsWord("set"))) {
+                if (Is(Tok::Semicolon) || Is(Tok::Ident))
+                    Fail("OS2199", Peek().line, Peek().column,
+                         "a property's accessors are `get { .. }`, `get => value` and `set { .. }`" +
+                             std::string(Is(Tok::Semicolon) ? " (a property without bodies is a field: write `T name`)" : ""));
+                Expected("`get` or `set`");
+            }
+            const Token& w = Next();
+            const bool get = w.text == "get";
+            if (Is(Tok::Semicolon) || Is(Tok::RBrace) || IsWord("get") || IsWord("set"))
+                Fail("OS2199", w.line, w.column,
+                     "a property's accessors have bodies (`get => w`, `set { w = value }`): one without them is a field, "
+                     "written `T name`");
+            if ((get && pd.hasGet) || (!get && pd.hasSet))
+                Fail("OS2199", w.line, w.column, "`" + pd.name + "` already has a `" + w.text + "` accessor");
+            FuncDecl f;
+            f.isMethod = true;
+            f.isUnsafe = isUnsafe;
+            f.line = w.line;
+            f.col = w.column;
+            f.name = (get ? "get_" : "set_") + pd.name;  // as the script VM names them
+            f.propertyOf = pd.name;
+            f.vis = accVis;
+            f.isPublic = accVis == Visibility::Public;
+            f.visWritten = accWritten;
+            f.declLine = accStart.line;
+            f.declCol = accStart.column;
+            if (get) {
+                f.result = TypeAgain(typeAt);
+                f.thisMode = ParamMode::Read;
+            } else {
+                f.thisMode = ParamMode::Ref;
+                Param p;
+                p.type = TypeAgain(typeAt);
+                p.name = "value";
+                p.line = w.line;
+                p.col = w.column;
+                f.params.push_back(std::move(p));
+            }
+            if (Is(Tok::Arrow)) {  // `get => expr`
+                const Token& arrow = Next();
+                if (!get)
+                    Fail("OS2199", arrow.line, arrow.column, "a `set` accessor is written with a body: `set { x = value }`");
+                StmtP body = NewStmt(StmtKind::Block, arrow);
+                StmtP ret = NewStmt(StmtKind::Return, Peek());
+                ret->expr = Expression();
+                body->body.push_back(std::move(ret));
+                f.body = std::move(body);
+                if (Is(Tok::Semicolon)) Next();
+            } else {
+                if (!Is(Tok::LBrace)) Expected("'{' (the accessor's body) or `=>`");
+                f.body = Block();
+            }
+            (get ? pd.hasGet : pd.hasSet) = true;
+            s.methods.push_back(std::move(f));
+        }
+        Next();  // }
+        if (!pd.hasGet && !pd.hasSet)
+            Fail("OS2199", open.line, open.column, "a property needs a `get` or a `set` accessor (or both)");
+        pd.type = std::move(fd.type);
+        s.props.push_back(std::move(pd));
     }
 
     void Struct(ModuleFile& m, bool isPublic, bool isClass = false, bool isShareable = false) {
@@ -1282,11 +1487,11 @@ private:
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             Attributes ma = ReadAttributes();
-            bool memberPublic = false, memberUnsafe = false;
-            if (IsWord("public")) {
-                Next();
-                memberPublic = true;
-            }
+            bool memberUnsafe = false;
+            const Token& start = Peek();
+            bool visWritten = false;
+            const Visibility vis = ReadVisibility(visWritten);  // design note 75: private when none is written
+            const bool memberPublic = vis == Visibility::Public;
             bool weak = false;
             if (IsWord("weak") && Peek(1).type == Tok::Ident) {  // `weak Node parent` (design note 38)
                 Next();
@@ -1298,25 +1503,55 @@ private:
             }
             if (!weak && AtSpecial()) {
                 s.methods.push_back(Special(memberPublic, memberUnsafe));
+                Member(s.methods.back(), vis, visWritten, start);
                 s.methods.back().attrs = std::move(ma);
                 continue;
             }
+            if (!weak && IsWord("async") && Peek(1).type == Tok::Function)
+                Fail("OS2201", Peek().line, Peek().column,
+                     "an async method is not done yet: write an `async function` that takes the value with `own`");
             if (!weak && (Is(Tok::Function) || IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
                 s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
+                Member(s.methods.back(), vis, visWritten, start);
                 s.methods.back().attrs = std::move(ma);
+                continue;
+            }
+            if (!weak && !memberUnsafe && AtEvent()) {  // `event Died(int hp)`: a field of the event type
+                FieldDecl ev;
+                ev.attrs = std::move(ma);
+                ev.vis = vis;  // design note 75: an event field is a field (private unless a word says otherwise)
+                ev.visWritten = visWritten;
+                ev.declLine = start.line;
+                ev.declCol = start.column;
+                ev.type = EventType(ev.name, ev.line, ev.col);
+                ev.init = NewExpr(ExprKind::StructLit, ev.line, ev.col);  // starts empty
+                ev.init->text = "$event";
+                EndOfStatement();
+                s.fields.push_back(std::move(ev));
                 continue;
             }
             FieldDecl fd;
             fd.attrs = std::move(ma);
             fd.isWeak = weak;
-            const std::size_t start = pos_;
+            fd.vis = vis;
+            fd.visWritten = visWritten;
+            fd.declLine = start.line;
+            fd.declCol = start.column;
+            const std::size_t typeAt = pos_;
             fd.type = Type();
             fd.line = Peek().line;
             fd.col = Peek().column;
             const std::size_t nameAt = pos_;
             fd.name = ExpectPlainIdent("a field name");
             if (!weak && (Is(Tok::LParen) || Is(Tok::Lt)) && Peek().line == fd.line)  // (a `(` on the next line: a function type)
-                OldFunction(start, nameAt, true);
+                OldFunction(typeAt, nameAt, true);
+            if (Is(Tok::LBrace) && Peek().line == fd.line) {  // `T Name { get .. set .. }`: a property (design note 75)
+                if (weak) Fail("OS2199", fd.line, fd.col, "a property cannot be `weak`: only a field holds a reference");
+                if (!ma.empty() || !fd.attrs.empty())
+                    NoAttributes(fd.attrs, "a property (put them on the fields it reads)");
+                Property(s, fd, memberUnsafe, typeAt);
+                continue;
+            }
             if (Is(Tok::Assign)) {  // a starting value
                 Next();
                 fd.init = Expression();
@@ -1334,6 +1569,72 @@ private:
         s->kind = k;
         s->line = at.line;
         s->col = at.column;
+        return s;
+    }
+
+    // ---- events (design note 73, section 73.9)
+    // `event Name(T a, U b)`: at the `event` word. The type is "$event" over the function type (T, U) => void, which
+    // the checker reads as okay.core's Event<(T, U) => void>. The parameter names are for the reader only.
+    bool AtEvent() const {
+        return IsWord("event") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line &&
+               Peek(2).type == Tok::LParen && Peek(2).line == Peek().line;
+    }
+    bool AtEmit() const {
+        return IsWord("emit") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line && Peek(2).type != Tok::Assign;
+    }
+    std::unique_ptr<TypeRef> EventType(std::string& name, int& line, int& col) {
+        const Token& w = Next();  // `event`
+        line = Peek().line;
+        col = Peek().column;
+        name = ExpectPlainIdent("an event name");
+        auto fn = std::make_unique<TypeRef>();
+        fn->kind = TypeRef::Kind::Func;
+        fn->line = w.line;
+        fn->col = w.column;
+        Expect(Tok::LParen);
+        ++depth_;
+        while (!Is(Tok::RParen)) {
+            if (IsWord("ref") || IsWord("own") || IsWord("borrow"))
+                Fail("OS2222", Peek().line, Peek().column,
+                     "an event's parameters are read only: its handlers get the values lent (no `" + Peek().text + "`)");
+            fn->args.push_back(Type());
+            if (Is(Tok::Ident) && !Is(Tok::Comma)) Next();  // the parameter's name
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        --depth_;
+        Expect(Tok::RParen);
+        if ((Is(Tok::ResultArrow) || Is(Tok::Arrow)) && !AtLineStart())
+            Fail("OS2223", Peek().line, Peek().column,
+                 "an event gives no result: its handlers return nothing (`event " + name + "(..)` with no `->`)");
+        auto ev = std::make_unique<TypeRef>();
+        ev->kind = TypeRef::Kind::Named;
+        ev->name = "$event";
+        ev->line = w.line;
+        ev->col = w.column;
+        ev->args.push_back(std::move(fn));
+        return ev;
+    }
+    // A local `event Name(..)`: a variable of the event type, empty to start with.
+    StmtP EventStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::VarDecl, at);
+        s->declType = EventType(s->name, s->nameLine, s->nameCol);
+        s->expr = NewExpr(ExprKind::StructLit, at.line, at.column);
+        s->expr->text = "$event";  // the checker makes it an empty Event<F> of the declared type
+        EndOfStatement();
+        return s;
+    }
+    // `emit x.Died(args)`: an expression statement whose call has op "emit" (the checker writes the loop over the
+    // handlers).
+    StmtP EmitStatement(const Token& at) {
+        const Token& w = Next();
+        StmtP s = NewStmt(StmtKind::ExprStmt, at);
+        s->expr = Expression();
+        if (s->expr->kind != ExprKind::Call || s->expr->spawn || s->expr->tryKind != 0 || s->expr->orElse)
+            Fail("OS2220", w.line, w.column, "`emit` raises an event with its arguments in parentheses: `emit Died(5)`, "
+                                                 "`emit player.Hit(damage)`");
+        s->expr->op = "emit";
+        EndOfStatement();
         return s;
     }
 
@@ -1371,8 +1672,10 @@ private:
         if (!Is(Tok::Ident)) return false;  // a dotted name (`lib.Point p`) is a type of another module
         if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
             return false;
-        if (Peek().text == "try" && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
+        if (Peek().text == "spawn" && ArrowAfterParens(1)) return false;  // `spawn () => ..` as a statement (design note 71)
+        if ((Peek().text == "try" || Peek().text == "await") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
             return false;  // `try F(x)` as a statement (design note 35)  // `spawn Worker(x)` as a statement (design note 30), not a variable of a type named spawn
+        if (AtEvent() || AtEmit()) return false;  // `event Died(..)`, `emit Died(..)` (design note 73)
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
         int o = 1;
         if (Peek(1).type == Tok::Lt && Peek(1).line == Peek().line) {
@@ -1542,6 +1845,14 @@ private:
             });
             return kept;
         }
+        // `defer statement` (round E8, X25): `defer` alone at the start, then a statement on the same line (so `defer`
+        // stays a usable name: `defer = 1`, `defer(x)`)
+        if (AtDefer()) {
+            StmtP s = NewStmt(StmtKind::Defer, at);
+            Next();
+            s->body.push_back(Statement());
+            return s;
+        }
         if (IsWord("unsafe") && Peek(1).type == Tok::LBrace) {
             Next();
             StmtP s = Block();
@@ -1620,6 +1931,8 @@ private:
             EndOfStatement();
             return s;
         }
+        if (AtEvent()) return EventStatement(at);  // design note 73
+        if (AtEmit()) return EmitStatement(at);
         if (Is(Tok::Var) || StartsDeclaration()) return DeclStatement(at, true);
         if (IsWord("ref") && (Peek(1).type == Tok::Var || (Peek(1).type == Tok::Ident && Peek(2).type != Tok::Dot &&
                                                             Peek(2).type != Tok::LParen && Peek(2).type != Tok::Assign)))
@@ -2087,6 +2400,20 @@ private:
         Deeper deeper(*this);
         deeper.Add();
         const Token& at = Peek();
+        // `spawn () => body` (design note 71): the lambda runs on a new thread with copies of what it uses (an `own`
+        // lambda); it is okay.thread.RunOwned(lambda) spawned, so the value is its Handle as for `spawn F(args)`.
+        if (IsWord("spawn") && Peek(1).type == Tok::LParen && ArrowAfterParens(1)) {
+            Token sp = Next();
+            ExprP lam = Lambda(Peek(), true);
+            ExprP call = NewExpr(ExprKind::Call, sp.line, sp.column);
+            ExprP callee = NewExpr(ExprKind::Name, sp.line, sp.column);
+            callee->text = "RunOwned";
+            callee->qual = "okay.thread";
+            call->kids.push_back(std::move(callee));
+            call->kids.push_back(std::move(lam));
+            call->spawn = true;
+            return call;
+        }
         // `spawn F(args)`: F runs on a new thread (design note 30). `spawn` is a word only before a name.
         if (IsWord("spawn") && Peek(1).type == Tok::Ident) {
             Token sp = Next();
@@ -2099,11 +2426,31 @@ private:
         if (IsWord("try") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen) && Peek(1).line == at.line) {
             Token tw = Next();
             ExprP e = Unary();
-            if (e->kind != ExprKind::Call || e->spawn || e->parens)
+            if ((e->kind != ExprKind::Call && e->kind != ExprKind::Await) || e->spawn || e->parens)
                 Fail("OS2089", tw.line, tw.column, "`try` goes before a call of a function that can fail: try F(x)");
             if (e->tryKind == 2)
                 Fail("OS2089", tw.line, tw.column, "a call has `try` or `catch`, not both");
             e->tryKind = 1;
+            return e;
+        }
+        // `await t` (design note 73): the result of the task t once it has ended. `await t catch v` gives v on an error
+        // (the `catch` the operand read is the await's).
+        if (IsWord("await") && Peek(1).line == at.line && Peek(1).type != Tok::Assign &&
+            Peek(1).type != Tok::Dot && Peek(1).type != Tok::RParen && Peek(1).type != Tok::Comma) {
+            Token aw = Next();
+            ExprP e = NewExpr(ExprKind::Await, aw.line, aw.column);
+            bool before = awaitOperand_;
+            awaitOperand_ = true;
+            ExprP operand = Unary();
+            awaitOperand_ = before;
+            if (operand->tryKind == 2) {
+                e->tryKind = 2;
+                e->orElse = std::move(operand->orElse);
+                operand->tryKind = 0;
+            } else if (operand->tryKind == 1) {
+                Fail("OS2089", aw.line, aw.column, "`try` goes before `await`: try await t");
+            }
+            e->kids.push_back(std::move(operand));
             return e;
         }
         if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd)) {
@@ -2184,6 +2531,21 @@ private:
                 ++depth_;
                 if (!Is(Tok::RParen)) {
                     for (;;) {
+                        // `name: value` (owner point 8, design note 75): the argument of the parameter `name`
+                        if (Is(Tok::Ident) && Peek(1).type == Tok::Colon && Peek().text.find('.') == std::string::npos) {
+                            const Token& nm = Next();
+                            Next();  // :
+                            call->argNames.resize(call->kids.size() - 1);
+                            call->argNameLines.resize(call->kids.size() - 1);
+                            call->argNameCols.resize(call->kids.size() - 1);
+                            call->argNames.push_back(nm.text);
+                            call->argNameLines.push_back(nm.line);
+                            call->argNameCols.push_back(nm.column);
+                        } else if (!call->argNames.empty()) {
+                            call->argNames.emplace_back();
+                            call->argNameLines.push_back(Peek().line);
+                            call->argNameCols.push_back(Peek().column);
+                        }
                         // `ref x` lends x to be changed; `own x` gives it away (design note 3.1 rule 3)
                         bool isRef = IsWord("ref") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;
                         bool isOwn = IsWord("own") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;
@@ -2227,7 +2589,7 @@ private:
             } else if (IsWord("catch") && !AtLineStart()) {
                 // `F(args) catch value` (design note 35): the value when the call fails
                 const Token& cw = Next();
-                if (e->kind != ExprKind::Call || e->parens)
+                if ((e->kind != ExprKind::Call && !awaitOperand_) || e->parens)
                     Fail("OS2089", cw.line, cw.column, "`catch` goes after a call of a function that can fail: F(x) catch 0");
                 ++depth_;
                 if (Is(Tok::Return) || Is(Tok::Break) || Is(Tok::Continue)) {

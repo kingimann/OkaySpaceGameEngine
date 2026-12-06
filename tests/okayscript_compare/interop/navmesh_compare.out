@@ -1,0 +1,11 @@
+finalized meshes: 400 compared, 0 differ
+links grouped: 39428
+bad arrays refused: 1 compared, 0 differ
+paths: 10000 compared, 0 differ
+paths on the kept mesh: 10000 compared, 0 differ
+paths found: 5801, none: 4199, corners reached by an off-mesh edge: 272
+nearest polygon: 20000 compared, 0 differ
+points on the mesh: 16686 of 20000
+raycasts: 40000 compared, 0 differ
+raycasts reaching the end: 10139, blocked: 29861 (from off the mesh: 5568)
+identical

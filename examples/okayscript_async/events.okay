@@ -1,0 +1,48 @@
+// Events in a compiled OkayScript program (design note 73).
+// Try it: okayscript run events.okay
+struct Player {
+    public string name
+    public int hp
+    public event Died(string_view who, int lastHit)
+
+    public function Hit(ref this, int damage) {
+        hp -= damage
+        if (hp <= 0) {
+            emit Died(name, damage)
+        }
+    }
+}
+
+function Announce(string_view who, int lastHit) {
+    print($"{who} died (last hit {lastHit})")
+}
+
+function Second(int v) {
+    print($"second {v}")
+}
+
+class Bus {
+    public event Changed(int v)
+}
+
+Player p = Player { name = string("Ada"), hp = 10 }
+p.Died += Announce
+p.Died += own (who, hit) => print("a second handler")
+p.Hit(4)
+p.Hit(7)
+p.Died -= Announce
+p.Hit(1)
+print(p.Died.Count())
+
+// A handler that removes another (not called) and adds one (not called by this emit).
+Bus bus = Bus()
+Bus same = bus
+bus.Changed += own (v) => {
+    print($"first {v}")
+    same.Changed -= Second
+    same.Changed += own (n) => print($"added {n}")
+}
+bus.Changed += Second
+emit bus.Changed(1)
+emit bus.Changed(2)
+bus.Changed.Clear()

@@ -419,4 +419,25 @@ inline Result Send(const std::string& method, const std::string& url, const std:
     return Request(method, url, headers, body, bodyFile, std::string(), timeoutMs, !AnyHeaderCarriesSecret(headers));
 }
 
+/// Send, with the answer's body handed to `onData` piece by piece as it arrives (a streamed answer: server-sent events),
+/// and `cancel` polled while it runs (true stops the call: it fails as "cancelled"). The whole body is in the result too.
+/// Same rules as Send: never sent twice, no redirect with a credential header.
+inline ExResult SendStream(const std::string& method, const std::string& url, const std::vector<std::string>& rawHeaders,
+                           const std::string& body, std::function<bool(const char*, size_t)> onData,
+                           std::function<bool()> cancel = nullptr, int timeoutMs = 0) {
+    const std::vector<std::string> headers = CleanHeaderLines(rawHeaders);
+    if (!NativeAvailable()) { ExResult r; r.error = NoClientReason(); return r; }
+    RequestOptions ro;
+    if (timeoutMs > 0) {
+        ro.totalMs = timeoutMs;
+        ro.ioMs = timeoutMs;
+        ro.connectMs = timeoutMs < 8000 ? timeoutMs : 8000;
+    }
+    ro.fileOnSuccessOnly = false;
+    ro.followRedirects = !AnyHeaderCarriesSecret(headers);
+    ro.onBodyData = std::move(onData);
+    ro.cancel = std::move(cancel);
+    return RequestEx(method, url, headers, body, std::string(), std::string(), ro);
+}
+
 } // namespace okay::http

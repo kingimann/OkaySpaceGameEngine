@@ -54,7 +54,12 @@ struct Inst {
         // A SIMD vector operation (design note 61): `vop` says which (VecOp below). A vector is 16 bytes in one register
         // of the float class; `extra` is the lane width in bytes (1, 2, 4 or 8), `fp` says the lanes are floats and `uns`
         // that integer lanes are unsigned.
-        Vec
+        Vec,
+        // A branch-free choice (the Faster-Than-Cpp plan, item S1): dst = (a != 0) ? b : args[0], all 8 bytes, integer
+        // registers (a float value's bits move as they are). Made by opt/select.cpp from a small if or if-else; the
+        // targets use a conditional move (x86-64 CMOVcc, Intel SDM vol. 2; AArch64 CSEL, Arm ARM C6.2). Pure: b and
+        // args[0] are both computed first, so neither may fault.
+        Select
     } op = Op::Mov;
     int dst = -1;
     int extra = 8;  // byte width for a load, store, or narrowing move
@@ -190,6 +195,34 @@ struct Block {
     std::vector<Inst> code;
 };
 
+// Debug information for outside debuggers (DWARF .debug_info, obj/debug_info.hpp): the types of the source language and
+// the named variables of each function, filled by a front end. Nothing here changes the code: a selector only reads it
+// to say where each variable lives. Written from the DWARF 5 standard (sections 5.1 to 5.7: base, structure, union,
+// enumeration, array and pointer types; 4.1: variables and parameters).
+struct DebugType {
+    enum class Kind { Base, Struct, Union, Enum, Array, Pointer } kind = Kind::Base;
+    std::string name;
+    int size = 0;
+    int encoding = 0;  // Base: a DW_ATE_ value (DWARF 5 table 7.11)
+    int elem = -1;     // Array, Pointer: the element's type (-1: void); Enum: the type of its values
+    long long count = 0;  // Array: the number of elements
+    struct Member {
+        std::string name;
+        int type = -1;
+        int offset = 0;
+    };
+    std::vector<Member> members;  // Struct, Union
+    std::vector<std::pair<std::string, std::int64_t>> enumerators;  // Enum
+};
+struct DebugVar {
+    std::string name;
+    int type = -1;          // index into Module::debugTypes
+    int reg = -1;           // the value that holds it
+    bool indirect = false;  // `reg` holds the variable's address (a struct, an array, a `ref` parameter ...)
+    bool param = false;
+    int line = 0;
+};
+
 struct Function {
     std::string name;
     int params = 0;      // integer-class parameters that arrive in registers (vregs 0..params-1)
@@ -197,12 +230,20 @@ struct Function {
     int varFpNamed = 0;    // named float registers before "..."
     bool localSym = false;
     bool weakSym = false;  // an inline function: every file may define it, the linker keeps one
+    // A global symbol seen only inside the program or shared library it is linked into (ELF STV_HIDDEN, gABI "Symbol
+    // Visibility"): other objects of the same link call it directly, and a shared library does not export it.
+    bool hiddenSym = false;
     // The front end's promise that memory is plain: no load is volatile, and no other thread writes what this function
     // reads except across a call. opt/cse.cpp may then merge loads, and opt/licm.cpp move them out of loops.
     bool plainLoads = false;
     std::vector<int> fpParams;       // vreg that receives float parameter register 0, 1, ...
     std::vector<int> fpParamWidths;  // 4 or 8 for each of those
     std::vector<Block> blocks;
+    // For debuggers only (DebugVar above): the source's name of the function and its variables.
+    std::string debugName;
+    int debugFile = -1;
+    int debugLine = 0;
+    std::vector<DebugVar> debugVars;
 };
 
 struct Global {
@@ -211,6 +252,7 @@ struct Global {
     bool rodata = false;
     bool localSym = false;  // internal linkage: a static global or a constexpr static member
     bool weakSym = false;   // a vtable of a class defined in a header: one copy kept by the linker
+    bool hiddenSym = false;  // as Function::hiddenSym
     std::vector<unsigned char> bytes;
     std::string reloc;  // if set, the 8-byte value is the address of this symbol
     std::vector<std::pair<int, std::string>> relocs;  // (byte offset, symbol) 8-byte addresses inside bytes
@@ -223,6 +265,11 @@ struct Module {
     std::vector<Function> funcs;
     std::vector<Global> globals;
     std::vector<std::string> files;  // the source files SrcPos::file indexes
+    // Names this module uses and does not define that another object of the same program or shared library defines
+    // with hiddenSym (OkayScript's shared runtime, design note 78). An ELF object lists them as undefined STV_HIDDEN
+    // symbols and reaches their data directly instead of through the GOT.
+    std::vector<std::string> hiddenRefs;
+    std::vector<DebugType> debugTypes;  // the types DebugVar::type indexes (for debuggers only)
 };
 
 // The IR as text (okay-cc --ir). With positions, each instruction that has one ends
@@ -276,6 +323,9 @@ struct RegHomes {
     std::vector<int> fsaved;  // callee-saved float indexes the prologue must preserve
     std::vector<char> vec;    // 1 for a register that holds a 16-byte vector (vectorRegs): spilled and kept whole
     FloatPool pool;
+    // Each value's live interval in the function's instructions counted from 0 in block order (-2: never used): its
+    // home register holds it only there (debug information, obj/debug_info.hpp).
+    std::vector<int> liveBegin, liveEnd;
     bool calleeSavedFloat(int index) const { return index >= 0 && index < pool.callee; }
 };
 RegHomes assignRegs(const Function& f, FloatPool pool = FloatPool());

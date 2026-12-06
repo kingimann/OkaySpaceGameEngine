@@ -72,6 +72,9 @@ const Command* McpServer::FindTool(const std::string& tool) const {
 json::Value McpServer::ToolsList() const {
     json::Value tools = json::Value::Arr();
     for (const Command* c : m_registry.List()) {
+        // The AI chat's run lists only the tools its settings offer (chat only / look only / tool groups): a shorter
+        // tool list is fewer tokens on every one of Claude Code's requests.
+        if (m_gate && !m_gate->Offers(*c, m_sessionTag)) continue;
         json::Value t = json::Value::Obj();
         t.Set("name", json::Value::Str(ToolName(c->name)));
         t.Set("title", json::Value::Str(c->name));
@@ -158,6 +161,8 @@ json::Value McpServer::ToolsCall(const json::Value& params, std::string& rpcErro
     if (!c) { rpcCode = kInvalidParams; rpcError = "Unknown tool: " + name->string; return {}; }
     json::Value args;
     if (const json::Value* a = params.Get("arguments")) args = *a;
+    if (m_gate && !m_gate->Offers(*c, m_sessionTag))
+        return ToolResultJson(Result::Fail(code::Refused, "This chat's settings do not allow " + c->name + " (Connect to Claude > Settings > Tools)."));
     if (m_gate && deferred && background && m_gate->Needs(*c, m_sessionTag)) {
         // Held for the person (the AI Agent panel shows it). Wrong parameters are refused at once, not asked about.
         const std::string bad = Registry::Validate(*c, args);

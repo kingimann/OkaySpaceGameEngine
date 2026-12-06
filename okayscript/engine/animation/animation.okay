@@ -1,0 +1,1088 @@
+module engine.animation.animation
+import okay.math
+
+// The engine's animation math that needs no scene, in OkayScript (docs/status/okayscript_migration.md, row
+// "Animation"; design note 59.12 of docs/scripting/okayscript_systems_design.md):
+//   - AnimationCurve (engine/include/okay/Animation/AnimationCurve.hpp): a time's segment, the curve's value (linear,
+//     or the monotone cubic Hermite with Fritsch-Butland tangents) and the keyframe reduction of a linear curve.
+//   - The built-in humanoid's procedural motion (engine/src/Animation/HumanoidMotion.cpp): the stride laid out from the
+//     ground speed (walk, run, crouch-walk; the natural gait and the old one), the stance and air poses, the prone
+//     crawl, the gestures and emotions, the landing's knee give and the kneeling poses.
+// The C++ copy stays as the fallback and the reference (engine/include/okay/Animation/AnimationLogic.hpp and
+// HumanoidMotion::cpp); an engine built with this file runs the C++ copy unless OKAY_OKAYSCRIPT_ANIMATION=1 is set
+// when it starts, while this one is slower per call (CLAUDE.md rule 2b).
+// tests/okayscript_compare/interop/animation_compare.cpp checks both give the same results: bit for bit when the C++
+// is given okay.math's sin, cos, atan2, acos and pow (the same IEEE 754 single-precision operations in the same order),
+// and within a small bound with the C library's, whose last bit is its own. Written from our own C++ (the functions
+// named above); no outside source. Our own code.
+
+// ---- AnimationCurve -------------------------------------------------------------------------------------------------
+
+// One key: time (seconds) and value; okay::Keyframe's layout.
+public struct Keyframe {
+    public float time
+    public float value
+}
+
+const int wrapClamp = 0
+const int wrapLoop = 1
+const int wrapPingPong = 2
+const float curveEpsilon = 0.000001   // Mathf::Epsilon, 1e-6
+
+function Clampf(float v, float lo, float hi) -> float {
+    if (v < lo) {
+        return lo
+    }
+    if (v > hi) {
+        return hi
+    }
+    return v
+}
+
+// |x| as std::fabs: the sign bit cleared (a NaN stays a NaN).
+function Fabs(float x) -> float {
+    return math.Abs(x)
+}
+
+// Mathf::Repeat: t brought into 0..length (0 for an empty or NaN length).
+function Repeat(float t, float length) -> float {
+    if (!(length > 0.0)) {
+        return 0.0
+    }
+    return Clampf(t - math.Floor(t / length) * length, 0.0, length)
+}
+
+// Mathf::PingPong: back and forth over 0..length.
+function PingPong(float t, float length) -> float {
+    if (!(length > 0.0)) {
+        return 0.0
+    }
+    float r = Repeat(t, length * 2.0)
+    return length - Fabs(r - length)
+}
+
+unsafe function KeyTime(ptr<Keyframe> k, long i) -> float {
+    Keyframe x = k[i as unsigned long]
+    return x.time
+}
+
+unsafe function KeyValue(ptr<Keyframe> k, long i) -> float {
+    Keyframe x = k[i as unsigned long]
+    return x.value
+}
+
+// t brought into the curve's range by its wrap mode (unchanged when the keys span no time).
+unsafe function WrapTime(ptr<Keyframe> k, long n, int wrap, float t) -> float {
+    float start = KeyTime(k, 0)
+    float end = KeyTime(k, n - 1)
+    float span = end - start
+    float w = t
+    if (span > curveEpsilon) {
+        if (wrap == wrapClamp) {
+            w = Clampf(t, start, end)
+        } else if (wrap == wrapLoop) {
+            w = start + Repeat(t - start, span)
+        } else if (wrap == wrapPingPong) {
+            w = start + PingPong(t - start, span)
+        }
+    }
+    return w
+}
+
+// The first key in [from, n) whose time is not before t (n when there is none): halve the range each step.
+unsafe function FirstNotBefore(ptr<Keyframe> k, long from, long n, float t) -> long {
+    long first = from
+    long len = n - from
+    while (len > 0) {
+        long half = len >> 1
+        if (KeyTime(k, first + half) < t) {
+            first = first + half + 1
+            len = len - half - 1
+        } else {
+            len = half
+        }
+    }
+    return first
+}
+
+// Keys i and i+1 around t (wrapped) and the fraction u between them; false with fewer than two keys (i and u untouched).
+public unsafe function CurveLocate(ptr<Keyframe> k, long n, int wrap, float t, ref long i, ref float u) -> bool {
+    if (n < 2) {
+        return false
+    }
+    float tw = WrapTime(k, n, wrap, t)
+    long j = FirstNotBefore(k, 1, n, tw)
+    if (j == n) {
+        i = n - 2
+        u = 1.0
+        return true
+    }
+    i = j - 1
+    float seg = KeyTime(k, j) - KeyTime(k, i)
+    float f = 0.0
+    if (seg > curveEpsilon) {
+        f = (tw - KeyTime(k, i)) / seg
+    }
+    u = Clampf(f, 0.0, 1.0)
+    return true
+}
+
+// The slope at key m from its two neighbouring secants (one of them sRight); 0 at the ends and at a peak or valley.
+unsafe function CurveTangent(ptr<Keyframe> k, long n, long m, float sRight, bool rightSide) -> float {
+    if (rightSide) {
+        if (m + 1 >= n) {
+            return 0.0
+        }
+    } else if (m == 0) {
+        return 0.0
+    }
+    float other = 0.0
+    if (rightSide) {
+        float h = KeyTime(k, m + 1) - KeyTime(k, m)
+        if (h > curveEpsilon) {
+            other = (KeyValue(k, m + 1) - KeyValue(k, m)) / h
+        }
+    } else {
+        float h = KeyTime(k, m) - KeyTime(k, m - 1)
+        if (h > curveEpsilon) {
+            other = (KeyValue(k, m) - KeyValue(k, m - 1)) / h
+        }
+    }
+    if (sRight * other <= 0.0) {
+        return 0.0
+    }
+    return 2.0 * sRight * other / (sRight + other)
+}
+
+// The curve's value at t.
+public unsafe function CurveEvaluate(ptr<Keyframe> k, long n, int wrap, bool smooth, float t) -> float {
+    if (n == 0) {
+        return 0.0
+    }
+    if (n == 1) {
+        return KeyValue(k, 0)
+    }
+    float tw = WrapTime(k, n, wrap, t)
+    long j = FirstNotBefore(k, 1, n, tw)
+    if (j == n) {
+        return KeyValue(k, n - 1)
+    }
+    float at = KeyTime(k, j - 1)
+    float av = KeyValue(k, j - 1)
+    float bt = KeyTime(k, j)
+    float bv = KeyValue(k, j)
+    float seg = bt - at
+    float u = 0.0
+    if (seg > curveEpsilon) {
+        u = (tw - at) / seg
+    }
+    if (!smooth) {
+        return av + (bv - av) * u
+    }
+    long i = j - 1
+    float s = 0.0
+    if (seg > curveEpsilon) {
+        s = (bv - av) / seg
+    }
+    float m0 = CurveTangent(k, n, i, s, false)
+    float m1 = CurveTangent(k, n, i + 1, s, true)
+    float u2 = u * u
+    float u3 = u2 * u
+    float h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+    float h10 = u3 - 2.0 * u2 + u
+    float h01 = -2.0 * u3 + 3.0 * u2
+    float h11 = u3 - u2
+    return h00 * av + h10 * seg * m0 + h01 * bv + h11 * seg * m1
+}
+
+// The keys a linear curve keeps: each key the straight line between its kept neighbours reproduces within
+// `tolerance` goes, the first and last stay. Writes their indices to keep[0..] and returns how many; -1 when nothing
+// is reduced (a smooth curve, under three keys, a tolerance not above 0).
+public unsafe function CurveReduce(ptr<Keyframe> k, long n, bool smooth, float tolerance, ptr<long> keep) -> long {
+    if (smooth || n < 3 || tolerance <= 0.0) {
+        return -1
+    }
+    long m = 0
+    long a = 0
+    keep[0] = 0
+    m = 1
+    while (a + 1 < n) {
+        long b = a + 1
+        // A run of keys that all hold a's value fits whatever the tolerance: no checks for it.
+        bool flat = KeyValue(k, a + 1) == KeyValue(k, a)
+        while (b + 1 < n) {
+            long c = b + 1
+            float kat = KeyTime(k, a)
+            float kav = KeyValue(k, a)
+            float kcv = KeyValue(k, c)
+            float span = KeyTime(k, c) - kat
+            bool fits = span > 0.0
+            flat = flat && kcv == kav
+            if (flat && fits) {
+                b = c
+                continue
+            }
+            for (long i = a + 1; i < c && fits; i++) {
+                float u = (KeyTime(k, i) - kat) / span
+                float v = kav + (kcv - kav) * u
+                if (Fabs(v - KeyValue(k, i)) > tolerance) {
+                    fits = false
+                }
+            }
+            if (!fits) {
+                break
+            }
+            b = c
+        }
+        keep[m as unsigned long] = b
+        m = m + 1
+        a = b
+    }
+    return m
+}
+
+// ---- The built-in humanoid's procedural motion ------------------------------------------------------------------------
+// Rig conventions (engine/src/Animation/HumanoidMotion.cpp has them in full): +X on a hanging bone swings its far end
+// backward, on an upward bone tips it forward; a knee bends with shin +X, an elbow with forearm -X; +X on a foot points
+// the toes down. Leg: hip joint 0.92 above the soles, knee 0.55, ankle 0.12.
+
+// One bone's Euler angles (degrees); okay::Vec3's layout.
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+
+// HumanoidMotion::Inputs: what the motion needs besides the state and the clock.
+public struct MotionInputs {
+    public float speed
+    public float phase
+    public float runW
+    public float travelYaw
+    public float lowerYaw
+    public float landK
+}
+
+// The 15 bones, in the Character's order.
+const int bHips = 0
+const int bTorso = 1
+const int bHead = 2
+const int bLUpArm = 3
+const int bLFore = 4
+const int bLHand = 5
+const int bRUpArm = 6
+const int bRFore = 7
+const int bRHand = 8
+const int bLThigh = 9
+const int bLShin = 10
+const int bLFoot = 11
+const int bRThigh = 12
+const int bRShin = 13
+const int bRFoot = 14
+const int boneCount = 15
+
+// A pose: every bone's angles.
+struct Pose {
+    public Vec3[15] b
+}
+
+// A pose with every bone at 0 (an array without a value starts as zeros).
+function ZeroPose() -> Pose {
+    Vec3[15] z
+    return Pose { b = z }
+}
+
+const float kThigh = 0.37
+const float kShin = 0.43
+const float kHipToAnkle = 0.80
+const float kAnkleH = 0.12
+const float kToeAhead = 0.20
+const float kHeelBehind = 0.10
+const float kPi = 3.14159265
+const float kRad2Deg = 57.2957795
+const float kWalkReach = 1.0
+const float kRunReach = 0.9
+
+function V(float x, float y, float z) -> Vec3 {
+    return Vec3 { x = x, y = y, z = z }
+}
+
+function Frac(float v) -> float {
+    return v - math.Floor(v)
+}
+
+function Smooth01(float u) -> float {
+    float c = Clampf(u, 0.0, 1.0)
+    return c * c * (3.0 - 2.0 * c)
+}
+
+// std::fmax / std::fmin: a NaN counts as missing.
+function Fmax(float a, float b) -> float {
+    return math.Max(a, b)
+}
+
+function Fmin(float a, float b) -> float {
+    return math.Min(a, b)
+}
+
+// A two-bone leg's three bones.
+struct Leg {
+    public Vec3 thigh
+    public Vec3 shin
+    public Vec3 foot
+}
+
+// Two-bone leg IK in the hips' frame: the ankle `fwd` ahead of the hip joint, `down` below it and `side` out to the
+// rig's +X; `pitch` is the foot's angle to the ground (+ = toes down). The knee always bends forward.
+function LegIK(float fwd, float down, float side, float pitch) -> Leg {
+    float a = kThigh
+    float b = kShin
+    float dz = math.Sqrt(down * down + side * side)
+    float abd = math.Atan2(side, down)
+    float d = Clampf(math.Sqrt(fwd * fwd + dz * dz), 0.12, (a + b) * 0.9995)
+    float phi = math.Atan2(fwd, dz)
+    float alpha = math.Acos(Clampf((a * a + d * d - b * b) / (2.0 * a * d), -1.0, 1.0))
+    float gamma = math.Acos(Clampf((a * a + b * b - d * d) / (2.0 * a * b), -1.0, 1.0))
+    float tx = -(phi + alpha) * kRad2Deg
+    float kx = (kPi - gamma) * kRad2Deg
+    return Leg { thigh = V(tx, 0.0, abd * kRad2Deg), shin = V(kx, 0.0, 0.0), foot = V(pitch - (tx + kx), 0.0, 0.0) }
+}
+
+// LegIK into a pose's three leg bones.
+function SetLeg(ref Pose r, int thigh, int shin, int foot, float fwd, float down, float side, float pitch) {
+    Leg l = LegIK(fwd, down, side, pitch)
+    r.b[thigh] = l.thigh
+    r.b[shin] = l.shin
+    r.b[foot] = l.foot
+}
+
+// The ankle's height above the ground for a foot pitched `pitch` degrees, on its toe (0.2 ahead) or heel (0.1 behind).
+function AnkleLiftForPitch(float pitch) -> float {
+    float r = pitch * (kPi / 180.0)
+    if (r >= 0.0) {
+        return kAnkleH * math.Cos(r) + kToeAhead * math.Sin(r) - kAnkleH
+    }
+    return kAnkleH * math.Cos(r) - kHeelBehind * math.Sin(r) - kAnkleH
+}
+
+// How far the ankle rolls forward over a planted foot pitched `pitch` degrees (about its toe, or its heel).
+function RockerDrift(float pitch) -> float {
+    float r = pitch * (kPi / 180.0)
+    if (r >= 0.0) {
+        return kToeAhead * (1.0 - math.Cos(r)) + kAnkleH * math.Sin(r)
+    }
+    float f = -r
+    return kHeelBehind * (math.Cos(f) - 1.0) - kAnkleH * math.Sin(f)
+}
+
+// One stride layout (rig metres, feet at y = 0).
+struct Gait {
+    public float speed
+    public float freq
+    public float beta       // fraction of the cycle each foot is planted (< 0.5: flight, a run)
+    public float reach      // how far the planted foot travels under the hip
+    public float lift       // the swing foot's peak height
+    public float baseDrop   // constant hip lowering
+    public float sag        // extra knee give at mid-stance
+    public bool crouch
+    public bool run
+    public float bias       // the planted foot's sweep sits this far behind the hip joint
+    public float drift      // 1: the ankle rolls over the planted foot (RockerDrift)
+    public float offAdd     // extra toe-off pitch (degrees)
+    public float offStart   // the heel rise starts this far through the stance ...
+    public float offSpan    // ... and peaks at its end
+}
+
+function NewGait(int state, float v) -> Gait {
+    return Gait { speed = v, freq = 0.0, beta = 0.0, reach = 0.0, lift = 0.0, baseDrop = 0.0, sag = 0.0,
+                  crouch = state == 17, run = state == 3, bias = 0.0, drift = 0.0, offAdd = 0.0, offStart = 0.65,
+                  offSpan = 0.35 }
+}
+
+// The stride before the natural walk and run (OKAY_OLD_GAIT=1; the crouch walk always).
+function GaitForOld(int state, float speed) -> Gait {
+    float v = speed
+    if (v < 0.0) {
+        v = 0.0
+    }
+    var g = NewGait(state, v)
+    if (g.crouch) {
+        g.freq = Clampf(0.75 + 0.30 * v, 0.75, 1.7)
+        float stride = v / g.freq
+        g.beta = 0.62
+        if (stride > 0.0001) {
+            g.beta = Clampf(0.66 / stride, 0.5, 0.62)
+        }
+        g.reach = stride * g.beta
+        g.baseDrop = 0.17
+        g.lift = Clampf(0.05 + 0.025 * v, 0.05, 0.12)
+        g.sag = 0.0
+    } else if (g.run) {
+        g.freq = Clampf(Fmin(0.95 + 0.30 * v, 1.45 + 0.08 * v), 0.95, 2.2)
+        float stride = v / g.freq
+        g.beta = 0.42
+        if (stride > 0.0001) {
+            g.beta = Clampf(0.62 / stride, 0.16, 0.42)
+        }
+        g.reach = stride * g.beta
+        float k = Clampf(v, 2.5, 8.0) - 2.5
+        g.baseDrop = 0.002 * k
+        g.sag = 0.03 + 0.004 * k
+        g.lift = Clampf(0.05 + 0.04 * v, 0.08, 0.32)
+    } else {
+        g.beta = 0.62 - 0.04 * Clampf(v - 1.0, 0.0, 2.5)
+        g.freq = Fmax(0.55 + 0.22 * v, Fmax(v / 1.95, v * g.beta / 0.96))
+        g.reach = v / g.freq * g.beta
+        g.baseDrop = 0.0
+        g.sag = 0.004
+        g.lift = Clampf(0.05 + 0.015 * v, 0.05, 0.11)
+    }
+    return g
+}
+
+// The natural walk and run (docs/gameplay/walk_vs_run.md).
+function GaitForNatural(int state, float speed) -> Gait {
+    float v = speed
+    if (v < 0.0) {
+        v = 0.0
+    }
+    if (state == 17) {
+        return GaitForOld(state, v)
+    }
+    var g = NewGait(state, v)
+    g.drift = 1.0
+    if (g.run) {
+        g.freq = Clampf((140.0 + 8.5 * v) / 120.0, 0.95, 2.2)
+        float stride = v / g.freq
+        g.beta = 0.42
+        if (stride > 0.0001) {
+            g.beta = Clampf(kRunReach / stride, 0.16, 0.42)
+        }
+        g.reach = stride * g.beta
+        float k = Clampf(v, 2.5, 8.0) - 2.5
+        g.baseDrop = 0.002 * k
+        g.sag = 0.03 + 0.004 * k
+        g.lift = Clampf(0.05 + 0.04 * v, 0.08, 0.32)
+    } else {
+        g.beta = 0.62 - 0.08 * Clampf(v - 1.0, 0.0, 1.5)
+        g.freq = Fmax(0.55 + 0.22 * v, Fmax(v / 1.95, v * g.beta / kWalkReach))
+        g.reach = v / g.freq * g.beta
+        g.baseDrop = 0.0
+        g.sag = 0.004
+        g.lift = Clampf(0.05 + 0.015 * v, 0.05, 0.11)
+        float k = Clampf(g.reach / kWalkReach, 0.0, 1.0)
+        g.bias = 0.10 * g.reach
+        g.offAdd = 15.0 * k
+        g.offStart = 0.45
+        g.offSpan = 0.55
+    }
+    return g
+}
+
+function GaitFor(int state, float v, bool old) -> Gait {
+    if (old) {
+        return GaitForOld(state, v)
+    }
+    return GaitForNatural(state, v)
+}
+
+function SpeedFor(int state, float speed) -> float {
+    if (speed >= 0.0) {
+        return speed
+    }
+    return NaturalSpeed(state)
+}
+
+// Where one foot is at a point of the cycle: `sweep` its stride position, `fwd` where the ankle really is.
+struct FootState {
+    public float fwd
+    public float sweep
+    public float lift
+    public float pitch
+    public bool planted
+    public float u
+}
+
+function FootAt(float phase, Gait g) -> FootState {
+    var f = FootState { fwd = 0.0, sweep = 0.0, lift = 0.0, pitch = 0.0, planted = false, u = 0.0 }
+    float p = Frac(phase)
+    float off = 0.0
+    if (!g.crouch) {
+        off = 14.0 + 2.5 * Clampf(g.speed, 0.0, 6.0) + g.offAdd
+    }
+    float land = 0.0
+    if (!g.crouch) {
+        land = if (g.run) 12.0 else -9.0
+    }
+    if (p < g.beta) {
+        float u = p / g.beta
+        f.planted = true
+        f.u = u
+        f.sweep = g.reach * (0.5 - u)
+        float heelOff = 0.0
+        float strike = 0.0
+        if (!g.crouch) {
+            heelOff = Clampf((u - g.offStart) / g.offSpan, 0.0, 1.0)
+            strike = Clampf(1.0 - u / 0.2, 0.0, 1.0)
+        }
+        f.pitch = off * heelOff * heelOff + land * strike * strike
+        f.lift = AnkleLiftForPitch(f.pitch)
+    } else {
+        float u = (p - g.beta) / (1.0 - g.beta)
+        f.planted = false
+        f.u = u
+        float k = 0.0
+        if (g.run) {
+            k = Clampf((g.speed - 2.0) / 4.0, 0.0, 1.0)
+        }
+        f.sweep = g.reach * (Smooth01(math.Pow(u, 1.0 + 0.35 * k)) - 0.5)
+        f.sweep = f.sweep + k * (-0.14 * math.Sin(kPi * Clampf(u / 0.4, 0.0, 1.0))
+                                 + 0.16 * math.Sin(kPi * Clampf((u - 0.4) / 0.6, 0.0, 1.0)))
+        f.lift = g.lift * math.Sin(kPi * math.Pow(u, 0.75 - 0.2 * k) * Smooth01(u / 0.1))
+        f.pitch = off * (1.0 - u) * (1.0 - u) + land * u * u
+        f.lift = f.lift + AnkleLiftForPitch(f.pitch)
+    }
+    f.fwd = f.sweep - g.bias + g.drift * RockerDrift(f.pitch)
+    return f
+}
+
+// How far the hips must come down for this foot to reach the ground (a swinging foot counts, with its lift).
+function Need(FootState f, Gait g) -> float {
+    float maxLeg = kHipToAnkle * 0.998
+    float n = kHipToAnkle - math.Sqrt(Fmax(0.0, maxLeg * maxLeg - f.fwd * f.fwd)) - f.lift
+    if (f.planted) {
+        return n + g.sag * math.Sin(kPi * f.u)
+    }
+    return n
+}
+
+// The largest need over both feet at cycle point p, and whether a foot is down.
+function Support(float p, Gait g, ref bool planted) -> float {
+    float d = -1.0
+    planted = false
+    for (int leg = 0; leg < 2; leg++) {
+        FootState f = FootAt(p + 0.5 * (leg as float), g)
+        planted = planted || f.planted
+        d = Fmax(d, Need(f, g))
+    }
+    return d
+}
+
+function GaitHipYFor(Gait g, float ph) -> float {
+    bool anyPlanted = false
+    float drop = Support(ph, g, ref anyPlanted)
+    if (!anyPlanted) {
+        // Both feet off the ground: a ballistic arc from where the last foot pushed off to where the next one lands.
+        float s = Frac(ph) - g.beta
+        if (s >= 0.5) {
+            s = s - 0.5
+        }
+        float flightCycles = 0.5 - g.beta
+        float w = Clampf(s / flightCycles, 0.0, 1.0)
+        bool pl = false
+        float a = Support(g.beta - 0.0001, g, ref pl)
+        float b = Support(0.5 + 0.0001, g, ref pl)
+        float flight = flightCycles / g.freq
+        float rise = 0.5 * 9.81 * (0.25 * flight * flight) * 4.0 * w * (1.0 - w)
+        drop = a + (b - a) * w - rise
+    }
+    return -(g.baseDrop + drop)
+}
+
+// Walk and run share one phase; between them the two styles blend by runW.
+function GaitHipY(int state, MotionInputs mi, bool old) -> float {
+    float v = SpeedFor(state, mi.speed)
+    if (state == 17) {
+        return GaitHipYFor(GaitFor(17, v, old), mi.phase)
+    }
+    float w = mi.runW
+    float a = 0.0
+    if (w < 1.0) {
+        a = GaitHipYFor(GaitFor(2, v, old), mi.phase)
+    }
+    float b = 0.0
+    if (w > 0.0) {
+        b = GaitHipYFor(GaitFor(3, v, old), mi.phase)
+    }
+    return a + (b - a) * w
+}
+
+// A foot placed in the travel frame, then brought into the twisting pelvis's frame, then solved.
+function Place(ref Pose r, int thigh, int shin, int foot, FootState f, float hipX, float side, float rs, float rc, float c,
+               float sn, float down) {
+    float x = hipX + side - f.fwd * rs
+    float z = f.fwd * rc
+    float lx = x * c - z * sn
+    float lz = x * sn + z * c
+    SetLeg(ref r, thigh, shin, foot, lz, down - f.lift, lx - hipX, f.pitch)
+}
+
+function GaitPoseFor(ref Pose r, Gait g, float ph, float hipY, MotionInputs mi) {
+    float down = kHipToAnkle + hipY
+    FootState fl = FootAt(ph, g)
+    FootState fr = FootAt(ph + 0.5, g)
+    float half = 1.0
+    if (g.reach > 0.0001) {
+        half = 0.5 * g.reach
+    }
+    float sl = Clampf(fl.sweep / half, -1.0, 1.0)
+    float sr = Clampf(fr.sweep / half, -1.0, 1.0)
+    float v = g.speed
+    float twist = 3.0
+    if (!g.crouch) {
+        twist = if (g.run) Clampf(3.0 + 1.0 * v, 3.0, 9.0) else Clampf(3.0 + 1.5 * v, 3.0, 8.0)
+    }
+    float narrow = 0.0
+    if (g.run) {
+        narrow = Clampf((v - 2.0) * 0.012, 0.0, 0.05)
+    }
+    float tw = twist * sl * (kPi / 180.0)
+    float c = math.Cos(tw)
+    float sn = math.Sin(tw)
+    float rho = (mi.travelYaw - mi.lowerYaw) * (kPi / 180.0)
+    float rs = math.Sin(rho)
+    float rc = math.Cos(rho)
+    Place(ref r, bLThigh, bLShin, bLFoot, fl, -0.105, narrow, rs, rc, c, sn, down)
+    Place(ref r, bRThigh, bRShin, bRFoot, fr, 0.105, -narrow, rs, rc, c, sn, down)
+
+    // Arms swing against the legs; a walk loosely with the elbows nearly straight, a run pumping with them bent.
+    float armA = 0.0
+    float elbow = 0.0
+    if (g.crouch) {
+        armA = 8.0 + 5.0 * v
+        elbow = 30.0
+    } else if (g.run) {
+        armA = Clampf(8.0 + 6.0 * v, 18.0, 55.0)
+        elbow = Clampf(70.0 + 3.0 * v, 70.0, 95.0)
+    } else {
+        armA = Clampf(10.0 + 5.0 * v, 10.0, 30.0)
+        elbow = Clampf(8.0 + 4.0 * v, 8.0, 25.0)
+    }
+    float lArm = armA * sl
+    float rArm = armA * sr
+    float base = if (g.crouch) -18.0 else 0.0
+    r.b[bLUpArm] = V(base + lArm, 0.0, -8.0)
+    r.b[bRUpArm] = V(base + rArm, 0.0, 8.0)
+    r.b[bLFore] = V(-(elbow + 0.45 * Fmax(0.0, -lArm)), 0.0, 0.0)
+    r.b[bRFore] = V(-(elbow + 0.45 * Fmax(0.0, -rArm)), 0.0, 0.0)
+
+    // The pelvis turns with the stride, the shoulders counter-turn; the chest leans into speed, the head stays level.
+    float lean = 28.0
+    if (!g.crouch) {
+        lean = if (g.run) Clampf(2.0 + 1.2 * v, 2.0, 12.0) else Clampf(1.0 + 0.8 * v, 1.0, 5.0)
+    }
+    r.b[bHips] = V(0.0, twist * sl - mi.lowerYaw, 0.0)
+    r.b[bTorso] = V(lean + 9.0 * mi.landK, -1.8 * twist * sl + mi.lowerYaw, 0.0)
+    r.b[bHead] = V(-0.65 * lean, 0.8 * twist * sl, 0.0)
+}
+
+function GaitPose(ref Pose r, int state, MotionInputs mi, bool old) {
+    float ph = mi.phase
+    float v = SpeedFor(state, mi.speed)
+    if (state == 17) {
+        Gait g = GaitFor(17, v, old)
+        GaitPoseFor(ref r, g, ph, GaitHipYFor(g, ph) - 0.12 * mi.landK, mi)
+        return
+    }
+    float w = mi.runW
+    if (w <= 0.0 || w >= 1.0) {
+        int which = if (w >= 1.0) 3 else 2
+        Gait g = GaitFor(which, v, old)
+        GaitPoseFor(ref r, g, ph, GaitHipYFor(g, ph) - 0.12 * mi.landK, mi)
+        return
+    }
+    // Mid-switch: both styles at the same phase, blended.
+    Pose a = ZeroPose()
+    Pose b = ZeroPose()
+    Gait ga = GaitFor(2, v, old)
+    Gait gb = GaitFor(3, v, old)
+    GaitPoseFor(ref a, ga, ph, GaitHipYFor(ga, ph) - 0.12 * mi.landK, mi)
+    GaitPoseFor(ref b, gb, ph, GaitHipYFor(gb, ph) - 0.12 * mi.landK, mi)
+    for (int i = 0; i < boneCount; i++) {
+        Vec3 x = a.b[i]
+        Vec3 y = b.b[i]
+        r.b[i] = V(x.x + (y.x - x.x) * w, x.y + (y.y - x.y) * w, x.z + (y.z - x.z) * w)
+    }
+}
+
+// A state's natural pace (rig units/s), used when no speed is reported.
+public function NaturalSpeed(int state) -> float {
+    if (state == 3) {
+        return 4.8
+    }
+    if (state == 17) {
+        return 1.0
+    }
+    if (state == 7) {
+        return 0.8
+    }
+    return 1.5
+}
+
+// How much a walk at `speed` takes the run's style: eased in between 2.4 and 3.4 m/s.
+public function JogWeight(float speed) -> float {
+    float t = Clampf((speed - 2.4) / 1.0, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+// Stride cycles per second at `speed` (< 0: the natural pace), walk and run blended by runW; 0 without a stride.
+public function CycleFreq(int state, float speed, float runW, bool old) -> float {
+    float v = SpeedFor(state, speed)
+    if (state == 17) {
+        return GaitFor(17, v, old).freq
+    }
+    if (state == 2 || state == 3) {
+        return GaitFor(2, v, old).freq + (GaitFor(3, v, old).freq - GaitFor(2, v, old).freq) * runW
+    }
+    if (state == 7) {
+        float nominal = GaitFor(7, NaturalSpeed(7), old).freq
+        if (speed >= 0.0) {
+            return nominal * speed / NaturalSpeed(7)
+        }
+        return nominal
+    }
+    return 0.0
+}
+
+// A landing's knee give on a striding pose: the hips drop by 0.12 landK and both legs re-solve so the feet stay put.
+function Resolve(ref Pose r, int thigh, int shin, int foot, float drop) {
+    Vec3 th = r.b[thigh]
+    Vec3 sh = r.b[shin]
+    Vec3 ft = r.b[foot]
+    float a = kThigh
+    float b = kShin
+    float d2r = kPi / 180.0
+    float gamma = kPi - sh.x * d2r
+    float d = math.Sqrt(Fmax(a * a + b * b - 2.0 * a * b * math.Cos(gamma), 0.000001))
+    float alpha = math.Acos(Clampf((a * a + d * d - b * b) / (2.0 * a * d), -1.0, 1.0))
+    float phi = -th.x * d2r - alpha
+    float dz = d * math.Cos(phi)
+    float abd = th.z * d2r
+    float pitch = ft.x + th.x + sh.x
+    Leg l = LegIK(d * math.Sin(phi), dz * math.Cos(abd) - drop, dz * math.Sin(abd), pitch)
+    r.b[thigh] = V(l.thigh.x, th.y, l.thigh.z)
+    r.b[shin] = V(l.shin.x, sh.y, sh.z)
+    r.b[foot] = V(l.foot.x, ft.y, ft.z)
+}
+
+public function AbsorbLanding(ref Pose r, float landK) -> float {
+    if (landK <= 0.0) {
+        return 0.0
+    }
+    float drop = 0.12 * landK
+    Resolve(ref r, bLThigh, bLShin, bLFoot, drop)
+    Resolve(ref r, bRThigh, bRShin, bRFoot, drop)
+    r.b[bTorso].x = r.b[bTorso].x + 9.0 * landK
+    r.b[bLUpArm].z = r.b[bLUpArm].z - 10.0 * landK
+    r.b[bRUpArm].z = r.b[bRUpArm].z + 10.0 * landK
+    return -drop
+}
+
+function Clear(ref Pose r) {
+    for (int i = 0; i < boneCount; i++) {
+        r.b[i] = V(0.0, 0.0, 0.0)
+    }
+}
+
+// Between lying prone and standing: 0 on hands and knees, 1 kneeling on the right knee. Returns the hips' offset.
+public function KneelPose(int which, ref Pose r) -> float {
+    Clear(ref r)
+    if (which == 0) {
+        r.b[bHips] = V(60.0, 0.0, 0.0)
+        r.b[bTorso] = V(10.0, 0.0, 0.0)
+        r.b[bHead] = V(-55.0, 0.0, 0.0)
+        r.b[bLThigh] = V(-60.0, 0.0, -4.0)
+        r.b[bRThigh] = V(-60.0, 0.0, 4.0)
+        r.b[bLShin] = V(90.0, 0.0, 0.0)
+        r.b[bRShin] = V(90.0, 0.0, 0.0)
+        r.b[bLFoot] = V(-30.0, 0.0, 0.0)
+        r.b[bRFoot] = V(-30.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(-70.0, 0.0, -8.0)
+        r.b[bRUpArm] = V(-70.0, 0.0, 8.0)
+        return 0.42 - (kHipToAnkle + kAnkleH)
+    }
+    float hipH = 0.42
+    r.b[bTorso] = V(15.0, 0.0, 0.0)
+    r.b[bHead] = V(-10.0, 0.0, 0.0)
+    SetLeg(ref r, bLThigh, bLShin, bLFoot, 0.30, hipH - kAnkleH, 0.0, 0.0)
+    r.b[bRThigh] = V(8.0, 0.0, 0.0)
+    r.b[bRShin] = V(88.0, 0.0, 0.0)
+    r.b[bRFoot] = V(-35.0, 0.0, 0.0)
+    r.b[bLUpArm] = V(-30.0, 0.0, 8.0)
+    r.b[bLFore] = V(-45.0, 0.0, 0.0)
+    r.b[bRUpArm] = V(0.0, 0.0, -6.0)
+    return hipH - (kHipToAnkle + kAnkleH)
+}
+
+// The phase a gait starts at when stepping off from a stand.
+public function StartPhase(int state, float speed, bool old) -> float {
+    return 0.5 * GaitFor(state, SpeedFor(state, speed), old).beta
+}
+
+// The hips' height offset (rig units): the stride's bob, the crouch and prone drops, the landing dip.
+public function HipY(int state, MotionInputs mi, bool old) -> float {
+    if (state == 2 || state == 3 || state == 17) {
+        return GaitHipY(state, mi, old) - 0.12 * mi.landK
+    }
+    if (state == 6) {
+        return -0.17
+    }
+    if (state == 7) {
+        return -0.78
+    }
+    if (mi.landK > 0.0 && state == 1) {
+        return -0.12 * mi.landK
+    }
+    return 0.0
+}
+
+// The pose of built-in state `state` (the Character's numbering, 1..19) at clock time t.
+public function MotionPose(int state, float t, MotionInputs mi, bool old, ref Pose r) {
+    Clear(ref r)
+    if (state == 1) {   // idle: breathing, a slow weight shift, now and then a glance to one side
+        float s = math.Sin(t * 1.8)
+        r.b[bTorso] = V(1.5 * s, 0.0, 0.0)
+        r.b[bLUpArm] = V(-6.0, 0.0, -10.0 + 1.2 * s)
+        r.b[bRUpArm] = V(-6.0, 0.0, 10.0 - 1.2 * s)
+        r.b[bLFore] = V(-22.0, 0.0, 0.0)
+        r.b[bRFore] = V(-22.0, 0.0, 0.0)
+        float sway = math.Sin(t * 0.45)
+        r.b[bHips].z = r.b[bHips].z + 2.2 * sway
+        r.b[bTorso].z = r.b[bTorso].z - 1.4 * sway
+        float cyc = math.Fmod(t, 9.0)
+        if (cyc > 6.0 && cyc < 8.0) {
+            float e = math.Sin((cyc - 6.0) * 0.5 * 3.14159265)
+            float side = if (math.Fmod(t / 9.0, 2.0) < 1.0) 1.0 else -1.0
+            r.b[bHead].y = r.b[bHead].y + side * 22.0 * e
+            r.b[bHead].x = r.b[bHead].x + 2.0 * e
+        }
+    } else if (state == 2 || state == 3) {   // walk, run
+        GaitPose(ref r, state, mi, old)
+    } else if (state == 4) {   // wave
+        r.b[bRUpArm] = V(0.0, 0.0, 125.0)
+        r.b[bRFore] = V(-8.0, 0.0, 22.0 * math.Sin(t * 8.0))
+        r.b[bLUpArm] = V(-6.0, 0.0, -8.0)
+        r.b[bLFore] = V(-18.0, 0.0, 0.0)
+    } else if (state == 5) {   // jump
+        SetLeg(ref r, bLThigh, bLShin, bLFoot, 0.26, 0.42, 0.0, 10.0)
+        SetLeg(ref r, bRThigh, bRShin, bRFoot, -0.16, 0.72, 0.0, 35.0)
+        r.b[bRUpArm] = V(-48.0, 0.0, 8.0)
+        r.b[bRFore] = V(-62.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(28.0, 0.0, -8.0)
+        r.b[bLFore] = V(-18.0, 0.0, 0.0)
+        r.b[bTorso] = V(6.0, 4.0, 0.0)
+        r.b[bHead] = V(-6.0, 0.0, 0.0)
+    } else if (state == 18) {   // fall
+        SetLeg(ref r, bLThigh, bLShin, bLFoot, 0.10, 0.66, 0.03, -4.0)
+        SetLeg(ref r, bRThigh, bRShin, bRFoot, -0.02, 0.73, -0.03, 4.0)
+        r.b[bLUpArm] = V(-12.0, 0.0, -58.0)
+        r.b[bRUpArm] = V(-12.0, 0.0, 58.0)
+        r.b[bLFore] = V(-22.0, 0.0, 0.0)
+        r.b[bRFore] = V(-22.0, 0.0, 0.0)
+        r.b[bTorso] = V(4.0, 0.0, 0.0)
+        r.b[bHead] = V(8.0, 0.0, 0.0)
+    } else if (state == 19) {   // hang from a ledge
+        r.b[bLUpArm] = V(-170.0, 0.0, 6.0)
+        r.b[bRUpArm] = V(-170.0, 0.0, -6.0)
+        r.b[bLFore] = V(-8.0, 0.0, 0.0)
+        r.b[bRFore] = V(-8.0, 0.0, 0.0)
+        float s = math.Sin(t * 1.6)
+        SetLeg(ref r, bLThigh, bLShin, bLFoot, 0.04 + 0.02 * s, 0.76, 0.02, 25.0)
+        SetLeg(ref r, bRThigh, bRShin, bRFoot, -0.02 + 0.02 * s, 0.77, -0.02, 25.0)
+        r.b[bHead] = V(-14.0, 0.0, 0.0)
+    } else if (state == 6) {   // crouch
+        float s = math.Sin(t * 2.2)
+        float down = kHipToAnkle - 0.17
+        SetLeg(ref r, bLThigh, bLShin, bLFoot, 0.12, down, 0.03, 0.0)
+        SetLeg(ref r, bRThigh, bRShin, bRFoot, 0.04, down, -0.03, 0.0)
+        r.b[bTorso] = V(28.0 + 1.5 * s, 0.0, 0.0)
+        r.b[bHead] = V(-20.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(-20.0, 0.0, -12.0)
+        r.b[bRUpArm] = V(-20.0, 0.0, 12.0)
+        r.b[bLFore] = V(-32.0, 0.0, 0.0)
+        r.b[bRFore] = V(-32.0, 0.0, 0.0)
+    } else if (state == 17) {   // crouch-walk
+        GaitPose(ref r, 17, mi, old)
+    } else if (state == 7) {   // prone, and the crawl when moving
+        r.b[bHips] = V(90.0, 0.0, 0.0)
+        r.b[bHead] = V(-52.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(-158.0, 0.0, 12.0)
+        r.b[bRUpArm] = V(-158.0, 0.0, -12.0)
+        r.b[bLFore] = V(-20.0, 0.0, 0.0)
+        r.b[bRFore] = V(-20.0, 0.0, 0.0)
+        r.b[bLThigh] = V(0.0, 0.0, -6.0)
+        r.b[bRThigh] = V(0.0, 0.0, 6.0)
+        if (mi.speed > 0.15) {
+            float c = math.Sin(mi.phase * 2.0 * kPi)
+            float kl = Fmax(0.0, -c)
+            float kr = Fmax(0.0, c)
+            r.b[bLUpArm].x = r.b[bLUpArm].x + 20.0 * c
+            r.b[bRUpArm].x = r.b[bRUpArm].x - 20.0 * c
+            r.b[bLFore].x = r.b[bLFore].x - 25.0 * kr
+            r.b[bRFore].x = r.b[bRFore].x - 25.0 * kl
+            r.b[bLThigh] = V(0.0, 0.0, -(6.0 + 24.0 * kl))
+            r.b[bLShin] = V(0.0, 0.0, 34.0 * kl)
+            r.b[bRThigh] = V(0.0, 0.0, 6.0 + 24.0 * kr)
+            r.b[bRShin] = V(0.0, 0.0, -34.0 * kr)
+            r.b[bTorso].y = 4.0 * c
+            float side = math.Sin(mi.travelYaw * (kPi / 180.0))
+            float toR = Fmax(0.0, side)
+            float toL = Fmax(0.0, -side)
+            r.b[bLUpArm].z = r.b[bLUpArm].z - (28.0 * toL - 10.0 * toR)
+            r.b[bRUpArm].z = r.b[bRUpArm].z + (28.0 * toR - 10.0 * toL)
+            r.b[bTorso].z = r.b[bTorso].z + 10.0 * (toL - toR)
+            r.b[bLThigh].z = r.b[bLThigh].z - 14.0 * toL
+            r.b[bRThigh].z = r.b[bRThigh].z + 14.0 * toR
+        }
+    } else if (state == 8) {   // point forward
+        r.b[bRUpArm] = V(-88.0, 0.0, 8.0)
+        r.b[bRFore] = V(-4.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(-6.0, 0.0, -8.0)
+        r.b[bLFore] = V(-18.0, 0.0, 0.0)
+        r.b[bTorso] = V(0.0, -6.0, 0.0)
+    } else if (state == 9) {   // clap
+        float c = 18.0 * (0.5 + 0.5 * math.Sin(t * 7.0))
+        r.b[bLUpArm] = V(-50.0, 0.0, 30.0 - c)
+        r.b[bRUpArm] = V(-50.0, 0.0, -30.0 + c)
+        r.b[bLFore] = V(-46.0, 0.0, 0.0)
+        r.b[bRFore] = V(-46.0, 0.0, 0.0)
+        r.b[bHead] = V(-4.0, 0.0, 0.0)
+    } else if (state == 10) {   // thumbs up
+        r.b[bRUpArm] = V(-12.0, 0.0, 22.0)
+        r.b[bRFore] = V(-130.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(-6.0, 0.0, -8.0)
+        r.b[bLFore] = V(-18.0, 0.0, 0.0)
+    } else if (state == 11) {   // salute
+        r.b[bRUpArm] = V(-110.0, 0.0, -5.0)
+        r.b[bRFore] = V(-105.0, 0.0, -35.0)
+        r.b[bLUpArm] = V(-6.0, 0.0, -8.0)
+        r.b[bLFore] = V(-18.0, 0.0, 0.0)
+        r.b[bHead] = V(-6.0, 0.0, 0.0)
+        r.b[bTorso] = V(-2.0, 0.0, 0.0)
+    } else if (state == 12) {   // both hands up, open
+        float s2 = math.Sin(t * 6.0)
+        r.b[bLUpArm] = V(-8.0, 0.0, -125.0)
+        r.b[bRUpArm] = V(-8.0, 0.0, 125.0)
+        r.b[bLFore] = V(-8.0, 0.0, 16.0 * s2)
+        r.b[bRFore] = V(-8.0, 0.0, -16.0 * s2)
+    } else if (state == 13) {   // happy, cheering
+        float b = math.Sin(t * 6.0)
+        r.b[bLUpArm] = V(-30.0, 0.0, -75.0)
+        r.b[bRUpArm] = V(-30.0, 0.0, 75.0)
+        r.b[bLFore] = V(-15.0, 0.0, 0.0)
+        r.b[bRFore] = V(-15.0, 0.0, 0.0)
+        r.b[bHead] = V(-12.0, 0.0, 0.0)
+        r.b[bTorso] = V(-4.0 + 2.0 * b, 0.0, 0.0)
+    } else if (state == 14) {   // sad
+        float b = math.Sin(t * 1.4)
+        r.b[bTorso] = V(20.0 + 1.0 * b, 0.0, 0.0)
+        r.b[bHead] = V(26.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(-10.0, 0.0, -6.0)
+        r.b[bRUpArm] = V(-10.0, 0.0, 6.0)
+        r.b[bLFore] = V(-8.0, 0.0, 0.0)
+        r.b[bRFore] = V(-8.0, 0.0, 0.0)
+    } else if (state == 15) {   // angry
+        float b = math.Sin(t * 5.0)
+        r.b[bTorso] = V(14.0, 1.5 * b, 0.0)
+        r.b[bHead] = V(12.0, 0.0, 0.0)
+        r.b[bLUpArm] = V(-22.0, 0.0, -10.0)
+        r.b[bRUpArm] = V(-22.0, 0.0, 10.0)
+        r.b[bLFore] = V(-85.0, 0.0, 0.0)
+        r.b[bRFore] = V(-85.0, 0.0, 0.0)
+    } else if (state == 16) {   // thinking
+        r.b[bRUpArm] = V(-60.0, 0.0, 0.0)
+        r.b[bRFore] = V(-125.0, 0.0, -25.0)
+        r.b[bHead] = V(-4.0, 14.0, 0.0)
+        r.b[bLUpArm] = V(-6.0, 0.0, -8.0)
+        r.b[bLFore] = V(-18.0, 0.0, 0.0)
+    }
+
+    // The landing's knee give after a jump (walk and run fold it into their stride).
+    if (mi.landK > 0.0 && state == 1) {
+        float lk = mi.landK
+        float down = kHipToAnkle - 0.12 * lk
+        SetLeg(ref r, bLThigh, bLShin, bLFoot, 0.03, down, 0.0, 0.0)
+        SetLeg(ref r, bRThigh, bRShin, bRFoot, 0.03, down, 0.0, 0.0)
+        r.b[bTorso].x = r.b[bTorso].x + 12.0 * lk
+        r.b[bLUpArm].z = r.b[bLUpArm].z - 14.0 * lk
+        r.b[bRUpArm].z = r.b[bRUpArm].z + 14.0 * lk
+    }
+    if (mi.landK > 0.0 && (state == 2 || state == 3)) {
+        r.b[bLUpArm].z = r.b[bLUpArm].z - 10.0 * mi.landK
+        r.b[bRUpArm].z = r.b[bRUpArm].z + 10.0 * mi.landK
+    }
+}
+
+// ---- C functions the engine calls (AnimationLogic.hpp, HumanoidMotion.cpp) --------------------------------------------
+
+export "C" function okay_anim_curve_locate(ptr<Keyframe> k, long n, int wrap, float t, ptr<long> i, ptr<float> u) -> bool {
+    unsafe {
+        long li = 0
+        float fu = 0.0
+        if (!CurveLocate(k, n, wrap, t, ref li, ref fu)) {
+            return false
+        }
+        i[0] = li
+        u[0] = fu
+        return true
+    }
+}
+export "C" function okay_anim_curve_evaluate(ptr<Keyframe> k, long n, int wrap, bool smooth, float t) -> float {
+    unsafe { return CurveEvaluate(k, n, wrap, smooth, t) }
+}
+export "C" function okay_anim_curve_reduce(ptr<Keyframe> k, long n, bool smooth, float tolerance, ptr<long> keep) -> long {
+    unsafe { return CurveReduce(k, n, smooth, tolerance, keep) }
+}
+
+unsafe function ReadPose(ptr<Vec3> p, ref Pose r) {
+    for (int i = 0; i < boneCount; i++) {
+        r.b[i] = p[i as unsigned long]
+    }
+}
+
+unsafe function WritePose(Pose r, ptr<Vec3> p) {
+    for (int i = 0; i < boneCount; i++) {
+        p[i as unsigned long] = r.b[i]
+    }
+}
+
+export "C" function okay_anim_motion_pose(int state, float t, ptr<MotionInputs> mi, bool old, ptr<Vec3> out) {
+    unsafe {
+        Pose r = ZeroPose()
+        MotionPose(state, t, mi[0], old, ref r)
+        WritePose(r, out)
+    }
+}
+export "C" function okay_anim_motion_hip_y(int state, ptr<MotionInputs> mi, bool old) -> float {
+    unsafe { return HipY(state, mi[0], old) }
+}
+export "C" function okay_anim_motion_natural_speed(int state) -> float {
+    return NaturalSpeed(state)
+}
+export "C" function okay_anim_motion_cycle_freq(int state, float speed, float runW, bool old) -> float {
+    return CycleFreq(state, speed, runW, old)
+}
+export "C" function okay_anim_motion_jog_weight(float speed) -> float {
+    return JogWeight(speed)
+}
+export "C" function okay_anim_motion_start_phase(int state, float speed, bool old) -> float {
+    return StartPhase(state, speed, old)
+}
+// The caller checks landK > 0 and a whole pose (the C++ AbsorbLanding's early return).
+export "C" function okay_anim_motion_absorb_landing(ptr<Vec3> pose, float landK) -> float {
+    unsafe {
+        Pose r = ZeroPose()
+        ReadPose(pose, ref r)
+        float y = AbsorbLanding(ref r, landK)
+        WritePose(r, pose)
+        return y
+    }
+}
+export "C" function okay_anim_motion_kneel_pose(int which, ptr<Vec3> out) -> float {
+    unsafe {
+        Pose r = ZeroPose()
+        float y = KneelPose(which, ref r)
+        WritePose(r, out)
+        return y
+    }
+}

@@ -1,0 +1,9 @@
+// Design note 71: the lambda `spawn` runs is searched for module variables used without synchronization.
+module thread_spawn_lambda_global
+import okay.thread
+long ticks = 0
+function main() {
+    var h = spawn () => {
+        ticks += 1
+    }
+}

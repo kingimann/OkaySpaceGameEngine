@@ -1,7 +1,7 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // RHI: the engine's rendering hardware interface. One small set of calls that every
-// drawing backend implements (OpenGL, Software, Direct3D 11, Direct3D 12 and Vulkan today;
+// drawing backend implements (OpenGL, Software and Direct3D 11 today, Metal written;
 // WebGPU in a later round), so a rendering feature is written ONCE on top of
 // it instead of once per renderer. Design, mapping per backend and the migration
 // order: docs/rendering/rhi.md.
@@ -498,37 +498,9 @@ bool WrapD3D11Targets(Device& dev, void* rtv, void* dsv, int width, int height, 
 /// reads, block-compressed included) as a sampled RHI texture, e.g. a picture from the D3D11 renderer's texture
 /// cache. The RHI holds a reference while the handle lives. Empty handle on other backends.
 TextureHandle WrapD3D11ShaderView(Device& dev, void* srv, int width, int height);
-/// A Direct3D 12 device on an EXISTING ID3D12Device (void*, so this header needs no Windows headers). `commandQueue`
-/// (ID3D12CommandQueue*, a direct queue) is the queue it submits to: give the host renderer's queue so the GPU keeps
-/// their work in order; null makes the device its own. It runs framesInFlight (3) frames ahead: per frame slot one
-/// command allocator, one upload ring (uniforms, dynamic buffers, texture uploads) and one shader-visible descriptor
-/// range, and one fence value; EndFrame() sends the frame and waits only when the slot it takes next is still in use
-/// (Stats::frameWaits). ReadTexture waits for the GPU (Stats::cpuWaits). The same HLSL as Direct3D 11 (shader model 5.0).
-/// Null on other platforms or when `d3d12Device` is null. Swap chains are off-screen textures for now (like Direct3D 11).
-std::unique_ptr<Device> CreateD3D12Device(void* d3d12Device, void* commandQueue = nullptr);
-/// The caps a Direct3D 12 device on `d3d12Device` has (what CreateD3D12Device fills). A default (Software) Caps on
-/// other platforms or when `d3d12Device` is null.
-Caps QueryD3D12Caps(void* d3d12Device);
-/// Direct3D 12 only: the pipeline state objects the device has made (its cache: one per distinct pipeline description
-/// and target formats, shared by pipelines with the same description). 0 on other backends.
-std::size_t D3D12PipelineStates(Device& dev);
-
-/// A Vulkan device (RHI/VulkanDevice.cpp): the Vulkan loader is opened at run time (libvulkan.so.1 / vulkan-1.dll, no
-/// link-time dependency; the declarations are ours, RHI/VulkanApi.hpp), with its own instance and device on the first
-/// physical device that has a graphics queue (a discrete one first). Shaders are the description's SPIR-V
-/// (ShaderDesc::spirvVertex / spirvFragment). It runs framesInFlight (3) frames ahead like the Direct3D 12 device: per
-/// frame slot a command pool, an upload ring and descriptor pools; EndFrame() waits only when the slot it takes next is
-/// still in use (Stats::frameWaits); ReadTexture waits for its copy (Stats::cpuWaits). Null when there is no Vulkan (no
-/// loader, no driver, no device with a graphics queue); `why` then says which. Swap chains are off-screen textures for now.
-/// Not chosen by any renderer yet: the player and editor keep their backends.
-std::unique_ptr<Device> CreateVulkanDevice(std::string* why = nullptr);
-/// Whether a Vulkan device can be made here (makes one and lets it go). `why` as above.
-bool VulkanAvailable(std::string* why = nullptr);
-/// Vulkan only: the VkPipelines the device has made (its cache: one per distinct pipeline description and target formats).
-/// 0 on other backends.
-std::size_t VulkanPipelineCount(Device& dev);
-/// Vulkan only: the blocks of device memory its sub-allocator holds (each one vkAllocateMemory). 0 on other backends.
-std::size_t VulkanMemoryBlocks(Device& dev);
+// The RHI's own Direct3D 12 and Vulkan devices were deleted on 2026-12-05 (docs/status/duplicates_script_render.md): no
+// renderer used them, and OkayRenderer (bgfx) draws with Direct3D 12 and Vulkan. Backend::D3D12 and Backend::Vulkan stay
+// as names (the Direct3D 12 scene renderer reports its frames as D3D12), and so do the barrier commands (Metal).
 
 /// The text the Direct3D 11 and 12 backends put before every HLSL stage (defines rhiClip).
 extern const char* const kHlslPrelude;

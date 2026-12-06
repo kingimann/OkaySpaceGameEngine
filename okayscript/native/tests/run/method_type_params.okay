@@ -3,21 +3,21 @@
 import okay.math
 
 struct Pair<A> {
-    A left
-    A right
-    function Map2<U>(this, (A) => U f) -> Pair<U> {
+    public A left
+    public A right
+    public function Map2<U>(this, (A) => U f) -> Pair<U> {
         return Pair<U> { left = f(left), right = f(right) }
     }
-    function Fold<R>(this, R start, (R, A) => R f) -> R {
+    public function Fold<R>(this, R start, (R, A) => R f) -> R {
         return f(f(start, left), right)
     }
 }
 struct Counter {
-    long n
-    function Echo<T>(this, T value) -> T {
+    public long n
+    public function Echo<T>(this, T value) -> T {
         return value
     }
-    function Add<T: math.Number>(ref this, T by) {
+    public function Add<T: math.Number>(ref this, T by) {
         n += by as long
     }
 }

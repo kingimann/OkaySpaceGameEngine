@@ -110,7 +110,8 @@ cmake --build "$BUILD_DIR" -j "$JOBS"
 #     OkaySpaceScriptEditor.exe, OkaySpaceVisualScript.exe, OkaySpaceBrowser.exe, OkayConsole.exe   (the programs of their own)
 #     okay.exe               (the engine's command line; the editor's "Connect to Claude" starts `okay mcp` from here)
 #     okayspace-relay.exe    (multiplayer NAT relay, if built)
-#     okayscript.exe         (the OkayScript command line: run and compile scripts without the editor)
+#     okayscript.exe         (the OkayScript command line: run scripts, and `okayscript build` makes .exe programs)
+#     okay/                  (OkayScript's standard library files, for reading; the compiler carries its own copy)
 #     VERSION.txt
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/Tools"
@@ -138,6 +139,22 @@ done
 # okayscript.exe: the OkayScript command line (okayscript/cli): runs a script without the editor, compiles it to a bytecode
 # file (--compile) and runs that (docs/scripting/okayscript_bytecode.md; examples\okayscript_bytecode shows how).
 [ -f "$BUILD_DIR/okayscript/okayscript.exe" ] && cp "$BUILD_DIR/okayscript/okayscript.exe" "$OUT_DIR/Tools/"
+# Then the same okayscript.exe with OkayScript's native compiler in it replaces it (okayscript/native/build.sh --windows:
+# the same command-line code for scripts, plus `build`, `run`, `check` and `lsp`; `okayscript build hello.okay` makes
+# hello.exe, examples\okayscript_native shows how). Its standard library (okayscript/okay) is built into the program; the
+# files are also copied to Tools\okay\ for reading and for the VS Code extension. If it cannot be built here, the script
+# runner above stays and says plainly that `build` is not in it. OKAY_DIST_NATIVE_OKAYSCRIPT=0 skips it.
+if [ "${OKAY_DIST_NATIVE_OKAYSCRIPT:-1}" != "0" ]; then
+    if OKAYSCRIPT_OUT="$(cd "$BUILD_DIR" && pwd)/okayscript-native" JOBS="$JOBS" bash okayscript/native/build.sh --windows &&
+       [ "$(head -c2 "$BUILD_DIR/okayscript-native/okayscript.exe")" = "MZ" ]; then
+        cp "$BUILD_DIR/okayscript-native/okayscript.exe" "$OUT_DIR/Tools/okayscript.exe"
+        mkdir -p "$OUT_DIR/Tools/okay"
+        cp -r okayscript/okay/. "$OUT_DIR/Tools/okay/"
+        echo "Tools/okayscript.exe: with the native compiler (okayscript build)"
+    else
+        echo "::warning title=OkayScript compiler not shipped::OkayScript's native compiler did not build for Windows; Tools/okayscript.exe is the script runner only" >&2
+    fi
+fi
 # okay-texture.exe: our texture tool (mips, atlas, compress to DDS); examples\texture shows how to use it.
 [ -f "$BUILD_DIR/bin/okay-texture.exe" ] && cp "$BUILD_DIR/bin/okay-texture.exe" "$OUT_DIR/Tools/"
 # okay-render-bench.exe: the renderer benchmark (docs/rendering/benchmarks.md): Tools\okay-render-bench.exe --renderer d3d11 --out bench-d3d11
@@ -214,7 +231,12 @@ modeling
 modeling_tools
 node_playground
 obj_texture_paths
+okayscript_ai
+okayscript_async
 okayscript_bytecode
+okayscript_native
+okayscript_old_project
+okayscript_net
 old_project
 own_readers
 own_wav
@@ -255,6 +277,11 @@ for d in $EXAMPLE_DIRS; do
         [ -f "$f" ] && cp "$f" "$OUT_DIR/examples/$d/"
     done
 done
+# examples/okayscript_ai/path_demo.okay imports the engine's OkayScript ports of grid paths, perception and navmesh
+# paths (`import grid_path`), found beside the program (docs/try_it/osai-*.md). Not their *_c.okay C interfaces: those
+# are for objects linked into C++ only.
+cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okayscript/engine/ai/navmesh.okay \
+   "$OUT_DIR/examples/okayscript_ai/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 

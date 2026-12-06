@@ -152,6 +152,11 @@ Instead a tool helps: `okayscript migrate file.okay` (stage 12) infers what it c
 words, and lists each place that needs a person's choice. Module files and script files can live in one project; a
 script calls a module's exported functions through the native bridge (section 7).
 
+(2026-12-05: a different `okayscript migrate <project folder>` exists now, for the 2026-12 syntax changes, not for
+turning scripts into module files: it renames types, rewrites declarations and `std.` imports, with a dry run, a backup
+and refusals; see `docs/wiki/okayscript/Compiler-Commands-and-Options.md` and `okayscript/src/Migrate.cpp`. The
+script-to-module tool described above is still not built.)
+
 ### 1.2 What changes inside a module file
 
 | Topic | Script file (today, unchanged) | Module file |
@@ -405,7 +410,7 @@ i32 main() {
 | Text | `string_view` (a read-only view of UTF-8 bytes: pointer + length), `string` (owned, growable) | Literals are `string_view`. Before 2026-12-04: `str` and `String`. |
 | Arrays | `T[N]` fixed size, a value; `T[]` a slice (view: pointer + length), passed like a borrow | Indexing is bounds-checked. |
 | Optional | `T?` | `none`, `??`, `?.`, `if (x is T v)`. No null anywhere else. |
-| Structs | `struct` | Values. Copyable when every field is copyable and it has no `Cleanup`; otherwise move-only. |
+| Structs | `struct` | Values. Copyable when every field is copyable, it has no `Cleanup` and it holds no okay.sync value (22.1); otherwise move-only. |
 | Enums | `enum`, plain or with data per case | A tag plus the largest case. `match` must cover every case. |
 | Classes | `class`, `shared class` | Heap objects with a reference count. `shared class` uses atomic counts and may cross threads. |
 | Owners | `Box<T>` (one owner on the heap), `Rc<T>`-like sharing is `class` | `Box<Shape>` holds any Shape (dynamic dispatch). |
@@ -776,7 +781,7 @@ module (`print`, `println`, `panic`, `assert`, `String`, `str`, `List`, `Map`, `
 | `okay.os` | args, environment, process (run, wait, exit), time and clocks, sleep | 7 |
 | `okay.thread`, `okay.sync` | threads, atomics, mutex, channel | 10 |
 | `okay.async` | executor, timers, async I/O | 14 |
-| `okay.net` | TCP, UDP, DNS lookups over the OS; HTTP over our own code later | 14 |
+| `okay.net` | TCP, UDP, DNS lookups over the OS; HTTP over our own code later. **Done 2026-12-06** (networking half of stage 14): `okayscript/okay/net.okay`, `net/linux.okay` (system calls, epoll), `net/windows.okay` (ws2_32, `WSAPoll`), `net/dns.okay` (RFC 1035, our own); see the wiki's Standard Library Reference | 14 |
 | `okay.ffi` | C strings, `extern` helpers | 9 |
 | `okay.crypto` | **not written by us** (rule 18): hashing and signatures call libsodium through C interop when needed | owner decides |
 
@@ -1436,8 +1441,9 @@ Still outside CMake, CI and releases (rule 24a). OkayCodegen got additive change
   comparisons, `as` to and from integers and between the two floats. An integer becomes a float only with `as`; an
   `f32` widens to `f64` by itself. Float to integer truncates toward zero, saturates, and gives 0 for NaN. Division by
   zero gives infinity or NaN and does not panic. SSE2 scalar instructions; System V passes floats in xmm0..7.
-  Printing is the shortest text that reads back to the same value (Burger and Dybvig 1996, on small bignums written in
-  `okay.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
+  Printing is the shortest text that reads back to the same value (128-bit fixed point scaled by a generated table of
+  powers of ten, after the ideas of Ryu and Schubfach; Burger and Dybvig 1996 on small bignums when that cannot decide;
+  all written in `okay.core`): plain for exponents -5 to 15 (`1.0`, `0.1`, `1e16` is `1e16`), else `d.ddde-N`; `nan`, `inf`, `-inf`, `-0.0`.
 - **`char`:** a 32-bit Unicode scalar value. `'a'`, `'\n'`, `'\u{1F600}'`, and multi-byte literals. `u32 as char` is
   checked (a surrogate or a value above 0x10FFFF panics with `invalid character value`; a constant is refused with
   OS2003); `u8 as char` and `char as u32` always work; other `char` conversions are OS2016. `print` writes UTF-8.
@@ -1464,7 +1470,9 @@ compiler, the new test set gave 0 of 104 run, 0 of 26 panic and 52 of 81 bad. Th
 `bash tools/okaycodegen/build.sh --test` is green.
 
 ### 17.4 Written from, and IP
-Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996), our own code.
+Float printing: Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately" (1996); U. Adams, "Ryu: Fast
+Float-to-String Conversion" (PLDI 2018) and R. Giulietti, "The Schubfach way to render doubles" (2020) for the idea of
+the fixed-point scaling; our own code, the table made by `okayscript/native/tests/math/gen_shortest_tables.py`.
 UTF-8: RFC 3629. Line table: DWARF 5 section 6.2. SSE2 encodings: Intel SDM (instruction set reference). No code,
 tables or tests were taken from another project. IP conflicts: none found.
 
@@ -1784,6 +1792,36 @@ fit).
 **Other intrinsics:** `panic("message")` (a function may end with it), `CheckIndex(i, n)`, `CleanupAt(p)` (unsafe: run
 the cleanup of what p points at; how the collections clean up their items).
 
+**Values that hold a lock** (added 2026-12-06; 3.1 rules 2 and 3): an okay.sync value (an `Atomic`, a `Mutex`, a
+`Channel` and the rest of that module), or a struct, array or enum case that holds one by value, is shared state that
+other threads use through its address, so it is never copied. A plain parameter is a borrow to read (rule 3), and for
+such a value the caller now passes the address of its own value, not the address of a copy it made (other struct
+arguments still get a copy: it costs little and keeps `unsafe` code from changing what the callee reads). Before this,
+`function Bump(sync.Mutex<long> m)` locked a copy of the caller's Mutex, so the lock protected nothing and the change
+was lost. Everything that would copy such a value moves it instead, as a value that needs cleanup (rule 2): `var b =
+a` leaves `a` moved (OS2059 if it is read again), a plain parameter cannot give it away (OS2057), a field, an element
+or a module variable cannot either (OS2058, "holds a lock, so it is never copied"), a `spawn () => ..` lambda that uses
+it takes it, and `spawn F(m)` with a plain parameter is refused like a borrow of a value that needs cleanup (OS2081;
+OS2205 for an async function). So the Copyable rule of section 2.1 reads: copyable when every field is copyable, it has
+no Cleanup and it holds no okay.sync value. Decision: the design already says a plain parameter is a borrow, so the
+value is lent, not refused; only copies are refused. `TypeHoldsLock` (`Check.cpp`) decides it; the call lowering
+(`Lower.cpp`, `CallWith`) reads it. Not done: a `Guard` taken from a Mutex does not keep the Mutex from moving while the
+Guard lives (it points into the old place; the Guard cannot leave its function, OS2088, so this needs a move inside one
+function).
+
+**Fields a constructor sets** (added 2026-12-06): `T(args)` starts as zeros and then runs the constructor. A field whose
+type needs cleanup and cannot start as zeros (a struct with a constructor and no `@zeroable`, such as okay.fs's
+`File`, whose zero handle is standard input on Linux; a class reference; a function or interface value) holds no value
+until the constructor sets it. Before this, the constructor's first `file = fs.Open(..)` cleaned up the zero bytes
+first, so a `File` field closed handle 0. Now the checker follows such fields through the constructor as it follows
+variables that start without a value (set on every path, merged at `if` and loops): the constructor must set each one
+on every path before it ends or returns, and must not read it, or use `this` as a whole (a method call, `this` passed
+on), before it is set (OS2250). An `=` that the checker cannot prove comes after an earlier one (the first, or one after
+an `if` that set it on one path only) gets a hidden flag (`Stmt::fieldSetVar`, a register that starts false): the old
+value is cleaned up only when the flag says there is one. Later `=`, moves and the value's own end clean up every value
+once (`tests/run/ctor_field_first_set.okay` counts them). A field with a starting value (`Res r = Res(1)`) is set before
+the constructor runs and is not followed. Not followed yet: a lambda made inside the constructor that uses `this`.
+
 ### 22.2 Example (from `tests/run/tokenizer.okay`, which uses all of the above together)
 
 ```
@@ -1812,7 +1850,9 @@ wrongly; OS2049 a value lent to be changed used again in the same call; OS2050 `
 OS2051 an arm that is never reached; OS2052 a pattern that does not fit; OS2053 type arguments that cannot be worked
 out; OS2054 a type that cannot start as zeros; OS2055 `this` misused; OS2056 wrong number of type arguments; OS2057
 move out of a lent value; OS2058 move out of a field, an element or a `ref` result; OS2059 use after move, move inside
-a loop; OS2060 a module variable that needs cleanup; OS2061 a `ref` result that is not inside a parameter. (OS2040 to
+a loop; OS2060 a module variable that needs cleanup; OS2061 a `ref` result that is not inside a parameter. OS2250 (2026-12-06, 22.1
+"Fields a constructor sets"): a constructor field that cannot start as zeros read, or `this` used, before the
+constructor sets it, or not set on every path. (OS2040 to
 OS2042 are C interop's, section 21; the stage 4 codes that collided were renumbered to OS2055 and OS2056 at the merge.)
 
 ### 22.4 Tests (as run, linux-x64 machine, 4 cores)
@@ -2140,7 +2180,7 @@ are unchanged and get the new passes.
 
 | File | Pass | Written from |
 |---|---|---|
-| `opt/scalar.cpp` | constant folding and propagation, copy propagation, algebra (`x+0`, `x*1`, `x*0`, `x-x`, `x==x`, multiply by 2^k is a shift, unsigned divide and modulo by 2^k are a shift and a mask); a branch that a known constant decides is not followed | Wegman and Zadeck 1991 (the idea), ISO C integer rules |
+| `opt/scalar.cpp` | constant folding and propagation, copy propagation, algebra (`x+0`, `x*1`, `x*0`, `x-x`, `x==x`, multiply by 2^k is a shift, unsigned divide and modulo by 2^k are a shift and a mask); a branch that a known constant decides is not followed; float operations on constants (`foldFloatConstant`, round M1: one IEEE 754 operation at a time, never a NaN result or an out-of-range conversion, so the bits match both targets) | Wegman and Zadeck 1991 (the idea), ISO C integer rules, IEEE 754-2019 |
 | `opt/cfg.cpp` | graph, dominators, removal of unreachable blocks, branches on constants, jump threading, joining blocks that run in a row | Cooper, Harvey, Kennedy 2001 |
 | `opt/dce.cpp` | dead code from liveness (also removes a value that is overwritten before it is read) | Aho, Lam, Sethi, Ullman |
 | `opt/inline.cpp` | inlining of small direct calls (cost: instructions, a call inside counts 8; at most 14, or 26 with a constant argument) | textbook inlining |
@@ -2809,9 +2849,8 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 
 ### 30.7 Not done, unverified
 
-- Not done: spawning closures and methods (closures arrived with section 29 while this stage was built; the entry
-  function of 30.1 is the one place they plug in, and the race walk does not follow calls through function values or
-  interface values yet);
+- Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
+  calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
   out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
@@ -3239,6 +3278,19 @@ change works on them); what only the compiler can fix is listed in 34.4. Every r
   text reads back as it), and the big numbers use only the limbs they can need (from the exponent and the power of
   ten) instead of all 40. 2,118,006 printed values (random bits, whole numbers, f32, subnormals, values near 1, 2^53
   and 2^24) and 1,200,000 more are the same text as before.
+- **Shortest digits in fixed point** (round M1, 2026-12-05; `core.okay`, `ShortestDigitsScaled`): the interval's two
+  ends and the value (4f - 2 or 4f - 1, 4f, 4f + 2 times 2^(e-2)) are each multiplied by 10^-j, j = floor((e-2) log10 2),
+  kept as a 128-bit number from a generated table (616 entries, `tests/math/gen_shortest_tables.py`, which also checks
+  the log formula and the shift range for every exponent); the 192-bit product keeps 64 bits after the point and is at
+  most 1.07 units of 2^-64 below the true value. Whether a scaled number is whole is decided exactly from its factors of
+  2 and 5; a fraction too close to the next whole number gives up (0), and then the big-integer method answers. Digits
+  are cut while a multiple of the next power of ten stays in the interval; the cut digits pick the nearer neighbour.
+  Checked against the big-integer method on 6,014,080 values (random binary64 and binary32 bits, short decimals, every
+  exponent's power of two and largest significand, subnormals, powers of ten and their neighbours): 0 differences, 0
+  give-ups; 2,000,000 random doubles read back by ParseF64 to the same bits; the short run is
+  `tests/run/float_shortest_scaled.okay`. It also found a bug in the big-integer method: its first guess at the exponent
+  (top * 1233 / 4096) could be 1 too high for negative exponents, so 9.93609067034236e-265 printed as ...e-264; the
+  guess is now floor(top * 78913 / 2^18) + 1. json_bench executes 46.5% fewer instructions, json_typed_bench 53.7%.
 - **`fs.ReadAll`** asks `Stat` for the size and reserves it once, then reads into the room that is left (a file that
   fits: one read and one more that sees the end). Before, each read reserved 64 KiB more, so every file grew its
   String to 64 KiB and then to 128 KiB, and okay.mem's `Realloc` copied the whole old block. **`String.Reserve`** now
@@ -4763,6 +4815,115 @@ Unverified: a real Windows run, an ARM64 run, quiet-machine timings, the whole e
 conflicts: none found in the new code; the RFC's dictionary and transform list stay where they were recorded
 (`docs/status/THIRD_PARTY.md`, `engine/src/Core/BrotliDictionary-LICENSE.txt`) and are not copied.
 
+### 59.11 Input: the engine's input glue in OkayScript, chosen at start (2026-12-06)
+
+`okayscript/engine/input/input.okay` holds the decisions of the engine's Input folder (`engine/include/okay/Input/**`,
+`engine/src/Input/**`, the tracker's row "Input"): `TapHold` (tap or hold), the physical-key glue of `PlatformKeys.hpp`
+(`KeyForLetter`, the chars of a key press, of the held main keys and of the extended keys, the mouse masks, the Game
+view's button rule), the touch controls of `TouchControls.cpp` (which control holds which finger or the mouse, the pad's
+directions, the stick's knob, value and dead zone) and `GameInput.cpp` (the order of the block reasons, the Interact
+action's bindings, a component's use key, who owns a pickup, drop or lean key). Decisions:
+
+- **What stays C++, and why.** Walking the scene and reading and writing components stays: the scene is C++ (row
+  "Scenes") and OkayScript cannot hold its objects. The calls into OkayInput (`Input::...`, `InputActions::...`) stay:
+  OkayInput is C++ (its own row). `engine/src/Input/EngineInputHost.cpp` stays whole: it is only the engine's side of
+  OkayInput's C++ interfaces (Prefs, Paths, Accessibility, the platform's controllers, the toast), C++ virtual classes
+  installed before `main`. `FeedMouseWheelEvent` stays: two OkayInput calls and a sign. The C++ hands the decisions
+  plain facts (structs with the same fields in the same order on both sides, flags as `unsigned char`) or, where a fact
+  must be read lazily and in order, a C callback with a context pointer: the block reasons ask `probe(ctx, reason)` one
+  at a time, the Interact bindings `read(ctx, device, what, code, player)`, the key glue `held(ctx, key)` and
+  `charKey(ctx, c)`. A C++ template that took a lambda gets one `extern "C"` thunk per lambda type (`inputlogic::thunk`).
+- **One home for the C++ decisions.** `engine/include/okay/Input/InputLogic.hpp` has every decision as a `...Cpp`
+  function on the same facts, and the dispatching functions the engine calls. It includes only the standard library, so
+  the comparison test includes it; the key numbers it writes out are checked against `okay::platform::Key` and
+  `okay::Input`'s key chars by `static_assert` in `PlatformKeys.hpp`. The C++ files now gather facts first and decide
+  after; the decisions are the same, but some facts are now read even when an earlier one already decided (a seat list
+  when a build key already matched); none of those reads has an effect.
+- **Chosen at start, C++ by default.** With `--release` the OkayScript calls are 1.6x to 3.2x the C++ time per call
+  (table below): the C++ inlines these small functions and its lambdas, the OkayScript ones are calls into an object and
+  each callback an indirect call. Rule 2b allows no measured path to get slower, so the engine built with
+  `OKAY_OKAYSCRIPT_INPUT` (on wherever OkayScript builds objects, as for every system) has both versions and runs the
+  C++ one unless the environment variable `OKAY_OKAYSCRIPT_INPUT=1` is set when it starts (`inputlogic::UseOkayScript`,
+  read once; tests switch with `SetUseOkayScript`). That keeps the release as fast as before and lets the owner try the
+  OkayScript version on it (docs/try_it.md "osinput"). The player and the editor log which one runs
+  (`[input] input glue: ...`). `-DOKAY_OKAYSCRIPT_INPUT=OFF` builds the C++ one only. The dispatching functions sit in an
+  inline namespace named after the build (`okayscript_version` / `cpp_version`): OkayConsole links the engine and
+  `console/system`, which uses `TapHold.hpp` without the engine, so the two sets keep different names.
+- **One file.** The four parts share the key numbers and `Char` (a C++ `char` as a sign-extended int); engine modules
+  cannot import each other yet (59, "imports between engine modules"), so they are one module.
+- **No language capability was missing.** Everything used was there: structs at the C boundary, `ref` to an element
+  through a `ptr`, C function pointers with a context, `switch`, float `math.Sqrt`.
+
+Checked: `tests/okayscript_compare/interop/input_compare.cpp`: 2,000 tap-or-hold buttons over 200 frames, 153,600
+letter keys, 384,000 key presses, 9,000 held-key sets on 3,000 random keyboard layouts (letters missing, repeated or
+anywhere), 10,269 mouse masks and buttons, 2,000 Game-view sequences, 360,000 touch frames (3,000 scenes of up to 8
+controls with fingers that land, move, lift, repeat an id and come back, and a mouse), 8,000 edge cases (a finger on a
+pad's exact diagonal, a stick exactly at its dead zone, a pickup or seat exactly at its reach), 204,800 block-reason
+masks, 120,000 Interact reads and 160,000 each of the four use-key questions, 50,000 each of the pickup and lean owners:
+0 differences, floats bit for bit, and every callback asked the same questions in the same order; on linux-x64 (debug
+and `--release`), linux-x64-shared and the windows-x64 stand-ins. Changing the OkayScript in five places (a `<` for a
+`<=` at the dead zone, at the pad's diagonal, at a seat's and a pickup's reach, a skipped taken-finger check, a wrong
+reason bit) made the test fail each time. Time per call or frame, `--release`, best of 5, a machine with load about 10 on
+4 cores: a touch frame of 8 controls 2.7x (59 against 163 ns), the held main keys 2.8-3.0x, the extended keys 1.6-1.7x,
+tap-or-hold 2.1x (1.2 against 2.5 ns), "use key is" 3.1x. In the engine (Release build, `tests/test_okayscript_systems.cpp`, a 210-object scene with 8 touch controls and 2 fingers, best of 5): `TouchControls::Sample` 4.0 against 4.1 us (+3%, the scene walk dominates), `LeanKeyTaken` 0.96 against 0.99 us (+3%), the held keys 0.17 against 0.44 us (2.5x); the same test found 24,000 touch frames and 155,600 key cases the same. The engine's input tests (`test_input_deep`, `test_input_keyboard_mouse`, `test_touch_controls`, `test_ui_input_guard`, `test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_INPUT=1` and with `=0` (`test_input_wiring`, `test_interact_seat_dialogue` and `test_mobile` were not run here: the disk was too full to link them). Unverified: a real Windows run,
+quiet-machine timings.
+
+**Plain char on ARM64.** The first real ARM64 run (CI) differed in the Interact reads and "use key down": the C++
+widened a key's char with `(int)(char)code`, and plain char is unsigned on Linux AArch64 (signed on x86-64 and with
+MSVC), so a code above 127 reached the device read as 200 there and as -56 everywhere else; the OkayScript always
+sign-extends (`Char`). The C++ now says `signed char`, the same answer on every machine (the engine turns the code
+back into a `char`, so nothing it reads changes). `input_compare` checks codes -128 to 255 directly, and
+`input_compare_uchar` runs the whole program with `-funsigned-char` (`interop/NAME.cxxflags`), which gave the ARM64
+job's exact counts on x86-64 before the fix. Not a compiler problem: the ARM64 code generator did what it was asked.
+
+**Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
+found.
+
+### 59.12 Animation: the keyframe curves and the humanoid's procedural motion (2026-12-06)
+
+Row "Animation" of `docs/status/okayscript_migration.md`, the part with no scene: `okayscript/engine/animation/animation.okay`.
+
+- **What moved.** AnimationCurve's `Locate`, `Evaluate` (linear, and the monotone cubic Hermite with Fritsch-Butland
+  tangents) and `Reduce` (keyframe reduction of a linear curve); and all of `HumanoidMotion` (the walk and run strides,
+  the old and the natural gait, the crouch walk and the crawl, idle, jump, fall, hang, the gestures and emotions, the
+  landing's knee give, the kneeling poses). The C++ is the reference and the fallback: the curve functions moved into
+  `engine/include/okay/Animation/AnimationLogic.hpp` (`Curve...Cpp`, the class calls them), HumanoidMotion's into
+  `HumanoidMotion::cpp`; the public functions dispatch.
+- **Run-time choice**, as in the Input port (59.11, PR #1597): an engine built with `OKAY_OKAYSCRIPT_ANIMATION` has both and runs the C++
+  unless `OKAY_OKAYSCRIPT_ANIMATION=1` is set at start, because the OkayScript copy is slower per call (rule 2b). The
+  player and the editor log `[anim] animation math: ...` once.
+- **The C library's math.** The motion calls sin, cos, atan2, acos and pow; the C library chooses their last bit, and
+  okay.math's are correctly rounded (float) or within 1 ulp, so the two copies cannot agree to the bit with different
+  libraries. HumanoidMotion.cpp names those five through `OKAY_HUMANOID_MOTION_MATH` (std by default), and the
+  comparison test compiles it with okay.math's (exported by `animation_compare.okay`): then every value must be the
+  same. The engine test measures the real difference: at most 0.000069 degrees on 20,000 poses (78% the same bits).
+- **The segment search** is written out in both copies (halving for the first key not before t, what std::lower_bound
+  is specified to return), so a curve with a NaN time is searched the same way too.
+- **No language capability was missing.** `in` is a keyword (parameters are named `mi`); a struct local must be set
+  before use, so a pose starts from `ZeroPose()` (an array without a value is zeros).
+
+Checked: `tests/okayscript_compare/interop/animation_compare.cpp`: 360,000 curve readings and locates (6,000 curves of up
+to 40 keys: repeated and nearly repeated times, flat and straight runs, a NaN or an infinity in one in fifty; times
+inside, outside, on a key and odd; every wrap mode and out-of-range ones; linear and smooth), 24,000 reductions at nine
+tolerances and odd ones, 120,000 each of poses, hip heights, stride frequencies, start phases and landing gives (every
+state and invalid ones, random and edge clocks, speeds, phases, blends, angles, landing envelopes; old and natural
+gait), the kneeling poses, and 3,904 edges (phase sixty-fourths, a phase exactly at lift-off and touch-down, a curve
+spanning exactly Mathf::Epsilon): 0 differences on linux-x64 (debug and `--release`), linux-x64-shared and the windows-x64
+stand-ins; the arm64 objects build; the windows-x64 objects link into a MinGW program (not run). Changing the OkayScript
+in ten places (the tangent's peak test, the search's `<`, the reduction's `>`, the stance end, the crawl and flight
+thresholds, the landing's angle sign, a walk clamp, the wrap's span test) made the test fail each time, except the
+idle glance's start (`cyc > 6` against `>=`), which changes nothing: the glance's weight is sin 0 there. Engine
+(Release, `tests/test_okayscript_systems.cpp`): 120,000 curve readings and 3,000 reductions the same bits through
+AnimationCurve; time per call, best of 5, a machine with load about 5: `AnimationCurve::Evaluate` on 300 smooth keys
+25.6-31.9 ns against 49.0-62.6 ns (1.9-2.0x), `HumanoidMotion::Pose` (walk-run blend) 446-571 against 1,143-1,461 ns
+(2.6x); interop with `--release`, 2.1x for the curve. The engine's animation tests (`test_animation`, `test_anim_playback`,
+`test_animclip`, `test_gait_continuity`, `test_walk_vs_run`, `test_locomotion`, `test_char_anim`, `test_anim_jitter`,
+`test_humanoid_template`, `test_stance`, `test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_ANIMATION=1` and `=0`.
+Unverified: a real Windows run, quiet-machine timings.
+
+**Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
+found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,
@@ -5689,3 +5850,646 @@ from Granlund and Montgomery's paper); no other language's collection API, names
   the view rule), Granlund and Montgomery's paper for the division, and textbook loop fusion; our own code and names.
   The query step names are our own list (owner default 4), not another language's collection API. Possible IP
   conflicts: none found.
+
+## 71. Expressiveness round E7: structured threads (2026-12-05)
+
+The seventh round of the expressiveness plan (item X20) on top of round E6's lambda copies (X12). Native compiler
+(`okayscript/native/src/`) and the library (`okayscript/okay/thread.okay`). Owner default 11 of the plan taken: the
+structured calls run on OS threads now; `async` tasks are to reuse the `Scope` shape later. Our own design from general
+ideas (fork-join, a scope that joins what it started, borrowing checked by flow), extending section 30's threads and
+race check in place (rule 19d: one thread system; `ParallelFor` and its job struct are gone, `thread.Each` replaces
+them). Error codes OS2170 to OS2175.
+
+- **The calls.** `thread.Gather(count, (i) => value) -> List<R>` (results in order of i), `thread.Each(count, parts,
+  (first, end) => ..)` (ranges of nearly equal length, at least 1 part, no more than count), `thread.Scope((s) => {
+  s.Start(() => ..) .. })` (every task started has ended when Scope returns), and `spawn () => body`. All four are
+  library code: generic functions whose lambda parameter is a type parameter `F: (unsigned long) => R`, so each lambda
+  gets its own copy of the call (E6), and the thread runs a small trampoline (`RunIndex`, `RunRange`, `RunNothing`)
+  spawned with the lambda value as an argument; in the trampoline the call of the lambda is a direct call. The calling
+  thread runs the last task itself (n tasks start n - 1 threads).
+- **Spawning a lambda value.** `spawn` refused function values (they may borrow the frame that made them). It now
+  takes one only in okay.thread's `unsafe` code (Check.cpp `Spawn`): the checker has checked the lambda where the program
+  wrote it, and okay.thread joins the thread before that frame ends. A function type is not Transferable anywhere else
+  (`ThreadSafe` gave a wrong answer for it before: it fell through to the struct case).
+- **The race check, extended (ThreadLambda, CaptureAt).** The lambda given to Gather, Each, Start (and the Scope's own
+  lambda, which runs beside its tasks) is marked where it is checked (`taskArg_`, `LambdaFrame::task`); every name it
+  captures is **read only** (`VarInfo::threadShared`; nested lambdas inherit it; assignment, `ref` arguments, `ref this`
+  methods such as `Push`, `foreach (ref ..)` and moves are refused, OS2171) and must be **Shareable** (OS2172; a
+  `string_view` or slice is allowed there because what it looks into belongs to a caller that waits). A lambda given to
+  Start may not capture a variable of the Scope's lambda (or of a lambda inside it), `s` included (OS2173): that frame
+  ends before the Scope joins. Only a lambda written at the call or a function's name is taken (OS2170): a function
+  value in a variable may capture what nothing checked, and an `own` lambda's copies would be shared and cleaned up by
+  one thread. A Gather result must be Transferable (OS2175). The lambda (or named function) is a root of section 30's
+  walk for module variables (OS2084), so everything it can reach is searched. `Tasks` is neither Transferable nor
+  Shareable, has a destructor (so it cannot be copied out of the parameter it is lent as), and its only constructor is
+  in okay.thread.
+- **A Scope task's captures outlive the Scope's lambda.** A borrowing lambda's captures block (the addresses of what it
+  uses) is in the frame of the function that wrote it, here the Scope's lambda, which returns before the Scope joins.
+  The thread stress test found it (a task's count missing in one run of three on x86-64). `Tasks.Start` now copies the
+  block (`LambdaEnvSize<F>()`, a compile-time constant only okay.thread may ask for) into a block of its own that the
+  Scope frees after the join; the addresses in it point outside the Scope's lambda (OS2173), so they stay valid.
+- **Errors (owner's requirement: errors from threads go to the scope).** A lambda given to these calls may throw: its
+  error type is taken from its first `throw` or `try` (`FuncInfo::inferError`). The call then becomes the library's
+  `..Throwing` twin (`GatherThrowing<R, E, F>` and so on: a generic error type `throws E` is now allowed, checked per
+  instance; `Unify` binds E from a function type's `throws`). Each task's error waits in a slot of its own (an `E?`,
+  zeroed, written only by its task); after every thread has ended, the first error in task order is thrown and the
+  others cleaned up. For a Scope, a task that can fail passes its error type to the Scope's lambda as a `try` would
+  (only directly in that lambda, outside `try` blocks, one error type: OS2174), and the Scope's own error comes first.
+  Messages and traces show the name the program wrote (`Gather`), and calling a twin by name is refused (OS2170).
+- **Panics** in a task end the process with exit code 70 and the task's thread number and trace, as section 30 does
+  for any thread (`panic/thread_gather_panic`).
+- **Fixes found on the way.** A literal for a parameter of a named type of a generic function (`Gather(5, ..)`'s
+  `unsigned long count`) was checked as an `int` before the parameter's type was known (the old ParallelFor calls wrote
+  `1000000 as unsigned long`). A capture first made by a lambda inside a loop of another lambda read as "used before it
+  is set" after the loop (`IsSet`). The instance a generic is checked as, and functions of types that mention a type
+  parameter deeper down (`List<Handle<R>>`), are no longer compiled (`CheckOnly`; before, one failed to link).
+- **Tests.** run: `thread_gather`, `thread_scope_borrow`, `thread_errors`, `thread_spawn_lambda`,
+  `thread_race_allowed` (the cases the check must let through), `thread_scope_stress`, and `thread_parallel_sum` and
+  `thread_parallel_histogram` moved from ParallelFor to Each; panic: `thread_gather_panic`; bad (one per refusal, 26):
+  `thread_gather_write_capture`, `thread_gather_push_capture`, `thread_each_ref_capture`, `thread_nested_lambda_write`,
+  `thread_scope_write_capture`, `thread_scope_body_write`, `thread_scope_foreach_ref`, `thread_scope_local`,
+  `thread_scope_tasks_capture`, `thread_scope_inner_local`, `thread_scope_keep_tasks`, `thread_gather_function_value`,
+  `thread_gather_own_lambda`, `thread_gather_class_capture`, `thread_gather_pointer_capture`,
+  `thread_gather_view_result`, `thread_gather_global_race`, `thread_each_global_named`, `thread_scope_global_direct`,
+  `thread_start_error_in_try`, `thread_start_error_mismatch`, `thread_gather_error_ignored`,
+  `thread_spawn_lambda_class`, `thread_spawn_lambda_global`, `thread_spawn_lambda_pointer`, `thread_throwing_direct`.
+  Results (`build.sh --test`, this machine): run 286/286, bad 512/512 on each of linux-x64, linux-arm64 (simulator) and
+  windows-x64 (stand-ins); panic 69/70, 67/68, 67/68 in that run, the one failure being `thread_gather_panic`'s expected
+  trace naming an old library line, fixed and checked on the three targets; interop, selfhost, fs and command tests
+  pass. The thread stress test (every `run/thread_*.okay`, now 22 programs) run 100 times each per target: 6,600 runs,
+  0 failures (the run before the captures fix failed on `thread_scope_stress`).
+- **Speed (rule 2b).** The benchmark check: every count +0.00% except thread_sum, rewritten with Gather and
+  queries, 292,172,121 to 248,361,760 executed AArch64 instructions (-15.0%: a struct result with an array instead of a
+  List whose items were bounds-checked); `thread_scope_bench` added (3,000 rounds of a Gather of 4 tasks and a Scope of
+  2 tasks plus its own work; the C++ twin uses std::thread the same way). Wall clock (CPU seconds, best of 7, 4 cores
+  shared with other work): thread_sum 0.150 s against 0.199 s before the rewrite and 0.160 s for the C++ (0.90x to 1.05x
+  over runs); thread_scope_bench 1.08 to 1.12 s against 0.80 to 0.89 s (1.2x to 1.4x: each task is a new thread with
+  an mmap'd stack, where glibc keeps stacks for reuse); `run_compare.sh` over all 19 benchmarks, geometric mean 1.04.
+  Lines (scratchpad sloc.py: code lines / tokens): thread_sum 44 / 255 to 30 / 182 (the C++ 34 / 277; the plan's 28 /
+  166); thread_parallel_histogram 37 / 187 to 33 / 158; thread_parallel_sum 20 / 132 to 22 / 109.
+- **Not done:** a task that changes its own part of a borrowed List or slice (each task its range; today results go
+  through Gather, an Atomic or a Mutex); a pool of reusable threads (each task is a new OS thread; the new benchmark's
+  extra system time is the stack's mmap and munmap); `async` tasks on the Scope shape; `spawn` of a method or of a
+  function value in a variable. Unverified: real Windows and real ARM64 machines (the stand-ins and the simulator only).
+- **Written from** the design note's sections 29 (lambdas), 30 (threads and the race check), 35 and 50 (typed errors)
+  and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
+  twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
+  found.
+
+## 72. Expressiveness round E8: interop and safety (2026-12-05)
+
+The eighth and last round of the expressiveness plan: X27 (`export "C"` lists), the rest of X22 (safe forms that
+replace the common `unsafe` pointer patterns of the interop ports and the library; slices as fields and results came in
+round E6, section 70) and X25 (`defer`). Native compiler (`okayscript/native/src/`), the library (`okayscript/okay/`)
+and the engine ports (`okayscript/engine/`). Owner default 15 of the plan taken: the name prefix is written once. Our
+own design from general ideas (generated wrapper functions, scope-exit actions run by the existing cleanup list); no
+other language's syntax for these or code. Error codes OS2180 to OS2186 (OS2182 not used).
+
+- **X27: `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }`.** The parser keeps the list (`ModuleFile::
+  exportLists`, `ExportList`/`ExportListEntry`; `Vec3.Plus` is one token, split at the dot). The checker makes one
+  `export "C"` function per entry (`Checker::ExportLists`, `ExportEntryFunc`) after every signature and interface
+  default body is known, so `Vec3.Plus` from math.Fieldwise is found: a `FuncDecl` owned by its `FuncInfo`
+  (`ownDecl`), its types named with `TypeRefOf` (the `$typeN` names the query code already uses), its C symbol checked
+  by the one helper the hand-written ones use (`CSymbol`, split out of `Declare`: OS2040 where C functions cannot be,
+  OS2042 for a name used twice). Then it is checked and lowered as if written by hand, so every type rule (OS2041) is
+  the existing one, shown at the entry. Its parameters: a method's `this` by value (`ptr<T>` for `ref this`), each
+  parameter by value, `ptr<T>` for `ref`, `ptr<T>` and `unsigned long` for a slice; its body, in `unsafe`: a null
+  pointer (`ref`) or a null pointer with a count above 0 (slice) is a panic that names the function and the parameter,
+  then the call with `p[0]` (lent with `ref`) and `p[0..n]`. Refused: a target that is not a function or a struct's
+  method of the module (OS2180; another module's function: write one here that calls it), a bad prefix or an empty list
+  (OS2180), a generic target, a constructor or destructor, a C function, a target that throws, a `ref` or slice result
+  (OS2181). Default argument values do not apply (C passes every parameter).
+- **Zero cost.** `tests/same_code/export_list` (methods by value and through a pointer, a `ref` parameter, a slice)
+  compiles to the same `--release --ir` as the wrappers written by hand with the same checks, on all three targets
+  (`--emit obj`: same_code cases may now have a `.flags` file; the comparison puts functions in name order first, since
+  the list's functions come after the module's own, and numbers panic sites in order of first use as it did strings).
+  The added work against the old hand-written wrappers, which did not check, is the null test: one or two compares per
+  pointer per call.
+- **X22: the safe forms, and the ports moved to them.** Most `unsafe` code in the ports was one of five patterns, each
+  with a safe form: a pointer and a count read with `p[i]` (a slice), a pointer to an output (`ref`), an output buffer
+  with no length (a slice: C now says how much room there is, and writing past it is a panic, where it wrote over
+  memory before), a pointer cast to read a float's bits (`math.Bits`/`math.FromBits`), and the C wrapper that
+  dereferences C's pointers (an `export "C"` list). The library gained the slice forms its ports needed, written once
+  around the existing code (rule 19d): okay.core's `Utf8DecodeAt` and `Utf8EncodeAt` (the one decoder and encoder, on a
+  slice; the encoder writes through a 4-byte local and copies with checked indexes), and `hash.Fnv1aBytes` takes a slice
+  (it took a pointer and a count). `tests/same_code/safe_forms` shows a `ref` parameter instead of a pointer to a local,
+  `math.Bits`/`FromBits` instead of a pointer cast and a slice from C's pointer walked with `foreach` the same IR as the
+  unsafe code on all three targets. A safe function that takes a slice and is also kept as a function of its own (not
+  only inlined) receives the slice by its address: two loads more at its entry, its loop the same (checksum's CRC-32
+  loop: the same instructions per byte; Adler-32 takes each 5,552-byte run as a slice of the slice, two range checks a
+  run).
+  - Ports moved (all seven that only the comparison programs link): `engine/math/vec3.okay`, `bounds.okay`,
+    `noise.okay`, `engine/core/rng.okay`, `utf8.okay`, `base64.okay`, `checksum.okay`. Lines inside `unsafe` (blocks
+    and unsafe functions, counted by a script that follows the braces): 457 to 61; `unsafe` blocks 51 to 7, unsafe
+    functions 27 to 0. What stays: the two adapters that give a `string_view`'s bytes to Crc32 and Adler32, bounds'
+    timing loop (kept as it was, so the timing measures Raycast and not a new loop around it: a loop over two slices was
+    6% slower), and four hot loops (Base64's encoder, lenient and padded decoders, UTF-8's ToUtf32) that check the output's room once and
+    then go through `s.Data()` (new: a slice's first item as a pointer, as `string_view.Data()`; taking it is safe):
+    with every index checked they were 2.4x slower (encode and lenient decode) and 9-14% slower (padded, ToUtf32) in
+    the comparison programs' timing, and a measured path may not get slower (rule 2b). Their whole files 1,285 to
+    1,218 code lines (9,744 to 8,269 tokens). Timing of the comparison programs (`OKAY_INTEROP_TIMING=1`, `--release`,
+    best of two runs, this shared machine; before is HEAD's port with its harness): base64 encode 0.49 and 0.49 ns a
+    byte, lenient 0.60 and 0.60, padded 10.9 and 10.7; utf8 length, is_valid and to_utf32 within 5% (noise of the
+    machine); rng NextUInt32 1.34 and 1.32 ns; checksum CRC-32 2.10 and 2.09, Adler-32 the same; bounds raycast 28-29
+    ns both; noise unchanged (only its C entry and a `ref` changed; same IR). C signatures that changed (the comparison programs follow them):
+    every output buffer gains its room (`okay_base64_encode(p, n, out, room, ..)`, the utf8 converters, rng's
+    get_state), and rng's `fork`, `fork_named` and `get_state` take the Rng by value (they only read it). Unchanged: checksum's (the engine links it).
+  - Not moved: inflate, deflate, brotli and png_filter (2,273 lines inside `unsafe`): the engine links them with fixed
+    C signatures and they are measured paths (PNG, HTTP, WOFF2); png_filter reads 8 bytes at a time through a pointer
+    cast, which has no safe form yet (a checked little-endian load of a slice would be one). The language's own interop
+    tests (`tests/interop/*.okay`) test the raw forms on purpose and stay.
+  - Soundness fixes in the library: okay.core's `Utf8Decode` (reads `left` bytes at a pointer) and the prelude's
+    `PanicSite`, `MainError`, `ClassLeakCheck` (compiled code calls them with its own records) were plain functions
+    taking pointers, so safe code could call them with any address; they are `unsafe function`s now, as is inflate's
+    private `Le32`. The library (`okayscript/okay/**`): lines inside `unsafe` 2,766 to 2,760, `unsafe` blocks 207 to 204,
+    unsafe functions 78 to 81 (four that were wrongly safe now say so; `Fnv1aBytes` is no longer one); five pointer
+    casts became `math.Bits`/`FromBits`, and the two slice forms add two small blocks. Most of the library's `unsafe`
+    is the heap, the collections and the operating system layer, which are pointer code by nature.
+- **X25: `defer statement`.** Runs the statement at every way out of the block it is written in, the latest first,
+  mixed in that order with the cleanup of the block's own values. Lowering: one more kind of entry in the list of what
+  a block owns (`Owned::kind == kDefer`, the statement), so `CleanTo`, which every way out already calls (a block's
+  end, `return`, `break`, `continue`, an error leaving through `SendError`), lowers the statement there; a deferred
+  statement is lowered once per way out. While compiling (section 57) a block runs its `defer`s when it is left. A
+  panic does not run them (no unwinding, section 35). Checked where it is written (`DeferStmt`, called only from
+  `BlockStmts`, so only directly in a block, OS2183; also no declaration or `defer` as its statement), and kept sound
+  by four rules: it cannot leave its own code (`return`, `throw`, `break`/`continue` to a loop outside it, a `try`
+  whose error would leave it: OS2184; `loops` and `tries` are emptied while it is checked); it cannot move a variable
+  from outside it, and no variable it uses can move before its block ends (OS2185; the names it uses are recorded as
+  they are checked, `DeferUsesVar`, and the move path of `Consume` asks, `DeferMoveCheck`); it cannot use a name that
+  points into another variable or a view (a `match` or `is` name, a `ref` local, a `string_view`, slice or struct
+  holding one, a lambda that borrows names: OS2186), whose target could change before it runs; a view parameter may be
+  used, and then cannot be set again (OS2185). The flow after a `defer` is the flow before it (it runs later). `Tidy`
+  no longer merges a block that holds a `defer` into the block around it. `defer` stays a usable name (`AtDefer`: a
+  statement only when a name, `{` or `if` follows on the same line).
+- **Tests.** run: `defer_basic` (loops with break and continue, return from an inner block, errors, owned values and
+  defers in one order, switch, match, a `try` inside a defer, lambdas, the top level), `defer_handles` (a block from
+  `mem.Alloc` freed on every way out: LiveBlocks 0), `defer_compile_time`, `hash_fnv` (the slice form); panic:
+  `defer_panic` (not run on a panic), `export_list_null`, `export_list_null_slice` (linux-x64: an executable with
+  `export "C"`); bad: `defer_*` (13) and `export_list_*` (15); same_code: `export_list`, `safe_forms`; interop:
+  `export_list` (C++ calling a list's functions: a method by value and through a pointer, slices read and written,
+  `ref` parameters) and the seven moved ports' comparisons, the same results bit for bit as before; `run/slice_data` (`s.Data()`). Results (`build.sh --test`, this machine): run 290/290, panic 73/73, bad 541/541, same_code 5/5 on linux-x64; run 290/290, panic 69/69, bad 541/541, same_code 5/5 on linux-arm64 (simulator); run 291/291, panic 69/69, bad 541/541, same_code 5/5 on windows-x64 (stand-ins); interop 24/24 linux-x64, 24/24 linux-x64-shared, 22/22 windows-stand-ins, 24 linux-arm64 and windows-x64 objects built (the okay-cc ARM64 run needs an okay-cc build, not here); selfhost, commands (14/14), lsp and okay.math pass; wiki examples 376/376.
+- **Speed (rule 2b).** No change to the code the compiler makes for existing programs: the benchmark check +0.00% on all 19 benchmarks (arm64 instruction counts; the x64 counter is not available on this machine). The ports' timings are in the X22 item above.
+- **Not done:** `string_view` parameters in an `export "C"` list (C text would have to be checked as UTF-8 first); a
+  list naming another module's function; a safe little-endian load of a slice (png_filter); moving inflate, deflate,
+  brotli and png_filter; `string.AppendBytes` on a slice (its pointer callers would only move their `unsafe`, and json's
+  writer is a measured path); `defer` in the script VM. Unverified: real Windows and real ARM64 machines (stand-ins and
+  the simulator only).
+- **Written from** the design note's sections 3 (memory model), 21, 33 and 37 (C interop), 22 (cleanup), 35 (errors),
+  57 (compile-time calls), 69 (the view rule) and 70 (slices as views); generated wrappers and scope-exit actions as
+  general ideas; our own code, names and messages. Possible IP conflicts: none found.
+
+## 73. async, await and events (2026-12-05)
+
+Owner syntax points 10 (`async`/`await` with a real scheduler) and 11 (events: `event`, `emit`, subscribe and
+unsubscribe), in the native compiler (`okayscript/native/src/`, `okayscript/okay/async.okay`, `okayscript/okay/core.okay`)
+and in the script VM (`okayscript/src/`, `okayscript/include/okayscript/`). Our own design, written from general
+compiler texts (stackless coroutines lowered to a state machine, liveness of values across a suspension point), work
+queues and the observer pattern; no code, names or messages from another compiler or runtime. Error codes OS2200 to
+OS2209 (async) and OS2220 to OS2224 (events).
+
+### 73.1 Native async: the language
+
+- `async function F(params) -> T [throws E]` in a program or module file. A call gives `async.Task<T>`
+  (`async.TaskThrows<T, E>` when F throws); the body runs on okay.async's workers. `Task.Wait()` blocks the calling
+  thread and gives the result (consumes the task); `Done()` asks; the destructor of a task never awaited waits for it,
+  as a thread handle's does (a TaskThrows also cleans up an error nobody read).
+- `await t` only in an async function (OS2202), only as a whole statement, a variable's value, the right side of `=`,
+  or `return`'s value (OS2203): the suspension point is then always between statements, which keeps the lowering to
+  one shape. `try await t` and `await t catch v` work as for calls (section 35); `Case(from E)` too.
+- Parameters are values: no `ref`, `borrow`, view or `ref` result (OS2205); each parameter and the result must be
+  Transferable (OS2206), since the task may run on another thread. An async function is a root of the race walk
+  (section 30), as a spawned function is. Not as a function value or with `spawn` (OS2207); `try F()` on the call
+  (OS2208); a throwing task dropped unawaited (OS2209); no import of okay.async (OS2200); `main`, methods and C
+  functions cannot be async (OS2201).
+
+### 73.2 Native async: the lowering (Lower.cpp, FnLower::RunAsync and the functions after it)
+
+- The async function becomes `F.resume(block) -> bool` (true: ended) and a starter `__okay_async_new.F(args)` that
+  allocates the task block with `async.NewTask(size, code)`, copies the arguments in, and calls `async.Start`.
+- The block: a 64-byte header (0 resume code, 8 first env word, 16 state number, 20 done, 24 lock word, 28 failed, 32
+  the waiter, 40 the queue link, 48 the block size, 56 a timer's deadline), then the result, the error slot
+  (`64 + Round16(max(16, size of the result))`), the parameters, and every local variable of the body: `Local()` gives a
+  frame slot in the block instead of a stack slot, so locals keep their values across a suspension with no copying.
+- Each `await` is a numbered stop. Before it, the virtual registers live after it (from `opt::computeLiveness`, those
+  set outside block 0) are stored into the block; the task calls `async.AwaitReady(child, self)`; if the child has not
+  ended, the resume function returns false. The dispatch at the top switches on the state number to the restore code
+  of each stop, which loads the saved registers and jumps back. A 16-byte vector register is saved whole. An await
+  inside a loop makes the control flow irreducible; the optimizer's loop code is dominance-based and stays correct.
+- `return v` stores the result and ends; an error (`throw`, a failed `try`) stores the error word and sets failed. The
+  task then calls `async.Complete`, which wakes the waiter (a task: queued again; a thread in `Wait()`: woken by a futex).
+
+### 73.3 Native async: the scheduler (okay.async)
+
+- A first-in first-out run queue under a futex lock word; one worker thread per CPU (at least 2, at most 64), started
+  the first time a task is, detached (`thread.Detach`) and running until the program ends. A worker that blocks in
+  `Wait()` or in a dropped task's destructor while no worker is idle adds one worker, so blocked workers cannot stop
+  the queue. `AwaitReady` and `Complete` take the task's lock word, so a child that ends while its parent is suspending
+  cannot be missed.
+- Timers: `Delay(ms)` is a task with no code and a deadline, in a list sorted by deadline; one timer thread looks every
+  millisecond (Windows has no futex wait with a timeout in our stand-ins) and completes the tasks that are due.
+- This is the first thread pool in OkayScript: section 71's structured threads still start an OS thread per task.
+
+### 73.4 Native events
+
+- `event Died(string_view who, int hp)` in a struct or class, or as a local, declares a value of okay.core's
+  `Event<(string_view, int) => void>` that starts empty. Its parameters are read only (OS2222 on `ref`, `own`, `borrow`);
+  it has no result (OS2223).
+- `x.Died += handler` calls `Subscribe` and `x.Died -= handler` calls `Unsubscribe` (the most recently subscribed
+  handler that is the same function value). `Subscribe` gives a number for `Cancel(id)`; `Count()` and `Clear()` too.
+  A handler is kept, so a lambda that borrows names is refused (OS2064): write `own (..) => ..`. The event is named by
+  a name or fields of one (OS2224).
+- `emit x.Died(args)` (OS2220 if `x.Died` is not an event, OS2221 for the wrong number of arguments) is written out by
+  the checker (Check.cpp `Emit`) as: each argument once into a hidden variable (a name, a field of one or a constant is
+  used as it is), `n = x.Died.EmitBegin()`, then for i below n, `if (x.Died.EmitLive(i))` call the handler at
+  `EmitAt(i)`, then `EmitEnd()`.
+- **Order and removal during an emit.** Handlers run in the order they were subscribed. While an emit runs, nothing in
+  the event's arrays moves: a handler subscribed during it is past n and not called by it; a handler removed during it
+  has its number set to 0 and is not called if it has not run yet. When the outermost emit ends (a depth count), the
+  removed ones are cleaned up and the rest closed up. So a handler may remove itself, remove another, subscribe new
+  ones or emit the same event again.
+
+### 73.5 The script VM
+
+- **async.** `async function` (a modifier word the parser already skipped; now kept as `FunctionDecl::isAsync`) compiles
+  to a chunk flagged `async` (bytecode: bit 2 of the body-kind byte, which was 0 or 1). A call makes the frame as for a
+  generator (`NewGenerator`, shared with generators) and a task `{"__task": id}` queued on the runtime's scheduler.
+  `await e` is the call `__await(e)` compiled to `Op::Await`. In the async body, a task that has not ended stops the
+  body: the operand stack is saved as at a generator's `yield`, with the program counter on the Await itself, so when
+  the task is resumed the op runs again and finds the task ended. At the top level, `await t` and `t.wait()` run the
+  scheduler until t ends. Errors: a task that throws keeps the exception and `await` throws it again (so `try`/`catch`
+  works); one nobody awaited is thrown when the tasks are run (`RunTasks`). A limit (instruction count, memory) stops
+  the whole script, not one task. `delay(ms)` is a task with a deadline; when nothing is ready the scheduler sleeps
+  until the earliest one. `Interpreter::Run` runs the ready tasks at its end; `Interpreter::RunTasks(waitForDelays)` is
+  for hosts, and the `okayscript` command calls `RunTasks(true)` before it exits. `await` in a plain function or a
+  lambda is a syntax error; an async function cannot `yield`.
+- **Events.** The VM had `event Name` with `+=`, `-=` and raising by a call. New: `emit Name(args)` and `emit
+  obj.Name(args)` (the call `__emit(event, args)`, `Op::Emit`, which refuses a value that is not an event), and the same
+  removal rule as the native one: during an emit a removed handler is blanked out (not called if it has not run yet)
+  and erased when the outermost emit ends; one added is not called by it; `-=` removes the most recent equal handler
+  (it removed the first before). Raising by a call now goes through the same code. Global events (the host's
+  `FireSubs`, `RemoveSub`) follow the same rule.
+- New ops `Await` and `Emit` are numbered after `End`, so older files' ops keep their numbers; an older program refuses
+  a file that has them ("unknown op"). The bytecode language version stays 2.
+
+### 73.6 Tests and what is left
+
+- Native: `tests/run/async_basic`, `async_errors`, `async_tasks` (500 tasks, fib(20) fan-out), `async_values`,
+  `events_basic`, `events_order`; 18 `tests/bad/async_*` and 10 `tests/bad/events_*` (a bad test for every code).
+  Run on linux-x64, linux-arm64 (the simulator) and windows-x64 (stand-ins).
+- VM: `tests/okayscript_cli/async_events`, `async_unawaited_error`, `await_plain_function`, `await_not_task`,
+  `async_yield`, `emit_not_event` (each also from bytecode), and `okayscript/tests/test_language.cpp`.
+- **Not done:** async methods; `await` inside a larger expression in compiled code; I/O that suspends a task (epoll,
+  I/O completion ports) and the echo server exit test of stage 14; timers finer than the 1 ms poll; stopping the
+  workers; events as module-level variables in module files.
+  Unverified: real Windows and real ARM64 machines (stand-ins and the simulator only).
+- **Possible IP conflicts:** none found. The words `async`, `await`, `event` and `emit` and the observer pattern are
+  common to many languages; the design and code here are our own.
+
+## Stage 12 tools: `fmt`, rename, DWARF types and variables, `profile` (2026-12-05, location lists 2026-12-06)
+
+Stage 12 of the roadmap ("Debug and tools"), branch `claude2/okayscript-tools`. Native compiler only; the script VM and
+the engine are not changed. Not numbered, so it does not clash with the expressiveness rounds' sections written beside it.
+
+- **`okayscript fmt [--check] <files or folders>`** (`okayscript/native/src/Format.cpp`). One layout, no options: 4
+  spaces per open `{ ( [` (several on one line count once; a line that starts by closing one goes back to the opening
+  line's indent), `case`/`default` one step left of a `switch` body, one more step for a line that continues an
+  expression; one space around assignments and binary operators, after `,` `;`, before `{`, between a keyword and its
+  `(`; none inside brackets or before `, ; ) ]` or a call's `(`. `<`, `>`, `.`, `..`, `..=`, `?`, `:`, `++`, `--`,
+  `@` keep their written spacing (a lexer cannot tell a generic's `<` from a comparison, and `>>`, `..`, `+%` are
+  tokens side by side). Inside `( )` and `[ ]` the bracket's step is the continuation and a line written further right
+  (aligned arguments) keeps its place; a brace-less body after `if (...)`, `for (...)`, `while (...)` or `else` gets one
+  step; a `while` in the middle of a line ends a `do`. A `+ - * &` after an operator, `(` or the `)` of a condition
+  (`if (x < 0) -x`) is a prefix; one that starts a line keeps its spacing (`x = x` then `+ 10` is a sum). Lines are
+  never joined or split (a newline ends a statement), comments stay (a comment after code keeps its gap, so aligned
+  comments stay aligned), the inside of a multi-line string or comment is never touched. Safety: the new text is lexed
+  again and must give the same tokens (kind, text, value, which share a line, and whether the pairs the parser joins,
+  `<<` `>>` `..` `.5` `+%` `@name`, touch); otherwise the file is left as it was with the reason. Tested
+  (`tests/fmt/run_fmt.sh`): two case files against their expected layout, and the 322 `.okay` files of
+  `okayscript/okay`, `tests/run` and `selfhost` formatted, formatted again (no change), and the 10 it changes compiled
+  before and after to the same `--release --ir` without positions. `FMT_FULL=1` also removes every file's indentation
+  first, so every line is re-indented, and compares the IR (by hand; about 20 minutes).
+  The language server answers `textDocument/formatting` with the same text.
+- **Rename** (`Lsp.cpp`, `textDocument/prepareRename` and `textDocument/rename`). Every whole-word place of the old name
+  is looked up with the same finder as go-to-definition, so comments, strings and other names spelled the same stay.
+  A variable or parameter changes in its function; a function, method, struct, class, enum, case, field, constant or
+  module variable in every native `.okay` file of the document's folder and the folders under it. Refused: the standard
+  library's names, `main`, constructors and destructors, a keyword or a type's name, a name already declared in the
+  same place (module, struct, enum, function), a name that a local of a using function already has, and any rename after
+  which a file of the project no longer checks (each changed text is checked again before the edit is sent).
+- **DWARF types and variables** (DWARF 5 sections 2.5, 2.6, 3.1.1, 3.3, 4.1, 5.1 to 5.7, 7.5). The IR gained
+  `DebugType` (Module) and `DebugVar` (Function): the lowering records each named variable's value or address register
+  (`Lower.cpp` `DebugVariables`) and `DebugTypes.cpp` turns checker types into debug types. The x86-64 selector writes a
+  DWARF location for each (`recordDebug`: the register home, else the stack slot `rbp - 8(v+1)`, a variable held by
+  address as the memory there, a `Local`'s own frame place directly; frame base `rbp`; psABI register numbers), and
+  `obj/debug_info.cpp` writes `.debug_abbrev` and `.debug_info` beside `.debug_line` in linux-x64 executables. A value
+  in a home register gets a location list (`.debug_loclists`, section 7.29: one `DW_LLE_start_length` range) over its
+  live interval, which `assignRegs` now keeps (`RegHomes::liveBegin`/`liveEnd`) with the code start of every instruction
+  (`Image::instStarts`, filled by `selectBlocks`); a parameter's range starts at the function's start. Without it gdb
+  showed another value that later got the same register (seen: `scale=26`, the later `total`). A stack-slot value has
+  one place for the whole function: before its first assignment it shows an old value. A variable the optimizer folded
+  away (no instruction mentions its register any more) has no location and shows `<optimized out>`; `--no-opt` keeps
+  them. `check_dwarf` decodes the sections and the lists with its own reader; `tests/run/debug_info.vars` lists what
+  must be there (built with `--no-opt`); `tests/gdb/run_gdb.sh` drives gdb with two stops.
+- **`okayscript profile <file.okay> [args]`** (`Profile.cpp`): ptrace (PTRACE_TRACEME, then a thread-directed SIGSTOP
+  every millisecond with tgkill, PTRACE_GETREGS for the instruction pointer, the SIGSTOP dropped on PTRACE_CONT); the
+  samples are mapped to functions and lines with the program's own trace table. Linux x86-64 and the main thread only.
+  Tested by `tests/profile/run_profile.sh` (a slow and a fast function: the slow one must be on top).
+- **Not done:** `okayscript debug`; location lists with more than one range (a value that moves between a register and
+  its slot around calls is shown only from its register); DWARF on linux-arm64 (the arm64 selector records no variables) and
+  PDB/CodeView for Windows; profiling other threads.
+- **Written from** the DWARF 5 standard, the System V AMD64 psABI (DWARF register numbers), the Language Server
+  Protocol 3.17 (rename, prepareRename, formatting, WorkspaceEdit), the Linux man pages ptrace(2), tgkill(2), waitpid(2),
+  and this design note's lexer rules; our own code. No formatter, debugger or profiler code was looked at.
+
+## 74. Script tasks in the engine, once a frame (2026-12-05)
+
+Section 73 gave the script VM `async function`, `await` and `delay(ms)`, but the engine only ran a script's tasks as
+far as they could go when the script loaded. Now the engine runs them every frame.
+
+- **When.** `OkayScriptVM::CallUpdate` (each Script component's Update, the same in the player and in the editor's Play
+  mode) runs the script's tasks at its end: after `on_update`, the `after()`/`every()` timers and the coroutines, and
+  before the engine's LateUpdate pass (`on_late_update`). A task runs until it ends or stops at an `await` of something
+  not done yet. Tasks also run once at the end of `Load` (the ones the top level started) and at the end of `CallStart`
+  (the ones `on_start` started), so a task's first part does not wait a frame. A task started in an event handler runs
+  at the next of these points.
+- **Game time.** In the engine, `delay(ms)` counts game time, not wall-clock time: the runtime has a game clock
+  (`UseGameClock`, `AdvanceTaskClock`), which `CallUpdate` moves by the frame's scaled time before it runs the tasks. So
+  `await delay(1000)` ends after one second of game time, the delay stops while the game is paused (time scale 0), and
+  a slow-motion time scale slows it down. The command-line `okayscript script` keeps the steady clock.
+- **No waiting inside a frame.** With the game clock, a top-level `await` or `t.wait()` of a delay that has not ended
+  would have to stop the game. It is refused with an error that says to `await` it inside an async function.
+- **Stopping.** A script's tasks live in its runtime: when Play stops or the scene unloads, the Script component and
+  its VM go and the tasks with them; nothing more of them runs. Loading new source (hot reload, a pooled object
+  reused) drops the old program's tasks first (`StopTasks`), so a task never runs code that is no longer loaded.
+- **Errors.** A task error that nobody can await any more (the task value is gone) is reported once, in the Console, as
+  `OkayScript task: line N: message`, with the object and the file from the Script component's Console source, like any
+  other script error. A task whose value is still held keeps its error for the `await` that may come.
+- **Tests.** `tests/test_okayscript_engine_lang.cpp` part 4 (a cube moved one unit per second of game time, its event,
+  a pause, a task error with its line, a reload that ends the old tasks, an object destroyed with a task waiting, the
+  top-level wait refused) and `tests/test_scripting_examples.cpp` (the shipped scene `examples/okayscript_async/
+  hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
+- **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.
+
+## 75. Syntax wave 3: visibility, named arguments, properties (owner points 3, 8, 9; 2026-12-05)
+
+The third wave of the owner's 15 syntax points (the tracker on the wiki's Language Development Roadmap page), in the
+native compiler (`okayscript/native/src/`) and the script VM (`okayscript/src/`, `okayscript/include/okayscript/`).
+Sections 72, 73 and 74 are round E8, async/events and script tasks in the engine, so this is 75 (it was 73 on its
+branch). Error codes OS2190 to OS2199. It extends what was
+there (rule 19d): the parser's `public` on members (accepted, never checked), the VM's run-time privacy check, its
+named arguments and its properties; no second system.
+
+- **Visibility, the rule (point 3).** The coordinator's announced default: a member (field, method, constructor,
+  property, accessor) with no word is **private**, as in a C++ class; `internal` is its module; `public` everyone.
+  "Private" means the type's own code: its methods, constructor, destructor and accessors, the lambdas written in
+  them, and the methods of an `extend` of the type written in the type's module, on any value of the type (a
+  `Richer(Account other)` method reads `other.cents`); the instances of one generic template are one type for this.
+  Top-level names keep their rule (`public`, else the module; `private` and `internal` may be written and mean the
+  same). The library's modules (`okay.*`) are one module for `internal`, because they are built and shipped together
+  and read each other's internals (okay.dynamic a List's items, okay.json a string's bytes); without that, List's
+  memory would have had to be `public`. **`protected` is refused** (OS2191) in both front ends: native types do not
+  inherit (interfaces and `extend` only), and in the VM the classes that extend a class already count as its own code,
+  so there is nothing left for it to mean. A destructor takes no word (it runs wherever the value ends, OS2192), an
+  interface's methods take none (they are public), and a method that implements an interface method must be `public`
+  (anyone holding the interface may call it; OS2192 names its declaration). An accessor may be less visible than its
+  property, never more (OS2192). One word per declaration (OS2192).
+- **Where it is checked (Check.cpp).** `Sees(sid, vis, module)`, built on `MemberSeen` (Check.hpp, shared with the
+  language server): a field read or written (`x.f`, a bare field name inside a method becomes `this.f` first), a method
+  call, `P(args)` (the constructor), a struct literal, `with`, `P(a, b)` made from the fields (each field they set),
+  `meta.Make` (it sets every field). A miss is **OS2190**, which names the member, the type and its declaration's
+  place, and the word that would make it visible there (`internal` when the use is in the member's module). Compiler-made
+  accesses are not checked: okay.meta's `f.Get(v)` (already filtered, below), a tuple's items (`$tuple`, and tuple
+  types' literals), `$init`, and the lowering's own field reads (foreach over a List reads its items in Lower.cpp).
+- **okay.meta and the made methods.** `meta.Fields<T>()`, `meta.Count<T>()` and `meta.All<T>()` see only the fields
+  visible at the use site, renumbered (`f.index` counts the fields seen, so `index < Count` stays true); a free generic
+  over a type with private fields sees only its public ones. An interface's default body that a type takes by listing
+  the interface is that type's own code (the type asked for it), so `Equality`, `Hashing`, `Ordered`, `Copying`, `Text`,
+  `json.Fields`, `binary.Fields` and `Fieldwise` work on every field: **json.Fields saves and loads private fields too**
+  (the decision the brief left open; the safe default it named). The copies of default bodies are public methods.
+- **Named arguments (point 8).** `F(1, height: 4)`, the VM's form. The parser keeps the names beside the arguments
+  (`Expr::argNames`); the checker's `NameArgs` puts the arguments in parameter order before anything else looks at them
+  (generic inference included) and fills a skipped parameter with its default value (the same `defaultArg` copy
+  FillDefaults makes, checked in the function's module), then clears the names: the tree is the positional call's, so
+  the IR is too (`same_code/named_args`). Functions, methods, constructors (generic ones: the template's constructor),
+  interface methods through an interface value, and `P(name: v)` made from the fields (which becomes a struct literal
+  with those names, its values worked out as written). Refused: an unknown name (OS2193, listing the parameters), a
+  parameter given twice (OS2194), a positional argument after a named one (OS2195), a required parameter left out, and
+  names for a callee that has none, a function value or a built-in (OS2196; `Call` refuses any names a path did not
+  take). **Evaluation order:** the arguments run in parameter order (zero cost: no temporaries). When named arguments
+  are written in another order and two of the moved ones contain a call, the order the program runs them in would
+  differ from the written one: OS2197 (decided instead of silently running them out of written order, or adding
+  temporaries that would change ownership and the code).
+- **Properties (point 9).** The VM's form, used in both: `T Name { get { .. } set { .. } }`, `get => expr`, a
+  visibility word before an accessor. The parser makes the accessors methods named `get_Name` (`this` read, result T)
+  and `set_Name` (`ref this`, one parameter `T value`), the names the VM gives them, so they show in traces and can be
+  called by name, and a struct cannot have a property and a method of those names. The checker turns `x.Name` into the
+  call `x.get_Name()` (`PropertyRead`), `x.Name = v` into `x.set_Name(v)`, and `x.Name op= v` / `x.Name++` into
+  `x.set_Name(x.get_Name() op v)` (`PropertyWrite`; refused when the code before `.Name` calls something, since it would
+  run twice, OS2198); a property's name alone inside a method is `this.Name`. A property is not a place: `ref x.Name`
+  is OS2198, okay.meta does not list it, literals do not set it. Zero cost: the same trees as the method calls, so the
+  same IR once inlined (`same_code/properties` compares a program with properties against the same program calling
+  `get_`/`set_` methods by hand). Not done: properties in interfaces; `{ get; set; }` without bodies is OS2199 (it would
+  be a field).
+- **The script VM, made to agree.** Private was "the same object only" (`SameInstance`); it is now the class's own code
+  (`methodClass` or a class extending it is the member's owner) on any object, as native. `internal` (the whole script
+  file, one module) is kept per member (`FieldDef`/`MethodDef::isInternal`) and is not shown in the Inspector. A
+  constructor was always public; it now has the written visibility, private by default, checked in `MakeInstance`. An
+  accessor's own word (`private set`) was ignored; it is kept. `protected` is OS2191 and a word on a destructor OS2192,
+  at parse time. A property's name alone inside a method was read as an unknown global; it now runs the accessor
+  (`SelfProperty` in `Get`, `Assign`, `AssignCached`). `new P(y: 4, x: 1)` takes named arguments (`NewExpr::argNames`,
+  `Op::New` with its name list in `c`), and a constructor with default values takes fewer values (it needed the exact
+  count). Bytecode files are language version 3 (a visibility byte may be 2, `new` may carry names); version 2 files
+  are refused with "compile again".
+- **Migration (point 14's tool, rule 19c: one tool).** Step 9 of `scripts/okayscript_migrate_types.py`, `--visibility`:
+  it runs `okayscript check --visibility-list` on each program (the checker notes, instead of failing, each declaration a
+  use needs made visible, `file:line:col: word`), writes `public` before the declaration (after its attributes; a wider
+  word replaces `internal`/`private`, never the reverse), `internal` in the library when the use is in the library, and
+  handles test folders, `.flags` files, `--emit obj` programs and the wiki's ```okayscript blocks. Run over the
+  library (rebuilt between runs), the native tests, the engine ports, the self-hosted lexer and the wiki. Results:
+  1,154 declaration lines in 238 files: 11 library files (only `internal` words, apart from okay.fs's `Info` fields
+  `size`, `isDir`, `modifiedNs`, which programs read and are `public`), 15 wiki pages, the rest tests and engine ports. Fixed by hand: one
+  test that read a List's memory (`os_cmdline`, now copies the items), one that used okay.meta on a type with private
+  fields (`when_type_kinds`, fields made `public`), a destructor written `public` (`err_cleanup`), the tuple types'
+  items (`internal`), the expected columns of 9 tests whose line gained a word, and the VM scripts with a constructor
+  (`public constructor`, 14 places: CLI cases, the bytecode example, C++ test strings, one wiki block). The known gap is
+  closed: `m.Find(1)` on a Map from user code is OS2190 (`bad/vis_map_find`), and so is a List's `items`.
+  `okayscript migrate` (a person's own project) has the same step as its step 9: in the native compiler's `okayscript`
+  it checks each native file with the list on (`SetVisibilityLister` in `okayscript/native/src/Driver.cpp`) and writes
+  `public` in the project's own files; the words and the refusal codes are in `okayscript/src/MigrateRules.inc`
+  (`[visibility]`, `refused`), which the script reads too. Written from the script's step, compared with it on the
+  same project (`commands.sh`, `test_okayscript_migrate_cmd.py`).
+- **Language server.** Completion after `value.` offers only the members visible at the cursor (the enclosing
+  function's module and type), and properties as properties; hover and the outline show the words and the properties.
+- **Tests.** `run/visibility` (two modules), `run/named_args`, `run/properties`, `panic/property_get_panic`, 35
+  `bad/` tests (`vis_*`, `named_*`, `prop_*`), `same_code/named_args` and `same_code/properties`, one LSP check; VM:
+  `test_classes.cpp` (visibility, accessors, `new` with names), `tests/okayscript_cli/members`, `vm_expected.txt`.
+- **Written from** the owner's points 3, 8 and 9, the syntax inspection of 2026-12-04, and general language ideas
+  (member access control, named arguments matched to parameters, accessor methods); our own code, names and messages.
+  The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
+  conflicts: none found.
+
+## 78. One OkayScript runtime per program, and `engine.*` imports (2026-12-05)
+
+Capability C1 of the engine migration (`docs/status/okayscript_migration.md`). Until now every engine system object
+(`--emit obj`: checksum, inflate, deflate, brotli) carried its own copy of the standard library: its own okay.core,
+its own okay.mem heap (a block one object allocated must not be freed by another), about 90 KB each, and a system could
+not import another system's module (inflate called CRC-32 and Adler-32 through their C names, `okay_crc32`).
+
+**Design: split after optimizing.** Two new kinds of output, from the same front end and lowering as before:
+- `okayscript build --emit obj --shared-runtime system.okay`: the object is lowered and optimized from the whole
+  program exactly as a plain object is (so what the inliner inlined from okay.* or an imported module stays inlined,
+  and the code of the system's own functions is the same), then split (`SharedRuntime.cpp`, `SplitSystemObject`):
+  every function and variable that exactly one object of the program defines (a "shared" symbol: non-generic functions
+  and module variables of a module, and the compiler's windows-x64 OS layer) is taken out unless it belongs to the
+  system's own module; the own module's become global symbols with hidden visibility (ELF STV_HIDDEN: the program's or
+  library's other objects call them, a shared library does not export them), so another system can import the module.
+  Private copies stay local in each object that uses them: generic instances, lambdas and the copies made for them,
+  cleanup functions, interface default bodies, vtables, strings, check records, the kernel32 adapters. What nothing
+  uses any more is dropped (a reachability walk from the global symbols and the `export "C"` bodies).
+- `okayscript build --emit runtime a.okay b.okay ... -o okayscript_runtime.o`: the program is a module that imports
+  every named system (`CheckRuntimeSources`; the files are taken as named, whatever their folder). Before optimizing,
+  only what the systems' functions reach is kept (`PruneRuntime`: the runtime is not every function of every imported
+  module, as each plain object was); after optimizing, the systems' own code is taken out (each is in its own object)
+  and the rest becomes global and hidden (`FinishRuntime`). An engine module a system imports that is not one of the
+  named systems (inflate's checksum, when `-DOKAY_OKAYSCRIPT_CHECKSUMS=OFF`) goes into the runtime, so a system that
+  imports another needs nothing more in CMake (the old `NEEDS` is gone).
+- The runtime defines a mark, `okayscript.runtime.<target>.<release|debug>[.panic_hook]`, and every --shared-runtime
+  object refers to it, so objects and a runtime built with different options fail to link, naming it.
+- The object writers learned hidden visibility (`Function/Global::hiddenSym`, `Module::hiddenRefs`, `Image::Pub::hidden`;
+  ELF st_other 2, gABI "Symbol Visibility"): an undefined reference to a hidden symbol is reached directly (PC-relative),
+  not through the GOT, which keeps data loads of inlined code (the heap's lists, CRC-32's table) as fast as before and
+  works in `-shared` libraries. COFF has no visibility: the symbols are plain externals there.
+- In every object, an imported module's `export "C"` functions are now local (only the own module's are exported, and
+  only its C entries are written on windows-x64 and its AAPCS64 export stubs on linux-arm64): before, importing a
+  module with C exports into two objects defined its C names twice.
+- Why split after optimizing rather than compile the standard library alone: the same inlining decisions as before
+  (the speed rule, 2b), and one place that decides what is shared. The price is that each system still compiles what
+  it imports (milliseconds).
+
+**`engine.*` imports.** `import engine.core.checksum` is found beside the importing file, beside the program, and then
+in the folders above the importing file: the nearest one with `engine/core/checksum.okay` or
+`okayscript/engine/core/checksum.okay` (the engine package root; a relative path goes up only through its own named
+folders). inflate.okay now imports engine.core.checksum and calls `checksum.Adler32(out.data[0..out.size], 1)` and
+`checksum.Crc32(...)` directly; in the release objects both are inlined into inflate's trailer checks and read
+checksum's CRC table, defined once in checksum's object.
+
+**CMake** (`cmake/OkayScriptSystems.cmake`): `okay_okayscript_runtime(okay_okayscript_host)` adds the runtime object
+to the small library every target with systems links (okay_okayscript_host, which also holds the panic hook), so a
+program that links okay_brotli (the launcher, the browser), okay_engine or both gets it once. Each
+`okay_okayscript_system` call adds its file to a property of that library, which the runtime's command reads when the
+build files are generated (and a list file written then, so Makefile generators rebuild the runtime when a system is
+switched on or off). The C++ entry points (okay::inflate, okay::deflate, the Brotli decoder, the checksums) are
+unchanged; the runtime is below them.
+
+**Sizes** (linux-x64 release objects with --panic-hook, `size`): before, checksum 107,831 + inflate 136,025 + deflate
+136,465 + brotli 167,153 = 547,474 bytes (text and data); after, checksum 4,180 + inflate 30,960 + deflate 30,051 +
+brotli 60,957 + the runtime 8,537 = 134,685 bytes (75% less).
+
+**Not done:** a lock on the one heap (objects still have no threads, C5; none of the four systems allocates from the
+OkayScript heap today, they grow C++ buffers through callbacks); a windows-x64 C entry for an imported module's
+`export "C"` function that ends up in the runtime (OkayScript callers call the OkayScript function); real Windows and
+ARM64 runs.
+
+**Tests.** interop `shared_runtime` (two systems built separately against one runtime: blocks of 1 byte to 300,000
+bytes allocated in one and freed in the other, both ways, then reused; one live-block count; a direct call and a module
+variable read through `import`; a private `List<long>` instance in each) on linux-x64, linux-x64-shared and the
+windows stand-ins, built for linux-arm64 and linked with MinGW; the checksum, inflate, deflate and brotli comparisons
+now link that way too (`NAME.runtime`) and still match the C++ bit for bit; the engine's test_okayscript_systems and
+test_brotli, and the launcher and browser linked.
+
+**Written from** the ELF gABI (symbol binding, STV_HIDDEN), the System V AMD64 psABI (PC-relative and GOT
+relocations), the PE/COFF specification (external symbols), CMake's documentation (generator expressions,
+file(GENERATE)), and general compiler ideas (linking separately compiled units, available-externally bodies for
+inlining); our own code. Possible IP conflicts: none found.
+
+## 80. Comparative ports: AI grid paths, perception and navmesh paths (2026-12-06)
+
+The first pieces of "AI and navigation" (`docs/status/okayscript_migration.md`), ported the way of section 59: written
+again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same inputs.
+The engine keeps running its C++; nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/ai/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `grid_path.okay` (C interface `grid_path_c.okay`) | `Navigation::GridPath`, `GridLineClear`, `SmoothGridPath` (`AI/NavigationGrid.cpp`) and the dense A* of `AI/GridAStar.hpp` | `grid_path_compare` (includes `NavigationGrid.cpp`; `Tilemap` is inline) | 6,000 searches on grids up to 80 x 80 (walls 0-55%, open grids full of equal routes, grids cut in two; 4 and 8 directions; prices including 0, negative, infinite, NaN and lists of the wrong length; smoothing; ends on walls, outside, equal), 7 bad sizes, 50,000 line tests, 6,000 string pulls (found paths and random walks): the same cells in the same order |
+| `perception.okay` (C interface `perception_c.okay`) | `HorizontalDistance`, `InSightCone`, and `Sense` after its ray (`SenseWithLine`), moved from `AI/Perception.cpp` to the new `AI/PerceptionMath.hpp` (inline, only `Vec3`; the cone's cosine is its own function, `SightConeCosine`, which the test reuses for its acos check) so the test can include them; `Perception.cpp` keeps the ray and calls `SenseWithLine` | `perception_compare` | 200,000 cases: targets near, far, behind, on top, exactly on the cone's edge; facings straight up; cones 0-365 degrees; deaf and hearing; line of sight on and off with either ray answer: the same distance bits and flags |
+| `navmesh.okay` (C interface `navmesh_c.okay`) | `NavMesh::FindPath` and `FindNearestPoly` with what they call: the lookup grid (`BuildGrid`, `PolysNear`), `HeightAt`, `FindPolyPath` (area mask, area costs, off-mesh edges), `PortalLeftRight`, `StringPull` (`AI/NavMesh.cpp`); the mesh comes in as the C++ keeps it after `Finalize` | `navmesh_compare` (includes `NavMesh.cpp`) | 400 random meshes (irregular grids of rectangles with holes, sloped corners, rectangles of no or 0.0005 width, areas 0-4, partial portals in either order, second floors 3 units up, one empty mesh, some wider than 64 grid cells), 25 queries each (on, beside and off the mesh, either floor, smoothed or not, no filter or a random mask, costs including 0 and below 0, up to 4 off-mesh edges): the same corners, float bits and edge ids; 20,000 nearest-polygon queries |
+
+- **How the search is matched.** The C++ open list is `std::priority_queue` of (f, cell id) under `std::greater`: the
+  smallest f first, the smaller id on a tie. The port keeps its own binary min-heap with that order. Because a cell is
+  only pushed again with a strictly smaller g, two entries are never ordered differently by any correct heap, so the
+  pop sequence, and so every path, is the same. Every float step is the C++'s in its order (`ng = g + step * price`,
+  `f = ng + h`, the octile heuristic `(dx + dy) + (1.41421356 - 2) * min(dx, dy)`, times the cheapest price). Breaking
+  the tie rule on purpose changes 1,107 of the 6,000 paths; the line test's corner rule, 235 paths and 116 lines. The
+  navmesh search uses the same heap (grid_path's `OpenList`, public for it) with the polygon as the id, as the C++'s
+  `std::push_heap` of (f, polygon) pairs; the funnel's `<=` broken on purpose changes 2,970 of the 10,000 navmesh paths,
+  the area cost 514, HeightAt's 1e-4 flat-case limit 134 paths and 192 nearest points.
+- **acos.** `InSightCone` compares `acos(dot)` in degrees with half the cone. glibc 2.39's `acosf` is not correctly
+  rounded (on 40 million floats in [2^-31, 1), 418,088 are off from `acosl` rounded to float, against 4,986 for
+  `math.Acos`), so on the cone's exact edge the C++'s answer depends on the C library (Linux and Windows differ). The
+  test recomputes a differing case with a correctly rounded acos; 53 of 200,000 cases needed it, none differed
+  otherwise. The count goes to standard error only with `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
+- **The C interface in its own file.** A windows-x64 program may not contain `export "C"` (OS2040), and the shipped
+  example `examples/okayscript_ai/path_demo.okay` imports the ports, so each port's export list lives in `*_c.okay`,
+  which imports the port and wraps each function (an export list names only its own module's functions, OS2180).
+  Only the `*_c.okay` file is listed in the test's `.sources`: its object carries the imported port.
+- **Module names.** `grid_path`, `perception` and `navmesh`, not `engine.ai.*`: imports are looked for beside the importing file
+  and beside the program, and there is no package root yet (the "Math" row's plan).
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): the 6,000 searches 0.33x (`--release`)
+  to 0.64x (debug) the C++ time, because the C++ string pulling rebuilds the whole open grid for every line test;
+  one 200 x 200 priced eight-way search 2.2x (`--release`) to 3.0x (debug); `Sense` 1.6-4.6x per call (acos in double,
+  and three structs by value across the C boundary); navmesh paths 11.5x (`--release`) to 19-37x (debug), because the port builds the lookup grid (up to
+  600 x 600 cells on the widest test meshes) and its scratch lists on every call, where the C++ keeps them in the mesh:
+  the C interface has no mesh handle yet. No speed work was done.
+- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no
+  priority queue in `okay.collections`; C-library float functions cannot be matched bit for bit; `export "C"` refused
+  in windows-x64 programs; export lists only of the own module; no package root; no `List` of n copies of a value.
+
+**Written from** our own C++ (the functions named above) and the textbook A* algorithm (Hart, Nilsson and Raphael,
+1968) and binary heap; the line test from plain geometry (where a segment meets the grid lines); the funnel from the
+general string-pulling idea (a funnel from the apex to the portal ends that narrows and drops a corner where its sides
+cross), following our C++'s steps. Our own code. Possible
+IP conflicts: none found.
+
+## 81. A kept navmesh, Finalize and Raycast (2026-12-06)
+
+The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmesh.okay`, `navmesh_c.okay`).
+
+- **A kept mesh.** `navmesh.Mesh` holds what `okay::NavMesh` holds between queries: the vertices, polygons and links
+  (as `List`s, copied in), the mesh bounds, the lookup grid, and the search's scratch lists (`g`, `parent`,
+  `parentLink`, the epoch stamps that make old entries count as unseen so nothing is cleared per query, `closed`,
+  the `PolysNear` marks with their own stamp, the open list, the near-polygon, path, funnel and corner lists). Every
+  query takes it by `ref` and reuses the lists. `Build(vertices, polys, links)` makes one from the arrays before
+  `Finalize`; `FromFinalized` from arrays `Finalize` filled in (the round-1 interface uses it once per call).
+- **The handle.** `okay_navmesh_create` allocates one `Mesh` with `okay.mem.Alloc`, stores `Build`'s result into it
+  (`*p = value`) and returns its address as a `uint64_t`; `okay_navmesh_destroy` moves the `Mesh` out (so its lists
+  are cleaned up when the function ends) and frees the block. `path`, `nearest` and `raycast` pass `ref *p` to the
+  port; `polys`, `links` and `bounds` copy the finalized arrays out for the test. `create` refuses (returns 0) arrays
+  `Finalize` would read out of range: a corner that names no vertex, a link from no polygon. A handle of 0 is a mesh
+  with nothing on it.
+- **Finalize.** Per polygon its bounds (start at 1e30 / -1e30, `std::min` / `std::max` over the four corners, NaN
+  handled the same way) and centre (`+= v * 0.25`, in corner order); the links grouped by `from` with a counting sort,
+  which is stable as `std::stable_sort` is (links of one polygon keep their order); `firstLink` / `linkCount`; the mesh
+  bounds; the grid; the scratch sizes. The fields `Finalize` fills in are given rubbish in the test, so a port that
+  read them would differ. The area sums for random points are not ported (random points are not).
+- **Raycast.** From the start snapped onto the mesh, leave each rectangle by the side the line crosses first (the
+  smallest crossing parameter of the sides it moves toward, `kEps` on the direction), clamp a negative parameter to 0,
+  and go on through a link on that side (both ends within 1e-3 of it) whose span holds the crossing point (1e-3 to
+  spare), nudged 1e-5 of the direction past it; stop at a side with no such link, when the end is inside the rectangle
+  (with `kEps`), or after polygons + 2 steps. One difference by design: a link leading to no polygon makes the C++
+  read past its array; the port stops there as at a wall (the test meshes have none).
+- **Tests** (`navmesh_compare`): `Finalize` on 400 meshes (39,428 links), polygons, links and bounds byte for byte;
+  10,000 paths through the handle and through the round-1 interface; 20,000 nearest-polygon queries through both;
+  40,000 raycasts (random, along x, along z, of no length, ending up to 200 units off the mesh): the same answer, hit
+  point bits and last polygon. 0 differences, debug and `--release`, as objects, as a shared library and as Windows
+  code through the stand-ins. Mutations seen failing: the 1e-5 nudge made 1e-4, 4,275 raycasts; the clamp of a
+  negative parameter dropped, 81 raycasts; the centre summed then scaled, 398 meshes.
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, machine loaded by other builds): paths on the kept mesh 2.1x
+  (`--release`) to 3.5x (debug) the C++ time (was 11.5x to 37x with the grid built per call), raycasts 1.7x to 2.6x,
+  create (copy in, Finalize, grid, scratch) 7.2x to 8.2x the C++ copy-and-Finalize. The round-1 interface now copies
+  the arrays into a `Mesh` per call, 22x to 33x. No other speed work was done.
+- **Gap found:** no library type for one value on the heap that C owns through a handle (`Box<T>` has no way to give
+  up its pointer and take it back); the port writes `Alloc`, `*p = value`, a move out and `Free` by hand.
+
+**Written from** our own C++ (`NavMesh::Finalize`, `BuildGrid`, `Contains`, `Raycast` in `engine/src/AI/NavMesh.cpp`,
+the same float operations in the same order and the same constants), the general counting sort, and plain geometry
+(where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.

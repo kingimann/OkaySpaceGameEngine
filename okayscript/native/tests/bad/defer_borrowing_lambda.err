@@ -1,0 +1,1 @@
+bad/defer_borrowing_lambda.okay:4:1: error OS2186: this `defer` uses `f`, which holds a lambda that borrows names, which may move before the `defer` runs: use the value it stands for (copy it into a variable of its own first)

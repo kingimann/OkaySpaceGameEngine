@@ -28,6 +28,7 @@ first if you have never built an OkayScript program.
 - [Raw pointers: unsafe and ptr<T>](#raw-pointers-unsafe-and-ptrt)
 - [Undefined behaviour that becomes a panic](#undefined-behaviour-that-becomes-a-panic)
 - [What has no equivalent yet](#what-has-no-equivalent-yet)
+- [Upgrading older OkayScript: okayscript migrate](#upgrading-older-okayscript-okayscript-migrate)
 - [Moving a C++ project step by step](#moving-a-c-project-step-by-step)
 - [Sources](#sources)
 
@@ -160,12 +161,12 @@ v.Scale(2);
 
 ```okayscript run
 struct Vec2 {
-    float x
-    float y
-    function Length2(this) -> float {
+    public float x
+    public float y
+    public function Length2(this) -> float {
         return x * x + y * y
     }
-    function Scale(ref this, float s) {
+    public function Scale(ref this, float s) {
         x *= s
         y *= s
     }
@@ -211,12 +212,12 @@ import okay.mem
 
 class Counter {
     long id
-    long hits = 10
+    public long hits = 10
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
-    function Hit(ref this) {
+    public function Hit(ref this) {
         hits += 1
     }
     destructor() {
@@ -266,7 +267,7 @@ struct File {
 
 ```okayscript run
 struct Res {
-    int id
+    public int id
     destructor() {
         print(-id)
     }
@@ -310,7 +311,7 @@ is set again (OS2059).
 
 ```okayscript run
 struct Res {
-    int id
+    public int id
     destructor() {
         print(-id)
     }
@@ -350,7 +351,7 @@ Using a moved value is refused:
 module usemoved
 
 struct Res {
-    int id
+    public int id
     destructor() {
     }
 }
@@ -425,8 +426,8 @@ function Max<T>(T a, T b) -> T {
 }
 
 struct Pair<A, B> {
-    A first
-    B second
+    public A first
+    public B second
 }
 
 print(Max(3, 7))
@@ -469,13 +470,13 @@ interface Shape {
 }
 
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double { return side * side }
+    public double side
+    public function Area(this) -> double { return side * side }
 }
 
 List<Shape> shapes = List<Shape>()
@@ -743,11 +744,11 @@ conversion operator.
 
 ```okayscript run
 struct V2 {
-    float x
-    float y
-    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
-    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
-    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
+    public float x
+    public float y
+    public function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    public function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    public function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
 V2 a = V2 { x = 1.0, y = 2.0 }
@@ -776,7 +777,7 @@ thread programs run on real Windows and ARM64 machines in the `okaycodegen-run` 
 | a bounded queue | `sync.Channel<T>(capacity)`: `Send`, `Receive(ref x)`, `Close` |
 | `std::shared_ptr` across threads | `sync.Shared<T>` (`Clone()` per thread, `Get()` to read) |
 | `thread_local` | `threadlocal` module variables |
-| an OpenMP-style parallel loop | `thread.ParallelFor(job, count, parts)` |
+| an OpenMP-style parallel loop | `thread.Each(count, parts, (first, end) => ..)` |
 
 ```okayscript run
 module counter
@@ -840,7 +841,7 @@ Async](Multithreading-and-Async).
 pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C.
 
 ```okayscript run
-struct Four { int a; int b; int c; int d }
+struct Four { public int a; public int b; public int c; public int d }
 
 var f = Four { a = 0, b = 0, c = 0, d = 0 }
 unsafe {
@@ -899,9 +900,11 @@ Use this list before porting. "Planned" items have a place in the design note
 |---|---|---|
 | Inheritance of fields and method bodies | not in the language (by design) | interfaces + a field holding the shared part |
 | Function overloading | not in the language (by design, design note 23.4) | different names, or default argument values |
-| Multiple inheritance of interfaces (`interface C : A, B`), `extend` of a generic type | not done (OS2011) | one base per interface (a chain is fine); for a generic type, list the interface in its declaration |
-| `async`/`await`, coroutines | **Planned** (stage 14) | threads and channels |
-| Networking (`okay.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
+| Multiple inheritance of interfaces (`interface C : A, B`), `extend` of a generic type (`extend List<T> { .. }`) | **Implemented** (round E6) | |
+| `async`/`await`, coroutines (`co_await`) | **Implemented** (2026-12-05): `async function F() -> T` gives a task, `await t` inside an async function, `t.Wait()` elsewhere; no async methods, `await` only as a whole statement or value ([Multithreading and Async](Multithreading-and-Async#async-and-await)) | for an async method, an `async function` that takes the value with `own` |
+| Signals and slots, observer lists, `std::function` callbacks lists | **Implemented**: `event Changed(int v)`, `emit`, `+=`, `-=` ([Structures and Objects](Structures-and-Objects)) | |
+| RAII scope guards (`gsl::finally`, a lambda in a destructor) | **Implemented** (round E8): `defer stmt` ([Memory Management](Memory-Management)) | |
+| Networking (`okay.net`) | **Done** (stage 14): TCP, UDP, addresses, name lookup, a poller; no TLS | |
 | `constexpr` tables, compile-time evaluation beyond `const` | **Implemented** (design notes 57 and 67): a module variable or `const` from a call run while compiling (`const long K = F(5)`, `int[256] t = Table()`), with match, methods, List and string inside | |
 | `bool operator==(const T&) const = default;`, `std::hash<T>`, `operator<=>` = default, a copy constructor, `operator<<` | **Implemented** (round E3): `struct T : Equality, Hashing, Ordered, Copying, Text`, each made field by field | |
 | `#pragma pack(1)`, `alignas(16)` | **Implemented** (round E3): `@packed`, `@align(16)` before the struct | |
@@ -918,6 +921,40 @@ Use this list before porting. "Planned" items have a place in the design note
 | Calling C++ classes or mangled names | not planned: C functions only | wrap C++ in `extern "C"` functions |
 | macOS, Windows on ARM, WebAssembly targets | parked (CLAUDE.md rule 14) | |
 
+## Upgrading older OkayScript: okayscript migrate
+
+OkayScript written before December 2026 uses names that today's compiler refuses (OS2100, OS2101, OS2102, OS2109,
+OS2120). One command upgrades a whole project, and the editor offers the same when such a project opens:
+
+```text
+okayscript migrate MyGame            a report: which files would change, and how (nothing is written)
+okayscript migrate MyGame --diff     the same with each changed line
+okayscript migrate MyGame --apply    a backup in MyGame/.okayscript-backup/<date-time>/, then the upgrade
+```
+
+What changes (old on the left):
+
+```text
+i32 count = 0                         int count = 0
+str name                              string_view name
+long Add(long a, long b) { }          function Add(long a, long b) -> long { }
+void Init(ref this, long h) { }       constructor(long h) { }          (in a struct or a class)
+update(dt) { }                        function update(dt) { }          (a script for the VM)
+import std.math                       import okay.math
+h = math.WrappingMul(h, k)            h *%= k
+math.SinF32(x)                        math.Sin(x)
+```
+
+and, in module files, a run of `s.Append(..)`, `s.AppendU64(..)`, `s.PushByte(..)` lines on one string becomes one
+`s.Append($"..")`, and an index loop over a List, array or slice that only reads its items becomes a `foreach`
+(`for (int i = 0; i < 8; i++)` becomes `for i in 0..8`). A file the tool does not understand (an unclosed string or
+bracket, not UTF-8, a result the parser or the compiler would refuse) is listed as refused and left as it is; while
+one is refused `--apply` writes nothing unless `--skip-refused`. Running it again after `--apply` changes nothing.
+In module files the `okayscript` built with the native compiler also writes `public` before each member that code
+outside its type uses (members are private to their type by default since design note 75); the VM-only `okayscript`
+says in its report that it could not. All options:
+[Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate).
+
 ## Moving a C++ project step by step
 
 The intended path (design note 23) is gradual, one function or class at a time, with both versions compared:
@@ -929,6 +966,19 @@ The intended path (design note 23) is gradual, one function or class at a time, 
 3. Run both on the same inputs and compare results bit for bit. The engine's Noise was ported this way and gives
    bit-identical results on 100,000 inputs per function (`tests/okayscript_compare/interop/noise_compare.cpp`).
 4. OkayScript can call the rest of the C++ code through `extern "C" { ... }` declarations (calls are `unsafe`).
+5. Code that walks C++ objects (a scene, components, another library's classes) moves in two parts: the decisions
+   move to OkayScript, and the C++ that reads the objects stays until those objects move. The C++ hands OkayScript
+   plain structs of facts (written out with the same fields in the same order on both sides, flags as
+   `unsigned char`), or a C callback with a context pointer when a fact must be read lazily, in order (a scene
+   question, a device read). A C++ template that took a lambda becomes a small `extern "C"` thunk per lambda type
+   that casts the context back. The engine's input glue was moved this way (`okayscript/engine/input/input.okay`,
+   design note 59.11); its comparison test also records every callback's questions and checks both sides ask the
+   same ones in the same order.
+6. Call costs: a function the C++ inlined (a one-line check, a per-key test) is slower as a call into an object,
+   and a callback that C++ inlined (a lambda) costs an indirect call each time. Measure both sides; a port that is
+   slower does not run by default until it is not. The input glue, 1.6x to 3.2x slower per call, is in the engine
+   with its C++ beside it and runs only when `OKAY_OKAYSCRIPT_INPUT=1` is set at start, so it can be tried in a release
+   without making the release slower.
 
 Details: [Native Library Interoperability](Native-Library-Interoperability).
 

@@ -342,9 +342,23 @@ panic: string slice not on a character boundary (range 0..2, length 6)
   at main (cut.okay:2:8)
 ```
 
-**Incomplete:** a `string_view` taken from a `string` (`AsStr()`, `Slice()`) points into the `string`'s memory, and the
-compiler does not yet check that it is not used after the `string` changes or ends. Use such a `string_view` only while the
-`string` is alive and unchanged.
+A `string_view` taken from a `string` (`AsStr()`, `Slice()`) points into the `string`'s memory. Since round E5 the
+compiler checks that it is not used after the `string` changes, moves or ends (the view rule, OS2155 to OS2158;
+**Implemented**, native compiler): take the view again after the change, or keep a copy with `string(v)`.
+
+```okayscript error=OS2155
+string s = string("abc")
+string_view v = s.AsStr()
+s.Append("d")
+print(v)
+```
+
+```text
+main.okay:4:7: error OS2155: `v` looks into `s`, which was changed, moved or lent to be changed on line 3: a view cannot be used after its string changes (its bytes may have moved); take the view again, or keep a copy with string(v)
+```
+
+More cases: [Memory Management](Memory-Management#views-of-strings). Not checked yet (**Incomplete**): the same rule
+for array slices (`T[]`).
 
 ## string
 
@@ -459,9 +473,9 @@ function Find(int[4] items, int wanted) -> int? {
 }
 
 struct Box2 {
-    long w
-    long h
-    function Area() -> long {
+    public long w
+    public long h
+    public function Area() -> long {
         return w * h
     }
 }

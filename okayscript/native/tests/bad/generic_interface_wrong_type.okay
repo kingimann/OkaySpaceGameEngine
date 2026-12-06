@@ -4,7 +4,7 @@ interface Source<T> {
     function Next(ref this, ref T out) -> bool
 }
 struct Bad : Source<long> {
-    function Next(ref this, ref int out) -> bool {
+    public function Next(ref this, ref int out) -> bool {
         return false
     }
 }

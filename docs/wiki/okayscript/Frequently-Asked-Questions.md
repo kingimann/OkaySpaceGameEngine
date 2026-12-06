@@ -17,17 +17,19 @@ Contents
 ## The language
 
 **What is OkayScript?**
-OkaySpace's own programming language. Its compiler turns a *module file* (a `.okay` file that starts with
-`module name`) into a native executable for Linux x86-64, Linux ARM64 or Windows x64. The same `okayscript` command
-also runs *script files* (no `module` line) on a bytecode virtual machine; that is the dynamic scripting mode the
-engine uses for game scripts. See [Home](Home).
+OkaySpace's own programming language. Its compiler turns a `.okay` file into a native executable for Linux x86-64,
+Linux ARM64 or Windows x64: `okayscript run hello.okay`. A program needs no `main` and no `module` line;
+`print("hi")` alone is a whole program. The same `okayscript` command also runs a file on a bytecode virtual machine
+(`okayscript script game.okay`); that is the dynamic scripting mode the engine uses for game scripts. See [Home](Home).
 
-**Are module files and game scripts the same language?**
-The same family of syntax, but two different sets of rules. In a script file numbers are 32-bit floats, variables can
-hold any value and scoping is dynamic. In a module file every value has a fixed type checked while compiling,
-`int` is a real 32-bit integer, scoping is lexical, and there is no `null`. A script file is not compiled by
-`okayscript build` (error OS1003), and a module file is not run by the VM (`parse error`). This wiki documents
-module files; the script mode is in `docs/scripting/okayscript.md`.
+**Are compiled programs and game scripts the same language?**
+The same family of syntax, but two different sets of rules, and the command picks which one runs a file. With
+`okayscript run`, `build` or `check` every value has a fixed type checked while compiling, `int` is a real 32-bit
+integer, scoping is lexical, and there is no `null`. With `okayscript script` (and in the engine) numbers are floats,
+variables can hold any value and scoping is dynamic. So the same text can print different things: `7 / 2` is `3` in a
+program and `3.5` in a script. A file with a `module` line is always compiled: the VM refuses it. [Scripts and
+Programs](Scripts-and-Programs) has a table of what works where; the script guide is `docs/scripting/okayscript.md`.
+One shared lexer is done; one parser and one checker for both are **Planned**.
 
 **Does it look like C, C++ or C#?**
 The surface is C-family and type-first (`function Add(int a, int b) -> int { .. }`, `for`, `while`, `switch`), with optional
@@ -66,21 +68,22 @@ No. The executable is static and self-contained: on Linux it uses system calls d
 `kernel32.dll`. The standard library is OkayScript code compiled into each program.
 
 **Can the compiler itself run on Windows?**
-`bash okayscript/native/build.sh --windows` cross-compiles `okayscript.exe` with MinGW, and the engine's Windows test
-builds carry it as `Tools/okayscript.exe`. Running it on Windows has not been checked on a real machine yet
-(**Experimental**). There is no macOS build of the compiler.
+`bash okayscript/native/build.sh --windows` cross-compiles `okayscript.exe` with MinGW, and the engine's Windows
+releases and test builds carry it as `Tools\okayscript.exe` (`Tools\okayscript.exe build hello.okay` makes `hello.exe`;
+`examples\okayscript_native` has a hello program and a small benchmark). GitHub's okaycodegen-run job builds and runs
+those examples with it on a real Windows machine (**Experimental**: nothing more than that has run on Windows). There is no macOS build of the compiler.
 
 **Can the engine run compiled OkayScript yet?**
-Not yet. Game scripts in the editor and player run on the VM. Compiled module files are used today as stand-alone
-programs, and as objects linked into C and C++ test programs (`--emit obj`); parts of the engine are being ported and
-compared bit for bit with their C++ versions, but the engine keeps its C++ code until a port is switched over
-(`docs/scripting/okayscript_systems_design.md` section 23.3).
+For its own parts, yes; for game scripts, not yet. Some engine systems are written in OkayScript and compiled into the
+engine when it is built (`cmake/OkayScriptSystems.cmake`, list in `docs/status/okayscript_migration.md`), each with its
+C++ version kept as a fallback. Game scripts in the editor and player run on the VM. Compiling game scripts natively
+(`GameScripts.dll`) is **Planned** (roadmap stage 15). See [Scripts and Programs](Scripts-and-Programs).
 
 **How do I read command-line arguments, environment variables, files?**
 `okay.os` (`os.Args()`, `os.Env(..)`, clocks, `os.Run` for child processes) and `okay.fs` (read, write, list, stat,
 make and remove files and folders). See [Standard Library Reference](Standard-Library-Reference). There is no
-ready-made "read a line from standard input" function yet; reading standard input needs the raw `READ` system call in
-`unsafe` code.
+ready-made "read a line from standard input" function yet (**Planned**). Network sockets are in `okay.net`
+([Standard Library Reference](Standard-Library-Reference#okaynet)).
 
 ## Memory, safety and errors
 
@@ -96,8 +99,9 @@ No. A value that may be missing is `T?` (`Optional<T>`, with `None` and `Has(v)`
 **Is it memory-safe?**
 Outside `unsafe` blocks: indexes and slices are bounds-checked, there are no null pointers, moved values cannot be
 used, borrows of `ref` parameters and lambdas cannot escape, and data races on module variables are refused when a
-program uses threads. Known gaps (**Incomplete**): a `string_view` taken from a `string` can outlive the `string` (not checked
-yet), and `unsafe` code is trusted. See [Memory Management](Memory-Management).
+program uses threads. A `string_view` taken from a `string` is checked so it cannot outlive the
+`string` (the view rule, OS2155 to OS2158, since round E5). Known gaps (**Incomplete**): the same rule for array
+slices (`T[]`), and `unsafe` code is trusted. See [Memory Management](Memory-Management).
 
 **What does exit code 70 mean?**
 The program panicked: it found a bug (index out of range, integer overflow, division by zero, a missing map key, ...).
@@ -119,13 +123,17 @@ caught. See [Functions and Control Flow](Functions-and-Control-Flow#typed-errors
 **How fast is compiled OkayScript?**
 The project's target is: with `--release`, within 2x of `g++ -O2` on every benchmark in
 `okayscript/native/tests/bench/` and 1.3x on their geometric mean, with the same output bit for bit. It was met on
-2026-12-03 (geometric mean about 1.05x), and every change to the compiler or standard library is checked against
+2026-12-03, and after speed round F1 (2026-12-05) the geometric mean over 19 benchmarks is about even with
+`g++ -O2` (0.97 and 1.00 in two runs on a loaded machine). The owner's next goals are 0.90, then 0.75 where it can be
+reached ([Faster Than C++](Faster-Than-Cpp)). Every change to the compiler or standard library is checked against
 stored instruction counts so it does not get slower. `okay.math` functions are still slower than the C library's
 (about 2.1x in wall clock on 2026-12-04; the goal is 2x). Numbers and method: [Performance and Benchmarks](Performance-and-Benchmarks).
 
 **What does `--release` change?**
-Integer overflow wraps instead of panicking, and the optimizer also inlines small functions and moves loop-invariant
-code. Bounds checks, division checks and the other panics stay on.
+Integer overflow wraps instead of panicking, and the optimizer does more: it inlines small functions, moves
+loop-invariant code, turns small `if`s into conditional moves, and checks an array's bounds once before a loop when it
+can prove every index of the loop is inside. Bounds checks, division checks and the other panics stay on (a check
+moved out of a loop still panics with the same message).
 
 ## Missing features
 
@@ -133,9 +141,9 @@ code. Bounds checks, division checks and the other panics stay on.
 They are not in the language: `++`, `--` and assignments are statements, and there is no conditional operator. This
 keeps every change to a variable on its own line. Use an `if`/`else`.
 
-**Why does `foreach` not work on a `List`?**
-`foreach` works on fixed arrays, slices and `string_view` only (**Incomplete**). For a `List`, loop over the index:
-`for (unsigned long i = 0; i < list.Length(); i++) { .. list[i] .. }`.
+**Does `foreach` work on a `List` or a `Map`?**
+Yes, since round E6: `foreach (x in list)`, `foreach (k, v in map)`, `foreach (ref x in list)` to change items in
+place, and `for i in 0..n` for a range. See [Arrays and Collections](Arrays-and-Collections).
 
 **Is there function overloading?**
 No, on purpose: a call always has one meaning. Use different names, or default argument values.
@@ -151,19 +159,25 @@ With a `when` block: `when os == windows { .. } else { .. }`, also on `arch`, `r
 branch is checked. See [when](Functions-and-Control-Flow#when-choices-made-while-compiling).
 
 **Is there string interpolation or `+` on strings?**
-Not yet: `$"..."` is **Planned** (OS2011), and `+` on `string_view` is refused (OS2012). Build text with `string`:
-`s.Append("x")`, `s.AppendI64(n)`, `s.Push(c)`.
+Interpolation, yes (round E5): `$"hp {hp}, id {id:x8}"`. `+` on `string_view` is refused (OS2012): write
+`$"{a}{b}"`, or build with `string`: `s.Append("x")`. See [Language Reference](Language-Reference#interpolated-strings).
 
 **Is there `async`/`await`?**
-**Planned** (OS2011). Threads are there today: `spawn`, `Join`, `Atomic`, `Mutex`, `Channel`, `Shared`,
-`threadlocal`, `ParallelFor`. See [Multithreading and Async](Multithreading-and-Async).
+Yes, since 2026-12-05, in compiled programs and in game scripts. In a program, `async function F() -> T` gives a task
+run on a pool of worker threads, and `await` waits for it without holding a thread. In a game script, tasks take
+turns once a frame and `delay(ms)` counts game time. What is not done: async methods, `await` inside a larger
+expression in programs, and awaiting a socket. See [Multithreading and Async](Multithreading-and-Async#async-and-await).
+
+**Is there networking?**
+Yes, in compiled programs: `okay.net` has TCP, UDP, name lookup and a poller (one thread serving many connections).
+Not yet: TLS (encrypted connections), awaiting a socket from `async` code, and runs on real Windows and ARM64 machines.
+Game scripts have no network access. See [Standard Library Reference](Standard-Library-Reference#okaynet).
 
 **What else is not there yet?**
-Attributes (`@packed`), `const` type parameters, methods with their own type
-parameters, `extend` of a generic type, an interface with more than one base, slices stored in structs or returned,
-`~`, `??`, `?.`, number suffixes. (`do`-`while`, `when`, `extend`, interface default bodies and generic interfaces
-arrived on 2026-12-03; `dynamic` values and JSON on 2026-12-04.) Each is refused with an error rather than half
-working. Plans and their order: [Language Development Roadmap](Language-Development-Roadmap).
+`const` type parameters, the `~` operator (use `^ -1`), number suffixes, the conditional operator `a ? b : c` (use
+`if` as a value), `repeat`, named arguments and properties in compiled programs, async methods, a cycle collector for
+classes (on purpose: use `weak`). Each is refused with an error rather than half working. Plans and their order:
+[Language Development Roadmap](Language-Development-Roadmap).
 
 **Can I use third-party OkayScript libraries or a package manager?**
 There is no package manager. A program is its own files plus the standard library built into the compiler; `import`
@@ -177,10 +191,11 @@ and `tools/okayscript-vscode/` is a VS Code extension that starts it. See
 [Compiler Commands and Options](Compiler-Commands-and-Options).
 
 **How do I debug a compiled program?**
-Panics print a stack trace with file, line and column. Linux executables carry a DWARF 5 line table
-(`.debug_line`) and unwind tables, but they have only been read by our own checker; using them in an outside debugger
-is unverified. Variables and types for a debugger (DWARF types) and an `okayscript debug` command are **Planned**
-(stage 12). `okayscript build --ir` prints the compiler's intermediate code, `--asm` the x86-64 assembly, and `--map`
+Panics print a stack trace with file, line and column. linux-x64 executables carry DWARF 5 debug information (lines,
+types, functions, parameters and local variables) and unwind tables, so gdb can stop at a line, show `info locals` and
+print a struct (build with `--no-opt` to keep every variable; tested with gdb 15.1 on 2026-12-06; see [Compiler Commands and Options](Compiler-Commands-and-Options#debugging-with-gdb)).
+`okayscript profile` lists the busiest functions and lines (Linux x86-64). Windows programs have no debug information
+yet, and an `okayscript debug` command of our own is **Planned** (stage 12). `okayscript build --ir` prints the compiler's intermediate code, `--asm` the x86-64 assembly, and `--map`
 writes which functions came from which module.
 
 **Why does the compiler stop at the first error?**

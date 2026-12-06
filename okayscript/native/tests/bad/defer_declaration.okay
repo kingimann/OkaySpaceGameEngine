@@ -1,0 +1,2 @@
+// Round E8: a declaration as a `defer`'s statement would end at once.
+defer long x = 1

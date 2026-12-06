@@ -1,0 +1,368 @@
+# Scripts and Programs
+
+OkayScript runs in two ways. A **compiled program** is turned into a real executable by the native compiler
+(`okayscript run`, `build`, `check`). A **game script** runs on the script virtual machine (VM), the way the engine
+runs the Script component on an object (`okayscript script` on the command line). The two share a lot of syntax, but
+not all of it, and the same text can mean different things. This page says plainly which feature works where, what
+differs, and how to pick.
+
+Status: both ways are **Implemented**. Making them one language (one parser, one checker, typed numbers in scripts) is
+**Incomplete**: step 1 of 5, one lexer, is done (see [One language later](#one-language-later)).
+
+**Contents**
+
+- [The two ways at a glance](#the-two-ways-at-a-glance)
+- [Which one to use](#which-one-to-use)
+- [The same text, different results](#the-same-text-different-results)
+- [What works where](#what-works-where)
+- [Side by side: the same job both ways](#side-by-side-the-same-job-both-ways)
+- [Game scripts in the engine](#game-scripts-in-the-engine)
+- [Engine systems written in OkayScript](#engine-systems-written-in-okayscript)
+- [Moving old scripts forward: okayscript migrate](#moving-old-scripts-forward-okayscript-migrate)
+- [One language later](#one-language-later)
+- [Sources](#sources)
+
+## The two ways at a glance
+
+| | Compiled program | Game script |
+|---|---|---|
+| Command | `okayscript run f.okay`, `okayscript build f.okay -o f`, `okayscript check f.okay` | `okayscript script f.okay` (or the bare `okayscript f.okay`) |
+| In the engine | engine systems built into the engine ([below](#engine-systems-written-in-okayscript)) | the Script component on an object, in the editor's Play mode and in exported games |
+| Types | checked while compiling: every variable has one type | checked while running; `var` takes any value |
+| Numbers | `int` is 32-bit, `long` 64-bit, `double` 64-bit float, and so on; exact integer maths | a number is a float; typed `int` drops decimals when it is set |
+| Mistakes | found before the program runs (error codes `OS....`) | found when the line runs (an error with its line and column) |
+| Speed | machine code, about as fast as C++ `-O2` ([Faster Than C++](Faster-Than-Cpp)) | bytecode on a stack machine: much slower, fine for game logic |
+| Memory | owners and destructors, no garbage collector ([Memory Management](Memory-Management)) | reference counting; a cycle is never freed |
+| Files, processes, network | `okay.fs`, `okay.os`, `okay.net` | command line only: a small system library; game scripts get none |
+| Safety limits | checks at run time; a failed check is a panic (exit code 70) | a budget of instructions, memory and call depth (`--max-instructions`, `--max-memory`, `--max-depth`) |
+
+The command decides, not the file. A file without a `module` line can be given to either. A file with a `module` line
+is always a compiled module: the VM refuses it at that line.
+
+## Which one to use
+
+- **A game object's behaviour** (move, react to a hit, wait two seconds, raise an event): a game script. It can be
+  changed while the game runs (hot reload), it reaches the engine through `Okay.*`, and a mistake in it never crashes
+  the game.
+- **A tool, a command-line program, a server, number crunching**: a compiled program. It is fast, its types are checked
+  before it runs, and it can read files, start processes and use the network.
+- **A library that C or C++ code calls**: a compiled module built with `--emit obj`
+  ([Native Library Interoperability](Native-Library-Interoperability)).
+- **Not sure?** Write the logic as a compiled program first if it is heavy or must be exact (money, big counts, bit
+  work). A script's numbers are floats, so a count over about 16 million stops being exact in the engine.
+
+## The same text, different results
+
+The same three lines run both ways, and print different numbers:
+
+```okayscript run
+int a = 7
+int b = 2
+print(a / b)
+```
+
+```output
+3
+```
+
+A compiled program divides whole numbers and drops the rest, as C++ does.
+
+```okayscript vm
+var a = 7
+var b = 2
+print(a / b)
+```
+
+```output
+3.5
+```
+
+In a script, `a` and `b` are numbers (floats), so `7 / 2` is `3.5`. Other differences of the same kind:
+
+| Text | Compiled program | Game script |
+|---|---|---|
+| `7 / 2` with whole numbers | `3` | `3.5` (a typed `int` variable then drops it to 3 when it is set) |
+| `x / 0` | a panic: `division by zero`, exit code 70 | `0`, no error |
+| an `int` past 2,147,483,647 | a panic (`integer overflow`); with `--release` it wraps | keeps counting (a float) |
+| a top-level variable | a local variable of the program; functions cannot see it (OS2112) | a global; every function sees it |
+| a name nobody set | refused while compiling | reads as `0` |
+| `a[99]` outside a list | a panic: index out of range | reads as `0` |
+| `"HP " + 3` | refused: `+` does not join text; write `$"HP {3}"` | `"HP 3"` |
+
+Always write the command: `okayscript run prog.okay` for a program, `okayscript script game.okay` for a script.
+
+## What works where
+
+"Both" means both ways have it, with the same meaning unless the note says otherwise. Each row links to the page that
+explains it.
+
+| Feature | Compiled program | Game script | Notes |
+|---|---|---|---|
+| `print`, comments, optional semicolons | yes | yes | in the engine a script writes with `Okay.log(...)` |
+| Top-level statements, no `main` needed | yes | yes | [Language Reference](Language-Reference#program-files) |
+| `function Name(params) -> type` | yes | yes | a script may leave parameters untyped: `function F(a)` |
+| Default parameter values | yes | yes | [Functions and Control Flow](Functions-and-Control-Flow) |
+| Named arguments `F(1, b: 5)` | no | yes | |
+| `if`, `while`, `for`, `do`-`while`, `switch`, `break`, `continue` | yes | yes | |
+| `foreach` | yes | yes | |
+| `for i in a..b` | yes | no (`for i in range(a, b)`) | |
+| `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
+| `??`, `?.` | yes (on `T?`) | yes (on `null`) | |
+| `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |
+| `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
+| Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
+| `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |
+| `struct` (values) | yes | read as a class | [Structures and Objects](Structures-and-Objects) |
+| `class`, `constructor`, `destructor` | yes (`P(3)`) | yes (`new P(3)`) | |
+| `public` / `private` on members | not enforced on members | enforced while running | |
+| Properties `get` / `set` | no | yes | |
+| `interface`, generics `<T>`, `extend` | yes | no | |
+| Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
+| Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | |
+| `defer` | yes | no | [Memory Management](Memory-Management) |
+| `yield` generators | no | yes | |
+| `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
+| Events `event`, `emit`, `+=`, `-=` | yes | yes | [Structures and Objects](Structures-and-Objects) |
+| Threads `spawn`, `Mutex`, `Channel`, `thread.Gather` | yes | no | [Multithreading and Async](Multithreading-and-Async) |
+| `List<T>`, `Map<K, V>` | yes (`Push`, `Set`, `Length()`) | lists `[1, 2]` and maps `{"a": 1}` (`Add`, `Count`) | [Arrays and Collections](Arrays-and-Collections) |
+| Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
+| `okay.json`, `okay.binary` from a type's fields | yes | no | [Standard Library Reference](Standard-Library-Reference#okayjson) |
+| Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only; never in the engine | |
+| Network | yes (`okay.net`) | no | [Standard Library Reference](Standard-Library-Reference#okaynet) |
+| C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
+| `unsafe`, pointers | yes | no (the word is ignored, with a note) | |
+| `when` blocks per OS or build | yes | no | |
+| `import` | `import okay.math`, other module files | `import "file.okay" as name`; not in the engine | |
+| Engine calls (`Okay.Transform`, `on_update` ...) | no | yes, in the engine | `docs/scripting/okay_api.md` |
+| Hot reload while the game runs | no | yes | |
+| Debugger | gdb can follow the stack | breakpoints and stepping in the editor and `--debug` | |
+
+## Side by side: the same job both ways
+
+### A class
+
+A compiled class makes its object with `Counter()`; a method that changes a field takes `ref this`.
+
+```okayscript run
+class Counter {
+    long count
+    public function Add(ref this, long n) -> long {
+        count += n
+        return count
+    }
+}
+Counter c = Counter()
+c.Add(2)
+print(c.Add(3))
+```
+
+```output
+5
+```
+
+A script class makes its object with `new`, and members are private unless they say `public`.
+
+```okayscript vm
+class Counter {
+    public var count = 0
+    public function Add(n) {
+        count += n
+        return count
+    }
+}
+var c = new Counter()
+c.Add(2)
+print(c.Add(3))
+```
+
+```output
+5
+```
+
+### A list
+
+```okayscript run
+List<long> xs = List<long>()
+xs.Push(3)
+xs.Push(1)
+xs.Push(2)
+print(xs.Sorted())
+print(xs.Length())
+```
+
+```output
+[1, 2, 3]
+3
+```
+
+```okayscript vm
+var xs = [3, 1, 2]
+xs.sort()
+print(xs)
+print(xs.Count)
+```
+
+```output
+[1, 2, 3]
+3
+```
+
+### async and await
+
+In a compiled program a task runs on a pool of worker threads. The program imports `okay.async`, and outside an async
+function `t.Wait()` waits for a task.
+
+```okayscript run
+import okay.async
+
+async function Slow(long x) -> long {
+    await async.Delay(5)
+    return x * 10
+}
+
+async function Both() -> long {
+    var a = Slow(1)
+    var b = Slow(2)
+    long x = await a
+    long y = await b
+    return x + y
+}
+
+print(Both().Wait())
+```
+
+```output
+30
+```
+
+In a script, tasks take turns on the script's own thread. `delay(ms)` needs no import, and `await` may stand inside an
+expression.
+
+```okayscript vm
+async function Slow(x) {
+    await delay(5)
+    return x * 10
+}
+async function Both() {
+    var a = Slow(1)
+    var b = Slow(2)
+    return await a + await b
+}
+print(await Both())
+```
+
+```output
+30
+```
+
+### Events
+
+```okayscript run
+struct Door {
+    public event Opened(int by)
+    public function Open(ref this, int who) {
+        emit Opened(who)
+    }
+}
+function Greet(int by) {
+    print($"opened by {by}")
+}
+Door d = Door()
+d.Opened += Greet
+d.Open(7)
+d.Opened -= Greet
+d.Open(8)
+print(d.Opened.Count())
+```
+
+```output
+opened by 7
+0
+```
+
+```okayscript vm
+class Door {
+    public event Opened
+    public function Open(who) {
+        emit Opened(who)
+    }
+}
+function Greet(by) {
+    print("opened by " + by)
+}
+var d = new Door()
+d.Opened += Greet
+d.Open(7)
+d.Opened -= Greet
+d.Open(8)
+```
+
+```output
+opened by 7
+```
+
+## Game scripts in the engine
+
+A script on an object is a game script. The engine calls its hook functions by name: `on_start()` once, then
+`on_update(dt)` every frame, and others such as `on_hit_begin`. In a script:
+
+- write to the editor's Console with `Okay.log(...)` (the command line's `print` is not in the engine);
+- reach the engine with `Okay.*` (`Okay.Transform.move_by(vec3(1, 0, 0))`); the list is `docs/scripting/okay_api.md`;
+- top-level variables are the script's settings, shown in the Inspector;
+- `async` tasks run once a frame, after `on_update`, and `delay(ms)` counts **game time**: it stops while the game is
+  paused and follows the time scale ([Tasks in engine scripts](Multithreading-and-Async#tasks-in-engine-scripts));
+- a task's error that nobody awaits shows in the Console as `OkayScript task: line N: message`;
+- there is no file, process or network access, and `import` is a run-time error that says so;
+- saving the file while the game runs swaps the new version in (hot reload) and keeps the settings.
+
+**Try it on Windows:** open `examples\okayscript_async\hopper.okayscene` in the editor (`Tools\OkayEngine.exe`) and
+press **Play**. The orange cube hops one unit to the right every second of game time, and the Console prints
+`[script] landed: hop 1`, `landed: hop 2`, and so on. Pause the game and the hops stop. Its script is
+`examples\okayscript_async\hopper.okay`. The same steps are in `docs/try_it.md` (row async-events).
+
+## Engine systems written in OkayScript
+
+Some parts of the engine itself are written in OkayScript and compiled into the engine when it is built
+(`cmake/OkayScriptSystems.cmake`; the list is `docs/status/okayscript_migration.md`). Each such system is a compiled
+module built with `--release` and `--emit obj`, linked into the engine, and it keeps its C++ version as a fallback
+until it is retired. A build that cannot compile OkayScript (for example with MSVC) uses the C++ versions and says so
+once. These are not game scripts: they are part of the engine, and a person making a game does not see them.
+
+## Moving old scripts forward: okayscript migrate
+
+OkayScript's syntax changed in 2026-12 (type names such as `i32` became `int`, `void F()` became `function F()`,
+`std.` became `okay.`). `okayscript migrate <project folder>` upgrades a project's `.okay` files and the scripts inside
+its scenes and prefabs: it first shows a report and changes nothing, `--apply` makes a backup and then upgrades, and a
+second run changes nothing. The editor offers it when a project with old scripts opens (File > Project Upgrade... >
+Upgrade scripts). Details: [Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate) and
+[C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide).
+
+## One language later
+
+Today there are three readers of OkayScript-like text: the native compiler, the script VM and the engine's older
+typed front end (now the base of the engine's C# interpreter). The plan (`docs/status/duplicates_script_render.md`)
+makes them one, in five steps:
+
+1. **One lexer** (the part that cuts text into words and numbers): **done** (2026-12-05, #1576). The VM, the native
+   compiler and the engine's front end all read with `okayscript/src/Lexer.cpp`; the engine's own lexer was deleted.
+   A test of the old and new lexers on 3.3 million texts found no difference, so nothing you write reads differently.
+2. **One parser**: **Planned**.
+3. **One checker** (the native one, for scripts too): **Planned**; the engine side is prepared.
+4. **One run-time with typed numbers in scripts**, which ends the "same text, different results" table above:
+   **Planned**.
+5. **One engine API** for every script language: **Incomplete** (the list of what each VM built-in maps to is made:
+   `docs/scripting/vm_builtin_coverage.md`).
+
+Until step 4, keep the two ways apart: write the command, and do not expect a script's numbers to act like `int`.
+
+## Sources
+
+- The commands: `okayscript/native/src/Driver.cpp`, `okayscript/cli/main.cpp`.
+- The script language: `docs/scripting/okayscript.md` (the script guide), `okayscript/src/` (lexer, parser, bytecode
+  compiler), `okayscript/include/okayscript/detail/` (the machine).
+- Design notes: `docs/scripting/okayscript_systems_design.md` sections 65 (programs without `main`, the command picks
+  the way), 73 (async and events in both), 74 (script tasks in the engine).
+- The plan for one front end: `docs/status/duplicates_script_render.md`.
+- Engine systems: `cmake/OkayScriptSystems.cmake`, `docs/status/okayscript_migration.md`.
+- Every example on this page is run by `scripts/wiki_examples.py`: the `run` blocks with the native compiler, the `vm`
+  blocks with `okayscript script`.

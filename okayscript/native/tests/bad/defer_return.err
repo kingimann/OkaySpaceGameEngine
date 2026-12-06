@@ -1,0 +1,1 @@
+bad/defer_return.okay:4:9: error OS2184: `return` would leave the `defer`: a `defer` runs while its block is being left, so it cannot leave it itself (it may return, throw or break only inside its own code)

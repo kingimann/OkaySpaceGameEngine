@@ -1,0 +1,10 @@
+section: OkayScript
+---
+- The engine's grid pathfinding, NPC sight check and navmesh paths now
+  also exist in OkayScript, side by side with the C++ (which stays in
+  use). Tests show both give the same paths and answers. Try the demo:
+  Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay
+- The OkayScript navmesh can now keep a mesh between queries (about
+  2x the C++ time instead of 11x or more), and also has the mesh setup
+  step and the straight-line walkability check (raycast). The demo
+  shows both at the end.

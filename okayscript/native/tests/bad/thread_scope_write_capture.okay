@@ -1,0 +1,7 @@
+// Design note 71 (the plan's bad/thread_scope_write_capture): two tasks of a Scope write the same borrowed local.
+import okay.thread
+long last = 0
+thread.Scope((s) => {
+    s.Start(() => { last = 1 })
+    s.Start(() => { last = 2 })
+})

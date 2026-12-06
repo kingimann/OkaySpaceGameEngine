@@ -453,6 +453,12 @@ int main() {
         CHECK(IsGitHubUrl("https://github.com/o/r/releases/latest/download/VERSION.txt") && IsGitHubUrl("https://API.GitHub.com/repos/x") &&
               IsGitHubUrl("https://raw.githubusercontent.com/x") && IsGitHubUrl("https://objects.githubusercontent.com/x") && IsGitHubUrl("github.com/x") &&
               IsGitHubUrl("https://user@github.com:443/x") && IsGitHubUrl("https://o.github.io/x"));
+        // Every GitHub host and mirror (rule 19b): downloads, the container registry, its assets, jsDelivr's GitHub route.
+        CHECK(IsGitHubUrl("https://codeload.github.com/o/r/zip/main") && IsGitHubUrl("https://ghcr.io/o/img") && IsGitHubUrl("https://github.githubassets.com/x") &&
+              IsGitHubUrl("https://GITHUB.COM./x") && IsGitHubUrl("https://cdn.jsdelivr.net/gh/o/r@1/x.png") && IsGitHubUrl("https://fastly.jsdelivr.net/gh/o/r/x") &&
+              IsGitHubUrl("https://github.com?x") && IsGitHubUrl("https://github.com#x"));
+        CHECK(!IsGitHubUrl("https://cdn.jsdelivr.net/npm/emoji-datasource@15.1.2/emoji.json") && !IsGitHubUrl("https://notghcr.io/x") &&
+              !IsGitHubUrl("https://x.com/gh/o") && !IsGitHubUrl("https://x.com/?u=ghcr.io"));
         CHECK(!IsGitHubUrl(B) && !IsGitHubUrl("https://github.example/x") && !IsGitHubUrl("https://notgithub.com/x") && !IsGitHubUrl("https://x.com/?u=github.com"));
 
         std::map<std::string, std::string> web;
@@ -2083,6 +2089,119 @@ int main() {
         CHECK((ReleaseNotesFor("2.906.0", history) == std::vector<std::string>{"New: a thing."}));
         CHECK((ReleaseNotesFor("2.904.0", history) == std::vector<std::string>{"Old notes."}));
         CHECK(ReleaseNotesFor("2.905.0", history).empty());
+    }
+
+    // Only update when the programs changed (owner, 2026-12-05): okaychanged::Decide (shared/ChangedFiles.hpp) through
+    // okayupdater::ChangedPrograms, with a fake versions.json entry and fake installed files.
+    {
+        using okaychanged::Verdict;
+        TempDir t;
+        const std::map<std::string, std::string> bytes = {{"OkayEngine.exe", "editor bytes"}, {"OkaySpacePlayer.exe", "player bytes"},
+                                                          {"OkaySpace.exe", "launcher bytes"}, {"OkayConsole.exe", "console bytes"}};
+        for (const auto& b : bytes) Put(t.path / (b.first == "OkayConsole.exe" ? "Tools/" + b.first : b.first), b.second);
+        auto makeIndex = [&](const std::map<std::string, std::string>& published) {
+            Index idx;
+            idx.ok = true;
+            idx.schema = 1;
+            Entry e;
+            e.version = "2.910.0";
+            for (const auto& b : published) e.files[b.first] = FileInfo{b.second.size(), Sha(b.second)};
+            idx.versions.push_back(e);
+            idx.latest = "2.910.0";
+            return idx;
+        };
+        auto locate = [&](const std::string& name) {
+            const fs::path tools = t.path / "Tools" / name;
+            return fs::exists(tools) ? tools : t.path / name;
+        };
+        // Nothing changed: no download, and the log line the owner can look for.
+        {
+            const Index idx = makeIndex(bytes);
+            const okaychanged::Decision d = okayupdater::ChangedPrograms(idx, idx.Find("2.910.0"), locate);
+            CHECK(d.verdict == Verdict::NothingChanged && d.changed.empty());
+            CHECK(okaychanged::DecisionLogLine("2.910.0", d) == "update check: v2.910.0 has no changed program files; nothing to download");
+        }
+        // One file changed: only that one is downloaded.
+        {
+            std::map<std::string, std::string> pub = bytes;
+            pub["OkaySpacePlayer.exe"] = "player bytes, new";
+            const Index idx = makeIndex(pub);
+            const okaychanged::Decision d = okayupdater::ChangedPrograms(idx, idx.Find("2.910.0"), locate);
+            CHECK(d.verdict == Verdict::SomeChanged && d.changed == std::vector<std::string>{"OkaySpacePlayer.exe"});
+            CHECK(d.Changed("OkaySpacePlayer.exe") && !d.Changed("OkayEngine.exe"));
+            CHECK(Has(okaychanged::DecisionLogLine("2.910.0", d), "changes 1 program file: OkaySpacePlayer.exe"));
+        }
+        // A program that is not installed counts as changed; a tool the list has without a checksum is left out (not an error).
+        {
+            std::map<std::string, std::string> pub = bytes;
+            pub["OkaySpaceBrowser.exe"] = "browser bytes";   // not installed here
+            Index idx = makeIndex(pub);
+            idx.versions[0].files["OkaySpaceScriptEditor.exe"] = FileInfo{10, ""};
+            const okaychanged::Decision d = okayupdater::ChangedPrograms(idx, idx.Find("2.910.0"), locate);
+            CHECK(d.verdict == Verdict::SomeChanged && d.changed == std::vector<std::string>{"OkaySpaceBrowser.exe"});
+        }
+        // The list is missing: never "nothing changed" (the update is asked about as before).
+        {
+            const okaychanged::Decision none = okayupdater::ChangedPrograms(Index{}, nullptr, locate);
+            CHECK(none.verdict == Verdict::Unknown && !none.why.empty());
+            CHECK(Has(okaychanged::DecisionLogLine("2.910.0", none), "could not be compared"));
+            Index fb = makeIndex(bytes);
+            fb.fallback = true;   // VERSION.txt only: no checksums
+            CHECK(okayupdater::ChangedPrograms(fb, fb.Find("2.910.0"), locate).verdict == Verdict::Unknown);
+            const Index idx = makeIndex(bytes);
+            CHECK(okayupdater::ChangedPrograms(idx, nullptr, locate).verdict == Verdict::Unknown);   // the version is not in the list
+            Index refused = makeIndex(bytes);
+            refused.signatureRefused = true;
+            CHECK(okayupdater::ChangedPrograms(refused, refused.Find("2.910.0"), locate).verdict == Verdict::Unknown);
+        }
+        // The checksum list is wrong: a program without a usable SHA-256, or not listed at all, is Unknown, even though the files are there.
+        {
+            Index idx = makeIndex(bytes);
+            idx.versions[0].files["OkayEngine.exe"].sha256 = "not-a-checksum";
+            CHECK(okayupdater::ChangedPrograms(idx, idx.Find("2.910.0"), locate).verdict == Verdict::Unknown);
+            std::map<std::string, std::string> pub = bytes;
+            pub.erase("OkaySpace.exe");
+            const Index missing = makeIndex(pub);
+            const okaychanged::Decision d = okayupdater::ChangedPrograms(missing, missing.Find("2.910.0"), locate);
+            CHECK(d.verdict == Verdict::Unknown && Has(d.why, "OkaySpace.exe"));
+        }
+        // The decision on its own: an unreadable file is changed (the safe side); a list that could not be read is Unknown.
+        {
+            const std::vector<okaychanged::Published> list = {{"a.exe", 3, std::string(64, 'a')}, {"b.exe", 3, std::string(64, 'B')}};
+            const okaychanged::Decision d = okaychanged::Decide(list, true, [](const okaychanged::Published& p) {
+                return p.name == "a.exe" ? okaychanged::InstalledFile::Same : okaychanged::InstalledFile::Unreadable;
+            });
+            CHECK(d.verdict == Verdict::SomeChanged && d.changed == std::vector<std::string>{"b.exe"});
+            CHECK(okaychanged::Decide(list, false, nullptr).verdict == Verdict::Unknown);
+            CHECK(okaychanged::Decide({}, true, nullptr).verdict == Verdict::Unknown);
+        }
+    }
+
+    // A program a release left unchanged keeps its old label inside the file. After an update that did not download it (or a quiet label move)
+    // the Versions page must not say "needs a repair" for it for ever: the launcher writes what it checked (okayupdater::kSameProgramsFile)
+    // and okayupdater::DropRecordedSame reads it back, still checking the file's size and SHA-256.
+    {
+        TempDir t;
+        Put(t.path / "OkayEngine.exe", "editor bytes");
+        const std::vector<std::pair<std::string, std::string>> labels = {{"OkayEngine.exe", "2.909.0"}, {"OkaySpacePlayer.exe", "2.910.0"}};
+        const auto mism = okayupdater::MismatchedPrograms("2.910.0", labels);
+        CHECK(mism.size() == 1);
+        const std::vector<okayupdater::SameProgram> rec = {{"2.910.0", "OkayEngine.exe", 12, Sha("editor bytes")}};
+        const auto back = okayupdater::ParseSamePrograms(okayupdater::FormatSamePrograms(rec));
+        CHECK(back.size() == 1 && back[0].version == "2.910.0" && back[0].name == "OkayEngine.exe" && back[0].size == 12 &&
+              back[0].sha256 == Sha("editor bytes"));
+        auto look = [&](const okaychanged::Published& p) { return okayupdater::ProgramFileState(t.path / p.name, p); };
+        auto m = mism;
+        okayupdater::DropRecordedSame(m, back, "v2.910.0", look);
+        CHECK(m.empty());                                   // byte for byte the published editor of 2.910.0: not a mismatch
+        m = mism;
+        okayupdater::DropRecordedSame(m, back, "2.911.0", look);
+        CHECK(m.size() == 1);                               // a record for another version does not count
+        Put(t.path / "OkayEngine.exe", "editor bytes, damaged");
+        m = mism;
+        okayupdater::DropRecordedSame(m, back, "2.910.0", look);
+        CHECK(m.size() == 1);                               // the file changed since: the mismatch is said again
+        CHECK(okayupdater::ParseSamePrograms("garbage\n2.910.0\tOkayEngine.exe\t12\tnot-a-checksum\n\t\t\t\n").empty());   // never hides one
     }
 
     TEST_MAIN_RESULT();

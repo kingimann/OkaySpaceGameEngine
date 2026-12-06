@@ -1,0 +1,14 @@
+section: Fixes and new things
+roadmap: Editor: proper light and camera gizmos with draggable handles
+---
+- Editor: cameras in the Scene view now show what they really see: a view
+  frustum from their field of view, near and far (a box for orthographic
+  cameras), with a small triangle that shows which way is up.
+- Editor: every light type has its own shape in its own colour: point range
+  sphere, spot outer and inner cone, sun arrow with rays, area panel.
+- Editor: select a light or camera and drag the dots to change range, spot
+  angle and softness, area size, camera field of view or size, near and far.
+  Each drag is one undo step and shows the value while you drag.
+- Editor: light and camera icons scale with distance and a click on one
+  selects it, even with a mesh behind it. The Camera Preview inset now also
+  works for orthographic cameras.

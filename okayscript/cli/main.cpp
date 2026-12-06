@@ -7,6 +7,8 @@
 //   okayscript --compile file.okay [-o file.okbc]   compile to a bytecode file (default: the same name, .okbc)
 //   okayscript --verify file.okbc     read and check a bytecode file without running it; print what it holds
 //   okayscript --disasm file          list the instructions of a source or bytecode file
+//   okayscript migrate <project folder> [--apply] [--check] [--diff] ...   upgrade a project's OkayScript to today's syntax
+//                                     (a dry-run report unless --apply; a backup first; okayscript/src/Migrate.cpp)
 //   okayscript --version | --help
 // Limits, before the file: --max-instructions N, --max-memory N (bytes; K, M or G after the number), --max-depth N.
 // --debug before the file: a debugger prompt on stderr, commands read from stdin (`help` lists them); it stops at the
@@ -21,6 +23,7 @@
 #include "okayscript/Bytecode.hpp"
 #include "okayscript/Parser.hpp"
 #include "okayscript/Debug.hpp"
+#include "okayscript/Migrate.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -85,6 +88,7 @@ void Usage(std::ostream& o) {
          "       okayscript --compile <file.okay> [-o <file.okbc>]\n"
          "       okayscript --verify <file.okbc>\n"
          "       okayscript --disasm <file.okay|file.okbc>\n"
+         "       okayscript migrate <project folder> [--apply] [--check] [--diff]   (okayscript migrate --help)\n"
          "       okayscript --version\n"
          "Runs the program's top level, then main() if it is defined.\n"
          "Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.\n"
@@ -219,6 +223,7 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
             if (!in.FunctionParams("main").empty()) mainArgs.push_back(args);
             in.Call("main", mainArgs);
         }
+        in.RunTasks(true);   // the program ends once its tasks and delays have (design note 73)
     } catch (const okayscript::ExitRequest& e) {
         std::cout.flush();
         return e.code;
@@ -365,6 +370,13 @@ int main(int argc, char** argv) {
     std::vector<std::string> argsIn(argv + 1, argv + argc);
     if (argsIn.empty()) { Usage(std::cerr); return kUsage; }
     std::size_t at = 0;
+    if (argsIn[0] == "migrate") {  // upgrade a project's OkayScript to today's syntax (okayscript/src/Migrate.cpp)
+        std::string out, err;
+        const int code = okayscript::migrate::RunCommand(std::vector<std::string>(argsIn.begin() + 1, argsIn.end()), out, err);
+        std::cout << out;
+        std::cerr << err;
+        return code;
+    }
     if (argsIn[0] == "script") {  // `okayscript script f.okay`: the same as `okayscript f.okay` (design note 65)
         argsIn.erase(argsIn.begin());
         if (argsIn.empty()) { Usage(std::cerr); return kUsage; }

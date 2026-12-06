@@ -1,0 +1,56 @@
+// The same functions as same_code/export_list.okay, with the C wrappers written by hand in `unsafe` code.
+module export_list
+import okay.math
+
+public struct V : math.Fieldwise<float> {
+    float x
+    float y
+    public function Len2(this) -> float { return x * x + y * y }
+    public function Grow(ref this, float s) {
+        x *= s
+        y *= s
+    }
+}
+function Sum(long[] xs) -> long {
+    long t = 0
+    foreach (x in xs) {
+        t += x
+    }
+    return t
+}
+function Bump(ref long n, long by) { n += by }
+
+export "C" function okay_t_add(V a, V b) -> V {
+    unsafe {
+        return a.Plus(b)
+    }
+}
+export "C" function okay_t_len2(V v) -> float {
+    unsafe {
+        return v.Len2()
+    }
+}
+export "C" function okay_t_grow(ptr<V> v, float s) {
+    unsafe {
+        if (v as unsigned long == 0) {
+            panic("okay_t_grow: `this` is a null pointer")
+        }
+        v[0].Grow(s)
+    }
+}
+export "C" function okay_t_sum(ptr<long> xs, unsigned long count) -> long {
+    unsafe {
+        if (xs as unsigned long == 0 && count > 0) {
+            panic("okay_t_sum: `xs` is a null pointer with a count above 0")
+        }
+        return Sum(xs[0..count])
+    }
+}
+export "C" function okay_t_bump(ptr<long> n, long by) {
+    unsafe {
+        if (n as unsigned long == 0) {
+            panic("okay_t_bump: `n` is a null pointer")
+        }
+        Bump(ref n[0], by)
+    }
+}

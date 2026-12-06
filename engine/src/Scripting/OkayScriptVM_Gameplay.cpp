@@ -123,10 +123,8 @@ void OkayScriptVM::Impl::RegisterMotionHelperBuiltins(BuiltinCtx& c) {
         // hit_stop(seconds [, scale]): a freeze frame (scale 0, the default) or a brief slow-down for an impact; it runs on
         // real time, ends by itself and composes with set_timescale. slow_motion(scale, seconds) is the same effect with
         // the arguments the other way round, for bullet time: slow_motion(0.2, 2) runs at a fifth speed for two seconds.
-        b["hit_stop"]      = [](std::vector<Value>& a) {
-            if (!a.empty()) Time::HitStop(a[0].AsFloat(), a.size() > 1 ? a[1].AsFloat() : 0.0f);
-            return Value{};
-        };
+        // hit_stop is the shared Okay.Time.hit_stop (negative numbers count as 0).
+        c.alias("hit_stop", "Okay.Time.hit_stop");
         b["slow_motion"]   = [](std::vector<Value>& a) {
             if (a.size() >= 2) Time::HitStop(a[1].AsFloat(), a[0].AsFloat());
             return Value{};
@@ -136,7 +134,7 @@ void OkayScriptVM::Impl::RegisterMotionHelperBuiltins(BuiltinCtx& c) {
             if (a.size() >= 2) Time::RampTimeScale(a[0].AsFloat(), a[1].AsFloat());
             return Value{};
         };
-        b["mouse_wheel"]   = [](std::vector<Value>&) { return Value{Input::MouseWheel()}; };
+        c.alias("mouse_wheel", "Okay.Input.mouse_wheel");
         b["dt"]    = [this](std::vector<Value>&) { return Value{rt.host ? rt.host->deltaTime : 0.0f}; };
         // Scheduled callbacks: after(seconds, "fn") fires once; every(seconds,
         // "fn") repeats; cancel_timers() clears them. fn is a function in this
@@ -301,10 +299,7 @@ void OkayScriptVM::Impl::RegisterNamedObjectBuiltins(BuiltinCtx& c) {
             GameObject* g = findNamed(a.empty() ? Value{std::string()} : a[0]);
             return Value{(g && g->transform) ? g->transform->Position() : Vec3{0, 0, 0}};
         };
-        b["tag_of"] = [findNamed](std::vector<Value>& a) {
-            GameObject* g = findNamed(a.empty() ? Value{std::string()} : a[0]);
-            return Value{g ? g->tag : std::string()};
-        };
+        c.alias("tag_of", "Okay.Objects.tag");   // tag_of("Door"): the shared function with the object named
         b["set_active_of"] = [sceneOf](std::vector<Value>& a) {   // finds inactive objects too
             if (a.empty()) return Value{};
             Scene* s = sceneOf(); if (!s) return Value{};

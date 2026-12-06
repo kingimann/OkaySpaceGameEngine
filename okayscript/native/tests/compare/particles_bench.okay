@@ -6,16 +6,16 @@ import okay.math
 // respawn when life runs out. Our own code.
 
 struct Particle {
-    float px
-    float py
-    float pz
-    float vx
-    float vy
-    float vz
-    float life
+    public float px
+    public float py
+    public float pz
+    public float vx
+    public float vy
+    public float vz
+    public float life
 
     // one step; true when the particle ran out of life and starts again
-    function Step(ref this, float dt) -> bool {
+    public function Step(ref this, float dt) -> bool {
         vy = vy - 9.81 * dt
         vx = vx * 0.999
         vz = vz * 0.999

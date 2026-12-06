@@ -1,5 +1,8 @@
 // The OkayScript lexer. Moved unchanged from engine/src/Scripting/OkayScriptVMInternal.hpp (written for this
 // project; no other project's code). Only the class split into Lexer.hpp (declarations) and this file changed.
+// 2026-12-05: the one lexer of all three front ends. The engine front end's dialect (LexOptions::engine; it was
+// engine/src/Script/Lexer.cpp, also written for this project) moved in here; the cursor, comments, names, escapes,
+// verbatim strings and operators are shared, the rest is in the "engine dialect" part at the end.
 #include "okayscript/Lexer.hpp"
 #include <cctype>
 #include <stdexcept>
@@ -31,12 +34,16 @@ const char* TokName(Tok t) {
         case Tok::BitOr: return "'|'"; case Tok::BitXor: return "'^'"; case Tok::Arrow: return "'=>'";
         case Tok::BitNot: return "'~'"; case Tok::Shl: return "'<<'"; case Tok::Shr: return "'>>'"; case Tok::Is: return "'is'";
         case Tok::ResultArrow: return "'->'"; case Tok::At: return "'@'";
+        case Tok::Char: return "char"; case Tok::InterpBegin: return "$\"";
+        case Tok::InterpHole: return "'{'"; case Tok::InterpFormat: return "format";
+        case Tok::InterpHoleEnd: return "'}'"; case Tok::InterpEnd: return "end of interpolated string";
     }
     return "token";
 }
 
 
 std::vector<Token> Lexer::Scan() {
+    if (m_opt.engine) return ScanEngine();
     std::vector<Token> out;
     while (!AtEnd()) {
         SkipTrivia();
@@ -62,12 +69,38 @@ std::vector<Token> Lexer::Scan() {
     return out;
 }
 
+bool Lexer::SkipBlockComment() {
+    Advance(); Advance();
+    while (!AtEnd() && !(Peek() == '*' && Peek(1) == '/')) Advance();
+    if (AtEnd()) return false;
+    Advance(); Advance();
+    return true;
+}
+
+std::string Lexer::Word() {
+    std::string s;
+    while (std::isalnum((unsigned char)Peek()) || Peek() == '_') s += Advance();
+    return s;
+}
+
+bool Lexer::SimpleEscape(char e, std::string& out) const {
+    switch (e) {
+        case 'n': out += '\n'; return true;
+        case 't': out += '\t'; return true;
+        case '"': out += '"'; return true;
+        case '\\': out += '\\'; return true;
+        case 'r': if (m_opt.csharp) { out += '\r'; return true; } return false;
+        case '\'': if (m_opt.csharp) { out += '\''; return true; } return false;
+        default: return false;
+    }
+}
+
 bool Lexer::AtEnd() const { return m_pos >= m_src.size(); }
 char Lexer::Peek(int o) const { return (m_pos + o < m_src.size()) ? m_src[m_pos + o] : '\0'; }
 char Lexer::Advance() {
     char c = m_src[m_pos++];
     if (c == '\n') { ++m_line; m_col = 1; }
-    else if (c != '\r') ++m_col;
+    else if (c != '\r' || m_opt.engine) ++m_col;   // the engine dialect counts '\r' as a column, as it always did
     return c;
 }
 
@@ -76,11 +109,7 @@ void Lexer::SkipTrivia() {
         char c = Peek();
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { Advance(); }
         else if (c == '/' && Peek(1) == '/') { while (!AtEnd() && Peek() != '\n') Advance(); }
-        else if (c == '/' && Peek(1) == '*') {           // C#-style /* block comment */
-            Advance(); Advance();
-            while (!AtEnd() && !(Peek() == '*' && Peek(1) == '/')) Advance();
-            if (!AtEnd()) { Advance(); Advance(); }
-        }
+        else if (c == '/' && Peek(1) == '*') SkipBlockComment();   // C#-style /* block comment */ (unclosed: to the end)
         else if (c == '#') { while (!AtEnd() && Peek() != '\n') Advance(); }
         else break;
     }
@@ -299,7 +328,11 @@ Token Lexer::VerbatimString() {
     Advance(); Advance();   // @ and the opening quote
     std::string s;
     for (;;) {
-        if (AtEnd()) throw ScriptError("unterminated string", sl, sc);
+        if (AtEnd()) {
+            if (!m_opt.engine) throw ScriptError("unterminated string", sl, sc);
+            Problem(sl, sc, "This text is never closed: add a closing \"");
+            break;
+        }
         const char c = Advance();
         if (c == '"') {
             if (Peek() == '"') { Advance(); s += '"'; continue; }
@@ -311,8 +344,7 @@ Token Lexer::VerbatimString() {
 }
 
 Token Lexer::Ident() {
-    std::string s;
-    while (std::isalnum((unsigned char)Peek()) || Peek() == '_') s += Advance();
+    std::string s = Word();
     // dotted names are a single token: Input.GetKeyDown,
     // Time.deltaTime, transform.position.x, gameObject.SetActive.
     while (Peek() == '.' && (std::isalpha((unsigned char)Peek(1)) || Peek(1) == '_')) {
@@ -340,13 +372,13 @@ Token Lexer::Operator() {
         case '+': { if (Peek() == '+') { Advance(); return {Tok::Inc, "", 0, m_line}; }
                     auto t = two('=', Tok::PlusEq);  return t.type != Tok::End ? t : Token{Tok::Plus, "", 0, m_line}; }
         case '-': { if (Peek() == '-') { Advance(); return {Tok::Dec, "", 0, m_line}; }
-                    if (Peek() == '>') { Advance(); return {Tok::ResultArrow, "", 0, m_line}; }
+                    if (Peek() == '>' && !m_opt.engine) { Advance(); return {Tok::ResultArrow, "", 0, m_line}; }
                     auto t = two('=', Tok::MinusEq); return t.type != Tok::End ? t : Token{Tok::Minus, "", 0, m_line}; }
         case '*': { auto t = two('=', Tok::StarEq);  return t.type != Tok::End ? t : Token{Tok::Star, "", 0, m_line}; }
         case '/': { auto t = two('=', Tok::SlashEq); return t.type != Tok::End ? t : Token{Tok::Slash, "", 0, m_line}; }
         case '%': { auto t = two('=', Tok::PercentEq); return t.type != Tok::End ? t : Token{Tok::Percent, "", 0, m_line}; }
-        case '^': return {Tok::BitXor, "", 0, m_line};
-        case '~': return {Tok::BitNot, "", 0, m_line};
+        case '^': if (!m_opt.engine) return {Tok::BitXor, "", 0, m_line}; break;   // the engine dialect has no bit operators
+        case '~': if (!m_opt.engine) return {Tok::BitNot, "", 0, m_line}; break;
         case '(': return {Tok::LParen, "", 0, m_line};
         case ')': return {Tok::RParen, "", 0, m_line};
         case '{': return {Tok::LBrace, "", 0, m_line};
@@ -359,7 +391,8 @@ Token Lexer::Operator() {
                 if (Peek() == '=') { Advance(); return {Tok::QuestionQuestionEq, "", 0, m_line}; }
                 return {Tok::QuestionQuestion, "", 0, m_line};
             }
-            if (Peek() == '.') { Advance(); return {Tok::QuestionDot, "", 0, m_line}; }
+            // the engine dialect: `a ? .5f : 1` stays a ternary
+            if (Peek() == '.' && !(m_opt.engine && std::isdigit((unsigned char)Peek(1)))) { Advance(); return {Tok::QuestionDot, "", 0, m_line}; }
             return {Tok::Question, "", 0, m_line};
         case ':': return {Tok::Colon, "", 0, m_line};
         case ',': return {Tok::Comma, "", 0, m_line};
@@ -370,11 +403,273 @@ Token Lexer::Operator() {
         case '!': { auto t = two('=', Tok::Ne); return t.type != Tok::End ? t : Token{Tok::Not, "", 0, m_line}; }
         case '<': { auto t = two('=', Tok::Le); return t.type != Tok::End ? t : Token{Tok::Lt, "", 0, m_line}; }
         case '>': { auto t = two('=', Tok::Ge); return t.type != Tok::End ? t : Token{Tok::Gt, "", 0, m_line}; }
-        case '&': if (Peek() == '&') { Advance(); return {Tok::And, "", 0, m_line}; } return {Tok::BitAnd, "", 0, m_line};
-        case '|': if (Peek() == '|') { Advance(); return {Tok::Or, "", 0, m_line}; } return {Tok::BitOr, "", 0, m_line};
-        case '@': if (m_attributes) return {Tok::At, "", 0, m_line}; break;
+        case '&': if (Peek() == '&') { Advance(); return {Tok::And, "", 0, m_line}; } if (!m_opt.engine) return {Tok::BitAnd, "", 0, m_line}; break;
+        case '|': if (Peek() == '|') { Advance(); return {Tok::Or, "", 0, m_line}; } if (!m_opt.engine) return {Tok::BitOr, "", 0, m_line}; break;
+        case '@': if (m_opt.attributes) return {Tok::At, "", 0, m_line}; break;
     }
-    throw ScriptError(std::string("unexpected character '") + c + "'", sl, sc);
+    if (!m_opt.engine) throw ScriptError(std::string("unexpected character '") + c + "'", sl, sc);
+    if (m_opt.csharp) Problem(sl, sc, std::string("C# feature '") + c + "' (bit operators, pointers, ~, ^) isn't supported yet");
+    else Problem(sl, sc, std::string("'") + c + "' isn't used in OkayScript");
+    return {Tok::End, "", 0, m_line};
+}
+
+// ---- The engine dialect (LexOptions::engine) ----------------------------------------------------------------------
+// The engine front end's rules (engine/src/Script: "okayscript-next" and C#), moved here from
+// engine/src/Script/Lexer.cpp with the same tokens, messages and positions. Errors are kept and reading goes on.
+
+namespace {
+// $"..." can hold $"..." in its { }, each lexed by a nested Lexer: cap how deep.
+constexpr int kMaxInterpNesting = 16;
+constexpr std::size_t npos = std::string::npos;
+
+// Index just past the string literal ("..." or $"...") starting at src[j], or npos if it doesn't close on this line
+// or nests deeper than allowed.
+std::size_t SkipString(const std::string& src, std::size_t j, int depth, bool& tooDeep) {
+    if (depth > kMaxInterpNesting) { tooDeep = true; return npos; }
+    const bool interp = src[j] == '$';
+    j += interp ? 2 : 1;
+    while (j < src.size() && src[j] != '\n') {
+        const char c = src[j];
+        if (c == '\\') { j += 2; continue; }
+        if (c == '"') return j + 1;
+        if (interp && c == '{' && j + 1 < src.size() && src[j + 1] == '{') { j += 2; continue; }
+        if (interp && c == '{') {
+            int braces = 0;
+            for (++j; j < src.size() && src[j] != '\n'; ) {
+                if (src[j] == '"' || (src[j] == '$' && j + 1 < src.size() && src[j + 1] == '"')) {
+                    j = SkipString(src, j, depth + 1, tooDeep);
+                    if (j == npos) return npos;
+                    continue;
+                }
+                if (src[j] == '{') ++braces;
+                else if (src[j] == '}' && braces-- == 0) break;
+                ++j;
+            }
+            if (j >= src.size() || src[j] != '}') return npos;
+        }
+        ++j;
+    }
+    return npos;
+}
+
+Token MakeTok(Tok type, std::string text, int line, int col) {
+    Token t{type, std::move(text), 0, line};
+    t.column = col;
+    return t;
+}
+} // namespace
+
+void Lexer::Problem(int line, int col, const std::string& msg) { m_problems.push_back({msg, line, col}); }
+
+std::vector<Token> Lexer::ScanEngine() {
+    std::vector<Token> out;
+    while (!AtEnd()) {
+        const char c = Peek();
+        if (c == '\n') m_lineStart = true;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { Advance(); continue; }
+        const bool atLineStart = m_lineStart;
+        m_lineStart = false;
+        const int line = m_line, col = m_col;
+        if (m_opt.csharp && c == '#' && atLineStart) { EngineDirective(); continue; }
+        if (m_opt.csharp && c == '\'') { out.push_back(EngineChar()); continue; }
+        if (m_opt.csharp && c == '@' && Peek(1) == '"') {
+            Token t = VerbatimString();
+            t.line = line;
+            t.column = col;
+            out.push_back(std::move(t));
+            continue;
+        }
+        // C#: @name is the name itself (a keyword used as a name)
+        if (m_opt.csharp && c == '@' && (std::isalpha((unsigned char)Peek(1)) || Peek(1) == '_')) { Advance(); continue; }
+        if (c == '/' && Peek(1) == '/') { while (!AtEnd() && Peek() != '\n') Advance(); continue; }
+        if (c == '/' && Peek(1) == '*') {
+            if (!SkipBlockComment()) { Problem(line, col, "This comment is never closed: add */"); break; }
+            continue;
+        }
+        if (std::isalpha((unsigned char)c) || c == '_') { out.push_back(MakeTok(Tok::Ident, Word(), line, col)); continue; }
+        if (std::isdigit((unsigned char)c) || (c == '.' && std::isdigit((unsigned char)Peek(1)))) { out.push_back(EngineNumber()); continue; }
+        if (c == '$' && Peek(1) == '"') { EngineInterp(out); continue; }
+        if (c == '"') { out.push_back(EngineString()); continue; }
+        const std::size_t start = m_pos;
+        Token t = Operator();
+        if (t.type == Tok::End) continue;   // an unknown character: a problem, already kept
+        t.text = m_src.substr(start, m_pos - start);
+        t.line = line;
+        t.column = col;
+        out.push_back(std::move(t));
+    }
+    out.push_back(MakeTok(Tok::End, "", m_line, m_col));
+    return out;
+}
+
+// C# (ECMA-334 6.5, pre-processing directives): #region / #endregion / #pragma only name or tune parts of the file,
+// so the line is skipped; the conditional ones (#if, #define...) are not supported yet.
+void Lexer::EngineDirective() {
+    const int line = m_line, col = m_col;
+    std::string dir;
+    Advance();
+    while (std::isalpha((unsigned char)Peek())) dir += Advance();
+    if (dir != "region" && dir != "endregion" && dir != "pragma" && dir != "nullable")
+        Problem(line, col, "C# feature '#" + dir + "' isn't supported yet (only #region, #endregion and #pragma lines are)");
+    while (!AtEnd() && Peek() != '\n') Advance();
+}
+
+// C#: 'c' is a char (ECMA-334 6.4.5.5): one letter, or an escape (\n \t \r \0 \\ \' \").
+Token Lexer::EngineChar() {
+    const int line = m_line, col = m_col;
+    Advance();
+    std::string ch;
+    bool closed = false, bad = false;
+    while (!AtEnd() && Peek() != '\n') {
+        const char d = Advance();
+        if (d == '\'') { closed = true; break; }
+        if (d == '\\' && !AtEnd() && Peek() != '\n') {
+            const char e = Advance();
+            if (e == '0') ch += std::string(1, '\0');
+            else if (!SimpleEscape(e, ch)) bad = true;   // C#: \r and \' are escapes too
+            continue;
+        }
+        ch += d;
+    }
+    // one character: one byte, or one UTF-8 sequence (a lead byte and its continuation bytes)
+    std::size_t len = 0;
+    if (!ch.empty()) {
+        const unsigned char b0 = (unsigned char)ch[0];
+        len = b0 < 0x80 ? 1 : b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+    }
+    if (!closed) Problem(line, col, "This char is never closed: add a closing '");
+    else if (bad) Problem(line, col, "This char has an escape C# scripts don't know (use \\n, \\t, \\r, \\0, \\\\, \\' or \\\")");
+    else if (ch.empty()) Problem(line, col, "A char holds one letter: '' is empty");
+    else if (ch.size() != len) Problem(line, col, "A char holds one letter, like 'a': for text use double quotes, \"" + ch + "\"");
+    return MakeTok(Tok::Char, ch, line, col);
+}
+
+Token Lexer::EngineNumber() {
+    const int line = m_line, col = m_col;
+    Token t = MakeTok(Tok::Number, "", line, col);
+    while (std::isdigit((unsigned char)Peek())) t.text += Advance();
+    if (Peek() == '.' && std::isdigit((unsigned char)Peek(1))) {
+        t.isFloat = true;
+        t.text += Advance();
+        while (std::isdigit((unsigned char)Peek())) t.text += Advance();
+    }
+    if (Peek() == 'f' || Peek() == 'F') { Advance(); t.isFloat = true; }   // 5f is a float, like 5.0
+    else if (m_opt.csharp && (Peek() == 'd' || Peek() == 'D' || Peek() == 'm' || Peek() == 'M')) { Advance(); t.isFloat = true; }   // C#: double and decimal numbers are floats here
+    else if (m_opt.csharp && (Peek() == 'L' || Peek() == 'l' || Peek() == 'u' || Peek() == 'U')) {
+        std::string rest;
+        while (std::isalnum((unsigned char)Peek())) rest += Advance();
+        Problem(line, col, "C# feature 'long / unsigned numbers' isn't supported yet: '" + t.text + rest + "' must be an int (" + t.text + ")");
+    }
+    if (std::isalpha((unsigned char)Peek()) || Peek() == '_') {
+        const std::string rest = Word();
+        Problem(line, col, "'" + t.text + rest + "' isn't a number. Numbers are written like 5, 2.5 or 2.5f" +
+                           std::string(m_opt.csharp && (rest[0] == 'x' || rest[0] == 'X' || rest[0] == 'b' || rest[0] == 'B') && t.text == "0"
+                                       ? " (C# feature 'hexadecimal and binary numbers' isn't supported yet)" : ""));
+    }
+    return t;
+}
+
+Token Lexer::EngineString() {
+    Token t = MakeTok(Tok::String, "", m_line, m_col);
+    Advance();
+    bool closed = false;
+    while (!AtEnd()) {
+        const char d = Advance();
+        if (d == '"') { closed = true; break; }
+        if (d == '\n') break;
+        if (d == '\\' && !AtEnd() && Peek() != '\n') {   // a \ at the end of the line escapes nothing
+            const char e = Advance();
+            if (!SimpleEscape(e, t.text))
+                Problem(m_line, m_col - 2, std::string("'\\") + e + "' isn't an escape OkayScript knows (use \\n, \\t, \\\" or \\\\)");
+            continue;
+        }
+        t.text += d;
+    }
+    if (!closed) Problem(t.line, t.column, "This text is never closed: add a closing \"");
+    return t;
+}
+
+// $"text {expr} {num:F2} {{braces}}": the literal parts are Tok::String tokens, each { } is lexed on its own and its
+// tokens sit between InterpHole and InterpHoleEnd, all inside InterpBegin ... InterpEnd.
+void Lexer::EngineInterp(std::vector<Token>& out) {
+    const int beginLine = m_line, beginCol = m_col;
+    out.push_back(MakeTok(Tok::InterpBegin, "$\"", beginLine, beginCol));
+    Advance(); Advance();
+    std::string lit;
+    int litLine = m_line, litCol = m_col;
+    auto flush = [&]() {
+        if (lit.empty()) return;
+        out.push_back(MakeTok(Tok::String, std::move(lit), litLine, litCol));
+        lit.clear();
+    };
+    bool closed = false, broken = false;
+    while (!AtEnd() && Peek() != '\n') {
+        const char d = Peek();
+        if (lit.empty()) { litLine = m_line; litCol = m_col; }
+        if (d == '"') { Advance(); closed = true; break; }
+        if (d == '\\' && m_pos + 1 < m_src.size() && Peek(1) != '\n') {   // a \ at the end of the line escapes nothing
+            Advance();
+            const char e = Advance();
+            if (!SimpleEscape(e, lit))
+                Problem(m_line, m_col - 2, std::string("'\\") + e + "' isn't an escape OkayScript knows (use \\n, \\t, \\\" or \\\\)");
+            continue;
+        }
+        if ((d == '{' || d == '}') && Peek(1) == d) { lit += d; Advance(); Advance(); continue; }
+        if (d == '}') { Problem(m_line, m_col, "A } on its own in $\"...\" is written }}"); Advance(); continue; }
+        if (d != '{') { lit += Advance(); continue; }
+        // A hole: find its '}' and any top-level ':' (a format), skipping nested text and brackets.
+        flush();
+        const int holeLine = m_line, holeCol = m_col;
+        Advance();
+        const std::size_t start = m_pos;
+        const int exprLine = m_line, exprCol = m_col;
+        std::size_t j = m_pos, colon = npos;
+        int brackets = 0;
+        bool ok = false, tooDeep = false;
+        while (j < m_src.size() && m_src[j] != '\n') {
+            const char h = m_src[j];
+            if (h == '"' || (h == '$' && j + 1 < m_src.size() && m_src[j + 1] == '"')) {
+                j = SkipString(m_src, j, m_depth + 1, tooDeep);
+                if (j == npos) break;
+                continue;
+            }
+            if (h == '(' || h == '[' || h == '{') ++brackets;
+            else if (h == ')' || h == ']') --brackets;
+            else if (h == '}') { if (brackets == 0) { ok = true; break; } --brackets; }
+            else if (h == ':' && brackets == 0 && colon == npos) colon = j;
+            ++j;
+        }
+        if (!ok) {
+            Problem(holeLine, holeCol, tooDeep ? "This $\"...\" is nested too deeply" : "This { in $\"...\" is never closed");
+            while (!AtEnd() && Peek() != '\n') Advance();
+            broken = true;
+            break;
+        }
+        const std::size_t exprEnd = colon != npos ? colon : j;
+        const std::string expr = m_src.substr(start, exprEnd - start);
+        const bool empty = expr.find_first_not_of(" \t") == npos;
+        if (empty) {
+            Problem(holeLine, holeCol, "Empty { } in $\"...\": put a value inside, like {score}");
+        } else {
+            out.push_back(MakeTok(Tok::InterpHole, "{", holeLine, holeCol));
+            // The { } is on this line, so its tokens and problems only move right.
+            Lexer sub(expr, m_opt);
+            sub.m_depth = m_depth + 1;
+            std::vector<Token> inner = sub.ScanEngine();
+            inner.pop_back();   // its End
+            for (Token& k : inner) { k.line = exprLine; k.column += exprCol - 1; out.push_back(std::move(k)); }
+            for (LexProblem& g : sub.m_problems) { g.line = exprLine; g.column += exprCol - 1; m_problems.push_back(std::move(g)); }
+            if (colon != npos)
+                out.push_back(MakeTok(Tok::InterpFormat, m_src.substr(colon + 1, j - colon - 1), exprLine, exprCol + (int)(colon + 1 - start)));
+        }
+        while (m_pos < j) Advance();
+        Token he = MakeTok(Tok::InterpHoleEnd, "}", m_line, m_col);
+        Advance();
+        if (!empty) out.push_back(std::move(he));
+    }
+    flush();
+    if (!closed && !broken) Problem(beginLine, beginCol, "This text is never closed: add a closing \"");
+    out.push_back(MakeTok(Tok::InterpEnd, "", m_line, m_col));
 }
 
 } // namespace okayscript

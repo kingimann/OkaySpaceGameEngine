@@ -1,0 +1,8 @@
+section: OkayScript
+roadmap: OkayScript networking (okay.net): TCP, UDP, name lookup and a poller
+---
+- OkayScript programs built with the native compiler can use the network:
+  TCP connections and servers, UDP, IPv4 and IPv6 addresses, name lookup
+  and a poller that serves many connections from one thread (okay.net).
+  Try it with a test build: Tools\okayscript.exe run
+  examples\okayscript_net\net_echo.okay

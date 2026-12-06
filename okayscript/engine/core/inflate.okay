@@ -1,5 +1,6 @@
 module engine.core.inflate
 import okay.mem
+import engine.core.checksum  // CRC-32 and Adler-32 for the zlib and gzip trailers (design note 78)
 
 // The engine's DEFLATE decoder in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
 // 59) of okay::inflate in engine/include/okay/Core/Inflate.hpp: raw DEFLATE (RFC 1951), zlib (RFC 1950) and one gzip
@@ -88,14 +89,14 @@ const int kDist = 2
 
 // ---- bit reader: least significant bit first; bits of `buf` above `cnt` are zero
 struct BitReader {
-    ptr<unsigned char> src
-    unsigned long len
-    unsigned long pos
-    unsigned long buf
-    unsigned long cnt
-    bool starved
+    public ptr<unsigned char> src
+    public unsigned long len
+    public unsigned long pos
+    public unsigned long buf
+    public unsigned long cnt
+    public bool starved
 
-    unsafe function Refill(ref this) {
+    public unsafe function Refill(ref this) {
         if (cnt <= 56 && len - pos >= 8) {   // whole bytes at once while 8 input bytes remain
             unsigned long w = ((src + pos) as ptr<unsigned long>)[0]   // little-endian, as everywhere in the engine
             unsigned long take = (63 - cnt) >> 3   // bytes that fit above `cnt`: 0 to 7
@@ -111,7 +112,7 @@ struct BitReader {
         }
     }
     // The next n bits (n <= 16), or 0 and `starved` when the input has fewer.
-    unsafe function Take(ref this, unsigned long n) -> unsigned long {
+    public unsafe function Take(ref this, unsigned long n) -> unsigned long {
         if (cnt < n) {
             Refill()
             if (cnt < n) {
@@ -125,13 +126,13 @@ struct BitReader {
         return v
     }
     // Throw away the rest of the current byte, and hand whole unread bytes back to the input.
-    function AlignToByte(ref this) {
+    public function AlignToByte(ref this) {
         pos -= cnt >> 3
         buf = 0
         cnt = 0
     }
     // Input bytes used once the stream is over (a partly used byte counts as used).
-    function BytesUsed(this) -> unsigned long {
+    public function BytesUsed(this) -> unsigned long {
         return pos - (cnt >> 3)
     }
 }
@@ -151,17 +152,17 @@ function Reverse(unsigned int x, unsigned int bits) -> unsigned int {
 // 0 means no code of at most `bits` bits. Every real entry has a code length of at least 1, so it is never 0, and
 // "entry - 1 < (S << 23) - 1" asks "a table hit with a symbol below S" in one compare.
 struct Decoder {
-    unsigned int[1024] quick           // the entry for the code whose reversed bits are the low `bits` bits of the index
+    public unsigned int[1024] quick           // the entry for the code whose reversed bits are the low `bits` bits of the index
     unsigned long bits                 // table width in use (1..widest)
-    unsigned long mask                 // (1 << bits) - 1
+    public unsigned long mask                 // (1 << bits) - 1
     unsigned short[288] sorted         // symbols ordered by (length, symbol)
     unsigned int[16] lowestCode        // first canonical code of each length
     unsigned int[16] slotBase          // index in `sorted` of the first symbol of each length
     unsigned int[16] countOf
-    unsigned int used                  // symbols that have a code
+    public unsigned int used                  // symbols that have a code
 
     // `widest`: the most table bits (10 for literal/length and distance codes, 7 for the code-length code).
-    unsafe function Build(ref this, ptr<unsigned char> lens, unsigned int n, int role, unsigned long widest) -> int {
+    public unsafe function Build(ref this, ptr<unsigned char> lens, unsigned int n, int role, unsigned long widest) -> int {
         for (unsigned long l = 0; l <= 15; l++) {
             countOf[l] = 0
         }
@@ -249,7 +250,7 @@ struct Decoder {
     }
 
     // The symbol, kBadCode (no such code) or kStarved (the input ends inside the code).
-    unsafe function Next(this, ref BitReader br) -> int {
+    public unsafe function Next(this, ref BitReader br) -> int {
         if (br.cnt < 15) {
             br.Refill()
         }
@@ -313,16 +314,16 @@ unsafe function BuildFixed(ref Decoder lit, ref Decoder dist) {
 // The memory is the caller's (a std::vector in the engine): OkayScript's own heap is not used here, because the engine
 // calls this from several of its own threads at once and okay.mem's lock covers only threads that OkayScript started.
 struct Output {
-    ptr<unsigned char> data
-    unsigned long room      // bytes the caller's buffer holds
-    unsigned long size      // bytes produced
-    unsigned long limit
-    bool capped
-    ptr<unsigned char> ctx
-    extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
+    public ptr<unsigned char> data
+    public unsigned long room      // bytes the caller's buffer holds
+    public unsigned long size      // bytes produced
+    public unsigned long limit
+    public bool capped
+    public ptr<unsigned char> ctx
+    public extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
     // Room for `extra` more bytes (the caller has already checked size + extra <= limit).
-    unsafe function Room(ref this, unsigned long extra) {
+    public unsafe function Room(ref this, unsigned long extra) {
         unsigned long need = size + extra
         if (need <= room) {
             return
@@ -347,11 +348,11 @@ struct Output {
 
 // Options, as okay::inflate::Options.
 struct Options {
-    unsigned long maxOutput
-    unsigned long hint
-    bool stopAtMax
-    bool strictCodes
-    bool checkTrailer
+    public unsigned long maxOutput
+    public unsigned long hint
+    public bool stopAtMax
+    public bool strictCodes
+    public bool checkTrailer
 }
 
 // A match of `length` bytes that starts `back` bytes behind `d` (back >= 1; overlapping repeats the last `back` bytes).
@@ -863,15 +864,11 @@ unsafe function RawInto(ptr<unsigned char> input, unsigned long n, ref Output ou
     return kOk
 }
 
-function Le32(ptr<unsigned char> p) -> unsigned int {
+unsafe function Le32(ptr<unsigned char> p) -> unsigned int {
     unsafe {
         return (p[0] as unsigned int) | ((p[1] as unsigned int) << 8) | ((p[2] as unsigned int) << 16) | ((p[3] as unsigned int) << 24)
     }
 }
-
-// The engine's checksums (CRC-32 and Adler-32 are ported in checksum.okay; these are its C names).
-extern "C" function okay_crc32(ptr<unsigned char> p, unsigned long n, unsigned int crc) -> unsigned int
-extern "C" function okay_adler32(ptr<unsigned char> p, unsigned long n, unsigned int adler) -> unsigned int
 
 // zlib (RFC 1950). With checkTrailer: window <= 32K, Adler-32 must match, no bytes after it.
 unsafe function ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output out, Options op) -> int {
@@ -900,7 +897,7 @@ unsafe function ZlibInto(ptr<unsigned char> input, unsigned long n, ref Output o
         return kZlibTrailer
     }
     unsigned int want = ((input[off] as unsigned int) << 24) | ((input[off + 1] as unsigned int) << 16) | ((input[off + 2] as unsigned int) << 8) | (input[off + 3] as unsigned int)
-    if (want != okay_adler32(out.data, out.size, 1)) {
+    if (want != checksum.Adler32(out.data[0..out.size], 1)) {
         return kZlibChecksum
     }
     return kOk
@@ -951,7 +948,7 @@ unsafe function GzipInto(ptr<unsigned char> p, unsigned long n, ref Output out, 
     if (n - off != 8) {
         return kGzipTrailing
     }
-    if (Le32(p + off) != okay_crc32(out.data, out.size, 0) || Le32(p + off + 4) != (out.size & 0xFFFFFFFF) as unsigned int) {
+    if (Le32(p + off) != checksum.Crc32(out.data[0..out.size], 0) || Le32(p + off + 4) != (out.size & 0xFFFFFFFF) as unsigned int) {
         return kGzipChecksum
     }
     return kOk

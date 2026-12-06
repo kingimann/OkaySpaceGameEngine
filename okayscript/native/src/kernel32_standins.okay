@@ -2,6 +2,7 @@ module standins
 import okay.arch.linux_x64 as sys
 import okay.os.layer as linux
 import okay.os.cmdline as cmdline
+import okay.net.layer as net
 
 // Stand-ins for the kernel32.dll functions okay.os.layer's Windows file (okayscript/okay/os/windows.okay) imports, so that
 // `okayscript build --target windows-x64 --windows-stand-ins` programs run on Linux for the tests (design note 28). The
@@ -890,4 +891,440 @@ export "C" function __okay_standin_FreeLibrary(ptr<unsigned long> a) -> long {
         }
     }
     return 1
+}
+
+// ---- Winsock (ws2_32.dll), for okay.net's Windows layer (okayscript/okay/net/windows.okay, stage 14)
+// A SOCKET is a Linux socket descriptor; the work is done by okay.net.layer's Linux file (okay/net/linux.okay), which
+// is what this file gets for linux-x64. What differs between the systems is moved both ways: AF_INET6 (23 on Windows,
+// 10 on Linux) in socket addresses, the SOL_SOCKET options (0xFFFF and Windows' numbers), IPV6_V6ONLY (27 and 26),
+// WSAPOLLFD (16 bytes, SOCKET first) and its flags (POLLRDNORM 0x100, POLLWRNORM 0x10, POLLERR 1, POLLHUP 2, POLLNVAL 4)
+// against struct pollfd (8 bytes; POLLIN 1, POLLOUT 4, POLLERR 8, POLLHUP 16, POLLNVAL 32), fd_set against ppoll, and
+// Linux error numbers against "Windows Sockets Error Codes" (WSAGetLastError gives the same last error as
+// GetLastError, as on Windows). Not modelled: SO_EXCLUSIVEADDRUSE (accepted, does nothing), WSAEMSGSIZE for a datagram
+// longer than the buffer (Linux cuts it short silently, which is what okay.net's layer turns that error into anyway),
+// and name lookup beyond "localhost" (127.0.0.1 then ::1; any other name is WSAHOST_NOT_FOUND).
+
+// A Linux error (negative) as the Winsock code (a non-blocking connect's EINPROGRESS is WSAEWOULDBLOCK on Windows).
+function WsaError(long e) -> unsigned long {
+    match (-e) {
+        4 => return 10004       // WSAEINTR
+        9 => return 10038       // WSAENOTSOCK
+        88 => return 10038
+        13 => return 10013      // WSAEACCES
+        14 => return 10014      // WSAEFAULT
+        22 => return 10022      // WSAEINVAL
+        24 => return 10024      // WSAEMFILE
+        11 => return 10035      // WSAEWOULDBLOCK
+        115 => return 10035
+        114 => return 10037     // WSAEALREADY
+        90 => return 10040      // WSAEMSGSIZE
+        93 => return 10043      // WSAEPROTONOSUPPORT
+        97 => return 10047      // WSAEAFNOSUPPORT
+        98 => return 10048      // WSAEADDRINUSE
+        99 => return 10049      // WSAEADDRNOTAVAIL
+        100 => return 10050     // WSAENETDOWN
+        101 => return 10051     // WSAENETUNREACH
+        103 => return 10053     // WSAECONNABORTED
+        104 => return 10054     // WSAECONNRESET
+        105 => return 10055     // WSAENOBUFS
+        106 => return 10056     // WSAEISCONN
+        107 => return 10057     // WSAENOTCONN
+        32 => return 10058      // WSAESHUTDOWN
+        110 => return 10060     // WSAETIMEDOUT
+        111 => return 10061     // WSAECONNREFUSED
+        113 => return 10065     // WSAEHOSTUNREACH
+        _ => return 10045       // WSAEOPNOTSUPP
+    }
+}
+
+// A Winsock call's result: `r` when it is 0 or more, else SOCKET_ERROR (-1) with the last error set.
+function Wsa(long r) -> long {
+    if (r < 0) {
+        lastError = WsaError(r)
+        return -1
+    }
+    return r
+}
+
+// The low 32 bits of an argument slot as an int (the caller leaves the upper half undefined).
+function Int(unsigned long v) -> long {
+    return (((v & 4294967295) as unsigned int) as int) as long
+}
+
+// A Windows socket address copied to `out` with Linux's family number; its length.
+unsafe function InAddress(unsigned long at, long length, ptr<unsigned char> out) -> long {
+    ptr<unsigned char> p = at as ptr<unsigned char>
+    long n = if (length > 128) 128 else length
+    for (long i = 0; i < n; i++) {
+        out[i] = p[i]
+    }
+    if (n >= 2 && out[0] == 23 && out[1] == 0) {
+        out[0] = 10
+    }
+    return n
+}
+
+// A Linux socket address the system wrote at `at` given Windows' family number.
+unsafe function OutAddress(unsigned long at) {
+    ptr<unsigned char> p = at as ptr<unsigned char>
+    if (p[0] == 10 && p[1] == 0) {
+        p[0] = 23
+    }
+}
+
+export "C" function __okay_standin_WSAStartup(ptr<unsigned long> a) -> long {
+    unsafe {
+        ptr<unsigned short> data = a[1] as ptr<unsigned short>
+        data[0] = 514 as unsigned short  // wVersion 2.2
+        data[1] = 514 as unsigned short  // wHighVersion
+    }
+    return 0
+}
+
+export "C" function __okay_standin_WSAGetLastError(ptr<unsigned long> a) -> long {
+    return lastError as long
+}
+
+export "C" function __okay_standin_WSASocketW(ptr<unsigned long> a) -> long {
+    unsafe {
+        long family = Int(a[0])
+        if (family == 23) {
+            family = 10
+        } else if (family != 2) {
+            lastError = 10047
+            return -1
+        }
+        return Wsa(net.Socket(family, Int(a[1])))
+    }
+}
+
+export "C" function __okay_standin_connect(ptr<unsigned long> a) -> long {
+    unsafe {
+        unsigned char[128] sa
+        long n = InAddress(a[1], Int(a[2]), &sa[0])
+        long r = Wsa(net.Connect(a[0] as long, &sa[0], n))
+        return if (r < 0) r else 0
+    }
+}
+
+export "C" function __okay_standin_bind(ptr<unsigned long> a) -> long {
+    unsafe {
+        unsigned char[128] sa
+        long n = InAddress(a[1], Int(a[2]), &sa[0])
+        long r = Wsa(net.Bind(a[0] as long, &sa[0], n))
+        return if (r < 0) r else 0
+    }
+}
+
+export "C" function __okay_standin_listen(ptr<unsigned long> a) -> long {
+    unsafe {
+        long r = Wsa(net.Listen(a[0] as long, Int(a[1])))
+        return if (r < 0) r else 0
+    }
+}
+
+export "C" function __okay_standin_accept(ptr<unsigned long> a) -> long {
+    unsafe {
+        ptr<int> lengthAt = a[2] as ptr<int>
+        long length = lengthAt[0] as long
+        long r = Wsa(net.Accept(a[0] as long, a[1] as ptr<unsigned char>, ref length))
+        if (r >= 0) {
+            lengthAt[0] = length as int
+            OutAddress(a[1])
+        }
+        return r
+    }
+}
+
+export "C" function __okay_standin_send(ptr<unsigned long> a) -> long {
+    unsafe {
+        return Wsa(net.Send(a[0] as long, a[1] as ptr<unsigned char>, Int(a[2]) as unsigned long))
+    }
+}
+
+export "C" function __okay_standin_recv(ptr<unsigned long> a) -> long {
+    unsafe {
+        return Wsa(net.Recv(a[0] as long, a[1] as ptr<unsigned char>, Int(a[2]) as unsigned long))
+    }
+}
+
+export "C" function __okay_standin_sendto(ptr<unsigned long> a) -> long {
+    unsafe {
+        unsigned char[128] sa
+        long n = InAddress(a[4], Int(a[5]), &sa[0])
+        return Wsa(net.SendTo(a[0] as long, a[1] as ptr<unsigned char>, Int(a[2]) as unsigned long, &sa[0], n))
+    }
+}
+
+export "C" function __okay_standin_recvfrom(ptr<unsigned long> a) -> long {
+    unsafe {
+        ptr<int> lengthAt = a[5] as ptr<int>
+        long length = lengthAt[0] as long
+        long r = Wsa(net.RecvFrom(a[0] as long, a[1] as ptr<unsigned char>, Int(a[2]) as unsigned long,
+                                  a[4] as ptr<unsigned char>, ref length))
+        if (r >= 0) {
+            lengthAt[0] = length as int
+            OutAddress(a[4])
+        }
+        return r
+    }
+}
+
+export "C" function __okay_standin_closesocket(ptr<unsigned long> a) -> long {
+    unsafe {
+        long r = Wsa(net.Close(a[0] as long))
+        return if (r < 0) r else 0
+    }
+}
+
+export "C" function __okay_standin_shutdown(ptr<unsigned long> a) -> long {
+    unsafe {
+        long r = Wsa(net.Shutdown(a[0] as long, Int(a[1])))
+        return if (r < 0) r else 0
+    }
+}
+
+export "C" function __okay_standin_setsockopt(ptr<unsigned long> a) -> long {
+    unsafe {
+        long level = Int(a[1])
+        long name = Int(a[2])
+        int value = (a[3] as ptr<int>)[0]
+        long r = 0
+        if (level == 65535 && name == -5) {
+            return 0  // SO_EXCLUSIVEADDRUSE: Linux has nothing like it; binding twice fails there anyway
+        } else if (level == 65535 && name == 4) {
+            r = net.SetReuseAddress(a[0] as long)
+        } else if (level == 6 && name == 1) {
+            r = net.SetNoDelay(a[0] as long, value != 0)
+        } else if (level == 41 && name == 27) {
+            r = net.SetV6Only(a[0] as long)
+        } else {
+            lastError = 10042  // WSAENOPROTOOPT
+            return -1
+        }
+        r = Wsa(r)
+        return if (r < 0) r else 0
+    }
+}
+
+export "C" function __okay_standin_getsockopt(ptr<unsigned long> a) -> long {
+    unsafe {
+        if (Int(a[1]) != 65535 || Int(a[2]) != 4103) {  // only SO_ERROR
+            lastError = 10042
+            return -1
+        }
+        long e = net.SocketError(a[0] as long)
+        (a[3] as ptr<int>)[0] = if (e < 0) WsaError(e) as int else 0
+        (a[4] as ptr<int>)[0] = 4
+        return 0
+    }
+}
+
+export "C" function __okay_standin_getsockname(ptr<unsigned long> a) -> long {
+    unsafe {
+        ptr<int> lengthAt = a[2] as ptr<int>
+        long length = lengthAt[0] as long
+        long r = Wsa(net.LocalName(a[0] as long, a[1] as ptr<unsigned char>, ref length))
+        if (r < 0) {
+            return r
+        }
+        lengthAt[0] = length as int
+        OutAddress(a[1])
+        return 0
+    }
+}
+
+export "C" function __okay_standin_getpeername(ptr<unsigned long> a) -> long {
+    unsafe {
+        ptr<int> lengthAt = a[2] as ptr<int>
+        long length = lengthAt[0] as long
+        long r = Wsa(net.PeerName(a[0] as long, a[1] as ptr<unsigned char>, ref length))
+        if (r < 0) {
+            return r
+        }
+        lengthAt[0] = length as int
+        OutAddress(a[1])
+        return 0
+    }
+}
+
+export "C" function __okay_standin_ioctlsocket(ptr<unsigned long> a) -> long {
+    unsafe {
+        if (Int(a[1]) != -2147195266) {  // only FIONBIO
+            lastError = 10022
+            return -1
+        }
+        bool on = (a[2] as ptr<unsigned int>)[0] != 0
+        long r = Wsa(net.SetNonBlocking(a[0] as long, on))
+        return if (r < 0) r else 0
+    }
+}
+
+// ppoll(2) over `fds` (Linux struct pollfd as one word each: fd, events << 32, revents << 48) with a timeout in
+// milliseconds (less than 0: none). The count ready, or the error.
+unsafe function Ppoll(ref List<unsigned long> fds, long ms) -> long {
+    unsigned long[2] t
+    t[0] = (ms / 1000) as unsigned long
+    t[1] = ((ms % 1000) * 1000000) as unsigned long
+    // the items through Items() (a List's memory is okay.collections' own, design note 75)
+    unsigned long[] items = fds.Items()
+    long at = if (fds.Length() == 0) 0 else &items[0] as long
+    while (true) {
+        long r = sys.Syscall5(sys.PPOLL, at, fds.Length() as long, if (ms < 0) 0 else &t[0] as long, 0, 8)
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
+export "C" function __okay_standin_WSAPoll(ptr<unsigned long> a) -> long {
+    unsafe {
+        ptr<unsigned long> w = a[0] as ptr<unsigned long>
+        unsigned long count = a[1] & 4294967295
+        List<unsigned long> fds = List<unsigned long>()
+        for (unsigned long i = 0; i < count; i++) {
+            unsigned long events = w[2 * i + 1] & 65535
+            unsigned long linux = 0
+            if ((events & 256) != 0) {
+                linux = linux | 1
+            }
+            if ((events & 16) != 0) {
+                linux = linux | 4
+            }
+            fds.Push((w[2 * i] & 4294967295) | (linux << 32))
+        }
+        long r = Ppoll(ref fds, Int(a[2]))
+        if (r < 0) {
+            return Wsa(r)
+        }
+        for (unsigned long i = 0; i < count; i++) {
+            unsigned long got = (fds.Get(i) >> 48) & 65535
+            unsigned long back = 0
+            if ((got & 1) != 0) {
+                back = back | 256
+            }
+            if ((got & 4) != 0) {
+                back = back | 16
+            }
+            if ((got & 8) != 0) {
+                back = back | 1
+            }
+            if ((got & 16) != 0) {
+                back = back | 2
+            }
+            if ((got & 32) != 0) {
+                back = back | 4
+            }
+            w[2 * i + 1] = (w[2 * i + 1] & 65535) | (back << 16)
+        }
+        return r
+    }
+}
+
+// select(nfds, read, write, except, timeout): fd_set is { u_int fd_count; SOCKET fd_array[] } (the count, 4 bytes of
+// padding, the sockets); timeval { long tv_sec; long tv_usec } (two 32-bit numbers). Each set is rewritten to hold the
+// sockets that are ready for it. As Windows says of a connection attempt: a failed one is in the except set, a made
+// one in the write set (Linux reports a failed one as POLLOUT with POLLERR).
+export "C" function __okay_standin_select(ptr<unsigned long> a) -> long {
+    unsafe {
+        List<unsigned long> fds = List<unsigned long>()
+        List<unsigned long> which = List<unsigned long>()  // 1 read, 2 write, 3 except
+        for (unsigned long set = 1; set <= 3; set++) {
+            ptr<unsigned long> s = a[set] as ptr<unsigned long>
+            if ((s as unsigned long) == 0) {
+                continue
+            }
+            unsigned long n = s[0] & 4294967295
+            for (unsigned long i = 0; i < n; i++) {
+                unsigned long events = if (set == 1) 1 else if (set == 2) 4 else 0
+                fds.Push((s[1 + i] & 4294967295) | (events << 32))
+                which.Push(set)
+            }
+        }
+        long ms = -1
+        if (a[4] != 0) {
+            ptr<int> t = a[4] as ptr<int>
+            ms = (t[0] as long) * 1000 + (t[1] as long) / 1000
+        }
+        long r = Ppoll(ref fds, ms)
+        if (r < 0) {
+            return Wsa(r)
+        }
+        for (unsigned long set = 1; set <= 3; set++) {
+            ptr<unsigned long> s = a[set] as ptr<unsigned long>
+            if ((s as unsigned long) != 0) {
+                s[0] = 0
+            }
+        }
+        long total = 0
+        for (unsigned long i = 0; i < fds.Length(); i++) {
+            unsigned long got = (fds.Get(i) >> 48) & 65535
+            unsigned long set = which.Get(i)
+            bool ready = false
+            if (set == 1) {
+                ready = (got & (1 | 8 | 16)) != 0
+            } else if (set == 2) {
+                ready = (got & 4) != 0 && (got & 8) == 0
+            } else {
+                ready = (got & 8) != 0
+            }
+            if (ready) {
+                ptr<unsigned long> s = a[set] as ptr<unsigned long>
+                unsigned long n = s[0] & 4294967295
+                s[1 + n] = fds.Get(i) & 4294967295
+                s[0] = n + 1
+                total++
+            }
+        }
+        return total
+    }
+}
+
+// GetAddrInfoW(node, service, hints, result): "localhost" only (any case), as two ADDRINFOW records (48 bytes each:
+// ai_family at 4, ai_socktype 8, ai_protocol 12, ai_addrlen 16, ai_addr 32, ai_next 40), each with its sockaddr right
+// after it in one block of 80 bytes. Any other name: WSAHOST_NOT_FOUND (11001), given as the result.
+export "C" function __okay_standin_GetAddrInfoW(ptr<unsigned long> a) -> long {
+    unsafe {
+        string name = Path(a[0])
+        if (!IsVar($"{name.AsStr()}=", "localhost")) {
+            return 11001
+        }
+        unsigned long six = Alloc(80) as unsigned long
+        Zero(six, 80)
+        unsigned long four = Alloc(80) as unsigned long
+        Zero(four, 80)
+        ptr<unsigned char> p = four as ptr<unsigned char>
+        (p as ptr<int>)[1] = 2
+        (p as ptr<int>)[2] = 1
+        (p as ptr<int>)[3] = 6
+        ((p + 16) as ptr<unsigned long>)[0] = 16
+        ((p + 32) as ptr<unsigned long>)[0] = four + 48
+        ((p + 40) as ptr<unsigned long>)[0] = six
+        p[48] = 2
+        p[52] = 127
+        p[55] = 1
+        ptr<unsigned char> q = six as ptr<unsigned char>
+        (q as ptr<int>)[1] = 23
+        (q as ptr<int>)[2] = 1
+        (q as ptr<int>)[3] = 6
+        ((q + 16) as ptr<unsigned long>)[0] = 28
+        ((q + 32) as ptr<unsigned long>)[0] = six + 48
+        q[48] = 23
+        q[48 + 23] = 1
+        (a[3] as ptr<unsigned long>)[0] = four
+    }
+    return 0
+}
+
+export "C" function __okay_standin_FreeAddrInfoW(ptr<unsigned long> a) -> long {
+    unsafe {
+        unsigned long at = a[0]
+        while (at != 0) {
+            unsigned long next = ((at + 40) as ptr<unsigned long>)[0]
+            Free(at as ptr<unsigned char>, 80)
+            at = next
+        }
+    }
+    return 0
 }

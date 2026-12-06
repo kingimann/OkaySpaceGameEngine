@@ -6,6 +6,9 @@
 # workflow_run and push both run THIS file as it is on main, so a pull request cannot change what this starts. Nothing typed by anyone is
 # pasted into a shell script: the branch and the title go through environment variables and are reduced to plain letters before use.
 # The test builds queue on dev-build.yml's own lock; the launcher offers the newest one.
+# Only changes that can change what ships start one (owner, 2026-12-05: "It shows me a new update everytime you put in a
+# new pr which has nothing to do with the engine"): scripts/engine_changed.py reads the changed files, and a change of
+# docs, tests, CI or checks only starts nothing.
 name: Start test builds
 
 on:
@@ -31,7 +34,37 @@ jobs:
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     steps:
+      # The scripts of main (this file's own commit), never the pull request's copy.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Did the engine change?
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          PR_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -u
+          if [ "$EVENT" = push ]; then
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$BEFORE" 2>/dev/null; then
+              echo "engine=yes" >> "$GITHUB_OUTPUT"; echo "no earlier commit to compare: building"; exit 0
+            fi
+            files="$(git diff --name-only "$BEFORE" "$AFTER")"
+          else
+            case "$PR_SHA" in ''|*[!0-9a-f]*) echo "engine=no" >> "$GITHUB_OUTPUT"; echo "no plain commit id"; exit 0;; esac
+            git fetch --quiet origin "$PR_SHA" || { echo "engine=yes" >> "$GITHUB_OUTPUT"; echo "could not fetch the PR head: building"; exit 0; }
+            files="$(git diff --name-only "origin/main...$PR_SHA")"
+          fi
+          if printf '%s\n' "$files" | python3 -I scripts/engine_changed.py | tee -a "$GITHUB_STEP_SUMMARY"; then
+            echo "engine=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "engine=no" >> "$GITHUB_OUTPUT"
+            echo "No test build: nothing that ships changed." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Dispatch dev-build.yml
+        if: steps.changed.outputs.engine == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}

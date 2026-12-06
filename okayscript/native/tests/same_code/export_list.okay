@@ -1,0 +1,31 @@
+// Round E8 (X27): an `export "C"` list makes the same code as the wrappers written by hand with the same checks
+// (export_list.ref.okay): a method's `this` by value or through a pointer, a `ref` parameter, a slice from a pointer
+// and a count; a null pointer is a panic that names the function and the parameter.
+module export_list
+import okay.math
+
+public struct V : math.Fieldwise<float> {
+    float x
+    float y
+    public function Len2(this) -> float { return x * x + y * y }
+    public function Grow(ref this, float s) {
+        x *= s
+        y *= s
+    }
+}
+function Sum(long[] xs) -> long {
+    long t = 0
+    foreach (x in xs) {
+        t += x
+    }
+    return t
+}
+function Bump(ref long n, long by) { n += by }
+
+export "C" "okay_t_" {
+    add = V.Plus
+    len2 = V.Len2
+    grow = V.Grow
+    sum = Sum
+    bump = Bump
+}

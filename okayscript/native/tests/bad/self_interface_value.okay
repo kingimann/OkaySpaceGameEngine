@@ -5,9 +5,9 @@ interface Joinable {
     function Join(this, Self other) -> Self
 }
 struct Span : Joinable {
-    long from
-    long to
-    function Join(this, Span other) -> Span { return Span(from, other.to) }
+    public long from
+    public long to
+    public function Join(this, Span other) -> Span { return Span(from, other.to) }
 }
 function main() {
     Joinable j = Span(1, 2)

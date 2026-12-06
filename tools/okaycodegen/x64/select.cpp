@@ -4,6 +4,7 @@
 // unchanged (OkayCodegen stage 1). Encodings from the Intel SDM vol. 2.
 #include "x64/select.hpp"
 
+#include "obj/debug_info.hpp"
 #include "x64/abi_sysv.hpp"
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
@@ -484,6 +485,9 @@ void cmpWith(Image& im, const Operand& a, const Operand& b) {
 // and a jump to the block placed next is left out.
 struct BranchPlan {
     std::set<const Inst*> fused;               // compares fused with the next instruction (a Br on their result)
+    // Selects right after a fused compare that read its flags (cmovcc); true for the last of them, which ends the
+    // pending condition.
+    std::map<const Inst*, bool> selects;
     std::map<const Inst*, std::string> next;   // each block's last instruction: the name of the block after it
     const Inst* last = nullptr;                // the function's last instruction (a Ret there falls into the epilogue)
 };
@@ -523,6 +527,19 @@ BranchPlan planBranches(const Function& f) {
             if (cmp && c.dst >= 0 && br.op == Inst::Op::Br && br.a.kind == Operand::Kind::Reg && br.a.reg == c.dst &&
                 uses[c.dst] == 1)
                 p.fused.insert(&c);
+            // an integer compare read only by the Selects right after it: they use its flags (cmovcc), and nothing
+            // between them changes the flags (loads into registers are MOVs)
+            if (cmp && !c.fp && c.dst >= 0) {
+                std::size_t k = i + 1;
+                while (k < b.code.size() && b.code[k].op == Inst::Op::Select && b.code[k].a.kind == Operand::Kind::Reg &&
+                       b.code[k].a.reg == c.dst)
+                    ++k;
+                const int n = static_cast<int>(k - i - 1);
+                if (n > 0 && uses[c.dst] == n) {
+                    p.fused.insert(&c);
+                    for (std::size_t j = i + 1; j < k; ++j) p.selects[&b.code[j]] = j + 1 == k;
+                }
+            }
         }
     }
     for (auto it = f.blocks.rbegin(); it != f.blocks.rend(); ++it)
@@ -1070,6 +1087,36 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     case Inst::Op::Or:
     case Inst::Op::Xor:
     case Inst::Op::Mul: {
+        // dst = a + b (or a - constant) into a register that holds neither: one LEA instead of a copy and an add
+        // (Intel SDM vol. 2 "LEA"; the 64-bit address arithmetic wraps as the add does)
+        if ((in.op == Inst::Op::Add || in.op == Inst::Op::Sub) && !in.low32 && intRegOf(in.dst) >= 0 && intReg(in.a) >= 0 &&
+            intReg(in.a) != intRegOf(in.dst)) {
+            const int d = intRegOf(in.dst), ra = intReg(in.a);
+            const bool smallImm = in.b.kind == Operand::Kind::Imm && in.b.imm > -2147483647LL && in.b.imm <= 2147483647LL;
+            if (smallImm) {
+                const auto disp = static_cast<int>(in.op == Inst::Op::Sub ? -in.b.imm : in.b.imm);
+                leaMem(im, d, ra, disp);
+                break;
+            }
+            if (in.op == Inst::Op::Add && intReg(in.b) >= 0 && intReg(in.b) != d) {
+                leaMem(im, d, ra, 0, intReg(in.b), 1);
+                break;
+            }
+        }
+        // x & 0xFF, 0xFFFF or 0xFFFFFFFF: one zero-extending move (MOVZX, or a 32-bit MOV) into the result's register
+        if (in.op == Inst::Op::And && !in.fp && !in.low32 && in.b.kind == Operand::Kind::Imm &&
+            (in.b.imm == 0xFF || in.b.imm == 0xFFFF || in.b.imm == 0xFFFFFFFFLL)) {
+            const int w = in.b.imm == 0xFF ? 1 : in.b.imm == 0xFFFF ? 2 : 4;
+            const int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+            if (intReg(in.a) >= 0) {
+                sextFrom(im, acc, intReg(in.a), w, true);
+            } else {
+                loadReg(im, acc, in.a);
+                sextReg(im, acc, w, true);
+            }
+            storeReg(im, in.dst, acc);
+            break;
+        }
         // a commutative operation whose result shares b's register (ir/ir.cpp's register hint): b op a in place
         Inst x = in;
         if (x.op != Inst::Op::Sub && intRegOf(x.dst) >= 0 && intReg(x.b) == intRegOf(x.dst) &&
@@ -1197,6 +1244,41 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
         setccReg(im, cc, d);
         storeReg(im, in.dst, d);
+        break;
+    }
+    case Inst::Op::Select: {
+        // dst = a != 0 ? b : args[0]: the "no" value into the result's register, then cmovcc from the "yes" value's.
+        // The condition is the flags a fused compare left (planBranches), or a test of a. Every load below is a MOV,
+        // so the flags stay as they are.
+        const Operand no = in.args.empty() ? Operand::none() : in.args[0];
+        auto fusedAt = curPlan.selects.find(&in);
+        int cc = 0x5;  // ne: a is not zero
+        if (fusedAt != curPlan.selects.end() && pending.kind == 1) {
+            cc = pending.cc;
+            if (fusedAt->second) pending = Pending();
+        } else if (in.a.kind == Operand::Kind::Imm) {
+            int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
+            loadReg(im, acc, in.a.imm != 0 ? in.b : no);
+            storeReg(im, in.dst, acc);
+            break;
+        } else {
+            int rc = intReg(in.a);
+            if (rc < 0) {
+                loadReg(im, Rdx, in.a);
+                rc = Rdx;
+            }
+            aluReg(im, 0x85, rc, rc);  // test rc, rc
+        }
+        int rt = intReg(in.b);
+        if (rt < 0) {
+            loadReg(im, Rcx, in.b);
+            rt = Rcx;
+        }
+        const int d = intRegOf(in.dst);
+        const int acc = d >= 0 && d != rt ? d : Rax;
+        loadReg(im, acc, no);
+        cmovReg(im, cc, acc, rt);
+        storeReg(im, in.dst, acc);
         break;
     }
     case Inst::Op::Jmp:
@@ -1521,6 +1603,90 @@ void emitMem(Image& im, const Inst& in, int localOff) {
     }
 }
 
+// The debugger's view of function f (Image::debugFuncs, obj/debug_info.hpp): its range, the frame base (rbp, set by
+// the prologue) and where each named variable lives for the whole function: its value's register home, else its stack
+// slot; a variable held by address is the memory at that address (a Local's own place in the frame when the address is
+// one). A variable whose value no instruction mentions any more (the optimizer folded it away) gets no location.
+// Register numbers: the System V AMD64 psABI's DWARF register mapping (figure 3.36): rax 0, rdx 1, rcx 2, rbx 3, rsi 4,
+// rdi 5, rbp 6, rsp 7, r8-r15 8-15, xmm0-xmm15 17-32.
+int dwarfRegOf(int machine) {
+    static const int map[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
+    return machine >= 0 && machine < 16 ? map[machine] : -1;
+}
+
+void recordDebug(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff, const RegHomes& homes) {
+    Image::DebugFunc df;
+    df.name = f.debugName.empty() ? f.name : f.debugName;
+    df.start = start;
+    df.end = im.bytes.size();
+    df.file = f.debugFile;
+    df.line = f.debugLine;
+    dwarfOpBreg(df.frameBase, dwarfRegOf(Rbp), 0);
+    std::set<int> seen;
+    std::map<int, int> localAt;  // the value a Local makes -> its place below rbp
+    std::size_t k = 0;
+    auto see = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) seen.insert(o.reg);
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.dst >= 0) seen.insert(in.dst);
+            see(in.a);
+            see(in.b);
+            for (const Operand& o : in.args) see(o);
+            for (const Operand& o : in.memArgs) see(o);
+            for (const Operand& o : in.fpArgs) see(o);
+            if (in.op == Inst::Op::Local && k < localOff.size()) localAt[in.dst] = localOff[k++];
+        }
+    for (int i = 0; i < f.params; ++i) seen.insert(i);
+    for (int r : f.fpParams) seen.insert(r);
+    const std::vector<char> vec = vectorRegs(f);
+    const auto ep = im.labels.find(f.name + "_epilogue");
+    const std::size_t epilogueAt = ep != im.labels.end() ? ep->second : im.bytes.size();
+    for (const DebugVar& v : f.debugVars) {
+        Image::DebugVarLoc d;
+        d.name = v.name;
+        d.type = v.type;
+        d.param = v.param;
+        d.line = v.line;
+        const int r = v.reg;
+        const bool vector = r >= 0 && static_cast<std::size_t>(r) < vec.size() && vec[static_cast<std::size_t>(r)];
+        if (r >= 0 && seen.count(r) && !vector) {
+            auto local = localAt.find(r);
+            if (v.indirect && local != localAt.end()) {
+                dwarfOpFbreg(d.loc, local->second);
+            } else if (intRegOf(r) >= 0 || fpHome(r) >= 0) {
+                if (intRegOf(r) >= 0) {
+                    if (v.indirect) dwarfOpBreg(d.loc, dwarfRegOf(intRegOf(r)), 0);
+                    else dwarfOpReg(d.loc, dwarfRegOf(intRegOf(r)));
+                } else if (!v.indirect) {
+                    dwarfOpReg(d.loc, 17 + fpHome(r));
+                }
+                // A home register holds the value only over its live interval (the allocator gives the register to
+                // other values outside it): the location is a list with that one range, from the instruction that
+                // starts the interval (the function's start for a parameter) to the end of the one that ends it.
+                const std::size_t ri = static_cast<std::size_t>(r);
+                const int b = ri < homes.liveBegin.size() ? homes.liveBegin[ri] : -2;
+                const int e = ri < homes.liveEnd.size() ? homes.liveEnd[ri] : -2;
+                if (b < -1 || e < 0 || static_cast<std::size_t>(e) >= im.instStarts.size()) {
+                    d.loc.clear();
+                } else {
+                    const bool param = r < f.params || std::find(f.fpParams.begin(), f.fpParams.end(), r) != f.fpParams.end();
+                    d.from = param || b <= 0 ? start : im.instStarts[static_cast<std::size_t>(b)];
+                    d.to = static_cast<std::size_t>(e) + 1 < im.instStarts.size() ? im.instStarts[static_cast<std::size_t>(e) + 1]
+                                                                              : epilogueAt;
+                    if (d.to <= d.from) d.loc.clear();
+                }
+            } else {
+                dwarfOpFbreg(d.loc, slotDisp(r));
+                if (v.indirect) dwarfOpDeref(d.loc);
+            }
+        }
+        df.vars.push_back(std::move(d));
+    }
+    im.debugFuncs.push_back(std::move(df));
+}
+
 }  // namespace
 
 void selectFunction(Image& im, const Function& original, Target target) {
@@ -1720,6 +1886,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     note(im, [] { return std::string("ret"); });
     u8(im, 0xC3);
     im.frames.back().end = im.bytes.size();
+    if (!f.debugVars.empty() || !f.debugName.empty()) recordDebug(im, f, start, localOff, homes);
     curHomes = nullptr;
     const std::size_t codeEnd = im.bytes.size();
     emitPool(im);
@@ -1731,6 +1898,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     p.func = true;
     p.global = !f.localSym;
     p.weak = f.weakSym;
+    p.hidden = f.hiddenSym;
     im.pubs.push_back(p);
 }
 

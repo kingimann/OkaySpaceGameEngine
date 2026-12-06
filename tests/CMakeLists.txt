@@ -127,6 +127,8 @@ if(OKAY_PYTHON)
     endif()
     # The systems list (docs/SYSTEMS.md) made by scripts/gen_feature_map.py: temp folders only.
     add_test(NAME gen_feature_map_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/tests/test_gen_feature_map.py)
+    # Which changes start a test build (.github/workflows/test-build-on-push.yml): docs, tests and CI alone start none.
+    add_test(NAME engine_changed_script COMMAND ${OKAY_PYTHON} -I ${CMAKE_SOURCE_DIR}/scripts/engine_changed.py --self-test)
     # The collaboration scripts (docs/process/collaboration.md): throw-away git repos only, no GitHub, no feature map.
     find_program(OKAY_GIT NAMES git)
     if(OKAY_GIT)
@@ -912,14 +914,6 @@ else()
     add_test(NAME okr_shaders_bgfx COMMAND test_okr_shaders_bgfx)
 endif()
 set_tests_properties(okr_shaders_bgfx PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-# Vulkan (docs/rendering/rhi.md "Vulkan"): the memory sub-allocator's bookkeeping everywhere, then the shared device checks where a
-# Vulkan driver is installed (Linux and Windows); without one it skips (77, "SKIP: no Vulkan ...").
-if(NOT EMSCRIPTEN)
-    add_executable(test_rhi_vulkan test_rhi_vulkan.cpp)
-    target_link_libraries(test_rhi_vulkan PRIVATE okay::engine)
-    add_test(NAME rhi_vulkan COMMAND test_rhi_vulkan)
-    set_tests_properties(rhi_vulkan PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-endif()
 # Direct3D 11 on WARP (Microsoft's software rasteriser, part of Windows): the RHI's Direct3D 11 device, the Direct3D 11 scene
 # renderer and the Direct3D 11 painter on a real device, against the software references. Windows builds only: the windows-tests
 # workflow (.github/workflows/windows-tests.yml) cross-compiles them with MinGW and runs them on its runner, which has no
@@ -931,15 +925,13 @@ if(WIN32)
     add_executable(test_d3d11_renderer test_d3d11_renderer.cpp)
     target_link_libraries(test_d3d11_renderer PRIVATE okay::engine)
     add_test(NAME d3d11_renderer COMMAND test_d3d11_renderer)
-    # Direct3D 12 on WARP (IDXGIFactory4::EnumWarpAdapter): the RHI's Direct3D 12 device (rhi_d3d12) and the Direct3D 12 scene
-    # renderer (d3d12_renderer), docs/rendering/rhi.md "Direct3D 12".
-    add_executable(test_rhi_d3d12 test_rhi_d3d12.cpp)
-    target_link_libraries(test_rhi_d3d12 PRIVATE okay::engine)
-    add_test(NAME rhi_d3d12 COMMAND test_rhi_d3d12)
+    # Direct3D 12 on WARP (IDXGIFactory4::EnumWarpAdapter): the Direct3D 12 scene renderer (d3d12_renderer). The RHI's own
+    # Direct3D 12 and Vulkan devices (rhi_d3d12, rhi_vulkan) were deleted on 2026-12-05: no renderer used them, and
+    # OkayRenderer (bgfx) is the Direct3D 12 and Vulkan path (docs/status/duplicates_script_render.md).
     add_executable(test_d3d12_renderer test_d3d12_renderer.cpp)
     target_link_libraries(test_d3d12_renderer PRIVATE okay::engine)
     add_test(NAME d3d12_renderer COMMAND test_d3d12_renderer)
-    set_tests_properties(rhi_d3d11 d3d11_renderer rhi_d3d12 d3d12_renderer PROPERTIES TIMEOUT 300)
+    set_tests_properties(rhi_d3d11 d3d11_renderer d3d12_renderer PROPERTIES TIMEOUT 300)
     if(TARGET okay_ui_soft)
         add_executable(test_d3d11_painter test_d3d11_painter.cpp)
         target_link_libraries(test_d3d11_painter PRIVATE okay_ui_soft)
@@ -1347,7 +1339,7 @@ endif()
 # physics scenes move bit-for-bit the same with either one (docs/engine/perf_log.md)
 # OkayScript, the standalone language (okayscript/, docs/scripting/scripting.md "Standalone OkayScript"): its tests link
 # only okayscript_lang, never the engine. Lexer, parser, interpreter, natives and errors run real code and check output.
-foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz language)
+foreach(_oks lexer parser interpreter native errors classes vm bytecode fuzz language migrate)
     add_executable(test_okayscript_lang_${_oks} ${PROJECT_SOURCE_DIR}/okayscript/tests/test_${_oks}.cpp)
     target_link_libraries(test_okayscript_lang_${_oks} PRIVATE okayscript::lang)
     add_test(NAME okayscript_lang_${_oks} COMMAND test_okayscript_lang_${_oks})
@@ -1398,6 +1390,13 @@ foreach(_n IN LISTS _oks_names)
                          -DCASE=${_n} -DBYTECODE=ON -P ${PROJECT_SOURCE_DIR}/okayscript/tests/run_cli_case.cmake)
     endif()
 endforeach()
+# `okayscript migrate` against scripts/okayscript_migrate_types.py (the same rules give the same text: the script's
+# self-test inputs and examples/okayscript_old_project) and the command's safety (dry run, backup, idempotent, refusals).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME okayscript_migrate_matches_script
+             COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_okayscript_migrate_cmd.py $<TARGET_FILE:okayscript_cli>)
+endif()
 # The shipped example (examples/okayscript_bytecode, docs/try_it/vm1-okayscript-bytecode.md): the same output from source and
 # from its bytecode file, as the try-it steps promise.
 foreach(_bc OFF ON)
@@ -3776,6 +3775,14 @@ if(TARGET okay_cli_lib)
     add_test(NAME okay_cli_run COMMAND test_okay_cli_run)
     set_tests_properties(okay_cli_run PROPERTIES TIMEOUT 120)
 endif()
+# The AI chat's model (okay/Automation/Chat.hpp, the Connect to Claude window's chat): server-sent events, the Messages API stream
+# put back together, token counts, chats saved and loaded, Markdown, settings, and the API key never saved. Built from Chat.cpp
+# alone (header-only JSON), so it needs no engine library.
+add_executable(test_ai_chat test_ai_chat.cpp ${PROJECT_SOURCE_DIR}/engine/src/Automation/Chat.cpp)
+target_include_directories(test_ai_chat PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+add_test(NAME ai_chat COMMAND test_ai_chat)
+set_tests_properties(ai_chat PROPERTIES TIMEOUT 60)
+
 # Automation (okay/Automation, editor/AutomationEditor.hpp, docs/engine/automation.md): the command table, its checks and errors, MCP
 # in process, the editor link, and each command group against the real system (scene text, undo, properties, bindings, physics, Play,
 # animation, modeling, UI layout, visual script files, screenshots, the log). tests/scripts/test_automation_mcp.py runs a real okay mcp.
@@ -4164,6 +4171,9 @@ add_test(NAME loop_audit5 COMMAND test_loop_audit5)
 add_executable(test_script_time test_script_time.cpp)
 target_link_libraries(test_script_time PRIVATE okay::engine)
 add_test(NAME script_time COMMAND test_script_time)
+add_executable(test_script_vm_aliases test_script_vm_aliases.cpp)
+target_link_libraries(test_script_vm_aliases PRIVATE okay::engine)
+add_test(NAME script_vm_aliases COMMAND test_script_vm_aliases)
 
 add_executable(test_frame_overlay test_frame_overlay.cpp)
 target_link_libraries(test_frame_overlay PRIVATE okay::engine)
@@ -4750,6 +4760,12 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 add_executable(test_editor_layout test_editor_layout.cpp)
 target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 add_test(NAME editor_layout COMMAND test_editor_layout)
+# The Scene view's light and camera gizmos (editor/SceneGizmos.hpp, header only, no UI library): camera frustum and
+# orthographic box, the far-plane cap, spot cone radii, the sphere outline, handle placement, handle drags to clamped
+# values, camera fields from a dragged lens, icon size and icon picking (feature map 15.3.14).
+add_executable(test_scene_gizmos test_scene_gizmos.cpp)
+target_include_directories(test_scene_gizmos PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME scene_gizmos COMMAND test_scene_gizmos)
 # The Game view's device emulator model (editor/DeviceEmulatorModel.hpp, no UI library): the device table and safe areas in all four
 # orientations, screen placement and mouse-to-touch mapping, touch emulation with a second finger, rotation, the on-screen keyboard,
 # the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the

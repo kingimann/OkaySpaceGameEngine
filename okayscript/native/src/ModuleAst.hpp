@@ -22,6 +22,16 @@ struct Pattern;
 struct Attribute;  // below Expr
 using Attributes = std::vector<std::shared_ptr<Attribute>>;
 
+// Who may use a declaration (owner point 3, design note 75). A member (field, method, constructor, property, accessor)
+// with no word is Private: only the code of its own type (its methods, constructor, destructor, accessors, and the
+// `extend` blocks of the module that declares it) may use it. Internal: any code of the same module. Public: any code.
+// A top-level item with no word is visible in its own module only (Private and Internal mean the same there).
+// `protected` is refused (OS2191): OkayScript types do not inherit, so there is nothing for it to mean.
+enum class Visibility : unsigned char { Private, Internal, Public };
+inline const char* VisibilityWord(Visibility v) {
+    return v == Visibility::Public ? "public" : v == Visibility::Internal ? "internal" : "private";
+}
+
 struct TypeRef {
     enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
     std::string name;               // Named: int, bool, Vec2, ...
@@ -76,6 +86,9 @@ enum class ExprKind {
     Tuple,      // (a, b, ..): a value of an unnamed tuple type (T, U, ..); kids are the items
     Query,      // a query (`xs.Keep(..).Total()`) compiled into the loop written by hand: `stmt` is that code, which sets
                 // the hidden variable `var` (the value); kids[0] is the source, for the view rule
+    // async and await (design note 73):
+    Await,      // await kids[0]: the task's result once it has ended (`try await t`, `await t catch v` as for a call);
+                // only in an `async function`, as a whole statement, a variable's value, an assignment or a `return`
 };
 
 // A hole's format marks (round E5, X7, owner default 10): our own short set, in this order:
@@ -113,6 +126,11 @@ struct Expr {
     int tryKind = 0;
     std::unique_ptr<Expr> orElse;
     std::vector<std::unique_ptr<TypeRef>> typeArgs;  // Name or Field callee: `Max<long>(..)`, `List<int>()`
+    // Call (owner point 8, design note 75): `F(1, height: 4)`: argNames[i] names kids[i + 1] ("" for a positional
+    // argument), at argNameLines/argNameCols. Empty when no argument is named. The checker puts the arguments in
+    // parameter order (the same tree a positional call gives) and clears these.
+    std::vector<std::string> argNames;
+    std::vector<int> argNameLines, argNameCols;
 
     // Filled by the checker.
     const Type* ty = nullptr;
@@ -200,6 +218,9 @@ enum class StmtKind {
     // one copy of `loop` per field (or per case, meta.Cases<E>(); per value of a case, c.Fields()), in place of the
     // statement. name is the loop's name, expr what it walks.
     FieldLoop,
+    // `defer statement` (round E8, X25): body[0] runs at every way out of the block the `defer` is written in (its end,
+    // `return`, `break`, `continue`, an error leaving), the latest `defer` first. Only directly in a block.
+    Defer,
 };
 
 // A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
@@ -250,6 +271,10 @@ struct Stmt {
 
     int var = -1;     // VarDecl, ForEach (the item): filled by the checker
     int idxVar = -1;  // ForEach (the index)
+    // Assign in a constructor to a field that needs cleanup and cannot start as zeros (`file = fs.Open(..)`), where the
+    // checker cannot prove the field was set before: the hidden variable that says whether it holds a value yet, so the
+    // old value is cleaned up only when there is one (design note 22.1, "Fields a constructor sets"). -1 otherwise.
+    int fieldSetVar = -1;
     // ForEach over a dynamic list or map (design note 62), filled by the checker: okay.dynamic's LoopItems and Count
     int dynItems = -1, dynCount = -1;
     // ForEach over okay.collections' List (1: its items, in place) or Map (2: idxVar the key, var the value, slot by
@@ -302,6 +327,14 @@ struct FuncDecl {
     int line = 0;
     int col = 0;
     bool isPublic = false;
+    // A member's visibility (design note 75; isPublic is vis == Public), and where its declaration starts (after its
+    // attributes: the visibility word if written, else the first word), which the migration tool's `public` goes before.
+    Visibility vis = Visibility::Private;
+    bool visWritten = false;
+    int declLine = 0, declCol = 0;
+    // An accessor of a property (design note 75): the property's name; the method is named "get_Name" or "set_Name"
+    // (as the script VM names them; a struct cannot have a property and a method of that name).
+    std::string propertyOf;
     bool isUnsafe = false;
     std::unique_ptr<TypeRef> result;  // null: void
     std::unique_ptr<TypeRef> errorType;  // `throws E` (design note 35): the error the function can give, null: none
@@ -324,6 +357,9 @@ struct FuncDecl {
     // statements in written order; its position is the first statement's.
     bool generated = false;
     Attributes attrs;  // round E3
+    // `async function F(..) -> R` (design note 73): a call gives a Task<R> at once and F runs on okay.async's worker
+    // threads, compiled into a state machine that stops at each `await` whose task has not ended.
+    bool isAsync = false;
 };
 
 struct FieldDecl {
@@ -341,6 +377,24 @@ struct FieldDecl {
     // error E of a `try` call becomes this case (expressiveness round E1, X14).
     bool isFrom = false;
     Attributes attrs;  // round E3: `@name` before the field
+    Visibility vis = Visibility::Private;  // design note 75
+    bool visWritten = false;
+    int declLine = 0, declCol = 0;
+};
+
+// `double Area { get { return w * h } }`, `long Hp { get => hp  private set { hp = value } }` (owner point 9, design
+// note 75): a member read like a field that runs its `get` accessor, and set like one that runs its `set` accessor
+// (`value` is the new value). The accessors are methods of the struct named "get_Name" and "set_Name"; each may say a
+// visibility of its own, no wider than the property's.
+struct PropertyDecl {
+    std::unique_ptr<TypeRef> type;
+    std::string name;
+    int line = 0;
+    int col = 0;
+    Visibility vis = Visibility::Private;
+    bool visWritten = false;
+    int declLine = 0, declCol = 0;
+    bool hasGet = false, hasSet = false;
 };
 
 struct StructDecl {
@@ -350,6 +404,7 @@ struct StructDecl {
     bool isPublic = false;
     std::vector<FieldDecl> fields;
     std::vector<FuncDecl> methods;
+    std::vector<PropertyDecl> props;    // design note 75: their accessors are in `methods`
     std::vector<TypeParam> typeParams;  // a generic struct
     std::vector<std::shared_ptr<TypeRef>> implements;  // `struct Circle : Shape, Named` (section 29)
     // `class Node { .. }` (design note 38): values are references to one object on the heap with a reference count;
@@ -452,6 +507,23 @@ struct AttributeDecl {
     bool isPublic = false;
 };
 
+// `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` (round E8, X27): one C function per entry, named the
+// prefix followed by the entry's name, that calls the target with C's parameters: a method's `this` comes first (a
+// pointer for `ref this`), a `ref` parameter is a pointer, a slice is a pointer and a length. The checker makes them.
+struct ExportListEntry {
+    std::string name;                 // after the prefix: `add` gives okay_vec3_add
+    std::vector<std::string> target;  // `Dot` or `Vec3.Plus`: one or two names
+    int line = 0;
+    int col = 0;
+    int targetLine = 0, targetCol = 0;
+};
+struct ExportList {
+    std::string prefix;
+    int line = 0;
+    int col = 0;
+    std::vector<ExportListEntry> entries;
+};
+
 struct ModuleFile {
     std::string path;  // the file, for messages
     std::string name;  // `module a.b`
@@ -465,6 +537,7 @@ struct ModuleFile {
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
     std::vector<AttributeDecl> attributes;  // round E3
+    std::vector<ExportList> exportLists;   // round E8
     bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
     // A program file (design note 65): the file given to build/run/check without a `module` line. Its top-level
     // statements became the generated `main` (generatedMain); topVars are the variables those statements declare (locals

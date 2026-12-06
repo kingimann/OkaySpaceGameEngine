@@ -285,6 +285,7 @@ private:
                 break;
             case Op::New:
                 if (!Str(pc, in.k) || !Effect(pc, s, in.a, 1)) return false;
+                if (in.c >= 0 && (std::size_t)in.c >= m_c.lists.size()) return FailAt(pc, Range("name list", in.c, m_c.lists.size()));
                 break;
             case Op::AppendLit:
                 if (!Str(pc, in.k) || !Need(pc, s, 1)) return false;
@@ -344,6 +345,12 @@ private:
                 break;
             case Op::Import:
                 if (!Str(pc, in.k) || !Effect(pc, s, 0, 1)) return false;
+                break;
+            case Op::Await:
+                if (!Effect(pc, s, 1, 1)) return false;
+                break;
+            case Op::Emit:
+                if (in.a < 0 || !Effect(pc, s, in.a + 1, 1)) return false;
                 break;
             case Op::Return:
                 return Effect(pc, s, 1, 0);

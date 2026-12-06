@@ -8,6 +8,7 @@
 // editor (rule 19a).
 #include "okay/UI/OkayUIDesign.hpp"
 #include "ScriptIdeApp.hpp"
+#include "ChildProcess.hpp"   // Run of a program: `okayscript run`, its output read while it runs
 #include "OkayUIAppKit.hpp"   // the colours, the dialog box, the tab strip
 #include "okay/UI/OkayUI.hpp"
 
@@ -130,7 +131,7 @@ struct ScriptIdeApp::Impl {
     bool quit = false;
 
     // the bottom panel
-    enum Panel { P_None, P_Find, P_Problems, P_History, P_Refs, P_Debug };
+    enum Panel { P_None, P_Find, P_Problems, P_History, P_Refs, P_Debug, P_Output };
     char watchBuf[160] = "";
     void drawDebugPanel(float X, float Y, float W, float H, bool modal);   // ScriptIdeAppWork.cpp
     int panel = P_None;
@@ -245,7 +246,67 @@ struct ScriptIdeApp::Impl {
     std::vector<ApiEntry> apiFor(const std::string& language);
     void insertAtCaret(Doc& d, const std::string& text);
 
-    bool modalOpen() const { return goOpen || folderOpen || newOpen || promptOpen || picker != K_None || renameOpen || refOpen; }
+    // ---- Run (ScriptIdeAppRun.cpp): a game script in a sandbox scene, a program through `okayscript run`, the Output panel ----
+    std::unique_ptr<okayproc::ChildProcess> proc;   // the program running now (null: none)
+    std::vector<RunRecord> runs;                    // newest first, at most 12
+    int runShown = 0;                               // the run the Output panel shows (an index into runs)
+    std::string runTemp;                            // a document with no file was written here to run it (removed after)
+    std::string runWorkDir;                         // where the running program started: relative paths in its output are from here
+    double runStarted = 0;                          // runSeconds() when the running program started
+    bool outputFollow = true;                       // the Output list keeps its end in view while lines come in
+    bool outputToEnd = false;                       // a run just ended while following: the list scrolls to its last line once
+    char runArgsBuf[512] = "", runFolderBuf[1024] = "", compilerBuf[1024] = "";
+    bool runBufsLoaded = false;
+    bool runActive();
+    bool runGameScript(Doc& d);
+    bool runProgram(Doc& d, RunKind kind);
+    void stopRun();
+    bool pumpRun();
+    void addRunLine(RunRecord& r, int stream, const std::string& text);
+    void finishRun(RunRecord& r);
+    RunKind chosenKind(const std::string& keyOrPath) const;
+    RunKind kindFor(const Doc& d) const;
+    void setKind(const Doc& d, RunKind k);
+    CompilerLookup compiler() const;
+    bool openOutputLine(const RunOutputLine& l);
+    void drawOutputPanel(float X, float Y, float W, float H, bool modal);
+    void drawRunToolbar(float X, float Y, float W, float h, bool modal);
+    float runToolbarWidth() const;
+    void drawRunPage(float X, float Y, float W, float H, bool modal);
+    void loadRunBufs();
+
+    // ---- the sidebar (ScriptIdeAppSide.cpp) ----
+    std::string treeSel;                            // the Files page's selected row (a file or a folder)
+    std::set<std::string> madeFolders;              // folders made here that hold no script yet (shown in the tree all the same)
+    int fileOp = 0;                                 // the box open: 1 New File, 2 New Folder, 3 Rename, 4 Delete
+    std::string fileOpPath;
+    char fileOpBuf[512] = "";
+    bool fileOpFocus = false;
+    bool sideDragging = false;
+    float sideDragStartX = 0.0f, sideDragStartW = 0.0f;
+    int outlineSel = -1;
+    float sideWidthFor(float W) const;
+    void drawSide(float X, float Y, float W, float H, bool modal);
+    void drawSideSplitter(float X, float Y, float H, float W, bool modal);
+    void drawOutlinePage(float X, float Y, float W, float H, bool modal);
+    void drawProblemsList(const std::string& id, float X, float W, float bottom, bool modal);
+    void drawSearchPage(float X, float Y, float W, float H, bool modal);
+    void drawFindResults(const std::string& id, float X, float W, float bottom, bool modal);
+    void drawExamplesPage(float X, float Y, float W, float H, bool modal);
+    void drawFileOp(float X, float Y, float W, float H);
+    void treeRowMenu(const TreeRow& r);
+    void openFileOp(int op, const std::string& path);
+    std::vector<std::string> outlineRows(std::vector<int>* lines);
+    std::vector<std::string> exampleFiles() const;
+    std::string examplesRoot() const;
+    std::string relativeIn(const std::string& path) const;   // relative to the project folder ("" for the folder itself)
+    bool insideProject(const std::string& path) const;
+    bool createFileAt(const std::string& rel);
+    bool createFolderAt(const std::string& rel);
+    bool renamePath(const std::string& path, const std::string& rel);
+    bool deletePath(const std::string& path);
+
+    bool modalOpen() const { return goOpen || folderOpen || newOpen || promptOpen || picker != K_None || renameOpen || refOpen || fileOp != 0; }
     void openFindBar(bool replace);
     const std::vector<TextMatch>& barHits(Doc& d);
     bool findStep(bool forward);
@@ -322,6 +383,12 @@ struct ScriptIdeApp::Impl {
     std::int64_t now() const {
         if (cfg.nowMs) return cfg.nowMs();
         return (std::int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+    /// The clock a run's time is measured on, in seconds: the pinned clock when a test pins one (so the time shown is the same on
+    /// every run), else the steady clock (it never jumps when the system time is changed).
+    double runSeconds() const {
+        if (cfg.nowMs) return (double)cfg.nowMs() / 1000.0;
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
     void saveSettings() {
@@ -597,12 +664,7 @@ struct ScriptIdeApp::Impl {
         if (panel == P_Find) findFocus = true;
     }
 
-    void run() {
-        const Doc* d = activeDoc();
-        if (!d) return;
-        if (cfg.run) { notice = cfg.run(d->path.empty() ? d->key : d->path); return; }
-        notice = TestRunScript(d->language, d->code.Edit().GetText()).message;
-    }
+    void run() { runActive(); }   // ScriptIdeAppRun.cpp
 
     // The word before the caret (letters, digits, '_') and where it starts.
     std::string wordBeforeCaret(const Doc& d, int& startCol) const {

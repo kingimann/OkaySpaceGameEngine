@@ -110,7 +110,8 @@ function can take arrays of every length.
   where they are). A class object cannot hold a slice (OS2161).
 - An array literal can be given where a slice is wanted (`Sum([1, 2, 3])`); its items live as long as the function.
 - `list.Items()` is a List's items as a slice. In `unsafe` code, `p[a..b]` makes a slice from a pointer (nothing is
-  checked).
+  checked). `s.Data()` is a slice's first item as a pointer (round E8, as on a `string_view`): taking it is safe, using
+  it needs `unsafe`; it is for a hot loop after the slice's length has been checked once.
 
 ```okayscript run
 function Fill(int[] s, int v) {
@@ -150,8 +151,8 @@ A slice as a result and as a field (round E6):
 
 ```okayscript run
 struct Window {
-    long[] items
-    unsigned long at
+    public long[] items
+    public unsigned long at
 }
 
 function Middle(long[] s) -> long[] {
@@ -494,8 +495,8 @@ change their order. Items are only swapped, never copied, so a List of `string`s
 
 ```okayscript run
 struct Player {
-    string_view name
-    int score
+    public string_view name
+    public int score
 }
 
 List<int> n = List<int>()
@@ -617,13 +618,13 @@ fast, not cryptographic: do not use them for security.
 
 ```okayscript run
 struct Cell {
-    int x
-    int y
+    public int x
+    public int y
 
-    function Hash(this) -> unsigned long {
+    public function Hash(this) -> unsigned long {
         return HashU64(((x as unsigned long) << 32) ^ (y as unsigned long & 4294967295))
     }
-    function Equals(this, Cell o) -> bool {
+    public function Equals(this, Cell o) -> bool {
         return x == o.x && y == o.y
     }
 }
@@ -755,9 +756,9 @@ A query view is walked where it is written: `var v = xs.Keep(..)` is OS2165 (end
 
 ```okayscript run
 struct Unit {
-    string_view name
-    int hp
-    int team
+    public string_view name
+    public int hp
+    public int team
 }
 
 Unit[4] units = [Unit { name = "ann", hp = 3, team = 1 }, Unit { name = "bob", hp = 0, team = 1 },

@@ -6,25 +6,25 @@ interface Printable {
 }
 
 struct Point {
-    long x
-    long y
+    public long x
+    public long y
 }
 
 extend Point : Printable {
-    function Show(this) {
+    public function Show(this) {
         print(x)
         print(y)
     }
-    function Sum(this) -> long {
+    public function Sum(this) -> long {
         return x + y
     }
-    function Move(ref this, long dx) {
+    public function Move(ref this, long dx) {
         x += dx
     }
 }
 
 extend Point {
-    function Twice(this) -> long {
+    public function Twice(this) -> long {
         return Sum() * 2                   // a method from the other `extend`
     }
 }

@@ -336,7 +336,11 @@ std::string OkayRenderer::FrameLabel() const {
 }
 
 namespace {
-std::unique_ptr<OkayRenderer>& Shared() { static std::unique_ptr<OkayRenderer> r; return r; }
+// Never destroyed by a static destructor: the holder is made once and kept. The editor and the player call ShutdownShared() in
+// their own shutdown. A destructor at program exit would run bgfx::shutdown after bx's function-local statics (its allocator
+// mutex) were destroyed, and EnterCriticalSection on that mutex crashed the editor on close (2.904.0.744). If a program forgets
+// ShutdownShared, the renderer is simply left for the OS to free.
+std::unique_ptr<OkayRenderer>& Shared() { static auto* r = new std::unique_ptr<OkayRenderer>(); return *r; }
 }
 
 // Stage 2 (docs/rendering/okay_renderer.md, "On by default"): whether the editor and the player draw through OkayRenderer

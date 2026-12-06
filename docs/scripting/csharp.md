@@ -21,7 +21,7 @@ waits) are **not** part of C# here: using one is an error at its line and column
 
 | File | Written from |
 | --- | --- |
-| `engine/src/Script/Lexer.cpp` (the `csharp` parts) | ECMA-334 6.4 (lexical structure): `#region` / `#pragma` lines (6.5), verbatim `@"..."` text, char literals (6.4.5.5), `d` / `m` number suffixes, `@name` |
+| `okayscript/src/Lexer.cpp` (the engine dialect's `csharp` parts; the one OkayScript lexer since 2026-12-05) | ECMA-334 6.4 (lexical structure): `#region` / `#pragma` lines (6.5), verbatim `@"..."` text, char literals (6.4.5.5), `d` / `m` number suffixes, `@name` |
 | `engine/src/Script/Parser.cpp` (the `cs_` parts) | ECMA-334 14 (namespaces, `using`), 15 (classes: members, modifiers, constructors with `: base` / `: this`, properties), 16 (structs), 18 (interfaces), 15.2.3 / 15.6.1 (type parameters, `where`), 20 (delegates), 15.8 (events), 12.6.2 (named, `out` and `ref` arguments), 15.6.2 (optional and `params` parameters), 13.10 / 13.11 (throw, try), 12.12.12 / 12.12.13 (`is`, `as`) |
 | `engine/src/Script/CheckerCSharpClasses.cpp` | ECMA-334 15.3 (inheritance), 15.6.4 (virtual, override, abstract), 16, 18, 12.6.3 (type inference for generic methods); our own design: generic code is checked once with its type parameters as types of their own, and each use replaces them |
 | `engine/src/Script/CheckerCSharpLang.cpp` | ECMA-334 13.10, 13.11, 21 (exceptions), 12.12.12, 12.12.13, 12.8.18 (`typeof`), 12.8.21 (`default`), 12.8.23 (`nameof`), 20.6 (method groups as delegates) |

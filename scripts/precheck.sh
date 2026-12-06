@@ -24,6 +24,8 @@
 #   2. the branch does not merge cleanly with the base (merge main in first)
 #   3. branch_lint all: Windows thread includes (rule 21a), secrets, built programs or big binaries, duplicate code
 #   3a. a privileged secret in a folder that ships (scripts/check_shipped_secrets.py --source)
+#   3c. a shipped program that contacts GitHub, downloads from it or sends the person there (scripts/check_no_github_runtime.py,
+#       CLAUDE.md rule 19b)
 #   4a. STATUS.md has no "Last updated" line, is over 200 lines or links to a missing file (scripts/check_status_page.py)
 #   4b. the OkayScript migration tracker is invalid (scripts/okayscript_migration.py check)
 #   4. the feature map pages are not valid (python3 scripts/gen_feature_map.py --validate: a sub-area without its
@@ -123,6 +125,11 @@ if python3 -I scripts/check_shipped_secrets.py --self-test >/tmp/precheck_sec.$$
    python3 -I scripts/check_shipped_secrets.py --source >>/tmp/precheck_sec.$$ 2>&1; then ok "no privileged secrets in shipped sources"
 else fail "check_shipped_secrets.py:"; grep -E '::error|FAIL' /tmp/precheck_sec.$$ | head -10 | sed 's/^/        /'; fi
 rm -f /tmp/precheck_sec.$$
+
+# 3c. nothing shipped needs GitHub: no GitHub address in shipped code or files, no "GitHub" in a shown string (rule 19b)
+if python3 -I scripts/check_no_github_runtime.py >/tmp/precheck_nogh.$$ 2>&1; then ok "no GitHub in shipped programs"
+else fail "check_no_github_runtime.py:"; grep -v ': ok$' /tmp/precheck_nogh.$$ | head -10 | sed 's/^/        /'; fi
+rm -f /tmp/precheck_nogh.$$
 
 # 3b. fixed IP-audit findings stay fixed (docs/status/provenance_audit.md, "Fixes")
 if python3 scripts/provenance_scan.py check >/tmp/precheck_prov.$$ 2>&1; then ok "provenance guards"

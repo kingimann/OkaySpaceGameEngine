@@ -39,7 +39,7 @@ public struct NoResult {
 }
 
 public struct Handle<T> {
-    unsigned long block
+    internal unsigned long block
 
     // Wait until the thread ends; F's result.
     public function Join(own this) -> T {
@@ -173,35 +173,305 @@ unsafe function Release(unsigned long block) {
     mem.Free(block as ptr<unsigned char>, w[5])
 }
 
-// ---- ParallelFor: job.Get().Run(first, end) over 0..count cut into `parts` ranges of nearly equal length, each on
-// its own thread; returns when all are done. J is any struct with a `void Run(this, unsigned long first, unsigned long end)` method; it
-// is read by every thread at once (Shared), so its results go into what it holds (an Atomic, a Mutex). When closures
-// are in the language, a form that takes a function value will sit next to this one.
-public function ParallelFor<J>(sync.Shared<J> job, unsigned long count, unsigned long parts) {
-    unsigned long n = parts
-    if (n == 0) {
-        n = 1
+// ---- Structured threads (design note 71): every thread a call starts has ended before the call returns, so the
+// lambda it runs may read the caller's local variables in place (no Shared, no copies). The checker keeps that safe:
+// what such a lambda uses from outside is read only while the threads run and must be Shareable (an Atomic, a Mutex or
+// a Channel changes through its methods), and a lambda given to Tasks.Start may not use a name of the Scope's own
+// lambda (that lambda has returned before the Scope waits). The calling thread runs the last task itself.
+// A task's error (a lambda that throws) waits until every task has ended; then the first one, in task order, is thrown
+// to the caller (the checker calls the ...Throwing twins below for such a lambda). A panic in a task ends the program
+// as any panic does, naming the thread it happened on.
+
+// Run task(i) for i in 0..count, each on its own thread; the results in order of i.
+public function Gather<R, F: (unsigned long) => R>(unsigned long count, F task) -> List<R> {
+    List<R> out = List<R>()
+    if (count == 0) {
+        return out
     }
-    if (count > 0 && n > count) {
-        n = count
-    }
-    List<Handle<NoResult>> running = List<Handle<NoResult>>()
-    unsigned long each = count / n
-    unsigned long extra = count % n
-    unsigned long first = 0
-    for i in 0..n {
-        unsigned long len = each
-        if (i < extra) {
-            len++
+    out.Reserve(count)
+    List<Handle<R>> running = List<Handle<R>>()
+    unsigned long last = count - 1
+    for i in 0..last {
+        unsafe {
+            running.Push(spawn RunIndex(task, last - 1 - i))
         }
-        running.Push(spawn RunPart(job.Clone(), first, first + len))
-        first = first + len
     }
+    R mine = task(last)
+    while (running.Length() > 0) {
+        out.Push(running.Pop().Join())
+    }
+    out.Push(mine)
+    return out
+}
+
+// Run task(first, end) over 0..count cut into `parts` ranges of nearly equal length (one part per range; no more
+// parts than items), each on its own thread; returns when all have ended.
+public function Each<F: (unsigned long, unsigned long) => void>(unsigned long count, unsigned long parts, F task) {
+    unsigned long n = Parts(count, parts)
+    List<Handle<NoResult>> running = List<Handle<NoResult>>()
+    for p in 0..n - 1 {
+        unsafe {
+            running.Push(spawn RunRange(task, count * p / n, count * (p + 1) / n))
+        }
+    }
+    task(count * (n - 1) / n, count)
     while (running.Length() > 0) {
         running.Pop().Join()
     }
 }
 
-function RunPart<J>(own sync.Shared<J> job, unsigned long first, unsigned long end) {
-    job.Get().Run(first, end)
+// How many parts Each makes: at least 1, at most count (when count is not 0).
+function Parts(unsigned long count, unsigned long parts) -> unsigned long {
+    unsigned long n = if (parts == 0) 1 else parts
+    return if (count > 0 && n > count) count else n
+}
+
+// The threads a Scope started: `s.Start(() => ..)` starts one; all are joined when the Scope's lambda returns.
+public struct Tasks {
+    internal unsigned long list  // the address of the Scope's List<Started>
+
+    // Start task() on a thread of its own; the Scope waits for it.
+    public function Start<F: () => void>(this, F task) {
+        unsafe {
+            Started t = Started()
+            F mine = Lasting(&task, ref t)
+            Handle<NoResult> h = spawn RunNothing(mine)
+            t.block = h.block
+            h.block = 0
+            (list as ptr<List<Started>>)[0].Push(t)
+        }
+    }
+    // Start for a task that can fail: its error waits in a slot of its own until the Scope has joined every task.
+    public function StartThrowing<E, F: () => void throws E>(this, F task) {
+        unsafe {
+            Started t = Started()
+            t.slot = NewSlot<E>()
+            F mine = Lasting(&task, ref t)
+            Handle<NoResult> h = spawn RunNothingCatching(mine, t.slot)
+            t.block = h.block
+            h.block = 0
+            (list as ptr<List<Started>>)[0].Push(t)
+        }
+    }
+    destructor() {}
+}
+
+// One task a Scope started: its thread's block, its error slot (0: it cannot fail), and the copy of its lambda's
+// captures (the addresses of what it uses, which the checker keeps outside the Scope's own lambda, OS2173; the lambda
+// value's own block of them is in that lambda's frame, which ends before the Scope waits).
+struct Started {
+    internal unsigned long block
+    internal unsigned long slot
+    internal unsigned long env
+    internal unsigned long envSize
+}
+
+// A copy of the lambda value *task whose captures are in a block of their own (recorded in t, freed after the join).
+unsafe function Lasting<F>(ptr<F> task, ref Started t) -> F {
+    F mine = *task
+    t.envSize = LambdaEnvSize<F>()
+    if (t.envSize > 0) {
+        ptr<unsigned long> w = &mine as ptr<unsigned long>
+        t.env = mem.Alloc(t.envSize) as unsigned long
+        mem.CopyBytes(t.env as ptr<unsigned char>, w[1] as ptr<unsigned char>, t.envSize)
+        w[1] = t.env
+    }
+    return mine
+}
+
+// Run body(s); every thread it starts with s.Start has ended before Scope returns.
+public function Scope<F: (Tasks) => void>(F body) {
+    List<Started> list = List<Started>()
+    unsafe {
+        Tasks s = Tasks { list = &list as unsigned long }
+        body(s)
+    }
+    JoinStarted(list)
+}
+
+// Wait for every task, then free their blocks and captures.
+function JoinStarted(List<Started> list) {
+    foreach (t in list) {
+        unsafe {
+            WaitFor(t.block)
+            Release(t.block)
+            if (t.env != 0) {
+                mem.Free(t.env as ptr<unsigned char>, t.envSize)
+            }
+        }
+    }
+}
+
+// ---- The ..Throwing twins: the checker calls these for a lambda that throws (Gather(n, (i) => try Load(i)) is
+// GatherThrowing). Each task's error waits in a slot of its own (an E? the task writes, then nobody else until the
+// joins are done); once every thread has ended, the first error in task order is thrown and the others cleaned up.
+
+public function GatherThrowing<R, E, F: (unsigned long) => R throws E>(unsigned long count, F task) -> List<R> throws E {
+    List<R> out = List<R>()
+    if (count == 0) {
+        return out
+    }
+    out.Reserve(count)
+    List<unsigned long> slots = NewSlots<E>(count)
+    List<Handle<R?>> running = List<Handle<R?>>()
+    unsigned long last = count - 1
+    for i in 0..last {
+        unsigned long at = last - 1 - i
+        unsafe {
+            running.Push(spawn RunIndexCatching(task, at, slots.Get(at)))
+        }
+    }
+    R? mine = RunIndexCatching(task, last, slots.Get(last))
+    bool failed = mine is None
+    while (running.Length() > 0) {
+        R? got = running.Pop().Join()
+        if (got is None) {
+            failed = true
+        } else if (!failed) {
+            out.Push(got ?? Missing<R>())
+        }
+    }
+    if (!failed) {
+        out.Push(mine ?? Missing<R>())
+    }
+    try ThrowFirst<E>(slots)
+    return out
+}
+
+public function EachThrowing<E, F: (unsigned long, unsigned long) => void throws E>(unsigned long count, unsigned long parts,
+                                                                                F task) throws E {
+    unsigned long n = Parts(count, parts)
+    List<unsigned long> slots = NewSlots<E>(n)
+    List<Handle<NoResult>> running = List<Handle<NoResult>>()
+    for p in 0..n - 1 {
+        unsafe {
+            running.Push(spawn RunRangeCatching(task, count * p / n, count * (p + 1) / n, slots.Get(p)))
+        }
+    }
+    RunRangeCatching(task, count * (n - 1) / n, count, slots.Get(n - 1))
+    while (running.Length() > 0) {
+        running.Pop().Join()
+    }
+    try ThrowFirst<E>(slots)
+}
+
+// Scope for a lambda that can fail (itself, or a task it starts): every task has ended before an error is thrown: the
+// lambda's own first, else the first of the tasks' in the order they were started.
+public function ScopeThrowing<E, F: (Tasks) => void throws E>(F body) throws E {
+    List<Started> list = List<Started>()
+    List<unsigned long> slots = NewSlots<E>(1)
+    unsafe {
+        Tasks s = Tasks { list = &list as unsigned long }
+        try {
+            try body(s)
+        } catch (E e) {
+            *(slots.Get(0) as ptr<E?>) = e
+        }
+    }
+    JoinStarted(list)
+    foreach (t in list) {
+        if (t.slot != 0) {
+            slots.Push(t.slot)
+        }
+    }
+    try ThrowFirst<E>(slots)
+}
+
+// A slot for an error: an E? that starts as None (all zero bytes: None is the first case), in a block of its own.
+unsafe function NewSlot<E>() -> unsigned long {
+    unsigned long n = SizeOf<E?>()
+    ptr<unsigned char> at = mem.Alloc(n)
+    for i in 0..n {
+        at[i] = 0
+    }
+    return at as unsigned long
+}
+
+// (Never called: a task that ended without an error gave its result, and a slot that is not None holds an error.)
+function Missing<R>() -> R {
+    panic("a task's result is missing")
+}
+
+// n slots for errors, each an E? that starts as None (its own block: the threads write them while the List stays).
+function NewSlots<E>(unsigned long n) -> List<unsigned long> {
+    List<unsigned long> slots = List<unsigned long>()
+    for i in 0..n {
+        unsafe {
+            slots.Push(NewSlot<E>())
+        }
+    }
+    return slots
+}
+
+// Free every slot; throw the first error found in them (the others are cleaned up).
+function ThrowFirst<E>(List<unsigned long> slots) throws E {
+    E? first = None
+    foreach (at in slots) {
+        unsafe {
+            ptr<E?> p = at as ptr<E?>
+            if (first is None) {
+                first = *p
+            } else {
+                CleanupAt(p)
+            }
+            mem.Free(at as ptr<unsigned char>, SizeOf<E?>())
+        }
+    }
+    if (!(first is None)) {
+        throw first ?? Missing<E>()
+    }
+}
+
+function RunIndexCatching<R, E, F: (unsigned long) => R throws E>(F task, unsigned long i, unsigned long slot) -> R? {
+    try {
+        return try task(i)
+    } catch (E e) {
+        unsafe {
+            *(slot as ptr<E?>) = e
+        }
+    }
+    return None
+}
+function RunRangeCatching<E, F: (unsigned long, unsigned long) => void throws E>(F task, unsigned long first, unsigned long end,
+                                                                             unsigned long slot) {
+    try {
+        try task(first, end)
+    } catch (E e) {
+        unsafe {
+            *(slot as ptr<E?>) = e
+        }
+    }
+}
+function RunNothingCatching<E, F: () => void throws E>(F task, unsigned long slot) {
+    try {
+        try task()
+    } catch (E e) {
+        unsafe {
+            *(slot as ptr<E?>) = e
+        }
+    }
+}
+
+// `spawn () => body` is `spawn RunOwned(own () => body)` (design note 71): the lambda and its copies go to the thread.
+public function RunOwned<R, F: () => R>(own F task) -> R {
+    return task()
+}
+public function RunOwnedNothing<F: () => void>(own F task) {
+    task()
+}
+
+function RunIndex<R, F: (unsigned long) => R>(F task, unsigned long i) -> R {
+    return task(i)
+}
+function RunRange<F: (unsigned long, unsigned long) => void>(F task, unsigned long first, unsigned long end) {
+    task(first, end)
+}
+function RunNothing<F: () => void>(F task) {
+    task()
+}
+
+// Let a thread run on with nothing to wait for it: its handle forgets it, and its block is never given back. For
+// threads that run until the program ends (okay.async's workers and timer thread, design note 73).
+public unsafe function Detach<T>(own Handle<T> h) {
+    h.block = 0
 }

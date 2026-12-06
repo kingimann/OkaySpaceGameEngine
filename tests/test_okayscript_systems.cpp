@@ -4,10 +4,23 @@
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Inflate.hpp"
 #include "okay/Core/Random.hpp"
+#include "okay/Components/Inventory.hpp"
+#include "okay/Components/InventoryUI.hpp"
+#include "okay/Components/TouchControls.hpp"
+#include "okay/Components/UIAnchor.hpp"
+#include "okay/Input/GameInput.hpp"
+#include "okay/Input/InputLogic.hpp"
+#include "okay/Input/PlatformKeys.hpp"
+#include "okay/Scene/GameObject.hpp"
+#include "okay/Scene/Scene.hpp"
+#include "okay/Animation/AnimationCurve.hpp"
+#include "okay/Animation/HumanoidMotion.hpp"
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -233,6 +246,236 @@ void TimeBrotli() {
                 want.size(), best[0] * 1e9 / want.size(), best[1] * 1e9 / want.size(), best[0] / best[1]);
     CHECK(ok[0] && ok[1]);
 }
+
+// ---- Input (okay/Input/InputLogic.hpp): the engine's path (OkayScript in a build with OKAY_OKAYSCRIPT_INPUT) against
+// the C++ versions on random touch frames and key layouts; then the time of the engine's own functions on a scene with
+// each version (the build has both and chooses when it starts: inputlogic::UseOkayScript).
+float RandF(float lo, float hi) { return lo + (hi - lo) * static_cast<float>(Next() >> 40) / static_cast<float>(1u << 24); }
+
+void CompareInput() {
+    namespace il = okay::inputlogic;
+    il::SetUseOkayScript(true);   // the dispatching functions below run the OkayScript version (in a build that has it)
+    int frames = 0, same = 0;
+    for (int scene = 0; scene < 400; ++scene) {
+        std::vector<il::TouchControlState> a(1 + Next() % 6);
+        for (auto& c : a) {
+            c = il::TouchControlState{};
+            c.kind = static_cast<int>(Next() % 3);
+            c.originX = RandF(0.0f, 800.0f); c.originY = RandF(0.0f, 600.0f);
+            c.sizeX = RandF(30.0f, 200.0f); c.sizeY = RandF(30.0f, 200.0f);
+            c.deadZone = RandF(-0.2f, 1.2f);
+            c.floating = Next() % 2; c.diagonals = Next() % 2;
+        }
+        std::vector<il::TouchControlState> b = a;
+        for (int f = 0; f < 60; ++f, ++frames) {
+            std::vector<il::TouchFinger> fingers(Next() % 4);
+            for (std::size_t i = 0; i < fingers.size(); ++i) {
+                const auto& c = a[Next() % a.size()];
+                fingers[i] = il::TouchFinger{static_cast<long long>(1 + i), c.originX + c.sizeX * RandF(-0.2f, 1.2f),
+                                             c.originY + c.sizeY * RandF(-0.2f, 1.2f), static_cast<unsigned char>(Next() % 3 == 0),
+                                             static_cast<unsigned char>(Next() % 5 == 0)};
+            }
+            il::TouchPointer p{RandF(0.0f, 900.0f), RandF(0.0f, 700.0f), static_cast<unsigned char>(Next() % 2),
+                               static_cast<unsigned char>(Next() % 3 == 0), static_cast<unsigned char>(Next() % 5 == 0), 0};
+            std::vector<long long> u1(2 * a.size()), c1(2 * a.size()), u2(2 * a.size()), c2(2 * a.size());
+            const long long n1 = il::TouchSample(fingers.data(), (long long)fingers.size(), a.data(), (long long)a.size(), p, u1.data(), c1.data());
+            const long long n2 = il::TouchSampleCpp(fingers.data(), (long long)fingers.size(), b.data(), (long long)b.size(), p, u2.data(), c2.data());
+            bool ok = n1 == n2 && std::equal(c1.begin(), c1.begin() + n1, c2.begin());
+            for (std::size_t i = 0; i < a.size(); ++i) ok = ok && std::memcmp(&a[i], &b[i], sizeof a[i]) == 0;
+            if (ok) ++same;
+            b = a;
+        }
+    }
+    std::printf("  %d of %d touch frames the same (controls, bit for bit, and claims)\n", same, frames);
+    CHECK(same == frames);
+
+    int keys = 0, keysSame = 0;
+    for (int k = 0; k < 300; ++k)
+        for (int c = -128; c < 128; ++c)
+            for (int pos = 0; pos < 2; ++pos, ++keys)
+                if (il::KeyForLetter(k, static_cast<char>(c), pos != 0) == il::KeyForLetterCpp(k, static_cast<char>(c), pos != 0)) ++keysSame;
+    int held = 0, heldSame = 0;
+    for (int i = 0; i < 2000; ++i, ++held) {
+        bool down[512];
+        int layout[256];
+        for (bool& d : down) d = Next() % 4 == 0;
+        for (int& l : layout) l = static_cast<int>(Next() % 260);
+        auto isHeld = [&](int key) { return key >= 0 && key < 512 && down[key]; };
+        auto charKey = [&](char c) { return layout[static_cast<unsigned char>(c)]; };
+        char x[3 * il::kMaxChars], y[3 * il::kMaxChars];
+        const int nx = il::HeldMainKeys(isHeld, charKey, i % 2 == 0, x), ny = il::HeldMainKeysCpp(isHeld, charKey, i % 2 == 0, y);
+        const int ex = il::ExtendedKeys(isHeld, x + nx), ey = il::ExtendedKeysCpp(isHeld, y + ny);
+        const int key = static_cast<int>(Next() % 300);
+        const int tx = il::TapChars(key, charKey, x + nx + ex), ty = il::TapCharsCpp(key, charKey, y + ny + ey);
+        if (nx == ny && ex == ey && tx == ty && std::memcmp(x, y, static_cast<std::size_t>(nx + ex + tx)) == 0) ++heldSame;
+    }
+    std::printf("  %d of %d letter keys and %d of %d key sets (held, extended, one press) the same\n", keysSame, keys, heldSame, held);
+    CHECK(keysSame == keys);
+    CHECK(heldSame == held);
+    il::SetUseOkayScript(false);
+}
+
+void TimeInput() {
+    using namespace okay;
+    UICanvas::Set(1280, 720);
+    Input::SetTouchScreen(true);
+    Scene scene("input-time");
+    scene.physicsEnabled = false;
+    for (int i = 0; i < 200; ++i) scene.CreateGameObject("Prop");
+    for (int i = 0; i < 3; ++i) scene.CreateGameObject("Stick")->AddComponent<VirtualJoystick>()->position = {40.0f + 300.0f * i, -40.0f};
+    for (int i = 0; i < 3; ++i) scene.CreateGameObject("Pad")->AddComponent<TouchDPad>()->position = {220.0f + 300.0f * i, -40.0f};
+    for (int i = 0; i < 2; ++i) scene.CreateGameObject("Button")->AddComponent<TouchButton>()->position = {-40.0f - 200.0f * i, -40.0f};
+    GameObject* player = scene.CreateGameObject("Player");
+    player->tag = "Player";
+    player->AddComponent<Inventory>();
+    player->AddComponent<InventoryUI>()->toggleKey = 'e';
+    Input::FeedTouch(1, 0, {120, 600});
+    Input::FeedTouch(2, 0, {300, 610});
+    Input::FeedKeys({'e'});
+    const int kRounds = 2000;
+    long long sink = 0;
+    for (int version = 0; version < 2; ++version) {
+    inputlogic::SetUseOkayScript(version == 1);
+    double best[3] = {1e9, 1e9, 1e9};
+    for (int round = 0; round < 5; ++round) {
+        auto t = std::chrono::steady_clock::now();
+        for (int r = 0; r < kRounds; ++r) TouchControls::Sample(scene);
+        best[0] = std::min(best[0], Seconds(t));
+        t = std::chrono::steady_clock::now();
+        for (int r = 0; r < kRounds; ++r) sink += LeanKeyTaken(&scene, r % 2 ? 'e' : 'q') ? 1 : 0;
+        best[1] = std::min(best[1], Seconds(t));
+        t = std::chrono::steady_clock::now();
+        for (int r = 0; r < kRounds; ++r) {
+            std::vector<char> down;
+            auto heldKey = [r](platform::Key k) { return ((int)k + r) % 7 == 0; };
+            AppendHeldMainKeys(heldKey, [](char c) { return KeyForLetter(platform::Key::Unknown, c); }, false, down);
+            AppendExtendedKeys(heldKey, down);
+            sink += static_cast<long long>(down.size());
+        }
+        best[2] = std::min(best[2], Seconds(t));
+    }
+    std::printf("  input glue %s: TouchControls::Sample %.0f ns, LeanKeyTaken %.0f ns, held keys %.0f ns (a 210-object "
+                "scene, 8 controls, 2 fingers; best of 5)\n",
+                inputlogic::ImplementationName(), best[0] * 1e9 / kRounds, best[1] * 1e9 / kRounds, best[2] * 1e9 / kRounds);
+    }
+    inputlogic::SetUseOkayScript(false);
+    Input::FeedKeys({});
+    Input::FeedTouch(1, 2, {120, 600});
+    Input::FeedTouch(2, 2, {300, 610});
+    CHECK(sink > 0);
+}
+
+// ---- Animation (okay/Animation/AnimationLogic.hpp, HumanoidMotion): the engine's path (OkayScript when the build has it
+// and it is switched on here) against the C++ versions. The curves use no C library function, so they must be the same
+// bits; the motion uses sin, cos, atan2, acos and pow, whose last bit is the C library's own (okay.math's are correctly
+// rounded or within 1 ulp), so the poses must agree within a bound, which the line prints. The interop test
+// (tests/okayscript_compare/interop/animation_compare.cpp) checks them bit for bit with the same math on both sides.
+// RandF: the one the Input section above defines.
+
+void CompareAnimation() {
+    namespace hm = okay::HumanoidMotion;
+    okay::animlogic::SetUseOkayScript(true);
+    int curves = 0, same = 0, reduced = 0, reducedSame = 0;
+    for (int c = 0; c < 3000; ++c) {
+        okay::AnimationCurve curve;
+        curve.smooth = Next() % 2 == 0;
+        curve.wrap = static_cast<okay::AnimationCurve::Wrap>(Next() % 3);
+        float t = RandF(-3.0f, 3.0f), v = RandF(-5.0f, 5.0f);
+        const int n = static_cast<int>(Next() % 30);
+        for (int k = 0; k < n; ++k) {
+            t += Next() % 8 == 0 ? 0.0f : RandF(0.001f, 1.0f);
+            if (Next() % 3 != 0) v = RandF(-5.0f, 5.0f);
+            curve.AddKey(t, v);
+        }
+        for (int r = 0; r < 40; ++r, ++curves) {
+            const float at = RandF(-10.0f, 15.0f);
+            const float a = curve.Evaluate(at);
+            const float b = okay::animlogic::CurveEvaluateCpp(curve.Keys().data(), static_cast<long long>(curve.Count()),
+                                                              static_cast<int>(curve.wrap), curve.smooth, at);
+            if (a == b || (a != a && b != b)) ++same;
+        }
+        okay::AnimationCurve lin = curve;
+        lin.smooth = false;
+        std::vector<long long> keep(curve.Count() + 1);
+        const long long m = okay::animlogic::CurveReduceCpp(curve.Keys().data(), static_cast<long long>(curve.Count()), false,
+                                                            0.05f, keep.data());
+        const std::size_t removed = lin.Reduce(0.05f);
+        ++reduced;
+        if ((m < 0 && removed == 0) || (m >= 0 && removed == curve.Count() - static_cast<std::size_t>(m) &&
+                                        lin.Count() == static_cast<std::size_t>(m)))
+            ++reducedSame;
+    }
+    std::printf("  %d of %d curve readings the same bits, %d of %d reductions the same\n", same, curves, reducedSame, reduced);
+    CHECK(same == curves);
+    CHECK(reducedSame == reduced);
+
+    // The motion, with the engine's C library on the C++ side.
+    float worstAngle = 0.0f, worstHip = 0.0f;
+    int poses = 0, exact = 0;
+    std::vector<okay::Vec3> a, b;
+    for (int i = 0; i < 20000; ++i, ++poses) {
+        static const int states[] = {1, 2, 3, 4, 5, 6, 7, 9, 12, 13, 14, 15, 17, 18, 19};
+        const int state = states[Next() % 15];
+        hm::Inputs in;
+        in.speed = Next() % 5 == 0 ? -1.0f : RandF(0.0f, 9.0f);
+        in.phase = RandF(0.0f, 1.0f);
+        in.runW = Next() % 3 == 0 ? RandF(0.0f, 1.0f) : (state == 3 ? 1.0f : 0.0f);
+        in.travelYaw = RandF(-120.0f, 120.0f);
+        in.lowerYaw = RandF(-40.0f, 40.0f);
+        in.landK = Next() % 3 == 0 ? RandF(0.0f, 1.0f) : 0.0f;
+        const float t = RandF(0.0f, 60.0f);
+        hm::Pose(state, t, in, a);
+        hm::cpp::Pose(state, t, in, b);
+        bool all = true;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            const float d = std::fmax(std::fabs(a[k].x - b[k].x), std::fmax(std::fabs(a[k].y - b[k].y), std::fabs(a[k].z - b[k].z)));
+            worstAngle = std::fmax(worstAngle, d);
+            all = all && a[k].x == b[k].x && a[k].y == b[k].y && a[k].z == b[k].z;
+        }
+        if (all) ++exact;
+        worstHip = std::fmax(worstHip, std::fabs(hm::HipY(state, in) - hm::cpp::HipY(state, in)));
+    }
+    okay::animlogic::SetUseOkayScript(false);
+    std::printf("  %d of %d poses the same bits; largest difference %.6f degrees, hips %.7f rig units (C library "
+                "against okay.math)\n", exact, poses, worstAngle, worstHip);
+    CHECK(worstAngle < 0.05f);
+    CHECK(worstHip < 0.0005f);
+}
+
+// The time of the engine's own functions, with the C++ and then the OkayScript version.
+void TimeAnimation() {
+    namespace hm = okay::HumanoidMotion;
+    okay::AnimationCurve curve;
+    for (int i = 0; i < 300; ++i) curve.AddKey(static_cast<float>(i) / 30.0f, std::sin(static_cast<float>(i) * 0.1f));
+    curve.wrap = okay::AnimationCurve::Wrap::Loop;
+    const int kCurve = 400000, kPoses = 20000;
+    for (int version = 0; version < 2; ++version) {
+        okay::animlogic::SetUseOkayScript(version == 1);
+        double best[2] = {1e9, 1e9};
+        float sink = 0.0f;
+        std::vector<okay::Vec3> pose;
+        for (int round = 0; round < 5; ++round) {
+            auto t = std::chrono::steady_clock::now();
+            for (int r = 0; r < kCurve; ++r) sink += curve.Evaluate(static_cast<float>(r) * 0.00731f);
+            best[0] = std::min(best[0], Seconds(t));
+            t = std::chrono::steady_clock::now();
+            hm::Inputs in;
+            in.speed = 3.0f;
+            in.runW = 0.4f;
+            for (int r = 0; r < kPoses; ++r) {
+                in.phase = static_cast<float>(r) * 0.013f;
+                hm::Pose(r % 2 ? 2 : 3, 0.0f, in, pose);
+                sink += pose[hm::B_LSHIN].x;
+            }
+            best[1] = std::min(best[1], Seconds(t));
+        }
+        std::printf("  animation math %s: AnimationCurve::Evaluate (300 keys, smooth) %.1f ns, HumanoidMotion::Pose "
+                    "(walk/run blend) %.0f ns (best of 5)\n",
+                    okay::animlogic::ImplementationName(), best[0] * 1e9 / kCurve, best[1] * 1e9 / kPoses);
+        CHECK(sink == sink);
+    }
+    okay::animlogic::SetUseOkayScript(false);
+}
 }  // namespace
 
 int main() {
@@ -284,5 +527,23 @@ int main() {
     CompareBrotli();
     RUN_SUITE("Brotli: time over 16 MiB");
     TimeBrotli();
+#if defined(OKAY_OKAYSCRIPT_INPUT)
+    std::printf("INPUT: OkayScript (okayscript/engine/input/input.okay) and C++, chosen at start (OKAY_OKAYSCRIPT_INPUT=1)\n");
+#else
+    std::printf("INPUT: C++ only (this build has no OkayScript systems)\n");
+#endif
+    RUN_SUITE("Input: OkayScript against C++");
+    CompareInput();
+    RUN_SUITE("Input: time of the engine's functions");
+    TimeInput();
+#if defined(OKAY_OKAYSCRIPT_ANIMATION)
+    std::printf("ANIMATION: OkayScript (okayscript/engine/animation/animation.okay) and C++, chosen at start (OKAY_OKAYSCRIPT_ANIMATION=1)\n");
+#else
+    std::printf("ANIMATION: C++ fallback\n");
+#endif
+    RUN_SUITE("Animation: OkayScript against C++");
+    CompareAnimation();
+    RUN_SUITE("Animation: time of the engine's functions");
+    TimeAnimation();
     TEST_MAIN_RESULT();
 }

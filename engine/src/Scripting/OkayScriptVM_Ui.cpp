@@ -80,18 +80,8 @@ void OkayScriptVM::Impl::RegisterScriptUiBuiltins(BuiltinCtx& c) {
             float lo = a.size() > 2 ? a[2].AsFloat() : 0.0f, hi = a.size() > 3 ? a[3].AsFloat() : 1.0f;
             return Value{u ? u->Slider(a.empty() ? "" : a[0].AsString().c_str(), v, lo, hi) : v};
         };
-        b["move"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->Translate({a.size() > 0 ? a[0].AsFloat() : 0.0f,
-                              a.size() > 1 ? a[1].AsFloat() : 0.0f, 0.0f});
-            return Value{};
-        };
-        b["set_pos"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->localPosition = {a.size() > 0 ? a[0].AsFloat() : 0.0f,
-                                    a.size() > 1 ? a[1].AsFloat() : 0.0f, 0.0f};
-            return Value{};
-        };
+        c.alias("move", "Okay.Transform.move_local_by");   // move(dx, dy): the missing Z is 0
+        c.alias("set_pos", "Okay.Transform.set_local_position");   // set_pos(x, y): Z becomes 0, as before
         b["rotate"] = [tf](std::vector<Value>& a) {
             if (Transform* t = tf()) t->Rotate({0, 0, a.empty() ? 0.0f : a[0].AsFloat()});
             return Value{};
@@ -120,14 +110,7 @@ void OkayScriptVM::Impl::RegisterUiByNameBuiltins(BuiltinCtx& c) {
             GameObject* g = ResolveObject(s, a[0]);
             return Value{g && SetUIFocus(g) ? 1.0f : 0.0f};
         };
-        b["ui_get_text"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0])) {
-                if (auto* tr = g->GetComponent<TextRenderer>()) return Value{tr->text};
-                if (auto* in = g->GetComponent<UIInputField>()) return Value{in->text};
-                if (auto* bt = g->GetComponent<UIButton>()) return Value{bt->label};
-            }
-            return Value{std::string{}};
-        };
+        c.alias("ui_get_text", "Okay.UI.text");   // ui_get_text("Score"): the shared one with the object named
         // The game clipboard (the same text a focused input field copies and pastes).
         // Control characters are removed and the text is capped. See Clipboard.hpp.
         b["get_clipboard_text"] = [](std::vector<Value>&) -> Value { return Value{GetClipboardText()}; };
@@ -135,116 +118,38 @@ void OkayScriptVM::Impl::RegisterUiByNameBuiltins(BuiltinCtx& c) {
             const std::string t = a.empty() ? std::string() : a[0].AsString();
             return Value{SetClipboardText(t) ? 1.0f : 0.0f};
         };
-        b["ui_clicked"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* bt = g->GetComponent<UIButton>()) return Value{bt->WasClicked()};
-            return Value{false};
-        };
+        c.alias("ui_clicked", "Okay.UI.was_clicked");
         b["ui_set_interactable"] = [sceneOf](std::vector<Value>& a) {
             if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
                 if (auto* bt = g->GetComponent<UIButton>()) bt->interactable = a[1].AsBool();
             return Value{};
         };
-        b["ui_slider_value"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* sl = g->GetComponent<UISlider>()) return Value{sl->value};
-            return Value{0.0f};
-        };
-        b["ui_set_slider"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* sl = g->GetComponent<UISlider>()) sl->value = a[1].AsFloat();
-            return Value{};
-        };
-        b["ui_toggle_value"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tg = g->GetComponent<UIToggle>()) return Value{tg->on};
-            return Value{false};
-        };
-        b["ui_set_toggle"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tg = g->GetComponent<UIToggle>()) tg->on = a[1].AsBool();
-            return Value{};
-        };
-        b["ui_dropdown_value"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* dd = g->GetComponent<UIDropdown>()) return Value{(float)dd->value};
-            return Value{0.0f};
-        };
-        b["ui_dropdown_text"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* dd = g->GetComponent<UIDropdown>()) return Value{dd->Selected()};
-            return Value{std::string{}};
-        };
-        b["ui_set_dropdown"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* dd = g->GetComponent<UIDropdown>()) dd->SetValue(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
+        c.aliasTargetFirst("ui_slider_value", "Okay.UI.slider_value");
+        c.aliasTargetFirst("ui_set_slider", "Okay.UI.set_slider");
+        c.aliasTargetFirst("ui_toggle_value", "Okay.UI.toggle_value");
+        c.aliasTargetFirst("ui_set_toggle", "Okay.UI.set_toggle");
+        c.aliasTargetFirst("ui_dropdown_value", "Okay.UI.dropdown_value");
+        c.aliasTargetFirst("ui_dropdown_text", "Okay.UI.dropdown_text");
+        c.aliasTargetFirst("ui_set_dropdown", "Okay.UI.set_dropdown");
         // Tab bars: read / select the tab (fires on_change), badge a tab (0 none,
         // -1 dot, N number) and enable / disable a tab. Tab indices are 0-based.
-        b["ui_tab_value"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tb = g->GetComponent<UITabs>()) return Value{(float)tb->value};
-            return Value{0.0f};
-        };
-        b["ui_tab_text"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tb = g->GetComponent<UITabs>()) return Value{tb->SelectedLabel()};
-            return Value{std::string{}};
-        };
-        b["ui_set_tab"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tb = g->GetComponent<UITabs>()) tb->Select(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["ui_set_tab_badge"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 3) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tb = g->GetComponent<UITabs>()) tb->SetBadge(SafeInt(a[1].AsFloat()), SafeInt(a[2].AsFloat()));
-            return Value{};
-        };
-        b["ui_set_tab_enabled"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 3) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tb = g->GetComponent<UITabs>()) tb->SetTabEnabled(SafeInt(a[1].AsFloat()), a[2].AsBool());
-            return Value{};
-        };
+        c.aliasTargetFirst("ui_tab_value", "Okay.UI.tab");
+        c.aliasTargetFirst("ui_tab_text", "Okay.UI.tab_text");
+        c.aliasTargetFirst("ui_set_tab", "Okay.UI.select_tab");
+        c.aliasTargetFirst("ui_set_tab_badge", "Okay.UI.set_tab_badge");
+        c.aliasTargetFirst("ui_set_tab_enabled", "Okay.UI.set_tab_enabled");
         b["ui_set_progress"] = [sceneOf](std::vector<Value>& a) {
             if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
                 if (auto* pb = g->GetComponent<UIProgressBar>()) pb->value = a[1].AsFloat();
             return Value{};
         };
         // App widgets. A missing object is a no-op so a graph can call them safely.
-        b["ui_search_query"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UISearchBar>()) return Value{w->query};
-            return Value{std::string{}};
-        };
-        b["ui_set_search"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UISearchBar>()) w->SetQuery(a[1].AsString());
-            return Value{};
-        };
-        b["ui_search_count"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UISearchBar>()) return Value{(float)w->MatchCount()};
-            return Value{0.0f};
-        };
-        b["ui_set_date"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 4) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIDateTimePicker>())
-                    w->SetDate(SafeInt(a[1].AsFloat()), SafeInt(a[2].AsFloat()), SafeInt(a[3].AsFloat()));
-            return Value{};
-        };
-        b["ui_set_time"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 3) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIDateTimePicker>())
-                    w->SetTime(SafeInt(a[1].AsFloat()), SafeInt(a[2].AsFloat()));
-            return Value{};
-        };
-        b["ui_date_text"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIDateTimePicker>()) return Value{w->Text()};
-            return Value{std::string{}};
-        };
+        c.aliasTargetFirst("ui_search_query", "Okay.UI.search_text");
+        c.aliasTargetFirst("ui_set_search", "Okay.UI.set_search_text");
+        c.aliasTargetFirst("ui_search_count", "Okay.UI.search_matches");
+        c.aliasTargetFirst("ui_set_date", "Okay.UI.set_date");
+        c.aliasTargetFirst("ui_set_time", "Okay.UI.set_time");
+        c.aliasTargetFirst("ui_date_text", "Okay.UI.date_text");
         b["ui_file_set_root"] = [sceneOf](std::vector<Value>& a) {
             if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
                 if (auto* w = g->GetComponent<UIFilePicker>()) w->SetRoot(a[1].AsString());
@@ -260,61 +165,17 @@ void OkayScriptVM::Impl::RegisterUiByNameBuiltins(BuiltinCtx& c) {
                 if (auto* w = g->GetComponent<UIFilePicker>()) return Value{w->selected};
             return Value{std::string{}};
         };
-        b["ui_accordion_toggle"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIAccordion>()) w->Toggle(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["ui_accordion_open"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIAccordion>()) return Value{w->IsExpanded(SafeInt(a[1].AsFloat()))};
-            return Value{false};
-        };
-        b["ui_breadcrumb_select"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIBreadcrumbs>()) w->Select(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["ui_breadcrumb_path"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIBreadcrumbs>()) return Value{w->Path()};
-            return Value{std::string{}};
-        };
-        b["ui_page"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIPagination>()) return Value{(float)w->Page()};
-            return Value{0.0f};
-        };
-        b["ui_page_count"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIPagination>()) return Value{(float)w->PageCount()};
-            return Value{0.0f};
-        };
-        b["ui_set_page"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIPagination>()) w->SetPage(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["ui_set_loading"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UISkeleton>()) w->SetLoading(a[1].AsBool());
-            return Value{};
-        };
-        b["ui_sheet_open"] = [sceneOf](std::vector<Value>& a) {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIBottomSheet>()) w->Open();
-            return Value{};
-        };
-        b["ui_sheet_close"] = [sceneOf](std::vector<Value>& a) {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIBottomSheet>()) w->Close();
-            return Value{};
-        };
-        b["ui_sheet_open_state"] = [sceneOf](std::vector<Value>& a) -> Value {
-            if (!a.empty()) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* w = g->GetComponent<UIBottomSheet>()) return Value{w->IsOpen()};
-            return Value{false};
-        };
+        c.aliasTargetFirst("ui_accordion_toggle", "Okay.UI.toggle_section");
+        c.aliasTargetFirst("ui_accordion_open", "Okay.UI.section_open");
+        c.aliasTargetFirst("ui_breadcrumb_select", "Okay.UI.select_crumb");
+        c.aliasTargetFirst("ui_breadcrumb_path", "Okay.UI.crumb_path");
+        c.aliasTargetFirst("ui_page", "Okay.UI.page");
+        c.aliasTargetFirst("ui_page_count", "Okay.UI.page_count");
+        c.aliasTargetFirst("ui_set_page", "Okay.UI.set_page");
+        c.aliasTargetFirst("ui_set_loading", "Okay.UI.set_loading");
+        c.aliasTargetFirst("ui_sheet_open", "Okay.UI.open_sheet");
+        c.aliasTargetFirst("ui_sheet_close", "Okay.UI.close_sheet");
+        c.aliasTargetFirst("ui_sheet_open_state", "Okay.UI.sheet_is_open");
         // Rotation (degrees, clockwise on screen) and scale (width, height) of a UI frame.
         // One scale number sets both axes. A widget with no frame gets one when you set these.
         auto uiFrame = [sceneOf](const std::string& name, bool create) -> UIFrame* {
@@ -453,14 +314,7 @@ void OkayScriptVM::Impl::RegisterUiRuntimeBuiltins(BuiltinCtx& c) {
         };
         // Floating numbers: ui_damage_number("-25", x, y [, "crit"|"heal"|"miss"|"info"]) on the first
         // UI Damage Numbers in the scene.
-        b["ui_damage_number"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() < 3) return Value{};
-            Scene* s = sceneOf();
-            auto* dn = s ? s->FindObjectOfType<UIDamageNumbers>() : nullptr;
-            if (dn) dn->Spawn(a[0].AsString(), a.size() >= 4 ? UIDamageNumbers::KindFromName(a[3].AsString()) : UIDamageNumbers::Kind::Normal,
-                              Vec2{a[1].AsFloat(), a[2].AsFloat()});
-            return Value{};
-        };
+        c.alias("ui_damage_number", "Okay.UI.damage_number");
         // Dialogue box: ui_dialogue_show("Mara", "Hello", "Yes", "No") shows a line with up to 4 choices;
         // ui_dialogue_choice() is the last picked choice (-1 none); ui_dialogue_open() tells if it is up.
         b["ui_dialogue_show"] = [sceneOf](std::vector<Value>& a) {
@@ -478,11 +332,7 @@ void OkayScriptVM::Impl::RegisterUiRuntimeBuiltins(BuiltinCtx& c) {
             auto* db = s ? s->FindObjectOfType<UIDialogueBox>() : nullptr;
             return Value{db ? (float)db->LastChoice() : -1.0f};
         };
-        b["ui_dialogue_open"] = [sceneOf](std::vector<Value>&) -> Value {
-            Scene* s = sceneOf();
-            auto* db = s ? s->FindObjectOfType<UIDialogueBox>() : nullptr;
-            return Value{db ? db->IsOpen() : false};
-        };
+        c.alias("ui_dialogue_open", "Okay.UI.dialogue_open");
         // grok/ui-color — pick a swatch on a named color picker (fires on_change).
         b["set_swatch"] = [sceneOf](std::vector<Value>& a) {
             if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
@@ -495,51 +345,15 @@ void OkayScriptVM::Impl::RegisterUiRuntimeBuiltins(BuiltinCtx& c) {
             return Value{-1.0f};
         };
         // grok/ui-hud — crosshair recovery, radial options, and the slot grid, by object name.
-        b["kick_spread"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* cr = g->GetComponent<Crosshair>()) cr->KickSpread(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_spread"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* cr = g->GetComponent<Crosshair>()) cr->SetSpread(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_spread_recover"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* cr = g->GetComponent<Crosshair>()) cr->SetSpreadRecover(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_radial"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* rp = g->GetComponent<UIRadialProgress>()) rp->SetValue(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_radial_thickness"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* rp = g->GetComponent<UIRadialProgress>()) rp->SetThickness(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_radial_start"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* rp = g->GetComponent<UIRadialProgress>()) rp->SetStartAngle(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_radial_spin"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* rp = g->GetComponent<UIRadialProgress>()) rp->SetSpin(a[1].AsBool());
-            return Value{};
-        };
-        b["set_radial_clockwise"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* rp = g->GetComponent<UIRadialProgress>()) rp->SetClockwise(a[1].AsBool());
-            return Value{};
-        };
-        b["set_radial_percent"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* rp = g->GetComponent<UIRadialProgress>()) rp->SetShowPercent(a[1].AsBool());
-            return Value{};
-        };
+        c.aliasTargetFirst("kick_spread", "Okay.UI.kick_spread");
+        c.aliasTargetFirst("set_spread", "Okay.UI.set_spread");
+        c.aliasTargetFirst("set_spread_recover", "Okay.UI.set_spread_recover");
+        c.aliasTargetFirst("set_radial", "Okay.UI.set_radial");
+        c.aliasTargetFirst("set_radial_thickness", "Okay.UI.set_radial_thickness");
+        c.aliasTargetFirst("set_radial_start", "Okay.UI.set_radial_start");
+        c.aliasTargetFirst("set_radial_spin", "Okay.UI.set_radial_spin");
+        c.aliasTargetFirst("set_radial_clockwise", "Okay.UI.set_radial_clockwise");
+        c.aliasTargetFirst("set_radial_percent", "Okay.UI.set_radial_percent");
         b["set_slot"] = [sceneOf](std::vector<Value>& a) {
             if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
                 if (auto* sg = g->GetComponent<UISlotGrid>()) sg->SetValue(SafeInt(a[1].AsFloat()));
@@ -551,141 +365,40 @@ void OkayScriptVM::Impl::RegisterUiRuntimeBuiltins(BuiltinCtx& c) {
             return Value{-1.0f};
         };
         // grok/ui-controls: the options added on top of dropdown, scroll, tabs, tooltip and text fields.
-        b["set_dropdown_search"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* dd = g->GetComponent<UIDropdown>()) dd->SetSearchable(a[1].AsBool());
-            return Value{};
-        };
-        b["set_dropdown_max"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* dd = g->GetComponent<UIDropdown>()) dd->SetMaxVisible(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["set_dropdown_icon"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 3) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* dd = g->GetComponent<UIDropdown>()) dd->SetOptionIcon(SafeInt(a[1].AsFloat()), a[2].AsString());
-            return Value{};
-        };
-        b["set_scroll_inertia"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* sv = g->GetComponent<UIScrollView>()) sv->SetInertia(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_scroll_elastic"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* sv = g->GetComponent<UIScrollView>()) sv->SetElastic(a[1].AsBool());
-            return Value{};
-        };
-        b["set_scroll_bar"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* sv = g->GetComponent<UIScrollView>()) sv->SetBarStyle(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["set_tabs_closable"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tb = g->GetComponent<UITabs>()) tb->SetClosable(a[1].AsBool());
-            return Value{};
-        };
-        b["close_tab"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tb = g->GetComponent<UITabs>()) tb->CloseTab(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["set_tooltip_rich"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tt = g->GetComponent<UITooltip>()) tt->SetRichText(a[1].AsBool());
-            return Value{};
-        };
-        b["set_tooltip_offset"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 3) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tt = g->GetComponent<UITooltip>()) tt->SetOffset(a[1].AsFloat(), a[2].AsFloat());
-            return Value{};
-        };
-        b["set_tooltip_delay"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* tt = g->GetComponent<UITooltip>()) tt->SetDelay(a[1].AsFloat());
-            return Value{};
-        };
-        b["set_input_multiline"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* in = g->GetComponent<UIInputField>()) in->SetMultiline(a[1].AsBool());
-            return Value{};
-        };
-        b["set_input_limit"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* in = g->GetComponent<UIInputField>()) in->SetMaxLength(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["set_input_type"] = [sceneOf](std::vector<Value>& a) {
-            if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
-                if (auto* in = g->GetComponent<UIInputField>()) in->SetContentType(SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
+        c.aliasTargetFirst("set_dropdown_search", "Okay.UI.set_dropdown_search");
+        c.aliasTargetFirst("set_dropdown_max", "Okay.UI.set_dropdown_max");
+        c.aliasTargetFirst("set_dropdown_icon", "Okay.UI.set_dropdown_icon");
+        c.aliasTargetFirst("set_scroll_inertia", "Okay.UI.set_scroll_inertia");
+        c.aliasTargetFirst("set_scroll_elastic", "Okay.UI.set_scroll_elastic");
+        c.aliasTargetFirst("set_scroll_bar", "Okay.UI.set_scroll_bar");
+        c.aliasTargetFirst("set_tabs_closable", "Okay.UI.set_tabs_closable");
+        c.aliasTargetFirst("close_tab", "Okay.UI.close_tab");
+        c.aliasTargetFirst("set_tooltip_rich", "Okay.UI.set_tooltip_rich");
+        c.aliasTargetFirst("set_tooltip_offset", "Okay.UI.set_tooltip_offset");
+        c.aliasTargetFirst("set_tooltip_delay", "Okay.UI.set_tooltip_delay");
+        c.aliasTargetFirst("set_input_multiline", "Okay.UI.set_input_multiline");
+        c.aliasTargetFirst("set_input_limit", "Okay.UI.set_input_limit");
+        c.aliasTargetFirst("set_input_type", "Okay.UI.set_input_type");
 }
 
 void OkayScriptVM::Impl::RegisterUiControlBuiltins(BuiltinCtx& c) {
         auto& b = c.b;
         auto go = c.go;
         auto sceneOf = c.sceneOf;
-        // grok/ui-toast. toast_push (not ui_toast, which is the immediate-mode popup).
-        auto firstToast = [sceneOf]() -> UIToast* {
-            Scene* s = sceneOf();
-            return s ? s->FindObjectOfType<UIToast>() : nullptr;
-        };
-        auto firstModal = [sceneOf]() -> UIModal* {
-            Scene* s = sceneOf();
-            return s ? s->FindObjectOfType<UIModal>() : nullptr;
-        };
-        b["toast_push"] = [firstToast](std::vector<Value>& a) {
-            if (UIToast* t = firstToast())
-                t->Push(a.size() > 0 ? a[0].AsString() : std::string{},
-                        a.size() > 1 ? a[1].AsString() : std::string{},
-                        a.size() > 2 ? SafeInt(a[2].AsFloat()) : 0);
-            return Value{};
-        };
-        b["set_toast_duration"] = [firstToast](std::vector<Value>& a) {
-            if (UIToast* t = firstToast()) t->SetDuration(a.empty() ? 4.0f : a[0].AsFloat());
-            return Value{};
-        };
-        b["set_toast_corner"] = [firstToast](std::vector<Value>& a) {
-            if (UIToast* t = firstToast()) t->SetCorner(a.empty() ? 0 : SafeInt(a[0].AsFloat()));
-            return Value{};
-        };
-        b["set_toast_max"] = [firstToast](std::vector<Value>& a) {
-            if (UIToast* t = firstToast()) t->SetMaxStack(a.empty() ? 4 : SafeInt(a[0].AsFloat()));
-            return Value{};
-        };
-        b["toast_count"] = [firstToast](std::vector<Value>&) -> Value {
-            return Value{firstToast() ? (float)firstToast()->Count() : 0.0f};
-        };
-        b["modal_open"] = [firstModal](std::vector<Value>&) {
-            if (UIModal* m = firstModal()) m->Open();
-            return Value{};
-        };
-        b["modal_close"] = [firstModal](std::vector<Value>&) {
-            if (UIModal* m = firstModal()) m->Close();
-            return Value{};
-        };
-        b["set_modal_style"] = [firstModal](std::vector<Value>& a) {
-            if (UIModal* m = firstModal()) m->SetStyleCard(a.empty() ? true : a[0].AsBool());
-            return Value{};
-        };
-        b["set_modal_title"] = [firstModal](std::vector<Value>& a) {
-            if (UIModal* m = firstModal()) m->SetTitle(a.empty() ? std::string{} : a[0].AsString());
-            return Value{};
-        };
-        b["set_modal_message"] = [firstModal](std::vector<Value>& a) {
-            if (UIModal* m = firstModal()) m->SetMessage(a.empty() ? std::string{} : a[0].AsString());
-            return Value{};
-        };
-        b["set_modal_confirm"] = [firstModal](std::vector<Value>& a) {
-            if (UIModal* m = firstModal()) m->SetConfirmText(a.empty() ? std::string{} : a[0].AsString());
-            return Value{};
-        };
-        b["set_modal_cancel"] = [firstModal](std::vector<Value>& a) {
-            if (UIModal* m = firstModal()) m->SetCancelText(a.empty() ? std::string{} : a[0].AsString());
-            return Value{};
-        };
+        // Toasts, the modal, the dialogue box and damage numbers: the scene's first one, through the shared Okay.UI
+        // functions (toast_push, not ui_toast, which is the immediate-mode popup).
+        c.alias("toast_push", "Okay.UI.show_toast");
+        c.alias("set_toast_duration", "Okay.UI.set_toast_duration");
+        c.alias("set_toast_corner", "Okay.UI.set_toast_corner");
+        c.alias("set_toast_max", "Okay.UI.set_toast_max");
+        c.alias("toast_count", "Okay.UI.toast_count");
+        c.alias("modal_open", "Okay.UI.open_modal");
+        c.alias("modal_close", "Okay.UI.close_modal");
+        c.alias("set_modal_style", "Okay.UI.set_modal_card");
+        c.alias("set_modal_title", "Okay.UI.set_modal_title");
+        c.alias("set_modal_message", "Okay.UI.set_modal_message");
+        c.alias("set_modal_confirm", "Okay.UI.set_modal_confirm");
+        c.alias("set_modal_cancel", "Okay.UI.set_modal_cancel");
         b["ui_set_fill"] = [sceneOf](std::vector<Value>& a) {
             if (a.size() >= 2) if (Scene* s = sceneOf()) if (GameObject* g = ResolveObject(s, a[0]))
                 if (auto* im = g->GetComponent<UIImage>()) im->fillAmount = a[1].AsFloat();
@@ -752,11 +465,7 @@ void OkayScriptVM::Impl::RegisterUiControlBuiltins(BuiltinCtx& c) {
             return Value{};
         };
         // UI slider/toggle on this object (settings menus react via on_change/on_toggle).
-        b["slider_value"] = [go](std::vector<Value>&) -> Value {
-            if (GameObject* g = go())
-                if (auto* sl = g->GetComponent<UISlider>()) return Value{sl->value};
-            return Value{0.0f};
-        };
+        c.alias("slider_value", "Okay.UI.slider_value");
         b["set_slider"] = [go](std::vector<Value>& a) {
             if (GameObject* g = go())
                 if (auto* sl = g->GetComponent<UISlider>())
@@ -836,37 +545,13 @@ void OkayScriptVM::Impl::RegisterUiControlBuiltins(BuiltinCtx& c) {
                 }
             return Value{};
         };
-        b["toggle_on"] = [go](std::vector<Value>&) -> Value {
-            if (GameObject* g = go())
-                if (auto* tg = g->GetComponent<UIToggle>()) return Value{tg->on};
-            return Value{false};
-        };
-        b["set_toggle"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go())
-                if (auto* tg = g->GetComponent<UIToggle>()) tg->on = !a.empty() && a[0].AsBool();
-            return Value{};
-        };
+        c.alias("toggle_on", "Okay.UI.toggle_value");
+        c.alias("set_toggle", "Okay.UI.set_toggle");
         // UI tabs on this object (react to switches via on_change).
-        b["tab_value"] = [go](std::vector<Value>&) -> Value {
-            if (GameObject* g = go())
-                if (auto* tb = g->GetComponent<UITabs>()) return Value{(float)tb->value};
-            return Value{0.0f};
-        };
-        b["set_tab"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go())
-                if (auto* tb = g->GetComponent<UITabs>()) tb->Select(a.empty() ? 0 : SafeInt(a[0].AsFloat()));
-            return Value{};
-        };
-        b["set_tab_badge"] = [go](std::vector<Value>& a) {
-            if (a.size() >= 2) if (GameObject* g = go())
-                if (auto* tb = g->GetComponent<UITabs>()) tb->SetBadge(SafeInt(a[0].AsFloat()), SafeInt(a[1].AsFloat()));
-            return Value{};
-        };
-        b["set_tab_enabled"] = [go](std::vector<Value>& a) {
-            if (a.size() >= 2) if (GameObject* g = go())
-                if (auto* tb = g->GetComponent<UITabs>()) tb->SetTabEnabled(SafeInt(a[0].AsFloat()), a[1].AsBool());
-            return Value{};
-        };
+        c.alias("tab_value", "Okay.UI.tab");
+        c.alias("set_tab", "Okay.UI.select_tab");
+        c.alias("set_tab_badge", "Okay.UI.set_tab_badge");
+        c.alias("set_tab_enabled", "Okay.UI.set_tab_enabled");
 }
 
 } // namespace okay

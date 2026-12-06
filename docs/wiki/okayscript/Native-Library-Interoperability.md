@@ -14,6 +14,7 @@ test program next to the C++ original and compared on the same inputs (see the e
 
 - [Status per target](#status-per-target)
 - [export "C": C calls OkayScript](#export-c-c-calls-okayscript)
+- [export "C" lists: a C interface written once](#export-c-lists-a-c-interface-written-once)
 - [Building an object and linking it](#building-an-object-and-linking-it)
 - [extern "C": OkayScript calls C](#extern-c-okayscript-calls-c)
 - [Types that can cross](#types-that-can-cross)
@@ -54,13 +55,13 @@ program, and is the same file that is built as an object in the next section:
 
 ```okayscript run
 struct Vec2 {
-    double x
-    double y
+    public double x
+    public double y
 }
 
 struct Box2 {
-    Vec2 min
-    Vec2 max
+    public Vec2 min
+    public Vec2 max
 }
 
 export "C" function okay_box_area(Box2 b) -> double {
@@ -109,6 +110,103 @@ unsafe {
 ```
 
 In an object, `main` is an ordinary local function (the C++ program owns `main`); it may be left out.
+
+## export "C" lists: a C interface written once
+
+**Status: Implemented** (round E8, 2026-12-05; native compiler, linux-x64 objects and executables, linux-arm64 and
+windows-x64 objects).
+
+A list makes one C function per entry from functions and methods of the module, with the name prefix written once.
+`export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` makes `okay_vec3_add` and `okay_vec3_dot`. Each made
+function is an `export "C"` function as if written by hand, checked the same way, and it calls its target with C's
+parameters:
+
+| In the target | In C | What the made function does |
+|---|---|---|
+| a method's `this` (or `own this`) | the struct, by value, first | calls the method on it |
+| a method's `ref this` | a pointer to the struct (`T*`), first | a null pointer is a panic; else calls the method on what it points at |
+| a plain or `own` parameter of a type that can cross | the same type | passes it |
+| a `ref` parameter | a pointer (`T*`) | a null pointer is a panic; else lends what it points at |
+| a slice `T[]` | a pointer and an `unsigned long` count (`const T*`, `uint64_t`) | a null pointer with a count above 0 is a panic; else the slice of those items, every index of it checked |
+| the result | the same type | returns it |
+
+So the code behind the C interface is ordinary safe OkayScript: slices and `ref` instead of pointers, with the
+`unsafe` part (making a slice or a place from what C gives) written once, in the compiler, with its checks. A panic
+names the made function and the parameter (`panic: okay_t_bump: \`n\` is a null pointer`). Default argument values do
+not apply: C passes every parameter.
+
+```okayscript run
+struct Counter {
+    public long total
+    public long steps
+
+    public function Add(ref this, long by) {
+        total += by
+        steps += 1
+    }
+    public function Average(this) -> long { return if (steps == 0) 0 else total / steps }
+}
+
+function Sum(long[] items) -> long {
+    long t = 0
+    foreach (x in items) {
+        t += x
+    }
+    return t
+}
+
+// okay_counter_add(Counter* c, int64_t by), okay_counter_average(Counter c),
+// okay_counter_sum(const int64_t* items, uint64_t count)
+export "C" "okay_counter_" {
+    add = Counter.Add
+    average = Counter.Average
+    sum = Sum
+}
+
+// OkayScript can call them too, the way C does (linux-x64 executables only)
+Counter c = Counter(0, 0)
+long[3] v = [4, 8, 15]
+unsafe {
+    okay_counter_add(&c, 10)
+    okay_counter_add(&c, 20)
+    print(okay_counter_average(c))
+    print(okay_counter_sum(&v[0], 3))
+}
+```
+
+```output
+15
+27
+```
+
+The entries are separated by new lines or commas. A target must be a function or method of the list's own module
+(OS2180: write a function that calls another module's, and list it), not generic, not a constructor or destructor,
+not a C function already, not one that throws or has a `ref` or slice result (OS2181); the types are checked as for any
+`export "C"` function (OS2041, shown at the entry). The engine ports `engine/math/vec3.okay`, `bounds.okay`,
+`noise.okay` and `engine/core/rng.okay`, `utf8.okay`, `base64.okay`, `checksum.okay` write their C interface this way.
+
+```okayscript error=OS2181
+enum E { Bad }
+function Get(long x) -> long throws E {
+    if (x < 0) { throw E.Bad }
+    return x
+}
+export "C" "okay_" {
+    get = Get
+}
+```
+
+```text
+main.okay:7:11: error OS2181: `okay_get = Get`: `Get` throws E, which C cannot see (export a function that catches it and returns a number)
+        get = Get
+              ^
+```
+
+The made functions are the same code as wrappers written by hand with the same checks: `tests/same_code/export_list`
+(methods by value and through a pointer, a `ref` parameter, a slice) compiles to the same `--release --ir` on all
+three targets as `export_list.ref.okay`, and `tests/same_code/safe_forms` shows a slice walked with `foreach` behind a
+list the same code as a pointer loop in an `unsafe` function behind a hand-written wrapper. The added cost is the null
+checks, one or two compares per pointer per call.
 
 ## Building an object and linking it
 
@@ -323,7 +421,7 @@ The repository test that runs the same kind of pair on every run of the test sui
 | a struct of the above (arrays allowed **inside** a struct) | the same struct | C layout; passed and returned by value as the convention says (registers, or memory for large ones) |
 | `extern "C" (T, U) => R` | `R (*)(T, U)` | a C function pointer; [below](#c-function-pointers-and-callbacks) |
 
-Refused (OS2041): `string_view`, slices, `char` (pass an `unsigned int`), arrays as parameters, enums, `string`, `List` and other
+Refused (OS2041): `string_view`, slices (an `export "C"` list passes a slice as a pointer and a count), `char` (pass an `unsigned int`), arrays as parameters, enums, `string`, `List` and other
 values that need cleanup, class references ("C does not keep the object's count"), function values and lambdas
 ("a closure carries its captures"), and structs that hold any of these.
 
@@ -350,7 +448,9 @@ main.okay:3:33: error OS2041: string_view cannot cross the C boundary: use numbe
   `string` from it with `s.AppendBytes(text, length)` (unsafe), or give C a `string_view`'s bytes with `s.Data()` and
   `s.Length()`. OkayScript text is **not** followed by a 0 byte; for C functions that need one (`printf`), build a
   `string` and `PushByte(0)` as in the example above.
-- **Arrays** cross as a pointer to the first element and a count (`&items[0]`, `items.length`).
+- **Arrays** cross as a pointer to the first element and a count (`&items[0]`, `items.length`). On the OkayScript
+  side, a function that takes a slice and is listed in an `export "C"` list gets them as one checked slice (round E8);
+  by hand, `p[0..n]` in `unsafe` code makes the slice.
 - **Who frees what.** Memory from OkayScript's heap (`okay.mem`) must be freed by OkayScript, and memory from C's
   `malloc` by C. Each OkayScript object linked into a program carries its own copy of the standard library, including
   its own heap; two objects must not free each other's blocks either.
@@ -383,8 +483,8 @@ export "C" function okay_square(long x) -> long {
 }
 
 struct Step {
-    long bias
-    extern "C" (long) => long f
+    public long bias
+    public extern "C" (long) => long f
 }
 
 extern "C" (long) => long chosen = okay_square
@@ -491,6 +591,12 @@ The standard library needs no C library and no start code, so it works inside th
   host's `okayscript_panic(message, messageLength, file, fileLength, line, column)` (the host logs it or writes a
   crash report; if it returns, the process ends as before). Recovering from a panic is not done.
 - `os.Args()` is empty in an object on Linux (the host owns `main`).
+- **Several OkayScript objects in one program** each have their own standard library and heap, unless they are built
+  with `--shared-runtime` and linked with one `okayscript build --emit runtime` object: then they share one
+  `okay.core`, one heap (memory may be allocated in one object and freed in another) and may import each other's
+  modules. **Status: Implemented** (linux-x64; windows-x64 and linux-arm64 objects Experimental). How:
+  [Compiler Commands and Options](Compiler-Commands-and-Options#one-runtime-for-several-objects---emit-runtime-and---shared-runtime).
+  OkayEngine links its systems this way (`cmake/OkayScriptSystems.cmake`).
 - **Threads** and `threadlocal` are refused in objects (OS2087: the host's C library owns the thread pointer).
 - The leak report of class objects runs only at the end of an OkayScript `main`, so never in an object.
 
@@ -590,15 +696,18 @@ sum 15, squares 55
 | OS2009 | calling an `extern "C"` function or a C function pointer outside `unsafe` |
 | OS2095 | an `export "C"` or `extern "C"` function that throws |
 | OS2087 | threads or `threadlocal` in an object |
+| OS2180 | an `export "C"` list: a target that is not a function or method of the module, a prefix that is not the start of a C name, a list with no entries |
+| OS2181 | an `export "C"` list: a generic target, a constructor or destructor, a C function, a target that throws, or one with a `ref` or slice result |
 
-Not possible today: exporting a method (write a function that takes the struct), exporting a function with a `ref`
-result, an `extern "C"` function in a script run by the VM.
+Not possible today: exporting a function with a `ref` or slice result, an `extern "C"` function in a script run by the
+VM. Methods are exported with an `export "C"` list (round E8).
 
 ## Repository tests that run C++ pairs
 
 `bash okayscript/native/tests/run_interop.sh build/okayscript` builds each `interop/NAME.okay` (and
 `NAME_*.okay`) as an object, links it with `interop/NAME.cpp` (`g++ -std=c++17 -O2`, linker warnings fatal) and
-compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). `OKAY_INTEROP_TARGET` picks the run:
+compares the output with `NAME.out` (and `NAME.err`, `NAME.code`). With `NAME.runtime` the objects are built with
+`--shared-runtime` and linked with one `--emit runtime` object (the engine systems' comparisons do this too). `OKAY_INTEROP_TARGET` picks the run:
 `linux-x64` (default), `linux-x64-shared`, `windows-stand-ins`, `linux-arm64-okaycc` (our simulator), `linux-arm64`
 (a real ARM64 machine). `NAME.only` limits a program to some runs. The same runner also runs the ports compared
 with the engine's own C++ (`tests/okayscript_compare/interop/`, the `*_compare` programs): they include engine
@@ -611,8 +720,13 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `c_self` | OkayScript calling its own `export "C"` functions through the C convention (AAPCS64 aggregates) |
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
+| `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
+| `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |
+| `navmesh_compare` | the port of the engine's navmesh queries: the C++ mesh's own arrays (structs holding a fixed array, `int[4]`) read as slices, a 132-byte struct by value, results written into two slices (design note 80); a kept mesh behind a `uint64_t` handle (an OkayScript struct of lists on the `okay.mem` heap, made by `create`, ended by `destroy`), its `Finalize`, paths, nearest polygons and raycasts (design note 81) |
 | `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original (`tests/okayscript_compare/interop/`, like every `*_compare`) |
 | `panic_in_host` | a panic inside an object: message, position, exit code 70 |
+| `perception_compare` | the port of the engine's sight and hearing check: structs with `bool` fields passed and returned by value; where the C library's `acosf` rounding decides, compared with a correctly rounded acos (design note 80) |
+| `shared_runtime` | two systems built with `--shared-runtime` and one `--emit runtime` object: blocks freed by the other system both ways, one heap count, a direct call through `import` |
 | `throw_through` | a C++ exception through OkayScript frames |
 | `two_modules` | two OkayScript objects in one program, each with its own state |
 | `typed_errors` | errors caught inside exports and returned as values |
@@ -626,7 +740,8 @@ programs' structure; running them on Windows is the `okaycodegen-run` workflow's
 
 - An OkayScript function that takes `...` itself (a `va_list` in the language).
 - Structs through C function pointers; a null test for C function pointers.
-- Exporting methods, generic functions (write a non-generic wrapper) and `ref` results.
+- Exporting generic functions (write a non-generic wrapper) and `ref` or slice results; `string_view` parameters in an
+  `export "C"` list (C text would have to be checked as UTF-8 first).
 - Turning a panic into an error the host recovers from (the panic hook, `--panic-hook`, only reports it); a stack
   trace for a panic inside an object.
 - Threads inside objects.
@@ -640,8 +755,9 @@ programs' structure; running them on Windows is the `okaycodegen-run` workflow's
 - Design: `docs/scripting/okayscript_systems_design.md` sections 6.7, 21 (C interop, linux-x64), 33 (Windows objects),
   37 (ARM64 objects, unwind tables), 40 (`...`), 41 (C function pointers), 42 (shared libraries), 35 (errors at the
   boundary).
-- Compiler: `okayscript/native/src/Check.cpp` (OS2040 to OS2042, what crosses), `okayscript/native/src/Lower.cpp`
+- Design note section 72 (round E8: `export "C"` lists).
+- Compiler: `okayscript/native/src/Check.cpp` (OS2040 to OS2042, what crosses; `ExportLists`, OS2180 and OS2181), `okayscript/native/src/Lower.cpp`
   (`PlanCCall`, `PlanMsCall`, `PlanA64Call`), `okayscript/native/src/Driver.cpp` (`--emit obj`).
 - Tests: `okayscript/native/tests/interop/` and `run_interop.sh`, `interop_windows.sh`; refusals in
-  `okayscript/native/tests/bad/` (`export_*`, `extern_*`, `cfunc_*`, `varargs_*`, `class_c_boundary`,
+  `okayscript/native/tests/bad/` (`export_*`, `export_list_*`, `extern_*`, `cfunc_*`, `varargs_*`, `class_c_boundary`,
   `err_export_c`).

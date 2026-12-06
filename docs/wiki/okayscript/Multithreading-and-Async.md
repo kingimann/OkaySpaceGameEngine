@@ -1,33 +1,55 @@
 # Multithreading and Async
 
-Compiled OkayScript programs can run code on several threads at once. `spawn F(args)` starts a function on a new
-thread and gives a handle; `Join()` waits for it and gives its result. Threads share data only through the tools of
+Compiled OkayScript programs can run code on several threads at once. `thread.Gather`, `thread.Each` and
+`thread.Scope` run lambdas on threads that all end before the call returns, so the lambdas may read the caller's
+variables in place (structured threads). `spawn F(args)` or `spawn () => ..` starts a thread that may outlive the code
+that started it and gives a handle; `Join()` waits for it and gives its result. Threads share data only through the tools of
 `okay.sync`: atomics, mutexes, channels and `Shared`. The compiler checks, before the program runs, that no two threads
-can touch the same memory without one of those tools (a **data race**), and refuses the program otherwise. There is
-**no `async`/`await`** in the language today: it is planned for a later stage, and the compiler refuses the words.
+can touch the same memory without one of those tools (a **data race**), and refuses the program otherwise.
+`async function` and `await` run work as **tasks** on `okay.async`'s pool of worker threads, without a thread per task
+(see [async and await](#async-and-await)).
 
 Threads are **Implemented** on linux-x64, linux-arm64 and windows-x64 for executables. They are not available in
 objects for C or C++ programs (`--emit obj`). This page is about module files (`okayscript build`); the script VM
-(`okayscript file.okay`) has no threads.
+(`okayscript file.okay`) has no threads, but it has `async` and `await` on a scheduler of its own (see
+[async and await in the script VM](#async-and-await-in-the-script-vm)).
 
 ## Contents
 
+- [Which one to use](#which-one-to-use)
 - [Starting a thread: spawn and Join](#starting-a-thread-spawn-and-join)
 - [What may go to a thread: Transferable and Shareable](#what-may-go-to-a-thread-transferable-and-shareable)
 - [Atomics](#atomics)
 - [Mutex](#mutex)
 - [Channel](#channel)
 - [Shared](#shared)
-- [ParallelFor](#parallelfor)
+- [Structured threads: Gather, Each and Scope](#structured-threads-gather-each-and-scope)
 - [Thread-local variables](#thread-local-variables)
 - [Shareable classes](#shareable-classes)
 - [Data races on module variables](#data-races-on-module-variables)
 - [Panics in threads](#panics-in-threads)
-- [What the compiler refuses (OS2080 to OS2088)](#what-the-compiler-refuses-os2080-to-os2088)
+- [What the compiler refuses (OS2080 to OS2088, OS2170 to OS2175)](#what-the-compiler-refuses-os2080-to-os2088-os2170-to-os2175)
 - [How it works and what it costs](#how-it-works-and-what-it-costs)
 - [async and await](#async-and-await)
+  - [async and await in the script VM](#async-and-await-in-the-script-vm)
+  - [Tasks in engine scripts](#tasks-in-engine-scripts)
 - [Not done yet](#not-done-yet)
 - [Sources](#sources)
+
+## Which one to use
+
+| You want to | Use | Where it works |
+|---|---|---|
+| split heavy work over a big list across the CPU cores, and have every part done before going on | `thread.Each` or `thread.Gather` ([structured threads](#structured-threads-gather-each-and-scope)) | compiled programs |
+| start a few different jobs side by side that all end in one block | `thread.Scope` | compiled programs |
+| keep a worker running beside the program (a logger, a loop that serves requests) | `spawn` and a `Channel` | compiled programs |
+| run many small jobs that mostly wait (timers, other tasks), more jobs than threads | `async function` and `await` | compiled programs and game scripts |
+| wait in a game script ("hop every second", "open the door after 2 seconds") | `async function` with `await delay(ms)` (game time) | game scripts |
+| serve many network connections | one thread with a `net.Poller`, or a thread per connection (`async` cannot wait on a socket yet) | compiled programs |
+
+Threads cost an OS thread each (a stack, a start-up of some microseconds); a task costs one heap block and runs on a
+worker that is already there. A task that blocks (a `Mutex`, a `Channel` read, a file read) holds its worker until it
+returns, so heavy blocking work belongs on a thread. Game scripts have no threads.
 
 ## Starting a thread: spawn and Join
 
@@ -40,8 +62,11 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
   was given. `spawn Work(1)` written as a statement starts the thread and waits for it at the end of the statement.
 - `h.Number()` is the thread's number (1 for the first thread started, 2 for the next); `thread.Current()` is the
   number of the thread that runs it (0 for `main`).
-- `spawn` takes a call of a named function of the program, possibly generic. Spawning a method (OS2080: write a
-  function that takes the value with `own`), a lambda or a function value (OS2080) is not done yet.
+- `spawn` takes a call of a named function of the program, possibly generic, or a lambda written there:
+  `spawn () => body` (round E7). The lambda keeps its **own copies** of what it uses (as an `own` lambda: a `List` moves
+  in, numbers are copied), so its thread may outlive the code that started it; each must be Transferable (OS2082).
+  Spawning a method (OS2080: write a function that takes the value with `own`) or a function value kept in a variable
+  is not done.
 - The arguments are **moved** into the thread. Each must be Transferable (next section). A `ref` parameter, or a read
   parameter of a type that needs cleanup, cannot be lent to a thread (OS2081): give the thread its own value with
   `own`, or share it through `okay.sync`.
@@ -90,6 +115,30 @@ hi hi Ann
 7
 after Work
 0
+```
+
+```okayscript run
+import okay.thread
+
+function Start(long k) -> thread.Handle<long> {
+    List<long> xs = List<long>()
+    xs.Push(4)
+    xs.Push(5)
+    return spawn () => {
+        long t = 0
+        foreach (x in xs) {
+            t += x
+        }
+        return t * k
+    }
+}
+
+var h = Start(10)
+print(h.Join())
+```
+
+```output
+90
 ```
 
 Two threads that both print can interleave their lines in any order. The examples on this page print only from one
@@ -208,6 +257,12 @@ earlier if the Guard is put in a smaller `{ }` block.
 A Guard cannot leave the function that locked: it cannot be returned, stored in a field or put in a List (OS2088).
 A module variable may be a `Mutex` only of data that needs no cleanup (`sync.Mutex<long>`); a `Mutex<List<T>>` is shared
 through `sync.Shared` or a field of a `shareable class` (OS2060 for a module variable).
+
+A Mutex (like an Atomic or a Channel) is never copied: a function that takes it as a plain parameter
+(`function Bump(sync.Mutex<long> m)`) gets the caller's own Mutex, lent; `var b = a` moves it; taking it out of a
+field or a module variable is refused (OS2058). `spawn F(m)` cannot lend it to a new thread (OS2081). (Before
+2026-12-06 a plain parameter got a copy, and the function locked that copy instead: see [Common Errors and
+Solutions](Common-Errors-and-Solutions#a-mutex-an-atomic-or-a-channel-is-never-copied).)
 
 ```okayscript run
 module main
@@ -365,40 +420,159 @@ main.okay:6:5: error OS2006: `Shared<List<long>>.Get` lends this place to be rea
         ^
 ```
 
-## ParallelFor
+## Structured threads: Gather, Each and Scope
 
-**Status: Implemented** on all three targets.
+**Status: Implemented** on all three targets (round E7, design note 71).
 
-`thread.ParallelFor(job, count, parts)` cuts the range 0..count into `parts` ranges of nearly equal length, runs
-`job.Get().Run(first, end)` for each on its own thread, and returns when all are done. `job` is a
-`sync.Shared<J>`, where `J` is a struct with a method `function Run(this, unsigned long first, unsigned long end)`. Every thread reads the
-job at once, so results go into what it holds (an `Atomic`, a `Mutex`). `parts` of 0 counts as 1, and more parts than
-items are cut down to `count`. A form that takes a lambda is not done yet.
+Every thread these three calls start has ended before the call returns. So the lambda they run may **read the
+caller's local variables in place**: no `Shared`, no copies, no reference counts. The compiler keeps that safe where
+the lambda is written:
+
+- what the lambda uses from outside can be **read, not changed** while the threads run (OS2171). Results come back
+  through `Gather`, or go into an `okay.sync` `Atomic`, `Mutex` or `Channel` (they change through their methods);
+- what it uses must be **Shareable** (OS2172): no raw pointer, no class object whose count is not atomic. A
+  `string_view` or a slice is fine: what it looks into belongs to the caller, which waits;
+- the lambda is written at the call, or is a function's name (OS2170): a function value kept in a variable could use
+  names the compiler cannot see there;
+- every function the lambda can reach is searched for module variables used without synchronization (OS2084), as for
+  `spawn`.
+
+The calling thread runs the last task itself, so `n` tasks start `n - 1` threads. A lambda given to these calls is
+compiled into a copy of the call made for it (round E6), so calling it costs a direct call, not a call through a
+function value.
+
+**`thread.Gather(count, (i) => value)`** runs the lambda for `i` in `0..count`, each on its own thread, and gives the
+results as a `List`, in order of `i`.
+
+```okayscript run
+import okay.thread
+
+List<long> weights = List<long>()
+for i in 0..10 {
+    weights.Push((i as long) * 3)
+}
+unsigned long step = 3
+List<long> sums = thread.Gather(3, (p) => {
+    long s = 0
+    for (unsigned long k = p; k < weights.Length(); k += step) {
+        s += weights[k]
+    }
+    return s
+})
+print(sums)
+```
+
+```output
+[54, 36, 45]
+```
+
+**`thread.Each(count, parts, (first, end) => ..)`** cuts `0..count` into `parts` ranges of nearly equal length and runs
+the lambda on each, one thread per range. `parts` of 0 counts as 1; more parts than items are cut down to `count`.
 
 ```okayscript run
 import okay.thread
 import okay.sync
 
-struct SumJob {
-    sync.Atomic<long> total
-
-    function Run(this, unsigned long first, unsigned long end) {
-        long s = 0
-        for (unsigned long i = first; i < end; i++) {
-            s += i as long
-        }
-        total.Add(s, sync.Order.Relaxed)
+sync.Atomic<long> total = sync.Atomic<long>(0)
+thread.Each(1000000, 8, (first, end) => {
+    long s = 0
+    for i in first..end {
+        s += i as long
     }
-}
-
-var job = sync.Shared<SumJob>(SumJob { total = sync.Atomic<long>(0) })
-thread.ParallelFor(job.Clone(), 1000000 as unsigned long, 8 as unsigned long)
-print(job.Get().total.Load(sync.Order.SeqCst))
+    total.Add(s, sync.Order.Relaxed)
+})
+print(total.Load(sync.Order.SeqCst))
 ```
 
 ```output
 499999500000
 ```
+
+**`thread.Scope((s) => { .. })`** runs its lambda on this thread; `s.Start(() => ..)` starts a task on a thread of its
+own. Every task has ended when `Scope` returns. The Scope's own lambda runs beside its tasks, so it too can only read
+the variables they may read. A task may not use a variable declared inside the Scope's lambda, nor `s` itself
+(OS2173): that lambda returns before the Scope waits for the tasks. Declare such variables before `thread.Scope`.
+
+```okayscript run
+import okay.thread
+import okay.sync
+
+long[8] cells = [1, 2, 3, 4, 5, 6, 7, 8]
+sync.Atomic<long> sum = sync.Atomic<long>(0)
+thread.Scope((s) => {
+    s.Start(() => {
+        for i in 0..4 {
+            sum.Add(cells[i], sync.Order.Relaxed)
+        }
+    })
+    s.Start(() => {
+        for i in 4..8 {
+            sum.Add(cells[i], sync.Order.Relaxed)
+        }
+    })
+    sum.Add(100, sync.Order.Relaxed)
+})
+print(sum.Load(sync.Order.SeqCst))
+```
+
+```output
+136
+```
+
+**Errors.** A lambda that throws (`try Load(i)` inside it) makes the call throw too, so it needs `try` or `catch` like
+any call that can fail. Every task has ended before the error comes out. It is the first error in task order: by
+index for `Gather` and `Each`; for `Scope`, the Scope's own lambda's error, else the first failing task in the order
+they were started. The other errors are cleaned up. A task that can fail is started only directly in the Scope's
+lambda, outside any `try` block, and all of a Scope's errors are one type (OS2174).
+
+```okayscript run
+import okay.thread
+
+enum LoadError {
+    TooBig(unsigned long at),
+}
+
+function Load(unsigned long i) -> long throws LoadError {
+    if (i > 5) {
+        throw LoadError.TooBig(i)
+    }
+    return (i * 10) as long
+}
+
+try {
+    List<long> r = try thread.Gather(9, (i) => try Load(i))
+    print(r)
+} catch (LoadError e) {
+    print(e)
+}
+```
+
+```output
+TooBig(6)
+```
+
+**Panics.** A panic in a task ends the whole program with exit code 70 and prints the task's thread number, message
+and trace, as for any thread (see [Panics in threads](#panics-in-threads)).
+
+A refused change of a borrowed variable:
+
+```okayscript error=OS2171
+import okay.thread
+
+long count = 0
+List<long> r = thread.Gather(4, (i) => {
+    count += 1
+    return count
+})
+```
+
+```text
+main.okay:5:5: error OS2171: `count` may be read by other threads at the same time (a lambda given to thread.Gather, thread.Each, thread.Scope or Start uses it): it can be read, not changed, while they run (give each task's result back through thread.Gather, or keep it in an okay.sync Atomic or Mutex)
+        count += 1
+        ^
+```
+
+`thread.ParallelFor` and its job struct were removed in round E7: `thread.Each` does the same with a lambda.
 
 ## Thread-local variables
 
@@ -451,16 +625,16 @@ import okay.thread
 import okay.sync
 
 shareable class Stats {
-    sync.Atomic<long> hits
-    sync.Mutex<List<long>> seen
+    public sync.Atomic<long> hits
+    public sync.Mutex<List<long>> seen
     long limit
 
-    constructor(long l) {
+    public constructor(long l) {
         limit = l
         hits = sync.Atomic<long>(0)
         seen = sync.Mutex<List<long>>(List<long>())
     }
-    function Record(long v) {
+    public function Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()
@@ -581,7 +755,7 @@ panic in thread 1: division by zero
 A thread that recurses past its 1 MiB stack ends the process with a segmentation fault (exit status 139 on Linux),
 with no message.
 
-## What the compiler refuses (OS2080 to OS2088)
+## What the compiler refuses (OS2080 to OS2088, OS2170 to OS2175)
 
 | Code | Meaning | Start of the message |
 |---|---|---|
@@ -594,6 +768,12 @@ with no message.
 | OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
 | OS2087 | threads or `threadlocal` in an object for C or C++ (`--emit obj`) | "threads are not done yet in an object for a C or C++ program (--emit obj)" |
 | OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<long>" |
+| OS2170 | `Gather`, `Each`, `Scope` or `Start` given a function value from a variable, or an `own` lambda | "thread.Gather takes a lambda written here or a function's name" |
+| OS2171 | a structured task (or a Scope's own lambda) changes a variable it borrows | "count may be read by other threads at the same time" |
+| OS2172 | a structured task uses a value that is not Shareable (a raw pointer, a plain class object) | "the lambda given to thread.Gather uses c, which threads would read at the same time" |
+| OS2173 | a task started with `Start` uses a variable of the Scope's own lambda (or `s`) | "a task started with Start uses mine, a variable of the Scope's own lambda" |
+| OS2174 | a task that can fail started inside a `try` block, or a Scope with two error types | "a task that can fail (Bad) is started only in the Scope's own lambda" |
+| OS2175 | a `Gather` result that cannot come back from a thread (a `string_view`) | "each task's result comes back from its thread to the caller of thread.Gather" |
 
 (The real messages put names in backticks; they are left out here.)
 
@@ -653,49 +833,236 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 
 ## async and await
 
-**Status: Planned** (stage 14 of the design note, "Async and networking"). Not in the compiler.
+**Status: Implemented** (design note 73, `docs/scripting/okayscript_systems_design.md`) on linux-x64, linux-arm64 and
+windows-x64 executables. Our own design, written from compiler texts on stackless coroutines and work queues, not from
+another compiler or runtime. Networking is in `okay.net`: blocking sockets with timeouts and `net.Poller`, the readiness
+poller (epoll on Linux, `WSAPoll` on Windows) ([Standard Library Reference](Standard-Library-Reference#okaynet)). Async
+code does not yet await socket readiness: a server serves many connections from one thread with a `Poller`, or uses a
+thread per connection.
 
-`async` and `await` are reserved: the parser refuses them with OS2011.
+- `async function F(..) -> T` is a function whose call does not run it at once: the call gives a **task**,
+  `async.Task<T>` (or `async.TaskThrows<T, E>` when F `throws E`), and F's body runs on one of `okay.async`'s worker
+  threads. A program that uses `async` imports `okay.async` (OS2200).
+- `await t` waits for the task `t` and gives its result. It only works inside an `async function` (OS2202), and only as
+  a whole statement, a variable's value, the value of `=`, or a `return` (OS2203). While it waits, the worker thread
+  runs other tasks: a task that waits holds no thread.
+- Outside an async function, `t.Wait()` blocks the calling thread until the task ends and gives its result; `t.Done()`
+  tells whether it has ended. A task dropped without being awaited is waited for at the end of its variable's life, as
+  a thread's handle is.
+- Errors work as for calls (design note 35): `try await t` passes the task's error on, `await t catch v` gives `v`
+  instead. Dropping a task whose function throws, without awaiting it, is refused (OS2209).
+- A task runs on another thread, so what goes in and comes out follows the thread rules: parameters are values
+  (`own` for those that need cleanup) and must be Transferable, and so must the result (OS2205, OS2206). An async
+  function is a root of the [race walk](#data-races-on-module-variables).
+- `async.Delay(ms)` is a task that ends after `ms` milliseconds; `await async.Delay(ms)` waits without holding a thread.
 
-```okayscript error=OS2011
-module main
+```okayscript run
+import okay.async
 
-async function Load() {
+async function Square(long x) -> long {
+    return x * x
 }
 
-function main() {
+async function SumSquares(long n) -> long {
+    long total = 0
+    for (long i = 1; i <= n; i++) {
+        long s = await Square(i)
+        total += s
+    }
+    return total
 }
+
+var t = SumSquares(10)
+print(t.Wait())
+```
+
+```output
+385
+```
+
+Many tasks at once, and errors:
+
+```okayscript run
+import okay.async
+
+enum LoadError {
+    Missing(long id),
+}
+
+async function Load(long id) -> long throws LoadError {
+    if (id < 0) {
+        throw LoadError.Missing(id)
+    }
+    await async.Delay(1)
+    return id * 10
+}
+
+async function Total(long count) -> long throws LoadError {
+    List<async.TaskThrows<long, LoadError>> tasks = List<async.TaskThrows<long, LoadError>>()
+    for (long i = 1; i <= count; i++) {
+        tasks.Push(Load(i))
+    }
+    long total = 0
+    while (tasks.Length() > 0) {
+        var t = tasks.Pop()
+        long v = try await t
+        total += v
+    }
+    return total
+}
+
+async function Safe(long id) -> long {
+    long v = await Load(id) catch -1
+    return v
+}
+
+var all = Total(100)
+print(all.Wait() catch -2)
+var bad = Safe(-5)
+print(bad.Wait())
+```
+
+```output
+50500
+-1
+```
+
+What the compiler refuses:
+
+```okayscript error=OS2202
+import okay.async
+
+async function Five() -> long {
+    return 5
+}
+
+function Plain() -> long {
+    long v = await Five()
+    return v
+}
+
+print(Plain())
 ```
 
 ```text
-main.okay:3:1: error OS2011: `async` is not in the language yet (a later stage)
-    async function Load() {
-    ^
+main.okay:8:14: error OS2202: `await` is only inside an `async function` (elsewhere `t.Wait()` waits for a task, and this thread sleeps meanwhile)
 ```
 
-What the design note (`docs/scripting/okayscript_systems_design.md`, section 5 and stage 14 of section 11) plans,
-none of which exists today:
+| Code | Refused |
+|---|---|
+| OS2200 | `async function` without `import okay.async` |
+| OS2201 | `async` on `main`, a method, or a C function |
+| OS2202 | `await` outside an async function |
+| OS2203 | `await` inside a larger expression or a condition (write `var v = await t` first) |
+| OS2204 | `await` of something that is not a task |
+| OS2205 | a `ref`, borrowed or view parameter, or a `ref` result, on an async function |
+| OS2206 | a parameter or result that may not go to another thread (not Transferable) |
+| OS2207 | an async function used as a function value, or with `spawn` |
+| OS2208 | `try` on the call of an async function (the error comes with `try await`) |
+| OS2209 | a task of a throwing async function dropped without being awaited |
+
+**How it works.** The compiler turns an async function into a resume function and a heap block (design note 73):
+the block holds a 64-byte header (state number, done and failed flags, a lock word, the waiting task, the queue link),
+the result, the error, the parameters and every local variable. Each `await` is a numbered stop: the values that are
+still needed after it are saved in the block, the function returns, and when the awaited task ends the waiting task is
+queued again and the resume function jumps back to the stop with those values restored. `okay.async` runs the queue on
+a pool of worker threads (one per CPU, at least 2 and at most 64), started the first time a task is; a worker blocked
+in `Wait()` or by a dropped task makes the pool one larger so the others go on. Timers are kept by one timer thread.
+No C library and no OS thread per task.
+
+**Limits.** An async method (OS2201) and `await` inside an expression (OS2203) are not done. The timer thread looks
+every millisecond, so a delay ends up to about 1 ms late. The worker threads run until the program ends. A task that
+blocks a worker in another way (a `Mutex`, a `Channel` read, file I/O) holds that worker until it returns.
+
+### async and await in the script VM
+
+The script VM (`okayscript script file.okay`, and the engine's scripts) has the same words, run by a scheduler of its
+own on the script's thread: a queue of ready tasks, each run until it ends or stops at an `await` of a task that has
+not ended. A call of an `async function` gives a task; `await t` inside an async function waits for it without holding
+up the others; at the top level of a script, `await t` (or `t.wait()`) runs the tasks until `t` ends. `delay(ms)` is a
+task that ends after `ms` milliseconds; `t.done()` tells whether `t` has ended; `x is task` tests for a task. An error
+thrown in a task is thrown again by `await` (so `try`/`catch` around it works); one that nobody awaits stops the
+program when its tasks are run, so it is never lost. A task that is never awaited still runs: the tasks go on when the
+top level ends, and the `okayscript` command waits for every task and delay before it exits.
+
+```okayscript vm
+async function Step(name, n) {
+    for (var i = 0; i < n; i++) {
+        print(name + " " + i)
+        await delay(0)
+    }
+    return name
+}
+async function Fails() {
+    await delay(1)
+    throw "could not load"
+}
+var a = Step("a", 2)
+var b = Step("b", 2)
+print(await a + await b)
+try {
+    await Fails()
+} catch (e) {
+    print("caught: " + e)
+}
+```
+
+```output
+a 0
+b 0
+a 1
+b 1
+ab
+caught: could not load
+```
+
+In the VM, `await` may stand anywhere in an expression (`total += await Square(i)`), but not in a plain function or a
+lambda (a syntax error), and an async function cannot `yield`. A host that keeps a script running calls
+`Interpreter::RunTasks(false)` once a frame to move its tasks on.
+
+### Tasks in engine scripts
+
+The engine runs a script's tasks once a frame: after `on_update` (and the timers and coroutines), before
+`on_late_update`. There `delay(ms)` counts **game time**: it stops while the game is paused and follows the time
+scale. A task's error that nobody awaits shows in the Console as `OkayScript task: line N: message`, with the object
+and the script file. When Play stops, the scene unloads or the script is reloaded, its tasks end. A top-level `await`
+or `wait()` of a delay is refused in the engine (it would stop the game): await inside an async function instead.
+This script, on a cube, hops it one unit to the right every second and raises an event each time it lands (the
+shipped example `examples/okayscript_async/hopper.okayscene`):
 
 ```text
-Planned, not built:
-- an `async` function compiled into a state machine (a struct holding its live locals and a state
-  number, and a Poll function that runs to the next `await`);
-- `await` only inside `async` functions;
-- okay.async: an executor (one thread first, then a thread pool), timers, and I/O through epoll on
-  Linux and I/O completion ports on Windows;
-- a task is cancelled by dropping it; the Transferable rule applies when a task moves between threads;
-- exit test: an echo server and client pass 1,000 round trips, timers fire in order.
+event Landed
+var hops = 0
+
+function OnLanded(n) { print("landed: hop " + n) }
+
+async function Hop() {
+    while (true) {
+        await delay(1000)
+        Okay.Transform.move_by(vec3(1, 0, 0))
+        hops += 1
+        emit Landed(hops)
+    }
+}
+
+function on_start() {
+    Landed += OnLanded
+    Hop()
+}
 ```
 
-Until then, use threads and channels for work that waits: a thread per blocking job, results sent back through a
-`Channel` or returned by `Join`.
-
-The script VM (`okayscript file.okay`) has generators and engine coroutines (`yield`); those are a VM feature, not
-compiled OkayScript (see [Getting Started](Getting-Started)).
+(It is a `text` block because `okayscript script` has no scene: `Okay.Transform` exists only in the engine. The
+engine test `test_scripting_examples` plays the shipped scene.)
 
 ## Not done yet
 
-- `spawn` of a method, a lambda or a function value (design note 30.7).
+- `spawn` of a method or of a function value kept in a variable (design note 30.7).
+- A structured task that changes its own part of a borrowed List or slice (each task its range): today results go
+  through `Gather`, an `Atomic` or a `Mutex`.
+- `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan); async methods; `await` inside
+  a larger expression in compiled code; asynchronous file and network I/O (epoll, I/O completion ports).
+- Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
+  done.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
 - Thread-local variables that need cleanup; threads in `--emit obj` objects.
 - A message when a thread runs off its stack.
@@ -703,15 +1070,17 @@ compiled OkayScript (see [Getting Started](Getting-Started)).
 - Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the
   same function, is not caught (design note 30.6).
 - The race walk does not follow calls through function values or interface values.
-- `async`/`await` and `okay.async` (above).
 
 ## Sources
 
 - Design: `docs/scripting/okayscript_systems_design.md` section 5 (concurrency and async plan), 11 (stage 14), 30
-  (threads as built), 38 (shareable classes).
-- Standard library: `okayscript/okay/thread.okay`, `okayscript/okay/sync.okay`.
+  (threads as built), 38 (shareable classes), 71 (structured threads), 73 (async, await and events as built), 74 (script tasks in the engine, once a frame).
+- Standard library: `okayscript/okay/thread.okay`, `okayscript/okay/sync.okay`, `okayscript/okay/async.okay`.
 - Compiler: `okayscript/native/src/Check.cpp` (`spawn`, Transferable/Shareable, the race walk, OS2080 to OS2088),
-  `okayscript/native/src/ModuleParser.cpp` (`async`/`await` refused), `okayscript/native/src/Lower.cpp` (thread entry,
-  thread pointer).
+  `okayscript/native/src/ModuleParser.cpp` (`async`, `await`), `okayscript/native/src/Lower.cpp` (thread entry,
+  thread pointer, the async state machine). Script VM: `okayscript/include/okayscript/detail/Eval.ipp` (the scheduler),
+  `okayscript/include/okayscript/detail/Vm.ipp` (Op::Await).
 - Tests: `okayscript/native/tests/run/thread_*.okay`, `class_threads.okay`, `class_shared_weak.okay`,
-  `tests/panic/thread_panic.okay`, `tests/bad/thread_*.okay`, `tests/thread_stress.sh` (the 1,000-run test).
+  `tests/panic/thread_panic.okay`, `tests/panic/thread_gather_panic.okay`, `tests/bad/thread_*.okay`, `tests/thread_stress.sh` (the 1,000-run test);
+  `tests/run/async_*.okay`, `tests/bad/async_*.okay`; VM: `tests/okayscript_cli/async_*.okay`,
+  `okayscript/tests/test_language.cpp`.

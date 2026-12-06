@@ -1,0 +1,20 @@
+module perception_c
+import perception as pc
+
+// The C interface of perception.okay (section 21; round E8: an `export "C"` list), in its own file for the reasons
+// grid_path_c.okay gives. Vec3, SenseSettings and SenseResult are the C++ structs okay::Vec3, okay::SenseSettings and
+// okay::SenseResult, passed and returned by value. Our own code.
+
+function HorizontalDistance(pc.Vec3 a, pc.Vec3 b) -> float { return pc.HorizontalDistance(a, b) }
+function InSightCone(pc.Vec3 origin, pc.Vec3 forward, pc.Vec3 target, float fov) -> bool {
+    return pc.InSightCone(origin, forward, target, fov)
+}
+function Sense(pc.Vec3 origin, pc.Vec3 forward, pc.Vec3 target, pc.SenseSettings s, bool lineClear) -> pc.SenseResult {
+    return pc.Sense(origin, forward, target, s, lineClear)
+}
+
+export "C" "okay_perception_" {
+    horizontal_distance = HorizontalDistance
+    in_sight_cone = InSightCone
+    sense = Sense
+}

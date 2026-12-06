@@ -1,6 +1,6 @@
 module structarray
 
-struct Particle { int x; int vx }
+struct Particle { public int x; public int vx }
 
 Particle[3] ps
 

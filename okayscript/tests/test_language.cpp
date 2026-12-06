@@ -96,6 +96,45 @@ int main() {
                  "b.Died += who => print(\"b:\", who)\na.Hit()\nb.Hit()\na.Died -= Report\na.Died(\"again\")"),
              std::string("a: orc\nreport orc\nb: elf\na: again\n"));
 
+    // design note 73: emit, removal and adding while an emit runs, and -= taking the most recent equal handler
+    TEST("events: emit; one removed during an emit is not called, one added is not called by it");
+    CHECK_EQ(Run("event Tick\nvar log = \"\"\nfunction A(n) { log += \"a\" + n + \" \" }\nfunction B(n) { log += \"b\" + n + \" \" }\n"
+                 "Tick += n => { log += \"r \"; Tick -= B; Tick += A }\nTick += B\nemit Tick(1)\nemit Tick(2)\nprint(log)"),
+             std::string("r r a2 \n"));
+    CHECK_EQ(Run("class Door {\n  public event Opened\n}\nvar d = new Door()\nvar log = \"\"\nfunction A(n) { log += \"a\" }\n"
+                 "function B(n) { log += \"b\" }\nd.Opened += A\nd.Opened += B\nd.Opened += A\nd.Opened -= A\nemit d.Opened(1)\n"
+                 "d.Opened += n => { log += \"x\"; d.Opened -= B }\nemit d.Opened(2)\nemit d.Opened(3)\nprint(log)"),
+             std::string("ababxax\n"));   // ab, then abx (x removes b after it ran), then ax
+    CHECK_EQ(Run("event Tick\nvar depth = 0\nTick += n => { print(\"in\", n); if (n < 3) emit Tick(n + 1) }\nemit Tick(1)"),
+             std::string("in 1\nin 2\nin 3\n"));
+    CHECK_EQ(Run("function F(n) { }\nemit F(1)"),
+             std::string("ERROR runtime 2: `emit` needs an event (declared with `event Name`), got a number"));
+
+    TEST("async and await: tasks on the script's scheduler, results, errors, delays");
+    CHECK_EQ(Run("async function Sq(n) { return n * n }\nasync function Sum(k) {\n  var t = 0\n"
+                 "  for (var i = 1; i <= k; i++) t += await Sq(i)\n  return t\n}\nprint(await Sum(5))"),
+             std::string("55\n"));
+    CHECK_EQ(Run("async function Step(name, n) {\n  for (var i = 0; i < n; i++) {\n    print(name, i)\n    await delay(0)\n  }\n"
+                 "  return name\n}\nvar a = Step(\"a\", 2)\nvar b = Step(\"b\", 2)\nprint(await a, await b)"),
+             std::string("a 0\nb 0\na 1\nb 1\na b\n"));
+    CHECK_EQ(Run("async function Bad() { throw \"no\" }\ntry { await Bad() } catch (e) { print(\"caught\", e) }"),
+             std::string("caught no\n"));
+    CHECK_EQ(Run("async function Bad() { await delay(0)\n  throw \"lost?\" }\nBad()\nprint(\"end\")"),
+             std::string("end\nERROR runtime 2: lost?"));
+    CHECK_EQ(Run("async function F() { return 1 }\nfunction G() { return await F() }"),
+             std::string("ERROR syntax 2: `await` only works in an `async function` (or at the top level of the script, "
+                         "where it runs the tasks until this one ends)"));
+    {   // a host that keeps the script alive runs its tasks once a frame
+        Interpreter in;
+        InstallStandardLibrary(in);
+        std::ostringstream out;
+        in.SetOutput(&out);
+        in.Run("async function Later() {\n  print(\"before\")\n  await delay(20)\n  print(\"after\")\n}\nLater()", "t.okay");
+        CHECK_EQ(out.str(), std::string("before\n"));
+        in.RunTasks(true);
+        CHECK_EQ(out.str(), std::string("before\nafter\n"));
+    }
+
     TEST("error handling: try, catch, finally, throw of any value, error objects");
     CHECK_EQ(Run("try { throw \"bad\" } catch (e) { print(\"caught\", e) } finally { print(\"done\") }"),
              std::string("caught bad\ndone\n"));

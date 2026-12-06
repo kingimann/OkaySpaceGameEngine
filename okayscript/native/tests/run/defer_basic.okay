@@ -1,0 +1,120 @@
+// Round E8 (X25): `defer statement` runs at every way out of its block, the latest `defer` first.
+enum Fail { Bad, Worse }
+
+struct Noisy {
+    public long id
+    destructor() {
+        print($"cleanup {id}")
+    }
+}
+
+function Steps(int n) -> int {
+    defer print("Steps ends")
+    defer {
+        print($"second defer sees n = {n}")
+    }
+    if (n > 2) {
+        defer print("inner block left by return")
+        return n * 2
+    }
+    for i in 0..4 {
+        defer print($"round {i} ends")
+        if (i == 1) { continue }
+        if (i == 2) { break }
+        print($"round {i} body")
+    }
+    return n
+}
+
+function MayFail(int n) -> int throws Fail {
+    defer print($"MayFail({n}) left")
+    if (n < 0) { throw Fail.Bad }
+    return n
+}
+
+function Chain(int n) -> int throws Fail {
+    defer print("Chain left")
+    int v = try MayFail(n)
+    return v + 1
+}
+
+// The value a `return` gives is worked out before the `defer`s run (it sees the later change only through `total`).
+function Counted(ref long total) -> long {
+    defer total += 100
+    total += 1
+    return total
+}
+
+// Owned values and `defer`s end in one order: the latest first.
+function Order() {
+    Noisy a = Noisy { id = 1 }
+    defer print("defer after a")
+    Noisy b = Noisy { id = 2 }
+    defer print($"defer sees b = {b.id}")
+    print("Order body")
+}
+
+function InSwitch(int k) {
+    switch (k) {
+    case 1: {
+        defer print("case 1 left")
+        print("case 1")
+    }
+    default:
+        print("default")
+    }
+}
+
+function InMatch(long? v) {
+    match (v) {
+        Has(x) => {
+            defer print("Has arm left")
+            print(x)
+        }
+        None => print("none")
+    }
+}
+
+// A `try` block inside a deferred block may catch its own errors.
+function CatchInside() {
+    defer {
+        try {
+            int v = try MayFail(-1)
+            print(v)
+        } catch (Fail e) {
+            print("caught inside the defer")
+        }
+    }
+    print("CatchInside body")
+}
+
+// A lambda inside the deferred statement, and a `defer` inside a lambda.
+function Lambdas() {
+    long seen = 0
+    defer print((() => seen * 2)())
+    var f = (long x) => {
+        defer print("lambda left")
+        return x + 1
+    }
+    seen = f(20)
+}
+
+print(Steps(1))
+print(Steps(5))
+print(Chain(3) catch -1)
+int r = Chain(-1) catch -7
+print(r)
+long t = 0
+print(Counted(ref t))
+print(t)
+Order()
+InSwitch(1)
+InSwitch(2)
+InMatch(Optional<long>.Has(4))
+InMatch(None)
+CatchInside()
+Lambdas()
+string s = string("abc")
+defer print(s)
+s.Append("d")
+print("end of the top-level code")

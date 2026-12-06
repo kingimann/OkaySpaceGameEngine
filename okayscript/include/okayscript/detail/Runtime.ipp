@@ -2,8 +2,10 @@
 // Scopes, typed variables and calls (natives, script functions, lambdas, methods by dotted name) of the OkayScript core.
 // Written for this project; the rules are the engine OkayScriptVM's (engine/src/Scripting/OkayScriptVM.cpp).
 #include "okayscript/Runtime.hpp"
+#include <algorithm>
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/ValueMethods.ipp"
+#include <algorithm>
 
 namespace okayscript {
 
@@ -271,6 +273,7 @@ template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) if (detail::AssignIn(*it, n, v)) return;
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75: `Hp = 4` in a method runs its `set`
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }   // a static field of the class
     Global().vars[n] = v;   // a new name becomes a global
 }
@@ -310,6 +313,7 @@ template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, cons
     }
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }
     auto& slot = Global().vars[n];   // a new name becomes a global
     slot = v;
@@ -351,13 +355,14 @@ template <class V> V BasicRuntime<V>::Get(const std::string& n) const {
         auto it = mp->find(n);
         return it == mp->end() ? V{} : it->second;
     }
+    if (SelfProperty(n)) return const_cast<BasicRuntime*>(this)->GetMember(self, n, false);  // `Hp` in a method: its `get`
     if (methodClass) if (V* sf = const_cast<BasicRuntime*>(this)->StaticField(methodClass, n)) return *sf;
     return V{};   // never set: 0
 }
 template <class V> bool BasicRuntime<V>::Has(const std::string& n) const {
     if (Lookup(n)) return true;
     if (methodClass && const_cast<BasicRuntime*>(this)->StaticField(methodClass, n)) return true;
-    return !selfClass.empty() && const_cast<BasicRuntime*>(this)->SelfField(n) != nullptr;
+    return !selfClass.empty() && (const_cast<BasicRuntime*>(this)->SelfField(n) != nullptr || SelfProperty(n));
 }
 
 // ---- Statics -----------------------------------------------------------------------------------------------------
@@ -385,10 +390,6 @@ template <class V> UserClass* BasicRuntime<V>::ClassOf(const V& inst) {
     auto cit = classes.find(tag->second.AsString());
     return cit == classes.end() ? nullptr : const_cast<UserClass*>(cit->second);
 }
-template <class V> bool BasicRuntime<V>::SameInstance(const V& inst) const {
-    auto a = self.AsMap(), b = inst.AsMap();
-    return a && b && a.get() == b.get();
-}
 template <class V> const UserClass* BasicRuntime<V>::FindClass(const std::string& name) const {
     auto it = classes.find(name);
     return it == classes.end() ? nullptr : it->second;
@@ -404,14 +405,35 @@ const MethodDef* BasicRuntime<V>::FindMethod(const UserClass* c, const std::stri
     }
     return nullptr;
 }
-template <class V> const FieldDef* BasicRuntime<V>::FindField(const UserClass* c, const std::string& name) const {
+template <class V> const FieldDef* BasicRuntime<V>::FindField(const UserClass* c, const std::string& name,
+                                                             const UserClass** owner) const {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
-        for (auto& f : c->fields) if (f.name == name) return &f;
+        for (auto& f : c->fields)
+            if (f.name == name) {
+                if (owner) *owner = c;
+                return &f;
+            }
     return nullptr;
+}
+template <class V> bool BasicRuntime<V>::MaySee(bool isPublic, bool isInternal, const UserClass* owner) const {
+    if (isPublic || isInternal) return true;  // internal: the script file is one module
+    int guard = 0;
+    for (const UserClass* c = methodClass; c && guard < 64; c = BaseOf(*c), ++guard)
+        if (c == owner) return true;
+    return false;
+}
+template <class V> void BasicRuntime<V>::Private(const std::string& name, const UserClass& owner) const {
+    throw RuntimeError("'" + name + "' is private to " + owner.name + ": only " + owner.name + "'s own code may use it " +
+                       "(write `public` before it, or `internal` for the whole script)", 0);
 }
 template <class V> bool BasicRuntime<V>::HasMethod(const std::string& name) {
     if (selfClass.empty() || name.find('.') != std::string::npos) return false;
     return FindMethod(FindClass(selfClass), name) != nullptr;
+}
+template <class V> bool BasicRuntime<V>::SelfProperty(const std::string& n) const {
+    if (selfClass.empty() || n.find('.') != std::string::npos || !detail::IsClassInstance(self)) return false;
+    const UserClass* c = FindClass(selfClass);
+    return c && (FindMethod(c, "get_" + n) || FindMethod(c, "set_" + n));
 }
 template <class V> const FieldDef* BasicRuntime<V>::SelfField(const std::string& n) {
     if (selfClass.empty()) return nullptr;
@@ -425,18 +447,19 @@ template <class V> void BasicRuntime<V>::WriteField(const V& inst, const FieldDe
 template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string& name, bool external) {
     UserClass* c = ClassOf(inst);
     if (!c) throw RuntimeError("no field '" + name + "' on this value", 0);
-    const FieldDef* f = FindField(c, name);
+    const UserClass* fowner = nullptr;
+    const FieldDef* f = FindField(c, name, &fowner);
     if (!f) {
         const UserClass* owner = nullptr;
         if (const MethodDef* g = FindMethod(c, "get_" + name, &owner)) {   // a property
-            if (external && !g->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+            if (external && !MaySee(g->isPublic, g->isInternal, owner)) Private(name, *owner);
             std::vector<V> none;
             return CallMethod(inst, "get_" + name, none, false);
         }
         if (FindMethod(c, "set_" + name)) throw RuntimeError("'" + name + "' on " + c->name + " can only be set", 0);
         throw RuntimeError(c->name + " has no field '" + name + "'", 0);
     }
-    if (external && !f->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+    if (external && !MaySee(f->isPublic, f->isInternal, fowner)) Private(name, *fowner);
     auto mp = inst.AsMap();
     auto it = mp->find(name);
     return it == mp->end() ? V{} : it->second;
@@ -444,10 +467,12 @@ template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string
 template <class V> void BasicRuntime<V>::SetMember(const V& inst, const std::string& name, const V& v, bool external) {
     UserClass* c = ClassOf(inst);
     if (!c) throw RuntimeError("can't set '" + name + "' on this value", 0);
-    const FieldDef* f = FindField(c, name);
+    const UserClass* fowner = nullptr;
+    const FieldDef* f = FindField(c, name, &fowner);
     if (!f) {
-        if (const MethodDef* st = FindMethod(c, "set_" + name)) {   // a property
-            if (external && !st->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+        const UserClass* sowner = nullptr;
+        if (const MethodDef* st = FindMethod(c, "set_" + name, &sowner)) {   // a property
+            if (external && !MaySee(st->isPublic, st->isInternal, sowner)) Private(name, *sowner);
             std::vector<V> one{v};
             CallMethod(inst, "set_" + name, one, false);
             return;
@@ -455,7 +480,7 @@ template <class V> void BasicRuntime<V>::SetMember(const V& inst, const std::str
         if (FindMethod(c, "get_" + name)) throw RuntimeError("'" + name + "' on " + c->name + " can only be read", 0);
         throw RuntimeError(c->name + " has no field '" + name + "'", 0);
     }
-    if (external && !f->isPublic && !SameInstance(inst)) throw RuntimeError("'" + name + "' is private on " + c->name, 0);
+    if (external && !MaySee(f->isPublic, f->isInternal, fowner)) Private(name, *fowner);
     WriteField(inst, *f, v);
 }
 namespace detail {
@@ -477,9 +502,9 @@ template <class V> V BasicRuntime<V>::CallMethod(const V& inst, const std::strin
     const UserClass* owner = nullptr;
     const MethodDef* md = FindMethod(c, method, &owner);
     if (!md) {
-        if (const FieldDef* f = FindField(c, method)) {
-            if (external && !f->isPublic && !SameInstance(inst))
-                throw RuntimeError("'" + method + "' is private on " + c->name, 0);
+        const UserClass* fowner = nullptr;
+        if (const FieldDef* f = FindField(c, method, &fowner)) {
+            if (external && !MaySee(f->isPublic, f->isInternal, fowner)) Private(method, *fowner);
             auto mp = inst.AsMap();
             auto it = mp->find(method);
             V fv = it == mp->end() ? V{} : it->second;
@@ -487,14 +512,14 @@ template <class V> V BasicRuntime<V>::CallMethod(const V& inst, const std::strin
         }
         throw RuntimeError(c->name + " has no method '" + method + "'", 0);
     }
-    if (external && !md->isPublic && !SameInstance(inst))
-        throw RuntimeError("'" + method + "' is private on " + c->name, 0);
+    if (external && !MaySee(md->isPublic, md->isInternal, owner)) Private(method, *owner);
     detail::SelfScope<V> scope(*this, inst, c->name, owner);
     FunctionDecl& decl = const_cast<MethodDef*>(md)->decl;
     if (decl.name.empty()) decl.name = owner->name + "." + method;
     return Invoke(decl, args, nullptr);
 }
-template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std::vector<V>& args) {
+template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std::vector<V>& args,
+                                                   const std::vector<std::string>* names) {
     detail::CallDepthGuard guard(CallDepth(), limits.maxCallDepth, [&] { return "new " + type; });
     auto cit = classes.find(type);
     if (cit == classes.end()) throw RuntimeError("no class named '" + type + "'", 0);
@@ -526,11 +551,26 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
     while (withCtors && withCtors->ctors.empty() && !withCtors->base.empty()) withCtors = BaseOf(*withCtors);
     if (!withCtors) withCtors = &c;
     auto ct = withCtors->ctors.find((int)args.size());
+    if (ct == withCtors->ctors.end())  // a constructor with default values may take fewer (design note 75, as native)
+        for (auto it = withCtors->ctors.begin(); it != withCtors->ctors.end(); ++it) {
+            const FunctionDecl& d = it->second.decl;
+            if (d.params.size() < args.size()) continue;
+            bool fits = true;
+            for (std::size_t i = args.size(); i < d.params.size() && fits; ++i)
+                fits = d.HasDefault(i) || (names && std::find(names->begin(), names->end(), d.params[i]) != names->end());
+            if (fits && (ct == withCtors->ctors.end() || it->first < ct->first)) ct = it;
+        }
     if (ct != withCtors->ctors.end()) {
+        // design note 75: a constructor is private unless written otherwise (only the class's own code uses it)
+        if (!MaySee(ct->second.isPublic, ct->second.isInternal, withCtors)) {
+            const std::string who = withCtors->name;
+            throw RuntimeError(who + "'s constructor is private: only " + who + "'s own code may make objects with it "
+                               "(write `public` before `constructor`, or `internal` for the whole script)", 0);
+        }
         detail::SelfScope<V> scope(*this, inst, type, withCtors);
         FunctionDecl& decl = const_cast<MethodDef&>(ct->second).decl;
         if (decl.name.empty()) decl.name = withCtors->name;
-        Invoke(decl, args, nullptr);
+        Invoke(decl, args, names);
     } else if (!args.empty() || !withCtors->ctors.empty()) {
         throw RuntimeError(type + " has no constructor that takes " + std::to_string(args.size()) +
                            (args.size() == 1 ? " value" : " values"), 0);
@@ -641,10 +681,11 @@ template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& t
     if (type == "vector" || type == "Vector3" || type == "Vector2") return v.IsVec3();
     if (type == "function") return IsLambda(v) || detail::IsCallableValue(v);
     if (type == "event") { auto m = v.AsMap(); return m && m->count("__event"); }
+    if (type == "task") { auto m = v.AsMap(); return m && m->count("__task"); }   // design note 73
     if (type == "list" || type == "List" || type == "array") return v.IsArray();
     if (type == "map" || type == "Dictionary") {
         auto m = v.AsMap();
-        return m && !m->count("__lambda") && !m->count("__fn") && !m->count("__event") && !m->count("__gen");
+        return m && !m->count("__lambda") && !m->count("__fn") && !m->count("__event") && !m->count("__gen") && !m->count("__task");
     }
     if (type == "generator") return GeneratorOf(v) != nullptr;
     if (type == "object") return v.IsObject();
@@ -663,8 +704,14 @@ template <class V> V BasicRuntime<V>::BinarySlow(Tok op, const V& a, const V& b)
                 auto list = subs->second.AsArray();
                 if (list) {
                     if (op == Tok::Plus) list->push_back(b);
-                    else for (auto it = list->begin(); it != list->end(); ++it)
-                        if (detail::SameListener(*it, b)) { list->erase(it); break; }
+                    else for (std::size_t i = list->size(); i-- > 0;)   // the most recent one that is the same
+                        if (detail::SameListener((*list)[i], b)) {
+                            // while an emit runs over the list its indexes stay: the handler is blanked out, and the
+                            // outermost emit erases it (design note 73)
+                            if (m->count("__emitting")) (*list)[i] = V{};
+                            else list->erase(list->begin() + (std::ptrdiff_t)i);
+                            break;
+                        }
                 }
                 return a;
             }
@@ -728,21 +775,37 @@ template <class V> void BasicRuntime<V>::AddSub(const std::string& event, const 
 template <class V> void BasicRuntime<V>::RemoveSub(const std::string& event, const V& fn) {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    for (auto it = subs.begin(); it != subs.end(); ++it)
-        if (canon(it->name) == c && detail::SameListener(it->fn, fn)) { subs.erase(it); return; }
+    for (std::size_t i = subs.size(); i-- > 0;)   // the most recent one that is the same (design note 73)
+        if (canon(subs[i].name) == c && detail::SameListener(subs[i].fn, fn)) {
+            if (fireDepth > 0) subs[i].fn = V{};   // an emit is running: blanked out, erased when it ends
+            else subs.erase(subs.begin() + (std::ptrdiff_t)i);
+            return;
+        }
 }
 template <class V> bool BasicRuntime<V>::HasSub(const std::string& event) const {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    for (const auto& s : subs) if (canon(s.name) == c) return true;
+    for (const auto& s : subs) if (canon(s.name) == c && detail::IsCallableValue(s.fn)) return true;
     return false;
 }
 template <class V> void BasicRuntime<V>::FireSubs(const std::string& event, std::vector<V>& args) {
     auto canon = [&](const std::string& n) { return canonEvent ? canonEvent(n) : n; };
     const std::string c = canon(event);
-    const std::vector<Sub> snap = subs;
-    for (const Sub& s : snap) {
-        if (canon(s.name) != c) continue;
+    // design note 73: one added while this runs is not called by it; one removed while it runs is blanked out (not
+    // called if it has not run yet) and erased when the outermost run ends
+    struct Depth {
+        BasicRuntime& rt;
+        explicit Depth(BasicRuntime& r) : rt(r) { ++rt.fireDepth; }
+        ~Depth() {
+            if (--rt.fireDepth > 0) return;
+            auto& v = rt.subs;
+            v.erase(std::remove_if(v.begin(), v.end(), [](const Sub& s) { return !detail::IsCallableValue(s.fn); }), v.end());
+        }
+    } depth(*this);
+    const std::size_t n = subs.size();
+    for (std::size_t i = 0; i < n && i < subs.size(); ++i) {
+        const Sub s = subs[i];
+        if (canon(s.name) != c || !detail::IsCallableValue(s.fn)) continue;
         auto m = s.fn.AsMap();
         if (!m) continue;
         if (m->count("__fn")) {
@@ -858,7 +921,7 @@ template <class V>
 V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names) {
     auto what = [&fn] { return fn.name + "()"; };
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, what);
-    const Chunk& code = CodeFor(fn.params, fn.body, fn.code);
+    const Chunk& code = CodeFor(fn.params, fn.body, fn.code, fn.isAsync);
     detail::Frame<V> frame(code);   // the locals: slots, not a scope map
     const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
@@ -895,6 +958,10 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     if (code.generator) {   // a `yield value` in it: the call makes a generator, the body runs as it is asked
         curLine = callerLine; curCol = callerCol;
         return MakeGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed);
+    }
+    if (code.async) {   // an async function: the call makes a task, run by the scheduler (design note 73)
+        curLine = callerLine; curCol = callerCol;
+        return StartTask(NewGenerator(fn.code, frame.slots, frame.state, frame.n, scopes.back().env, scopes.back().boxed));
     }
     V ret;
     // A stray break/continue (no loop around it) ends the function, like return.
@@ -981,6 +1048,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             if (ok && detail::IsClassInstance(obj)) return CallMethod(obj, method, args, true);
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;
+            if (ok && TaskMethod(obj, method, args, out)) return out;
             if (ok && obj.AsMap()) {   // a lambda kept in a map (m.handler(1)), a module's function (mod.add(1, 2))
                 auto it = obj.AsMap()->find(method);
                 if (it != obj.AsMap()->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, args, names);
@@ -1004,6 +1072,7 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         }
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
+        if (name == "delay") return Delay(args, line);   // a task that ends after this many milliseconds (design note 73)
         throw RuntimeError("call to undefined function '" + name + "'", line);
     }
 }
@@ -1073,13 +1142,7 @@ template <class V> V BasicRuntime<V>::CallValue(const V& fn, std::vector<V>& arg
     if (auto m = fn.AsMap()) {   // an event (`event Hit`): calling it raises it
         auto it = m->find("__event");
         if (it != m->end()) {
-            auto own = m->find("__subs");
-            if (own != m->end() && own->second.AsArray()) {   // an object's own event: its listeners, in order
-                const std::vector<V> snap = *own->second.AsArray();
-                for (const V& fnv : snap) { std::vector<V> a = args; CallValue(fnv, a); }
-                return V{};
-            }
-            FireSubs(it->second.AsString(), args);
+            EmitEvent(fn, args, curLine);   // the same as `emit` (design note 73)
             return V{};
         }
     }

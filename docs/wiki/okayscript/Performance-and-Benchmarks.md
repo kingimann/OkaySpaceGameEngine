@@ -4,7 +4,8 @@ This page gives the measured speed of compiled OkayScript against C++ (`g++ -O2`
 (CLAUDE.md rule 2b), how the benchmark set and the automatic benchmark check work, the numbers for `okay.math` against
 the C library, and how to run every measurement yourself. Every number says when and how it was measured. Timings
 come from one shared 4-core Linux x86-64 machine with other work running, so single timings move by up to 20%; the
-instruction counts of the benchmark check do not move and are the real gate.
+instruction counts of the benchmark check do not move and are the real gate. The plan for beating C++ outright, with what
+is done, is [Faster Than C++](Faster-Than-Cpp).
 
 **Contents**
 
@@ -34,8 +35,8 @@ instruction counts of the benchmark check do not move and are the real gate.
 
 The benchmark target was first met on 2026-12-03 (design note section 32). On the 2026-12-04 runs, matmul's C++ time
 itself varied from 0.042 to 0.068 seconds between runs, which moves its ratio across the 2x line; its instruction
-count is unchanged since the baseline. It is the benchmark closest to the limit (its inner loop keeps two bounds checks,
-see [What is still slow](#what-is-still-slow-and-why)).
+count is unchanged since the baseline. It was the benchmark closest to the limit; since round F1 (2026-12-05) its inner loop has no bounds checks
+(see [What is still slow](#what-is-still-slow-and-why)).
 
 ## The speed rule (CLAUDE.md rule 2b)
 
@@ -56,7 +57,11 @@ instead, because nothing under `okayscript/` includes an engine header; `run_com
 `json_typed_bench` (round E4, 2026-12-05) reads json_bench's 300 KB document 30 times into typed values with okay.json
 and writes it back; its C++ twin reads with the engine's `Json.hpp` into a tree and fills the same structs by hand, as
 the engine's CookieStore does. Measured here: 0.127 s against 0.090 s (1.40x), and 0.187 s for the same work through
-`dynamic` (json_bench); most of the writing time on both sides of OkayScript is `AppendF64`'s shortest digits.
+`dynamic` (json_bench). Round M1 (2026-12-05) made `AppendF64`'s shortest digits fixed point (128-bit powers of ten
+from a generated table, big integers only when that cannot decide), which had been about half of both: json_bench
+0.180 s to 0.129 s (1.14x to 0.83x of g++ -O2), json_typed_bench 0.130 s to 0.091 s (1.37x to 0.86x); against -O3,
+0.88x and 0.95x (g++), 0.83x and 0.71x (clang). Best of 7, machine loaded (load average 16), so the times are rough;
+the executed instructions (arm64) fell 46.5% and 53.7%.
 
 | Benchmark | What it does |
 |---|---|
@@ -115,6 +120,14 @@ text 1.57, thread_sum 1.36, vec3 0.83. query_bench's queries take the time of th
 is the same, `tests/same_code/queries.okay`). Its numbers are a sawtooth: with random numbers every filter's branch is a
 coin toss, which g++ turns into a conditional move and OkayCodegen does not yet, so a branchy loop is about 3x the C++
 there, written as a query or by hand.
+
+Round F1 (2026-12-05, [Faster Than C++](Faster-Than-Cpp)): conditional moves, bounds-check-free loop copies, wide
+constants out of loops and two x86-64 peepholes. Over 19 benchmarks (thread_scope_bench came from main that day), best
+of 5, on a very loaded machine: geometric mean **0.97 and 1.00** in two runs against `g++ -O2` (1.02 before), **1.06**
+against `-O3` (1.05 before), 1.08 against `-O3 -march=native` (15 programs; the float ones print other checksums
+there) and 1.04 against `clang++ -O3`. The benchmark check's AArch64 instruction counts fell on 17 of 19 benchmarks
+and rose on none (matmul -26.3%, thread_scope -13.0%, thread_sum -9.7%, crc -9.2%, lexer -1.9%; noise and vec3
+unchanged), and the stored baseline was lowered to match. The full table is on the Faster Than C++ page.
 
 ## The benchmark check: instruction counts
 
@@ -239,19 +252,110 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
   `--release`. `return if (c) a else b` and an `if` with a `return` on each side compile to the same code (the
   compiler's tests check it, `okayscript/native/tests/same_code/`), so write whichever reads better.
 - **`switch` on close-together values** becomes a jump table (one compare and one jump).
-- **Avoid function values in the hottest loop** when a direct call would do: calls through a function value are not
-  inlined yet (`List.SortBy` with a lambda pays a call per comparison).
+- **Function values and interfaces:** a function value passed to a function that calls it is inlined when the callee is
+  inlined (round I1), and an interface call with one or two implementations becomes a tested direct call. A call through
+  an interface with three or more implementations, or a function value kept in a data structure, still pays a call.
 - **`class` objects cost a count update per copy**; pass them as plain (read) parameters, which borrow without
   counting.
 
+## Interprocedural optimizations (round I1)
+
+**Status: Implemented** (2026-12-05) in OkayCodegen's optimizer (`tools/okaycodegen/opt/`), at level 2 (`--release`).
+They run inside the inlining step, so every front end gets them. What each does, and its limits:
+
+| Pass | File | What it does | Limits (honest) |
+|---|---|---|---|
+| Constant tables | `opt/devirt.cpp` | A load from a read-only global at a fixed offset becomes the constant, or the symbol stored there. A call through an interface whose table is known at the call site becomes a direct call. | Only fixed offsets; a 4-byte float load stays a load. |
+| Known function values | `opt/devirt.cpp` | A call through a register that only ever holds one function's address becomes a direct call, which the inliner can copy in. | The address must reach the call through copies only. |
+| Guarded devirtualization | `opt/devirt.cpp` | A call through a vtable (`fn = [[object] + k]`) whose possible targets (the functions the module's read-only tables hold at offset `k`, with the same argument registers) number at most 2 becomes "if fn == &F, call F directly", with the original call kept for any other value. One target is the "one implementation in the whole program" case; the test stays because the IR cannot prove no other table exists (two instructions, always predicted). | Measured: 3 targets cost more than the call (+4% instructions on arm64), so 3 or more are left alone. Only callees small enough to inline (48 instructions). |
+| Inliner call-site context | `opt/inline.cpp` | Each instruction of the callee that a constant argument decides lets a dearer callee in (4 per instruction, up to 64). A callee given a function's address that it calls is inlined up to 120 (then the call is direct and inlined too). A callee called in a loop that has a path to its return without any call (`List.Push`: the call only when the list grows) is inlined up to 30. | No profile: "hot" means "inside a loop". Recursive callees are never copied into themselves; mutual recursion is copied a bounded number of times (two rounds, one copy per call per round). |
+| Compile-time calls | `opt/ctfe.cpp` | A call with constant arguments (integers, or float bits since round M1) is run while compiling and replaced by its result when that run is pure: its own stack slots, read-only tables, other such calls; float operations through `foldFloatConstant` below. | Abandoned (the call stays) on any store elsewhere, writable global, float result `foldFloatConstant` refuses, division that would trap, panic path (an overflow or bounds check), uninitialised stack read, 24 nested calls or 200,000 steps. |
+| Float constant folding | `opt/scalar.cpp` (`foldFloatConstant`) | Round M1: a float add, subtract, multiply, divide, square root, sign flip, compare or conversion whose operands are known constants (also through registers that hold one) becomes its result, one IEEE 754 operation at a time on the compiler's host, so the bits are what x86-64 (SSE2) and arm64 compute: round to nearest even, subnormals kept, -0 kept, 1/0 is inf. | Not folded: a NaN operand or result (x86-64 and arm64 write different NaN bits) and a float-to-integer conversion out of range (the two targets differ; the front end's own range check stays). No algebra on floats (x*1, x+0 are not removed: x+0 changes -0). Folded only in the pass's rewriting walk, with the settled facts: folding while the analysis runs was optimistic and cost noise_bench and raster_bench a few copies. particles_bench: -3.84% instructions (a `float` product of constants left in its loop); the other benchmarks do not move. |
+| Heap blocks to the stack | `opt/escape.cpp` | A constant-size block from `okay.mem.Alloc` (at most 256 bytes) whose address never escapes the function, and that is freed on every path, becomes a stack slot (and then registers). | The benchmark set has almost no such blocks after inlining (checked by a scan of the IR), so it changes no benchmark today. Reference-count removal and reuse of temporaries in loops are **Planned**. |
+| Wider scalar replacement | `opt/promote.cpp` | A 4-byte access inside an 8-byte field (an optional's tag, copied as whole words) no longer keeps the slot in memory: the read shifts and narrows, the write masks in the new bytes. | A partial write needs the field written before it. |
+
+Written from: Dean, Grove and Chambers, "Optimization of Object-Oriented Programs Using Static Class Hierarchy Analysis"
+(1995); Hölzle and Ungar on receiver class prediction (1994); Choi, Gupta, Serrano, Sreedhar and Midkiff, "Escape
+Analysis for Java" (1999); Jones, Gomard and Sestoft, "Partial Evaluation and Automatic Program Generation" (1993);
+Muchnick, "Advanced Compiler Design and Implementation" (scalar replacement). Our own code; nothing copied from LLVM,
+GCC or another compiler.
+
+Executed AArch64 instructions (the benchmark check's sizes, `bench_check.py`), before and after, 2026-12-05. Every output
+was the same bytes:
+
+| Benchmark | Before | After | Change |
+|---|---:|---:|---:|
+| crc_bench | 170613340 | 170613245 | -0.00% |
+| derive_bench | 186620147 | 186619950 | -0.00% |
+| dispatch_bench | 77065457 | 76905387 | -0.21% |
+| json_bench | 585377162 | 582672410 | -0.46% |
+| json_typed_bench | 507250214 | 507105794 | -0.03% |
+| lexer_bench | 63314357 | 63314213 | -0.00% |
+| list_bench | 64847333 | 64747118 | -0.15% |
+| map_bench | 159271885 | 159271885 | +0.00% |
+| matmul_bench | 497499556 | 497498758 | -0.00% |
+| noise_bench | 190901968 | 188935922 | -1.03% |
+| particles_bench | 208428772 | 208428632 | -0.00% |
+| query_bench | 727968196 | 701965005 | -3.57% |
+| raster_bench | 41882342 | 41882342 | +0.00% |
+| scene_bench | 39872019 | 36155034 | -9.32% |
+| string_bench | 89775997 | 89775997 | +0.00% |
+| text_bench | 43791473 | 42543401 | -2.85% |
+| thread_scope_bench | 387129362 | 387133350 | +0.00% |
+| thread_sum | 248361760 | 248361767 | +0.00% |
+| vec3_bench | 27684856 | 27684856 | +0.00% |
+
+Wall-clock ratios (OkayScript time / C++ time, `run_compare.sh`, best of 5 CPU seconds, 2026-12-05) on the shared
+4-core machine with a load average of 15 to 20 from other agents' builds. At that load single ratios move by 20% to 40%
+between runs (the C++ side of map_bench measured 0.41 s and 0.73 s in two runs a few minutes apart; matmul's C++ time
+0.029 s to 0.044 s), so these numbers do not show the change: the instruction counts above do. "before" is the compiler
+of the branch point, "after" this round; all 19 outputs were the same bytes in every run.
+
+| Benchmark | before / g++ -O2 | after / g++ -O2 | after / g++ -O3 | after / clang++ -O2 |
+|---|---:|---:|---:|---:|
+| crc_bench | 0.98 | 0.99 | 0.99 | 0.98 |
+| derive_bench | 0.67 | 0.81 | 0.71 | 0.62 |
+| dispatch_bench | 0.88 | 0.89 | 0.68 | 0.89 |
+| json_bench | 1.23 | 1.39 | 1.28 | 1.16 |
+| json_typed_bench | 1.27 | 1.22 | 1.49 | 1.33 |
+| lexer_bench | 1.07 | 1.04 | 1.06 | 1.07 |
+| list_bench | 1.30 | 1.33 | 1.33 | 1.28 |
+| map_bench | 0.33 | 0.43 | 0.31 | 0.23 |
+| matmul_bench | 1.55 | 1.54 | 2.20 | 2.35 |
+| noise_bench | 1.03 | 1.05 | 1.02 | 1.20 |
+| particles_bench | 1.22 | 1.23 | 1.22 | 1.30 |
+| query_bench | 1.26 | 0.99 | 1.29 | 1.54 |
+| raster_bench | 1.31 | 1.33 | 1.37 | 1.29 |
+| scene_bench | 0.58 | 0.78 | 0.70 | 0.73 |
+| string_bench | 0.91 | 0.88 | 0.84 | 0.82 |
+| text_bench | 1.74 | 1.65 | 1.64 | 1.74 |
+| thread_scope_bench | 1.38 | 1.37 | 1.57 | 1.13 |
+| thread_sum | 0.99 | 1.05 | 1.06 | 1.33 |
+| vec3_bench | 0.85 | 0.85 | 0.82 | 0.85 |
+| **geometric mean** | **1.02** | **1.05** | **1.05** | **1.05** |
+
+Two counts rose by a negligible amount: thread_scope_bench (+3,988 instructions, +0.001%) and thread_sum (+7): a
+thread handle's destructor, which has a path without a call, is now inlined inside a loop where that path is the rare
+one. The goal of 0.90x against fully optimized C++ is **not reached** by this round (geometric mean about 1.05 in
+these runs); see [What is still slow](#what-is-still-slow-and-why).
+
 ## What is still slow, and why
 
-From design note 32.3, 34.4 and 39 (all **Planned** compiler work):
+From design note 32.3, 34.4 and 39 and the [Faster Than C++](Faster-Than-Cpp) plan:
+
+- **matmul**: since round F1 (2026-12-05) its inner loop has no bounds checks (loop versioning) and runs in about
+  1.27x the C++ `-O2` time (best of 7; was 1.47x); the rest is addressing work (`base + (k*n + j) * 8` recomputed per
+  element) and float loads that are not folded into the multiply. `g++ -O3` vectorizes the loop and is about 1.8x
+  faster than us. See [Faster Than C++](Faster-Than-Cpp) M3, M5 and B1.
+- **query**: since round F1 a small `if` in a loop is a conditional move (no mispredictions on random data), but on
+  well-predicted data it does about 10% more instructions than the branch did; a quiet-machine timing is still due.
+- **list, dispatch**: a call through a function value per element; specializing a generic function for a known
+  function value would inline it.
 
 - **matmul**: two bounds checks stay in the inner loop (`c[i*n+j]`, `b[k*n+j]`). Loop versioning (one check of the
   whole range before the loop) would remove them.
-- **list, dispatch**: a call through a function value per element; specializing a generic function for a known
-  function value would inline it.
+- **dispatch**: three `Shape` implementations, so the interface calls stay indirect (round I1 tests at most two
+  targets; three measured slower than the call).
 - **lexer**: byte classification goes through `string.At` with its bounds check.
 - **AArch64** gains less from the optimizer than x86-64: no division by a constant, no addressing-mode folding, no
   float literal pool yet.

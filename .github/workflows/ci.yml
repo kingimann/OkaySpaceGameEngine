@@ -296,7 +296,7 @@ jobs:
     if: github.event_name != 'pull_request' && !inputs.pr_check_only   # full suite: nightly and on main; PRs are checked before the push (CLAUDE.md rule 6)
     name: Scripting and robustness tests (ASan + UBSan)
     runs-on: ubuntu-latest
-    timeout-minutes: 75   # was 45: a cold-cache run on a pull request needs 41-45 min and was cancelled at the limit (PR #1088)
+    timeout-minutes: 110  # was 75, before that 45. A cold-cache build alone took 69 min on PR #1598 (ccache 85% misses), so the tests were cancelled at 75; warm runs take 33-62 min
     env:
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
@@ -394,13 +394,14 @@ jobs:
           echo "SAN_TESTS=$TESTS" >> "$GITHUB_ENV"
           echo "$TESTS"
 
-      # Capped at 3 parallel jobs: with an unbounded -j the runner was shut down mid-link
+      # Capped at 2 parallel jobs: with an unbounded -j the runner was shut down mid-link
       # (out of memory) on most runs, because every sanitized test executable links the
-      # whole sanitized engine.
+      # whole sanitized engine; at 3, with the 8 GB swap above, it still lost the runner twice
+      # around step 489 of 778 (2026-12-05: one sanitized compile peaks at about 4.2 GB).
       - name: Build
         run: |
           ccache -z || true
-          cmake --build build-asan -j 3 --target $SAN_TESTS
+          cmake --build build-asan -j 2 --target $SAN_TESTS
 
       # Look for the hit rate here: it is the before/after measure for the cache.
       - name: Compiler cache statistics

@@ -123,7 +123,7 @@ Declarations after the statements that use them, a top-level `return`, and clean
 ```okayscript run exit=2
 class Door {
     string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
-    constructor(string_view n) {
+    public constructor(string_view n) {
         name = string(n)
     }
     destructor() {
@@ -141,8 +141,8 @@ if (Area(Size { w = 1, h = 1 }) == 1) {
 print("not reached")
 
 struct Size {
-    int w
-    int h
+    public int w
+    public int h
 }
 
 function Area(Size s) -> int {
@@ -244,7 +244,9 @@ Words with a meaning in module files:
 |---|---|
 | `module` | first line: the module's name |
 | `import`, `as` | `import a.b as c`; `as` also converts (`x as long`) |
-| `public` | makes a top-level name usable from other modules |
+| `public`, `internal`, `private` | who may use a declaration ([Visibility](#visibility), design note 75): `public` everyone, `internal` the module, `private` (the default) a member's own type or a top-level name's module; not reserved (`private` and `internal` only before a declaration) |
+| `protected` | refused (OS2191): OkayScript types do not inherit |
+| `get`, `set`, `value` | a property's accessors and the new value in `set` ([Properties](Structures-and-Objects#properties-get-and-set)); not reserved |
 | `void` | a function that returns nothing |
 | `bool`, `char`, `short`, `int`, `long`, `float`, `double`, `signed`, `unsigned` | built-in type names (C++ spelling, fixed sizes: [Types](#types)); `signed` and `unsigned` only start a two-word name (`signed char`, `unsigned int`, ...) |
 | `string_view`, `string` | the text view type and the standard text type ([Types](#types)) |
@@ -275,11 +277,13 @@ Words with a meaning in module files:
 | `function` | starts every named function and method: `function Name(params) -> R { .. }` (since 2026-12-05; the old form `R Name(..)` is OS2101) |
 | `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
 | `constructor`, `destructor` | `constructor(params) { .. }` and `destructor() { .. }` in a struct or class (since 2026-12-05; the methods `Init` and `Cleanup` are OS2101). Not reserved: only at the start of a member, before `(` |
-| `async`, `await` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
+| `defer` | `defer statement`: runs the statement when its block is left ([below](#statements), round E8); not reserved (only at the start of a statement, before a name, `{` or `if` on the same line) |
+| `async`, `await` | `async function F()` runs as a task on okay.async's worker threads; `await t` waits for one ([async and await](Multithreading-and-Async#async-and-await), design note 73) |
+| `event`, `emit` | `event Died(int hp)` declares an event; `emit x.Died(5)` calls its handlers in order ([Events](Structures-and-Objects#events-event-emit-subscribe-and-unsubscribe)); not reserved (only before a name and `(`) |
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
-`using`, `typedef`, `sizeof` or `defer`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
+`using`, `typedef` or `sizeof`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
 
 ## Literals
 
@@ -627,6 +631,7 @@ Status: **Implemented** unless marked.
 | `throw` | `throw E.Case` | typed errors |
 | `try`/`catch` block | `try { ... } catch (E name) { ... }` | typed errors |
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
+| `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
@@ -647,11 +652,11 @@ interface Named {
 }
 
 struct Box {
-    long size
+    public long size
 }
 
 extend Box : Named {                     // Box gets the interface and one more method
-    function Twice(this) -> long {
+    public function Twice(this) -> long {
         return size * 2
     }
 }
@@ -689,12 +694,14 @@ Status: **Implemented** unless marked.
 [public] function Name(params) -> ref R { body }                 function whose result is a place in a parameter
 [public] unsafe function Name(params) [-> R] { body }            unsafe function: calls need an unsafe block
 export "C" function name(params) [-> R] { body }                 callable from C
+export "C" "prefix_" { name = Function, other = Type.Method }    one C function per entry, named prefix + name (round E8)
 extern "C" function name(params[, ...]) [-> R]                   a C function defined elsewhere (no body)
 extern "C" { function a(..) -> R  function b(..) }               several of them
-[public] struct Name[<T>] [: Iface, Iface] { fields, constructor, destructor and methods }
-[public] [shareable] class Name[<T>] [: Iface] { fields, constructor, destructor and methods }
-constructor(params) { body }                                     in a struct or class: what T(args) runs
+[public] struct Name[<T>] [: Iface, Iface] { fields, constructor, destructor, methods and properties }
+[public] [shareable] class Name[<T>] [: Iface] { fields, constructor, destructor, methods and properties }
+[vis] constructor(params) { body }                               in a struct or class: what T(args) runs
 destructor() { body }                                            in a struct or class: runs when the value ends
+[vis] T Name { [vis] get { body } [vis] set { body } }           a property (`get => value` for a short get)
 [public] enum Name[<T>] [: base] { Case, Case(T a, U b), Case = 5 }
 [public] interface Name[<T>] [: Base] { function Method(this, T a) -> R ... }   a method with a body is a default
 extend Type [: Iface, Iface] { methods }                        methods (and interfaces) added to a struct or class
@@ -707,7 +714,9 @@ when cond { items } [else when cond { items }] [else { items }] items kept only 
 
 Parameters: `T name`, `ref T name`, `own T name`, `T name = default` (defaults only on the last parameters, never on
 `ref`: OS2066). A method's first parameter may be `this`, `ref this` or `own this` (no word: it reads the value).
-Fields: `[public] [weak] T name [= starting value]`. Methods are functions written inside a struct, class or
+`[vis]` is `public`, `internal` or `private` (the default for a member). Calls: `F(a, b)`, and named arguments after
+the positional ones: `F(a, height: 4, depth: 2)` ([Named arguments](Functions-and-Control-Flow#named-arguments)).
+Fields: `[vis] [weak] T name [= starting value]`. Methods are functions written inside a struct, class or
 interface, with `function` like any other. A constructor and a destructor take no `this` (they always change the value
 being made or ended); a destructor takes no parameters; neither has a result type (OS2046). A method can have type
 parameters of its own (`function Map2<U>(this, (T) => U f) -> Pair<U>`, round E6), except in an interface (OS2160).
@@ -831,9 +840,9 @@ function Kind<T: math.Number>(T x) -> string_view {
 }
 
 struct Version : Ordered {
-    int major
-    int minor
-    function Compare(this, Self other) -> int {
+    public int major
+    public int minor
+    public function Compare(this, Self other) -> int {
         return if (major != other.major) major.Compare(other.major) else minor.Compare(other.minor)
     }
 }
@@ -892,9 +901,9 @@ function Count<T>(T[] items, (T) => bool keep) -> long {
     return n
 }
 struct Pair<A> {
-    A left
-    A right
-    function Map2<U>(this, (A) => U f) -> Pair<U> {
+    public A left
+    public A right
+    public function Map2<U>(this, (A) => U f) -> Pair<U> {
         return Pair<U> { left = f(left), right = f(right) }
     }
 }
@@ -1018,16 +1027,24 @@ the name given with `as`).
 
 ## Visibility
 
-Status: **Implemented** for top-level names; **Incomplete** for members.
+Status: **Implemented** (owner point 3, design note 75; checked while compiling).
 
 - A top-level function, struct, class, enum, interface, constant or module variable is private to its module unless
-  it is written `public`. Using a private name from another module is OS2030 (`\`Abs\` is private to module \`geo\`:
-  add \`public\` to use it from another module`).
+  it is written `public` (`internal` and `private` may be written and mean the same as no word). Using a private name
+  from another module is OS2030 (`\`Abs\` is private to module \`geo\`: add \`public\` to use it from another
+  module`).
 - A public module variable can be read and changed from other modules.
-- **Incomplete:** `public` on fields and methods is accepted but not checked yet: another module can read a field or
-  call a method that is not marked `public`. Write `public` on members that are meant to be used from outside anyway,
-  so code stays correct when the check comes.
-- There is no `private`, `protected` or `internal`.
+- A member (field, method, constructor, property, accessor) with no word is **private**: only its type's own code
+  (methods, constructor, destructor, accessors, lambdas in them, `extend` methods of the same module) may use it, on any
+  value of the type. `internal` lets any code of the module use it; `public` any code. The library's modules (`okay.*`)
+  are one module for `internal`. Using a member that is not visible is OS2190 (it names the member and where it is
+  declared). Struct literals, `with` and `P(a, b)` made from the fields set only fields visible where they are written;
+  `P(args)` needs the constructor visible.
+- `protected` is refused (OS2191: types do not inherit); one word per declaration (OS2192); a destructor takes none
+  (OS2192); a method implementing an interface's must be `public`, and an interface's methods take none (OS2192); an
+  accessor cannot be more visible than its property (OS2192).
+- okay.meta sees only the fields visible where it is asked (an interface's default body that a type lists is that
+  type's own code: json.Fields, Equality and the others see every field).
 
 ## The main function
 
@@ -1065,10 +1082,12 @@ Floats print as the shortest text that reads back to the same value (`0.1`, `1.0
 Status: **Implemented**.
 
 These need an `unsafe { }` block or an `unsafe` function (OS2009 otherwise): `&x` (address of a variable, field,
-element), `*p` (read or write through a pointer), `p[i]`, `p + n`, `p - n` (in elements), `as` between pointers and
-integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
+element), `*p` (read or write through a pointer), `p[i]`, `p[a..b]` (a slice from a pointer), `p + n`, `p - n` (in
+elements), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
 `CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `okay.arch.linux_x64`. Holding or copying a
-pointer needs no `unsafe`. See [Memory Management](Memory-Management).
+pointer needs no `unsafe`. Round E8: slices, `ref` parameters, `math.Bits` and `export "C"` lists do most of what
+pointers were used for, without `unsafe` ([Safe forms instead of pointers](Memory-Management#safe-forms-instead-of-pointers)).
+See [Memory Management](Memory-Management).
 
 ```okayscript run
 int x = 1
@@ -1111,8 +1130,8 @@ statement, `extend`, `import`) is OS2130.
 attribute unit
 
 @packed struct Header {
-    unsigned char tag
-    long size
+    public unsigned char tag
+    public long size
 }
 @align(16) struct Slot {
     int value
@@ -1166,6 +1185,9 @@ Every refusal is an error with a code; the compile stops at the first one and ex
   reflection on the wrong kind of enum, a `T[E]` array indexed by a number.
 - **OS2140, OS2141** (round E4): a library refused a type (`meta.Refuse`: a field okay.json or okay.binary has no form
   for), a word an attribute does not take.
+- **OS2180 to OS2186** (round E8): `export "C"` lists (a target that is not this module's function or method, or
+  has no one C form) and `defer` (not directly in a block, leaving its own code, a variable it uses moved, a view it
+  uses).
 - **OS2011**: "not in the language yet": a feature that is planned.
 
 Three refusals that surprise people coming from C, C++ or C#:

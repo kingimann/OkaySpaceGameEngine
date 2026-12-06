@@ -1,0 +1,879 @@
+module engine.modeling.poly_mesh
+import okay.math
+import engine.math.vec3 as v3
+
+// The engine's polygon mesh for modeling (engine/include/okay/Modeling/PolyMesh.hpp, engine/src/Modeling/PolyMesh.cpp,
+// okay::modeling::PolyMesh) and its .okaymesh text files in OkayScript, a comparative port (design note 89;
+// docs/status/okayscript_migration.md, "Modeling and file readers"). Ported: the .okaymesh reader and writer (Parse
+// and Serialize), the edge list, the soundness check, the Euler characteristic and the face counts, the face normal
+// (Newell's method) and the ear-clipping triangulation of one face, and the seam, crease and bevel-weight edits. Not
+// yet ported: FromMesh and ToMesh (the conversions to and from the triangle mesh), Save and Load (they are
+// Serialize and Parse on a file). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same checks in the same order, the same messages, the same float operations in the same
+// order) and from the C++ standard's description of reading numbers from a stream (what `ls >> x` does on a line of the
+// file; LineReader below), with the C library's text forms done by okay.text: "%.9g" is AppendGeneral, strtof is
+// ParseF32Status (both correctly rounded, as glibc's are). No outside source. Our own code. Its C interface is
+// poly_mesh_c.okay; tests/okayscript_compare/interop/poly_mesh_compare.cpp checks it against the C++ on generated
+// meshes, every .okaymesh file in examples/modeling, damaged copies of them and random text.
+
+public struct Vec2 {
+    public float x
+    public float y
+}
+
+// okay::Color: red, green, blue and alpha, 0..1.
+public struct Color {
+    public float r
+    public float g
+    public float b
+    public float a
+}
+
+public function White() -> Color { return Color { r = 1.0, g = 1.0, b = 1.0, a = 1.0 } }
+
+// okay::EdgeCrease: the edge between vertices a and b (a < b) and its weight (a crease's sharpness, or a bevel weight).
+public struct EdgeCrease {
+    public int a
+    public int b
+    public float w
+}
+
+// A seam: the edge between vertices a and b (a < b), std::pair<int, int>.
+public struct Seam {
+    public int a
+    public int b
+}
+
+// okay::modeling::PolyFace: corner vertex indices (counter-clockwise seen from outside), one UV per corner or none, a
+// material slot and an optional colour.
+public struct PolyFace {
+    public List<int> verts
+    public List<Vec2> uvs
+    public int material
+    public bool hasColor
+    public Color color
+
+    public function Size(this) -> int { return verts.Length() as int }
+}
+
+public function NewFace() -> PolyFace {
+    return PolyFace { verts = List<int>(), uvs = List<Vec2>(), material = 0, hasColor = false, color = White() }
+}
+
+// PolyMesh::Edge: an edge between two vertices (a < b) and the faces on either side.
+public struct Edge {
+    public int a
+    public int b
+    public int faceCount   // 1 = boundary, 2 = interior, more = non-manifold
+    public int f0          // the first two faces using it (-1: none)
+    public int f1
+}
+
+// PolyMesh::Report: what Check found.
+public struct Report {
+    public int boundaryEdges
+    public int nonManifoldEdges
+    public int degenerateFaces
+    public int badIndices
+    public int unusedVerts
+
+    public function Closed(this) -> bool { return boundaryEdges == 0 && nonManifoldEdges == 0 }
+    public function Valid(this) -> bool { return degenerateFaces == 0 && badIndices == 0 }
+}
+
+// One corner-to-corner edge of a face, for Edges: its vertices (a < b), its face and its place in the walk.
+struct EdgeUse {
+    internal int a
+    internal int b
+    internal int face
+    internal unsigned long order
+}
+
+function U(int i) -> unsigned long { return i as unsigned long }
+
+public struct PolyMesh {
+    public List<v3.Vec3> verts
+    public List<PolyFace> faces
+    public List<Color> slotColors     // colour of each material slot; "slot N r g b a" lines
+    public List<Color> vertColors     // colour per vertex (may be shorter than verts: the rest are white)
+    public List<Seam> seams           // UV seams (a < b)
+    public List<EdgeCrease> creases
+    public List<EdgeCrease> bevelWeights
+
+    public function IsSeam(this, int a, int b) -> bool {
+        int lo = if (a < b) a else b
+        int hi = if (a < b) b else a
+        for (unsigned long i = 0; i < seams.Length(); i++) {
+            if (seams.Get(i).a == lo && seams.Get(i).b == hi) { return true }
+        }
+        return false
+    }
+    // Mark (on) or clear an edge as a seam.
+    public function SetSeam(ref this, int a, int b, bool on) {
+        if (a == b || a < 0 || b < 0) { return }
+        int lo = if (a < b) a else b
+        int hi = if (a < b) b else a
+        for (unsigned long i = 0; i < seams.Length(); i++) {
+            if (seams.Get(i).a == lo && seams.Get(i).b == hi) {
+                if (!on) { seams.RemoveAt(i) }
+                return
+            }
+        }
+        if (on) { seams.Push(Seam { a = lo, b = hi }) }
+    }
+    public function CreaseOf(this, int a0, int b0) -> float { return WeightOf(creases, a0, b0) }
+    // Set the sharpness of an edge (0 or less clears it).
+    public function SetCrease(ref this, int a0, int b0, float w) { SetWeight(ref creases, a0, b0, w, false) }
+    public function BevelWeightOf(this, int a0, int b0) -> float { return WeightOf(bevelWeights, a0, b0) }
+    // Set an edge's bevel weight, at most 1 (0 or less clears it).
+    public function SetBevelWeight(ref this, int a0, int b0, float w) { SetWeight(ref bevelWeights, a0, b0, w, true) }
+
+    // The edges, ordered by (a, b) as the C++'s std::map, each with the first two faces that use it.
+    public function Edges(this) -> List<Edge> {
+        var uses = List<EdgeUse>()
+        unsigned long order = 0
+        for (unsigned long f = 0; f < faces.Length(); f++) {
+            ref List<int> v = faces.Get(f).verts
+            unsigned long n = v.Length()
+            for (unsigned long i = 0; i < n; i++) {
+                int a = v.Get(i)
+                int b = v.Get((i + 1) % n)
+                if (a == b) { continue }
+                uses.Push(EdgeUse { a = if (a < b) a else b, b = if (a < b) b else a, face = f as int, order = order })
+                order++
+            }
+        }
+        uses.SortBy((x, y) => x.a < y.a || (x.a == y.a && (x.b < y.b || (x.b == y.b && x.order < y.order))))
+        var out = List<Edge>()
+        unsigned long i = 0
+        while (i < uses.Length()) {
+            EdgeUse first = uses.Get(i)
+            var e = Edge { a = first.a, b = first.b, faceCount = 0, f0 = first.face, f1 = -1 }
+            while (i < uses.Length() && uses.Get(i).a == first.a && uses.Get(i).b == first.b) {
+                if (e.faceCount == 1) { e.f1 = uses.Get(i).face }
+                e.faceCount++
+                i++
+            }
+            out.Push(e)
+        }
+        return out
+    }
+
+    // Soundness check. Closed = no boundary and no non-manifold edges.
+    public function Check(this) -> Report {
+        var r = Report { boundaryEdges = 0, nonManifoldEdges = 0, degenerateFaces = 0, badIndices = 0, unusedVerts = 0 }
+        int nv = verts.Length() as int
+        var used = List<bool>()
+        for (int i = 0; i < nv; i++) { used.Push(false) }
+        for (unsigned long fi = 0; fi < faces.Length(); fi++) {
+            ref PolyFace f = faces.Get(fi)
+            bool bad = false
+            for (unsigned long c = 0; c < f.verts.Length(); c++) {
+                int v = f.verts.Get(c)
+                if (v < 0 || v >= nv) { bad = true } else { used.At(U(v)) = true }
+            }
+            if (bad) {
+                r.badIndices++
+                continue
+            }
+            // Fewer than three distinct corners, or a corner repeated: not a real face.
+            List<int> s = f.verts.Copy()
+            s.Sort()
+            bool repeated = false
+            for (unsigned long k = 1; k < s.Length(); k++) {
+                if (s.Get(k) == s.Get(k - 1)) { repeated = true }
+            }
+            if (f.verts.Length() < 3 || repeated) {
+                r.degenerateFaces++
+            } else if (f.uvs.Length() != 0 && f.uvs.Length() != f.verts.Length()) {
+                r.badIndices++
+            }
+        }
+        for (unsigned long i = 0; i < used.Length(); i++) {
+            if (!used.Get(i)) { r.unusedVerts++ }
+        }
+        if (r.badIndices != 0) { return r }
+        List<Edge> edges = Edges()
+        for (unsigned long i = 0; i < edges.Length(); i++) {
+            if (edges.Get(i).faceCount == 1) {
+                r.boundaryEdges++
+            } else if (edges.Get(i).faceCount > 2) {
+                r.nonManifoldEdges++
+            }
+        }
+        return r
+    }
+
+    // V - E + F (2 for anything shaped like a sphere, 0 for a torus).
+    public function EulerCharacteristic(this) -> int {
+        int nv = verts.Length() as int
+        var used = List<bool>()
+        for (int i = 0; i < nv; i++) { used.Push(false) }
+        for (unsigned long fi = 0; fi < faces.Length(); fi++) {
+            ref List<int> vs = faces.Get(fi).verts
+            for (unsigned long c = 0; c < vs.Length(); c++) {
+                int v = vs.Get(c)
+                if (v >= 0 && v < nv) { used.At(U(v)) = true }
+            }
+        }
+        int v = 0
+        for (unsigned long i = 0; i < used.Length(); i++) {
+            if (used.Get(i)) { v++ }
+        }
+        return v - (Edges().Length() as int) + (faces.Length() as int)
+    }
+
+    // Faces with exactly this many corners.
+    public function CountFaces(this, int corners) -> int {
+        int n = 0
+        for (unsigned long fi = 0; fi < faces.Length(); fi++) {
+            if (faces.Get(fi).Size() == corners) { n++ }
+        }
+        return n
+    }
+    // Faces with more than four corners.
+    public function CountNgons(this) -> int {
+        int n = 0
+        for (unsigned long fi = 0; fi < faces.Length(); fi++) {
+            if (faces.Get(fi).Size() > 4) { n++ }
+        }
+        return n
+    }
+
+    // Does every corner of the face name a vertex?
+    internal function CornersValid(this, unsigned long face) -> bool {
+        ref List<int> v = faces.Get(face).verts
+        for (unsigned long i = 0; i < v.Length(); i++) {
+            if (v.Get(i) < 0 || v.Get(i) >= (verts.Length() as int)) { return false }
+        }
+        return true
+    }
+
+    // Face normal (Newell's method, so it works for any planar or near-planar polygon). Zero for a face number that is
+    // not a face and for a face with a corner that is not a vertex.
+    public function FaceNormal(this, int face) -> v3.Vec3 {
+        var n = v3.Zero()
+        if (face < 0 || face >= (faces.Length() as int)) { return n }
+        if (!CornersValid(U(face))) { return n }
+        ref List<int> v = faces.Get(U(face)).verts
+        unsigned long count = v.Length()
+        for (unsigned long i = 0; i < count; i++) {
+            v3.Vec3 a = verts.Get(U(v.Get(i)))
+            v3.Vec3 b = verts.Get(U(v.Get((i + 1) % count)))
+            n.x += (a.y - b.y) * (a.z + b.z)
+            n.y += (a.z - b.z) * (a.x + b.x)
+            n.z += (a.x - b.x) * (a.y + b.y)
+        }
+        float m = n.Magnitude()
+        return if (m > 0.000000000001) n * (1.0 / m) else v3.Zero()
+    }
+
+    // Triangulate one face into corner positions within that face (triples of 0..n-1): the face is projected onto its
+    // plane and ears are clipped (so concave faces work); a self-intersecting or degenerate rest is fanned. None for a
+    // face with fewer than 3 corners or a corner that is not a vertex.
+    public function TriangulateFace(this, int face) -> List<int> {
+        var tris = List<int>()
+        if (face < 0 || face >= (faces.Length() as int)) { return tris }
+        int n = faces.Get(U(face)).Size()
+        if (n < 3 || !CornersValid(U(face))) { return tris }
+        if (n == 3) {
+            tris.Push(0)
+            tris.Push(1)
+            tris.Push(2)
+            return tris
+        }
+        v3.Vec3 nn = FaceNormal(face)
+        var u = if (math.Abs(nn.x) < 0.9) v3.Cross(nn, v3.V(1.0, 0.0, 0.0)) else v3.Cross(nn, v3.V(0.0, 1.0, 0.0))
+        u = u.Normalized()
+        v3.Vec3 w = v3.Cross(nn, u)
+        var p = List<Vec2>()
+        ref List<int> fv = faces.Get(U(face)).verts
+        for (int i = 0; i < n; i++) {
+            v3.Vec3 q = verts.Get(U(fv.Get(U(i))))
+            p.Push(Vec2 { x = v3.Dot(q, u), y = v3.Dot(q, w) })
+        }
+        var idx = List<int>()
+        for (int i = 0; i < n; i++) { idx.Push(i) }
+        int guard = 0
+        while (idx.Length() > 3 && LessThenStep(ref guard, n * n)) {
+            bool clipped = false
+            unsigned long size = idx.Length()
+            for (unsigned long i = 0; i < size; i++) {
+                int a = idx.Get((i + size - 1) % size)
+                int b = idx.Get(i)
+                int c = idx.Get((i + 1) % size)
+                if (Cross2(p, a, b, c) <= 0.000000000001) { continue }   // reflex (or flat) corner: not an ear
+                bool blocked = false
+                for (unsigned long k = 0; k < size; k++) {
+                    int x = idx.Get(k)
+                    if (x != a && x != b && x != c && Inside(p, a, b, c, x)) {
+                        blocked = true
+                        break
+                    }
+                }
+                if (blocked) { continue }
+                tris.Push(a)
+                tris.Push(b)
+                tris.Push(c)
+                idx.RemoveAt(i)
+                clipped = true
+                break
+            }
+            if (!clipped) { break }   // self-intersecting or degenerate: fan the rest
+        }
+        if (idx.Length() == 3) {
+            tris.Push(idx.Get(0))
+            tris.Push(idx.Get(1))
+            tris.Push(idx.Get(2))
+        } else {
+            for (unsigned long i = 1; i + 1 < idx.Length(); i++) {
+                tris.Push(idx.Get(0))
+                tris.Push(idx.Get(i))
+                tris.Push(idx.Get(i + 1))
+            }
+        }
+        return tris
+    }
+
+    // ---- .okaymesh files
+
+    // The .okaymesh text: the same bytes as the C++ (numbers as "%.9g", which reads back as the same float).
+    public function Serialize(this) -> string {
+        var o = string()
+        o.Reserve(verts.Length() * 40 + faces.Length() * 70 + 64)
+        o.Append("okaymesh 1\nverts ")
+        o.AppendU64(verts.Length())
+        o.Append("\n")
+        for (unsigned long i = 0; i < verts.Length(); i++) {
+            v3.Vec3 v = verts.Get(i)
+            o.Append("v ")
+            o.AppendGeneral(v.x, 9)
+            o.Append(" ")
+            o.AppendGeneral(v.y, 9)
+            o.Append(" ")
+            o.AppendGeneral(v.z, 9)
+            o.Append("\n")
+        }
+        o.Append("faces ")
+        o.AppendU64(faces.Length())
+        o.Append("\n")
+        for (unsigned long fi = 0; fi < faces.Length(); fi++) {
+            ref PolyFace f = faces.Get(fi)
+            o.Append("f ")
+            o.AppendU64(f.verts.Length())
+            for (unsigned long c = 0; c < f.verts.Length(); c++) {
+                o.Append(" ")
+                o.AppendI64(f.verts.Get(c))
+            }
+            if (f.uvs.Length() == f.verts.Length() && f.uvs.Length() != 0) {
+                o.Append(" uv")
+                for (unsigned long c = 0; c < f.uvs.Length(); c++) {
+                    o.Append(" ")
+                    o.AppendGeneral(f.uvs.Get(c).x, 9)
+                    o.Append(" ")
+                    o.AppendGeneral(f.uvs.Get(c).y, 9)
+                }
+            }
+            if (f.hasColor) {
+                o.Append(" color ")
+                AppendColor(ref o, f.color)
+            }
+            if (f.material != 0) {
+                o.Append(" mat ")
+                o.AppendI64(f.material)
+            }
+            o.Append("\n")
+        }
+        for (unsigned long i = 0; i < slotColors.Length(); i++) {
+            o.Append("slot ")
+            o.AppendU64(i)
+            o.Append(" ")
+            AppendColor(ref o, slotColors.Get(i))
+            o.Append("\n")
+        }
+        for (unsigned long i = 0; i < vertColors.Length() && i < verts.Length(); i++) {
+            Color c = vertColors.Get(i)
+            if (c.r == 1.0 && c.g == 1.0 && c.b == 1.0 && c.a == 1.0) { continue }   // white is the default: only painted ones
+            o.Append("vcolor ")
+            o.AppendU64(i)
+            o.Append(" ")
+            AppendColor(ref o, c)
+            o.Append("\n")
+        }
+        AppendWeights(ref o, "bevelw ", bevelWeights)
+        AppendWeights(ref o, "crease ", creases)
+        for (unsigned long i = 0; i < seams.Length(); i++) {
+            o.Append("seam ")
+            o.AppendI64(seams.Get(i).a)
+            o.Append(" ")
+            o.AppendI64(seams.Get(i).b)
+            o.Append("\n")
+        }
+        return o
+    }
+}
+
+public function NewPolyMesh() -> PolyMesh {
+    return PolyMesh { verts = List<v3.Vec3>(), faces = List<PolyFace>(), slotColors = List<Color>(),
+                      vertColors = List<Color>(), seams = List<Seam>(), creases = List<EdgeCrease>(),
+                      bevelWeights = List<EdgeCrease>() }
+}
+
+// `guard++ < limit`: the old value is compared, then it grows.
+function LessThenStep(ref int guard, int limit) -> bool {
+    int old = guard
+    guard++
+    return old < limit
+}
+
+function Cross2(List<Vec2> p, int a, int b, int c) -> float {
+    Vec2 pa = p.Get(U(a))
+    Vec2 pb = p.Get(U(b))
+    Vec2 pc = p.Get(U(c))
+    return (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)
+}
+
+function Inside(List<Vec2> p, int a, int b, int c, int x) -> bool {
+    float d1 = Cross2(p, a, b, x)
+    float d2 = Cross2(p, b, c, x)
+    float d3 = Cross2(p, c, a, x)
+    return d1 >= -0.000000001 && d2 >= -0.000000001 && d3 >= -0.000000001
+}
+
+function WeightOf(List<EdgeCrease> list, int a0, int b0) -> float {
+    int a = if (a0 > b0) b0 else a0
+    int b = if (a0 > b0) a0 else b0
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        if (list.Get(i).a == a && list.Get(i).b == b) { return list.Get(i).w }
+    }
+    return 0.0
+}
+
+// SetCrease and SetBevelWeight: a bevel weight is at most 1 (std::min(w, 1.0f): a NaN w stays NaN; it is not above 0, so
+// it clears the edge).
+function SetWeight(ref List<EdgeCrease> list, int a0, int b0, float w, bool atMostOne) {
+    if (a0 == b0 || a0 < 0 || b0 < 0) { return }
+    int a = if (a0 > b0) b0 else a0
+    int b = if (a0 > b0) a0 else b0
+    float kept = if (atMostOne && 1.0 < w) 1.0 else w
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        if (list.Get(i).a == a && list.Get(i).b == b) {
+            if (w > 0.0) { list.At(i).w = kept } else { list.RemoveAt(i) }
+            return
+        }
+    }
+    if (w > 0.0) { list.Push(EdgeCrease { a = a, b = b, w = kept }) }
+}
+
+function AppendColor(ref string o, Color c) {
+    o.AppendGeneral(c.r, 9)
+    o.Append(" ")
+    o.AppendGeneral(c.g, 9)
+    o.Append(" ")
+    o.AppendGeneral(c.b, 9)
+    o.Append(" ")
+    o.AppendGeneral(c.a, 9)
+}
+
+function AppendWeights(ref string o, string_view tag, List<EdgeCrease> list) {
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        o.Append(tag)
+        o.AppendI64(list.Get(i).a)
+        o.Append(" ")
+        o.AppendI64(list.Get(i).b)
+        o.Append(" ")
+        o.AppendGeneral(list.Get(i).w, 9)
+        o.Append("\n")
+    }
+}
+
+// True for paths ending in ".okaymesh" (any case of the ASCII letters).
+public function IsOkayMeshPath(string_view path) -> bool {
+    string_view ext = ".okaymesh"
+    if (path.length < ext.length) { return false }
+    unsigned long at = path.length - ext.length
+    for (unsigned long i = 0; i < ext.length; i++) {
+        unsigned char c = path[at + i]
+        if (c >= 65 && c <= 90) { c = c + 32 }   // std::tolower in the "C" locale
+        if (c != ext[i]) { return false }
+    }
+    return true
+}
+
+// ---- reading a line as the C++ does: std::istringstream over the line and `ls >> x`
+
+// One line of the file read with C++ stream extraction (the C++ standard's num_get, as libstdc++ does it in the "C"
+// locale): each read skips white space (space, \t, \n, \v, \f, \r), and once a read fails every later read fails. A
+// word is the bytes up to the next white space. A number is gathered byte by byte as the stream would (a sign, digits,
+// for a float one decimal point and an exponent) and stops at the first byte that cannot continue it; that byte stays
+// for the next read. The gathered text is then converted (strtof for a float; base 10 with overflow checks for an
+// integer). Values a failed read leaves do not matter here, except for `verts` and `faces`, whose counts are read
+// without a check (as the C++ does).
+struct LineReader {
+    internal string_view s
+    internal unsigned long at
+    internal unsigned long end
+    internal bool failed
+    internal string gathered
+
+    // The stream's sentry: skip white space; at the end of the line the read fails and leaves the value as it was.
+    internal function Start(ref this) -> bool {
+        if (failed) { return false }
+        while (at < end && IsStreamSpace(s[at])) { at++ }
+        if (at == end) {
+            failed = true
+            return false
+        }
+        return true
+    }
+
+    internal function Word(ref this, ref string_view out) -> bool {
+        if (!Start()) { return false }
+        unsigned long from = at
+        while (at < end && !IsStreamSpace(s[at])) { at++ }
+        out = ByteRange(s, from, at)
+        return true
+    }
+
+    // An integer in base 10: `max` is the largest magnitude (for a negative number of a signed type, one more). Returns
+    // 0 (the number in `mag`, with its sign in `negative`), 1 (no digits) or 2 (too large).
+    internal function Integer(ref this, unsigned long maxPositive, unsigned long maxNegative, ref unsigned long mag,
+                     ref bool negative) -> int {
+        negative = false
+        if (at < end && (s[at] == 43 || s[at] == 45)) {   // '+' or '-'
+            negative = s[at] == 45
+            at++
+        }
+        bool foundZero = false
+        while (at < end && s[at] == 48) {   // leading '0's
+            foundZero = true
+            at++
+        }
+        unsigned long max = if (negative) maxNegative else maxPositive
+        unsigned long digits = 0
+        bool overflow = false
+        unsigned long result = 0
+        while (at < end && s[at] >= 48 && s[at] <= 57) {
+            unsigned long d = (s[at] - 48) as unsigned long
+            if (result > max / 10) {
+                overflow = true
+            } else {
+                result = result * 10
+                if (result > max - d) { overflow = true }
+                result = result +% d
+                digits++
+            }
+            at++
+        }
+        mag = result
+        if (digits == 0 && !foundZero) { return 1 }
+        if (overflow) { return 2 }
+        return 0
+    }
+
+    // `ls >> int`: a long, then checked against int's range.
+    internal function Int(ref this, ref int out) -> bool {
+        if (!Start()) { return false }
+        unsigned long mag = 0
+        bool negative = false
+        int status = Integer(9223372036854775807, 9223372036854775808, ref mag, ref negative)
+        if (status != 0) {
+            failed = true
+            return false
+        }
+        if ((negative && mag > 2147483648) || (!negative && mag > 2147483647)) {
+            failed = true
+            return false
+        }
+        out = if (negative) (0 - (mag as long)) as int else mag as int
+        return true
+    }
+
+    // `ls >> size_t`: a negative number wraps (as unsigned arithmetic does); no digits gives 0 and too large the largest
+    // value, both as failures.
+    internal function Size(ref this, ref unsigned long out) -> bool {
+        if (!Start()) { return false }
+        unsigned long mag = 0
+        bool negative = false
+        int status = Integer(18446744073709551615, 18446744073709551615, ref mag, ref negative)
+        if (status == 1) {
+            out = 0
+            failed = true
+            return false
+        }
+        if (status == 2) {
+            out = 18446744073709551615
+            failed = true
+            return false
+        }
+        out = if (negative) 0 -% mag else mag
+        return true
+    }
+
+    // `ls >> float`.
+    internal function Float(ref this, ref float out) -> bool {
+        if (!Start()) { return false }
+        gathered.Clear()
+        if (at < end && (s[at] == 43 || s[at] == 45)) {
+            gathered.PushByte(s[at])
+            at++
+        }
+        bool mantissa = false
+        while (at < end && s[at] == 48) {   // leading '0's: one is kept
+            if (!mantissa) {
+                gathered.PushByte(48)
+                mantissa = true
+            }
+            at++
+        }
+        bool point = false
+        bool exponent = false
+        while (at < end) {
+            unsigned char c = s[at]
+            if (c >= 48 && c <= 57) {
+                gathered.PushByte(c)
+                mantissa = true
+            } else if (c == 46 && !point && !exponent) {   // '.'
+                gathered.PushByte(46)
+                point = true
+            } else if ((c == 101 || c == 69) && !exponent && mantissa) {   // 'e' or 'E', after a digit
+                gathered.PushByte(101)
+                exponent = true
+                at++
+                if (at == end) { break }
+                if (s[at] == 43 || s[at] == 45) {
+                    gathered.PushByte(s[at])
+                } else {
+                    continue
+                }
+            } else {
+                break
+            }
+            at++
+        }
+        float v = 0.0
+        int status = ParseF32Status(gathered.AsStr(), ref v)
+        // strtof's text must be all of what was gathered; too large (strtof's infinity) fails, too small is read
+        if (status == 1 || (status == 2 && math.IsInf(v))) {
+            failed = true
+            return false
+        }
+        out = v
+        return true
+    }
+}
+
+function IsStreamSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+
+function Fail(ref string error, int line, string_view why) -> bool {
+    error.Clear()
+    error.Append("line ")
+    error.AppendI64(line)
+    error.Append(": ")
+    error.Append(why)
+    return false
+}
+
+// Read a .okaymesh text into `out` (left as it was when the text is refused; `error` then says why, with the line, in
+// the C++'s words). Records may come in any order; lines starting with '#' and blank lines are skipped.
+public function Parse(string_view text, ref PolyMesh out, ref string error) -> bool {
+    var pm = NewPolyMesh()
+    var r = LineReader { s = text, at = 0, end = 0, failed = false, gathered = string() }
+    var why = string()
+    int lineNo = 0
+    unsigned long wantVerts = 0
+    unsigned long wantFaces = 0
+    bool header = false
+    unsigned long next = 0
+    while (next < text.length) {   // std::getline: lines end at '\n'; the last may have none
+        unsigned long from = next
+        unsigned long to = from
+        while (to < text.length && text[to] != 10) { to++ }
+        next = if (to < text.length) to + 1 else to
+        lineNo++
+        if (to > from && text[to - 1] == 13) { to-- }   // one '\r' before the end is dropped
+        r.s = text
+        r.at = from
+        r.end = to
+        r.failed = false
+        string_view tag = ""
+        if (!r.Word(ref tag) || tag[0] == 35) { continue }   // blank, or a '#' comment
+        if (!header) {
+            int version = 0
+            if (tag != "okaymesh" || !r.Int(ref version)) {
+                return Fail(ref error, lineNo, "not a .okaymesh file (it should start with \"okaymesh 1\")")
+            }
+            if (version != 1) {
+                why.Clear()
+                why.Append("version ")
+                why.AppendI64(version)
+                why.Append(" is newer than this editor reads (1)")
+                return Fail(ref error, lineNo, why.AsStr())
+            }
+            header = true
+            continue
+        }
+        if (tag == "verts") {
+            r.Size(ref wantVerts)
+        } else if (tag == "faces") {
+            r.Size(ref wantFaces)
+        } else if (tag == "v") {
+            var v = v3.Zero()
+            if (!r.Float(ref v.x) || !r.Float(ref v.y) || !r.Float(ref v.z)) {
+                return Fail(ref error, lineNo, "a vertex needs x y z")
+            }
+            pm.verts.Push(v)
+        } else if (tag == "f") {
+            var f = NewFace()
+            int n = 0
+            if (!r.Int(ref n) || n < 3) { return Fail(ref error, lineNo, "a face needs a corner count of at least 3") }
+            for (int i = 0; i < n; i++) {
+                int v = -1
+                if (!r.Int(ref v)) { return Fail(ref error, lineNo, "the face lists fewer corners than it says") }
+                f.verts.Push(v)
+            }
+            string_view key = ""
+            while (r.Word(ref key)) {
+                if (key == "uv") {
+                    for (int i = 0; i < n; i++) {
+                        var t = Vec2 { x = 0.0, y = 0.0 }
+                        if (!r.Float(ref t.x) || !r.Float(ref t.y)) {
+                            return Fail(ref error, lineNo, "uv needs two numbers per corner")
+                        }
+                        f.uvs.Push(t)
+                    }
+                } else if (key == "color") {
+                    if (!r.Float(ref f.color.r) || !r.Float(ref f.color.g) || !r.Float(ref f.color.b) ||
+                        !r.Float(ref f.color.a)) {
+                        return Fail(ref error, lineNo, "color needs r g b a")
+                    }
+                    f.hasColor = true
+                } else if (key == "mat") {
+                    if (!r.Int(ref f.material)) { return Fail(ref error, lineNo, "mat needs a number") }
+                } else {
+                    why.Clear()
+                    why.Append("unknown face field '")
+                    why.Append(key)
+                    why.Append("'")
+                    return Fail(ref error, lineNo, why.AsStr())
+                }
+            }
+            pm.faces.Push(f)
+        } else if (tag == "bevelw" || tag == "crease") {
+            bool bevel = tag == "bevelw"
+            int a = -1
+            int b = -1
+            float w = 0.0
+            if (!r.Int(ref a) || !r.Int(ref b) || !r.Float(ref w) || a < 0 || b < 0) {
+                return Fail(ref error, lineNo, if (bevel) "a bevelw needs two vertex numbers and a weight"
+                                               else "a crease needs two vertex numbers and a sharpness")
+            }
+            if (math.IsFinite(w) && w > 0.0) {
+                if (bevel) {
+                    pm.SetBevelWeight(a, b, if (1.0 < w) 1.0 else w)
+                } else {
+                    pm.SetCrease(a, b, if (10.0 < w) 10.0 else w)
+                }
+            }
+        } else if (tag == "vcolor") {
+            int idx = -1
+            var c = White()
+            if (!r.Int(ref idx) || !r.Float(ref c.r) || !r.Float(ref c.g) || !r.Float(ref c.b) || !r.Float(ref c.a) ||
+                idx < 0) {
+                return Fail(ref error, lineNo, "vcolor needs a vertex number and r g b a")
+            }
+            if (idx > 16777216) { return Fail(ref error, lineNo, "vcolor vertex number is too large") }
+            while (pm.vertColors.Length() <= U(idx)) { pm.vertColors.Push(White()) }
+            pm.vertColors.At(U(idx)) = c
+        } else if (tag == "slot") {
+            int idx = -1
+            var c = White()
+            if (!r.Int(ref idx) || !r.Float(ref c.r) || !r.Float(ref c.g) || !r.Float(ref c.b) || !r.Float(ref c.a) ||
+                idx < 0 || idx > 255) {
+                return Fail(ref error, lineNo, "a slot needs a number (0-255) and r g b a")
+            }
+            while (pm.slotColors.Length() <= U(idx)) { pm.slotColors.Push(White()) }
+            pm.slotColors.At(U(idx)) = c
+        } else if (tag == "seam") {
+            int a = -1
+            int b = -1
+            if (!r.Int(ref a) || !r.Int(ref b)) { return Fail(ref error, lineNo, "a seam needs two vertex numbers") }
+            pm.SetSeam(a, b, true)
+        } else {
+            why.Clear()
+            why.Append("unknown record '")
+            why.Append(tag)
+            why.Append("'")
+            return Fail(ref error, lineNo, why.AsStr())
+        }
+    }
+    if (!header) { return Fail(ref error, lineNo, "empty file") }
+    if (pm.verts.Length() != wantVerts) {
+        why.Clear()
+        why.Append("expected ")
+        why.AppendU64(wantVerts)
+        why.Append(" vertices, found ")
+        why.AppendU64(pm.verts.Length())
+        return Fail(ref error, lineNo, why.AsStr())
+    }
+    if (pm.faces.Length() != wantFaces) {
+        why.Clear()
+        why.Append("expected ")
+        why.AppendU64(wantFaces)
+        why.Append(" faces, found ")
+        why.AppendU64(pm.faces.Length())
+        return Fail(ref error, lineNo, why.AsStr())
+    }
+    int nv = pm.verts.Length() as int
+    for (unsigned long i = 0; i < pm.faces.Length(); i++) {
+        ref List<int> fv = pm.faces.Get(i).verts
+        for (unsigned long c = 0; c < fv.Length(); c++) {
+            int v = fv.Get(c)
+            if (v < 0 || v >= nv) {
+                why.Clear()
+                why.Append("face ")
+                why.AppendU64(i)
+                why.Append(" uses vertex ")
+                why.AppendI64(v)
+                why.Append(", which doesn't exist")
+                return Fail(ref error, lineNo, why.AsStr())
+            }
+        }
+    }
+    if (pm.vertColors.Length() > pm.verts.Length()) {
+        why.Clear()
+        why.Append("a vcolor uses vertex ")
+        why.AppendU64(pm.vertColors.Length() - 1)
+        why.Append(", which doesn't exist")
+        return Fail(ref error, lineNo, why.AsStr())
+    }
+    if (!WeightsValid(pm.bevelWeights, nv, "a bevelw uses vertex ", ref why) ||
+        !WeightsValid(pm.creases, nv, "a crease uses vertex ", ref why)) {
+        return Fail(ref error, lineNo, why.AsStr())
+    }
+    for (unsigned long i = 0; i < pm.seams.Length(); i++) {
+        if (pm.seams.Get(i).b >= nv) {
+            why.Clear()
+            why.Append("a seam uses vertex ")
+            why.AppendI64(pm.seams.Get(i).b)
+            why.Append(", which doesn't exist")
+            return Fail(ref error, lineNo, why.AsStr())
+        }
+    }
+    out = pm
+    return true
+}
+
+function WeightsValid(List<EdgeCrease> list, int nv, string_view what, ref string why) -> bool {
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        if (list.Get(i).b >= nv) {
+            why.Clear()
+            why.Append(what)
+            why.AppendI64(list.Get(i).b)
+            why.Append(", which doesn't exist")
+            return false
+        }
+    }
+    return true
+}

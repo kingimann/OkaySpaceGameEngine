@@ -95,8 +95,10 @@ public:
     /// still edges carry over.
     Mesh ToMesh(std::vector<int>* triFace = nullptr, bool splitSeams = true) const;
     /// Face normal (Newell's method, so it works for any planar or near-planar polygon).
+    /// Zero for a face with a corner that is not a vertex.
     Vec3 FaceNormal(int face) const;
     /// Triangulate one face into corner positions within that face (triples of 0..n-1).
+    /// None for a face with a corner that is not a vertex.
     std::vector<int> TriangulateFace(int face) const;
 
     // ---- .okaymesh files -------------------------------------------------

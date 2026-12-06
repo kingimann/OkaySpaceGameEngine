@@ -87,9 +87,17 @@ int PolyMesh::CountNgons() const {
     return n;
 }
 
+// Does every corner of the face name a vertex? (Check counts the faces that do not; FaceNormal and TriangulateFace
+// must not read past `verts` for them.)
+static bool CornersValid(const PolyFace& f, std::size_t vertCount) {
+    for (int v : f.verts) if (v < 0 || (std::size_t)v >= vertCount) return false;
+    return true;
+}
+
 Vec3 PolyMesh::FaceNormal(int face) const {
     Vec3 n{0, 0, 0};
     if (face < 0 || face >= (int)faces.size()) return n;
+    if (!CornersValid(faces[face], verts.size())) return n;   // a corner that is not a vertex: no normal
     const auto& v = faces[face].verts;
     for (std::size_t i = 0; i < v.size(); ++i) {
         const Vec3& a = verts[v[i]];
@@ -107,6 +115,7 @@ std::vector<int> PolyMesh::TriangulateFace(int face) const {
     if (face < 0 || face >= (int)faces.size()) return tris;
     const int n = faces[face].Size();
     if (n < 3) return tris;
+    if (!CornersValid(faces[face], verts.size())) return tris;   // a corner that is not a vertex: no triangles (ToMesh skips it too)
     if (n == 3) return {0, 1, 2};
     // Project onto the face plane and clip ears (works for concave faces too).
     const Vec3 N = FaceNormal(face);

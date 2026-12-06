@@ -231,6 +231,7 @@ modeling
 modeling_tools
 node_playground
 obj_texture_paths
+okayscript_ai
 okayscript_async
 okayscript_bytecode
 okayscript_native
@@ -276,6 +277,10 @@ for d in $EXAMPLE_DIRS; do
         [ -f "$f" ] && cp "$f" "$OUT_DIR/examples/$d/"
     done
 done
+# examples/okayscript_ai/path_demo.okay imports the engine's OkayScript ports of pathfinding and perception
+# (`import grid_path`), found beside the program (docs/try_it/osai-*.md). Not their *_c.okay C interfaces: those are
+# for objects linked into C++ only.
+cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay "$OUT_DIR/examples/okayscript_ai/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 

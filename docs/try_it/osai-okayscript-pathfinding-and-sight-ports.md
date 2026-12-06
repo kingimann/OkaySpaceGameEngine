@@ -1,0 +1,33 @@
+---
+id: osai
+row: | osai | The engine's grid pathfinding and NPC sight check written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay` | New on `claude2/okayscript-port-ai`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+---
+## osai. OkayScript pathfinding and sight ports (comparative, not switched on)
+
+**What it is.** Two pieces of the engine's AI were written again in OkayScript, beside the C++: the 2D grid
+pathfinding (A* search, the line-of-sight test and path smoothing that `GridPathAgent2D` and tilemap games use) and the
+NPC sight and hearing check (sight range, view cone, hearing radius). The engine still runs the C++ copies. A test
+program runs both copies on the same inputs and shows they give the same answers. Tracker row: "AI and navigation" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay`.
+   It compiles the demo (with the two port files the release puts beside it) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_ai\path_demo.out`: a small maze with the
+four-direction path drawn as `*` (14 cells, down the left side and along the bottom), the eight-direction smoothed path
+as 3 corners `(1, 1)`, `(1, 5)`, `(10, 5)`, then `With the corridor closed: 0 cells (no path)`, then the sight check:
+`Target in front: sees true, hears false`, `Target close behind: sees false, hears true`,
+`Target far ahead: sees false, noticed false`.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so it is not something a release can
+run. It runs in GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop programs
+`grid_path_compare.exe` and `perception_compare.exe`); every line must end in `0 differ` and the last line must say
+`identical`. On Linux: `okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="grid_path_compare perception_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and both comparisons (6,000 searches, 50,000 line tests, 6,000 smoothings, 200,000 sight checks: 0
+differences). Unverified: a real Windows run of the demo and of the comparison programs (they were linked for Windows
+here but not run), and the release packaging step that copies the two port files beside the demo (not run end to end).

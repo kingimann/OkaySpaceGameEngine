@@ -6016,3 +6016,43 @@ far as they could go when the script loaded. Now the engine runs them every fram
   top-level wait refused) and `tests/test_scripting_examples.cpp` (the shipped scene `examples/okayscript_async/
   hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
 - **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.
+
+## 80. Comparative ports: AI grid paths and perception (2026-12-06)
+
+The first pieces of "AI and navigation" (`docs/status/okayscript_migration.md`), ported the way of section 59: written
+again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same inputs.
+The engine keeps running its C++; nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/ai/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `grid_path.okay` (C interface `grid_path_c.okay`) | `Navigation::GridPath`, `GridLineClear`, `SmoothGridPath` (`AI/NavigationGrid.cpp`) and the dense A* of `AI/GridAStar.hpp` | `grid_path_compare` (includes `NavigationGrid.cpp`; `Tilemap` is inline) | 6,000 searches on grids up to 80 x 80 (walls 0-55%, open grids full of equal routes, grids cut in two; 4 and 8 directions; prices including 0, negative, infinite, NaN and lists of the wrong length; smoothing; ends on walls, outside, equal), 7 bad sizes, 50,000 line tests, 6,000 string pulls (found paths and random walks): the same cells in the same order |
+| `perception.okay` (C interface `perception_c.okay`) | `HorizontalDistance`, `InSightCone`, and `Sense` after its ray (`SenseWithLine`), moved from `AI/Perception.cpp` to the new `AI/PerceptionMath.hpp` (inline, only `Vec3`) so the test can include them; `Perception.cpp` keeps the ray and calls `SenseWithLine` | `perception_compare` | 200,000 cases: targets near, far, behind, on top, exactly on the cone's edge; facings straight up; cones 0-365 degrees; deaf and hearing; line of sight on and off with either ray answer: the same distance bits and flags |
+
+- **How the search is matched.** The C++ open list is `std::priority_queue` of (f, cell id) under `std::greater`: the
+  smallest f first, the smaller id on a tie. The port keeps its own binary min-heap with that order. Because a cell is
+  only pushed again with a strictly smaller g, two entries are never ordered differently by any correct heap, so the
+  pop sequence, and so every path, is the same. Every float step is the C++'s in its order (`ng = g + step * price`,
+  `f = ng + h`, the octile heuristic `(dx + dy) + (1.41421356 - 2) * min(dx, dy)`, times the cheapest price). Breaking
+  the tie rule on purpose changes 1,107 of the 6,000 paths; the line test's corner rule, 235 paths and 116 lines.
+- **acos.** `InSightCone` compares `acos(dot)` in degrees with half the cone. glibc 2.39's `acosf` is not correctly
+  rounded (on 40 million floats in [2^-31, 1), 418,088 are off from `acosl` rounded to float, against 4,986 for
+  `math.Acos`), so on the cone's exact edge the C++'s answer depends on the C library (Linux and Windows differ). The
+  test recomputes a differing case with a correctly rounded acos; 53 of 200,000 cases needed it, none differed
+  otherwise. The count goes to standard error only with `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
+- **The C interface in its own file.** A windows-x64 program may not contain `export "C"` (OS2040), and the shipped
+  example `examples/okayscript_ai/path_demo.okay` imports the ports, so each port's export list lives in `*_c.okay`,
+  which imports the port and wraps each function (an export list names only its own module's functions, OS2180).
+  Only the `*_c.okay` file is listed in the test's `.sources`: its object carries the imported port.
+- **Module names.** `grid_path` and `perception`, not `engine.ai.*`: imports are looked for beside the importing file
+  and beside the program, and there is no package root yet (the "Math" row's plan).
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): the 6,000 searches 0.33x (`--release`)
+  to 0.64x (debug) the C++ time, because the C++ string pulling rebuilds the whole open grid for every line test;
+  one 200 x 200 priced eight-way search 2.2x (`--release`) to 3.0x (debug); `Sense` 1.6-4.6x per call (acos in double,
+  and three structs by value across the C boundary). No speed work was done.
+- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no
+  priority queue in `okay.collections`; C-library float functions cannot be matched bit for bit; `export "C"` refused
+  in windows-x64 programs; export lists only of the own module; no package root; no `List` of n copies of a value.
+
+**Written from** our own C++ (the functions named above) and the textbook A* algorithm (Hart, Nilsson and Raphael,
+1968) and binary heap; the line test from plain geometry (where a segment meets the grid lines). Our own code. Possible
+IP conflicts: none found.

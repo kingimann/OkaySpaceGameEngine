@@ -1,0 +1,74 @@
+// The engine's grid pathfinding and sight check, written in OkayScript (okayscript/engine/ai/grid_path.okay and
+// perception.okay, ports of the engine's C++ Navigation::GridPath and Perception), run on a small maze.
+// Run it with: Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay
+// The release puts the two port files beside this one (scripts/build-windows-dist.sh copies them from okayscript\engine\ai\
+// in the source tree). The engine
+// itself still uses its C++ copies; tests/okayscript_compare/interop/grid_path_compare.cpp and perception_compare.cpp
+// check that both give the same answers on many thousands of cases. Our own code.
+import grid_path as gp
+import perception as pc
+
+// '#' is a wall, '.' open floor, 'S' the start, 'G' the goal; 12 x 7 cells.
+string_view[7] maze = ["############",
+                       "#S...#.....#",
+                       "#.##.#.###.#",
+                       "#.#..#...#.#",
+                       "#.#.####.#.#",
+                       "#.........G#",
+                       "############"]
+
+// The maze with the path's cells between start and goal drawn as '*'.
+function Show(string_view[7] maze, gp.Cell[] path, long n) {
+    for y in 0..7 {
+        string row = string()
+        for x in 0..12 {
+            bool on = false
+            for (long k = 1; k < n - 1; k++) {
+                if (path[k].x == x && path[k].y == y) { on = true }
+            }
+            if (on) { row.Append("*") } else { row.Append(maze[y][x..x + 1]) }
+        }
+        print(row)
+    }
+}
+
+unsigned char[84] walk
+int sx = 0
+int sy = 0
+int gx = 0
+int gy = 0
+for y in 0..7 {
+    for x in 0..12 {
+        unsigned char c = maze[y][x]
+        if (c != '#') { walk[y * 12 + x] = 1 }
+        if (c == 'S') { sx = x; sy = y }
+        if (c == 'G') { gx = x; gy = y }
+    }
+}
+
+float[1] unused
+gp.Cell[84] path
+
+long n = gp.GridPath(walk, 12, 7, sx, sy, gx, gy, false, unused[0..0], false, path)
+print($"Four directions: {n} cells")
+Show(maze, path, n)
+n = gp.GridPath(walk, 12, 7, sx, sy, gx, gy, true, unused[0..0], true, path)
+print($"Eight directions, smoothed: {n} corners")
+for k in 0..n {
+    print($"  ({path[k].x}, {path[k].y})")
+}
+// Wall off the cell (4, 5), the only way from the left half to the right half: no route any more.
+walk[5 * 12 + 4] = 0
+n = gp.GridPath(walk, 12, 7, sx, sy, gx, gy, false, unused[0..0], false, path)
+print($"With the corridor closed: {n} cells (no path)")
+
+// Sight: an NPC at the origin facing +Z with a 90 degree cone and 10 units of sight.
+var s = pc.SenseSettings { sightRange = 10.0, fieldOfView = 90.0, lineOfSight = false, eyeHeight = 1.2, hearingRange = 3.0 }
+var me = pc.Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+var ahead = pc.Vec3 { x = 0.0, y = 0.0, z = 1.0 }
+var front = pc.Sense(me, ahead, pc.Vec3 { x = 1.0, y = 0.0, z = 5.0 }, s, true)
+var behind = pc.Sense(me, ahead, pc.Vec3 { x = 0.0, y = 0.0, z = -2.0 }, s, true)
+var far = pc.Sense(me, ahead, pc.Vec3 { x = 0.0, y = 0.0, z = 20.0 }, s, true)
+print($"Target in front: sees {front.canSee}, hears {front.heard}")
+print($"Target close behind: sees {behind.canSee}, hears {behind.heard}")
+print($"Target far ahead: sees {far.canSee}, noticed {far.noticed}")

@@ -1,0 +1,16 @@
+Four directions: 14 cells
+############
+#S...#.....#
+#*##.#.###.#
+#*#..#...#.#
+#*#.####.#.#
+#*********G#
+############
+Eight directions, smoothed: 3 corners
+  (1, 1)
+  (1, 5)
+  (10, 5)
+With the corridor closed: 0 cells (no path)
+Target in front: sees true, hears false
+Target close behind: sees false, hears true
+Target far ahead: sees false, noticed false

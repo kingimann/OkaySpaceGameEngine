@@ -757,6 +757,7 @@ std::string SaveSettingsText(const ChatSettings& s) {
     o += "tool_groups=" + std::to_string(s.toolGroups) + "\n";
     o += "effort=" + EscapeLine(s.effort) + "\n";
     o += std::string("stream=") + (s.stream ? "1" : "0") + "\n";
+    o += std::string("tool_search=") + (s.toolSearch ? "1" : "0") + "\n";
     return o;
 }
 
@@ -791,6 +792,7 @@ void LoadSettingsText(const std::string& text, ChatSettings& s) {
             s.effort = (e == "low" || e == "medium" || e == "high" || e == "xhigh" || e == "max") ? e : std::string();
         }
         else if (k == "stream") s.stream = v == "1";
+        else if (k == "tool_search") s.toolSearch = v == "1";
     }
 }
 

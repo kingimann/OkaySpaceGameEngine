@@ -913,6 +913,8 @@ void EditorAgent::LoadChats() {
                 else if (k == "allow_scripts") settings.allowScripts = v == "1";
                 else if (k == "max_steps") settings.maxSteps = std::max(1, std::atoi(v.c_str()));
                 else if (k == "max_cost") settings.maxCostUsd = std::max(0.05, std::atof(v.c_str()));
+                else if (k == "max_tokens") settings.maxTokens = std::max(10000LL, std::atoll(v.c_str()));
+                else if (k == "result_chars") settings.resultChars = std::min(200000, std::max(500, std::atoi(v.c_str())));
                 else if (k == "max_output") settings.maxOutputTokens = std::min(128000, std::max(256, std::atoi(v.c_str())));
                 else if (k == "backend" && (v == "api" || v == "claude_code")) {   // the person's own choice beats the first-found default
                     settings.backend = v == "api" ? okay::automation::AgentBackend::Api : okay::automation::AgentBackend::ClaudeCode;
@@ -936,6 +938,8 @@ void EditorAgent::SaveSettings() const {
     text += std::string("allow_scripts=") + (settings.allowScripts ? "1" : "0") + "\n";
     text += "max_steps=" + std::to_string(settings.maxSteps) + "\n";
     text += std::string("max_cost=") + cost + "\n";
+    text += "max_tokens=" + std::to_string(settings.maxTokens) + "\n";
+    text += "result_chars=" + std::to_string(settings.resultChars) + "\n";
     text += "max_output=" + std::to_string(settings.maxOutputTokens) + "\n";
     text += std::string("backend=") + (settings.backend == okay::automation::AgentBackend::Api ? "api" : "claude_code") + "\n";
     std::ofstream(std::filesystem::u8path(sf), std::ios::binary | std::ios::trunc) << text;

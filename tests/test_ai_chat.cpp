@@ -300,12 +300,14 @@ void TestSettings() {
     s.showSteps = false;
     s.toolMode = ToolMode::LookOnly;
     s.toolGroups = kGroupScene | kGroupScripts;
-    s.effort = "low";
+    s.effort = "high";
+    s.toolSearch = false;
     ChatSettings l;
     LoadSettingsText(SaveSettingsText(s), l);
     CHECK(l.style == 0 && l.instructions == s.instructions && l.useTemperature && std::fabs(l.temperature - 0.3f) < 1e-3);
     CHECK(std::fabs(l.fontScale - 1.25f) < 1e-3 && !l.enterSends && !l.saveHistory && !l.showSteps);
-    CHECK(l.toolMode == ToolMode::LookOnly && l.toolGroups == (kGroupScene | kGroupScripts) && l.effort == "low");
+    CHECK(l.toolMode == ToolMode::LookOnly && l.toolGroups == (kGroupScene | kGroupScripts) && l.effort == "high" && !l.toolSearch);
+    CHECK(ChatSettings().effort == "low" && ChatSettings().toolSearch);   // the token-saving defaults
     ChatSettings bad;
     LoadSettingsText("font_scale=99\neffort=ultra\nstyle=-4\nunknown=1\n", bad);
     CHECK(std::fabs(bad.fontScale - 1.6f) < 1e-3 && bad.effort.empty() && bad.style == 0);

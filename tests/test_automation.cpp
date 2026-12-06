@@ -1368,27 +1368,62 @@ void TestChatAgent(Driver& d) {
     const std::string key = "sk-test-SECRET-456";
     CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
 
-    // The request size: every tool (the old way, every request), fewer groups, look only, chat only. Printed for the report.
+    // The request size: every tool (the old way, every request), fewer groups, look only, chat only, and tool search
+    // (the default: every allowed tool goes deferred). Printed for the report. "Loaded" is what the model reads up
+    // front: the request without the deferred tools' definitions (those are sent but load only when searched for).
     {
         automation::AgentSettings st;
-        std::size_t sizes[4] = {0, 0, 0, 0};
-        std::size_t tools[4] = {0, 0, 0, 0};
-        const char* names[4] = {"all tools", "scene group only", "look only", "chat only"};
-        for (int k = 0; k < 4; ++k) {
+        std::size_t sizes[5] = {0, 0, 0, 0, 0};
+        std::size_t loaded[5] = {0, 0, 0, 0, 0};
+        std::size_t tools[5] = {0, 0, 0, 0, 0};
+        const char* names[5] = {"all tools", "scene group only", "look only", "chat only", "tool search (default)"};
+        for (int k = 0; k < 5; ++k) {
             st.chat = ch::ChatSettings();
+            if (k < 4) st.chat.toolSearch = false;
             if (k == 1) st.chat.toolGroups = ch::kGroupScene;
             if (k == 2) st.chat.toolMode = ch::ToolMode::LookOnly;
             if (k == 3) st.chat.toolMode = ch::ToolMode::ChatOnly;
             Agent a(automation::Commands(), d.host, st, std::make_unique<FakeApi>(), key);
             CHECK(a.Start("hello"));
-            const Value body = a.RequestBody();
+            Value body = a.RequestBody();
             sizes[k] = okay::json::Write(body).size();
             tools[k] = body.Get("tools") ? body.Get("tools")->array.size() : 0;
+            if (Value* tl = const_cast<Value*>(body.Get("tools"))) {
+                std::vector<Value> up;
+                for (Value& t : tl->array) if (!(t.Get("defer_loading") && t.Get("defer_loading")->boolean)) up.push_back(t);
+                tl->array = std::move(up);
+            }
+            loaded[k] = okay::json::Write(body).size();
             a.Stop();
-            std::cout << "  request size, " << names[k] << ": " << sizes[k] << " bytes (about " << sizes[k] / 4 << " tokens), " << tools[k] << " tools\n";
+            std::cout << "  request size, " << names[k] << ": " << sizes[k] << " bytes (about " << sizes[k] / 4 << " tokens), " << tools[k]
+                      << " tools; loaded up front " << loaded[k] << " bytes (about " << loaded[k] / 4 << " tokens)\n";
         }
         CHECK(tools[0] > 50 && tools[1] < tools[0] && tools[2] < tools[0] && tools[3] == 0);
         CHECK(sizes[3] * 20 < sizes[0]);   // chat only is a small fraction of the full tool list
+        CHECK(tools[4] == tools[0] + 1 && loaded[4] * 10 < sizes[0]);   // every tool deferred, plus the search tool
+        // Tool search: the search tool first and not deferred; every other tool deferred, sorted by name.
+        {
+            st.chat = ch::ChatSettings();
+            Agent a(automation::Commands(), d.host, st, std::make_unique<FakeApi>(), key);
+            CHECK(a.Start("hello"));
+            const Value body = a.RequestBody();
+            const Value* tl = body.Get("tools");
+            CHECK(tl && tl->array.size() > 2);
+            if (tl && tl->array.size() > 2) {
+                CHECK(tl->array[0].Get("type") && tl->array[0].Get("type")->string == Agent::kToolSearchType &&
+                      tl->array[0].Get("name")->string == Agent::kToolSearchName && !tl->array[0].Get("defer_loading"));
+                bool allDeferred = true, sorted = true;
+                for (std::size_t i = 1; i < tl->array.size(); ++i) {
+                    allDeferred &= tl->array[i].Get("defer_loading") && tl->array[i].Get("defer_loading")->boolean;
+                    if (i > 1) sorted &= tl->array[i - 1].Get("name")->string < tl->array[i].Get("name")->string;
+                }
+                CHECK(allDeferred && sorted);
+            }
+            // The new defaults: effort low, smaller limits and answers.
+            CHECK(body.Get("output_config") && body.Get("output_config")->Get("effort")->string == "low");
+            CHECK(st.maxTokens == 200000 && st.maxCostUsd == 1.0 && st.resultChars == 8000);
+            a.Stop();
+        }
         // Look only: nothing that changes the scene is offered.
         st.chat = ch::ChatSettings();
         st.chat.toolMode = ch::ToolMode::LookOnly;
@@ -1438,6 +1473,76 @@ void TestChatAgent(Driver& d) {
         const ch::Usage u = a.usage();
         CHECK(u.input == 400 && u.cacheRead == 1000 && u.output == 9);
         CHECK(a.history().array.size() == 4);   // the answer is kept for the next follow-up
+    }
+    // Caching works only if each request starts with the same bytes as the one before: the tools, the system prompt
+    // and the earlier messages. Three requests (a tool call, its answer, a follow-up) are checked byte for byte.
+    {
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->replies.push_back({200, Answer(ToolUse("toolu_p1", "scene_info", "{}"), "tool_use", 1200, 30)});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"The scene is empty.\"}", "end_turn", 300, 10)});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Still empty.\"}", "end_turn", 300, 10)});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        st.chat.stream = false;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("what is in the scene?"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Done);
+        CHECK(a.Continue("and now?"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Done && f->sent.size() == 3);
+        bool samePrefix = f->sent.size() == 3;
+        for (std::size_t r = 1; r < f->sent.size(); ++r) {
+            const Value p = J(f->sent[r - 1].body), q = J(f->sent[r].body);
+            samePrefix &= okay::json::Write(*p.Get("tools")) == okay::json::Write(*q.Get("tools"));
+            samePrefix &= okay::json::Write(*p.Get("system")) == okay::json::Write(*q.Get("system"));
+            const auto& pm = p.Get("messages")->array;
+            const auto& qm = q.Get("messages")->array;
+            samePrefix &= pm.size() < qm.size();
+            for (std::size_t i = 0; i < pm.size() && i < qm.size(); ++i) samePrefix &= okay::json::Write(pm[i]) == okay::json::Write(qm[i]);
+            samePrefix &= q.Get("cache_control") && q.Get("cache_control")->Get("type")->string == "ephemeral";
+        }
+        CHECK(samePrefix);
+        // The token line shows the cached part apart.
+        ch::Message m;
+        m.usage.input = 300;
+        m.usage.cacheRead = 12000;
+        m.usage.output = 40;
+        CHECK(ch::UsageLine(m).find("cached 12,000") != std::string::npos);
+    }
+    // A long chat: once over the limit, answers older than the last 3 tool calls become a note; thinking goes; a second
+    // trim changes nothing (so the cached prefix is rewritten once, not on every turn).
+    {
+        Value msgs = Value::Arr();
+        const std::string big(4000, 'x');
+        msgs.Push(Value::Obj().Set("role", Value::Str("user")).Set("content", Value::Str("build a town")));
+        for (int i = 0; i < 6; ++i) {
+            const std::string id = "toolu_t" + std::to_string(i);
+            Value as = Value::Arr();
+            as.Push(Value::Obj().Set("type", Value::Str("thinking")).Set("thinking", Value::Str("hmm")).Set("signature", Value::Str("sig")));
+            as.Push(Value::Obj().Set("type", Value::Str("tool_use")).Set("id", Value::Str(id)).Set("name", Value::Str("scene_info")).Set("input", Value::Obj()));
+            msgs.Push(Value::Obj().Set("role", Value::Str("assistant")).Set("content", std::move(as)));
+            Value us = Value::Arr();
+            us.Push(Value::Obj().Set("type", Value::Str("tool_result")).Set("tool_use_id", Value::Str(id)).Set("content", Value::Str(big)));
+            msgs.Push(Value::Obj().Set("role", Value::Str("user")).Set("content", std::move(us)));
+        }
+        Value small = msgs;
+        CHECK(!Agent::TrimOldResults(small, 1000000, 3));   // under the limit: untouched
+        CHECK(Agent::TrimOldResults(msgs, 2000, 3));
+        int removed = 0, kept = 0, thinking = 0;
+        for (const Value& m : msgs.array)
+            for (const Value& b : m.Get("content")->IsArray() ? m.Get("content")->array : std::vector<Value>()) {
+                if (b.Get("type")->string == "thinking") ++thinking;
+                if (b.Get("type")->string != "tool_result") continue;
+                if (b.Get("content")->string == Agent::kRemovedResult) ++removed; else if (b.Get("content")->string == big) ++kept;
+            }
+        CHECK(removed == 3 && kept == 3 && thinking == 0);
+        CHECK(Agent::EstimateTokens(msgs) < 4000);
+        CHECK(!Agent::TrimOldResults(msgs, 2000, 3));   // nothing left to change
+        // A long answer is cut, with a note; never inside a UTF-8 character.
+        const std::string cut = Agent::CutResult(std::string(10, 'a') + "\xC3\xA9" + std::string(100, 'b'), 11);
+        CHECK(cut.rfind("aaaaaaaaaa\n(cut: ", 0) == 0 && cut.find("ask for a narrower query") != std::string::npos);
     }
     // The lag fix: looking for Claude Code (a program start, slow) runs on a worker; the frame that asks never waits.
     {

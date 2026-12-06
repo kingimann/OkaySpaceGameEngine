@@ -54,8 +54,8 @@ struct AgentSettings {
     std::string model = kDefaultAgentModel;
     std::string endpoint = DefaultAgentEndpoint();
     int maxSteps = 40;               ///< commands the run may call (read-only ones included)
-    long long maxTokens = 600000;    ///< input + output tokens over all requests of the run
-    double maxCostUsd = 3.0;         ///< estimated from the model's list price; 0 = no cost limit
+    long long maxTokens = 200000;    ///< input + output tokens over all requests of the run (was 600000)
+    double maxCostUsd = 1.0;         ///< estimated from the model's list price; 0 = no cost limit (was 3.0)
     bool askFirst = true;            ///< every command that changes something waits for Approve()
     bool allowScripts = false;       ///< script.run without asking (otherwise it always asks)
     int maxOutputTokens = 16000;     ///< max_tokens of each request
@@ -64,7 +64,11 @@ struct AgentSettings {
     /// server it starts to reach this editor (the okay program and its arguments, `mcp --editor` added by the agent).
     std::vector<std::string> claudeProgram;
     std::vector<std::string> okayProgram;
-    int resultChars = 60000;         ///< a command's answer is cut to this many characters before it is sent
+    int resultChars = 8000;          ///< a command's answer is cut to this many characters before it is sent (was 60000)
+    /// Old command answers: when a follow-up starts and the history is over this many tokens (bytes / 4), the answers
+    /// older than the last `keepResults` tool calls are replaced by a short note, once (0 = never).
+    long long trimHistoryTokens = 40000;
+    int keepResults = 3;
     /// The chat's options (Chat.hpp): reply length, custom instructions, which tools are offered (chat only, look only,
     /// look and change; tool groups), effort, temperature, streaming. Fewer tools mean fewer tokens on every request.
     chat::ChatSettings chat;
@@ -248,6 +252,21 @@ public:
     /// The commands offered as tools: every command but the aliases and the per-menu-item ops (op.list / op.run reach
     /// those), as Messages API tools {name, description, input_schema}.
     static json::Value ToolsJson(const Registry& registry);
+    /// The Messages API's tool search tool (a server tool, never deferred): with it, the other tools are sent with
+    /// "defer_loading": true and Claude loads only the ones it searches for.
+    static constexpr const char* kToolSearchType = "tool_search_tool_bm25_20251119";
+    static constexpr const char* kToolSearchName = "tool_search_tool_bm25";
+    /// The note an old command answer is replaced with.
+    static constexpr const char* kRemovedResult = "(old result removed to save tokens)";
+    /// About how many tokens `messages` is (its JSON bytes / 4).
+    static long long EstimateTokens(const json::Value& messages);
+    /// If `messages` is over `overTokens`, replace the content of every tool_result older than the last `keep` tool
+    /// calls with kRemovedResult and take out every thinking block (Claude's earlier reasoning is tied to the history it
+    /// saw, so an edited history must not replay it). Returns whether anything changed. Done once, when a follow-up
+    /// starts, never in the middle of a reply's tool calls.
+    static bool TrimOldResults(json::Value& messages, long long overTokens, int keep);
+    /// `s` cut to `n` bytes (never inside a UTF-8 character), with a note saying how much was cut.
+    static std::string CutResult(const std::string& s, std::size_t n);
     static const char* StateName(State s);
     /// One command call in plain words, for the person ("Create a cylinder called "Pillar NE" at 4, 1, 4"): a phrase of
     /// its own for the common commands, else the command's summary with its parameters as "name: value".

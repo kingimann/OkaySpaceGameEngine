@@ -271,7 +271,12 @@ struct ChatSettings {
     bool showTimes = true;             ///< the time on each message
     ToolMode toolMode = ToolMode::LookAndChange;
     unsigned toolGroups = kGroupAll;
-    std::string effort;                ///< API key: "" (the model's default), low, medium, high, xhigh, max
+    /// API key: "" (the model's default: medium on claude-opus-5-5), low, medium, high, xhigh, max. "low" by default:
+    /// most chat questions need little thinking, and the person can raise it in Settings.
+    std::string effort = "low";
+    /// API key: the allowed tools go with "defer_loading" and the tool search tool, so Claude loads only the tools it
+    /// looks up (on by default; off sends every allowed tool's whole description on every request).
+    bool toolSearch = true;
     bool stream = true;                ///< API key: text appears as it is written
 
     /// Whether `command` (with its Mutates flag) is offered to Claude under these settings.

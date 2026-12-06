@@ -34,9 +34,9 @@ Where: **View > Automation Link** opens the **Connect to Claude** window; the ch
 | Group | Settings |
 |---|---|
 | Connection | Claude Code (your Claude plan) or API key; Check again; paste and save a key, Forget key |
-| Model and replies | model (list or any id), reply length (Short / Normal / Detailed); API key only: effort, max output tokens, temperature (off by default: Claude 4.7 and newer refuse it), show text as it is written |
+| Model and replies | model (list or any id), reply length (Short / Normal / Detailed); API key only: effort (`low` by default; "model default" is medium on claude-opus-5-5), max output tokens, temperature (off by default: Claude 4.7 and newer refuse it), show text as it is written |
 | Custom instructions | text added to every message of every chat |
-| Tools and permissions | Claude may: Only chat / Look (read-only) / Look and change; Ask before every change or Auto; Allow scripts without asking; which tool groups are offered (Scene and objects; Play, physics and navigation; Animation and modeling; Scripts and visual scripts; Project, files and builds; Game UI; Everything else); step limit; cost limit (API key) |
+| Tools and permissions | Claude may: Only chat / Look (read-only) / Look and change; Ask before every change or Auto; Allow scripts without asking; Load tools only when needed (tool search, API key, on by default); which tool groups are offered (Scene and objects; Play, physics and navigation; Animation and modeling; Scripts and visual scripts; Project, files and builds; Game UI; Everything else); step limit; API key: cost limit ($1.00), token limit (200,000), answer size (8,000 characters) |
 | Look | text size, Enter sends, show times, show steps open, show tokens per reply |
 | History | save chats on this computer (on by default), Clear all chats |
 
@@ -101,10 +101,44 @@ tokens are bytes / 4, a rough guide):
 | scene group only | 24,361 | 6,090 | 43 |
 | look only | 21,449 | 5,362 | 42 |
 | chat only | 1,283 | 320 | 0 |
+| tool search (the default now) | TS_BYTES | TS_TOKENS sent; about TS_LOADED loaded up front | 99 deferred + the search tool |
 
 These are one request each. A task that runs many steps sends one request per step, so the old cost grew with
 every step; Claude Code's own system prompt and tools are not in these numbers. Cache reads are shown apart in the token line, because
 they cost a tenth of normal input.
+
+## Token-saving defaults (round 5)
+
+The owner asked that the agent not use a lot of tokens. On the API key path these are now the defaults; each one is a
+setting, so the old behaviour is one click away.
+
+| What | Now | Was | Setting |
+|---|---|---|---|
+| Tools | tool search: every allowed tool is sent with `"defer_loading": true` after one tool that is not deferred, the Messages API's tool search tool (`tool_search_tool_bm25_20251119`). Claude searches and loads only the tools it needs | every allowed tool's full description on every request | Tools and permissions > Load tools only when needed |
+| Effort | `low` | the model's default (medium on claude-opus-5-5) | Model and replies > Effort |
+| A command's answer | cut at 8,000 characters, with `(cut: N more characters; ask for a narrower query)` | 60,000 | Answer size (characters) |
+| Run limits | 200,000 tokens, $1.00 | 600,000 tokens, $3.00 | Token limit, Cost limit ($) |
+| Long chats | at the start of a follow-up, if the history is over about 40,000 tokens (bytes / 4), the answers older than the last 3 tool calls become `(old result removed to save tokens)` | everything kept | (always on; `AgentSettings::trimHistoryTokens`, 0 = never) |
+
+How caching fits in. Each request sends `"cache_control": {"type": "ephemeral"}` at the top level, so the API caches the
+request's prefix: the tools, the system prompt and the earlier messages. The next request reads that prefix at a tenth
+of the price, but only if its bytes are exactly the same. So the tool list is sorted by name and built the same way
+every time, the system prompt does not change inside a chat, and earlier messages are never rewritten while a reply is
+running. `test_automation` checks this: three requests in a row (a tool call, its answer, a follow-up) start with
+byte-identical tools, system and earlier messages.
+
+Removing old answers is the one exception, and it is a trade: it rewrites the history once, so that one request pays
+to write the cache again, and in return every later request carries a much smaller history. It happens only when a
+follow-up starts (never in the middle of a reply's tool calls), and a second pass over an already trimmed history
+changes nothing, so it is not repeated on every turn. When it trims, it also takes out Claude's earlier thinking blocks:
+the API ties each thinking block to the exact history it was written after, and an edited history must not replay
+them (on some models that request is refused). Within one long reply the history is not trimmed; the API's own
+server-side tool-result clearing would do that and is not used yet.
+
+Tool search notes. The deferred tools are still in the request body (so the bytes above barely change), but the model
+does not read them until it searches; a search loads a few tool descriptions into the conversation. The API refuses a
+request in which every tool is deferred, which is why the search tool itself is never deferred. Claude Code (your
+plan) is not affected by these API settings: it has its own tool loading.
 
 ## Not done
 
@@ -112,3 +146,5 @@ they cost a tenth of normal input.
   `claude` program). DPAPI use is the existing `WriteSecretFile` code, unchanged.
 - A chat reopened after a restart on the API key path sends only the text of its turns (tool calls are not replayed).
 - No image attachments and no search in chats.
+- Tool search, effort `low` and the trimmed history were tested only against the fake server: no real request has
+  checked that the API accepts them for each model in the list, or how much a real question costs now (unverified).

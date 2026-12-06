@@ -15,3 +15,9 @@ roadmap: Editor: Connect to Claude's AI Agent is a real chat; no lag; far fewer 
   several times over, and every tool was sent with every question).
 - Editor: the API key can also come from the OKAY_AI_API_KEY environment
   variable.
+- Editor: the AI agent uses fewer tokens by default. Claude now looks up
+  only the tools it needs instead of receiving every tool with every
+  question, thinks at "low" effort unless you raise it, sees at most 8,000
+  characters of each command's answer, and long chats drop old command
+  answers once. A reply now stops at 200,000 tokens or $1.00 (was 600,000
+  and $3.00). All of these can be changed in the chat's Settings.

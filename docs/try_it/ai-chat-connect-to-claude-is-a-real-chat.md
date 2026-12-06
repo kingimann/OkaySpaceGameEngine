@@ -14,8 +14,10 @@ message no longer freeze the editor, and a question no longer costs hundreds of 
 
 **Status.** Tested on Linux: `ctest -R ai_chat` (the stream parser, chats, Markdown, settings) and `ctest -R automation`
 (follow-ups, streaming, tool filtering, request sizes, the editor's chats, Claude Code resume / fork through a fake
-`claude`). The window was built and opened under Xvfb against a local fake Messages API. Not run on Windows; no real
-Anthropic API call and no real Claude Code were used (unverified).
+`claude`; tool search, the cached prefix staying the same between requests, old answers removed in a long chat). The
+window's code was drawn headless by OkayUI against a local fake Messages API (`test_okayui_port_ai_chat`); the editor
+program itself was not built here. Not run on Windows; no real Anthropic API call and no real Claude Code were used
+(unverified).
 
 **Try it (API key).**
 
@@ -36,6 +38,18 @@ Anthropic API call and no real Claude Code were used (unverified).
    left to rename or delete it; **New chat** starts a fresh one. Close and reopen the editor: the chats are still there.
 10. Settings > **Tools and permissions** > **Only chat**: Claude answers without tools (the cheapest). The token line
     under each reply shows what it used.
+
+**Try it: the token-saving defaults (API key).**
+
+1. Open **Settings**. Under **Model and replies**, **Effort** shows `low`. Under **Tools and permissions**, **Load tools
+   only when needed (tool search)** is ticked; **Token limit** shows `200000`, **Cost limit ($)** `1.00` and **Answer
+   size (characters)** `8000`.
+2. Ask `what is a prefab?`. The token line under the reply should show a small `in` number (a few thousand, not tens
+   of thousands): no tool descriptions were loaded for a plain question.
+3. Ask `add a cube at 0,2,0`, then a follow-up. From the second request on, the token line shows `cached ...`: the
+   tools, the instructions and the earlier messages are read from the cache at a tenth of the price.
+4. To go back to the old behaviour: untick **Load tools only when needed**, set **Effort** to `model default` (medium
+   on claude-opus-5-5), and raise the limits and the answer size. Settings are saved for your user.
 
 **Try it (your Claude plan).** With Claude Code installed and signed in, the Connection is **Claude Code (your Claude
 plan)** by default; the same steps work and the token line says `on your Claude plan`.

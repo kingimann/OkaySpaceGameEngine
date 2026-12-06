@@ -633,7 +633,8 @@ void DrawSettings(EditorAgent& a) {
             ImGui::TextUnformatted("Effort");
             ImGui::SameLine();
             if (PickCombo("##effort", kEffort, 6, effort, 150.0f)) { cs.effort = effort == "model default" ? std::string() : effort; changed = true; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "How hard Claude thinks: low is quicker and cheaper, high is more thorough.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "How hard Claude thinks: low (the default here) is quicker and cheaper, high is more thorough.\n"
+                                                                "\"model default\" leaves it to the API (medium on claude-opus-5-5).");
             ImGui::SameLine(0.0f, 18.0f);
             ImGui::TextUnformatted("Max output tokens");
             ImGui::SameLine();
@@ -677,6 +678,12 @@ void DrawSettings(EditorAgent& a) {
             ImGui::SameLine();
             if (ImGui::Checkbox("Allow scripts without asking", &st.allowScripts)) changed = true;
         }
+        if (cs.toolMode != ch::ToolMode::ChatOnly && st.backend == AgentBackend::Api) {
+            if (ImGui::Checkbox("Load tools only when needed (tool search)", &cs.toolSearch)) changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", "On (the default): Claude searches the tool list and loads only the tools it needs, so a question\n"
+                                        "does not carry every tool's description. Off: every allowed tool is sent on every request.");
+        }
         if (cs.toolMode != ch::ToolMode::ChatOnly) {
             ImGui::TextColored(kMuted, "%s", "Tool groups offered to Claude (fewer groups: fewer tokens on every request):");
             int n = 0;
@@ -700,6 +707,19 @@ void DrawSettings(EditorAgent& a) {
             ImGui::SetNextItemWidth(130.0f);
             if (ImGui::InputFloat("##agentcost", &cost, 0.5f, 1.0f, "%.2f")) { st.maxCostUsd = cost < 0.05f ? 0.05f : cost; changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops when its estimated price (from the model's list price) reaches this.");
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Token limit");
+            ImGui::SameLine();
+            int tokens = (int)std::min<long long>(st.maxTokens, 100000000LL);
+            ImGui::SetNextItemWidth(130.0f);
+            if (ImGui::InputInt("##agenttokens", &tokens, 10000, 100000)) { st.maxTokens = std::max(10000, tokens); changed = true; }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops when its requests have used this many tokens (in and out).");
+            ImGui::SameLine(0.0f, 18.0f);
+            ImGui::TextUnformatted("Answer size (characters)");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(130.0f);
+            if (ImGui::InputInt("##resultchars", &st.resultChars, 1000, 8000)) { st.resultChars = std::min(200000, std::max(500, st.resultChars)); changed = true; }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A command's answer is cut to this many characters before Claude sees it.\nClaude is told how much was cut and can ask for less.");
         }
     }
     if (ImGui::CollapsingHeader("Look", ImGuiTreeNodeFlags_DefaultOpen)) {

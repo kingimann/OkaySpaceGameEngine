@@ -39,6 +39,7 @@ const char* const kSystemPrompt =
 
 std::string Cut(const std::string& s, std::size_t n) {
     if (s.size() <= n) return s;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;   // never inside a UTF-8 character
     return s.substr(0, n) + "... (cut: " + std::to_string(s.size() - n) + " more characters)";
 }
 
@@ -560,6 +561,54 @@ json::Value Agent::ToolsJson(const Registry& registry) {
     return tools;
 }
 
+std::string Agent::CutResult(const std::string& s, std::size_t n) {
+    if (s.size() <= n) return s;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;   // never inside a UTF-8 character
+    return s.substr(0, n) + "\n(cut: " + std::to_string(s.size() - n) + " more characters; ask for a narrower query)";
+}
+
+long long Agent::EstimateTokens(const json::Value& messages) { return (long long)json::Write(messages).size() / 4; }
+
+bool Agent::TrimOldResults(json::Value& messages, long long overTokens, int keep) {
+    if (overTokens <= 0 || !messages.IsArray() || EstimateTokens(messages) <= overTokens) return false;
+    // The ids of the last `keep` tool calls: their answers stay.
+    std::vector<std::string> recent;
+    for (std::size_t i = messages.array.size(); i-- > 0 && (int)recent.size() < keep;) {
+        const json::Value* content = messages.array[i].Get("content");
+        if (!content || !content->IsArray()) continue;
+        for (std::size_t k = content->array.size(); k-- > 0 && (int)recent.size() < keep;) {
+            const json::Value& b = content->array[k];
+            const json::Value* t = b.Get("type");
+            const json::Value* id = b.Get("id");
+            if (t && t->IsString() && t->string == "tool_use" && id && id->IsString()) recent.push_back(id->string);
+        }
+    }
+    bool changed = false;
+    for (json::Value& m : messages.array) {
+        json::Value* content = nullptr;
+        for (auto& kv : m.object) if (kv.first == "content") content = &kv.second;
+        if (!content || !content->IsArray()) continue;
+        std::vector<json::Value> kept;
+        for (json::Value& b : content->array) {
+            const json::Value* t = b.Get("type");
+            const std::string type = t && t->IsString() ? t->string : std::string();
+            if (type == "thinking" || type == "redacted_thinking") { changed = true; continue; }   // tied to the unedited history
+            if (type == "tool_result") {
+                const json::Value* id = b.Get("tool_use_id");
+                const bool keepIt = id && id->IsString() && std::find(recent.begin(), recent.end(), id->string) != recent.end();
+                const json::Value* c = b.Get("content");
+                if (!keepIt && !(c && c->IsString() && c->string == kRemovedResult)) {
+                    b.Set("content", json::Value::Str(kRemovedResult));
+                    changed = true;
+                }
+            }
+            kept.push_back(std::move(b));
+        }
+        content->array = std::move(kept);
+    }
+    return changed;
+}
+
 json::Value Agent::RequestBody() const {
     const chat::ChatSettings& cs = m_settings.chat;
     json::Value body = json::Value::Obj();
@@ -569,17 +618,29 @@ json::Value Agent::RequestBody() const {
     body.Set("system", json::Value::Str(add.empty() ? std::string(kSystemPrompt) : std::string(kSystemPrompt) + "\n" + add));
     // Only the tools the chat's settings offer: none in "chat only", the read-only ones in "look only", and only the
     // chosen groups. The whole table is the biggest part of each request, so this is where the tokens are saved.
+    // With tool search (the default), every allowed tool is sent with "defer_loading": true after the one tool that is
+    // not deferred (the search tool; the API refuses a request whose tools are all deferred), and Claude loads only the
+    // definitions it looks up. The tools are sorted by name so the list is the same bytes on every request (the cached
+    // prefix: tools, system, earlier messages).
     if (cs.toolMode != chat::ToolMode::ChatOnly) {
-        json::Value tools = json::Value::Arr();
+        std::vector<json::Value> allowed;
         for (json::Value& t : ToolsJson(m_registry).array) {
             const json::Value* n = t.Get("name");
             const Command* c = nullptr;
             if (n && n->IsString()) for (const Command* x : m_registry.List()) if (McpServer::ToolName(x->name) == n->string) { c = x; break; }
             if (c && !cs.ToolAllowed(c->name, (c->flags & flag::Mutates) != 0)) continue;
             if (cs.stream) t.Set("eager_input_streaming", json::Value::Boolean(true));   // a long script arrives as it is written
-            tools.Push(std::move(t));
+            if (cs.toolSearch) t.Set("defer_loading", json::Value::Boolean(true));
+            allowed.push_back(std::move(t));
         }
-        if (!tools.array.empty()) body.Set("tools", std::move(tools));
+        auto nameOf = [](const json::Value& t) { const json::Value* n = t.Get("name"); return n && n->IsString() ? n->string : std::string(); };
+        std::stable_sort(allowed.begin(), allowed.end(), [&](const json::Value& a, const json::Value& b) { return nameOf(a) < nameOf(b); });
+        if (!allowed.empty()) {
+            json::Value tools = json::Value::Arr();
+            if (cs.toolSearch) tools.Push(json::Value::Obj().Set("type", json::Value::Str(kToolSearchType)).Set("name", json::Value::Str(kToolSearchName)));
+            for (json::Value& t : allowed) tools.Push(std::move(t));
+            body.Set("tools", std::move(tools));
+        }
     }
     body.Set("messages", m_messages);
     body.Set("cache_control", json::Value::Obj().Set("type", json::Value::Str("ephemeral")));   // the tools and history are re-sent each turn
@@ -681,6 +742,10 @@ bool Agent::Begin(const std::string& task, bool followUp) {
             m_messages.array.pop_back();
         }
     }
+    // A long chat: the old command answers are replaced by a short note, once, here at the start of a follow-up (not in
+    // the middle of a reply's tool calls, and not on every turn, so the cached prefix is rewritten only this once).
+    if (followUp && !onPlan() && TrimOldResults(m_messages, m_settings.trimHistoryTokens, m_settings.keepResults))
+        Note("The chat is long: old command answers were replaced by a short note to save tokens.");
     if (userContent.array.empty()) {
         m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Str(m_task)));
     } else {
@@ -949,7 +1014,7 @@ void Agent::FinishTool(AgentStep& s, Result r) {
     Note("Step " + std::to_string(s.index) + ": " + s.summary);
     // The tool_result: the command's answer as JSON text (cut to a size), and the pictures it made.
     json::Value blocks = json::Value::Arr();
-    blocks.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(Cut(json::Write(r.ToJson()), (std::size_t)m_settings.resultChars))));
+    blocks.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(CutResult(json::Write(r.ToJson()), (std::size_t)std::max(200, m_settings.resultChars)))));
     for (const Attachment& a : r.attachments)
         blocks.Push(json::Value::Obj().Set("type", json::Value::Str("image"))
                         .Set("source", json::Value::Obj().Set("type", json::Value::Str("base64")).Set("media_type", json::Value::Str(a.mimeType)).Set("data", json::Value::Str(a.base64))));

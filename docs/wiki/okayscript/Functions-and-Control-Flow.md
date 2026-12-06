@@ -11,6 +11,7 @@ Contents
 - [Functions](#functions)
 - [Parameters: read, ref and own](#parameters-read-ref-and-own)
 - [Default argument values](#default-argument-values)
+- [Named arguments](#named-arguments)
 - [Results and return](#results-and-return)
 - [ref results](#ref-results)
 - [Generic functions](#generic-functions)
@@ -170,7 +171,7 @@ Status: **Implemented**.
 - Only the last parameters can have defaults (OS2066 otherwise), and never a `ref` parameter (OS2066).
 - The default is worked out at each call that leaves it out, in the module of the function (so it may use that
   module's private constants).
-- There are no named arguments: arguments are matched by position.
+- Arguments are matched by position, or by name: see [Named arguments](#named-arguments).
 
 ```okayscript run
 function Add(int a, int b = 10, int c = 100) -> int {
@@ -186,6 +187,71 @@ print(Add(1, 2, 3))
 111
 103
 6
+```
+
+## Named arguments
+
+Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 8, design
+note section 72.3). The script VM has them too, but checks them while the program runs.
+
+- `F(1, d: 5)` gives the argument for the parameter named `d`. Named arguments work for functions, methods,
+  constructors (`P(b: 7)`) and generic functions (the type arguments are worked out from them as well).
+- Arguments by position come first; once one is named, the rest must be named too (OS2242). Named ones may be in any
+  order.
+- A parameter left out gets its [default value](#default-argument-values); one without a default must be given
+  (OS2243). So the parameters with defaults can be skipped one by one: `Box(1, d: 5)` keeps `h`'s default.
+- Everything is checked while compiling: a name the function does not have is OS2240 (the message lists its
+  parameters), and a parameter given twice (by name, or by position and by name) is OS2241.
+- The call is put in the parameters' order before it is checked, so it compiles to the call written by position, with
+  the defaults filled in. Arguments are worked out in the order they are written. When the names put two arguments that
+  do something (a call, an assignment) in another order than the parameters, the call is refused (OS2244) instead of
+  running them in another order: write them in the parameters' order, or put the values in variables first. Literals,
+  names, fields and lambdas may be written in any order.
+- Function values, lambdas held in variables, interface methods, enum cases and built-in calls such as `print` take
+  their arguments by position only (OS2245), and so does a C function with `...`.
+
+```okayscript run
+function Box(int w, int h = 2, int d = 3) -> int {
+    return w * 100 + h * 10 + d
+}
+
+print(Box(1, d: 5))
+print(Box(d: 1, w: 2, h: 3))
+
+struct Pen {
+    int size
+    constructor(int width = 1, int scale = 2) {
+        size = width * scale
+    }
+    function Line(this, int length, int dashes = 0) -> int {
+        return length * size + dashes
+    }
+}
+Pen p = Pen(scale: 5)
+print(p.size)
+print(p.Line(3, dashes: 1))
+```
+
+```output
+125
+231
+5
+16
+```
+
+A name the function does not have:
+
+```okayscript error=OS2240
+function Box(int w, int h = 2) -> int {
+    return w * h
+}
+print(Box(1, depth: 4))
+```
+
+```text
+main.okay:4:14: error OS2240: `Box` has no parameter named `depth` (its parameters: w, h)
+    print(Box(1, depth: 4))
+                 ^
 ```
 
 ## Results and return

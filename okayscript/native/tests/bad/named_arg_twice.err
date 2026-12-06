@@ -1,0 +1,1 @@
+bad/named_arg_twice.okay:4:12: error OS2241: the parameter `a` is given twice (the argument in its place, number 1, gives it already)

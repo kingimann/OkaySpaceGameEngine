@@ -1,0 +1,4 @@
+function F(int a, int b = 1, int c = 2) -> int {
+    return a + b + c
+}
+print(F(c: 1))

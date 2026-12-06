@@ -1,0 +1,1 @@
+bad/named_arg_function_value.okay:2:9: error OS2245: a named argument (`a: ..`) is for a function, a method or a constructor; this call takes its arguments by position

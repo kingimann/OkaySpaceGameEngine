@@ -109,6 +109,10 @@ struct Expr {
     bool parens = false;            // written inside ( )
     bool refArg = false;            // a call argument written `ref x` (design note 3.1 rule 3)
     bool ownArg = false;            // a call argument written `own x`
+    // A call argument written `name: value` (syntax point 8): the parameter it is for. The checker puts the arguments in
+    // the parameters' order (filling the ones left out from their default values) and clears this.
+    std::string argName;
+    int argNameLine = 0, argNameCol = 0;
     bool spawn = false;             // a Call written `spawn F(args)`: F runs on a new thread (design note 30)
     // Typed errors (design note 35): a Call of a function that `throws` is written `try F(args)` (1: the error goes to
     // the enclosing `try { } catch` block, or up to the caller) or `F(args) catch value` (2: on an error the call gives

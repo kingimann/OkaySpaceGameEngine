@@ -2253,6 +2253,15 @@ private:
                 ++depth_;
                 if (!Is(Tok::RParen)) {
                     for (;;) {
+                        // `name: value` names the parameter the argument is for (syntax point 8)
+                        std::string argName;
+                        int argLine = 0, argCol = 0;
+                        if (Is(Tok::Ident) && Peek(1).type == Tok::Colon && Peek().text.find('.') == std::string::npos) {
+                            argLine = Peek().line;
+                            argCol = Peek().column;
+                            argName = Next().text;
+                            Next();  // :
+                        }
                         // `ref x` lends x to be changed; `own x` gives it away (design note 3.1 rule 3)
                         bool isRef = IsWord("ref") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;
                         bool isOwn = IsWord("own") && Peek(1).type != Tok::Comma && Peek(1).type != Tok::RParen;
@@ -2260,6 +2269,9 @@ private:
                         ExprP arg = Expression();
                         arg->refArg = isRef;
                         arg->ownArg = isOwn;
+                        arg->argName = std::move(argName);
+                        arg->argNameLine = argLine;
+                        arg->argNameCol = argCol;
                         call->kids.push_back(std::move(arg));
                         if (!Is(Tok::Comma)) break;
                         Next();

@@ -1,0 +1,44 @@
+// Syntax point 8: named arguments, `F(1, d: 5)`, checked while compiling. They work with default values (point 7):
+// a parameter left out before the last one given gets its default. The call compiles to the call written by
+// position. Arguments run in the order they are written. Worked out by hand.
+function Box(int w, int h = 2, int d = 3) -> int {
+    return w * 100 + h * 10 + d
+}
+print(Box(1, d: 5))                // h is left out: 1, 2, 5
+print(Box(w: 4))                   // 4, 2, 3
+print(Box(d: 1, w: 2, h: 3))       // any order: 2, 3, 1
+print(Box(7, 8, d: 9))             // by position, then by name
+
+struct P {
+    int x
+    constructor(int a = 1, int b = 2) {
+        x = a * 10 + b
+    }
+    function Scale(this, int by = 1, int plus = 0) -> int {
+        return x * by + plus
+    }
+}
+P p = P(b: 7)                      // a constructor: a = 1
+print(p.x)                         // 17
+print(p.Scale(plus: 5))            // a method: 17 * 1 + 5
+print(p.Scale(by: 2))              // 34
+
+// a generic function: the type arguments come from the named arguments too
+function Pick<T>(T a, T b, bool first = true) -> T {
+    return if (first) a else b
+}
+print(Pick(1, 2, first: false))    // 2
+print(Pick(b: 8, a: 9))            // 9
+
+// written order is the order things run in
+int n = 0
+function Next(ref int c) -> int {
+    c++
+    return c
+}
+print(Box(Next(ref n), d: Next(ref n)))    // w = 1, d = 2: 122
+function Mark(int v) -> int {
+    print(v)
+    return v
+}
+print(Box(d: 4, w: Mark(5)))       // one argument with an effect may be moved: prints 5, then 524

@@ -5834,3 +5834,27 @@ code was read.
   List where nothing asks for one (`var xs = [1, 2]` stays an `int[2]`, as before); duplicate constant keys in one Map
   literal are not reported (the later value wins, as two `Set` calls would).
 
+### 72.3 Named arguments (point 8)
+
+- **Grammar.** A call argument may be written `name: value` (an identifier and `:` at the start of the argument; `ref`
+  and `own` come after the colon). The parser keeps the name on the argument (`Expr::argName`).
+- **Checking.** Before a call of a function, a method or a constructor is checked (and before a generic's type
+  arguments are worked out), `PlaceNamed` puts the arguments in the parameters' order: positional ones first, then
+  each named one in its parameter's place; the gaps before the last one given get copies of their defaults (the same
+  copies FillDefaults makes for left-out trailing arguments, checked in the function's own module). Refused, with the
+  existing message style: an unknown name, listing the parameters (OS2240); a parameter given twice (OS2241); a
+  positional argument after a named one (OS2242); a gap without a default (OS2243); names that reorder two arguments
+  that do something (OS2244, see below); a name on a call that takes arguments by position only, such as a function
+  value or `print` (OS2245, raised when such an argument reaches the checker unplaced).
+- **Order of evaluation.** After placing, the call is the positional call, so the arguments run in parameter order.
+  To keep "arguments run in the order they are written" true without temporaries, the checker refuses a reordering
+  that would change the order of two arguments that have an effect (anything but literals, names, fields, casts,
+  unary operators of those, and lambdas). One such argument may move: the others do nothing, so the order is not seen.
+- **Generated code.** The same as the positional call written by hand: nothing is left of the names after checking.
+- **Tests.** `run/named_args` (skipping a default, any order, positional then named, a constructor, a method, a generic
+  function, written-order evaluation), `bad/named_arg_unknown`, `bad/named_arg_twice`,
+  `bad/named_arg_positional_after`, `bad/named_arg_missing`, `bad/named_arg_order_effects`,
+  `bad/named_arg_function_value`.
+- **Not done:** names for interface methods called through an interface value and for enum cases with data (OS2245
+  today); hoisting arguments into temporaries so any reordering is allowed.
+

@@ -162,6 +162,9 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->parens = e->parens;
     c->refArg = e->refArg;
     c->ownArg = e->ownArg;
+    c->argName = e->argName;
+    c->argNameLine = e->argNameLine;
+    c->argNameCol = e->argNameCol;
     c->spawn = e->spawn;
     c->tryKind = e->tryKind;
     c->orElse = CloneExpr(e->orElse.get());
@@ -2566,6 +2569,88 @@ private:
         if (least == most) return Plural(most, "argument");
         return std::to_string(least) + " to " + std::to_string(most) + " arguments";
     }
+    // ---- named arguments (syntax point 8): `F(1, b: 5)`. The arguments are put in the parameters' order before the
+    // call is checked, so the call is then the call written with every argument in place: the parameters left out
+    // before the last one given get copies of their default values (FillDefaults' copies), and the generated code is
+    // that of the positional call. Arguments run in the order they are written; a reordering that would change when
+    // something with an effect (a call, an assignment) runs is refused (OS2244) rather than run in another order.
+    static bool PlainArg(const Expr& a) {
+        switch (a.kind) {
+        case ExprKind::Int: case ExprKind::Float: case ExprKind::Char: case ExprKind::Bool: case ExprKind::Str:
+        case ExprKind::Name: case ExprKind::Lambda:
+            return true;
+        case ExprKind::Field: case ExprKind::Unary: case ExprKind::Cast:
+            return a.op != "*" && !a.kids.empty() && PlainArg(*a.kids[0]);
+        default:
+            return false;
+        }
+    }
+    void PlaceNamed(Expr& e, const FuncDecl& d, const std::string& shown) {
+        bool any = false;
+        for (std::size_t i = 1; i < e.kids.size(); ++i) any = any || !e.kids[i]->argName.empty();
+        if (!any) return;
+        if (d.variadic)
+            FailAt("OS2245", e, "`" + shown + "` is a C function that takes further arguments (`...`): its arguments are "
+                                "given by position only");
+        const std::size_t np = d.params.size();
+        auto names = [&]() {
+            std::string all;
+            for (const Param& p : d.params) all += (all.empty() ? "" : ", ") + p.name;
+            return all.empty() ? std::string("it takes none") : "its parameters: " + all;
+        };
+        std::vector<std::unique_ptr<Expr>> slots(np);
+        std::vector<std::size_t> order;  // the parameter of each argument with an effect, in written order
+        std::size_t pos = 0;
+        std::string firstNamed;
+        for (std::size_t i = 1; i < e.kids.size(); ++i) {
+            std::unique_ptr<Expr>& a = e.kids[i];
+            std::size_t at = 0;
+            if (a->argName.empty()) {
+                if (!firstNamed.empty())
+                    FailAt("OS2242", *a, "an argument without a name cannot come after a named one (`" + firstNamed +
+                                         ": ..`): name it too, or write it before the named ones");
+                if (pos >= np)
+                    FailAt("OS2005", *a, "`" + shown + "` takes " + Plural(np, "argument") + ", got more");
+                at = pos++;
+            } else {
+                if (firstNamed.empty()) firstNamed = a->argName;
+                at = np;
+                for (std::size_t k = 0; k < np; ++k)
+                    if (d.params[k].name == a->argName) at = k;
+                if (at == np)
+                    Fail("OS2240", a->argNameLine, a->argNameCol,
+                         "`" + shown + "` has no parameter named `" + a->argName + "` (" + names() + ")");
+                if (slots[at])
+                    Fail("OS2241", a->argNameLine, a->argNameCol,
+                         "the parameter `" + a->argName + "` is given twice" +
+                             (at < pos ? " (the argument in its place, number " + std::to_string(at + 1) + ", gives it already)"
+                                       : ""));
+                a->argName.clear();
+            }
+            if (!PlainArg(*a)) order.push_back(at);
+            slots[at] = std::move(a);
+        }
+        for (std::size_t k = 1; k < order.size(); ++k)
+            if (order[k] < order[k - 1])
+                FailAt("OS2244", e, "these named arguments are written in another order than `" + shown + "`'s parameters, "
+                                    "and more than one of them does something when worked out (a call, an assignment): "
+                                    "write them in the parameters' order, or put the values in variables first");
+        std::size_t last = 0;
+        for (std::size_t k = 0; k < np; ++k)
+            if (slots[k]) last = k + 1;
+        e.kids.resize(1);
+        for (std::size_t k = 0; k < last; ++k) {
+            if (!slots[k]) {
+                const Param& p = d.params[k];
+                if (!p.def)
+                    FailAt("OS2243", e, "`" + shown + "` needs a value for its parameter `" + p.name + "`, which has no "
+                                        "default value");
+                slots[k] = CloneExpr(p.def.get());
+                slots[k]->defaultArg = true;
+            }
+            e.kids.push_back(std::move(slots[k]));
+        }
+    }
     // A call that leaves out arguments whose parameters have default values gets copies of those values (checked by
     // Args in the function's own module).
     void FillDefaults(Expr& e, const FuncInfo& g, std::size_t first) {
@@ -4862,6 +4947,10 @@ private:
 
     // ---- expressions
     const Type* Check(Expr& e, const Type* want) {
+        if (!e.argName.empty())  // a `name: value` argument no function's parameters placed (syntax point 8)
+            Fail("OS2245", e.argNameLine, e.argNameCol,
+                 "a named argument (`" + e.argName + ": ..`) is for a function, a method or a constructor; this call takes "
+                 "its arguments by position");
         if (e.prechecked) {  // looked at already (an operator's left side): its annotations stand
             e.prechecked = false;
             return e.ty;
@@ -5929,6 +6018,9 @@ private:
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
             int mid = m->second;
+            if (const FuncDecl* md = P.funcs[static_cast<std::size_t>(mid)].decl)
+                PlaceNamed(e, *md, P.funcs[static_cast<std::size_t>(mid)].display);
+            nargs = e.kids.size() - 1;
             std::vector<const Type*> pre;
             if (P.funcs[static_cast<std::size_t>(mid)].isGeneric) {  // round E6 (X10): a method's own type parameters
                 mid = GenericCall(e, mid, callee, P.funcs[static_cast<std::size_t>(mid)].display, pre, true);
@@ -6614,6 +6706,8 @@ private:
             auto init = si.methods.find("Init");
             if (init != si.methods.end()) {
                 const FuncInfo& g = P.funcs[static_cast<std::size_t>(init->second)];
+                if (g.decl) PlaceNamed(e, *g.decl, g.display);
+                nargs = e.kids.size() - 1;
                 if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
                     Fail("OS2005", callee.line, callee.col,
                          "`" + g.display + "` takes " + ArgCount(g, 1) + ", got " + std::to_string(nargs));
@@ -7384,7 +7478,7 @@ private:
         for (int pass = 0; pass < 2; ++pass) {
             for (std::size_t i = 0; i < nargs && first + i < params.size(); ++i) {
                 Expr& arg = *e.kids[i + 1];
-                if (pre[i] || (pass == 0 && IsAnyLiteral(arg))) continue;
+                if (pre[i] || arg.defaultArg || (pass == 0 && IsAnyLiteral(arg))) continue;
                 const TypeRef& pr = *params[first + i];
                 const TypeRef* fc = FuncConstraint(pr, tps);
                 if (UntypedLambda(arg) && (pr.kind == TypeRef::Kind::Func || fc)) continue;  // after the others (below)
@@ -7614,6 +7708,7 @@ private:
         return t;
     }
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
+        if (const FuncDecl* d = P.funcs[static_cast<std::size_t>(idx)].decl) PlaceNamed(e, *d, name);
         std::size_t nargs = e.kids.size() - 1;
         std::vector<const Type*> pre;
         if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {

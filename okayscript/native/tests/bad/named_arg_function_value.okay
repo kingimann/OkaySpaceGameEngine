@@ -1,0 +1,2 @@
+var f = (int a) => a * 2
+print(f(a: 1))

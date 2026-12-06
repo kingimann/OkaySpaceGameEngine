@@ -1,0 +1,5 @@
+section: OkayScript
+---
+- Compiled OkayScript calls can name their arguments: `Box(1, depth: 5)` skips
+  the arguments in between, which keep their default values. A wrong or
+  repeated name is reported when the program is compiled.

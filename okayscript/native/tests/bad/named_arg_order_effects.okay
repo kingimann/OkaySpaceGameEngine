@@ -1,0 +1,8 @@
+function G(int v) -> int {
+    print(v)
+    return v
+}
+function F(int a, int b) -> int {
+    return a + b
+}
+print(F(b: G(1), a: G(2)))

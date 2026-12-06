@@ -4868,6 +4868,14 @@ reason bit) made the test fail each time. Time per call or frame, `--release`, b
 tap-or-hold 2.1x (1.2 against 2.5 ns), "use key is" 3.1x. In the engine (Release build, `tests/test_okayscript_systems.cpp`, a 210-object scene with 8 touch controls and 2 fingers, best of 5): `TouchControls::Sample` 4.0 against 4.1 us (+3%, the scene walk dominates), `LeanKeyTaken` 0.96 against 0.99 us (+3%), the held keys 0.17 against 0.44 us (2.5x); the same test found 24,000 touch frames and 155,600 key cases the same. The engine's input tests (`test_input_deep`, `test_input_keyboard_mouse`, `test_touch_controls`, `test_ui_input_guard`, `test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_INPUT=1` and with `=0` (`test_input_wiring`, `test_interact_seat_dialogue` and `test_mobile` were not run here: the disk was too full to link them). Unverified: a real Windows run,
 quiet-machine timings.
 
+**Plain char on ARM64.** The first real ARM64 run (CI) differed in the Interact reads and "use key down": the C++
+widened a key's char with `(int)(char)code`, and plain char is unsigned on Linux AArch64 (signed on x86-64 and with
+MSVC), so a code above 127 reached the device read as 200 there and as -56 everywhere else; the OkayScript always
+sign-extends (`Char`). The C++ now says `signed char`, the same answer on every machine (the engine turns the code
+back into a `char`, so nothing it reads changes). `input_compare` checks codes -128 to 255 directly, and
+`input_compare_uchar` runs the whole program with `-funsigned-char` (`interop/NAME.cxxflags`), which gave the ARM64
+job's exact counts on x86-64 before the fix. Not a compiler problem: the ARM64 code generator did what it was asked.
+
 **Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
 found.
 

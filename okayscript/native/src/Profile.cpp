@@ -67,7 +67,8 @@ Table ReadTable(const std::vector<unsigned char>& b) {
         tab + filesOff + nFiles * 8 > b.size())
         return t;
     const std::uint64_t base = startAddr - startOff;
-    auto text = [&](std::uint64_t off, std::uint64_t len) {
+    // tests/check_dwarf.cpp reads the same table with its own code on purpose: it checks the writer independently
+    auto text = [&](std::uint64_t off, std::uint64_t len) {  // dup-allow: check_dwarf keeps its own reader
         if (tab + off + len > b.size()) return std::string("?");
         return std::string(reinterpret_cast<const char*>(&b[static_cast<std::size_t>(tab + off)]), static_cast<std::size_t>(len));
     };

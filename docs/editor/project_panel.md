@@ -18,6 +18,13 @@ The Project panel is the editor's asset browser: a folder tree on the left, the 
   file that is not there. The **Folder / Project** button next to the type filter chooses where the search looks. Ctrl+F jumps to
   the search box. The left side has smart filters (all models, all textures, recently changed, unused assets) with their counts,
   and your favourite folders. All of it is read from the asset database (see `asset_database.md`), not from the disk.
+- **Move around.** Arrow buttons at the top left: **Back**, **Forward** and **Up** (Up is greyed in Assets; in a smart view it goes back
+  to the folder view). The path after **Assets** is clickable; when it does not fit, the oldest folders go behind a **...** button
+  (hover it for the whole path). The toolbar on the right shares the path's row when both fit and moves to a row of its own when they
+  do not. The strip under the files shares the space with them: the list keeps at least 110 pixels (60% of a very short dock) and the
+  strip scrolls (`editor/ProjectLayout.hpp`: `DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown`). Paths go to the asset
+  database as UTF-8 (`ToNative` / `FromNative` in `editor/ProjectPaths.hpp`), so on Windows folders with accented or non-Latin names
+  are listed and drawn correctly (2026-12-06; not yet seen on Windows).
 - **Look.** Grid or list (the button in the toolbar), and a tile-size slider; the **...** menu has Small, Medium and Large and shows
   how many assets are indexed and how long the last refresh took. Textures, audio (a waveform), models, mesh files, materials (a
   sphere), prefabs and scenes get a real picture; a script or data file keeps its type icon. Pictures come from the database's

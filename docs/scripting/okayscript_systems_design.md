@@ -6136,7 +6136,9 @@ combat)"): the engine's inventory rules and combat maths in OkayScript, beside t
   Weapon's magazine, reload and fire timing). `okay::Inventory`, `InventoryOps`, `ItemDatabase::StackLimit`,
   `HealthStat`, `SurvivalStats`, `WeaponBook`, `MeleeAttacker` and `RangedWeapon` call them with their own data; the
   events, network notices and scene walks stay where they were and happen at the same points. The comparison tests use
-  the same templates on plain data, so what is compared is the engine's own text.
+  the same templates on plain data, so what is compared is the engine's own text. The engine's own tests pass with the moved
+  C++ (Release build, Linux): inventory core, ops, moves, durability, persist and craft, gameplay, use, equipment, grid
+  inventory, NPC crafting, weapons, damage, survival and death lock (14 programs, 881 checks, 0 failures).
 - **The ports.** `okayscript/engine/gameplay/inventory.okay` works on the caller's slot buffer through pointers (two
   bags may be the same buffer, as in the C++), with items and instance data as numbers and their facts in tables (stack
   size, weight, definition or none, display-name rank; empty, unique, stacks at all). `combat.okay` is plain functions

@@ -514,6 +514,8 @@ inline const VsRule kNodeRules[] = {
 // Text-script functions (the Fn.* nodes), matched on the name without "Fn.".
 inline const VsRule kBuiltinRules[] = {
     // ---- The OkayEngine API's widget, music and particle functions, by the job they do (above the per-area rows)
+    {"Okay.Story.start_dialogue", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.stop_dialogue", "Quests & Dialogue", "Dialogue"},
+    {"Okay.Story.dialogue_active", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.*", "Quests & Dialogue", "Quests"},
     {"Okay.Particles.*", "Particles & Trails", ""}, {"Okay.Audio.music_*", "Music & Volume", ""},
     {"Okay.Audio.master_volume", "Music & Volume", ""}, {"Okay.Audio.set_master_volume", "Music & Volume", ""},
     {"Okay.Audio.set_muted", "Music & Volume", ""}, {"Okay.Audio.mute_group", "Music & Volume", ""},
@@ -1099,6 +1101,8 @@ inline const VsRule kApiRules[] = {
     {"Okay.Timer.*", "Waiting & Timers", "Delayed Calls"}, {"Okay.Input.Action*", "Gamepad & Controls", "Named Actions"},
     {"Okay.Input.Pad*", "Gamepad & Controls", "Controllers"},
     // The widget, music, particle and local-transform entries (component rows of the VM coverage, step 5).
+    {"Okay.Story.StartDialogue*", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.StopDialogue*", "Quests & Dialogue", "Dialogue"},
+    {"Okay.Story.DialogueActive*", "Quests & Dialogue", "Dialogue"}, {"Okay.Story.*", "Quests & Dialogue", "Quests"},
     {"Okay.Particles.*", "Particles & Trails", ""}, {"Okay.Audio.Music*", "Music & Volume", ""},
     {"Okay.Audio.MasterVolume*", "Music & Volume", ""}, {"Okay.Audio.SetMasterVolume*", "Music & Volume", ""},
     {"Okay.Audio.SetMuted*", "Music & Volume", ""}, {"Okay.Audio.MuteGroup*", "Music & Volume", ""},

@@ -322,6 +322,51 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      # The editor's split-off debug information (scripts/build-windows-dist.sh moves the DWARF of OkayEngine.exe into
+      # build-win-symbols/OkayEngine.debug, the file release.yml attaches to a release), kept so a crash report from a test build can be read.
+      # A report names its build "pe-<link time>-<image size>" from the running exe's PE header (shared/CrashHandler.hpp); the artifact carries
+      # that name. `x86_64-w64-mingw32-nm -C OkayEngine.debug` lists every function's address (image base 0x140000000; the file keeps the PE
+      # symbol table, so engine code built without -g is named too) and `x86_64-w64-mingw32-addr2line -f -C -e OkayEngine.debug <address>`
+      # gives the file and line of the editor's own code (docs/online/crash_reports.md). Only on GitHub, for us (CLAUDE.md rule 19b): nothing
+      # links to it and the launcher never reads it. The other programs are built without -g, so they have no debug file (their symbol tables
+      # are in the programs themselves, in dev-dist). Kept 14 days (dev-dist 3), so a report that comes in a week later still resolves.
+      # A problem here never stops the test build: it only means this build's crash reports stay offsets.
+      - name: Name the editor's debug file after its build
+        id: symbols
+        env:
+          VER: ${{ steps.number.outputs.ver }}
+          SHA: ${{ steps.who.outputs.sha }}
+        run: |
+          if [ ! -s build-win-symbols/OkayEngine.debug ]; then
+            echo "::warning title=No debug file::build-win-symbols/OkayEngine.debug was not made, so this test build's crash reports cannot be resolved to functions."
+            exit 0
+          fi
+          # The build id the crash handler writes: the stripped exe's TimeDateStamp (8 hex digits) and SizeOfImage (hex), upper case.
+          BUILD_ID="$(python3 -I -c 'import struct, sys
+          d = open(sys.argv[1], "rb").read(4096); o = struct.unpack_from("<I", d, 0x3C)[0]
+          assert d[o:o + 4] == b"PE\0\0", "not a PE file"
+          print("pe-%08X-%X" % (struct.unpack_from("<I", d, o + 8)[0], struct.unpack_from("<I", d, o + 24 + 56)[0]))' build-win-dist/Tools/OkayEngine.exe || true)"
+          if ! [[ "$BUILD_ID" =~ ^pe-[0-9A-F]{8}-[0-9A-F]{1,8}$ ]]; then
+            echo "::warning title=No build id::could not read the PE header of OkayEngine.exe, so its debug file is not kept."
+            exit 0
+          fi
+          mkdir -p dev-symbols
+          cp build-win-symbols/OkayEngine.debug dev-symbols/
+          printf '{"build": "%s", "version": "%s", "commit": "%s", "program": "OkayEngine.exe", "imageBase": "0x140000000"}\n' \
+            "$BUILD_ID" "$VER" "$SHA" > dev-symbols/symbols.json
+          echo "build=$BUILD_ID" >> "$GITHUB_OUTPUT"
+          echo "Debug file of OkayEngine.exe kept as symbols-$BUILD_ID (test build $VER)."
+
+      - name: Keep the editor's debug file
+        if: steps.symbols.outputs.build != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: symbols-${{ steps.symbols.outputs.build }}
+          path: dev-symbols
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Say it did not work
         if: failure()
         run: |

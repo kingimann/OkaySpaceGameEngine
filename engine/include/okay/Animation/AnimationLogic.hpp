@@ -7,6 +7,8 @@
 //     cubic) and the keyframe reduction of a linear curve: the `Curve...Cpp` functions here.
 //   - The built-in humanoid's procedural motion (HumanoidMotion.hpp, engine/src/Animation/HumanoidMotion.cpp): the
 //     stride, the poses and the gestures, in HumanoidMotion::cpp; its dispatching functions are in that file.
+// The clip graph's evaluation on plain numbers (sampling, blend trees, transitions, pose blending) is a third part, in
+// ClipGraphLogic.hpp, under the same switch.
 // An engine built with the OkayScript version has both and runs the C++ one unless OKAY_OKAYSCRIPT_ANIMATION=1 is set
 // when it starts (UseOkayScript below: the OkayScript version is not yet as fast per call, CLAUDE.md rule 2b);
 // -DOKAY_OKAYSCRIPT_ANIMATION=OFF builds the C++ one only.

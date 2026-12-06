@@ -16,6 +16,7 @@
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Animation/AnimationCurve.hpp"
+#include "okay/Animation/ClipGraphLogic.hpp"
 #include "okay/Animation/HumanoidMotion.hpp"
 #include <algorithm>
 #include <cmath>
@@ -642,6 +643,102 @@ void TimeAnimation() {
     }
     okay::animlogic::SetUseOkayScript(false);
 }
+
+// ---- The clip graph (okay/Animation/ClipGraphLogic.hpp): the engine's path against the C++ versions. Blend weights,
+// pairs, crossfades and phases use no C library function: the same bits. The slerps and the layer sums use sin, cos
+// and acos: within a bound, which the line prints (clipgraph_compare.cpp checks them bit for bit with the same math).
+void CompareClipGraph() {
+    namespace cl = okay::cliplogic;
+    using okay::Quat;
+    okay::animlogic::SetUseOkayScript(true);
+    auto unit = [] { return cl::QNormalized(Quat{RandF(-1, 1), RandF(-1, 1), RandF(-1, 1), RandF(-1, 1)}); };
+    auto qd = [](const Quat& a, const Quat& b) {
+        return std::fmax(std::fmax(std::fabs(a.x - b.x), std::fabs(a.y - b.y)), std::fmax(std::fabs(a.z - b.z), std::fabs(a.w - b.w)));
+    };
+    int n = 0, exact = 0;
+    float worst = 0.0f;
+    for (int i = 0; i < 20000; ++i) {
+        const Quat a = unit(), b = unit();
+        const float u = RandF(0.0f, 1.0f);
+        const float d = qd(cl::SlerpShort(a, b, u), cl::SlerpShortCpp(a, b, u));
+        worst = std::fmax(worst, d);
+        cl::Trs ta, tb;
+        ta.r = a; tb.r = b; ta.p = okay::Vec3{RandF(-1, 1), 0, 1}; tb.p = okay::Vec3{0, RandF(-1, 1), 2};
+        const cl::Trs c1 = cl::Crossfade(ta, tb, u), c2 = cl::CrossfadeCpp(ta, tb, u);
+        cl::PoseAccum s1, s2;
+        cl::PoseAccumAdd(s1, ta, tb, 0.25f + u, (i & 1) != 0);
+        cl::PoseAccumAddCpp(s2, ta, tb, 0.25f + u, (i & 1) != 0);
+        cl::PoseAccumAdd(s1, tb, ta, 1.0f - u, (i & 1) != 0);
+        cl::PoseAccumAddCpp(s2, tb, ta, 1.0f - u, (i & 1) != 0);
+        cl::Trs o1 = ta, o2 = ta;
+        cl::PoseAccumApply(s1, o1, u, (i & 1) != 0);
+        cl::PoseAccumApplyCpp(s2, o2, u, (i & 1) != 0);
+        worst = std::fmax(worst, qd(o1.r, o2.r));
+        std::vector<cl::Point2> m;
+        const int k = 1 + static_cast<int>(Next() % 7);
+        for (int j = 0; j < k; ++j) m.push_back(cl::Point2{RandF(-3, 3), RandF(-3, 3)});
+        auto at = [&m](int j) { return m[static_cast<std::size_t>(j)]; };
+        std::vector<float> w1(m.size()), w2(m.size());
+        const float px = RandF(-4, 4), py = RandF(-4, 4);
+        cl::Weights2D(k, at, px, py, w1.data());
+        cl::Weights2DCpp(k, at, px, py, w2.data());
+        int l1, h1, l2, h2;
+        float x1, x2;
+        cl::PickMotions(k, at, px, l1, h1, x1);
+        cl::PickMotionsCpp(k, at, px, l2, h2, x2);
+        const float ph = RandF(-2, 2);
+        ++n;
+        if (w1 == w2 && l1 == l2 && h1 == h2 && x1 == x2 && c1.r.x == c2.r.x && c1.r.w == c2.r.w && c1.p.x == c2.p.x &&
+            s1.q.x == s2.q.x && s1.w == s2.w && cl::AdvanceBlendPhase(ph, u, true) == cl::AdvanceBlendPhaseCpp(ph, u, true) &&
+            cl::ExitTimeReached(ph, u, true) == cl::ExitTimeReachedCpp(ph, u, true))
+            ++exact;
+    }
+    okay::animlogic::SetUseOkayScript(false);
+    std::printf("  %d of %d blend weights, pairs, crossfades, sums and phases the same bits; slerps and landed sums "
+                "within %.9f (C library against okay.math)\n", exact, n, worst);
+    CHECK(exact == n);
+    CHECK(worst < 1e-5f);
+}
+
+// The time of the clip graph's engine functions, with the C++ and then the OkayScript version.
+void TimeClipGraph() {
+    namespace cl = okay::cliplogic;
+    using okay::Quat;
+    const Quat qa = cl::QNormalized(Quat{0.1f, 0.2f, 0.3f, 0.9f}), qb = cl::QNormalized(Quat{-0.4f, 0.1f, 0.2f, 0.8f});
+    const std::vector<cl::Point2> m = {{0, 0}, {0, -1.4f}, {0, -4}, {-1.4f, 0}, {1.4f, 0}, {0, 1.4f}, {0, 4}};
+    auto at = [&m](int j) { return m[static_cast<std::size_t>(j)]; };
+    const int kCalls = 400000;
+    for (int version = 0; version < 2; ++version) {
+        okay::animlogic::SetUseOkayScript(version == 1);
+        double best[3] = {1e9, 1e9, 1e9};
+        float sink = 0.0f, w[7];
+        for (int round = 0; round < 5; ++round) {
+            auto t = std::chrono::steady_clock::now();
+            for (int r = 0; r < kCalls; ++r) sink += cl::SlerpShort(qa, qb, static_cast<float>(r) * 2.4e-6f).x;
+            best[0] = std::min(best[0], Seconds(t));
+            t = std::chrono::steady_clock::now();
+            for (int r = 0; r < kCalls; ++r) { cl::Weights2D(7, at, static_cast<float>(r) * 1e-6f, -1.0f, w); sink += w[1]; }
+            best[1] = std::min(best[1], Seconds(t));
+            t = std::chrono::steady_clock::now();
+            cl::Trs t1, t2;
+            t1.r = qa; t2.r = qb;
+            for (int r = 0; r < kCalls; ++r) {
+                cl::PoseAccum acc;
+                cl::PoseAccumAdd(acc, t1, t1, 0.3f, false);
+                cl::PoseAccumAdd(acc, t2, t2, 0.7f, false);
+                cl::Trs c = t1;
+                cl::PoseAccumApply(acc, c, 0.5f, false);
+                sink += c.r.x;
+            }
+            best[2] = std::min(best[2], Seconds(t));
+        }
+        std::printf("  clip graph %s: SlerpShort %.1f ns, Weights2D (7 motions) %.1f ns, a bone's two-clip layer blend "
+                    "%.1f ns (best of 5)\n", okay::animlogic::ImplementationName(), best[0] * 1e9 / kCalls,
+                    best[1] * 1e9 / kCalls, best[2] * 1e9 / kCalls);
+        CHECK(sink == sink);
+    }
+    okay::animlogic::SetUseOkayScript(false);
+}
 }  // namespace
 
 int main() {
@@ -742,5 +839,9 @@ int main() {
     CompareAnimation();
     RUN_SUITE("Animation: time of the engine's functions");
     TimeAnimation();
+    RUN_SUITE("Clip graph: OkayScript against C++");
+    CompareClipGraph();
+    RUN_SUITE("Clip graph: time of the engine's functions");
+    TimeClipGraph();
     TEST_MAIN_RESULT();
 }

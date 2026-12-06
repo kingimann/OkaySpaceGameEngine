@@ -18,9 +18,8 @@ import lod
 // only lookups matter; where it uses std::map or a stable sort, the order is made total here. No outside source. Our
 // own code. Its C interface is mesh_c.okay; tests/okayscript_compare/interop/mesh_compare.cpp checks it.
 //
-// A skin with corner UVs: Build splits the corners into new vertices first and then reads the skin at those new
-// vertices, past its end. The C++ reads past its array there (undefined behaviour); this port stops with an index
-// error. The comparison never gives a skinned mesh corner UVs (design note 87).
+// A skin with corner UVs: Build splits the corners into new vertices first; each new vertex reads the skin of the vertex
+// it was split from (design note 88).
 
 public const int SKIN_PRESERVE = 0   // SkinPolicy::Preserve
 public const int SKIN_REFUSE = 1     // SkinPolicy::Refuse
@@ -372,7 +371,8 @@ function FindRoot(ref List<int> comp, int xIn) -> int {
 }
 
 function Build(ref S s, ms.Mesh inMesh, SkinData skin) {
-    ms.Mesh src = ms.SplitCornerUVs(inMesh)
+    var origin = List<int>()   // the input vertex each split vertex came from: where its skin is
+    ms.Mesh src = ms.SplitCornerUVsFrom(inMesh, ref origin)
     s.hasUV = ms.HasUVs(src)
     s.hasNormals = ms.HasNormals(src)
     unsigned long nv = src.vertices.Length()
@@ -436,8 +436,9 @@ function Build(ref S s, ms.Mesh inMesh, SkinData skin) {
             if (s.hasUV) { w.uv = src.uvs[vi] }
             if (s.hasNormals) { w.n = src.normals[vi] }
             if (s.hasSkin) {
-                w.sj = skin.joints[vi].j
-                w.sw = skin.weights[vi].w
+                unsigned long si = origin[vi] as unsigned long
+                w.sj = skin.joints[si].j
+                w.sw = skin.weights[si].w
             }
             int found = -1
             unsigned long pk = tr.v[k] as unsigned long

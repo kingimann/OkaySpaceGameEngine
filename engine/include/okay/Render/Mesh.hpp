@@ -547,11 +547,18 @@ struct Mesh {
     /// vertex i (with the UV of its first corner) and copies split off at seams
     /// come after, so seams and selections keep their numbers and a later
     /// weld folds the copies back. Without corner UVs it's a plain copy.
-    Mesh SplitCornerUVs() const {
+    /// `origin`, when given, receives for every vertex of the result the vertex
+    /// it was copied from (i for vertex i), so data kept beside the vertices (a
+    /// skin, say) can be split the same way.
+    Mesh SplitCornerUVs(std::vector<int>* origin = nullptr) const {
         Mesh m = *this;
+        const int nv = (int)vertices.size();
+        if (origin) {
+            origin->resize(vertices.size());
+            for (int i = 0; i < nv; ++i) (*origin)[i] = i;
+        }
         if (!HasCornerUVs()) return m;
         m.cornerUVs.clear();
-        const int nv = (int)vertices.size();
         const bool nrm = HasNormals();
         std::vector<char> seen(nv, 0);
         m.uvs.assign(nv, Vec2{0, 0});
@@ -573,6 +580,7 @@ struct Mesh {
                 m.uvs.push_back(t);
                 if (nrm) m.normals.push_back(normals[v]);
                 if (HasVertexColors()) m.vertexColors.push_back(vertexColors[v]);
+                if (origin) origin->push_back(v);
             }
             m.triangles[i] = it->second;
         }
@@ -599,8 +607,10 @@ struct Mesh {
             auto it = rep.find(k);
             grp[i] = (it == rep.end()) ? (rep[k] = (int)i) : it->second;
         }
+        const int nv = (int)vertices.size();
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) continue;   // a bad index: skip the triangle
             Vec3 fn = Vec3::Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]);
             normals[grp[a]] += fn; normals[grp[b]] += fn; normals[grp[c]] += fn;
         }

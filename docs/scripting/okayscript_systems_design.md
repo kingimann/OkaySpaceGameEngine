@@ -4584,7 +4584,7 @@ its C++ copies; no engine C++ file or CMake file changed.
 | `okayscript/engine/core/base64.okay` | `okay::base64` (`Core/Base64.hpp`) | `base64_compare` | 50,000 encodes (both alphabets, with and without padding) and 50,000 texts for each of the three decoders: good, broken (a character changed, added or removed, line breaks, an extra '='), random |
 | `okayscript/engine/math/bounds.okay` | `okay::Bounds` / `okay::AABB` (`Math/Bounds.hpp`) | `bounds_compare` | 14 functions on 100,000 cases: empty, flat and huge boxes, NaN and infinities, rays with zero, axis-parallel and unnormalised directions, starts inside, TRS, perspective and random matrices for Transform |
 | `okayscript/engine/core/utf8.okay` | `okay::utf8` (`Core/Utf8.hpp`) | `utf8_compare` | 15 functions on 50,000 texts: well-formed characters of every length mixed with every broken kind (lone continuation bytes, cut-short sequences, overlong forms, encoded surrogates, values above U+10FFFF, C0/C1/F5..FF, random bytes) |
-| `okayscript/engine/core/rng.okay` | `okay::Rng` (`Core/Rng.hpp`, PCG32) | `rng_compare` | 2,000 generator pairs (random seeds and streams, 0, all ones) drawing 50 times each through every function, the state text after every draw, forks by number and by name, SetState on 9 broken texts |
+| `okayscript/engine/core/rng.okay` (C interface `rng_c.okay`, section 88) | `okay::Rng` (`Core/Rng.hpp`, PCG32) | `rng_compare` | 2,000 generator pairs (random seeds and streams, 0, all ones) drawing 50 times each through every function, the state text after every draw, forks by number and by name, SetState on 9 broken texts |
 
 **Results, as run here** (linux-x64; `run_interop.sh` also on the windows-x64 objects through the stand-ins, as a shared
 library, and with `--release`; the linux-arm64 objects are built, their run is the ARM64 job's): every function gives
@@ -6689,7 +6689,8 @@ interface for all four, `mesh_c.okay`; `occlusion.okay` gained `SetCamera`, `occ
   triangle indices; the port skips triangles with a bad index, and the test gives it only meshes with good ones (or
   normals, so it is not called). The simplifier splits corner UVs into new vertices before reading the skin, then reads
   the skin at the new vertices, past its end, when a skinned mesh has corner UVs that differ; the port stops with an
-  index error there, and the test gives no skinned mesh corner UVs. Both are engine bugs to fix in the C++.
+  index error there, and the test gives no skinned mesh corner UVs. Both are engine bugs to fix in the C++. (Both
+  fixed in the C++ and the port since, with tests that failed before: section 88.)
 - **The C library's tangent.** `Perspective`, `SetCamera` and the LOD chain's switch heights use `tanf`, which glibc
   does not round correctly for every angle. The test runs the C++ again with a correctly rounded tangent where the
   first answer differs (`rounded_libm.hpp`, shared with `stream_compare`); with `OKAY_INTEROP_TIMING=1` it prints how
@@ -6727,3 +6728,95 @@ Cramer's rule, the closest point on a triangle by Voronoi regions (described in 
 Detection", chapter 5; written from the description), the link condition for a safe edge collapse, union-find, a binary
 heap, the inverse transpose for normals, the perspective and look-at matrices of plain projective geometry, and
 cofactor expansion for a 4 x 4 inverse. Our own code. Possible IP conflicts: none found.
+
+## 88. Two engine fixes, and comparative ports of the live-stream layer (2026-12-06)
+
+**The two C++ bugs section 87 found are fixed**, in the engine and the port, each with a test that failed before.
+
+- `Mesh::ComputeSmoothNormals` (`engine/include/okay/Render/Mesh.hpp`) skips a triangle with an index below 0 or past the
+  last vertex, as the port did. Before, it read and wrote past the vertex array. `tests/test_mesh3d.cpp` gives it four
+  good triangles and three with bad indices (`1 << 28`, -1, `1 << 29`); every normal must be (0, 1, 0). Before the fix
+  that test stopped with a segmentation fault.
+- `SimplifyMesh` (`engine/src/Optimize/MeshSimplify.cpp`) splits corner UVs into new vertices before reading the skin.
+  `Mesh::SplitCornerUVs` now takes an optional list that it fills with the source vertex of every output vertex, and
+  the simplifier reads each vertex's joints and weights at that source vertex. Before, it read them at the new
+  vertex's number, past the skin's end. `tests/test_optimize_simplify.cpp` simplifies a skinned cylinder whose
+  triangles' corner UVs alternate, with poison joints (7) and weights (9) kept in the skin's spare room just past its
+  end: every joint must be 0 or 1 and every weight must follow the height. Before the fix: 220 failures.
+- The port (`mesh.okay`'s new `SplitCornerUVsFrom`, `mesh_simplify.okay`) does the same, and `mesh_compare` no longer
+  leaves anything out: skinned meshes get corner UVs (373 skinned meshes, 45 of them with corner UVs) and any mesh in
+  the library can have a bad index. 0 differences. A planted bug (every split vertex reads vertex 0's skin) is caught.
+
+**The live-stream layer** (`engine/src/Stream`, 1,094 lines, with the parts of `Core/Utf8.hpp` it uses), ported the
+way of sections 84 to 87. New files in `okayscript/engine/stream/`: `live_text.okay` (`SanitizeText`,
+`SafeDisplayName`, `FoldCase`, the UTF-8 helpers), `live_events.okay` (platforms, roles, link states, the event),
+`live_commands.okay` (`ParseCommand`, permissions, the token bucket, `CommandBook` with cooldowns and the per-viewer
+rate limit), `live_moderation.okay` (the ignore list and banned words), `live_viewers.okay` (the viewer table),
+`live_sim.okay` (`SimProvider`: scheduled events, crowds, simulated drops, the script format) and `live_hub.okay`
+(`StreamHub`: de-duplication, moderation, commands, the built-in pause, resume and clear commands, join and leave,
+replies), with one C interface for all, `live_c.okay`. Compared by `tests/okayscript_compare/interop/live_compare.cpp`.
+The engine keeps running its C++.
+
+- **How the two hubs are compared.** A hub crosses the C line as a handle. `live_c.okay`'s `Dump` writes the whole state
+  as text in one fixed form: every event sent (with its hook), every drop and the drop counts, the link statuses, the
+  remembered event ids, every viewer with its command state, the command book (specs, index, last uses, the global
+  bucket), the filter, and each simulator with its sent replies and its queue in (time, order) order. Strings are
+  written as `<length>:<bytes>`, doubles as the 16 hex digits of their bits, maps sorted by key. The test includes the
+  C++ with its private members opened and writes the same text from the C++ objects. After every operation the two
+  texts must be the same, byte for byte.
+- **What the language has no word for yet.** The event is a `std::variant` of seven bodies. With no sum types, the
+  port's `StreamEvent` is one flat struct with a `kind` and every body's fields. The hub's listeners are
+  `std::function`s. With no function values, the port's hub keeps an outbox (`out`): every event sent, in order (the
+  test listens on `"*"` on the C++ side). Function values also cannot cross modules (OS2011), so a sort by a function
+  of another module is done in the module that has the function.
+- **Containers.** The C++ viewer table is two `std::unordered_map`s and a `std::set` of (last seen, handle) for "idle the
+  longest". The port keeps one List (a removed entry's place is taken by the last), two Maps, and finds the one idle
+  the longest by a walk for the smallest (last seen, handle): the set's first element, the same viewer every time.
+  The hub's remembered ids (an `unordered_set` and a `deque`) are a Map and a List read from a moving front. The
+  simulator's queue is a binary heap on (time, order), a total order, so it pops what `std::push_heap` and `pop_heap`
+  pop.
+- **Numbers in scripts follow the C library.** The C++ reads a script's numbers with `strtod` and `strtoll` on
+  `c_str()`. So a number ends at a NUL byte (and text that is empty up to a NUL reads as 0, yes), spaces before it are
+  skipped (the C locale's six), hex floats are read, and `ERANGE` (overflow, and glibc's underflow) means no. The port
+  does the same: its own hex-float reader rounds to nearest even and handles subnormals; decimals go through
+  `text.ParseF64Status`, whose status 2 is `ERANGE`. 40,000 random and chosen texts, 0 differences against glibc.
+  `live_compare` is not in the `windows-x64` run (its `.only`): MinGW's C library may read hex floats and underflow
+  another way. That means the engine itself reads a script number differently on another C library (unverified on
+  Windows). The port follows glibc.
+- **Cutting text at any byte.** The C++ cuts `std::string`s anywhere. OkayScript's `s[a..b]` stops the program when an
+  end falls inside a character, and text from a stream can be broken UTF-8. `live_text.Bytes(s, a, b)` makes the view
+  without that check (it still checks the range); every cut in the port uses it.
+- **`engine.core.rng` in a program.** `live_sim` imports the PCG32 port. `rng.okay` held its own `export "C"` list,
+  which a Windows program (not an object) may not have, so the demo could not be built for Windows. The list moved to a
+  new `okayscript/engine/core/rng_c.okay` (as the other ports' `*_c.okay`), which `rng_compare` now builds;
+  `rng_compare` still passes.
+- **Results.** Text and parsing: 189,713 compared (20,000 texts with control bytes, bidi marks, broken UTF-8, NUL bytes,
+  Latin-1, Greek, Cyrillic, Turkish and full-width letters through `SanitizeText`, `SafeDisplayName`, `FoldCase`,
+  `TruncateBytes`, `ParseCommand` under random options and the hook names; every code point to U+10FFF through
+  `FoldCodePoint`; the permission table; every fixed name), 0 differences. Script numbers: 80,000 compared, 0. Hubs: 400
+  hubs with random options, 100,000 operations (events fed by hand and from up to three simulators, command floods on a
+  quarter-second grid so times fall exactly on cooldown and window edges, scripts valid and broken, crowds, drops,
+  commands with aliases, limits, ignore lists, banned words that overlap, pause, clear, replies, idle viewers at
+  exactly their idle time, removals, new options): 100,000 whole-state dumps the same, 108,667 events sent, every drop
+  reason reached. As objects and as a shared library, debug and `--release`, and as Windows code through the
+  stand-ins. 24 of 25 planted bugs caught: the bidi range, the control range, a command name's length, a quoted
+  argument's start, the token bucket's test, the rate window's edge, the cooldown's and the viewer cooldown's tests,
+  an alias equal to its name, `_` as a word byte, the ignore test, where the next banned-word match starts, the idle
+  order's tie, a clock that steps back, the idle edge, the queue's tie order, the crowd's message count and times, the
+  hex float's rounding, the C spaces, the duplicate drop's name, the cheer's text, the status list, the remembered-id
+  window. The first run missed six; five were reached by new inputs (the grid times, the exact idle edge, overlapping
+  words, the other C spaces). The sixth cannot change an answer: `TruncateBytes`' first test with `<` in place of `<=`
+  gives the same text through the loop.
+- **The example.** `examples/okayscript_stream/live_demo.okay` plays a short script through the simulator into a hub
+  with three commands (one for moderators), a banned word and an ignored viewer: a cooldown, a hidden message, a
+  refused command, a sub, a cheer, a reward, a raid, a crowd voting, pause and resume, a dropped connection, viewers
+  leaving after 8 idle seconds. It prints `live_demo.out` (`shipped_examples.sh`: debug, `--release` and Windows code
+  through the stand-ins). The release ships the `live_*` modules beside it and `rng.okay` in `engine/core/` beside it.
+- **Language gaps found:** no sum types (the flat event); no function values (the outbox; OS2011 across modules); a
+  string compared with a literal needs `.AsStr()` (OS2002); a `const` cannot be a string; `s[a..b]` on a `str` cannot
+  cut broken UTF-8 and the library has no byte view (`text.FindLast` would stop on such text too); an `export "C"` list
+  in a module keeps any Windows program that imports it from building.
+
+**Written from** our own C++ (the same steps, checks and order of operations), the C standard's description of `strtod`
+and `strtoll`, IEEE 754 rounding to nearest even for the hex-float reader, Unicode's simple case folding as the C++
+writes it, and the textbook token bucket. Our own code. Possible IP conflicts: none found.

@@ -293,6 +293,14 @@ cp okayscript/engine/stream/streaming_grid.okay okayscript/engine/stream/lod.oka
    okayscript/engine/stream/math3d.okay okayscript/engine/stream/mesh.okay \
    okayscript/engine/stream/mesh_simplify.okay okayscript/engine/stream/mesh_merge.okay \
    "$OUT_DIR/examples/okayscript_stream/"
+# live_demo.okay imports the ports of the live-stream layer ("oslive"); their simulator imports engine.core.rng, which
+# the compiler finds in engine/core/ beside the program that imports it.
+cp okayscript/engine/stream/live_text.okay okayscript/engine/stream/live_events.okay \
+   okayscript/engine/stream/live_commands.okay okayscript/engine/stream/live_moderation.okay \
+   okayscript/engine/stream/live_viewers.okay okayscript/engine/stream/live_sim.okay \
+   okayscript/engine/stream/live_hub.okay "$OUT_DIR/examples/okayscript_stream/"
+mkdir -p "$OUT_DIR/examples/okayscript_stream/engine/core"
+cp okayscript/engine/core/rng.okay "$OUT_DIR/examples/okayscript_stream/engine/core/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 

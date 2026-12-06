@@ -1,0 +1,451 @@
+module live_hub
+import live_text as lt
+import live_events as le
+import live_commands as lc
+import live_moderation as lm
+import live_viewers as lv
+import live_sim as sim
+
+// The engine's live-stream hub (engine/src/Stream/StreamHub.cpp, okay::stream::StreamHub: providers merged, de-dup,
+// moderation, the viewer table, the command parser, the built-in pause/resume/clear commands, the drop log, chat
+// replies) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 88). The C++ stays
+// the engine's code; nothing in the engine calls this yet.
+//
+// What differs in shape, not in answers: the C++ holds any StreamProvider behind a pointer; the only provider the
+// engine has is the simulator, so this hub holds simulators (live_sim.okay) directly. The C++ calls listeners
+// (std::function) for each event; here every event goes out to `out`, in order, which is what a listener on "*" sees.
+// A listener that changes the hub while it is called (the C++ copies the listener list and looks the viewer up again
+// for that) has no counterpart here. Hook, VisualEntryName and ScriptFunctionName are ported as the names they make.
+//
+// Written from our own C++ (the same order of checks and events, the same drop reasons, limits and names). The C++
+// remembers seen event ids in a std::unordered_set with a std::deque for their order; here a Map and a List read from
+// a moving front. No outside source. Our own code. Its C interface is live_c.okay; tests/okayscript_compare/interop/
+// live_compare.cpp checks it against the C++.
+
+public const unsigned long MAX_DROP_LOG = 200
+
+// DropReason
+public const int DUPLICATE = 0
+public const int IGNORED = 1
+public const int BANNED_WORD = 2
+public const int NOT_PERMITTED = 3
+public const int GLOBAL_CAP = 4
+public const int VIEWER_RATE_LIMIT = 5
+public const int COOLDOWN = 6
+public const int VIEWER_COOLDOWN = 7
+public const int PAUSED = 8
+public const int DROP_REASONS = 9
+
+public function DropReasonName(int r) -> string_view {
+    if (r == DUPLICATE) { return "duplicate" }
+    if (r == IGNORED) { return "ignored" }
+    if (r == BANNED_WORD) { return "banned word" }
+    if (r == NOT_PERMITTED) { return "not permitted" }
+    if (r == GLOBAL_CAP) { return "global cap" }
+    if (r == VIEWER_RATE_LIMIT) { return "viewer rate limit" }
+    if (r == COOLDOWN) { return "cooldown" }
+    if (r == VIEWER_COOLDOWN) { return "viewer cooldown" }
+    if (r == PAUSED) { return "paused" }
+    return "unknown"
+}
+
+function FromVerdict(int v) -> int {
+    if (v == lc.NOT_PERMITTED) { return NOT_PERMITTED }
+    if (v == lc.GLOBAL_CAP) { return GLOBAL_CAP }
+    if (v == lc.VIEWER_RATE_LIMIT) { return VIEWER_RATE_LIMIT }
+    if (v == lc.COOLDOWN) { return COOLDOWN }
+    if (v == lc.VIEWER_COOLDOWN) { return VIEWER_COOLDOWN }
+    return NOT_PERMITTED
+}
+function Staff(int roles) -> bool { return (roles & (le.ROLE_MODERATOR | le.ROLE_BROADCASTER)) != 0 }
+
+// One event for game code.
+public struct EngineEvent {
+    public string name          // chat, command, follow, sub, cheer, redeem, raid, join, leave, status, paused, resumed
+    public string command
+    public string viewer
+    public unsigned int viewerHandle
+    public string userId        // empty unless exposeUserIds
+    public int platform
+    public int roles
+    public string text
+    public List<string> args
+    public long amount
+    public int tier
+    public string extra
+    public bool hidden
+    public double when
+}
+function NewEngineEvent(string_view name) -> EngineEvent {
+    return EngineEvent { name = string(name), command = string(), viewer = string(), viewerHandle = 0, userId = string(),
+                         platform = le.SIMULATOR, roles = le.ROLE_NONE, text = string(), args = List<string>(),
+                         amount = 0, tier = 0, extra = string(), hidden = false, when = 0.0 }
+}
+
+// "command:<command>" for commands, else the name.
+public function Hook(EngineEvent e) -> string {
+    if (e.name.AsStr() == "command") { return $"command:{e.command}" }
+    return e.name.Copy()
+}
+// "OnStreamEvent:" + the hook with spaces, tabs, ':' and '/' made '_'.
+public function VisualEntryName(string_view hook) -> string {
+    var t = string("OnStreamEvent:")
+    for (unsigned long i = 0; i < hook.length; i++) {
+        unsigned char c = hook[i]
+        if (c == 32 || c == 9 || c == 58 || c == 47) { t.PushByte(95) } else { t.PushByte(c) }
+    }
+    return t
+}
+public function ScriptFunctionName(string_view hook) -> string { return $"live_event:{hook}" }
+
+public struct DropRecord {
+    public double when
+    public string viewer
+    public string what
+    public int reason
+}
+
+public struct HubOptions {
+    public lc.ParseOptions parse
+    public unsigned long maxMessageBytes
+    public unsigned long maxNameCodePoints
+    public double idleTimeout
+    public unsigned long maxViewers
+    public unsigned long dedupWindow
+    public bool exposeUserIds
+    public bool persistViewers
+    public bool repliesEnabled
+    public double replyInterval
+    public string pauseCommand
+    public string resumeCommand
+    public string clearCommand
+}
+// The C++ defaults.
+public function DefaultOptions() -> HubOptions {
+    return HubOptions { parse = lc.DefaultParseOptions(), maxMessageBytes = 500, maxNameCodePoints = 25,
+                        idleTimeout = 300.0, maxViewers = 5000, dedupWindow = 4096, exposeUserIds = false,
+                        persistViewers = false, repliesEnabled = false, replyInterval = 5.0,
+                        pauseCommand = string("okaypause"), resumeCommand = string("okayresume"),
+                        clearCommand = string("okayclear") }
+}
+
+public struct LinkStatus {
+    public string provider
+    public int state
+    public string reason
+}
+
+public struct Hub {
+    public HubOptions opt
+    public List<sim.Sim> sims
+    public lc.CommandBook commands
+    public lm.Filter moderation
+    public lv.Table viewers
+    public List<EngineEvent> out          // every event sent, in order (a listener on "*")
+    public List<DropRecord> dropLog
+    public List<unsigned long> dropCounts
+    public List<LinkStatus> status
+    public unsigned long eventsIn
+    public unsigned long eventsOut
+    public bool paused
+    public double lastReply
+    public Map<string, bool> seen
+    public List<string> seenOrder
+    public unsigned long seenFront
+}
+
+public function NewHub(own HubOptions opt) -> Hub {
+    var counts = List<unsigned long>()
+    for (int k = 0; k < DROP_REASONS; k++) { counts.Push(0) }
+    var t = lv.NewTable()
+    t.maxViewers = opt.maxViewers
+    return Hub { opt = opt, sims = List<sim.Sim>(), commands = lc.NewBook(), moderation = lm.NewFilter(), viewers = t,
+                 out = List<EngineEvent>(), dropLog = List<DropRecord>(), dropCounts = counts,
+                 status = List<LinkStatus>(), eventsIn = 0, eventsOut = 0, paused = false, lastReply = -1e300,
+                 seen = Map<string, bool>(), seenOrder = List<string>(), seenFront = 0 }
+}
+
+public function AddSim(ref Hub h, own sim.Sim s) -> unsigned long {
+    h.sims.Push(s)
+    return h.sims.Length() - 1
+}
+public function ConnectAll(ref Hub h, string_view channel, double now) {
+    for (unsigned long k = 0; k < h.sims.Length(); k++) { sim.Connect(ref h.sims.At(k), channel, now) }
+}
+public function DisconnectAll(ref Hub h, double now) {
+    for (unsigned long k = 0; k < h.sims.Length(); k++) { sim.Disconnect(ref h.sims.At(k), now) }
+}
+
+function Emit(ref Hub h, own EngineEvent e) {
+    h.eventsOut++
+    h.out.Push(e)
+}
+
+function Drop(ref Hub h, int r, string_view viewer, string_view what, double now) {
+    h.dropCounts[r as unsigned long] = h.dropCounts[r as unsigned long] + 1
+    h.dropLog.Push(DropRecord { when = now, viewer = string(viewer), what = string(what), reason = r })
+    while (h.dropLog.Length() > MAX_DROP_LOG) { h.dropLog.RemoveAt(0) }
+}
+
+function SeenBefore(ref Hub h, string_view eventId) -> bool {
+    if (h.opt.dedupWindow == 0) { return false }
+    string id = string(eventId)
+    if (h.seen.Has(id)) { return true }
+    h.seen.Set(id.Copy(), true)
+    h.seenOrder.Push(id)
+    while (h.seenOrder.Length() - h.seenFront > h.opt.dedupWindow) {
+        string front = h.seenOrder[h.seenFront].Copy()
+        h.seen.Remove(front)
+        h.seenOrder[h.seenFront] = string()
+        h.seenFront++
+    }
+    if (h.seenFront > 4096 && h.seenFront * 2 > h.seenOrder.Length()) {   // drop the read front now and then
+        var kept = List<string>()
+        for (unsigned long k = h.seenFront; k < h.seenOrder.Length(); k++) { kept.Push(h.seenOrder[k].Copy()) }
+        h.seenOrder = kept
+        h.seenFront = 0
+    }
+    return false
+}
+
+// Base: an event's name, platform, time, roles (and user id when exposed) and, given a table entry, the viewer.
+function Base(ref Hub h, string_view name, int entry, le.StreamEvent ev) -> EngineEvent {
+    var e = NewEngineEvent(name)
+    e.platform = ev.platform
+    e.when = ev.when
+    if (le.HasWho(ev)) {
+        e.roles = ev.user.roles
+        if (h.opt.exposeUserIds) { e.userId = ev.user.userId.Copy() }
+    }
+    if (entry >= 0) {
+        unsigned long i = entry as unsigned long
+        e.viewer = lv.At(ref h.viewers, entry).displayName.Copy()
+        e.viewerHandle = lv.At(ref h.viewers, entry).handle
+    }
+    return e
+}
+
+function EmitLeave(ref Hub h, lv.ViewerEntry v, double now) {
+    var e = NewEngineEvent("leave")
+    e.viewer = v.displayName.Copy()
+    e.viewerHandle = v.handle
+    e.platform = v.platform
+    e.roles = v.roles
+    e.when = now
+    if (h.opt.exposeUserIds) {
+        string_view k = v.key.AsStr()
+        unsigned long colon = 0
+        while (colon < k.length && k[colon] != 58) { colon++ }
+        if (colon < k.length) { e.userId = string(lt.Bytes(k, colon + 1, k.length)) }
+    }
+    Emit(ref h, e)
+}
+
+public function SetPaused(ref Hub h, bool paused, double now) {
+    if (paused == h.paused) { return }
+    h.paused = paused
+    var e = NewEngineEvent("resumed")
+    if (paused) { e = NewEngineEvent("paused") }
+    e.when = now
+    Emit(ref h, e)
+}
+
+public function ClearViewers(ref Hub h, double now) {
+    List<lv.ViewerEntry> gone = lv.Clear(ref h.viewers)
+    foreach (v in gone) { EmitLeave(ref h, v, now) }
+}
+
+function IsBuiltIn(lc.ParsedCommand cmd, string_view n) -> bool {
+    return n.length > 0 && cmd.name == lt.FoldCase(n)
+}
+function BuiltIn(ref Hub h, lc.ParsedCommand cmd, int roles, double now) -> bool {
+    if (!Staff(roles)) { return false }
+    if (IsBuiltIn(cmd, h.opt.pauseCommand.AsStr())) {
+        SetPaused(ref h, true, now)
+        return true
+    }
+    if (IsBuiltIn(cmd, h.opt.resumeCommand.AsStr())) {
+        SetPaused(ref h, false, now)
+        return true
+    }
+    if (IsBuiltIn(cmd, h.opt.clearCommand.AsStr())) {
+        ClearViewers(ref h, now)
+        return true
+    }
+    return false
+}
+
+// The last status a provider reported: its index in `status`, or -1.
+public function LastStatus(Hub h, string_view provider) -> int {
+    for (unsigned long k = 0; k < h.status.Length(); k++) { if (h.status[k].provider.AsStr() == provider) { return k as int } }
+    return -1
+}
+
+// Feed: one event as if a provider had delivered it; returns how many engine events went out.
+public function Feed(ref Hub h, le.StreamEvent ev, double now) -> unsigned long {
+    unsigned long before = h.eventsOut
+    Handle(ref h, ev, now, "feed")
+    return h.eventsOut - before
+}
+
+function Handle(ref Hub h, le.StreamEvent input, double now, string_view source) -> unsigned long {
+    h.eventsIn++
+    unsigned long before = h.eventsOut
+    h.viewers.maxViewers = h.opt.maxViewers   // the options may have changed since the last event
+    le.StreamEvent ev = le.CopyEvent(input)
+    if (ev.when == 0.0) { ev.when = now }
+    string_view kindName = le.EventKindName(ev.kind)
+
+    // De-dup within one source: ids are only unique inside the stream that made them.
+    if (ev.eventId.Length() > 0) {
+        string id = $"{source}:{le.PlatformName(ev.platform)}:{ev.eventId}"
+        if (SeenBefore(ref h, id.AsStr())) {
+            var who = string()
+            if (le.HasWho(ev)) { who = lt.SafeDisplayName(ev.user.displayName.AsStr(), h.opt.maxNameCodePoints) }
+            Drop(ref h, DUPLICATE, who.AsStr(), kindName, now)
+            return 0
+        }
+    }
+
+    if (ev.kind == le.STATUS) {
+        int at = LastStatus(h, ev.provider.AsStr())
+        var st = LinkStatus { provider = ev.provider.Copy(), state = ev.state, reason = ev.reason.Copy() }
+        if (at < 0) { h.status.Push(st) } else { h.status[at as unsigned long] = st }
+        var e = Base(ref h, "status", -1, ev)
+        e.extra = string(le.LinkStateName(ev.state))
+        e.text = lt.SanitizeText(ev.reason.AsStr(), h.opt.maxMessageBytes)
+        string stateName = e.extra.Copy()
+        e.args.Push(ev.provider.Copy())
+        e.args.Push(stateName)
+        Emit(ref h, e)
+        return h.eventsOut - before
+    }
+
+    int roles = ev.user.roles
+    string safeName = lt.SafeDisplayName(ev.user.displayName.AsStr(), h.opt.maxNameCodePoints)
+    if (lm.IsIgnored(h.moderation, ev.user)) {
+        Drop(ref h, IGNORED, safeName.AsStr(), kindName, now)
+        return 0
+    }
+    if (lm.HasBannedWord(h.moderation, safeName.AsStr())) {
+        safeName = lt.SafeDisplayName(h.moderation.hiddenName.AsStr(), h.opt.maxNameCodePoints)
+    }
+
+    // The text this event carries, cleaned; a banned word hides it (a chat message may be dropped instead).
+    string_view raw = ""
+    if (ev.kind == le.CHAT || ev.kind == le.SUB || ev.kind == le.CHEER) { raw = ev.text.AsStr() }
+    if (ev.kind == le.REDEMPTION) { raw = ev.input.AsStr() }
+    string text = lt.SanitizeText(raw, h.opt.maxMessageBytes)
+    bool hidden = lm.HasBannedWord(h.moderation, text.AsStr())
+    if (hidden && ev.kind == le.CHAT && h.moderation.action == lm.DROP) {
+        Drop(ref h, BANNED_WORD, safeName.AsStr(), kindName, now)
+        return 0
+    }
+
+    var evicted = List<lv.ViewerEntry>()
+    bool joined = false
+    int idx = lv.Touch(ref h.viewers, ev.platform, ev.user, safeName.AsStr(), now, ref joined, ref evicted)
+    unsigned int handle = 0
+    if (idx >= 0) { handle = lv.At(ref h.viewers, idx).handle }
+    foreach (v in evicted) { EmitLeave(ref h, v, now) }
+    if (joined) {
+        var j = Base(ref h, "join", lv.FindHandle(h.viewers, handle), ev)
+        Emit(ref h, j)
+    }
+    if (ev.kind == le.CHAT && handle != 0) {
+        int c = lv.FindHandle(h.viewers, handle)
+        if (c >= 0) { lv.At(ref h.viewers, c).messages = lv.At(ref h.viewers, c).messages + 1 }
+    }
+
+    int cur = -1
+    if (handle != 0) { cur = lv.FindHandle(h.viewers, handle) }
+    var e = Base(ref h, kindName, cur, ev)
+    if (e.viewerHandle == 0) { e.viewer = safeName.Copy() }
+    if (hidden) { e.text = h.moderation.hiddenText.Copy() } else { e.text = text.Copy() }
+    e.hidden = hidden
+    if (ev.kind == le.SUB) {
+        e.tier = ev.tier
+        if (ev.isGift) {
+            e.amount = ev.giftCount as long
+            e.extra = string("gift")
+        } else {
+            e.amount = ev.months as long
+        }
+    } else if (ev.kind == le.CHEER) {
+        e.amount = ev.amount
+        e.extra = ev.currency.Copy()
+    } else if (ev.kind == le.REDEMPTION) {
+        e.amount = ev.cost
+        e.extra = lt.SanitizeText(ev.rewardTitle.AsStr(), 100)
+        e.args.Push(lt.SanitizeText(ev.rewardId.AsStr(), 100))
+    } else if (ev.kind == le.RAID) {
+        e.amount = ev.viewers
+    }
+    Emit(ref h, e)
+
+    if (ev.kind != le.CHAT) { return h.eventsOut - before }
+    lc.ParsedCommand cmd = lc.ParseCommand(text.AsStr(), h.opt.parse)
+    if (!cmd.isCommand) { return h.eventsOut - before }
+    if (BuiltIn(ref h, cmd, roles, now)) { return h.eventsOut - before }
+    if (hidden && lm.HasBannedWord(h.moderation, cmd.argText.AsStr())) {
+        if (lc.Find(h.commands, cmd.name.AsStr()) >= 0) { Drop(ref h, BANNED_WORD, safeName.AsStr(), cmd.name.AsStr(), now) }
+        return h.eventsOut - before
+    }
+    if (h.paused && !Staff(roles)) {
+        if (lc.Find(h.commands, cmd.name.AsStr()) >= 0) { Drop(ref h, PAUSED, safeName.AsStr(), cmd.name.AsStr(), now) }
+        return h.eventsOut - before
+    }
+    // A viewer with no table entry (maxViewers 0) has no lasting command state.
+    int vi = -1
+    if (handle != 0) { vi = lv.FindHandle(h.viewers, handle) }
+    var state = lc.NewViewerState()
+    if (vi >= 0) {
+        state = lc.ViewerCommandState { lastUse = lv.At(ref h.viewers, vi).commands.lastUse.Copy(),
+                                        recent = lv.At(ref h.viewers, vi).commands.recent.Copy() }
+    }
+    var canonical = string()
+    int verdict = lc.Check(ref h.commands, cmd, roles, ref state, now, ref canonical)
+    if (vi >= 0) { lv.At(ref h.viewers, vi).commands = state }
+    if (verdict == lc.UNKNOWN) { return h.eventsOut - before }   // plain chat
+    if (verdict != lc.ACCEPTED) {
+        Drop(ref h, FromVerdict(verdict), safeName.AsStr(), canonical.AsStr(), now)
+        return h.eventsOut - before
+    }
+    var c = Base(ref h, "command", vi, ev)
+    if (c.viewerHandle == 0) { c.viewer = safeName.Copy() }
+    c.command = canonical.Copy()
+    foreach (a in cmd.args) { c.args.Push(a.Copy()) }
+    c.text = cmd.argText.Copy()
+    Emit(ref h, c)
+    return h.eventsOut - before
+}
+
+// Poll: every simulator's due events (simulators in the order they were added, each one's events in its order), then
+// "leave" for viewers idle longer than idleTimeout. Returns how many engine events went out.
+public function Poll(ref Hub h, double now) -> unsigned long {
+    unsigned long before = h.eventsOut
+    for (unsigned long k = 0; k < h.sims.Length(); k++) {
+        var batch = List<le.StreamEvent>()
+        sim.Poll(ref h.sims.At(k), now, ref batch)
+        string source = $"p{k}"
+        foreach (ev in batch) { Handle(ref h, ev, now, source.AsStr()) }
+    }
+    List<lv.ViewerEntry> gone = lv.ExpireIdle(ref h.viewers, now, h.opt.idleTimeout)
+    foreach (v in gone) { EmitLeave(ref h, v, now) }
+    return h.eventsOut - before
+}
+
+// Reply: off by default; at most one per replyInterval; the first connected simulator that takes it.
+public function Reply(ref Hub h, string_view text, double now) -> bool {
+    if (!h.opt.repliesEnabled || text.length == 0) { return false }
+    if (now - h.lastReply < h.opt.replyInterval) { return false }
+    string clean = lt.SanitizeText(text, h.opt.maxMessageBytes)
+    for (unsigned long k = 0; k < h.sims.Length(); k++) {
+        if (!h.sims[k].connected) { continue }
+        if (sim.Send(ref h.sims.At(k), clean.AsStr(), now)) {
+            h.lastReply = now
+            return true
+        }
+    }
+    return false
+}

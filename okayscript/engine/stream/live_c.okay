@@ -1,0 +1,726 @@
+module live_c
+import okay.mem
+import okay.math
+import live_text as lt
+import live_events as le
+import live_commands as lc
+import live_moderation as lm
+import live_viewers as lv
+import live_sim as sim
+import live_hub as hub
+
+// The C interface of the live-stream ports (live_text, live_events, live_commands, live_moderation, live_viewers,
+// live_sim, live_hub; docs/scripting/okayscript_systems_design.md sections 21 and 88), in its own file for the reasons
+// grid_path_c.okay gives. Text crosses as CStr (a pointer and a length: any bytes); results are written into the
+// caller's bytes and the call returns the full length (call again with more room when it is larger). A hub is a
+// handle. Dump writes the whole state of a hub as text in a fixed form (strings as "<length>:<bytes>", doubles as the
+// 16 hex digits of their bits, maps sorted by key, the simulators' queues sorted by (time, order)), which
+// tests/okayscript_compare/interop/live_compare.cpp writes the same way from the C++ objects and compares byte for byte.
+// Our own code.
+
+public struct CStr {
+    public ptr<unsigned char> p
+    public unsigned long n
+}
+
+public struct CHubOptions {
+    public CStr prefix
+    public unsigned long maxInputBytes
+    public unsigned long maxNameBytes
+    public unsigned long maxArgs
+    public unsigned long maxArgBytes
+    public unsigned long maxMessageBytes
+    public unsigned long maxNameCodePoints
+    public double idleTimeout
+    public unsigned long maxViewers
+    public unsigned long dedupWindow
+    public bool exposeUserIds
+    public bool persistViewers
+    public bool repliesEnabled
+    public double replyInterval
+    public CStr pauseCommand
+    public CStr resumeCommand
+    public CStr clearCommand
+}
+
+// One event (StreamEvent without its emotes and the viewer's colour, which the hub never reads).
+public struct CEvent {
+    public int platform
+    public CStr channel
+    public CStr eventId
+    public double when
+    public int kind
+    public CStr userId
+    public CStr displayName
+    public int roles
+    public CStr text
+    public int tier
+    public int months
+    public bool isGift
+    public int giftCount
+    public long amount
+    public CStr currency
+    public CStr rewardId
+    public CStr rewardTitle
+    public long cost
+    public CStr input
+    public long viewers
+    public CStr provider
+    public int state
+    public CStr reason
+}
+
+public struct CSpec {
+    public CStr name
+    public ptr<CStr> aliases
+    public unsigned long aliasCount
+    public double cooldown
+    public double viewerCooldown
+    public int permission
+    public bool modsSkipCooldowns
+}
+
+public struct CCrowd {
+    public int viewers
+    public double start
+    public double duration
+    public double messagesPerSecond
+    public ptr<CStr> texts
+    public unsigned long textCount
+    public double subscriberShare
+}
+
+function Str(CStr c) -> string {
+    var s = string()
+    unsafe {
+        if (c.n > 0) { s.AppendBytes(c.p, c.n) }
+    }
+    return s
+}
+
+function Give(string_view s, unsigned char[] out) -> unsigned long {
+    for (unsigned long k = 0; k < s.length && k < out.length; k++) { out[k] = s[k] }
+    return s.length
+}
+
+// ---- pure functions
+
+function Sanitize(CStr t, unsigned long maxBytes, unsigned char[] out) -> unsigned long {
+    string s = Str(t)
+    string r = lt.SanitizeText(s.AsStr(), maxBytes)
+    return Give(r.AsStr(), out)
+}
+function SafeName(CStr t, unsigned long maxCodePoints, unsigned char[] out) -> unsigned long {
+    string s = Str(t)
+    string r = lt.SafeDisplayName(s.AsStr(), maxCodePoints)
+    return Give(r.AsStr(), out)
+}
+function FoldCodePoint(unsigned int cp) -> unsigned int { return lt.FoldCodePoint(cp) }
+function FoldCase(CStr t, unsigned char[] out) -> unsigned long {
+    string s = Str(t)
+    string r = lt.FoldCase(s.AsStr())
+    return Give(r.AsStr(), out)
+}
+function TruncateBytes(CStr t, unsigned long maxBytes, unsigned char[] out) -> unsigned long {
+    string s = Str(t)
+    string r = lt.TruncateBytes(s.AsStr(), maxBytes)
+    return Give(r.AsStr(), out)
+}
+function Allowed(int p, int roles) -> bool { return lc.Allowed(p, roles) }
+function ToDouble(CStr t, ref double v) -> bool {
+    string s = Str(t)
+    return sim.ToDouble(s.AsStr(), ref v)
+}
+function ToInt(CStr t, ref long v) -> bool {
+    string s = Str(t)
+    return sim.ToInt(s.AsStr(), ref v)
+}
+
+// Every fixed name: platforms, link states, event kinds, verdicts, drop reasons, one per line.
+function Names(unsigned char[] out) -> unsigned long {
+    var s = string()
+    for (int k = 0; k <= 5; k++) { s.Append($"{le.PlatformName(k)}\n") }
+    for (int k = 0; k <= 5; k++) { s.Append($"{le.LinkStateName(k)}\n") }
+    for (int k = 0; k <= 7; k++) { s.Append($"{le.EventKindName(k)}\n") }
+    for (int k = 0; k <= 7; k++) { s.Append($"{lc.VerdictName(k)}\n") }
+    for (int k = 0; k <= 9; k++) { s.Append($"{hub.DropReasonName(k)}\n") }
+    return Give(s.AsStr(), out)
+}
+
+// ParseCommand as text: isCommand, name, args, argText (each string as <length>:<bytes>).
+function Parse(CStr t, CStr prefix, unsigned long maxInput, unsigned long maxName, unsigned long maxArgs,
+               unsigned long maxArgBytes, unsigned char[] out) -> unsigned long {
+    string s = Str(t)
+    var o = lc.ParseOptions { prefix = Str(prefix), maxInputBytes = maxInput, maxNameBytes = maxName, maxArgs = maxArgs,
+                              maxArgBytes = maxArgBytes }
+    lc.ParsedCommand c = lc.ParseCommand(s.AsStr(), o)
+    var d = string()
+    if (c.isCommand) { d.Append("1 ") } else { d.Append("0 ") }
+    S(ref d, c.name.AsStr())
+    d.Append($"{c.args.Length()} ")
+    foreach (a in c.args) { S(ref d, a.AsStr()) }
+    S(ref d, c.argText.AsStr())
+    return Give(d.AsStr(), out)
+}
+
+function Hooks(CStr hookText, unsigned char[] out) -> unsigned long {
+    string h = Str(hookText)
+    var d = string()
+    string v = hub.VisualEntryName(h.AsStr())
+    string f = hub.ScriptFunctionName(h.AsStr())
+    S(ref d, v.AsStr())
+    S(ref d, f.AsStr())
+    return Give(d.AsStr(), out)
+}
+
+// ---- the dump
+
+function S(ref string d, string_view s) {
+    d.Append($"{s.length}:")
+    d.Append(s)
+    d.Append(" ")
+}
+function D(ref string d, double v) {
+    d.AppendHex(math.Bits(v), 16)
+    d.Append(" ")
+}
+function N(ref string d, long v) { d.Append($"{v} ") }
+function B(ref string d, bool v) { if (v) { d.Append("1 ") } else { d.Append("0 ") } }
+
+function SortedKeys<V>(Map<string, V> m) -> List<string> {
+    var keys = List<string>()
+    for (unsigned long s = 0; s < m.Slots(); s++) { if (m.Filled(s)) { keys.Push(m.KeyAt(s).Copy()) } }
+    keys.Sort()
+    return keys
+}
+
+function DumpEvent(ref string d, le.StreamEvent e) {
+    N(ref d, e.kind as long)
+    N(ref d, e.platform as long)
+    S(ref d, e.channel.AsStr())
+    S(ref d, e.eventId.AsStr())
+    D(ref d, e.when)
+    if (e.kind != le.STATUS) {
+        S(ref d, e.user.userId.AsStr())
+        S(ref d, e.user.displayName.AsStr())
+        N(ref d, e.user.roles as long)
+    }
+    if (e.kind == le.CHAT) { S(ref d, e.text.AsStr()) }
+    if (e.kind == le.SUB) {
+        N(ref d, e.tier as long)
+        N(ref d, e.months as long)
+        B(ref d, e.isGift)
+        N(ref d, e.giftCount as long)
+        S(ref d, e.text.AsStr())
+    }
+    if (e.kind == le.CHEER) {
+        N(ref d, e.amount)
+        S(ref d, e.currency.AsStr())
+        S(ref d, e.text.AsStr())
+    }
+    if (e.kind == le.REDEMPTION) {
+        S(ref d, e.rewardId.AsStr())
+        S(ref d, e.rewardTitle.AsStr())
+        N(ref d, e.cost)
+        S(ref d, e.input.AsStr())
+    }
+    if (e.kind == le.RAID) { N(ref d, e.viewers) }
+    if (e.kind == le.STATUS) {
+        S(ref d, e.provider.AsStr())
+        N(ref d, e.state as long)
+        S(ref d, e.reason.AsStr())
+    }
+}
+
+struct QKey {
+    internal double at
+    internal unsigned long seq
+    internal unsigned long index
+}
+function QBefore(QKey a, QKey b) -> bool { return a.at < b.at || (a.at == b.at && a.seq < b.seq) }
+
+function DumpViewer(ref string d, lv.ViewerEntry v) {
+    d.Append("v ")
+    N(ref d, v.handle as long)
+    S(ref d, v.key.AsStr())
+    S(ref d, v.displayName.AsStr())
+    N(ref d, v.platform as long)
+    N(ref d, v.roles as long)
+    D(ref d, v.firstSeen)
+    D(ref d, v.lastSeen)
+    N(ref d, v.messages as long)
+    N(ref d, v.object)
+    d.Append("lu ")
+    List<string> keys = SortedKeys(v.commands.lastUse)
+    N(ref d, keys.Length() as long)
+    foreach (k in keys) {
+        S(ref d, k.AsStr())
+        D(ref d, v.commands.lastUse.Get(k))
+    }
+    d.Append("rc ")
+    N(ref d, v.commands.recent.Length() as long)
+    foreach (t in v.commands.recent) { D(ref d, t) }
+    d.Append("\n")
+}
+
+function DumpHub(ref hub.Hub h) -> string {
+    var d = string()
+    d.Append("hub ")
+    N(ref d, h.eventsIn as long)
+    N(ref d, h.eventsOut as long)
+    B(ref d, h.paused)
+    D(ref d, h.lastReply)
+    N(ref d, h.seen.Length() as long)
+    List<string> sk = SortedKeys(h.seen)
+    foreach (k in sk) { S(ref d, k.AsStr()) }
+    d.Append("\ndrops ")
+    foreach (c in h.dropCounts) { N(ref d, c as long) }
+    d.Append("\n")
+    foreach (r in h.dropLog) {
+        d.Append("d ")
+        D(ref d, r.when)
+        S(ref d, r.viewer.AsStr())
+        S(ref d, r.what.AsStr())
+        N(ref d, r.reason as long)
+        d.Append("\n")
+    }
+    foreach (st in h.status) {
+        d.Append("s ")
+        S(ref d, st.provider.AsStr())
+        N(ref d, st.state as long)
+        S(ref d, st.reason.AsStr())
+        d.Append("\n")
+    }
+    foreach (e in h.out) {
+        d.Append("e ")
+        S(ref d, e.name.AsStr())
+        S(ref d, e.command.AsStr())
+        S(ref d, e.viewer.AsStr())
+        N(ref d, e.viewerHandle as long)
+        S(ref d, e.userId.AsStr())
+        N(ref d, e.platform as long)
+        N(ref d, e.roles as long)
+        S(ref d, e.text.AsStr())
+        N(ref d, e.args.Length() as long)
+        foreach (a in e.args) { S(ref d, a.AsStr()) }
+        N(ref d, e.amount)
+        N(ref d, e.tier as long)
+        S(ref d, e.extra.AsStr())
+        B(ref d, e.hidden)
+        D(ref d, e.when)
+        string hk = hub.Hook(e)
+        S(ref d, hk.AsStr())
+        d.Append("\n")
+    }
+    // viewers, by handle
+    d.Append("viewers ")
+    N(ref d, lv.Size(h.viewers) as long)
+    N(ref d, h.viewers.maxViewers as long)
+    d.Append("\n")
+    List<unsigned int> handles = lv.Handles(h.viewers)
+    foreach (hd in handles) {
+        int i = lv.FindHandle(h.viewers, hd)
+        DumpViewer(ref d, h.viewers.entries[i as unsigned long])
+    }
+    // commands
+    d.Append("lim ")
+    D(ref d, h.commands.limits.globalPerSecond)
+    D(ref d, h.commands.limits.globalBurst)
+    N(ref d, h.commands.limits.viewerMaxInWindow as long)
+    D(ref d, h.commands.limits.viewerWindow)
+    d.Append("\n")
+    foreach (c in h.commands.specs) {
+        d.Append("c ")
+        S(ref d, c.name.AsStr())
+        N(ref d, c.aliases.Length() as long)
+        foreach (a in c.aliases) { S(ref d, a.AsStr()) }
+        D(ref d, c.cooldown)
+        D(ref d, c.viewerCooldown)
+        N(ref d, c.permission as long)
+        B(ref d, c.modsSkipCooldowns)
+        d.Append("\n")
+    }
+    List<string> ik = SortedKeys(h.commands.index)
+    foreach (k in ik) {
+        d.Append("ci ")
+        S(ref d, k.AsStr())
+        N(ref d, h.commands.index.Get(k) as long)
+        d.Append("\n")
+    }
+    List<string> lk = SortedKeys(h.commands.lastUse)
+    foreach (k in lk) {
+        d.Append("cl ")
+        S(ref d, k.AsStr())
+        D(ref d, h.commands.lastUse.Get(k))
+        d.Append("\n")
+    }
+    d.Append("cg ")
+    D(ref d, h.commands.global.burst)
+    D(ref d, h.commands.global.perSecond)
+    D(ref d, h.commands.global.tokens)
+    D(ref d, h.commands.global.last)
+    d.Append("\n")
+    // moderation
+    d.Append("m ")
+    N(ref d, h.moderation.action as long)
+    S(ref d, h.moderation.hiddenText.AsStr())
+    S(ref d, h.moderation.hiddenName.AsStr())
+    List<string> ig = SortedKeys(h.moderation.ignored)
+    N(ref d, ig.Length() as long)
+    foreach (k in ig) { S(ref d, k.AsStr()) }
+    N(ref d, h.moderation.words.Length() as long)
+    foreach (w in h.moderation.words) {
+        S(ref d, w.folded.AsStr())
+        B(ref d, w.wholeWord)
+    }
+    d.Append("\n")
+    // simulators
+    foreach (s in h.sims) {
+        d.Append("sim ")
+        N(ref d, s.seed as long)
+        S(ref d, s.channel.AsStr())
+        B(ref d, s.connected)
+        N(ref d, s.queue.Length() as long)
+        N(ref d, s.droppedOverCap as long)
+        N(ref d, s.nextId as long)
+        N(ref d, s.seqNext as long)
+        N(ref d, s.nextCrowdViewer as long)
+        N(ref d, s.statusOut.Length() as long)
+        N(ref d, s.sent.Length() as long)
+        foreach (r in s.sent) {
+            D(ref d, r.when)
+            S(ref d, r.text.AsStr())
+        }
+        d.Append("\n")
+        var order = List<QKey>()
+        for (unsigned long k = 0; k < s.queue.Length(); k++) { order.Push(QKey { at = s.queue[k].at, seq = s.queue[k].seq, index = k }) }
+        order.SortBy(QBefore)
+        foreach (o in order) {
+            d.Append("q ")
+            D(ref d, o.at)
+            N(ref d, o.seq as long)
+            DumpEvent(ref d, s.queue[o.index].ev)
+            d.Append("\n")
+        }
+    }
+    return d
+}
+
+// ---- the hub handle
+
+function Options(CHubOptions c) -> hub.HubOptions {
+    var o = hub.DefaultOptions()
+    o.parse = lc.ParseOptions { prefix = Str(c.prefix), maxInputBytes = c.maxInputBytes, maxNameBytes = c.maxNameBytes,
+                                maxArgs = c.maxArgs, maxArgBytes = c.maxArgBytes }
+    o.maxMessageBytes = c.maxMessageBytes
+    o.maxNameCodePoints = c.maxNameCodePoints
+    o.idleTimeout = c.idleTimeout
+    o.maxViewers = c.maxViewers
+    o.dedupWindow = c.dedupWindow
+    o.exposeUserIds = c.exposeUserIds
+    o.persistViewers = c.persistViewers
+    o.repliesEnabled = c.repliesEnabled
+    o.replyInterval = c.replyInterval
+    o.pauseCommand = Str(c.pauseCommand)
+    o.resumeCommand = Str(c.resumeCommand)
+    o.clearCommand = Str(c.clearCommand)
+    return o
+}
+
+function H(unsigned long h) -> ptr<hub.Hub> {
+    unsafe { return h as ptr<hub.Hub> }
+}
+
+function Create(CHubOptions c) -> unsigned long {
+    unsafe {
+        ptr<hub.Hub> p = mem.Alloc(SizeOf<hub.Hub>()) as ptr<hub.Hub>
+        *p = hub.NewHub(Options(c))
+        return p as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<hub.Hub> p = H(h)
+        hub.Hub gone = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<hub.Hub>())
+    }
+}
+function SetOptions(unsigned long h, CHubOptions c) {
+    unsafe { (*H(h)).opt = Options(c) }
+}
+function Dump(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe {
+        string d = DumpHub(ref *H(h))
+        return Give(d.AsStr(), out)
+    }
+}
+function ClearOut(unsigned long h) {
+    unsafe { (*H(h)).out.Clear() }
+}
+
+function Event(CEvent c) -> le.StreamEvent {
+    var e = le.NewEvent(c.kind, le.NewViewer("", "", c.roles), c.when)
+    e.user.userId = Str(c.userId)
+    e.user.displayName = Str(c.displayName)
+    e.platform = c.platform
+    e.channel = Str(c.channel)
+    e.eventId = Str(c.eventId)
+    e.text = Str(c.text)
+    e.tier = c.tier
+    e.months = c.months
+    e.isGift = c.isGift
+    e.giftCount = c.giftCount
+    e.amount = c.amount
+    e.currency = Str(c.currency)
+    e.rewardId = Str(c.rewardId)
+    e.rewardTitle = Str(c.rewardTitle)
+    e.cost = c.cost
+    e.input = Str(c.input)
+    e.viewers = c.viewers
+    e.provider = Str(c.provider)
+    e.state = c.state
+    e.reason = Str(c.reason)
+    return e
+}
+
+function Feed(unsigned long h, CEvent c, double now) -> unsigned long {
+    unsafe { return hub.Feed(ref *H(h), Event(c), now) }
+}
+function Poll(unsigned long h, double now) -> unsigned long {
+    unsafe { return hub.Poll(ref *H(h), now) }
+}
+function Reply(unsigned long h, CStr text, double now) -> bool {
+    string t = Str(text)
+    unsafe { return hub.Reply(ref *H(h), t.AsStr(), now) }
+}
+function SetPaused(unsigned long h, bool paused, double now) {
+    unsafe { hub.SetPaused(ref *H(h), paused, now) }
+}
+function ClearViewers(unsigned long h, double now) {
+    unsafe { hub.ClearViewers(ref *H(h), now) }
+}
+function ConnectAll(unsigned long h, CStr channel, double now) {
+    string c = Str(channel)
+    unsafe { hub.ConnectAll(ref *H(h), c.AsStr(), now) }
+}
+function DisconnectAll(unsigned long h, double now) {
+    unsafe { hub.DisconnectAll(ref *H(h), now) }
+}
+function ExpireIdle(unsigned long h, double now, double idleTimeout) -> unsigned long {
+    unsafe {
+        List<lv.ViewerEntry> gone = lv.ExpireIdle(ref (*H(h)).viewers, now, idleTimeout)
+        return gone.Length()
+    }
+}
+function RemoveViewer(unsigned long h, unsigned int handle) -> bool {
+    var removed = List<lv.ViewerEntry>()
+    unsafe { return lv.Remove(ref (*H(h)).viewers, handle, ref removed) }
+}
+
+// ---- commands
+
+function AddCommand(unsigned long h, CSpec c) -> bool {
+    var spec = lc.CommandSpec { name = Str(c.name), aliases = List<string>(), cooldown = c.cooldown,
+                                viewerCooldown = c.viewerCooldown, permission = c.permission,
+                                modsSkipCooldowns = c.modsSkipCooldowns }
+    unsafe {
+        for (unsigned long k = 0; k < c.aliasCount; k++) { spec.aliases.Push(Str(c.aliases[k])) }
+        return lc.Add(ref (*H(h)).commands, spec)
+    }
+}
+function RemoveCommand(unsigned long h, CStr name) -> bool {
+    string n = Str(name)
+    unsafe { return lc.Remove(ref (*H(h)).commands, n.AsStr()) }
+}
+function ClearCommands(unsigned long h) {
+    unsafe { lc.Clear(ref (*H(h)).commands) }
+}
+function ResetCooldowns(unsigned long h) {
+    unsafe { lc.ResetCooldowns(ref (*H(h)).commands) }
+}
+// The canonical name a name or alias stands for, or -1 when none.
+function FindCommand(unsigned long h, CStr name, unsigned char[] out) -> long {
+    string n = Str(name)
+    unsafe {
+        int k = lc.Find((*H(h)).commands, n.AsStr())
+        if (k < 0) { return -1 }
+        return Give(lc.NameOf((*H(h)).commands, k), out) as long
+    }
+}
+function SetLimits(unsigned long h, double globalPerSecond, double globalBurst, int viewerMaxInWindow, double viewerWindow) {
+    unsafe {
+        (*H(h)).commands.limits = lc.CommandLimits { globalPerSecond = globalPerSecond, globalBurst = globalBurst,
+                                                     viewerMaxInWindow = viewerMaxInWindow, viewerWindow = viewerWindow }
+    }
+}
+
+// ---- moderation
+
+function Ignore(unsigned long h, CStr name) {
+    string n = Str(name)
+    unsafe { lm.Ignore(ref (*H(h)).moderation, n.AsStr()) }
+}
+function Unignore(unsigned long h, CStr name) {
+    string n = Str(name)
+    unsafe { lm.Unignore(ref (*H(h)).moderation, n.AsStr()) }
+}
+function AddBanned(unsigned long h, CStr word, bool wholeWord) {
+    string w = Str(word)
+    unsafe { lm.AddBannedWord(ref (*H(h)).moderation, w.AsStr(), wholeWord) }
+}
+function ClearBanned(unsigned long h) {
+    unsafe { lm.ClearBannedWords(ref (*H(h)).moderation) }
+}
+function HasBanned(unsigned long h, CStr text) -> bool {
+    string t = Str(text)
+    unsafe { return lm.HasBannedWord((*H(h)).moderation, t.AsStr()) }
+}
+function IsIgnored(unsigned long h, CStr userId, CStr displayName) -> bool {
+    var v = le.NewViewer("", "", 0)
+    v.userId = Str(userId)
+    v.displayName = Str(displayName)
+    unsafe { return lm.IsIgnored((*H(h)).moderation, v) }
+}
+function SetModeration(unsigned long h, int action, CStr hiddenText, CStr hiddenName) {
+    unsafe {
+        (*H(h)).moderation.action = action
+        (*H(h)).moderation.hiddenText = Str(hiddenText)
+        (*H(h)).moderation.hiddenName = Str(hiddenName)
+    }
+}
+
+// ---- simulators (by their place in the hub)
+
+function AddSim(unsigned long h, unsigned long seed, CStr channel) -> unsigned long {
+    string c = Str(channel)
+    unsafe { return hub.AddSim(ref *H(h), sim.NewSim(seed, c.AsStr())) }
+}
+function SimConnect(unsigned long h, unsigned long k, CStr channel, double now) -> bool {
+    string c = Str(channel)
+    unsafe { return sim.Connect(ref (*H(h)).sims.At(k), c.AsStr(), now) }
+}
+function SimDisconnect(unsigned long h, unsigned long k, double now) {
+    unsafe { sim.Disconnect(ref (*H(h)).sims.At(k), now) }
+}
+function SimSchedule(unsigned long h, unsigned long k, double at, CEvent c) {
+    unsafe { sim.Schedule(ref (*H(h)).sims.At(k), at, Event(c)) }
+}
+function SimPush(unsigned long h, unsigned long k, CEvent c) {
+    unsafe { sim.Push(ref (*H(h)).sims.At(k), Event(c)) }
+}
+function SimChat(unsigned long h, unsigned long k, CStr viewer, CStr text, int roles) {
+    string v = Str(viewer)
+    string t = Str(text)
+    unsafe { sim.Chat(ref (*H(h)).sims.At(k), v.AsStr(), t.AsStr(), roles) }
+}
+function SimFollow(unsigned long h, unsigned long k, CStr viewer) {
+    string v = Str(viewer)
+    unsafe { sim.Follow(ref (*H(h)).sims.At(k), v.AsStr()) }
+}
+function SimSubscribe(unsigned long h, unsigned long k, CStr viewer, int tier, int months) {
+    string v = Str(viewer)
+    unsafe { sim.Subscribe(ref (*H(h)).sims.At(k), v.AsStr(), tier, months) }
+}
+function SimCheer(unsigned long h, unsigned long k, CStr viewer, long bits, CStr text) {
+    string v = Str(viewer)
+    string t = Str(text)
+    unsafe { sim.Cheer(ref (*H(h)).sims.At(k), v.AsStr(), bits, t.AsStr()) }
+}
+function SimRedeem(unsigned long h, unsigned long k, CStr viewer, CStr title, long cost, CStr input) {
+    string v = Str(viewer)
+    string t = Str(title)
+    string i = Str(input)
+    unsafe { sim.Redeem(ref (*H(h)).sims.At(k), v.AsStr(), t.AsStr(), cost, i.AsStr()) }
+}
+function SimRaid(unsigned long h, unsigned long k, CStr viewer, long viewers) {
+    string v = Str(viewer)
+    unsafe { sim.RaidFrom(ref (*H(h)).sims.At(k), v.AsStr(), viewers) }
+}
+function SimDrop(unsigned long h, unsigned long k, double at, double downFor, CStr reason) {
+    string r = Str(reason)
+    unsafe { sim.SimulateDrop(ref (*H(h)).sims.At(k), at, downFor, r.AsStr()) }
+}
+function SimCrowd(unsigned long h, unsigned long k, CCrowd c) -> unsigned long {
+    var spec = sim.CrowdSpec { viewers = c.viewers, start = c.start, duration = c.duration,
+                               messagesPerSecond = c.messagesPerSecond, texts = List<string>(),
+                               subscriberShare = c.subscriberShare }
+    unsafe {
+        for (unsigned long i = 0; i < c.textCount; i++) { spec.texts.Push(Str(c.texts[i])) }
+        return sim.AddCrowd(ref (*H(h)).sims.At(k), spec)
+    }
+}
+function SimScript(unsigned long h, unsigned long k, CStr script, double startAt, unsigned char[] error,
+                   ref unsigned long errorLength) -> bool {
+    string t = Str(script)
+    var err = string("untouched")
+    unsafe {
+        bool ok = sim.LoadScript(ref (*H(h)).sims.At(k), t.AsStr(), startAt, ref err)
+        errorLength = Give(err.AsStr(), error)
+        return ok
+    }
+}
+function SimClear(unsigned long h, unsigned long k) {
+    unsafe { sim.ClearQueue(ref (*H(h)).sims.At(k)) }
+}
+function SimSend(unsigned long h, unsigned long k, CStr text, double now) -> bool {
+    string t = Str(text)
+    unsafe { return sim.Send(ref (*H(h)).sims.At(k), t.AsStr(), now) }
+}
+
+export "C" "okay_live_" {
+    sanitize = Sanitize
+    safe_name = SafeName
+    fold_code_point = FoldCodePoint
+    fold_case = FoldCase
+    truncate_bytes = TruncateBytes
+    allowed = Allowed
+    to_double = ToDouble
+    to_int = ToInt
+    names = Names
+    parse = Parse
+    hooks = Hooks
+    create = Create
+    destroy = Destroy
+    set_options = SetOptions
+    dump = Dump
+    clear_out = ClearOut
+    feed = Feed
+    poll = Poll
+    reply = Reply
+    set_paused = SetPaused
+    clear_viewers = ClearViewers
+    connect_all = ConnectAll
+    disconnect_all = DisconnectAll
+    expire_idle = ExpireIdle
+    remove_viewer = RemoveViewer
+    add_command = AddCommand
+    remove_command = RemoveCommand
+    clear_commands = ClearCommands
+    reset_cooldowns = ResetCooldowns
+    find_command = FindCommand
+    set_limits = SetLimits
+    ignore = Ignore
+    unignore = Unignore
+    add_banned = AddBanned
+    clear_banned = ClearBanned
+    has_banned = HasBanned
+    is_ignored = IsIgnored
+    set_moderation = SetModeration
+    add_sim = AddSim
+    sim_connect = SimConnect
+    sim_disconnect = SimDisconnect
+    sim_schedule = SimSchedule
+    sim_push = SimPush
+    sim_chat = SimChat
+    sim_follow = SimFollow
+    sim_subscribe = SimSubscribe
+    sim_cheer = SimCheer
+    sim_redeem = SimRedeem
+    sim_raid = SimRaid
+    sim_drop = SimDrop
+    sim_crowd = SimCrowd
+    sim_script = SimScript
+    sim_clear = SimClear
+    sim_send = SimSend
+}

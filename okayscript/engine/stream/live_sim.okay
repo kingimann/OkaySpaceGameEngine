@@ -1,0 +1,645 @@
+module live_sim
+import okay.math
+import okay.text
+import engine.core.rng
+import live_text as lt
+import live_events as le
+
+// The engine's live-stream simulator (engine/src/Stream/SimProvider.cpp, okay::stream::SimProvider: every stream event
+// with no account and no network, on the caller's clock: queued events, link changes, random crowds and the script
+// format) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 88). The C++ stays the
+// engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same queue order, ids, defaults, script words, error sentences and random draws) and
+// general methods: a binary min-heap on (time, sequence), which is a total order, so it pops the same events in the
+// same order as the C++'s std::push_heap/pop_heap; the crowd's random numbers are the engine's PCG32 through
+// engine/core/rng.okay (the port of okay::Rng), drawn in the same order. A script's numbers are read as C's strtod and
+// strtoll read them (the C standard, 7.22.1.3 and 7.22.1.4): decimals with okay.text's ParseF64Status (correctly rounded,
+// and "out of range" exactly where strtod sets ERANGE), hexadecimal floats ("0x1.8p3") with ToDoubleHex here (the
+// digits kept as a whole number, rounded once to 53 bits or to the subnormal grid, ties to even), whole numbers with
+// ParseI64. No outside source. Our own code. Its C interface is live_c.okay; tests/okayscript_compare/interop/
+// live_compare.cpp checks it against the C++.
+
+public const unsigned long MAX_QUEUED = 1048576   // kMaxQueued: 1 << 20
+public const unsigned long MAX_SENT_KEPT = 256
+const double NOW = -1e300                          // kNow: "at the next Poll"
+
+public struct CrowdSpec {
+    public int viewers
+    public double start
+    public double duration
+    public double messagesPerSecond
+    public List<string> texts
+    public double subscriberShare
+}
+public function DefaultCrowd() -> CrowdSpec {
+    return CrowdSpec { viewers = 10, start = 0.0, duration = 10.0, messagesPerSecond = 2.0, texts = List<string>(),
+                       subscriberShare = 0.2 }
+}
+
+public struct Item {
+    public double at
+    public unsigned long seq
+    public le.StreamEvent ev
+}
+
+public struct SentReply {
+    public double when
+    public string text
+}
+
+public struct Sim {
+    public unsigned long seed
+    public rng.Rng random
+    public string channel
+    public bool connected
+    public List<Item> queue            // a min-heap on (at, seq)
+    public List<le.StreamEvent> statusOut
+    public unsigned long seqNext
+    public unsigned long nextId
+    public int nextCrowdViewer
+    public unsigned long droppedOverCap
+    public List<SentReply> sent
+}
+
+public function NewSim(unsigned long seed, string_view channel) -> Sim {
+    return Sim { seed = seed, random = rng.Rng(seed), channel = string(channel), connected = false,
+                 queue = List<Item>(), statusOut = List<le.StreamEvent>(), seqNext = 0, nextId = 1, nextCrowdViewer = 1,
+                 droppedOverCap = 0, sent = List<SentReply>() }
+}
+public function Queued(Sim s) -> unsigned long { return s.queue.Length() }
+
+// ---- the heap ----
+
+public function Before(Item a, Item b) -> bool { return a.at < b.at || (a.at == b.at && a.seq < b.seq) }
+
+function HeapPush(ref List<Item> h, own Item it) {
+    h.Push(it)
+    unsigned long i = h.Length() - 1
+    while (i > 0) {
+        unsigned long p = (i - 1) / 2
+        if (!Before(h[i], h[p])) { break }
+        h.Swap(i, p)
+        i = p
+    }
+}
+function HeapPop(ref List<Item> h) -> Item {
+    unsigned long last = h.Length() - 1
+    h.Swap(0, last)
+    Item top = h.Pop()
+    unsigned long n = h.Length()
+    unsigned long i = 0
+    while (true) {
+        unsigned long l = 2 * i + 1
+        if (l >= n) { break }
+        unsigned long m = l
+        if (l + 1 < n && Before(h[l + 1], h[l])) { m = l + 1 }
+        if (!Before(h[m], h[i])) { break }
+        h.Swap(i, m)
+        i = m
+    }
+    return top
+}
+
+// ---- the provider ----
+
+// Connect: the channel from the settings (when given); Connecting and Connected, delivered first by the next Poll.
+public function Connect(ref Sim s, string_view channel, double now) -> bool {
+    if (channel.length > 0) { s.channel = string(channel) }
+    if (s.connected) { return true }
+    s.connected = true
+    for (int k = 0; k < 2; k++) {
+        int st = le.CONNECTING
+        if (k == 1) { st = le.CONNECTED }
+        var e = le.MakeStatus("simulator", st, "", now)
+        e.platform = le.SIMULATOR
+        e.channel = s.channel.Copy()
+        s.statusOut.Push(e)
+    }
+    return true
+}
+
+public function Disconnect(ref Sim s, double now) {
+    if (!s.connected) { return }
+    s.connected = false
+    var e = le.MakeStatus("simulator", le.DISCONNECTED, "stopped", now)
+    e.channel = s.channel.Copy()
+    s.statusOut.Push(e)
+}
+
+// Poll: the link changes, then (while connected) every queued event due by `now`, oldest first; an event queued for
+// "the next Poll" is stamped with `now`.
+public function Poll(ref Sim s, double now, ref List<le.StreamEvent> out) -> unsigned long {
+    unsigned long n = s.statusOut.Length()
+    foreach (e in s.statusOut) { out.Push(le.CopyEvent(e)) }
+    s.statusOut.Clear()
+    if (!s.connected) { return n }
+    while (s.queue.Length() > 0 && s.queue[0].at <= now) {
+        Item it = HeapPop(ref s.queue)
+        if (it.at == NOW) { it.ev.when = now }
+        out.Push(le.CopyEvent(it.ev))
+        n++
+    }
+    return n
+}
+
+public function Send(ref Sim s, string_view text, double now) -> bool {
+    if (!s.connected || text.length == 0) { return false }
+    if (s.sent.Length() >= MAX_SENT_KEPT) { s.sent.RemoveAt(0) }
+    s.sent.Push(SentReply { when = now, text = string(text) })
+    return true
+}
+
+// ---- feeding events ----
+
+function PushItem(ref Sim s, double at, own le.StreamEvent ev) {
+    if (s.queue.Length() >= MAX_QUEUED) {
+        s.droppedOverCap++
+        return
+    }
+    ev.platform = le.SIMULATOR
+    if (ev.channel.Length() == 0) { ev.channel = s.channel.Copy() }
+    if (ev.eventId.Length() == 0) {
+        ev.eventId = $"sim-{s.nextId}"
+        s.nextId++
+    }
+    if (at != NOW) { ev.when = at }
+    unsigned long q = s.seqNext
+    s.seqNext++
+    HeapPush(ref s.queue, Item { at = at, seq = q, ev = ev })
+}
+
+// Schedule: `ev` at time `at` (its time set to `at`; platform, channel and an id filled in when empty).
+public function Schedule(ref Sim s, double at, own le.StreamEvent ev) { PushItem(ref s, at, ev) }
+// Push: delivered by the next Poll, stamped with that Poll's time.
+public function Push(ref Sim s, own le.StreamEvent ev) { PushItem(ref s, NOW, ev) }
+
+// A simulator viewer: id "sim:" + the folded name.
+public function MakeViewer(string_view name, int roles) -> le.Viewer {
+    string id = $"sim:{lt.FoldCase(name)}"
+    return le.NewViewer(id.AsStr(), name, roles)
+}
+
+public function Chat(ref Sim s, string_view viewer, string_view text, int roles) {
+    Push(ref s, le.MakeChat(MakeViewer(viewer, roles), text, 0.0))
+}
+public function Follow(ref Sim s, string_view viewer) { Push(ref s, le.MakeFollow(MakeViewer(viewer, le.ROLE_NONE), 0.0)) }
+public function Subscribe(ref Sim s, string_view viewer, int tier, int months) {
+    Push(ref s, le.MakeSub(MakeViewer(viewer, le.ROLE_SUBSCRIBER), tier, months, false, 0, 0.0))
+}
+public function Cheer(ref Sim s, string_view viewer, long bits, string_view text) {
+    Push(ref s, le.MakeCheer(MakeViewer(viewer, le.ROLE_NONE), bits, text, 0.0))
+}
+public function Redeem(ref Sim s, string_view viewer, string_view rewardTitle, long cost, string_view input) {
+    string id = $"sim-reward:{lt.FoldCase(rewardTitle)}"
+    Push(ref s, le.MakeRedemption(MakeViewer(viewer, le.ROLE_NONE), id.AsStr(), rewardTitle, cost, input, 0.0))
+}
+public function RaidFrom(ref Sim s, string_view viewer, long viewers) {
+    Push(ref s, le.MakeRaid(MakeViewer(viewer, le.ROLE_BROADCASTER), viewers, 0.0))
+}
+
+function MaxD(double a, double b) -> double { if (a < b) { return b } return a }   // std::max
+
+// SimulateDrop: Error at `at` (with the reason), Reconnecting at `at`, Connected `downFor` later.
+public function SimulateDrop(ref Sim s, double at, double downFor, string_view reason) {
+    Schedule(ref s, at, le.MakeStatus("simulator", le.LINK_ERROR, reason, 0.0))
+    Schedule(ref s, at, le.MakeStatus("simulator", le.RECONNECTING, "", 0.0))
+    Schedule(ref s, at + MaxD(0.0, downFor), le.MakeStatus("simulator", le.CONNECTED, "", 0.0))
+}
+
+// AddCrowd: `viewers` new viewers (viewerN, numbered on from the last crowd, each a subscriber with the given share)
+// sending messages at random times in [start, start + duration); returns how many it queued.
+public function AddCrowd(ref Sim s, CrowdSpec spec) -> unsigned long {
+    if (spec.viewers <= 0 || spec.duration < 0.0 || !(spec.messagesPerSecond > 0.0)) { return 0 }
+    int first = s.nextCrowdViewer
+    s.nextCrowdViewer += spec.viewers
+    var crowd = List<le.Viewer>()
+    for (int k = 0; k < spec.viewers; k++) {
+        int roles = le.ROLE_NONE
+        if (s.random.ValueDouble() < spec.subscriberShare) { roles = le.ROLE_SUBSCRIBER }
+        string name = $"viewer{first + k}"
+        crowd.Push(MakeViewer(name.AsStr(), roles))
+    }
+    double want = math.Floor(spec.messagesPerSecond * spec.duration + 0.5)
+    if (spec.duration == 0.0) { want = math.Floor(spec.messagesPerSecond + 0.5) }   // a burst all at `start`
+    unsigned long used = s.queue.Length()
+    if (used > MAX_QUEUED) { used = MAX_QUEUED }
+    unsigned long room = MAX_QUEUED - used
+    double roomD = room as double
+    double take = want
+    if (roomD < want) { take = roomD }   // std::min<double>
+    unsigned long total = take as unsigned long
+    for (unsigned long m = 0; m < total; m++) {
+        int vi = s.random.RangeI32(0, spec.viewers)
+        double t = spec.start + s.random.ValueDouble() * spec.duration
+        var text = string("hello")
+        if (spec.texts.Length() > 0) {
+            int ti = s.random.RangeI32(0, spec.texts.Length() as int)
+            text = spec.texts[ti as unsigned long].Copy()
+        }
+        Schedule(ref s, t, le.MakeChat(le.CopyViewer(crowd[vi as unsigned long]), text.AsStr(), 0.0))
+    }
+    return total
+}
+
+public function ClearQueue(ref Sim s) { s.queue.Clear() }
+
+// ---- the script format ----
+
+struct Tok {
+    public unsigned long from
+    public unsigned long to
+}
+
+function Split(string_view line) -> List<Tok> {
+    var out = List<Tok>()
+    unsigned long i = 0
+    while (i < line.length) {
+        while (i < line.length && lt.IsAsciiSpace(line[i])) { i++ }
+        if (i >= line.length) { break }
+        unsigned long st = i
+        while (i < line.length && !lt.IsAsciiSpace(line[i])) { i++ }
+        out.Push(Tok { from = st, to = i })
+    }
+    return out
+}
+function TokAt(string_view line, List<Tok> t, unsigned long k) -> string_view { return line[t[k].from..t[k].to] }
+
+// The line from token k on, spaces at the end trimmed ("" past the last token).
+function RestFrom(string_view line, List<Tok> t, unsigned long k) -> string_view {
+    if (k >= t.Length()) { return "" }
+    unsigned long e = line.length
+    unsigned long b = t[k].from
+    while (e > b && lt.IsAsciiSpace(line[e - 1])) { e-- }
+    return lt.Bytes(line, b, e)
+}
+
+function HexDigit(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    return -1
+}
+const unsigned long ONE = 1
+
+// m without its low `shift` bits (shift 1..63), rounded to the nearest, ties to even; `sticky`: nonzero bits below m.
+function RoundOff(unsigned long m, long shift, bool sticky) -> unsigned long {
+    unsigned long sh = shift as unsigned long
+    unsigned long q = m >> sh
+    unsigned long rem = m & ((ONE << sh) - 1)
+    unsigned long half = ONE << (sh - 1)
+    if (rem > half || (rem == half && (sticky || (q & 1) == 1))) { q++ }
+    return q
+}
+
+function BitLength(unsigned long v) -> long {
+    long n = 0
+    unsigned long x = v
+    while (x != 0) {
+        n++
+        x = x >> 1
+    }
+    return n
+}
+
+// A hexadecimal float after its sign ("0x" hex digits, an optional point and more, an optional p and a signed decimal
+// power of two), as strtod reads the whole of it; false when it is not one, or it overflows, or it is below the
+// smallest normal double and not exact (where strtod sets ERANGE). The first 15 significant hex digits (60 bits) are
+// kept as a whole number; any later nonzero digit only says "there is more" (it can only break a tie).
+public function ToDoubleHex(string_view s, unsigned long start, bool negative, ref double out) -> bool {
+    unsigned long i = start + 2
+    unsigned long m = 0
+    long e = 0
+    int kept = 0
+    bool sticky = false
+    bool sawDigit = false
+    while (i < s.length && HexDigit(s[i]) >= 0) {
+        int d = HexDigit(s[i])
+        sawDigit = true
+        if (m == 0 && d == 0) {
+        } else if (kept < 15) {
+            m = m * 16 + (d as unsigned long)
+            kept++
+        } else {
+            e += 4
+            if (d != 0) { sticky = true }
+        }
+        i++
+    }
+    if (i < s.length && s[i] == 46) {   // '.'
+        i++
+        while (i < s.length && HexDigit(s[i]) >= 0) {
+            int d = HexDigit(s[i])
+            sawDigit = true
+            if (m == 0 && d == 0) {
+                e -= 4
+            } else if (kept < 15) {
+                m = m * 16 + (d as unsigned long)
+                kept++
+                e -= 4
+            } else if (d != 0) {
+                sticky = true
+            }
+            i++
+        }
+    }
+    if (!sawDigit) { return false }
+    if (i < s.length && (s[i] == 112 || s[i] == 80)) {   // 'p' or 'P'
+        unsigned long k = i + 1
+        bool pneg = false
+        if (k < s.length && (s[k] == 43 || s[k] == 45)) {
+            pneg = s[k] == 45
+            k++
+        }
+        if (k < s.length && s[k] >= 48 && s[k] <= 57) {
+            long p = 0
+            while (k < s.length && s[k] >= 48 && s[k] <= 57) {
+                p = p * 10 + ((s[k] - 48) as long)
+                if (p > 100000) { p = 100000 }
+                k++
+            }
+            if (pneg) { e -= p } else { e += p }
+            i = k
+        }
+    }
+    if (i != s.length) { return false }
+    unsigned long sign = 0
+    if (negative) { sign = 9223372036854775808 }
+    if (m == 0) {
+        out = math.FromBits(sign)
+        return true
+    }
+    long len = BitLength(m)
+    long top = len - 1 + e                       // the power of two of the leading bit
+    if (top > 1023) { return false }             // overflow
+    long keep = top + 1075                       // bits down to 2^-1074
+    if (keep > 53) { keep = 53 }
+    if (keep <= 0) { return false }              // below half the smallest subnormal, or at most it: tiny and inexact
+    long shift = len - keep
+    unsigned long q = m
+    bool inexact = sticky
+    long ex = e
+    if (shift > 0) {
+        inexact = (m & ((ONE << (shift as unsigned long)) - 1)) != 0 || sticky
+        q = RoundOff(m, shift, sticky)
+        ex = e + shift
+    }
+    // Tiny: the value rounded to 53 bits (any exponent) is below 2^-1022: its leading bit is below 2^-1023, or at
+    // 2^-1023 and the rounding does not carry it up to 2^-1022.
+    bool tiny = top < -1023
+    if (top == -1023) {
+        tiny = true
+        if (len > 53 && BitLength(RoundOff(m, len - 53, sticky)) > 53) { tiny = false }
+    }
+    if (inexact && tiny) { return false }
+    long ql = BitLength(q)
+    if (ql - 1 + ex > 1023) { return false }     // rounding carried past the largest double
+    if (ql - 1 + ex >= -1022) {
+        long up = 53 - ql
+        q = q << (up as unsigned long)
+        ex -= up
+        unsigned long biased = (ex + 52 + 1023) as unsigned long
+        out = math.FromBits(sign | (biased << 52) | (q & 4503599627370495))
+    } else {
+        out = math.FromBits(sign | (q << ((ex + 1074) as unsigned long)))
+    }
+    return true
+}
+
+// ToDouble: the whole token as strtod reads it, finite and in range.
+// The C++ hands std::string::c_str() to strtod and strtoll, so the text they read ends at its first NUL byte and
+// spaces before the number (the C locale's: space, \t, \n, \v, \f, \r) are skipped. Text that is empty up to the NUL
+// is "no number, nothing left": the C++ then says yes with 0. Text of only spaces is no number at all.
+function CNumber(string_view s, ref string_view rest) -> int {   // 0: read `rest`, 1: zero, 2: no
+    unsigned long n = 0
+    while (n < s.length && s[n] != 0) { n++ }
+    if (n == 0) { return 1 }
+    unsigned long j = 0
+    while (j < n && (s[j] == 32 || (s[j] >= 9 && s[j] <= 13))) { j++ }
+    if (j == n) { return 2 }
+    rest = lt.Bytes(s, j, n)
+    return 0
+}
+
+public function ToDouble(string_view whole, ref double v) -> bool {
+    if (whole.length == 0) { return false }
+    string_view s = ""
+    int c = CNumber(whole, ref s)
+    if (c != 0) {
+        v = 0.0
+        return c == 1
+    }
+    unsigned long i = 0
+    bool negative = false
+    if (s[0] == 43 || s[0] == 45) {
+        negative = s[0] == 45
+        i = 1
+    }
+    if (i + 1 < s.length && s[i] == 48 && (s[i + 1] == 120 || s[i + 1] == 88)) { return ToDoubleHex(s, i, negative, ref v) }
+    double r = 0.0
+    if (text.ParseF64Status(s, ref r) != 0 || !math.IsFinite(r)) { return false }
+    v = r
+    return true
+}
+public function ToInt(string_view whole, ref long v) -> bool {
+    if (whole.length == 0) { return false }
+    string_view s = ""
+    int c = CNumber(whole, ref s)
+    if (c != 0) {
+        v = 0
+        return c == 1
+    }
+    return text.ParseI64(s, ref v)
+}
+
+// "carol[mod,sub]": a name and roles.
+function ParseViewer(string_view tok, ref le.Viewer v, ref string err) -> bool {
+    string_view name = tok
+    int roles = le.ROLE_NONE
+    long lb = -1
+    for (unsigned long k = 0; k < tok.length; k++) {
+        if (tok[k] == 91) {
+            lb = k as long
+            break
+        }
+    }
+    if (lb >= 0) {
+        if (tok[tok.length - 1] != 93) {
+            err = string("a viewer's roles end with ]")
+            return false
+        }
+        unsigned long b = lb as unsigned long
+        name = lt.Bytes(tok, 0, b)
+        string_view list = lt.Bytes(tok, b + 1, tok.length - 1)   // '[' comes before the last byte, which is ']'
+        unsigned long st = 0
+        while (st <= list.length) {
+            unsigned long c = st
+            while (c < list.length && list[c] != 44) { c++ }
+            string rf = lt.FoldCase(lt.Bytes(list, st, c))
+            string_view r = rf.AsStr()
+            if (r == "mod" || r == "moderator") {
+                roles = roles | le.ROLE_MODERATOR
+            } else if (r == "sub" || r == "subscriber") {
+                roles = roles | le.ROLE_SUBSCRIBER
+            } else if (r == "vip") {
+                roles = roles | le.ROLE_VIP
+            } else if (r == "broadcaster") {
+                roles = roles | le.ROLE_BROADCASTER
+            } else if (r.length > 0) {
+                err = $"unknown role '{r}'"
+                return false
+            }
+            st = c + 1
+        }
+    }
+    if (name.length == 0) {
+        err = string("a viewer needs a name")
+        return false
+    }
+    v = MakeViewer(name, roles)
+    return true
+}
+
+function ParseState(string_view s, ref int st) -> bool {
+    string fs = lt.FoldCase(s)
+    string_view f = fs.AsStr()
+    for (int k = 0; k <= 4; k++) {
+        if (f == le.LinkStateName(k)) {
+            st = k
+            return true
+        }
+    }
+    return false
+}
+
+struct Planned {
+    public double at
+    public le.StreamEvent ev
+    public bool crowd
+    public CrowdSpec spec
+}
+
+function Fail(ref string error, unsigned long lineNo, string_view why) -> bool {
+    error = $"line {lineNo}: {why}"
+    return false
+}
+
+// LoadScript: every line queued, or nothing: false and "line N: what is wrong" in `error`.
+public function LoadScript(ref Sim s, string_view script, double startAt, ref string error) -> bool {
+    var plan = List<Planned>()
+    unsigned long lineNo = 0
+    unsigned long pos = 0
+    while (pos <= script.length) {
+        unsigned long nl = pos
+        while (nl < script.length && script[nl] != 10) { nl++ }
+        unsigned long lineEnd = nl
+        unsigned long hash = pos
+        while (hash < nl && script[hash] != 35) { hash++ }   // '#' starts a comment
+        lineEnd = hash
+        string_view line = lt.Bytes(script, pos, lineEnd)
+        pos = nl + 1
+        lineNo++
+        List<Tok> t = Split(line)
+        if (t.Length() == 0) {
+            if (nl == script.length) { break }
+            continue
+        }
+        double at = 0.0
+        if (!ToDouble(TokAt(line, t, 0), ref at) || at < 0.0) { return Fail(ref error, lineNo, "a line starts with a time in seconds (0 or more)") }
+        if (t.Length() < 2) { return Fail(ref error, lineNo, "missing what happens after the time") }
+        string kindText = lt.FoldCase(TokAt(line, t, 1))
+        string_view kind = kindText.AsStr()
+        double when = startAt + at
+        var p = Planned { at = when, ev = le.MakeFollow(le.NewViewer("", "", 0), 0.0), crowd = false, spec = DefaultCrowd() }
+        var v = le.NewViewer("", "", 0)
+        var err = string()
+        bool needsViewer = kind != "status" && kind != "crowd"
+        if (needsViewer) {
+            if (t.Length() < 3) {
+                string why = $"'{kind}' needs a viewer"
+                return Fail(ref error, lineNo, why.AsStr())
+            }
+            if (!ParseViewer(TokAt(line, t, 2), ref v, ref err)) { return Fail(ref error, lineNo, err.AsStr()) }
+        }
+        long a = 0
+        long b = 0
+        if (kind == "chat") {
+            string_view msg = RestFrom(line, t, 3)
+            if (msg.length == 0) { return Fail(ref error, lineNo, "'chat' needs a message") }
+            p.ev = le.MakeChat(v, msg, 0.0)
+        } else if (kind == "follow") {
+            p.ev = le.MakeFollow(v, 0.0)
+        } else if (kind == "sub") {
+            a = 1
+            b = 1
+            if (t.Length() > 3 && (!ToInt(TokAt(line, t, 3), ref a) || a < 1 || a > 3)) { return Fail(ref error, lineNo, "a sub tier is 1, 2 or 3") }
+            if (t.Length() > 4 && (!ToInt(TokAt(line, t, 4), ref b) || b < 1)) { return Fail(ref error, lineNo, "sub months is 1 or more") }
+            v.roles = v.roles | le.ROLE_SUBSCRIBER
+            p.ev = le.MakeSub(v, a as int, b as int, false, 0, 0.0)
+        } else if (kind == "gift") {
+            b = 1
+            if (t.Length() < 4 || !ToInt(TokAt(line, t, 3), ref a) || a < 1) { return Fail(ref error, lineNo, "'gift' needs a count of 1 or more") }
+            if (t.Length() > 4 && (!ToInt(TokAt(line, t, 4), ref b) || b < 1 || b > 3)) { return Fail(ref error, lineNo, "a sub tier is 1, 2 or 3") }
+            p.ev = le.MakeSub(v, b as int, 1, true, a as int, 0.0)
+        } else if (kind == "cheer") {
+            if (t.Length() < 4 || !ToInt(TokAt(line, t, 3), ref a) || a < 1) { return Fail(ref error, lineNo, "'cheer' needs bits (1 or more)") }
+            p.ev = le.MakeCheer(v, a, RestFrom(line, t, 4), 0.0)
+        } else if (kind == "redeem") {
+            if (t.Length() < 4) { return Fail(ref error, lineNo, "'redeem' needs a reward name") }
+            string_view word = TokAt(line, t, 3)
+            var title = string()
+            for (unsigned long k = 0; k < word.length; k++) {
+                if (word[k] == 95) { title.PushByte(32) } else { title.PushByte(word[k]) }
+            }
+            if (t.Length() > 4 && (!ToInt(TokAt(line, t, 4), ref a) || a < 0)) { return Fail(ref error, lineNo, "a reward cost is a whole number") }
+            string id = $"sim-reward:{lt.FoldCase(word)}"
+            p.ev = le.MakeRedemption(v, id.AsStr(), title.AsStr(), a, RestFrom(line, t, 5), 0.0)
+        } else if (kind == "raid") {
+            if (t.Length() < 4 || !ToInt(TokAt(line, t, 3), ref a) || a < 0) { return Fail(ref error, lineNo, "'raid' needs a viewer count") }
+            v.roles = v.roles | le.ROLE_BROADCASTER
+            p.ev = le.MakeRaid(v, a, 0.0)
+        } else if (kind == "status") {
+            int st = 0
+            if (t.Length() < 3 || !ParseState(TokAt(line, t, 2), ref st)) { return Fail(ref error, lineNo, "'status' needs a state (connected, error ...)") }
+            p.ev = le.MakeStatus("simulator", st, RestFrom(line, t, 3), 0.0)
+        } else if (kind == "crowd") {
+            double secs = 0.0
+            double mps = 0.0
+            if (t.Length() < 5 || !ToInt(TokAt(line, t, 2), ref a) || a < 1 || a > 1000000 ||
+                !ToDouble(TokAt(line, t, 3), ref secs) || secs < 0.0 || !ToDouble(TokAt(line, t, 4), ref mps) || mps <= 0.0) {
+                return Fail(ref error, lineNo, "'crowd' needs viewers, seconds and messages per second")
+            }
+            p.crowd = true
+            p.spec.viewers = a as int
+            p.spec.start = p.at
+            p.spec.duration = secs
+            p.spec.messagesPerSecond = mps
+            string_view rest = RestFrom(line, t, 5)
+            unsigned long st = 0
+            while (st <= rest.length && rest.length > 0) {
+                unsigned long bar = st
+                while (bar < rest.length && rest[bar] != 124) { bar++ }   // '|'
+                unsigned long x = st
+                unsigned long y = bar
+                while (x < y && lt.IsAsciiSpace(rest[x])) { x++ }
+                while (y > x && lt.IsAsciiSpace(rest[y - 1])) { y-- }
+                if (y > x) { p.spec.texts.Push(string(lt.Bytes(rest, x, y))) }
+                st = bar + 1
+            }
+        } else {
+            string why = $"unknown event '{kind}'"
+            return Fail(ref error, lineNo, why.AsStr())
+        }
+        plan.Push(p)
+        if (nl == script.length) { break }
+    }
+    foreach (p in plan) {
+        if (p.crowd) {
+            AddCrowd(ref s, p.spec)
+        } else {
+            Schedule(ref s, p.at, le.CopyEvent(p.ev))
+        }
+    }
+    error = string()
+    return true
+}

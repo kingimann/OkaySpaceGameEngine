@@ -1,0 +1,71 @@
+Text clean-up and command parsing:
+  SanitizeText("hi<RLO>there<BEL>!") = "hi there !"
+  SafeDisplayName("  Zoë\tthe great  ", 6) = "Zoë th"
+  ParseCommand("  !Vote \"red team\" now") = vote [red team] [now]
+A broken script is refused: line 1: unknown event 'dance'
+The script queued 24 events.
+Events, polled every half second:
+  0.0s status args [simulator] [connecting] extra connecting
+  0.0s status args [simulator] [connected] extra connected
+  0.5s join by alice (#1)
+  0.5s chat by alice (#1) text "hello everyone"
+  1.0s join by bob (#2)
+  1.0s chat by bob (#2) text "!jump high"
+  1.0s command:jump by bob (#2) args [high] text "high"
+  1.2s chat by alice (#1) text "!J"
+  1.4s join by carol (#3)
+  1.4s chat by carol (#3) text "!jump"
+  2.5s join by dave (#4)
+  2.5s chat by dave (#4) text "(message hidden)" (hidden)
+  3.0s chat by dave (#4) text "!spawn dragon"
+  3.2s join by mia (#5)
+  3.2s chat by mia (#5) text "!spawn dragon"
+  3.2s command:spawn by mia (#5) args [dragon] text "dragon"
+  4.0s join by erin (#6)
+  4.0s follow by erin (#6)
+  4.5s sub by bob (#2) amount 6
+  5.0s join by frank (#7)
+  5.0s cheer by frank (#7) text "take my bits" amount 100
+  5.5s join by gina (#8)
+  5.5s redeem by gina (#8) args [sim-reward:hydrate_now] text "drink water" amount 300 extra Hydrate Now
+  6.0s join by hal (#9)
+  6.0s raid by hal (#9) amount 42
+  7.0s join by viewer1 (#10)
+  7.0s chat by viewer1 (#10) text "gg"
+  7.0s join by viewer5 (#11)
+  7.0s chat by viewer5 (#11) text "!vote red"
+  7.0s command:vote by viewer5 (#11) args [red] text "red"
+  7.1s chat by viewer1 (#10) text "!vote red"
+  7.1s command:vote by viewer1 (#10) args [red] text "red"
+  7.6s join by viewer4 (#12)
+  7.6s chat by viewer4 (#12) text "!vote blue"
+  7.6s command:vote by viewer4 (#12) args [blue] text "blue"
+  7.7s chat by viewer5 (#11) text "gg"
+  8.5s chat by viewer5 (#11) text "!vote red"
+  9.0s chat by mia (#5) text "!okaypause"
+  9.0s paused
+  9.5s chat by bob (#2) text "!jump"
+  9.5s leave by alice (#1)
+  9.5s leave by carol (#3)
+  10.0s chat by mia (#5) text "!okayresume"
+  10.0s resumed
+  10.5s status args [simulator] [error] text "network went away" extra error
+  11.0s status args [simulator] [connected] extra connected
+  11.0s leave by dave (#4)
+  12.0s leave by erin (#6)
+In 26, out 48. Dropped:
+  1.5s jump by alice: cooldown
+  1.5s jump by carol: cooldown
+  2.0s chat by spambot: ignored
+  3.0s spawn by dave: not permitted
+  8.5s vote by viewer5: viewer cooldown
+  9.5s jump by bob: paused
+Viewers still here at 12s: 8
+  #2 bob
+  #5 mia
+  #7 frank
+  #8 gina
+  #9 hal
+  #10 viewer1
+  #11 viewer5
+  #12 viewer4

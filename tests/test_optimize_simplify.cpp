@@ -436,6 +436,56 @@ int main() {
                 CHECK_NEAR(sum, 1.0, 1e-3);
             }
         }
+        // A skinned mesh whose corner UVs differ: the simplifier splits those corners into new vertices, and each
+        // new vertex takes the skin of the vertex it was split from. (It used to read the skin past its end there;
+        // the poison left in the skin's spare room after its end makes such a read show as joint 7.)
+        {
+            Mesh seam = Mesh::Cylinder(0.5f, 2.0f, 24);
+            seam.cornerUVs.clear();
+            for (int i = 0; i < static_cast<int>(seam.triangles.size()); ++i) {
+                const Vec3& p = seam.vertices[static_cast<std::size_t>(seam.triangles[static_cast<std::size_t>(i)])];
+                seam.cornerUVs.push_back(Vec2{(i / 3) % 2 == 0 ? 0.25f : 0.75f, (p.y + 1.0f) * 0.5f});   // a seam everywhere
+            }
+            CHECK(seam.HasCornerUVs());
+            CHECK(seam.SplitCornerUVs().vertices.size() > seam.vertices.size());
+            SkinData sk;
+            const std::size_t nv = seam.vertices.size();
+            sk.joints.reserve(nv * 4);
+            sk.weights.reserve(nv * 4);
+            for (std::size_t i = 0; i < nv * 4; ++i) {
+                const float t = std::min(1.0f, std::max(0.0f, (seam.vertices[i % nv].y + 1.0f) * 0.5f));
+                sk.joints.push_back(i < nv ? std::array<int, 4>{0, 1, 0, 0} : std::array<int, 4>{7, 7, 7, 7});
+                sk.weights.push_back(i < nv ? std::array<float, 4>{1.0f - t, t, 0.0f, 0.0f}
+                                            : std::array<float, 4>{9.0f, 9.0f, 9.0f, 9.0f});
+            }
+            sk.joints.resize(nv);
+            sk.weights.resize(nv);
+            CHECK(sk.Matches(seam));
+            SimplifyOptions o = Ratio(0.5f);
+            o.skin = &sk;
+            SimplifyResult r = SimplifyMesh(seam, o);
+            CHECK(r.skinned && r.skinSupported);
+            CHECK(r.skin.Matches(r.mesh));
+            CHECK(r.mesh.vertices.size() > 0);
+            for (std::size_t i = 0; i < r.mesh.vertices.size(); ++i) {
+                for (int j : r.skin.joints[i]) CHECK(j == 0 || j == 1);
+                const float want = std::min(1.0f, std::max(0.0f, (r.mesh.vertices[i].y + 1.0f) * 0.5f));
+                CHECK_NEAR(WeightOf(r.skin, static_cast<int>(i), 1), want, 0.1);
+            }
+            // SplitCornerUVs names where each vertex came from.
+            std::vector<int> origin;
+            const Mesh split = seam.SplitCornerUVs(&origin);
+            CHECK(origin.size() == split.vertices.size());
+            bool same = true;
+            for (std::size_t i = 0; i < origin.size(); ++i)
+                same = same && origin[i] >= 0 && origin[i] < static_cast<int>(nv) &&
+                       split.vertices[i].x == seam.vertices[static_cast<std::size_t>(origin[i])].x &&
+                       split.vertices[i].y == seam.vertices[static_cast<std::size_t>(origin[i])].y &&
+                       split.vertices[i].z == seam.vertices[static_cast<std::size_t>(origin[i])].z &&
+                       (i >= nv || origin[i] == static_cast<int>(i));
+            CHECK(same);
+        }
+
         // A skin whose joints change abruptly stops collapses from blending across the change.
         const Mesh sphere = Mesh::Sphere(0.5f, 16, 24);
         SkinData hard;

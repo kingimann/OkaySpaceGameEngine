@@ -1,0 +1,165 @@
+module live_text
+
+// The engine's live-stream text helpers (engine/src/Stream/StreamText.cpp, okay::stream: SanitizeText, SafeDisplayName,
+// FoldCodePoint, FoldCase, IsAsciiSpace) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md
+// section 88; docs/status/okayscript_migration.md, "Streaming and optimization"). The C++ stays the engine's code;
+// nothing in the engine calls this yet. Also the two UTF-8 cuts the stream code uses from okay/Core/Utf8.hpp
+// (TruncateBytes: the longest prefix of at most n bytes that ends on a code point boundary; Truncate: at most n code
+// points).
+//
+// Written from our own C++ (the same tests and ranges in the same order) and RFC 3629 (UTF-8): text is read with
+// okay.core's Utf8Decode, which reads broken bytes as U+FFFD by their maximal subpart as the engine's utf8::Next does;
+// code points are written by Encode here, which writes U+FFFD for a value that is not a Unicode scalar, as
+// utf8::Append. The folded ranges are the engine's (Latin-1, Greek and Cyrillic capitals, full-width ASCII), the same
+// numbers. No outside source. Our own code. Its C interface is live_c.okay; tests/okayscript_compare/interop/
+// live_compare.cpp checks it against the C++.
+
+public const unsigned int REPLACEMENT = 65533   // U+FFFD
+
+// The code point at byte `i` of `s` (U+FFFD for broken bytes), moving `i` past it; 0 at the end.
+// Bytes a..b of `s` as a view. The C++ cuts std::strings at any byte and the text here may be broken UTF-8, so this
+// does not ask for both ends to start a character as `s[a..b]` does (it still checks the range).
+public function Bytes(string_view s, unsigned long a, unsigned long b) -> string_view {
+    if (a > b || b > s.length) { return s[a..b] }   // the range check's panic
+    string_view v = ""
+    unsafe {
+        ptr<unsigned long> w = &v as ptr<unsigned long>
+        w[0] = (s.Data() + a) as unsigned long
+        w[1] = b - a
+    }
+    return v
+}
+
+public function Next(string_view s, ref unsigned long i) -> unsigned int {
+    unsigned int cp = 0
+    if (i >= s.length) {
+        i = s.length
+        return 0
+    }
+    unsafe {
+        i += Utf8Decode(s.Data() + i, s.length - i, &cp)   // okay.core's decoder; i < s.length here
+    }
+    return cp
+}
+
+// `cp` as UTF-8 on the end of `out`; a value above U+10FFFF or a surrogate is written as U+FFFD.
+public function Encode(ref string out, unsigned int cp) {
+    unsigned int c = cp
+    if (c > 1114111 || (c >= 55296 && c <= 57343)) { c = REPLACEMENT }
+    if (c < 128) {
+        out.PushByte(c as unsigned char)
+    } else if (c < 2048) {
+        out.PushByte((192 | (c >> 6)) as unsigned char)
+        out.PushByte((128 | (c & 63)) as unsigned char)
+    } else if (c < 65536) {
+        out.PushByte((224 | (c >> 12)) as unsigned char)
+        out.PushByte((128 | ((c >> 6) & 63)) as unsigned char)
+        out.PushByte((128 | (c & 63)) as unsigned char)
+    } else {
+        out.PushByte((240 | (c >> 18)) as unsigned char)
+        out.PushByte((128 | ((c >> 12) & 63)) as unsigned char)
+        out.PushByte((128 | ((c >> 6) & 63)) as unsigned char)
+        out.PushByte((128 | (c & 63)) as unsigned char)
+    }
+}
+
+// How many bytes `cp` takes written by Encode.
+function EncodedLength(unsigned int cp) -> unsigned long {
+    if (cp > 1114111 || (cp >= 55296 && cp <= 57343)) { return 3 }
+    if (cp < 128) { return 1 }
+    if (cp < 2048) { return 2 }
+    if (cp < 65536) { return 3 }
+    return 4
+}
+
+// utf8::Truncate: at most `maxCodePoints` code points of `s` (a prefix of its bytes).
+public function Truncate(string_view s, unsigned long maxCodePoints) -> string {
+    unsigned long i = 0
+    for (unsigned long k = 0; k < maxCodePoints && i < s.length; k++) { Next(s, ref i) }
+    return string(Bytes(s, 0, i))
+}
+
+// utf8::TruncateBytes: `s` when it is at most maxBytes long; else the longest prefix of at most maxBytes bytes that
+// ends where a code point ends.
+public function TruncateBytes(string_view s, unsigned long maxBytes) -> string {
+    if (s.length <= maxBytes) { return string(s) }
+    unsigned long i = 0
+    unsigned long good = 0
+    while (i < s.length) {
+        Next(s, ref i)
+        if (i > maxBytes) { break }
+        good = i
+    }
+    return string(Bytes(s, 0, good))
+}
+
+public function IsAsciiSpace(unsigned char c) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11
+}
+
+// C0, DEL, C1, and the bidi overrides (U+202A..U+202E) and isolates (U+2066..U+2069).
+function Blank(unsigned int cp) -> bool {
+    return cp < 32 || cp == 127 || (cp >= 128 && cp <= 159) || (cp >= 8234 && cp <= 8238) || (cp >= 8294 && cp <= 8297)
+}
+
+// SanitizeText: bad UTF-8 becomes U+FFFD, control and bidi marks a space, cut to at most maxBytes on a code point
+// boundary (the first code point that would go past maxBytes ends the text).
+public function SanitizeText(string_view s, unsigned long maxBytes) -> string {
+    var out = string()
+    unsigned long i = 0
+    while (i < s.length) {
+        unsigned int cp = Next(s, ref i)
+        if (Blank(cp)) { cp = 32 }
+        if (out.Length() + EncodedLength(cp) > maxBytes) { break }
+        Encode(ref out, cp)
+    }
+    return out
+}
+
+// SafeDisplayName: SanitizeText, spaces trimmed at both ends, at most maxCodePoints code points, spaces at the end
+// trimmed again; "viewer" when nothing is left.
+public function SafeDisplayName(string_view s, unsigned long maxCodePoints) -> string {
+    string t = SanitizeText(s, s.length * 3 + 3)   // U+FFFD is 3 bytes: room for every byte becoming one
+    string_view v = t.AsStr()
+    unsigned long a = 0
+    unsigned long b = v.length
+    while (a < b && v[a] == 32) { a++ }
+    while (b > a && v[b - 1] == 32) { b-- }
+    string cut = Truncate(Bytes(v, a, b), maxCodePoints)
+    string_view c = cut.AsStr()
+    unsigned long e = c.length
+    while (e > 0 && c[e - 1] == 32) { e-- }
+    if (e == 0) { return string("viewer") }
+    return string(Bytes(c, 0, e))
+}
+
+// FoldCodePoint: simple case folding for matching (ASCII, Latin-1, Greek and Cyrillic capitals; full-width ASCII to
+// plain ASCII, then folded).
+public function FoldCodePoint(unsigned int cp) -> unsigned int {
+    if (cp >= 65 && cp <= 90) { return cp + 32 }
+    if (cp < 128) { return cp }
+    if (cp >= 192 && cp <= 222 && cp != 215) { return cp + 32 }        // Latin-1 capitals (not the times sign)
+    if (cp >= 913 && cp <= 937 && cp != 930) { return cp + 32 }        // Greek capitals
+    if (cp >= 1040 && cp <= 1071) { return cp + 32 }                   // Cyrillic А..Я
+    if (cp >= 1024 && cp <= 1039) { return cp + 80 }                   // Cyrillic Ѐ..Џ
+    if (cp >= 65281 && cp <= 65374) { return FoldCodePoint(cp - 65281 + 33) }   // full-width ASCII
+    return cp
+}
+
+// FoldCase: every code point folded; ASCII bytes stay bytes, the rest is read and written again (so broken bytes
+// become U+FFFD).
+public function FoldCase(string_view s) -> string {
+    var out = string()
+    out.Reserve(s.length)
+    unsigned long i = 0
+    while (i < s.length) {
+        unsigned char c = s[i]
+        if (c < 128) {
+            if (c >= 65 && c <= 90) { out.PushByte(c + 32) } else { out.PushByte(c) }
+            i++
+            continue
+        }
+        Encode(ref out, FoldCodePoint(Next(s, ref i)))
+    }
+    return out
+}

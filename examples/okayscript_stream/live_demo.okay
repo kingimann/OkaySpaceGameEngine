@@ -1,0 +1,113 @@
+// The engine's live-stream layer (chat commands, cooldowns and rate limits, moderation, the viewer table, the event hub
+// and the stream simulator) written in OkayScript: ports of the C++ okay::stream::StreamHub, CommandBook,
+// ModerationFilter, ViewerTable, SimProvider and the text helpers (okayscript/engine/stream/live_hub.okay, live_sim.okay,
+// live_commands.okay, live_moderation.okay, live_viewers.okay, live_events.okay and live_text.okay, with
+// okayscript/engine/core/rng.okay, in the source tree; the release puts copies beside this file and rng.okay in
+// engine/core/ beside it, scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_stream\live_demo.okay   (it prints live_demo.out)
+// Nothing here goes on line: the simulator plays a short script of a stream (chat, commands, a sub, a cheer, a channel
+// points reward, a raid, a crowd of viewers and a dropped connection) and the hub turns it into game events.
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/live_compare.cpp checks that both give
+// the same answers. Our own code.
+import live_text as lt
+import live_events as le
+import live_commands as lc
+import live_moderation as lm
+import live_viewers as lv
+import live_sim as sim
+import live_hub as hub
+
+function Spec(string_view name, string_view alias, double cooldown, double viewerCooldown, int permission) -> lc.CommandSpec {
+    var s = lc.CommandSpec { name = string(name), aliases = List<string>(), cooldown = cooldown,
+                             viewerCooldown = viewerCooldown, permission = permission, modsSkipCooldowns = true }
+    if (alias.length > 0) { s.aliases.Push(string(alias)) }
+    return s
+}
+
+function Show(hub.EngineEvent e) {
+    var line = $"  {e.when:.1}s {hub.Hook(e)}"
+    if (e.viewer.Length() > 0) { line.Append($" by {e.viewer} (#{e.viewerHandle})") }
+    if (e.args.Length() > 0) {
+        line.Append(" args")
+        foreach (a in e.args) { line.Append($" [{a}]") }
+    }
+    if (e.text.Length() > 0) { line.Append($" text \"{e.text}\"") }
+    if (e.amount != 0) { line.Append($" amount {e.amount}") }
+    if (e.extra.Length() > 0) { line.Append($" extra {e.extra}") }
+    if (e.hidden) { line.Append(" (hidden)") }
+    print(line)
+}
+
+// A crowd line in a script names no viewers: they are viewer1, viewer2, ... and their messages fall at random times
+// drawn from the simulator's seed, the same on every run and every machine.
+function Script() -> string {
+    var s = string()
+    s.Append("# time  what     who               details\n")
+    s.Append("0.5     chat     alice             hello everyone\n")
+    s.Append("1       chat     bob[sub]          !jump high\n")
+    s.Append("1.2     chat     alice             !J\n")
+    s.Append("1.4     chat     carol             !jump\n")
+    s.Append("2       chat     spambot           buy followers\n")
+    s.Append("2.5     chat     dave              this is a badword here\n")
+    s.Append("3       chat     dave              !spawn dragon\n")
+    s.Append("3.2     chat     mia[mod]          !spawn dragon\n")
+    s.Append("4       follow   erin\n")
+    s.Append("4.5     sub      bob[sub]          2 6\n")
+    s.Append("5       cheer    frank             100 take my bits\n")
+    s.Append("5.5     redeem   gina              Hydrate_Now 300 drink water\n")
+    s.Append("6       raid     hal               42\n")
+    s.Append("6.5     crowd    5 2 3             !vote red | !vote blue | gg\n")
+    s.Append("9       chat     mia[mod]          !okaypause\n")
+    s.Append("9.5     chat     bob               !jump\n")
+    s.Append("10      chat     mia[mod]          !okayresume\n")
+    s.Append("10.5    status   error             network went away\n")
+    s.Append("11      status   connected\n")
+    return s
+}
+
+function main() {
+    print("Text clean-up and command parsing:")
+    string clean = lt.SanitizeText("hi\u{202E}there\u{0007}!", 500)
+    print($"  SanitizeText(\"hi<RLO>there<BEL>!\") = \"{clean}\"")
+    print($"  SafeDisplayName(\"  Zoë\\tthe great  \", 6) = \"{lt.SafeDisplayName("  Zoë\tthe great  ", 6)}\"")
+    lc.ParsedCommand pc = lc.ParseCommand("  !Vote \"red team\" now", lc.DefaultParseOptions())
+    var parsed = $"  ParseCommand(\"  !Vote \\\"red team\\\" now\") = {pc.name}"
+    foreach (a in pc.args) { parsed.Append($" [{a}]") }
+    print(parsed)
+
+    var h = hub.NewHub(hub.DefaultOptions())
+    h.opt.idleTimeout = 8.0
+    lc.Add(ref h.commands, Spec("jump", "j", 1.0, 0.0, lc.EVERYONE))
+    lc.Add(ref h.commands, Spec("vote", "", 0.0, 3.0, lc.EVERYONE))
+    lc.Add(ref h.commands, Spec("spawn", "", 0.0, 0.0, lc.MODERATOR))
+    lm.AddBannedWord(ref h.moderation, "badword", true)
+    lm.Ignore(ref h.moderation, "SpamBot")
+
+    var s = sim.NewSim(7, "my_channel")
+    var err = string()
+    if (!sim.LoadScript(ref s, "1 dance bob\n", 0.0, ref err)) { print($"A broken script is refused: {err}") }
+    if (!sim.LoadScript(ref s, Script().AsStr(), 0.0, ref err)) {
+        print($"script error: {err}")
+        return
+    }
+    print($"The script queued {sim.Queued(s)} events.")
+    hub.AddSim(ref h, s)
+    hub.ConnectAll(ref h, "", 0.0)
+
+    print("Events, polled every half second:")
+    for (int step = 0; step <= 24; step++) {
+        double now = (step as double) * 0.5
+        hub.Poll(ref h, now)
+        foreach (e in h.out) { Show(e) }
+        h.out.Clear()
+    }
+
+    print($"In {h.eventsIn}, out {h.eventsOut}. Dropped:")
+    foreach (d in h.dropLog) { print($"  {d.when:.1}s {d.what} by {d.viewer}: {hub.DropReasonName(d.reason)}") }
+    print($"Viewers still here at 12s: {lv.Size(h.viewers)}")
+    List<unsigned int> handles = lv.Handles(h.viewers)
+    foreach (hd in handles) {
+        int i = lv.FindHandle(h.viewers, hd)
+        print($"  #{hd} {h.viewers.entries[i as unsigned long].displayName}")
+    }
+}

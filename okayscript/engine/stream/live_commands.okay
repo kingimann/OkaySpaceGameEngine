@@ -1,0 +1,315 @@
+module live_commands
+import live_text as lt
+import live_events as le
+
+// The engine's live-stream chat commands (engine/src/Stream/StreamCommands.cpp, okay::stream: ParseCommand, Allowed,
+// VerdictName, TokenBucket and CommandBook with its cooldowns and rate limits) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 88). The C++ stays the engine's code; nothing in the engine calls
+// this yet. Every time is passed in as `now` (seconds).
+//
+// Written from our own C++ (the same tests, limits, order of checks and double operations) and the textbook token
+// bucket (a counter refilled at a fixed rate up to a cap). The C++ keeps names in std::unordered_map; only lookups are
+// used, so Map gives the same answers. No outside source. Our own code. Its C interface is live_c.okay;
+// tests/okayscript_compare/interop/live_compare.cpp checks it against the C++.
+
+public struct ParseOptions {
+    public string prefix
+    public unsigned long maxInputBytes
+    public unsigned long maxNameBytes
+    public unsigned long maxArgs
+    public unsigned long maxArgBytes
+}
+// The C++ defaults: "!", 500, 32, 16, 100.
+public function DefaultParseOptions() -> ParseOptions {
+    return ParseOptions { prefix = string("!"), maxInputBytes = 500, maxNameBytes = 32, maxArgs = 16, maxArgBytes = 100 }
+}
+public function CopyParseOptions(ParseOptions o) -> ParseOptions {
+    return ParseOptions { prefix = o.prefix.Copy(), maxInputBytes = o.maxInputBytes, maxNameBytes = o.maxNameBytes,
+                          maxArgs = o.maxArgs, maxArgBytes = o.maxArgBytes }
+}
+
+public struct ParsedCommand {
+    public bool isCommand
+    public string name          // folded
+    public List<string> args
+    public string argText       // everything after the name, trimmed (quotes kept as typed)
+}
+
+function NotCommand() -> ParsedCommand {
+    return ParsedCommand { isCommand = false, name = string(), args = List<string>(), argText = string() }
+}
+
+// ParseCommand: "!vote 2 now" -> vote, [2, now], "2 now"; a double-quoted argument may hold spaces (an unclosed quote
+// runs to the end). Not a command: empty text, no prefix, the prefix followed by a space or nothing, a word longer than
+// maxNameBytes.
+public function ParseCommand(string_view text, ParseOptions opt) -> ParsedCommand {
+    var out = NotCommand()
+    if (opt.prefix.Length() == 0 || text.length == 0) { return out }
+    string clean = lt.SanitizeText(text, opt.maxInputBytes)
+    string_view s = clean.AsStr()
+    string_view prefix = opt.prefix.AsStr()
+    unsigned long i = 0
+    while (i < s.length && s[i] == 32) { i++ }
+    unsigned long room = s.length - i
+    if (room < prefix.length || lt.Bytes(s, i, i + prefix.length) != prefix) { return out }
+    i += prefix.length
+    unsigned long nameStart = i
+    while (i < s.length && s[i] != 32) { i++ }
+    unsigned long nameLen = i - nameStart
+    if (nameLen == 0 || nameLen > opt.maxNameBytes) { return out }
+    out.isCommand = true
+    out.name = lt.FoldCase(lt.Bytes(s, nameStart, i))
+
+    while (i < s.length && s[i] == 32) { i++ }
+    unsigned long endText = s.length
+    while (endText > i && s[endText - 1] == 32) { endText-- }
+    out.argText = string(lt.Bytes(s, i, endText))
+
+    while (i < s.length) {
+        while (i < s.length && s[i] == 32) { i++ }
+        if (i >= s.length) { break }
+        unsigned long from = 0
+        unsigned long to = 0
+        if (s[i] == 34) {   // '"'
+            unsigned long close = i + 1
+            while (close < s.length && s[close] != 34) { close++ }
+            from = i + 1
+            to = close
+            i = close + 1
+            if (close >= s.length) { i = s.length }
+        } else {
+            from = i
+            while (i < s.length && s[i] != 32) { i++ }
+            to = i
+        }
+        if (out.args.Length() < opt.maxArgs) { out.args.Push(lt.TruncateBytes(lt.Bytes(s, from, to), opt.maxArgBytes)) }
+    }
+    return out
+}
+
+// Permission: each level includes the ones above it.
+public const int EVERYONE = 0
+public const int SUBSCRIBER = 1
+public const int VIP = 2
+public const int MODERATOR = 3
+public const int BROADCASTER = 4
+
+public function Allowed(int p, int roles) -> bool {
+    if (p == EVERYONE) { return true }
+    if (p == SUBSCRIBER) { return (roles & (le.ROLE_SUBSCRIBER | le.ROLE_VIP | le.ROLE_MODERATOR | le.ROLE_BROADCASTER)) != 0 }
+    if (p == VIP) { return (roles & (le.ROLE_VIP | le.ROLE_MODERATOR | le.ROLE_BROADCASTER)) != 0 }
+    if (p == MODERATOR) { return (roles & (le.ROLE_MODERATOR | le.ROLE_BROADCASTER)) != 0 }
+    if (p == BROADCASTER) { return (roles & le.ROLE_BROADCASTER) != 0 }
+    return false
+}
+
+// CommandVerdict
+public const int ACCEPTED = 0
+public const int UNKNOWN = 1
+public const int NOT_PERMITTED = 2
+public const int GLOBAL_CAP = 3
+public const int VIEWER_RATE_LIMIT = 4
+public const int COOLDOWN = 5
+public const int VIEWER_COOLDOWN = 6
+
+public function VerdictName(int v) -> string_view {
+    if (v == ACCEPTED) { return "accepted" }
+    if (v == NOT_PERMITTED) { return "not permitted" }
+    if (v == GLOBAL_CAP) { return "global cap" }
+    if (v == VIEWER_RATE_LIMIT) { return "viewer rate limit" }
+    if (v == COOLDOWN) { return "cooldown" }
+    if (v == VIEWER_COOLDOWN) { return "viewer cooldown" }
+    return "unknown"
+}
+
+// A token bucket: at most `burst` at once, refilled at `perSecond`; tokens < 0 means full on first use.
+public struct TokenBucket {
+    public double burst
+    public double perSecond
+    public double tokens
+    public double last
+}
+public function NewBucket() -> TokenBucket { return TokenBucket { burst = 1.0, perSecond = 1.0, tokens = -1.0, last = 0.0 } }
+
+function MinD(double a, double b) -> double { if (b < a) { return b } return a }   // std::min
+function MaxD(double a, double b) -> double { if (a < b) { return b } return a }   // std::max
+
+// A clock that steps back gives no tokens and does not move `last` back.
+public function Refill(ref TokenBucket b, double now) {
+    if (b.tokens < 0.0) {
+        b.tokens = b.burst
+        b.last = now
+        return
+    }
+    if (now > b.last) { b.tokens = MinD(b.burst, b.tokens + (now - b.last) * b.perSecond) }
+    if (now > b.last) { b.last = now }
+}
+public function CanTake(ref TokenBucket b, double now) -> bool {
+    Refill(ref b, now)
+    return b.tokens >= 1.0
+}
+public function Take(ref TokenBucket b, double now) {
+    Refill(ref b, now)
+    b.tokens = b.tokens - 1.0
+}
+
+public struct CommandSpec {
+    public string name
+    public List<string> aliases
+    public double cooldown          // seconds between uses by anyone
+    public double viewerCooldown    // seconds between uses by one viewer
+    public int permission
+    public bool modsSkipCooldowns
+}
+function CopySpec(CommandSpec c) -> CommandSpec {
+    var a = List<string>()
+    foreach (x in c.aliases) { a.Push(x.Copy()) }
+    return CommandSpec { name = c.name.Copy(), aliases = a, cooldown = c.cooldown, viewerCooldown = c.viewerCooldown,
+                         permission = c.permission, modsSkipCooldowns = c.modsSkipCooldowns }
+}
+
+public struct CommandLimits {
+    public double globalPerSecond   // 0 = no cap
+    public double globalBurst
+    public int viewerMaxInWindow    // 0 = no limit
+    public double viewerWindow
+}
+
+// A viewer's own command state: last use per command, times of recent commands.
+public struct ViewerCommandState {
+    public Map<string, double> lastUse
+    public List<double> recent
+}
+public function NewViewerState() -> ViewerCommandState {
+    return ViewerCommandState { lastUse = Map<string, double>(), recent = List<double>() }
+}
+
+public struct CommandBook {
+    public CommandLimits limits
+    public List<CommandSpec> specs
+    public Map<string, int> index        // folded name or alias -> specs index
+    public Map<string, double> lastUse   // canonical name -> time
+    public TokenBucket global
+}
+public function NewBook() -> CommandBook {
+    return CommandBook { limits = CommandLimits { globalPerSecond = 20.0, globalBurst = 40.0, viewerMaxInWindow = 5,
+                                                  viewerWindow = 10.0 },
+                         specs = List<CommandSpec>(), index = Map<string, int>(), lastUse = Map<string, double>(),
+                         global = NewBucket() }
+}
+public function Size(CommandBook b) -> unsigned long { return b.specs.Length() }
+
+// A later command wins a clash of names or aliases.
+function Reindex(ref CommandBook b) {
+    var index = Map<string, int>()
+    for (unsigned long k = 0; k < b.specs.Length(); k++) {
+        index.Set(b.specs[k].name.Copy(), k as int)
+        foreach (a in b.specs[k].aliases) { index.Set(a.Copy(), k as int) }
+    }
+    b.index = index
+}
+
+function HasSpace(string_view s) -> bool {
+    for (unsigned long i = 0; i < s.length; i++) { if (s[i] == 32) { return true } }
+    return false
+}
+
+// Adds or replaces a command; false for an empty, too long (over 64 bytes folded) or spaced name.
+public function Add(ref CommandBook b, CommandSpec spec) -> bool {
+    var s = CopySpec(spec)
+    s.name = lt.FoldCase(spec.name.AsStr())
+    if (s.name.Length() == 0 || s.name.Length() > 64 || HasSpace(s.name.AsStr())) { return false }
+    s.aliases = List<string>()
+    foreach (a in spec.aliases) {
+        string f = lt.FoldCase(a.AsStr())
+        if (f.Length() > 0 && f.Length() <= 64 && !HasSpace(f.AsStr()) && f != s.name) { s.aliases.Push(f) }
+    }
+    long same = -1
+    for (unsigned long k = 0; k < b.specs.Length(); k++) {
+        if (b.specs[k].name == s.name) {
+            same = k as long
+            break
+        }
+    }
+    if (same >= 0) { b.specs[same as unsigned long] = s } else { b.specs.Push(s) }
+    Reindex(ref b)
+    return true
+}
+
+public function Remove(ref CommandBook b, string_view name) -> bool {
+    string f = lt.FoldCase(name)
+    for (unsigned long k = 0; k < b.specs.Length(); k++) {
+        if (b.specs[k].name == f) {
+            b.specs.RemoveAt(k)
+            b.lastUse.Remove(f)
+            Reindex(ref b)
+            return true
+        }
+    }
+    return false
+}
+
+public function Clear(ref CommandBook b) {
+    b.specs.Clear()
+    b.index = Map<string, int>()
+    b.lastUse = Map<string, double>()
+}
+
+// The specs index a name or alias stands for (folded), or -1.
+public function Find(CommandBook b, string_view nameOrAlias) -> int {
+    string f = lt.FoldCase(nameOrAlias)
+    if (!b.index.Has(f)) { return -1 }
+    return b.index.Get(f)
+}
+// The canonical name of spec k.
+public function NameOf(CommandBook b, int k) -> string_view { return b.specs[k as unsigned long].name.AsStr() }
+
+public function ResetCooldowns(ref CommandBook b) {
+    b.lastUse = Map<string, double>()
+    b.global = NewBucket()
+}
+
+// Check: the verdict for a parsed command from a viewer at `now`; when it goes through, the use is recorded.
+// `canonical` gets the command's own name once it is known.
+public function Check(ref CommandBook b, ParsedCommand cmd, int roles, ref ViewerCommandState viewer, double now,
+                      ref string canonical) -> int {
+    if (!cmd.isCommand) { return UNKNOWN }
+    int k = Find(b, cmd.name.AsStr())
+    if (k < 0) { return UNKNOWN }
+    unsigned long ki = k as unsigned long
+    string name = b.specs[ki].name.Copy()
+    canonical = name.Copy()
+    if (!Allowed(b.specs[ki].permission, roles)) { return NOT_PERMITTED }
+
+    // Moderators and the broadcaster are never held by the flood limits; the cooldowns hold them too unless the
+    // command says otherwise.
+    bool staff = (roles & (le.ROLE_MODERATOR | le.ROLE_BROADCASTER)) != 0
+    bool skipCooldowns = staff && b.specs[ki].modsSkipCooldowns
+    bool capOn = !staff && b.limits.globalPerSecond > 0.0
+    if (capOn) {
+        b.global.burst = MaxD(1.0, b.limits.globalBurst)
+        b.global.perSecond = b.limits.globalPerSecond
+        if (!CanTake(ref b.global, now)) { return GLOBAL_CAP }
+    }
+    bool rateOn = !staff && b.limits.viewerMaxInWindow > 0
+    if (rateOn) {
+        var kept = List<double>()
+        double edge = now - b.limits.viewerWindow
+        foreach (t in viewer.recent) { if (!(t <= edge)) { kept.Push(t) } }
+        viewer.recent = kept
+        if ((viewer.recent.Length() as long) >= (b.limits.viewerMaxInWindow as long)) { return VIEWER_RATE_LIMIT }
+    }
+    double cd = b.specs[ki].cooldown
+    if (!skipCooldowns && cd > 0.0 && b.lastUse.Has(name)) {
+        if (now - b.lastUse.Get(name) < cd) { return COOLDOWN }
+    }
+    double vcd = b.specs[ki].viewerCooldown
+    if (!skipCooldowns && vcd > 0.0 && viewer.lastUse.Has(name)) {
+        if (now - viewer.lastUse.Get(name) < vcd) { return VIEWER_COOLDOWN }
+    }
+    if (capOn) { Take(ref b.global, now) }
+    if (rateOn) { viewer.recent.Push(now) }
+    b.lastUse.Set(name.Copy(), now)
+    viewer.lastUse.Set(name.Copy(), now)
+    return ACCEPTED
+}

@@ -247,7 +247,10 @@ private:
     }
 
     void Build(const Mesh& in) {
-        const Mesh src = in.HasCornerUVs() ? in.SplitCornerUVs() : in;
+        // Corner UVs split into new vertices; `origin` names the input vertex each came from, which is where its
+        // skin weights are (the skin is parallel to the input's vertices, not the split ones).
+        std::vector<int> origin;
+        const Mesh src = in.SplitCornerUVs(&origin);
         hasUV_ = src.HasUVs();
         hasNormals_ = src.HasNormals();
         const int nv = static_cast<int>(src.vertices.size());
@@ -292,7 +295,7 @@ private:
                 w.pos = pp[k];
                 if (hasUV_) w.uv = src.uvs[ii[k]];
                 if (hasNormals_) w.n = src.normals[ii[k]];
-                if (skin_) { w.sj = skin_->joints[ii[k]]; w.sw = skin_->weights[ii[k]]; }
+                if (skin_) { w.sj = skin_->joints[origin[ii[k]]]; w.sw = skin_->weights[origin[ii[k]]]; }
                 int found = -1;
                 for (int wid : wedgesAt[pp[k]]) if (SameWedge(wedges_[wid], w)) { found = wid; break; }
                 if (found < 0) {

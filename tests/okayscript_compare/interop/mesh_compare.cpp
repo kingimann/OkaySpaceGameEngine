@@ -446,10 +446,8 @@ Made RandomMesh(bool badIndices) {
     }
     const bool uv = !md.mesh.uvs.empty() ? !rnd.OneIn(4) : rnd.OneIn(2);
     const bool normals = !md.mesh.normals.empty() ? !rnd.OneIn(4) : rnd.OneIn(3);
-    // No skin with corner UVs: the C++ splits the corners into new vertices and then reads the skin at those new
-    // vertices, past its end (MeshSimplify.cpp Build; the port stops with an index error there instead).
-    const bool cornerUV = rnd.OneIn(6);
-    Attributes(md, uv, cornerUV, normals, rnd.OneIn(3), !cornerUV && rnd.OneIn(4));
+    // Skins with split corner UVs too: each split vertex takes the skin of the vertex it came from (design note 88).
+    Attributes(md, uv, rnd.OneIn(6), normals, rnd.OneIn(3), rnd.OneIn(4));
     if (rnd.OneIn(3)) {   // move it all somewhere
         const Vec3 off = RV(50.0f);
         for (Vec3& v : md.mesh.vertices) v = v + off;
@@ -486,7 +484,7 @@ COptions ToC(const SimplifyOptions& o) {
 
 struct MeshStats {
     int meshes = 0, bad = 0, chains = 0, chainBad = 0, mesh2 = 0, mesh2Bad = 0;
-    long long trianglesIn = 0, trianglesOut = 0, collapses = 0, levels = 0, notes = 0, skinned = 0;
+    long long trianglesIn = 0, trianglesOut = 0, collapses = 0, levels = 0, notes = 0, skinned = 0, skinnedSplit = 0;
 };
 
 void CompareSimplify(MeshStats& st) {
@@ -519,6 +517,7 @@ void CompareSimplify(MeshStats& st) {
         st.collapses += a.collapses;
         st.notes += a.note.empty() ? 0 : 1;
         st.skinned += a.skinned ? 1 : 0;
+        st.skinnedSplit += a.skinned && a.skinSupported && md.mesh.HasCornerUVs() ? 1 : 0;
         ++st.meshes;
         if (!ok) ++st.bad;
     }
@@ -590,7 +589,7 @@ void CompareChains(MeshStats& st) {
 
 void CompareMeshOps(MeshStats& st) {
     for (int i = 0; i < 1500; ++i) {
-        Made md = RandomMesh(false);   // ComputeSmoothNormals does not check indices
+        Made md = RandomMesh(true);   // bad indices too: ComputeSmoothNormals skips those triangles
         if (rnd.OneIn(2) && md.mesh.cornerUVs.empty()) Attributes(md, !md.mesh.uvs.empty(), true, !md.mesh.normals.empty(), false, false);
         uint64_t h = okay_mesh_split_corner_uvs(ToC(md.mesh));
         bool ok = SameMesh(md.mesh.SplitCornerUVs(), ReadMesh(h, 0), i);
@@ -631,9 +630,8 @@ std::vector<Made> MeshLibrary() {
     std::vector<Made> lib;
     const int n = rnd.Between(0, 6);
     for (int k = 0; k < n; ++k) {
-        Made md = RandomMesh(false);
-        // Bad indices only where normals exist (a mesh without them gets smooth normals, which read every index).
-        if (!md.mesh.normals.empty() && rnd.OneIn(4)) md.mesh.triangles[0] = int(md.mesh.vertices.size()) + 3;
+        Made md = RandomMesh(true);
+        if (rnd.OneIn(4) && !md.mesh.triangles.empty()) md.mesh.triangles[0] = int(md.mesh.vertices.size()) + 3;   // a bad index
         if (rnd.OneIn(10)) md.mesh.vertices.clear();          // empty: skipped
         if (rnd.OneIn(10)) md.mesh.triangles.resize(2);       // fewer than 3 indices: skipped
         lib.push_back(md);
@@ -722,8 +720,8 @@ int main() {
     CompareMeshOps(ms);
     ReportCount("SplitCornerUVs and ComputeSmoothNormals", ms.mesh2, ms.mesh2Bad);
     CompareSimplify(ms);
-    std::printf("simplified: %lld triangles to %lld in %lld collapses; %lld skinned, %lld refused or mismatched\n",
-                ms.trianglesIn, ms.trianglesOut, ms.collapses, ms.skinned, ms.notes);
+    std::printf("simplified: %lld triangles to %lld in %lld collapses; %lld skinned (%lld of them with corner UVs), %lld refused or mismatched\n",
+                ms.trianglesIn, ms.trianglesOut, ms.collapses, ms.skinned, ms.skinnedSplit, ms.notes);
     ReportCount("SimplifyMesh and MeshSurfaceArea", ms.meshes, ms.bad);
     CompareChains(ms);
     std::printf("LOD chains: %lld levels\n", ms.levels);

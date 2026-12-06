@@ -190,36 +190,3 @@ public struct Rng {
     }
     public function Equals(this, Rng o) -> bool { return state == o.state && inc == o.inc }
 }
-
-// A loop on the OkayScript side, for the timing: `n` draws of NextUInt32, summed.
-function Bench(ref Rng r, int n) -> unsigned int {
-    unsigned int sum = 0
-    for i in 0..n {
-        sum = sum +% r.NextUInt32()
-    }
-    return sum
-}
-
-// ---- the C interface (section 21; round E8: an `export "C"` list): an Rng is four unsigned long (32 bytes) the C++
-// side keeps; a method that changes it takes a pointer to it, one that only reads it takes it by value; a slice is a
-// pointer and a count (GetState's `out` too: its room).
-export "C" "okay_rng_" {
-    seed = Rng.Seed
-    next_u32 = Rng.NextUInt32
-    next_u64 = Rng.NextUInt64
-    value = Rng.Value
-    value_double = Rng.ValueDouble
-    range_f32 = Rng.RangeF32
-    range_i32 = Rng.RangeI32
-    below = Rng.Below
-    bool = Rng.Bool
-    chance = Rng.Chance
-    gaussian = Rng.Gaussian
-    shuffle_i32 = Rng.ShuffleI32
-    weighted_index = Rng.WeightedIndex
-    fork = Rng.Fork
-    fork_named = Rng.ForkNamedBytes
-    get_state = Rng.GetState
-    set_state = Rng.SetState
-    bench = Bench
-}

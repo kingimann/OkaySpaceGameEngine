@@ -1,0 +1,160 @@
+module live_viewers
+import live_events as le
+import live_commands as lc
+
+// The engine's live-stream viewer table (engine/src/Stream/ViewerTable.cpp, okay::stream::ViewerTable: join, leave
+// after an idle time, a maximum count with the viewer idle the longest pushed out first, session handles) in
+// OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 88). The C++ stays the engine's
+// code. Memory only: nothing here reads or writes a file.
+//
+// The C++ keeps entries in a std::unordered_map by key, handles in another, and a std::set of (lastSeen, handle) for
+// "idle the longest". Here the entries are one List (a removed entry's place is taken by the last one), two Maps find
+// them by key and by handle, and the one idle the longest is found by walking the list for the smallest (lastSeen,
+// handle), which is the set's first element: the same viewer every time. ViewerEntry's `data` (the game's own key/value
+// pairs, which the table never reads or writes) is not carried. Written from our own C++. No outside source. Our own
+// code. Its C interface is live_c.okay; tests/okayscript_compare/interop/live_compare.cpp checks it against the C++.
+
+public struct ViewerEntry {
+    public unsigned int handle          // session handle: what game code holds
+    public string key                   // "<platform>:<user id>" (internal)
+    public string displayName           // already made safe
+    public int platform
+    public int roles
+    public double firstSeen
+    public double lastSeen
+    public unsigned long messages
+    public long object                  // the game object given to this viewer (0 = none)
+    public lc.ViewerCommandState commands
+}
+
+public struct Table {
+    public unsigned long maxViewers
+    public List<ViewerEntry> entries
+    public Map<string, int> byKey
+    public Map<unsigned int, int> byHandle
+    public unsigned int nextHandle
+}
+
+public function NewTable() -> Table {
+    return Table { maxViewers = 5000, entries = List<ViewerEntry>(), byKey = Map<string, int>(),
+                   byHandle = Map<unsigned int, int>(), nextHandle = 1 }
+}
+
+public function KeyOf(int p, string_view userId) -> string { return $"{le.PlatformName(p)}:{userId}" }
+public function Size(Table t) -> unsigned long { return t.entries.Length() }
+
+// The entry idle the longest: the smallest (lastSeen, handle); -1 when empty.
+function Oldest(Table t) -> int {
+    int best = -1
+    for (unsigned long i = 0; i < t.entries.Length(); i++) {
+        if (best < 0) {
+            best = i as int
+            continue
+        }
+        unsigned long b = best as unsigned long
+        double ls = t.entries[i].lastSeen
+        double lb = t.entries[b].lastSeen
+        if (ls < lb || (!(lb < ls) && t.entries[i].handle < t.entries[b].handle)) { best = i as int }
+    }
+    return best
+}
+
+// Takes entry i out (the last entry moves into its place).
+function TakeOut(ref Table t, unsigned long i) -> ViewerEntry {
+    unsigned long last = t.entries.Length() - 1
+    if (i != last) {
+        t.entries.Swap(i, last)
+        string moved = t.entries[i].key.Copy()
+        t.byKey.Set(moved, i as int)
+        unsigned int h = t.entries[i].handle
+        t.byHandle.Set(h, i as int)
+    }
+    ViewerEntry e = t.entries.Pop()
+    t.byKey.Remove(e.key)
+    t.byHandle.Remove(e.handle)
+    return e
+}
+
+// Touch: marks the viewer seen at `now` (adds them if new; updates name and roles). Returns the entry's index, -1 only
+// when maxViewers is 0; `joined` when new. A full table first pushes out the viewers idle the longest into `evicted`.
+public function Touch(ref Table t, int p, le.Viewer v, string_view safeName, double now, ref bool joined,
+                      ref List<ViewerEntry> evicted) -> int {
+    joined = false
+    if (t.maxViewers == 0) { return -1 }
+    // A viewer with no id is told apart by name.
+    string key = KeyOf(p, v.userId.AsStr())
+    if (v.userId.Length() == 0) { key = KeyOf(p, $"name:{v.displayName}") }
+    if (t.byKey.Has(key)) {
+        int idx = t.byKey.Get(key)
+        unsigned long i = idx as unsigned long
+        if (now > t.entries[i].lastSeen) { t.entries[i].lastSeen = now }   // a clock that steps back makes no one older
+        t.entries[i].displayName = string(safeName)
+        t.entries[i].roles = v.roles
+        return idx
+    }
+    while (t.entries.Length() >= t.maxViewers && t.entries.Length() > 0) {
+        int o = Oldest(t)
+        evicted.Push(TakeOut(ref t, o as unsigned long))
+    }
+    unsigned int h = t.nextHandle
+    t.nextHandle++
+    var e = ViewerEntry { handle = h, key = key.Copy(), displayName = string(safeName), platform = p, roles = v.roles,
+                          firstSeen = now, lastSeen = now, messages = 0, object = 0, commands = lc.NewViewerState() }
+    int idx = t.entries.Length() as int
+    t.entries.Push(e)
+    t.byKey.Set(key, idx)
+    t.byHandle.Set(h, idx)
+    joined = true
+    return idx
+}
+
+// Index of a key or handle, or -1.
+public function Find(Table t, string_view key) -> int {
+    string k = string(key)
+    if (!t.byKey.Has(k)) { return -1 }
+    return t.byKey.Get(k)
+}
+public function FindHandle(Table t, unsigned int handle) -> int {
+    if (!t.byHandle.Has(handle)) { return -1 }
+    return t.byHandle.Get(handle)
+}
+public function At(ref Table t, int i) -> ref ViewerEntry { return t.entries.At(i as unsigned long) }
+
+// Everyone not seen for idleTimeout seconds leaves, the one idle the longest first. idleTimeout <= 0: no one.
+public function ExpireIdle(ref Table t, double now, double idleTimeout) -> List<ViewerEntry> {
+    var out = List<ViewerEntry>()
+    if (idleTimeout <= 0.0) { return out }
+    while (t.entries.Length() > 0) {
+        int o = Oldest(t)
+        if (!(now - t.entries[o as unsigned long].lastSeen >= idleTimeout)) { break }
+        out.Push(TakeOut(ref t, o as unsigned long))
+    }
+    return out
+}
+
+public function Remove(ref Table t, unsigned int handle, ref List<ViewerEntry> removed) -> bool {
+    int i = FindHandle(t, handle)
+    if (i < 0) { return false }
+    removed.Push(TakeOut(ref t, i as unsigned long))
+    return true
+}
+
+function HandleBefore(ViewerEntry a, ViewerEntry b) -> bool { return a.handle < b.handle }
+
+// Everyone leaves, in handle order. Handles are not reused.
+public function Clear(ref Table t) -> List<ViewerEntry> {
+    var out = List<ViewerEntry>()
+    while (t.entries.Length() > 0) { out.Push(t.entries.Pop()) }
+    out.SortBy(HandleBefore)
+    t.byKey = Map<string, int>()
+    t.byHandle = Map<unsigned int, int>()
+    return out
+}
+
+// The handles of everyone here, smallest first (join order).
+public function Handles(Table t) -> List<unsigned int> {
+    var out = List<unsigned int>()
+    foreach (e in t.entries) { out.Push(e.handle) }
+    out.Sort()
+    return out
+}

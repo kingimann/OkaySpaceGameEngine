@@ -1,0 +1,100 @@
+module live_moderation
+import live_text as lt
+import live_events as le
+
+// The engine's live-stream moderation (engine/src/Stream/StreamModeration.cpp, okay::stream::ModerationFilter: the
+// ignore list and the banned-words filter) in OkayScript, a comparative port (docs/scripting/
+// okayscript_systems_design.md section 88). The C++ stays the engine's code. No word list ships with it.
+//
+// Written from our own C++ (the same trimming, folding and word-boundary test). The C++'s ignore list is a
+// std::unordered_set of folded names; only lookups are used, so a Map gives the same answers. No outside source. Our own
+// code. Its C interface is live_c.okay; tests/okayscript_compare/interop/live_compare.cpp checks it against the C++.
+
+// BannedAction
+public const int HIDE = 0   // the message still counts but its text is shown as hiddenText
+public const int DROP = 1   // the message is dropped: no chat event, no command
+
+public struct Word {
+    public string folded
+    public bool wholeWord
+}
+
+public struct Filter {
+    public int action
+    public string hiddenText
+    public string hiddenName
+    public Map<string, bool> ignored   // folded
+    public List<Word> words
+}
+
+public function NewFilter() -> Filter {
+    return Filter { action = HIDE, hiddenText = string("(message hidden)"), hiddenName = string("viewer"),
+                    ignored = Map<string, bool>(), words = List<Word>() }
+}
+
+// A byte of a word: ASCII letters and digits, '_' and any byte of a non-ASCII character.
+function WordByte(unsigned char c) -> bool {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c >= 128
+}
+function Trimmed(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && lt.IsAsciiSpace(s[a])) { a++ }
+    while (b > a && lt.IsAsciiSpace(s[b - 1])) { b-- }
+    return lt.Bytes(s, a, b)
+}
+
+public function Ignore(ref Filter f, string_view nameOrId) {
+    string k = lt.FoldCase(Trimmed(nameOrId))
+    if (k.Length() > 0) { f.ignored.Set(k, true) }
+}
+public function Unignore(ref Filter f, string_view nameOrId) {
+    string k = lt.FoldCase(Trimmed(nameOrId))
+    f.ignored.Remove(k)
+}
+public function IgnoredCount(Filter f) -> unsigned long { return f.ignored.Length() }
+
+public function IsIgnored(Filter f, le.Viewer v) -> bool {
+    if (f.ignored.Length() == 0) { return false }
+    if (v.userId.Length() > 0 && f.ignored.Has(lt.FoldCase(v.userId.AsStr()))) { return true }
+    return v.displayName.Length() > 0 && f.ignored.Has(lt.FoldCase(Trimmed(v.displayName.AsStr())))
+}
+
+public function AddBannedWord(ref Filter f, string_view word, bool wholeWord) {
+    string k = lt.FoldCase(Trimmed(word))
+    if (k.Length() == 0) { return }
+    foreach (w in f.words) { if (w.folded == k && w.wholeWord == wholeWord) { return } }
+    f.words.Push(Word { folded = k, wholeWord = wholeWord })
+}
+public function ClearBannedWords(ref Filter f) { f.words.Clear() }
+public function BannedWordCount(Filter f) -> unsigned long { return f.words.Length() }
+
+// The first place at or after `from` where `w` starts in `t`, or -1.
+function FindFrom(string_view t, string_view w, unsigned long from) -> long {
+    if (w.length > t.length) { return -1 }
+    for (unsigned long at = from; at + w.length <= t.length; at++) {
+        if (lt.Bytes(t, at, at + w.length) == w) { return at as long }
+    }
+    return -1
+}
+
+// True when `text` holds a banned word (folded; a whole word only between word boundaries).
+public function HasBannedWord(Filter f, string_view text) -> bool {
+    if (f.words.Length() == 0 || text.length == 0) { return false }
+    string folded = lt.FoldCase(text)
+    string_view t = folded.AsStr()
+    foreach (w in f.words) {
+        string_view k = w.folded.AsStr()
+        long at = FindFrom(t, k, 0)
+        while (at >= 0) {
+            if (!w.wholeWord) { return true }
+            unsigned long a = at as unsigned long
+            unsigned long end = a + k.length
+            bool leftOk = a == 0 || !WordByte(t[a - 1]) || !WordByte(k[0])
+            bool rightOk = end >= t.length || !WordByte(t[end]) || !WordByte(k[k.length - 1])
+            if (leftOk && rightOk) { return true }
+            at = FindFrom(t, k, a + 1)
+        }
+    }
+    return false
+}

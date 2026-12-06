@@ -621,5 +621,19 @@ int main() {
         CHECK(ch3.hasHat && ch3.hasBackpack && ch3.hasJacket);
     }
 
+    // ComputeSmoothNormals skips triangles with an index out of range (it used to read and write past its arrays).
+    {
+        Mesh m;
+        m.vertices = {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, {1, 0, 1}};
+        m.triangles = {0, 2, 1, 1, 2, 3, 0, 1, 1 << 28, -1, 2, 3, 3, 2, 1 << 29};
+        m.ComputeSmoothNormals();
+        CHECK(m.normals.size() == 4);
+        for (const Vec3& n : m.normals) {   // only the two good triangles count: the flat quad faces up
+            CHECK_NEAR(n.x, 0.0, 1e-6);
+            CHECK_NEAR(n.y, 1.0, 1e-6);
+            CHECK_NEAR(n.z, 0.0, 1e-6);
+        }
+    }
+
     TEST_MAIN_RESULT();
 }

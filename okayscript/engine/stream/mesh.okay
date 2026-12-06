@@ -59,10 +59,18 @@ function Lround(float v) -> long { return math.Round(v as double) as long }
 // Mesh::SplitCornerUVs: each vertex takes the UV of its first corner; a corner whose UV differs (by more than 1e-6) gets
 // a copy of the vertex, one copy per (vertex, UV rounded to 1e-6), in the order the corners come.
 public function SplitCornerUVs(Mesh src) -> Mesh {
+    var origin = List<int>()
+    return SplitCornerUVsFrom(src, ref origin)
+}
+
+// The same, and `origin` gets, for every vertex of the result, the vertex it was copied from (SplitCornerUVs(&origin)).
+public function SplitCornerUVsFrom(Mesh src, ref List<int> origin) -> Mesh {
     Mesh m = CopyMesh(src)
+    unsigned long nv = src.vertices.Length()
+    origin.Clear()
+    for (unsigned long i = 0; i < nv; i++) { origin.Push(i as int) }
     if (!HasCornerUVs(src)) { return m }
     m.cornerUVs.Clear()
-    unsigned long nv = src.vertices.Length()
     bool nrm = HasNormals(src)
     var seen = List<bool>()
     m.uvs.Clear()
@@ -92,6 +100,7 @@ public function SplitCornerUVs(Mesh src) -> Mesh {
             m.vertices.Push(src.vertices[v as unsigned long])
             m.uvs.Push(t)
             if (nrm) { m.normals.Push(src.normals[v as unsigned long]) }
+            origin.Push(v)
             copy.Set(key, id)
         }
         m.triangles[i] = id
@@ -101,8 +110,8 @@ public function SplitCornerUVs(Mesh src) -> Mesh {
 
 // Mesh::ComputeSmoothNormals: area-weighted face normals summed per group of vertices at the same place (rounded to
 // 1/2048), then made unit (straight up when shorter than 1e-8) in place, vertex by vertex: as in the C++, a vertex
-// whose group's first vertex came earlier reads that vertex's normal after it was made unit. Triangles with an index out of range are skipped (the
-// C++ does not check; the comparison never gives it such a mesh).
+// whose group's first vertex came earlier reads that vertex's normal after it was made unit. Triangles with an index
+// out of range are skipped, as in the C++.
 public function ComputeSmoothNormals(ref Mesh m) {
     m.autoSmoothAngle = 0.0
     unsigned long nv = m.vertices.Length()

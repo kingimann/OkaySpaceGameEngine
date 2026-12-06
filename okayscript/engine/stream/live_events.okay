@@ -1,0 +1,188 @@
+module live_events
+
+// The engine's live-stream event model (engine/include/okay/Stream/StreamEvents.hpp and engine/src/Stream/
+// StreamEvents.cpp, okay::stream) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
+// 88). The C++ keeps one event as a std::variant of seven bodies; here one struct holds the fields of every body and
+// `kind` says which are in use (the others stay empty), so an event is still a plain value. The numbers of Platform,
+// Role, LinkState and EventKind are the C++'s. Written from our own C++ (the same names, words and makers). No outside
+// source. Our own code.
+
+// Platform
+public const int SIMULATOR = 0
+public const int TWITCH = 1
+public const int YOUTUBE = 2
+public const int KICK = 3
+public const int OTHER = 4
+
+// Role bits
+public const int ROLE_NONE = 0
+public const int ROLE_SUBSCRIBER = 1
+public const int ROLE_VIP = 2
+public const int ROLE_MODERATOR = 4
+public const int ROLE_BROADCASTER = 8
+
+// LinkState
+public const int CONNECTING = 0
+public const int CONNECTED = 1
+public const int RECONNECTING = 2
+public const int DISCONNECTED = 3
+public const int LINK_ERROR = 4
+
+// EventKind (the C++ variant's order)
+public const int CHAT = 0
+public const int FOLLOW = 1
+public const int SUB = 2
+public const int CHEER = 3
+public const int REDEMPTION = 4
+public const int RAID = 5
+public const int STATUS = 6
+
+public function PlatformName(int p) -> string_view {
+    if (p == SIMULATOR) { return "simulator" }
+    if (p == TWITCH) { return "twitch" }
+    if (p == YOUTUBE) { return "youtube" }
+    if (p == KICK) { return "kick" }
+    return "other"
+}
+public function LinkStateName(int s) -> string_view {
+    if (s == CONNECTING) { return "connecting" }
+    if (s == CONNECTED) { return "connected" }
+    if (s == RECONNECTING) { return "reconnecting" }
+    if (s == DISCONNECTED) { return "disconnected" }
+    return "error"
+}
+public function EventKindName(int k) -> string_view {
+    if (k == CHAT) { return "chat" }
+    if (k == FOLLOW) { return "follow" }
+    if (k == SUB) { return "sub" }
+    if (k == CHEER) { return "cheer" }
+    if (k == REDEMPTION) { return "redeem" }
+    if (k == RAID) { return "raid" }
+    return "status"
+}
+
+// Who did something (userId: the platform's own id, kept inside the hub).
+public struct Viewer {
+    public string userId
+    public string displayName
+    public int roles
+    public string color
+}
+public function NewViewer(string_view userId, string_view displayName, int roles) -> Viewer {
+    return Viewer { userId = string(userId), displayName = string(displayName), roles = roles, color = string() }
+}
+public function CopyViewer(Viewer v) -> Viewer {
+    return Viewer { userId = v.userId.Copy(), displayName = v.displayName.Copy(), roles = v.roles, color = v.color.Copy() }
+}
+
+// One emote inside a chat message: bytes [begin, end) of the text and the platform's id.
+public struct EmoteRange {
+    public unsigned int begin
+    public unsigned int end
+    public string id
+}
+
+// One event: platform, channel, the platform's id (empty: not de-duplicated), the time, and the body named by `kind`.
+public struct StreamEvent {
+    public int platform
+    public string channel
+    public string eventId
+    public double when
+    public int kind
+    public Viewer user          // chat, follow, sub, cheer, redemption: the viewer; raid: the raider
+    public string text          // chat text, sub text, cheer text
+    public List<EmoteRange> emotes
+    public int tier             // sub
+    public int months
+    public bool isGift
+    public int giftCount
+    public long amount          // cheer
+    public string currency
+    public string rewardId      // redemption
+    public string rewardTitle
+    public long cost
+    public string input
+    public long viewers         // raid
+    public string provider      // status
+    public int state
+    public string reason
+}
+
+public function NewEvent(int kind, own Viewer who, double when) -> StreamEvent {
+    return StreamEvent { platform = SIMULATOR, channel = string(), eventId = string(), when = when, kind = kind,
+                         user = who, text = string(), emotes = List<EmoteRange>(), tier = 0, months = 0, isGift = false,
+                         giftCount = 0, amount = 0, currency = string(), rewardId = string(), rewardTitle = string(),
+                         cost = 0, input = string(), viewers = 0, provider = string(), state = DISCONNECTED,
+                         reason = string() }
+}
+function NoViewer() -> Viewer { return NewViewer("", "", ROLE_NONE) }
+
+public function CopyEvent(StreamEvent e) -> StreamEvent {
+    var c = NewEvent(e.kind, CopyViewer(e.user), e.when)
+    c.platform = e.platform
+    c.channel = e.channel.Copy()
+    c.eventId = e.eventId.Copy()
+    c.text = e.text.Copy()
+    foreach (m in e.emotes) { c.emotes.Push(EmoteRange { begin = m.begin, end = m.end, id = m.id.Copy() }) }
+    c.tier = e.tier
+    c.months = e.months
+    c.isGift = e.isGift
+    c.giftCount = e.giftCount
+    c.amount = e.amount
+    c.currency = e.currency.Copy()
+    c.rewardId = e.rewardId.Copy()
+    c.rewardTitle = e.rewardTitle.Copy()
+    c.cost = e.cost
+    c.input = e.input.Copy()
+    c.viewers = e.viewers
+    c.provider = e.provider.Copy()
+    c.state = e.state
+    c.reason = e.reason.Copy()
+    return c
+}
+
+// StreamEvent::Who: every kind but status is about a viewer.
+public function HasWho(StreamEvent e) -> bool { return e.kind != STATUS }
+
+// The makers (MakeChat, MakeFollow ...): the C++'s defaults (a sub of tier 1 and 1 month, no gift).
+public function MakeChat(own Viewer who, string_view text, double when) -> StreamEvent {
+    var e = NewEvent(CHAT, who, when)
+    e.text = string(text)
+    return e
+}
+public function MakeFollow(own Viewer who, double when) -> StreamEvent { return NewEvent(FOLLOW, who, when) }
+public function MakeSub(own Viewer who, int tier, int months, bool isGift, int giftCount, double when) -> StreamEvent {
+    var e = NewEvent(SUB, who, when)
+    e.tier = tier
+    e.months = months
+    e.isGift = isGift
+    e.giftCount = giftCount
+    return e
+}
+public function MakeCheer(own Viewer who, long bits, string_view text, double when) -> StreamEvent {
+    var e = NewEvent(CHEER, who, when)
+    e.amount = bits
+    e.text = string(text)
+    return e
+}
+public function MakeRedemption(own Viewer who, string_view rewardId, string_view title, long cost, string_view input,
+                               double when) -> StreamEvent {
+    var e = NewEvent(REDEMPTION, who, when)
+    e.rewardId = string(rewardId)
+    e.rewardTitle = string(title)
+    e.cost = cost
+    e.input = string(input)
+    return e
+}
+public function MakeRaid(own Viewer from, long viewers, double when) -> StreamEvent {
+    var e = NewEvent(RAID, from, when)
+    e.viewers = viewers
+    return e
+}
+public function MakeStatus(string_view provider, int state, string_view reason, double when) -> StreamEvent {
+    var e = NewEvent(STATUS, NoViewer(), when)
+    e.provider = string(provider)
+    e.state = state
+    e.reason = string(reason)
+    return e
+}

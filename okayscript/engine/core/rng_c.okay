@@ -1,0 +1,59 @@
+module engine.core.rng_c
+import engine.core.rng
+
+// The C interface of engine/core/rng.okay (the port of okay::Rng), in its own file as the other ports' *_c.okay are:
+// an `export "C"` list is for objects linked into C++ (linux-x64, linux-arm64 and windows-x64 objects), so a program
+// that imports rng.okay, built for any target, does not carry it. tests/okayscript_compare/interop/rng_compare.cpp
+// checks it against the C++. Our own code.
+
+// Each method as a function (an `export "C"` list names functions, or methods of a type of this module): a method that
+// changes the Rng takes it by `ref` (a pointer on the C side), one that only reads it takes it by value.
+function Seed(ref rng.Rng r, unsigned long seedValue, unsigned long streamValue) { r.Seed(seedValue, streamValue) }
+function NextU32(ref rng.Rng r) -> unsigned int { return r.NextUInt32() }
+function NextU64(ref rng.Rng r) -> unsigned long { return r.NextUInt64() }
+function Value(ref rng.Rng r) -> float { return r.Value() }
+function ValueDouble(ref rng.Rng r) -> double { return r.ValueDouble() }
+function RangeF32(ref rng.Rng r, float min, float max) -> float { return r.RangeF32(min, max) }
+function RangeI32(ref rng.Rng r, int min, int max) -> int { return r.RangeI32(min, max) }
+function Below(ref rng.Rng r, unsigned int n) -> unsigned int { return r.Below(n) }
+function Bool(ref rng.Rng r) -> bool { return r.Bool() }
+function Chance(ref rng.Rng r, float p) -> bool { return r.Chance(p) }
+function Gaussian(ref rng.Rng r, float mean, float stddev) -> float { return r.Gaussian(mean, stddev) }
+function ShuffleI32(ref rng.Rng r, int[] items) { r.ShuffleI32(items) }
+function WeightedIndex(ref rng.Rng r, float[] weights) -> int { return r.WeightedIndex(weights) }
+function Fork(rng.Rng r, unsigned long id) -> rng.Rng { return r.Fork(id) }
+function ForkNamed(rng.Rng r, unsigned char[] name) -> rng.Rng { return r.ForkNamedBytes(name) }
+function GetState(rng.Rng r, unsigned char[] out) -> unsigned long { return r.GetState(out) }
+function SetState(ref rng.Rng r, unsigned char[] text) -> bool { return r.SetState(text) }
+
+// A loop on the OkayScript side, for the timing: `n` draws of NextUInt32, summed.
+function Bench(ref rng.Rng r, int n) -> unsigned int {
+    unsigned int sum = 0
+    for i in 0..n {
+        sum = sum +% r.NextUInt32()
+    }
+    return sum
+}
+
+// ---- the C interface (section 21; round E8: an `export "C"` list): an Rng is four unsigned long (32 bytes) the C++
+// side keeps; a slice is a pointer and a count (GetState's `out` too: its room).
+export "C" "okay_rng_" {
+    seed = Seed
+    next_u32 = NextU32
+    next_u64 = NextU64
+    value = Value
+    value_double = ValueDouble
+    range_f32 = RangeF32
+    range_i32 = RangeI32
+    below = Below
+    bool = Bool
+    chance = Chance
+    gaussian = Gaussian
+    shuffle_i32 = ShuffleI32
+    weighted_index = WeightedIndex
+    fork = Fork
+    fork_named = ForkNamed
+    get_state = GetState
+    set_state = SetState
+    bench = Bench
+}

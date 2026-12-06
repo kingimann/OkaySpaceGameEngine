@@ -37858,7 +37858,7 @@ static void SceneAddMenuTick(EditorState& ed, bool hovered, ImGuiIO& io, const S
         ms.clipboardHasObject = !g_clipboard.empty();
         ms.prefabs = st.prefabs;
         ImGui::TextDisabled("Add here");
-        ImGui::SetNextItemWidth(230.0f);
+        ImGui::SetNextItemWidth(UiPx(230.0f));
         if (st.focusSearch) { ImGui::SetKeyboardFocusHere(); st.focusSearch = false; }
         if (ImGui::InputTextWithHint("##sceneaddsearch", "Search: type a name (cube, light, tree...)", st.query, sizeof(st.query))) st.sel = 0;
         const std::vector<sa::SearchItem> found = sa::Search(st.query, ms.is2D, st.prefabs);
@@ -41984,18 +41984,18 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     if (ImGui::BeginPopup("##snapsettingspop")) {
         ImGui::TextDisabled("SNAP INCREMENTS");
         ImGui::Separator();
-        ImGui::SetNextItemWidth(130);
+        ImGui::SetNextItemWidth(UiPx(130));
         ImGui::DragFloat("Move / Scale", &g_snapSize, 0.05f, 0.05f, 100.0f, "%.2f");
-        ImGui::SetNextItemWidth(130);
+        ImGui::SetNextItemWidth(UiPx(130));
         ImGui::DragFloat("Rotate (deg)", &g_rotSnapDeg, 1.0f, 1.0f, 180.0f, "%.0f");
         ImGui::Dummy(ImVec2(0, 4));
         ImGui::TextDisabled("UI (2D screen)");
         ImGui::Separator();
         if (ImGui::Checkbox("Smart guides", &g_uiSmartSnap)) SaveSettings();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "While you drag a UI edge/center, blue guides appear where it lines up\nwith a sibling, the parent or the canvas, and it snaps there.");
-        ImGui::SetNextItemWidth(130);
+        ImGui::SetNextItemWidth(UiPx(130));
         ImGui::DragInt("Grid (px)", &g_uiGrid, 1, 1, 256);
-        ImGui::SetNextItemWidth(130);
+        ImGui::SetNextItemWidth(UiPx(130));
         ImGui::DragFloat("Guide snap (px)", &g_uiSnapDist, 0.5f, 1.0f, 40.0f, "%.0f");
         ImGui::EndPopup();
     }
@@ -42139,14 +42139,14 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             if (ImGui::GetContentRegionAvail().x < w) ImGui::NewLine();
         };
         auto textW = [&](const char* t) { return ImGui::CalcTextSize(t).x + vst.FramePadding.x * 2.0f; };
-        rowNext(150.0f + ImGui::GetFrameHeight() + vst.ItemSpacing.x);   // the device dropdown (and Rotate)
+        rowNext(UiPx(150.0f) + ImGui::GetFrameHeight() + vst.ItemSpacing.x);   // the device dropdown (and Rotate)
         // The screen the UI is laid out against = the SAME resolution the Game view
         // renders at, so the UI editor and the Game tab always agree. A picked phone
         // (the device simulator) wins: its dropdown and rotate button replace the screen list.
         const bool uiDevice = DevEmuUIEditToolbar();
         if (!uiDevice) {
-            rowNext(140.0f);
-            ImGui::SetNextItemWidth(140);
+            rowNext(UiPx(140.0f));
+            ImGui::SetNextItemWidth(UiPx(140));
             int gi = g_gameResPreset; if (gi < 0 || gi >= kGameResCount) gi = 0;
             if (ImGui::BeginCombo("##uiscreen", kGameResPresets[gi].name)) {
                 for (int i = 0; i < kGameResCount; ++i) {
@@ -42158,9 +42158,9 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         }
         if (!uiDevice && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "The game screen the UI is laid out against (same as the Game view).\nWidgets that run off-screen are outlined red. 'Free Aspect' uses the whole panel.");
         if (!uiDevice && g_gameResPreset == kGameResCustomIdx) {   // custom W/H, mirrored from the Game tab
-            rowNext(64.0f); ImGui::SetNextItemWidth(64);
+            rowNext(UiPx(64.0f)); ImGui::SetNextItemWidth(UiPx(64));
             if (ImGui::DragInt("##uicw", &g_gameCustomW, 1.0f, 16, 8192, "W %d")) SaveSettings();
-            rowNext(64.0f); ImGui::SetNextItemWidth(64);
+            rowNext(UiPx(64.0f)); ImGui::SetNextItemWidth(UiPx(64));
             if (ImGui::DragInt("##uich", &g_gameCustomH, 1.0f, 16, 8192, "H %d")) SaveSettings();
             g_gameCustomW = g_gameCustomW < 16 ? 16 : g_gameCustomW;
             g_gameCustomH = g_gameCustomH < 16 ? 16 : g_gameCustomH;
@@ -42178,9 +42178,9 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             if (ImGui::Checkbox("Subdivide screen", &g_uiShowSubdiv)) SaveSettings();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Divide the game screen into an even grid of cells (with Snap on, UI edges/centers snap to it).");
             if (g_uiShowSubdiv) {
-                ImGui::SetNextItemWidth(60);
+                ImGui::SetNextItemWidth(UiPx(60));
                 if (ImGui::DragInt("##subx", &g_uiSubdivX, 0.1f, 1, 32, "%d cols")) SaveSettings();
-                ImGui::SameLine(); ImGui::SetNextItemWidth(60);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60));
                 if (ImGui::DragInt("##suby", &g_uiSubdivY, 0.1f, 1, 32, "%d rows")) SaveSettings();
                 g_uiSubdivX = g_uiSubdivX < 1 ? 1 : (g_uiSubdivX > 32 ? 32 : g_uiSubdivX);
                 g_uiSubdivY = g_uiSubdivY < 1 ? 1 : (g_uiSubdivY > 32 ? 32 : g_uiSubdivY);
@@ -42249,7 +42249,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
                 if (ImGui::MenuItem("Match height")) { ed.PushUndo(); okay::UILayout::MatchSize(msel, refW, false, true); ed.dirty = true; }
                 if (ImGui::MenuItem("Match size"))   { ed.PushUndo(); okay::UILayout::MatchSize(msel, refW, true, true); ed.dirty = true; }
                 ImGui::Separator();
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 ImGui::DragFloat("##stackgap", &s_stackGap, 0.5f, 0.0f, 200.0f, "Gap %.0f px");
                 if (ImGui::MenuItem("Stack in a column")) {
                     ed.PushUndo();
@@ -42697,7 +42697,7 @@ void DrawSpriteEditor(EditorState& ed) {
     auto curCol = [&]() { return okay::Color(pri[0], pri[1], pri[2], pri[3]); };
 
     // ---- Row 1: new / size / shape ----
-    ImGui::SetNextItemWidth(96);
+    ImGui::SetNextItemWidth(UiPx(96));
     ImGui::Combo("##spsize", &sizeIdx, "16 x 16\0" "32 x 32\0" "64 x 64\0" "128 x 128\0");
     ImGui::SameLine();
     if (ImGui::Button("New")) { pushUndo(); int s = sizeFor(sizeIdx); img = okay::Image(s, s); texDirty = true; ed.dirty = true; }
@@ -42706,7 +42706,7 @@ void DrawSpriteEditor(EditorState& ed) {
     ImGui::SameLine();
     if (ImGui::Button("Undo") && !undo.empty()) { img = undo.back(); undo.pop_back(); texDirty = true; ed.dirty = true; }
     ImGui::SameLine(); ImGui::TextDisabled("|"); ImGui::SameLine();
-    ImGui::SetNextItemWidth(130);
+    ImGui::SetNextItemWidth(UiPx(130));
     ImGui::Combo("##spshape", &shape, "Square\0Circle\0Triangle\0Diamond\0Star\0Ring\0Heart\0Rounded Square\0Pentagon\0Hexagon\0");
     ImGui::SameLine();
     if (ImGui::Button("Fill Shape")) { pushUndo(); img.Fill(okay::Color(0, 0, 0, 0)); PaintSpriteShape(img, shape, curCol()); texDirty = true; ed.dirty = true; }
@@ -42734,7 +42734,7 @@ void DrawSpriteEditor(EditorState& ed) {
             img = undo.back(); undo.pop_back(); texDirty = true; ed.dirty = true;
         }
     }
-    ImGui::SameLine(); ImGui::SetNextItemWidth(220);
+    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(220));
     ImGui::ColorEdit4("##spcol", pri, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoInputs);
     // Small preset palette.
     static const ImU32 kPal[] = {
@@ -42751,7 +42751,7 @@ void DrawSpriteEditor(EditorState& ed) {
 
     // ---- Row 3: zoom + grid + symmetry ----
     static bool symX = false, symY = false;
-    ImGui::SetNextItemWidth(160); ImGui::SliderInt("Zoom", &zoom, 2, 32, "%dx");
+    ImGui::SetNextItemWidth(UiPx(160)); ImGui::SliderInt("Zoom", &zoom, 2, 32, "%dx");
     ImGui::SameLine(); ImGui::Checkbox("Grid", &grid);
     ImGui::SameLine(); ImGui::Checkbox("Mirror X", &symX);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pencil/eraser also paint the mirrored pixel across the\nvertical center — half the work for symmetric sprites.");
@@ -42841,7 +42841,7 @@ void DrawSpriteEditor(EditorState& ed) {
 
     // ---- Save / apply ----
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::SetNextItemWidth(180);
+    ImGui::SetNextItemWidth(UiPx(180));
     ImGui::InputText("name", nameBuf, sizeof(nameBuf));
     auto savePath = [&]() {
         fs::path assets = ed.projectDir().empty() ? fs::path("Assets") : fs::path(ed.projectDir()) / "Assets";
@@ -43053,9 +43053,9 @@ void DrawGameView(EditorState& ed) {
     // Custom width/height inputs (only for the Custom preset).
     curW = kGameResPresets[s_aspect].w; curH = kGameResPresets[s_aspect].h;
     if (s_aspect == kGameResCustomIdx) {
-        ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
         if (ImGui::DragInt("##cw", &g_gameCustomW, 1.0f, 16, 8192, "W %d")) SaveSettings();
-        ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
         if (ImGui::DragInt("##ch", &g_gameCustomH, 1.0f, 16, 8192, "H %d")) SaveSettings();
         g_gameCustomW = g_gameCustomW < 16 ? 16 : g_gameCustomW;
         g_gameCustomH = g_gameCustomH < 16 ? 16 : g_gameCustomH;

@@ -1,8 +1,8 @@
 ---
-id: oscore
-row: | oscore | The engine's save-file text and asset import settings written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay` | New on `claude2/okayscript-port-core-assets`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+id: oscore2
+row: | oscore2 | The engine's save-file text and asset import settings written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay` | New on `claude2/okayscript-port-core-assets`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 ---
-## oscore. OkayScript save-file text and import settings ports (comparative, not switched on)
+## oscore2. OkayScript save-file text and import settings ports (comparative, not switched on)
 
 **What it is.** Two pieces of the engine's Core were written again in OkayScript, beside the C++: the text inside a
 save file (how values are written, the `okaysave 3` checksum that catches edited or damaged files, the older save

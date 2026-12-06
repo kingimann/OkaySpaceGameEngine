@@ -1074,11 +1074,6 @@ public function StrEnds(string_view s, string_view t) -> bool {
     }
 }
 
-// Is the byte the continuation byte of a UTF-8 sequence (10xxxxxx)?
-unsafe function IsContinuation(ptr<unsigned char> p, unsigned long i) -> bool {
-    return (p[i] & 192) == 128
-}
-
 // Decode the character at the start of `p` (`left` bytes are left): its code point into `out`, and how many bytes it
 // took. UTF-8 as RFC 3629 says: 1 to 4 bytes, no overlong forms, no surrogates, nothing above U+10FFFF. Bytes that are
 // not valid give U+FFFD and take their "maximal subpart" (Unicode 15, section 3.9, U+FFFD substitution): the bytes of
@@ -1086,6 +1081,9 @@ unsafe function IsContinuation(ptr<unsigned char> p, unsigned long i) -> bool {
 // character. With nothing left (`left` 0) it gives 0 and takes 0 bytes. The one UTF-8 decoder of OkayScript: `foreach`
 // over a string_view, okay.text and the engine's UTF-8 module (okayscript/engine/core/utf8.okay, which gives the same results
 // as the engine's okay::utf8::Next) use it. A string_view made by the compiler is always valid.
+// The second byte has tighter bounds after E0 (no overlong), ED (no surrogate), F0 (no overlong) and F4 (nothing above
+// U+10FFFF); the others are 80..BF. Written with few blocks and no loop, so the optimizer puts it into the loops that
+// call it (opt/inline.cpp; a call per character cost the engine's UTF-8 module 1.2x to 1.6x the C++ time).
 public unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long {
     unsafe {
         if (left == 0) {
@@ -1097,30 +1095,46 @@ public unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<
             out[0] = b0
             return 1
         }
-        if (b0 >= 194 && b0 <= 223 && left >= 2 && IsContinuation(p, 1)) {
-            out[0] = ((b0 & 31) << 6) | ((p[1] as unsigned int) & 63)
+        out[0] = 65533
+        if ((b0 -% 194) > 50) {
+            return 1  // not C2..F4: a continuation byte alone, C0/C1 (always overlong) or F5..FF
+        }
+        // Each continuation byte in turn, the second one's range computed without branches. No loop and few values
+        // live at once: the function stays small, so the optimizer puts it into the loops that call it, and their
+        // values keep their registers.
+        if (left < 2) {
+            return 1  // cut short
+        }
+        unsigned int b1 = p[1] as unsigned int
+        unsigned int lo = 128 + 32 * ((b0 == 224) as unsigned int) + 16 * ((b0 == 240) as unsigned int)
+        unsigned int hi = 191 - 32 * ((b0 == 237) as unsigned int) - 48 * ((b0 == 244) as unsigned int)
+        if ((b1 -% lo) > hi - lo) {
+            return 1  // outside lo..hi
+        }
+        if (b0 < 224) {
+            out[0] = ((b0 & 31) << 6) | (b1 & 63)
             return 2
         }
-        if (b0 >= 224 && b0 <= 239 && left >= 3 && IsContinuation(p, 1) && IsContinuation(p, 2)) {
-            unsigned int b1 = p[1] as unsigned int
-            bool overlong = b0 == 224 && b1 < 160
-            bool surrogate = b0 == 237 && b1 > 159
-            if (!overlong && !surrogate) {
-                out[0] = ((b0 & 15) << 12) | ((b1 & 63) << 6) | ((p[2] as unsigned int) & 63)
-                return 3
-            }
+        if (left < 3) {
+            return 2
         }
-        if (b0 >= 240 && b0 <= 244 && left >= 4 && IsContinuation(p, 1) && IsContinuation(p, 2) && IsContinuation(p, 3)) {
-            unsigned int b1 = p[1] as unsigned int
-            bool overlong = b0 == 240 && b1 < 144
-            bool tooBig = b0 == 244 && b1 > 143
-            if (!overlong && !tooBig) {
-                out[0] = ((b0 & 7) << 18) | ((b1 & 63) << 12) | (((p[2] as unsigned int) & 63) << 6) | ((p[3] as unsigned int) & 63)
-                return 4
-            }
+        unsigned int b2 = p[2] as unsigned int
+        if ((b2 & 192) != 128) {
+            return 2
         }
-        out[0] = 65533
-        return Utf8BrokenLength(p, left, b0)
+        if (b0 < 240) {
+            out[0] = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+            return 3
+        }
+        if (left < 4) {
+            return 3
+        }
+        unsigned int b3 = p[3] as unsigned int
+        if ((b3 & 192) != 128) {
+            return 3
+        }
+        out[0] = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+        return 4
     }
 }
 
@@ -1147,43 +1161,6 @@ public function Utf8EncodeAt(unsigned int cp, unsigned char[] out, unsigned long
         out[at + i] = x
     }
     return n
-}
-
-// How many bytes a broken sequence that starts with `b0` takes (its maximal subpart, at least 1). The second byte has
-// tighter bounds after E0 (no overlong), ED (no surrogate), F0 (no overlong) and F4 (nothing above U+10FFFF); the
-// others are 80..BF.
-unsafe function Utf8BrokenLength(ptr<unsigned char> p, unsigned long left, unsigned int b0) -> unsigned long {
-    if (b0 < 194 || b0 > 244) {
-        return 1  // a continuation byte alone, C0/C1 (always overlong) or F5..FF
-    }
-    unsigned long extra = 1
-    if (b0 >= 240) {
-        extra = 3
-    } else if (b0 >= 224) {
-        extra = 2
-    }
-    unsigned long k = 0
-    while (k < extra && k + 1 < left) {
-        unsigned int b = p[k + 1] as unsigned int
-        unsigned int lo = 128
-        unsigned int hi = 191
-        if (k == 0) {
-            if (b0 == 224) {
-                lo = 160
-            } else if (b0 == 237) {
-                hi = 159
-            } else if (b0 == 240) {
-                lo = 144
-            } else if (b0 == 244) {
-                hi = 143
-            }
-        }
-        if (b < lo || b > hi) {
-            return k + 1
-        }
-        k = k + 1
-    }
-    return k + 1
 }
 
 // ---- Panics (design note 3.2, 4): a failed run-time check lands here. Every check site has a record in read-only

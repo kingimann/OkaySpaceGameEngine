@@ -1,0 +1,309 @@
+module engine.core.text_util
+
+// The engine's small text helpers, its file-name safety rules and its string id hash in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 86; docs/status/okayscript_migration.md, "Core"):
+//   - engine/include/okay/Core/StringUtil.hpp (okay::str): LowerAscii, UpperAscii, XmlEscape, LowerAsciiChar,
+//     EqualsNoCaseAscii, Trim, SkipSpacesTabs, ForEachKeyValueLine (as KeyValueLines), SplitTrimmed, SplitExact, HexDigitValue;
+//   - engine/include/okay/Core/PathSafety.hpp (okay::pathsafety): Check and Describe, the name rules (StaysInside,
+//     which asks the file system about links, stays C++);
+//   - engine/include/okay/Core/StringId.hpp (okay::StringId): HashOf (64-bit FNV-1a, 0 kept for "none") and the
+//     "#<hex>" name of an id that was never interned. The interning table (a locked global map) stays C++.
+// Text is bytes here (`unsigned char[]`), as std::string is in the C++: any byte, UTF-8 or not, goes through
+// unchanged. Results that are text are added to a `string` (bytes, PushByte). Written from the XML 1.0 specification
+// (sections 2.2 and 2.4: the five entities and the characters XML allows), Microsoft's "Naming Files, Paths, and
+// Namespaces" (the reserved names and characters), the FNV-1a definition (Fowler, Noll and Vo: offset basis
+// 14695981039346656037, prime 1099511628211) and the behaviour of our own C++. Our own code.
+// tests/okayscript_compare/interop/text_util_compare.cpp checks every function against the C++.
+
+// ---- okay::str
+
+function IsUpper(unsigned char c) -> bool { return c >= 65 && c <= 90 }
+function IsLower(unsigned char c) -> bool { return c >= 97 && c <= 122 }
+
+// One byte of LowerAscii: 'A'..'Z' become 'a'..'z', every other byte stays.
+public function LowerAsciiChar(unsigned char c) -> unsigned char {
+    if (IsUpper(c)) { return c + 32 }
+    return c
+}
+
+// `bytes` added to `out` in one copy.
+function AddBytes(ref string out, unsigned char[] bytes) {
+    unsafe {
+        out.AppendBytes(bytes.Data(), bytes.length)
+    }
+}
+
+// `s` with 'A'..'Z' made 'a'..'z' (every other byte, UTF-8 included, as it is), added to `out`: copied in one go, then
+// the capitals changed where they now are.
+public function LowerAscii(unsigned char[] s, ref string out) {
+    unsigned long at = out.Length()
+    AddBytes(ref out, s)
+    unsafe {
+        ptr<unsigned char> p = out.AsStr().Data() + at
+        for i in 0..s.length {
+            if (IsUpper(p[i])) { p[i] = p[i] + 32 }
+        }
+    }
+}
+
+// `s` with 'a'..'z' made 'A'..'Z', added to `out`.
+public function UpperAscii(unsigned char[] s, ref string out) {
+    unsigned long at = out.Length()
+    AddBytes(ref out, s)
+    unsafe {
+        ptr<unsigned char> p = out.AsStr().Data() + at
+        for i in 0..s.length {
+            if (IsLower(p[i])) { p[i] = p[i] - 32 }
+        }
+    }
+}
+
+// `s` for an XML attribute or element, added to `out`: & < > " ' as entities, the control bytes XML 1.0 does not allow
+// (below 0x20 except tab, newline and carriage return) left out, every other byte as it is.
+public function XmlEscape(unsigned char[] s, ref string out) {
+    out.Reserve(out.Length() + s.length)
+    foreach (c in s) {
+        if (c == 38) {
+            out.Append("&amp;")
+        } else if (c == 60) {
+            out.Append("&lt;")
+        } else if (c == 62) {
+            out.Append("&gt;")
+        } else if (c == 34) {
+            out.Append("&quot;")
+        } else if (c == 39) {
+            out.Append("&apos;")
+        } else if (c >= 32 || c == 9 || c == 10 || c == 13) {
+            out.PushByte(c)
+        }
+    }
+}
+
+// Whether `a` and `b` are the same text when 'A'..'Z' and 'a'..'z' count as the same letter.
+public function EqualsNoCaseAscii(unsigned char[] a, unsigned char[] b) -> bool {
+    if (a.length != b.length) { return false }
+    for i in 0..a.length {
+        if (LowerAsciiChar(a[i]) != LowerAsciiChar(b[i])) { return false }
+    }
+    return true
+}
+
+// Space, tab, carriage return, newline, vertical tab, form feed.
+function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+
+// `s` without the ASCII white space at its two ends (a part of `s`, no copy).
+public function Trim(unsigned char[] s) -> unsigned char[] {
+    unsigned long b = 0
+    unsigned long e = s.length
+    while (b < e && IsSpace(s[b])) { b++ }
+    while (e > b && IsSpace(s[e - 1])) { e-- }
+    return s[b..e]
+}
+
+// `s` without the spaces and tabs at its start (a part of `s`).
+public function SkipSpacesTabs(unsigned char[] s) -> unsigned char[] {
+    unsigned long b = 0
+    while (b < s.length && (s[b] == 32 || s[b] == 9)) { b++ }
+    return s[b..]
+}
+
+// The index of the first `c` in s from `from` on, or s.length.
+function FindByte(unsigned char[] s, unsigned char c, unsigned long from) -> unsigned long {
+    unsigned long i = from
+    while (i < s.length) {
+        if (s[i] == c) { return i }
+        i++
+    }
+    return s.length
+}
+
+// A copy of `s` as text.
+function Copy(unsigned char[] s) -> string {
+    string out = string()
+    AddBytes(ref out, s)
+    return out
+}
+
+// One `key=value` line: the key and the value as text.
+public struct KeyValue {
+    public string key
+    public string value
+}
+
+// Each `key=value` line of `text`, in order (ForEachKeyValueLine gives them to a callback; a slice cannot be a
+// parameter of a function type yet, so here they are a list): split at the first '=' of the line, a line ending
+// "\r\n" loses its '\r', lines with no '=' skipped. As the C++: the '=' is looked for from the line's start to the end
+// of the text, and a line counts only when the first '=' found is before the line's end ('\r' taken off).
+public function KeyValueLines(unsigned char[] text) -> List<KeyValue> {
+    List<KeyValue> out = List<KeyValue>()
+    unsigned long s = 0
+    while (s < text.length) {
+        unsigned long e = FindByte(text, 10, s)
+        unsigned long end = e
+        if (end > s && text[end - 1] == 13) { end-- }
+        unsigned long eq = FindByte(text, 61, s)
+        if (eq < text.length && eq < end) {
+            out.Push(KeyValue { key = Copy(text[s..eq]), value = Copy(text[eq + 1..end]) })
+        }
+        s = e + 1
+    }
+    return out
+}
+
+// `s` cut at every `sep`, each piece trimmed, the empty pieces left out: "a, b,,c " -> "a", "b", "c".
+public function SplitTrimmed(unsigned char[] s, unsigned char sep) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    while (a <= s.length) {
+        unsigned long b = FindByte(s, sep, a)
+        unsigned char[] piece = Trim(s[a..b])
+        if (piece.length > 0) {
+            out.Push(Copy(piece))
+        }
+        a = b + 1
+    }
+    return out
+}
+
+// `s` cut at every `sep`, every piece kept (empty ones too): "a\t\tb" -> "a", "", "b"; "" -> "".
+public function SplitExact(unsigned char[] s, unsigned char sep) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    for i in 0..s.length + 1 {
+        if (i == s.length || s[i] == sep) {
+            out.Push(Copy(s[a..i]))
+            a = i + 1
+        }
+    }
+    return out
+}
+
+// The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other byte.
+public function HexDigitValue(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 97) as int + 10 }
+    if (c >= 65 && c <= 70) { return (c - 65) as int + 10 }
+    return -1
+}
+
+// ---- okay::pathsafety
+
+public const unsigned long MAX_PATH_BYTES = 240   // kMaxPathBytes: below Windows' 260, so a folder fits in front
+
+// Modes (okay::pathsafety::Mode)
+public const int PORTABLE = 0
+public const int WINDOWS = 1
+public const int POSIX = 2
+
+// Answers (okay::pathsafety::Why, in its order)
+public const int OK = 0
+public const int EMPTY = 1
+public const int TOO_LONG = 2
+public const int NUL = 3
+public const int CONTROL_CHAR = 4
+public const int ABSOLUTE = 5
+public const int PARENT_REF = 6
+public const int DRIVE_OR_STREAM = 7
+public const int BAD_CHAR = 8
+public const int TRAILING_DOT_OR_SPACE = 9
+public const int DEVICE_NAME = 10
+
+// What an answer of Check means.
+public function Describe(int why) -> string_view {
+    if (why == OK) { return "ok" }
+    if (why == EMPTY) { return "empty name" }
+    if (why == TOO_LONG) { return "name too long" }
+    if (why == NUL) { return "contains a NUL byte" }
+    if (why == CONTROL_CHAR) { return "contains a control character" }
+    if (why == ABSOLUTE) { return "absolute path (use a name or a relative path)" }
+    if (why == PARENT_REF) { return "contains '..'" }
+    if (why == DRIVE_OR_STREAM) { return "contains ':' (a drive letter or a hidden stream)" }
+    if (why == BAD_CHAR) { return "contains a character Windows cannot store" }
+    if (why == TRAILING_DOT_OR_SPACE) { return "a part ends in a dot or a space" }
+    if (why == DEVICE_NAME) { return "a reserved device name (CON, NUL, COM1 ...)" }
+    return "refused"
+}
+
+// Whether `a` is `b` (lower-case ASCII text) with letters in either case.
+function SameNoCase(unsigned char[] a, string_view b) -> bool {
+    if (a.length != b.length) { return false }
+    for i in 0..a.length {
+        if (LowerAsciiChar(a[i]) != b[i]) { return false }
+    }
+    return true
+}
+
+// The part up to its first '.' is the name Windows matches ("nul.txt" is NUL), spaces before the dot dropped.
+function IsDeviceName(unsigned char[] part) -> bool {
+    unsigned char[] stem = part[0..FindByte(part, 46, 0)]
+    unsigned long n = stem.length
+    while (n > 0 && stem[n - 1] == 32) { n-- }
+    stem = stem[0..n]
+    if (SameNoCase(stem, "con") || SameNoCase(stem, "prn") || SameNoCase(stem, "aux") || SameNoCase(stem, "nul") ||
+        SameNoCase(stem, "conin$") || SameNoCase(stem, "conout$")) {
+        return true
+    }
+    if (stem.length == 4 && (SameNoCase(stem[0..3], "com") || SameNoCase(stem[0..3], "lpt")) && stem[3] >= 49 &&
+        stem[3] <= 57) {
+        return true
+    }
+    return false
+}
+
+// '/' always separates parts; '\' too unless the mode is POSIX.
+function IsSeparator(unsigned char c, bool win) -> bool { return c == 47 || (win && c == 92) }
+
+// Why `name` is refused as a relative file name that must stay inside its folder (OK when it passes).
+public function Check(unsigned char[] name, int mode = PORTABLE) -> int {
+    if (name.length == 0) { return EMPTY }
+    if (name.length > MAX_PATH_BYTES) { return TOO_LONG }
+    foreach (c in name) {
+        if (c == 0) { return NUL }
+        if (c < 32 || c == 127) { return CONTROL_CHAR }
+    }
+    bool win = mode != POSIX
+    if (IsSeparator(name[0], win)) { return ABSOLUTE }
+    if (win) {
+        foreach (c in name) {
+            if (c == 58) { return DRIVE_OR_STREAM }
+            if (c == 60 || c == 62 || c == 34 || c == 124 || c == 63 || c == 42) { return BAD_CHAR }
+        }
+    }
+    unsigned long start = 0
+    while (start <= name.length) {
+        unsigned long end = start
+        while (end < name.length && !IsSeparator(name[end], win)) { end++ }
+        unsigned char[] part = name[start..end]
+        if (part.length == 2 && part[0] == 46 && part[1] == 46) { return PARENT_REF }
+        if (win && part.length > 0 && !(part.length == 1 && part[0] == 46)) {
+            unsigned char last = part[part.length - 1]
+            if (last == 46 || last == 32) { return TRAILING_DOT_OR_SPACE }
+            if (IsDeviceName(part)) { return DEVICE_NAME }
+        }
+        start = end + 1
+    }
+    return OK
+}
+
+public function IsSafeRelative(unsigned char[] name, int mode = PORTABLE) -> bool { return Check(name, mode) == OK }
+
+// ---- okay::StringId
+
+// The 64-bit FNV-1a hash of `s`; 0 (the "none" id) for empty text, and 1 for a non-empty text whose hash is 0.
+public function HashOf(unsigned char[] s) -> unsigned long {
+    if (s.length == 0) { return 0 }
+    unsigned long h = 14695981039346656037
+    foreach (c in s) {
+        h = h ^ (c as unsigned long)
+        h = h *% 1099511628211
+    }
+    if (h == 0) { return 1 }
+    return h
+}
+
+// The name StringId::Name gives an id that was never interned: "" for none, else '#' and the value in lower-case hex.
+public function UnknownName(unsigned long id, ref string out) {
+    if (id == 0) { return }
+    out.Append("#")
+    out.AppendHex(id)
+}

@@ -7,6 +7,7 @@
 #include "okay/Components/BuildMode.hpp"
 #include "okay/Components/Crafting.hpp"
 #include "okay/Components/DialogueRunner.hpp"
+#include "okay/Components/Equipment.hpp"
 #include "okay/Components/ActionList.hpp"
 #include "okay/Components/GridInventory.hpp"
 #include "okay/Components/Inventory.hpp"
@@ -19,6 +20,7 @@
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Inventory/InventoryOps.hpp"
 #include "okay/Inventory/ItemDatabase.hpp"
 #include "okay/Core/Prefs.hpp"
 #include "okay/Core/SaveData.hpp"
@@ -419,42 +421,158 @@ V SaveSetting(GameObject*, Args& a) {
 V SaveWriteSettings(GameObject*, Args&) { return V(Prefs::Save(Save::Resolve("game.okayprefs"))); }
 
 // ---- Inventory, crafting, building ----
+// The item by id, old name or display name, as the item database maps them.
+static std::string ItemId(const V& v) { return ItemDatabase::Get().Resolve(v.AsString()); }
+// The object's Inventory: on it, else on its root (a weapon or a hand reaches the carrier's bag).
+static Inventory& InvOf(GameObject* self, const V& target) {
+    GameObject* g = Me(self, target);
+    if (Inventory* inv = ItemPickup::InventoryOf(g)) return *inv;
+    throw ScriptApiError("'" + g->name + "' has no Inventory (add one in the Inspector)");
+}
 V InventoryAdd(GameObject* self, Args& a) {
     const int n = IntArg(a[1]);
     if (n <= 0) throw ScriptApiError("add at least 1 item");
-    return V(Need<Inventory>(Me(self, a[2]), "Inventory").Add(a[0].AsString(), n));
+    return V(InvOf(self, a[2]).Add(ItemId(a[0]), n));
 }
 V InventoryTake(GameObject* self, Args& a) {
     const int n = IntArg(a[1]);
     if (n <= 0) throw ScriptApiError("take at least 1 item");
-    return V(Need<Inventory>(Me(self, a[2]), "Inventory").Remove(a[0].AsString(), n));
+    Inventory& inv = InvOf(self, a[2]);
+    const std::string item = ItemId(a[0]);
+    return V(inv.Count(item) >= n && inv.Remove(item, n));   // all or nothing
 }
-V InventoryCount(GameObject* self, Args& a) { return V((float)Need<Inventory>(Me(self, a[1]), "Inventory").Count(a[0].AsString())); }
-V InventoryIsFull(GameObject* self, Args& a) { return V(Need<Inventory>(Me(self, a[0]), "Inventory").IsFull()); }
-V InventoryEmptyOut(GameObject* self, Args& a) { Need<Inventory>(Me(self, a[0]), "Inventory").Clear(); return V(); }
+V InventoryCount(GameObject* self, Args& a) { return V((float)InvOf(self, a[1]).Count(ItemId(a[0]))); }
+V InventoryIsFull(GameObject* self, Args& a) { return V(InvOf(self, a[0]).IsFull()); }
+V InventoryEmptyOut(GameObject* self, Args& a) { InvOf(self, a[0]).Clear(); return V(); }
+V InventoryHas(GameObject* self, Args& a) { return V(InvOf(self, a[2]).Has(ItemId(a[0]), IntArg(a[1]))); }
+V InventorySlot(GameObject* self, Args& a) {
+    // An answer even without an Inventory: scripts read slot[0] and slot[1] straight away.
+    Inventory* inv = ItemPickup::InventoryOf(ObjectArg(self, a[1], self));
+    const int i = IntArg(a[0]);
+    const bool full = inv && i >= 0 && i < (int)inv->slots.size() && !Inventory::Empty(inv->slots[i]);
+    V v = V::MakeArray();
+    v.AsArray()->push_back(V(full ? inv->slots[i].item : std::string()));
+    v.AsArray()->push_back(V(full ? (float)inv->slots[i].count : 0.0f));
+    return v;
+}
+V InventorySetSlot(GameObject* self, Args& a) {
+    Inventory& inv = InvOf(self, a[3]);
+    const int i = IntArg(a[0]);
+    if (i < 0 || (inv.capacity > 0 && i >= inv.capacity) || i > 4096) return V(false);
+    const std::string item = ItemId(a[1]);
+    const long long n = std::min<long long>(IntArg(a[2]), inv.StackCap(item));
+    if ((int)inv.slots.size() <= i) inv.slots.resize(i + 1);
+    inv.slots[i] = (item.empty() || n <= 0) ? Inventory::Slot{} : Inventory::Slot{item, (int)n, {}};
+    inv.NotifyChanged();
+    return V(true);
+}
+V InventoryCapacity(GameObject* self, Args& a) { return V((float)InvOf(self, a[0]).capacity); }
+V InventoryMoveStack(GameObject* self, Args& a) {
+    Inventory& inv = InvOf(self, a[3]);
+    return V(InventoryOps::Move(&inv, IntArg(a[0]), &inv, IntArg(a[1]), IntArg(a[2]), InventoryOps::UsableSlots(inv)).Ok());
+}
+V InventoryGive(GameObject* self, Args& a) {
+    Inventory& src = InvOf(self, a[3]);
+    GameObject* to = NeedObject(self, a[0], nullptr, "receiver");
+    Inventory* dst = ItemPickup::InventoryOf(to);
+    if (!dst) throw ScriptApiError("'" + to->name + "' has no Inventory to give to (add one in the Inspector)");
+    if (dst == &src) return V(0.0f);
+    const std::string item = ItemId(a[1]);
+    int left = IntArg(a[2]), moved = 0;
+    for (Inventory::Slot& s : src.slots) {   // stack by stack, keeping each stack's own data
+        if (left <= 0) break;
+        if (Inventory::Empty(s) || s.item != item) continue;
+        Inventory carried;
+        carried.slots.push_back(Inventory::Slot{s.item, std::min(left, s.count), s.data});
+        const int want = carried.slots[0].count;
+        const InvResult r = InventoryOps::Transfer(&carried, 0, dst);
+        s.count -= r.moved; moved += r.moved; left -= r.moved;
+        if (s.count <= 0) s = Inventory::Slot{};
+        if (r.moved < want) break;   // the receiver is full
+    }
+    if (moved > 0) src.NotifyChanged();
+    return V((float)moved);
+}
+namespace {
+// The object's Equipment (on it or its root) and the slot with this name.
+Equipment& WornOf(GameObject* g) {
+    if (Equipment* eq = Equipment::Of(g)) return *eq;
+    throw ScriptApiError("'" + g->name + "' has no Equipment (add one in the Inspector)");
+}
+int WornSlot(const Equipment& eq, const V& name, GameObject* g) {
+    const int slot = eq.Find(name.AsString());
+    if (slot < 0) throw ScriptApiError("'" + g->name + "' has no equipment slot called '" + name.AsString() + "'");
+    return slot;
+}
+}
+V InventoryEquip(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    Equipment& eq = WornOf(g);
+    const int slot = WornSlot(eq, a[0], g);
+    Inventory& inv = InvOf(self, a[2]);
+    const std::string item = ItemId(a[1]);
+    for (int i = 0; i < (int)inv.slots.size(); ++i)
+        if (!Inventory::Empty(inv.slots[i]) && inv.slots[i].item == item) return V(eq.EquipFrom(inv, i, slot).Ok());
+    return V(false);
+}
+V InventoryUnequip(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    Equipment& eq = WornOf(g);
+    const int slot = WornSlot(eq, a[0], g);
+    return V(eq.Unequip(slot, InvOf(self, a[1])).Ok());
+}
+V InventoryEquipped(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    Equipment& eq = WornOf(g);
+    return V(eq.ItemIn(WornSlot(eq, a[0], g)));
+}
+V InventoryDrop(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[2]);
+    Inventory& inv = InvOf(self, a[2]);
+    Scene* sc = g->scene();
+    if (!sc || !g->transform) throw ScriptApiError("'" + g->name + "' is not in a scene, so there is no ground to drop on");
+    const std::string item = ItemId(a[0]);
+    const Vec3 pos = g->transform->Position() + g->transform->Forward() * 1.2f;   // just in front of the object
+    int left = IntArg(a[1]), dropped = 0;
+    for (int i = 0; i < (int)inv.slots.size() && left > 0; ++i) {
+        if (Inventory::Empty(inv.slots[i]) || inv.slots[i].item != item) continue;
+        const ItemInstanceData data = inv.slots[i].data;
+        const int k = std::min(left, inv.slots[i].count);
+        if (!InventoryOps::Drop(&inv, i, k).Ok()) break;
+        ItemPickup::Spawn(*sc, item, k, data, pos);
+        dropped += k; left -= k;
+    }
+    return V((float)dropped);
+}
 V InventoryCraft(GameObject* self, Args& a) {
     const int n = IntArg(a[1]);
     if (n <= 0) throw ScriptApiError("craft at least once");
     return V(Need<Crafting>(Me(self, a[2]), "Crafting").Craft(a[0].AsString(), n));
 }
 V InventoryCanCraft(GameObject* self, Args& a) { return V(Need<Crafting>(Me(self, a[1]), "Crafting").CanCraft(a[0].AsString())); }
-// The item by id, old name or display name, as the item database maps them.
-static std::string ItemId(const V& v) { return ItemDatabase::Get().Resolve(v.AsString()); }
 V InventoryAddSome(GameObject* self, Args& a) {
     const int n = IntArg(a[1]);
     // No Inventory (or no such object) is an answer here, not a mistake: nothing fitted.
     Inventory* inv = ItemPickup::InventoryOf(ObjectArg(self, a[2], self));
     return V((float)(inv ? inv->AddPartial(ItemId(a[0]), n) : n));
 }
-V InventorySelectedItem(GameObject* self, Args& a) {
-    GameObject* g = Me(self, a[0]);
-    if (auto* ui = g->GetComponent<InventoryUI>()) return V(ui->SelectedItem());
-    // The Inventory UI may sit on another object (a HUD) that shows this object's Inventory.
+namespace {
+// The Inventory UI that shows the object's Inventory: on the object, or on another one (a HUD) pointing at its bag.
+InventoryUI& UiOf(GameObject* g) {
+    if (auto* ui = g->GetComponent<InventoryUI>()) return *ui;
     Inventory* inv = ItemPickup::InventoryOf(g);
     if (Scene* s = g->scene(); s && inv)
         for (InventoryUI* ui : s->FindObjectsOfType<InventoryUI>())
-            if (ui->Inv() == inv) return V(ui->SelectedItem());
+            if (ui->Inv() == inv) return *ui;
     throw ScriptApiError("'" + g->name + "' has no InventoryUI showing its Inventory (add one in the Inspector)");
+}
+}
+V InventorySelectedItem(GameObject* self, Args& a) { return V(UiOf(Me(self, a[0])).SelectedItem()); }
+V InventorySelectSlot(GameObject* self, Args& a) {
+    InventoryUI& ui = UiOf(Me(self, a[1]));
+    const int i = IntArg(a[0]);
+    if (i >= 0 && i < ui.hotbarSlots) ui.selected = i;
+    return V();
 }
 V InventoryGridAdd(GameObject* self, Args& a) {
     const int n = std::max(1, IntArg(a[1]));   // fewer than 1 adds one, as grid_add always did

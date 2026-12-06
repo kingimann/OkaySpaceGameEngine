@@ -551,13 +551,29 @@ struct BuiltinNameFirstFn {
         if (it != table->end() && e) (*table)[from] = NameFirstCall{it->second, std::make_shared<const ScriptApiEntry>(*e)};
     }
 };
+// aliasNumberBool("from", "Okay.Area.fn"): an old name with the same arguments as the shared function, whose yes / no
+// answer was the number 1 / 0. The shared call answers a bool; this keeps the number for the old name.
+struct NumberBoolCall {
+    std::function<Value(std::vector<Value>&)> to;
+    Value operator()(std::vector<Value>& a) const {
+        Value v = to(a);
+        return v.IsBool() ? Value{v.AsBool() ? 1.0f : 0.0f} : v;
+    }
+};
+struct BuiltinNumberBoolFn {
+    BuiltinTable* table;
+    void operator()(const char* from, const char* to) const {
+        auto it = table->find(to);
+        if (it != table->end()) (*table)[from] = NumberBoolCall{it->second};
+    }
+};
 template <class T> struct HostAnimFn {
     HostObjectFn self;
     T* operator()() const { return FindAnimComponent<T>(self()); }
 };
 struct BuiltinCtx {
     explicit BuiltinCtx(Runtime& r)
-        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins}, aliasTargetFirst{&r.builtins}, aliasNameFirst{&r.builtins},
+        : b(r.builtins), tf{&r}, go{&r}, sceneOf{&r}, findNamed{&r, HostSceneFn{&r}}, alias{&r.builtins}, aliasTargetFirst{&r.builtins}, aliasNameFirst{&r.builtins}, aliasNumberBool{&r.builtins},
           selfObj{&r}, charSelf{HostObjectFn{&r}}, modelSelf{HostObjectFn{&r}}, smSelf{HostObjectFn{&r}} {}
     BuiltinTable& b;
     HostTransformFn tf;
@@ -567,6 +583,7 @@ struct BuiltinCtx {
     BuiltinAliasFn alias;
     BuiltinTargetFirstFn aliasTargetFirst;
     BuiltinNameFirstFn aliasNameFirst;
+    BuiltinNumberBoolFn aliasNumberBool;
     HostObjectFn selfObj;
     HostAnimFn<Character> charSelf;
     HostAnimFn<ModelAnimator> modelSelf;

@@ -25,6 +25,7 @@
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/Equipment.hpp"
 #include "okay/Components/GridCostLayer.hpp"
 #include "okay/Components/GridInventory.hpp"
 #include "okay/Components/GridObstacle2D.hpp"
@@ -627,6 +628,55 @@ static void NavigationNames() {
     CHECK(!G("m3").AsBool());                                       // Map has no Nav Mesh Agent
 }
 
+static void InventorySlotNames() {
+    RUN_SUITE("inventory slots and equipment: old names keep 1 / 0, Okay.Inventory answers yes / no");
+    ItemDatabase::Get().LoadText("okayitems 1\nitem \"helm\"\n  name \"Iron Helm\"\n  equip head\nend\n");
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    Inventory* inv = hero->AddComponent<Inventory>();
+    inv->capacity = 4;
+    InventoryUI* ui = hero->AddComponent<InventoryUI>();
+    ui->hotbarSlots = 4;
+    Equipment* eq = hero->AddComponent<Equipment>();
+    GameObject* chest = scene.CreateGameObject("Chest");
+    Inventory* box = chest->AddComponent<Inventory>();
+    scene.CreateGameObject("Rock");                                  // no Inventory
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var h1 = -1; var h2 = false; var t1 = -1; var t2 = false; var t3 = -1; var c1 = -1; var c2 = -1; var cap = -1;\n"
+        "var s1 = 0; var s2 = 0; var none = 0; var ss1 = -1; var ss2 = true; var m1 = -1; var moved = 0; var g1 = -1; var g2 = -1;\n"
+        "var e1 = -1; var w1 = \"\"; var w2 = \"\"; var u1 = -1; var e2 = false; var d1 = -1; var d2 = -1;\n"
+        "function on_start() {\n"
+        "  inv_add(\"stone\", 5); inv_add(\"Iron Helm\", 1);\n"
+        "  h1 = inv_has(\"stone\", 5); h2 = Okay.Inventory.has(\"stone\", 6);\n"
+        "  t1 = inv_remove(\"stone\", 9); t2 = Okay.Inventory.take(\"stone\", 1); t3 = inv_remove(\"stone\", 1);\n"
+        "  c1 = inv_count(\"stone\"); c2 = Okay.Inventory.count(\"stone\"); cap = Okay.Inventory.capacity();\n"
+        "  s1 = inv_slot(0); s2 = Okay.Inventory.slot(1); none = inv_slot(0, \"Rock\");\n"
+        "  ss1 = inv_set_slot(3, \"stone\", 2); ss2 = Okay.Inventory.set_slot(9, \"stone\", 2);\n"
+        "  m1 = inv_move(3, 2); moved = Okay.Inventory.slot(2); inv_select(2); Okay.Inventory.select_slot(1);\n"
+        "  g1 = inv_transfer(\"Chest\", \"stone\", 2); g2 = Okay.Inventory.give(\"Rock\", \"stone\", 1);\n"
+        "  e1 = equip(\"Head\", \"helm\"); w1 = equipped(\"Head\"); u1 = unequip(\"Head\");\n"
+        "  e2 = Okay.Inventory.equip(\"Head\", \"Iron Helm\"); w2 = Okay.Inventory.equipped(\"Head\");\n"
+        "  d1 = drop_item(\"stone\", 1); d2 = Okay.Inventory.drop(\"stone\", 5);\n"
+        "}\n", &err));
+    scene.Start();
+    auto V = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK(V("h1").IsNumber() && V("h1").AsFloat() == 1.0f && V("h2").IsBool() && !V("h2").AsBool());
+    CHECK(V("t1").AsFloat() == 0.0f && V("t1").IsNumber() && V("t2").AsBool() && V("t3").AsFloat() == 1.0f);
+    CHECK(V("c1").AsFloat() == 3.0f && V("c2").AsFloat() == 3.0f && V("cap").AsFloat() == 4.0f);
+    CHECK(V("s1").IsArray() && V("s1").AsArray()->size() == 2 && (*V("s1").AsArray())[0].AsString() == "stone");
+    CHECK(V("s2").IsArray() && (*V("s2").AsArray())[0].AsString() == "helm");
+    CHECK(V("none").IsArray() && (*V("none").AsArray())[0].AsString().empty() && (*V("none").AsArray())[1].AsFloat() == 0.0f);
+    CHECK(V("ss1").AsFloat() == 1.0f && !V("ss2").AsBool());          // slot 9 is past the capacity of 4
+    CHECK(V("m1").AsFloat() == 1.0f && V("moved").IsArray() && (*V("moved").AsArray())[0].AsString() == "stone");
+    CHECK(ui->selected == 1);
+    CHECK(V("g1").AsFloat() == 2.0f && box->Count("stone") == 2 && V("g2").AsFloat() == 0.0f);
+    CHECK(V("e1").AsFloat() == 1.0f && V("w1").AsString() == "helm" && V("u1").AsFloat() == 1.0f);
+    CHECK(V("e2").AsBool() && V("w2").AsString() == "helm" && eq->ItemIn(eq->Find("Head")) == "helm");
+    CHECK(V("d1").AsFloat() == 1.0f && V("d2").AsFloat() == 2.0f && inv->Count("stone") == 0);
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -645,5 +695,6 @@ int main() {
     SpawnerLogicNames();
     InventoryNames();
     NavigationNames();
+    InventorySlotNames();
     TEST_MAIN_RESULT();
 }

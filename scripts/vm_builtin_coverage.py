@@ -2,7 +2,7 @@
 """The coverage list of the script VM's hand-written built-ins (plan step 5, "one API").
 
 Reads every `b["name"] = ...` built-in in engine/src/Scripting/OkayScriptVM_*.cpp and every `alias("a", "b")` (and
-`aliasTargetFirst` / `aliasNameFirst`, the same with the object moved from first to last), and
+`aliasTargetFirst` / `aliasNameFirst` with the object moved from first to last, `aliasNumberBool` with yes / no as 1 / 0), and
 maps each one against:
   - the OkayEngine API (scripts/okay_api.json: its entries, their `engine` field, and the names it retired),
   - the shared registry's own entries (engine/src/Scripting/ScriptApiCore.cpp, `Fn/Method/Prop("snake_name", ...)`),
@@ -120,7 +120,7 @@ def aliases():
     out = []
     for path in vm_files():
         text = read(path)
-        for m in re.finditer(r'\balias(?:TargetFirst|NameFirst)?\("([^"]+)",\s*"([^"]+)"\)', text):
+        for m in re.finditer(r'\balias(?:TargetFirst|NameFirst|NumberBool)?\("([^"]+)",\s*"([^"]+)"\)', text):
             out.append((m.group(1), m.group(2), rel(path), text.count("\n", 0, m.start()) + 1))
     return out
 
@@ -246,6 +246,7 @@ CHECKED_DIFFERENT = {
     "net.player_name": "a player's name; Okay.Net.player_count is a number",
     "net.rollback_players": "the rollback session's players; Okay.Net.player_count is a number",
     "build_palette_add": "-1 and quiet without BuildMode, three texts; the API reports a missing BuildMode and checks the prefab path",
+    "set_slot": "chooses a UI Slot Grid's value by the widget's name; Okay.Inventory.set_slot fills an Inventory slot",
     "build_palette_select": "answers yes / no and is quiet without BuildMode; the API answers nothing and reports it",
     "build_enter": "drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name",
     "build_exit": "drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name",
@@ -298,7 +299,6 @@ CHECKED_DIFFERENT = {
     "play_sound": "play_sound(volume) plays a one-shot; the API's argument is a file",
     "craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
     "can_craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
-    "inv_count": "0 without an Inventory; the API reports a missing Inventory",
 }
 
 

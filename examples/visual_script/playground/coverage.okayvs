@@ -1935,3 +1935,14 @@ node 2009 Fn.Okay.Navigation.set_cell_cost
 node 2010 Fn.Okay.Navigation.set_tile_cost
 node 2011 Fn.Okay.Navigation.stop
 node 2012 Fn.Okay.Navigation.unblock_cells
+node 2013 Fn.Okay.Inventory.capacity
+node 2014 Fn.Okay.Inventory.drop
+node 2015 Fn.Okay.Inventory.equip
+node 2016 Fn.Okay.Inventory.equipped
+node 2017 Fn.Okay.Inventory.give
+node 2018 Fn.Okay.Inventory.has
+node 2019 Fn.Okay.Inventory.move_stack
+node 2020 Fn.Okay.Inventory.select_slot
+node 2021 Fn.Okay.Inventory.set_slot
+node 2022 Fn.Okay.Inventory.slot
+node 2023 Fn.Okay.Inventory.unequip

@@ -20,13 +20,13 @@
 | differs | 86 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
 | component | 62 | the same engine call as a generated component binding: becomes an alias of it |
 | language | 37 | calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library |
-| missing | 858 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
+| missing | 844 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
 | remove | 23 | a second copy: a name okay_api.json already retired, or the same body as another built-in |
-| **all** | **1066** | |
+| **all** | **1052** | |
 
-Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 286 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
+Read against 341 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 300 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
 
-**Already aliases of the OkayEngine API: 161.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
+**Already aliases of the OkayEngine API: 175.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
 
 | Name | Now calls | Where |
 |---|---|---|
@@ -47,11 +47,25 @@ Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `mouse` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:254` |
 | `mouse_held` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:255` |
 | `mouse_down` | `Okay.Input.mouse_pressed` | `OkayScriptVM_Input.cpp:269` |
-| `inv_add` | `Okay.Inventory.add_some` | `OkayScriptVM_Inventory.cpp:28` |
-| `inv_selected` | `Okay.Inventory.selected_item` | `OkayScriptVM_Inventory.cpp:74` |
-| `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:199` |
-| `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:200` |
-| `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:201` |
+| `inv_add` | `Okay.Inventory.add_some` | `OkayScriptVM_Inventory.cpp:25` |
+| `inv_remove` | `Okay.Inventory.take` | `OkayScriptVM_Inventory.cpp:28` |
+| `inv_count` | `Okay.Inventory.count` | `OkayScriptVM_Inventory.cpp:29` |
+| `inv_has` | `Okay.Inventory.has` | `OkayScriptVM_Inventory.cpp:30` |
+| `inv_clear` | `Okay.Inventory.empty_out` | `OkayScriptVM_Inventory.cpp:31` |
+| `inv_slot` | `Okay.Inventory.slot` | `OkayScriptVM_Inventory.cpp:32` |
+| `inv_set_slot` | `Okay.Inventory.set_slot` | `OkayScriptVM_Inventory.cpp:33` |
+| `inv_capacity` | `Okay.Inventory.capacity` | `OkayScriptVM_Inventory.cpp:34` |
+| `inv_selected` | `Okay.Inventory.selected_item` | `OkayScriptVM_Inventory.cpp:35` |
+| `inv_select` | `Okay.Inventory.select_slot` | `OkayScriptVM_Inventory.cpp:36` |
+| `inv_move` | `Okay.Inventory.move_stack` | `OkayScriptVM_Inventory.cpp:37` |
+| `inv_transfer` | `Okay.Inventory.give` | `OkayScriptVM_Inventory.cpp:38` |
+| `equip` | `Okay.Inventory.equip` | `OkayScriptVM_Inventory.cpp:57` |
+| `unequip` | `Okay.Inventory.unequip` | `OkayScriptVM_Inventory.cpp:58` |
+| `equipped` | `Okay.Inventory.equipped` | `OkayScriptVM_Inventory.cpp:59` |
+| `drop_item` | `Okay.Inventory.drop` | `OkayScriptVM_Inventory.cpp:70` |
+| `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:94` |
+| `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:95` |
+| `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:96` |
 | `nav_move_to` | `Okay.Navigation.move_to` | `OkayScriptVM_Navigation.cpp:11` |
 | `nav_stop` | `Okay.Navigation.stop` | `OkayScriptVM_Navigation.cpp:12` |
 | `nav_arrived` | `Okay.Navigation.arrived` | `OkayScriptVM_Navigation.cpp:13` |
@@ -201,14 +215,14 @@ Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `OkayScriptVM_Camera.cpp` | 0 | 1 | 2 | 0 | 28 | 0 |
 | `OkayScriptVM_Gameplay.cpp` | 0 | 28 | 5 | 1 | 94 | 7 |
 | `OkayScriptVM_Input.cpp` | 0 | 7 | 1 | 3 | 85 | 1 |
-| `OkayScriptVM_Inventory.cpp` | 0 | 3 | 5 | 0 | 19 | 0 |
+| `OkayScriptVM_Inventory.cpp` | 0 | 2 | 5 | 0 | 6 | 0 |
 | `OkayScriptVM_Math.cpp` | 0 | 0 | 0 | 7 | 4 | 0 |
 | `OkayScriptVM_Navigation.cpp` | 0 | 0 | 1 | 0 | 7 | 0 |
 | `OkayScriptVM_Network.cpp` | 0 | 11 | 0 | 0 | 236 | 2 |
 | `OkayScriptVM_Physics.cpp` | 0 | 17 | 0 | 2 | 78 | 0 |
 | `OkayScriptVM_Scene.cpp` | 0 | 2 | 0 | 5 | 7 | 10 |
 | `OkayScriptVM_Tween.cpp` | 0 | 0 | 0 | 0 | 83 | 0 |
-| `OkayScriptVM_Ui.cpp` | 0 | 7 | 3 | 0 | 74 | 0 |
+| `OkayScriptVM_Ui.cpp` | 0 | 8 | 3 | 0 | 73 | 0 |
 | `OkayScriptVM_World.cpp` | 0 | 10 | 9 | 0 | 82 | 0 |
 
 ## Every built-in
@@ -624,33 +638,19 @@ Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-re
 
 | Built-in | Line | Mark | Same as / use | Why |
 |---|---|---|---|---|
-| `inv_remove` | 29 | missing |  | no OkayEngine API entry does this yet |
-| `inv_count` | 35 | differs |  | 0 without an Inventory; the API reports a missing Inventory |
-| `inv_has` | 39 | missing |  | no OkayEngine API entry does this yet |
-| `inv_clear` | 43 | missing |  | no OkayEngine API entry does this yet |
-| `inv_slot` | 44 | missing |  | no OkayEngine API entry does this yet |
-| `inv_set_slot` | 53 | missing |  | no OkayEngine API entry does this yet |
-| `inv_capacity` | 64 | missing |  | no OkayEngine API entry does this yet |
-| `inv_select` | 75 | missing |  | no OkayEngine API entry does this yet |
-| `inv_move` | 81 | missing |  | no OkayEngine API entry does this yet |
-| `inv_transfer` | 86 | missing |  | no OkayEngine API entry does this yet |
-| `item_def` | 107 | missing |  | no OkayEngine API entry does this yet |
-| `equip` | 125 | missing |  | no OkayEngine API entry does this yet |
-| `unequip` | 137 | missing |  | no OkayEngine API entry does this yet |
-| `equipped` | 144 | missing |  | no OkayEngine API entry does this yet |
-| `craft` | 148 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
-| `can_craft` | 153 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
-| `drop_item` | 158 | missing |  | no OkayEngine API entry does this yet |
-| `spawn_pickup` | 176 | missing |  | no OkayEngine API entry does this yet |
-| `loot_roll` | 183 | missing |  | no OkayEngine API entry does this yet |
-| `ik_set_pole` | 203 | missing |  | no OkayEngine API entry does this yet |
-| `anim_prev_state` | 211 | component | `AnimStateMachine.Previous` | same engine call as the generated binding |
-| `anim_state_time` | 214 | component | `AnimStateMachine.StateTime` | same engine call as the generated binding |
-| `anim_normalized_time` | 217 | component | `AnimStateMachine.NormalizedTime` | same engine call as the generated binding |
-| `anim_goto` | 220 | component | `AnimStateMachine.GoTo` | same engine call as the generated binding |
-| `anim_event` | 224 | component | `Character.NextAnimEvent` | same engine call as the generated binding |
-| `net_host` | 233 | missing |  | no OkayEngine API entry does this yet |
-| `net_join` | 238 | missing |  | no OkayEngine API entry does this yet |
+| `item_def` | 39 | missing |  | no OkayEngine API entry does this yet |
+| `craft` | 60 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
+| `can_craft` | 65 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
+| `spawn_pickup` | 71 | missing |  | no OkayEngine API entry does this yet |
+| `loot_roll` | 78 | missing |  | no OkayEngine API entry does this yet |
+| `ik_set_pole` | 98 | missing |  | no OkayEngine API entry does this yet |
+| `anim_prev_state` | 106 | component | `AnimStateMachine.Previous` | same engine call as the generated binding |
+| `anim_state_time` | 109 | component | `AnimStateMachine.StateTime` | same engine call as the generated binding |
+| `anim_normalized_time` | 112 | component | `AnimStateMachine.NormalizedTime` | same engine call as the generated binding |
+| `anim_goto` | 115 | component | `AnimStateMachine.GoTo` | same engine call as the generated binding |
+| `anim_event` | 119 | component | `Character.NextAnimEvent` | same engine call as the generated binding |
+| `net_host` | 128 | missing |  | no OkayEngine API entry does this yet |
+| `net_join` | 133 | missing |  | no OkayEngine API entry does this yet |
 
 ### `OkayScriptVM_Math.cpp`
 
@@ -1213,7 +1213,7 @@ Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `ui_dialogue_choice` | 330 | component | `UIDialogueBox.LastChoice` | same engine call as the generated binding |
 | `set_swatch` | 337 | missing |  | no OkayEngine API entry does this yet |
 | `swatch_value` | 342 | missing |  | no OkayEngine API entry does this yet |
-| `set_slot` | 357 | missing |  | no OkayEngine API entry does this yet |
+| `set_slot` | 357 | differs |  | chooses a UI Slot Grid's value by the widget's name; Okay.Inventory.set_slot fills an Inventory slot |
 | `slot_value` | 362 | missing |  | no OkayEngine API entry does this yet |
 | `ui_set_fill` | 402 | missing |  | no OkayEngine API entry does this yet |
 | `ui_pointer_over` | 413 | missing |  | no OkayEngine API entry does this yet |
@@ -1495,11 +1495,25 @@ Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `mouse` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:254` |
 | `mouse_held` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:255` |
 | `mouse_down` | `Okay.Input.mouse_pressed` | `OkayScriptVM_Input.cpp:269` |
-| `inv_add` | `Okay.Inventory.add_some` | `OkayScriptVM_Inventory.cpp:28` |
-| `inv_selected` | `Okay.Inventory.selected_item` | `OkayScriptVM_Inventory.cpp:74` |
-| `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:199` |
-| `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:200` |
-| `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:201` |
+| `inv_add` | `Okay.Inventory.add_some` | `OkayScriptVM_Inventory.cpp:25` |
+| `inv_remove` | `Okay.Inventory.take` | `OkayScriptVM_Inventory.cpp:28` |
+| `inv_count` | `Okay.Inventory.count` | `OkayScriptVM_Inventory.cpp:29` |
+| `inv_has` | `Okay.Inventory.has` | `OkayScriptVM_Inventory.cpp:30` |
+| `inv_clear` | `Okay.Inventory.empty_out` | `OkayScriptVM_Inventory.cpp:31` |
+| `inv_slot` | `Okay.Inventory.slot` | `OkayScriptVM_Inventory.cpp:32` |
+| `inv_set_slot` | `Okay.Inventory.set_slot` | `OkayScriptVM_Inventory.cpp:33` |
+| `inv_capacity` | `Okay.Inventory.capacity` | `OkayScriptVM_Inventory.cpp:34` |
+| `inv_selected` | `Okay.Inventory.selected_item` | `OkayScriptVM_Inventory.cpp:35` |
+| `inv_select` | `Okay.Inventory.select_slot` | `OkayScriptVM_Inventory.cpp:36` |
+| `inv_move` | `Okay.Inventory.move_stack` | `OkayScriptVM_Inventory.cpp:37` |
+| `inv_transfer` | `Okay.Inventory.give` | `OkayScriptVM_Inventory.cpp:38` |
+| `equip` | `Okay.Inventory.equip` | `OkayScriptVM_Inventory.cpp:57` |
+| `unequip` | `Okay.Inventory.unequip` | `OkayScriptVM_Inventory.cpp:58` |
+| `equipped` | `Okay.Inventory.equipped` | `OkayScriptVM_Inventory.cpp:59` |
+| `drop_item` | `Okay.Inventory.drop` | `OkayScriptVM_Inventory.cpp:70` |
+| `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:94` |
+| `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:95` |
+| `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:96` |
 | `nav_move_to` | `Okay.Navigation.move_to` | `OkayScriptVM_Navigation.cpp:11` |
 | `nav_stop` | `Okay.Navigation.stop` | `OkayScriptVM_Navigation.cpp:12` |
 | `nav_arrived` | `Okay.Navigation.arrived` | `OkayScriptVM_Navigation.cpp:13` |

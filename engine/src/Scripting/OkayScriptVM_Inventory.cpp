@@ -17,93 +17,25 @@ void OkayScriptVM::Impl::RegisterInventoryBuiltins(BuiltinCtx& c) {
             if (a.size() > k && host && host->scene()) return ResolveObject(host->scene(), a[k]);
             return host;
         };
-        auto invAt = [invObj](std::vector<Value>& a, std::size_t k) -> Inventory* {
-            return ItemPickup::InventoryOf(invObj(a, k));
-        };
         auto itemArg = [](std::vector<Value>& a, std::size_t k) -> std::string {
             return a.size() > k ? ItemDatabase::Get().Resolve(a[k].AsString()) : std::string();
         };
         auto intArg = [](std::vector<Value>& a, std::size_t k, int def) { return a.size() > k ? SafeInt(a[k].AsFloat()) : def; };
         // inv_add(item, n, who) -> how many did not fit: the shared Okay.Inventory.add_some (same arguments, object last).
         c.alias("inv_add", "Okay.Inventory.add_some");
-        b["inv_remove"] = [invAt, itemArg, intArg](std::vector<Value>& a) {   // all or nothing
-            Inventory* inv = invAt(a, 2);
-            const std::string item = itemArg(a, 0);
-            const int n = intArg(a, 1, 1);
-            return Value{inv && n > 0 && inv->Count(item) >= n && inv->Remove(item, n) ? 1.0f : 0.0f};
-        };
-        b["inv_count"] = [invAt, itemArg](std::vector<Value>& a) {
-            Inventory* inv = invAt(a, 1);
-            return Value{(float)(inv ? inv->Count(itemArg(a, 0)) : 0)};
-        };
-        b["inv_has"] = [invAt, itemArg, intArg](std::vector<Value>& a) {
-            Inventory* inv = invAt(a, 2);
-            return Value{inv && inv->Has(itemArg(a, 0), intArg(a, 1, 1)) ? 1.0f : 0.0f};
-        };
-        b["inv_clear"] = [invAt](std::vector<Value>& a) { if (Inventory* inv = invAt(a, 0)) inv->Clear(); return Value{}; };
-        b["inv_slot"] = [invAt, intArg](std::vector<Value>& a) {   // -> [item, count] ("" and 0 for a hole)
-            Inventory* inv = invAt(a, 1);
-            const int i = intArg(a, 0, -1);
-            const bool ok = inv && i >= 0 && i < (int)inv->slots.size() && !Inventory::Empty(inv->slots[i]);
-            Value v = Value::MakeArray();
-            v.AsArray()->push_back(Value{ok ? inv->slots[i].item : std::string()});
-            v.AsArray()->push_back(Value{ok ? (float)inv->slots[i].count : 0.0f});
-            return v;
-        };
-        b["inv_set_slot"] = [invAt, itemArg, intArg](std::vector<Value>& a) {   // count <= 0 or "" empties it
-            Inventory* inv = invAt(a, 3);
-            const int i = intArg(a, 0, -1);
-            if (!inv || i < 0 || (inv->capacity > 0 && i >= inv->capacity) || i > 4096) return Value{0.0f};
-            const std::string item = itemArg(a, 1);
-            const long long n = std::min<long long>(intArg(a, 2, 1), inv->StackCap(item));
-            if ((int)inv->slots.size() <= i) inv->slots.resize(i + 1);
-            inv->slots[i] = (item.empty() || n <= 0) ? Inventory::Slot{} : Inventory::Slot{item, (int)n, {}};
-            inv->NotifyChanged();
-            return Value{1.0f};
-        };
-        b["inv_capacity"] = [invAt](std::vector<Value>& a) { Inventory* inv = invAt(a, 0); return Value{(float)(inv ? inv->capacity : 0)}; };
-        auto invUI = [invObj](std::vector<Value>& a, std::size_t k) -> InventoryUI* {
-            GameObject* g = invObj(a, k);
-            if (!g) return nullptr;
-            if (auto* ui = g->GetComponent<InventoryUI>()) return ui;
-            Scene* s = g->scene();   // the UI may sit on another object that points at this inventory
-            Inventory* inv = ItemPickup::InventoryOf(g);
-            if (s && inv) for (auto* ui : s->FindObjectsOfType<InventoryUI>()) if (ui->Inv() == inv) return ui;
-            return nullptr;
-        };
+        // The old inventory names take the same arguments as the shared Okay.Inventory entries (object last) and
+        // answered yes / no as 1 / 0, which aliasNumberBool keeps.
+        c.aliasNumberBool("inv_remove", "Okay.Inventory.take");        // all or nothing
+        c.alias("inv_count", "Okay.Inventory.count");
+        c.aliasNumberBool("inv_has", "Okay.Inventory.has");
+        c.alias("inv_clear", "Okay.Inventory.empty_out");
+        c.alias("inv_slot", "Okay.Inventory.slot");               // -> [item, count] ("" and 0 for a hole)
+        c.aliasNumberBool("inv_set_slot", "Okay.Inventory.set_slot"); // count <= 0 or "" empties it
+        c.alias("inv_capacity", "Okay.Inventory.capacity");
         c.alias("inv_selected", "Okay.Inventory.selected_item");
-        b["inv_select"] = [invUI, intArg](std::vector<Value>& a) {
-            InventoryUI* ui = invUI(a, 1);
-            const int i = intArg(a, 0, 0);
-            if (ui && i >= 0 && i < ui->hotbarSlots) ui->selected = i;
-            return Value{};
-        };
-        b["inv_move"] = [invAt, intArg](std::vector<Value>& a) {   // (from, to, n = whole stack) -> bool
-            Inventory* inv = invAt(a, 3);
-            return Value{inv && InventoryOps::Move(inv, intArg(a, 0, -1), inv, intArg(a, 1, -1), intArg(a, 2, 0),
-                                                   InventoryOps::UsableSlots(*inv)).Ok() ? 1.0f : 0.0f};
-        };
-        b["inv_transfer"] = [invAt, invHost, itemArg, intArg](std::vector<Value>& a) {   // (target, item, n) -> moved
-            Inventory* src = invAt(a, 3);
-            GameObject* tg = invHost() && invHost()->scene() && !a.empty() ? ResolveObject(invHost()->scene(), a[0]) : nullptr;
-            Inventory* dst = ItemPickup::InventoryOf(tg);
-            const std::string item = itemArg(a, 1);
-            int left = intArg(a, 2, 1), moved = 0;
-            if (!src || !dst || src == dst) return Value{0.0f};
-            for (auto& s : src->slots) {   // stack by stack, keeping each stack's instance data
-                if (left <= 0) break;
-                if (Inventory::Empty(s) || s.item != item) continue;
-                Inventory carried;
-                carried.slots.push_back(Inventory::Slot{s.item, std::min(left, s.count), s.data});
-                const int want = carried.slots[0].count;
-                const InvResult r = InventoryOps::Transfer(&carried, 0, dst);
-                s.count -= r.moved; moved += r.moved; left -= r.moved;
-                if (s.count <= 0) s = Inventory::Slot{};
-                if (r.moved < want) break;   // the target is full
-            }
-            if (moved > 0) src->NotifyChanged();
-            return Value{(float)moved};
-        };
+        c.alias("inv_select", "Okay.Inventory.select_slot");
+        c.aliasNumberBool("inv_move", "Okay.Inventory.move_stack");  // (from, to, n = whole stack)
+        c.alias("inv_transfer", "Okay.Inventory.give");             // (target, item, n) -> moved
         b["item_def"] = [itemArg](std::vector<Value>& a) -> Value {   // (id, field): a definition field or custom value
             const ItemDefinition* d = ItemDatabase::Get().Find(itemArg(a, 0));
             const std::string f = a.size() > 1 ? a[1].AsString() : std::string("name");
@@ -122,29 +54,9 @@ void OkayScriptVM::Impl::RegisterInventoryBuiltins(BuiltinCtx& c) {
             if (f == "height") return Value{(float)d->gridH};
             return Value{d->Custom(f)};
         };
-        b["equip"] = [invHost, itemArg](std::vector<Value>& a) {   // (slot, item): from the host's bag
-            GameObject* g = invHost();
-            Equipment* eq = Equipment::Of(g);
-            Inventory* inv = ItemPickup::InventoryOf(g);
-            const int slot = eq && !a.empty() ? eq->Find(a[0].AsString()) : -1;
-            const std::string item = itemArg(a, 1);
-            if (!eq || !inv || slot < 0) return Value{0.0f};
-            for (int i = 0; i < (int)inv->slots.size(); ++i)
-                if (!Inventory::Empty(inv->slots[i]) && inv->slots[i].item == item)
-                    return Value{eq->EquipFrom(*inv, i, slot).Ok() ? 1.0f : 0.0f};
-            return Value{0.0f};
-        };
-        b["unequip"] = [invHost](std::vector<Value>& a) {   // (slot): back into the bag
-            GameObject* g = invHost();
-            Equipment* eq = Equipment::Of(g);
-            Inventory* inv = ItemPickup::InventoryOf(g);
-            const int slot = eq && !a.empty() ? eq->Find(a[0].AsString()) : -1;
-            return Value{eq && inv && eq->Unequip(slot, *inv).Ok() ? 1.0f : 0.0f};
-        };
-        b["equipped"] = [invHost](std::vector<Value>& a) {
-            Equipment* eq = Equipment::Of(invHost());
-            return Value{eq && !a.empty() ? eq->ItemIn(eq->Find(a[0].AsString())) : std::string()};
-        };
+        c.aliasNumberBool("equip", "Okay.Inventory.equip");           // (slot, item): from the bag
+        c.aliasNumberBool("unequip", "Okay.Inventory.unequip");       // (slot): back into the bag
+        c.alias("equipped", "Okay.Inventory.equipped");
         b["craft"] = [invHost, itemArg, intArg](std::vector<Value>& a) {   // (recipe output, times = 1)
             GameObject* g = invHost();
             auto* c = g ? g->GetComponent<Crafting>() : nullptr;
@@ -155,24 +67,7 @@ void OkayScriptVM::Impl::RegisterInventoryBuiltins(BuiltinCtx& c) {
             auto* c = g ? g->GetComponent<Crafting>() : nullptr;
             return Value{c && c->CanCraft(itemArg(a, 0)) ? 1.0f : 0.0f};
         };
-        b["drop_item"] = [invHost, itemArg, intArg](std::vector<Value>& a) {   // (item, n = 1) -> how many dropped
-            GameObject* g = invHost();
-            Inventory* inv = ItemPickup::InventoryOf(g);
-            Scene* sc = g ? g->scene() : nullptr;
-            const std::string item = itemArg(a, 0);
-            int left = intArg(a, 1, 1), dropped = 0;
-            if (!inv || !sc || !g->transform) return Value{0.0f};
-            const Vec3 pos = g->transform->Position() + g->transform->Forward() * 1.2f;
-            for (int i = 0; i < (int)inv->slots.size() && left > 0; ++i) {
-                if (Inventory::Empty(inv->slots[i]) || inv->slots[i].item != item) continue;
-                const ItemInstanceData data = inv->slots[i].data;
-                const int k = std::min(left, inv->slots[i].count);
-                if (!InventoryOps::Drop(inv, i, k).Ok()) break;
-                ItemPickup::Spawn(*sc, item, k, data, pos);
-                dropped += k; left -= k;
-            }
-            return Value{(float)dropped};
-        };
+        c.alias("drop_item", "Okay.Inventory.drop");                  // (item, n = 1) -> how many dropped
         b["spawn_pickup"] = [invHost, itemArg, intArg](std::vector<Value>& a) {   // (item, n, x, y, z) -> object name
             GameObject* g = invHost();
             Scene* sc = g ? g->scene() : nullptr;

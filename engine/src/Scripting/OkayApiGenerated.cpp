@@ -282,6 +282,17 @@ V InventoryIsFull(GameObject* self, Args& a);
 V InventoryEmptyOut(GameObject* self, Args& a);
 V InventoryCraft(GameObject* self, Args& a);
 V InventoryCanCraft(GameObject* self, Args& a);
+V InventoryHas(GameObject* self, Args& a);
+V InventorySlot(GameObject* self, Args& a);
+V InventorySetSlot(GameObject* self, Args& a);
+V InventoryCapacity(GameObject* self, Args& a);
+V InventorySelectSlot(GameObject* self, Args& a);
+V InventoryMoveStack(GameObject* self, Args& a);
+V InventoryGive(GameObject* self, Args& a);
+V InventoryEquip(GameObject* self, Args& a);
+V InventoryUnequip(GameObject* self, Args& a);
+V InventoryEquipped(GameObject* self, Args& a);
+V InventoryDrop(GameObject* self, Args& a);
 V InventoryAddSome(GameObject* self, Args& a);
 V InventorySelectedItem(GameObject* self, Args& a);
 V InventoryGridAdd(GameObject* self, Args& a);
@@ -1151,23 +1162,56 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
         "Put items in the object's Inventory. False when they do not all fit.",
         "Inventory::Add"));
     out.push_back(Entry("Inventory", "take", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryTake), false,
-        "Take items out. False (and nothing taken) when there are not enough.",
-        "Inventory::Remove"));
+        "Take items out of the object's Inventory (on it or its root); the item may be an id or a name. False (and nothing taken) when there are not enough.",
+        "ItemPickup::InventoryOf, Inventory::Remove"));
     out.push_back(Entry("Inventory", "count", {P("item", T::String), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryCount), true,
-        "How many of an item the Inventory holds.",
-        "Inventory::Count"));
+        "How many of an item the Inventory holds (on the object or its root); the item may be an id or a name.",
+        "ItemPickup::InventoryOf, Inventory::Count"));
     out.push_back(Entry("Inventory", "is_full", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryIsFull), true,
         "True when every slot is used.",
         "Inventory::IsFull"));
     out.push_back(Entry("Inventory", "empty_out", {Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&InventoryEmptyOut), false,
-        "Remove everything from the Inventory.",
-        "Inventory::Clear"));
+        "Remove everything from the Inventory (on the object or its root).",
+        "ItemPickup::InventoryOf, Inventory::Clear"));
     out.push_back(Entry("Inventory", "craft", {P("output", T::String), Opt("times", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryCraft), false,
         "Craft a recipe of the object's Crafting component from its Inventory.",
         "Crafting::Craft"));
     out.push_back(Entry("Inventory", "can_craft", {P("output", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryCanCraft), true,
         "True when the Inventory has what the recipe needs.",
         "Crafting::CanCraft"));
+    out.push_back(Entry("Inventory", "has", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryHas), true,
+        "True when the Inventory holds at least this many of the item.",
+        "Inventory::Has"));
+    out.push_back(Entry("Inventory", "slot", {P("index", T::Int), Opt("target", T::Object, DefaultTarget())}, T::List, static_cast<ScriptApiFnPtr>(&InventorySlot), true,
+        "One slot of the Inventory as [item, count]: [\"\", 0] for an empty slot, a slot past the end, or an object without an Inventory.",
+        "Inventory::slots"));
+    out.push_back(Entry("Inventory", "set_slot", {P("index", T::Int), P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventorySetSlot), false,
+        "Put a stack straight into one slot (an empty item or a count of 0 empties it), capped at the item's stack size. False for a slot past the Inventory's capacity.",
+        "Inventory::slots, Inventory::StackCap, Inventory::NotifyChanged"));
+    out.push_back(Entry("Inventory", "capacity", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryCapacity), true,
+        "How many stacks the Inventory has room for (0 = no limit).",
+        "Inventory::capacity"));
+    out.push_back(Entry("Inventory", "select_slot", {P("index", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&InventorySelectSlot), false,
+        "Choose the hotbar slot of the object's Inventory UI (a slot past the hotbar is left alone).",
+        "InventoryUI::selected"));
+    out.push_back(Entry("Inventory", "move_stack", {P("from", T::Int), P("to", T::Int), Opt("count", T::Int, V(0.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryMoveStack), false,
+        "Move items from one slot to another inside the Inventory (0 = the whole stack); stacks merge or swap. False when nothing could move.",
+        "InventoryOps::Move"));
+    out.push_back(Entry("Inventory", "give", {P("receiver", T::Object), P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryGive), false,
+        "Move items from the object's Inventory into the receiver's, stack by stack, keeping each stack's own data. Gives how many moved.",
+        "InventoryOps::Transfer"));
+    out.push_back(Entry("Inventory", "equip", {P("slot", T::String), P("item", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryEquip), false,
+        "Wear an item from the Inventory in a named Equipment slot (\"Head\"); what was worn there goes back into the bag. False when the item is not in the bag or does not fit the slot.",
+        "Equipment::EquipFrom"));
+    out.push_back(Entry("Inventory", "unequip", {P("slot", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryUnequip), false,
+        "Put what a named Equipment slot wears back into the Inventory. False when the slot is empty or the bag is full.",
+        "Equipment::Unequip"));
+    out.push_back(Entry("Inventory", "equipped", {P("slot", T::String), Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&InventoryEquipped), true,
+        "The item a named Equipment slot wears (\"\" for none).",
+        "Equipment::ItemIn"));
+    out.push_back(Entry("Inventory", "drop", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryDrop), false,
+        "Drop items from the Inventory onto the ground in front of the object, as pickups. Gives how many were dropped.",
+        "InventoryOps::Drop, ItemPickup::Spawn"));
     out.push_back(Entry("Inventory", "add_some", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryAddSome), false,
         "Put as many of the items as fit in the object's Inventory (on it or its root); the item may be an id or a name. Gives how many did not fit (all of them when there is no Inventory).",
         "ItemPickup::InventoryOf, ItemDatabase::Resolve, Inventory::AddPartial"));

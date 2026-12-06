@@ -114,22 +114,45 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
     // The fast path's room is checked once: it writes 3 bytes for 4 characters, so w + 3 <= DecodedLimit(n) <= out.length
     // whenever n - i >= 4; it reads through the pointers (i + 3 < n, table indexes are bytes, below 256).
     if (n >= 4 && out.length < DecodedLimit(n)) { panic("base64.DecodeLenient: `out` has too little room (DecodedLimit)") }
+    unsigned long last = if (n >= 4) n - 3 else 0  // a whole group of four is left while i < last (i + 4 <= n)
     while (i < n) {
         if (bits == 0) {
             unsafe {
                 ptr<unsigned char> t = text.Data()
                 ptr<unsigned char> o = out.Data()
                 ptr<signed char> tp = tab.Data()
-                while (n - i >= 4) {
-                    int c0 = tp[t[i] as unsigned long] as int
-                    int c1 = tp[t[i + 1] as unsigned long] as int
-                    int c2 = tp[t[i + 2] as unsigned long] as int
-                    int c3 = tp[t[i + 3] as unsigned long] as int
-                    if ((c0 | c1 | c2 | c3) < 0) { break }
-                    unsigned int v = ((c0 as unsigned int) << 18) | ((c1 as unsigned int) << 12) | ((c2 as unsigned int) << 6) | (c3 as unsigned int)
+                // Two groups of four a turn while eight characters are left (half the loop's own steps), then one.
+                while (i + 4 < last) {
+                    long v = (tp[t[i] as unsigned long] as long) << 18
+                    v = v | ((tp[t[i + 1] as unsigned long] as long) << 12)
+                    v = v | ((tp[t[i + 2] as unsigned long] as long) << 6)
+                    v = v | (tp[t[i + 3] as unsigned long] as long)
+                    long u = (tp[t[i + 4] as unsigned long] as long) << 18
+                    u = u | ((tp[t[i + 5] as unsigned long] as long) << 12)
+                    u = u | ((tp[t[i + 6] as unsigned long] as long) << 6)
+                    u = u | (tp[t[i + 7] as unsigned long] as long)
+                    if ((v | u) < 0) { break }
                     o[w] = (v >> 16) as unsigned char
-                    o[w + 1] = ((v >> 8) & 255) as unsigned char
-                    o[w + 2] = (v & 255) as unsigned char
+                    o[w + 1] = (v >> 8) as unsigned char
+                    o[w + 2] = v as unsigned char
+                    o[w + 3] = (u >> 16) as unsigned char
+                    o[w + 4] = (u >> 8) as unsigned char
+                    o[w + 5] = u as unsigned char
+                    w += 6
+                    i += 8
+                }
+                while (i < last) {
+                    // The four values in one signed number: a character outside the alphabet is -1 in the table,
+                    // and -1 shifted left keeps every high bit set, so the sum is negative exactly when one of the
+                    // four is not in the alphabet (fewer values live at once than four separate ones).
+                    long v = (tp[t[i] as unsigned long] as long) << 18
+                    v = v | ((tp[t[i + 1] as unsigned long] as long) << 12)
+                    v = v | ((tp[t[i + 2] as unsigned long] as long) << 6)
+                    v = v | (tp[t[i + 3] as unsigned long] as long)
+                    if (v < 0) { break }
+                    o[w] = (v >> 16) as unsigned char  // `as` keeps the low 8 bits
+                    o[w + 1] = (v >> 8) as unsigned char
+                    o[w + 2] = v as unsigned char
                     w += 3
                     i += 4
                 }
@@ -154,7 +177,8 @@ public function DecodeLenient(unsigned char[] text, unsigned char[] out, int alp
 // of 4. Writes into `out` (room for DecodedLimit(text.length) bytes) and the count into `written`; false on any broken
 // rule (the bytes written so far are then in `out`, as the C++ leaves them in its vector).
 public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = STANDARD) -> bool {
-    written = 0
+    signed char[] tab = if (alphabet == URL) urlTable else stdTable
+    unsigned long w = 0  // the count stays in a register; `written` is set once on the way out
     unsigned int acc = 0
     int have = 0
     int pad = 0
@@ -165,31 +189,37 @@ public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsi
         int v = 0
         if (c == '=') {
             pad += 1
+            if (pad > 2) {
+                written = w
+                return false
+            }
         } else {
-            if (pad != 0) { return false }  // data after padding
-            v = Value(c, alphabet)
-            if (v < 0) { return false }
+            v = tab[c as unsigned long] as int
+            if (pad != 0 || v < 0) {  // data after padding, or not in the alphabet
+                written = w
+                return false
+            }
         }
-        if (pad > 2) { return false }
         acc = (acc << 6) | (v as unsigned int)
         have += 1
         if (have == 4) {
             unsafe {
-                o[written] = ((acc >> 16) & 255) as unsigned char
-                written += 1
+                o[w] = ((acc >> 16) & 255) as unsigned char
+                w += 1
                 if (pad < 2) {
-                    o[written] = ((acc >> 8) & 255) as unsigned char
-                    written += 1
+                    o[w] = ((acc >> 8) & 255) as unsigned char
+                    w += 1
                 }
                 if (pad < 1) {
-                    o[written] = (acc & 255) as unsigned char
-                    written += 1
+                    o[w] = (acc & 255) as unsigned char
+                    w += 1
                 }
             }
             have = 0
             acc = 0
         }
     }
+    written = w
     return have == 0 && text.length % 4 == 0
 }
 
@@ -198,19 +228,25 @@ public function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsi
 public function DecodeUnpadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = URL) -> bool {
     written = 0
     if (text.length % 4 == 1) { return false }
+    signed char[] tab = if (alphabet == URL) urlTable else stdTable
+    unsigned long w = 0
     unsigned int acc = 0
     unsigned int bits = 0
     foreach (c in text) {
-        int v = Value(c, alphabet)
-        if (v < 0) { return false }
+        int v = tab[c as unsigned long] as int
+        if (v < 0) {
+            written = w
+            return false
+        }
         acc = (acc << 6) | (v as unsigned int)
         bits += 6
         if (bits >= 8) {
             bits -= 8
-            out[written] = ((acc >> bits) & 255) as unsigned char
-            written += 1
+            out[w] = ((acc >> bits) & 255) as unsigned char
+            w += 1
         }
     }
+    written = w
     return (acc & (((1 as unsigned int) << bits) - 1)) == 0  // the leftover bits must be zero
 }
 

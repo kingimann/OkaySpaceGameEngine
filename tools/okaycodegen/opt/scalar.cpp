@@ -631,6 +631,45 @@ void relaxNarrowing(Function& f, const std::vector<char>& taken) {
                 in.extra = 8;
                 in.uns = false;
             }
+    // A narrowing move of a value that is already that narrow is a plain copy too: every definition of its source is
+    // a load of at most w bytes that extends the same way (a zero-extending load of fewer bytes also fits a signed w;
+    // `p[i] as unsigned int` after a byte load, a signed char table entry `as int`). Parameters and registers whose
+    // address is taken have definitions not seen here.
+    std::vector<int> loadWidth(static_cast<std::size_t>(regs), 0);  // 0 none seen, -1 not only narrow loads
+    std::vector<char> loadUns(static_cast<std::size_t>(regs), 1), loadSigned(static_cast<std::size_t>(regs), 1);
+    for (int r = 0; r < f.params && r < regs; ++r) loadWidth[static_cast<std::size_t>(r)] = -1;
+    for (int r : f.fpParams)
+        if (r >= 0 && r < regs) loadWidth[static_cast<std::size_t>(r)] = -1;
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg && in.b.reg >= 0 && in.b.reg < regs)
+                loadWidth[static_cast<std::size_t>(in.b.reg)] = -1;  // a call's second result
+            if (in.dst < 0 || in.dst >= regs) continue;
+            int& w = loadWidth[static_cast<std::size_t>(in.dst)];
+            if (in.op != Inst::Op::Load || in.fp || in.extra < 1 || in.extra > 4 || w < 0) {
+                w = -1;
+                continue;
+            }
+            w = std::max(w, in.extra);
+            if (in.uns) loadSigned[static_cast<std::size_t>(in.dst)] = 0;
+            else loadUns[static_cast<std::size_t>(in.dst)] = 0;
+        }
+    for (Block& b : f.blocks)
+        for (Inst& in : b.code) {
+            if (in.op != Inst::Op::Mov || in.fp || in.extra < 1 || in.extra > 4 || in.a.kind != Operand::Kind::Reg ||
+                in.a.reg < 0 || in.a.reg >= regs || taken[static_cast<std::size_t>(in.a.reg)] || in.dst < 0 ||
+                in.dst >= regs || taken[static_cast<std::size_t>(in.dst)])
+                continue;
+            const auto s = static_cast<std::size_t>(in.a.reg);
+            const int w = loadWidth[s];
+            if (w <= 0) continue;
+            const bool same = (loadUns[s] && (w < in.extra || (w == in.extra && in.uns))) ||
+                              (loadSigned[s] && !in.uns && w <= in.extra);
+            if (same) {
+                in.extra = 8;
+                in.uns = false;
+            }
+        }
 }
 
 // Copy propagation the other way (the copy coalescing of Chaitin's allocator, done on the IR, Muchnick 16.3.6):

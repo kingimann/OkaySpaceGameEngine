@@ -56,7 +56,7 @@ bool GitHubHost(std::string h) {
     if (colon != std::string::npos) h.resize(colon);
     while (!h.empty() && (h.back() == '.' || std::isspace((unsigned char)h.back()))) h.pop_back();
     while (!h.empty() && std::isspace((unsigned char)h.front())) h.erase(h.begin());
-    for (const char* bad : {"github.com", "github.io", "githubusercontent.com"}) {
+    for (const char* bad : {"github.com", "github.io", "githubusercontent.com", "githubassets.com", "ghcr.io"}) {   // github-ok: the detector that refuses GitHub hosts
         const std::string b = bad;
         if (h == b || (h.size() > b.size() && h.compare(h.size() - b.size(), b.size(), b) == 0 && h[h.size() - b.size() - 1] == '.'))
             return true;

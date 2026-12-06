@@ -273,20 +273,21 @@ Line numbers below are for `launcher/main.cpp` at version 2.848.0 and drift. Nob
 
 ### 17.12 Create page: projects, templates and Git
 - **System:** Launcher
-- **What:** The launcher's Create page: list the projects on disk, make a new one from a template, open it in the editor, delete or remove one safely, and put a project on GitHub.
+- **What:** The launcher's Create page: list the projects on disk, make a new one from a template, open it in the editor, delete or remove one safely, back a project up to the player's account (our own server), and use Git with a server the person sets up themselves.
 - **Parts:**
   - 17.12.1 Project list and New Project - `launcher/main.cpp` (tab 0, L17892) - every `<Location>/<Name>/Assets` folder holding a `.okayscene`, plus projects opened from elsewhere; the template choice is passed to the editor as `--template`
   - 17.12.2 Safe delete - `shared/ProjectDelete.hpp` - what counts as a project folder, and the folders never deleted (drive root, home, launcher folder, projects folder)
-  - 17.12.3 Git for projects - `launcher/main.cpp` (L543-809) - clone, pull, commit and push, publish to GitHub (right-click a project)
+  - 17.12.3 Git for projects - `launcher/main.cpp` (`GitJob`, `StartGit`) - clone, pull, commit and push, publish to a Git server whose address the person types (right-click a project); off until they choose it, no GitHub default or wording (rule 19b, owner 2026-12-06)
+  - 17.12.4 Back up to my account - `launcher/main.cpp` (`BackUpProject`) over 17.2.10 (`okay::projectsync::ProjectSync::LinkAndSync`, `ReportWords`, `DeviceName`) - the right-click menu's default way to keep a project safe: the app's project cloud sync, against our own Supabase project (private `projects` bucket); needs sign-in; scene clashes keep both copies (the launcher does not always link the engine's scene merge)
 - **Code:** `shared/ProjectDelete.hpp`, `launcher/main.cpp`
-- **API:** launcher Create page; right-click menu: Delete project, Publish to GitHub, Commit & Push
+- **API:** launcher Create page; right-click menu: Back up to my account, Delete project, Publish with Git, Commit & Push
 - **Editor:** the project opens in the editor; the starter templates are 1.6
 - **Docs:** `docs/gameplay/making_a_game.md`
 - **Tests:** `project_delete`
 - **Status:** Works - the safety rules are unit tested (added in 2.829.0, #334); Git calls shell out and are untested
 - **Open:** project templates are static scene templates; project migration across engine versions is planned (area 25)
 - **Related:** 1.6, 25.1, 15.4
-- **Words:** Create page, projects, new project, template, delete project, remove, Projects folder, Git, GitHub, commit, push
+- **Words:** Create page, projects, new project, template, delete project, remove, Projects folder, Git, commit, push, back up, cloud backup
 - **Seen as:** a project is missing from the list; "setting up..." never finishes; deleting is refused
 - **Ask me like:** "why can't I delete this project from the launcher?"
 

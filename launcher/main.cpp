@@ -61,6 +61,7 @@
 #include "okay/Platform/Workshop.hpp"
 #include "okay/Platform/Messages.hpp"
 #include "okay/Platform/Invites.hpp"       // game_invites records for chat invites (docs/sql/chat_invites.sql)
+#include "okay/Platform/ProjectSync.hpp"   // Back up to my account: a project kept on our own server (docs/sql/project_sync.sql)
 #include "okay/Platform/BlockList.hpp"
 #include "okay/Platform/Forums.hpp"
 #include "okay/Platform/Admin.hpp"
@@ -447,9 +448,11 @@ int StartDownload(const std::string& url, const std::string& title,
     return g_dlQueue ? g_dlQueue->Add(url, title, kind, author, itemId) : 0;
 }
 
-// ---- Git for projects (clone / pull / commit+push / publish) ---------------
-// Git can be slow (clone/push), so it runs on a background thread and reports a
-// result the main loop turns into a toast. Requires `git` on the user's PATH.
+// ---- Project jobs: back up to the account, and Git (clone / pull / commit+push / publish) ---------------
+// Both can be slow, so they run on a background thread and report a result the main loop turns into a toast.
+// "Back up to my account" is the default way to keep a project safe: it is the app's project cloud sync
+// (okay::projectsync::ProjectSync) against our own server (the account's Supabase project, the private "projects" bucket).
+// Git is the person's own choice: it needs `git` on the PATH and works only with a remote they typed in themselves.
 okay::thr::Mutex*  g_gitMutex = nullptr;
 bool        g_gitBusy = false;
 bool        g_gitResultReady = false;
@@ -465,11 +468,34 @@ static bool GitAvailable() {
 
 // git runs with an argument list (launcher/CommandLine.hpp RunGitSteps, okaycli::Run): no shell, so a commit message,
 // URL or folder name is never read as a command (#888 F50).
-struct GitJob { std::string folder; std::vector<okaylcli::GitStep> steps; std::string okMsg, failMsg; bool rescan = false; };
+// `backUpAs` set: no git at all, the folder is backed up to the signed-in account under that name instead.
+struct GitJob { std::string folder; std::vector<okaylcli::GitStep> steps; std::string okMsg, failMsg; bool rescan = false; std::string backUpAs; };
+
+std::string g_pollCfgDir, g_pollUrl, g_pollKey;   // account config for worker threads (set once at startup)
+
+// One "Back up to my account" of `folder` (made a cloud project called `name` the first time). Worker thread only.
+static int BackUpProject(GitJob* job) {
+    try {
+        okay::account::AccountService a(fs::path(g_pollCfgDir), g_pollUrl, g_pollKey);
+        if (!a.IsLoggedIn()) { job->failMsg = "Sign in to back up " + job->backUpAs + " to your account."; return 1; }
+        auto db = a.Db();
+        auto st = a.Storage();
+        okay::projectsync::Options o;
+        o.deviceName = okay::projectsync::DeviceName(fs::path(g_pollCfgDir));
+        okay::projectsync::ProjectSync ps(fs::u8path(job->folder), db, st, a.UserId(), o);
+        const okay::projectsync::Report r = ps.LinkAndSync(job->backUpAs);
+        (r.ok ? job->okMsg : job->failMsg) = job->backUpAs + ": " + okay::projectsync::ReportWords(r);
+        return r.ok ? 0 : 1;
+    } catch (...) {
+        job->failMsg = "Could not back up " + job->backUpAs + ": the server could not be reached.";
+        return 1;
+    }
+}
 
 static int GitWorker(void* data) {
     GitJob* job = (GitJob*)data;
-    const int rc = okaylcli::RunGitSteps(job->folder, job->steps);   // the last step decides success
+    const int rc = job->backUpAs.empty() ? okaylcli::RunGitSteps(job->folder, job->steps)   // the last step decides success
+                                         : BackUpProject(job);
     okay::thr::LockMutex(g_gitMutex);
     g_gitBusy = false;
     g_gitResultReady = true;
@@ -2219,7 +2245,7 @@ void RemoveNotif(const std::string& key) { g_notifFeed.Remove(key); }
 // shows them in Settings > Crash reports and raises one notification per new crash.
 std::vector<okaycrash::Report> g_crashes;   // newest first
 bool g_crashUpload = true;   // send crash reports automatically (Settings > Crash reports; ON unless the person turns it off; OKAY_CRASH_UPLOAD=0 overrides it)
-bool g_crashNoticeSeen = false;   // the one-time notice (what is sent, that it becomes a public GitHub issue, how to turn it off) has been shown and answered; saved as crash_notice=1
+bool g_crashNoticeSeen = false;   // the one-time notice (what is sent, that it goes to the OkaySpace team's own server, how to turn it off) has been shown and answered; saved as crash_notice=1
 static bool g_crashNoticeReq = false;   // the pump asks the main loop to show that notice; nothing is sent before it has been answered
 static bool CrashUploadOn() { return okaycrash::upload::Enabled(g_crashUpload, std::getenv("OKAY_CRASH_UPLOAD")); }
 static fs::path CrashDir() {
@@ -4422,7 +4448,6 @@ void DrawVoiceMicButton(const char* id, ImVec2 size, ImVec4 col, const std::stri
 // thread (ChatPollWorker, own account service) now does all of it and publishes
 // here under a mutex; the window renders what's cached and never blocks. User
 // actions (send/edit/react/typing-out) stay on the main thread.
-std::string g_pollCfgDir, g_pollUrl, g_pollKey;   // account config for worker threads (set once at startup)
 
 // ---- Server-side blocks and privacy settings (docs/sql/blocks.sql) ------------
 // The local list (g_blockedUsers, launcher.cfg) is a cache. Block / unblock apply
@@ -6961,18 +6986,18 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 }
             }
             if (std::getenv("OKAY_CHAT_DEMO_EMOJI")) {   // colour emoji, a GIF, a sticker, a custom emoji
-                const std::string rocket = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/1f680.png";
+                const std::string rocket = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/twitter/64/1f680.png";
                 add(11, "That's awesome \xF0\x9F\x94\xA5\xF0\x9F\x94\xA5 can't wait to try it \xF0\x9F\x98\x84 \xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 50, false);
                 add(12, "\xF0\x9F\x8E\x89\xF0\x9F\x9A\x80", 45, true);
                 add(13, "https://upload.wikimedia.org/wikipedia/commons/2/2c/Rotating_earth_%28large%29.gif", 30, false);
-                add(14, "[Sticker] https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/1f996.png", 20, true);
+                add(14, "[Sticker] https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/twitter/64/1f996.png", 20, true);
                 std::string ce = "launch day <:rocketship:" + rocket + "> let's go";
                 add(15, ce.c_str(), 10, false);
                 if (!g_libMutex) g_libMutex = okay::thr::CreateMutex();
                 okay::Messages::LibraryItem li; li.name = "rocketship"; li.file = "rocketship.png"; li.url = rocket;
                 g_libEmoji.push_back(li);
                 okay::Messages::LibraryItem ls; ls.name = "dino"; ls.file = "dino.png";
-                ls.url = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/1f996.png";
+                ls.url = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/twitter/64/1f996.png";
                 g_libStickers.push_back(ls); g_libLoaded = true;
                 g_recentEmoji = {"\xF0\x9F\x94\xA5", "\xF0\x9F\x98\x84", ":rocketship:", "\xF0\x9F\x8E\x89"};
             }
@@ -13947,8 +13972,8 @@ int main(int argc, char** argv) {
         }
 
         // ---- Crash reports: the one-time notice (shared/CrashUpload.hpp NoticeText) ----
-        // Sending is on by default, so before the FIRST report leaves this computer the person is told, once, what is sent, that it becomes a public
-        // GitHub issue and how to turn it off. Nothing is sent until this has been answered (the pump waits for g_crashNoticeSeen).
+        // Sending is on by default, so before the FIRST report leaves this computer the person is told, once, what is sent, that it goes to the
+        // OkaySpace team's own server (our Supabase project, read only by the team) and how to turn it off. Nothing is sent until this has been answered (the pump waits for g_crashNoticeSeen).
         // (It opens when no other popup is open, so it never fights another dialog for the screen; until then nothing is sent.)
         if (g_crashNoticeReq && !g_crashNoticeSeen && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) ImGui::OpenPopup("Crash reports##notice");
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -15311,12 +15336,26 @@ int main(int argc, char** argv) {
                         if (ImGui::MenuItem("Show in Explorer", nullptr, false, !pr.missing))
                             OpenExternal(fs::path(pr.scene).parent_path().parent_path().string());
                         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(pr.scene.c_str());
-                        // ---- Git: sync this project with GitHub ----
+                        // ---- Keep this project safe: back up to the account (the default), or Git with the person's own server ----
+                        if (!pr.missing) {
+                            ImGui::Separator();
+                            const bool signedIn = account.IsLoggedIn();
+                            if (ImGui::MenuItem("Back up to my account", nullptr, false, signedIn && !g_gitBusy)) {
+                                GitJob* j = new GitJob();
+                                j->folder = fs::path(pr.scene).parent_path().parent_path().string();
+                                j->backUpAs = pr.name;
+                                j->rescan = true; StartGit(j);
+                                Toast("Backing up " + pr.name + "\xE2\x80\xA6");
+                            }
+                            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                                ImGui::SetTooltip("%s", signedIn ? "Keeps a copy of this project on the OkaySpace server, private to your account, and brings\n"
+                                                                   "down changes made on your other devices. Files changed on two devices keep both copies."
+                                                                 : "Sign in to back up projects to your account.");
+                        }
                         if (GitAvailable() && !pr.missing) {
                             std::string root = fs::path(pr.scene).parent_path().parent_path().string();
                             std::error_code gec;
                             bool hasGit = fs::exists(fs::path(root) / ".git", gec);
-                            ImGui::Separator();
                             if (hasGit) {
                                 if (ImGui::MenuItem("Git: Pull", nullptr, false, !g_gitBusy)) {
                                     GitJob* j = new GitJob();

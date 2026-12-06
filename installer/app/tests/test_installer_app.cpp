@@ -880,7 +880,7 @@ void TestSdksArgsAndToolsModel() {
     r.id = "gdk";
     r.best.state = sdk::State::Found;
     r.best.version = "241000";
-    r.best.getUrl = "https://github.com/microsoft/GDK";
+    r.best.getUrl = "https://learn.microsoft.com/gaming/gdk/";
     CHECK(ToolsModel::StateText(r) == "Detected 241000" && ToolsModel::GetLabel(r) == "Official page" && ToolsModel::Tone(r) == 0);
     r.best.state = sdk::State::Missing;
     r.required = true;

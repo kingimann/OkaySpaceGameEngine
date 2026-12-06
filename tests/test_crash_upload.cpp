@@ -85,10 +85,14 @@ int main() {
     CHECK(Enabled(true, nullptr) && Enabled(true, "1") && !Enabled(false, nullptr) && !Enabled(true, "0") && !Enabled(false, "1"));   // the variable can only turn it off
     CHECK(StatusLine(true, nullptr).find("On:") == 0 && StatusLine(false, nullptr).find("turned it off") != std::string::npos && StatusLine(true, "0").find("OKAY_CRASH_UPLOAD") != std::string::npos);
     CHECK(std::string(DisclosureLine()).find("last 200 Console lines") != std::string::npos);
-    CHECK(StatusLine(true, nullptr).find("public bug reports") != std::string::npos && StatusLine(true, nullptr).find("from while it was off") != std::string::npos);
-    {   // the words the person reads next to the switch (and in the one-time notice): what is sent, that it becomes PUBLIC, what the server sees
+    CHECK(StatusLine(true, nullptr).find("team's own server") != std::string::npos && StatusLine(true, nullptr).find("from while it was off") != std::string::npos);
+    {   // the words the person reads next to the switch (and in the one-time notice): what is sent, that it goes to our own server (not published), what the server sees
         const std::string d = DisclosureLine();
-        CHECK(d.find("PUBLIC bug report") != std::string::npos && d.find("anyone can read it") != std::string::npos);
+        CHECK(d.find("team's own server") != std::string::npos && d.find("only the team can read it") != std::string::npos && d.find("not published") != std::string::npos);
+        for (const std::string& w : {d, NoticeText(), StatusLine(true, nullptr)}) {   // no other service, and no "public" claim that is not true
+            std::string low = w; for (char& c : low) c = (char)std::tolower((unsigned char)c);
+            CHECK(low.find("github") == std::string::npos && low.find("issue") == std::string::npos && low.find("anyone can read") == std::string::npos);
+        }
         CHECK(d.find("scene's file name") != std::string::npos && d.find("Windows version") != std::string::npos && d.find("graphics card") != std::string::npos);
         CHECK(d.find("name, folders, email, computer name and IP address are removed") != std::string::npos);
         CHECK(d.find("still sees the network address your connection comes from") != std::string::npos);   // the server sees the connection address
@@ -409,35 +413,6 @@ int main() {
         // Hostile ledger text.
         CHECK(!Ledger::Parse("paused x\npaused\npaused 2\n").Paused() && Ledger::Parse("paused 1\r\n").Paused() && !Ledger::Parse("paused 0\n").Paused());
         CHECK(Ledger::Parse(Ledger().Serialize()).Paused() == false && Ledger::Parse("# comment\n").Paused() == false);
-    }
-
-    // ---- The issue draft (the server side turns uploads into issues) -------------------------------------------------------------------------------
-    {
-        Report r = MakeReport(7, "2026-11-15 10:00:00", 60);
-        const IssueDraft d = MakeIssueDraft(r, Alice());
-        CHECK(d.title == "Crash: Access violation in OkayEngine.exe!DrawThing7 (v2.874.0)");
-        CHECK(d.body.find("<!-- okay-crash-signature: " + r.signature + " -->") == 0);
-        CHECK(d.body.find("| Version | `2.874.0` |") != std::string::npos && d.body.find("| GPU | `Test GPU / Vendor / OpenGL 4.6` |") != std::string::npos);
-        CHECK(d.body.find("### Backtrace\n```text\n#00 OkayEngine.exe + 0x1A2B3C  DrawThing7 +0x40") != std::string::npos);
-        CHECK(d.body.find("### How to reproduce") != std::string::npos && d.body.find("alice") == std::string::npos && d.body.find("%USERPROFILE%") != std::string::npos);
-        CHECK(d.body.find("Console (last 30 lines)") != std::string::npos && d.trimmed);   // 60 lines logged, 30 kept by default
-        // Hostile: mentions, issue links, markdown and long text in the fields cannot become live in the title or leave a code block.
-        Report h = MakeReport(8);
-        const std::size_t endAt = h.text.find("--- End of report ---");
-        h.text.insert(endAt, "[-1s] E frag ``` ```` ````` end ```\n[-1s] E " + std::string(3000, 'L') + "\n");
-        Report p2 = ParseOne(h.text);
-        p2.exception = "0xC0000005";
-        const IssueDraft hd = MakeIssueDraft(p2, Alice(), 30);
-        CHECK(hd.title.size() <= 110 && hd.title.find('@') == std::string::npos && hd.title.find('#') == std::string::npos && hd.title.find('\n') == std::string::npos);
-        CHECK(hd.body.find("LLLLLLLLLL...[cut]") != std::string::npos && hd.body.find(std::string(450, 'L')) == std::string::npos);   // the long line is cut
-        CHECK(hd.body.find("``````text\n") != std::string::npos);   // the Console fence is 6 backticks: longer than the 5-backtick run inside it
-        Report m = ParseOne(MakeReport(9).text);
-        m.version = "1.0 @everyone #123 `x`\n";
-        const IssueDraft md = MakeIssueDraft(m, Alice(), 30);
-        CHECK(md.title.find('@') == std::string::npos && md.title.find('#') == std::string::npos && md.title.find('\n') == std::string::npos);
-        CHECK(PercentEncode("a b&c=d/é") == "a%20b%26c%3Dd%2F%C3%A9");
-        CHECK(TitleText("@everyone #1\nline", 50) == "everyone 1 line" || TitleText("@everyone #1\nline", 50) == "everyone 1line");
-        CHECK(CodeCell("a`b|c\n@x", 50) == "`a'b/c x`");
     }
 
     TEST_MAIN_RESULT();

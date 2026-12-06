@@ -67,7 +67,7 @@ printf 'module m\ni64 F() { return undefined_name }\n' > "$W/migbad/m.okay"
 out="$(cd "$W" && "$OK" migrate migbad 2>&1)"
 if [[ "$out" == *"does not accept it before or after"* ]]; then pass=$((pass + 1)); else
   echo "FAIL commands migrate (a module the compiler refuses before and after): $out"; fail=$((fail + 1)); fi
-# migrate step 9 (visibility, design note 74): members used outside their type get `public` where this compiler's list
+# migrate step 9 (visibility, design note 75): members used outside their type get `public` where this compiler's list
 # says; the program then runs, a second run changes nothing, and the script's --visibility step writes the same text.
 mkdir -p "$W/migvis"
 printf 'module shapes\npublic struct Point {\n    long x\n    long y\n    internal long z\n    constructor(long a, long b) { x = a; y = b; z = 0 }\n    function Sum() -> long { return x + y }\n}\n' > "$W/migvis/shapes.okay"

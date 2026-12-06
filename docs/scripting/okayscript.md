@@ -249,7 +249,7 @@ print(d.Speak(), d is Animal)
 ```
 
 Members are private unless they say `public` (anyone) or `internal` (any code of the script file): a private member is
-for the class's own code and the classes that extend it, on any object of the class (design note 74); a constructor
+for the class's own code and the classes that extend it, on any object of the class (design note 75); a constructor
 too, so `new P(..)` from outside needs `public constructor`. `protected` is refused (OS2191) and a destructor takes no
 word (OS2192). A property's accessor may be less visible (`public int Hp { get { .. } private set { .. } }`), and a
 property's name alone inside a method runs its accessor. `new P(y: 4, x: 1)` names its arguments as any call can.

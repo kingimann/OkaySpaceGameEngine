@@ -394,7 +394,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         vals.reserve((std::size_t)in.a);
                         for (int k = sp - in.a; k < sp; ++k) vals.push_back(std::move(bp[k]));
                         sp -= in.a;
-                        if (in.c >= 0) {  // `new P(h: 3)` (design note 74)
+                        if (in.c >= 0) {  // `new P(h: 3)` (design note 75)
                             const std::vector<std::string>& argNames = c.lists[(std::size_t)in.c];
                             std::vector<std::string> names;
                             for (int i = 0; i < in.a; ++i) names.push_back(i < (int)argNames.size() ? argNames[(std::size_t)i] : std::string());

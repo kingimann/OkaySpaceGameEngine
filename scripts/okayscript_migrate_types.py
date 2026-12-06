@@ -144,7 +144,7 @@ Step 8, opt-in with --loops (alone; round E6, design note 70: `foreach` over a L
   In code files; a file with "okayscript-migrate: keep", the benchmarks (tests/compare, whose text bench_check.py
   scales) and the tests whose expected output names columns (bad/, panic/) are left as they are.
 
-Step 9, opt-in with --visibility (alone; owner point 3, design note 74: a member of a struct or class with no
+Step 9, opt-in with --visibility (alone; owner point 3, design note 75: a member of a struct or class with no
 visibility word is private to its type):
 
     public struct P {              public struct P {
@@ -1821,7 +1821,7 @@ def self_test():
     return 1 if bad else 0
 
 
-# ---- step 9: visibility (design note 74)
+# ---- step 9: visibility (design note 75)
 VIS_RANK = {w: i for i, w in enumerate(RULES["visibility"]["words"])}  # narrowest first
 VIS_LINE = re.compile(r"^(.+):(\d+):(\d+): (public|internal)$")
 

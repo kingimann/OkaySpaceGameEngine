@@ -1,4 +1,4 @@
-// Properties (owner point 9, design note 74) cost what the method calls they stand for cost: a read is a call of the
+// Properties (owner point 9, design note 75) cost what the method calls they stand for cost: a read is a call of the
 // `get` accessor (the method get_Name), a write a call of `set` (set_Name), the same tree as the explicit calls of
 // same_code/properties.ref.okay, so the IR after optimisation (accessors inlined) is the same.
 module properties

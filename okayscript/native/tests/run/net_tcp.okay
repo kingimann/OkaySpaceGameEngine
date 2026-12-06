@@ -1,0 +1,152 @@
+module net_tcp
+import okay.net
+
+// okay.net's TCP over loopback (127.0.0.1) only, in one thread so it runs the same everywhere (also in the AArch64
+// simulator, whose threads take turns): the kernel finishes a connection to a listening socket by itself and keeps
+// what is written in its buffers, so one thread can connect, accept, write and read both ends in turn.
+// Checked: an echo, twenty clients at once, the end of a stream (ShutdownWrite: the other side reads 0), the
+// addresses each side sees, no-delay, a read and an accept that time out, a connection refused (a port that was
+// listened on and closed again), ConnectTimeout, and errors on a closed stream.
+
+function Echo(ref net.TcpListener server, string_view text) -> bool throws net.NetError {
+    net.TcpStream c = try net.Connect(try server.LocalAddress())
+    net.TcpStream s = try server.Accept()
+    try c.Write(text)
+    string got = string("")
+    try s.ReadExact(ref got, text.length)
+    try s.Write(got.AsStr())
+    string back = string("")
+    try c.ReadExact(ref back, text.length)
+    return back.AsStr() == text
+}
+
+function main() {
+    try {
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        net.Address at = try server.LocalAddress()
+        print($"listening on loopback: {at.IsLoopback()}, port picked: {at.port != 0}")
+        print($"echo: {try Echo(ref server, "hello over TCP")}")
+
+        // a bigger message, written whole and read back in pieces
+        string big = string("")
+        for (unsigned long i = 0; i < 20000; i++) {
+            big.PushByte((65 + i % 26) as unsigned char)
+        }
+        print($"echo 20000 bytes: {try Echo(ref server, big.AsStr())}")
+
+        // twenty clients connected before any is accepted (the backlog holds them), then each served in turn
+        List<net.TcpStream> clients = List<net.TcpStream>()
+        for (unsigned long i = 0; i < 20; i++) {
+            net.TcpStream c = try net.Connect(at)
+            try c.SetNoDelay(true)
+            try c.Write($"client {i}")
+            clients.Push(c)
+        }
+        unsigned long good = 0
+        for (unsigned long i = 0; i < 20; i++) {
+            net.TcpStream s = try server.Accept()
+            string msg = string("")
+            try s.Read(ref msg, 100)
+            // each accepted connection is one of the clients: find which by what it sent, answer it
+            string reply = string("ok ")
+            reply.Append(msg.AsStr())
+            try s.Write(reply.AsStr())
+            try s.Close()
+        }
+        for (unsigned long i = 0; i < 20; i++) {
+            string got = string("")
+            ref net.TcpStream c = clients.At(i)
+            while (true) {
+                unsigned long n = try c.Read(ref got, 100)
+                if (n == 0) {
+                    break  // the server closed after its answer
+                }
+            }
+            if (got.AsStr() == $"ok client {i}".AsStr()) {
+                good++
+            }
+        }
+        print($"twenty clients answered: {good}")
+
+        // the end of a stream, and the two ends' addresses
+        net.TcpStream c = try net.Connect(at)
+        net.TcpStream s = try server.Accept()
+        print($"peer of the client is the server: {try c.PeerAddress() == at}")
+        print($"peer of the server's end is the client: {try s.PeerAddress() == try c.LocalAddress()}")
+        try c.Write("last words")
+        try c.ShutdownWrite()
+        string all = string("")
+        while (try s.Read(ref all, 4) > 0) {
+        }
+        print($"read to the end: {all.AsStr()}")
+        try {
+            try c.Write("more")
+            print("a write after ShutdownWrite went through")
+        } catch (net.NetError e) {
+            print($"write after ShutdownWrite: {net.ErrorText(e)}")
+        }
+
+        // timeouts: the server's end sends nothing, so the client's read waits and gives up; nobody connects, so the
+        // accept does
+        c.SetTimeout(100)
+        string none = string("")
+        try {
+            try c.Read(ref none, 10)
+            print("read returned")
+        } catch (net.NetError e) {
+            print($"read with nothing sent: {net.ErrorText(e)}")
+        }
+        server.SetTimeout(100)
+        try {
+            net.TcpStream x = try server.Accept()
+            print("accepted something")
+        } catch (net.NetError e) {
+            print($"accept with nobody there: {net.ErrorText(e)}")
+        }
+        print($"the stream still works after a timeout: {try Echo(ref server, "again")}")
+
+        // ConnectTimeout to a listening port works
+        net.TcpStream t = try net.ConnectTimeout(at, 2000)
+        net.TcpStream ts = try server.Accept()
+        try t.Write("timed")
+        string tg = string("")
+        try ts.ReadExact(ref tg, 5)
+        print($"ConnectTimeout: {tg.AsStr()}")
+
+        // refused: listen on a port, close it, connect to it
+        net.TcpListener gone = try net.Listen(net.Loopback4(0))
+        net.Address goneAt = try gone.LocalAddress()
+        try gone.Close()
+        try {
+            net.TcpStream r = try net.Connect(goneAt)
+            print("connected to a closed port")
+        } catch (net.NetError e) {
+            print($"connect to a closed port: {net.ErrorText(e)}")
+        }
+        try {
+            net.TcpStream r = try net.ConnectTimeout(goneAt, 2000)
+            print("connected to a closed port")
+        } catch (net.NetError e) {
+            print($"ConnectTimeout to a closed port: {net.ErrorText(e)}")
+        }
+        // a port in use
+        try {
+            net.TcpListener twice = try net.Listen(at)
+            print("listened twice")
+        } catch (net.NetError e) {
+            print($"listen on a port in use: {net.ErrorText(e)}")
+        }
+
+        // a closed stream
+        try c.Close()
+        try c.Close()
+        try {
+            try c.Write("x")
+        } catch (net.NetError e) {
+            print($"write on a closed stream: {net.ErrorText(e)}")
+        }
+        print($"open after close: {c.IsOpen()}")
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+}

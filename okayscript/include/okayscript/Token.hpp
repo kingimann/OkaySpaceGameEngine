@@ -22,7 +22,12 @@ enum class Tok {
     ResultArrow,
     // Added 2026-12-05 (native compiler only, round E3): '@' before an attribute's name (`@packed`, `@align(16)`). The
     // script VM's lexer never makes it ('@' there is still an unexpected character), so its bytecode is unchanged.
-    At
+    At,
+    // Added 2026-12-05 (one lexer, docs/status/duplicates_script_render.md step 1): made only in the engine dialect
+    // (LexOptions::engine, the engine front end in engine/src/Script). Char: C#'s 'a'. A $"..." there is InterpBegin,
+    // String parts and InterpHole <tokens> [InterpFormat] InterpHoleEnd, then InterpEnd. The VM and the native compiler
+    // never see them.
+    Char, InterpBegin, InterpHole, InterpFormat, InterpHoleEnd, InterpEnd
 };
 
 struct Token {
@@ -33,6 +38,7 @@ struct Token {
     bool suffix = false;   ///< a number written with a C# suffix (5f, 2d)
     bool isLong = false;   ///< a whole number written with the suffix L (123L): a 64-bit integer
     int column = 0;        ///< 1-based column where this token starts
+    bool isFloat = false;  ///< engine dialect only: a number with a fraction or a float suffix (2.5, 5f); else an int
 };
 
 /// A short readable name for a token kind ("number", "'+'", "end of file"), for error messages and tests.

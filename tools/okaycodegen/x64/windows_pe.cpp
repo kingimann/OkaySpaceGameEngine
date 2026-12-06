@@ -445,7 +445,10 @@ std::vector<unsigned char> peExecutable(const Module& m, std::string& error, con
     }
     std::vector<unsigned char> object = writeCoffObject(im);
     std::vector<PeImport> imports;
-    for (const std::string& n : options.imports) imports.push_back({"kernel32.dll", n});
+    for (const std::string& n : options.imports) {
+        auto dll = options.importDlls.find(n);
+        imports.push_back({dll == options.importDlls.end() ? "kernel32.dll" : dll->second, n});
+    }
     return linkPe({object}, imports, "_start", error, options.stackReserve);
 }
 

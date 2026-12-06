@@ -56,7 +56,7 @@ namespace native {
 //   (a Map with one, a range with an index, a query's two values)   OS2164 a lambda in a query that is not one
 //   expression or takes the wrong number of values   OS2165 a query misused (a view kept, Reversed later, Iterate
 //   without an end, at module level)
-//   Syntax wave 3 (owner points 3, 8, 9; design note 74): OS2190 a member used where it is not visible (private to its
+//   Syntax wave 3 (owner points 3, 8, 9; design note 75): OS2190 a member used where it is not visible (private to its
 //   type, internal to its module)   OS2191 `protected`   OS2192 a visibility word that means nothing there (twice, on
 //   a destructor, in an interface, on `extend`, an accessor wider than its property) or an interface method implemented
 //   without `public`   OS2193 a named argument that is not a parameter   OS2194 an argument given twice   OS2195 a

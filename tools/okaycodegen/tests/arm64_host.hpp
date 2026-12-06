@@ -8,7 +8,9 @@
 // output and error) and a directory listing is the real one. Used by okayscript/native/tests/arm64_run.cpp (the
 // OkayScript exit test) and tools/okaycc/tests/test_arm64.cpp (okay-cc's programs).
 //
-// The structures these calls pass are the same on arm64 and x86-64 (the kernel's generic UAPI: struct statx,
+// struct epoll_event is not: x86-64 packs it into 12 bytes, arm64 has 16 (the data at 8), so epoll_ctl and
+// epoll_pwait move it between the two. The other structures these calls pass are the same on arm64 and x86-64 (the
+// kernel's generic UAPI: struct statx,
 // linux_dirent64, timespec, pollfd, fd_set, statfs, sysinfo, utsname, sockaddr), so they go through unchanged;
 // what holds pointers (iovec, msghdr) is rebuilt with this process's addresses, and the open(2) flags that differ
 // (O_DIRECTORY, O_NOFOLLOW, O_DIRECT, O_LARGEFILE) are moved both ways. uname answers this kernel's names with the
@@ -237,6 +239,31 @@ inline bool hostCalls(Machine& m, void* context) {
         if (a5 != 0) return false;
         r = result(syscall(SYS_pselect6, a0, mem(m, a1, 128), mem(m, a2, 128), mem(m, a3, 128), mem(m, a4, 16), nullptr));
         break;
+    case 19: r = result(syscall(SYS_eventfd2, a0, hostFlags(a1))); break;
+    case 20: r = result(syscall(SYS_epoll_create1, hostFlags(a0))); break;
+    case 21:    // epoll_ctl: arm64's struct epoll_event is 16 bytes (events, 4 bytes of padding, data); x86-64 packs it
+    case 22: {  // epoll_pwait(epfd, events, max, timeout, mask, mask size)
+        if (m.reg(8) == 21) {
+            unsigned char host[12] = {};
+            if (a3) {
+                std::memcpy(host, m.bytes(a3, 16), 4);
+                std::memcpy(host + 4, m.bytes(a3, 16) + 8, 8);
+            }
+            r = result(syscall(SYS_epoll_ctl, fd, a1, a2, a3 ? host : nullptr));
+            break;
+        }
+        const long max = static_cast<long>(static_cast<std::int32_t>(a2));
+        std::vector<unsigned char> host(max > 0 ? static_cast<std::size_t>(max) * 12 : 12);
+        r = result(syscall(SYS_epoll_pwait, fd, host.data(), a2, static_cast<long>(static_cast<std::int32_t>(a3)),
+                           mem(m, a4, 8), a5));
+        for (long i = 0; i < r; ++i) {
+            unsigned char* out = m.bytes(a1 + static_cast<std::uint64_t>(i) * 16, 16);
+            std::memset(out, 0, 16);
+            std::memcpy(out, host.data() + i * 12, 4);
+            std::memcpy(out + 8, host.data() + i * 12 + 4, 8);
+        }
+        break;
+    }
     case 26: r = result(syscall(SYS_inotify_init1, hostFlags(a0))); break;
     case 27: r = result(syscall(SYS_inotify_add_watch, fd, text(m, a1).c_str(), a2)); break;
     case 28: r = result(syscall(SYS_inotify_rm_watch, fd, a1)); break;

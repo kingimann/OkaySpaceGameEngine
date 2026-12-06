@@ -328,7 +328,7 @@ public:
     /// The method `name` of class c or a class it extends; `owner` is the class that has it.
     const MethodDef* FindMethod(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
     const FieldDef* FindField(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
-    /// Whether the running code may use a member of class `owner` (design note 74): a public or internal one anywhere
+    /// Whether the running code may use a member of class `owner` (design note 75): a public or internal one anywhere
     /// in the script; a private one in the code of `owner` or of a class that extends it, on any object.
     bool MaySee(bool isPublic, bool isInternal, const UserClass* owner) const;
     /// The static field `name` of class c or a base: its value's place (made on first use), or nullptr.
@@ -350,7 +350,7 @@ public:
     [[noreturn]] void Private(const std::string& name, const UserClass& owner) const;
     bool HasMethod(const std::string& name);
     const FieldDef* SelfField(const std::string& n);
-    /// Inside a method, whether `n` is a property of the object's class (design note 74: written alone, it is this.n).
+    /// Inside a method, whether `n` is a property of the object's class (design note 75: written alone, it is this.n).
     bool SelfProperty(const std::string& n) const;
     void WriteField(const V& inst, const FieldDef& f, const V& v);
     V GetMember(const V& inst, const std::string& name, bool external);
@@ -519,6 +519,15 @@ public:
     /// nobody awaiting it has its error thrown here (an error is never lost).
     void RunTasks(bool waitTimers);
     V Delay(std::vector<V>& args, int line);
+    /// A host that runs the script in frames (the engine) counts delay(ms) on its own game clock: UseGameClock once,
+    /// then AdvanceTaskClock(dt) every frame. The clock then stops while the game is paused, and a top-level `await` or
+    /// wait() that would have to sleep is refused instead of stopping the frame. -1: the steady clock (the CLI).
+    double gameClockMs = -1;
+    void UseGameClock() { if (gameClockMs < 0) gameClockMs = 1; }
+    void AdvanceTaskClock(double seconds) { if (gameClockMs >= 0 && seconds > 0) gameClockMs += seconds * 1000.0; }
+    long long TaskNowMs() const;
+    /// Drop every task (a script reloaded or gone): nothing more of them runs and their errors are not reported.
+    void StopTasks() { tasks.clear(); readyTasks.clear(); timerTasks.clear(); runningTask = 0; }
     /// t.done(), t.wait() on a task. True when answered.
     bool TaskMethod(const V& v, const std::string& name, std::vector<V>& args, V& out);
 

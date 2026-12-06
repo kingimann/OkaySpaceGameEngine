@@ -18,8 +18,11 @@
 //   0 to 300) under random options: every batch (kind, mesh, material, state, transparent, items in order, vertex and
 //   triangle counts, bounds bits) and every statistic; DrawOrder with and without keepOpaqueOrder.
 //
-// The cameras are made here with the engine's Mat4::Perspective and LookAt (C library tan, sqrt); both sides receive the
-// same finished matrix, so that does not matter. Our own code.
+// The inputs are made without the C library's sine, cosine and tangent (whose last bits differ between platforms, and
+// with them the counts this prints): the projection takes its focal value straight (Mat4::Perspective's f, without
+// the tan), rotations are random unit quaternions, and the points on a circle come from the rational parametrization
+// ((1 - t^2) / (1 + t^2), 2t / (1 + t^2)). LookAt and Normalized use only sqrt, which is correctly rounded everywhere.
+// Our own code.
 #include "c_abi.hpp"
 
 #include "../../../engine/src/Optimize/PortalCells.cpp"
@@ -120,10 +123,32 @@ bool SameBox(const Bounds& a, const Bounds& b, const char* what, int i) {
     return SameVec3(a.extents, b.extents, what, i) && ok;
 }
 
+// Mat4::Perspective with its focal value f = 1 / tan(fov / 2) given (0.58 to 5.7: a field of view of about 120 to 20
+// degrees), so no tan is called.
+Mat4 Projection(float f, float aspect, float zNear, float zFar) {
+    Mat4 r;
+    for (int i = 0; i < 16; ++i) r.m[i] = 0.0f;
+    r.at(0, 0) = f / aspect;
+    r.at(1, 1) = f;
+    r.at(2, 2) = (zFar + zNear) / (zNear - zFar);
+    r.at(2, 3) = -1.0f;
+    r.at(3, 2) = (2.0f * zFar * zNear) / (zNear - zFar);
+    return r;
+}
 Mat4 CameraAt(const Vec3& eye, const Vec3& target) {
     const Vec3 up = rnd.OneIn(5) ? RV(1.0f) : Vec3{0, 1, 0};
-    return Mat4::Perspective(rnd.Range(20.0f, 120.0f), rnd.Range(0.5f, 2.5f), rnd.Range(0.05f, 2.0f), rnd.Range(10.0f, 400.0f)) *
-           Mat4::LookAt(eye, target, up);
+    const float f = rnd.Range(0.58f, 5.7f), aspect = rnd.Range(0.5f, 2.5f), zNear = rnd.Range(0.05f, 2.0f);
+    return Projection(f, aspect, zNear, rnd.Range(10.0f, 400.0f)) * Mat4::LookAt(eye, target, up);
+}
+// A rotation: a random unit quaternion (no sine or cosine).
+Quat RandomRotation() {
+    const float x = rnd.Range(-1, 1), y = rnd.Range(-1, 1), z = rnd.Range(-1, 1), w = rnd.Range(-1, 1);
+    return Quat{x, y, z, w}.Normalized();
+}
+// A rotation about the X axis by at most 90 degrees either way: the half angle's cosine and sine from t = tan(angle / 4).
+Quat RandomRotationX() {
+    const float t = rnd.Range(-0.4142f, 0.4142f), d = 1.0f + t * t;
+    return Quat{2.0f * t / d, 0.0f, 0.0f, (1.0f - t * t) / d};
 }
 Mat4 RandomCamera(const Vec3& eye) {
     Vec3 target = eye + RV(10.0f);
@@ -164,9 +189,9 @@ std::vector<Vec3> RandomPolygon() {
     std::vector<Vec3> p;
     const int n = rnd.Between(rnd.OneIn(10) ? 0 : 3, 8);
     const Vec3 c = RV(4.0f), u = RV(3.0f), v = RV(3.0f);
-    for (int i = 0; i < n; ++i) {
-        const float a = 6.2831853f * float(i) / float(n);
-        p.push_back(c + u * std::cos(a) + v * std::sin(a));
+    for (int i = 0; i < n; ++i) {   // around the circle in order: x from -1 to 1 gives t = x / (1 - x^2) from -inf to inf
+        const float x = -1.0f + float(2 * i + 1) / float(n), t = x / (1.0f - x * x), d = 1.0f + t * t;
+        p.push_back(c + u * ((1.0f - t * t) / d) + v * (2.0f * t / d));
     }
     return p;
 }
@@ -300,7 +325,8 @@ void ComparePortalWorlds(PortalStats& st) {
                     Vec3 n = Vec3::Cross(q1 - q0, p.polygon[(e + 2) % p.polygon.size()] - q0);
                     const float nl = n.Magnitude();
                     if (nl > 1e-6f) n = n * (1.0f / nl);
-                    eye = mid + in * rnd.Range(-0.001f, 0.001f) + n * rnd.Range(-0.14f, 0.14f);
+                    const float across = rnd.Range(-0.001f, 0.001f), off = rnd.Range(-0.14f, 0.14f);
+                    eye = mid + in * across + n * off;
                 }
                 ++st.doorway;
             } else if (kind == 1) {
@@ -362,7 +388,11 @@ void ComparePortalWorlds(PortalStats& st) {
                 const Bounds b = RandomBox(30.0f, 4.0f);
                 ok = SameInt(va.CellVisible(cell), okay_portal_cell_visible(h, cell), "CellVisible", id) && ok;
                 ok = SameInt(va.BoundsVisible(cell, b), okay_portal_bounds_visible(h, cell, b), "BoundsVisible", id) && ok;
-                const Vec3 p = rnd.OneIn(3) ? RV(40.0f) : a.Cell(rnd.Between(0, a.CellCount() - 1)).bounds.center + RV(3.0f);
+                Vec3 p = RV(40.0f);
+                if (!rnd.OneIn(3)) {
+                    const int c = rnd.Between(0, a.CellCount() - 1);
+                    p = a.Cell(c).bounds.center + RV(3.0f);
+                }
                 ok = SameInt(a.FindCell(p), okay_portal_find_cell(h, p), "FindCell", id) && ok;
             }
             st.visible += (long long)va.visibleCells.size();
@@ -406,15 +436,21 @@ bool SameBuffer(const OcclusionBuffer& a, uint64_t h, int id) {
 Mat4 RandomModel() {
     switch (rnd.Below(5)) {
     case 0: return Mat4::Identity();
-    case 1: return Mat4::TRS(RV(5.0f), Quat::Euler(rnd.Range(-180, 180), rnd.Range(-180, 180), rnd.Range(-180, 180)), Vec3{-1, 1, 1});   // mirrored
+    case 1: {   // mirrored
+        const Vec3 t = RV(5.0f);
+        return Mat4::TRS(t, RandomRotation(), Vec3{-1, 1, 1});
+    }
     case 2: {   // a projective last row: MultiplyPoint divides by w
-        Mat4 m = Mat4::TRS(RV(5.0f), Quat::Euler(rnd.Range(-90, 90), 0, 0), Vec3{1, 1, 1});
+        const Vec3 t = RV(5.0f);
+        Mat4 m = Mat4::TRS(t, RandomRotationX(), Vec3{1, 1, 1});
         m.m[3] = rnd.Range(-0.1f, 0.1f);
         return m;
     }
-    default:
-        return Mat4::TRS(RV(8.0f), Quat::Euler(rnd.Range(-180, 180), rnd.Range(-180, 180), rnd.Range(-180, 180)),
-                         Vec3{rnd.Range(0.2f, 3.0f), rnd.Range(0.2f, 3.0f), rnd.Range(0.2f, 3.0f)});
+    default: {
+        const Vec3 t = RV(8.0f);
+        const Quat q = RandomRotation();
+        return Mat4::TRS(t, q, Vec3{rnd.Range(0.2f, 3.0f), rnd.Range(0.2f, 3.0f), rnd.Range(0.2f, 3.0f)});
+    }
     }
 }
 
@@ -430,7 +466,11 @@ void CompareOcclusion(OccStats& st) {
         dir = dir * (1.0f / dir.Magnitude());
         const Mat4 vp = rnd.OneIn(15) ? RandomMatrix() : CameraAt(eye, eye + dir * 10.0f);
         // Most things go in front of the camera, so that occluders hide test boxes; some anywhere.
-        auto ahead = [&](float lo, float hi, float side) { return rnd.OneIn(5) ? eye + RV(15.0f) : eye + dir * rnd.Range(lo, hi) + RV(side); };
+        auto ahead = [&](float lo, float hi, float side) {
+            if (rnd.OneIn(5)) return eye + RV(15.0f);
+            const float along = rnd.Range(lo, hi);
+            return eye + dir * along + RV(side);
+        };
         a.SetViewProjection(vp);
         okay_occlusion_set_view_projection(h, vp);
         if (rnd.OneIn(2)) {
@@ -583,7 +623,8 @@ void CompareBatches(BatchTotals& st) {
             it.id = k + 100;
             it.meshId = rnd.Between(0, meshes - 1);
             it.materialId = rnd.Between(0, materials - 1);
-            it.stateKey = (uint64_t(rnd.Between(0, states - 1)) << 40) | (rnd.OneIn(3) ? 0x8000000000000000ULL : 0);
+            const uint64_t state = uint64_t(rnd.Between(0, states - 1)) << 40;
+            it.stateKey = state | (rnd.OneIn(3) ? 0x8000000000000000ULL : 0);
             it.isStatic = !rnd.OneIn(3);
             it.transparent = rnd.OneIn(8);
             it.skinned = rnd.OneIn(12);

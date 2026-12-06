@@ -345,6 +345,12 @@ private:
             case Op::Import:
                 if (!Str(pc, in.k) || !Effect(pc, s, 0, 1)) return false;
                 break;
+            case Op::Await:
+                if (!Effect(pc, s, 1, 1)) return false;
+                break;
+            case Op::Emit:
+                if (in.a < 0 || !Effect(pc, s, in.a + 1, 1)) return false;
+                break;
             case Op::Return:
                 return Effect(pc, s, 1, 0);
             case Op::ReturnNone: case Op::End:

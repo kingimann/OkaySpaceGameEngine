@@ -1649,3 +1649,161 @@ public function TupleText<T>(T value, ref string out) {
     }
     out.Append(")")
 }
+
+// ---- Events (design note 73, section 73.9): `event Died(int hp)` is a value of Event<(int) => void>. `x.Died += f`
+// calls Subscribe, `x.Died -= f` Unsubscribe, and `emit x.Died(5)` calls each handler with the arguments, in the order
+// they were subscribed. Our own design: a growable array of handlers, each with its subscription number (0: removed).
+// While an emit runs (depth > 0) nothing moves: a handler subscribed during it is not called by it (the emit only goes
+// up to the count it started with), and a handler removed during it is marked removed (not called if it has not run
+// yet) and cleaned up when the outermost emit ends.
+public struct Event<F> {
+    unsigned long fnsAt = 0  // ptr<F>: the handlers
+    unsigned long idsAt = 0  // ptr<unsigned long>: their numbers (0: removed during an emit)
+    unsigned long count = 0
+    unsigned long room = 0
+    unsigned long depth = 0  // emits running
+    unsigned long lastId = 0
+    unsigned long dead = 0   // handlers marked removed
+
+    // Add a handler; it is called after the ones already there. The result is its number, for Cancel.
+    public function Subscribe(ref this, own F handler) -> unsigned long {
+        if (count == room) {
+            unsigned long next = room * 2
+            if (next < 4) {
+                next = 4
+            }
+            unsafe {
+                fnsAt = Realloc(fnsAt as ptr<unsigned char>, room * SizeOf<F>(), next * SizeOf<F>()) as unsigned long
+                idsAt = Realloc(idsAt as ptr<unsigned char>, room * 8, next * 8) as unsigned long
+            }
+            room = next
+        }
+        lastId++
+        unsafe {
+            (fnsAt as ptr<F>)[count] = handler
+            (idsAt as ptr<unsigned long>)[count] = lastId
+        }
+        count++
+        return lastId
+    }
+    // Remove the most recently subscribed handler that is the same function value (the same function, and the same
+    // lambda value); false when there is none.
+    public function Unsubscribe(ref this, F handler) -> bool {
+        unsafe {
+            ptr<unsigned long> want = &handler as ptr<unsigned long>
+            unsigned long words = SizeOf<F>() / 8
+            unsigned long i = count
+            while (i > 0) {
+                i--
+                if ((idsAt as ptr<unsigned long>)[i] != 0) {
+                    ptr<unsigned long> have = ((fnsAt as ptr<F>) + i) as ptr<unsigned long>
+                    bool same = true
+                    for (unsigned long w = 0; w < words; w++) {
+                        if (have[w] != want[w]) {
+                            same = false
+                        }
+                    }
+                    if (same) {
+                        Drop(i)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+    // Remove the handler Subscribe numbered `id`; false when it is gone already.
+    public function Cancel(ref this, unsigned long id) -> bool {
+        if (id == 0) {
+            return false
+        }
+        for i in 0..count {
+            bool found = false
+            unsafe {
+                found = (idsAt as ptr<unsigned long>)[i] == id
+            }
+            if (found) {
+                Drop(i)
+                return true
+            }
+        }
+        return false
+    }
+    // How many handlers it has.
+    public function Count(this) -> unsigned long {
+        return count - dead
+    }
+    // Remove every handler.
+    public function Clear(ref this) {
+        unsigned long i = count
+        while (i > 0) {
+            i--
+            bool live = false
+            unsafe {
+                live = (idsAt as ptr<unsigned long>)[i] != 0
+            }
+            if (live) {
+                Drop(i)
+            }
+        }
+    }
+    // Used by `emit` (the compiler writes these calls): the count to go up to, then per index whether that handler is
+    // still subscribed and where it is, then the end.
+    public function EmitBegin(ref this) -> unsigned long {
+        depth++
+        return count
+    }
+    public function EmitLive(this, unsigned long i) -> bool {
+        unsafe {
+            return (idsAt as ptr<unsigned long>)[i] != 0
+        }
+    }
+    public unsafe function EmitAt(this, unsigned long i) -> ptr<F> {
+        return (fnsAt as ptr<F>) + i
+    }
+    public function EmitEnd(ref this) {
+        depth--
+        if (depth == 0 && dead > 0) {
+            unsigned long j = 0
+            unsafe {
+                for i in 0..count {
+                    if ((idsAt as ptr<unsigned long>)[i] == 0) {
+                        CleanupAt((fnsAt as ptr<F>) + i)
+                    } else {
+                        if (j != i) {
+                            MoveBytes(((fnsAt as ptr<F>) + j) as ptr<unsigned char>, ((fnsAt as ptr<F>) + i) as ptr<unsigned char>, SizeOf<F>())
+                            (idsAt as ptr<unsigned long>)[j] = (idsAt as ptr<unsigned long>)[i]
+                        }
+                        j++
+                    }
+                }
+            }
+            count = j
+            dead = 0
+        }
+    }
+    function Drop(ref this, unsigned long i) {
+        unsafe {
+            if (depth > 0) {
+                (idsAt as ptr<unsigned long>)[i] = 0
+                dead++
+                return
+            }
+            CleanupAt((fnsAt as ptr<F>) + i)
+            MoveBytes(((fnsAt as ptr<F>) + i) as ptr<unsigned char>, ((fnsAt as ptr<F>) + i + 1) as ptr<unsigned char>, (count - i - 1) * SizeOf<F>())
+            MoveBytes(((idsAt as ptr<unsigned long>) + i) as ptr<unsigned char>, ((idsAt as ptr<unsigned long>) + i + 1) as ptr<unsigned char>, (count - i - 1) * 8)
+        }
+        count--
+    }
+    destructor() {
+        unsafe {
+            for i in 0..count {
+                if ((idsAt as ptr<unsigned long>)[i] != 0) {
+                    CleanupAt((fnsAt as ptr<F>) + i)
+                }
+            }
+            Free(fnsAt as ptr<unsigned char>, room * SizeOf<F>())
+            Free(idsAt as ptr<unsigned char>, room * 8)
+        }
+    }
+}

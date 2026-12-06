@@ -275,8 +275,13 @@ call: `stop` stops the body (`Okay.Audio.stop` a sound), `save` / `load` keep ke
 slots), `exists` asks about an object (`Okay.Save.exists` about a slot), `show` / `hide` the renderer (the API switches
 the object), the network and crafting calls answer 1 / 0 (the API yes / no), several take their arguments in another
 order. They now have their own mark, **differs**, with the reason, in `scripts/vm_builtin_coverage.py`
-(`CHECKED_DIFFERENT`). Each needs its own API entry or a decision before it can go. The page now counts same 43,
-differs 33.
+(`CHECKED_DIFFERENT`). Each needs its own API entry or a decision before it can go. Then the last 43 "same" rows were
+read the same way, and none is a true match: one-number getters (`scale_x`, `forward_x`, `velocity_x`, `action_x`)
+against API entries that answer a vector, the VM's own timers against engine timers (`after`, `every`), slot facts
+(`save_date`) matched to `Okay.Save.label`, a child model's animation machine (`anim_state`). So every row the name
+match called "same" is now either an alias (17 built-ins so far) or **differs** (76), and the page's "same" count is 0.
+What is left of step 5 is the 166 "component" rows (the same check against the generated bindings) and the 909
+"missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a
 yes/no), `mouse_x` / `mouse_y` (one number each; the API gives a vector), `slow_motion` (arguments the other way round).

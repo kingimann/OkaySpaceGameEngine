@@ -16,8 +16,8 @@
 
 | Mark | Built-ins | Meaning |
 |---|---|---|
-| same | 43 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
-| differs | 33 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
+| same | 0 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
+| differs | 76 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
 | component | 166 | the same engine call as a generated component binding: becomes an alias of it |
 | language | 37 | calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library |
 | missing | 909 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
@@ -52,19 +52,19 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | File | same | differs | component | language | missing | remove |
 |---|---|---|---|---|---|---|
 | `OkayScriptVM_Alias.cpp` | 0 | 0 | 0 | 19 | 8 | 3 |
-| `OkayScriptVM_Animation.cpp` | 1 | 0 | 40 | 0 | 53 | 0 |
+| `OkayScriptVM_Animation.cpp` | 0 | 1 | 40 | 0 | 53 | 0 |
 | `OkayScriptVM_Camera.cpp` | 0 | 1 | 2 | 0 | 28 | 0 |
-| `OkayScriptVM_Gameplay.cpp` | 5 | 10 | 20 | 1 | 97 | 7 |
-| `OkayScriptVM_Input.cpp` | 4 | 3 | 1 | 3 | 85 | 1 |
+| `OkayScriptVM_Gameplay.cpp` | 0 | 15 | 20 | 1 | 97 | 7 |
+| `OkayScriptVM_Input.cpp` | 0 | 7 | 1 | 3 | 85 | 1 |
 | `OkayScriptVM_Inventory.cpp` | 0 | 3 | 10 | 0 | 19 | 0 |
 | `OkayScriptVM_Math.cpp` | 0 | 0 | 0 | 7 | 4 | 0 |
 | `OkayScriptVM_Navigation.cpp` | 0 | 0 | 10 | 0 | 10 | 0 |
-| `OkayScriptVM_Network.cpp` | 6 | 5 | 0 | 0 | 236 | 2 |
-| `OkayScriptVM_Physics.cpp` | 15 | 3 | 6 | 2 | 83 | 0 |
-| `OkayScriptVM_Scene.cpp` | 2 | 0 | 0 | 5 | 7 | 10 |
+| `OkayScriptVM_Network.cpp` | 0 | 11 | 0 | 0 | 236 | 2 |
+| `OkayScriptVM_Physics.cpp` | 0 | 18 | 6 | 2 | 83 | 0 |
+| `OkayScriptVM_Scene.cpp` | 0 | 2 | 0 | 5 | 7 | 10 |
 | `OkayScriptVM_Tween.cpp` | 0 | 0 | 0 | 0 | 83 | 0 |
-| `OkayScriptVM_Ui.cpp` | 3 | 4 | 50 | 0 | 102 | 0 |
-| `OkayScriptVM_World.cpp` | 7 | 4 | 27 | 0 | 94 | 0 |
+| `OkayScriptVM_Ui.cpp` | 0 | 7 | 50 | 0 | 102 | 0 |
+| `OkayScriptVM_World.cpp` | 0 | 11 | 27 | 0 | 94 | 0 |
 
 ## Every built-in
 
@@ -178,7 +178,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `shimmy` | 431 | missing |  | no OkayEngine API entry does this yet |
 | `blend_shape` | 450 | component | `BlendShapes.SetWeight` | same engine call as the generated binding |
 | `blend_shape_get` | 457 | component | `BlendShapes.Weight` | same engine call as the generated binding |
-| `anim_state` | 463 | same | `Okay.Animation.state` | same engine call |
+| `anim_state` | 463 | differs |  | also finds the AnimStateMachine on a child model and answers "" without one; the API reads this object's and reports a missing one |
 | `ik_enable` | 494 | missing |  | no OkayEngine API entry does this yet |
 | `ik_set_weight` | 500 | missing |  | no OkayEngine API entry does this yet |
 | `ik_set_target` | 510 | missing |  | no OkayEngine API entry does this yet |
@@ -274,8 +274,8 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `slow_motion` | 128 | missing |  | no OkayEngine API entry does this yet |
 | `ramp_timescale` | 133 | missing |  | no OkayEngine API entry does this yet |
 | `dt` | 138 | missing |  | no OkayEngine API entry does this yet |
-| `after` | 142 | same | `Okay.Timer.after` | same name (check it is the same job) |
-| `every` | 149 | same | `Okay.Timer.every` | same name (check it is the same job) |
+| `after` | 142 | differs |  | the VM's own timers (no id back); Okay.Timer.after schedules an engine timer and returns its id |
+| `every` | 149 | differs |  | the VM's own timers (no id back); Okay.Timer.every schedules an engine timer and returns its id |
 | `cancel_timers` | 156 | missing |  | no OkayEngine API entry does this yet |
 | `timer` | 160 | missing |  | no OkayEngine API entry does this yet |
 | `axis_x` | 170 | missing |  | no OkayEngine API entry does this yet |
@@ -283,7 +283,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `score` | 179 | missing |  | no OkayEngine API entry does this yet |
 | `add_score` | 184 | missing |  | no OkayEngine API entry does this yet |
 | `set_score` | 192 | missing |  | no OkayEngine API entry does this yet |
-| `spawn` | 198 | same | `Okay.Net.spawn` | same name (check it is the same job) |
+| `spawn` | 198 | differs |  | instantiates a prefab file here; Okay.Net.spawn spawns over the network |
 | `spawn3` | 211 | missing |  | no OkayEngine API entry does this yet |
 | `pool_get` | 236 | missing |  | no OkayEngine API entry does this yet |
 | `pool_release` | 250 | missing |  | no OkayEngine API entry does this yet |
@@ -326,8 +326,8 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `build_active` | 534 | component | `BuildMode.Active` | same engine call as the generated binding |
 | `build_link_mode` | 538 | component | `BuildMode.LinkMode` | same engine call as the generated binding |
 | `build_palette_clear` | 542 | component | `BuildMode.ClearPalette` | same engine call as the generated binding |
-| `build_palette_add` | 547 | same | `Okay.Inventory.add_build_piece` | same engine call |
-| `build_palette_select` | 551 | same | `Okay.Inventory.choose_build_piece` | same engine call |
+| `build_palette_add` | 547 | differs |  | -1 and quiet without BuildMode, three texts; the API reports a missing BuildMode and checks the prefab path |
+| `build_palette_select` | 551 | differs |  | answers yes / no and is quiet without BuildMode; the API answers nothing and reports it |
 | `build_selected` | 555 | component | `BuildMode.SelectedSlot` | same engine call as the generated binding |
 | `build_save` | 560 | missing |  | no OkayEngine API entry does this yet |
 | `build_load` | 567 | missing |  | no OkayEngine API entry does this yet |
@@ -387,8 +387,8 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 
 | Built-in | Line | Mark | Same as / use | Why |
 |---|---|---|---|---|
-| `action_x` | 13 | same | `Okay.Input.action_direction` | same engine call |
-| `action_y` | 14 | same | `Okay.Input.action_direction` | same engine call |
+| `action_x` | 13 | differs |  | one number (x); Okay.Input.action_direction gives the vector |
+| `action_y` | 14 | differs |  | one number (y); Okay.Input.action_direction gives the vector |
 | `action_buffered` | 17 | missing |  | no OkayEngine API entry does this yet |
 | `action_consume` | 18 | missing |  | no OkayEngine API entry does this yet |
 | `action_double_tap` | 19 | missing |  | no OkayEngine API entry does this yet |
@@ -482,8 +482,8 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `gamepad` | 272 | missing |  | no OkayEngine API entry does this yet |
 | `gamepad_down` | 275 | missing |  | no OkayEngine API entry does this yet |
 | `dist` | 284 | language |  | calls nothing of the engine: standard library |
-| `get` | 289 | same | `Okay.Scripts.get` | same name (check it is the same job) |
-| `set` | 294 | same | `Okay.Scripts.set` | same name (check it is the same job) |
+| `get` | 289 | differs |  | this script's own variable, none when unknown; Okay.Scripts.get reads any object's scripts and reports an unknown one |
+| `set` | 294 | differs |  | this script's own variable; Okay.Scripts.set writes any object's scripts and reports an unknown name |
 
 ### `OkayScriptVM_Inventory.cpp`
 
@@ -603,9 +603,9 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `net.is_host` | 154 | missing |  | no OkayEngine API entry does this yet |
 | `net.connected` | 155 | missing |  | no OkayEngine API entry does this yet |
 | `net.id` | 158 | missing |  | no OkayEngine API entry does this yet |
-| `net.players` | 159 | same | `Okay.Net.player_count` | same engine call |
-| `net.player_count` | 165 | same | `Okay.Net.player_count` | same engine call |
-| `net.player_name` | 166 | same | `Okay.Net.player_count` | same engine call |
+| `net.players` | 159 | differs |  | a list of player ids; Okay.Net.player_count is a number |
+| `net.player_count` | 165 | differs |  | the NetworkManager's count; the API counts through Net |
+| `net.player_name` | 166 | differs |  | a player's name; Okay.Net.player_count is a number |
 | `net.send` | 173 | missing |  | no OkayEngine API entry does this yet |
 | `net.send_to` | 178 | missing |  | no OkayEngine API entry does this yet |
 | `net.on` | 193 | missing |  | no OkayEngine API entry does this yet |
@@ -635,7 +635,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `net.rollback_frame` | 307 | missing |  | no OkayEngine API entry does this yet |
 | `net.rollback_confirmed` | 308 | missing |  | no OkayEngine API entry does this yet |
 | `net.rollback_resimulating` | 309 | missing |  | no OkayEngine API entry does this yet |
-| `net.rollback_players` | 310 | same | `Okay.Net.player_count` | same engine call |
+| `net.rollback_players` | 310 | differs |  | the rollback session's players; Okay.Net.player_count is a number |
 | `net.rollback_running` | 315 | missing |  | no OkayEngine API entry does this yet |
 | `net_queue_join` | 325 | missing |  | no OkayEngine API entry does this yet |
 | `net_queue_cancel` | 334 | missing |  | no OkayEngine API entry does this yet |
@@ -698,7 +698,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `mm_room` | 610 | missing |  | no OkayEngine API entry does this yet |
 | `mm_join` | 612 | missing |  | no OkayEngine API entry does this yet |
 | `net_send` | 620 | differs |  | the NetworkManager; the API sends through Net and answers whether it went |
-| `net_send_to` | 624 | same | `Okay.Net.send_to` | same engine call |
+| `net_send_to` | 624 | differs |  | the NetworkManager and no answer; the API sends through Net and answers whether it went |
 | `net_chat` | 629 | missing |  | no OkayEngine API entry does this yet |
 | `net_rpc` | 634 | missing |  | no OkayEngine API entry does this yet |
 | `net_send_reliable` | 639 | missing |  | no OkayEngine API entry does this yet |
@@ -711,7 +711,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `net_msg_data` | 667 | missing |  | no OkayEngine API entry does this yet |
 | `net_msg_from` | 668 | missing |  | no OkayEngine API entry does this yet |
 | `net_set` | 671 | missing |  | no OkayEngine API entry does this yet |
-| `net_spawn` | 676 | same | `Okay.Net.spawn` | same engine call |
+| `net_spawn` | 676 | differs |  | x, y, z numbers through the NetworkManager; the API takes a vector through Net |
 | `net_spawn_owned` | 685 | missing |  | no OkayEngine API entry does this yet |
 | `net_despawn` | 696 | missing |  | no OkayEngine API entry does this yet |
 | `net_get` | 700 | missing |  | no OkayEngine API entry does this yet |
@@ -830,16 +830,16 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `rotate3` | 28 | missing |  | no OkayEngine API entry does this yet |
 | `set_rot3` | 35 | missing |  | no OkayEngine API entry does this yet |
 | `rotation_euler` | 43 | missing |  | no OkayEngine API entry does this yet |
-| `set_scale3` | 48 | same | `Okay.Transform.scale` | same engine call (also: Okay.Transform.set_scale) |
+| `set_scale3` | 48 | differs |  | x, y, z numbers; the API takes a vector |
 | `set_scale` | 54 | differs |  | one number for all three axes; the API takes a vector |
-| `scale_x` | 58 | same | `Okay.Transform.scale` | same engine call (also: Okay.Transform.set_scale) |
-| `scale_y` | 59 | same | `Okay.Transform.scale` | same engine call (also: Okay.Transform.set_scale) |
-| `scale_z` | 60 | same | `Okay.Transform.scale` | same engine call (also: Okay.Transform.set_scale) |
+| `scale_x` | 58 | differs |  | one number; the API gives the scale as a vector |
+| `scale_y` | 59 | differs |  | one number; the API gives the scale as a vector |
+| `scale_z` | 60 | differs |  | one number; the API gives the scale as a vector |
 | `dist3_to` | 62 | missing |  | no OkayEngine API entry does this yet |
 | `move_toward3` | 71 | missing |  | no OkayEngine API entry does this yet |
 | `look_at3` | 86 | missing |  | no OkayEngine API entry does this yet |
 | `set_mesh` | 100 | missing |  | no OkayEngine API entry does this yet |
-| `velocity_z` | 110 | same | `Okay.Physics.set_velocity` | same engine call (also: Okay.Physics.velocity) |
+| `velocity_z` | 110 | differs |  | one number; the API gives the velocity as a vector |
 | `set_velocity3` | 114 | differs |  | x, y, z numbers, 3D only and no wake-up; the API takes a vector |
 | `set_vz` | 121 | missing |  | no OkayEngine API entry does this yet |
 | `add_force3` | 126 | component | `Rigidbody3D.AddForce` | same engine call as the generated binding |
@@ -847,20 +847,20 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `jump` | 139 | missing |  | no OkayEngine API entry does this yet |
 | `stop` | 148 | differs |  | stops the body; Okay.Audio.stop stops a sound |
 | `is_moving` | 156 | missing |  | no OkayEngine API entry does this yet |
-| `face_velocity` | 163 | same | `Okay.Physics.set_velocity` | same engine call (also: Okay.Physics.velocity) |
+| `face_velocity` | 163 | differs |  | turns the object along its velocity; no API entry does that |
 | `cooldown` | 175 | missing |  | no OkayEngine API entry does this yet |
 | `once` | 186 | missing |  | no OkayEngine API entry does this yet |
 | `set_active` | 203 | missing |  | no OkayEngine API entry does this yet |
 | `self_active` | 207 | missing |  | no OkayEngine API entry does this yet |
 | `destroy_obj` | 211 | missing |  | no OkayEngine API entry does this yet |
-| `forward_x` | 218 | same | `Okay.Transform.forward` | same engine call |
-| `forward_y` | 219 | same | `Okay.Transform.forward` | same engine call |
-| `forward_z` | 220 | same | `Okay.Transform.forward` | same engine call |
-| `right_x` | 221 | same | `Okay.Transform.right` | same engine call |
-| `right_y` | 222 | same | `Okay.Transform.right` | same engine call |
-| `right_z` | 223 | same | `Okay.Transform.right` | same engine call |
-| `move_forward` | 225 | same | `Okay.Transform.forward` | same engine call |
-| `move_right` | 229 | same | `Okay.Transform.right` | same engine call |
+| `forward_x` | 218 | differs |  | one number; the API gives the direction as a vector |
+| `forward_y` | 219 | differs |  | one number; the API gives the direction as a vector |
+| `forward_z` | 220 | differs |  | one number; the API gives the direction as a vector |
+| `right_x` | 221 | differs |  | one number; the API gives the direction as a vector |
+| `right_y` | 222 | differs |  | one number; the API gives the direction as a vector |
+| `right_z` | 223 | differs |  | one number; the API gives the direction as a vector |
+| `move_forward` | 225 | differs |  | moves along its forward by a distance; no API entry does that |
+| `move_right` | 229 | differs |  | moves along its right by a distance; no API entry does that |
 | `clamp01` | 238 | language |  | calls nothing of the engine: standard library |
 | `dist3` | 239 | language |  | calls nothing of the engine: standard library |
 | `fps` | 247 | missing |  | no OkayEngine API entry does this yet |
@@ -929,7 +929,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `cursor_lock_mode` | 792 | missing |  | no OkayEngine API entry does this yet |
 | `set_glyph` | 799 | missing |  | no OkayEngine API entry does this yet |
 | `sprite_size` | 806 | missing |  | no OkayEngine API entry does this yet |
-| `call` | 815 | same | `Okay.Scripts.call` | same name (check it is the same job) |
+| `call` | 815 | differs |  | also calls built-ins and answers none when missing; Okay.Scripts.call reports a missing function |
 
 ### `OkayScriptVM_Scene.cpp`
 
@@ -950,8 +950,8 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `GameObject.FindWithTag` | 94 | remove | `Okay.Objects.find_tagged` | okay_api.json retired this name |
 | `GameObject.FindGameObjectsWithTag` | 99 | remove | `Okay.Objects.all_tagged` | okay_api.json retired this name |
 | `CompareTag` | 105 | remove | `Okay.Objects.has_tag` | okay_api.json retired this name |
-| `__object_CompareTag` | 108 | same | `Okay.Objects.has_tag` | same engine call (also: Okay.Objects.set_tag, Okay.Objects.tag) |
-| `__object_SetActive` | 112 | same | `Okay.Objects.name` | same engine call (also: Okay.Objects.set_name) |
+| `__object_CompareTag` | 108 | differs |  | the object comes first (C# CompareTag); the API takes the tag first |
+| `__object_SetActive` | 112 | differs |  | switches an object on or off (C# SetActive); matched by mistake to Okay.Objects.name |
 | `transform.LookAt` | 123 | remove | `Okay.Transform.face` | okay_api.json retired this name |
 | `GetComponent` | 183 | remove | `Okay.Objects.component` | okay_api.json retired this name |
 | `__object_GetComponent` | 191 | missing |  | no OkayEngine API entry does this yet |
@@ -1087,8 +1087,8 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `get_clipboard_text` | 126 | missing |  | no OkayEngine API entry does this yet |
 | `set_clipboard_text` | 127 | missing |  | no OkayEngine API entry does this yet |
 | `ui_set_interactable` | 132 | differs |  | the object's name comes first; the API takes yes / no first |
-| `ui_slider_value` | 137 | same | `Okay.UI.progress` | same engine call (also: Okay.UI.set_progress) |
-| `ui_set_slider` | 142 | same | `Okay.UI.progress` | same engine call (also: Okay.UI.set_progress) |
+| `ui_slider_value` | 137 | differs |  | a slider's raw value; Okay.UI.progress answers 0 to 1 |
+| `ui_set_slider` | 142 | differs |  | the object's name comes first and the raw value; the API takes 0 to 1 first |
 | `ui_toggle_value` | 147 | missing |  | no OkayEngine API entry does this yet |
 | `ui_set_toggle` | 152 | missing |  | no OkayEngine API entry does this yet |
 | `ui_dropdown_value` | 157 | missing |  | no OkayEngine API entry does this yet |
@@ -1099,7 +1099,7 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `ui_set_tab` | 184 | missing |  | no OkayEngine API entry does this yet |
 | `ui_set_tab_badge` | 189 | component | `UITabs.SetBadge` | same engine call as the generated binding |
 | `ui_set_tab_enabled` | 194 | component | `UITabs.SetTabEnabled` | same engine call as the generated binding |
-| `ui_set_progress` | 199 | same | `Okay.UI.progress` | same engine call (also: Okay.UI.set_progress) |
+| `ui_set_progress` | 199 | differs |  | the object's name comes first; the API takes the value first |
 | `ui_search_query` | 205 | missing |  | no OkayEngine API entry does this yet |
 | `ui_set_search` | 210 | missing |  | no OkayEngine API entry does this yet |
 | `ui_search_count` | 215 | component | `UISearchBar.MatchCount` | same engine call as the generated binding |
@@ -1216,8 +1216,8 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 
 | Built-in | Line | Mark | Same as / use | Why |
 |---|---|---|---|---|
-| `velocity_x` | 12 | same | `Okay.Physics.set_velocity` | same engine call (also: Okay.Physics.velocity) |
-| `velocity_y` | 19 | same | `Okay.Physics.set_velocity` | same engine call (also: Okay.Physics.velocity) |
+| `velocity_x` | 12 | differs |  | one number, a 2D body first; the API gives the velocity as a vector |
+| `velocity_y` | 19 | differs |  | one number, a 2D body first; the API gives the velocity as a vector |
 | `set_velocity` | 26 | differs |  | x, y, z numbers, a 2D body first; the API takes a vector, a 3D body first |
 | `set_vx` | 33 | missing |  | no OkayEngine API entry does this yet |
 | `set_vy` | 40 | missing |  | no OkayEngine API entry does this yet |
@@ -1246,11 +1246,11 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `mute` | 191 | missing |  | no OkayEngine API entry does this yet |
 | `save_slots` | 198 | missing |  | no OkayEngine API entry does this yet |
 | `save_valid` | 203 | missing |  | no OkayEngine API entry does this yet |
-| `save_scene` | 204 | same | `Okay.Save.label` | same engine call |
-| `save_play_time` | 205 | same | `Okay.Save.label` | same engine call |
-| `save_play_text` | 206 | same | `Okay.Save.label` | same engine call |
-| `save_date` | 210 | same | `Okay.Save.label` | same engine call |
-| `save_ago` | 214 | same | `Okay.Save.label` | same engine call |
+| `save_scene` | 204 | differs |  | the slot's scene; Okay.Save.label is the slot's label |
+| `save_play_time` | 205 | differs |  | the slot's play time; Okay.Save.label is the slot's label |
+| `save_play_text` | 206 | differs |  | the slot's play time as text; Okay.Save.label is the slot's label |
+| `save_date` | 210 | differs |  | the slot's date; Okay.Save.label is the slot's label |
+| `save_ago` | 214 | differs |  | how long ago the slot was saved; Okay.Save.label is the slot's label |
 | `game_save` | 224 | missing |  | no OkayEngine API entry does this yet |
 | `game_load` | 228 | missing |  | no OkayEngine API entry does this yet |
 | `game_continue` | 232 | missing |  | no OkayEngine API entry does this yet |

@@ -1,0 +1,19 @@
+tap-hold buttons (200 frames each): 2000 compared, 0 differ
+key for letter: 153600 compared, 0 differ
+key press chars: 384000 compared, 0 differ
+held main keys: 6000 compared, 0 differ
+held extended keys: 3000 compared, 0 differ
+mouse masks and buttons: 10269 compared, 0 differ
+game view buttons (100 frames each): 2000 compared, 0 differ
+touch frames (3000 scenes, 120 frames): 360000 compared, 0 differ
+edges (pad diagonal, dead zone, reach): 8000 compared, 0 differ
+block reasons: 204800 compared, 0 differ
+interact reads: 120000 compared, 0 differ
+interact keys: 160000 compared, 0 differ
+use key down: 160000 compared, 0 differ
+use key is: 160000 compared, 0 differ
+use key name: 160000 compared, 0 differ
+key codes -128 to 255 read as signed chars: 384 compared, 0 differ
+interact claims key: 50000 compared, 0 differ
+lean key taken: 50000 compared, 0 differ
+identical

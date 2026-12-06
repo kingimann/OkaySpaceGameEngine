@@ -1809,3 +1809,9 @@ node 1883 Fn.wrap_in_box
 node 1884 Fn.write_save
 node 1885 Fn.zip
 node 1886 Fn.zoom_camera
+node 1887 Fn.Okay.Audio.master_volume
+node 1888 Fn.Okay.Audio.set_master_volume
+node 1889 Fn.Okay.Audio.set_muted
+node 1890 Fn.Okay.Transform.local_rotation
+node 1891 Fn.Okay.Transform.move_local_by
+node 1892 Fn.Okay.Transform.set_local_rotation

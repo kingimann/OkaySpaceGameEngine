@@ -1,0 +1,1 @@
+bad/export_list_lambda_param.okay:4:5: error OS2041: a function value ((long) => long) cannot cross the C boundary: a closure carries its captures, which C cannot call with; export a plain function and call it from C instead

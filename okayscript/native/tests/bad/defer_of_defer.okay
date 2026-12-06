@@ -1,0 +1,2 @@
+// Round E8: `defer defer ..` would run the inner statement as soon as the outer one runs.
+defer defer print(1)

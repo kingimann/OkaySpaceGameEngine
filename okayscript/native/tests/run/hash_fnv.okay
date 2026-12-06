@@ -9,10 +9,8 @@ print(hash.Fnv1a("a"))
 print(hash.Fnv1a("foobar"))
 string s = string("foo")
 unsigned long h = hash.Fnv1a(s)
-unsafe {
-    string_view rest = "bar"
-    print(hash.Fnv1aBytes(rest.Data(), rest.length, h))  // going on from "foo": the hash of "foobar"
-}
+unsigned char[3] rest = ['b', 'a', 'r']
+print(hash.Fnv1aBytes(rest, h))  // going on from "foo": the hash of "foobar" (round E8: a slice, safe)
 print(hash.Mix(0))
 print($"{hash.FNV_OFFSET:x} {hash.FNV_PRIME:x}")
 print(hash.HashStr("okay") == "okay".Hash())

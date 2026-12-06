@@ -29,8 +29,10 @@ namespace {
 using ExprP = std::unique_ptr<Expr>;
 using StmtP = std::unique_ptr<Stmt>;
 
+// Words of a later stage, refused with OS2011 where a statement or an item starts (`async` and `await` came in with
+// design note 73; none are left for now).
 const char* LaterStage(const std::string& word) {
-    if (word == "async" || word == "await") return "a later stage";
+    (void)word;
     return nullptr;
 }
 
@@ -340,10 +342,16 @@ public:
             Peek(1).type == Tok::Ident)
             return true;
         if (IsWord("shareable") && IsWord("class", 1)) return true;
+        if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73
         if (IsWord("public")) return true;
         if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
+    }
+    // `defer statement` (round E8): `defer`, then on the same line a name, `{` or `if` (so `defer` stays a usable name)
+    bool AtDefer() const {
+        return IsWord("defer") && Peek(1).line == Peek().line &&
+               (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LBrace || Peek(1).type == Tok::If);
     }
     void MisplacedImport() {
         if (IsWord("import") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
@@ -371,7 +379,7 @@ public:
             return;
         }
         // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement.
-        if (StartsDeclaration()) {
+        if (StartsDeclaration() && !AtDefer()) {
             const std::size_t start = pos_;
             if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
             if (IsWord("void")) Next();
@@ -506,6 +514,7 @@ private:
     std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
+    bool awaitOperand_ = false;  // reading the operand of `await` (design note 73): `t catch v` is the await's catch
     bool noLambda_ = false;  // a `match` guard: `(cond) =>` there is the guard and the arm, not a lambda
     int hidden_ = 0;  // `a?.b`: the names `$o1`, `$o2`, ... of what the `T?` holds (no name of the program has a `$`)
 
@@ -967,6 +976,40 @@ private:
         return c;
     }
 
+    // `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` (round E8, X27): after `export "C"`, the prefix and the
+    // entries, one per line or separated by commas; each is `name = Function` or `name = Type.Method`.
+    void ExportListItem(ModuleFile& m) {
+        ExportList l;
+        l.line = Peek().line;
+        l.col = Peek().column;
+        l.prefix = Next().text;
+        if (!Is(Tok::LBrace)) Expected("'{' after the prefix of an `export \"C\"` list");
+        Next();
+        while (!Is(Tok::RBrace)) {
+            if (Is(Tok::End)) Expected("'}'");
+            ExportListEntry e;
+            e.line = Peek().line;
+            e.col = Peek().column;
+            e.name = ExpectPlainIdent("the C name's end after the prefix");
+            if (!Is(Tok::Assign)) Expected("'=' and the function it calls (`" + e.name + " = Function`)");
+            Next();
+            e.targetLine = Peek().line;
+            e.targetCol = Peek().column;
+            const std::string target = ExpectIdent("a function, or a type and its method");  // `Vec3.Plus` is one token
+            const std::size_t dot = target.find('.');
+            e.target.push_back(target.substr(0, dot));
+            if (dot != std::string::npos) e.target.push_back(target.substr(dot + 1));
+            if (e.target.size() == 2 && (e.target[1].empty() || e.target[1].find('.') != std::string::npos))
+                Fail("OS2180", e.targetLine, e.targetCol, "`" + target + "`: write a function, or a type and its method (`Vec3.Plus`)");
+            l.entries.push_back(std::move(e));
+            if (Is(Tok::Comma)) Next();
+            else if (!Is(Tok::RBrace) && !AtLineStart()) Expected("',' or '}'");
+        }
+        Next();
+        if (l.entries.empty()) Fail("OS2180", l.line, l.col, "an `export \"C\"` list needs at least one entry");
+        m.exportLists.push_back(std::move(l));
+    }
+
     void Item(ModuleFile& m, int c = -1) {
         pending_ = ReadAttributes();
         ItemAfterAttributes(m, c);
@@ -978,6 +1021,11 @@ private:
         if (c < 0) {
             // `extern "C" (T) => R name ...`: a module variable or function whose type is a C function pointer
             c = StartsCFuncType() ? 0 : CLinkage();
+            if (c == 1 && Is(Tok::String)) {  // `export "C" "prefix" { name = Target, .. }` (round E8, X27)
+                NoAttributes(pending_, "an `export \"C\"` list");
+                ExportListItem(m);
+                return;
+            }
             if (c == 2 && Is(Tok::LBrace)) {
                 NoAttributes(pending_, "an `extern \"C\" { }` block (put them before each function in it)");
                 Next();
@@ -1048,6 +1096,13 @@ private:
             Next();
             isUnsafe = true;
         }
+        // `async function F(..)` (design note 73): its calls give a Task; it runs as a state machine on okay.async's workers
+        bool isAsync = false;
+        if (IsWord("async") && Peek(1).type == Tok::Function) {
+            if (c > 0) Fail("OS2201", Peek().line, Peek().column, "an `async function` cannot be a C function (`export \"C\"` or `extern \"C\"`)");
+            Next();
+            isAsync = true;
+        }
         // `threadlocal T name`: a module variable with one copy per thread (design note 30)
         bool isThreadLocal = false;
         int tlLine = Peek().line, tlCol = Peek().column;
@@ -1083,6 +1138,7 @@ private:
         f.isUnsafe = isUnsafe;
         f.cExport = c == 1;
         f.cExtern = c == 2;
+        f.isAsync = isAsync;
         if (Is(Tok::Function)) {  // `function Name<T>(params) -> R throws E { body }`
             if (isThreadLocal) Fail("OS2085", tlLine, tlCol, "`threadlocal` goes with a module variable, not a function");
             Next();
@@ -1301,9 +1357,22 @@ private:
                 s.methods.back().attrs = std::move(ma);
                 continue;
             }
+            if (!weak && IsWord("async") && Peek(1).type == Tok::Function)
+                Fail("OS2201", Peek().line, Peek().column,
+                     "an async method is not done yet: write an `async function` that takes the value with `own`");
             if (!weak && (Is(Tok::Function) || IsWord("void") || memberUnsafe || (IsWord("ref") && Peek(1).type == Tok::Ident))) {
                 s.methods.push_back(Method(memberPublic, memberUnsafe, false));  // a method
                 s.methods.back().attrs = std::move(ma);
+                continue;
+            }
+            if (!weak && !memberUnsafe && AtEvent()) {  // `event Died(int hp)`: a field of the event type
+                FieldDecl ev;
+                ev.attrs = std::move(ma);
+                ev.type = EventType(ev.name, ev.line, ev.col);
+                ev.init = NewExpr(ExprKind::StructLit, ev.line, ev.col);  // starts empty
+                ev.init->text = "$event";
+                EndOfStatement();
+                s.fields.push_back(std::move(ev));
                 continue;
             }
             FieldDecl fd;
@@ -1334,6 +1403,72 @@ private:
         s->kind = k;
         s->line = at.line;
         s->col = at.column;
+        return s;
+    }
+
+    // ---- events (design note 73, section 73.9)
+    // `event Name(T a, U b)`: at the `event` word. The type is "$event" over the function type (T, U) => void, which
+    // the checker reads as okay.core's Event<(T, U) => void>. The parameter names are for the reader only.
+    bool AtEvent() const {
+        return IsWord("event") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line &&
+               Peek(2).type == Tok::LParen && Peek(2).line == Peek().line;
+    }
+    bool AtEmit() const {
+        return IsWord("emit") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line && Peek(2).type != Tok::Assign;
+    }
+    std::unique_ptr<TypeRef> EventType(std::string& name, int& line, int& col) {
+        const Token& w = Next();  // `event`
+        line = Peek().line;
+        col = Peek().column;
+        name = ExpectPlainIdent("an event name");
+        auto fn = std::make_unique<TypeRef>();
+        fn->kind = TypeRef::Kind::Func;
+        fn->line = w.line;
+        fn->col = w.column;
+        Expect(Tok::LParen);
+        ++depth_;
+        while (!Is(Tok::RParen)) {
+            if (IsWord("ref") || IsWord("own") || IsWord("borrow"))
+                Fail("OS2222", Peek().line, Peek().column,
+                     "an event's parameters are read only: its handlers get the values lent (no `" + Peek().text + "`)");
+            fn->args.push_back(Type());
+            if (Is(Tok::Ident) && !Is(Tok::Comma)) Next();  // the parameter's name
+            if (!Is(Tok::Comma)) break;
+            Next();
+        }
+        --depth_;
+        Expect(Tok::RParen);
+        if ((Is(Tok::ResultArrow) || Is(Tok::Arrow)) && !AtLineStart())
+            Fail("OS2223", Peek().line, Peek().column,
+                 "an event gives no result: its handlers return nothing (`event " + name + "(..)` with no `->`)");
+        auto ev = std::make_unique<TypeRef>();
+        ev->kind = TypeRef::Kind::Named;
+        ev->name = "$event";
+        ev->line = w.line;
+        ev->col = w.column;
+        ev->args.push_back(std::move(fn));
+        return ev;
+    }
+    // A local `event Name(..)`: a variable of the event type, empty to start with.
+    StmtP EventStatement(const Token& at) {
+        StmtP s = NewStmt(StmtKind::VarDecl, at);
+        s->declType = EventType(s->name, s->nameLine, s->nameCol);
+        s->expr = NewExpr(ExprKind::StructLit, at.line, at.column);
+        s->expr->text = "$event";  // the checker makes it an empty Event<F> of the declared type
+        EndOfStatement();
+        return s;
+    }
+    // `emit x.Died(args)`: an expression statement whose call has op "emit" (the checker writes the loop over the
+    // handlers).
+    StmtP EmitStatement(const Token& at) {
+        const Token& w = Next();
+        StmtP s = NewStmt(StmtKind::ExprStmt, at);
+        s->expr = Expression();
+        if (s->expr->kind != ExprKind::Call || s->expr->spawn || s->expr->tryKind != 0 || s->expr->orElse)
+            Fail("OS2220", w.line, w.column, "`emit` raises an event with its arguments in parentheses: `emit Died(5)`, "
+                                                 "`emit player.Hit(damage)`");
+        s->expr->op = "emit";
+        EndOfStatement();
         return s;
     }
 
@@ -1372,8 +1507,9 @@ private:
         if (Peek().text == "spawn" && Peek(1).type == Tok::Ident && (Peek(2).type == Tok::LParen || Peek(2).type == Tok::Dot))
             return false;
         if (Peek().text == "spawn" && ArrowAfterParens(1)) return false;  // `spawn () => ..` as a statement (design note 71)
-        if (Peek().text == "try" && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
+        if ((Peek().text == "try" || Peek().text == "await") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line)
             return false;  // `try F(x)` as a statement (design note 35)  // `spawn Worker(x)` as a statement (design note 30), not a variable of a type named spawn
+        if (AtEvent() || AtEmit()) return false;  // `event Died(..)`, `emit Died(..)` (design note 73)
         if (Peek().text == "ptr" && Peek(1).type == Tok::Lt) return true;
         int o = 1;
         if (Peek(1).type == Tok::Lt && Peek(1).line == Peek().line) {
@@ -1543,6 +1679,14 @@ private:
             });
             return kept;
         }
+        // `defer statement` (round E8, X25): `defer` alone at the start, then a statement on the same line (so `defer`
+        // stays a usable name: `defer = 1`, `defer(x)`)
+        if (AtDefer()) {
+            StmtP s = NewStmt(StmtKind::Defer, at);
+            Next();
+            s->body.push_back(Statement());
+            return s;
+        }
         if (IsWord("unsafe") && Peek(1).type == Tok::LBrace) {
             Next();
             StmtP s = Block();
@@ -1621,6 +1765,8 @@ private:
             EndOfStatement();
             return s;
         }
+        if (AtEvent()) return EventStatement(at);  // design note 73
+        if (AtEmit()) return EmitStatement(at);
         if (Is(Tok::Var) || StartsDeclaration()) return DeclStatement(at, true);
         if (IsWord("ref") && (Peek(1).type == Tok::Var || (Peek(1).type == Tok::Ident && Peek(2).type != Tok::Dot &&
                                                             Peek(2).type != Tok::LParen && Peek(2).type != Tok::Assign)))
@@ -2114,11 +2260,31 @@ private:
         if (IsWord("try") && (Peek(1).type == Tok::Ident || Peek(1).type == Tok::LParen) && Peek(1).line == at.line) {
             Token tw = Next();
             ExprP e = Unary();
-            if (e->kind != ExprKind::Call || e->spawn || e->parens)
+            if ((e->kind != ExprKind::Call && e->kind != ExprKind::Await) || e->spawn || e->parens)
                 Fail("OS2089", tw.line, tw.column, "`try` goes before a call of a function that can fail: try F(x)");
             if (e->tryKind == 2)
                 Fail("OS2089", tw.line, tw.column, "a call has `try` or `catch`, not both");
             e->tryKind = 1;
+            return e;
+        }
+        // `await t` (design note 73): the result of the task t once it has ended. `await t catch v` gives v on an error
+        // (the `catch` the operand read is the await's).
+        if (IsWord("await") && Peek(1).line == at.line && Peek(1).type != Tok::Assign &&
+            Peek(1).type != Tok::Dot && Peek(1).type != Tok::RParen && Peek(1).type != Tok::Comma) {
+            Token aw = Next();
+            ExprP e = NewExpr(ExprKind::Await, aw.line, aw.column);
+            bool before = awaitOperand_;
+            awaitOperand_ = true;
+            ExprP operand = Unary();
+            awaitOperand_ = before;
+            if (operand->tryKind == 2) {
+                e->tryKind = 2;
+                e->orElse = std::move(operand->orElse);
+                operand->tryKind = 0;
+            } else if (operand->tryKind == 1) {
+                Fail("OS2089", aw.line, aw.column, "`try` goes before `await`: try await t");
+            }
+            e->kids.push_back(std::move(operand));
             return e;
         }
         if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd)) {
@@ -2242,7 +2408,7 @@ private:
             } else if (IsWord("catch") && !AtLineStart()) {
                 // `F(args) catch value` (design note 35): the value when the call fails
                 const Token& cw = Next();
-                if (e->kind != ExprKind::Call || e->parens)
+                if ((e->kind != ExprKind::Call && !awaitOperand_) || e->parens)
                     Fail("OS2089", cw.line, cw.column, "`catch` goes after a call of a function that can fail: F(x) catch 0");
                 ++depth_;
                 if (Is(Tok::Return) || Is(Tok::Break) || Is(Tok::Continue)) {

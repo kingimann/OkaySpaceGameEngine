@@ -1,0 +1,10 @@
+// Design note 73: a task that can fail must say what happens to its error.
+import okay.async
+enum Bad { No }
+async function Work() -> long throws Bad {
+    throw Bad.No
+}
+async function Go() -> long {
+    long x = await Work()
+    return x
+}

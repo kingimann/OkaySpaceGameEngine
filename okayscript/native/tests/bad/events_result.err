@@ -1,0 +1,1 @@
+bad/events_result.okay:2:20: error OS2223: an event gives no result: its handlers return nothing (`event Asked(..)` with no `->`)

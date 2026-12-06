@@ -1,0 +1,10 @@
+// Design note 73: an async function runs on the worker threads: the race check covers it.
+module main
+import okay.async
+long count = 0
+async function Bump() {
+    count += 1
+}
+function main() {
+    Bump().Wait()
+}

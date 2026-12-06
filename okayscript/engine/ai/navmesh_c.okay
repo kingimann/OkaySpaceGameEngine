@@ -1,16 +1,102 @@
 module navmesh_c
+import okay.mem
 import navmesh as nm
 
 // The C interface of navmesh.okay (docs/scripting/okayscript_systems_design.md section 21; round E8: an `export "C"`
-// list), in its own file for the reasons grid_path_c.okay gives. The mesh is the C++ NavMesh's own arrays after
-// Finalize (Vec3, NavMesh::Poly and NavMesh::Link have the same layout here), each a pointer and a count; the filter is
-// an area mask and 32 area costs (NavQueryFilter without its edge pointer), the off-mesh edges are NavOffMeshEdge.
+// list), in its own file for the reasons grid_path_c.okay gives. Vec3, NavMesh::Poly, NavMesh::Link and NavOffMeshEdge
+// have the same layout here; each array is a pointer and a count; the filter is an area mask and 32 area costs
+// (NavQueryFilter without its edge pointer).
+//
+// A kept mesh (design note 81), the way to query one mesh many times: the handle owns copies of the arrays, the lookup
+// grid and the scratch lists, so a query builds nothing.
+//   uint64_t okay_navmesh_create(const Vec3* v, uint64_t nv, const Poly* p, uint64_t np, const Link* l, uint64_t nl)
+//        NavMesh::Finalize on copies of the arrays as they are before it (only v[4], area, from, to, a, b are read);
+//        0 when a corner or a link's `from` is out of range
+//   void     okay_navmesh_destroy(uint64_t h)                                     (0 does nothing)
+//   int64_t  okay_navmesh_path(uint64_t h, Vec3 from, Vec3 to, bool smooth, bool filtered, Filter f,
+//                              const NavOffMeshEdge* e, uint64_t ne, Vec3* out, uint64_t room, int32_t* legEdges,
+//                              uint64_t legRoom)   -1: no path; else the corner count (only `room` of them copied)
+//   int32_t  okay_navmesh_nearest(uint64_t h, Vec3 p, Vec3 extents, Vec3* nearest)
+//   bool     okay_navmesh_raycast(uint64_t h, Vec3 from, Vec3 to, Vec3* hit, int32_t* lastPoly)
+//   uint64_t okay_navmesh_polys(uint64_t h, Poly* out, uint64_t room)    the finalized polygons (count; `room` copied)
+//   uint64_t okay_navmesh_links(uint64_t h, Link* out, uint64_t room)    the links as Finalize grouped them
+//   void     okay_navmesh_bounds(uint64_t h, Vec3* boundsMin, Vec3* boundsMax)
+// The first interface (round 1), the C++'s finalized arrays on every call (it builds the lookup grid each time):
 //   int64_t okay_navmesh_find_path(const Vec3* v, uint64_t nv, const Poly* p, uint64_t np, const Link* l, uint64_t nl,
 //                                  Vec3 boundsMin, Vec3 boundsMax, Vec3 from, Vec3 to, bool smooth, bool filtered,
 //                                  Filter f, const NavOffMeshEdge* e, uint64_t ne, Vec3* out, uint64_t room,
 //                                  int32_t* legEdges, uint64_t legRoom)      -1: no path; else the corner count
 //   int32_t okay_navmesh_nearest_poly(... the mesh ..., Vec3 p, Vec3 extents, Vec3* nearest)
 // Our own code.
+
+function Create(nm.Vec3[] vertices, nm.Poly[] polys, nm.Link[] links) -> unsigned long {
+    if (!nm.Valid(vertices, polys, links)) { return 0 }
+    unsafe {
+        ptr<nm.Mesh> h = mem.Alloc(SizeOf<nm.Mesh>()) as ptr<nm.Mesh>
+        *h = nm.Build(vertices, polys, links)
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<nm.Mesh> p = h as ptr<nm.Mesh>
+        nm.Mesh m = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<nm.Mesh>())
+    }
+}
+function Path(unsigned long h, nm.Vec3 from, nm.Vec3 to, bool smooth, bool filtered, nm.Filter f,
+              nm.OffMeshEdge[] edges, nm.Vec3[] out, int[] legEdges) -> long {
+    if (h == 0) { return -1 }
+    unsafe {
+        ptr<nm.Mesh> p = h as ptr<nm.Mesh>
+        return nm.PathInto(ref *p, from, to, smooth, filtered, f, edges, out, legEdges)
+    }
+}
+function Nearest(unsigned long h, nm.Vec3 p, nm.Vec3 extents, ref nm.Vec3 nearest) -> int {
+    if (h == 0) { return -1 }
+    unsafe {
+        ptr<nm.Mesh> m = h as ptr<nm.Mesh>
+        return nm.Nearest(ref *m, p, extents, ref nearest)
+    }
+}
+function Raycast(unsigned long h, nm.Vec3 from, nm.Vec3 to, ref nm.Vec3 hit, ref int lastPoly) -> bool {
+    if (h == 0) {
+        hit = from
+        lastPoly = -1
+        return true
+    }
+    unsafe {
+        ptr<nm.Mesh> m = h as ptr<nm.Mesh>
+        return nm.Raycast(ref *m, from, to, ref hit, ref lastPoly)
+    }
+}
+function Polys(unsigned long h, nm.Poly[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe {
+        ptr<nm.Mesh> m = h as ptr<nm.Mesh>
+        unsigned long n = (*m).polys.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*m).polys[i] }
+        return n
+    }
+}
+function Links(unsigned long h, nm.Link[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe {
+        ptr<nm.Mesh> m = h as ptr<nm.Mesh>
+        unsigned long n = (*m).links.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*m).links[i] }
+        return n
+    }
+}
+function Bounds(unsigned long h, ref nm.Vec3 boundsMin, ref nm.Vec3 boundsMax) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<nm.Mesh> m = h as ptr<nm.Mesh>
+        boundsMin = (*m).boundsMin
+        boundsMax = (*m).boundsMax
+    }
+}
 
 function FindPath(nm.Vec3[] vertices, nm.Poly[] polys, nm.Link[] links, nm.Vec3 boundsMin, nm.Vec3 boundsMax,
                   nm.Vec3 from, nm.Vec3 to, bool smooth, bool filtered, nm.Filter f, nm.OffMeshEdge[] edges,
@@ -23,6 +109,14 @@ function NearestPoly(nm.Vec3[] vertices, nm.Poly[] polys, nm.Link[] links, nm.Ve
 }
 
 export "C" "okay_navmesh_" {
+    create = Create
+    destroy = Destroy
+    path = Path
+    nearest = Nearest
+    raycast = Raycast
+    polys = Polys
+    links = Links
+    bounds = Bounds
     find_path = FindPath
     nearest_poly = NearestPoly
 }

@@ -31,5 +31,6 @@ what you pressed: that is a bug in the OkayScript version.
 **Status.** Checked on Linux: the comparison test (`tests/okayscript_compare/interop/input_compare.cpp`) gives the same
 results as the C++ on about 2.2 million random cases, frame by frame for touch controls and tap-or-hold, with the
 callbacks asked the same questions in the same order, on linux-x64 and on the windows-x64 code through our stand-ins; the
-engine's input tests pass with either version. Unverified: a real Windows run (steps 2 to 6), a real touch screen, a real
+engine's input tests run here (`test_input_deep`, `test_input_keyboard_mouse`, `test_touch_controls`,
+`test_ui_input_guard`, `test_okayscript_systems`) pass with either version. Unverified: a real Windows run (steps 2 to 6), a real touch screen, a real
 controller. Builds for other systems than Linux and Windows (MSVC, macOS, the web) have only the C++ version.

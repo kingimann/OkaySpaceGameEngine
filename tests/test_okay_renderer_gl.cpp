@@ -150,9 +150,13 @@ int main() {
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
     const char* shots = std::getenv("OKAY_TEST_SHOTS");   // optional: save the pictures there
     // The comparisons below are with the CPU renderer's and the old OpenGL renderer's pictures, which have neither temporal
-    // anti-aliasing nor screen-space reflections (both on by default): this test draws in the host's mode (MSAA as asked,
-    // the scene's FXAA) with SSR off, except the steps that set a mode themselves; "the defaults" step checks them.
-    if (SceneRenderer* sc0 = r->Scene3D()) { sc0->Screen().antiAliasing = AntiAliasing::Host; sc0->Screen().ssr.on = false; }
+    // anti-aliasing nor screen-space reflections nor volumetric fog (all on by default): this test draws in the host's mode
+    // (MSAA as asked, the scene's FXAA) with SSR and the froxel fog off, except the steps that set them; "the defaults" and
+    // "volumetric fog" steps check them.
+    if (SceneRenderer* sc0 = r->Scene3D()) {
+        sc0->Screen().antiAliasing = AntiAliasing::Host; sc0->Screen().ssr.on = false;
+        sc0->Screen().fog.on = false;   // the old renderers' fog is the analytic one
+    }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
     rhitest::BoxScene b;
@@ -1139,6 +1143,150 @@ int main() {
         CHECK(half > off + 20 && half < mirror);   // a rougher floor: some of the cube, the rest stays sky
         CHECK(std::abs(rough - off) < 10);         // a rough floor keeps lit's sky reflection only (no double reflection)
         sc->Screen() = keep;
+    }
+
+    TEST_STEP("volumetric fog: the froxel grid matches the analytic fog without lights; the sun's shadow makes shafts");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const ComputeCaps cc = r->GetDevice()->GetComputeCaps();
+        std::printf("  compute: %s\n", cc.compute ? "yes" : "no (the analytic fog stays)");
+        const float sky[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const int FW = 96, FH = 64;
+        // 1. Boxes at 4 .. 40 units in exponential fog, the fog's light scattering off: the same picture as lit's analytic
+        //    fog (the grid's slices are the difference).
+        {
+            Scene s{"fog"};
+            for (int i = 0; i < 6; ++i) {
+                GameObject* b = s.CreateGameObject("Box");
+                auto* mr = b->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(1.0f);   // lit: lit's analytic fog is only on lit surfaces
+                mr->color = Color::FromBytes(230, 120, 40);
+                const float z = -4.0f - 7.2f * (float)i;
+                b->transform->localPosition = Vec3{-3.0f + 1.2f * (float)i, 0, z};
+                b->transform->localScale = Vec3{1.0f + 0.4f * (float)i, 1.0f + 0.4f * (float)i, 1.0f};
+            }
+            GameObject* wall = s.CreateGameObject("Wall");
+            auto* wr = wall->AddComponent<MeshRenderer>();
+            wr->mesh = Mesh::Cube(1.0f); wr->color = Color::FromBytes(40, 60, 90);
+            wall->transform->localPosition = Vec3{0, 0, -48.0f};
+            wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+            s.renderSettings.fog = true;
+            s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+            s.renderSettings.fogDensity = 0.05f;
+            s.renderSettings.fogColor = Color::FromBytes(180, 190, 205);
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye{0, 0, 3};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+            sc->Screen().fog.on = false;
+            const std::vector<std::uint8_t> analytic = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            CHECK(!sc->LastStats().volumetricFog);
+            sc->Screen().fog.on = true;
+            sc->Screen().fog.lightStrength = 0.0f;
+            const std::vector<std::uint8_t> vol = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            if (cc.compute) {
+                CHECK(sc->LastStats().volumetricFog);
+                int big = 0;
+                const double mean = MeanAbs(vol, analytic, &big);
+                std::printf("  froxel fog (no light scattering) against the analytic fog: mean %.2f, %d of %d off by > 40\n", mean, big, FW * FH);
+                CHECK(mean < 4.0 && big < FW * FH / 50);
+                if (shots) {
+                    rhitest::SaveUpright(std::string(shots) + "/okr_volfog_analytic.png", rhitest::FlipRows(analytic.data(), FW, FH), FW, FH);
+                    rhitest::SaveUpright(std::string(shots) + "/okr_volfog_froxel.png", rhitest::FlipRows(vol.data(), FW, FH), FW, FH);
+                }
+            }
+            sc->Screen() = keep;
+        }
+        // 2. Light shafts: the sun straight down, a roof over the left half; the fog under the roof is in the roof's
+        //    shadow, so it scatters no sunlight: darker on the left than on the right, which the analytic fog cannot show.
+        if (cc.compute) {
+            Scene s{"shafts"};
+            GameObject* roof = s.CreateGameObject("Roof");
+            auto* rr = roof->AddComponent<MeshRenderer>();
+            rr->mesh = Mesh::Cube(1.0f); rr->unlit = true; rr->color = Color::FromBytes(20, 20, 20);
+            roof->transform->localPosition = Vec3{-15.0f, 8.0f, -10.0f};
+            roof->transform->localScale = Vec3{30.0f, 0.5f, 40.0f};
+            GameObject* wall = s.CreateGameObject("Wall");
+            auto* wr = wall->AddComponent<MeshRenderer>();
+            wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(10, 10, 10);
+            wall->transform->localPosition = Vec3{0, 0, -30.0f};
+            wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+            GameObject* sunGo = s.CreateGameObject("Sun");
+            Light* sl = sunGo->AddComponent<Light>();
+            sl->type = Light::Type::Directional; sl->intensity = 1.5f;
+            sunGo->transform->localRotation = Quat::Euler(89.0f, 0.0f, 0.0f);
+            s.renderSettings.fog = true;
+            s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+            s.renderSettings.fogDensity = 0.04f;
+            s.renderSettings.fogColor = Color::FromBytes(60, 60, 70);
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            const Vec3 eye{0, 2, 6};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 2, -10}, Vec3{0, 1, 0});
+            auto lumaAt = [&](const std::vector<std::uint8_t>& px, int x, int y) { return Luma(px, ((std::size_t)y * FW + (std::size_t)x) * 4); };
+            sc->Screen().fog.on = true;
+            double msVol = 0, msAna = 0;
+            std::vector<std::uint8_t> vol, ana;
+            auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 4; ++f) vol = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            msVol = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
+            CHECK(sc->LastStats().volumetricFog);
+            sc->Screen().fog.on = false;
+            t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 4; ++f) ana = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            msAna = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
+            const int yMid = FH / 2 + 4;   // a little below the middle: under the roof's height on the left
+            const float vl = lumaAt(vol, FW / 5, yMid), vr = lumaAt(vol, FW * 4 / 5, yMid);
+            const float al = lumaAt(ana, FW / 5, yMid), ar = lumaAt(ana, FW * 4 / 5, yMid);
+            std::printf("  shafts: froxel fog luma left (under the roof) %.1f, right (sunlit) %.1f; analytic %.1f / %.1f;"
+                        " %.1f ms a frame with the froxel fog, %.1f with the analytic\n", vl, vr, al, ar, msVol, msAna);
+            CHECK(vr > vl + 15.0f);              // the sunlit fog scatters the sun, the shadowed fog does not
+            CHECK(std::fabs(ar - al) < 3.0f);    // the analytic fog is the same everywhere
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_volfog_shafts.png", rhitest::FlipRows(vol.data(), FW, FH), FW, FH);
+            ShadowsEnabled() = wasOn;
+            sc->Screen() = keep;
+        }
+        // 3. A point light in the fog: the fog around it glows (no shadow for local lights).
+        if (cc.compute) {
+            auto frameWith = [&](bool light) {
+                Scene s{"glow"};
+                GameObject* wall = s.CreateGameObject("Wall");
+                auto* wr = wall->AddComponent<MeshRenderer>();
+                wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(5, 5, 5);
+                wall->transform->localPosition = Vec3{0, 0, -20.0f};
+                wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+                GameObject* sunGo = s.CreateGameObject("Dim sun");   // a light so the default sun does not light the fog
+                Light* dl = sunGo->AddComponent<Light>();
+                dl->type = Light::Type::Directional; dl->intensity = 0.0f;
+                if (light) {
+                    GameObject* lg = s.CreateGameObject("Lamp");
+                    Light* pl = lg->AddComponent<Light>();
+                    pl->type = Light::Type::Point; pl->range = 6.0f; pl->intensity = 3.0f;
+                    pl->color = Color::FromBytes(255, 160, 60);
+                    lg->transform->localPosition = Vec3{0, 0, -6.0f};
+                }
+                s.renderSettings.fog = true;
+                s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                s.renderSettings.fogDensity = 0.08f;
+                s.renderSettings.fogColor = Color::FromBytes(15, 15, 20);
+                s.renderSettings.skybox = false;
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const Vec3 eye{0, 0, 4};
+                const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+                sc->Screen().fog.on = true;
+                return rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+            };
+            const std::vector<std::uint8_t> dark = frameWith(false), glow = frameWith(true);
+            const std::size_t centre = ((std::size_t)(FH / 2) * FW + (std::size_t)(FW / 2)) * 4, corner = ((std::size_t)4 * FW + 4) * 4;
+            std::printf("  a point light in the fog: centre %d %d %d with it, %d %d %d without; a far corner %d with, %d without\n",
+                        glow[centre], glow[centre + 1], glow[centre + 2], dark[centre], dark[centre + 1], dark[centre + 2], glow[corner], dark[corner]);
+            CHECK(glow[centre] > dark[centre] + 30 && glow[centre] > glow[centre + 2]);   // a warm glow where the lamp is
+            CHECK(std::abs((int)glow[corner] - (int)dark[corner]) < 25);                  // fading out of its range
+            sc->Screen() = keep;
+        }
     }
 
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }

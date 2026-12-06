@@ -303,7 +303,7 @@ int main() {
             CHECK(dev->GetCaps().rendererName == "Noop");
             // The draw counts below are the colour and shadow passes': TAA and SSR (on by default) add their own passes, so
             // they are off here; the "screen effects" step turns them on and counts them.
-            if (SceneRenderer* s0 = r->Scene3D()) { s0->Screen().antiAliasing = AntiAliasing::Host; s0->Screen().ssr.on = false; }
+            if (SceneRenderer* s0 = r->Scene3D()) { s0->Screen().antiAliasing = AntiAliasing::Host; s0->Screen().ssr.on = false; s0->Screen().fog.on = false; }
             rhitest::BoxScene b;
             const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
             const std::uint32_t* px = r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
@@ -400,6 +400,18 @@ int main() {
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
                 CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 5);   // motion, surface, weight, SSR, TAA
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
+                // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
+                b.s.renderSettings.fog = true;
+                b.s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                b.s.renderSettings.fogDensity = 0.05f;
+                sc->Screen().fog.on = true;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  volumetric fog on Noop: %d (compute %d)\n", (int)sc->LastStats().volumetricFog, (int)dev->GetComputeCaps().compute);
+                if (dev->GetComputeCaps().compute) CHECK(sc->LastStats().volumetricFog);
+                sc->Screen().fog.on = false;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                CHECK(!sc->LastStats().volumetricFog);
+                b.s.renderSettings.fog = false;
                 sc->Screen() = keep;
                 r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
                 CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);

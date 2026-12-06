@@ -530,6 +530,43 @@ GPU path slower there), paired bench runs of many_objects, shadows, terrain and 
 loaded by other builds (load 7 on 4 threads). Not measured on a GPU, where the gain is expected; Direct3D, Vulkan and
 Metal unverified.
 
+**Volumetric fog and light shafts** (`VolumetricFog.hpp`, `assets/shaders/okr/volfog.okayshader`, `volfog_atlas.okayshader`,
+`volfog_apply.okayshader`; on top of stage 5's compute). Where the scene's fog is on and the device has compute, the fog is
+a froxel grid instead of lit's analytic fog (which stays the fallback, and is turned off in lit for frames the grid
+draws): `ScreenSettings::fog` (`VolumetricFogSettings`), on by default, `OKAY_VOLUMETRIC_FOG=0` goes back.
+
+- **The grid:** 32 x 18 cells across the view, 48 depth slices spaced exponentially from 0.5 to the fog's own far distance
+  (linear fog: its end; exponential and height fog: where 2 % of the light gets through, at most 200), in a compute buffer.
+- **Scatter pass** (compute, one invocation per cell): the fog's density at the cell's centre (linear fog becomes the
+  density that leaves 2 % at its end and is zero before its start; exponential; height fog thinning above its height) and
+  the light it scatters: the fog colour (so with no lights it is exactly the analytic fog), the sun through its shadow
+  cascades (`sampleCompare` on the cascade atlas in a compute program: cells in a shadow scatter no sun, which makes the
+  light shafts) with a Henyey-Greenstein phase (g 0.5), and up to 8 point / spot lights in range (no shadows), times
+  `lightStrength` (0.35).
+- **Integrate pass** (compute, one invocation per column): front to back, T *= exp(-density x length), L += T x light x
+  (1 - exp(-density x length)); each slice keeps (L, T) at its far edge.
+- **Atlas:** the cells go into an RGBA16F picture (slices side by side) by one instanced draw of one-texel quads whose
+  per-instance data is the compute buffer itself (no trip through the CPU).
+- **Apply:** before the post chain, each pixel's distance (its own full-size linear depth pass: the post chain's half-size
+  one left halos at near edges) picks the two slices around it; frame x T + L. Pixels with nothing drawn (the sky) are left
+  alone, as the analytic fog does. With the filmic curve the frame runs through the HDR chain so the fog is added in
+  linear light before the curve, as lit adds its analytic fog (without that the first test differed by a mean of 22).
+- Unlit surfaces get the fog too (lit's analytic fog skips them); every other difference from the analytic fog is the
+  light it scatters.
+
+Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, 96 x 64): with the lights' scattering at 0 the grid draws the
+analytic fog's picture (mean difference 0.06, no pixel off by more than 40); the sun straight down with a roof over the
+left half: fog luma 46.9 under the roof and 160.2 in the sun (the analytic fog: 10.0 on both); a point light lights the fog
+around it (centre 90 66 36 against 7 7 10 without it, the far corner unchanged); 45.8-47.1 ms a frame against 21.9-23.0
+with the analytic fog at this size. The bench's `sky_fog` scene (320 x 180): 35.0 -> 21.8 fps, the picture changes (mean
+9.9 against the baseline: the sun's scattering, warm haze towards the sun), so `check_backend.py` compares with
+`OKAY_VOLUMETRIC_FOG=0`. Not measured on a GPU. Direct3D, Vulkan, Metal: the compute programs are checked as text and by
+our SPIR-V checker only.
+
+Fixed on the way (in the merged stage 4 part 3 code): a static mesh could be taken for an animated one when a new mesh
+object got a freed one's address in the frames after (a scene replaced by another), so it lost its index buffer and the
+GPU caster culling left it out; a change now counts towards "animated" only when the mesh keeps its arrays.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -553,7 +590,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
    steps each, from the depth and normal pictures), a bilateral blur that respects depth edges, and a temporal pass when
    there is a velocity picture. Pictures compared against the current AO in the bench `post` scene before it becomes the
    default.
-6. **Volumetric fog.** A froxel grid (view-aligned 3D picture, e.g. 160 x 90 x 64) filled with density and the lights'
+6. **Volumetric fog** (built: "Volumetric fog and light shafts" above). A froxel grid (view-aligned 3D picture, e.g. 160 x 90 x 64) filled with density and the lights'
    in-scattering (with the sun's cascades for shadowed shafts), integrated front to back, then sampled by the colour pass;
    needs compute and 3D textures (bgfx has both on Direct3D 11 / Vulkan / Metal / GL 4.3); the current height fog stays where
    they are missing.
@@ -648,6 +685,7 @@ programs; both a present path instead of read-back.
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 | `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
 | Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |
+| Volumetric fog | `okr_shaders`: both compute passes (a compare texture in a compute program) in every target, SPIR-V and MSL checked. `okay_renderer_gl`: the grid without light scattering against lit's analytic fog (mean 0.06), the sun's shafts under a roof (46.9 vs 160.2), a point light's glow | headless; Linux with Xvfb |
 | Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 

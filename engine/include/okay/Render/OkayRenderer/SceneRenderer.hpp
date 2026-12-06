@@ -25,6 +25,7 @@
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"
+#include "okay/Render/OkayRenderer/VolumetricFog.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -143,7 +144,8 @@ public:
         std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
         bool taa = false;                      ///< temporal anti-aliasing resolved this frame
         bool ssr = false;                      ///< screen-space reflections drawn this frame
-        std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR and TAA
+        std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
+        bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
@@ -183,6 +185,7 @@ public:
         AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
         TaaSettings taa;
         SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
+        VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }
@@ -301,6 +304,10 @@ private:
     // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
     ScreenSettings m_screenSettings;
     ScreenEffects m_screenFx;
+    VolumetricFog m_volFog;
+    bool m_volTried = false, m_volOk = false;
+    RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
     bool m_screenTried = false, m_screenOk = false;
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that

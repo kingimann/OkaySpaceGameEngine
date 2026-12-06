@@ -12,6 +12,17 @@
 namespace okay {
 namespace okr {
 
+bool EnsureFrameTarget(Device& dev, RenderTargetHandle& t, int& tw, int& th, TextureFormat& tf, int w, int h, TextureFormat format) {
+    if (t.Valid() && tw == w && th == h && tf == format) return true;
+    if (t.Valid()) dev.Destroy(t);
+    RenderTargetDesc d;
+    d.width = w; d.height = h; d.colorFormat = format; d.depth = false;
+    d.readBack = format == TextureFormat::RGBA8;
+    t = dev.CreateRenderTarget(d);
+    tw = w; th = h; tf = format;
+    return t.Valid();
+}
+
 float Halton(std::uint32_t index, std::uint32_t base) {
     if (base < 2) return 0.0f;
     double f = 1.0, r = 0.0;
@@ -123,15 +134,7 @@ RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle fr
                                            bool litSkyReflection) {
     m_passes = 0;
     if (!m_dev || !frame.Valid() || !m_motion.Valid() || !m_surface.Valid() || !m_weight.Valid()) return {};
-    if (!m_ssrOut.Valid() || m_sw != w || m_sh != h || m_sf != format) {
-        if (m_ssrOut.Valid()) m_dev->Destroy(m_ssrOut);
-        RenderTargetDesc d;
-        d.width = w; d.height = h; d.colorFormat = format; d.depth = false;
-        d.readBack = format == TextureFormat::RGBA8;   // the frame read back when no post chain follows
-        m_ssrOut = m_dev->CreateRenderTarget(d);
-        m_sw = w; m_sh = h; m_sf = format;
-        if (!m_ssrOut.Valid()) { m_error = "ssr target: " + m_dev->LastError(); return {}; }
-    }
+    if (!EnsureFrameTarget(*m_dev, m_ssrOut, m_sw, m_sh, m_sf, w, h, format)) { m_error = "ssr target: " + m_dev->LastError(); return {}; }
     SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
     const Mat4 inv = vp.Inverse();
     m_ssr.Uniform("u_ssrViewProj", vp.m);

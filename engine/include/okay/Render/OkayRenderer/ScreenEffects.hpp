@@ -24,6 +24,10 @@
 namespace okay {
 namespace okr {
 
+/// A frame-sized colour target kept between frames (an effect's output in place of the frame): made again when the size or
+/// the format changes; read back where it is RGBA8 (the picture when no post chain follows). False when it cannot be made.
+bool EnsureFrameTarget(Device& dev, RenderTargetHandle& t, int& tw, int& th, TextureFormat& tf, int w, int h, TextureFormat format);
+
 /// The radical inverse of `index` in `base` (the Halton sequence: 1 -> 1/2, 2 -> 1/4, 3 -> 3/4 in base 2). index >= 1.
 float Halton(std::uint32_t index, std::uint32_t base);
 /// The sub-pixel offset of frame `frame` in pixels (-0.5 .. 0.5 on each axis): Halton bases 2 (x) and 3 (y) over a cycle

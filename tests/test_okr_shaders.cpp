@@ -51,7 +51,7 @@ void WriteFile(const std::string& path, const std::string& text) {
     f << text;
 }
 const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
-const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr"};
+const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog_atlas", "volfog_apply"};
 
 int g_modules = 0, g_containers = 0, g_programs = 0;
 
@@ -360,6 +360,21 @@ int main() {
             if (cull.ok) {
                 CHECK(spirv::Validate(cull.compute.spirv).empty());
                 CHECK(rhi::CheckMslText(cull.compute.msl).empty());
+            }
+        }
+        // The volumetric fog's two passes (scatter, integrate): a compare texture (the sun's cascades) read in a compute
+        // program, two buffers.
+        for (float mode : {0.0f, 1.0f}) {
+            ProgramOptions co; co.defines = {{"MODE", mode}};
+            const CompiledProgram vf = oshader::CompileProgram(ReadFile(kDir + "volfog.okayshader"), co);
+            if (!vf.ok) std::cerr << "  volfog.okayshader: " << vf.FirstError() << "\n";
+            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 2);
+            if (vf.ok) {
+                const std::string bad = spirv::Validate(vf.compute.spirv);
+                if (!bad.empty()) std::cerr << "  volfog MODE " << mode << " SPIR-V: " << bad << "\n";
+                CHECK(bad.empty());
+                CHECK(rhi::CheckMslText(vf.compute.msl).empty());
+                if (mode < 0.5f) { CHECK(Has(vf.compute.glsl, "sampler2DShadow") && Has(vf.compute.hlsl, "SampleCmpLevelZero")); }
             }
         }
         // The rules, one error each.

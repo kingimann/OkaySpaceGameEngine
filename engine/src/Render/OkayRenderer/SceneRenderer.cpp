@@ -235,7 +235,7 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
         list.push_back({n, "", none, n});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
     }
-    for (const char* n : {"taa", "ssr"}) list.push_back({n, "", none, n});
+    for (const char* n : {"taa", "ssr", "volfog_atlas", "volfog_apply"}) list.push_back({n, "", none, n});
     for (float mode : {0.0f, 1.0f, 2.0f}) {
         const std::string label = mode > 0.5f ? std::string("motion (MODE ") + (mode > 1.5f ? "2" : "1") : std::string("motion (MODE 0");
         list.push_back({"motion", "", {{"MODE", mode}}, label + ")"});
@@ -273,6 +273,7 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
 SceneRenderer::ScreenSettings::ScreenSettings() {
     if (const char* a = std::getenv("OKAY_ANTIALIAS")) ParseAntiAliasing(a, antiAliasing);
     if (const char* v = std::getenv("OKAY_SSR")) ssr.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');   // 0 / off
+    if (const char* v = std::getenv("OKAY_VOLUMETRIC_FOG")) fog.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');
 }
 
 SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) { m_streamer.reset(new TextureStreamer(dev)); }
@@ -281,6 +282,8 @@ SceneRenderer::~SceneRenderer() {
     for (auto& kv : m_meshes) { m_dev.Destroy(kv.second.vb); m_dev.Destroy(kv.second.ib); }
     m_streamer->Clear();
     m_screenFx.Destroy();
+    m_volFog.Destroy();
+    m_dev.Destroy(m_fogDepthRt);
     m_sky.Destroy();
     m_post.Destroy();
     m_particles.Destroy();
@@ -444,6 +447,11 @@ void SceneRenderer::BuildPasses() {
     m_screenFx.Destroy();
     for (int i = 0; i < 3; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); }
     m_screenTried = m_screenOk = false;
+    m_volFog.Destroy();
+    m_volTried = m_volOk = false;
+    m_dev.Destroy(m_fogDepthRt);
+    m_fogDepthRt = RenderTargetHandle{};
+    m_fdw = m_fdh = 0;
 }
 
 namespace {
@@ -461,7 +469,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog", "volfog_atlas", "volfog_apply"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -1130,7 +1138,11 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
     // content and indexing its corners again each frame would cost more than they save, so it gets an entry of its own,
     // refilled with plain corners (stage 4 part 3: in the bench's water scene the rebuild was a tenth of the frame).
     constexpr std::uint32_t kAnimatedRun = 3;
-    l.changeRun = (l.key != 0 && l.changedFrame + 1 == m_frame) ? l.changeRun + 1 : 1;
+    // Only the same mesh object changing counts: a mesh animated in place keeps its arrays (at least its triangles or its
+    // vertices), while a new mesh object that happens to get a freed one's address (a scene replaced by another) has new
+    // ones; counting those made a new scene's static mesh "animated" (no index buffer, so no GPU caster culling).
+    const bool sameObject = l.tp == mesh.triangles.data() || l.vp == mesh.vertices.data();
+    l.changeRun = (l.key != 0 && l.changedFrame + 1 == m_frame && sameObject) ? l.changeRun + 1 : 1;
     l.changedFrame = m_frame;
     const bool animated = l.changeRun >= kAnimatedRun;
     l.vp = mesh.vertices.data();  l.vn = mesh.vertices.size();
@@ -1291,9 +1303,16 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     if (OcclusionCulling()) linearDepthReady();   // built now: building runs a device frame, never inside this frame's passes
     // The post chain (bloom, grading, exposure, ...) wants linear colour out of the mesh shader into a float target when
     // the filmic tone curve is on; with everything off the frame takes the plain RGBA8 path (the OpenGL renderer's rule).
-    const bool chain = (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing) &&
+    // Volumetric fog wanted (built below): with the filmic curve it needs the frame in linear light (the HDR chain), so
+    // the fog is added before the tone curve, as lit adds its analytic fog.
+    const bool volWanted = m_screenSettings.fog.on && FogActive(rs) && m_dev.GetComputeCaps().compute;
+    const bool chain = (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing || (volWanted && rs.tonemap)) &&
         ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; });
     const bool hdr = chain && rs.tonemap;
+    // Volumetric fog (VolumetricFog.hpp) where the scene has fog and the device has compute: it replaces lit's analytic fog
+    // this frame (which stays the fallback). Its programs are built now: building runs a device frame.
+    const bool volOn = volWanted && (hdr || !rs.tonemap) && linearDepthReady() &&
+        ensure(m_volTried, m_volOk, "volumetric fog", [&](std::string& why) { const bool k = m_volFog.Init(m_dev); if (!k) why = m_volFog.Error(); return k; });
     if (w <= 0 || h <= 0 || !EnsureTargets(w, h, hdr, samples, chain)) {
         m_error = "the colour target could not be made: " + m_dev.LastError();
         return false;
@@ -1443,7 +1462,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const float skyTop[4] = {sky.top.x, sky.top.y, sky.top.z, 0}, skyHor[4] = {sky.horizon.x, sky.horizon.y, sky.horizon.z, 0},
                 skyBot[4] = {sky.bottom.x, sky.bottom.y, sky.bottom.z, 0};
     const Vec3 fc = EffectiveFogColor(rs);
-    const float fogColor[4] = {fc.x, fc.y, fc.z, FogActive(rs) ? 1.0f : 0.0f};
+    const float fogColor[4] = {fc.x, fc.y, fc.z, FogActive(rs) && !volOn ? 1.0f : 0.0f};   // volumetric fog replaces it
     const float fogParams[4] = {rs.fogStart, rs.fogEnd, rs.fogDensity, (float)rs.fogMode};
     const float fogHeight[4] = {rs.fogHeight, rs.fogFalloff, 0, 0};
     const float lightCount[4] = {(float)lights.size(), 0, 0, 0};
@@ -1879,6 +1898,56 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 3; }
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }
+    }
+    // ---- volumetric fog: the froxel grid (compute), applied by distance --------------------------------------------------
+    // Its own full-size distance picture (the post chain's is half size, which leaves halos at the edges of near objects).
+    auto fogDepth = [&]() {
+        if (!linearDepthReady()) return false;
+        if (!m_fogDepthRt.Valid() || m_fdw != w || m_fdh != h) {
+            m_dev.Destroy(m_fogDepthRt);
+            RenderTargetDesc d;
+            d.width = w; d.height = h; d.color = true; d.depth = true;
+            m_fogDepthRt = m_dev.CreateRenderTarget(d);
+            m_fdw = w; m_fdh = h;
+            if (!m_fogDepthRt.Valid()) return false;
+        }
+        DrawLinearDepth(postView++, m_fogDepthRt, vp, eye, w, h, 0.0f);
+        return true;
+    };
+    if (volOn && fogDepth()) {
+        VolumetricFogInput vi;
+        vi.vp = vp;
+        vi.eye = eye;
+        auto toFrame = [&](float c) { return hdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };   // the frame's light
+        vi.fogColor[0] = toFrame(fc.x); vi.fogColor[1] = toFrame(fc.y); vi.fogColor[2] = toFrame(fc.z);
+        vi.fogMode = rs.fogMode; vi.fogStart = rs.fogStart; vi.fogEnd = rs.fogEnd; vi.fogDensity = rs.fogDensity;
+        vi.fogHeight = rs.fogHeight; vi.fogFalloff = rs.fogFalloff;
+        if (sun) {
+            vi.sun = true;
+            vi.toSun = toSun;
+            vi.sunColor[0] = sun->color.x; vi.sunColor[1] = sun->color.y; vi.sunColor[2] = sun->color.z;
+        }
+        if (shadowOn) {
+            vi.cascades = plan.cascades;
+            vi.cascadeMatrices = casM;
+            vi.cascadeSpheres = casSphere;
+            vi.shadowMap = shadowTex;
+        }
+        for (const LightSample& ls : lights) {
+            if ((ls.type != 1 && ls.type != 2) || vi.lights >= 8) continue;
+            const int k = vi.lights++;
+            const Vec3 d = ls.dir.Normalized();
+            vi.lightPos[k * 4 + 0] = ls.pos.x; vi.lightPos[k * 4 + 1] = ls.pos.y; vi.lightPos[k * 4 + 2] = ls.pos.z; vi.lightPos[k * 4 + 3] = (float)ls.type;
+            vi.lightDir[k * 4 + 0] = d.x; vi.lightDir[k * 4 + 1] = d.y; vi.lightDir[k * 4 + 2] = d.z; vi.lightDir[k * 4 + 3] = ls.range;
+            vi.lightColor[k * 4 + 0] = ls.color.x; vi.lightColor[k * 4 + 1] = ls.color.y; vi.lightColor[k * 4 + 2] = ls.color.z;
+            vi.lightCone[k * 4 + 0] = ls.cosOuter; vi.lightCone[k * 4 + 1] = ls.cosInner;
+        }
+        vi.depthFar = ssao::kFar;
+        const RenderTargetHandle o = m_volFog.Apply(postView, m_screenSettings.fog, vi, m_dev.RenderTargetColor(pt.frame),
+                                                    m_dev.RenderTargetColor(m_fogDepthRt), w, h,
+                                                    hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8);
+        if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.volumetricFog = true; m_stats.screenPasses += (std::uint32_t)m_volFog.LastPasses(); }
+        else Log::Error("[OkayRenderer] volumetric fog: ", m_volFog.Error());
     }
     std::uint16_t postEnd = postView;
     if (chain) {

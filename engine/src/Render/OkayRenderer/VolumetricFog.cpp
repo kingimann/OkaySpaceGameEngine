@@ -1,0 +1,201 @@
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer's volumetric fog and light shafts (VolumetricFog.hpp). The far distance for exponential fog is where
+// exp(-density x d) = 2 % (d = 3.912 / density), the linear fog's density is chosen to leave 2 % at its end. Our own code.
+// ---------------------------------------------------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/VolumetricFog.hpp"
+
+#include "okay/Render/OkayRenderer/EngineShaders.hpp"
+#include "okay/Render/OkayRenderer/ScreenEffects.hpp"   // EnsureFrameTarget
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace okay {
+namespace okr {
+
+bool VolumetricFog::Init(Device& dev) {
+    Destroy();
+    m_error.clear();
+    if (!dev.GetComputeCaps().compute) { m_error = "no compute on this device"; return false; }
+    ShaderTarget target;
+    std::string src, path;
+    if (!ShaderTargetFor(dev.GetCaps().backend, target) || !EngineShaderSource("volfog", src, &path)) {
+        m_error = "no volfog program for this backend";
+        return false;
+    }
+    for (int mode = 0; mode < 2; ++mode) {
+        oshader::ProgramOptions o;
+        o.defines = {{"MODE", (float)mode}};
+        const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "volfog.okayshader (built in)" : path);
+        if (!b.ok) { m_error = b.error; Destroy(); return false; }
+        ProgramHandle& p = mode == 0 ? m_scatter : m_integrate;
+        p = dev.CreateComputeProgram(ToComputeProgramDesc(b));
+        if (!p.Valid()) { m_error = "volfog: " + dev.LastError(); if (m_scatter.Valid()) dev.Destroy(m_scatter); m_scatter = {}; return false; }
+        for (const oshader::ProgramBuffer& pb : b.info.buffers) {
+            if (pb.name == "cells") m_stage[mode][0] = pb.stage;
+            if (pb.name == "result") m_stage[mode][1] = pb.stage;
+        }
+    }
+    m_dev = &dev;   // (the PassPrograms below take the device themselves)
+    if (!m_atlasProg.Build(dev, "volfog_atlas") || !m_apply.Build(dev, "volfog_apply") || !m_quad.Make(dev)) {
+        m_error = !m_atlasProg.Valid() ? m_atlasProg.Error() : !m_apply.Valid() ? m_apply.Error() : dev.LastError();
+        Destroy();
+        return false;
+    }
+    return true;
+}
+
+void VolumetricFog::Destroy() {
+    if (m_dev) {
+        if (m_scatter.Valid()) m_dev->Destroy(m_scatter);
+        if (m_integrate.Valid()) m_dev->Destroy(m_integrate);
+        if (m_cells.Valid()) m_dev->Destroy(m_cells);
+        if (m_result.Valid()) m_dev->Destroy(m_result);
+        if (m_atlas.Valid()) m_dev->Destroy(m_atlas);
+        if (m_out.Valid()) m_dev->Destroy(m_out);
+    }
+    m_scatter = m_integrate = ProgramHandle{};
+    m_cells = m_result = ComputeBufferHandle{};
+    m_atlas = m_out = RenderTargetHandle{};
+    m_cellCount = 0;
+    m_aw = m_ah = m_ow = m_oh = 0;
+    m_atlasProg.Destroy();
+    m_apply.Destroy();
+    m_quad.Destroy();
+    m_dev = nullptr;
+}
+
+float VolumetricFog::FarDistance(const VolumetricFogSettings& s, const VolumetricFogInput& in) {
+    if (s.farDistance > 0.0f) return s.farDistance;
+    float far = 200.0f;
+    if (in.fogMode == 0) far = in.fogEnd;
+    else if (in.fogDensity > 0.0f) far = 3.912f / in.fogDensity;   // 2 % left
+    return std::min(std::max(far, s.nearDistance * 2.0f + 1.0f), 200.0f);
+}
+
+bool VolumetricFog::EnsureResources(const VolumetricFogSettings& s, int w, int h, TextureFormat format) {
+    const int cols = std::max(s.columns, 1), rows = std::max(s.rows, 1), slices = std::min(std::max(s.slices, 1), 64);
+    const std::uint32_t cells = (std::uint32_t)(cols * rows * slices);
+    if (cells != m_cellCount || !m_cells.Valid()) {
+        if (m_cells.Valid()) m_dev->Destroy(m_cells);
+        if (m_result.Valid()) m_dev->Destroy(m_result);
+        m_cells = m_dev->CreateComputeBuffer(cells);
+        m_result = m_dev->CreateComputeBuffer(cells * 2u, nullptr, 2);
+        m_cellCount = cells;
+        if (!m_cells.Valid() || !m_result.Valid()) { m_error = "volfog buffers: " + m_dev->LastError(); m_cellCount = 0; return false; }
+    }
+    m_tiles = std::max(1, (int)std::ceil(std::sqrt((double)slices * rows / cols)));   // a roughly square atlas
+    const int aw = m_tiles * cols, ah = ((slices + m_tiles - 1) / m_tiles) * rows;
+    if (!m_atlas.Valid() || aw != m_aw || ah != m_ah) {
+        if (m_atlas.Valid()) m_dev->Destroy(m_atlas);
+        RenderTargetDesc d;
+        d.width = aw; d.height = ah; d.colorFormat = TextureFormat::RGBA16F; d.depth = false;
+        m_atlas = m_dev->CreateRenderTarget(d);
+        m_aw = aw; m_ah = ah;
+        if (!m_atlas.Valid()) { m_error = "volfog atlas: " + m_dev->LastError(); return false; }
+    }
+    if (!EnsureFrameTarget(*m_dev, m_out, m_ow, m_oh, m_of, w, h, format)) { m_error = "volfog target: " + m_dev->LastError(); return false; }
+    return true;
+}
+
+RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFogSettings& s, const VolumetricFogInput& in,
+                                        TextureHandle frame, TextureHandle depth, int w, int h, TextureFormat format) {
+    m_passes = 0;
+    if (!m_dev || !frame.Valid() || !depth.Valid() || w <= 0 || h <= 0) { m_error = "volfog: nothing to work on"; return {}; }
+    if (!EnsureResources(s, w, h, format)) return {};
+    Device& dev = *m_dev;
+    const int cols = std::max(s.columns, 1), rows = std::max(s.rows, 1), slices = std::min(std::max(s.slices, 1), 64);
+    const float nearD = std::max(s.nearDistance, 0.01f), farD = std::max(FarDistance(s, in), nearD * 1.01f);
+    const float grid[4] = {(float)cols, (float)rows, (float)slices, (float)m_tiles};
+    const float range[4] = {nearD, farD, std::log(farD / nearD), 0.0f};
+    const Mat4 inv = in.vp.Inverse();
+    const float eye[4] = {in.eye.x, in.eye.y, in.eye.z, 0.0f};
+    const float fog[4] = {in.fogColor[0], in.fogColor[1], in.fogColor[2], (float)in.fogMode};
+    const float fogP[4] = {in.fogStart, in.fogEnd, in.fogDensity, s.lightStrength};
+    const float fogH[4] = {in.fogHeight, in.fogFalloff, 0.0f, 0.0f};
+    const float sun[4] = {in.toSun.x, in.toSun.y, in.toSun.z, in.sun ? 1.0f : 0.0f};
+    const float sunC[4] = {in.sunColor[0], in.sunColor[1], in.sunColor[2], std::min(std::max(s.sunPhase, -0.95f), 0.95f)};
+    const int casc = std::min(std::max(in.cascades, 0), 4);
+    const bool shadow = casc > 0 && in.cascadeMatrices && in.cascadeSpheres && in.shadowMap.Valid();
+    const float shadowU[4] = {shadow ? 1.0f : 0.0f, (float)std::max(casc, 1), 0.0f, 0.0f};
+    float casM[16 * 4] = {}, casS[4 * 4] = {};
+    if (shadow) { std::copy(in.cascadeMatrices, in.cascadeMatrices + 16 * casc, casM); std::copy(in.cascadeSpheres, in.cascadeSpheres + 4 * casc, casS); }
+    const float lightCount[4] = {(float)std::min(std::max(in.lights, 0), 8), 0.0f, 0.0f, 0.0f};
+    auto set = [&](ProgramHandle p, const char* name, const float* v, std::uint16_t n = 1) { dev.SetUniform(dev.FindUniform(p, name), v, n); };
+    for (int mode = 0; mode < 2; ++mode) {
+        const ProgramHandle p = mode == 0 ? m_scatter : m_integrate;
+        set(p, "u_vfGrid", grid);
+        set(p, "u_vfRange", range);
+        if (mode == 0) {
+            set(p, "u_vfInvViewProj", inv.m);
+            set(p, "u_vfEye", eye);
+            set(p, "u_vfFog", fog);
+            set(p, "u_vfFogParams", fogP);
+            set(p, "u_vfFogHeight", fogH);
+            set(p, "u_vfSun", sun);
+            set(p, "u_vfSunColor", sunC);
+            set(p, "u_vfShadow", shadowU);
+            set(p, "u_vfCascade", casM, 4);
+            set(p, "u_vfCascadeSphere", casS, 4);
+            set(p, "u_vfLightCount", lightCount);
+            set(p, "u_vfLightPos", in.lightPos, 8);
+            set(p, "u_vfLightDir", in.lightDir, 8);
+            set(p, "u_vfLightColor", in.lightColor, 8);
+            set(p, "u_vfLightCone", in.lightCone, 8);
+            SamplerDesc cmp; cmp.clamp = true; cmp.compareLessEqual = true;
+            if (shadow) dev.SetTexture(0, dev.FindUniform(p, "s_shadowMap"), in.shadowMap, cmp);
+            dev.SetComputeBuffer((std::uint8_t)m_stage[0][0], m_cells, BufferAccess::Write);
+            dev.Dispatch(view, p, (m_cellCount + 63) / 64);
+        } else {
+            dev.SetComputeBuffer((std::uint8_t)m_stage[1][0], m_cells, BufferAccess::Read);
+            dev.SetComputeBuffer((std::uint8_t)m_stage[1][1], m_result, BufferAccess::Write);
+            dev.Dispatch(view, p, ((std::uint32_t)(cols * rows) + 63) / 64);
+        }
+        ++m_passes;
+    }
+    // The cells into the atlas: one instanced one-texel quad per cell (in the same view, after the dispatches).
+    {
+        ViewDesc v;
+        v.target = m_atlas;
+        v.width = m_aw; v.height = m_ah;
+        v.clearColor = true; v.clear[3] = 1.0f;   // T = 1 where no cell writes
+        dev.SetView(view, v);
+        m_atlasProg.Uniform4("u_vfAtlas", (float)m_aw, (float)m_ah);
+        m_quad.Bind();
+        dev.SetInstanceBuffer(m_result, 0, m_cellCount);
+        RenderState st;
+        st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+        m_atlasProg.Submit(view, st);
+        ++view;
+        ++m_passes;
+    }
+    // Applied to the frame by distance.
+    {
+        ViewDesc v;
+        v.target = m_out;
+        v.width = w; v.height = h;
+        dev.SetView(view, v);
+        m_apply.Uniform4("u_uvFlip", dev.GetCaps().originBottomLeft ? 0.0f : 1.0f);
+        m_apply.Uniform("u_vfGrid", grid);
+        m_apply.Uniform("u_vfRange", range);
+        m_apply.Uniform4("u_vfAtlas", (float)m_aw, (float)m_ah);
+        m_apply.Uniform4("u_vfDepth", in.depthFar);
+        SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+        SamplerDesc linear; linear.clamp = true;
+        m_apply.Texture("frame", frame, nearest);
+        m_apply.Texture("depth", depth, nearest);
+        m_apply.Texture("atlas", dev.RenderTargetColor(m_atlas), linear);
+        m_quad.Bind();
+        RenderState st;
+        st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+        m_apply.Submit(view, st);
+        ++view;
+        ++m_passes;
+    }
+    return m_out;
+}
+
+} // namespace okr
+} // namespace okay

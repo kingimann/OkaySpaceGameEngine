@@ -224,7 +224,7 @@ the failed check's position (an object has no trace table) and ends the process 
 | Machine | Status |
 |---|---|
 | Linux x86-64 | **Implemented**: built with `bash okayscript/native/build.sh` (g++), where all testing happens |
-| Windows x64 (`okayscript.exe`) | **Experimental, unverified on Windows**: cross-compiled with MinGW (`build.sh --windows`), one static file; test builds of the editor ship it as `Tools/okayscript.exe` with `Tools/okay/` and the VS Code extension. Its default target is windows-x64; `run` writes the program to `%TEMP%` |
+| Windows x64 (`okayscript.exe`) | **Experimental**: cross-compiled with MinGW (`build.sh --windows`), one static file; releases ship it as `Tools\okayscript.exe` with `Tools\okay\` (test builds also with the VS Code extension); GitHub's okaycodegen-run job runs `build` and `run` with it on a real Windows machine (`examples/okayscript_native`), nothing more is checked on Windows. Its default target is windows-x64; `run` writes the program to `%TEMP%` |
 | Linux ARM64 | the C++ code is portable, but nobody has built it there; its default target would still be linux-x64 (`HostTarget()` knows only Windows and "not Windows"), so pass `--target linux-arm64`, and `run` would not work |
 | macOS | not built (parked) |
 

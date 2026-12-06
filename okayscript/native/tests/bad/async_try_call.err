@@ -1,0 +1,1 @@
+bad/async_try_call.okay:8:17: error OS2208: a call of an async function gives its task at once and cannot fail here: the error comes at `try await t` (or `try t.Wait()`)

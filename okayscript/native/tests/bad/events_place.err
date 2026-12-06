@@ -1,0 +1,1 @@
+bad/events_place.okay:8:6: error OS2224: `emit` raises an event named by a name or a field (`emit player.Died(5)`)

@@ -1,0 +1,17 @@
+listening on loopback: true, port picked: true
+echo: true
+echo 20000 bytes: true
+twenty clients answered: 20
+peer of the client is the server: true
+peer of the server's end is the client: true
+read to the end: last words
+write after ShutdownWrite: the connection is closed for writing
+read with nothing sent: timed out
+accept with nobody there: timed out
+the stream still works after a timeout: true
+ConnectTimeout: timed
+connect to a closed port: connection refused
+ConnectTimeout to a closed port: connection refused
+listen on a port in use: address already in use
+write on a closed stream: the socket is closed
+open after close: false

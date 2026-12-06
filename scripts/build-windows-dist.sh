@@ -235,6 +235,7 @@ okayscript_async
 okayscript_bytecode
 okayscript_native
 okayscript_old_project
+okayscript_net
 old_project
 own_readers
 own_wav

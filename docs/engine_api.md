@@ -546,7 +546,7 @@ Keyboard, mouse and gamepad.
 
 | In a script | Node | Kind | Inputs | Gives | What it does |
 |---|---|---|---|---|---|
-| `Input.mousePosition` | `Input.mousePosition` | value | - | mousePosition (Vector3) | The cursor in screen pixels (x, y; z is 0). |
+| `Input.mousePosition` | `Input.mousePosition` | value | - | mousePosition (Vector3) | The pointer in window pixels (X right, Y down). |
 | `Input.gamepadConnected` | `Input.gamepadConnected` | value | - | gamepadConnected (Bool) | True while a controller is plugged in. |
 | `Input.swipeDirection` | `Input.swipeDirection` | value | - | swipeDirection (Text) | "up", "down", "left" or "right" when a swipe happened this frame, otherwise empty. |
 | `Input.pinchScale` | `Input.pinchScale` | value | - | pinchScale (Number) | How far apart two fingers are compared with where the pinch began. 1 means unchanged. Greater than 1 means they moved apart. |
@@ -601,12 +601,12 @@ Frame timing.
 | `Time.physicsSteps = physicsSteps` | `Time.physicsSteps=` | step | physicsSteps (Number) | - | How many times a second physics runs. 50 is the usual rate. 0 runs physics once per frame. |
 | `Time.smoothPhysics` | `Time.smoothPhysics` | value | - | smoothPhysics (Bool) | Draw bodies between physics steps so motion stays smooth at any frame rate. |
 | `Time.smoothPhysics = smoothPhysics` | `Time.smoothPhysics=` | step | smoothPhysics (Bool) | - | Draw bodies between physics steps so motion stays smooth at any frame rate. |
-| `Time.timeScale` | `Time.timeScale` | value | - | timeScale (Number) | How fast time passes: 1 normal, 0.5 slow motion, 0 paused. |
-| `Time.timeScale = timeScale` | `Time.timeScale=` | step | timeScale (Number) | - | How fast time passes: 1 normal, 0.5 slow motion, 0 paused. |
+| `Time.timeScale` | `Time.timeScale` | value | - | timeScale (Number) | How fast game time runs (1 = normal, 0.5 = half speed). |
+| `Time.timeScale = timeScale` | `Time.timeScale=` | step | timeScale (Number) | - | How fast game time runs (1 = normal, 0.5 = half speed). |
 | `Time.sessionTime` | `Time.sessionTime` | value | - | sessionTime (Number) | Seconds of game time since this Play began (Time.time keeps counting across Plays; this starts from 0 each time). |
 | `Time.sessionUnscaledTime` | `Time.sessionUnscaledTime` | value | - | sessionUnscaledTime (Number) | Real seconds since this Play began: a pause, slow motion and hit stops do not change it. |
 | `Time.sessionFrameCount` | `Time.sessionFrameCount` | value | - | sessionFrameCount (Number) | Frames since this Play began. |
-| `Time.unscaledDeltaTime` | `Time.unscaledDeltaTime` | value | - | unscaledDeltaTime (Number) | Real seconds since the last frame: not slowed by timeScale, a hit stop or a pause (animate a menu with it). |
+| `Time.unscaledDeltaTime` | `Time.unscaledDeltaTime` | value | - | unscaledDeltaTime (Number) | Seconds since the last frame, ignoring the time scale and pauses. |
 | `Time.unscaledTime` | `Time.unscaledTime` | value | - | unscaledTime (Number) | Real seconds since the game started: a pause, slow motion and hit stops do not change it. |
 | `Time.fps` | `Time.fps` | value | - | fps (Number) | Frames per second over the last half second of real frame times (0 before the first frame). |
 | `Time.hitchCount` | `Time.hitchCount` | value | - | hitchCount (Number) | How many frames took over a tenth of a second since this Play began. |
@@ -935,7 +935,7 @@ Maths helpers.
 
 | In a script | Node | Kind | Inputs | Gives | What it does |
 |---|---|---|---|---|---|
-| `Mathf.PI` | `Mathf.PI` | value | - | PI (Number) | 3.14159... |
+| `Mathf.PI` | `Mathf.PI` | value | - | PI (Number) | The number pi (3.14159...), half a turn in radians. |
 | `Mathf.Abs(value)` | `Mathf.Abs/1` | value | value (Number) | Result (Number) | The value without its sign. |
 | `Mathf.Sqrt(value)` | `Mathf.Sqrt/1` | value | value (Number) | Result (Number) | Square root. |
 | `Mathf.Sin(value)` | `Mathf.Sin/1` | value | value (Number) | Result (Number) | Sine (radians). |
@@ -950,8 +950,8 @@ Maths helpers.
 | `Mathf.Max(a, b)` | `Mathf.Max/2` | value | a (Number), b (Number) | Result (Number) | The larger value. |
 | `Mathf.Pow(value, power)` | `Mathf.Pow/2` | value | value (Number), power (Number) | Result (Number) | value to the power. |
 | `Mathf.Atan2(y, x)` | `Mathf.Atan2/2` | value | y (Number), x (Number) | Result (Number) | Angle of (x, y) in radians. |
-| `Mathf.Clamp(value, min, max)` | `Mathf.Clamp/3` | value | value (Number), min (Number), max (Number) | Result (Number) | Keep between min and max. |
-| `Mathf.Lerp(a, b, t)` | `Mathf.Lerp/3` | value | a (Number), b (Number), t (Number) | Result (Number) | Blend from a (t = 0) to b (t = 1). |
+| `Mathf.Clamp(value, low, high)` | `Mathf.Clamp/3` | value | value (Number), low (Number), high (Number) | Result (Number) | The value kept between low and high. |
+| `Mathf.Lerp(a, b, t)` | `Mathf.Lerp/3` | value | a (Number), b (Number), t (Number) | Result (Number) | The number t of the way from a to b (t 0 to 1). |
 | `Mathf.MoveTowards(current, target, maxDelta)` | `Mathf.MoveTowards/3` | value | current (Number), target (Number), maxDelta (Number) | Result (Number) | Step from current toward target by at most maxDelta. |
 
 ## Automation

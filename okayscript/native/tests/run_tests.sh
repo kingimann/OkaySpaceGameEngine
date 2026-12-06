@@ -7,7 +7,7 @@
 #   windows-x64  each program is built twice: with --windows-stand-ins (the Windows code, adapters and operating
 #                system layer as a Linux ELF whose kernel32 functions are stand-ins, OkayCodegen x64/windows_pe.hpp),
 #                which runs here and must give the same output, exit code and trace; and as the real .exe, which
-#                check_pe checks (PE32+ console program, only kernel32.dll imports). The .exe files cannot run here;
+#                check_pe checks (PE32+ console program, kernel32.dll imports, and ws2_32.dll for okay.net). The .exe files cannot run here;
 #                with OKAYSCRIPT_EXE_DIR set they are kept there (the okaycodegen-run workflow runs some on Windows).
 #                The stand-in ELF has no .debug_line, so check_dwarf is not run for it.
 # run/NAME.okay    is compiled with `okayscript build`, the program runs as a real process, and its standard output and

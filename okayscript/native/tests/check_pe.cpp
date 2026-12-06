@@ -3,9 +3,9 @@
 //   check_pe <program.exe> <map>
 // The file must be a PE32+ console program for x86-64: the "MZ" header and its pointer to "PE\0\0", machine AMD64
 // (0x8664), an executable image, the PE32+ optional header (magic 0x20B), the console subsystem (3), an entry point
-// inside an executable section, an 8 MiB stack reserve, and an import directory with one DLL, kernel32.dll (as the
-// compiler writes the name), whose
-// imported names are exactly the map's "import" lines (by name, none by ordinal). No C runtime DLL or name may be in
+// inside an executable section, an 8 MiB stack reserve, and an import directory with kernel32.dll first (as the
+// compiler writes the name) and at most ws2_32.dll besides (okay.net's Winsock functions, stage 14), whose imported
+// names are exactly the map's "import NAME DLL" lines (by name, none by ordinal). No C runtime DLL or name may be in
 // the file. The map is checked as check_exe checks it (reader_util.hpp, checkMap).
 //   check_pe --linked <program.exe> <map>
 // A C or C++ program on Windows with OkayScript objects linked in (`--target windows-x64 --emit obj`, design note section
@@ -150,14 +150,19 @@ int main(int argc, char** argv) {
             if (e >> 63) return fail("an import by ordinal");
             std::size_t hint = FileOffset(secs, e & 0x7FFFFFFFULL);
             if (!hint) return fail("a hint/name entry is outside the sections");
-            names.push_back(CString(b, hint + 2));
+            std::string dll = dlls.back();
+            for (char& c : dll) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);  // DLL names: any case
+            names.push_back(dll + " " + CString(b, hint + 2));
         }
     }
     if (linked) return checkLinked(b, opt, secs, dlls, names, argv[2]);
-    if (dlls.size() != 1 || dlls[0] != "kernel32.dll") {
+    // kernel32.dll first; ws2_32.dll too when the program uses okay.net (stage 14); no other DLL.
+    bool wrongDll = dlls.empty() || dlls[0] != "kernel32.dll";
+    for (std::size_t i = 1; i < dlls.size(); ++i) wrongDll = wrongDll || dlls[i] != "ws2_32.dll" || i > 1;
+    if (wrongDll) {
         std::string all;
         for (const std::string& d : dlls) all += " " + d;
-        return fail("imports from other DLLs than kernel32.dll:" + all);
+        return fail("imports from other DLLs than kernel32.dll (and ws2_32.dll):" + all);
     }
     const std::string bytes(b.begin(), b.end());
     for (const char* word : {"msvcrt", "MSVCRT", "ucrtbase", "UCRTBASE", "vcruntime", "VCRUNTIME", "api-ms-win-crt", "libc"})
@@ -171,7 +176,7 @@ int main(int argc, char** argv) {
         std::string got, want;
         for (const std::string& n : names) got += " " + n;
         for (const std::string& n : mapImports) want += " " + n;
-        return fail("kernel32 imports are" + got + ", the map says" + want);
+        return fail("the imports are" + got + ", the map says" + want);
     }
     return 0;
 }

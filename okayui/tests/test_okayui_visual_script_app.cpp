@@ -116,6 +116,11 @@ int main() {
         CHECK(app.WindowTitle() == "Player.okayvs - Space Run - Visual Script");
         CHECK(!app.Active().g.dirty);
         CHECK(app.Active().g.nodes.size() == 12);
+        // The block library is built over the first frames, and its loading bar shows once that has taken 250 ms of real time.
+        // The bar takes a row off the canvas, so on a slow machine Frame All centred the graph higher and both pictures moved
+        // (main went red on a loaded CI runner). The pictures are of the app once loaded: the library is finished first.
+        app.FinishWork();
+        CHECK(app.Work().empty());
         app.FrameAll();
         sim.Move(5, H - 5);
         sim.Frames(3, ui);
@@ -130,7 +135,7 @@ int main() {
         CHECK(bx1 > bx0 && by1 > by0);
 
         // ---- the Add Block list: a click on empty canvas, Space, type, Enter ----
-        app.FinishWork();   // the block library is built over the first frames (with its bar): the picture is of the whole list
+        app.FinishWork();   // still the whole library (finished above): the picture is of the whole list
         float ex = 0, ey = 0;
         CHECK(EmptySpot(app, app.Active().g, 40, 90, W * 0.6f, H - 80, ex, ey));
         sim.Click(ex, ey, ui);

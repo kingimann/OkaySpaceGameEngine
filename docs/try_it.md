@@ -120,12 +120,9 @@ release job or the installer build for this change.
 | osasyncio | OkayScript async I/O: `async` code awaits sockets (`ReadAsync`, `WriteAsync`, `AcceptAsync`, `ConnectAsync`), files (`async.ReadFile`, `WriteFile`, `AppendFile`) and other programs (`okay.process`) without a thread per waiting task | `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo` | New on `claude2/okayscript-async-io`, not merged or released; tested on Linux (all three targets; Windows through our stand-ins); real Windows is unverified |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
-| oslive | The engine's live-stream layer (chat commands with cooldowns and limits, moderation, the viewer list, the event hub and the stream simulator) written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_stream\live_demo.okay` | New on `claude2/okayscript-port-optimize-4`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
 | osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
-| osoptimize | The engine's portal visibility, software occlusion buffer, draw call batch planner, scene optimization report, mesh simplifier with LOD chains, and static mesh merge written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_stream\optimize_demo.okay` | New on `claude2/okayscript-port-optimize-2` and `-optimize-3`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
-| osstream | The engine's world streaming grid, LOD level choice and texture mip budget written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_stream\stream_demo.okay` | New on `claude2/okayscript-port-stream`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
@@ -2693,45 +2690,6 @@ engine's input tests run here (`test_input_deep`, `test_input_keyboard_mouse`, `
 `test_ui_input_guard`, `test_okayscript_systems`) pass with either version. Unverified: a real Windows run (steps 2 to 6), a real touch screen, a real
 controller. Builds for other systems than Linux and Windows (MSVC, macOS, the web) have only the C++ version.
 
-## oslive. OkayScript live-stream ports: commands, moderation, viewers, the hub and the simulator (comparative, not switched on)
-
-**What it is.** The engine's live-stream code (the part that turns a Twitch, YouTube or Kick chat into game events) was
-written again in OkayScript, beside the C++: cleaning chat text, reading `!commands`, cooldowns and rate limits,
-ignored viewers and banned words, the list of viewers who joined and left, the hub that puts it all together, and the
-stream simulator that plays a script of a pretend stream with no internet. The engine still runs the C++ copies. A
-test program runs both copies on the same inputs and shows they give the same answers. Tracker row: "Streaming and
-optimization" in `docs/status/okayscript_migration.md`; design note 88.
-
-**Steps (Windows, release or test build from the first release after this is merged).**
-1. Open a Command Prompt in the folder with `OkaySpace.exe`.
-2. Run `Tools\okayscript.exe run examples\okayscript_stream\live_demo.okay`.
-   It compiles the demo (with the port files the release puts beside it, and `engine\core\rng.okay` beside them) and
-   runs it. Nothing goes on line.
-
-**What you should see.** Exactly the lines in `examples\okayscript_stream\live_demo.out`:
-- Text: a right-to-left mark and a bell character become spaces (`"hi there !"`); a long name is cut to 6 letters
-  (`"Zoë th"`); `!Vote "red team" now` reads as `vote [red team] [now]`.
-- `A broken script is refused: line 1: unknown event 'dance'`, then `The script queued 24 events.`
-- Events every half second: the simulator connecting, viewers joining and chatting, `command:jump by bob` with
-  `args [high]`; dave's message with the banned word shown as `(message hidden)`; `command:spawn` only for the
-  moderator mia; a follow, a sub, a cheer of 100, a reward (`Hydrate Now`, 300), a raid of 42; a crowd of
-  `viewer1`... voting; `paused` and `resumed`; the connection dropping (`error`, "network went away") and coming back;
-  viewers leaving after 8 idle seconds.
-- Dropped: alice's and carol's `jump` (cooldown), spambot's chat (ignored), dave's `spawn` (not permitted), a second
-  vote too soon (viewer cooldown), bob's `jump` while paused. Then the 8 viewers still there.
-
-**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. On Linux:
-`okayscript/native/build.sh`, then
-`OKAY_INTEROP_NAMES=live_compare bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
-Every line must end in `0 differ` and the last line must say `identical`. It is not in the Windows job's run: the C++
-reads script numbers with the C library's `strtod`, which may read some numbers another way on Windows.
-
-**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
-Windows calls) and the comparison (189,713 text and parsing cases, 80,000 script numbers, 400 hubs with 100,000
-operations and the whole state compared after each: 0 differences; as objects, as a shared library, `--release`, and
-as Windows code through the stand-ins). Unverified: a real Windows run of the demo, the comparison on Windows, and the
-release packaging step that copies the port files and `engine\core\rng.okay` beside the demo (not run end to end).
-
 ## osmigrate. OkayScript upgrade tool (`okayscript migrate`, branch `claude2/okayscript-migrate-cmd`, not merged or released yet)
 
 OkayScript's syntax changed in 2026-12 (type names such as `i32` became `int`, `void F()` became `function F()`,
@@ -2866,99 +2824,6 @@ What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` f
 simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
 `ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
 ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
-
-## osoptimize. OkayScript portal visibility, occlusion buffer, batch planner, scene report, mesh simplifier and mesh merge ports (comparative, not switched on)
-
-**What it is.** Four more pieces of the engine's "Streaming and optimization" code were written again in OkayScript,
-beside the C++: portal visibility (which rooms the camera can see through open doors, and through which narrowed part
-of the view), the software occlusion buffer (a small depth picture of big walls drawn on the CPU, then asking "is this
-box hidden behind them?") and the draw call batch planner (grouping things to draw so the graphics card gets fewer,
-bigger draw calls: copies of one mesh drawn together, static meshes merged) and the scene optimization report (a
-list of what makes a scene slow: too many tiny draw calls, huge textures on small objects, dense meshes without LOD,
-copies of one material, piles of transparent quads), the mesh simplifier (fewer triangles that keep the shape: a chain
-of LOD meshes with the distance each is used from, and the LOD group made from it), the static mesh merge (many
-still meshes baked into one) and the occlusion buffer's camera (built from an eye, a target and a view angle). The
-engine still runs the C++ copies. A
-test program runs both copies on the same inputs and shows they give the same answers. Tracker row: "Streaming and
-optimization" in `docs/status/okayscript_migration.md`; design notes 85, 86 and 87.
-
-**Steps (Windows, release or test build from the first release after this is merged).**
-1. Open a Command Prompt in the folder with `OkaySpace.exe`.
-2. Run `Tools\okayscript.exe run examples\okayscript_stream\optimize_demo.okay`.
-   It compiles the demo (with the port files the release puts beside it) and runs it.
-
-**What you should see.** Exactly the lines in `examples\okayscript_stream\optimize_demo.out`:
-- Portals: looking north from room 0 it `sees cells 0 1 2` (through two doors; the side door to room 3 is outside the
-  view); a crate in room 2 straight behind the doors is visible (`true`), one in room 2's corner is not (`false`).
-  With door 0-1 closed it `sees cells 0` only. Standing in the doorway it sees both sides. Outside every room it lists
-  none (the eye is in no room, so a renderer draws everything).
-- Occlusion: a picture of `#` (the wall, 10 x 6 characters) on `.`, `covered 7.8% of the pixels`; a box behind the
-  wall is `occluded`, one beside it and one in front of it `visible`, one behind the camera `off screen`, one around
-  the camera `at the near plane (kept)`.
-- Batches: the four crates are one `instanced` batch (items 0 2 5 7), the three static rocks one `merged` batch (items
-  1 3 6), the window a `single` batch; `draw calls 8 -> 3`, `cost 28.0 -> 13.0`.
-- Scene report: `findings: 2 critical, 2 warning, 1 info`, then, worst first, `[CRITICAL] High-poly objects without
-  LOD` (the statue), `[CRITICAL] Huge textures on small objects` (the coin, `wasting about 85.3 MB`), `[WARNING] 2
-  identical materials` (`stone, stone copy`), `[WARNING] Overdraw risk ...` (the eight smoke quads), `[INFO] 60 tiny
-  draw calls`, each with a `fix:` line.
-- Mesh simplification: a bumpy 16 x 16 grid goes `512 -> 128 triangles` (`target reached: true`); the LOD chain lists
-  `hill_LOD0` to `hill_LOD3` (512, 256, 128 and 50 triangles) with growing switch distances, and the LOD group's four
-  levels. The merge prints `Merged: 154 vertices, 256 triangles`, `1 input skipped (no mesh)`, and the mirrored copy's
-  first triangle turned around (`77 79 78`). The SetCamera line says the wall `covers 25.0% of the pixels` and the box
-  behind it is `occluded`.
-
-**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. It runs in
-GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop program
-`optimize_compare.exe`, `scene_report_compare.exe` and `mesh_compare.exe`); every line must end in `0 differ` and the last line must say `identical`. On Linux:
-`okayscript/native/build.sh`, then
-`OKAY_INTEROP_NAMES="optimize_compare scene_report_compare mesh_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
-
-**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
-Windows calls) and the comparison (30,000 region and clipping cases, 600 portal worlds x 25 views, 1,500 occlusion
-rounds with 60,000 box tests, 6,000 batch plans and 12,000 draw orders, 2,000 scene reports; 40,000 matrix and camera
-cases, 1,500 simplified meshes, 300 LOD chains, 1,200 merges: 0 differences). Unverified: a real Windows run
-of the demo and of the comparison programs, and the release packaging step that copies the port files beside the
-demo (not run end to end).
-
-## osstream. OkayScript streaming grid, LOD and mip budget ports (comparative, not switched on)
-
-**What it is.** Three pieces of the engine's "Streaming and optimization" code were written again in OkayScript, beside
-the C++: the world streaming grid (which cells of a big world to load and unload around a moving player, nearest first,
-within per-frame and memory budgets), the LOD level choice (which detail level an object uses at a distance, with
-hysteresis and cross-fade) and the texture mip budget (which mip each texture keeps so all of them fit in memory). The
-engine still runs the C++ copies. A test program runs both copies on the same inputs and shows they give the same
-answers. Tracker row: "Streaming and optimization" in `docs/status/okayscript_migration.md`; design note 84.
-
-**Steps (Windows, release or test build from the first release after this is merged).**
-1. Open a Command Prompt in the folder with `OkaySpace.exe`.
-2. Run `Tools\okayscript.exe run examples\okayscript_stream\stream_demo.okay`.
-   It compiles the demo (with the three port files the release puts beside it) and runs it.
-
-**What you should see.** Exactly the lines in `examples\okayscript_stream\stream_demo.out`:
-- `registered 81 cells`, then three frames with the viewer at `(16.0, 16.0)` looking east: each frame asks for 3 cells
-  (`load cell_0_0_0`, `load cell_1_0_0`, `load cell_0_0_-1` first: the cell it stands in, then the one ahead), with
-  `6 waiting`, `3 waiting`, `0 waiting`; then `loaded: 9 cells, resident cost 9.0`.
-- The viewer moves to `(112.0, 16.0)`: frame 4 unloads the four western cells (`unload cell_-1_0_-1` ...), frame 5 two
-  more, and the cells around the new place load; `loaded: 12 cells, the cell under the viewer is (3, 0)` (the cells
-  between 64 and 40 units away stay loaded: that gap stops a player on a border from loading and dropping a cell every
-  frame).
-- LOD: `LOD0` at 1, 2 and 3 units, `LOD1` at 5, `LOD2` at 20 and 60, `culled` at 200, with how much of the screen the
-  object covers; `valid group: true; LOD0 is left at 3.46 units`.
-- Distance mode walking out and back: levels `0 0 1 1 2 2 1 -1` (at 28 units it is still level 2, because coming back
-  needs 30 / 1.1 = 27.3 units; at 26 it is level 1).
-- Mips: texture 1 kept one mip lower than asked (`demoted true`) to fit 6 MB, texture 2 at mip 2 (it is only 200 pixels
-  on screen), texture 3 pinned at full size; `total 3145725 of 6000000 bytes`.
-
-**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. It runs in
-GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop program `stream_compare.exe`);
-every line must end in `0 differ` and the last line must say `identical`. On Linux: `okayscript/native/build.sh`, then
-`OKAY_INTEROP_NAMES="stream_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
-
-**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
-Windows calls) and the comparison (200,000 grid distance cases, 400 worlds x 200 frames, 40,000 LOD groups, 2,000 LOD
-walks, 60,000 distance-mode cases, 100,000 textures, 20,000 mip plans: 0 differences). Unverified: a real Windows run
-of the demo and of the comparison program, and the release packaging step that copies the three port files beside the
-demo (not run end to end).
 
 ## ostools. OkayScript tools: fmt, rename, debugger variables, profile (branch `claude2/okayscript-tools`, not merged or released yet)
 

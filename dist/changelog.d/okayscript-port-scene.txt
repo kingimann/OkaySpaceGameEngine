@@ -5,3 +5,7 @@ section: OkayScript
   in OkayScript, side by side with the C++ (which stays in use). Tests
   show both give exactly the same numbers. Try the demo:
   Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay
+- Object ids and component lists (adding, finding, ordering and
+  removing components, and the "needs" and "only one" rules) also exist
+  in OkayScript now, with the same answers as the engine. Try:
+  Tools\okayscript.exe run examples\okayscript_scene\objects_demo.okay

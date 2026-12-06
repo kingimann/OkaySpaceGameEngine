@@ -720,6 +720,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `c_self` | OkayScript calling its own `export "C"` functions through the C convention (AAPCS64 aggregates) |
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
+| `component_lists_compare` | the port of the engine's object ids and component lists (`component_lists.okay`): the rules GameObject now takes from `ComponentListLogic.hpp` run on plain data against the port, an `int[]` from C (pointer and length), a `Map` inside a handle; 18,000 random steps, every list compared (design note 93) |
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
 | `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |
 | `navmesh_compare` | the port of the engine's navmesh queries: the C++ mesh's own arrays (structs holding a fixed array, `int[4]`) read as slices, a 132-byte struct by value, results written into two slices (design note 80); a kept mesh behind a `uint64_t` handle (an OkayScript struct of lists on the `okay.mem` heap, made by `create`, ended by `destroy`), its `Finalize`, paths, nearest polygons and raycasts (design note 81) |

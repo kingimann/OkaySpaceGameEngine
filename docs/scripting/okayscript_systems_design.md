@@ -6862,3 +6862,55 @@ the Gameplay port note's gap 2): `SetPosition(i, Position(i) + delta)` needs a l
 (the next step; their C++ first moves into a standard-library header the engine and the test share, as the Gameplay port note did for
 the inventory, because GameObject.cpp cannot be linked on its own), the C boundary itself (above is the design),
 running any of it in the engine, a Windows run of the comparison.
+
+## 93. Scene port step 2: object ids and component lists (2026-12-06)
+
+The second step of the scene port (note 92's stage 1: pure parts, compared with the C++, not switched on): the
+run-wide object ids and each object's component list, with the RequireComponent and DisallowMultipleComponent rules.
+
+- **First, one C++ text the engine and the test share.** GameObject.cpp cannot be linked into a test on its own: it
+  needs the scene (its constructor is private to `Scene`, whose constructor builds physics, tweens and the scheduler),
+  the component classes (a SpriteAnimator rule is declared there) and the renderer's types. So, as the Gameplay port
+  note did for the inventory, the pure rules moved unchanged into `engine/include/okay/Scene/ComponentListLogic.hpp`
+  (standard library only, no locks): `InstanceTable` (ids from 1, never reused; found until removed),
+  `AddRequirementTo` (one owner's rule list, no repeats), `ApplyRequirements` (needed types added first, with the
+  "A needs B needs A" stop), `RequiredBy`, `IndexOf`, `MoveTarget` and `MoveItem` (MoveComponent, the Transform pinned
+  first), `Reorder` (ReorderComponents) and `FirstToSearch` (where a lookup starts). `GameObject` calls them with its
+  own data; its mutexes, atomics, scene notices and callbacks stay where they were and happen at the same points.
+  Checked here: GameObject.cpp, Scene.cpp and SceneSerializer.cpp compile with the engine's flags and no new warning.
+  Not checked here: the engine's own test programs (a full engine build does not fit on this machine's disk); the
+  "Build & test (Ubuntu)" CI job runs them.
+- **The port.** `okayscript/engine/scene/component_lists.okay` (module `component_lists`): a `Store` with the id table
+  (an `okay.collections.Map` from id to object), component types as numbers with one base type each (0 Component,
+  1 Transform; "this type or a derived one" is a walk up the bases, where the C++ uses `dynamic_cast`), the rules with
+  their generation number, and per object a list of component serials (from 1, never reused; 0 is none) with the
+  Transform first. AddComponent (a second Transform gives back the first; a unique type's existing one comes back; the
+  needed types are added first), GetComponent and GetComponents (list order, past the Transform unless the type could
+  be it), RemoveComponent, MoveComponent, ReorderComponents, RequiredBy, StripToTransform (the end of Destroy), and id
+  lookups that find a destroyed object as none. `component_lists_c.okay` exports it as `okay_cl_*` (25 functions).
+- **Results.** `tests/okayscript_compare/interop/component_lists_compare.cpp` runs ComponentListLogic.hpp on plain data
+  (what GameObject does around those calls, the type check per component, the unique test, the Transform coming back
+  and the erases, is written as GameObject.hpp and .cpp write it) against the port: 14 random types (derived from
+  Component, from Transform and from each other), random rules (chains, loops, a type that needs itself, needs of
+  Component, unique types, rules cleared), 300 objects with 60 random steps each (add, get one, get all into a buffer
+  that may be too small, remove, move, reorder with nulls, repeats, the Transform and strangers, RequiredBy, destroy,
+  free, lookups of live, destroyed, freed and never-issued ids), the answers and the object's whole list compared after
+  every step: 18,000 steps, 3,250 components made, 0 differences. The outcomes that matter were reached: 293 components
+  added first by rules, 267 adds that gave back one already there, 469 removes, 251 moves, 472 reorders, 92 RequiredBy
+  answers that block. Run on linux-x64, as a shared library and as windows-x64 code through the stand-ins.
+- **Planted bugs.** 26 one-line changes to the port; the test catches 20. The 6 it misses cannot change a result, and
+  each says something true about the C++: the "A needs B needs A" stop at the top of ApplyRequirements never fires,
+  because a type already being added is never added again further down (the in-progress check stops it first); the
+  Transform is always at slot 0 (nothing can move or remove it), so StripToTransform's test and Reorder's first-slot
+  comparison could use the position; RequiredBy's "no rules" exit gives what the empty rule list gives anyway; the
+  unique test never sees a Transform (it comes back earlier); MoveComponent's null test is covered by "not found".
+- **C++ behaviour kept** (the port does the same, so the engine does not change): RequireComponent's rules compare
+  exact types. A Rigidbody that needs a Collider is satisfied by a BoxCollider when it is added (GetComponent finds
+  derived types), but RequiredBy does not protect that BoxCollider (it counts only exact Colliders). The demo shows it.
+- **Speed.** Not measured.
+- **Language gaps found.** None. A `Map` keyed by `unsigned long`, a list of structs that each hold a list, and an
+  `int[]` from C (pointer and length) all worked as written.
+- **Not done:** what happens around these calls in the C++ (the scene's pending and removal notices, OnDisable and
+  OnDestroy, a component's owned parts, the scene file load scope), names, tags, layers, the active flags and their
+  cached hierarchy answer, guids and Scene::FindByGuid's index, the structure and component version numbers; the C
+  boundary of note 92 itself; running any of it in the engine; a Windows run of the comparison.

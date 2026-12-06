@@ -1,6 +1,6 @@
 ---
 id: osscene
-row: | osscene | The engine's transform hierarchy (parents, children, local and world positions) written in OkayScript (a port; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay` | New on `claude2/okayscript-port-scene-1`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+row: | osscene | The engine's transform hierarchy (parents, children, local and world positions) and its object ids and component lists written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay` and `objects_demo.okay` | New on `claude2/okayscript-port-scene-1` and `-scene-2`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 ---
 ## osscene. OkayScript transform hierarchy port (comparative, not switched on)
 
@@ -24,13 +24,21 @@ children `box, driver`; then the car moves 5 along z and only what is still unde
 `Driver after the car moved 5 along z: (10.0, 0.0, 5.0)`, `Wheel (not under the car any more): (10.0, 0.0, -2.0)`;
 last, `Put the car under its driver: false` (a loop is refused) and `Driver is under the car: true, depth 1`.
 
+**Second demo: object ids and component lists.** Run `Tools\okayscript.exe run examples\okayscript_scene\objects_demo.okay`.
+You should see exactly `examples\okayscript_scene\objects_demo.out`: two new objects with ids 1 and 2, each with its
+Transform; the crate gets `Collider#3 Rigidbody#4` (the rule "a Rigidbody needs a Collider" added the Collider first);
+the lamp gets `BoxCollider#5 Rigidbody#6` (a BoxCollider counts as a Collider, so no extra one); `Crate's Collider is
+needed by: #4` and `Lamp's BoxCollider is needed by: #0 (none)` (the C++ compares exact types there); two Lights asked
+for give `#7 and #7` (only one allowed); the Light moved up two places, then the Rigidbody put first, with the
+Transform always leading; `Remove the Transform: false`; the destroyed crate is `gone`; the next new object gets id 3.
+
 **The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. It runs in
 GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop program
-`transform_tree_compare.exe`); the first line must end in `0 differ` and the last line must say `identical`. On Linux:
+`transform_tree_compare.exe` and `component_lists_compare.exe`); the first line of each must end in `0 differ` and the last line must say `identical`. On Linux:
 `okayscript/native/build.sh`, then
-`OKAY_INTEROP_NAMES=transform_tree_compare bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+`OKAY_INTEROP_NAMES="transform_tree_compare component_lists_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
 
 **Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
-Windows calls) and the comparison (400 random forests, 100,000 steps and 2 fixed edge cases: 0 differences). Unverified:
-a real Windows run of the demo and of the comparison program, and the release packaging step that copies the two files
+Windows calls) and the comparisons (400 random forests, 100,000 steps and 2 fixed edge cases; 300 objects and 18,000 component-list steps: 0 differences). Unverified:
+a real Windows run of the demos and of the comparison programs, and the release packaging step that copies the port files
 beside the demo (not run end to end).

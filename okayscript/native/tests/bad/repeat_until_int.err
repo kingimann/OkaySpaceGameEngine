@@ -1,0 +1,1 @@
+bad/repeat_until_int.okay:4:9: error OS2012: the condition after `until` must be a bool, found int

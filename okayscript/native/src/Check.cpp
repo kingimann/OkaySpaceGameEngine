@@ -241,6 +241,7 @@ std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
     c->walkGuards = s->walkGuards;
     c->names = s->names;  // round E6
     c->rangeVar = s->rangeVar;
+    c->repeatCount = s->repeatCount;
     c->byRef = s->byRef;
     return c;
 }
@@ -5419,6 +5420,8 @@ private:
         }
         if (e.op == "!") {
             const Type* t = Check(k, boolT);
+            if (t != boolT && e.text == "until")  // `repeat { } until c` (syntax point 6): the parser's !(c)
+                FailAt("OS2012", k, "the condition after `until` must be a bool, found " + t->name);
             if (t != boolT) Fail("OS2012", e.line, e.col, "`!` needs a bool, found " + t->name);
             return boolT;
         }
@@ -9337,6 +9340,16 @@ private:
         if (!s.idxName.empty())
             Fail("OS2163", s.idxLine, s.idxCol, "a range gives one number per turn: `for " + s.name + " in a..b`");
         if (s.byRef) Fail("OS2161", s.line, s.col, "a range's numbers are values: leave `ref` out");
+        if (s.repeatCount) {  // `repeat N` (syntax point 6): N is a whole number of times
+            Expr& n = *r.kids[1];
+            const Type* nt = n.kind == ExprKind::Float ? f64T : nullptr;
+            if (!nt && !IsAnyLiteral(n)) {
+                nt = Check(n, nullptr);
+                n.prechecked = true;
+            }
+            if (nt && !nt->IsInt())
+                FailAt("OS2002", n, "`repeat` takes a whole number of times (an int, a long, ..), found " + nt->name);
+        }
         const Type* t = RangeType(r);
         const int line = s.line, col = s.col;
         auto block = std::make_unique<Stmt>();

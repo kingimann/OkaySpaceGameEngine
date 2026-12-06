@@ -1,0 +1,4 @@
+double times = 2.5
+repeat times {
+    print(1)
+}

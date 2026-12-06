@@ -1,0 +1,5 @@
+section: OkayScript
+---
+- Compiled OkayScript has two new loops: `repeat 3 { ... }` runs a block a
+  set number of times, and `repeat { ... } until done` runs a block until a
+  condition becomes true. (Not yet in the script VM that games use.)

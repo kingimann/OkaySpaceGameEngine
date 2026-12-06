@@ -1,0 +1,1 @@
+bad/repeat_float.okay:2:8: error OS2002: `repeat` takes a whole number of times (an int, a long, ..), found double

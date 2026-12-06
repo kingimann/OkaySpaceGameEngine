@@ -5778,3 +5778,29 @@ them). Error codes OS2170 to OS2175.
   and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
   twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
   found.
+
+## 72. Syntax points 5, 6, 8 and 9 in the native compiler (2026-12-05)
+
+The owner's syntax points (Language-Development-Roadmap, "The owner's syntax points") 5 (List and Map literals and
+the familiar method names), 6 (`repeat`), 8 (named arguments) and 9 (properties), in the native compiler only. The
+script VM is another agent's work (the two front ends are being unified), so each row's status stays **Incomplete**
+until the VM column is done too. Our own code, written from this design note and the wiki pages; no other project's
+code was read.
+
+### 72.1 `repeat` (point 6)
+
+- **Grammar.** `repeat N statement` and `repeat { block } until condition`, at the start of a statement only.
+  `repeat` is a loop when a block follows it, or, on the same line, a number, `(`, `-` or a name not followed by `=`;
+  otherwise it is an ordinary name (a variable named `repeat` keeps working). `for i in a..b` (round E6) stays.
+- **Meaning, and how it is compiled.** The parser rewrites `repeat N body` into the round-E6 range loop
+  `for $repeatK in 0..N body` (a counter the body cannot name) and `repeat { b } until c` into `do { b } while (!(c))`,
+  so both compile to the code of those loops: N is worked out once, before the first round, and zero or a negative N
+  runs nothing (the range test `i < N` fails at once); `continue` goes to the next round or to the condition. No new
+  statement kind, no new lowering. The checker gives the two loops their own messages: a count that is not a whole
+  number (OS2002, "`repeat` takes a whole number of times") and a condition that is not a bool (OS2012, "the condition
+  after `until` must be a bool"); the parser refuses `until` after a counted loop and a `repeat { }` without `until`
+  (OS1002).
+- **Tests.** `run/repeat_loops` (counts 3, a variable worked out once, 0, negative, unsigned, a body without braces,
+  break and continue in both forms, nested counted loops, `until` with and without parentheses, a variable named
+  `repeat`); `bad/repeat_float`, `bad/repeat_until_int`, `bad/repeat_no_until`, `bad/repeat_count_until`.
+

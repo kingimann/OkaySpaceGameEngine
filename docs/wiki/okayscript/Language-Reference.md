@@ -262,6 +262,7 @@ Words with a meaning in module files:
 | `match` | pattern matching on enums, numbers, chars, bools and `string_view`s; also a value (`x = match (v) { .. }`, round E1) |
 | `is` | `x is T`, `if (x is T name)` on interface values; `x is Has(v)`, `x is None`, `t is Token.Number(n)` on enum values (round E1) |
 | `throws`, `throw`, `try`, `catch` | typed errors; `throw` also as a branch's value, `catch return` / `catch continue` / `catch break` (round E1) |
+| `repeat`, `until` | `repeat N { .. }`, `repeat { .. } until cond`: [repeat loops](Functions-and-Control-Flow#repeat) (syntax point 6, native compiler); not reserved (only at the start of a statement, before a block or a count) |
 | `with` | `v with { f = x }`: a changed copy of a struct value (round E1); not reserved (only after a value, before `{`) |
 | `from` | `Case(from E e)` in an error enum: the case a `try` call's error `E` becomes (round E1); not reserved |
 | `None` | alone where a `T?` is wanted: the empty optional (round E1); a name otherwise |
@@ -627,6 +628,7 @@ Status: **Implemented** unless marked.
 | `throw` | `throw E.Case` | typed errors |
 | `try`/`catch` block | `try { ... } catch (E name) { ... }` | typed errors |
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
+| `repeat` | `repeat N stmt`, `repeat { ... } until cond` | syntax point 6 (2026-12-05, native compiler): N times (N worked out once; 0 or negative: none), or until cond is true (at least once) ([details](Functions-and-Control-Flow#repeat)) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |

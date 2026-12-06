@@ -229,6 +229,7 @@ struct Stmt {
     std::string name;
     std::vector<std::string> names;  // VarDecl `var (a, b) = tuple` (round E6): the names, in order ("_" skips one)
     bool rangeVar = false;           // For made from `for i in a..b` (round E6): `i` is read-only in the body
+    bool repeatCount = false;        // ForEach made from `repeat N body` (syntax point 6): over 0..N, a hidden name
     int nameLine = 0, nameCol = 0;
     std::unique_ptr<TypeRef> declType;  // null for `var`
     // VarDecl init, Assign rhs, Return value, ExprStmt, If/While condition

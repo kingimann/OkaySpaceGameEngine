@@ -1595,6 +1595,7 @@ private:
             EndOfStatement();
             return s;
         }
+        if (IsWord("repeat") && RepeatAhead()) return RepeatStatement(at);
         if (Is(Tok::For)) return ForStatement(at);
         if (IsWord("foreach")) return ForEachStatement(at);
         if (IsWord("switch") && Peek(1).type == Tok::LParen) return SwitchStatement(at);
@@ -1646,6 +1647,59 @@ private:
         s->elseS = Block();
         return s;
     }
+
+    // `repeat` starts a loop (syntax point 6) when a block follows it, or a count on the same line: a number, a name
+    // (not a declaration `repeat x = ..`), `(`, or `-`.
+    bool RepeatAhead() const {
+        const Token& n = Peek(1);
+        if (n.type == Tok::LBrace) return true;
+        if (n.line != Peek().line) return false;
+        if (n.type == Tok::Ident) return Peek(2).type != Tok::Assign;
+        return n.type == Tok::Number || n.type == Tok::LParen || n.type == Tok::Minus;
+    }
+    // `repeat N body` runs body N times (N worked out once; zero or a negative N: not at all); it is the loop
+    // `for $k in 0..N body`, with a name the body cannot see. `repeat { body } until condition` runs body, then stops
+    // once the condition is true: `do { body } while (!(condition))` (`continue` goes to the condition).
+    StmtP RepeatStatement(const Token& at) {
+        Next();  // repeat
+        if (Is(Tok::LBrace)) {
+            StmtP s = NewStmt(StmtKind::DoWhile, at);
+            s->loop = Block();
+            if (!IsWord("until"))
+                Expected("`until condition` after the block of `repeat` (`repeat N { .. }` runs a block N times)");
+            const Token& u = Next();
+            ++depth_;
+            ExprP cond = Expression();
+            --depth_;
+            ExprP no = NewExpr(ExprKind::Unary, u.line, u.column);
+            no->op = "!";
+            no->text = "until";
+            cond->parens = true;
+            no->kids.push_back(std::move(cond));
+            s->expr = std::move(no);
+            EndOfStatement();
+            return s;
+        }
+        StmtP s = NewStmt(StmtKind::ForEach, at);
+        s->repeatCount = true;
+        s->name = "$repeat" + std::to_string(++repeatCount_);
+        s->nameLine = at.line;
+        s->nameCol = at.column;
+        ExprP r = NewExpr(ExprKind::Range, Peek().line, Peek().column);
+        ExprP zero = NewExpr(ExprKind::Int, Peek().line, Peek().column);
+        zero->text = "0";
+        r->kids.push_back(std::move(zero));
+        ++depth_;
+        r->kids.push_back(Expression());
+        --depth_;
+        s->expr = std::move(r);
+        s->loop = Statement();
+        if (IsWord("until"))
+            Fail("OS1002", Peek().line, Peek().column,
+                 "`repeat N { .. }` runs its block N times and takes no `until`; write `repeat { .. } until condition`");
+        return s;
+    }
+    int repeatCount_ = 0;
 
     // for (init; condition; step) body: each of the three may be left out; `init` may declare a variable (it lives
     // inside the loop only).

@@ -2,7 +2,7 @@
 
 This page covers how to write and call functions in OkayScript module files: parameters and how they receive their
 arguments (read, `ref`, `own`), default values, results and `ref` results, generic functions, function values and
-lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `do`-`while`, `foreach`, `break`,
+lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `do`-`while`, `repeat`, `foreach`, `break`,
 `continue`, `switch`, `match`), compile-time `when` blocks, typed errors (`throws`, `throw`, `try`, `catch`) and panics. Methods (functions inside a struct) are on
 [Structures and Objects](Structures-and-Objects).
 
@@ -18,6 +18,7 @@ Contents
 - [if and else](#if-and-else)
 - [while and for](#while-and-for)
 - [do-while](#do-while)
+- [repeat](#repeat)
 - [foreach](#foreach)
 - [break and continue](#break-and-continue)
 - [switch](#switch)
@@ -535,6 +536,80 @@ function main() {
 nowhile.okay:8:5: error OS1002: expected `while (condition)` after the body of `do`, found 'print'
         print(a)
         ^
+```
+
+## repeat
+
+Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 6,
+design note section 72). The script VM does not have it yet: there `repeat` is refused with "not in OkayScript yet".
+
+- `repeat N statement` runs the statement N times. N is a whole number (`int`, `long`, `unsigned long`, ...; a
+  `float` or `double` is OS2002), worked out once before the first round. Zero or a negative N runs it no times.
+  It is the loop `for i in 0..N statement` with a counter the body cannot see, and compiles to the same code.
+- `repeat { block } until condition` runs the block, then tests the condition; once it is `true`, the loop ends.
+  The block always runs at least once. It is `do { block } while (!(condition))`. The condition may be written in
+  parentheses (`until (v == 0)`); it must be a `bool` (OS2012).
+- `break` leaves either loop; `continue` goes to the next round (in `repeat N`) or to the condition (in
+  `repeat ... until`), as in `for` and `do`-`while`.
+- `repeat ... until` needs braces around its block; `repeat N` takes a block or one statement (`repeat 3 print(1)`).
+  `repeat N { } until c` is OS1002 (a counted loop takes no `until`), and so is a `repeat { }` block without
+  `until` after it.
+- `repeat` is a word only at the start of a statement: a variable named `repeat` (`repeat = 2`) still works.
+
+```okayscript run
+int hits = 0
+repeat 3 {
+    hits++
+}
+print(hits)
+
+long n = 4
+long rounds = 0
+repeat n {
+    rounds += 1
+    n = 100                // the count was worked out before the first round
+}
+print(rounds)
+
+repeat -2 {
+    print(0)               // a negative count: never runs
+}
+
+int digits = 0
+long v = 12345
+repeat {
+    digits++
+    v = v / 10
+} until v == 0
+print(digits)
+
+int k = 10
+repeat {
+    k++
+} until k > 5              // already true, but the block runs once first
+print(k)
+```
+
+```output
+3
+4
+5
+11
+```
+
+A count that is not a whole number:
+
+```okayscript error=OS2002
+double times = 2.5
+repeat times {
+    print(1)
+}
+```
+
+```text
+main.okay:2:8: error OS2002: `repeat` takes a whole number of times (an int, a long, ..), found double
+    repeat times {
+           ^
 ```
 
 ## foreach

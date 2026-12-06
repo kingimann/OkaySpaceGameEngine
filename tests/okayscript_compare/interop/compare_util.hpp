@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 inline uint32_t Bits(float f) {
     uint32_t b;
@@ -49,6 +50,26 @@ struct InputRandom {
     }
     uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
 };
+
+// A float in [lo, hi) on a grid of 2^20 steps (the audio ports' tests: spatial_fx_compare, mixer_math_compare).
+inline float RandomRange(InputRandom& r, float lo, float hi) {
+    return lo + (hi - lo) * float(r.Below(1u << 20)) / float(1u << 20);
+}
+// Usually RandomRange(lo, hi); 1 time in 40 each a NaN, +inf, -inf, +0, -0 or `special`, and with `negativeToo`
+// also -special.
+inline float RandomOdd(InputRandom& r, float lo, float hi, float special, bool negativeToo) {
+    switch (r.Below(40)) {
+    case 0: return std::numeric_limits<float>::quiet_NaN();
+    case 1: return std::numeric_limits<float>::infinity();
+    case 2: return -std::numeric_limits<float>::infinity();
+    case 3: return 0.0f;
+    case 4: return -0.0f;
+    case 5: return special;
+    case 6: if (negativeToo) return -special; break;
+    default: break;
+    }
+    return RandomRange(r, lo, hi);
+}
 
 // "name: N compared, M differ", and the total of differences for the last line.
 inline int& DifferTotal() {

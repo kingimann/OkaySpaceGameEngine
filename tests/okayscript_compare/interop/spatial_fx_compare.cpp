@@ -48,24 +48,9 @@ namespace {
 
 InputRandom rnd(0x5EA7F00D2468ACEULL);
 
-float Range(float lo, float hi) { return lo + (hi - lo) * float(rnd.Below(1u << 20)) / float(1u << 20); }
-
-const float kInf = std::numeric_limits<float>::infinity();
-const float kNaN = std::numeric_limits<float>::quiet_NaN();
-
+float Range(float lo, float hi) { return RandomRange(rnd, lo, hi); }
 // A float that is usually ordinary and sometimes one of the awkward values.
-float Odd(float lo, float hi) {
-    switch (rnd.Below(40)) {
-    case 0: return kNaN;
-    case 1: return kInf;
-    case 2: return -kInf;
-    case 3: return 0.0f;
-    case 4: return -0.0f;
-    case 5: return 1e30f;
-    case 6: return -1e30f;
-    default: return Range(lo, hi);
-    }
-}
+float Odd(float lo, float hi) { return RandomOdd(rnd, lo, hi, 1e30f, true); }
 
 Vec3 RandomVec(float lo, float hi) { return {Odd(lo, hi), Odd(lo, hi), Odd(lo, hi)}; }
 

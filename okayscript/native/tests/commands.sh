@@ -38,6 +38,12 @@ printf 'int x = 1\nfunction F() -> int {\n    return x\n}\nprint(F())\n' > "$W/b
 expect "run a program file" 0 "Hello World" "$OK" run hello.okay
 expect "build a program file" 0 "" "$OK" build hello.okay -o hello
 expect "the built program" 0 "Hello World" "$W/hello"
+# -o to a device writes through it and leaves the device as it is (the build once replaced /dev/null with a plain file,
+# which broke every later `> /dev/null` on the machine; run_tests.sh builds with -o /dev/null).
+if [[ -c /dev/null ]]; then
+  expect "build to /dev/null" 0 "" "$OK" build hello.okay -o /dev/null
+  if [[ -c /dev/null ]]; then pass=$((pass + 1)); else echo "FAIL commands: build -o /dev/null replaced the device"; fail=$((fail + 1)); fi
+fi
 expect "check a program file" 0 "" "$OK" check hello.okay
 expect "check a mistake" 2 "bad.okay:3:12: error OS2112: \`x\` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a \`const\`
         return x

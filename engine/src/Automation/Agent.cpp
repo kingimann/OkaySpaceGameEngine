@@ -18,6 +18,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <system_error>
 
 namespace okay::automation {
@@ -47,6 +48,11 @@ bool UsesServerFallbacks(const std::string& model) {
     // The models the Messages API's server-side refusal fallback ("fallbacks": "default") is documented for.
     for (const char* m : {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"})
         if (model == m) return true;
+    return false;
+}
+
+bool StartsWithAny(const std::string& s, std::initializer_list<const char*> prefixes) {
+    for (const char* p : prefixes) if (s.rfind(p, 0) == 0) return true;
     return false;
 }
 
@@ -561,6 +567,26 @@ json::Value Agent::ToolsJson(const Registry& registry) {
     return tools;
 }
 
+std::string Agent::EffortForModel(const std::string& model, const std::string& effort) {
+    // From the Messages API's effort documentation: no effort on Claude Sonnet 4.5, Haiku 4.5 and older models (the
+    // request is refused); Opus 4.5 takes low, medium and high; the 4.6 models have no xhigh (it came with Opus 4.7).
+    // Any other id (the current models and newer ones) gets the setting as it is.
+    if (effort.empty()) return effort;
+    if (StartsWithAny(model, {"claude-3", "claude-haiku-4-5", "claude-sonnet-4-5", "claude-sonnet-4-0", "claude-sonnet-4-2025",
+                              "claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2025"}))
+        return std::string();
+    if (StartsWithAny(model, {"claude-opus-4-5"}) && (effort == "xhigh" || effort == "max")) return "high";
+    if (StartsWithAny(model, {"claude-opus-4-6", "claude-sonnet-4-6"}) && effort == "xhigh") return "high";
+    return effort;
+}
+
+bool Agent::ToolSearchForModel(const std::string& model) {
+    // The tool search tool's model list: every model from Claude Sonnet 4.5 / Haiku 4.5 / Opus 4.5 on; not Opus 4.1 and
+    // older (there the tools are sent the old way, all loaded).
+    return !StartsWithAny(model, {"claude-3", "claude-sonnet-4-0", "claude-sonnet-4-2025", "claude-opus-4-0", "claude-opus-4-1",
+                                  "claude-opus-4-2025"});
+}
+
 std::string Agent::CutResult(const std::string& s, std::size_t n) {
     if (s.size() <= n) return s;
     while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;   // never inside a UTF-8 character
@@ -604,6 +630,10 @@ bool Agent::TrimOldResults(json::Value& messages, long long overTokens, int keep
             }
             kept.push_back(std::move(b));
         }
+        // An answer that was only thinking (stopped while Claude thought) would be left empty, and the API refuses a
+        // message with no content: a short note takes its place.
+        if (kept.empty() && !content->array.empty())
+            kept.push_back(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("(earlier reasoning removed)")));
         content->array = std::move(kept);
     }
     return changed;
@@ -623,6 +653,7 @@ json::Value Agent::RequestBody() const {
     // definitions it looks up. The tools are sorted by name so the list is the same bytes on every request (the cached
     // prefix: tools, system, earlier messages).
     if (cs.toolMode != chat::ToolMode::ChatOnly) {
+        const bool toolSearch = cs.toolSearch && ToolSearchForModel(m_settings.model);
         std::vector<json::Value> allowed;
         for (json::Value& t : ToolsJson(m_registry).array) {
             const json::Value* n = t.Get("name");
@@ -630,14 +661,14 @@ json::Value Agent::RequestBody() const {
             if (n && n->IsString()) for (const Command* x : m_registry.List()) if (McpServer::ToolName(x->name) == n->string) { c = x; break; }
             if (c && !cs.ToolAllowed(c->name, (c->flags & flag::Mutates) != 0)) continue;
             if (cs.stream) t.Set("eager_input_streaming", json::Value::Boolean(true));   // a long script arrives as it is written
-            if (cs.toolSearch) t.Set("defer_loading", json::Value::Boolean(true));
+            if (toolSearch) t.Set("defer_loading", json::Value::Boolean(true));
             allowed.push_back(std::move(t));
         }
         auto nameOf = [](const json::Value& t) { const json::Value* n = t.Get("name"); return n && n->IsString() ? n->string : std::string(); };
         std::stable_sort(allowed.begin(), allowed.end(), [&](const json::Value& a, const json::Value& b) { return nameOf(a) < nameOf(b); });
         if (!allowed.empty()) {
             json::Value tools = json::Value::Arr();
-            if (cs.toolSearch) tools.Push(json::Value::Obj().Set("type", json::Value::Str(kToolSearchType)).Set("name", json::Value::Str(kToolSearchName)));
+            if (toolSearch) tools.Push(json::Value::Obj().Set("type", json::Value::Str(kToolSearchType)).Set("name", json::Value::Str(kToolSearchName)));
             for (json::Value& t : allowed) tools.Push(std::move(t));
             body.Set("tools", std::move(tools));
         }
@@ -645,7 +676,8 @@ json::Value Agent::RequestBody() const {
     body.Set("messages", m_messages);
     body.Set("cache_control", json::Value::Obj().Set("type", json::Value::Str("ephemeral")));   // the tools and history are re-sent each turn
     if (UsesServerFallbacks(m_settings.model)) body.Set("fallbacks", json::Value::Str("default"));
-    if (!cs.effort.empty()) body.Set("output_config", json::Value::Obj().Set("effort", json::Value::Str(cs.effort)));
+    const std::string effort = EffortForModel(m_settings.model, cs.effort);
+    if (!effort.empty()) body.Set("output_config", json::Value::Obj().Set("effort", json::Value::Str(effort)));
     if (cs.useTemperature) body.Set("temperature", json::Value::Num(cs.temperature));
     if (cs.stream) body.Set("stream", json::Value::Boolean(true));
     return body;
@@ -658,7 +690,11 @@ double Agent::costUsd() const {
     double in = 0, out = 0;
     AgentPrices(m_settings.model, in, out);
     if (in == 0.0 && out == 0.0) AgentPrices(kDefaultAgentModel, in, out);   // an unknown model is estimated at the default's price
-    return (double)m_inTokens / 1e6 * in + (double)m_outTokens / 1e6 * out;
+    // Cached input has its own price: a cache read costs a tenth of the input price, writing the (5-minute) cache a
+    // quarter more. Counting every cached token at the full price made a cached chat look up to ten times dearer, so
+    // the cost limit stopped replies far too early.
+    const double input = (double)m_usage.input * in + (double)m_usage.cacheWrite * in * 1.25 + (double)m_usage.cacheRead * in * 0.1;
+    return input / 1e6 + (double)m_outTokens / 1e6 * out;
 }
 
 bool Agent::OverLimit(std::string& why) const {
@@ -862,6 +898,13 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
             for (const chat::SseEvent& e : tail) m_stream.Take(e);
             if (m_stream.failed()) { m_stream.Reset(); Finish(State::Failed, "The Anthropic API stopped the answer: " + m_stream.error()); return; }
             if (!m_stream.started()) { m_stream.Reset(); Finish(State::Failed, "The API's streamed answer had no message."); return; }
+            // No message_stop: the connection ended in the middle of the answer. What arrived is not the whole answer (a
+            // tool call in it may have lost its input), so nothing in it is run.
+            if (!m_stream.done()) {
+                m_stream.Reset();
+                Finish(State::Failed, "The answer was cut off: the connection ended before the end of the answer. Try again.");
+                return;
+            }
             whole.body = json::Write(m_stream.Message());
             badInputs = m_stream.badToolInputs();
             m_stream.Reset();
@@ -879,6 +922,8 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
         std::string hint;
         if (r.status == 401) hint = " (the API key was refused: check it)";
         else if (r.status == 429 || r.status == 529) hint = " (the service is busy or the account's rate limit was reached: try again in a minute)";
+        else if (r.status == 413) hint = " (the request is too big: start a new chat, or offer fewer tool groups)";
+        else if (r.status >= 500) hint = " (a problem on the service's side: try again in a minute)";
         Finish(State::Failed, "The Anthropic API answered " + std::to_string(r.status) + hint + (msg.empty() ? std::string(".") : ": " + msg));
         return;
     }

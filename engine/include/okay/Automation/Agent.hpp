@@ -256,6 +256,11 @@ public:
     /// "defer_loading": true and Claude loads only the ones it searches for.
     static constexpr const char* kToolSearchType = "tool_search_tool_bm25_20251119";
     static constexpr const char* kToolSearchName = "tool_search_tool_bm25";
+    /// The effort sent for `model`: "" (not sent) on models that refuse effort (Claude Sonnet 4.5, Haiku 4.5 and older),
+    /// a level the model has in place of one it lacks (xhigh is high on the 4.6 models), else `effort` as it is.
+    static std::string EffortForModel(const std::string& model, const std::string& effort);
+    /// Whether `model` has the tool search tool (Opus 4.1 and older do not: the tools are then sent all loaded).
+    static bool ToolSearchForModel(const std::string& model);
     /// The note an old command answer is replaced with.
     static constexpr const char* kRemovedResult = "(old result removed to save tokens)";
     /// About how many tokens `messages` is (its JSON bytes / 4).

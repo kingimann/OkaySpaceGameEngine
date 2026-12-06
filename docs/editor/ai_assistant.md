@@ -115,9 +115,9 @@ setting, so the old behaviour is one click away.
 | What | Now | Was | Setting |
 |---|---|---|---|
 | Tools | tool search: every allowed tool is sent with `"defer_loading": true` after one tool that is not deferred, the Messages API's tool search tool (`tool_search_tool_bm25_20251119`). Claude searches and loads only the tools it needs | every allowed tool's full description on every request | Tools and permissions > Load tools only when needed |
-| Effort | `low` | the model's default (medium on claude-opus-5-5) | Model and replies > Effort |
+| Effort | `low` (not sent to models that refuse effort: Claude Haiku 4.5, Sonnet 4.5 and older; `xhigh` is sent as `high` to the 4.6 models, and `xhigh` / `max` as `high` to Opus 4.5) | the model's default (medium on claude-opus-5-5) | Model and replies > Effort |
 | A command's answer | cut at 8,000 characters, with `(cut: N more characters; ask for a narrower query)` | 60,000 | Answer size (characters) |
-| Run limits | 200,000 tokens, $1.00 | 600,000 tokens, $3.00 | Token limit, Cost limit ($) |
+| Run limits | 200,000 tokens, $1.00 (the token limit counts every input token, cached ones too; the price estimate counts a cache read at a tenth of the input price and a cache write at 1.25 times) | 600,000 tokens, $3.00 | Token limit, Cost limit ($) |
 | Long chats | at the start of a follow-up, if the history is over about 40,000 tokens (bytes / 4), the answers older than the last 3 tool calls become `(old result removed to save tokens)` | everything kept | (always on; `AgentSettings::trimHistoryTokens`, 0 = never) |
 
 How caching fits in. Each request sends `"cache_control": {"type": "ephemeral"}` at the top level, so the API caches the
@@ -134,6 +134,12 @@ changes nothing, so it is not repeated on every turn. When it trims, it also tak
 the API ties each thinking block to the exact history it was written after, and an edited history must not replay
 them (on some models that request is refused). Within one long reply the history is not trimmed; the API's own
 server-side tool-result clearing would do that and is not used yet.
+
+Tool search is used only on models that have it (Claude Opus 4.5, Sonnet 4.5, Haiku 4.5 and newer, per the tool search
+page of the API docs); on older ids the tools are sent all loaded.
+
+A streamed answer that ends without its `message_stop` event (the connection dropped) is not used: nothing in it runs
+(a tool call in it may have lost part of its input), and the reply says the answer was cut off.
 
 Tool search notes. The deferred tools are still in the request body (so the bytes above barely change), but the model
 does not read them until it searches; a search loads a few tool descriptions into the conversation. The API refuses a

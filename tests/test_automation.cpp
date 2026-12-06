@@ -1544,6 +1544,89 @@ void TestChatAgent(Driver& d) {
         const std::string cut = Agent::CutResult(std::string(10, 'a') + "\xC3\xA9" + std::string(100, 'b'), 11);
         CHECK(cut.rfind("aaaaaaaaaa\n(cut: ", 0) == 0 && cut.find("ask for a narrower query") != std::string::npos);
     }
+    // Review fixes (token round). An answer that was only thinking keeps a note, never empty content (the API refuses it).
+    {
+        Value msgs = Value::Arr();
+        msgs.Push(Value::Obj().Set("role", Value::Str("user")).Set("content", Value::Str(std::string(20000, 'q'))));
+        Value as = Value::Arr();
+        as.Push(Value::Obj().Set("type", Value::Str("thinking")).Set("thinking", Value::Str("hmm")).Set("signature", Value::Str("sig")));
+        msgs.Push(Value::Obj().Set("role", Value::Str("assistant")).Set("content", std::move(as)));
+        CHECK(Agent::TrimOldResults(msgs, 1000, 3));
+        const Value* c = msgs.array[1].Get("content");
+        CHECK(c && c->IsArray() && c->array.size() == 1 && c->array[0].Get("type")->string == "text");
+    }
+    // Effort and tool search only where the model has them (the API refuses effort on Haiku 4.5 / Sonnet 4.5 and older,
+    // xhigh on the 4.6 models; tool search on Opus 4.1 and older).
+    {
+        CHECK(Agent::EffortForModel("claude-opus-5-5", "low") == "low");
+        CHECK(Agent::EffortForModel("claude-haiku-5-5", "xhigh") == "xhigh");
+        CHECK(Agent::EffortForModel("claude-haiku-4-5", "low").empty());
+        CHECK(Agent::EffortForModel("claude-haiku-4-5-20251001", "low").empty());
+        CHECK(Agent::EffortForModel("claude-sonnet-4-6", "xhigh") == "high");
+        CHECK(Agent::EffortForModel("claude-opus-4-5-20251101", "max") == "high");
+        CHECK(Agent::EffortForModel("claude-opus-5-5", "").empty());
+        CHECK(Agent::ToolSearchForModel("claude-opus-5-5") && Agent::ToolSearchForModel("claude-haiku-4-5") && !Agent::ToolSearchForModel("claude-opus-4-1"));
+        automation::AgentSettings st;
+        st.model = "claude-haiku-4-5";
+        Agent a(automation::Commands(), d.host, st, std::make_unique<FakeApi>(), key);
+        CHECK(a.Start("hello"));
+        const Value body = a.RequestBody();
+        CHECK(!body.Get("output_config"));
+        a.Stop();
+        st.model = "claude-opus-4-1";
+        Agent b(automation::Commands(), d.host, st, std::make_unique<FakeApi>(), key);
+        CHECK(b.Start("hello"));
+        const Value bb = b.RequestBody();
+        bool anyDeferred = false, searchTool = false;
+        if (const Value* tl = bb.Get("tools")) for (const Value& t : tl->array) {
+            anyDeferred |= t.Get("defer_loading") != nullptr;
+            searchTool |= t.Get("type") != nullptr;
+        }
+        CHECK(bb.Get("tools") && !anyDeferred && !searchTool);
+        b.Stop();
+    }
+    // The cost estimate prices cached input apart: a cache read is a tenth of the input price, a cache write 1.25 times.
+    // (A million cached tokens read on claude-opus-5-5 is $0.40, not $4.)
+    {
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({200, R"({"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",)"
+                                     R"("usage":{"input_tokens":0,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":100000,"output_tokens":0}})"});
+        automation::AgentSettings st;
+        st.chat.toolMode = ch::ToolMode::ChatOnly;
+        st.chat.stream = false;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("hi"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Done && std::fabs(a.costUsd() - (0.4 + 0.5)) < 1e-6);
+    }
+    // A streamed answer cut off by the network (no message_stop): its half-received tool call is never run.
+    {
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->replies.push_back({200,
+            Sse("message_start", R"({"type":"message_start","message":{"id":"mc","type":"message","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":1}}})") +
+            Sse("content_block_start", R"({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_cut","name":"object_create","input":{}}})") +
+            Sse("content_block_delta", R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"Cut"}})")});
+        automation::AgentSettings st;
+        st.askFirst = false;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        const std::size_t before = d.ed.scene().Objects().size();
+        CHECK(a.Start("make a box"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Failed && a.error().find("cut off") != std::string::npos);
+        CHECK(f->sent.size() == 1 && d.ed.scene().Objects().size() == before);
+    }
+    // A server error says it is on the service's side.
+    {
+        auto api = std::make_unique<FakeApi>();
+        api->replies.push_back({503, R"({"type":"error","error":{"type":"api_error","message":"down"}})"});
+        automation::AgentSettings st;
+        st.chat.stream = false;
+        Agent a(automation::Commands(), d.host, st, std::move(api), key);
+        CHECK(a.Start("hi"));
+        RunAgent(a);
+        CHECK(a.state() == Agent::State::Failed && a.error().find("503") != std::string::npos && a.error().find("service's side") != std::string::npos);
+    }
     // The lag fix: looking for Claude Code (a program start, slow) runs on a worker; the frame that asks never waits.
     {
         oked::automation::EditorAgent& ea = oked::automation::TheEditorAgent();

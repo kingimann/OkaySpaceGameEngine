@@ -4,6 +4,7 @@
 #include "SteamCmd.hpp"
 
 #include "Process.hpp"          // tools/okay-cli: okaycli::Child, FindOnPath, Run
+#include "okay/Platform/Account/AccountDetail.hpp"   // detail::NapMs
 #include "FileDialog.hpp"       // shared/: okay::filedialog::MatchPattern (the "*" / "?" match)
 
 #include "okay/Core/StringUtil.hpp"   // okay::str::LowerAscii
@@ -15,28 +16,10 @@
 #include <fstream>
 #include <system_error>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace okaypub::steam {
 
 namespace {
-void NapMs(int ms) {
-#if defined(_WIN32)
-    Sleep((DWORD)ms);
-#else
-    usleep((useconds_t)ms * 1000);
-#endif
-}
 std::string EnvOr(const char* name) {
     const char* v = std::getenv(name);
     return v ? std::string(v) : std::string();
@@ -235,8 +218,8 @@ CheckResult RunCheck(const std::string& steamcmd, int timeoutMs) {
         reader.Feed(out);
         reader.Feed(err);
         if (!still) break;
-        if (waited >= timeoutMs) { c.Stop(); while (c.Poll(out, err)) NapMs(10); r.error = "steamcmd did not finish in time."; break; }
-        NapMs(50);
+        if (waited >= timeoutMs) { c.Stop(); while (c.Poll(out, err)) okay::account::detail::NapMs(10); r.error = "steamcmd did not finish in time."; break; }
+        okay::account::detail::NapMs(50);
         waited += 50;
     }
     r.finished = !c.Stopped();

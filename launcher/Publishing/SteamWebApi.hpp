@@ -37,7 +37,7 @@ struct ApiResult {
 std::string HttpErrorText(const okay::backend::Response& r);
 /// `text` with the key replaced by ******** (for a URL or a body that is logged).
 std::string RedactKey(std::string text, const std::string& key);
-/// Percent-encoding of one query or form value (RFC 3986 unreserved characters kept).
+/// Percent-encoding of one query or form value (RFC 3986 unreserved characters kept): okay::account::detail::PercentEncode.
 std::string UrlEncode(const std::string& s);
 
 struct AppEntry { std::uint32_t appId = 0; std::string name; std::string type; };

@@ -5,6 +5,7 @@
 #include "SteamWebApi.hpp"
 
 #include "okay/Core/Json.hpp"
+#include "okay/Platform/Account/AccountDetail.hpp"   // detail::PercentEncode (RFC 3986)
 
 #include <algorithm>
 #include <cctype>
@@ -14,15 +15,7 @@ namespace okaypub::steam {
 
 namespace json = okay::json;
 
-std::string UrlEncode(const std::string& s) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string o;
-    for (unsigned char c : s) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o.push_back((char)c);
-        else { o.push_back('%'); o.push_back(hex[c >> 4]); o.push_back(hex[c & 15]); }
-    }
-    return o;
-}
+std::string UrlEncode(const std::string& s) { return okay::account::detail::PercentEncode(s); }
 
 std::string RedactKey(std::string text, const std::string& key) {
     if (key.empty()) return text;

@@ -24604,6 +24604,8 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Reflectivity##mesh");
             if (ImGui::SliderFloat("Metallic##mesh", &mr->metallic, 0.0f, 1.0f)) ed.dirty = true;
             oked::FieldTip("Metallic##mesh");
+            if (ImGui::SliderFloat("Roughness##mesh", &mr->roughness, -1.0f, 1.0f, mr->roughness < 0.0f ? "from shininess" : "%.2f")) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 is a mirror, 1 is fully rough. -1 takes it from the highlight size (shininess).");
             char smap[260];
             std::strncpy(smap, mr->specularMap.c_str(), sizeof(smap) - 1);
             smap[sizeof(smap) - 1] = '\0';

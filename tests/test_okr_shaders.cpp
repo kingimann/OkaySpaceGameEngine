@@ -233,24 +233,28 @@ int main() {
         CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
         CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
         CHECK(!plain.hasSurface);
-        // Lit's samplers: its eleven textures at stages 0..10 (the last two the environment atlas and the light probes); the
-        // two shadow atlases are compare textures, each tap one hardware depth compare at level 0.
-        CHECK(plain.textures.size() == 11);
-        CHECK(plain.textures[9].name == "envMap" && plain.textures[10].name == "probeGrid");
+        // Lit's samplers: its thirteen textures at stages 0..12 (then the environment cube, the data picture and the two
+        // reflection probes' cubes); the two shadow atlases are compare textures, each tap one hardware depth compare at
+        // level 0. A surface may add 3 (16 in all, bgfx's limit).
+        CHECK(plain.textures.size() == 13);
+        CHECK(plain.textures[9].name == "envMap" && plain.textures[9].cube && plain.textures[10].name == "lightData");
+        CHECK(plain.textures[11].name == "reflProbe0" && plain.textures[11].cube && plain.textures[12].name == "reflProbe1" && plain.textures[12].cube);
         int compareTextures = 0;
         for (const auto& t : plain.textures) compareTextures += t.compare ? 1 : 0;
         CHECK(compareTextures == 2);
         CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap, vec3(") && Has(plain.fragment.glsl, "textureLod(s_localShadowMap, vec3("));
         CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleCmpLevelZero(s_shadowMapSampler"));
         CHECK(Has(plain.fragment.msl, "s_shadowMap.sample_compare(s_shadowMapSampler"));
-        // A surface's textures come first: terrain's three, then lit's eleven.
+        // A surface's textures come first: terrain's three, then lit's thirteen.
         const CompiledProgram terr = CompileFile("lit", surfaces[3]);
-        CHECK(terr.textures.size() == 14 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
-        // The sky's OCTA variant (the environment's source): the octahedral direction instead of the camera's ray.
-        const CompiledProgram oct = CompileFile("sky", "", {{"OCTA", 1.0f}});
-        CheckProgram(oct, "sky (OCTA)");
-        CHECK(Has(oct.fragment.glsl, "u_skyOcta") && !Has(oct.fragment.glsl, "u_skyInvVP"));
-        CHECK(!Has(CompileFile("sky").fragment.glsl, "u_skyOcta"));
+        CHECK(terr.textures.size() == 16 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
+        // The sky's CUBE variant (the environment's source): the direction through a cube face instead of the camera's.
+        const CompiledProgram cub = CompileFile("sky", "", {{"CUBE", 1.0f}});
+        CheckProgram(cub, "sky (CUBE)");
+        CHECK(Has(cub.fragment.glsl, "u_skyCube") && !Has(cub.fragment.glsl, "u_skyInvVP"));
+        CHECK(!Has(CompileFile("sky").fragment.glsl, "u_skyCube"));
+        const CompiledProgram env = CompileFile("envlight");
+        CHECK(env.textures.size() == 3 && env.textures[0].cube && env.textures[1].cube && !env.textures[2].cube);
     }
 
     TEST_STEP("physically based maths (Pbr.hpp): the CPU form of lit's and envlight's formulas");
@@ -304,47 +308,59 @@ int main() {
             std::printf("  roughness %.1f n.v 0.7: integral %.4f, table A + B %.4f\n", r, sum, A + B);
             CHECK(sum <= 1.0 && std::fabs(sum - (A + B)) < 0.02);
         }
-        // Octahedral maps: encode / decode round trip, and the texels' solid angles cover the sphere.
+        // Cube maps: the face table and its inverse agree, every direction lands on a face, and the texels' solid angles
+        // cover the sphere.
         float worst = 0.0f;
         for (int i = 0; i < 2000; ++i) {
             const float y = 1.0f - 2.0f * (i + 0.5f) / 2000.0f, rr = std::sqrt(std::max(0.0f, 1.0f - y * y)), a = i * 2.39996323f;
             const Vec3 d{rr * std::cos(a), y, rr * std::sin(a)};
+            int face = -1;
             float u, v;
-            OctEncode(d, u, v);
-            CHECK(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f);
-            worst = std::max(worst, (OctDecode(u, v) - d).Magnitude());
+            CubeFaceOf(d, face, u, v);
+            CHECK(face >= 0 && face < 6 && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f);
+            worst = std::max(worst, (CubeDirection(face, u, v) - d).Magnitude());
         }
         CHECK(worst < 1e-4f);
-        float ux, vx;
-        OctEncode(Vec3{0, 1, 0}, ux, vx);
-        CHECK(std::fabs(ux - 0.5f) < 1e-6f && std::fabs(vx - 0.5f) < 1e-6f);   // the pole at the centre
-        for (int size : {32, 128}) {
+        // The OpenGL table's corners: +X face at s = 0, t = 0 and +Y face at s = 1, t = 1 both look along (1, 1, 1).
+        CHECK((CubeDirection(0, 0.0f, 0.0f) - Vec3{1, 1, 1}.Normalized()).Magnitude() < 1e-5f);
+        CHECK((CubeDirection(2, 1.0f, 1.0f) - Vec3{1, 1, 1}.Normalized()).Magnitude() < 1e-5f);
+        CHECK((CubeDirection(5, 0.5f, 0.5f) - Vec3{0, 0, -1}).Magnitude() < 1e-6f);
+        for (int size : {16, 128}) {
             double total = 0.0;
-            for (int y = 0; y < size; ++y)
-                for (int x = 0; x < size; ++x) total += OctTexelSolidAngle((x + 0.5f) / size, (y + 0.5f) / size, size);
-            std::printf("  octahedral %d x %d: solid angles sum to %.4f (4 pi = %.4f)\n", size, size, total, 4.0 * kPi);
+            for (int f = 0; f < 6; ++f)
+                for (int y = 0; y < size; ++y)
+                    for (int x = 0; x < size; ++x) total += CubeTexelSolidAngle(f, (x + 0.5f) / size, (y + 0.5f) / size, size);
+            std::printf("  cube %d x %d x 6: solid angles sum to %.4f (4 pi = %.4f)\n", size, size, total, 4.0 * kPi);
             CHECK(std::fabs(total - 4.0 * kPi) < 0.01 * 4.0 * kPi);
         }
-        // The probe grid's picture: every coefficient comes back within one step of the 8-bit code.
+        // The data picture: the split-sum table at the top-left (8 bits), then every probe coefficient within one step.
         LightProbeGrid g;
         g.nx = 3; g.ny = 2; g.nz = 2; g.origin = Vec3{-1, 0, -1}; g.spacing = 2.0f;
         g.sh.resize((std::size_t)g.nx * g.ny * g.nz * 12);
         for (std::size_t i = 0; i < g.sh.size(); ++i) g.sh[i] = std::sin((float)i * 1.7f) * 0.8f + (i % 12 < 3 ? 0.9f : 0.0f);
-        ProbeTexture pt;
-        CHECK(PackProbeGrid(g, pt));
-        CHECK(pt.width == 9 && pt.height == 4 && pt.rgba.size() == 9u * 4u * 4u);
+        LightData pt;
+        PackLightData(&g, pt);
+        CHECK(pt.probes && pt.width == 32 && pt.height == 32 + 4 && pt.rgba.size() == 32u * 36u * 4u);
+        {
+            float A = 0, B = 0;
+            EnvironmentBrdf((5 + 0.5f) / 32.0f, (20 + 0.5f) / 32.0f, 128, A, B);
+            const std::size_t at = ((std::size_t)20 * pt.width + 5) * 4;
+            CHECK(std::abs((int)pt.rgba[at] - (int)std::lround(A * 255.0f)) <= 1 && std::abs((int)pt.rgba[at + 1] - (int)std::lround(B * 255.0f)) <= 1);
+        }
         float err = 0.0f;
         for (int z = 0; z < g.nz; ++z) for (int y = 0; y < g.ny; ++y) for (int x = 0; x < g.nx; ++x)
             for (int c = 0; c < 3; ++c)
                 for (int k = 0; k < 4; ++k) {
-                    const std::uint8_t b = pt.rgba[((std::size_t)(z * g.ny + y) * pt.width + (std::size_t)(c * g.nx + x)) * 4 + (std::size_t)k];
-                    const float back = (b / 255.0f * 2.0f - 1.0f) * pt.scale;
+                    const std::size_t row = (std::size_t)(32 + z * g.ny + y);
+                    const std::uint8_t b = pt.rgba[(row * pt.width + (std::size_t)(c * g.nx + x)) * 4 + (std::size_t)k];
+                    const float back = (b / 255.0f * 2.0f - 1.0f) * pt.probeScale;
                     const float want = g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12 + (std::size_t)(k * 3 + c)];
                     err = std::max(err, std::fabs(back - want));
                 }
-        CHECK(err <= pt.scale / 127.0f + 1e-6f);
+        CHECK(err <= pt.probeScale / 127.0f + 1e-6f);
         LightProbeGrid none;
-        CHECK(!PackProbeGrid(none, pt));
+        PackLightData(&none, pt);
+        CHECK(!pt.probes && pt.width == 32 && pt.height == 32);
     }
 
     TEST_STEP("post with every post-chain pass");

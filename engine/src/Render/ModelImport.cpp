@@ -324,9 +324,10 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
         // environment more the smoother they are.
         float smooth = 1.0f - gm.roughness;
         mr.metallic     = gm.metallic;
-        mr.shininess    = 4.0f + smooth * 124.0f;
+        mr.shininess    = 4.0f + smooth * 124.0f;   // the older renderers' highlight
         mr.specular     = 0.15f + smooth * 0.85f;
         mr.reflectivity = gm.metallic * smooth;
+        mr.roughness    = std::fmin(1.0f, std::fmax(0.0f, 1.0f - smooth));              // OkayRenderer reads glTF's roughness as it is (MeshRenderer::roughness)
     }
 }
 
@@ -1086,6 +1087,7 @@ void ApplyImportedMaterial(const ImportedModel& m, int mi, MeshRenderer* mr) {
         float smooth = 1.0f - (mat.roughness > 1.0f ? 1.0f : mat.roughness);   // same mapping as glTF
         mr->shininess = 4.0f + smooth * 124.0f;
         mr->specular  = 0.15f + smooth * 0.85f;
+        mr->roughness = 1.0f - smooth;                 // read as it is by OkayRenderer (MeshRenderer::roughness)
     }
 }
 
@@ -1360,6 +1362,7 @@ void ApplyOwnMaterial(MeshRenderer& mr, const fbx::Scene& sc, int matIdx, const 
         mr.shininess = 4.0f + smooth * 124.0f;
         mr.specular = 0.15f + smooth * 0.85f;
         mr.reflectivity = metal * smooth;
+        mr.roughness = 1.0f - smooth;                  // read as it is by OkayRenderer (MeshRenderer::roughness)
     }
 }
 

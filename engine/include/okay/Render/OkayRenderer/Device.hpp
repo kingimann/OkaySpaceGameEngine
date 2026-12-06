@@ -68,6 +68,8 @@ struct Caps {
     std::uint32_t emulatedFormats = 0;
     /// Bit set: cube textures of that format can be made (natively or decoded as above).
     std::uint32_t cubeFormats = 0;
+    /// Bit set (1 << TextureFormat): CreateCubeTarget can make cube render targets of that format (cube render target block).
+    std::uint32_t cubeTargetFormats = 0;
 };
 
 /// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
@@ -336,6 +338,18 @@ public:
     /// The GPU time of API frame `apiFrame` (FrameStats::apiFrame) once the timer queries have answered for it (a frame
     /// or two later). False while unknown or when the device has no timer.
     virtual bool GpuTime(std::uint64_t apiFrame, double& ms) const = 0;
+
+    // ---- Cube render targets (the environment light's and the reflection probes' bakes; EnvironmentLight.hpp) ----
+    /// A cube texture views can draw into: `size` x `size` faces of `format` (RGBA8 or RGBA16F) with `mipCount` levels
+    /// (1 .. the full chain), sampled like any cube texture (`texture <name> cube;`). Invalid (LastError) where the device
+    /// cannot (Caps::cubeTargetFormats).
+    virtual TextureHandle      CreateCubeTarget(int size, TextureFormat format, int mipCount) = 0;
+    /// A render target on face `face` (0..5: +X, -X, +Y, -Y, +Z, -Z) and level `mip` of a cube made by CreateCubeTarget,
+    /// with its own depth buffer when `depth` (scenes drawn into the face). The face's row 0 is t = 0, as for uploaded cube
+    /// textures: a view drawing into it puts clip y = -1 at t = 0 where Caps::originBottomLeft, else at t = 1. Destroying
+    /// the target leaves the cube alone; destroy the cube (Destroy(TextureHandle)) after its face targets.
+    virtual RenderTargetHandle CubeFaceTarget(TextureHandle cube, int face, int mip, bool depth) = 0;
+    // ---- end of the cube render target block ----
 };
 
 const char* BackendName(Backend b);

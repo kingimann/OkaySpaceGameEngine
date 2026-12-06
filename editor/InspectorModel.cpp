@@ -499,6 +499,7 @@ const TipRow kTips[] = {
     {"MeshRenderer.specular", "How strong the shiny highlight is."},
     {"MeshRenderer.shininess", "How tight the highlight is. Higher is smaller and sharper."},
     {"MeshRenderer.metallic", "0 is plastic or stone, 1 is metal."},
+    {"MeshRenderer.roughness", "0 is a mirror, 1 is fully rough. -1 takes it from the highlight size (shininess)."},
     {"MeshRenderer.reflectivity", "How much the surface mirrors its surroundings."},
     {"MeshRenderer.texture", "The picture on the surface. Drop an image from the Project panel."},
     {"MeshRenderer.tiling", "How many times the picture repeats across the surface."},

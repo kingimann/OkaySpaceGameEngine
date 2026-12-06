@@ -131,14 +131,16 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
-        bool environment = false;          ///< the environment atlas lit the frame (image-based light)
+        bool environment = false;          ///< the environment cube lit the frame (image-based light)
         bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
         bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
+        std::uint32_t reflectionProbes = 0;    ///< ReflectionProbe cubes ready this frame
+        std::uint32_t reflectionProbeBakes = 0;   ///< of them drawn again before this frame
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
     /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
-    std::uint32_t ProbeUploads() const { return m_probes.Uploads(); }
+    std::uint32_t ProbeUploads() const { return m_lightData.Uploads(); }
     const Stats& LastStats() const { return m_stats; }
 
 private:
@@ -275,8 +277,27 @@ private:
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;
-    EnvironmentLight m_env;          // the image-based light's atlas (built with the passes; baked when the sky changes)
-    ProbeGridTexture m_probes;       // the scene's baked light probes on the device
+    EnvironmentLight m_env;          // the image-based light's cube (built with the passes; baked when the sky changes)
+    LightDataTexture m_lightData;    // the split-sum table and the scene's baked light probes on the device
+    // Reflection probes (ReflectionProbe, ReflectionProbes.cpp): each one's prefiltered cube, drawn again (before the frame,
+    // in frames of their own: the scene seen from the probe through Draw, six times) when the probe moved, its box or
+    // resolution changed or it was asked to (bakeVersion).
+    struct ProbeCube {
+        TextureHandle cube;
+        int size = 0, bakeVersion = 0;
+        Vec3 centre{0, 0, 0}, half{0, 0, 0};
+        float blend = 0.0f, intensity = 1.0f;
+        bool boxProjection = true, baked = false;
+        std::uint64_t lastUse = 0;
+    };
+    std::unordered_map<const void*, ProbeCube> m_reflProbes;   // per ReflectionProbe component
+    std::vector<const ProbeCube*> m_frameProbes;             // this frame's ready ones, the smallest box first
+    bool m_bakingProbe = false;                              // inside a probe's Draw (no post chain, no probe update)
+    std::uint32_t m_probeBakesThisFrame = 0;
+    void UpdateReflectionProbes(const Scene& scene);
+    bool BakeReflectionProbe(const Scene& scene, ProbeCube& pc, int size);
+    /// The (up to) two probes whose boxes hold `p`, the smaller first. Returns how many.
+    int ProbesAt(const Vec3& p, const ProbeCube* out[2]) const;
     bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
     ParticleFramePass m_particles;

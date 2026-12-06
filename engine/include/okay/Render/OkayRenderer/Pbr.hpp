@@ -16,10 +16,8 @@
 //     B. Karis, "Real Shading in Unreal Engine 4", SIGGRAPH 2013 course notes; the perceptual roughness (alpha = r^2) from
 //     B. Burley, "Physically-Based Shading at Disney", SIGGRAPH 2012 course notes; the dielectric F0 = 0.08 x specular
 //     from the same notes.
-//   * Octahedral direction maps: Z. Cigolle, S. Donow, D. Evangelakos, M. Mara, M. McGuire, Q. Meyer, "A Survey of
-//     Efficient Representations for Independent Unit Vectors", JCGT 3(2), 2014 (the octahedral projection), here with +Y
-//     as the pole so the upper hemisphere fills the inner diamond. The solid angle of a texel is our own derivation:
-//     a point p of the [-1, 1]^2 map lies on the octahedron |x| + |y| + |z| = 1 at v, and dOmega = dA / |v|^3.
+//   * Cube maps: the face selection rule of the OpenGL 4.6 specification (section 8.13, table 8.19); the solid angle of a
+//     texel (the plane at distance 1: dOmega = dA / |p|^3) is our own short derivation.
 //   * Hammersley points: the base-2 radical inverse (van der Corput) as a sum of halves, written with floats so the
 //     shader can do the same without integer bit operations.
 // All in our own words and structure; no code from another project.
@@ -144,85 +142,119 @@ inline void EnvironmentBrdf(float nv, float roughness, int samples, float& A, fl
     B /= (float)samples;
 }
 
-// ---- octahedral direction maps (+Y is the pole) --------------------------------------------------------------------
+// ---- cube maps ------------------------------------------------------------------------------------------------------
 
-/// Unit direction -> map coordinates (u, v), each 0..1.
-inline void OctEncode(const Vec3& d, float& u, float& v) {
-    const float s = std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z);
-    float px = s > 0.0f ? d.x / s : 0.0f, pz = s > 0.0f ? d.z / s : 0.0f;
-    if (d.y < 0.0f) {
-        const float ox = px, oz = pz;
-        px = (1.0f - std::fabs(oz)) * (ox >= 0.0f ? 1.0f : -1.0f);
-        pz = (1.0f - std::fabs(ox)) * (oz >= 0.0f ? 1.0f : -1.0f);
+/// The direction through texel coordinates (s, t) (each 0..1) of cube face `face` (0..5: +X, -X, +Y, -Y, +Z, -Z), by the
+/// face selection rule of the OpenGL 4.6 specification (section 8.13, table 8.19; Direct3D uses the same): a direction
+/// picks the face of its largest axis ma, then s = (sc / |ma| + 1) / 2, t = (tc / |ma| + 1) / 2. Unnormalised: its length
+/// gives the texel's solid angle.
+inline Vec3 CubePoint(int face, float s, float t) {
+    const float sc = s * 2.0f - 1.0f, tc = t * 2.0f - 1.0f;
+    switch (face) {
+        case 0: return Vec3{1.0f, -tc, -sc};
+        case 1: return Vec3{-1.0f, -tc, sc};
+        case 2: return Vec3{sc, 1.0f, tc};
+        case 3: return Vec3{sc, -1.0f, -tc};
+        case 4: return Vec3{sc, -tc, 1.0f};
+        default: return Vec3{-sc, -tc, -1.0f};
     }
-    u = px * 0.5f + 0.5f;
-    v = pz * 0.5f + 0.5f;
+}
+inline Vec3 CubeDirection(int face, float s, float t) { return CubePoint(face, s, t).Normalized(); }
+
+/// The face and texel coordinates of direction `d` (the inverse of CubeDirection).
+inline void CubeFaceOf(const Vec3& d, int& face, float& s, float& t) {
+    const float ax = std::fabs(d.x), ay = std::fabs(d.y), az = std::fabs(d.z);
+    float sc, tc, ma;
+    if (ax >= ay && ax >= az) { ma = ax; face = d.x >= 0.0f ? 0 : 1; sc = d.x >= 0.0f ? -d.z : d.z; tc = -d.y; }
+    else if (ay >= az) { ma = ay; face = d.y >= 0.0f ? 2 : 3; sc = d.x; tc = d.y >= 0.0f ? d.z : -d.z; }
+    else { ma = az; face = d.z >= 0.0f ? 4 : 5; sc = d.z >= 0.0f ? d.x : -d.x; tc = -d.y; }
+    s = (sc / ma + 1.0f) * 0.5f;
+    t = (tc / ma + 1.0f) * 0.5f;
 }
 
-/// The unnormalised point on the octahedron for map coordinates (u, v); its length gives the texel's solid angle.
-inline Vec3 OctPoint(float u, float v) {
-    float px = u * 2.0f - 1.0f, pz = v * 2.0f - 1.0f;
-    const float y = 1.0f - std::fabs(px) - std::fabs(pz);
-    if (y < 0.0f) {
-        const float ox = px, oz = pz;
-        px = (1.0f - std::fabs(oz)) * (ox >= 0.0f ? 1.0f : -1.0f);
-        pz = (1.0f - std::fabs(ox)) * (oz >= 0.0f ? 1.0f : -1.0f);
-    }
-    return Vec3{px, y, pz};
-}
-
-/// Map coordinates (u, v) -> unit direction.
-inline Vec3 OctDecode(float u, float v) { return OctPoint(u, v).Normalized(); }
-
-/// The solid angle of the texel centred at (u, v) of a size x size map: (2 / size)^2 / |v|^3.
-inline float OctTexelSolidAngle(float u, float v, int size) {
-    const float l = OctPoint(u, v).Magnitude();
+/// The solid angle of the texel centred at (s, t) of a size x size face: the face is the plane at distance 1, so a texel
+/// of area (2 / size)^2 at the point p subtends (2 / size)^2 / |p|^3.
+inline float CubeTexelSolidAngle(int face, float s, float t, int size) {
+    const float l = CubePoint(face, s, t).Magnitude();
     const float da = (2.0f / (float)size) * (2.0f / (float)size);
     return da / (l * l * l);
 }
 
-// ---- the light-probe grid on the GPU -------------------------------------------------------------------------------
+// ---- the lit program's data picture: the split-sum table and the light-probe grid ----------------------------------
 
-/// A LightProbeGrid packed into one RGBA8 picture for the lit program. Per probe and colour channel c one texel
-/// (L00, L1y, L1z, L1x) of that channel; columns: channel c's block is columns [c nx, c nx + nx), probe x inside it; rows:
-/// z ny + y. So bilinear filtering blends x and y inside a block and a slice, and the program blends two z slices itself.
-/// Values are stored as v / scale x 0.5 + 0.5 (scale = the largest |coefficient|, at least a tiny number).
-struct ProbeTexture {
+constexpr int kBrdfTableSize = 32;   ///< the split-sum table: 32 x 32 (x n.v, y roughness), at the picture's top-left
+
+/// One RGBA8 picture for the lit program (texture lightData):
+///   rows 0..31, columns 0..31: the split-sum table, texel (i, j) = (A, B) of EnvironmentBrdf(n.v = (i + 0.5) / 32,
+///     roughness = (j + 0.5) / 32) in red and green (blue and alpha unused);
+///   from row 32: the light-probe grid when there is one. Per probe and colour channel c one texel (L00, L1y, L1z, L1x) of
+///     that channel; columns: channel c's block is columns [c nx, c nx + nx), probe x inside it; rows: 32 + z ny + y. So
+///     bilinear filtering blends x and y inside a block and a slice, and the program blends two z slices itself. Values are
+///     stored as v / scale x 0.5 + 0.5 (scale = the largest |coefficient|, at least a tiny number).
+struct LightData {
     int width = 0, height = 0;
-    float scale = 1.0f;
+    float probeScale = 1.0f;
+    bool probes = false;
     std::vector<std::uint8_t> rgba;   ///< width x height x 4, rows top-down (row 0 = texture v 0, as okr::Device takes it)
 };
 
-/// Pack `g` (it must be Baked()). False when it is not, or too big for one picture (more than 4096 texels on a side).
-inline bool PackProbeGrid(const LightProbeGrid& g, ProbeTexture& out) {
-    out = ProbeTexture{};
-    if (!g.Baked()) return false;
-    const long long w = (long long)g.nx * 3, h = (long long)g.ny * g.nz;
-    if (w > 4096 || h > 4096) return false;
+/// The table alone, computed once (128 samples per entry).
+inline const std::vector<float>& BrdfTable() {
+    static const std::vector<float> table = [] {
+        std::vector<float> t((std::size_t)kBrdfTableSize * kBrdfTableSize * 2);
+        for (int j = 0; j < kBrdfTableSize; ++j)
+            for (int i = 0; i < kBrdfTableSize; ++i) {
+                float A = 0, B = 0;
+                EnvironmentBrdf(((float)i + 0.5f) / kBrdfTableSize, ((float)j + 0.5f) / kBrdfTableSize, 128, A, B);
+                t[((std::size_t)j * kBrdfTableSize + i) * 2] = A;
+                t[((std::size_t)j * kBrdfTableSize + i) * 2 + 1] = B;
+            }
+        return t;
+    }();
+    return table;
+}
+
+/// Pack the table and `g` (null or not baked: the table alone). A grid too big for one picture (more than 4096 texels on
+/// a side) is left out (probes false).
+inline void PackLightData(const LightProbeGrid* g, LightData& out) {
+    out = LightData{};
+    const bool grid = g && g->Baked() && (long long)g->nx * 3 <= 4096 && 32ll + (long long)g->ny * g->nz <= 4096;
+    out.width = grid ? std::max(kBrdfTableSize, g->nx * 3) : kBrdfTableSize;
+    out.height = kBrdfTableSize + (grid ? g->ny * g->nz : 0);
+    out.rgba.assign((std::size_t)out.width * (std::size_t)out.height * 4, 128);
+    const std::vector<float>& t = BrdfTable();
+    auto u8 = [](float v) { return (std::uint8_t)std::lround(std::min(1.0f, std::max(0.0f, v)) * 255.0f); };
+    for (int j = 0; j < kBrdfTableSize; ++j)
+        for (int i = 0; i < kBrdfTableSize; ++i) {
+            const std::size_t at = ((std::size_t)j * (std::size_t)out.width + (std::size_t)i) * 4;
+            out.rgba[at + 0] = u8(t[((std::size_t)j * kBrdfTableSize + i) * 2]);
+            out.rgba[at + 1] = u8(t[((std::size_t)j * kBrdfTableSize + i) * 2 + 1]);
+            out.rgba[at + 2] = 0;
+            out.rgba[at + 3] = 255;
+        }
+    if (!grid) return;
     float mx = 1e-6f;
-    for (float c : g.sh) if (std::isfinite(c)) mx = std::max(mx, std::fabs(c));
-    out.width = (int)w;
-    out.height = (int)h;
-    out.scale = mx;
-    out.rgba.assign((std::size_t)w * (std::size_t)h * 4, 128);
+    for (float c : g->sh) if (std::isfinite(c)) mx = std::max(mx, std::fabs(c));
+    out.probeScale = mx;
+    out.probes = true;
     auto enc = [&](float c) {
         if (!std::isfinite(c)) c = 0.0f;
-        const float t = std::min(1.0f, std::max(0.0f, c / mx * 0.5f + 0.5f));
-        return (std::uint8_t)std::lround(t * 255.0f);
+        const float v = std::min(1.0f, std::max(0.0f, c / mx * 0.5f + 0.5f));
+        return (std::uint8_t)std::lround(v * 255.0f);
     };
-    for (int z = 0; z < g.nz; ++z)
-        for (int y = 0; y < g.ny; ++y)
-            for (int x = 0; x < g.nx; ++x) {
-                const float* s = &g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12];   // L00 rgb, L1y rgb, L1z rgb, L1x rgb
+    for (int z = 0; z < g->nz; ++z)
+        for (int y = 0; y < g->ny; ++y)
+            for (int x = 0; x < g->nx; ++x) {
+                const float* sh = &g->sh[((std::size_t)(z * g->ny + y) * g->nx + x) * 12];   // L00 rgb, L1y rgb, L1z rgb, L1x rgb
                 for (int c = 0; c < 3; ++c) {
-                    const std::size_t at = ((std::size_t)(z * g.ny + y) * (std::size_t)w + (std::size_t)(c * g.nx + x)) * 4;
-                    out.rgba[at + 0] = enc(s[0 + c]);
-                    out.rgba[at + 1] = enc(s[3 + c]);
-                    out.rgba[at + 2] = enc(s[6 + c]);
-                    out.rgba[at + 3] = enc(s[9 + c]);
+                    const std::size_t row = (std::size_t)(kBrdfTableSize + z * g->ny + y);
+                    const std::size_t at = (row * (std::size_t)out.width + (std::size_t)(c * g->nx + x)) * 4;
+                    out.rgba[at + 0] = enc(sh[0 + c]);
+                    out.rgba[at + 1] = enc(sh[3 + c]);
+                    out.rgba[at + 2] = enc(sh[6 + c]);
+                    out.rgba[at + 3] = enc(sh[9 + c]);
                 }
             }
-    return true;
 }
 
 } // namespace pbr

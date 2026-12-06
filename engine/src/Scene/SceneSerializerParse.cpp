@@ -1345,6 +1345,12 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         int p = in.peek();
                         if (std::isdigit(p) || p == '-' || p == '.') in >> mr->metallic;
                     }
+                } else if (field == "rough") {
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        float r = -1.0f;
+                        in >> r;
+                        mr->roughness = (std::isfinite(r) && r >= 0.0f) ? std::min(r, 1.0f) : -1.0f;
+                    }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
                         in >> std::ws;

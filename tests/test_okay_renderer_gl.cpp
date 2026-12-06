@@ -22,6 +22,7 @@
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Components/ReflectionProbe.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -631,6 +632,21 @@ int main() {
         CHECK(peak[0] > peak[1] + 20.0f);
         CHECK(peak[1] > 10.0f);
         CHECK(area[0] > 0 && area[0] * 4 < area[1]);
+        // MeshRenderer::roughness (an import's glTF roughness) wins over the shininess: 1 with shininess 256 is rough.
+        Scene a{"ggx roughness 1"}, b{"ggx roughness 1, no sun"};
+        sphereScene(a, Color{0.8f, 0.8f, 0.8f, 1.0f}, 1.0f, 0.5f, 256.0f, 0.6f, 0.05f);
+        sphereScene(b, Color{0.8f, 0.8f, 0.8f, 1.0f}, 1.0f, 0.5f, 256.0f, 0.0f, 0.05f);
+        for (Scene* sc : {&a, &b})
+            for (const auto& go : sc->Objects()) if (auto* mr = go->GetComponent<MeshRenderer>()) mr->roughness = 1.0f;
+        const std::vector<std::uint8_t> lit = renderBall(a), dark = renderBall(b);
+        float pk = 0.0f;
+        int ar = 0;
+        std::vector<float> d((std::size_t)PW * PH, 0.0f);
+        for (std::size_t i = 0; i < d.size(); ++i)
+            if (onBall(lit, i)) { d[i] = Luma(lit, i * 4) - Luma(dark, i * 4); pk = std::max(pk, d[i]); }
+        for (float v : d) ar += v > 0.5f * pk;
+        std::printf("  roughness 1 (shininess 256): peak %.1f, %d pixels above half of it\n", pk, ar);
+        CHECK(pk < peak[0] - 20.0f && ar > area[0] * 4);
     }
 
     TEST_STEP("metal against dielectric: a metal's highlight takes its colour and it has no diffuse");
@@ -670,8 +686,9 @@ int main() {
     TEST_STEP("white furnace: a sphere inside an even grey sky with the same ambient shows that grey (energy kept)");
     {
         // No light, the sky one grey C everywhere and the ambient C: a non-metal shows C at every angle and roughness
-        // (what it reflects of the environment it does not also diffuse); a white metal shows C x (A + B) of the split-sum
-        // table (Pbr.hpp EnvironmentBrdf), the one-bounce GGX energy.
+        // (what it reflects of the environment it does not also diffuse); a white metal shows C too, now that the light
+        // lost by one-bounce GGX (C x (1 - A - B) of Pbr.hpp EnvironmentBrdf) is added back by the multiple-scattering
+        // compensation (Fdez-Aguera 2019).
         const float C = 0.5f;
         struct Case { float metal, shin; const char* name; };
         const Case cases[3] = {{0.0f, 256.0f, "smooth non-metal"}, {0.0f, 2.0f, "rough non-metal"}, {1.0f, 2.0f, "rough white metal"}};
@@ -691,17 +708,15 @@ int main() {
             }
             const double mean = n ? sum / (3.0 * n) : 0.0;
             const std::size_t centre = (std::size_t)(PH / 2) * PW + PW / 2;
-            float want = C * 255.0f;
-            if (c.metal > 0.5f) {   // the centre faces the camera: n.v about 1
-                float A = 0, B = 0;
-                pbr::EnvironmentBrdf(0.984f, pbr::RoughnessFromShininess(c.shin), 256, A, B);
-                want *= A + B;
-            }
-            std::printf("  %s: mean %.1f over %d pixels, centre %d (expected %.1f), grey within %d\n", c.name, mean, n, px[centre * 4], want, worst);
+            const float want = C * 255.0f;
+            float A = 0, B = 0;   // what one bounce alone would give the metal's centre (n.v about 1)
+            pbr::EnvironmentBrdf(0.984f, pbr::RoughnessFromShininess(c.shin), 256, A, B);
+            std::printf("  %s: mean %.1f over %d pixels, centre %d (expected %.1f; one bounce alone %.1f), grey within %d\n",
+                        c.name, mean, n, px[centre * 4], want, want * (A + B), worst);
             CHECK(n > 1000);
-            CHECK(std::abs((float)px[centre * 4] - want) <= 6.0f);
+            CHECK(std::abs((float)px[centre * 4] - want) <= 4.0f);
             CHECK(worst <= 3);
-            if (c.metal < 0.5f) CHECK(std::fabs(mean - want) <= 4.0);
+            CHECK(std::fabs(mean - want) <= 4.0);
         }
     }
 
@@ -790,6 +805,70 @@ int main() {
         CHECK(up1 == up0 + 1 && up2 == up1 + 1);   // uploaded when it changed, not every frame
         CHECK(off == plain);
         s.renderSettings.probes.Clear();
+    }
+
+    TEST_STEP("reflection probes: a mirror ball in a red room reflects the room, not the blue sky; baked once, again when moved");
+    {
+        Scene s{"probe room"};
+        // A room 8 x 4 x 8 of red walls (thin boxes), lit only by the ambient; a smooth white metal ball in the middle.
+        auto wall = [&](Vec3 pos, Vec3 scale) {
+            GameObject* w = s.CreateGameObject("Wall");
+            auto* mr = w->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.0f);
+            mr->color = Color{0.9f, 0.1f, 0.05f, 1.0f};
+            w->transform->localPosition = pos;
+            w->transform->localScale = scale;
+        };
+        wall({0, -0.1f, 0}, {8, 0.2f, 8});  wall({0, 4.1f, 0}, {8, 0.2f, 8});
+        wall({-4.1f, 2, 0}, {0.2f, 4, 8}); wall({4.1f, 2, 0}, {0.2f, 4, 8});
+        wall({0, 2, -4.1f}, {8, 4, 0.2f}); wall({0, 2, 4.1f}, {8, 4, 0.2f});
+        GameObject* ball = s.CreateGameObject("Ball");
+        auto* bm = ball->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Sphere(0.8f, 48, 64);
+        bm->color = Color::White;
+        bm->metallic = 1.0f;
+        bm->roughness = 0.05f;
+        ball->transform->localPosition = Vec3{0, 2, 0};
+        GameObject* sun = s.CreateGameObject("Sun");
+        auto* l = sun->AddComponent<Light>();
+        l->intensity = 0.0f;
+        l->ambient = 0.6f;
+        s.renderSettings.skybox = true;
+        s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+        s.renderSettings.skyTop = s.renderSettings.skyHorizon = s.renderSettings.skyBottom = Color{0.1f, 0.3f, 0.9f, 1.0f};
+        s.renderSettings.tonemap = false;
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        const Vec3 eye{0, 2, 3.5f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 2, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        auto shot = [&]() { ApplySceneLight(s); return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64); };
+        const std::size_t mid = ((std::size_t)32 * 64 + 32) * 4;   // the ball's centre: it reflects what is behind the camera
+        const std::vector<std::uint8_t> sky = shot();
+        GameObject* probeGo = s.CreateGameObject("Probe");
+        auto* probe = probeGo->AddComponent<ReflectionProbe>();
+        probe->size = Vec3{8, 4, 8};
+        probe->blendDistance = 0.0f;
+        probe->resolution = 64;
+        probeGo->transform->localPosition = Vec3{0, 2, 0};
+        const std::vector<std::uint8_t> room = shot();
+        const SceneRenderer::Stats st1 = r->Scene3D()->LastStats();
+        const std::vector<std::uint8_t> again = shot();
+        const SceneRenderer::Stats st2 = r->Scene3D()->LastStats();
+        probeGo->transform->localPosition = Vec3{0, 2.2f, 0};   // moved: drawn again
+        shot();
+        const SceneRenderer::Stats st3 = r->Scene3D()->LastStats();
+        probe->Rebake();
+        shot();
+        const SceneRenderer::Stats st4 = r->Scene3D()->LastStats();
+        std::printf("  ball centre without a probe %d %d %d, with it %d %d %d; probes %u, bakes %u, then %u, moved %u, Rebake %u\n",
+                    sky[mid], sky[mid + 1], sky[mid + 2], room[mid], room[mid + 1], room[mid + 2], st1.reflectionProbes,
+                    st1.reflectionProbeBakes, st2.reflectionProbeBakes, st3.reflectionProbeBakes, st4.reflectionProbeBakes);
+        CHECK(sky[mid + 2] > sky[mid] + 40);     // the sky's blue
+        CHECK(room[mid] > room[mid + 2] + 40);   // the room's red walls
+        CHECK(st1.reflectionProbes == 1 && st1.reflectionProbeBakes == 1);
+        CHECK(st2.reflectionProbeBakes == 0 && again == room);
+        CHECK(st3.reflectionProbeBakes == 1 && st4.reflectionProbeBakes == 1);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_pbr_probe_room.png", rhitest::FlipRows(room.data(), 64, 64), 64, 64);
     }
 
     TEST_STEP("statistics and the GPU frame timer");

@@ -91,10 +91,24 @@ unsigned PickTag() {
 Plan MakePlan() {
     Plan p;
     p.tag = PickTag();
-    p.channels = rnd.Below(8) == 0 ? rnd.Below(40) : 1 + rnd.Below(2) + (rnd.Below(4) == 0 ? rnd.Below(6) : 0);
+    // Each random draw in a statement of its own: the order of two calls inside one expression is the compiler's
+    // choice (GCC on ARM64 picked another one than on x86-64, PR #1614), and the files must be the same everywhere.
+    if (rnd.Below(8) == 0) {
+        p.channels = rnd.Below(40);
+    } else {
+        p.channels = 1 + rnd.Below(2);
+        if (rnd.Below(4) == 0) p.channels += rnd.Below(6);
+    }
     p.rate = rnd.Below(10) == 0 ? (rnd.Below(2) ? 0 : 768000 + rnd.Below(3)) : 8000 + rnd.Below(90000);
     switch (p.tag) {
-    case 1: p.bits = rnd.Below(10) == 0 ? rnd.Below(41) : 8 * (1 + rnd.Below(4)) - (rnd.Below(4) == 0 ? rnd.Below(7) : 0); break;
+    case 1:
+        if (rnd.Below(10) == 0) {
+            p.bits = rnd.Below(41);
+        } else {
+            p.bits = 8 * (1 + rnd.Below(4));
+            if (rnd.Below(4) == 0) p.bits -= rnd.Below(7);
+        }
+        break;
     case 3: p.bits = rnd.Below(10) == 0 ? 16 : (rnd.Below(2) ? 32 : 64); break;
     case 6: case 7: p.bits = rnd.Below(10) == 0 ? 16 : 8; break;
     case 2: case 0x11: p.bits = rnd.Below(12) == 0 ? 3 + rnd.Below(2) * 5 : (rnd.Below(15) == 0 ? 0 : 4); break;
@@ -161,7 +175,8 @@ Bytes DataBody(const Plan& p) {
         len = blocks * p.blockAlign + (rnd.Below(2) ? rnd.Below(p.blockAlign + 1) : 0);
     } else {
         const size_t stride = p.blockAlign ? p.blockAlign : 1;
-        len = stride * rnd.Below(300) + (rnd.Below(5) == 0 ? rnd.Below(5) : 0);
+        len = stride * rnd.Below(300);
+        if (rnd.Below(5) == 0) len += rnd.Below(5);
     }
     if (len > 200000) len = 200000;
     Bytes b = RandomBytes(len);
@@ -207,7 +222,13 @@ Bytes MakeFile() {
     Bytes chunks;
     const Bytes fmt = FmtBody(p), data = DataBody(p);
     const bool dataFirst = rnd.Below(6) == 0;
-    auto junk = [&] { if (rnd.Below(4) == 0) Chunk(chunks, rnd.Below(2) ? "LIST" : "fact", RandomBytes(rnd.Below(40)), rnd.Below(5) != 0); };
+    auto junk = [&] {
+        if (rnd.Below(4) != 0) return;
+        const char* id = rnd.Below(2) ? "LIST" : "fact";
+        const Bytes body = RandomBytes(rnd.Below(40));
+        const bool pad = rnd.Below(5) != 0;
+        Chunk(chunks, id, body, pad);
+    };
     junk();
     if (rnd.Below(25) != 0 && !dataFirst) { Chunk(chunks, "fmt ", fmt); junk(); }
     if (rnd.Below(25) != 0) {

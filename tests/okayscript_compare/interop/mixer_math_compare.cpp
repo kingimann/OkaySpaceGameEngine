@@ -59,9 +59,9 @@ float Odd(float lo, float hi) { return RandomOdd(rnd, lo, hi, 1e-5f, false); }
 
 int libmRounding = 0;   // differences that are the C library's logf / expf rounding (see the top)
 
-// A NaN in gives the default quiet NaN out, as okay.math's Log and Exp do: which NaN a C library returns for a NaN is its
-// own choice (Microsoft's gave the negative one, ffc00000, where glibc and okay.math give 7fc00000; PR #1614's Windows
-// run), and IEEE 754 does not fix a NaN result's sign.
+// A NaN in gives the default quiet NaN out, as okay.math's Log and Exp do: which NaN comes out of a C library's exp for a
+// NaN (and its sign) is the library's and the processor's choice (on Windows and on ARM64 the C++ side ended with
+// ffc00000 where okay.math gives 7fc00000; PR #1614), and IEEE 754 does not fix a NaN result's sign.
 float CrLog(float x) { return x != x ? std::numeric_limits<float>::quiet_NaN() : (float)std::log((double)x); }
 float CrExp(float x) { return x != x ? std::numeric_limits<float>::quiet_NaN() : (float)std::exp((double)x); }
 
@@ -185,7 +185,14 @@ void CompareMixVoice() {
         }
         const float gain = rnd.Below(10) == 0 ? Odd(-2, 2) : Range(0, 1);
         const int out = int(rnd.Below(1024));
-        double p0 = rnd.Below(6) == 0 ? double(frames) + double(rnd.Below(5)) : double(rnd.Below(unsigned(frames))) + 0.25 * double(rnd.Below(4));
+        // One random draw per statement: the order of two calls in one expression is the compiler's choice (PR #1614).
+        double p0;
+        if (rnd.Below(6) == 0) {
+            p0 = double(frames) + double(rnd.Below(5));
+        } else {
+            p0 = double(rnd.Below(unsigned(frames)));
+            p0 += 0.25 * double(rnd.Below(4));
+        }
         double pa = p0, pb = p0;
         std::vector<float> La(static_cast<size_t>(out)), Ra(static_cast<size_t>(out)), Lb(static_cast<size_t>(out)), Rb(static_cast<size_t>(out));
         for (int k = 0; k < out; ++k) La[size_t(k)] = Lb[size_t(k)] = Range(-0.1f, 0.1f);   // what other voices added
@@ -266,7 +273,8 @@ void CompareOcclusionAndFade() {
 void CompareMasterOut() {
     int bad = 0, samples = 0;
     for (int i = 0; i < 5000; ++i) {
-        const int n = 2 * int(rnd.Below(600)) + (rnd.Below(10) == 0 ? 1 : 0);
+        int n = 2 * int(rnd.Below(600));
+        if (rnd.Below(10) == 0) n += 1;
         std::vector<float> a(static_cast<size_t>(n)), b;
         for (float& v : a) v = rnd.Below(100) == 0 ? Odd(-5, 5) : Range(-2, 2);
         b = a;

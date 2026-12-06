@@ -2,7 +2,7 @@ module shared_runtime
 import okay.mem
 import okay.collections
 
-// Two OkayScript systems that share one runtime (design note 75): this one and shared_runtime_b.okay are compiled
+// Two OkayScript systems that share one runtime (design note 78): this one and shared_runtime_b.okay are compiled
 // separately with `--emit obj --shared-runtime`, and `okayscript build --emit runtime` writes the one standard library
 // both use (one okay.core, one okay.mem heap). A block either allocates may be freed by the other, and
 // shared_runtime_b imports this module and calls it directly, as one OkayScript module calls another. Our own code.

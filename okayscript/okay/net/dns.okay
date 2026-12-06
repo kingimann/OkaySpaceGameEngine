@@ -1,0 +1,350 @@
+module okay.net.dns
+
+// The pieces of name lookup that need no network (stage 14): DNS messages written and read, the hosts file and the
+// resolver configuration read. okay.net uses them for net.Lookup on Linux (with a UDP query to the resolver, and TCP
+// when the reply was cut short) and for net.QueryDns on every system; they are public so they can be tested against
+// hand-made packets. Addresses come out as their raw bytes (4 for IPv4, 16 for IPv6) or as text; okay.net makes
+// net.Address values of them.
+// Our own code, written from RFC 1035 (Domain Names: section 3.1 names and labels, 3.2.2 TYPE values, 4.1 the message
+// format: header, question, resource records, 4.1.4 compression, 4.2.1 UDP messages of at most 512 bytes, 4.2.2 TCP
+// with a two-byte length), RFC 3596 (the AAAA record, type 28), RFC 4343 (names compare without regard to ASCII case),
+// RFC 6761 section 6.3 (localhost), and the Linux man pages hosts(5) and resolv.conf(5).
+
+public const unsigned short kTypeA = 1
+public const unsigned short kTypeCname = 5
+public const unsigned short kTypeAaaa = 28
+const unsigned short kClassIn = 1
+
+// One resource record of a reply. `data` is the record's data as it came, except for a CNAME, whose data is the name it
+// points to, as text.
+public struct Record {
+    public string name
+    public unsigned short type
+    public unsigned short klass
+    public unsigned int ttl
+    public string data
+}
+
+// A reply, as DecodeReply reads it.
+public struct Reply {
+    public unsigned short id
+    internal unsigned short flags       // the header's second word: QR, opcode, AA, TC, RD, RA, Z, RCODE
+    public bool truncated             // TC: the reply did not fit (ask again over TCP)
+    public int rcode                  // 0 no error, 1 format error, 2 server failure, 3 no such name, 4 not done, 5 refused
+    public string question            // the name of the first question, as text
+    public unsigned short questionType
+    public List<Record> answers
+
+    public constructor() {
+        id = 0
+        flags = 0
+        truncated = false
+        rcode = 0
+        question = string("")
+        questionType = 0
+        answers = List<Record>()
+    }
+}
+
+// ---- writing
+
+function Put16(ref string out, unsigned long v) {
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+// `name` as labels (RFC 1035 3.1: each a length byte and at most 63 bytes, then a 0 byte; 255 bytes in all). A
+// trailing '.' is allowed (the root). False when a label is empty or too long, or the whole is too long.
+public function AppendName(ref string out, string_view name) -> bool {
+    unsigned long n = name.length
+    if (n > 0 && name[n - 1] == 46) {
+        n = n - 1
+    }
+    if (n == 0) {
+        return false
+    }
+    unsigned long start = out.Length()
+    unsigned long from = 0
+    for (unsigned long i = 0; i <= n; i++) {
+        if (i == n || name[i] == 46) {
+            unsigned long length = i - from
+            if (length == 0 || length > 63) {
+                return false
+            }
+            out.PushByte(length as unsigned char)
+            out.Append(name[from..i])
+            from = i + 1
+        }
+    }
+    out.PushByte(0)
+    return out.Length() - start <= 255
+}
+
+// A query for `name` of type `type` (kTypeA or kTypeAaaa), with `id`, asking for recursion (RD): the header (ID,
+// flags 0x0100, one question, no records), then the question (the name, the type, class IN). False when the name
+// cannot be written.
+public function EncodeQuery(ref string out, unsigned short id, string_view name, unsigned short type) -> bool {
+    Put16(ref out, id as unsigned long)
+    Put16(ref out, 256)  // RD
+    Put16(ref out, 1)    // QDCOUNT
+    Put16(ref out, 0)    // ANCOUNT
+    Put16(ref out, 0)    // NSCOUNT
+    Put16(ref out, 0)    // ARCOUNT
+    if (!AppendName(ref out, name)) {
+        return false
+    }
+    Put16(ref out, type as unsigned long)
+    Put16(ref out, kClassIn as unsigned long)
+    return true
+}
+
+// ---- reading
+
+function Get16(string_view p, unsigned long at) -> unsigned long {
+    return ((p[at] as unsigned long) << 8) | (p[at + 1] as unsigned long)
+}
+
+function Get32(string_view p, unsigned long at) -> unsigned long {
+    return (Get16(p, at) << 16) | Get16(p, at + 2)
+}
+
+// The name at `at` as text ("www.example.com"), following compression pointers (RFC 1035 4.1.4: a byte whose top two
+// bits are set starts a 14-bit offset from the message's start). `at` moves past the name as it is written where it
+// starts. A pointer must point back (before itself), so a loop cannot be made; at most 127 labels and 255 bytes.
+public function ReadName(string_view p, ref unsigned long at, ref string out) -> bool {
+    unsigned long pos = at
+    bool jumped = false
+    unsigned long labels = 0
+    unsigned long written = 0
+    while (true) {
+        if (pos >= p.length) {
+            return false
+        }
+        unsigned long length = p[pos] as unsigned long
+        if (length == 0) {
+            if (!jumped) {
+                at = pos + 1
+            }
+            return true
+        }
+        if ((length & 192) == 192) {
+            if (pos + 1 >= p.length) {
+                return false
+            }
+            unsigned long target = ((length & 63) << 8) | (p[pos + 1] as unsigned long)
+            if (target >= pos) {
+                return false
+            }
+            if (!jumped) {
+                at = pos + 2
+            }
+            jumped = true
+            pos = target
+            continue
+        }
+        if ((length & 192) != 0) {
+            return false  // 01 and 10 are not used (RFC 1035 4.1.4)
+        }
+        if (pos + 1 + length > p.length) {
+            return false
+        }
+        labels++
+        written = written + length + 1
+        if (labels > 127 || written > 255) {
+            return false
+        }
+        if (out.Length() > 0) {
+            out.Append(".")
+        }
+        out.Append(p[pos + 1..pos + 1 + length])
+        pos = pos + 1 + length
+    }
+    return false
+}
+
+// A whole reply into `r`; false when the message is cut short or not well made. Only the answer section is kept
+// (what a lookup needs); the authority and additional sections are not read.
+public function DecodeReply(string_view p, ref Reply r) -> bool {
+    if (p.length < 12) {
+        return false
+    }
+    r.id = Get16(p, 0) as unsigned short
+    r.flags = Get16(p, 2) as unsigned short
+    r.truncated = (r.flags & 512) != 0
+    r.rcode = (r.flags & 15) as int
+    if ((r.flags & 32768) == 0) {
+        return false  // QR 0: a query, not a reply
+    }
+    unsigned long questions = Get16(p, 4)
+    unsigned long answers = Get16(p, 6)
+    unsigned long at = 12
+    for (unsigned long q = 0; q < questions; q++) {
+        string name = string("")
+        if (!ReadName(p, ref at, ref name) || at + 4 > p.length) {
+            return false
+        }
+        if (q == 0) {
+            r.question = name
+            r.questionType = Get16(p, at) as unsigned short
+        }
+        at = at + 4
+    }
+    for (unsigned long a = 0; a < answers; a++) {
+        string name = string("")
+        if (!ReadName(p, ref at, ref name) || at + 10 > p.length) {
+            return false
+        }
+        unsigned short type = Get16(p, at) as unsigned short
+        unsigned short klass = Get16(p, at + 2) as unsigned short
+        unsigned int ttl = Get32(p, at + 4) as unsigned int
+        unsigned long length = Get16(p, at + 8)
+        at = at + 10
+        if (at + length > p.length) {
+            return false
+        }
+        string data = string("")
+        if (type == kTypeCname) {
+            unsigned long inside = at
+            if (!ReadName(p, ref inside, ref data) || inside > at + length) {
+                return false
+            }
+        } else {
+            data.Append(p[at..at + length])
+        }
+        at = at + length
+        r.answers.Push(Record { name = name, type = type, klass = klass, ttl = ttl, data = data })
+    }
+    return true
+}
+
+// Whether two names are the same, ASCII letters compared without case (RFC 4343), a trailing '.' not counted.
+public function SameName(string_view a, string_view b) -> bool {
+    unsigned long na = a.length
+    unsigned long nb = b.length
+    if (na > 0 && a[na - 1] == 46) {
+        na = na - 1
+    }
+    if (nb > 0 && b[nb - 1] == 46) {
+        nb = nb - 1
+    }
+    if (na != nb) {
+        return false
+    }
+    for (unsigned long i = 0; i < na; i++) {
+        if (Lower(a[i]) != Lower(b[i])) {
+            return false
+        }
+    }
+    return true
+}
+
+function Lower(unsigned char c) -> unsigned char {
+    if (c >= 65 && c <= 90) {
+        return c + 32
+    }
+    return c
+}
+
+// The addresses of type `type` (kTypeA: 4 bytes each, kTypeAaaa: 16) the reply gives for `name`, following CNAME
+// records from it (at most 16 steps), each as its raw bytes, appended to `out`. How many were added.
+public function AddressesFor(Reply r, string_view name, unsigned short type, ref List<string> out) -> unsigned long {
+    string current = string(name)
+    unsigned long added = 0
+    unsigned long want = if (type == kTypeA) 4 else 16
+    for (unsigned long step = 0; step < 16; step++) {
+        bool moved = false
+        for (unsigned long i = 0; i < r.answers.Length(); i++) {
+            unsigned short rtype = r.answers.Get(i).type
+            if (r.answers.Get(i).klass != kClassIn || !SameName(r.answers.Get(i).name.AsStr(), current.AsStr())) {
+                continue
+            }
+            if (rtype == type && r.answers.Get(i).data.Length() == want) {
+                out.Push(r.answers.Get(i).data.Copy())
+                added++
+            } else if (rtype == kTypeCname && !moved) {
+                current = r.answers.Get(i).data.Copy()
+                moved = true
+            }
+        }
+        if (!moved || added > 0) {
+            break
+        }
+    }
+    return added
+}
+
+// ---- the hosts file and the resolver configuration (hosts(5), resolv.conf(5))
+
+// The words of one line up to a '#' (the rest is a comment), split at spaces and tabs.
+function Words(string_view line, ref List<string> words) {
+    unsigned long i = 0
+    while (i < line.length) {
+        unsigned char c = line[i]
+        if (c == 35) {  // '#'
+            return
+        }
+        if (c == 32 || c == 9 || c == 13) {
+            i++
+            continue
+        }
+        unsigned long from = i
+        while (i < line.length && line[i] != 32 && line[i] != 9 && line[i] != 13 && line[i] != 35) {
+            i++
+        }
+        words.Push(string(line[from..i]))
+    }
+}
+
+// Each line of `text` in turn, as words.
+function EachLine(string_view text, ref List<List<string>> lines) {
+    unsigned long from = 0
+    for (unsigned long i = 0; i <= text.length; i++) {
+        if (i == text.length || text[i] == 10) {
+            List<string> words = List<string>()
+            Words(text[from..i], ref words)
+            if (words.Length() > 0) {
+                lines.Push(words)
+            }
+            from = i + 1
+        }
+    }
+}
+
+// The addresses, as text, that a hosts file (`text`: "address name aliases..." lines, '#' comments) gives `name` (a
+// name or an alias, compared without case), in the file's order, appended to `out`. How many.
+public function HostsLookup(string_view text, string_view name, ref List<string> out) -> unsigned long {
+    List<List<string>> lines = List<List<string>>()
+    EachLine(text, ref lines)
+    unsigned long found = 0
+    for (unsigned long l = 0; l < lines.Length(); l++) {
+        ref List<string> words = lines.At(l)
+        for (unsigned long w = 1; w < words.Length(); w++) {
+            if (SameName(words.Get(w).AsStr(), name)) {
+                out.Push(words.Get(0).Copy())
+                found++
+                break
+            }
+        }
+    }
+    return found
+}
+
+// The name servers of a resolv.conf (`text`): the address of each "nameserver" line, in order, at most 3 (as
+// resolv.conf(5) says the resolver uses), appended to `servers`; the domains of the last "search" or "domain" line to
+// `search`.
+public function ReadResolvConf(string_view text, ref List<string> servers, ref List<string> search) {
+    List<List<string>> lines = List<List<string>>()
+    EachLine(text, ref lines)
+    for (unsigned long l = 0; l < lines.Length(); l++) {
+        ref List<string> words = lines.At(l)
+        string_view key = words.Get(0).AsStr()
+        if (key == "nameserver" && words.Length() >= 2 && servers.Length() < 3) {
+            servers.Push(words.Get(1).Copy())
+        } else if ((key == "search" || key == "domain") && words.Length() >= 2) {
+            search.Clear()
+            for (unsigned long w = 1; w < words.Length(); w++) {
+                search.Push(words.Get(w).Copy())
+            }
+        }
+    }
+}

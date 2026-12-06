@@ -1,4 +1,4 @@
-// A property's `get` is a method (design note 74): a panic in it shows it in the trace as `Ratio.get_Value`.
+// A property's `get` is a method (design note 75): a panic in it shows it in the trace as `Ratio.get_Value`.
 struct Ratio {
     public long top
     public long bottom

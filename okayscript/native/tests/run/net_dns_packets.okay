@@ -1,0 +1,131 @@
+module net_dns_packets
+import okay.net.dns as dns
+import okay.net
+
+// okay.net.dns (stage 14) against hand-made packets, with no network: a query written byte for byte as RFC 1035 4.1
+// lays it out, a reply with compression pointers (4.1.4), a CNAME and A and AAAA records (RFC 3596), an NXDOMAIN reply,
+// and broken packets that must be refused (a pointer that does not point back, a cut-short record, a label length
+// whose top bits are 01). Then a hosts file and a resolv.conf read. The bytes in the comments were worked out by hand.
+
+// The bytes of hex text ("12 34 ab"; spaces skipped).
+function Bytes(string_view hex) -> string {
+    string out = string("")
+    long high = -1
+    for (unsigned long i = 0; i < hex.length; i++) {
+        unsigned char c = hex[i]
+        long v = -1
+        if (c >= 48 && c <= 57) {
+            v = (c - 48) as long
+        } else if (c >= 97 && c <= 102) {
+            v = (c - 87) as long
+        }
+        if (v < 0) {
+            continue
+        }
+        if (high < 0) {
+            high = v
+        } else {
+            out.PushByte((high * 16 + v) as unsigned char)
+            high = -1
+        }
+    }
+    return out
+}
+
+function HexOf(string_view b) -> string {
+    string out = string("")
+    for (unsigned long i = 0; i < b.length; i++) {
+        if (i > 0) {
+            out.Append(" ")
+        }
+        out.AppendHex(b[i] as unsigned long, 2)
+    }
+    return out
+}
+
+function ShowReply(string_view name, string_view packet) {
+    dns.Reply r = dns.Reply()
+    if (!dns.DecodeReply(packet, ref r)) {
+        print($"{name}: refused")
+        return
+    }
+    print($"{name}: id {r.id:x4} rcode {r.rcode} truncated {r.truncated} question {r.question.AsStr()} type {r.questionType} answers {r.answers.Length()}")
+    for (unsigned long i = 0; i < r.answers.Length(); i++) {
+        ref dns.Record rec = r.answers.At(i)
+        print($"  {rec.name.AsStr()} type {rec.type} class {rec.klass} ttl {rec.ttl} data {rec.data.Length()} bytes")
+        if (rec.type == dns.kTypeCname) {
+            print($"    -> {rec.data.AsStr()}")
+        }
+    }
+    for (unsigned long pass = 0; pass < 2; pass++) {
+        unsigned short type = if (pass == 0) dns.kTypeA else dns.kTypeAaaa
+        List<string> raw = List<string>()
+        unsigned long n = dns.AddressesFor(r, r.question.AsStr(), type, ref raw)
+        for (unsigned long i = 0; i < n; i++) {
+            string_view b = raw.Get(i).AsStr()
+            net.Address a = if (b.length == 4) net.V4(b[0], b[1], b[2], b[3], 0) else net.Any6(0)
+            if (b.length == 16) {
+                for (unsigned long k = 0; k < 16; k++) {
+                    a.bytes[k] = b[k]
+                }
+            }
+            print($"  address {a.HostText().AsStr()}")
+        }
+    }
+}
+
+function main() {
+    // A query: id 0x1234, flags 0x0100 (RD), one question; www.example.com as 3 www 7 example 3 com 0; type A 1,
+    // class IN 1.
+    string q = string("")
+    print(dns.EncodeQuery(ref q, 4660 as unsigned short, "www.example.com", dns.kTypeA))
+    print(HexOf(q.AsStr()).AsStr())
+    print(HexOf(q.AsStr()).AsStr() == HexOf(Bytes("12 34 01 00 00 01 00 00 00 00 00 00 03 77 77 77 07 65 78 61 6d 70 6c 65 03 63 6f 6d 00 00 01 00 01").AsStr()).AsStr())
+    string q2 = string("")
+    print(dns.EncodeQuery(ref q2, 1 as unsigned short, "example.com.", dns.kTypeAaaa))
+    print(HexOf(q2.AsStr()).AsStr())
+    string bad = string("")
+    print(dns.AppendName(ref bad, ""))
+    print(dns.AppendName(ref bad, "a..b"))
+    print(dns.AppendName(ref bad, ".a"))
+    string long63 = string("")
+    for (unsigned long i = 0; i < 63; i++) {
+        long63.Append("x")
+    }
+    print(dns.AppendName(ref bad, long63.AsStr()))
+    long63.Append("x")
+    print(dns.AppendName(ref bad, long63.AsStr()))
+
+    // The reply: header id 0x1234, flags 0x8180 (QR RD RA, no error), 1 question, 3 answers. The question at 12 (17
+    // bytes of name, type, class: up to 33). Answer 1 at 33: name -> 12, CNAME, IN, ttl 300, 6 bytes of data: "web" and
+    // a pointer to 16 ("example.com"); its data starts at 45. Answer 2 at 51: name -> 45 (web.example.com), A, ttl 60,
+    // 93.184.216.34. Answer 3 at 67: name -> 45, AAAA, ttl 60, 2606:2800:220:1:248:1893:25c8:1946.
+    string reply = Bytes("12 34 81 80 00 01 00 03 00 00 00 00 03 77 77 77 07 65 78 61 6d 70 6c 65 03 63 6f 6d 00 00 01 00 01 c0 0c 00 05 00 01 00 00 01 2c 00 06 03 77 65 62 c0 10 c0 2d 00 01 00 01 00 00 00 3c 00 04 5d b8 d8 22 c0 2d 00 1c 00 01 00 00 00 3c 00 10 26 06 28 00 02 20 00 01 02 48 18 93 25 c8 19 46")
+    ShowReply("reply", reply.AsStr())
+    // NXDOMAIN: flags 0x8183, the question only.
+    ShowReply("nxdomain", Bytes("ab cd 81 83 00 01 00 00 00 00 00 00 04 6e 6f 70 65 07 65 78 61 6d 70 6c 65 00 00 01 00 01").AsStr())
+    // Truncated (TC 0x0200): flags 0x8380, no answers.
+    ShowReply("truncated", Bytes("00 07 83 80 00 01 00 00 00 00 00 00 01 61 00 00 1c 00 01").AsStr())
+    // Broken: a pointer at 12 to itself; the reply cut short in answer 2; a label length 0x40; a query (QR 0); too short.
+    ShowReply("loop", Bytes("12 34 81 80 00 01 00 00 00 00 00 00 c0 0c 00 01 00 01").AsStr())
+    ShowReply("cut", reply.AsStr()[0..60])
+    ShowReply("label 0x40", Bytes("12 34 81 80 00 01 00 00 00 00 00 00 40 61 00 00 01 00 01").AsStr())
+    ShowReply("query", q.AsStr())
+    ShowReply("short", Bytes("12 34 81").AsStr())
+
+    print(dns.SameName("WWW.Example.COM.", "www.example.com"))
+    print(dns.SameName("www.example.co", "www.example.com"))
+
+    string hosts = string("# a comment\n127.0.0.1\tlocalhost\n::1 localhost ip6-localhost\n10.1.2.3 build-box Build.Local # trailing\n\n  10.1.2.4   other\n")
+    List<string> found = List<string>()
+    print(dns.HostsLookup(hosts.AsStr(), "LOCALHOST", ref found))
+    print(dns.HostsLookup(hosts.AsStr(), "build.local", ref found))
+    print(dns.HostsLookup(hosts.AsStr(), "nothing", ref found))
+    print(found.Join(", ").AsStr())
+    string conf = string("# resolv.conf\nnameserver 10.0.0.53\nsearch corp.example lab.example\nnameserver ::1\noptions timeout:2\nnameserver 8.8.8.8\nnameserver 9.9.9.9\ndomain only.example\n")
+    List<string> servers = List<string>()
+    List<string> search = List<string>()
+    dns.ReadResolvConf(conf.AsStr(), ref servers, ref search)
+    print(servers.Join(" ").AsStr())
+    print(search.Join(" ").AsStr())
+}

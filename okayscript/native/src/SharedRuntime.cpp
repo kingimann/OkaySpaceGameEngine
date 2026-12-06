@@ -1,4 +1,4 @@
-// One OkayScript runtime for every OkayScript object of a program (SharedRuntime.hpp, design note 75). Our own code.
+// One OkayScript runtime for every OkayScript object of a program (SharedRuntime.hpp, design note 78). Our own code.
 #include "SharedRuntime.hpp"
 
 #include "WindowsOs.hpp"

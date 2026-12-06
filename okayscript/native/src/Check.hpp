@@ -410,7 +410,7 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 bool TypeNeedsCleanup(const Program& p, const Type* t);
 // The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
 std::string MemberWord(const std::string& name);
-// Visibility (owner point 3, design note 74). A struct, or the template a generic struct's instance was made from (the
+// Visibility (owner point 3, design note 75). A struct, or the template a generic struct's instance was made from (the
 // instances of one template are one type's code for privacy).
 int RootStruct(const Program& P, int sid);
 // One module for `internal`: the module itself; the library's modules (okay.*) are one module for it, built and shipped
@@ -421,7 +421,7 @@ bool SameModule(const std::string& a, const std::string& b);
 // (methods, constructor, destructor, accessors, and `extend` methods of that module).
 bool MemberSeen(const Program& P, int sid, Visibility vis, const std::string& declModule, const std::string& useModule,
                 int useMethodOf);
-// The migration tool's list (`okayscript check --visibility-list`, design note 74): while set, a member used where it is
+// The migration tool's list (`okayscript check --visibility-list`, design note 75): while set, a member used where it is
 // not visible (OS2190) and an interface method not written `public` (OS2192) are noted here as
 // "file:line:col: word" (the declaration and the word it needs) and checking goes on. Null: they are errors.
 void SetVisibilityList(std::vector<std::string>* out);

@@ -177,7 +177,7 @@ private:
         o.I32(fn.line);
         o.U32(AddChunk(fn.code));
     }
-    // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 74; files written before it hold
+    // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
     template <class Def> static unsigned char Vis(const Def& d) { return d.isPublic ? 1 : d.isInternal ? 2 : 0; }
     void Fields(Out& o, const std::vector<FieldDef>& fields) {

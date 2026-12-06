@@ -1,4 +1,4 @@
-// Properties (owner point 9, design note 74): `T Name { get { .. } set { .. } }` read and set like fields; `get => value`
+// Properties (owner point 9, design note 75): `T Name { get { .. } set { .. } }` read and set like fields; `get => value`
 // for a short one; an accessor may be less visible than its property. Each read is a call of `get`, each write a call
 // of `set` (`value` is the new value), so a small accessor costs what the field would once it is inlined.
 struct Rect {

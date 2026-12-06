@@ -273,7 +273,7 @@ template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) if (detail::AssignIn(*it, n, v)) return;
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
-    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 74: `Hp = 4` in a method runs its `set`
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75: `Hp = 4` in a method runs its `set`
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }   // a static field of the class
     Global().vars[n] = v;   // a new name becomes a global
 }
@@ -313,7 +313,7 @@ template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, cons
     }
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
-    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 74
+    if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75
     if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }
     auto& slot = Global().vars[n];   // a new name becomes a global
     slot = v;
@@ -551,7 +551,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
     while (withCtors && withCtors->ctors.empty() && !withCtors->base.empty()) withCtors = BaseOf(*withCtors);
     if (!withCtors) withCtors = &c;
     auto ct = withCtors->ctors.find((int)args.size());
-    if (ct == withCtors->ctors.end())  // a constructor with default values may take fewer (design note 74, as native)
+    if (ct == withCtors->ctors.end())  // a constructor with default values may take fewer (design note 75, as native)
         for (auto it = withCtors->ctors.begin(); it != withCtors->ctors.end(); ++it) {
             const FunctionDecl& d = it->second.decl;
             if (d.params.size() < args.size()) continue;
@@ -561,7 +561,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
             if (fits && (ct == withCtors->ctors.end() || it->first < ct->first)) ct = it;
         }
     if (ct != withCtors->ctors.end()) {
-        // design note 74: a constructor is private unless written otherwise (only the class's own code uses it)
+        // design note 75: a constructor is private unless written otherwise (only the class's own code uses it)
         if (!MaySee(ct->second.isPublic, ct->second.isInternal, withCtors)) {
             const std::string who = withCtors->name;
             throw RuntimeError(who + "'s constructor is private: only " + who + "'s own code may make objects with it "

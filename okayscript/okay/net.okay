@@ -1,0 +1,1272 @@
+module okay.net
+import okay.net.layer as layer
+import okay.net.dns as dns
+import okay.os as os
+import okay.fs as fs
+
+// Networking (stage 14): IPv4 and IPv6 addresses, TCP streams and listeners, UDP sockets, name lookup and a readiness
+// poller. The same on linux-x64, linux-arm64 and windows-x64: the work is done by okay.net.layer, one file per
+// operating system (okay/net/linux.okay: system calls; okay/net/windows.okay: Winsock, ws2_32.dll).
+// Every call that waits blocks the thread that makes it, unless the socket was made non-blocking (SetNonBlocking): then
+// a call that would wait throws NetError.WouldBlock, and a net.Poller says when to call again. A timeout (SetTimeout,
+// ConnectTimeout) bounds each wait; when it runs out the call throws NetError.TimedOut and the socket stays usable.
+// A failure is a NetError (design note 35): a function that can fail says `throws NetError`, the caller writes `try`
+// or `catch`. ErrorText says one in words.
+// Name lookup: Linux reads /etc/hosts, then asks the name servers of /etc/resolv.conf with DNS queries over UDP (TCP
+// when a reply is cut short), written here from RFC 1035 (okay.net.dns) — no C library resolver. Windows asks the
+// system (GetAddrInfoW). net.QueryDns asks one given server, on every system.
+// Async (async/await, the other half of stage 14) is not here yet: Poller is the readiness half an executor needs.
+// Our own code, written from RFC 791 and RFC 4291 section 2.2 (address text), RFC 5952 (how IPv6 is written), RFC 3986
+// section 3.2.2 ("[v6]:port"), RFC 6761 section 6.3 (localhost), RFC 1035 (DNS), and the OS documentation named in the
+// two layer files.
+
+// ---- errors
+
+// What went wrong. The layers give negative Linux error numbers on every system (Windows' Winsock codes are turned into
+// them first); ErrorFromNumber picks the case.
+public enum NetError {
+    Refused,            // nothing listens there (ECONNREFUSED 111; WSAECONNREFUSED 10061)
+    TimedOut,           // the timeout ran out, or the connection timed out (ETIMEDOUT 110; WSAETIMEDOUT 10060)
+    Reset,              // the other end reset the connection (ECONNRESET 104; WSAECONNRESET 10054)
+    Aborted,            // the connection was dropped on this side (ECONNABORTED 103)
+    BrokenPipe,         // a write after the other end closed, or after ShutdownWrite (EPIPE 32; WSAESHUTDOWN 10058)
+    NotConnected,       // (ENOTCONN 107)
+    AddressInUse,       // something is bound there already (EADDRINUSE 98)
+    AddressNotAvailable,// not an address of this machine (EADDRNOTAVAIL 99)
+    NetworkUnreachable, // (ENETUNREACH 101, ENETDOWN 100)
+    HostUnreachable,    // (EHOSTUNREACH 113)
+    NotFound,           // the name has no address (a lookup found nothing)
+    BadAddress,         // text that is not an address, or a name that cannot be asked for
+    BadReply,           // a name server answered with an error, or with something that is not a DNS reply
+    MessageTooLong,     // a datagram too big to send (EMSGSIZE 90)
+    WouldBlock,         // a non-blocking socket is not ready (EAGAIN 11; WSAEWOULDBLOCK 10035)
+    Closed,             // the socket is closed (or was never opened; EBADF 9, ENOTSOCK 88)
+    TooManyOpen,        // too many open sockets or files (EMFILE 24, ENFILE 23)
+    NotAllowed,         // (EACCES 13, EPERM 1)
+    InvalidArgument,    // (EINVAL 22)
+    NotSupported,       // this system has no such sockets, e.g. no IPv6 (EAFNOSUPPORT 97, EPROTONOSUPPORT 93)
+    Other(int number)   // any other Linux error number
+}
+
+// The NetError of a negative Linux error number (what okay.net.layer gives).
+public function ErrorFromNumber(long number) -> NetError {
+    match (-number) {
+        111 => return NetError.Refused
+        110 => return NetError.TimedOut
+        104 => return NetError.Reset
+        103 => return NetError.Aborted
+        32 => return NetError.BrokenPipe
+        107 => return NetError.NotConnected
+        98 => return NetError.AddressInUse
+        99 => return NetError.AddressNotAvailable
+        101 => return NetError.NetworkUnreachable
+        100 => return NetError.NetworkUnreachable
+        113 => return NetError.HostUnreachable
+        2 => return NetError.NotFound
+        90 => return NetError.MessageTooLong
+        11 => return NetError.WouldBlock
+        9 => return NetError.Closed
+        88 => return NetError.Closed
+        24 => return NetError.TooManyOpen
+        23 => return NetError.TooManyOpen
+        13 => return NetError.NotAllowed
+        1 => return NetError.NotAllowed
+        22 => return NetError.InvalidArgument
+        97 => return NetError.NotSupported
+        93 => return NetError.NotSupported
+        94 => return NetError.NotSupported
+        _ => return NetError.Other((-number) as int)
+    }
+}
+
+// A result of okay.net.layer: the number itself when it is 0 or more, else its error.
+public function Checked(long result) -> long throws NetError {
+    if (result < 0) {
+        throw ErrorFromNumber(result)
+    }
+    return result
+}
+
+// A NetError in words.
+public function ErrorText(NetError e) -> string_view {
+    match (e) {
+        Refused => return "connection refused"
+        TimedOut => return "timed out"
+        Reset => return "connection reset by the other end"
+        Aborted => return "connection aborted"
+        BrokenPipe => return "the connection is closed for writing"
+        NotConnected => return "not connected"
+        AddressInUse => return "address already in use"
+        AddressNotAvailable => return "address not available on this machine"
+        NetworkUnreachable => return "network unreachable"
+        HostUnreachable => return "host unreachable"
+        NotFound => return "name not found"
+        BadAddress => return "not an address"
+        BadReply => return "the name server's reply was an error or not understood"
+        MessageTooLong => return "message too long"
+        WouldBlock => return "not ready (the socket is non-blocking)"
+        Closed => return "the socket is closed"
+        TooManyOpen => return "too many open sockets"
+        NotAllowed => return "permission denied"
+        InvalidArgument => return "invalid argument"
+        NotSupported => return "not supported on this system"
+        Other(_) => return "network error"
+    }
+}
+
+// ---- addresses
+
+// An IPv4 or IPv6 address and a port. `family` is 4 or 6; `bytes` holds the address in network order (IPv4: the first
+// 4, the rest 0); `scope` is an IPv6 zone (the interface number after '%', 0 for none). `==` compares all of it.
+public struct Address : Equality, Hashing {
+    internal unsigned char family
+    public unsigned char[16] bytes
+    public unsigned short port
+    public unsigned int scope
+
+    public function IsV4(this) -> bool {
+        return family == 4
+    }
+    public function IsV6(this) -> bool {
+        return family == 6
+    }
+    // The same address with another port.
+    public function WithPort(this, unsigned short p) -> Address {
+        Address a = this
+        a.port = p
+        return a
+    }
+    // 127.0.0.0/8 or ::1.
+    public function IsLoopback(this) -> bool {
+        if (family == 4) {
+            return bytes[0] == 127
+        }
+        for (unsigned long i = 0; i < 15; i++) {
+            if (bytes[i] != 0) {
+                return false
+            }
+        }
+        return bytes[15] == 1
+    }
+    // The address without the port: "127.0.0.1", "::1", "fe80::1%2".
+    public function HostText(this) -> string {
+        string out = string("")
+        AppendHost(this, ref out)
+        return out
+    }
+    // "127.0.0.1:80", "[::1]:80" (RFC 3986's form, which ParseAddress reads back): what `print` writes.
+    public function AppendText(this, ref string out) {
+        if (family == 6) {
+            out.Append("[")
+            AppendHost(this, ref out)
+            out.Append("]")
+        } else {
+            AppendHost(this, ref out)
+        }
+        out.Append(":")
+        out.AppendU64(port as unsigned long)
+    }
+    public function Text(this) -> string {
+        string out = string("")
+        this.AppendText(ref out)
+        return out
+    }
+}
+
+function Empty(unsigned char family, unsigned short port) -> Address {
+    return Address { family = family, bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port = port, scope = 0 }
+}
+
+// a.b.c.d:port.
+public function V4(unsigned char a, unsigned char b, unsigned char c, unsigned char d, unsigned short port) -> Address {
+    Address r = Empty(4, port)
+    r.bytes[0] = a
+    r.bytes[1] = b
+    r.bytes[2] = c
+    r.bytes[3] = d
+    return r
+}
+
+// 127.0.0.1:port and [::1]:port.
+public function Loopback4(unsigned short port) -> Address {
+    return V4(127, 0, 0, 1, port)
+}
+public function Loopback6(unsigned short port) -> Address {
+    Address r = Empty(6, port)
+    r.bytes[15] = 1
+    return r
+}
+// 0.0.0.0:port and [::]:port: every address of this machine (for Listen and BindUdp).
+public function Any4(unsigned short port) -> Address {
+    return Empty(4, port)
+}
+public function Any6(unsigned short port) -> Address {
+    return Empty(6, port)
+}
+
+function AppendHost(Address a, ref string out) {
+    if (a.family == 4) {
+        for (unsigned long i = 0; i < 4; i++) {
+            if (i > 0) {
+                out.Append(".")
+            }
+            out.AppendU64(a.bytes[i] as unsigned long)
+        }
+        return
+    }
+    // RFC 5952: groups in lowercase hex without leading zeros; the longest run of two or more zero groups (the first
+    // of equal ones) as "::"; an IPv4-mapped address (::ffff:0:0/96) with its last 32 bits as a.b.c.d (section 5).
+    unsigned long[8] g
+    for (unsigned long i = 0; i < 8; i++) {
+        g[i] = ((a.bytes[2 * i] as unsigned long) << 8) | (a.bytes[2 * i + 1] as unsigned long)
+    }
+    bool mapped = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 65535
+    unsigned long groups = if (mapped) 6 else 8
+    long bestAt = -1
+    unsigned long bestLength = 1
+    unsigned long i = 0
+    while (i < groups) {
+        if (g[i] != 0) {
+            i++
+            continue
+        }
+        unsigned long j = i
+        while (j < groups && g[j] == 0) {
+            j++
+        }
+        if (j - i > bestLength) {
+            bestAt = i as long
+            bestLength = j - i
+        }
+        i = j
+    }
+    for (unsigned long k = 0; k < groups; k++) {
+        if (bestAt >= 0 && k == bestAt as unsigned long) {
+            out.Append("::")
+            k = k + bestLength - 1
+            continue
+        }
+        if (k > 0 && !(bestAt >= 0 && k == (bestAt as unsigned long) + bestLength)) {
+            out.Append(":")
+        }
+        out.AppendHex(g[k])
+    }
+    if (mapped) {
+        if (!(bestAt >= 0 && (bestAt as unsigned long) + bestLength == 6)) {
+            out.Append(":")
+        }
+        for (unsigned long k = 12; k < 16; k++) {
+            if (k > 12) {
+                out.Append(".")
+            }
+            out.AppendU64(a.bytes[k] as unsigned long)
+        }
+    }
+    if (a.scope != 0) {
+        out.Append("%")
+        out.AppendU64(a.scope as unsigned long)
+    }
+}
+
+function Digit(unsigned char c) -> long {
+    if (c >= 48 && c <= 57) {
+        return (c - 48) as long
+    }
+    return -1
+}
+
+function HexDigit(unsigned char c) -> long {
+    if (c >= 48 && c <= 57) {
+        return (c - 48) as long
+    }
+    if (c >= 97 && c <= 102) {
+        return (c - 87) as long
+    }
+    if (c >= 65 && c <= 70) {
+        return (c - 55) as long
+    }
+    return -1
+}
+
+// "a.b.c.d" into out[at..at+4]: four decimal numbers 0 to 255 with no leading zeros (so "010" is refused rather
+// than read as octal, as some systems do).
+function ParseV4Into(string_view t, ref Address out, unsigned long at) -> bool {
+    unsigned long part = 0
+    unsigned long i = 0
+    while (part < 4) {
+        unsigned long from = i
+        long value = 0
+        while (i < t.length && Digit(t[i]) >= 0) {
+            value = value * 10 + Digit(t[i])
+            i++
+            if (i - from > 3) {
+                return false
+            }
+        }
+        if (i == from || value > 255 || (i - from > 1 && t[from] == 48)) {
+            return false
+        }
+        out.bytes[at + part] = value as unsigned char
+        part++
+        if (part < 4) {
+            if (i >= t.length || t[i] != 46) {
+                return false
+            }
+            i++
+        }
+    }
+    return i == t.length
+}
+
+// RFC 4291 2.2: eight groups of 1 to 4 hex digits; one "::" for a run of zero groups; the last 32 bits may be written
+// as a.b.c.d; then an optional "%zone" (a number here).
+function ParseV6Into(string_view text, ref Address out) -> bool {
+    string_view t = text
+    for (unsigned long p = 0; p < text.length; p++) {
+        if (text[p] == 37) {  // '%'
+            t = text[0..p]
+            string_view zone = text[p + 1..text.length]
+            if (zone.length == 0 || zone.length > 10) {
+                return false
+            }
+            unsigned long z = 0
+            for (unsigned long k = 0; k < zone.length; k++) {
+                long d = Digit(zone[k])
+                if (d < 0) {
+                    return false
+                }
+                z = z * 10 + d as unsigned long
+            }
+            if (z > 4294967295) {
+                return false
+            }
+            out.scope = z as unsigned int
+            break
+        }
+    }
+    unsigned long[8] g
+    for (unsigned long k = 0; k < 8; k++) {
+        g[k] = 0
+    }
+    unsigned long count = 0
+    long gap = -1      // where "::" is, in groups
+    unsigned long i = 0
+    if (t.length >= 2 && t[0] == 58 && t[1] == 58) {
+        gap = 0
+        i = 2
+    } else if (t.length > 0 && t[0] == 58) {
+        return false
+    }
+    while (i < t.length) {
+        if (count == 8) {
+            return false
+        }
+        unsigned long from = i
+        unsigned long value = 0
+        while (i < t.length && HexDigit(t[i]) >= 0 && i - from < 5) {
+            value = value * 16 + HexDigit(t[i]) as unsigned long
+            i++
+        }
+        if (i < t.length && t[i] == 46) {
+            // a.b.c.d as the last two groups
+            if (count > 6) {
+                return false
+            }
+            Address v4 = Empty(4, 0)
+            if (!ParseV4Into(t[from..t.length], ref v4, 0)) {
+                return false
+            }
+            g[count] = ((v4.bytes[0] as unsigned long) << 8) | (v4.bytes[1] as unsigned long)
+            g[count + 1] = ((v4.bytes[2] as unsigned long) << 8) | (v4.bytes[3] as unsigned long)
+            count = count + 2
+            i = t.length
+            break
+        }
+        if (i == from || i - from > 4) {
+            return false
+        }
+        g[count] = value
+        count++
+        if (i == t.length) {
+            break
+        }
+        if (t[i] != 58) {
+            return false
+        }
+        i++
+        if (i < t.length && t[i] == 58) {
+            if (gap >= 0) {
+                return false  // a second "::"
+            }
+            gap = count as long
+            i++
+        } else if (i == t.length) {
+            return false  // a single ':' at the end
+        }
+    }
+    if (gap < 0 && count != 8) {
+        return false
+    }
+    if (gap >= 0 && count > 7) {
+        return false
+    }
+    // the groups after the gap move to the end
+    unsigned long[8] full
+    for (unsigned long k = 0; k < 8; k++) {
+        full[k] = 0
+    }
+    if (gap < 0) {
+        full = g
+    } else {
+        unsigned long before = gap as unsigned long
+        for (unsigned long k = 0; k < before; k++) {
+            full[k] = g[k]
+        }
+        unsigned long after = count - before
+        for (unsigned long k = 0; k < after; k++) {
+            full[8 - after + k] = g[before + k]
+        }
+    }
+    for (unsigned long k = 0; k < 8; k++) {
+        out.bytes[2 * k] = ((full[k] >> 8) & 255) as unsigned char
+        out.bytes[2 * k + 1] = (full[k] & 255) as unsigned char
+    }
+    return true
+}
+
+// An address without a port ("127.0.0.1", "::1", "[::1]", "fe80::1%3"), with port `port`.
+public function ParseHost(string_view text, unsigned short port) -> Address throws NetError {
+    string_view t = text
+    if (t.length >= 2 && t[0] == 91 && t[t.length - 1] == 93) {  // [ ]
+        t = t[1..t.length - 1]
+        Address a = Empty(6, port)
+        if (!ParseV6Into(t, ref a)) {
+            throw NetError.BadAddress
+        }
+        return a
+    }
+    for (unsigned long i = 0; i < t.length; i++) {
+        if (t[i] == 58) {
+            Address a = Empty(6, port)
+            if (!ParseV6Into(t, ref a)) {
+                throw NetError.BadAddress
+            }
+            return a
+        }
+    }
+    Address a = Empty(4, port)
+    if (!ParseV4Into(t, ref a, 0)) {
+        throw NetError.BadAddress
+    }
+    return a
+}
+
+// An address with a port: "127.0.0.1:80" or "[::1]:80" (RFC 3986 3.2.2), the port 0 to 65535.
+public function ParseAddress(string_view text) -> Address throws NetError {
+    long colon = -1
+    for (unsigned long i = 0; i < text.length; i++) {
+        if (text[i] == 58) {
+            colon = i as long
+        }
+    }
+    if (colon <= 0) {
+        throw NetError.BadAddress
+    }
+    string_view host = text[0..colon as unsigned long]
+    string_view digits = text[colon as unsigned long + 1..text.length]
+    if (digits.length == 0 || digits.length > 5) {
+        throw NetError.BadAddress
+    }
+    unsigned long port = 0
+    for (unsigned long i = 0; i < digits.length; i++) {
+        long d = Digit(digits[i])
+        if (d < 0) {
+            throw NetError.BadAddress
+        }
+        port = port * 10 + d as unsigned long
+    }
+    if (port > 65535) {
+        throw NetError.BadAddress
+    }
+    bool bracketed = host.length >= 2 && host[0] == 91 && host[host.length - 1] == 93
+    for (unsigned long i = 0; i < host.length; i++) {
+        if (host[i] == 58 && !bracketed) {
+            throw NetError.BadAddress  // IPv6 with a port needs [ ]
+        }
+    }
+    return try ParseHost(host, port as unsigned short)
+}
+
+// ---- socket addresses (struct sockaddr_in: family, port, address; sockaddr_in6: family, port, flow, address, scope)
+
+const long kAddressRoom = 128  // a sockaddr_storage
+
+// `a` as the system's socket address in `out` (room for 28 bytes); its length.
+unsafe function ToSockaddr(Address a, ptr<unsigned char> out) -> long {
+    for (unsigned long i = 0; i < 28; i++) {
+        out[i] = 0
+    }
+    unsigned short family = if (a.family == 6) layer.Inet6() else 2 as unsigned short
+    out[0] = (family & 255) as unsigned char   // little-endian on every target here
+    out[1] = (family >> 8) as unsigned char
+    out[2] = (a.port >> 8) as unsigned char    // the port in network order
+    out[3] = (a.port & 255) as unsigned char
+    if (a.family == 6) {
+        for (unsigned long i = 0; i < 16; i++) {
+            out[8 + i] = a.bytes[i]
+        }
+        ((out + 24) as ptr<unsigned int>)[0] = a.scope
+        return 28
+    }
+    for (unsigned long i = 0; i < 4; i++) {
+        out[4 + i] = a.bytes[i]
+    }
+    return 16
+}
+
+// The Address of a socket address the system gave; false when it is not IPv4 or IPv6.
+unsafe function FromSockaddr(ptr<unsigned char> p, long length, ref Address out) -> bool {
+    if (length < 16) {
+        return false
+    }
+    unsigned short family = (p[0] as unsigned short) | ((p[1] as unsigned short) << 8)
+    unsigned short port = ((p[2] as unsigned short) << 8) | (p[3] as unsigned short)
+    if (family == 2) {
+        out = V4(p[4], p[5], p[6], p[7], port)
+        return true
+    }
+    if (family == layer.Inet6() && length >= 28) {
+        out = Empty(6, port)
+        for (unsigned long i = 0; i < 16; i++) {
+            out.bytes[i] = p[8 + i]
+        }
+        out.scope = ((p + 24) as ptr<unsigned int>)[0]
+        return true
+    }
+    return false
+}
+
+function FamilyOf(Address a) -> long {
+    return if (a.family == 6) layer.Inet6() as long else 2
+}
+
+// A new socket for `a`'s family, Winsock started first on Windows.
+function NewSocket(Address a, long kind) -> long throws NetError {
+    try Checked(layer.Start())
+    return try Checked(layer.Socket(FamilyOf(a), kind))
+}
+
+// The local (or peer) address of socket `s`.
+function NameOf(long s, bool peer) -> Address throws NetError {
+    unsigned char[128] buf
+    long length = kAddressRoom
+    Address a = Empty(4, 0)
+    unsafe {
+        long r = if (peer) layer.PeerName(s, &buf[0], ref length) else layer.LocalName(s, &buf[0], ref length)
+        try Checked(r)
+        if (!FromSockaddr(&buf[0], length, ref a)) {
+            throw NetError.InvalidArgument
+        }
+    }
+    return a
+}
+
+// Wait for `s` to be readable (or writable) within `ms` (less than 0: no limit); NetError.TimedOut when it is not.
+function Await(long s, bool write, long ms) throws NetError {
+    if (ms < 0) {
+        return
+    }
+    long r = try Checked(layer.WaitReady(s, write, ms))
+    if (r == 0) {
+        throw NetError.TimedOut
+    }
+}
+
+// ---- TCP
+
+// A TCP connection: the system's socket, closed when the TcpStream ends (or by Close). `handle` is -1 when nothing is
+// open. Connect and ConnectTimeout make one, and so does TcpListener.Accept. Read, Write, Accept, SendTo and
+// ReceiveFrom do not change the value (the system keeps the socket's state), so one thread may read while another
+// writes, as the systems allow.
+public struct TcpStream {
+    internal long handle
+    long timeoutMs
+
+    public constructor() {
+        handle = -1
+        timeoutMs = -1
+    }
+    public function IsOpen(this) -> bool {
+        return handle >= 0
+    }
+    // The socket, for a Poller.
+    public function Handle(this) -> long {
+        return handle
+    }
+    // How long Read and Write wait, in milliseconds, before they throw NetError.TimedOut; less than 0 (the start): as
+    // long as it takes.
+    public function SetTimeout(ref this, long ms) {
+        timeoutMs = ms
+    }
+    // Up to `max` bytes appended to `out`: how many, 0 when the other end has closed its side (no more will come).
+    public function Read(this, ref string out, unsigned long max) -> unsigned long throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        try Await(handle, false, timeoutMs)
+        out.Reserve(out.Length() + max)
+        long n = 0
+        unsafe {
+            ptr<unsigned char> end = out.AsStr().Data() + out.Length()
+            n = layer.Recv(handle, end, max)
+            if (n > 0) {
+                out.AppendBytes(end, n as unsigned long)  // the bytes are in place already: this counts them
+            }
+        }
+        return try Checked(n) as unsigned long
+    }
+    // Exactly `count` bytes appended to `out`; NetError.Reset when the other end closes before they all came.
+    public function ReadExact(this, ref string out, unsigned long count) throws NetError {
+        unsigned long got = 0
+        while (got < count) {
+            unsigned long n = try this.Read(ref out, count - got)
+            if (n == 0) {
+                throw NetError.Reset
+            }
+            got = got + n
+        }
+    }
+    // All of `data`.
+    public function Write(this, string_view data) throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        unsigned long done = 0
+        while (done < data.length) {
+            try Await(handle, true, timeoutMs)
+            long n = 0
+            unsafe {
+                n = layer.Send(handle, data.Data() + done, data.length - done)
+            }
+            try Checked(n)
+            done = done + n as unsigned long
+        }
+    }
+    // TCP_NODELAY: on, small writes go out at once (no Nagle wait); for request/response and game traffic.
+    public function SetNoDelay(ref this, bool on) throws NetError {
+        try Checked(layer.SetNoDelay(handle, on))
+    }
+    // Non-blocking: a Read or Write that would wait throws NetError.WouldBlock (use a Poller to know when to retry).
+    public function SetNonBlocking(ref this, bool on) throws NetError {
+        try Checked(layer.SetNonBlocking(handle, on))
+    }
+    // No more writes from this side: the other end reads 0 (the end) once it has read what was sent.
+    public function ShutdownWrite(ref this) throws NetError {
+        try Checked(layer.Shutdown(handle, 1))
+    }
+    public function LocalAddress(this) -> Address throws NetError {
+        return try NameOf(handle, false)
+    }
+    public function PeerAddress(this) -> Address throws NetError {
+        return try NameOf(handle, true)
+    }
+    // Close it now; closing one that is not open does nothing.
+    public function Close(ref this) throws NetError {
+        if (handle < 0) {
+            return
+        }
+        long r = layer.Close(handle)
+        handle = -1
+        try Checked(r)
+    }
+    destructor() {
+        if (handle >= 0) {
+            layer.Close(handle)
+            handle = -1
+        }
+    }
+}
+
+// A TCP connection to `to`, waiting as long as the system does (Linux gives up after about two minutes).
+public function Connect(Address to) -> TcpStream throws NetError {
+    TcpStream c = TcpStream()
+    c.handle = try NewSocket(to, 1)
+    unsigned char[128] sa
+    unsafe {
+        long length = ToSockaddr(to, &sa[0])
+        try Checked(layer.Connect(c.handle, &sa[0], length))
+    }
+    return c
+}
+
+// A TCP connection to `to`, or NetError.TimedOut after `ms` milliseconds. The socket is made non-blocking for the
+// attempt (connect gives EINPROGRESS, or WSAEWOULDBLOCK on Windows), waited for, and made blocking again.
+public function ConnectTimeout(Address to, long ms) -> TcpStream throws NetError {
+    TcpStream c = TcpStream()
+    c.handle = try NewSocket(to, 1)
+    try Checked(layer.SetNonBlocking(c.handle, true))
+    unsigned char[128] sa
+    long r = 0
+    unsafe {
+        long length = ToSockaddr(to, &sa[0])
+        r = layer.Connect(c.handle, &sa[0], length)
+    }
+    if (r == -115 || r == -11) {
+        long w = try Checked(layer.WaitConnected(c.handle, ms))
+        if (w == 0) {
+            throw NetError.TimedOut
+        }
+        r = layer.SocketError(c.handle)
+    }
+    try Checked(r)
+    try Checked(layer.SetNonBlocking(c.handle, false))
+    return c
+}
+
+// A TCP connection to `host` (a name or an address) on `port`: each address Lookup gives is tried in turn, each for
+// at most `ms` milliseconds (less than 0: as long as the system waits); the last error when none answers.
+public function ConnectHost(string_view host, unsigned short port, long ms) -> TcpStream throws NetError {
+    List<Address> all = try Lookup(host)
+    NetError last = NetError.NotFound
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        Address a = all.Get(i).WithPort(port)
+        try {
+            if (ms < 0) {
+                return try Connect(a)
+            }
+            return try ConnectTimeout(a, ms)
+        } catch (NetError e) {
+            last = e
+        }
+    }
+    throw last
+}
+
+// A listening TCP socket. Accept gives the next connection.
+public struct TcpListener {
+    internal long handle
+    long timeoutMs
+    bool nonBlocking
+
+    public constructor() {
+        handle = -1
+        timeoutMs = -1
+        nonBlocking = false
+    }
+    public function IsOpen(this) -> bool {
+        return handle >= 0
+    }
+    public function Handle(this) -> long {
+        return handle
+    }
+    // How long Accept waits (milliseconds) before NetError.TimedOut; less than 0: as long as it takes.
+    public function SetTimeout(ref this, long ms) {
+        timeoutMs = ms
+    }
+    // Non-blocking: Accept throws NetError.WouldBlock when no connection is waiting. The connections it gives are
+    // blocking all the same (SetNonBlocking them as needed).
+    public function SetNonBlocking(ref this, bool on) throws NetError {
+        try Checked(layer.SetNonBlocking(handle, on))
+        nonBlocking = on
+    }
+    // The next connection.
+    public function Accept(this) -> TcpStream throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        try Await(handle, false, timeoutMs)
+        unsigned char[128] sa
+        long length = kAddressRoom
+        TcpStream c = TcpStream()
+        unsafe {
+            c.handle = try Checked(layer.Accept(handle, &sa[0], ref length))
+        }
+        if (nonBlocking) {
+            try Checked(layer.SetNonBlocking(c.handle, false))  // Windows' accepted sockets take the listener's mode
+        }
+        return c
+    }
+    // The address it listens on (with the port the system picked, when Listen was given port 0).
+    public function LocalAddress(this) -> Address throws NetError {
+        return try NameOf(handle, false)
+    }
+    public function Close(ref this) throws NetError {
+        if (handle < 0) {
+            return
+        }
+        long r = layer.Close(handle)
+        handle = -1
+        try Checked(r)
+    }
+    destructor() {
+        if (handle >= 0) {
+            layer.Close(handle)
+            handle = -1
+        }
+    }
+}
+
+// Listen for TCP connections on `at` (port 0: the system picks one; LocalAddress says which). An IPv6 address takes
+// IPv6 only. A port in use is NetError.AddressInUse.
+public function Listen(Address at) -> TcpListener throws NetError {
+    TcpListener l = TcpListener()
+    l.handle = try NewSocket(at, 1)
+    try Checked(layer.SetReuseAddress(l.handle))
+    if (at.family == 6) {
+        try Checked(layer.SetV6Only(l.handle))
+    }
+    unsigned char[128] sa
+    unsafe {
+        long length = ToSockaddr(at, &sa[0])
+        try Checked(layer.Bind(l.handle, &sa[0], length))
+    }
+    try Checked(layer.Listen(l.handle, 128))
+    return l
+}
+
+// ---- UDP
+
+// A UDP socket: datagrams to and from any address of its family.
+public struct UdpSocket {
+    internal long handle
+    long timeoutMs
+
+    public constructor() {
+        handle = -1
+        timeoutMs = -1
+    }
+    public function IsOpen(this) -> bool {
+        return handle >= 0
+    }
+    public function Handle(this) -> long {
+        return handle
+    }
+    // How long ReceiveFrom waits (milliseconds) before NetError.TimedOut; less than 0: as long as it takes.
+    public function SetTimeout(ref this, long ms) {
+        timeoutMs = ms
+    }
+    public function SetNonBlocking(ref this, bool on) throws NetError {
+        try Checked(layer.SetNonBlocking(handle, on))
+    }
+    // `data` as one datagram to `to`: how many bytes went (all of them, or NetError.MessageTooLong).
+    public function SendTo(this, string_view data, Address to) -> unsigned long throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        unsigned char[128] sa
+        long n = 0
+        unsafe {
+            long length = ToSockaddr(to, &sa[0])
+            n = layer.SendTo(handle, data.Data(), data.length, &sa[0], length)
+        }
+        return try Checked(n) as unsigned long
+    }
+    // The next datagram appended to `out` (at most `max` bytes: the rest of a longer one is lost), its sender in
+    // `from`; how many bytes.
+    public function ReceiveFrom(this, ref string out, unsigned long max, ref Address from) -> unsigned long throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        try Await(handle, false, timeoutMs)
+        out.Reserve(out.Length() + max)
+        unsigned char[128] sa
+        long length = kAddressRoom
+        long n = 0
+        unsafe {
+            ptr<unsigned char> end = out.AsStr().Data() + out.Length()
+            n = layer.RecvFrom(handle, end, max, &sa[0], ref length)
+            if (n > 0) {
+                out.AppendBytes(end, n as unsigned long)
+            }
+            if (n >= 0 && !FromSockaddr(&sa[0], length, ref from)) {
+                from = Empty(4, 0)
+            }
+        }
+        return try Checked(n) as unsigned long
+    }
+    public function LocalAddress(this) -> Address throws NetError {
+        return try NameOf(handle, false)
+    }
+    public function Close(ref this) throws NetError {
+        if (handle < 0) {
+            return
+        }
+        long r = layer.Close(handle)
+        handle = -1
+        try Checked(r)
+    }
+    destructor() {
+        if (handle >= 0) {
+            layer.Close(handle)
+            handle = -1
+        }
+    }
+}
+
+// A UDP socket bound to `at` (port 0: the system picks one). An IPv6 address takes IPv6 only.
+public function BindUdp(Address at) -> UdpSocket throws NetError {
+    UdpSocket u = UdpSocket()
+    u.handle = try NewSocket(at, 2)
+    if (at.family == 6) {
+        try Checked(layer.SetV6Only(u.handle))
+    }
+    unsigned char[128] sa
+    unsafe {
+        long length = ToSockaddr(at, &sa[0])
+        try Checked(layer.Bind(u.handle, &sa[0], length))
+    }
+    return u
+}
+
+// ---- the poller
+
+// What Poller.Add watches for.
+public const int kReadable = 1
+public const int kWritable = 2
+
+// One socket that is ready: the token it was added with, and what it is ready for. `hangup`: the other end closed (a
+// Read gives 0 or an error); `failed`: an error is waiting (the next call on the socket says which).
+public struct Event {
+    public unsigned long token
+    public bool readable
+    public bool writable
+    public bool hangup
+    public bool failed
+}
+
+// Which sockets are ready, for one thread that serves many (and later for async/await's executor). Level-triggered: a
+// socket stays ready, and is reported by every Wait, until it has been read (or written) until WouldBlock. Linux:
+// epoll; Windows: WSAPoll over the watched sockets (okay/net/windows.okay says why not a completion port). Sockets given
+// to it are usually non-blocking. Add, Change and Remove belong to the thread that waits; a Waker's Wake may come from
+// any thread. Closed when the Poller ends (or by Close); remove a socket before closing it (Windows' list keeps it
+// otherwise).
+public struct Poller {
+    internal layer.PollerData data
+    internal bool open
+
+    public constructor() {
+        data = layer.PollerData()
+        open = false
+    }
+
+    // Watch `handle` (a TcpStream's, TcpListener's or UdpSocket's Handle()) for kReadable, kWritable or both; Wait
+    // reports it with `token` (any number but all ones).
+    public function Add(ref this, long handle, unsigned long token, int interest) throws NetError {
+        try this.Control(1, handle, token, interest)
+    }
+    // Watch it for something else, or give it another token.
+    public function Change(ref this, long handle, unsigned long token, int interest) throws NetError {
+        try this.Control(3, handle, token, interest)
+    }
+    public function Remove(ref this, long handle) throws NetError {
+        try this.Control(2, handle, 0, 0)
+    }
+    function Control(ref this, long op, long handle, unsigned long token, int interest) throws NetError {
+        if (!open) {
+            throw NetError.Closed
+        }
+        if (token == 18446744073709551615) {
+            throw NetError.InvalidArgument
+        }
+        long r = layer.PollerControl(ref data, op, handle, token, interest)
+        if (r == -2 || r == -17) {
+            throw NetError.InvalidArgument  // not watched (Change, Remove), or watched already (Add)
+        }
+        try Checked(r)
+    }
+    // Wait at most `ms` milliseconds (less than 0: until something is ready or a Wake) and put what is ready in `out`
+    // (emptied first; at most 96 at a time); how many. 0: the time ran out, or a Wake came.
+    public function Wait(ref this, ref List<Event> out, long ms) -> unsigned long throws NetError {
+        out.Clear()
+        if (!open) {
+            throw NetError.Closed
+        }
+        unsigned long[96] tokens
+        unsigned int[96] flags
+        long n = 0
+        unsafe {
+            n = layer.PollerWait(ref data, &tokens[0], &flags[0], 96, ms)
+        }
+        try Checked(n)
+        for (long i = 0; i < n; i++) {
+            unsigned int f = flags[i]
+            out.Push(Event { token = tokens[i], readable = (f & 1) != 0, writable = (f & 2) != 0,
+                             hangup = (f & 4) != 0, failed = (f & 8) != 0 })
+        }
+        return n as unsigned long
+    }
+    // Make a Wait that is waiting, or the next one, return. On the waiting thread; another thread uses a Waker.
+    public function Wake(ref this) throws NetError {
+        try Checked(layer.PollerWake(ref data))
+    }
+    // A Waker for this poller, to hand to another thread. It is good while the Poller is open.
+    public function MakeWaker(ref this) -> Waker {
+        var w = Waker { handle = -1, address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+        unsafe {
+            w.handle = layer.PollerWakeInfo(ref data, &w.address[0])
+        }
+        return w
+    }
+    public function Close(ref this) throws NetError {
+        if (!open) {
+            return
+        }
+        open = false
+        try Checked(layer.PollerClose(ref data))
+    }
+    destructor() {
+        if (open) {
+            open = false
+            layer.PollerClose(ref data)
+        }
+    }
+}
+
+// Wakes a Poller from any thread (Poller.MakeWaker): a plain value that can be copied into a thread.
+public struct Waker {
+    internal long handle
+    internal unsigned char[16] address
+
+    // Make the poller's Wait that is waiting, or its next one, return.
+    public function Wake(this) throws NetError {
+        unsafe {
+            try Checked(layer.WakeWith(handle, &address[0]))
+        }
+    }
+}
+
+// A new poller.
+public function NewPoller() -> Poller throws NetError {
+    try Checked(layer.Start())
+    Poller p = Poller()
+    try Checked(layer.PollerOpen(ref p.data))
+    p.open = true
+    return p
+}
+
+// ---- name lookup
+
+// The addresses of `name` (port 0; give them one with WithPort), IPv4 ones first. A name that is an address is
+// itself. Linux: /etc/hosts, then "localhost" and names under it are the loopback addresses (RFC 6761), then DNS to the
+// servers of /etc/resolv.conf (127.0.0.1 when it names none), the name as given and, for a name without a dot, with
+// each search domain. Windows: GetAddrInfoW. NetError.NotFound when there is none.
+public function Lookup(string_view name) -> List<Address> throws NetError {
+    List<Address> out = List<Address>()
+    try {
+        Address a = try ParseHost(name, 0)
+        out.Push(a)
+        return out
+    } catch (NetError e) {
+    }
+    if (name.length == 0 || name.length > 253) {
+        throw NetError.BadAddress
+    }
+    when os == windows {
+        List<string> raw = List<string>()
+        try Checked(layer.Lookup(name, ref raw))
+        AddSockaddrs(ref raw, ref out, true)
+        AddSockaddrs(ref raw, ref out, false)
+        if (out.Length() == 0) {
+            throw NetError.NotFound
+        }
+        return out
+    } else {
+        return try LookupLinux(name)
+    }
+}
+
+when os == windows {
+    function AddSockaddrs(ref List<string> raw, ref List<Address> out, bool v4) {
+        for (unsigned long i = 0; i < raw.Length(); i++) {
+            Address a = Empty(4, 0)
+            bool ok = false
+            unsafe {
+                ok = FromSockaddr(raw.Get(i).AsStr().Data(), raw.Get(i).Length() as long, ref a)
+            }
+            if (ok && a.IsV4() == v4) {
+                a.port = 0
+                AddOnce(ref out, a)
+            }
+        }
+    }
+}
+
+function AddOnce(ref List<Address> out, Address a) {
+    for (unsigned long i = 0; i < out.Length(); i++) {
+        if (out.Get(i) == a) {
+            return
+        }
+    }
+    out.Push(a)
+}
+
+function EndsWithLocalhost(string_view name) -> bool {
+    if (dns.SameName(name, "localhost")) {
+        return true
+    }
+    string_view tail = ".localhost"
+    unsigned long n = name.length
+    if (n > 0 && name[n - 1] == 46) {
+        n = n - 1
+    }
+    return n > tail.length && dns.SameName(name[n - tail.length..n], tail)
+}
+
+function LookupLinux(string_view name) -> List<Address> throws NetError {
+    List<Address> out = List<Address>()
+    string hosts = fs.ReadAll("/etc/hosts") catch string("")
+    List<string> texts = List<string>()
+    dns.HostsLookup(hosts.AsStr(), name, ref texts)
+    for (unsigned long pass = 0; pass < 2; pass++) {
+        for (unsigned long i = 0; i < texts.Length(); i++) {
+            try {
+                Address a = try ParseHost(texts.Get(i).AsStr(), 0)
+                if (a.IsV4() == (pass == 0)) {
+                    AddOnce(ref out, a)
+                }
+            } catch (NetError e) {
+            }
+        }
+    }
+    if (out.Length() > 0) {
+        return out
+    }
+    if (EndsWithLocalhost(name)) {
+        out.Push(Loopback4(0))
+        out.Push(Loopback6(0))
+        return out
+    }
+    string conf = fs.ReadAll("/etc/resolv.conf") catch string("")
+    List<string> serverTexts = List<string>()
+    List<string> search = List<string>()
+    dns.ReadResolvConf(conf.AsStr(), ref serverTexts, ref search)
+    List<Address> servers = List<Address>()
+    for (unsigned long i = 0; i < serverTexts.Length(); i++) {
+        try {
+            servers.Push(try ParseHost(serverTexts.Get(i).AsStr(), 53))
+        } catch (NetError e) {
+        }
+    }
+    if (servers.Length() == 0) {
+        servers.Push(Loopback4(53))
+    }
+    List<string> names = List<string>()
+    bool dotted = false
+    for (unsigned long i = 0; i < name.length; i++) {
+        if (name[i] == 46) {
+            dotted = true
+        }
+    }
+    names.Push(string(name))
+    if (!dotted) {
+        for (unsigned long i = 0; i < search.Length(); i++) {
+            names.Push(string($"{name}.{search.Get(i).AsStr()}"))
+        }
+    }
+    NetError last = NetError.NotFound
+    for (unsigned long n = 0; n < names.Length(); n++) {
+        for (unsigned long s = 0; s < servers.Length(); s++) {
+            try {
+                return try QueryDns(names.Get(n).AsStr(), servers.Get(s), 2000)
+            } catch (NetError e) {
+                last = e
+                if (e == NetError.NotFound) {
+                    break  // the server says there is no such name: ask the next name, not the next server
+                }
+            }
+        }
+    }
+    throw last
+}
+
+unsigned long queryCount = 0
+
+// A query id: the clock's low bits mixed with a count (RFC 5452 asks for ids that are hard to guess; this is not that,
+// so a reply is also checked against the question and the server's address).
+function NextId() -> unsigned short {
+    queryCount++
+    unsigned long x = (os.MonotonicNs() as unsigned long) ^ (queryCount *% 40503)
+    x = x ^ (x >> 16) ^ (x >> 32)
+    return (x & 65535) as unsigned short
+}
+
+// Ask the DNS server `server` (its port is used: 53 for a normal one) for the A and AAAA records of `name`, over UDP,
+// waiting at most `ms` milliseconds for each answer; over TCP (RFC 1035 4.2.2) when a reply is cut short (TC). The
+// addresses (port 0), IPv4 first, following CNAMEs inside the replies. NetError.NotFound when the server says the name
+// does not exist (RCODE 3) or has no address; BadReply for another error code; TimedOut when it does not answer.
+public function QueryDns(string_view name, Address server, long ms) -> List<Address> throws NetError {
+    List<Address> out = List<Address>()
+    UdpSocket u = try BindUdp(if (server.family == 6) Any6(0) else Any4(0))
+    u.SetTimeout(ms)
+    bool exists = false
+    for (unsigned long pass = 0; pass < 2; pass++) {
+        unsigned short type = if (pass == 0) dns.kTypeA else dns.kTypeAaaa
+        unsigned short id = NextId()
+        string query = string("")
+        if (!dns.EncodeQuery(ref query, id, name, type)) {
+            throw NetError.BadAddress
+        }
+        try u.SendTo(query.AsStr(), server)
+        dns.Reply reply = dns.Reply()
+        while (true) {
+            string packet = string("")
+            Address from = Empty(4, 0)
+            try u.ReceiveFrom(ref packet, 4096, ref from)
+            if (!(from == server)) {
+                continue  // not from the server we asked
+            }
+            dns.Reply r = dns.Reply()
+            if (!dns.DecodeReply(packet.AsStr(), ref r) || r.id != id || !dns.SameName(r.question.AsStr(), name) ||
+                r.questionType != type) {
+                continue  // not the answer to this question
+            }
+            reply = r
+            break
+        }
+        if (reply.truncated) {
+            reply = try QueryTcp(query.AsStr(), server, ms, id)
+        }
+        if (reply.rcode == 3) {
+            throw NetError.NotFound
+        }
+        if (reply.rcode != 0) {
+            throw NetError.BadReply
+        }
+        exists = true
+        List<string> raw = List<string>()
+        dns.AddressesFor(reply, name, type, ref raw)
+        for (unsigned long i = 0; i < raw.Length(); i++) {
+            string_view b = raw.Get(i).AsStr()
+            Address a = Empty(if (type == dns.kTypeA) 4 else 6, 0)
+            for (unsigned long k = 0; k < b.length; k++) {
+                a.bytes[k] = b[k]
+            }
+            AddOnce(ref out, a)
+        }
+    }
+    if (out.Length() == 0) {
+        throw NetError.NotFound
+    }
+    return out
+}
+
+// One query over TCP: two bytes of length, then the message, both ways.
+function QueryTcp(string_view query, Address server, long ms, unsigned short id) -> dns.Reply throws NetError {
+    TcpStream c = try ConnectTimeout(server, ms)
+    c.SetTimeout(ms)
+    string framed = string("")
+    framed.PushByte(((query.length >> 8) & 255) as unsigned char)
+    framed.PushByte((query.length & 255) as unsigned char)
+    framed.Append(query)
+    try c.Write(framed.AsStr())
+    string head = string("")
+    try c.ReadExact(ref head, 2)
+    unsigned long length = ((head.AsStr()[0] as unsigned long) << 8) | (head.AsStr()[1] as unsigned long)
+    string packet = string("")
+    try c.ReadExact(ref packet, length)
+    dns.Reply r = dns.Reply()
+    if (!dns.DecodeReply(packet.AsStr(), ref r) || r.id != id) {
+        throw NetError.BadReply
+    }
+    return r
+}

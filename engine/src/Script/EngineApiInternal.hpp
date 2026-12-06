@@ -137,6 +137,14 @@ struct Ctx {
         m.ret = ret; m.fn = fn; m.doc = std::move(doc); return m;
     }
 
+    /// A member that is the same as an OkayEngine API entry (scripts/okay_api.json; `okayApiName` is its OkayScript name,
+    /// "Okay.Math.clamp"): its parameter and result types, its code and its words come from that entry, so this table no
+    /// longer has its own copy; only the member's name is this table's. Plan step 3 (one checker):
+    /// docs/status/duplicates_script_render.md lists which members are the same and how the others differ.
+    static ApiMethod sharedMethod(std::string n, const char* okayApiName);
+    /// A read-only property from a no-argument OkayEngine API entry (Time.unscaledDeltaTime is Okay.Time.real_delta).
+    static ApiProperty sharedProp(std::string n, const char* okayApiName);
+
     void Init();   // the three reserved type slots (GameObject, Transform, Vector3)
     void BindCore();
     void BindGameplay();

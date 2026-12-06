@@ -811,7 +811,10 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 
 **Status: Implemented** (design note 73, `docs/scripting/okayscript_systems_design.md`) on linux-x64, linux-arm64 and
 windows-x64 executables. Our own design, written from compiler texts on stackless coroutines and work queues, not from
-another compiler or runtime.
+another compiler or runtime. Networking is in `okay.net`: blocking sockets with timeouts and `net.Poller`, the readiness
+poller (epoll on Linux, `WSAPoll` on Windows) ([Standard Library Reference](Standard-Library-Reference#okaynet)). Async
+code does not yet await socket readiness: a server serves many connections from one thread with a `Poller`, or uses a
+thread per connection.
 
 - `async function F(..) -> T` is a function whose call does not run it at once: the call gives a **task**,
   `async.Task<T>` (or `async.TaskThrows<T, E>` when F `throws E`), and F's body runs on one of `okay.async`'s worker
@@ -991,8 +994,41 @@ caught: could not load
 
 In the VM, `await` may stand anywhere in an expression (`total += await Square(i)`), but not in a plain function or a
 lambda (a syntax error), and an async function cannot `yield`. A host that keeps a script running calls
-`Interpreter::RunTasks(false)` once a frame to move its tasks on (the engine does not do this yet: tasks started by
-an engine script run only as far as they can when the script is loaded).
+`Interpreter::RunTasks(false)` once a frame to move its tasks on.
+
+### Tasks in engine scripts
+
+The engine runs a script's tasks once a frame: after `on_update` (and the timers and coroutines), before
+`on_late_update`. There `delay(ms)` counts **game time**: it stops while the game is paused and follows the time
+scale. A task's error that nobody awaits shows in the Console as `OkayScript task: line N: message`, with the object
+and the script file. When Play stops, the scene unloads or the script is reloaded, its tasks end. A top-level `await`
+or `wait()` of a delay is refused in the engine (it would stop the game): await inside an async function instead.
+This script, on a cube, hops it one unit to the right every second and raises an event each time it lands (the
+shipped example `examples/okayscript_async/hopper.okayscene`):
+
+```text
+event Landed
+var hops = 0
+
+function OnLanded(n) { print("landed: hop " + n) }
+
+async function Hop() {
+    while (true) {
+        await delay(1000)
+        Okay.Transform.move_by(vec3(1, 0, 0))
+        hops += 1
+        emit Landed(hops)
+    }
+}
+
+function on_start() {
+    Landed += OnLanded
+    Hop()
+}
+```
+
+(It is a `text` block because `okayscript script` has no scene: `Okay.Transform` exists only in the engine. The
+engine test `test_scripting_examples` plays the shipped scene.)
 
 ## Not done yet
 
@@ -1010,7 +1046,6 @@ an engine script run only as far as they can when the script is loaded).
 - Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the
   same function, is not caught (design note 30.6).
 - The race walk does not follow calls through function values or interface values.
-- The engine running a script's VM tasks once a frame (`Interpreter::RunTasks`).
 
 ## Sources
 

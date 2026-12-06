@@ -65,7 +65,7 @@ add_library(okay::js ALIAS okay_js)
 add_library(okay_okayscript_host STATIC src/Core/OkayScriptHost.cpp)
 target_include_directories(okay_okayscript_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(okay_okayscript_host PUBLIC cxx_std_17)
-# The one OkayScript runtime every system object below shares (design note 75): in the library they all link, so a
+# The one OkayScript runtime every system object below shares (design note 78): in the library they all link, so a
 # program that links okay_brotli, okay_engine or both has it once.
 okay_okayscript_runtime(okay_okayscript_host)
 
@@ -286,7 +286,6 @@ add_library(okay_engine
     src/Scripting/OkayApi_Services.cpp
     src/Scripting/ScriptBindings.cpp
     src/Scripting/ScriptBindingsGenerated.cpp
-    src/Script/Lexer.cpp
     src/Script/Parser.cpp
     src/Script/Checker.cpp
     src/Script/CheckerOperators.cpp

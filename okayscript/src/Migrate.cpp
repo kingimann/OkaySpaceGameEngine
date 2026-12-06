@@ -1908,7 +1908,7 @@ std::string Stamp() {
 
 void SetModuleChecker(ModuleChecker check) { Checker() = std::move(check); }
 
-// ======== step 9: visibility (design note 74) ========
+// ======== step 9: visibility (design note 75) ========
 // The compiler finds the places (it notes each declaration a use needs made visible, instead of refusing it); this step
 // only writes the word there. Written from the step's description in scripts/okayscript_migrate_types.py and checked
 // against it on the same inputs (tests/scripts/test_okayscript_migrate_cmd.py).

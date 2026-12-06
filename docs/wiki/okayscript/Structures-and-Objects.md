@@ -1560,7 +1560,7 @@ by starting values (OS2098); what changes goes through an `Atomic` or a `Mutex` 
 
 ## Visibility: public, internal, private
 
-**Status: Implemented** (owner point 3, design note 74): checked while compiling, for top-level names and for every
+**Status: Implemented** (owner point 3, design note 75): checked while compiling, for top-level names and for every
 member (field, method, constructor, property and accessor), on every target, and by the script VM while it runs.
 
 | Word | On a member (field, method, constructor, property, accessor) | On a top-level name |
@@ -1655,7 +1655,7 @@ Their own helpers are not: `Map.Find` (the slot of a key) and a List's memory ar
 
 ## Properties: get and set
 
-**Status: Implemented** (owner point 9, design note 74) in structs and classes, generic ones included, on every target;
+**Status: Implemented** (owner point 9, design note 75) in structs and classes, generic ones included, on every target;
 the script VM has the same form.
 
 A property is a member read and set like a field that runs code: `T Name { get { .. } set { .. } }`. `get` gives the
@@ -1858,7 +1858,7 @@ died: elf
 
 - Design: `docs/scripting/okayscript_systems_design.md` sections 1.4 (grammar), 2 (types, generics, interfaces),
   22 (methods, enums, match, generics), 23.4 (operator names), 29 (interfaces, operators, starting values), 38 (classes), 47 (default bodies, `extend`, interface bases, generic
-  interfaces), 72 (events), 74 (visibility, named arguments, properties).
+  interfaces), 72 (events), 75 (visibility, named arguments, properties).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
 - Standard library: `okayscript/okay/core.okay` (`Optional<T>`; `Event<F>`; Equality, Hashing, Ordered, Copying, Text and the enum

@@ -1,4 +1,4 @@
-// Owner point 8 (design note 74): a named argument names a parameter
+// Owner point 8 (design note 75): a named argument names a parameter
 function Box(long width, long height = 2) -> long {
     return width * height
 }

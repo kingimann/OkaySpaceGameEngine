@@ -14729,12 +14729,12 @@ void DrawHierarchy(EditorState& ed) {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();   // focus once, not every frame
             bool enter = ImGui::InputText("Name", g_hierRenameBuf, sizeof(g_hierRenameBuf),
                                           ImGuiInputTextFlags_EnterReturnsTrue);
-            if (enter || ImGui::Button("OK", ImVec2(110, 0))) {
+            if (enter || ImGui::Button("OK", ImVec2(UiPx(110), 0))) {
                 if (g_hierRenameBuf[0]) { renameGo->name = g_hierRenameBuf; ed.dirty = true; }
                 g_hierRename.Clear(); ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(110, 0))) { g_hierRename.Clear(); ImGui::CloseCurrentPopup(); }
+            if (ImGui::Button("Cancel", ImVec2(UiPx(110), 0))) { g_hierRename.Clear(); ImGui::CloseCurrentPopup(); }
             ImGui::EndPopup();
         }
     }
@@ -14755,7 +14755,7 @@ void DrawHierarchy(EditorState& ed) {
             ImGui::SetKeyboardFocusHere();
             bool enter = ImGui::InputText("Name", g_prefabNameBuf, sizeof(g_prefabNameBuf),
                                           ImGuiInputTextFlags_EnterReturnsTrue);
-            if (enter || ImGui::Button("Save", ImVec2(110, 0))) {
+            if (enter || ImGui::Button("Save", ImVec2(UiPx(110), 0))) {
                 if (g_prefabNameBuf[0]) {
                     fs::create_directories(dir, ec);
                     fs::path out = dir / (std::string(g_prefabNameBuf) + ".okayprefab");
@@ -14766,7 +14766,7 @@ void DrawHierarchy(EditorState& ed) {
                 g_prefabSaveTarget.Clear(); ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(110, 0))) { g_prefabSaveTarget.Clear(); ImGui::CloseCurrentPopup(); }
+            if (ImGui::Button("Cancel", ImVec2(UiPx(110), 0))) { g_prefabSaveTarget.Clear(); ImGui::CloseCurrentPopup(); }
             ImGui::EndPopup();
         }
     }
@@ -16492,13 +16492,13 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
                 const bool on = (g_livePrevCh == ch && g_livePrevClip.empty() && g_livePrevAnim == kLiveAnims[i].id);
                 if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.30f, 1.0f));
                 char bl[32]; std::snprintf(bl, sizeof(bl), "%s##lp%d", kLiveAnims[i].name, kLiveAnims[i].id);
-                if (ImGui::Button(bl, ImVec2(92, 0))) { StartLivePreview(ed, ch); g_livePrevAnim = kLiveAnims[i].id; }
+                if (ImGui::Button(bl, ImVec2(UiPx(92), 0))) { StartLivePreview(ed, ch); g_livePrevAnim = kLiveAnims[i].id; }
                 if (on) ImGui::PopStyleColor();
             }
             ImGui::Separator();
             if (g_livePrevCh == ch) {
                 if (ImGui::Button("Stop Preview##lp")) StopLivePreview(ed);
-                ImGui::SameLine(); ImGui::SetNextItemWidth(110);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(110));
                 ImGui::SliderFloat("Speed##lp", &g_livePrevSpeed, 0.25f, 2.0f);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Set as start animation##lp")) {
@@ -17216,26 +17216,26 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
                 static bool s_allBones = false;
                 const int target = s_allBones ? -1 : bone;
                 ImGui::TextDisabled("%d selected key%s", n, n == 1 ? "" : "s");
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 ImGui::DragFloat("##caretime", &s_retime, 0.01f, 0.1f, 10.0f, "x%.2f");
                 ImGui::SameLine();
-                if (ImGui::Button("Retime about playhead", ImVec2(170, 0))) {
+                if (ImGui::Button("Retime about playhead", ImVec2(UiPx(170), 0))) {
                     PushAnimDraftUndo(ed, key, d);
                     sel = clip.ScaleKeyTimes(sel, t, s_retime); ed.dirty = true;
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stretch the selected keys' timing about the playhead:\nx2 makes that stretch take twice as long, x0.5 half.");
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 ImGui::DragFloat("##caamp", &s_amp, 0.01f, 0.0f, 5.0f, "x%.2f");
                 ImGui::SameLine();
-                if (ImGui::Button("Amplify", ImVec2(170, 0))) {
+                if (ImGui::Button("Amplify", ImVec2(UiPx(170), 0))) {
                     PushAnimDraftUndo(ed, key, d);
                     clip.ScalePose(sel, target, s_amp); refreshPose(); ed.dirty = true;
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exaggerate (above x1) or dampen (below) the motion on the selected keys:\nangles move away from, or toward, the clip's average pose.");
-                ImGui::SetNextItemWidth(160);
+                ImGui::SetNextItemWidth(UiPx(160));
                 ImGui::DragFloat3("##caoff", &s_off.x, 0.5f, -180.0f, 180.0f, "%.0f");
                 ImGui::SameLine();
-                if (ImGui::Button("Offset", ImVec2(170, 0))) {
+                if (ImGui::Button("Offset", ImVec2(UiPx(170), 0))) {
                     PushAnimDraftUndo(ed, key, d);
                     clip.OffsetPose(sel, target, s_off); refreshPose(); ed.dirty = true;
                 }
@@ -17609,7 +17609,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
 
     if (ed.isPlaying()) {
         // The scene is live: drive the real component, no preview machinery.
-        ImGui::SetNextItemWidth(230);
+        ImGui::SetNextItemWidth(UiPx(230));
         if (ImGui::BeginCombo("Clip##maed", names[ma->active].c_str())) {
             for (int i = 0; i < (int)names.size(); ++i)
                 if (ImGui::Selectable(names[i].c_str(), i == ma->active)) ma->PlayIndex(i);
@@ -17692,7 +17692,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
     DrawAnimPreview(ed, go, pose, restore, poseUnchanged);
 
     // Clip picker + transport.
-    ImGui::SetNextItemWidth(230);
+    ImGui::SetNextItemWidth(UiPx(230));
     if (ImGui::BeginCombo("Clip##maed", names[ma->active].c_str())) {
         for (int i = 0; i < (int)names.size(); ++i)
             if (ImGui::Selectable(names[i].c_str(), i == ma->active)) { ma->active = i; t = 0.0f; ed.dirty = true; }
@@ -17725,7 +17725,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
     ch |= ImGui::Checkbox("Loop##maed", &ma->loop);
     ImGui::SameLine();
     ch |= ImGui::Checkbox("Auto-play on start##maed", &ma->autoPlay);
-    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
     ch |= ImGui::DragFloat("Speed##maed", &ma->speed, 0.02f, 0.05f, 5.0f);
     if (ch) ed.dirty = true;
 
@@ -17763,7 +17763,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
     {
         char nb[64];
         std::snprintf(nb, sizeof(nb), "%s", ma->clips[ma->active].name.c_str());
-        ImGui::SetNextItemWidth(230);
+        ImGui::SetNextItemWidth(UiPx(230));
         if (ImGui::InputText("Rename##maed", nb, sizeof(nb))) {
             std::string oldName = ma->clips[ma->active].name;
             ma->clips[ma->active].name = nb;
@@ -17826,7 +17826,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Flip this clip in time so it plays backwards (events move with it).");
         {
             static float s_stretch = 1.0f;
-            ImGui::SetNextItemWidth(80);
+            ImGui::SetNextItemWidth(UiPx(80));
             ImGui::DragFloat("##mastretch", &s_stretch, 0.05f, 0.1f, 10.0f, "x%.2f");
             ImGui::SameLine();
             if (ImGui::SmallButton("Scale Time##maed") && s_stretch > 0.01f) {
@@ -17860,7 +17860,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
             ImGui::InputText("Name##split", s_name, sizeof(s_name));
             ImGui::DragFloatRange2("Range (s)##split", &s_a, &s_b, 0.01f, 0.0f, len > 0.0f ? len : 1.0f, "%.2f");
             ImGui::BeginDisabled(s_b - s_a < 0.01f || !s_name[0]);
-            if (ImGui::Button("Create Clip##split", ImVec2(130, 0))) {
+            if (ImGui::Button("Create Clip##split", ImVec2(UiPx(130), 0))) {
                 ed.PushUndo();
                 const ModelAnimator::Clip& src = ma->clips[ma->active];
                 ModelAnimator::Clip cut;
@@ -17889,7 +17889,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button("Cancel##split", ImVec2(90, 0))) ImGui::CloseCurrentPopup();
+            if (ImGui::Button("Cancel##split", ImVec2(UiPx(90), 0))) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
     }
@@ -17900,7 +17900,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
     if (ImGui::CollapsingHeader("Events##maed")) {
         ModelAnimator::Clip& cur = ma->clips[ma->active];
         static char s_evName[48] = "";
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(UiPx(160));
         ImGui::InputTextWithHint("##maevname", "event name...", s_evName, sizeof(s_evName));
         ImGui::SameLine();
         ImGui::BeginDisabled(!s_evName[0]);
@@ -18154,7 +18154,7 @@ static void DrawAnimationEditor(EditorState& ed) {
             }
         if (rigged) {
             ImGui::TextWrapped("'%s' is a rigged model with no animations yet.", modelRoot->name.c_str());
-            if (ImGui::Button("+ Add animations from file\xE2\x80\xA6", ImVec2(260, 0))) AddAnimationsFromFilesUI(ed, modelRoot);
+            if (ImGui::Button("+ Add animations from file\xE2\x80\xA6", ImVec2(UiPx(260), 0))) AddAnimationsFromFilesUI(ed, modelRoot);
             ImGui::TextDisabled("Mixamo: download each animation as FBX \"Without Skin\" and add them here.");
             ImGui::Separator();
         }
@@ -19048,7 +19048,7 @@ static bool  g_flowMinimap = true;          // overview map in the corner
 // frame; open it with ImGui::OpenPopup(popupId).
 static const char* FlowOpPalettePopup(const char* popupId, const ActionOpInfo* ops, int nops) {
     const char* chosen = nullptr;
-    ImGui::SetNextWindowSize(ImVec2(320, 380), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(UiPx(320), UiPx(380)), ImGuiCond_Appearing);
     if (ImGui::BeginPopup(popupId)) {
         static char q[64] = "";
         if (ImGui::IsWindowAppearing()) { q[0] = '\0'; ImGui::SetKeyboardFocusHere(); }
@@ -19149,7 +19149,7 @@ static bool TagPicker(const char* id, std::string& value, okay::Scene* scene) {
     bool changed = false;
     ImGui::PushID(id);
     char buf[64]; std::strncpy(buf, value.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-    ImGui::SetNextItemWidth(100);
+    ImGui::SetNextItemWidth(UiPx(100));
     if (ImGui::InputTextWithHint("##tg", "tag", buf, sizeof(buf))) { value = buf; changed = true; }
     ImGui::SameLine(0.0f, 2.0f);
     if (ImGui::ArrowButton("##tgp", ImGuiDir_Down)) ImGui::OpenPopup("##tglist");
@@ -19182,7 +19182,7 @@ static bool ClipPicker(const char* id, std::string& value, okay::Scene* scene) {
     bool changed = false;
     ImGui::PushID(id);
     char buf[64]; std::strncpy(buf, value.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(UiPx(120));
     if (ImGui::InputTextWithHint("##clip", "clip name", buf, sizeof(buf))) { value = buf; changed = true; }
     ImGui::SameLine(0.0f, 2.0f);
     if (oked::TipArrowButton("Choose a clip", "##clipp", ImGuiDir_Down)) ImGui::OpenPopup("##cliplist");
@@ -19202,7 +19202,7 @@ static bool KeyPicker(const char* id, std::string& key, bool& dirty) {
     const auto& keys = AllKeys();
     const char* preview = "(key)";
     for (const auto& k : keys) if (k.second == key) { preview = k.first.c_str(); break; }
-    ImGui::SetNextItemWidth(80);
+    ImGui::SetNextItemWidth(UiPx(80));
     if (ImGui::BeginCombo("##kp", preview)) {
         for (const auto& k : keys)
             if (ImGui::Selectable(k.first.c_str(), k.second == key)) { key = k.second; changed = true; dirty = true; }
@@ -19251,14 +19251,14 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
                 auto& vd = al->variables[vi];
                 char nb[64]; std::strncpy(nb, vd.name.c_str(), sizeof(nb)-1); nb[sizeof(nb)-1]='\0';
                 if (oked::TipSmallButton("Remove", "x")) delVar = (int)vi;
-                ImGui::SameLine(); ImGui::SetNextItemWidth(120);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(120));
                 if (ImGui::InputTextWithHint("##vn","name",nb,sizeof(nb))) { vd.name=nb; ed.dirty=true; }
-                ImGui::SameLine(); ImGui::SetNextItemWidth(96);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(96));
                 if (ImGui::Combo("##vt",&vd.type,kVarTypes,IM_ARRAYSIZE(kVarTypes))) ed.dirty=true;
                 ImGui::SameLine();
                 if (vd.type == 2) { bool bv=(vd.value=="1"||vd.value=="true"); if (ImGui::Checkbox("##vb",&bv)){vd.value=bv?"1":"0";ed.dirty=true;} }
                 else { bool numeric=(vd.type!=1&&vd.type!=8); char vb[96]; std::strncpy(vb,vd.value.c_str(),sizeof(vb)-1); vb[sizeof(vb)-1]='\0';
-                       ImGui::SetNextItemWidth(140);
+                       ImGui::SetNextItemWidth(UiPx(140));
                        if (ImGui::InputTextWithHint("##vv",numeric?"start value":"text",vb,sizeof(vb))){vd.value=vb;ed.dirty=true;} }
                 ImGui::PopID();
             }
@@ -19300,12 +19300,12 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
 
             ImGui::AlignTextToFramePadding();
             ImGui::TextColored(ImVec4(0.94f,0.74f,0.42f,1.0f), "WHEN"); ImGui::SameLine();
-            int ti = (int)trigOf(h); ImGui::SetNextItemWidth(200);
+            int ti = (int)trigOf(h); ImGui::SetNextItemWidth(UiPx(200));
             if (ImGui::Combo("##trig",&ti,kTriggerLabels,IM_ARRAYSIZE(kTriggerLabels))) { trigOf(h)=(T)ti; ed.dirty=true; }
             T tt = trigOf(h);
             auto keyText = [&](const char* hint, float w){ std::string& k=keyOf(h); char kb[96]; std::strncpy(kb,k.c_str(),sizeof(kb)-1); kb[sizeof(kb)-1]='\0';
                 ImGui::SameLine(); ImGui::SetNextItemWidth(w); if (ImGui::InputTextWithHint("##k",hint,kb,sizeof(kb))){k=kb;ed.dirty=true;} };
-            auto keyNum = [&](const char* suffix){ float v=(float)std::atof(keyOf(h).c_str()); ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            auto keyNum = [&](const char* suffix){ float v=(float)std::atof(keyOf(h).c_str()); ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
                 if (ImGui::DragFloat("##kn",&v,0.1f,0.0f,1e9f,suffix)){char b[32];std::snprintf(b,sizeof(b),"%g",v<0?0:v);keyOf(h)=b;ed.dirty=true;} };
             if (tt==T::OnKey||tt==T::OnKeyUp) keyText("key (e.g. space)",130);
             else if (tt==T::OnMessage)        keyText("message name",150);
@@ -19352,7 +19352,7 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
     s_forceOpen = -1;
 
     ImGui::PushStyleColor(ImGuiCol_Button, AccentCol(0.85f)); ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1,1,1,1));
-    bool newRule = ImGui::Button("+ New Rule", ImVec2(140,30)); ImGui::PopStyleColor(2);
+    bool newRule = ImGui::Button("+ New Rule", ImVec2(UiPx(140), UiPx(30))); ImGui::PopStyleColor(2);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add another WHEN -> DO rule to this object.");
     ImGui::EndChild();   // ##vswrap
 
@@ -19368,7 +19368,7 @@ static void ActionObjectPicker(ActionList::Item& it, std::size_t idx, const char
                                Scene* scene, bool& dirty, int kind /*0 any,1 text,2 bar*/) {
     std::string cur = idx < it.args.size() ? it.args[idx] : std::string{};
     const char* preview = cur.empty() ? "(this object)" : cur.c_str();
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(UiPx(120));
     if (ImGui::BeginCombo(label, preview)) {
         if (ImGui::Selectable("(this object)", cur.empty())) {
             while (it.args.size() <= idx) it.args.push_back("");
@@ -19506,7 +19506,7 @@ static bool VarNamePicker(const char* id, std::string& value, const std::vector<
     bool changed = false;
     ImGui::PushID(id);
     char buf[64]; std::strncpy(buf, value.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-    ImGui::SetNextItemWidth(96);
+    ImGui::SetNextItemWidth(UiPx(96));
     if (ImGui::InputTextWithHint("##vn", "variable", buf, sizeof(buf))) { value = buf; changed = true; }
     ImGui::SameLine(0.0f, 2.0f);
     if (ImGui::ArrowButton("##vnpick", ImGuiDir_Down)) ImGui::OpenPopup("##vnlist");
@@ -19632,7 +19632,7 @@ static bool AssetPicker(const char* id, std::string& value, std::initializer_lis
     bool changed = false;
     ImGui::PushID(id);
     char buf[128]; std::strncpy(buf, value.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-    ImGui::SetNextItemWidth(150);
+    ImGui::SetNextItemWidth(UiPx(150));
     if (ImGui::InputTextWithHint("##ap", hint, buf, sizeof(buf))) { value = buf; changed = true; }
     ImGui::SameLine(0.0f, 2.0f);
     if (ImGui::ArrowButton("##app", ImGuiDir_Down)) ImGui::OpenPopup("##aplist");
@@ -19699,7 +19699,7 @@ static bool VectorFields(ActionList::Item& it, int start, int n, bool& dirty) {
         if (k) ImGui::SameLine(0.0f, 6.0f);
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(cols[k]), "%s", labels[k]);
         ImGui::SameLine(0.0f, 3.0f);
-        ImGui::SetNextItemWidth(58);
+        ImGui::SetNextItemWidth(UiPx(58));
         char cid[16]; std::snprintf(cid, sizeof(cid), "##vec%d", k);
         if (ImGui::DragFloat(cid, &v, 0.1f, 0.0f, 0.0f, "%.3g")) {
             while ((int)it.args.size() <= ai) it.args.push_back("0");
@@ -19719,7 +19719,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
     for (int i = 0; i < nops; ++i) if (it.op == ops[i].op) cur = i;
     // Friendly, grouped dropdown with a search box at the top (type to filter across
     // labels / ids / descriptions) and a hover description per choice.
-    ImGui::SetNextItemWidth(168);
+    ImGui::SetNextItemWidth(UiPx(168));
     if (ImGui::BeginCombo("##op", ops[cur].label)) {
         static char opq[48] = "";
         if (ImGui::IsWindowAppearing()) { opq[0] = '\0'; ImGui::SetKeyboardFocusHere(); }
@@ -19766,7 +19766,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         // Tag / target-object field comes first for the filtered variants.
         if (isTag || isName) {
             char tb[96]; std::strncpy(tb, getArg(0).c_str(), sizeof(tb)-1); tb[sizeof(tb)-1]='\0';
-            ImGui::SetNextItemWidth(96);
+            ImGui::SetNextItemWidth(UiPx(96));
             if (ImGui::InputTextWithHint("##rtgt", isTag ? "tag" : "object", tb, sizeof(tb))) setArg(0, tb);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip(isTag ? "Only count hits on objects with this tag." : "Only count a hit on this exact object (by name).");
             ImGui::SameLine();
@@ -19778,7 +19778,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         int di = 0; for (int k=0;k<6;k++) if (curTok==dtok[k]) di=k;
         bool toward = curTok.rfind("toward:",0)==0 || curTok=="toward";
         if (toward) di = 6;
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(UiPx(110));
         if (ImGui::Combo("##rdir", &di, dlabel, IM_ARRAYSIZE(dlabel))) {
             if (di < 6) setArg(dirIdx, dtok[di]);
             else setArg(dirIdx, "toward:" + (curTok.rfind("toward:",0)==0 ? curTok.substr(7) : std::string()));
@@ -19789,20 +19789,20 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
             ImGui::SameLine();
             std::string nm = curTok.rfind("toward:",0)==0 ? curTok.substr(7) : std::string();
             char nb[96]; std::strncpy(nb, nm.c_str(), sizeof(nb)-1); nb[sizeof(nb)-1]='\0';
-            ImGui::SetNextItemWidth(96);
+            ImGui::SetNextItemWidth(UiPx(96));
             if (ImGui::InputTextWithHint("##rtoward", "object", nb, sizeof(nb))) setArg(dirIdx, "toward:" + std::string(nb));
         }
         // Distance.
         ImGui::SameLine();
         float dist = getArg(dirIdx+1).empty() ? 100.0f : (float)std::atof(getArg(dirIdx+1).c_str());
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(UiPx(70));
         if (ImGui::DragFloat("##rdist", &dist, 0.25f, 0.0f, 100000.0f, "%.1f")) setArg(dirIdx+1, std::to_string(dist));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far the ray reaches.");
         // Store-hit instruction: a variable prefix (defaults to 'ray').
         if (isInstr) {
             ImGui::SameLine();
             char pb[64]; std::strncpy(pb, getArg(dirIdx+2).c_str(), sizeof(pb)-1); pb[sizeof(pb)-1]='\0';
-            ImGui::SetNextItemWidth(70);
+            ImGui::SetNextItemWidth(UiPx(70));
             if (ImGui::InputTextWithHint("##rpre", "prefix", pb, sizeof(pb))) setArg(dirIdx+2, pb);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stores <prefix>_hit/_dist/_x/_y/_z, _nx/_ny/_nz (normal),\nand text _name/_tag (what it hit — compare with str_eq).");
         }
@@ -19824,30 +19824,30 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         };
         ImGui::SameLine(); ImGui::TextDisabled("|"); ImGui::SameLine();
         float startH = getMod("h:").empty() ? 0.0f : (float)std::atof(getMod("h:").c_str());
-        ImGui::SetNextItemWidth(64);
+        ImGui::SetNextItemWidth(UiPx(64));
         if (ImGui::DragFloat("start Y", &startH, 0.05f, -100.0f, 100.0f, "%.2f"))
             setMod("h:", startH == 0.0f ? std::string() : std::to_string(startH));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Raise/lower where the ray starts (off the feet).");
         ImGui::SameLine();
         char igb[48]; std::strncpy(igb, getMod("ig:").c_str(), sizeof(igb)-1); igb[sizeof(igb)-1]='\0';
-        ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(UiPx(80));
         if (ImGui::InputTextWithHint("ignore", "tag", igb, sizeof(igb))) setMod("ig:", igb);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ignore objects with this tag (pass through them).");
         ImGui::SameLine();
         char onb[48]; std::strncpy(onb, getMod("only:").c_str(), sizeof(onb)-1); onb[sizeof(onb)-1]='\0';
-        ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(UiPx(80));
         if (ImGui::InputTextWithHint("only", "tag", onb, sizeof(onb))) setMod("only:", onb);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only hit objects with this tag (like a layer mask).");
         // Thick ray, collider layers and triggers (r: / lm: / nt: tokens).
         ImGui::SameLine();
         float rad = getMod("r:").empty() ? 0.0f : (float)std::atof(getMod("r:").c_str());
-        ImGui::SetNextItemWidth(56);
+        ImGui::SetNextItemWidth(UiPx(56));
         if (ImGui::DragFloat("radius", &rad, 0.02f, 0.0f, 50.0f, "%.2f"))
             setMod("r:", rad <= 0.0f ? std::string() : std::to_string(rad));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = a thin ray. Above 0 casts a ball of this radius instead\n(a sphere cast), so it can't slip through small gaps.");
         ImGui::SameLine();
         char lmb[64]; std::strncpy(lmb, getMod("lm:").c_str(), sizeof(lmb)-1); lmb[sizeof(lmb)-1]='\0';
-        ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(UiPx(80));
         if (ImGui::InputTextWithHint("layers", "all", lmb, sizeof(lmb))) setMod("lm:", lmb);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only hit colliders on these layers: numbers or names,\nseparated by commas (e.g. 0,3 or Default,Enemy).\nStart with ! to hit everything EXCEPT them. Blank = all.");
         ImGui::SameLine();
@@ -19872,13 +19872,13 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         };
         auto textField = [&](const char* lbl, std::size_t start, const char* hint) {
             char tb[256]; std::strncpy(tb, restOf(start).c_str(), sizeof(tb) - 1); tb[sizeof(tb) - 1] = '\0';
-            ImGui::SetNextItemWidth(150);
+            ImGui::SetNextItemWidth(UiPx(150));
             if (ImGui::InputTextWithHint(lbl, hint, tb, sizeof(tb))) setRest(start, tb);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Type words. {name} inserts a variable's live value, e.g. Health: {health}");
         };
         auto varField = [&](const char* lbl, std::size_t i, const char* hint) {
             char vb[96]; std::strncpy(vb, getArg(i).c_str(), sizeof(vb) - 1); vb[sizeof(vb) - 1] = '\0';
-            ImGui::SetNextItemWidth(96);
+            ImGui::SetNextItemWidth(UiPx(96));
             if (ImGui::InputTextWithHint(lbl, hint, vb, sizeof(vb))) setArg(i, vb);
         };
         if (it.op == "set_text") {
@@ -19899,7 +19899,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The variable to read (its value / Max = the fill).");
             // Max is optional: blank = auto (use the stat's own cap, e.g. healthMax).
             char mb[32]; std::strncpy(mb, getArg(2).c_str(), sizeof(mb) - 1); mb[sizeof(mb) - 1] = '\0';
-            ImGui::SameLine(); ImGui::SetNextItemWidth(70);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(70));
             if (ImGui::InputTextWithHint("max", "auto", mb, sizeof(mb),
                                          ImGuiInputTextFlags_CharsDecimal)) {
                 if (mb[0] == '\0') { if (it.args.size() > 2) it.args.resize(2); dirty = true; }
@@ -19933,12 +19933,12 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         if (TagPicker("tagp", t0, scene)) setArg(0, t0);
         if (it.op == "tag_count_gt" || it.op == "tag_count_lt") {
             ImGui::SameLine(); ImGui::TextUnformatted(it.op == "tag_count_gt" ? ">" : "<"); ImGui::SameLine();
-            int cnt = (int)std::atof(getArg(1).c_str()); ImGui::SetNextItemWidth(70);
+            int cnt = (int)std::atof(getArg(1).c_str()); ImGui::SetNextItemWidth(UiPx(70));
             if (ImGui::DragInt("##tcnt", &cnt, 0.1f, 0, 100000)) setArg(1, std::to_string(cnt));
         } else if (it.op == "for_each_tag") {
             ImGui::SameLine(); ImGui::TextUnformatted("into"); ImGui::SameLine();
             char nb[64]; std::strncpy(nb, getArg(1).c_str(), sizeof(nb) - 1); nb[sizeof(nb) - 1] = '\0';
-            ImGui::SetNextItemWidth(100);
+            ImGui::SetNextItemWidth(UiPx(100));
             if (ImGui::InputTextWithHint("##fetn", "name-var", nb, sizeof(nb))) setArg(1, nb);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The current object's name goes in this variable — use it as $name in object fields.");
         }
@@ -19946,7 +19946,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         // Pick a Color-typed variable by its base name (engine reads .r/.g/.b/.a).
         std::string cur0 = it.args.empty() ? std::string() : it.args[0];
         const char* prev = cur0.empty() ? "(pick color var)" : cur0.c_str();
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(UiPx(160));
         if (ImGui::BeginCombo("##colvar", prev)) {
             bool any = false;
             if (scene) for (ActionList* al : scene->FindObjectsOfType<ActionList>())
@@ -19964,7 +19964,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         // A real color swatch/picker instead of typing r g b [a].
         auto argF = [&](std::size_t i, float d) { return i < it.args.size() && !it.args[i].empty() ? (float)std::atof(it.args[i].c_str()) : d; };
         float col[4] = { argF(0, 1.0f), argF(1, 1.0f), argF(2, 1.0f), argF(3, 1.0f) };
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         if (ImGui::ColorEdit4("##setcol", col, ImGuiColorEditFlags_AlphaBar)) {
             it.args.clear();
             for (int k = 0; k < 4; ++k) { char b[16]; std::snprintf(b, sizeof(b), "%g", col[k]); it.args.push_back(b); }
@@ -20001,7 +20001,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         static const char* opTokens[] = {"lt", "le", "eq", "neq", "ge", "gt"};
         std::string curOp = getArg(1); int oi = 0;
         for (int k = 0; k < 6; ++k) if (curOp == opTokens[k] || curOp == opLabels[k]) oi = k;
-        ImGui::SameLine(); ImGui::SetNextItemWidth(52);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(52));
         if (ImGui::Combo("##wop", &oi, opLabels, 6)) setArg(1, opTokens[oi]);
         else if (curOp.empty()) setArg(1, opTokens[oi]);
         ImGui::SameLine();
@@ -20011,13 +20011,13 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The second variable to compare against.");
         } else {
         char vb[64]; std::strncpy(vb, getArg(2).c_str(), sizeof(vb) - 1); vb[sizeof(vb) - 1] = '\0';
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(UiPx(70));
         if (ImGui::InputTextWithHint("##wval", "value", vb, sizeof(vb))) setArg(2, vb);
         }
         if (it.op == "if_goto") {
             ImGui::SameLine(); ImGui::TextUnformatted("goto"); ImGui::SameLine();
             char tb[64]; std::strncpy(tb, getArg(3).c_str(), sizeof(tb) - 1); tb[sizeof(tb) - 1] = '\0';
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(UiPx(90));
             if (ImGui::InputTextWithHint("##wtgt", "label / line", tb, sizeof(tb))) setArg(3, tb);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("A label name or an instruction line number to jump to.");
         }
@@ -20059,7 +20059,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         VectorFields(it, 0, 3, dirty);
         ImGui::SameLine(); ImGui::TextUnformatted("speed"); ImGui::SameLine();
         float sp = it.args.size() > 3 ? (float)std::atof(it.args[3].c_str()) : 1.0f;
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(UiPx(70));
         if (ImGui::DragFloat("##mtsp", &sp, 0.1f, 0.0f, 100000.0f, "%.3g")) {
             while (it.args.size() <= 3) it.args.push_back("0");
             char b[16]; std::snprintf(b, sizeof(b), "%g", sp); it.args[3] = b; dirty = true;
@@ -20101,7 +20101,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
         // Single number → one labelled DragFloat instead of a text box.
         float v = it.args.empty() ? 0.0f : (float)std::atof(it.args[0].c_str());
         ImGui::TextUnformatted(slabel); ImGui::SameLine();
-        ImGui::SetNextItemWidth(90);
+        ImGui::SetNextItemWidth(UiPx(90));
         if (ImGui::DragFloat("##scal", &v, 0.05f, 0.0f, 0.0f, "%.3g")) {
             char b[32]; std::snprintf(b, sizeof(b), "%g", v);
             it.args.clear(); it.args.push_back(b); dirty = true;
@@ -20231,7 +20231,7 @@ static bool IKJointLimitUI(const char* label, IKJointLimit& l) {
     bool ch = false;
     ImGui::PushID(label);
     int ty = (int)l.type;
-    ImGui::SetNextItemWidth(150);
+    ImGui::SetNextItemWidth(UiPx(150));
     if (ImGui::Combo(label, &ty, "None\0Hinge (elbow / knee)\0Ball (shoulder / hip)\0")) { l.type = (IKJointLimit::Type)ty; ch = true; }
     ImGui::SameLine();
     if (ImGui::SmallButton("Preset")) ImGui::OpenPopup("ikjlpreset");
@@ -21046,7 +21046,7 @@ static bool KeyBindCombo(const char* label, char& key) {
     int cur = 0;
     for (int i = 0; i < n; ++i) if (opts[i].code == key) { cur = i; break; }
     bool changed = false;
-    ImGui::SetNextItemWidth(96);
+    ImGui::SetNextItemWidth(UiPx(96));
     if (ImGui::BeginCombo(label, opts[cur].name)) {
         for (int i = 0; i < n; ++i)
             if (ImGui::Selectable(opts[i].name, cur == i)) { key = opts[i].code; changed = true; }

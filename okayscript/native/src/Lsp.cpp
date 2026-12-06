@@ -5,6 +5,7 @@
 #include "Lsp.hpp"
 
 #include "Check.hpp"
+#include "Format.hpp"
 #include "Frontend.hpp"
 #include "ModuleParser.hpp"
 #include "StdFiles.hpp"
@@ -903,7 +904,8 @@ private:
             }
             return "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,"
                    "\"change\":1,\"save\":{\"includeText\":false}},\"hoverProvider\":true,\"definitionProvider\":true,"
-                   "\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true},"
+                   "\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true,"
+                   "\"documentFormattingProvider\":true},"
                    "\"serverInfo\":{\"name\":\"okayscript\"}}";
         }
         if (method == "shutdown") {
@@ -919,6 +921,12 @@ private:
         if (method == "textDocument/completion")
             return doc && pos ? Completion(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "[]";
         if (method == "textDocument/documentSymbol") return doc ? Symbols(*doc) : "[]";
+        if (method == "textDocument/formatting") {
+            if (doc) return Formatting(*doc, code, error);
+            code = -32803;
+            error = "the document is not open";
+            return "";
+        }
         code = -32601;
         error = "unknown method " + method;
         return "";
@@ -1532,6 +1540,21 @@ private:
                         ",\"range\":" + range + ",\"selectionRange\":" + range;
         if (!children.empty()) s += ",\"children\":[" + children + "]";
         return s + "}";
+    }
+
+    // ---- formatting (textDocument/formatting, Format.hpp): the whole text replaced by `okayscript fmt`'s layout
+
+    std::string Formatting(Document& d, int& code, std::string& error) {
+        FormatResult f = FormatSource(d.text);
+        if (!f.ok) {
+            code = -32803;  // RequestFailed
+            error = "not formatted: " + f.why;
+            return "";
+        }
+        if (f.text == d.text) return "[]";
+        // from the start to past the last line (a range may end after the document's end: the specification allows it)
+        return "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" +
+               std::to_string(LineCount(d.text)) + ",\"character\":0}},\"newText\":" + Q(f.text) + "}]";
     }
 
     std::string Symbols(Document& d) {

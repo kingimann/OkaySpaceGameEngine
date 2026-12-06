@@ -5,6 +5,7 @@
 //   okayscript check <file.okay> [--target <t>] [--emit exe|obj]  find mistakes without building
 //   okayscript script [limits] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
 //   okayscript lsp                      the language server for editors (Lsp.hpp, design note 31)
+//   okayscript fmt [--check] <files|folders>  one standard layout (Format.hpp)
 //   okayscript migrate <folder> [--apply]  upgrade a project's OkayScript (okayscript/src/Migrate.cpp, run by the VM
 //                                       command line; here its upgraded module files are also checked by this compiler)
 // Anything else goes to the VM command line (okayscript/cli/main.cpp) as before, so `okayscript file.okay` is the same
@@ -21,6 +22,7 @@
 // Our own code.
 #include "Check.hpp"
 #include "Diag.hpp"
+#include "Format.hpp"
 #include "Frontend.hpp"
 #include "Lower.hpp"
 #include "Lsp.hpp"
@@ -86,6 +88,7 @@ int Usage(const std::string& why) {
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
                  "       okayscript lsp\n"
+                 "       okayscript fmt [--check] <file.okay | folder>...\n"
                  "       okayscript migrate <project folder> [--apply]   (okayscript migrate --help)\n"
                  "targets: " << TargetNames() << " (default " << TargetName(HostTarget()) << ")\n";
     return 64;
@@ -101,6 +104,7 @@ int Help(bool asked) {
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
          "  lsp                  the language server for editors\n"
+         "  fmt    <files|folder> format OkayScript files in place, one standard layout ([--check] changes nothing)\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
@@ -477,6 +481,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && (std::strcmp(argv[1], "build") == 0 || std::strcmp(argv[1], "check") == 0 ||
                       std::strcmp(argv[1], "run") == 0))
         return okayscript::native::NativeMain(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "fmt") == 0) return okayscript::native::FormatCommand(argc, argv);
     if (argc == 2 && std::strcmp(argv[1], "lsp") == 0) return okayscript::native::RunLanguageServer();
     if (argc == 1) return okayscript::native::Help(false);
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))

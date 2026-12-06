@@ -355,8 +355,30 @@ def main():
     except subprocess.TimeoutExpired:
         s2.p.kill()
 
-    r = s.request("textDocument/formatting", {"textDocument": {"uri": gu}})
+    r = s.request("textDocument/codeLens", {"textDocument": {"uri": gu}})
     check("unknown method", r and r.get("error", {}).get("code") == -32601, r)
+
+    # textDocument/formatting: one edit with `okayscript fmt`'s layout (Format.hpp); none when already formatted
+    check("initialize: formatting", caps.get("documentFormattingProvider") is True, caps)
+    mu = uri_of("messy_format.okay")  # only open in the editor
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": mu, "languageId": "okayscript", "version": 1,
+                                                       "text": "function main() {\nprint(1+2)\n}\n"}})
+    s.diagnostics(mu)
+    r = s.request("textDocument/formatting", {"textDocument": {"uri": mu}, "options": {"tabSize": 4, "insertSpaces": True}})
+    res = (r or {}).get("result") or []
+    check("formatting: one edit with the layout", len(res) == 1
+          and res[0]["newText"] == "function main() {\n    print(1 + 2)\n}\n"
+          and res[0]["range"]["start"] == {"line": 0, "character": 0}, r)
+    s.notify("textDocument/didChange", {"textDocument": {"uri": mu, "version": 2},
+                                         "contentChanges": [{"text": "function main() {\n    print(1 + 2)\n}\n"}]})
+    s.diagnostics(mu)
+    r = s.request("textDocument/formatting", {"textDocument": {"uri": mu}, "options": {"tabSize": 4, "insertSpaces": True}})
+    check("formatting: nothing to change", r and r.get("result") == [], r)
+    s.notify("textDocument/didChange", {"textDocument": {"uri": mu, "version": 3},
+                                         "contentChanges": [{"text": "print(\"open\n"}]})
+    s.diagnostics(mu)
+    r = s.request("textDocument/formatting", {"textDocument": {"uri": mu}, "options": {"tabSize": 4, "insertSpaces": True}})
+    check("formatting: refused for a file the lexer refuses", r and "not formatted" in r.get("error", {}).get("message", ""), r)
 
     r = s.request("shutdown", None)
     check("shutdown", r is not None and "result" in r and r["result"] is None, r)

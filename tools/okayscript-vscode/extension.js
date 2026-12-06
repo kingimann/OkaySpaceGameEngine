@@ -130,6 +130,7 @@ class Client {
                     completion: { completionItem: { snippetSupport: false } },
                     definition: {},
                     documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+                    formatting: {},
                     publishDiagnostics: {}
                 }
             }
@@ -289,6 +290,21 @@ function activate(context) {
                     const r = await client.request('textDocument/documentSymbol', { textDocument: { uri: doc.uri.toString() } });
                     return (r || []).map(toSymbol);
                 } catch (e) {
+                    return [];
+                }
+            }
+        }),
+        // Format Document (Shift+Alt+F): the server's `okayscript fmt` layout as one edit (stage 12)
+        vscode.languages.registerDocumentFormattingEditProvider(selector, {
+            async provideDocumentFormattingEdits(doc) {
+                if (!client || !client.ready || !client.proc) return [];
+                await client.ready;
+                try {
+                    const r = await client.request('textDocument/formatting', {
+                        textDocument: { uri: doc.uri.toString() }, options: { tabSize: 4, insertSpaces: true } });
+                    return (r || []).map((e) => vscode.TextEdit.replace(toRange(e.range), e.newText));
+                } catch (e) {
+                    vscode.window.showWarningMessage('OkayScript: ' + e.message);
                     return [];
                 }
             }

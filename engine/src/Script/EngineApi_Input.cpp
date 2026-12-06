@@ -29,9 +29,7 @@ void Ctx::BindInput() {
         mouse("GetMouseButton", &Input::GetMouseButton, "True while the mouse button is held (0 left, 1 right, 2 middle).");
         mouse("GetMouseButtonDown", &Input::GetMouseButtonDown, "True on the frame the mouse button is pressed.");
         mouse("GetMouseButtonUp", &Input::GetMouseButtonUp, "True on the frame the mouse button is released.");
-        in.staticProps.push_back(ro("mousePosition", tVec,
-            [](const Value&, CallContext&) { Vec2 m = Input::MousePosition(); return Value{Vec3{m.x, m.y, 0.0f}}; },
-            "The cursor in screen pixels (x, y; z is 0)."));
+        in.staticProps.push_back(sharedProp("mousePosition", "Okay.Input.mouse_position"));   // the OkayEngine API's
         // Game actions (InputActions): what the player pressed, on any device, after
         // their own rebinding. Prefer these over raw keys.
         auto actionOf = [](const std::string& n, CallContext& c) {

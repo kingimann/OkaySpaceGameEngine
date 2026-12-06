@@ -469,3 +469,9 @@ function RunRange<F: (unsigned long, unsigned long) => void>(F task, unsigned lo
 function RunNothing<F: () => void>(F task) {
     task()
 }
+
+// Let a thread run on with nothing to wait for it: its handle forgets it, and its block is never given back. For
+// threads that run until the program ends (okay.async's workers and timer thread, design note 73).
+public unsafe function Detach<T>(own Handle<T> h) {
+    h.block = 0
+}

@@ -27,14 +27,14 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Inventory | 9 | 64 | [code_index/engine-Inventory.md](code_index/engine-Inventory.md) |
 | engine-JavaScript | 2 | 31 | [code_index/engine-JavaScript.md](code_index/engine-JavaScript.md) |
 | engine-Lua | 2 | 18 | [code_index/engine-Lua.md](code_index/engine-Lua.md) |
-| engine-Math | 22 | 80 | [code_index/engine-Math.md](code_index/engine-Math.md) |
+| engine-Math | 22 | 81 | [code_index/engine-Math.md](code_index/engine-Math.md) |
 | engine-Modeling | 21 | 199 | [code_index/engine-Modeling.md](code_index/engine-Modeling.md) |
 | engine-Modules | 3 | 11 | [code_index/engine-Modules.md](code_index/engine-Modules.md) |
 | engine-Net | 28 | 125 | [code_index/engine-Net.md](code_index/engine-Net.md) |
 | engine-Optimize | 8 | 70 | [code_index/engine-Optimize.md](code_index/engine-Optimize.md) |
 | engine-Physics | 30 | 156 | [code_index/engine-Physics.md](code_index/engine-Physics.md) |
 | engine-Platform | 46 | 493 | [code_index/engine-Platform.md](code_index/engine-Platform.md) |
-| engine-Render | 74 | 749 | [code_index/engine-Render.md](code_index/engine-Render.md) |
+| engine-Render | 72 | 678 | [code_index/engine-Render.md](code_index/engine-Render.md) |
 | engine-Scene | 30 | 155 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
 | engine-Script | 1 | 12 | [code_index/engine-Script.md](code_index/engine-Script.md) |
 | engine-Scripting | 11 | 158 | [code_index/engine-Scripting.md](code_index/engine-Scripting.md) |

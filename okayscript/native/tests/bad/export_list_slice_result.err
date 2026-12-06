@@ -1,0 +1,1 @@
+bad/export_list_slice_result.okay:4:12: error OS2181: `okay_rest = Rest`: a slice result cannot cross the C boundary (return a count and fill a slice C gives)

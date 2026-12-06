@@ -1,0 +1,1 @@
+bad/events_subscribe_place.okay:9:1: error OS2224: subscribe to an event through a name or a field (`player.Died += f`)

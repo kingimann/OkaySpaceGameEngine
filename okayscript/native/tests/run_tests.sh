@@ -7,7 +7,7 @@
 #   windows-x64  each program is built twice: with --windows-stand-ins (the Windows code, adapters and operating
 #                system layer as a Linux ELF whose kernel32 functions are stand-ins, OkayCodegen x64/windows_pe.hpp),
 #                which runs here and must give the same output, exit code and trace; and as the real .exe, which
-#                check_pe checks (PE32+ console program, only kernel32.dll imports). The .exe files cannot run here;
+#                check_pe checks (PE32+ console program, kernel32.dll imports, and ws2_32.dll for okay.net). The .exe files cannot run here;
 #                with OKAYSCRIPT_EXE_DIR set they are kept there (the okaycodegen-run workflow runs some on Windows).
 #                The stand-in ELF has no .debug_line, so check_dwarf is not run for it.
 # run/NAME.okay    is compiled with `okayscript build`, the program runs as a real process, and its standard output and
@@ -27,6 +27,7 @@
 # same_code/NAME.okay and same_code/NAME.ref.okay: one program written two ways (an `if` value and a return on each
 #                  side), which must compile to the same `--release --ir` on every target once registers and block labels
 #                  are numbered in order of first use (an `if` value takes a result register of its own).
+#                  same_code/NAME.flags, if there, holds extra options for both (`--emit obj`: `export "C"` functions).
 # NAME.targets, if there, lists the targets a run/ or panic/ program is for (one per line); on any other target it is
 # skipped (the stack overflow panic, which only linux-x64 has).
 # A program may also be a folder NAME/ with NAME/main.okay and its other module files (imports), in run/, panic/ and bad/;
@@ -223,14 +224,20 @@ done
 # Two ways of writing one program (same_code/NAME.okay and NAME.ref.okay): the same IR after optimisation, so the
 # optimizer and the inliner treat both the same. Registers (vN) and labels (@N, inlN.@N, inlN.after) are renumbered per
 # function in order of first appearance, string literals (.str.N, numbered in the order the compiler first meets each
-# text) in order of first use in the whole program, and the source positions dropped.
+# text) and panic sites (.site.N) in order of first use in the whole program, and the source positions dropped; the
+# functions are put in name order first.
 normalized_ir() {
-  local ir
-  if ! ir="$("$OK" build "$1" --release --target "$TARGET" --ir -o /dev/null 2>&1)"; then
+  local ir flags=()
+  # same_code/NAME.flags (both files): extra options, such as --emit obj for `export "C"` functions on every target
+  [[ -f "same_code/$(basename "$1" .okay | sed 's/[.]ref$//').flags" ]] && read -r -a flags < "same_code/$(basename "$1" .okay | sed 's/[.]ref$//').flags"
+  if ! ir="$("$OK" build "$1" --release --target "$TARGET" "${flags[@]}" --ir -o /dev/null 2>&1)"; then
     echo "not built: $ir"
     return
   fi
-  printf '%s\n' "$ir" | awk '
+  # functions in name order first (round E8: an `export "C"` list's functions are made after the module's own, so they
+  # come later in the file than the same functions written by hand; the order of functions changes no code)
+  printf '%s\n' "$ir" | awk '{ if ($0 ~ /^func /) f = $2; printf "%s\t%09d\t%s\n", f, NR, $0 }' |
+    LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2n | cut -f 3- | awk '
     function renum(line, re, map, prefix,    out, tok) {
       out = ""
       while (match(line, re)) {
@@ -245,6 +252,7 @@ normalized_ir() {
       sub(/  @[^ ]*:[0-9]+:[0-9]+$/, "")
       if ($0 ~ /^func /) { delete regs; delete labs; n["r"] = 0; n["L"] = 0; print; next }
       line = renum($0, "[.]str[.][0-9]+", strs, ".s")
+      line = renum(line, "[.]site[.][0-9]+", sites, ".p")
       line = renum(line, "(inl[0-9]+[.])*@[0-9]+\047*|(inl[0-9]+[.])+after\047*", labs, "L")
       print renum(line, "v[0-9]+", regs, "r")
     }'
@@ -267,7 +275,7 @@ echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
 echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
-echo "same code, one program written two ways (an if value, interpolation, queries; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
+echo "same code, one program written two ways (an if value, interpolation, queries, export lists, safe forms; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
 if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
   exit 1

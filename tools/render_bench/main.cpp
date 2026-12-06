@@ -4,6 +4,7 @@
 //   okay-render-bench --list                                   the renderers in this build and the scenes
 //   okay-render-bench --renderer software --out runs/sw        every scene, 60 frames after 5 warm-up frames, 640x360
 //   okay-render-bench --renderer gl --scenes simple,post --frames 120 --size 1280x720 --out runs/gl
+//   okay-render-bench --renderer okayrenderer --present window   measured frames shown in a window, no read-back
 //
 // Per scene it writes, into results.json: FPS; CPU frame time (wall clock of the renderer's frame call, and the process
 // CPU time it used on all threads); GPU frame time from timestamp queries where the backend has them ("not available"
@@ -31,6 +32,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -51,6 +53,7 @@ namespace fs = std::filesystem;
 namespace renderbench {
 
 int& Samples() { static int n = 1; return n; }
+bool& PresentToWindow() { static bool on = false; return on; }
 
 std::int64_t ProcessResidentBytes() {
 #if defined(_WIN32)
@@ -199,6 +202,15 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
     ShaderBuildTotals shadersFirst{};
     const std::uint32_t* px = nullptr;
     FrameCounters counters;
+    // --present window: the measured frames go to a window (no read-back); one more frame, untimed, is read back for the
+    // picture. A backend without a window path reads every frame back, and the JSON says why.
+    std::string presentWhy;
+    const bool present = PresentToWindow() && be.CanPresent(W, H, presentWhy);
+    if (PresentToWindow() && !present) std::printf("  %-13s reads frames back: %s\n", name.c_str(), presentWhy.c_str());
+    // Per-pass times, summed over the measured frames (the GPU part only over the frames the API answered for).
+    struct PassSum { double cpu = 0, gpu = 0; int frames = 0, gpuFrames = 0; };
+    std::map<std::string, PassSum> passes;
+    std::vector<std::string> passOrder;
     const int total = o.warmup + o.frames;
     for (int i = 0; i < total; ++i) {
         s.Update(1.0f / 60.0f);
@@ -210,7 +222,12 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
         b.camera.At(t, aspect, vp, eye);
         const double c0 = ProcessCpuMs();
         const auto w0 = std::chrono::steady_clock::now();
-        px = be.Render(b, vp, eye, W, H);
+        if (present) {
+            static const std::uint32_t kShown = 0;   // not null: the frame went to the window
+            px = be.Present(b, vp, eye, W, H) ? &kShown : nullptr;
+        } else {
+            px = be.Render(b, vp, eye, W, H);
+        }
         ++g_framesDrawn;
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
         const double cms = ProcessCpuMs() - c0;
@@ -229,8 +246,36 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
         GpuFrameTiming gt;
         while (timer && timer->Poll(gt))
             if (firstMeasured && gt.frame >= firstMeasured && gt.frame <= g_framesDrawn) gpu.push_back(gt.totalMs);
-        if (i >= o.warmup) { wall.push_back(ms); cpu.push_back(cms); }
+        if (i >= o.warmup) {
+            wall.push_back(ms);
+            cpu.push_back(cms);
+            std::map<std::string, PassSum> frame;   // one frame's views added up per pass
+            for (const PassTime& p : be.PassTimes()) {
+                PassSum& f = frame[p.pass];
+                f.cpu += p.cpuMs;
+                if (p.gpuMs >= 0) { f.gpu += p.gpuMs; f.gpuFrames = 1; }
+            }
+            for (const auto& [pass, f] : frame) {
+                if (!passes.count(pass)) passOrder.push_back(pass);
+                PassSum& sum = passes[pass];
+                sum.cpu += f.cpu; ++sum.frames;
+                if (f.gpuFrames) { sum.gpu += f.gpu; ++sum.gpuFrames; }
+            }
+        }
         if (i == total - 1) counters = be.Counters();
+    }
+    if (present) {   // the picture: one more frame, read back, not timed
+        Mat4 vp;
+        Vec3 eye;
+        b.camera.At(1.0f, aspect, vp, eye);
+        px = be.Render(b, vp, eye, W, H);
+        ++g_framesDrawn;
+        if (!px) {
+            std::printf("  %-13s FAILED: the renderer returned no picture\n", name.c_str());
+            ++failures;
+            SetActiveGpuTimer(nullptr);
+            return "{\"name\": " + Esc(name) + ", \"error\": \"the renderer returned no picture\"}";
+        }
     }
     SetActiveGpuTimer(nullptr);
     const ShaderBuildTotals shadersAfter = ShaderBuildsSoFar();
@@ -276,6 +321,19 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
                 name.c_str(), fps, ws.median, gpu.empty() ? "n/a" : (Num(gs.median) + " ms").c_str(),
                 counters.counted ? std::to_string(counters.drawCalls).c_str() : "n/a",
                 (unsigned long long)(shadersAfter.builds - shadersBefore.builds), shadersAfter.ms - shadersBefore.ms, firstFrameMs);
+    std::string passJson = "{";
+    if (!passOrder.empty()) {
+        std::printf("  %-13s passes (mean ms, cpu / gpu):", "");
+        for (std::size_t k = 0; k < passOrder.size(); ++k) {
+            const PassSum& p = passes[passOrder[k]];
+            const double c = p.frames ? p.cpu / p.frames : 0.0;
+            const double g = p.gpuFrames ? p.gpu / p.gpuFrames : NAN;
+            std::printf(" %s %.2f / %s", passOrder[k].c_str(), c, p.gpuFrames ? Num(g).c_str() : "n/a");
+            passJson += (k ? ", " : "") + Esc(passOrder[k]) + ": {\"cpu_ms\": " + Num(c) + ", \"gpu_ms\": " + Num(g) + "}";
+        }
+        std::printf("\n");
+    }
+    passJson += "}";
 
     std::ostringstream j;
     j << "{\"name\": " << Esc(name) << ", \"what\": " << Esc(b.what) << ", \"source\": " << Esc(b.source)
@@ -287,6 +345,9 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
       << ",\n     \"process_cpu_ms\": " << StatsJson(cs)
       << ",\n     \"gpu_frame_ms\": " << (gpu.empty() ? "null" : StatsJson(gs))
       << ", \"gpu_timer\": " << (timer ? Esc(timer->Name()) : Esc("not available: " + whyNoTimer))
+      << ",\n     \"presented_to_window\": " << (present ? "true" : "false")
+      << (PresentToWindow() && !present ? ", \"present_not_available\": " + Esc(presentWhy) : std::string())
+      << ",\n     \"pass_ms\": " << (passOrder.empty() ? std::string("null") : passJson)
       << ",\n     \"first_frame_ms\": " << Num(firstFrameMs) << ", \"first_frame_process_cpu_ms\": " << Num(firstCpuMs)
       << ",\n     \"shader_builds\": {\"count\": " << (shadersAfter.builds - shadersBefore.builds)
       << ", \"ms\": " << Num(shadersAfter.ms - shadersBefore.ms) << ", \"in_first_frame\": " << (shadersFirst.builds - shadersBefore.builds)
@@ -302,7 +363,8 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
       << ", \"texture\": " << Int(counters.textureSwitches) << ", \"render_target\": " << Int(counters.renderTargetSwitches)
       << ", \"constants_set\": " << Int(counters.uniformSets) << "}"
       << ",\n     \"uploads\": " << Int(counters.bufferUploads) << ", \"upload_bytes\": " << Int(counters.uploadBytes)
-      << ", \"readbacks\": " << Int(counters.readbacks)
+      << ", \"readbacks\": " << Int(counters.readbacks) << ", \"presents\": " << Int(counters.presents)
+      << ", \"instanced_draws\": " << Int(counters.instancedDraws) << ", \"instances\": " << Int(counters.instances)
       << ", \"meshes_drawn\": " << Int(counters.meshesDrawn) << ", \"meshes_culled\": " << Int(counters.meshesCulled)
       << ",\n     \"image\": " << (imagePath.empty() ? std::string("null") : Esc(imagePath)) << ", \"image_hash\": \"" << hashText << "\""
       << ", \"image_mean_rgb\": [" << Num(sumR / (double)n) << ", " << Num(sumG / (double)n) << ", " << Num(sumB / (double)n) << "]"
@@ -316,7 +378,8 @@ std::string RunScene(const std::string& name, RenderBenchBackend& be, const Opti
 
 int Usage() {
     std::printf("usage: okay-render-bench [--renderer NAME] [--scenes a,b,...] [--frames N] [--warmup N] [--size WxH]\n"
-                "                         [--samples N] [--out DIR] [--examples DIR] [--no-images] [--list]\n");
+                "                         [--samples N] [--present window|readback] [--out DIR] [--examples DIR] [--no-images]\n"
+                "                         [--list]\n");
     return 2;
 }
 
@@ -336,6 +399,10 @@ int main(int argc, char** argv) {
         else if (a == "--frames" && next(v)) o.frames = std::max(1, std::atoi(v.c_str()));
         else if (a == "--warmup" && next(v)) o.warmup = std::max(0, std::atoi(v.c_str()));
         else if (a == "--samples" && next(v)) renderbench::Samples() = std::max(1, std::min(16, std::atoi(v.c_str())));
+        else if (a == "--present" && next(v)) {
+            if (v != "window" && v != "readback") return Usage();
+            renderbench::PresentToWindow() = v == "window";
+        }
         else if (a == "--out" && next(v)) o.outDir = v;
         else if (a == "--examples" && next(v)) o.examplesDir = v;
         else if (a == "--size" && next(v)) {
@@ -391,6 +458,7 @@ int main(int argc, char** argv) {
 #endif
       << ",\n  \"width\": " << o.width << ", \"height\": " << o.height << ", \"frames\": " << o.frames << ", \"warmup\": " << o.warmup
       << ", \"samples\": " << renderbench::Samples()
+      << ", \"present\": " << (renderbench::PresentToWindow() ? "\"window\"" : "\"readback\"")
       << ",\n  \"background_rgb\": [26, 26, 31],\n  \"scenes\": [\n";
     for (std::size_t i = 0; i < sceneJson.size(); ++i) j << "    " << sceneJson[i] << (i + 1 < sceneJson.size() ? ",\n" : "\n");
     j << "  ]\n}\n";

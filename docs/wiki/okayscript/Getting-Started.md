@@ -26,9 +26,9 @@ Status: **Implemented** (building the compiler on Linux x86-64). **Experimental*
 - A Linux machine (x86-64) with `bash` and a C++17 compiler (`g++`). The compiler is built by a plain shell script,
   not CMake. It is outside the engine's CMake build, CI checks and releases.
 - About 300 MB of free disk space for the build folder (`okayscript/native/build/` was 262 MB here).
-- To build `okayscript.exe` for Windows: the MinGW cross-compiler `x86_64-w64-mingw32-g++`. The Windows test builds
-  of the engine (`.github/workflows/dev-build.yml`) carry `Tools/okayscript.exe`; running it on Windows is
-  unverified here.
+- To build `okayscript.exe` for Windows: the MinGW cross-compiler `x86_64-w64-mingw32-g++`. Windows releases and test
+  builds of the engine carry it as `Tools\okayscript.exe`, so on Windows you can skip building it:
+  `Tools\okayscript.exe build hello.okay` makes `hello.exe` (try `examples\okayscript_native`).
 
 ## Build the compiler
 

@@ -1,0 +1,1 @@
+bad/defer_view_param_set.okay:4:5: error OS2185: `name` is used by the `defer` on line 3, which runs when its block ends: this view cannot be set to another one before then

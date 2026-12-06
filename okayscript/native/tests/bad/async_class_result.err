@@ -1,0 +1,1 @@
+bad/async_class_result.okay:6:26: error OS2206: the result of Make, a Node, cannot come back from okay.async's worker threads: Node is a class whose reference count is not atomic: write `shareable class Node` to use its objects from several threads

@@ -278,8 +278,13 @@ bool IsSampler(UniformType t) { return t == UniformType::Sampler || t == Uniform
 // ---------------------------------------------------------------------------------------------------------------------
 class BgfxDevice final : public Device {
 public:
-    bool Start(Backend want, std::string* why) {
+    bool Start(Backend want, std::string* why, const DeviceOptions& opt) {
         bgfx::Init init;
+        // The host's device (Direct3D 11 painter, a WGL context): bgfx draws on it, so a host texture can be a target.
+        void* const shared = opt.sharedFor == want ? opt.sharedDevice : nullptr;   // only to the API it belongs to
+        init.platformData.context = shared;
+        init.swapChain.ndt = opt.nativeDisplay;
+        m_shared = shared != nullptr;
         init.type = ToBgfx(want);
         init.vendorId = BGFX_PCI_ID_NONE;
         init.fallback = false;                 // OkayRenderer chooses the next backend itself and records why
@@ -319,7 +324,8 @@ public:
         m_caps.maxTextureSamplers = c->limits.maxTextureSamplers;
         m_caps.maxSamples = (c->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_MSAA) ? 16 : 1;   // bgfx lowers it to the API's limit
         m_caps.maxTransforms = 32;   // u_model[32]: the size our shader compiler declares (OkayShader.cpp); bgfx uploads at most that
-        m_caps.instancing = c->limits.maxInstanceData >= 4;   // i_data0..3 (this bgfx has no instancing cap bit: it reports the slots)
+        m_caps.instancing = c->limits.maxInstanceData >= 4;
+        m_swapChains = (c->supported & BGFX_CAPS_SWAP_CHAIN) != 0;   // i_data0..3 (this bgfx has no instancing cap bit: it reports the slots)
         switch (m_caps.backend) {
             case Backend::OpenGL:     m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
             case Backend::Noop:       m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
@@ -442,11 +448,38 @@ public:
                                                BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
             t.colorFormat = d.colorFormat;
         }
-        t.used = true;
-        for (std::size_t i = 0; i < m_targets.size(); ++i)
-            if (!m_targets[i].used) { m_targets[i] = t; return RenderTargetHandle{(std::uint16_t)i}; }
-        m_targets.push_back(t);
-        return RenderTargetHandle{(std::uint16_t)(m_targets.size() - 1)};
+        return AddTarget(t);
+    }
+
+    RenderTargetHandle CreateWindowTarget(void* nativeWindow, int w, int h) override {
+        m_error.clear();
+        if (!nativeWindow || w <= 0 || h <= 0) { m_error = "no window"; return {}; }
+        if (!m_swapChains) { m_error = m_caps.rendererName + " cannot draw to a window here (no swap chains)"; return {}; }
+        bgfx::SwapChain sc;
+        sc.nwh = nativeWindow;
+        sc.width = (std::uint32_t)w; sc.height = (std::uint32_t)h;
+        sc.formatDepthStencil = bgfx::TextureFormat::Count;   // colour only: the frame is copied in by one pass
+        Target t;
+        t.width = w; t.height = h;
+        t.fb = bgfx::createFrameBuffer(sc);
+        if (!bgfx::isValid(t.fb)) { m_error = "the window's swap chain could not be made"; return {}; }
+        t.present = true;
+        return AddTarget(t);
+    }
+    RenderTargetHandle CreateHostTarget(std::uint64_t nativeTexture, int w, int h) override {
+        m_error.clear();
+        if (!nativeTexture || w <= 0 || h <= 0) { m_error = "no host texture"; return {}; }
+        if (!m_shared) { m_error = "the device was not started on the host's device (DeviceOptions::sharedDevice)"; return {}; }
+        Target t;
+        t.width = w; t.height = h;
+        // bgfx wraps the host's texture (it does not own it: destroying the handle leaves the host's texture alone).
+        t.color = bgfx::createTexture2D((std::uint16_t)w, (std::uint16_t)h, false, 1, bgfx::TextureFormat::RGBA8,
+                                        BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, nullptr, nativeTexture);
+        if (!bgfx::isValid(t.color)) { m_error = "the host texture could not be wrapped"; return {}; }
+        t.fb = bgfx::createFrameBuffer(1, &t.color, false);
+        if (!bgfx::isValid(t.fb)) { FreeTarget(t); m_error = "the host texture cannot be drawn into"; return {}; }
+        t.present = true;
+        return AddTarget(t);
     }
 
     TextureHandle RenderTargetColor(RenderTargetHandle rt) override {
@@ -524,6 +557,7 @@ public:
         const bgfx::ViewId v = (bgfx::ViewId)view;
         const Target* t = TargetOf(d.target);
         bgfx::setViewFrameBuffer(v, t ? t->fb : bgfx::FrameBufferHandle{bgfx::kInvalidHandle});
+        if (t && t->present) ++m_presents;
         bgfx::setViewRect(v, (std::int16_t)d.x, (std::int16_t)d.y, (std::uint16_t)d.width, (std::uint16_t)d.height);
         std::uint16_t flags = 0;
         if (d.clearColor) flags |= BGFX_CLEAR_COLOR;
@@ -621,6 +655,10 @@ public:
     }
 
     FrameStats LastFrame() const override { return m_last; }
+    void SetProfiling(bool on) override {
+        m_profiling = on;
+        bgfx::setDebug(on ? BGFX_DEBUG_PROFILER : BGFX_DEBUG_NONE);
+    }
     bool GpuTime(std::uint64_t apiFrame, double& ms) const override {
         for (const GpuResult& r : m_gpuRing)
             if (r.frame == apiFrame && r.frame != 0) { ms = r.ms; return true; }
@@ -642,6 +680,7 @@ private:
     }
     struct Target {
         bool used = false;
+        bool present = false;   // a window's swap chain or the host's texture (drawn without a read-back)
         int width = 0, height = 0, samples = 1;
         TextureFormat colorFormat = TextureFormat::RGBA8;
         bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;
@@ -652,6 +691,13 @@ private:
         bgfx::ProgramHandle program = BGFX_INVALID_HANDLE;
         std::unordered_map<std::string, bgfx::UniformHandle> uniforms;
     };
+    RenderTargetHandle AddTarget(Target t) {
+        t.used = true;
+        for (std::size_t i = 0; i < m_targets.size(); ++i)
+            if (!m_targets[i].used) { m_targets[i] = t; return RenderTargetHandle{(std::uint16_t)i}; }
+        m_targets.push_back(t);
+        return RenderTargetHandle{(std::uint16_t)(m_targets.size() - 1)};
+    }
     Target* TargetOf(RenderTargetHandle h) {
         return h.id < m_targets.size() && m_targets[h.id].used ? &m_targets[h.id] : nullptr;
     }
@@ -677,6 +723,7 @@ private:
             m_last.draws = m_draws; m_last.views = m_viewsUsed;
             m_last.apiFrame = apiFrame;
             m_last.uploads = m_uploads; m_last.uploadBytes = m_uploadBytes; m_last.readbacks = m_readbacks;
+            m_last.presents = m_presents;
             if (st) {
                 m_last.triangles = st->numPrims[bgfx::Topology::TriList] + st->numPrims[bgfx::Topology::TriStrip];
                 m_last.blits = st->numBlit;
@@ -684,7 +731,20 @@ private:
                 const std::int64_t tex = st->textureMemoryUsed, rt = st->rtMemoryUsed;
                 m_last.textureBytes = tex >= 0 && rt >= 0 ? tex + rt : -1;
             }
-            m_uploads = 0; m_uploadBytes = 0; m_readbacks = 0;
+            m_uploads = 0; m_uploadBytes = 0; m_readbacks = 0; m_presents = 0;
+            // Per view (bgfx's profiler): CPU submit time and the GPU time its timer query last answered.
+            m_last.viewTimes.clear();
+            if (m_profiling && st) {
+                for (std::uint16_t i = 0; i < st->numViewStats; ++i) {
+                    const bgfx::ViewStats& vs = st->viewStats[i];
+                    ViewTiming vt;
+                    vt.view = vs.view;
+                    vt.cpuMs = st->cpuTimerFreq > 0 ? (double)(vs.cpuTimeEnd - vs.cpuTimeBegin) * 1000.0 / (double)st->cpuTimerFreq : 0.0;
+                    if (st->gpuTimerFreq > 0 && vs.gpuTimeEnd > vs.gpuTimeBegin)
+                        vt.gpuMs = (double)(vs.gpuTimeEnd - vs.gpuTimeBegin) * 1000.0 / (double)st->gpuTimerFreq;
+                    m_last.viewTimes.push_back(vt);
+                }
+            }
         }
         if (st && st->gpuTimerFreq > 0 && st->gpuTimeEnd > st->gpuTimeBegin) {
             m_last.gpuMs = (double)(st->gpuTimeEnd - st->gpuTimeBegin) * 1000.0 / (double)st->gpuTimerFreq;
@@ -707,7 +767,8 @@ private:
     std::vector<Program> m_programs;
     std::unordered_map<std::uint16_t, bool> m_index32;
     std::vector<std::uint8_t> m_readScratch;
-    std::uint32_t m_draws = 0, m_viewsUsed = 0, m_uploads = 0, m_readbacks = 0;
+    std::uint32_t m_draws = 0, m_viewsUsed = 0, m_uploads = 0, m_readbacks = 0, m_presents = 0;
+    bool m_shared = false, m_swapChains = false, m_profiling = false;
     std::vector<bgfx::ViewId> m_touch;   // views set this frame (touched just before bgfx::frame so their clears run)
     std::uint64_t m_uploadBytes = 0;
     struct GpuResult { std::uint64_t frame = 0; double ms = 0.0; };
@@ -719,7 +780,7 @@ private:
 
 } // namespace
 
-std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why) {
+std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why, const DeviceOptions& options) {
     if (b == Backend::Software || b == Backend::Auto || b == Backend::Count) { if (why) *why = "not a bgfx backend"; return nullptr; }
     if (!BackendCompiled(b)) { if (why) *why = std::string(BackendName(b)) + " is not in this build"; return nullptr; }
     bool expected = false;
@@ -731,7 +792,7 @@ std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why) {
     bgfx::renderFrame();   // a bgfx built with its render thread: this thread renders (single-threaded use)
 #endif
     auto dev = std::make_unique<BgfxDevice>();
-    if (!dev->Start(b, why)) { dev.reset(); g_deviceAlive = false; return nullptr; }
+    if (!dev->Start(b, why, options)) { dev.reset(); g_deviceAlive = false; return nullptr; }
     return dev;
 }
 

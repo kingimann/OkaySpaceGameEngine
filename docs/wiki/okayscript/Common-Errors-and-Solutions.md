@@ -65,7 +65,7 @@ program. Codes not in this list are not used.
 | OS2008 | missing return | `\`f\` can reach its end without returning a value` |
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
-| OS2011 | not in the language yet (planned), or not in module files | `\`async\` is not in the language yet (a later stage)` (also `await`, `dynamic`); `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
+| OS2011 | not in the language yet (planned), or not in module files | `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)`; `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a method cannot have type parameters of its own yet`; `extending a generic type is not in the language yet`; `an interface that extends more than one other is not in the language yet`; `a constraint on an interface's type parameter is not in the language yet` |
 | OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare bool values`; `\`foreach\` needs an array, a slice, a string_view or a dynamic, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
 | OS2014 | nothing to run, or a wrong `main` | `nothing to run: write statements at the top of the file, or a \`function main()\``; `\`main\` takes no parameters`; `\`main\` returns int or nothing`; `a top-level \`return\` gives the exit code: an int, found long` |
@@ -179,6 +179,27 @@ program. Codes not in this list are not used.
 | OS2173 | a task started with `Start` uses a variable of the Scope's own lambda, or the Scope's `s` | `` a task started with Start uses `mine`, a variable of the Scope's own lambda, which ends before the Scope waits ... `` |
 | OS2174 | a task that can fail is started inside a `try` block or outside the Scope's own lambda, or a Scope's tasks fail with two error types | `` a task that can fail (Bad) is started only in the Scope's own lambda, outside any `try` block ... `` |
 | OS2175 | a `thread.Gather` result type that cannot come back from a thread (a `string_view`) | `` each task's result comes back from its thread to the caller of thread.Gather, and a string_view cannot ... `` |
+| OS2180 | an `export "C"` list names something that is not a function or method of its module, has a prefix that is not the start of a C name, or no entries | `` `okay_sub = Sub`: no function `Sub` in this module ... `` |
+| OS2181 | an `export "C"` list's target cannot be a C function: generic, a constructor or destructor, a C function already, it throws, or it has a `ref` or slice result | `` `okay_get = Get`: `Get` throws E, which C cannot see ... `` |
+| OS2183 | a `defer` not directly in a block, or a declaration or `defer` as its statement | `` `defer` goes directly in a block (`{ .. }`): here it would run at once `` |
+| OS2184 | a `return`, `throw`, `break`, `continue` or a `try`'s error would leave a deferred statement | `` `return` would leave the `defer`: a `defer` runs while its block is being left ... `` |
+| OS2185 | a variable a `defer` uses is moved before its block ends, a `defer` moves a variable, or a view parameter it uses is set | `` `l` is used by the `defer` on line 3, which runs when its block ends: its value cannot move out before then `` |
+| OS2186 | a `defer` uses a view, a name pointing into another variable, or a lambda that borrows names | `` this `defer` uses `v`, which is a view (string_view), and what it looks into may change before the `defer` runs ... `` |
+| OS2200 | `async function` in a program that does not import okay.async | `` calling an `async function` needs `import okay.async` (its Task is the value of the call) `` |
+| OS2201 | `async` on `main`, a method or a C function | `` an async method is not done yet: write an `async function` that takes the value with `own` `` |
+| OS2202 | `await` outside an async function | `` `await` is only inside an `async function` (elsewhere `t.Wait()` waits for a task, ... `` |
+| OS2203 | `await` inside a larger expression or a condition | `` `await` stands on its own: as a statement (`await t`), a variable's value (`var x = await ... `` |
+| OS2204 | `await` of a value that is not a task | `` `await` takes a task (the value of a call of an async function, or async.Delay(ms)), not ... `` |
+| OS2205 | a `ref`, borrowed or view parameter, or a `ref` result, on an async function | `` an async function cannot return a `ref` place: its task outlives the call `` |
+| OS2206 | an async function's parameter or result that cannot go to another thread | `` ... cannot go to an async function (`p`): its task ... `` |
+| OS2207 | an async function used as a function value, or with `spawn` | `` `Work` is an async function: call it without `spawn` ... `` |
+| OS2208 | `try` on the call of an async function | `` a call of an async function gives its task at once and cannot fail here: the error ... `` |
+| OS2209 | the task of a throwing async function dropped without being awaited | `` `Load` can fail with LoadError, and its task is thrown away here, ... `` |
+| OS2220 | `emit` of something that is not an event, or without parentheses | `` `emit` raises an event; `Show` is (int) => void ... `` |
+| OS2221 | `emit` with the wrong number of arguments | `` this event takes 2 arguments (Event<(int, int) => void>), got 1 `` |
+| OS2222 | `ref`, `own` or `borrow` on an event's parameter or on an emit's argument | `` an event's parameters are read only: its handlers get the values lent ... `` |
+| OS2223 | an event with a result | `` an event gives no result: its handlers return nothing ... `` |
+| OS2224 | an event reached other than through a name or fields of one | `` `emit` raises an event named by a name or a field (`emit player.Died(5)`) `` |
 
 ## Common mistakes and fixes
 
@@ -568,7 +589,7 @@ print(v.y)
 ### OS2011: not in the language yet
 
 The feature is planned but not built, or is not part of module files. The message names the stage or the reason.
-Common ones: `$"..."` interpolation, number suffixes (`5L`, `1.0f`), `async`/`await`, `dynamic`, `ptr<void>`,
+Common ones: number suffixes (`5L`, `1.0f`), `ptr<void>`,
 returning or storing a slice, a method with its own type parameters, `const` type parameters, `extend` of a generic
 type, an interface with more than one base. (`do`-`while`, `extend`, interface default bodies and generic interfaces
 were OS2011 before 2026-12-03; they are in the language now.)
@@ -1892,6 +1913,52 @@ thread.Scope((s) => {
 
 Fix for OS2173: write `long mine = 3` before `thread.Scope((s) => { .. })`.
 
+### OS2180 and OS2181: export "C" lists (round E8)
+
+An `export "C" "prefix_" { name = Target }` list makes C functions from this module's functions and methods
+([Native Library Interoperability](Native-Library-Interoperability#export-c-lists-a-c-interface-written-once)).
+
+- **OS2180**: the target is not a function or a struct's method of this module (to export another module's function,
+  write a function here that calls it, and list that), the prefix has a character a C name cannot have, or the list is
+  empty.
+- **OS2181**: the target has no one C form: a generic (list a function with fixed types that calls it), a constructor
+  or destructor (list a function that makes or ends the value), a C function already, one that throws (catch inside
+  and return a number), one with a `ref` or slice result (return a pointer, or a count and fill a slice C gives).
+- A parameter or result type C cannot take is OS2041, shown at the entry (a `string_view`, a class, a function value).
+
+```okayscript error=OS2180
+import okay.math
+export "C" "okay_" {
+    sqrt = math.Sqrt
+}
+```
+
+Fix for OS2180: `function Sqrt(double x) -> double { return math.Sqrt(x) }` in this module, then `sqrt = Sqrt`.
+
+### OS2183 to OS2186: defer (round E8)
+
+`defer statement` runs the statement when its block is left ([Memory
+Management](Memory-Management#defer-code-that-runs-when-a-block-is-left)). The rules keep what it uses there until it
+runs:
+
+- **OS2183**: write `defer` directly in a block (`if (c) { defer f() }`, not `if (c) defer f()`), and declare
+  variables before it, not in it.
+- **OS2184**: the deferred statement cannot `return`, `throw`, `break` or `continue` out of itself, nor pass a `try`
+  call's error out (catch it with a `try { } catch` inside the `defer`).
+- **OS2185**: a variable the `defer` uses keeps its value until the block ends: pass it without `own`, or move it in a
+  block of its own whose `defer`s have run.
+- **OS2186**: copy what a view or a `match` name stands for into a variable of its own before the `defer`
+  (`string name = string(v)`), and use that.
+
+```okayscript error=OS2186
+string s = string("abc")
+string_view v = s.AsStr()
+defer print(v)
+s.Append("d")
+```
+
+Fix for OS2186: `string kept = string(v)` before the `defer`, then `defer print(kept)`.
+
 ## Runtime panics
 
 A panic ends the program with exit code 70. The first line on standard error is `panic: <message>` (or
@@ -1918,6 +1985,7 @@ innermost first. Panics cannot be caught.
 | `stack overflow: the calls went too deep (does a function call itself without end?)` | a call needed more stack than was left, usually a function that calls itself without end (linux-x64 only; elsewhere the system ends the program, exit status 139 on Linux); see [Memory Management](Memory-Management#what-panics) | yes |
 | `a Channel needs room for at least 1 item` | `Channel` made with size 0 | yes |
 | `an Atomic load cannot take Order.Release or Order.AcqRel`, `an Atomic store cannot take Order.Acquire or Order.AcqRel` | a wrong memory order | yes |
+| `okay_x: \`p\` is a null pointer` (`... with a count above 0` for a slice) | C gave a function of an `export "C"` list a null pointer for a `ref` parameter, a `ref this` or a slice with items (round E8) | yes |
 | your own text | `panic("text")` | yes |
 
 ```okayscript panic

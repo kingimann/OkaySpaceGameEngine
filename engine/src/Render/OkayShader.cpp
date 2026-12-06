@@ -13,6 +13,7 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Debug/DebugUtil.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -2887,6 +2888,69 @@ ShaderFile LoadShaderFile(const std::string& path, int recheckMs) {
 void ClearShaderFileCache() {
     debugutil::SpinGuard g(g_fileLock);
     Files().clear();
+}
+
+void ShaderFileWatch::SetRoot(const std::string& dir) {
+    if (dir == m_root) return;
+    m_root = dir;
+    m_seen.clear();
+    m_primed = false;
+    m_lastMs = -1;
+}
+
+std::vector<ShaderFileWatch::Change> ShaderFileWatch::Poll(int everyMs) {
+    std::vector<Change> out;
+    if (m_root.empty()) return out;
+    const std::int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (m_lastMs >= 0 && nowMs - m_lastMs < everyMs) return out;
+    m_lastMs = nowMs;
+    // Every .okayshader under the root now (hidden folders skipped; a project's Assets is small, the walk is capped).
+    namespace fs = std::filesystem;
+    std::vector<Seen> now;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(m_root, fs::directory_options::skip_permission_denied, ec), end;
+    std::size_t visited = 0;
+    for (; !ec && it != end && visited < 50000; it.increment(ec), ++visited) {
+        const fs::path& p = it->path();
+        const std::string name = p.filename().string();
+        if (!name.empty() && name[0] == '.') {
+            if (it->is_directory(ec)) it.disable_recursion_pending();
+            continue;
+        }
+        if (p.extension() != ".okayshader" || !it->is_regular_file(ec)) continue;
+        Seen s;
+        s.path = p.string();
+        s.mtime = (std::int64_t)it->last_write_time(ec).time_since_epoch().count();
+        s.size = (std::uint64_t)it->file_size(ec);
+        now.push_back(std::move(s));
+    }
+    std::sort(now.begin(), now.end(), [](const Seen& a, const Seen& b) { return a.path < b.path; });
+    if (m_primed) {
+        auto report = [&](const std::string& path, bool removed) {
+            Change c;
+            c.path = path;
+            c.removed = removed;
+            if (!removed) {
+                const ShaderFile sf = LoadShaderFile(path, 0);   // compiled again now; renderers pick up the new generation
+                c.ok = sf.compiled && sf.compiled->ok;
+                if (!c.ok && sf.compiled) c.error = sf.compiled->FirstError(path);
+            }
+            out.push_back(std::move(c));
+        };
+        std::size_t i = 0, j = 0;   // both sorted: one merge walk
+        while (i < m_seen.size() || j < now.size()) {
+            if (j == now.size() || (i < m_seen.size() && m_seen[i].path < now[j].path)) { report(m_seen[i].path, true); ++i; }
+            else if (i == m_seen.size() || now[j].path < m_seen[i].path) { report(now[j].path, false); ++j; }
+            else {
+                if (m_seen[i].mtime != now[j].mtime || m_seen[i].size != now[j].size) report(now[j].path, false);
+                ++i; ++j;
+            }
+        }
+    }
+    m_seen = std::move(now);
+    m_primed = true;
+    return out;
 }
 
 } // namespace oshader

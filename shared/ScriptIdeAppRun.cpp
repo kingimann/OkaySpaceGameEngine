@@ -13,7 +13,7 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Scene/Scene.hpp"
 
-#include <thread>
+#include "OkayThreads.hpp"   // SleepMs (CLAUDE.md rule 21a: no <thread>)
 
 namespace scriptide {
 
@@ -140,7 +140,7 @@ bool ParseOutputPlace(const std::string& text, OutputPlace& out) {
     return false;
 }
 
-std::vector<std::string> SplitRunArguments(const std::string& text) {
+std::vector<std::string> SplitRunArguments(const std::string& text) {   // dup-allow: quote-aware argument splitting, not a plain Split
     std::vector<std::string> out;
     std::string cur;
     bool quoted = false, any = false;
@@ -605,7 +605,7 @@ bool ScriptIdeApp::WaitRun(int ms) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (m->pumpRun()) {
         if (std::chrono::steady_clock::now() >= until) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        okay::thr::SleepMs(5);
     }
     return true;
 }

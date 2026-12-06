@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "OkayThreads.hpp"   // our own threads and lock (CLAUDE.md rule 21a: no <mutex> or <thread> in the Windows build)
+#include "okay/Core/Utf8.hpp"   // ToWide / FromWide
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -167,20 +168,6 @@ std::vector<std::string> PathFolders() {
 #if defined(_WIN32)
 
 namespace {
-std::wstring Wide(const std::string& s) {
-    if (s.empty()) return std::wstring();
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-    std::wstring w((std::size_t)(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
-    return w;
-}
-std::string Narrow(const std::wstring& w) {
-    if (w.empty()) return std::string();
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-    std::string s((std::size_t)(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, nullptr, nullptr);
-    return s;
-}
 std::string LastErrorText(const char* what) { return std::string(what) + " failed (Windows error " + std::to_string(GetLastError()) + ")"; }
 
 // Reads one pipe to its end (standard error, on its own thread while the worker reads standard output).
@@ -225,7 +212,7 @@ std::string ExecutableFolder() {
     if (n == 0 || n >= buf.size()) return std::string();
     buf.resize(n);
     const std::size_t slash = buf.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::string() : Narrow(buf.substr(0, slash));
+    return slash == std::wstring::npos ? std::string() : okay::utf8::FromWide(buf.substr(0, slash));
 }
 
 bool ChildProcess::Start(const std::vector<std::string>& argv, const std::string& workDir, std::string& error) {
@@ -270,8 +257,8 @@ bool ChildProcess::Start(const std::vector<std::string>& argv, const std::string
 
     std::string cmd;
     for (std::size_t i = 0; i < argv.size(); ++i) cmd += (i ? " " : "") + QuoteWindowsArgument(argv[i]);
-    std::wstring wcmd = Wide(cmd);
-    const std::wstring wexe = Wide(argv[0]), wdir = Wide(workDir);
+    std::wstring wcmd = okay::utf8::ToWide(cmd);
+    const std::wstring wexe = okay::utf8::ToWide(argv[0]), wdir = okay::utf8::ToWide(workDir);
     PROCESS_INFORMATION pi{};
     const BOOL ok = CreateProcessW(wexe.c_str(), &wcmd[0], nullptr, nullptr, TRUE,
                                    CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,

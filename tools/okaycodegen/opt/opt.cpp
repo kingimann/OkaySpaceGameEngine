@@ -166,6 +166,7 @@ static void optimizeMore(Module& m) {
     }
     for (Function& f : m.funcs) {
         if (!understood(f)) continue;
+        if (divisibilityTests(f)) scalarRounds(f);  // before if-conversion: the test may make a side small enough
         // if-conversion first: a loop whose body was an if is then one block, which the passes below see whole
         if (convertToSelects(f)) scalarRounds(f);
         std::uint64_t before = fingerprint(f);

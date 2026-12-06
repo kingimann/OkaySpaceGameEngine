@@ -133,6 +133,9 @@ bool foldConstantCalls(Module& m);
 // A constant-size block of okay.mem.Alloc that never escapes f and is freed on every path becomes a stack slot
 // (opt/escape.cpp). One block per call; true when it moved one.
 bool blocksToStack(Function& f);
+// x % d == 0 (or != 0) with a constant d: a multiply by d's inverse and an unsigned compare, or a mask for a power of
+// two (opt/divisible.cpp, the Faster-Than-Cpp plan, item M8). True when it changed f.
+bool divisibilityTests(Function& f);
 // Moves the blocks that end the program (a call with noReturn: a panic) after the rest, so the hot code runs
 // without jumping around them (the branch to one is then not taken). Run last: no pass after it.
 void placeColdBlocks(Function& f);

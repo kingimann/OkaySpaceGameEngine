@@ -1,6 +1,6 @@
 // Loop versioning for bounds checks (the Faster-Than-Cpp plan, item S2: docs/wiki/okayscript/Faster-Than-Cpp.md).
 //
-// A loop counts a register i up by 1 and leaves when i + 1 < N fails, and its body checks an index i or base + i
+// A loop counts a register i up by a constant step c (1 to 2^20) and leaves when i + c < N (or <= N) fails, and its body checks an index i or base + i
 // against a length (OkayScript's bounds check: "bad = idx >=u len; br bad, <panic>, <go on>"), where N, base and len do
 // not change in the loop. Before the loop one test decides whether every check of every turn would pass: then a copy of
 // the loop without those checks runs; otherwise the loop as written, whose checks panic at the same turn with the same
@@ -18,6 +18,8 @@
 //   i0, i0 + 1, ..., at most N - 1 before the increment and at most N after it, and never wraps.
 //   For each check of base + i (read before the increment; after it, one more): top = base + (N - 1) (or + N) does not
 //   wrap (top >=u base) and top <u len. Then every index lies in [base + i0, top] and is below len.
+//   Round F2: with a step c > 1, or a test i <= N, the last i before the step is at most last = N - 1 (or N), and after
+//   it at most last + c; the test also asks N <= max - c (+ 1 for <), so last + c does not wrap, and i0 <= N for <=.
 #include "opt/opt.hpp"
 
 #include <algorithm>
@@ -30,6 +32,7 @@ namespace {
 
 constexpr int kMaxBodyInsts = 160;  // the copy doubles the loop's code: small loops only
 constexpr int kMaxBodyBlocks = 12;
+constexpr std::int64_t kMaxStep = 1 << 20;  // a counter's step: i = i + c with 1 <= c <= this
 
 bool coldCallBlock(const Block& b) {
     for (const Inst& in : b.code)
@@ -171,25 +174,29 @@ bool versionOne(Function& f, std::set<std::string>& done) {
             // (iv stays -1 when the loop has no such counter: then only checks of an index with a known range go)
             const Block& lb = f.blocks[static_cast<std::size_t>(latch)];
             int iv = -1, incAt = -1;
+            std::int64_t step = 1;
             Inst lcmp;
             if (lb.code.size() >= 3) {
                 const Inst& lbr = lb.code.back();
                 lcmp = lb.code[lb.code.size() - 2];
                 if (lbr.op == Inst::Op::Br && lbr.label == f.blocks[static_cast<std::size_t>(h)].name &&
-                    lbr.label2 != lbr.label && lbr.a.kind == Operand::Kind::Reg && lcmp.op == Inst::Op::Clt && !lcmp.fp &&
+                    lbr.label2 != lbr.label && lbr.a.kind == Operand::Kind::Reg && (lcmp.op == Inst::Op::Clt || lcmp.op == Inst::Op::Cle) && !lcmp.fp && !lcmp.low32 &&
                     lcmp.dst == lbr.a.reg && lcmp.a.kind == Operand::Kind::Reg && invariant(lcmp.b) &&
                     !taken[static_cast<std::size_t>(lcmp.a.reg)] && defs[static_cast<std::size_t>(lcmp.a.reg)] == 1) {
                     for (std::size_t k = 0; k + 2 < lb.code.size(); ++k) {
                         const Inst& x = lb.code[k];
                         if (x.dst == lcmp.a.reg && x.op == Inst::Op::Add && !x.fp && !x.low32 &&
                             x.a.kind == Operand::Kind::Reg && x.a.reg == lcmp.a.reg && x.b.kind == Operand::Kind::Imm &&
-                            x.b.imm == 1)
+                            x.b.imm >= 1 && x.b.imm <= kMaxStep) {
                             incAt = static_cast<int>(k);
+                            step = x.b.imm;
+                        }
                     }
                     if (incAt >= 0) iv = lcmp.a.reg;
                 }
             }
             const bool uns = lcmp.uns;
+            const bool inclusive = lcmp.op == Inst::Op::Cle;  // i <= N: the last i before the step is N, not N - 1
             const Operand bound = lcmp.b;
             // the checks
             std::vector<Check> checks;
@@ -262,12 +269,22 @@ bool versionOne(Function& f, std::set<std::string>& done) {
             };
             bool counted = false;
             for (const Check& c : checks) counted = counted || c.constHi < 0;
-            int ok = -1, last = -1;
+            int ok = -1, last = -1, lastAfter = -1;
             if (counted) {
                 const Operand i0 = Operand::vreg(iv);
-                ok = emit(Inst::Op::Clt, i0, bound, uns);
+                ok = emit(inclusive ? Inst::Op::Cle : Inst::Op::Clt, i0, bound, uns);
                 if (!uns) ok = emit(Inst::Op::And, Operand::vreg(ok), Operand::vreg(emit(Inst::Op::Cge, i0, Operand::number(0), false)), false);
-                last = emit(Inst::Op::Sub, bound, Operand::number(1), false);  // N - 1
+                last = inclusive ? emit(Inst::Op::Mov, bound, Operand::none(), false)          // N
+                                 : emit(Inst::Op::Sub, bound, Operand::number(1), false);     // N - 1
+                if (inclusive || step != 1) {
+                    // i after its step is at most last + step: that must not pass the largest value (no wrap), so
+                    // N <= max - step (+ 1 for i < N); then every i of the loop lies in [i0, last + step]
+                    const std::uint64_t top = uns ? UINT64_MAX : static_cast<std::uint64_t>(INT64_MAX);
+                    const std::uint64_t lim = top - static_cast<std::uint64_t>(step) + (inclusive ? 0 : 1);
+                    const int room = emit(Inst::Op::Cle, bound, Operand::number(static_cast<std::int64_t>(lim)), uns);
+                    ok = emit(Inst::Op::And, Operand::vreg(ok), Operand::vreg(room), false);
+                    lastAfter = emit(Inst::Op::Add, Operand::vreg(last), Operand::number(step), false);
+                }
             }
             for (const Check& c : checks) {
                 if (c.constHi >= 0) {  // every index is at most constHi: one compare with the length
@@ -275,7 +292,7 @@ bool versionOne(Function& f, std::set<std::string>& done) {
                     ok = ok < 0 ? below : emit(Inst::Op::And, Operand::vreg(ok), Operand::vreg(below), false);
                     continue;
                 }
-                const Operand hi = c.after ? bound : Operand::vreg(last);
+                const Operand hi = c.after ? (lastAfter >= 0 ? Operand::vreg(lastAfter) : bound) : Operand::vreg(last);
                 const int top = emit(Inst::Op::Add, c.base, hi, false);
                 const int noWrap = emit(Inst::Op::Cge, Operand::vreg(top), c.base, true);
                 const int below = emit(Inst::Op::Clt, Operand::vreg(top), c.len, true);

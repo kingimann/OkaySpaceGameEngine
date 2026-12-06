@@ -1695,8 +1695,9 @@ void selectTests() {
         check("select: the accumulators give the same results",
               same(before, m, {{0, 0}, {5, 10}, {-1, 100}, {50, 30}, {200, 300}, {0, 1}}), text(m));
     }
-    {  // a condition made by a remainder stays a branch (a predicted branch does not wait for it)
-        Module m = one(func("f", 2, {block("entry", {op(Op::Mod, 3, v(0), n(7)), op(Op::Ceq, 4, v(3), n(0)), br(v(4), "t", "j")}),
+    {  // a condition made by a remainder stays a branch (a predicted branch does not wait for it). The divisor is a
+       // register: by a constant, "x % 7 == 0" is a multiply and a compare (opt/divisible.cpp), no longer slow.
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mod, 3, v(0), v(2)), op(Op::Ceq, 4, v(3), n(0)), br(v(4), "t", "j")}),
                                      block("t", {op(Op::Add, 1, v(1), v(0)), jmp("j")}), block("j", {ret(v(1))})}));
         optimizeModule(m);
         check("select: a remainder-fed condition stays a branch", countOp(m.funcs[0], Op::Select) == 0, text(m));
@@ -1776,8 +1777,8 @@ void selectTests() {
 // Loop versioning (opt/version.cpp): f(n, base, len, start) sums 3 * (base + i) for i = start .. n - 1, each index
 // checked against len; a failed check calls panic (it does not return) and the function returns what it had summed
 // plus a marker, so a check that fails at another turn (or not at all) gives another result.
-Module versionModule(bool unsignedLoop, bool indexIsI) {
-    Inst test = op(Op::Clt, 9, v(5), v(0));
+Module versionModule(bool unsignedLoop, bool indexIsI, std::int64_t step = 1, Op loopTest = Op::Clt) {
+    Inst test = op(loopTest, 9, v(5), v(0));
     test.uns = unsignedLoop;
     Inst bad = op(Op::Cge, 7, v(6), v(2));
     bad.uns = true;
@@ -1787,7 +1788,7 @@ Module versionModule(bool unsignedLoop, bool indexIsI) {
                                  block("loop", {indexIsI ? op(Op::Mov, 6, v(5)) : op(Op::Add, 6, v(1), v(5)), bad,
                                                 br(v(7), "fail", "ok")}),
                                  block("ok", {op(Op::Mul, 8, v(6), n(3)), op(Op::Add, 4, v(4), v(8)),
-                                              op(Op::Add, 5, v(5), n(1)), test, br(v(9), "loop", "done")}),
+                                              op(Op::Add, 5, v(5), n(step)), test, br(v(9), "loop", "done")}),
                                  block("done", {ret(v(4))}),
                                  block("fail", {op(Op::Add, 10, v(4), n(1000000007)), panic, ret(v(10))})}));
     return m;  // panic is defined elsewhere (the interpreter returns 0 from it): it cannot be inlined
@@ -1830,6 +1831,49 @@ void strengthTests() {
              {0x100000, 0, 10}, {0x100000, 5, 7}, {0x200000, -3, 4}, {0x100000, 2, 0}, {0x300000, 100, 1}})
         same = same && runFunction(before, "f", in) == runFunction(m, "f", in);
     check("strength: the same results", same, text(m));
+}
+
+// "x % d == 0" without a division (opt/divisible.cpp): for many divisors (odd, even, powers of two, negative, huge
+// unsigned ones), signed and unsigned, == and !=, the result equals the division's on many values, and no Mod is left.
+void divisibleTests() {
+    const std::vector<std::int64_t> divisors = {2, 3, 5, 6, 7, 10, 12, 16, 24, 1000, 641, -3, -8, -12, 1LL << 40,
+                                                3LL << 40, INT64_MAX, INT64_MIN + 1, -1000000007, (std::int64_t)0x8000000000000001ULL};
+    std::vector<std::int64_t> xs = {0, 1, -1, 2, -2, 3, -3, INT64_MAX, INT64_MIN, INT64_MIN + 1, INT64_MAX - 1};
+    std::uint64_t r = 0x9E3779B97F4A7C15ULL;
+    for (int k = 0; k < 400; ++k) {
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        xs.push_back(static_cast<std::int64_t>(r));
+        xs.push_back(static_cast<std::int64_t>(r % 100000) - 50000);
+    }
+    for (std::int64_t d : divisors) {
+        for (std::int64_t x0 : std::vector<std::int64_t>{d, 2 * d, 3 * d, -d, d * 1000})
+            xs.push_back(x0);  // multiples, wrapping where they must
+    }
+    bool same = true, gone = true;
+    for (std::int64_t d : divisors)
+        for (int uns = 0; uns < 2; ++uns)
+            for (int ne = 0; ne < 2; ++ne) {
+                if (!uns && d == INT64_MIN) continue;
+                Inst mod = op(Op::Mod, 1, v(0), n(d));
+                mod.uns = uns != 0;
+                Module m = one(func("f", 1, {block("entry", {mod, op(ne ? Op::Cne : Op::Ceq, 2, v(1), n(0)), ret(v(2))})}));
+                Module before = m;
+                optimizeModule(m);
+                for (const Block& b : m.funcs[0].blocks)
+                    for (const Inst& in : b.code) gone = gone && in.op != Op::Mod;
+                for (std::int64_t x : xs) {
+                    if (uns && static_cast<std::uint64_t>(d) == 0) continue;
+                    if (!(runFunction(before, "f", {x}) == runFunction(m, "f", {x}))) {
+                        same = false;
+                        std::fprintf(stderr, "  divisible: %lld %% %lld (%s, %s) differs\n", (long long)x, (long long)d,
+                                     uns ? "unsigned" : "signed", ne ? "!=" : "==");
+                    }
+                }
+            }
+    check("divisible: the same results as the division", same);
+    check("divisible: no Mod left", gone);
 }
 
 // Unrolling by two (opt/unroll.cpp): a one-block loop counting i up to N (signed or unsigned) runs two bodies per
@@ -1884,6 +1928,36 @@ void versionTests() {
             }
         check(what + ": the same results, the check failing at the same turn", all, text(m));
     }
+    // round F2: steps other than 1 and the test i <= N, near the largest values too (where last + step would wrap)
+    for (std::int64_t step : {std::int64_t{1}, std::int64_t{2}, std::int64_t{3}, std::int64_t{7}})
+        for (int variant = 0; variant < 8; ++variant) {
+            const bool uns = variant & 1, plain = (variant & 2) != 0, le = (variant & 4) != 0;
+            if (step == 1 && !le) continue;  // above
+            Module m = versionModule(uns, plain, step, le ? Op::Cle : Op::Clt);
+            Module before = m;
+            optimizeModule(m);
+            const std::string what = "version, step " + std::to_string(step) + (le ? ", i <= N" : "") +
+                                     (uns ? ", unsigned loop" : "") + (plain ? ", index i" : "");
+            check(what + ": the loop gets a copy without the check", text(m).find(".fast") != std::string::npos, text(m));
+            std::vector<std::vector<std::int64_t>> more = inputs;
+            for (std::int64_t n0 : std::vector<std::int64_t>{INT64_MAX - 1, INT64_MAX - 2, INT64_MAX - 8, -2, -3, -9})
+                for (std::int64_t i0 : std::vector<std::int64_t>{n0 - 5, n0 - 1, n0})
+                    more.push_back({n0, 0, -1, i0});
+            for (std::int64_t n0 : std::vector<std::int64_t>{11, 12, 13, 20})
+                for (std::int64_t len : std::vector<std::int64_t>{n0 - 1, n0, n0 + 1, n0 + 6, n0 + 7})
+                    more.push_back({n0, 0, len, 0});
+            bool all = true;
+            for (const auto& in : more) {
+                const Outcome a = runFunction(before, "f", in), b = runFunction(m, "f", in);
+                if (a.timeout || b.timeout) continue;  // a loop that wraps round for ever: both time out alike
+                if (!(a == b)) {
+                    all = false;
+                    std::fprintf(stderr, "  %s: f(%lld, %lld, %lld, %lld) differs\n", what.c_str(), (long long)in[0],
+                                 (long long)in[1], (long long)in[2], (long long)in[3]);
+                }
+            }
+            check(what + ": the same results, the check failing at the same turn", all, text(m));
+        }
     {  // an index with a known range (1 + (x >> 60): 1 to 16), whatever the counter: the test is 16 < len
         Inst bad = op(Op::Cge, 9, v(8), v(1));
         bad.uns = true;
@@ -1920,6 +1994,7 @@ int main() {
     opt::setUnrollLoops(false);  // the other tests check loop shapes; unrollTests turns it on for itself
     strengthTests();
     unrollTests();
+    divisibleTests();
     versionTests();
     selectTests();
     switchTests();

@@ -134,7 +134,7 @@
     {"area": "Audio", "name": "one_shot_at", "args": ["clip:text", "position:vector", "volume:number=1"], "result": "none", "doc": "Play a sound file once from a place in the world.", "engine": "AudioSource::PlayOneShot, AudioSource::spatial"},
     {"area": "Audio", "name": "set_group_volume", "args": ["group:text", "volume:number"], "result": "none", "doc": "One mixer group's volume, 0 to 1 (\"Music\", \"SFX\", \"UI\" or \"Voice\").", "engine": "AudioMixer::groupVolume"},
     {"area": "Audio", "name": "group_volume", "args": ["group:text"], "result": "number", "pure": true, "doc": "One mixer group's volume.", "engine": "AudioMixer::groupVolume"},
-    {"area": "Audio", "name": "set_master_volume", "args": ["volume:number=1"], "result": "none", "doc": "The volume of every sound together, 0 to 1 (an options menu's main slider).", "engine": "AudioMixer::masterVolume"},
+    {"area": "Audio", "name": "set_master_volume", "args": ["volume:number"], "result": "none", "doc": "The volume of every sound together, 0 to 1 (an options menu's main slider).", "engine": "AudioMixer::masterVolume"},
     {"area": "Audio", "name": "master_volume", "args": [], "result": "number", "pure": true, "doc": "The volume of every sound together, 0 to 1.", "engine": "AudioMixer::masterVolume"},
     {"area": "Audio", "name": "set_muted", "args": ["on:bool=true"], "result": "none", "doc": "Mute or unmute every sound (the mixer's mute switch).", "engine": "AudioMixer::muted"},
     {"area": "Animation", "name": "set_number", "args": ["parameter:text", "value:number", "target:object=self"], "result": "none", "doc": "Set a number parameter of the object's animation state machine.", "engine": "AnimStateMachine::SetFloat"},

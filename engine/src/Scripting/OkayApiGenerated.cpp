@@ -550,7 +550,7 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Audio", "group_volume", {P("group", T::String)}, T::Float, static_cast<ScriptApiFnPtr>(&AudioGroupVolume), true,
         "One mixer group's volume.",
         "AudioMixer::groupVolume"));
-    out.push_back(Entry("Audio", "set_master_volume", {Opt("volume", T::Float, V(1.0f))}, T::Void, static_cast<ScriptApiFnPtr>(&AudioSetMasterVolume), false,
+    out.push_back(Entry("Audio", "set_master_volume", {P("volume", T::Float)}, T::Void, static_cast<ScriptApiFnPtr>(&AudioSetMasterVolume), false,
         "The volume of every sound together, 0 to 1 (an options menu's main slider).",
         "AudioMixer::masterVolume"));
     out.push_back(Entry("Audio", "master_volume", {}, T::Float, static_cast<ScriptApiFnPtr>(&AudioMasterVolume), true,

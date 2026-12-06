@@ -297,7 +297,9 @@ and `set_muted` (AudioMixer::muted). Then thirteen VM names became aliases: `mov
 `mute`. The shared call reads three numbers in a row as one vector, so `move3(1, 0, 0)` and `move(2, -1)` (Z 0) call
 the vector entries unchanged. Visible changes: `set_velocity3` now wakes a sleeping body and works on a 2D body;
 `add_force3` / `add_impulse3` also push a 2D body; all of them warn once when the object has no body instead of doing
-nothing quietly; a call with no numbers at all warns instead of moving by 0. Checked by running script in
+nothing quietly; a call with no numbers at all warns instead of moving by 0; `set_volume()` with no number warns
+instead of setting the volume to 1 (the volume is required, so the visual-script check `vs_registry_effect` sees
+every form of the node do something). Checked by running script in
 `test_script_vm_aliases` (suites "transform", "physics", "audio"). Still different, so not aliased: `set_scale3`
 (a missing axis is 1, the API's 0), `set_gravity3` (3D only; the API also sets 2D gravity), `move_to`,
 `on_key_move`, `on_key_move3`, `look_at3` and `move_toward3` (an object, not a point).

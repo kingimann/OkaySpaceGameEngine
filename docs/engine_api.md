@@ -1301,7 +1301,6 @@ Maths helpers.
 | `Okay.Audio.OneShotAt(clip, position, volume)` | `Okay.Audio.OneShotAt/3` | step | clip (Text), position (Vector3), volume (Number) | - | Play a sound file once from a place in the world. |
 | `Okay.Audio.SetGroupVolume(group, volume)` | `Okay.Audio.SetGroupVolume/2` | step | group (Text), volume (Number) | - | One mixer group's volume, 0 to 1 ("Music", "SFX", "UI" or "Voice"). |
 | `Okay.Audio.GroupVolume(group)` | `Okay.Audio.GroupVolume/1` | value | group (Text) | Result (Number) | One mixer group's volume. |
-| `Okay.Audio.SetMasterVolume()` | `Okay.Audio.SetMasterVolume/0` | step | - | - | The volume of every sound together, 0 to 1 (an options menu's main slider). |
 | `Okay.Audio.SetMasterVolume(volume)` | `Okay.Audio.SetMasterVolume/1` | step | volume (Number) | - | The volume of every sound together, 0 to 1 (an options menu's main slider). |
 | `Okay.Audio.MasterVolume()` | `Okay.Audio.MasterVolume/0` | value | - | Result (Number) | The volume of every sound together, 0 to 1. |
 | `Okay.Audio.SetMuted()` | `Okay.Audio.SetMuted/0` | step | - | - | Mute or unmute every sound (the mixer's mute switch). |

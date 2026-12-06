@@ -114,6 +114,7 @@ release job or the installer build for this change.
 | okayui-round10 | OkayUI round 10: smooth edges, sharp text at every size, a status bar inside the window, a Console row that fits | Launcher sidebar and pages; editor status bar, menu bar and Console at 100%, 125% and 150% | Tested headless and by screenshots on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
+| osai | The engine's grid pathfinding, NPC sight check and navmesh paths written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay` | New on `claude2/okayscript-port-ai`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
@@ -2475,6 +2476,39 @@ kept after a restart, the pause menu's Block reaching the typed player), `input_
 28 other input, UI and controller suites. Unverified: Windows, a real editor window, a real controller. Changed on purpose:
 the shipped asset's stick bindings for Move and Look lost a second dead zone and Look's curve (the controllers never had
 them), and pushing the "UI" context also turns on the asset's UI map (`docs/engine/input.md`, "One input system").
+
+## osai. OkayScript pathfinding, sight and navmesh ports (comparative, not switched on)
+
+**What it is.** Three pieces of the engine's AI were written again in OkayScript, beside the C++: the 2D grid
+pathfinding (A* search, the line-of-sight test and path smoothing that `GridPathAgent2D` and tilemap games use), the
+NPC sight and hearing check (sight range, view cone, hearing radius) and the navmesh path query NPCs use in 3D scenes
+(nearest polygon, A* over polygons with area costs and jumps, the path pulled tight). The engine still runs the C++ copies. A test
+program runs both copies on the same inputs and shows they give the same answers. Tracker row: "AI and navigation" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay`.
+   It compiles the demo (with the two port files the release puts beside it) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_ai\path_demo.out`: a small maze with the
+four-direction path drawn as `*` (14 cells, down the left side and along the bottom), the eight-direction smoothed path
+as 3 corners `(1, 1)`, `(1, 5)`, `(10, 5)`, then `With the corridor closed: 0 cells (no path)`, then the sight check:
+`Target in front: sees true, hears false`, `Target close behind: sees false, hears true`,
+`Target far ahead: sees false, noticed false`, then a navmesh path round an L-shaped corridor: pulled tight it is 3
+corners `(0.5, 0.5)`, `(4.0, 1.0)`, `(4.5, 4.5)` (it turns at the inner corner), through the middle of each rectangle
+`(0.5, 0.5)`, `(4.5, 0.5)`, `(4.5, 4.5)`.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so it is not something a release can
+run. It runs in GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop programs
+`grid_path_compare.exe`, `perception_compare.exe` and `navmesh_compare.exe`); every line must end in `0 differ` and the last line must say
+`identical`. On Linux: `okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="grid_path_compare perception_compare navmesh_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and the three comparisons (6,000 grid searches, 50,000 line tests, 6,000 smoothings, 200,000 sight checks,
+10,000 navmesh paths, 20,000 nearest points: 0 differences). Unverified: a real Windows run of the demo and of the comparison programs (they were linked for Windows
+here but not run), and the release packaging step that copies the three port files beside the demo (not run end to end).
 
 ## oscript. One table of engine functions for OkayScript and C#
 

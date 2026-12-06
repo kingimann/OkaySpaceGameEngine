@@ -21,3 +21,8 @@ roadmap: Editor: Connect to Claude's AI Agent is a real chat; no lag; far fewer 
   characters of each command's answer, and long chats drop old command
   answers once. A reply now stops at 200,000 tokens or $1.00 (was 600,000
   and $3.00). All of these can be changed in the chat's Settings.
+- Editor: AI chat fixes: an answer cut off by a dropped connection is no
+  longer used (a half-received step could run with empty settings), the price
+  estimate counts cached input at its lower price (the $1.00 limit stopped
+  long chats too early), and effort and tool search are only sent to models
+  that accept them.

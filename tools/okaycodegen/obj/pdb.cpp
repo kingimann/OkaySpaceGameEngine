@@ -801,7 +801,8 @@ std::vector<unsigned char> writePdb(const PdbInput& in, std::string& error) {
         r = record(S_END, {}, false);
         mod.insert(mod.end(), r.begin(), r.end());
 
-        // its line rows: one block per run of rows in one file; a row at the same address as the next is dropped. A
+        // its line rows: one block per run of rows in one file; a row at the same address as the next is dropped, and
+        // so is one that repeats the line before it. A
         // function whose first row comes after its start gets one at the start, at the function's own line (as compilers
         // do: a debugger that steps into a call looks for a line at the very first byte)
         std::vector<const Image::LineRow*> rows;
@@ -817,6 +818,15 @@ std::vector<unsigned char> writePdb(const PdbInput& in, std::string& error) {
                 if (!rows.empty() && rows.back()->addr == row.addr) rows.back() = &row;
                 else rows.push_back(&row);
             }
+        // Rows that repeat the line before them (the same file and line: the trace table has one per expression of a
+        // statement) are merged into that one: without column records a Microsoft debugger takes each row for a range of
+        // its own, so a breakpoint at the line would be "ambiguous" (cdb) and a step would stop on it again and again.
+        {
+            std::vector<const Image::LineRow*> merged;
+            for (const Image::LineRow* row : rows)
+                if (merged.empty() || merged.back()->line != row->line || merged.back()->file != row->file) merged.push_back(row);
+            rows.swap(merged);
+        }
         if (rows.empty()) continue;
         Bytes body;
         put32(body, off);

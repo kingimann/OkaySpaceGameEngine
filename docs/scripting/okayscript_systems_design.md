@@ -6121,6 +6121,9 @@ Branch `claude2/okayscript-debug` (on top of `claude2/okayscript-tools`).
   okay-link puts the debug directory's section before `.reloc`: `.reloc` is reserved at its largest and shrinks once the
   relocations are known, so a section after it was left behind a hole, and Windows refused the program (found by the
   first CI run on Windows; `check_pdb` now checks that the sections are adjacent).
+  Line rows that repeat the line before them are merged (the trace table has one per expression): the Windows SDK's
+  `cdb` read the PDB on the second CI run, found `debug_me.okay:22` at six addresses and refused the breakpoint as
+  ambiguous. `check_pdb` now refuses a repeated row.
 - **Checks.** `tests/check_pdb.cpp`, our own reader (MSF, every stream above, the hash tables found with its own hash
   function), runs on every windows-x64 test program's PDB and compares its rows with the trace table of the .exe (every
   row, every address) and `NAME.vars`. `tools/okaycodegen/tests/test_pdb.cpp` builds a small module by hand. LLDB reads

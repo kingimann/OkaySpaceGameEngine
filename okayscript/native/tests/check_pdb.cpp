@@ -13,7 +13,8 @@
 //     name's hash), the global and public symbol hash tables (every record found in the bucket of its name's hash);
 // and checks that the line rows are the trace table's rows: every PDB row (but a function's first byte, which gets the
 // function's own line) is the trace table's last row at that address, with the same line and file, and every address
-// of the trace table inside a PDB function has a PDB row. For each line `FUNCTION VARIABLE TYPE` of an expected.vars
+// of the trace table inside a PDB function has a PDB row, or the PDB row before it says the same line and file (rows
+// that repeat the line before them are merged). For each line `FUNCTION VARIABLE TYPE` of an expected.vars
 // file: the function of that name has that parameter or variable, with a location, of a type of that name (a pointer
 // is `*T`, an array `T[N]`; a simple type has its C name: int, long, double, bool, ...).
 // Prints "ok: ..." or a reason on standard error; exit code 1 on a failure.
@@ -627,10 +628,29 @@ int main(int argc, char** argv) {
                         std::to_string(r.second.first) + ", the trace table line " + std::to_string(t->second->line));
         ++matched;
     }
+    // no row repeats the line before it in the same function (a Microsoft debugger would see two ranges for one line)
+    for (const Proc& p : procs) {
+        auto it = pdbRows.lower_bound(p.rva);
+        const std::pair<std::uint32_t, std::string>* prev = nullptr;
+        for (; it != pdbRows.end() && it->first < p.rva + p.size; ++it) {
+            if (prev && *prev == it->second)
+                return fail("pdb: the row at rva " + std::to_string(it->first) + " repeats line " + std::to_string(it->second.first));
+            prev = &it->second;
+        }
+    }
+    // every trace row inside a function is covered: a PDB row at its address, or (rows that repeat the line before them
+    // are merged) the PDB row before it in the same function says the same file and line
     for (const auto& t : traceAt) {
-        bool inProc = false;
-        for (const Proc& p : procs) inProc = inProc || (t.first >= p.rva && t.first < p.rva + p.size);
-        if (inProc && !pdbRows.count(t.first)) return fail("pdb: the trace table's row at rva " + std::to_string(t.first) + " is missing");
+        const Proc* in = nullptr;
+        for (const Proc& p : procs)
+            if (t.first >= p.rva && t.first < p.rva + p.size) in = &p;
+        if (!in || pdbRows.count(t.first)) continue;
+        auto before = pdbRows.upper_bound(t.first);
+        if (before == pdbRows.begin()) return fail("pdb: the trace table's row at rva " + std::to_string(t.first) + " is missing");
+        --before;
+        if (before->first < in->rva || before->second.first != t.second->line || !sameFile(before->second.second, t.second->file))
+            return fail("pdb: the trace table's row at rva " + std::to_string(t.first) + " (line " +
+                        std::to_string(t.second->line) + ") is missing");
     }
     // types
     Types types;

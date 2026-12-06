@@ -669,8 +669,10 @@ public:
     // with the value that holds it (or its address); debugVarTypes[i] is debugVars[i]'s type, made into a debug type by
     // LowerProgram (DebugTypes.hpp). Changes no code.
     std::vector<const Type*> debugVarTypes;
+    const Type* debugResultType = nullptr;
     void DebugVariables() {
         f_.debugName = F.display.empty() ? F.symbol : F.display;
+        if (F.result && F.result->kind != Type::Kind::Void) debugResultType = F.result;
         f_.debugFile = F.file;
         f_.debugLine = F.decl ? F.decl->line : 0;
         for (std::size_t i = 0; i < F.vars.size() && i < varReg_.size(); ++i) {
@@ -1873,6 +1875,7 @@ private:
     // The thread's block (okay.thread): on Linux x86-64 its first word through fs, on arm64 TPIDR_EL0, on Windows a TLS
     // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
     Operand ThreadPointer() {
+        if (opt_.standIns) return CallNamed("syscall", {I(186)});  // gettid: the stand-ins' threads share fs 0
         if (!P.usesThreads || opt_.objectFile) return I(0);
         return CallNamed(opt_.target == Target::WindowsX64 ? "__okay_os_tp_get" : "__okay_tp_get", {});
     }
@@ -4972,8 +4975,9 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     for (const auto& file : p.files) m.files.push_back(file->path);
     // the variables' types for debuggers (DebugTypes.hpp), shared by every function of the module
     DebugTypeTable debugTypes(p, m.debugTypes);
-    auto debugTypesOf = [&](okaycodegen::Function& f, const std::vector<const Type*>& types) {
+    auto debugTypesOf = [&](okaycodegen::Function& f, const std::vector<const Type*>& types, const Type* result) {
         for (std::size_t i = 0; i < f.debugVars.size() && i < types.size(); ++i) f.debugVars[i].type = debugTypes.Of(types[i]);
+        if (result) f.debugResult = debugTypes.Of(result);
     };
     StrPool strs;
     SitePool sites;
@@ -4997,7 +5001,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         }
         FnLower fl(p, fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
-        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes, fl.debugResultType);
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
         if (fi.decl && fi.decl->isAsync) {  // design note 73: what a call of it calls to make its task block
             m.funcs.push_back(AsyncStarter(p, fi, fl.FrameSize()));
@@ -5015,7 +5019,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (!referenced(fi->symbol)) continue;
         FnLower fl(p, *fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
-        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes, fl.debugResultType);
         map.push_back(MapEntry{"func", fi->symbol, fi->module});
     }
     for (int callee : p.spawns) {

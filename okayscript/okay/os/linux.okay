@@ -481,3 +481,200 @@ function RunWith(string_view path, unsigned long argv, bool capture, ref string 
     }
     return 128 + (status & 127)     // a signal ended it, as a shell reports it
 }
+
+// ---- programs that run beside this one (okay.process, design note 73.7). The same public functions in the Windows
+// file. `ids` is five words: [0] the process id, [1] a descriptor that is readable once the program has ended
+// (pidfd_open(2); -1 on a kernel older than 5.3, which then is asked every few milliseconds), [2] the write end of its
+// standard input, [3] the read end of its standard output, [4] of its standard error (-1 for each one not piped).
+// Written from the Linux man pages pipe2(2), clone(2), dup3(2), execve(2), pidfd_open(2), pidfd_send_signal(2),
+// ppoll(2), wait4(2) and kill(2).
+
+// Start `program` with `args` and do not wait for it. `pipes`: 1 its standard input, 2 its output, 4 its error come
+// through pipes to this program (the others are this program's own). 0 or the error (-2: no such program). How: as Run
+// (clone with SIGCHLD, execve, an error pipe), with dup3 putting each pipe end on the program's 0, 1 or 2.
+public unsafe function Spawn(string_view program, List<string> args, long pipes, ptr<long> ids) -> long {
+    for (unsigned long k = 0; k < 5; k++) {
+        ids[k] = -1
+    }
+    string path = string("")
+    FindProgram(program, ref path)
+    path.PushByte(0)
+    List<string> texts = List<string>()
+    string p0 = string(program)
+    p0.PushByte(0)
+    texts.Push(p0)
+    for i in 0..args.Length() {
+        string a = string(args.Get(i).AsStr())
+        a.PushByte(0)
+        texts.Push(a)
+    }
+    unsigned long words = texts.Length() + 1
+    ptr<unsigned long> argv = Alloc(words * 8) as ptr<unsigned long>
+    for i in 0..texts.Length() {
+        argv[i] = texts.Get(i).AsStr().Data() as unsigned long
+    }
+    argv[texts.Length()] = 0
+    long r = SpawnWith(path.AsStr(), argv as unsigned long, pipes, ids)
+    Free(argv as ptr<unsigned char>, words * 8)
+    return r
+}
+
+unsafe function SpawnWith(string_view path, unsigned long argv, long pipes, ptr<long> ids) -> long {
+    unsigned long empty = 0
+    int[6] ends   // stdin's read and write ends, stdout's, stderr's
+    int[2] fail
+    for (unsigned long k = 0; k < 6; k++) {
+        ends[k] = -1
+    }
+    ptr<unsigned long> env = Envp()
+    if ((env as unsigned long) == 0) {
+        env = &empty
+    }
+    long r = 0
+    for (unsigned long k = 0; k < 3; k++) {
+        if (r == 0 && (pipes & (1 << k)) != 0) {
+            r = sys.Syscall2(sys.PIPE2, &ends[2 * k] as long, kCloexec)
+        }
+    }
+    if (r == 0) {
+        r = sys.Syscall2(sys.PIPE2, &fail[0] as long, kCloexec)
+    }
+    if (r < 0) {
+        CloseEnds(&ends[0])
+        return r
+    }
+    long pid = sys.Syscall5(sys.CLONE, 17, 0, 0, 0, 0)  // SIGCHLD
+    if (pid == 0) {
+        // the copy: the child's ends on 0, 1 and 2 (dup3 with no flags: kept across execve), then the program
+        if (ends[0] >= 0) {
+            sys.Syscall3(sys.DUP3, ends[0] as long, 0, 0)
+        }
+        if (ends[3] >= 0) {
+            sys.Syscall3(sys.DUP3, ends[3] as long, 1, 0)
+        }
+        if (ends[5] >= 0) {
+            sys.Syscall3(sys.DUP3, ends[5] as long, 2, 0)
+        }
+        long e = sys.Syscall3(sys.EXECVE, path.Data() as long, argv as long, env as long)
+        long why = -e
+        sys.Syscall3(sys.WRITE, fail[1] as long, &why as long, 8)
+        sys.Syscall1(sys.EXIT_GROUP, 127)
+    }
+    sys.Syscall1(sys.CLOSE, fail[1] as long)
+    // the child's ends are its own now
+    for (unsigned long k = 0; k < 3; k++) {
+        unsigned long child = if (k == 0) 0 else 2 * k + 1
+        if (ends[child] >= 0) {
+            sys.Syscall1(sys.CLOSE, ends[child] as long)
+            ends[child] = -1
+        }
+    }
+    if (pid < 0) {
+        sys.Syscall1(sys.CLOSE, fail[0] as long)
+        CloseEnds(&ends[0])
+        return pid
+    }
+    long why = 0
+    long got = Read(fail[0] as long, &why as ptr<unsigned char>, 8)  // 0: execve worked (the pipe closed on exec)
+    sys.Syscall1(sys.CLOSE, fail[0] as long)
+    if (got == 8) {
+        int st = 0
+        while (sys.Syscall4(sys.WAIT4, pid, &st as long, 0, 0) == -4) {
+        }
+        CloseEnds(&ends[0])
+        return -why
+    }
+    ids[0] = pid
+    long fd = sys.Syscall2(sys.PIDFD_OPEN, pid, 0)
+    ids[1] = if (fd >= 0) fd else -1
+    ids[2] = ends[1] as long
+    ids[3] = ends[2] as long
+    ids[4] = ends[4] as long
+    return 0
+}
+
+unsafe function CloseEnds(ptr<int> ends) {
+    for (unsigned long k = 0; k < 6; k++) {
+        if (ends[k] >= 0) {
+            sys.Syscall1(sys.CLOSE, ends[k] as long)
+        }
+    }
+}
+
+// Has the program ended? Reaps it when it has (wait4 with WNOHANG): 1 and its exit code in `code` (0 to 255, or 128 +
+// the signal that ended it), 0 while it runs, or the error. Called under okay.process's lock, so a Kill never reaches
+// a process number that was given back.
+public function ChildTryEnd(long pid, long waitable, ref long code) -> long {
+    int st = 0
+    long r = 0
+    unsafe {
+        while (true) {
+            r = sys.Syscall4(sys.WAIT4, pid, &st as long, 1, 0)  // WNOHANG
+            if (r != -4) {
+                break
+            }
+        }
+    }
+    if (r <= 0) {
+        return r
+    }
+    long status = st as long
+    code = if ((status & 127) == 0) (status >> 8) & 255 else 128 + (status & 127)
+    return 1
+}
+
+// Wait at most `ms` milliseconds (less than 0: no limit) for the program to end, without reaping it: 1 when it may
+// have ended, 0 when the time ran out. With no pidfd (`waitable` -1): a short sleep (1 to 10 ms), then 1 (the caller
+// asks ChildTryEnd again).
+public function ChildWaitEnd(long waitable, long ms, long slept) -> long {
+    if (waitable < 0) {
+        long step = if (slept < 10) 1 else 10
+        if (ms >= 0 && ms < step) {
+            step = ms
+        }
+        SleepMs(step)
+        return 1
+    }
+    int[2] fd
+    fd[0] = waitable as int
+    fd[1] = 1  // POLLIN: a pidfd is readable once its process has ended
+    var t = TimeSpec { sec = 0, nsec = 0 }
+    while (true) {
+        long r = 0
+        unsafe {
+            if (ms < 0) {
+                r = sys.Syscall5(sys.PPOLL, &fd[0] as long, 1, 0, 0, 8)
+            } else {
+                t = TimeSpec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
+                r = sys.Syscall5(sys.PPOLL, &fd[0] as long, 1, &t as long, 0, 8)
+            }
+        }
+        if (r != -4) {
+            return if (r > 0) 1 else r
+        }
+    }
+    return 0
+}
+
+// End the program now (SIGKILL 9: its exit code is then 137). With a pidfd, pidfd_send_signal (it cannot reach another
+// process); else kill. Under okay.process's lock, and only while it has not been reaped. 0 or the error.
+public function ChildKill(long pid, long waitable) -> long {
+    unsafe {
+        if (waitable >= 0) {
+            long r = sys.Syscall4(sys.PIDFD_SEND_SIGNAL, waitable, 9, 0, 0)
+            if (r != -38) {  // ENOSYS: the kernel has pidfd_open but not this (it came in the same 5.3 / 5.1 era)
+                return r
+            }
+        }
+        return sys.Syscall2(sys.KILL, pid, 9)
+    }
+}
+
+// Give back what Spawn kept to wait for the program (its pidfd).
+public function ChildRelease(long waitable) {
+    if (waitable >= 0) {
+        unsafe {
+            sys.Syscall1(sys.CLOSE, waitable)
+        }
+    }
+}

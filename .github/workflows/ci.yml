@@ -296,7 +296,7 @@ jobs:
     if: github.event_name != 'pull_request' && !inputs.pr_check_only   # full suite: nightly and on main; PRs are checked before the push (CLAUDE.md rule 6)
     name: Scripting and robustness tests (ASan + UBSan)
     runs-on: ubuntu-latest
-    timeout-minutes: 75   # was 45: a cold-cache run on a pull request needs 41-45 min and was cancelled at the limit (PR #1088)
+    timeout-minutes: 110  # was 75, before that 45. A cold-cache build alone took 69 min on PR #1598 (ccache 85% misses), so the tests were cancelled at 75; warm runs take 33-62 min
     env:
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
@@ -553,7 +553,7 @@ jobs:
     if: github.event_name != 'pull_request' && !inputs.pr_check_only   # full suite: nightly and on main; PRs are checked before the push (CLAUDE.md rule 6)
     name: Own stack (OKAY_OWN_STACK=ON, no libsodium)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75  # was 45. With no own-stack cache to restore (it falls back to another job's), the build alone ran past 45 min on PR #1615 (step 1199 of 1307 at 45 min); warm runs take 26-38 min
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPRESS: "1"

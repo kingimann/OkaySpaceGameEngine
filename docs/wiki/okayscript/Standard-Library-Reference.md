@@ -32,6 +32,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.sync](#okaysync)
 - [okay.thread](#okaythread)
 - [okay.async](#okayasync)
+- [okay.process](#okayprocess)
 - [okay.net](#okaynet)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
@@ -166,7 +167,7 @@ Everything works on all three targets.
 | `WriteAll` | `unsafe function WriteAll(long fd, ptr<unsigned char> p, unsigned long len)` | writes `len` bytes to file descriptor `fd` (1 output, 2 error), repeating until all are out; stops silently on an error |
 | `FormatF64` | `unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned long` | writes the shortest text of `v` (without a newline) into `out` (room for 64 bytes); returns its length |
 | `Utf8Encode` | `unsafe function Utf8Encode(unsigned int cp, ptr<unsigned char> out) -> unsigned long` | the UTF-8 bytes of a code point into `out`; returns how many (1 to 4) |
-| `Utf8Decode` | `unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. (`unsafe` since round E8: it reads `left` bytes at `p`, which nothing checks) |
+| `Utf8Decode` | `unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and take their "maximal subpart" (the bytes of the sequence that were right so far, at least 1), as Unicode section 3.9 says. (`unsafe` since round E8: it reads `left` bytes at `p`, which nothing checks) |
 | `Utf8DecodeAt` | `function Utf8DecodeAt(unsigned char[] bytes, unsigned long at, ref unsigned int cp) -> unsigned long` | round E8, the safe form on a slice: the character at byte `at` into `cp`, and its byte count (at or past the end: 0, `cp` 0) |
 | `Utf8EncodeAt` | `function Utf8EncodeAt(unsigned int cp, unsigned char[] out, unsigned long at) -> unsigned long` | round E8, the safe form on a slice: `cp` as UTF-8 at byte `at` of `out` (U+FFFD for a value that is not a Unicode scalar); returns how many bytes; past the end of `out` is a panic |
 | `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `function StrEq(string_view a, string_view b) -> bool` and so on | what `==`, `Find`, `StartsWith`, `EndsWith` on `string_view` call |
@@ -1150,12 +1151,16 @@ scripts have their own `delay(ms)` and tasks with no import (see
 | `TaskThrows<T, E>` | `public struct TaskThrows<T, E>` | the same for `async function F() -> T throws E`; `Wait()` throws E (`try t.Wait()`, `t.Wait() catch v`) |
 | `Delay` | `function Delay(long ms) -> Task<Nothing>` | a task that ends `ms` milliseconds from now; `await async.Delay(10)` waits without holding a thread |
 | `Nothing` | `public struct Nothing` | the result of a task whose function gives no value |
+| `Offload` | `function Offload() -> Task<Nothing>` | (73.7) `await async.Offload()` moves the rest of the async function onto the **blocking pool** (up to 64 threads apart from the workers) until its next `await` or its end; waited for with `Wait()` it ends at once |
+| `ReadFile` | `function ReadFile(string_view path) -> TaskThrows<string, os.IoError>` | (73.7) `fs.ReadAll` on the blocking pool; fails as `fs.ReadAll` |
+| `WriteFile`, `AppendFile` | `function WriteFile(string_view path, string_view data) -> TaskThrows<Nothing, os.IoError>` | (73.7) `fs.WriteAll` and `fs.Append` on the blocking pool; fail as those |
+| `Complete`, `TaskOf<T>`, `LockWord`, `UnlockWord` | | for tasks made by hand (okay.net's readiness waits): put the result at 64, then `Complete` |
 
 Inside an `async function`, `await t` waits for a task and gives its result; elsewhere use `t.Wait()`. A task that is
 neither awaited nor waited for is waited for when its variable ends (its result is cleaned up). The workers (one per
 CPU, at least 2, at most 64) start with the first task and run until the program ends. The other functions of the
 module (`NewTask`, `Start`, `AwaitReady`, `Complete` ...) are `unsafe` and are called by the code the compiler makes
-for `async` and `await`; a program does not call them.
+for `async` and `await` (and by okay.net for its readiness waits); a program does not call them.
 
 ```okayscript run
 import okay.async
@@ -1175,6 +1180,47 @@ false
 42
 ```
 
+## okay.process
+
+File: `okayscript/okay/process.okay`; `import okay.process`. Programs that run beside this one (design note 73.7): start
+one without waiting, talk to it through pipes, wait for it (with a time limit, or from async code), or end it. All
+three targets; the work is done by `okay.os.layer` (Linux: clone, execve, pipes, a pidfd on Linux 5.3 and later;
+Windows: CreatePipe, CreateProcessW, WaitForSingleObject, TerminateProcess). `os.Run` and `os.RunCapture` stay the
+simple "run and wait" forms.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `kInput`, `kOutput`, `kError` | `const long` (1, 2, 4) | which of the program's standard handles come through pipes (join with `|`; 0: it shares this program's) | |
+| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait | `NotFound`, ... |
+| `Process` | `.Write(string_view)`, `.CloseInput()`, `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadError(...)`, `.Wait() -> long`, `.WaitTimeout(long ms, ref long code) -> bool`, `.Done() -> bool`, `.Kill()`, `.Id()`, `.IsStarted()` | `Read` gives 0 when the program closed its output. `Wait` gives the exit code (Linux: 128 + the signal when one ended it). `WaitTimeout` is false when it still runs after `ms`. `Kill` ends it (exit code 137 on every system); a program that has ended is not an error. When the Process ends the pipes close; the program is not stopped | `NotOpen` (not piped), `PipeClosed` |
+| `.WaitAsync()`, `.ReadAsync(max)`, `.ReadErrorAsync(max)`, `.WriteAsync(data)` | `-> async.TaskThrows<long / string / Nothing, os.IoError>` | the same as tasks, run on okay.async's blocking pool | as above |
+
+```okayscript run
+import okay.os
+import okay.process
+
+try {
+    List<string> args = List<string>()
+    args.Push(string("-c"))
+    args.Push(string("cat; exit 4"))
+    process.Process p = try process.Start("sh", args, process.kInput | process.kOutput)
+    try p.Write("piped through cat\n")
+    p.CloseInput()
+    string out = string("")
+    while (try p.Read(ref out, 100) > 0) {
+    }
+    print(out.AsStr().Trim())
+    print(try p.Wait())
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+piped through cat
+4
+```
+
 ## okay.net
 
 File: `okayscript/okay/net.okay`; `import okay.net`. Networking (stage 14): IPv4 and IPv6 addresses, TCP connections
@@ -1187,6 +1233,13 @@ that would wait throws `NetError.WouldBlock`, and a `Poller` says when to call a
 of `Read`, `Write`, `Accept` and `ReceiveFrom`: when it runs out the call throws `TimedOut` and the socket stays
 usable. `Read`, `Write`, `Accept`, `SendTo` and `ReceiveFrom` do not change the value, so one thread may read while
 another writes. A socket is closed when its value ends (or by `Close`).
+
+**Async** (design note 73.7): `ReadAsync`, `WriteAsync`, `AcceptAsync` and `ConnectAsync` give tasks. A task that would
+wait is parked with one **reactor** thread that waits on a `Poller` for every such socket of the program (epoll on Linux,
+`WSAPoll` on Windows) and puts it back on okay.async's run queue when its socket is ready; a waiting task holds no
+thread. Linux reads and writes with `MSG_DONTWAIT`; Windows makes the socket non-blocking for them, and the blocking
+calls then still wait as asked (they wait for readiness and try again). One `ReadAsync` and one `WriteAsync` at a time
+may wait on a socket. Not yet: time limits on the async calls, UDP async calls, cancelling a waiting task.
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
@@ -1210,6 +1263,11 @@ another writes. A socket is closed when its value ends (or by `Close`).
 | `NewPoller` | `function NewPoller() -> Poller throws NetError` | a readiness poller: epoll on Linux, `WSAPoll` on Windows | |
 | `Poller` | `.Add(long handle, unsigned long token, int interest)`, `.Change(...)`, `.Remove(long handle)`, `.Wait(ref List<Event> out, long ms) -> unsigned long`, `.Wake()`, `.MakeWaker() -> Waker`, `.Close()` | watch sockets (`kReadable`, `kWritable`, or both with `|`); `Wait` fills `out` with what is ready (at most 96; `ms` less than 0: no limit; 0 events: the time ran out or a wake came). **Level-triggered**: a socket is reported again until it is read or written until `WouldBlock`. Add, Change and Remove belong to the waiting thread | `InvalidArgument` (not watched, watched twice, the all-ones token), `Closed` |
 | `Event` | `struct Event { unsigned long token; bool readable; bool writable; bool hangup; bool failed }` | one ready socket | |
+| `.ReadAsync` | `TcpStream.ReadAsync(unsigned long max) -> async.TaskThrows<string, NetError>` | a task giving up to `max` bytes (`""`: the other end closed); `try await` it in an async function, which then holds no thread while it waits (design note 73.7) | as `Read` |
+| `.WriteAsync` | `TcpStream.WriteAsync(string_view data) -> async.TaskThrows<async.Nothing, NetError>` | a task writing all of `data` (copied into it) | as `Write` |
+| `.AcceptAsync` | `TcpListener.AcceptAsync() -> async.TaskThrows<TcpStream, NetError>` | a task giving the next connection (a blocking stream) | as `Accept` |
+| `ConnectAsync` | `function ConnectAsync(Address to) -> async.TaskThrows<TcpStream, NetError>` | a task giving a connection (connects non-blocking, gives a blocking stream; no time limit of its own) | `Refused`, ... |
+| `WhenReady` | `function WhenReady(long handle, int interest) -> async.Task<int>` | the readiness wait under the calls above: a task that ends when the socket is ready for `kReadable` or `kWritable`; its result is the `Event` flags (1, 2, 4 hangup, 8 failed) or a negative error number | |
 | `Waker` | `.Wake()` | a copyable value that makes the poller's `Wait` return, from any thread | |
 | `NetError` | `public enum NetError` | what went wrong (cases below) | |
 | `ErrorText`, `ErrorFromNumber`, `Checked` | as in `okay.os` | | |
@@ -1373,6 +1431,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `Stat(path, ref size, ref isDir, ref modifiedNs)` | `statx` | `GetFileAttributesExW` |
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, capture, ref output)` | `pipe2`, `clone`, `dup3`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
+| `Spawn(program, args, pipes, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildKill`, `ChildRelease` (okay.process) | `pipe2`, `clone`, `dup3`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
 
 ## okay.net.layer (internal)
 
@@ -1392,6 +1451,7 @@ the IPv6 family number (10 on Linux, 23 on Windows). Results: 0 or a count, or a
 | `SetNonBlocking` | `fcntl` | `ioctlsocket(FIONBIO)` |
 | `WaitReady`, `WaitConnected` | `ppoll` | `WSAPoll`, and `select` for a connection |
 | `Poller*` | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `eventfd2` | `WSAPoll` over a list, a UDP socket on 127.0.0.1 to wake it |
+| `RecvNow`, `SendNow` (the async calls) | `recvfrom`/`sendto` with `MSG_DONTWAIT` | `ioctlsocket` FIONBIO, then `recv`/`send` |
 | `Lookup(name, ref out)` (Windows only) | | `GetAddrInfoW`, `FreeAddrInfoW` |
 
 ## okay.arch.linux_x64 (low level)
@@ -1407,7 +1467,7 @@ use `okay.os` and `okay.fs`.
   `UNLINKAT`, `RENAMEAT2`, `GETCWD`, `CLOCK_GETTIME`, `NANOSLEEP`, `SCHED_GETAFFINITY`, `PIPE2`, `DUP3`, `CLONE`,
   `EXECVE`, `WAIT4`, and for `okay.net`: `SOCKET`, `CONNECT`, `ACCEPT4`, `SENDTO`, `RECVFROM`, `SHUTDOWN`, `BIND`,
   `LISTEN`, `GETSOCKNAME`, `GETPEERNAME`, `SETSOCKOPT`, `GETSOCKOPT`, `FCNTL`, `PPOLL`, `EPOLL_CREATE1`, `EPOLL_CTL`,
-  `EPOLL_PWAIT`, `EVENTFD2`.
+  `EPOLL_PWAIT`, `EVENTFD2`, and for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`.
 - **Targets.** On linux-x64 any number works. On linux-arm64 the number must be one of these constants (the compiler
   turns it into the ARM64 number; `OPEN` does not exist there, OS2031). On windows-x64 only `READ`, `WRITE`, `WRITEV`,
   `GETPID`, `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD` and `MPROTECT` work, through kernel32
@@ -1439,7 +1499,7 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- `okay.io` (buffered readers and writers), TLS (encrypted connections), awaiting a socket from `async` code,
+- `okay.io` (buffered readers and writers), TLS (encrypted connections; encryption stays with libsodium),
   `okay.time` (dates, calendars and time zones),
   regular expressions, random numbers (write a generator with `*%` and `+%`), `Set<T>`.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is

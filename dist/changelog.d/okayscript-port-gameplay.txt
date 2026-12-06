@@ -1,0 +1,6 @@
+section: OkayScript
+---
+- The inventory rules and the combat maths now also exist in OkayScript,
+  beside the C++ the engine still uses. A comparison test runs both on the
+  same inputs (318,000 cases) and finds no differences. The C++ rules were
+  first moved, unchanged, into two shared files the engine calls.

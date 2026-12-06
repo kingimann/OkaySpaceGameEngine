@@ -48,6 +48,7 @@
 #include "okay/Components/ChainIK.hpp"
 #include "okay/Components/Stance.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Animation/ClipGraphLogic.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -74,6 +75,10 @@ public:
         IntNotEquals,    ///< (int) param != value
     };
     static constexpr int kCondCount = 9;
+    static_assert((int)Cond::FloatGreater == cliplogic::kCondFloatGreater && (int)Cond::FloatLess == cliplogic::kCondFloatLess &&
+                  (int)Cond::BoolTrue == cliplogic::kCondBoolTrue && (int)Cond::BoolFalse == cliplogic::kCondBoolFalse &&
+                  (int)Cond::Always == cliplogic::kCondAlways && (int)Cond::IntEquals == cliplogic::kCondIntEquals &&
+                  (int)Cond::IntNotEquals == cliplogic::kCondIntNotEquals, "cliplogic::CondKind follows Cond");
 
     /// One test on a parameter. A transition's primary condition plus its
     /// `extra` list must ALL pass.
@@ -139,7 +144,7 @@ public:
         float       lookWeight = 1.0f;
         /// Weight over normalized clip time. Empty = the constant `ikWeight`.
         /// Keys are multiplied by `ikWeight`, so the slider stays a master gain.
-        struct IkKey { float t = 0.0f; float w = 1.0f; };
+        using IkKey = cliplogic::IkKey;   ///< normalized time t, weight w
         std::vector<IkKey> ikCurve;
         /// Full Body IK weight on its own, below 0 = follow ikWeight. Lets a
         /// state turn foot planting off while the hands keep working (prone,
@@ -342,38 +347,22 @@ public:
         const auto& m = Base()->m_floats;
         auto it = m.find(name); return it == m.end() ? 0.0f : it->second;
     }
-    int GetInt(const std::string& name) const { return (int)std::lround(GetFloat(name)); }
+    int GetInt(const std::string& name) const { return cliplogic::RoundHalfAwayInt(GetFloat(name)); }
     bool GetBool(const std::string& name) const {
         const auto& m = Base()->m_bools;
         auto it = m.find(name); return it != m.end() && it->second;
     }
 
+    /// Motion i's place as cliplogic reads it (ClipGraphLogic.hpp).
+    static auto MotionAt(const std::vector<Motion>& ms) {
+        return [&ms](int i) { return cliplogic::Point2{ms[(std::size_t)i].threshold, ms[(std::size_t)i].posY}; };
+    }
     /// 2D blend weights (freeform cartesian, gradient band): every motion gets
     /// a weight from where `p` sits relative to all the others; they sum to 1.
     static void Weights2D(const std::vector<Motion>& ms, float px, float py, std::vector<float>& w) {
         const int n = (int)ms.size();
         w.assign(n, 0.0f);
-        if (n == 0) return;
-        float sum = 0.0f;
-        for (int i = 0; i < n; ++i) {
-            float wi = 1.0f;
-            for (int j = 0; j < n && wi > 0.0f; ++j) {
-                if (i == j) continue;
-                float vx = ms[j].threshold - ms[i].threshold, vy = ms[j].posY - ms[i].posY;
-                float l2 = vx * vx + vy * vy;
-                if (l2 < 1e-8f) continue;
-                float h = 1.0f - ((px - ms[i].threshold) * vx + (py - ms[i].posY) * vy) / l2;
-                wi = std::fmin(wi, h < 0.0f ? 0.0f : (h > 1.0f ? 1.0f : h));
-            }
-            w[i] = wi; sum += wi;
-        }
-        if (sum > 1e-6f) { for (float& x : w) x /= sum; return; }
-        int best = 0; float bd = 1e30f;   // outside every band: the nearest motion
-        for (int i = 0; i < n; ++i) {
-            float dx = px - ms[i].threshold, dy = py - ms[i].posY, d = dx * dx + dy * dy;
-            if (d < bd) { bd = d; best = i; }
-        }
-        w[best] = 1.0f;
+        cliplogic::Weights2D(n, MotionAt(ms), px, py, w.data());
     }
     /// The weights the current state's blend tree applied last frame (one per motion).
     const std::vector<float>& BlendWeights() const { return m_bWeights; }
@@ -395,22 +384,7 @@ public:
     /// Which two motions (indices into st.motions, sorted by threshold) a blend
     /// parameter value falls between, and the weight of the upper one.
     static void PickMotions(const State& st, float v, int& lo, int& hi, float& w) {
-        lo = hi = -1; w = 0.0f;
-        const int n = (int)st.motions.size();
-        if (n == 0) return;
-        std::vector<int> order(n);
-        for (int i = 0; i < n; ++i) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return st.motions[a].threshold < st.motions[b].threshold; });
-        if (v <= st.motions[order.front()].threshold) { lo = hi = order.front(); return; }
-        if (v >= st.motions[order.back()].threshold)  { lo = hi = order.back(); return; }
-        for (int k = 0; k + 1 < n; ++k) {
-            const float a = st.motions[order[k]].threshold, b = st.motions[order[k + 1]].threshold;
-            if (v >= a && v <= b) {
-                lo = order[k]; hi = order[k + 1];
-                w = b - a > 1e-6f ? (v - a) / (b - a) : 0.0f;
-                return;
-            }
-        }
+        cliplogic::PickMotions((int)st.motions.size(), MotionAt(st.motions), v, lo, hi, w);
     }
 
     /// Force a state by name (fires no conditions; uses the given blend or the
@@ -437,21 +411,7 @@ public:
     /// Otherwise the keys (0..1 over the clip) are lerped and multiplied by
     /// `scale` (the state's IK weight slider). `normTime` may run past 1 on a loop.
     static float SampleIkCurve(const std::vector<State::IkKey>& keys, float normTime, float scale) {
-        scale = std::fmin(std::fmax(scale, 0.0f), 1.0f);
-        if (keys.empty()) return scale;
-        float t = normTime - std::floor(normTime);
-        if (t < 0.0f) t += 1.0f;
-        auto clampw = [](float w) { return std::fmin(std::fmax(w, 0.0f), 1.0f); };
-        if (t <= keys.front().t) return clampw(keys.front().w) * scale;
-        if (t >= keys.back().t) return clampw(keys.back().w) * scale;
-        for (std::size_t i = 1; i < keys.size(); ++i) {
-            if (t <= keys[i].t) {
-                const float a = keys[i - 1].t, b = keys[i].t;
-                const float u = (b - a) > 1e-5f ? (t - a) / (b - a) : 0.0f;
-                return clampw(keys[i - 1].w + (keys[i].w - keys[i - 1].w) * u) * scale;
-            }
-        }
-        return clampw(keys.back().w) * scale;
+        return cliplogic::SampleIkCurve(keys.data(), (int)keys.size(), normTime, scale);
     }
     /// The IK weight currently applied (eases to the state's ikWeight, then
     /// follows its curve). Foot IK reads this as `stateWeight`.
@@ -606,12 +566,8 @@ private:
             const float x = GetFloat(st.blendParam), y = two ? GetFloat(st.blendParamY) : 0.0f;
             want = std::sqrt(x * x + y * y);
         }
-        float have = 0.0f;
-        for (std::size_t i = 0; i < st.motions.size() && i < w.size(); ++i) {
-            const float y = two ? st.motions[i].posY : 0.0f;
-            have += w[i] * std::sqrt(st.motions[i].threshold * st.motions[i].threshold + y * y);
-        }
-        return have > 1e-4f ? want / have : 1.0f;
+        const int n = (int)std::min(st.motions.size(), w.size());
+        return cliplogic::MatchRate(n, MotionAt(st.motions), w.data(), two, want);
     }
 
     /// Clip index for a slot. `name` wins; `fallbackClip` stands in when that
@@ -680,7 +636,7 @@ private:
             float len = ma->ClipLength(c);
             if (advance) lp.time += dt * spd;
             float t = lp.time;
-            if (len > 0.0f) t = st.loop ? std::fmod(std::fmod(t, len) + len, len) : std::fmin(std::fmax(t, 0.0f), len);
+            if (len > 0.0f) t = cliplogic::LayerClipTime(t, len, st.loop);
             ct.push_back({c, t}); w.push_back(1.0f);
             return;
         }
@@ -702,7 +658,7 @@ private:
         if (sum <= 0.0f) return;
         cycle /= sum;
         const float rate = spd * MatchRate(st, bw);
-        if (advance) lp.phase = std::fmod(lp.phase + dt * rate / std::fmax(cycle, 1e-4f), 1.0f);
+        if (advance) lp.phase = cliplogic::LayerPhase(lp.phase, dt, rate, cycle);
         for (std::size_t i = 0; i < st.motions.size(); ++i) {
             int c = MotionClip(ma, st, st.motions[i].clip);
             if (c < 0 || bw[i] <= 0.0f) continue;
@@ -848,18 +804,18 @@ private:
                 // its end, so count the time played, as Exit Time does (#888 finding 155).
                 if (cur && !cur->loop && StateSpeed(*cur) < 0.0f) return m_normTime >= 1.0f;
                 return ma->ClipFinished();
-            case Cond::FloatGreater: return GetFloat(param) > value;
-            case Cond::FloatLess:    return GetFloat(param) < value;
-            case Cond::BoolTrue:     return GetBool(param);
-            case Cond::BoolFalse:    return !GetBool(param);
+            case Cond::FloatGreater:
+            case Cond::FloatLess:
+            case Cond::IntEquals:
+            case Cond::IntNotEquals: return cliplogic::CondHolds((int)c, GetFloat(param), false, value);
+            case Cond::BoolTrue:
+            case Cond::BoolFalse:    return cliplogic::CondHolds((int)c, 0.0f, GetBool(param), value);
             case Cond::Trigger: {
                 const auto& tg = Base()->m_triggers;
                 auto it = tg.find(param);
                 return it != tg.end() && it->second;
             }
             case Cond::Always: return true;
-            case Cond::IntEquals:    return GetInt(param) == (int)std::lround(value);
-            case Cond::IntNotEquals: return GetInt(param) != (int)std::lround(value);
         }
         return false;
     }
@@ -868,9 +824,7 @@ private:
             // Looping states test the position inside the current loop; one-shots
             // the total. exitTime >= 1 on a loop means "after a whole cycle".
             const bool looping = cur && (cur->blendTree || cur->loop);
-            float t = m_normTime;
-            if (looping && tr.exitTime < 1.0f) t = t - std::floor(t);
-            if (t < tr.exitTime) return false;
+            if (!cliplogic::ExitTimeReached(m_normTime, tr.exitTime, looping)) return false;
         }
         if (!Test(tr.cond, tr.param, tr.value, ma, cur)) return false;
         for (const Condition& c : tr.extra) if (!Test(c.cond, c.param, c.value, ma, cur)) return false;

@@ -4924,6 +4924,68 @@ Unverified: a real Windows run, quiet-machine timings.
 **Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
 found.
 
+### 59.13 Animation: the clip graph's evaluation on plain numbers (2026-12-06)
+
+Row "Animation" of `docs/status/okayscript_migration.md`, the second part: the clip graph part of
+`okayscript/engine/animation/animation.okay`, the C++ in `engine/include/okay/Animation/ClipGraphLogic.hpp`.
+
+- **What moved.** Clip sampling (`AnimationClip`): a key's unit quaternion, the per-component quaternion track's
+  normalisation, the shorter-arc slerp of two keys (in double), the angle between two rotations and the greedy
+  reduction of a linear quaternion rotation. Blend trees and transitions (`AnimStateMachine`): the 2D gradient-band
+  weights, the 1D pair a value falls between, a speed-matched tree's rate, an IK weight curve, a transition's exit time,
+  its float, int and bool conditions, a layer motion's clip time and phase. Pose blending (`ModelAnimator`): the shared
+  blend phase, the directional locomotion blend's two strongest motions, their weight and the order kept from last
+  frame, the two-clip crossfade of one bone, and the many-clip weighted sum of one bone with how it lands (override at
+  an amount, or additive).
+- **What stays C++, and why.** Everything that finds or writes scene objects: binding clips to bones, the masks, root
+  motion, events, mirroring, reading parameters by name, `Try`/`Enter`, the interruption order, imported stand-ins
+  (rows "Scenes", "Components"). The clip graph builder (`ClipGraph.hpp`) adds components. `Quat::Euler` for euler
+  tracks stays with the Math row. The C++ hands the OkayScript plain values: points, IK keys, `Trs` (position,
+  rotation, scale) and `PoseAccum` (one bone's sums), laid out the same on both sides.
+- **One reference.** The functions moved into `ClipGraphLogic.hpp` as `...Cpp` with the same operations in the same
+  order; the classes call dispatchers. Blend-tree functions take an accessor `at(i)`, so the C++ path reads the motions
+  in place, with no copy; only the OkayScript path gathers them into an array.
+- **The same switch as 59.12.** `OKAY_OKAYSCRIPT_ANIMATION=1` at start runs this part in OkayScript too; the
+  `[anim] animation math: ...` line covers it. The C++ path now goes through a dispatcher that reads one relaxed atomic
+  per call; that was not timed against the build before this change.
+- **The math.** The slerps call acos and sin (double for two keys, float for a layer's `Quat::Slerp`, copied as
+  `SlerpCpp`) and cos; they go through `OKAY_CLIPGRAPH_MATH` (std by default), and the comparison test gives them
+  okay.math's (`clipgraph_compare.okay`), so every value must be the same.
+- **PickMotions without sorting.** The C++ sorts the motions (stable) and walks the sorted pairs. The OkayScript finds
+  the same pair in one pass: the nearest threshold at or above the value (lowest index on ties) and the nearest below
+  it (highest index on ties). No memory. Thresholds that are NaN have no order in the C++ sort and are not compared.
+- **No language capability was missing.** `ref` is a keyword (the fields are `qref`, `rqref`); `math.Round` stands in
+  for `std::lround` (ints beyond int's range are left to each platform in the C++ and are not compared).
+
+Checked: `tests/okayscript_compare/interop/clipgraph_compare.cpp`: about 2.6 million cases: 200,000 key and track
+quaternions (zero, tiny, NaN, infinite, not unit); 200,000 slerps and angles (near, equal, opposite and random
+rotations at fractions in and outside 0..1, dots on both sides of the 0.99999 and 0.9995 lerp limits); 26,000
+rotation reductions (repeated and backward times, wobbles, jumps, six tolerances, 2,000 at exactly the skipped key's
+angle); 150,000 each of 2D weights, 1D pairs and speed-matched rates (repeated, coinciding and nearly coinciding
+motions, values on, between and far outside them, NaN); 200,000 IK curves; 200,000 exit times and conditions (halves,
+both sides of 1, odd floats); 200,000 layer times, layer phases and blend phases; 150,000 directional pairs (the
+engine's layout and random ones) and pair orders; 200,000 crossfades; 100,000 weighted sums of up to five clips, and
+those sums landed as override and additive layers at every amount. 0 differences on linux-x64 (debug and `--release`),
+linux-x64-shared and the windows-x64 stand-ins; the arm64 objects build; the windows-x64 objects link into a MinGW
+program (not run). Changing the OkayScript in 32 places made the test fail in 29. The three that passed do not change
+any result we could reach. Two are the nearest-motion fallback of the 2D weights and the 0.0001 floor of the
+directional pair's weight; neither was reached in 3 million random tries, including infinities and NaN. The third is
+`QInverse`'s length floor: it is only ever given a unit quaternion. Engine (Release, `tests/test_okayscript_systems.cpp`):
+20,000 cases of blend weights, pairs, crossfades, sums and phases the same bits through the dispatchers; slerps and
+landed sums within 1.4e-7 with the C library. Time per call, best of 5, load about 5: `SlerpShort` 32.6 against
+106.6 ns (3.3x), `Weights2D` of 7 motions 61.9 against 108.6 ns (1.75x), a bone's two-clip layer blend 41.5 against
+134.8 ns (3.2x). Most of that is the C boundary and the calls into okay.math's sin and acos; the interop test, where
+both sides call okay.math, gives 1.2x, 1.35x and 0.83x. The engine's animation tests (`test_animation`,
+`test_anim_playback`, `test_animclip`, `test_anim_clip_tools`, `test_anim_core`, `test_anim_layers`,
+`test_anim_state_machine`, `test_anim_sm_layers`, `test_anim_sm_realloc`, `test_anim_quat_slerp`, `test_clip_graph`,
+`test_ik_state_weight`, `test_animator`, `test_anim_script_control`, `test_death_lock`, `test_gait_continuity`,
+`test_walk_vs_run`, `test_locomotion`, `test_char_anim`, `test_anim_jitter`, `test_humanoid_template`, `test_stance`,
+`test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_ANIMATION=1` and `=0`. Unverified: a real Windows run,
+quiet-machine timings, a real imported model's blend in the editor.
+
+**Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
+found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

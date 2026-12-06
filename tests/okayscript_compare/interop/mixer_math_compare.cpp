@@ -59,8 +59,11 @@ float Odd(float lo, float hi) { return RandomOdd(rnd, lo, hi, 1e-5f, false); }
 
 int libmRounding = 0;   // differences that are the C library's logf / expf rounding (see the top)
 
-float CrLog(float x) { return (float)std::log((double)x); }
-float CrExp(float x) { return (float)std::exp((double)x); }
+// A NaN in gives the default quiet NaN out, as okay.math's Log and Exp do: which NaN a C library returns for a NaN is its
+// own choice (Microsoft's gave the negative one, ffc00000, where glibc and okay.math give 7fc00000; PR #1614's Windows
+// run), and IEEE 754 does not fix a NaN result's sign.
+float CrLog(float x) { return x != x ? std::numeric_limits<float>::quiet_NaN() : (float)std::log((double)x); }
+float CrExp(float x) { return x != x ? std::numeric_limits<float>::quiet_NaN() : (float)std::exp((double)x); }
 
 // The C++ expressions with correctly rounded log and exp.
 float AttenuationCR(float lo, float hi, int rolloff, float dist) {

@@ -43,6 +43,9 @@ struct LowerOptions {
     bool objectFile = false;
 };
 
+// A function of the program's own module (the file given to the compiler), not of a module it imports.
+inline bool OwnModule(const Program& p, const FuncInfo& f) { return !p.files.empty() && f.module == p.files[0]->name; }
+
 okaycodegen::Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options);
 
 // windows-x64 objects (section 33): each `export "C"` function's C name, the System V body LowerProgram wrote for it and

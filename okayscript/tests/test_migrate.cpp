@@ -260,6 +260,80 @@ int main() {
         CHECK(rules.find("i32 = int") != std::string::npos);
     }
 
+    TEST("step 9: where the visibility word goes, and the compiler's list");
+    {
+        auto put = [](std::string t, int line, int col, const std::string& w) {
+            PutVisibility(t, line, col, w);
+            return t;
+        };
+        CHECK_EQ(put("struct P {\n    long x\n}\n", 2, 5, "public"), std::string("struct P {\n    public long x\n}\n"));
+        CHECK_EQ(put("    @json(skip) long x", 1, 17, "public"), std::string("    @json(skip) public long x"));
+        CHECK_EQ(put("    internal long x", 1, 5, "public"), std::string("    public long x"));
+        CHECK_EQ(put("    private\tlong x", 1, 5, "internal"), std::string("    internal long x"));
+        CHECK_EQ(put("    public long x", 1, 5, "internal"), std::string("    public long x"));   // never narrower
+        CHECK_EQ(put("    public long x", 1, 5, "public"), std::string("    public long x"));     // already there
+        CHECK_EQ(put("struct P { long a; long b }", 1, 20, "public"), std::string("struct P { long a; public long b }"));
+        CHECK_EQ(put("long x", 3, 1, "public"), std::string("long x"));   // no such line
+        CHECK_EQ(put("long x", 1, 1, "secret"), std::string("long x"));   // not a visibility word
+        CHECK_EQ(r.Get("visibility").words.size(), (std::size_t)3);
+        CHECK_EQ(r.Pair("refused", "visibility"), std::string("OS2190 OS2192"));
+        VisibilityMark m;
+        CHECK(ParseVisibilityMark("shapes.okay:4:5: public", m));
+        CHECK_EQ(m.file, std::string("shapes.okay"));
+        CHECK_EQ(m.line, 4);
+        CHECK_EQ(m.col, 5);
+        CHECK_EQ(m.word, std::string("public"));
+        CHECK(ParseVisibilityMark("C:\\game\\a.okay:12:9: internal", m));
+        CHECK_EQ(m.file, std::string("C:\\game\\a.okay"));
+        CHECK_EQ(m.line, 12);
+        CHECK(!ParseVisibilityMark("a.okay:4:5: private", m));
+        CHECK(!ParseVisibilityMark("a.okay:x:5: public", m));
+        CHECK(!ParseVisibilityMark("okayscript: 2 mistakes", m));
+    }
+
+    TEST("step 9 on a project: the words go where the compiler's list says, only in the project's own files");
+    {
+        const fs::path p7 = tmp / "vis";
+        const std::string shapes = "module shapes\r\npublic struct P {\r\n    long x\r\n}\r\n";
+        Write(p7 / "shapes.okay", shapes);
+        Write(p7 / "app.okay", "module app\nimport shapes\nfunction main() -> int { return shapes.P().x as int }\n");
+        Write(p7 / "kept.okay", "module kept   // okayscript-migrate: keep\nstruct Q {\n    long y\n}\n");
+        // without the compiler the step does not run, and the report says so
+        ProjectResult none = ScanProject(p7.string());
+        CHECK(!none.visibility.empty());
+        CHECK_EQ(none.changes, (std::size_t)0);
+        std::string out;
+        Command({p7.string()}, &out);
+        CHECK(out.find("no native compiler") != std::string::npos);
+        // a stand-in for the compiler's list (the real one: okayscript/native/tests/commands.sh)
+        int calls = 0;
+        SetVisibilityLister([&](const std::string& path, const std::string& source, const ReadText& read) {
+            ++calls;
+            std::vector<VisibilityMark> v;
+            std::string other;
+            if (fs::path(path).filename() == "app.okay" && read((fs::path(path).parent_path() / "shapes.okay").string(), other) &&
+                other.find("\r") == std::string::npos && source.find("\r") == std::string::npos) {
+                v.push_back({"shapes.okay", 3, 5, "public"});
+                v.push_back({"shapes.okay", 3, 5, "internal"});
+                v.push_back({"okay/core.okay", 1, 1, "public"});    // the library's: never edited here
+                v.push_back({"kept.okay", 3, 5, "public"});         // a kept file: left as it is
+            }
+            return v;
+        });
+        ProjectResult s = ScanProject(p7.string());
+        CHECK(s.visibility.empty());
+        CHECK(calls >= 2);
+        CHECK_EQ(s.changes, (std::size_t)1);
+        CHECK_EQ(Command({p7.string(), "--apply"}), 0);
+        CHECK_EQ(Read(p7 / "shapes.okay"), std::string("module shapes\r\npublic struct P {\r\n    public long x\r\n}\r\n"));
+        CHECK_EQ(Read(p7 / "kept.okay"), std::string("module kept   // okayscript-migrate: keep\nstruct Q {\n    long y\n}\n"));
+        CHECK_EQ(Command({p7.string(), "--check"}), 0);   // the word is there: nothing more to do
+        Write(p7 / "shapes.okay", shapes);
+        ProjectResult off = ScanProject(p7.string(), [] { Options o; o.visibility = false; return o; }());
+        CHECK_EQ(off.changes, (std::size_t)0);
+        SetVisibilityLister(nullptr);
+    }
+
     std::error_code ec;
     fs::remove_all(tmp, ec);
     TEST_RESULT();

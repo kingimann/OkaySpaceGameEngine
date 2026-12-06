@@ -1,0 +1,40 @@
+// The same program as same_code/properties.okay with the accessors written as methods and called by hand.
+module properties
+
+struct Rect {
+    public double w
+    public double h
+    public function get_Area(this) -> double {
+        return w * h
+    }
+    public function get_Width(this) -> double {
+        return w
+    }
+    public function set_Width(ref this, double value) {
+        w = if (value < 0.0) 0.0 else value
+    }
+}
+
+class Tally {
+    long n = 0
+    public function get_Count(this) -> long {
+        return n
+    }
+    public function set_Count(ref this, long value) {
+        n = value
+    }
+}
+
+function main() {
+    var r = Rect(1.0, 2.0)
+    var t = Tally()
+    double total = 0.0
+    for i in 0..50 {
+        r.set_Width((i as double) - 3.0)
+        total += r.get_Area() + r.get_Width()
+        t.set_Count(t.get_Count() + i)
+        t.set_Count(t.get_Count() + 1)
+    }
+    print(total)
+    print(t.get_Count())
+}

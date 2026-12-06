@@ -3,6 +3,7 @@
 // Add to this file instead of writing another Trim/Lower/Split next to your code. Header-only, std only.
 // Written from scratch for this engine.
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace okay::str {
@@ -66,6 +67,28 @@ inline std::string Trim(const std::string& s) {
     while (b < e && space(s[b])) ++b;
     while (e > b && space(s[e - 1])) --e;
     return s.substr(b, e - b);
+}
+
+// `s` without the spaces and tabs at its start (a view into `s`, no copy): Markdown and other indented text.
+inline std::string_view SkipSpacesTabs(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    return s;
+}
+
+// Calls `fn(key, value)` for each `key=value` line of `text` (split at the first '='; a line ending "\r\n" loses its
+// '\r'; lines with no '=' are skipped). Simple settings files: `ForEachKeyValueLine(text, [&](auto& k, auto& v) {...});`
+template <class Fn>
+inline void ForEachKeyValueLine(const std::string& text, Fn&& fn) {
+    std::size_t s = 0;
+    while (s < text.size()) {
+        std::size_t e = text.find('\n', s);
+        if (e == std::string::npos) e = text.size();
+        std::size_t end = e;
+        if (end > s && text[end - 1] == '\r') --end;
+        const std::size_t eq = text.find('=', s);
+        if (eq != std::string::npos && eq < end) fn(text.substr(s, eq - s), text.substr(eq + 1, end - eq - 1));
+        s = e + 1;
+    }
 }
 
 // `s` cut at every `sep`, each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.

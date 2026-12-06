@@ -5,8 +5,8 @@ import okay.collections
 // Class references in a List, a Map, an Optional, a Box and an array (design note 38): each container slot holds one
 // count, a slot that is overwritten or removed lets its object go, and a container that ends lets every object go.
 class Item {
-    long id
-    constructor(long i) {
+    public long id
+    public constructor(long i) {
         id = i
     }
     destructor() {
@@ -15,8 +15,8 @@ class Item {
 }
 
 struct Slot {
-    Item? item
-    long n
+    public Item? item
+    public long n
 }
 
 function Run() {

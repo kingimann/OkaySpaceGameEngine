@@ -43,7 +43,7 @@ struct TriangleRows {
     double slope0
     double slope1
 
-    function Setup(ref this, float[3] sx, float[3] sy, float inv, float edgeMinF, int minx, int maxx) -> bool {
+    public function Setup(ref this, float[3] sx, float[3] sy, float inv, float edgeMinF, int minx, int maxx) -> bool {
         valid = false
         for (int k = 0; k < 3; k++) {
             if (!(AbsD(sx[k] as double) < 10000000.0) || !(AbsD(sy[k] as double) < 10000000.0)) { return false }
@@ -66,7 +66,7 @@ struct TriangleRows {
         return true
     }
 
-    function Row(this, int row, ref int xa, ref int xb) {
+    public function Row(this, int row, ref int xa, ref int xb) {
         if (!valid) { return }
         double py = row as double + 0.5
         double v0 = y[0] - py

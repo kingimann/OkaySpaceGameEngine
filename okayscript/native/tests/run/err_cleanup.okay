@@ -9,8 +9,8 @@ enum Err {
 }
 
 struct Tag {
-    long id
-    public destructor() {
+    public long id
+    destructor() {
         string line = string("cleanup ")
         line.AppendI64(id)
         print(line.AsStr())

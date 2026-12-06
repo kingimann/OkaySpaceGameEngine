@@ -1,0 +1,884 @@
+module navmesh
+import okay.math
+import grid_path as gp
+
+// The engine's navmesh queries (engine/src/AI/NavMesh.cpp: NavMesh::Finalize with BuildGrid, and NavMesh::FindPath,
+// FindNearestPoly and Raycast with what they call: PolysNear, Contains, HeightAt, FindPolyPath, PortalLeftRight and
+// StringPull) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections 80 and 81;
+// docs/status/okayscript_migration.md, "AI and navigation"). The C++ stays the engine's code; nothing in the engine calls
+// this yet. A Mesh keeps the arrays, the lookup grid and the search's scratch lists between queries, as the C++ NavMesh
+// does; Build makes one from the arrays before Finalize, FromFinalized from arrays Finalize filled in. The bake, the
+// carve, random points and the file format are not ported.
+//
+// Written from our own C++ (the same float operations in the same order, the same constants) and general algorithms:
+// A* over the polygon graph (Hart, Nilsson and Raphael, 1968), with the search standing at the start point, at the
+// midpoint of the portal it came through, or at the landing point of an off-mesh edge; the open list is grid_path's
+// binary min-heap (the smaller f first, the smaller polygon on a tie, as the C++ heap of (f, polygon) pairs); the path is
+// pulled tight with the funnel method over the portals (a funnel from the apex to the left and right portal ends that
+// narrows while the next portal stays inside it, and adds a corner where one side crosses the other); the links are
+// grouped with a counting sort (stable); the raycast steps from rectangle to rectangle through the side the line leaves
+// by (the smallest positive crossing parameter of the four sides). No outside
+// source. Our own code. Its C interface is navmesh_c.okay; tests/okayscript_compare/interop/navmesh_compare.cpp checks
+// it against the C++ on random meshes.
+
+const float EPS = 0.0001   // kEps
+
+// okay::Vec3.
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+
+// okay::NavMesh::Poly, laid out the same (64 bytes).
+public struct Poly {
+    public int[4] v            // corners: (minX,minZ) (maxX,minZ) (maxX,maxZ) (minX,maxZ)
+    public int firstLink
+    public int linkCount
+    public float minX
+    public float maxX
+    public float minZ
+    public float maxZ
+    public float minY
+    public float maxY
+    public Vec3 center
+    public int area
+}
+
+// okay::NavMesh::Link: a portal from polygon `from` to polygon `to`.
+public struct Link {
+    public int from
+    public int to
+    public Vec3 a
+    public Vec3 b
+}
+
+// okay::NavOffMeshEdge: leave the mesh at `from` (on fromPoly), arrive at `to` (on toPoly).
+public struct OffMeshEdge {
+    public Vec3 from
+    public Vec3 to
+    public int fromPoly
+    public int toPoly
+    public float cost
+    public int area
+    public int id
+}
+
+// okay::NavQueryFilter without its edge pointer (the edges come as their own slice): an area mask and a cost per area.
+public struct Filter {
+    public unsigned int areaMask
+    public float[32] areaCost
+}
+
+const int AREA_COUNT = 32
+
+// ---- std::min, std::max, std::clamp and fabs as the C++ calls them (the same answer for NaN and -0)
+function MinF(float a, float b) -> float {
+    if (b < a) { return b }
+    return a
+}
+function MaxF(float a, float b) -> float {
+    if (a < b) { return b }
+    return a
+}
+function ClampF(float v, float lo, float hi) -> float {
+    if (v < lo) { return lo }
+    if (hi < v) { return hi }
+    return v
+}
+function ClampI(int v, int lo, int hi) -> int {
+    if (v < lo) { return lo }
+    if (hi < v) { return hi }
+    return v
+}
+// okay::SafeInt (Core/SafeCast.hpp): toward zero, NaN as 0, out of range as the nearest end.
+function SafeInt(float f) -> int {
+    double v = f as double
+    if (v != v) { return 0 }
+    if (v >= 2147483648.0) { return 2147483647 }
+    if (v <= -2147483649.0) { return -2147483648 }
+    return v as int
+}
+
+function Add(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
+function Sub(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x - b.x, y = a.y - b.y, z = a.z - b.z } }
+function Scale(Vec3 a, float s) -> Vec3 { return Vec3 { x = a.x * s, y = a.y * s, z = a.z * s } }
+function Mid(Vec3 a, Vec3 b) -> Vec3 { return Scale(Add(a, b), 0.5) }
+// 2D cross product on the XZ plane: above 0 when v points to the right of u (seen from above, walking along u).
+function Cross2(Vec3 u, Vec3 v) -> float { return u.x * v.z - u.z * v.x }
+function Dist3(Vec3 a, Vec3 b) -> float {
+    float dx = a.x - b.x
+    float dy = a.y - b.y
+    float dz = a.z - b.z
+    return math.Sqrt(dx * dx + dy * dy + dz * dz)
+}
+function Same2D(Vec3 a, Vec3 b) -> bool {
+    return math.Abs(a.x - b.x) < 0.00001 && math.Abs(a.z - b.z) < 0.00001
+}
+
+function Allows(Filter f, int area) -> bool {
+    return area >= 0 && area < AREA_COUNT && ((f.areaMask >> (area as unsigned int)) & 1) != 0
+}
+function Cost(Filter f, int area) -> float {
+    if (area >= 0 && area < AREA_COUNT) { return f.areaCost[area] }
+    return 1.0
+}
+
+const float EDGE_EPS = 0.001   // Raycast's "on this side" and "inside this portal" margin (1e-3f)
+const float NUDGE = 0.00001     // Raycast's step past a crossed side (1e-5f)
+const unsigned int STAMP_LAST = 4294967295
+
+function U(int i) -> unsigned long { return i as unsigned long }
+
+// A mesh with everything the queries keep between calls (okay::NavMesh's arrays after Finalize, its lookup grid and its
+// Scratch): the C interface's handle points at one. Make one with Build (from the C++'s arrays before Finalize: only
+// the corners, the areas and the links' from, to, a and b are read) or FromFinalized (from arrays Finalize already
+// filled in); the queries take it by `ref` and reuse its lists, so a query allocates nothing once they have grown.
+public struct Mesh {
+    public List<Vec3> vertices
+    public List<Poly> polys
+    public List<Link> links
+    public Vec3 boundsMin
+    public Vec3 boundsMax
+    // The lookup grid (NavMesh::BuildGrid): cell (x, z) lists the polygons whose bounds touch it, in polygon order, at
+    // gridItems[gridStart[c] .. gridStart[c + 1]].
+    public int gridW
+    public int gridH
+    public float gridCell
+    public List<int> gridStart
+    public List<int> gridItems
+    // NavMesh::Scratch: the search's per-polygon state, valid where epoch[i] == stamp (so a query clears nothing), the
+    // de-duplication marks of PolysNear (valid where mark[i] == markStamp), the open list and the result lists.
+    public List<float> g
+    public List<int> parent
+    public List<int> parentLink
+    public List<unsigned int> epoch
+    public List<bool> closed
+    public List<unsigned int> mark
+    public unsigned int stamp
+    public unsigned int markStamp
+    public gp.OpenList heap
+    public List<int> near
+    public List<int> pathPolys
+    public List<int> pathLinks
+    public List<Vec3> left
+    public List<Vec3> right
+    public List<Vec3> corners
+    public List<int> legs
+}
+
+function EmptyMesh() -> Mesh {
+    var zero = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+    return Mesh { vertices = List<Vec3>(), polys = List<Poly>(), links = List<Link>(), boundsMin = zero,
+                  boundsMax = zero, gridW = 0, gridH = 0, gridCell = 2.0, gridStart = List<int>(),
+                  gridItems = List<int>(), g = List<float>(), parent = List<int>(), parentLink = List<int>(),
+                  epoch = List<unsigned int>(), closed = List<bool>(), mark = List<unsigned int>(), stamp = 0,
+                  markStamp = 0, heap = gp.OpenList { items = List<gp.Entry>() }, near = List<int>(),
+                  pathPolys = List<int>(), pathLinks = List<int>(), left = List<Vec3>(), right = List<Vec3>(),
+                  corners = List<Vec3>(), legs = List<int>() }
+}
+
+function CopyIn(ref Mesh m, Vec3[] vertices, Poly[] polys, Link[] links) {
+    m.vertices.Reserve(vertices.length)
+    for (unsigned long i = 0; i < vertices.length; i++) { m.vertices.Push(vertices[i]) }
+    m.polys.Reserve(polys.length)
+    for (unsigned long i = 0; i < polys.length; i++) { m.polys.Push(polys[i]) }
+    m.links.Reserve(links.length)
+    for (unsigned long i = 0; i < links.length; i++) { m.links.Push(links[i]) }
+}
+
+// Whether Build can take these arrays: every polygon corner names a vertex and every link starts at a polygon (the C++
+// Finalize reads them unchecked). A link may lead nowhere (`to` out of range): the queries skip it.
+public function Valid(Vec3[] vertices, Poly[] polys, Link[] links) -> bool {
+    for (unsigned long i = 0; i < polys.length; i++) {
+        for k in 0..4 {
+            int v = polys[i].v[k]
+            if (v < 0 || U(v) >= vertices.length) { return false }
+        }
+    }
+    for (unsigned long i = 0; i < links.length; i++) {
+        int from = links[i].from
+        if (from < 0 || U(from) >= polys.length) { return false }
+    }
+    return true
+}
+
+// NavMesh::Finalize: copy the arrays in, then per polygon its bounds and centre, the links grouped per polygon (a stable
+// sort by `from`: a counting sort, which keeps links of one polygon in their given order, as std::stable_sort does),
+// firstLink and linkCount, the mesh bounds, the lookup grid and the scratch lists. Takes what Valid accepts.
+public function Build(Vec3[] vertices, Poly[] polys, Link[] links) -> Mesh {
+    var m = EmptyMesh()
+    CopyIn(ref m, vertices, polys, links)
+    Finalize(ref m)
+    return m
+}
+
+// A mesh from arrays NavMesh::Finalize already filled in (bounds, centres, grouped links) and the mesh bounds it found:
+// only the lookup grid and the scratch lists are made.
+public function FromFinalized(Vec3[] vertices, Poly[] polys, Link[] links, Vec3 boundsMin, Vec3 boundsMax) -> Mesh {
+    var m = EmptyMesh()
+    CopyIn(ref m, vertices, polys, links)
+    m.boundsMin = boundsMin
+    m.boundsMax = boundsMax
+    BuildGrid(ref m)
+    SizeScratch(ref m)
+    return m
+}
+
+function Finalize(ref Mesh m) {
+    unsigned long np = m.polys.Length()
+    for (unsigned long i = 0; i < np; i++) {
+        Poly p = m.polys[i]
+        p.minX = 1e30
+        p.minZ = 1e30
+        p.minY = 1e30
+        p.maxX = -1e30
+        p.maxZ = -1e30
+        p.maxY = -1e30
+        p.center = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+        for k in 0..4 {
+            Vec3 v = m.vertices[U(p.v[k])]
+            p.minX = MinF(p.minX, v.x)
+            p.maxX = MaxF(p.maxX, v.x)
+            p.minZ = MinF(p.minZ, v.z)
+            p.maxZ = MaxF(p.maxZ, v.z)
+            p.minY = MinF(p.minY, v.y)
+            p.maxY = MaxF(p.maxY, v.y)
+            p.center = Add(p.center, Scale(v, 0.25))
+        }
+        m.polys[i] = p
+    }
+    // The stable sort by `from`: count per polygon, where each polygon's run starts, then place in the given order.
+    unsigned long nl = m.links.Length()
+    List<unsigned long> at = List<unsigned long>()
+    at.Reserve(np + 1)
+    for (unsigned long i = 0; i <= np; i++) { at.Push(0) }
+    for (unsigned long i = 0; i < nl; i++) { at[U(m.links[i].from) + 1] += 1 }
+    for (unsigned long i = 1; i <= np; i++) { at[i] += at[i - 1] }
+    List<Link> sorted = m.links.Copy()
+    for (unsigned long i = 0; i < nl; i++) {
+        unsigned long from = U(m.links[i].from)
+        sorted[at[from]] = m.links[i]
+        at[from] += 1
+    }
+    m.links = sorted
+    for (unsigned long i = 0; i < np; i++) {
+        m.polys.At(i).firstLink = 0
+        m.polys.At(i).linkCount = 0
+    }
+    for (unsigned long i = 0; i < nl; i++) {
+        unsigned long from = U(m.links[i].from)
+        if (m.polys[from].linkCount == 0) { m.polys.At(from).firstLink = i as int }
+        m.polys.At(from).linkCount += 1
+    }
+    if (np > 0) {
+        m.boundsMin = Vec3 { x = 1e30, y = 1e30, z = 1e30 }
+        m.boundsMax = Vec3 { x = -1e30, y = -1e30, z = -1e30 }
+        for (unsigned long i = 0; i < np; i++) {
+            Poly p = m.polys[i]
+            m.boundsMin.x = MinF(m.boundsMin.x, p.minX)
+            m.boundsMax.x = MaxF(m.boundsMax.x, p.maxX)
+            m.boundsMin.y = MinF(m.boundsMin.y, p.minY)
+            m.boundsMax.y = MaxF(m.boundsMax.y, p.maxY)
+            m.boundsMin.z = MinF(m.boundsMin.z, p.minZ)
+            m.boundsMax.z = MaxF(m.boundsMax.z, p.maxZ)
+        }
+    } else {
+        m.boundsMin = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+        m.boundsMax = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+    }
+    BuildGrid(ref m)
+    SizeScratch(ref m)
+}
+
+// The scratch lists sized once for the mesh (the end of NavMesh::Finalize).
+function SizeScratch(ref Mesh m) {
+    unsigned long n = m.polys.Length()
+    m.g.Clear()
+    m.parent.Clear()
+    m.parentLink.Clear()
+    m.epoch.Clear()
+    m.closed.Clear()
+    m.mark.Clear()
+    m.g.Reserve(n)
+    m.parent.Reserve(n)
+    m.parentLink.Reserve(n)
+    m.epoch.Reserve(n)
+    m.closed.Reserve(n)
+    m.mark.Reserve(n)
+    for (unsigned long i = 0; i < n; i++) {
+        m.g.Push(0.0)
+        m.parent.Push(-1)
+        m.parentLink.Push(-1)
+        m.epoch.Push(0)
+        m.closed.Push(false)
+        m.mark.Push(0)
+    }
+    m.stamp = 0
+    m.markStamp = 0
+    m.heap.items.Reserve(64)
+    m.near.Reserve(64)
+    m.pathPolys.Reserve(64)
+    m.pathLinks.Reserve(64)
+    m.left.Reserve(64)
+    m.right.Reserve(64)
+    m.corners.Reserve(64)
+    m.legs.Reserve(64)
+}
+
+// The grid cells a polygon's bounds touch: x0..x1, z0..z1.
+function CellRange(Vec3 bmin, float cell, int w, int h, Poly p, ref int x0, ref int z0, ref int x1, ref int z1) {
+    x0 = ClampI(SafeInt((p.minX - bmin.x) / cell), 0, w - 1)
+    x1 = ClampI(SafeInt((p.maxX - bmin.x) / cell), 0, w - 1)
+    z0 = ClampI(SafeInt((p.minZ - bmin.z) / cell), 0, h - 1)
+    z1 = ClampI(SafeInt((p.maxZ - bmin.z) / cell), 0, h - 1)
+}
+
+function BuildGrid(ref Mesh m) {
+    m.gridStart.Clear()
+    m.gridItems.Clear()
+    m.gridW = 0
+    m.gridH = 0
+    if (m.polys.Length() == 0) { return }
+    float ex = m.boundsMax.x - m.boundsMin.x
+    float ez = m.boundsMax.z - m.boundsMin.z
+    // No usable bounds (NaN or infinite vertices): no grid, so every query finds nothing.
+    if (!math.IsFinite(ex) || !math.IsFinite(ez) || ex < 0.0 || ez < 0.0) { return }
+    m.gridCell = MaxF(ex, ez) / 64.0
+    if (m.gridCell < 1.0) { m.gridCell = 1.0 }
+    if (m.gridCell > 8.0) { m.gridCell = 8.0 }
+    float widest = 2048.0   // at most this many cells per side
+    m.gridCell = MaxF(m.gridCell, MaxF(ex, ez) / widest)
+    m.gridW = SafeInt(ex / m.gridCell) + 1
+    m.gridH = SafeInt(ez / m.gridCell) + 1
+    unsigned long cells = (m.gridW as unsigned long) * (m.gridH as unsigned long)
+    List<int> count = List<int>()
+    count.Reserve(cells + 1)
+    for (unsigned long c = 0; c <= cells; c++) { count.Push(0) }
+    int x0 = 0
+    int z0 = 0
+    int x1 = 0
+    int z1 = 0
+    for (unsigned long i = 0; i < m.polys.Length(); i++) {
+        CellRange(m.boundsMin, m.gridCell, m.gridW, m.gridH, m.polys[i], ref x0, ref z0, ref x1, ref z1)
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) { count[U(z * m.gridW + x)] += 1 }
+        }
+    }
+    m.gridStart.Reserve(cells + 1)
+    m.gridStart.Push(0)
+    for (unsigned long c = 1; c <= cells; c++) { m.gridStart.Push(m.gridStart[c - 1] + count[c - 1]) }
+    unsigned long total = U(m.gridStart[cells])
+    m.gridItems.Reserve(total)
+    for (unsigned long k = 0; k < total; k++) { m.gridItems.Push(0) }
+    List<int> fill = m.gridStart.Copy()
+    for (unsigned long i = 0; i < m.polys.Length(); i++) {
+        CellRange(m.boundsMin, m.gridCell, m.gridW, m.gridH, m.polys[i], ref x0, ref z0, ref x1, ref z1)
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                unsigned long c = U(z * m.gridW + x)
+                m.gridItems[U(fill[c])] = i as int
+                fill[c] += 1
+            }
+        }
+    }
+}
+
+// The polygons whose grid cells touch the box, each once, in polygon order, into m.near.
+function PolysNear(ref Mesh m, float minX, float minZ, float maxX, float maxZ) {
+    m.near.Clear()
+    if (m.gridW <= 0 || m.gridH <= 0) { return }
+    if (maxX < m.boundsMin.x || minX > m.boundsMax.x || maxZ < m.boundsMin.z || minZ > m.boundsMax.z) { return }
+    int x0 = ClampI(SafeInt((minX - m.boundsMin.x) / m.gridCell), 0, m.gridW - 1)
+    int x1 = ClampI(SafeInt((maxX - m.boundsMin.x) / m.gridCell), 0, m.gridW - 1)
+    int z0 = ClampI(SafeInt((minZ - m.boundsMin.z) / m.gridCell), 0, m.gridH - 1)
+    int z1 = ClampI(SafeInt((maxZ - m.boundsMin.z) / m.gridCell), 0, m.gridH - 1)
+    if (m.markStamp == STAMP_LAST) {
+        for (unsigned long i = 0; i < m.mark.Length(); i++) { m.mark[i] = 0 }
+        m.markStamp = 1
+    } else {
+        m.markStamp += 1
+    }
+    unsigned int st = m.markStamp
+    for (int z = z0; z <= z1; z++) {
+        for (int x = x0; x <= x1; x++) {
+            unsigned long c = U(z * m.gridW + x)
+            for (int k = m.gridStart[c]; k < m.gridStart[c + 1]; k++) {
+                int pi = m.gridItems[U(k)]
+                if (m.mark[U(pi)] == st) { continue }
+                m.mark[U(pi)] = st
+                m.near.Push(pi)
+            }
+        }
+    }
+    m.near.Sort()
+}
+
+// Whether the XZ point is inside polygon `poly`'s bounds (with kEps to spare).
+function Contains(ref Mesh m, int poly, float x, float z) -> bool {
+    if (poly < 0 || U(poly) >= m.polys.Length()) { return false }
+    Poly p = m.polys[U(poly)]
+    return x >= p.minX - EPS && x <= p.maxX + EPS && z >= p.minZ - EPS && z <= p.maxZ + EPS
+}
+
+// Ground height on polygon `poly` at an XZ point (bilinear across its corners).
+function HeightAt(ref Mesh m, int poly, float x, float z) -> float {
+    if (poly < 0 || U(poly) >= m.polys.Length()) { return 0.0 }
+    Poly p = m.polys[U(poly)]
+    float w = p.maxX - p.minX
+    float d = p.maxZ - p.minZ
+    float u = 0.0
+    if (w > EPS) { u = ClampF((x - p.minX) / w, 0.0, 1.0) }
+    float v = 0.0
+    if (d > EPS) { v = ClampF((z - p.minZ) / d, 0.0, 1.0) }
+    float y0 = m.vertices[U(p.v[0])].y
+    float y1 = m.vertices[U(p.v[1])].y
+    float y2 = m.vertices[U(p.v[2])].y
+    float y3 = m.vertices[U(p.v[3])].y
+    float top = y0 + (y1 - y0) * u
+    float bottom = y3 + (y2 - y3) * u
+    return top + (bottom - top) * v
+}
+
+// The polygon closest to `p` within +-extents (closest in height first), or -1; `nearest` gets the point on it.
+function FindNearestPoly(ref Mesh m, Vec3 p, Vec3 ext, ref Vec3 nearest) -> int {
+    PolysNear(ref m, p.x - ext.x, p.z - ext.z, p.x + ext.x, p.z + ext.z)
+    int best = -1
+    float bestScore = 1e30
+    Vec3 bestPt = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+    float maxXZ = MaxF(ext.x, ext.z)
+    for (unsigned long k = 0; k < m.near.Length(); k++) {
+        int pi = m.near[k]
+        Poly q = m.polys[U(pi)]
+        float cx = ClampF(p.x, q.minX, q.maxX)
+        float cz = ClampF(p.z, q.minZ, q.maxZ)
+        float y = HeightAt(ref m, pi, cx, cz)
+        float dy = math.Abs(p.y - y)
+        if (dy > ext.y) { continue }
+        float dxz2 = (p.x - cx) * (p.x - cx) + (p.z - cz) * (p.z - cz)
+        if (dxz2 > maxXZ * maxXZ) { continue }
+        float score = dxz2 + dy * dy
+        if (score < bestScore) {
+            bestScore = score
+            best = pi
+            bestPt = Vec3 { x = cx, y = y, z = cz }
+        }
+    }
+    if (best >= 0) { nearest = bestPt }
+    return best
+}
+
+// A* over the polygon graph (NavMesh::FindPolyPath): the polygons from start to end into m.pathPolys and, per polygon,
+// how it was entered into m.pathLinks (-1: the start, a link index, or -2 - e for off-mesh edge e).
+function FindPolyPath(ref Mesh m, int start, Vec3 from, int end, Vec3 to, bool filtered, Filter f,
+                      OffMeshEdge[] edges) -> bool {
+    m.pathPolys.Clear()
+    m.pathLinks.Clear()
+    unsigned long n = m.polys.Length()
+    if (start < 0 || end < 0 || U(start) >= n || U(end) >= n) { return false }
+    if (filtered && !Allows(f, m.polys[U(end)].area)) { return false }
+    bool useEdges = filtered && edges.length > 0
+    // The cheapest a unit of distance can ever cost: keeps the estimate from ever overshooting.
+    float minCost = 1.0
+    if (filtered) {
+        minCost = 1e30
+        for a in 0..AREA_COUNT {
+            if (Allows(f, a)) { minCost = MinF(minCost, Cost(f, a)) }
+        }
+        if (useEdges) {
+            for (unsigned long e = 0; e < edges.length; e++) {
+                if (Allows(f, edges[e].area)) { minCost = MinF(minCost, edges[e].cost * Cost(f, edges[e].area)) }
+            }
+        }
+        if (minCost > 1e29) { minCost = 1.0 }
+        minCost = MaxF(minCost, 0.001)
+    }
+    // A new stamp: what earlier searches left in g, parent, parentLink and closed counts as unseen.
+    if (m.stamp == STAMP_LAST) {
+        for (unsigned long i = 0; i < m.epoch.Length(); i++) { m.epoch[i] = 0 }
+        m.stamp = 1
+    } else {
+        m.stamp += 1
+    }
+    unsigned int st = m.stamp
+    m.heap.items.Clear()
+    unsigned long s = U(start)
+    m.g[s] = 0.0
+    m.parent[s] = -1
+    m.parentLink[s] = -1
+    m.epoch[s] = st
+    m.closed[s] = false
+    m.heap.Push(gp.Entry { f = Dist3(from, to) * minCost, id = start })
+    bool found = false
+    while (!m.heap.Empty()) {
+        int cur = m.heap.Pop().id
+        unsigned long c = U(cur)
+        if (m.closed[c]) { continue }
+        m.closed[c] = true
+        if (cur == end) {
+            found = true
+            break
+        }
+        // Where the search stands in this polygon.
+        Vec3 cp = from
+        int pl = m.parentLink[c]
+        if (cur != start && pl != -1) {
+            if (pl <= -2) {
+                cp = edges[U(-pl - 2)].to
+            } else {
+                cp = Mid(m.links[U(pl)].a, m.links[U(pl)].b)
+            }
+        }
+        Poly P = m.polys[c]
+        float here = 1.0
+        if (filtered) { here = Cost(f, P.area) }
+        for k in 0..P.linkCount {
+            int li = P.firstLink + k
+            Link l = m.links[U(li)]
+            int nb = l.to
+            if (nb < 0 || U(nb) >= n) { continue }
+            if (filtered && !Allows(f, m.polys[U(nb)].area)) { continue }
+            Vec3 mid = Mid(l.a, l.b)
+            Relax(ref m, cur, nb, li, Dist3(cp, mid) * here, mid, end, to, filtered, f, minCost, st)
+        }
+        if (useEdges) {
+            for (unsigned long ei = 0; ei < edges.length; ei++) {
+                OffMeshEdge e = edges[ei]
+                if (e.fromPoly != cur || e.toPoly < 0 || U(e.toPoly) >= n) { continue }
+                if (!Allows(f, e.area) || !Allows(f, m.polys[U(e.toPoly)].area)) { continue }
+                float cost = Dist3(cp, e.from) * here + Dist3(e.from, e.to) * MaxF(e.cost, 0.0) * Cost(f, e.area)
+                Relax(ref m, cur, e.toPoly, -2 - (ei as int), cost, e.to, end, to, filtered, f, minCost, st)
+            }
+        }
+    }
+    if (!found) { return false }
+    int at = end
+    while (at >= 0) {
+        m.pathPolys.Push(at)
+        m.pathLinks.Push(m.parentLink[U(at)])
+        if (at == start) { break }
+        at = m.parent[U(at)]
+    }
+    Reverse(ref m.pathPolys)
+    Reverse(ref m.pathLinks)
+    return true
+}
+
+function Reverse(ref List<int> l) {
+    if (l.Length() < 2) { return }
+    unsigned long a = 0
+    unsigned long b = l.Length() - 1
+    while (a < b) {
+        l.Swap(a, b)
+        a++
+        b--
+    }
+}
+
+// Reach polygon `nb` from `cur` for `stepCost`, arriving at `arrive` (NavMesh::FindPolyPath's relax).
+function Relax(ref Mesh m, int cur, int nb, int linkCode, float stepCost, Vec3 arrive, int end, Vec3 to, bool filtered,
+               Filter f, float minCost, unsigned int st) {
+    unsigned long b = U(nb)
+    bool wasSeen = m.epoch[b] == st
+    if (wasSeen && m.closed[b]) { return }
+    float ng = m.g[U(cur)] + stepCost
+    if (nb == end) {
+        float last = 1.0
+        if (filtered) { last = Cost(f, m.polys[b].area) }
+        ng += Dist3(arrive, to) * last   // the last stretch inside the goal polygon
+    }
+    if (wasSeen && ng >= m.g[b]) { return }
+    m.g[b] = ng
+    m.parent[b] = cur
+    m.parentLink[b] = linkCode
+    m.epoch[b] = st
+    m.closed[b] = false
+    float h = 0.0
+    if (nb != end) { h = Dist3(arrive, to) * minCost }
+    m.heap.Push(gp.Entry { f = ng + h, id = nb })
+}
+
+// Which end of a portal is on the left walking along `dir`.
+function PortalLeftRight(Link l, Vec3 dir, ref Vec3 left, ref Vec3 right) {
+    if (Cross2(dir, Sub(l.b, l.a)) > 0.0) {
+        left = l.a
+        right = l.b
+    } else {
+        left = l.b
+        right = l.a
+    }
+}
+
+// The corners from `s` to `e` across path polygons i0..i1 (NavMesh::StringPull), added to m.corners: with `smooth` the
+// funnel, else every polygon centre in between.
+function StringPull(ref Mesh m, unsigned long i0, unsigned long i1, Vec3 s, Vec3 e, bool smooth) {
+    if (i0 == i1) {
+        m.corners.Push(s)
+        m.corners.Push(e)
+        return
+    }
+    if (!smooth) {
+        m.corners.Push(s)
+        for (unsigned long i = i0 + 1; i < i1; i++) {
+            Vec3 c = m.polys[U(m.pathPolys[i])].center
+            m.corners.Push(c)
+        }
+        m.corners.Push(e)
+        return
+    }
+    m.left.Clear()
+    m.right.Clear()
+    m.left.Push(s)
+    m.right.Push(s)
+    for (unsigned long i = i0 + 1; i <= i1; i++) {
+        int li = m.pathLinks[i]
+        if (li < 0 || U(li) >= m.links.Length()) {
+            m.corners.Push(s)
+            m.corners.Push(e)
+            return
+        }
+        Vec3 dir = Sub(m.polys[U(m.pathPolys[i])].center, m.polys[U(m.pathPolys[i - 1])].center)
+        Vec3 l = s
+        Vec3 r = s
+        PortalLeftRight(m.links[U(li)], dir, ref l, ref r)
+        m.left.Push(l)
+        m.right.Push(r)
+    }
+    m.left.Push(e)
+    m.right.Push(e)
+    Vec3 apex = s
+    Vec3 pl = s
+    Vec3 pr = s
+    unsigned long apexIdx = 0
+    unsigned long leftIdx = 0
+    unsigned long rightIdx = 0
+    m.corners.Push(s)
+    unsigned long first = m.corners.Length() - 1
+    unsigned long i = 1
+    while (i < m.left.Length()) {
+        Vec3 l = m.left[i]
+        Vec3 r = m.right[i]
+        // The right side of the funnel: tighten when the new point is inside it.
+        if (Cross2(Sub(pr, apex), Sub(r, apex)) <= 0.0) {
+            if (Same2D(apex, pr) || Cross2(Sub(pl, apex), Sub(r, apex)) >= 0.0) {
+                pr = r
+                rightIdx = i
+            } else {
+                // Crossed over the left side: the left point is a corner.
+                m.corners.Push(pl)
+                apex = pl
+                apexIdx = leftIdx
+                pl = apex
+                pr = apex
+                leftIdx = apexIdx
+                rightIdx = apexIdx
+                i = apexIdx + 1
+                continue
+            }
+        }
+        if (Cross2(Sub(pl, apex), Sub(l, apex)) >= 0.0) {
+            if (Same2D(apex, pl) || Cross2(Sub(pr, apex), Sub(l, apex)) <= 0.0) {
+                pl = l
+                leftIdx = i
+            } else {
+                m.corners.Push(pr)
+                apex = pr
+                apexIdx = rightIdx
+                pl = apex
+                pr = apex
+                leftIdx = apexIdx
+                rightIdx = apexIdx
+                i = apexIdx + 1
+                continue
+            }
+        }
+        i++
+    }
+    if (m.corners.Length() == first + 1 || !Same2D(m.corners[m.corners.Length() - 1], e)) { m.corners.Push(e) }
+}
+
+// NavMesh::FindPath on a kept mesh. `filtered`: use `f` (area mask and costs) and `edges` (off-mesh edges); without it
+// every polygon is open at cost 1 and no edge is used. The corners go into m.corners and, per corner, the id of the
+// off-mesh edge that arrives there (-1: walked) into m.legs; returns how many corners, or -1 when there is no path (a
+// point off the mesh, the goal's area not allowed, or no route).
+public function Path(ref Mesh m, Vec3 from, Vec3 to, bool smooth, bool filtered, Filter f, OffMeshEdge[] edges) -> long {
+    m.corners.Clear()
+    m.legs.Clear()
+    var ext = Vec3 { x = 1.0, y = 2.0, z = 1.0 }
+    Vec3 s = from
+    Vec3 e = to
+    int ps = FindNearestPoly(ref m, from, ext, ref s)
+    int pe = FindNearestPoly(ref m, to, ext, ref e)
+    if (ps < 0 || pe < 0) { return -1 }
+    if (filtered && !Allows(f, m.polys[U(pe)].area)) { return -1 }
+    if (ps == pe) {
+        m.corners.Push(s)
+        m.corners.Push(e)
+        m.legs.Push(-1)
+        m.legs.Push(-1)
+        return 2
+    }
+    if (!FindPolyPath(ref m, ps, s, pe, e, filtered, f, edges)) { return -1 }
+    unsigned long n = m.pathPolys.Length()
+    bool useEdges = filtered && edges.length > 0
+    // Split the polygon path at every off-mesh jump: walk to its start, then go on from its landing.
+    unsigned long segStart = 0
+    Vec3 segFrom = s
+    int arrivedBy = -1
+    for (unsigned long i = 1; i <= n; i++) {
+        bool jump = i < n && m.pathLinks[i] <= -2 && useEdges
+        if (i < n && !jump) { continue }
+        unsigned long last = i - 1
+        Vec3 segTo = e
+        int jumpEdge = -1
+        if (jump) {
+            jumpEdge = -m.pathLinks[i] - 2
+            segTo = edges[U(jumpEdge)].from
+        }
+        unsigned long base = m.corners.Length()
+        StringPull(ref m, segStart, last, segFrom, segTo, smooth)
+        while (m.legs.Length() < m.corners.Length()) { m.legs.Push(-1) }
+        m.legs[base] = arrivedBy
+        if (!jump) { break }
+        arrivedBy = edges[U(jumpEdge)].id
+        segStart = i
+        segFrom = edges[U(jumpEdge)].to
+    }
+    return m.corners.Length() as long
+}
+
+// Path, then the corners copied into `out` and the edge ids into `legEdges`, as many as they have room for; returns the
+// corner count (more than the room: only the first ones were copied), or -1 for no path.
+public function PathInto(ref Mesh m, Vec3 from, Vec3 to, bool smooth, bool filtered, Filter f, OffMeshEdge[] edges,
+                         Vec3[] out, int[] legEdges) -> long {
+    long n = Path(ref m, from, to, smooth, filtered, f, edges)
+    for (unsigned long k = 0; k < m.corners.Length(); k++) {
+        if (k < out.length) { out[k] = m.corners[k] }
+        if (k < legEdges.length) { legEdges[k] = m.legs[k] }
+    }
+    return n
+}
+
+// NavMesh::FindNearestPoly on a kept mesh (SamplePosition and SampleHeight use it): the polygon, or -1, and the point.
+public function Nearest(ref Mesh m, Vec3 p, Vec3 extents, ref Vec3 nearest) -> int {
+    return FindNearestPoly(ref m, p, extents, ref nearest)
+}
+
+// NavMesh::Raycast: walk the straight XZ line from `from` (snapped onto the mesh) toward `to` across polygon sides that
+// have a portal. Returns false when `to` is reached (`hit` = `to` at the ground height there), true when the line is
+// blocked (`hit` = where it stops: on a side with no portal, or `from` when it is off the mesh). `lastPoly` gets the
+// last polygon walked (-1: off the mesh). Each step leaves the rectangle by the side the line crosses first (the
+// smallest positive parameter t), then looks for a link on that side whose span holds the crossing point.
+public function Raycast(ref Mesh m, Vec3 from, Vec3 to, ref Vec3 hit, ref int lastPoly) -> bool {
+    var ext = Vec3 { x = 1.0, y = 2.0, z = 1.0 }
+    Vec3 start = from
+    int poly = FindNearestPoly(ref m, from, ext, ref start)
+    lastPoly = poly
+    if (poly < 0) {
+        hit = from
+        return true
+    }
+    Vec3 p = start
+    float dx = to.x - from.x
+    float dz = to.z - from.z
+    unsigned long guardEnd = m.polys.Length() + 2
+    for (unsigned long guard = 0; guard < guardEnd; guard++) {
+        // A link that leads nowhere would make the C++ read past its polygons; here it ends the walk as a wall.
+        if (poly < 0 || U(poly) >= m.polys.Length()) {
+            hit = Vec3 { x = p.x, y = 0.0, z = p.z }
+            return true
+        }
+        Poly P = m.polys[U(poly)]
+        lastPoly = poly
+        if (Contains(ref m, poly, to.x, to.z)) {
+            hit = Vec3 { x = to.x, y = HeightAt(ref m, poly, to.x, to.z), z = to.z }
+            return false
+        }
+        float best = 1e30
+        int edge = -1   // 0 +x, 1 -x, 2 +z, 3 -z
+        if (dx > EPS) {
+            float t = (P.maxX - p.x) / dx
+            if (t < best) {
+                best = t
+                edge = 0
+            }
+        }
+        if (dx < -EPS) {
+            float t = (P.minX - p.x) / dx
+            if (t < best) {
+                best = t
+                edge = 1
+            }
+        }
+        if (dz > EPS) {
+            float t = (P.maxZ - p.z) / dz
+            if (t < best) {
+                best = t
+                edge = 2
+            }
+        }
+        if (dz < -EPS) {
+            float t = (P.minZ - p.z) / dz
+            if (t < best) {
+                best = t
+                edge = 3
+            }
+        }
+        if (edge < 0) {
+            hit = Vec3 { x = p.x, y = HeightAt(ref m, poly, p.x, p.z), z = p.z }
+            return true
+        }
+        if (best < 0.0) { best = 0.0 }
+        var q = Vec3 { x = p.x + dx * best, y = 0.0, z = p.z + dz * best }
+        int next = -1
+        for k in 0..P.linkCount {
+            Link l = m.links[U(P.firstLink + k)]
+            bool onEdge = false
+            if (edge == 0) { onEdge = math.Abs(l.a.x - P.maxX) < EDGE_EPS && math.Abs(l.b.x - P.maxX) < EDGE_EPS }
+            if (edge == 1) { onEdge = math.Abs(l.a.x - P.minX) < EDGE_EPS && math.Abs(l.b.x - P.minX) < EDGE_EPS }
+            if (edge == 2) { onEdge = math.Abs(l.a.z - P.maxZ) < EDGE_EPS && math.Abs(l.b.z - P.maxZ) < EDGE_EPS }
+            if (edge == 3) { onEdge = math.Abs(l.a.z - P.minZ) < EDGE_EPS && math.Abs(l.b.z - P.minZ) < EDGE_EPS }
+            if (!onEdge) { continue }
+            // Along the side: x for the z sides, z for the x sides.
+            float qq = q.z
+            float a0 = l.a.z
+            float b0 = l.b.z
+            if (edge >= 2) {
+                qq = q.x
+                a0 = l.a.x
+                b0 = l.b.x
+            }
+            if (qq >= MinF(a0, b0) - EDGE_EPS && qq <= MaxF(a0, b0) + EDGE_EPS) {
+                next = l.to
+                break
+            }
+        }
+        if (next < 0) {
+            hit = Vec3 { x = q.x, y = HeightAt(ref m, poly, q.x, q.z), z = q.z }
+            return true
+        }
+        poly = next
+        p = Vec3 { x = q.x + dx * NUDGE, y = 0.0, z = q.z + dz * NUDGE }
+    }
+    hit = to
+    return true
+}
+
+// ---- The first interface (round 1): the C++'s finalized arrays on every call. It makes a Mesh (copies the arrays,
+// builds the lookup grid) each time; a caller that queries one mesh often keeps a Mesh (Build or FromFinalized) instead.
+
+// NavMesh::FindPath from finalized arrays: the corners into `out`, the edge ids into `legEdges` (as many as fit); the
+// corner count, or -1 for no path.
+public function FindPath(Vec3[] vertices, Poly[] polys, Link[] links, Vec3 boundsMin, Vec3 boundsMax, Vec3 from,
+                         Vec3 to, bool smooth, bool filtered, Filter f, OffMeshEdge[] edges, Vec3[] out,
+                         int[] legEdges) -> long {
+    var m = FromFinalized(vertices, polys, links, boundsMin, boundsMax)
+    return PathInto(ref m, from, to, smooth, filtered, f, edges, out, legEdges)
+}
+
+// NavMesh::FindNearestPoly from finalized arrays: the polygon, or -1, and the point on it.
+public function NearestPoly(Vec3[] vertices, Poly[] polys, Link[] links, Vec3 boundsMin, Vec3 boundsMax, Vec3 p,
+                            Vec3 extents, ref Vec3 nearest) -> int {
+    var m = FromFinalized(vertices, polys, links, boundsMin, boundsMax)
+    return FindNearestPoly(ref m, p, extents, ref nearest)
+}

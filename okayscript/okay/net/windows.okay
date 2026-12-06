@@ -401,10 +401,10 @@ public function Lookup(string_view name, ref List<string> out) -> long {
 // The watched sockets, two words each (a WSAPOLLFD: the SOCKET, then events in the low 16 bits and revents in the next
 // 16), with their tokens; entry 0 is the wake socket. `wakeAddress` is its address (a sockaddr_in).
 public struct PollerData {
-    List<unsigned long> fds
-    List<unsigned long> tokens
-    long wake
-    unsigned char[16] wakeAddress
+    internal List<unsigned long> fds
+    internal List<unsigned long> tokens
+    internal long wake
+    internal unsigned char[16] wakeAddress
 
     public constructor() {
         fds = List<unsigned long>()

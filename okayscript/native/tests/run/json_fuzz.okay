@@ -17,25 +17,25 @@ const long kRounds = 1500
 enum Side { Left, Right }
 
 struct Entry : json.Fields, binary.Fields, Equality {
-    string name
-    long count = 0
-    double weight = 0.0
-    bool on = false
-    Side side = Side.Left
-    List<string> tags
-    long? limit
-    Map<string, int> extra
+    public string name
+    public long count = 0
+    public double weight = 0.0
+    public bool on = false
+    public Side side = Side.Left
+    public List<string> tags
+    public long? limit
+    public Map<string, int> extra
 }
 struct Doc : json.Fields, binary.Fields, Equality {
     long version = 1
-    List<Entry> entries
-    @json("label text") string label
+    public List<Entry> entries
+    @json("label text") public string label
     char mark = 'a'
     unsigned char small = 0
 }
 
 struct Random {
-    unsigned long state
+    public unsigned long state
 
     function Next(ref this) -> unsigned long {
         unsigned long x = state
@@ -45,7 +45,7 @@ struct Random {
         state = x
         return x
     }
-    function Below(ref this, unsigned long n) -> unsigned long {
+    public function Below(ref this, unsigned long n) -> unsigned long {
         return Next() % n
     }
 }
@@ -138,10 +138,10 @@ function Copy(ref string out, string_view s, unsigned long from, unsigned long t
 }
 
 struct Counts {
-    long cases
-    long read
-    long refused
-    long different
+    public long cases
+    public long read
+    public long refused
+    public long different
 }
 
 function TryJson(string_view text, ref Counts c) {

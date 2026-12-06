@@ -1,0 +1,334 @@
+module grid_path
+import okay.math
+
+// The engine's 2D grid paths (engine/src/AI/NavigationGrid.cpp: Navigation::GridPath, GridLineClear and SmoothGridPath,
+// and the dense-grid A* of engine/include/okay/AI/GridAStar.hpp that GridPath runs) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md sections 23.3 and 58; docs/status/okayscript_migration.md, "AI and
+// navigation"). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from the textbook A* algorithm (Hart, Nilsson and Raphael, 1968: always expand the open cell with the
+// smallest f = g + h) and the behaviour of our own C++: the same open-cell rules, the same step order (four straight
+// steps, then four diagonals), the same float operations in the same order, and the same tie rule (the smaller cell id,
+// y * width + x, comes out first when two f are equal), so the paths are the same cell for cell. The open list is a
+// binary min-heap written here (the standard library has no priority queue yet). The line test walks the cells a
+// segment between two cell centres crosses, comparing where it meets the next vertical and horizontal grid line with
+// whole numbers (no floats), so a line through a corner is seen exactly. No outside source. Our own code.
+// Its C interface (for the comparison test and, later, the engine) is grid_path_c.okay beside it. The module name is
+// short (`grid_path`, not `engine.ai.grid_path`): an import is looked for beside the importing file, and the C interface
+// and the shipped example (examples/okayscript_ai) import it from there.
+// tests/okayscript_compare/interop/grid_path_compare.cpp checks it against the C++ on many random grids.
+
+// okay::GridCell: column x, row y (two 32-bit ints, the same layout in C).
+public struct Cell {
+    public int x
+    public int y
+}
+
+// The most cells a grid search takes on (Navigation::kMaxGridCells, 4096 x 4096).
+public const long MAX_CELLS = 16777216
+
+// The diagonal step's length; the same float as the C++ literal 1.41421356f.
+const float DIAGONAL = 1.41421356
+
+// The eight steps, four straight ones first (gridastar::kStepX / kStepY). Module variables, not `const`: a constant
+// array (`const int[8] X = [...]`) is not in the language yet (OS1002); nothing writes them.
+int[8] STEP_X = [1, -1, 0, 0, 1, 1, -1, -1]
+int[8] STEP_Y = [0, 0, 1, -1, 1, -1, 1, -1]
+
+// std::min on floats: `b < a ? b : a`.
+function MinF(float a, float b) -> float {
+    if (b < a) { return b }
+    return a
+}
+
+// An open-list entry: f = g + h, and the node id (a cell here; a polygon in navmesh.okay, which uses this list too).
+public struct Entry {
+    public float f
+    public int id
+}
+
+// `a` leaves the open list before `b`: the smaller f, then the smaller id (std::pair's order under std::greater).
+public function Before(Entry a, Entry b) -> bool {
+    if (a.f < b.f) { return true }
+    if (b.f < a.f) { return false }
+    return a.id < b.id
+}
+
+// A binary min-heap of entries (the root is the next one out).
+public struct OpenList {
+    public List<Entry> items
+
+    public function Empty(this) -> bool { return items.Length() == 0 }
+
+    public function Push(ref this, Entry e) {
+        items.Push(e)
+        unsigned long i = items.Length() - 1
+        while (i > 0) {
+            unsigned long up = (i - 1) / 2
+            if (!Before(items[i], items[up])) { break }
+            items.Swap(i, up)
+            i = up
+        }
+    }
+
+    public function Pop(ref this) -> Entry {
+        Entry top = items[0]
+        Entry last = items.Pop()
+        unsigned long n = items.Length()
+        if (n == 0) { return top }
+        items[0] = last
+        unsigned long i = 0
+        while (true) {
+            unsigned long l = i * 2 + 1
+            if (l >= n) { break }
+            unsigned long best = l
+            unsigned long r = l + 1
+            if (r < n && Before(items[r], items[l])) { best = r }
+            if (!Before(items[best], items[i])) { break }
+            items.Swap(i, best)
+            i = best
+        }
+        return top
+    }
+}
+
+// A cell is open: walkable and (with prices, ClosePriced) a price above 0 that is not infinite or NaN.
+function OpenGrid(unsigned char[] walkable, int n) -> List<bool> {
+    List<bool> open = List<bool>()
+    open.Reserve(n as unsigned long)
+    for i in 0..n {
+        open.Push(walkable[i] != 0)
+    }
+    return open
+}
+
+function ClosePriced(ref List<bool> open, float[] costs, int n) {
+    for i in 0..n {
+        float c = costs[i]
+        if (!(c > 0.0) || !math.IsFinite(c)) { open[i as unsigned long] = false }
+    }
+}
+
+function Passable(List<bool> open, int width, int height, int x, int y) -> bool {
+    if (x < 0 || y < 0 || x >= width || y >= height) { return false }
+    return open[(y * width + x) as unsigned long]
+}
+
+// True when every cell the segment between the two cell centres touches is open. Where the segment passes exactly
+// through a grid corner, both cells beside the corner must be open too (as for a diagonal step).
+function LineClearOpen(List<bool> open, int width, int height, int x0, int y0, int x1, int y1) -> bool {
+    if (!Passable(open, width, height, x0, y0) || !Passable(open, width, height, x1, y1)) { return false }
+    int stepX = 0
+    if (x0 < x1) { stepX = 1 } else if (x0 > x1) { stepX = -1 }
+    int stepY = 0
+    if (y0 < y1) { stepY = 1 } else if (y0 > y1) { stepY = -1 }
+    long dx = math.Abs((x1 - x0) as long)
+    long dy = math.Abs((y1 - y0) as long)
+    int x = x0
+    int y = y0
+    if (dx == 0 && dy == 0) { return true }
+    if (dx == 0) {
+        for (long i = 0; i < dy; i++) {
+            y += stepY
+            if (!Passable(open, width, height, x, y)) { return false }
+        }
+        return true
+    }
+    if (dy == 0) {
+        for (long i = 0; i < dx; i++) {
+            x += stepX
+            if (!Passable(open, width, height, x, y)) { return false }
+        }
+        return true
+    }
+    // Along the segment the next vertical grid line is met at t = (2ix+1)/(2dx), the next horizontal one at
+    // t = (2iy+1)/(2dy); multiplied by 2dx*dy both are whole numbers, (2ix+1)*dy and (2iy+1)*dx, compared exactly.
+    // Equal: the segment passes through a corner.
+    long ix = 0
+    long iy = 0
+    while (ix < dx || iy < dy) {
+        long vx = (2 * ix + 1) * dy
+        long hy = (2 * iy + 1) * dx
+        if (vx < hy) {
+            x += stepX
+            ix++
+            if (!Passable(open, width, height, x, y)) { return false }
+        } else if (hy < vx) {
+            y += stepY
+            iy++
+            if (!Passable(open, width, height, x, y)) { return false }
+        } else {
+            int nx = x + stepX
+            int ny = y + stepY
+            if (!Passable(open, width, height, nx, y) || !Passable(open, width, height, x, ny) ||
+                !Passable(open, width, height, nx, ny)) { return false }
+            x = nx
+            y = ny
+            ix++
+            iy++
+        }
+    }
+    return x == x1 && y == y1
+}
+
+// The size checks every entry point makes: a positive size of at most MAX_CELLS cells, and `walkable` covers it.
+function SizeOk(unsigned char[] walkable, int width, int height) -> bool {
+    if (width <= 0 || height <= 0) { return false }
+    if ((width as long) * (height as long) > MAX_CELLS) { return false }
+    return walkable.length >= ((width * height) as unsigned long)
+}
+
+// Navigation::GridLineClear: the line test on `walkable` alone (no prices).
+public function LineClear(unsigned char[] walkable, int width, int height, Cell a, Cell b) -> bool {
+    if (!SizeOk(walkable, width, height)) { return false }
+    int n = width * height
+    List<bool> open = OpenGrid(walkable, n)
+    return LineClearOpen(open, width, height, a.x, a.y, b.x, b.y)
+}
+
+// String pulling over an open grid: from each kept cell, jump to the farthest later cell of `path` it can see.
+// Writes the kept cells into `out` and returns how many.
+function SmoothOpen(List<bool> open, int width, int height, Cell[] path, Cell[] out) -> long {
+    unsigned long n = path.length
+    if (n < 3) {
+        for (unsigned long k = 0; k < n; k++) { out[k] = path[k] }
+        return n as long
+    }
+    unsigned long w = 0
+    out[w] = path[0]
+    w++
+    unsigned long i = 0
+    while (i + 1 < n) {
+        unsigned long farthest = i + 1
+        for (unsigned long j = i + 2; j < n; j++) {
+            if (LineClearOpen(open, width, height, path[i].x, path[i].y, path[j].x, path[j].y)) { farthest = j }
+        }
+        out[w] = path[farthest]
+        w++
+        if (farthest == i) { break }
+        i = farthest
+    }
+    return w as long
+}
+
+// Navigation::SmoothGridPath: `out` needs room for path.length cells; returns how many it holds. A line test on a
+// grid of the wrong size is never clear (so only the next cell is kept each time), as in the C++.
+public function Smooth(unsigned char[] walkable, int width, int height, Cell[] path, Cell[] out) -> long {
+    if (path.length >= 3 && !SizeOk(walkable, width, height)) {
+        // Every line test fails: the path stays as it is.
+        for (unsigned long k = 0; k < path.length; k++) { out[k] = path[k] }
+        return path.length as long
+    }
+    List<bool> open = List<bool>()
+    if (path.length >= 3) { open = OpenGrid(walkable, width * height) }
+    return SmoothOpen(open, width, height, path, out)
+}
+
+// Navigation::GridPath. `walkable[y * width + x]` != 0 for a passable cell. `costs`: one price per cell, used only when
+// it has exactly width * height items (else every open cell costs 1); a price of 0 or less, infinite or NaN blocks the
+// cell. Writes the cells from start to goal (both in) into `out` (room for width * height cells) and returns how many;
+// 0 when there is no path.
+public function GridPath(unsigned char[] walkable, int width, int height, int sx, int sy, int gx, int gy,
+                         bool diagonal, float[] costs, bool smooth, Cell[] out) -> long {
+    if (!SizeOk(walkable, width, height)) { return 0 }
+    int n = width * height
+    bool priced = costs.length == (n as unsigned long)
+    List<bool> open = OpenGrid(walkable, n)
+    if (priced) { ClosePriced(ref open, costs, n) }
+    if (!Passable(open, width, height, sx, sy) || !Passable(open, width, height, gx, gy)) { return 0 }
+
+    float minCost = 1.0
+    if (priced) {
+        minCost = math.INF
+        for i in 0..n {
+            if (open[i as unsigned long]) { minCost = MinF(minCost, costs[i]) }
+        }
+        if (!(minCost > 0.0) || !math.IsFinite(minCost)) { minCost = 1.0 }
+    }
+
+    // The dense store: g, parent and closed per cell id.
+    List<float> g = List<float>()
+    List<int> parent = List<int>()
+    List<bool> closed = List<bool>()
+    g.Reserve(n as unsigned long)
+    parent.Reserve(n as unsigned long)
+    closed.Reserve(n as unsigned long)
+    for i in 0..n {
+        g.Push(math.INF)
+        parent.Push(-1)
+        closed.Push(false)
+    }
+
+    var heap = OpenList { items = List<Entry>() }
+    int startId = sy * width + sx
+    g[startId as unsigned long] = 0.0
+    heap.Push(Entry { f = Heuristic(sx, sy, gx, gy, diagonal, minCost), id = startId })
+
+    int dirs = 4
+    if (diagonal) { dirs = 8 }
+    int found = -1
+    while (!heap.Empty()) {
+        int cur = heap.Pop().id
+        int cx = cur % width
+        int cy = cur / width
+        if (cx == gx && cy == gy) {
+            found = cur
+            break
+        }
+        if (closed[cur as unsigned long]) { continue }
+        closed[cur as unsigned long] = true
+        for d in 0..dirs {
+            int nx = cx + STEP_X[d]
+            int ny = cy + STEP_Y[d]
+            bool diag = STEP_X[d] != 0 && STEP_Y[d] != 0
+            if (!Passable(open, width, height, nx, ny)) { continue }
+            if (diag && (!Passable(open, width, height, nx, cy) || !Passable(open, width, height, cx, ny))) { continue }
+            int ni = ny * width + nx
+            if (closed[ni as unsigned long]) { continue }
+            float price = 1.0
+            if (priced) { price = costs[ni] }
+            float step = 1.0
+            if (diag) { step = DIAGONAL }
+            float ng = g[cur as unsigned long] + step * price
+            if (!(ng < g[ni as unsigned long])) { continue }
+            g[ni as unsigned long] = ng
+            parent[ni as unsigned long] = cur
+            heap.Push(Entry { f = ng + Heuristic(nx, ny, gx, gy, diagonal, minCost), id = ni })
+        }
+    }
+    if (found < 0) { return 0 }
+
+    // Walk the parents back from the goal, then turn the cells round.
+    unsigned long count = 0
+    int id = found
+    while (id >= 0) {
+        out[count] = Cell { x = id % width, y = id / width }
+        count++
+        if (id == startId) { break }
+        id = parent[id as unsigned long]
+    }
+    unsigned long a = 0
+    unsigned long b = count - 1
+    while (a < b) {
+        Cell t = out[a]
+        out[a] = out[b]
+        out[b] = t
+        a++
+        b--
+    }
+    if (!smooth) { return count as long }
+    List<Cell> raw = List<Cell>()
+    raw.Reserve(count)
+    for (unsigned long k = 0; k < count; k++) { raw.Push(out[k]) }
+    return SmoothOpen(open, width, height, raw.Items(), out)
+}
+
+// The estimate of the price left: Manhattan distance with four steps, octile distance with eight, times the cheapest
+// open cell's price (so it never overestimates).
+function Heuristic(int x, int y, int gx, int gy, bool diagonal, float minCost) -> float {
+    float dx = math.Abs((x - gx) as float)
+    float dy = math.Abs((y - gy) as float)
+    float h = dx + dy
+    if (diagonal) { h = (dx + dy) + (DIAGONAL - 2.0) * MinF(dx, dy) }
+    return h * minCost
+}

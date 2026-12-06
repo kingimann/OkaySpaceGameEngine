@@ -92,7 +92,17 @@ The language server passes the editor's unsaved text through the same function (
 
 ## 2. The lexer
 
-The module files use the same lexer as the script VM, `okayscript/src/Lexer.cpp`, unchanged. `LexModule` in
+**One lexer for everything** (since 2026-12-05, #1576). The lexer cuts the text into tokens: names, numbers, strings,
+operators. There is one, `okayscript/src/Lexer.cpp`, and three readers use it: the native compiler's module files, the
+script VM, and the engine's typed front end (`engine/src/Script/`, the base of the engine's C# interpreter), which reads
+with it in its own dialect (`LexOptions::engine` and `LexOptions::csharp`: its extra words, verbatim strings, how it
+reports a mistake). The engine's second lexer (`engine/src/Script/Lexer.cpp`, 388 lines) was deleted. Before the switch
+a test fed the old and the new lexer 3.3 million texts in both engine dialects and found no difference in tokens,
+messages or positions, and the VM dialect was checked unchanged on 1.1 million texts, so no script reads differently.
+This is step 1 of the plan for one OkayScript front end; the next steps (one parser, one checker, one run-time) are
+**Planned** ([Scripts and Programs](Scripts-and-Programs#one-language-later), `docs/status/duplicates_script_render.md`).
+
+The module files use that lexer unchanged. `LexModule` in
 `ModuleParser.cpp` then fixes what the module language reads differently: `..` ranges, hexadecimal, binary and
 exponent number literals (`1e5`), character literals and escapes (`'\u{1F600}'`). Lexer mistakes are `OS1001`.
 Nesting deeper than 512 levels of brackets, blocks or operators is refused (`OS1002`), so deep input cannot overflow
@@ -345,7 +355,7 @@ the last version that checked cleanly. JSON is read and written with the languag
 **Status: Implemented.** The same `okayscript` command runs dynamic scripts when its first word is not `build`,
 `check`, `run` or `lsp` (`okayscript/cli/main.cpp`). This is the engine's game scripting language: untyped values,
 dynamic scoping, a budget of instructions, memory and depth for sandboxing. It shares only the lexer with the native
-compiler.
+compiler. What each way can do: [Scripts and Programs](Scripts-and-Programs).
 
 ```text
 script.okay ─> Lexer.cpp ─> Parser.cpp ─> Ast ─> Compile.cpp ─> bytecode chunks ─> stack machine (detail/Vm.ipp)
@@ -427,7 +437,7 @@ message as the native compiler (here with the code in the text, `error OS2101: .
 ```okayscript vm
 class Lamp {
     public string name
-    constructor(string n) { name = n }
+    public constructor(string n) { name = n }
     destructor() { print("off: " + name) }
     public function Label() -> string { return "lamp " + name }
 }

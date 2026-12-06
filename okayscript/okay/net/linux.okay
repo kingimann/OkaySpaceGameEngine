@@ -218,8 +218,8 @@ public function SocketError(long s) -> long {
 }
 
 struct TimeSpec {
-    long sec
-    long nsec
+    internal long sec
+    internal long nsec
 }
 
 // Wait until `s` can be read (or, with `write`, written) without waiting, at most `ms` milliseconds (less than 0: as
@@ -259,8 +259,8 @@ public function WaitConnected(long s, long ms) -> long {
 
 // The epoll descriptor and the eventfd. Both -1 when closed.
 public struct PollerData {
-    long epoll
-    long wake
+    internal long epoll
+    internal long wake
 
     public constructor() {
         epoll = -1

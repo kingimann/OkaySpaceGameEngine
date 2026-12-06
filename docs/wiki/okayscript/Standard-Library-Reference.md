@@ -568,15 +568,15 @@ import okay.json
 @json(names) enum Theme { Light, Dark }
 
 struct Window : json.Fields {
-    long width = 1280
-    long height = 720
+    public long width = 1280
+    public long height = 720
     bool vsync = true
 }
 struct Settings : json.Fields {
-    @json("player name") string name
-    Theme theme = Theme.Light
-    Window window
-    List<string> recent
+    @json("player name") public string name
+    public Theme theme = Theme.Light
+    public Window window
+    public List<string> recent
     long? seed
     @json(skip) bool changed = false
 }
@@ -638,8 +638,8 @@ import okay.binary
 
 struct Save : binary.Fields {
     long version = 1
-    string player
-    List<int> scores
+    public string player
+    public List<int> scores
     @binary(skip) bool dirty = false
 }
 
@@ -802,8 +802,8 @@ import okay.meta
 attribute unit
 
 struct Reading {
-    @unit("C") double temperature
-    long id
+    @unit("C") public double temperature
+    public long id
 }
 
 function Show<T>(T v) {
@@ -1137,20 +1137,48 @@ print(thread.Current())
 
 ## okay.async
 
-File: `okayscript/okay/async.okay`; `import okay.async`. The scheduler of `async`/`await` (design note 73; how to use it:
-[Multithreading and Async](Multithreading-and-Async#async-and-await)): worker threads, timers, and (73.7) a
-**blocking pool** for work that blocks a thread. Not in the script VM, which has its own scheduler.
+File: `okayscript/okay/async.okay`; `import okay.async` (a program with an `async function` must import it: OS2200).
+**Implemented** (2026-12-05, design note 73) on all three targets; linux-arm64 in our simulator and windows-x64 through
+our stand-ins only. The scheduler and the task types that `async function` and `await` use. Not in the script VM:
+scripts have their own `delay(ms)` and tasks with no import (see
+[Multithreading and Async](Multithreading-and-Async#async-and-await-in-the-script-vm)).
 
-| Name | Signature | What it does | Fails |
-|---|---|---|---|
-| `Task<T>`, `TaskThrows<T, E>` | `.Wait()`, `.Done()` | what a call of an `async function` gives; `await t` in an async function | `E` |
-| `Nothing` | `struct Nothing` | the result of a task whose function returns nothing | |
-| `Delay` | `function Delay(long ms) -> Task<Nothing>` | ends after `ms` milliseconds (the timer thread looks every millisecond) | |
-| `Offload` | `function Offload() -> Task<Nothing>` | `await async.Offload()` moves the rest of the async function onto the blocking pool (up to 64 threads apart from the workers) until its next `await` or its end; waited for with `Wait()` it ends at once | |
-| `ReadFile` | `function ReadFile(string_view path) -> TaskThrows<string, os.IoError>` | `fs.ReadAll` on the blocking pool | as `fs.ReadAll` |
-| `WriteFile`, `AppendFile` | `function WriteFile(string_view path, string_view data) -> TaskThrows<Nothing, os.IoError>` | `fs.WriteAll` and `fs.Append` on the blocking pool | as those |
-| `NewTask`, `Start`, `AwaitReady`, `FreeTask` | | what the compiler's lowering calls | |
-| `Complete`, `TaskOf<T>`, `LockWord`, `UnlockWord` | | for tasks made by hand (okay.net's readiness waits): put the result at 64, then `Complete` | |
+| Name | Signature | What it does |
+|---|---|---|
+| `Task<T>` | `public struct Task<T>` | what a call of an `async function F() -> T` gives at once; F's body runs on a worker thread |
+| `.Wait()` | `function Wait(own this) -> T` | this thread sleeps until the task ends; gives its result (the task is used up) |
+| `.Done()` | `function Done(this) -> bool` | whether the task has ended |
+| `TaskThrows<T, E>` | `public struct TaskThrows<T, E>` | the same for `async function F() -> T throws E`; `Wait()` throws E (`try t.Wait()`, `t.Wait() catch v`) |
+| `Delay` | `function Delay(long ms) -> Task<Nothing>` | a task that ends `ms` milliseconds from now; `await async.Delay(10)` waits without holding a thread |
+| `Nothing` | `public struct Nothing` | the result of a task whose function gives no value |
+| `Offload` | `function Offload() -> Task<Nothing>` | (73.7) `await async.Offload()` moves the rest of the async function onto the **blocking pool** (up to 64 threads apart from the workers) until its next `await` or its end; waited for with `Wait()` it ends at once |
+| `ReadFile` | `function ReadFile(string_view path) -> TaskThrows<string, os.IoError>` | (73.7) `fs.ReadAll` on the blocking pool; fails as `fs.ReadAll` |
+| `WriteFile`, `AppendFile` | `function WriteFile(string_view path, string_view data) -> TaskThrows<Nothing, os.IoError>` | (73.7) `fs.WriteAll` and `fs.Append` on the blocking pool; fail as those |
+| `Complete`, `TaskOf<T>`, `LockWord`, `UnlockWord` | | for tasks made by hand (okay.net's readiness waits): put the result at 64, then `Complete` |
+
+Inside an `async function`, `await t` waits for a task and gives its result; elsewhere use `t.Wait()`. A task that is
+neither awaited nor waited for is waited for when its variable ends (its result is cleaned up). The workers (one per
+CPU, at least 2, at most 64) start with the first task and run until the program ends. The other functions of the
+module (`NewTask`, `Start`, `AwaitReady`, `Complete` ...) are `unsafe` and are called by the code the compiler makes
+for `async` and `await` (and by okay.net for its readiness waits); a program does not call them.
+
+```okayscript run
+import okay.async
+
+async function Twice(long x) -> long {
+    await async.Delay(100)
+    return x * 2
+}
+
+var t = Twice(21)
+print(t.Done())
+print(t.Wait())
+```
+
+```output
+false
+42
+```
 
 ## okay.process
 
@@ -1474,7 +1502,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - `okay.io` (buffered readers and writers), TLS (encrypted connections; encryption stays with libsodium),
   `okay.time` (dates, calendars and time zones),
   regular expressions, random numbers (write a generator with `*%` and `+%`), `Set<T>`.
-- Formatting with placeholders (`"{} items"`): build text with `string.Append...` instead.
+- Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
+  worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
   the operators `+%`, `-%`, `*%` cover wrapping on purpose.

@@ -1220,8 +1220,11 @@ unsafe function Ppoll(ref List<unsigned long> fds, long ms) -> long {
     unsigned long[2] t
     t[0] = (ms / 1000) as unsigned long
     t[1] = ((ms % 1000) * 1000000) as unsigned long
+    // the items through Items() (a List's memory is okay.collections' own, design note 75)
+    unsigned long[] items = fds.Items()
+    long at = if (fds.Length() == 0) 0 else &items[0] as long
     while (true) {
-        long r = sys.Syscall5(sys.PPOLL, fds.items as long, fds.Length() as long, if (ms < 0) 0 else &t[0] as long, 0, 8)
+        long r = sys.Syscall5(sys.PPOLL, at, fds.Length() as long, if (ms < 0) 0 else &t[0] as long, 0, 8)
         if (r != -4) {
             return r
         }

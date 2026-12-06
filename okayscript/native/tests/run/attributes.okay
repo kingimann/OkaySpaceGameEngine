@@ -6,12 +6,12 @@ attribute fast
 attribute label
 
 @packed struct Header {
-    unsigned char tag
-    long size
-    unsigned short flags
+    public unsigned char tag
+    public long size
+    public unsigned short flags
 }
 @align(16) struct Slot {
-    int value
+    public int value
 }
 @packed @align(4) struct Pair {
     unsigned char a

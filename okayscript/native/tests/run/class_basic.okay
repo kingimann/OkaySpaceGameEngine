@@ -7,13 +7,13 @@ class Counter {
     long id
     long hits = 10
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
-    function Hit(ref this) {
+    public function Hit(ref this) {
         hits += 1
     }
-    function Hits() -> long {
+    public function Hits() -> long {
         return hits
     }
     destructor() {

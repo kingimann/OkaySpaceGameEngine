@@ -1,8 +1,8 @@
 module structs
 
 struct Vec2 {
-    int x
-    int y
+    public int x
+    public int y
 }
 
 function main() {

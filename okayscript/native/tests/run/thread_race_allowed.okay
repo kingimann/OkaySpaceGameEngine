@@ -6,8 +6,8 @@ import okay.sync
 // slice of the caller's array, a string_view, a `ref` parameter read only, a shareable class object, a module
 // Atomic changed through its methods, a Mutex, and a Channel the Scope's own lambda reads from while tasks send.
 shareable class Settings {
-    long scale
-    constructor(long s) {
+    public long scale
+    public constructor(long s) {
         scale = s
     }
 }

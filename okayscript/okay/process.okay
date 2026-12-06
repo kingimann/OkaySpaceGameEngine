@@ -33,7 +33,7 @@ const unsigned long kStateSize = 80
 // A started program. A Process that ends does not stop the program: it lets go of the pipes (the program then reads
 // the end of its input) and of the handle; on Linux a program nobody waited for stays a zombie until this one ends.
 public struct Process {
-    unsigned long state
+    internal unsigned long state
 
     public constructor() {
         state = 0

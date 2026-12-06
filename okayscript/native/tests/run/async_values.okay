@@ -3,12 +3,12 @@ import okay.async
 import okay.sync
 
 class Counter {
-    long n
+    public long n
 }
 
 shareable class Hits {
-    sync.Atomic<long> count
-    constructor() {
+    public sync.Atomic<long> count
+    public constructor() {
         count = sync.Atomic<long>(0)
     }
 }

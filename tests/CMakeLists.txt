@@ -3771,6 +3771,14 @@ if(TARGET okay_cli_lib)
     add_test(NAME okay_cli_run COMMAND test_okay_cli_run)
     set_tests_properties(okay_cli_run PROPERTIES TIMEOUT 120)
 endif()
+# The AI chat's model (okay/Automation/Chat.hpp, the Connect to Claude window's chat): server-sent events, the Messages API stream
+# put back together, token counts, chats saved and loaded, Markdown, settings, and the API key never saved. Built from Chat.cpp
+# alone (header-only JSON), so it needs no engine library.
+add_executable(test_ai_chat test_ai_chat.cpp ${PROJECT_SOURCE_DIR}/engine/src/Automation/Chat.cpp)
+target_include_directories(test_ai_chat PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+add_test(NAME ai_chat COMMAND test_ai_chat)
+set_tests_properties(ai_chat PROPERTIES TIMEOUT 60)
+
 # Automation (okay/Automation, editor/AutomationEditor.hpp, docs/engine/automation.md): the command table, its checks and errors, MCP
 # in process, the editor link, and each command group against the real system (scene text, undo, properties, bindings, physics, Play,
 # animation, modeling, UI layout, visual script files, screenshots, the log). tests/scripts/test_automation_mcp.py runs a real okay mcp.
@@ -4748,6 +4756,12 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 add_executable(test_editor_layout test_editor_layout.cpp)
 target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 add_test(NAME editor_layout COMMAND test_editor_layout)
+# The Scene view's light and camera gizmos (editor/SceneGizmos.hpp, header only, no UI library): camera frustum and
+# orthographic box, the far-plane cap, spot cone radii, the sphere outline, handle placement, handle drags to clamped
+# values, camera fields from a dragged lens, icon size and icon picking (feature map 15.3.14).
+add_executable(test_scene_gizmos test_scene_gizmos.cpp)
+target_include_directories(test_scene_gizmos PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME scene_gizmos COMMAND test_scene_gizmos)
 # The Game view's device emulator model (editor/DeviceEmulatorModel.hpp, no UI library): the device table and safe areas in all four
 # orientations, screen placement and mouse-to-touch mapping, touch emulation with a second finger, rotation, the on-screen keyboard,
 # the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the

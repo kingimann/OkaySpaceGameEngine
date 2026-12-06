@@ -123,10 +123,10 @@ public function ErrorText(NetError e) -> string_view {
 // An IPv4 or IPv6 address and a port. `family` is 4 or 6; `bytes` holds the address in network order (IPv4: the first
 // 4, the rest 0); `scope` is an IPv6 zone (the interface number after '%', 0 for none). `==` compares all of it.
 public struct Address : Equality, Hashing {
-    unsigned char family
-    unsigned char[16] bytes
-    unsigned short port
-    unsigned int scope
+    internal unsigned char family
+    public unsigned char[16] bytes
+    public unsigned short port
+    public unsigned int scope
 
     public function IsV4(this) -> bool {
         return family == 4
@@ -602,7 +602,7 @@ function AwaitAgain(long s, bool write, long ms) throws NetError {
 // ReceiveFrom do not change the value (the system keeps the socket's state), so one thread may read while another
 // writes, as the systems allow.
 public struct TcpStream {
-    long handle
+    internal long handle
     long timeoutMs
     bool nonBlocking  // SetNonBlocking(true): WouldBlock is thrown; else a socket an async call made non-blocking waits
 
@@ -782,7 +782,7 @@ public function ConnectHost(string_view host, unsigned short port, long ms) -> T
 
 // A listening TCP socket. Accept gives the next connection.
 public struct TcpListener {
-    long handle
+    internal long handle
     long timeoutMs
     bool nonBlocking
 
@@ -882,7 +882,7 @@ public function Listen(Address at) -> TcpListener throws NetError {
 
 // A UDP socket: datagrams to and from any address of its family.
 public struct UdpSocket {
-    long handle
+    internal long handle
     long timeoutMs
 
     public constructor() {
@@ -981,11 +981,11 @@ public const int kWritable = 2
 // One socket that is ready: the token it was added with, and what it is ready for. `hangup`: the other end closed (a
 // Read gives 0 or an error); `failed`: an error is waiting (the next call on the socket says which).
 public struct Event {
-    unsigned long token
-    bool readable
-    bool writable
-    bool hangup
-    bool failed
+    public unsigned long token
+    public bool readable
+    public bool writable
+    public bool hangup
+    public bool failed
 }
 
 // Which sockets are ready, for one thread that serves many (and later for async/await's executor). Level-triggered: a
@@ -995,8 +995,8 @@ public struct Event {
 // any thread. Closed when the Poller ends (or by Close); remove a socket before closing it (Windows' list keeps it
 // otherwise).
 public struct Poller {
-    layer.PollerData data
-    bool open
+    internal layer.PollerData data
+    internal bool open
 
     public constructor() {
         data = layer.PollerData()
@@ -1078,8 +1078,8 @@ public struct Poller {
 
 // Wakes a Poller from any thread (Poller.MakeWaker): a plain value that can be copied into a thread.
 public struct Waker {
-    long handle
-    unsigned char[16] address
+    internal long handle
+    internal unsigned char[16] address
 
     // Make the poller's Wait that is waiting, or its next one, return.
     public function Wake(this) throws NetError {

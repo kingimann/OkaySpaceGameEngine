@@ -15,6 +15,7 @@ struct UpdateInfo {
     bool checked = false;
     bool available = false;
     std::string current, latest, notes, error;
+    std::string note;           // when a newer version publishes the same editor program: "Nothing to download: ..." (available is false)
     std::string ref = "main";   // commit the check resolved to (install uses the same)
 };
 

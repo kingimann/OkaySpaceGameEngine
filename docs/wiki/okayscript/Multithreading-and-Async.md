@@ -16,6 +16,7 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 
 ## Contents
 
+- [Which one to use](#which-one-to-use)
 - [Starting a thread: spawn and Join](#starting-a-thread-spawn-and-join)
 - [What may go to a thread: Transferable and Shareable](#what-may-go-to-a-thread-transferable-and-shareable)
 - [Atomics](#atomics)
@@ -30,8 +31,25 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 - [What the compiler refuses (OS2080 to OS2088, OS2170 to OS2175)](#what-the-compiler-refuses-os2080-to-os2088-os2170-to-os2175)
 - [How it works and what it costs](#how-it-works-and-what-it-costs)
 - [async and await](#async-and-await)
+  - [async and await in the script VM](#async-and-await-in-the-script-vm)
+  - [Tasks in engine scripts](#tasks-in-engine-scripts)
 - [Not done yet](#not-done-yet)
 - [Sources](#sources)
+
+## Which one to use
+
+| You want to | Use | Where it works |
+|---|---|---|
+| split heavy work over a big list across the CPU cores, and have every part done before going on | `thread.Each` or `thread.Gather` ([structured threads](#structured-threads-gather-each-and-scope)) | compiled programs |
+| start a few different jobs side by side that all end in one block | `thread.Scope` | compiled programs |
+| keep a worker running beside the program (a logger, a loop that serves requests) | `spawn` and a `Channel` | compiled programs |
+| run many small jobs that mostly wait (timers, other tasks), more jobs than threads | `async function` and `await` | compiled programs and game scripts |
+| wait in a game script ("hop every second", "open the door after 2 seconds") | `async function` with `await delay(ms)` (game time) | game scripts |
+| serve many network connections | one thread with a `net.Poller`, or a thread per connection (`async` cannot wait on a socket yet) | compiled programs |
+
+Threads cost an OS thread each (a stack, a start-up of some microseconds); a task costs one heap block and runs on a
+worker that is already there. A task that blocks (a `Mutex`, a `Channel` read, a file read) holds its worker until it
+returns, so heavy blocking work belongs on a thread. Game scripts have no threads.
 
 ## Starting a thread: spawn and Join
 
@@ -607,16 +625,16 @@ import okay.thread
 import okay.sync
 
 shareable class Stats {
-    sync.Atomic<long> hits
-    sync.Mutex<List<long>> seen
+    public sync.Atomic<long> hits
+    public sync.Mutex<List<long>> seen
     long limit
 
-    constructor(long l) {
+    public constructor(long l) {
         limit = l
         hits = sync.Atomic<long>(0)
         seen = sync.Mutex<List<long>>(List<long>())
     }
-    function Record(long v) {
+    public function Record(long v) {
         if (v < limit) {
             hits.Add(1, sync.Order.Relaxed)
             var g = seen.Lock()
@@ -1191,7 +1209,7 @@ engine test `test_scripting_examples` plays the shipped scene.)
 ## Sources
 
 - Design: `docs/scripting/okayscript_systems_design.md` section 5 (concurrency and async plan), 11 (stage 14), 30
-  (threads as built), 38 (shareable classes), 71 (structured threads), 72 (async, await and events as built).
+  (threads as built), 38 (shareable classes), 71 (structured threads), 73 (async, await and events as built), 74 (script tasks in the engine, once a frame).
 - Standard library: `okayscript/okay/thread.okay`, `okayscript/okay/sync.okay`, `okayscript/okay/async.okay`.
 - Compiler: `okayscript/native/src/Check.cpp` (`spawn`, Transferable/Shareable, the race walk, OS2080 to OS2088),
   `okayscript/native/src/ModuleParser.cpp` (`async`, `await`), `okayscript/native/src/Lower.cpp` (thread entry,

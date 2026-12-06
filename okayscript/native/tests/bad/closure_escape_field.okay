@@ -1,7 +1,7 @@
 module closure_escape_field
 // A lambda that borrows cannot be stored in a field (section 29).
 struct S {
-    () => int f
+    public () => int f
 }
 function main() {
     int k = 2

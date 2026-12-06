@@ -4,8 +4,8 @@ interface Shape {
     function Area(this) -> double
 }
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return r }
+    public double r
+    public function Area(this) -> double { return r }
 }
 struct Rock {
     int w

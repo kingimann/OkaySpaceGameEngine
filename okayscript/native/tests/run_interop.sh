@@ -10,6 +10,8 @@
 #                      to its own object. interop/NAME.flags: extra `okayscript build` options. interop/NAME.library:
 #                      C++ source of a shared library built beside the program (lib<NAME>_lib.so), which it loads while
 #                      it runs (okay.dylib, design note 60).
+#                      interop/NAME.cxxflags: extra options for the C++ side's g++ (-funsigned-char makes an
+#                      x86-64 run treat plain char as Linux AArch64 does).
 # It is linked with `g++ -std=c++17 -O2 -ffp-contract=off` (engine/include and interop/ on the include path, linker warnings
 # fatal: an object without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
 # must equal NAME.out and NAME.code (default 0); its standard error must equal NAME.err (default: empty).
@@ -104,6 +106,8 @@ for cpp in "${programs[@]}"; do
   if [[ -n "${OKAY_INTEROP_NAMES:-}" && " $OKAY_INTEROP_NAMES " != *" $name "* ]]; then continue; fi
   problem=""
   interop_sources "$base" "$ROOT"
+  CXXF=()
+  [[ -f "$base.cxxflags" ]] && read -r -a CXXF < "$base.cxxflags"
   objs=()
   for src in "${sources[@]}"; do
     obj="$OUT/${name}_$(basename "$src" .okay).o"
@@ -142,11 +146,11 @@ for cpp in "${programs[@]}"; do
   elif [[ -z "$problem" && "$RUN" == linux-x64-shared ]]; then
     if ! "$CXX" -shared -Wl,--fatal-warnings -o "$OUT/lib$name.so" "${objs[@]}" "${LOADER[@]}" 2> "$OUT/$name.lerr"; then
       problem="shared library did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
-    elif ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+    elif ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings "${CXXF[@]}" -o "$exe" "$cpp" \
          "-L$OUT" "-l$name" "-Wl,-rpath,$OUT" "${LOADER[@]}" 2> "$OUT/$name.lerr"; then
       problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
     fi
-  elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${CXXDEFS[@]}" "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$exe" "$cpp" \
+  elif [[ -z "$problem" ]] && ! "$CXX" -std=c++17 -O2 -ffp-contract=off -Wall "${CXXDEFS[@]}" "${INTEROP_INCLUDES[@]}" "${CXXF[@]}" -Wl,--fatal-warnings -o "$exe" "$cpp" \
          "${objs[@]}" "${LOADER[@]}" 2> "$OUT/$name.lerr"; then
     problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
   fi

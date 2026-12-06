@@ -278,7 +278,7 @@ echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
 echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
-echo "same code, one program written two ways (an if value, interpolation, queries, export lists, safe forms; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
+echo "same code, one program written two ways (an if value, interpolation, queries, export lists, safe forms, named arguments, properties; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
 if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
   exit 1

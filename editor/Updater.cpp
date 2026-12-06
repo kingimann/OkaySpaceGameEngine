@@ -98,6 +98,43 @@ std::string RawUrl(const std::string& ref, const std::string& name) {
     return r.base.empty() ? std::string() : r.base + name;
 }
 
+// The release server's checksum list (versions.json, signature and replay floor checked by okayversions::LoadIndex). `bucketBase` gets the
+// bucket it was read from. Used by the update check (which programs changed) and by FetchVerified (what a download must match).
+static okayversions::Index LoadReleaseIndex(std::string& bucketBase) {
+    okayversions::Sources src;
+    src.bucketBase = SupabaseReleasesBase();
+    bucketBase = src.bucketBase;
+    {   // an old signed list replayed is refused (shared/UpdateGuard.hpp); the floor sits beside this program
+        const fs::path self = okay::restart::CurrentExecutable();
+        if (!self.empty()) src.floorFile = self.parent_path() / okayupdate::kFloorName;
+    }
+    static unsigned n = 0;
+    return okayversions::LoadIndex(src, [&](const std::string& url, std::string& out) {
+        std::error_code ec;
+        const fs::path tmp = fs::temp_directory_path(ec) / ("okayspace_idx_" + std::to_string(okay::restart::CurrentPid()) + "_" + std::to_string(n++) + ".txt");
+        const bool got = Download(url, tmp);
+        if (got) { std::ifstream f(tmp, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); out = ss.str(); }
+        fs::remove(tmp, ec);
+        return got;
+    });
+}
+
+// Whether `version` publishes another OkayEngine.exe than the running one (okaychanged::Decide, the rule the launcher and OkayInstaller
+// share). The editor replaces only its own file, so that is the one file compared. Unknown when the list is missing or wrong.
+static okaychanged::Decision EditorChangedBy(const okayversions::Index& index, const std::string& version) {
+    const okayversions::Entry* e = index.ok && !index.fallback && !index.signatureRefused ? index.Find(version) : nullptr;
+    std::vector<okaychanged::Published> list;
+    if (e) {
+        okaychanged::Published p;
+        p.name = "OkayEngine.exe";
+        if (const auto it = e->files.find(p.name); it != e->files.end()) { p.size = it->second.size; p.sha256 = it->second.sha256; }
+        list.push_back(p);
+    }
+    fs::path self = okay::restart::CurrentExecutable();
+    if (self.empty()) { const std::string narrow = SelfPath(); if (!narrow.empty()) self = fs::path(narrow); }
+    return okaychanged::Decide(list, e != nullptr, [&](const okaychanged::Published& p) { return okayupdater::ProgramFileState(self, p); });
+}
+
 // Compare dotted versions ("1.4.0"); returns -1 / 0 / 1 for a<b / a==b / a>b (shared/ProjectVersion.hpp, which the launcher uses too).
 int CompareVersions(const std::string& a, const std::string& b) { return okayver::CompareVersions(a, b); }
 
@@ -126,6 +163,16 @@ UpdateInfo CheckLatest() {
         fs::remove(cf, ec);
     }
     info.available = !info.latest.empty() && CompareVersions(info.current, info.latest) < 0;
+    if (info.available) {   // only when the editor program itself changed (owner, 2026-12-05); a list that can't be used: offered as before
+        std::string bucket;
+        const okaychanged::Decision d = EditorChangedBy(LoadReleaseIndex(bucket), info.latest);
+        const fs::path self = okay::restart::CurrentExecutable();
+        if (!self.empty()) okay::restart::AppendLog(self.parent_path() / "okay_update.log", okaychanged::DecisionLogLine(info.latest, d));
+        if (d.verdict == okaychanged::Verdict::NothingChanged) {
+            info.available = false;
+            info.note = "Nothing to download: v" + info.latest + " has the same editor program you already have.";
+        }
+    }
     return info;
 }
 
@@ -143,26 +190,13 @@ void Relaunch(const std::string& path) {
 // release server's checksum list (versions.json). Without that list, an entry for the version, or a SHA-256 for the file nothing is
 // downloaded or installed: the reason comes back in `reason`. `dest` itself is never touched here.
 bool FetchVerified(const std::string& version, const std::string& asset, const fs::path& dest, std::string& reason) {
-    okayversions::Sources src;
-    src.bucketBase = SupabaseReleasesBase();
-    {   // an old signed list replayed is refused (shared/UpdateGuard.hpp); the floor sits beside this program
-        const fs::path self = okay::restart::CurrentExecutable();
-        if (!self.empty()) src.floorFile = self.parent_path() / okayupdate::kFloorName;
-    }
-    std::error_code ec;
-    static unsigned n = 0;
-    const okayversions::Index index = okayversions::LoadIndex(src, [&](const std::string& url, std::string& out) {
-        const fs::path tmp = fs::temp_directory_path(ec) / ("okayspace_idx_" + std::to_string(okay::restart::CurrentPid()) + "_" + std::to_string(n++) + ".txt");
-        const bool got = Download(url, tmp);
-        if (got) { std::ifstream f(tmp, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); out = ss.str(); }
-        fs::remove(tmp, ec);
-        return got;
-    });
+    std::string bucket;
+    const okayversions::Index index = LoadReleaseIndex(bucket);
     std::string v = okayver::NormalizeVersion(version);
     if (v.empty() || !index.Find(v)) v = index.ok ? index.latest : std::string();
     const okayversions::Entry* entry = index.ok && !v.empty() ? index.Find(v) : nullptr;
     if (const std::string why = okayupdater::IndexProblem(index, entry, v.empty() ? version : v); !why.empty()) { reason = why; return false; }
-    const okayversions::InstallPlan plan = okayversions::PlanInstall(index, v, src.bucketBase, {}, false);
+    const okayversions::InstallPlan plan = okayversions::PlanInstall(index, v, bucket, {}, false);
     if (!plan.ok) { reason = plan.error; return false; }
     for (const okayversions::PlanFile& pf : plan.files) {
         if (pf.indexName != asset) continue;

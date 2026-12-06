@@ -2,6 +2,7 @@
 #include "okay/Core/Game.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/InputActions.hpp"
+#include "okay/Input/InputLogic.hpp"
 #include "okay/Components/Seat.hpp"
 #include "okay/Components/BuildMode.hpp"
 #include "okay/Components/Character.hpp"
@@ -21,7 +22,11 @@
 #include "okay/Components/EventSystem.hpp"
 #include "okay/Components/SequencePlayer.hpp"
 #include "okay/Components/Minimap.hpp"
+#include <vector>
 
+// The decisions (in which order the block reasons are asked, the Interact action's bindings, who owns a key) are in
+// okay/Input/InputLogic.hpp: in OkayScript in an engine built with OKAY_OKAYSCRIPT_INPUT (okayscript/engine/input/input.okay),
+// otherwise its C++ versions. This file answers the scene questions, reads the devices and gathers the facts.
 namespace okay {
 namespace {
 
@@ -50,84 +55,114 @@ bool PointerOnUI(const Scene* scene) {
     return UIRaycast(sc, Input::MousePosition()) != nullptr;
 }
 
-// One reading of the Interact action's bindings: 0 held, 1 pressed this frame, 2 released this frame.
-// `pads` false skips the controller bindings.
-bool InteractRead(int what, bool pads = true) {
-    const InputActions::Action* a = InputActions::Find("Interact");
-    if (!a) return false;
-    for (const InputBinding& b : a->bindings) {
-        switch (b.kind) {
-        case InputBinding::Kind::Key: {
-            const char k = (char)b.code;
-            if (what == 0 ? Input::GetKeyGameExact(k) : what == 1 ? Input::GetKeyDownGameExact(k) : Input::GetKeyUp(k)) return true;
-            break;
+// The Interact action's bindings as the decisions read them (none when there is no such action). Up to 16 without the
+// heap (an action has a handful).
+struct InteractBindings {
+    inputlogic::UseBinding small[16];
+    std::vector<inputlogic::UseBinding> big;
+    const inputlogic::UseBinding* list = small;
+    long long count = 0;
+    InteractBindings() {
+        const InputActions::Action* a = InputActions::Find("Interact");
+        if (!a) return;
+        inputlogic::UseBinding* out = small;
+        if (a->bindings.size() > 16) {
+            big.resize(a->bindings.size());
+            out = big.data();
+            list = out;
         }
-        case InputBinding::Kind::Mouse:
-            if (what == 0 ? Input::GetMouseButton(b.code) : what == 1 ? Input::GetMouseButtonDown(b.code) : Input::GetMouseButtonUp(b.code))
-                return true;
-            break;
-        case InputBinding::Kind::PadButton:
-            if (!pads) break;
-            if (what == 0 ? Input::GetGamepadButton(b.code, b.player) : what == 1 ? Input::GetGamepadButtonDown(b.code, b.player)
-                                                                       : Input::GetGamepadButtonUp(b.code, b.player))
-                return true;
-            break;
-        default: break;   // directions and chords are not a use key
+        for (const InputBinding& b : a->bindings) {
+            inputlogic::UseBinding u{inputlogic::kBindOther, b.code, b.player};
+            if (b.kind == InputBinding::Kind::Key) u.kind = inputlogic::kBindKey;
+            else if (b.kind == InputBinding::Kind::Mouse) u.kind = inputlogic::kBindMouse;
+            else if (b.kind == InputBinding::Kind::PadButton) u.kind = inputlogic::kBindPad;
+            out[count++] = u;
         }
     }
-    return false;
+    InteractBindings(const InteractBindings&) = delete;
+    InteractBindings& operator=(const InteractBindings&) = delete;
+    const inputlogic::UseBinding* data() const { return list; }
+    long long size() const { return count; }
+};
+
+// One device read: a binding's key, mouse button or controller button (`what` 0 held, 1 pressed this frame, 2 released
+// this frame), or a component's own key pressed this frame.
+bool ReadDevice(int device, int what, int code, int player) {
+    switch (device) {
+    case inputlogic::kBindKey: {
+        const char k = (char)code;
+        return what == 0 ? Input::GetKeyGameExact(k) : what == 1 ? Input::GetKeyDownGameExact(k) : Input::GetKeyUp(k);
+    }
+    case inputlogic::kBindMouse:
+        return what == 0 ? Input::GetMouseButton(code) : what == 1 ? Input::GetMouseButtonDown(code) : Input::GetMouseButtonUp(code);
+    case inputlogic::kBindPad:
+        return what == 0 ? Input::GetGamepadButton(code, player) : what == 1 ? Input::GetGamepadButtonDown(code, player)
+                                                                 : Input::GetGamepadButtonUp(code, player);
+    case inputlogic::kReadPlainKeyDown:
+        return Input::GetKeyDown((char)code);
+    default:
+        return false;
+    }
+}
+
+bool InteractRead(int what, bool pads = true) {
+    const InteractBindings b;
+    return inputlogic::InteractRead(b.data(), b.size(), what, pads, ReadDevice);
 }
 
 } // namespace
 
-bool InteractPressed() { return InteractRead(1); }
-bool InteractHeld() { return InteractRead(0); }
-bool InteractReleased() { return InteractRead(2); }
+bool InteractPressed() { return InteractRead(inputlogic::kPressed); }
+bool InteractHeld() { return InteractRead(inputlogic::kHeld); }
+bool InteractReleased() { return InteractRead(inputlogic::kReleased); }
 
 bool IsInteractKey(char key) {
     if (!key) return false;
-    const InputActions::Action* a = InputActions::Find("Interact");
-    if (!a) return false;
-    for (const InputBinding& b : a->bindings)
-        if (b.kind == InputBinding::Kind::Key && (char)b.code == key) return true;
-    return false;
+    const InteractBindings b;
+    return inputlogic::IsInteractKey(b.data(), b.size(), key);
 }
 
 bool UseKeyDown(char componentKey, bool pads) {
     if (!componentKey) return false;
-    if (componentKey == kInteractDefaultKey) return InteractRead(1, pads);
-    return Input::GetKeyDown(componentKey);
+    const InteractBindings b;
+    return inputlogic::UseKeyDown(componentKey, pads, b.data(), b.size(), ReadDevice);
 }
 
 bool UseKeyIs(char componentKey, char key) {
     if (!componentKey || !key) return false;
-    if (componentKey == kInteractDefaultKey) return IsInteractKey(key);
-    return componentKey == key;
+    const InteractBindings b;
+    return inputlogic::UseKeyIs(componentKey, key, b.data(), b.size());
 }
 
 std::string UseKeyName(char componentKey) {
     if (componentKey == kInteractDefaultKey)
-        if (const InputActions::Action* a = InputActions::Find("Interact"))
-            for (const InputBinding& b : a->bindings)
-                if (b.kind == InputBinding::Kind::Key || b.kind == InputBinding::Kind::Mouse) return b.Label();
+        if (const InputActions::Action* a = InputActions::Find("Interact")) {
+            const InteractBindings b;
+            const long long i = inputlogic::UseKeyNameBinding(componentKey, b.data(), b.size());
+            if (i >= 0) return a->bindings[(size_t)i].Label();
+        }
     return Input::KeyName(componentKey);
 }
 
 const char* GameInputBlockReason(const Scene* scene, unsigned mask) {
-    if ((mask & (unsigned)GameInputMask::Pause) && Game::Paused()) return "pause";
-    if ((mask & (unsigned)GameInputMask::Bag) && (Any<InventoryUI>(scene, BagOpen) || Any<GridInventory>(scene, GridOpen)))
-        return "bag";
-    if ((mask & (unsigned)GameInputMask::Chest) && Any<ChestInventory>(scene, ChestOpen)) return "chest";
-    if ((mask & (unsigned)GameInputMask::Craft) && Any<CraftingStation>(scene, CraftOpen)) return "craft";
-    if ((mask & (unsigned)GameInputMask::Text) && Any<UIInputField>(scene, FieldOn)) return "text";
-    if ((mask & (unsigned)GameInputMask::Modal) && scene &&
-        (UIModal::Top(scene) != nullptr || SettingsScreen::AnyOpen(scene))) return "modal";
-    if ((mask & (unsigned)GameInputMask::Dialogue) && scene && DialogueRunner::ActiveIn(const_cast<Scene*>(scene)))
-        return "dialogue";
-    if ((mask & (unsigned)GameInputMask::Sequence) && scene && SequencePlayer::AnyLocksInput(*scene)) return "sequence";
-    if ((mask & (unsigned)GameInputMask::Bag) && Any<Minimap>(scene, MapOpen)) return "map";
-    if ((mask & (unsigned)GameInputMask::Pointer) && PointerOnUI(scene)) return "pointer";
-    return "";
+    using namespace inputlogic;
+    // The scene's answer to one reason; asked in the decision's order, only for reasons in `mask`, until one holds.
+    auto probe = [scene](int reason) -> bool {
+        switch (reason) {
+        case kReasonPause: return Game::Paused();
+        case kReasonBag: return Any<InventoryUI>(scene, BagOpen) || Any<GridInventory>(scene, GridOpen);
+        case kReasonChest: return Any<ChestInventory>(scene, ChestOpen);
+        case kReasonCraft: return Any<CraftingStation>(scene, CraftOpen);
+        case kReasonText: return Any<UIInputField>(scene, FieldOn);
+        case kReasonModal: return scene && (UIModal::Top(scene) != nullptr || SettingsScreen::AnyOpen(scene));
+        case kReasonDialogue: return scene && DialogueRunner::ActiveIn(const_cast<Scene*>(scene));
+        case kReasonSequence: return scene && SequencePlayer::AnyLocksInput(*scene);
+        case kReasonMap: return Any<Minimap>(scene, MapOpen);
+        case kReasonPointer: return PointerOnUI(scene);
+        default: return false;
+        }
+    };
+    return ReasonName(inputlogic::BlockReason(mask, probe));
 }
 
 bool GameInputBlocked(const Scene* scene, unsigned mask) {
@@ -136,58 +171,92 @@ bool GameInputBlocked(const Scene* scene, unsigned mask) {
 
 bool InteractClaimsKey(const Scene* scene, char key) {
     if (!scene || !key) return false;
-    if (InventoryInteractable::Nearest(scene, key)) return true;
+    inputlogic::ClaimFacts f{};
+    f.key = key;
+    f.nearest = InventoryInteractable::Nearest(scene, key) != nullptr;
     GameObject* player = FindInventoryPlayer(scene);
     const Vec3 at = (player && player->transform) ? player->transform->Position() : Vec3{};
-    const bool havePlayer = player && player->transform;
-    for (const HoldPrompt* h : scene->FindObjectsOfType<HoldPrompt>()) {
-        if (!h || !h->enabled || !h->gameObject) continue;
-        const auto* hold = h->gameObject->GetComponent<ProceduralObjectHolding>();
-        if (!hold || !hold->IsHolding()) continue;
-        if (UseKeyIs(h->dropKey, key) || (h->altDropKey && h->altDropKey == key)) return true;
+    f.atX = at.x; f.atY = at.y; f.atZ = at.z;
+    f.havePlayer = player && player->transform;
+    std::vector<inputlogic::HoldFact> holds;
+    std::vector<inputlogic::PickupFact> pickups;
+    if (!f.nearest) {
+        for (const HoldPrompt* h : scene->FindObjectsOfType<HoldPrompt>()) {
+            if (!h || !h->enabled || !h->gameObject) continue;
+            const auto* hold = h->gameObject->GetComponent<ProceduralObjectHolding>();
+            if (!hold || !hold->IsHolding()) continue;
+            holds.push_back({h->dropKey, h->altDropKey});
+        }
+        if (f.havePlayer)
+            for (const ItemPickup* pk : scene->FindObjectsOfType<ItemPickup>()) {
+                if (!pk || !pk->enabled) continue;
+                inputlogic::PickupFact p{};
+                const GameObject* go = pk->gameObject;
+                p.usable = go && go->active && go->transform;
+                if (p.usable) {
+                    const Vec3 pos = go->transform->Position();
+                    p.x = pos.x; p.y = pos.y; p.z = pos.z;
+                }
+                p.range = pk->interactRange;
+                p.interactKey = pk->interactKey;
+                p.held = pk->Held();
+                pickups.push_back(p);
+            }
     }
-    if (!havePlayer) return false;
-    for (const ItemPickup* pk : scene->FindObjectsOfType<ItemPickup>()) {
-        if (!pk || !pk->enabled || !UseKeyIs(pk->interactKey, key) || pk->Held()) continue;
-        const GameObject* go = pk->gameObject;
-        if (!go || !go->active || !go->transform) continue;
-        if ((go->transform->Position() - at).Magnitude() <= pk->interactRange) return true;
-    }
-    return false;
+    const InteractBindings b;
+    return inputlogic::InteractClaimsKey(f, holds.data(), (long long)holds.size(), pickups.data(), (long long)pickups.size(),
+                                         b.data(), b.size());
 }
 
 bool LeanKeyTaken(const Scene* scene, char key, const GameObject* who) {
     if (!scene || !key) return false;
-    if (InteractClaimsKey(scene, key)) return true;
-    // Build mode's own keys (X deletes, R turns, ...) are not leans while it is on.
-    for (const BuildMode* bm : scene->FindObjectsOfType<BuildMode>()) {
-        if (!bm || !bm->Active()) continue;
-        const BuildBindings& b = bm->bindings;
-        for (char k : {b.toggle, b.removeKey, b.rotate, b.move, b.duplicate, b.link, b.undo, b.redo, b.nextItem, b.prevItem})
-            if (k && k == key) return true;
-    }
-    if (IsInteractKey(key))   // a seat in this player's reach, or the one this player sits on, takes the Interact key
-        for (const Seat* s : scene->FindObjectsOfType<Seat>()) {
-            if (!s || !s->enabled) continue;
-            const GameObject* on = s->Occupant();
-            if (who) {
-                if (on == who) return true;
-                if (s->playerInRange && who->transform && s->transform) {
-                    Vec3 d = who->transform->Position() - s->SitWorld();
-                    d.y = 0.0f;
-                    if (d.Magnitude() < s->useRadius) return true;
-                }
-            } else {
-                if (s->playerInRange) return true;
-                if (on && on->GetComponent<Character>() && IsLocallyControlled(on)) return true;
-            }
+    inputlogic::LeanFacts f{};
+    f.key = key;
+    f.claimed = InteractClaimsKey(scene, key);
+    f.haveWho = who != nullptr;
+    const InteractBindings b;
+    std::vector<signed char> buildKeys;
+    std::vector<inputlogic::SeatFact> seats;
+    std::vector<int> toggles;
+    if (!f.claimed) {
+        // Build mode's own keys (X deletes, R turns, ...) are not leans while it is on.
+        for (const BuildMode* bm : scene->FindObjectsOfType<BuildMode>()) {
+            if (!bm || !bm->Active()) continue;
+            const BuildBindings& k = bm->bindings;
+            for (char c : {k.toggle, k.removeKey, k.rotate, k.move, k.duplicate, k.link, k.undo, k.redo, k.nextItem, k.prevItem})
+                buildKeys.push_back((signed char)c);
         }
-    if (!Input::GetKeyDown(key)) return false;
-    for (const InventoryUI* ui : scene->FindObjectsOfType<InventoryUI>())
-        if (ui && ui->enabled && ui->toggleKey == key) return true;
-    for (const GridInventory* g : scene->FindObjectsOfType<GridInventory>())
-        if (g && g->enabled && g->toggleKey == key) return true;
-    return false;
+        // A seat in this player's reach, or the one this player sits on, takes the Interact key.
+        if (inputlogic::IsInteractKey(b.data(), b.size(), key))
+            for (const Seat* s : scene->FindObjectsOfType<Seat>()) {
+                if (!s || !s->enabled) continue;
+                inputlogic::SeatFact st{};
+                const GameObject* on = s->Occupant();
+                st.useRadius = s->useRadius;
+                st.playerInRange = s->playerInRange;
+                if (who) {
+                    st.occupantIsWho = on == who;
+                    st.measurable = who->transform && s->transform;
+                    if (st.measurable) {
+                        const Vec3 w = who->transform->Position(), sit = s->SitWorld();
+                        st.whoX = w.x; st.whoY = w.y; st.whoZ = w.z;
+                        st.sitX = sit.x; st.sitY = sit.y; st.sitZ = sit.z;
+                    }
+                } else {
+                    st.occupantLocal = on && on->GetComponent<Character>() && IsLocallyControlled(on);
+                }
+                seats.push_back(st);
+            }
+        f.keyDown = Input::GetKeyDown(key);
+        if (f.keyDown) {
+            for (const InventoryUI* ui : scene->FindObjectsOfType<InventoryUI>())
+                if (ui && ui->enabled) toggles.push_back(ui->toggleKey);
+            for (const GridInventory* g : scene->FindObjectsOfType<GridInventory>())
+                if (g && g->enabled) toggles.push_back(g->toggleKey);
+        }
+    }
+    return inputlogic::LeanKeyTaken(f, buildKeys.data(), (long long)buildKeys.size(), b.data(), b.size(), seats.data(),
+                                    (long long)seats.size(), toggles.data(), (long long)toggles.size());
 }
 
 } // namespace okay

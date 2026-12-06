@@ -1,15 +1,19 @@
 # Working Code Examples
 
-Fourteen complete OkayScript programs, from a few lines to about a hundred, after the two shortest ones. Each one is
+Twenty-one complete OkayScript programs, from a few lines to about a hundred, after the two shortest ones. Examples
+15 to 20 (2026-12-06) show the newer parts: async tasks, events, JSON, `defer`, queries and networking; example 21 is a
+game script for the script VM. Each one is
 a program file (no `module` line and no `main`: its top-level statements run in order, design note 65) that the wiki
 checker compiles with `okayscript build` and runs; the output shown under it is what it printed. Copy one into a file
 (for example `example.okay`) and run it with `okayscript run example.okay`, or build it with `okayscript build
 example.okay -o example` and run `./example`. Every program works on linux-x64, linux-arm64 and windows-x64 (build
-for another target with `--target`): when this page was written (2026-12-04), each was also built for linux-arm64 and
+for another target with `--target`): when this page was written (2026-12-04; examples 15 to 20 on 2026-12-06), each
+was also built for linux-arm64 and
 run in the project's ARM64 simulator, and built for windows-x64 and run with the Linux stand-ins of the Windows
 functions, and gave the same output. Real ARM64 and Windows machines were not used.
 
-Each program says which parts of the language it uses, with links to the pages that explain them.
+Each program says which parts of the language it uses, with links to the pages that explain them, and whether it works
+only in compiled programs or also in game scripts ([Scripts and Programs](Scripts-and-Programs)).
 
 ## The shortest programs
 
@@ -73,6 +77,13 @@ function main() {
 12. [A file log with okay.fs](#12-a-file-log-with-okayfs)
 13. [Counting primes on several threads](#13-counting-primes-on-several-threads)
 14. [A scene graph of classes](#14-a-scene-graph-of-classes)
+15. [Loading assets in the background with async tasks](#15-loading-assets-in-the-background-with-async-tasks)
+16. [A score counter with events](#16-a-score-counter-with-events)
+17. [Saving and loading a game with okay.json](#17-saving-and-loading-a-game-with-okayjson)
+18. [Cleaning up with defer](#18-cleaning-up-with-defer)
+19. [A sales report with queries and interpolation](#19-a-sales-report-with-queries-and-interpolation)
+20. [A request and reply protocol over TCP](#20-a-request-and-reply-protocol-over-tcp)
+21. [A game script: waves of enemies](#21-a-game-script-waves-of-enemies)
 
 ## 1. FizzBuzz
 
@@ -166,8 +177,8 @@ then sorting the entries with `SortBy` (by count, then alphabetically). See
 
 ```okayscript run
 struct Entry {
-    string word
-    long count
+    public string word
+    public long count
 }
 
 function IsLetter(unsigned char b) -> bool {
@@ -295,8 +306,8 @@ enum CsvError {
 }
 
 struct Row {
-    string_view name
-    double score
+    public string_view name
+    public double score
 }
 
 function ParseLine(string_view line, int number) -> Row throws CsvError {
@@ -648,19 +659,19 @@ under gravity and bouncing off the floor. See [Structures and Objects](Structure
 import okay.math
 
 struct Vec2 {
-    double x
-    double y
-    function Plus(this, Vec2 o) -> Vec2 { return Vec2 { x = x + o.x, y = y + o.y } }
-    function Minus(this, Vec2 o) -> Vec2 { return Vec2 { x = x - o.x, y = y - o.y } }
-    function Times(this, double s) -> Vec2 { return Vec2 { x = x * s, y = y * s } }
-    function Negate(this) -> Vec2 { return Vec2 { x = -x, y = -y } }
-    function Equals(this, Vec2 o) -> bool { return x == o.x && y == o.y }
-    function Length(this) -> double { return math.Sqrt(x * x + y * y) }
+    public double x
+    public double y
+    public function Plus(this, Vec2 o) -> Vec2 { return Vec2 { x = x + o.x, y = y + o.y } }
+    public function Minus(this, Vec2 o) -> Vec2 { return Vec2 { x = x - o.x, y = y - o.y } }
+    public function Times(this, double s) -> Vec2 { return Vec2 { x = x * s, y = y * s } }
+    public function Negate(this) -> Vec2 { return Vec2 { x = -x, y = -y } }
+    public function Equals(this, Vec2 o) -> bool { return x == o.x && y == o.y }
+    public function Length(this) -> double { return math.Sqrt(x * x + y * y) }
 }
 
 struct Ball {
-    Vec2 pos
-    Vec2 vel
+    public Vec2 pos
+    public Vec2 vel
 }
 
 function Step(ref Ball b, double dt) {
@@ -713,12 +724,12 @@ const H = 8
 struct Grid {
     bool[64] cells
 
-    function Get(this, int x, int y) -> bool {
+    public function Get(this, int x, int y) -> bool {
         int cx = (x + W) % W
         int cy = (y + H) % H
         return cells[cy * W + cx]
     }
-    function Set(ref this, int x, int y, bool v) {
+    public function Set(ref this, int x, int y, bool v) {
         cells[y * W + x] = v
     }
 }
@@ -798,23 +809,23 @@ interface Shape {
 }
 
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return math.PI * r * r }
-    function Name(this) -> string_view { return "circle" }
+    public double r
+    public function Area(this) -> double { return math.PI * r * r }
+    public function Name(this) -> string_view { return "circle" }
 }
 
 struct Rect : Shape {
-    double w
-    double h
-    function Area(this) -> double { return w * h }
-    function Name(this) -> string_view { return "rect" }
+    public double w
+    public double h
+    public function Area(this) -> double { return w * h }
+    public function Name(this) -> string_view { return "rect" }
 }
 
 struct Triangle : Shape {
-    double base
-    double height
-    function Area(this) -> double { return base * height / 2.0 }
-    function Name(this) -> string_view { return "triangle" }
+    public double base
+    public double height
+    public function Area(this) -> double { return base * height / 2.0 }
+    public function Name(this) -> string_view { return "triangle" }
 }
 
 function Twice<T: Shape>(T s) -> double {
@@ -1005,14 +1016,14 @@ See [Memory Management](Memory-Management#classes-shared-objects-with-reference-
 import okay.mem
 
 class Node {
-    string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
-    weak Node parent
-    List<Node> children
+    public string name  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
+    public weak Node parent
+    public List<Node> children
 
-    constructor(string_view n) {
+    public constructor(string_view n) {
         name = string(n)
     }
-    function Add(Node child) {
+    public function Add(Node child) {
         Detach(child)
         children.Push(child)
         child.parent = this
@@ -1103,4 +1114,381 @@ world
 5
 0
 0
+```
+
+## 15. Loading assets in the background with async tasks
+
+Three "loads" start at once as async tasks; each waits a different time (`async.Delay`), and one fails with a typed
+error. `LoadAll` collects them in the order they were asked for, whatever order they finish in, and turns the failed
+one into a placeholder with `catch`. Three rules show up here: a task may outlive the call that started it, so its
+parameters are taken with `own` (a borrowed `string` or `List` is OS2205); a `foreach` name is only lent, so the name
+is copied with `string(n)` before it goes into the task; and a task is taken out of the List (`RemoveAt`) before it is
+awaited, because a task cannot be awaited where it sits in a List (OS2058). Outside an async function, `.Wait()` waits
+for the result. Works only in compiled programs; game scripts have their own `async` (example 20). See
+[Multithreading and Async](Multithreading-and-Async#async-and-await).
+
+```okayscript run
+import okay.async
+
+enum LoadError {
+    Missing(string name),
+}
+
+struct Asset {
+    public string name
+    public long bytes
+}
+
+// Pretend to load a file: wait a little, then give its size, or fail for a name that does not exist.
+async function Load(own string name, long waitMs) -> Asset throws LoadError {
+    await async.Delay(waitMs)
+    if (name.AsStr() == "missing.png") {
+        throw LoadError.Missing(name)
+    }
+    long size = name.Length() as long * 1000
+    return Asset { name = name, bytes = size }
+}
+
+// Start every load at once, then collect them in the order they were asked for.
+async function LoadAll(own List<string> names) -> long {
+    List<async.TaskThrows<Asset, LoadError>> tasks = List<async.TaskThrows<Asset, LoadError>>()
+    long wait = 30
+    foreach (n in names) {
+        tasks.Push(Load(string(n), wait))
+        wait -= 10
+    }
+    long total = 0
+    while (tasks.Length() > 0) {
+        var t = tasks.RemoveAt(0)           // the first one asked for comes out first
+        Asset a = await t catch Asset { name = string("(failed)"), bytes = 0 }
+        print($"{a.name}: {a.bytes} bytes")
+        total += a.bytes
+    }
+    return total
+}
+
+List<string> names = List<string>()
+names.Push(string("hero.png"))
+names.Push(string("missing.png"))
+names.Push(string("theme.ogg"))
+print($"total {LoadAll(names).Wait()}")
+```
+
+```output
+hero.png: 8000 bytes
+(failed): 0 bytes
+theme.ogg: 9000 bytes
+total 17000
+```
+
+`missing.png` failed (it would have finished first, after 10 ms), and the program went on.
+
+## 16. A score counter with events
+
+A class raises two events: `Changed` on every change and `Milestone` when the score passes a hundred. A plain
+function and two lambdas listen (a kept lambda is written `own (..) => ..`, OS2064 otherwise). The second milestone
+handler unlocks an achievement and clears the event while the event is being raised: the handlers of that emit that
+have already run are not affected, and nothing is called twice. `-=` removes a handler; `Count()` tells how many are
+left. Works in compiled programs and, with `new` and untyped parameters, in game scripts. See
+[Structures and Objects](Structures-and-Objects).
+
+```okayscript run
+// A score counter that raises events; an achievement that removes itself once it has fired.
+class Score {
+    long points
+    public event Changed(long total)
+    public event Milestone(long total)
+
+    public function Add(ref this, long n) {
+        long before = points
+        points += n
+        emit Changed(points)
+        if (before / 100 != points / 100) {
+            emit Milestone(points)
+        }
+    }
+}
+
+function ShowScore(long total) {
+    print($"score {total}")
+}
+
+Score s = Score()
+Score same = s
+s.Changed += ShowScore
+s.Milestone += own (total) => print($"milestone at {total}")
+s.Milestone += own (total) => {
+    print("first milestone: achievement unlocked")
+    same.Milestone.Clear()
+}
+s.Add(40)
+s.Add(70)
+s.Add(150)
+s.Changed -= ShowScore
+s.Add(10)
+print($"handlers left: {s.Changed.Count()} and {s.Milestone.Count()}")
+```
+
+```output
+score 40
+score 110
+milestone at 110
+first milestone: achievement unlocked
+score 260
+handlers left: 0 and 0
+```
+
+## 17. Saving and loading a game with okay.json
+
+A struct that lists `json.Fields` is written to JSON and read back from its fields, with no code written by hand:
+an enum by its name (`@json(names)`), a List of structs, a Map, and a field left out (`@json(skip)`). Reading checks
+everything: a value of the wrong kind is an error that says the line, the column and the place in the document
+(`bag[0].count`), never a crash. Compiled programs only. See
+[Standard Library Reference](Standard-Library-Reference#okayjson).
+
+```okayscript run
+// Save a game's state as JSON and load it back; a damaged save is reported with its place.
+import okay.json
+
+@json(names) enum Difficulty { Easy, Normal, Hard }
+
+struct Item : json.Fields {
+    public string name
+    public int count = 1
+}
+
+struct SaveGame : json.Fields {
+    int version = 2
+    public string player
+    public Difficulty difficulty = Difficulty.Normal
+    public List<Item> bag
+    public Map<string, int> flags
+    @json(skip) bool dirty = false
+}
+
+SaveGame g = SaveGame()
+g.player = string("Ada")
+g.bag.Push(Item { name = string("rope"), count = 2 })
+g.bag.Push(Item { name = string("lamp") })
+g.flags.Set(string("door_open"), 1)
+string text = json.Write(g)
+print(text)
+
+try {
+    SaveGame back = try json.Read<SaveGame>(text.AsStr())
+    print($"{back.player} has {back.bag.Length()} kinds of item, {back.bag.Total((i) => i.count)} in all")
+    print(back.difficulty)
+    SaveGame broken = try json.Read<SaveGame>("{\"player\": \"Bo\", \"bag\": [{\"name\": \"rope\", \"count\": \"two\"}]}")
+} catch (json.ReadError e) {
+    print($"could not load: {json.Describe(e)}")
+}
+```
+
+```output
+{"version":2,"player":"Ada","difficulty":"Normal","bag":[{"name":"rope","count":2},{"name":"lamp","count":1}],"flags":{"door_open":1}}
+Ada has 2 kinds of item, 3 in all
+Normal
+could not load: line 1, column 52, at bag[0].count: expected a number, found a string
+```
+
+## 18. Cleaning up with defer
+
+`defer` runs a statement when its block ends, on every way out: the normal end, a `return`, or a thrown error. Several
+`defer`s run the latest first. Here the "close" always happens, also when the save fails, and the "write done" line
+only runs for the save that got past the size check (a `defer` counts only once its line has been reached). Compiled
+programs only. See [Memory Management](Memory-Management).
+
+```okayscript run
+// defer runs a statement when its block ends, on every way out: the end, a return, a thrown error.
+enum SaveError {
+    DiskFull(long needed),
+}
+
+struct Slot {
+    public long id
+}
+
+function Save(Slot slot, long size) -> long throws SaveError {
+    print($"open slot {slot.id}")
+    defer print($"close slot {slot.id}")
+    if (size > 100) {
+        throw SaveError.DiskFull(size)
+    }
+    defer print("write done")
+    print($"write {size} bytes")
+    return size
+}
+
+long a = Save(Slot { id = 1 }, 40) catch 0
+print($"saved {a}")
+long b = Save(Slot { id = 2 }, 500) catch -1
+print($"saved {b}")
+```
+
+```output
+open slot 1
+write 40 bytes
+write done
+close slot 1
+saved 40
+open slot 2
+close slot 2
+saved -1
+```
+
+## 19. A sales report with queries and interpolation
+
+A List of structs, asked questions with queries: `Total`, `CountOf`, `Keep`, `LargestBy`, `SortedBy`. Each query is
+compiled into the plain loop you would write by hand, so it costs nothing extra. `$"..."` puts values into text;
+`{x:02}` pads with zeros and `{x:8}` to a width of 8 (right-aligned). `?? sales[0]` gives a value when the list could
+be empty. Compiled programs only (game scripts have `map`, `filter` and `reduce` on lists). See
+[Arrays and Collections](Arrays-and-Collections) and [Language Reference](Language-Reference#interpolated-strings).
+
+```okayscript run
+// A sales report: a List of structs, queries compiled into loops, interpolation with widths.
+struct Sale {
+    public string_view region
+    public string_view item
+    public long units
+    public long cents
+}
+
+List<Sale> sales = List<Sale>()
+sales.Push(Sale { region = "north", item = "lamp", units = 3, cents = 1999 })
+sales.Push(Sale { region = "south", item = "desk", units = 1, cents = 15000 })
+sales.Push(Sale { region = "north", item = "desk", units = 2, cents = 15000 })
+sales.Push(Sale { region = "east", item = "lamp", units = 7, cents = 1999 })
+sales.Push(Sale { region = "south", item = "chair", units = 4, cents = 4500 })
+
+long revenue = sales.Total((s) => s.units * s.cents)
+print($"revenue: {revenue / 100}.{revenue % 100:02}")
+print($"big orders: {sales.CountOf((s) => s.units * s.cents >= 20000)}")
+print($"lamps sold: {sales.Keep((s) => s.item == "lamp").Total((s) => s.units)}")
+var best = sales.LargestBy((s) => s.units * s.cents) ?? sales[0]
+print($"best sale: {best.units} x {best.item} in {best.region}")
+foreach (s in sales.SortedBy((s) => s.units)) {
+    print($"{s.item:8}|{s.units:3}")
+}
+```
+
+```output
+revenue: 829.90
+big orders: 1
+lamps sold: 10
+best sale: 2 x desk in north
+    desk|  1
+    desk|  2
+    lamp|  3
+   chair|  4
+    lamp|  7
+```
+
+## 20. A request and reply protocol over TCP
+
+A server and a client on this machine (`127.0.0.1`, a port the system picks), both in one thread: the system keeps
+what one end writes in its buffers until the other end reads it. The client sends three commands and closes its
+sending side (`ShutdownWrite`), so the server's `Read` gives 0 at the end; the server answers each line, and the
+client reads until the server closes too. Nothing leaves the machine. A real server serving many clients uses a
+`net.Poller` (example `examples/okayscript_net/net_echo.okay`). Compiled programs only; game scripts have no network.
+See [Standard Library Reference](Standard-Library-Reference#okaynet).
+
+```okayscript run
+// A tiny line protocol over TCP on this machine (127.0.0.1): the client sends commands, the server answers each one.
+// One thread plays both ends: the system keeps what was written in its buffers until the other end reads it.
+import okay.net
+
+function Answer(string_view line) -> string {
+    string reply = string("")
+    if (line.StartsWith("ADD ")) {
+        long sum = 0
+        foreach (w in line[4..].Split(" ")) {
+            sum += w.ParseLong() catch 0
+        }
+        reply.Append($"= {sum}\n")
+    } else if (line.StartsWith("UPPER ")) {
+        reply.Append($"{line[6..].ToUpper()}\n")
+    } else {
+        reply.Append($"? {line}\n")
+    }
+    return reply
+}
+
+try {
+    net.TcpListener server = try net.Listen(net.Loopback4(0))
+    net.TcpStream client = try net.Connect(try server.LocalAddress())
+    net.TcpStream conn = try server.Accept()
+
+    try client.Write("ADD 1 2 39\nUPPER hello\nPING\n")
+    try client.ShutdownWrite()          // no more requests: the server's Read gives 0 at the end
+
+    string requests = string("")
+    while (try conn.Read(ref requests, 4096) > 0) {
+    }
+    foreach (line in requests.AsStr().Lines()) {
+        try conn.Write(Answer(line).AsStr())
+    }
+    try conn.ShutdownWrite()
+
+    string replies = string("")
+    while (try client.Read(ref replies, 4096) > 0) {
+    }
+    foreach (line in replies.AsStr().Lines()) {
+        print(line)
+    }
+} catch (net.NetError e) {
+    print($"network error: {net.ErrorText(e)}")
+}
+```
+
+```output
+= 42
+HELLO
+? PING
+```
+
+## 21. A game script: waves of enemies
+
+This one is a **game script**, run on the script VM with `okayscript script waves.okay` (the wiki checker runs it
+that way). Values have no declared types, objects are made with `new`, members are private unless `public`, and
+`await` may stand inside an expression (`spawned += await Wave(..)`). `delay(ms)` needs no import. On the command line
+`delay` counts real milliseconds; in the engine it counts game time, so the waves stop while the game is paused. In a
+real game script, `print` becomes `Okay.log`, and `Level()` would be started from `on_start()`. See
+[Scripts and Programs](Scripts-and-Programs) and [Tasks in engine scripts](Multithreading-and-Async#tasks-in-engine-scripts).
+
+```okayscript vm
+// A game script: enemies come in waves, one every few milliseconds, and an event reports each one.
+class Spawner {
+    public event Spawned
+    public var alive = 0
+    public function Spawn(kind) {
+        alive += 1
+        emit Spawned(kind, alive)
+    }
+}
+
+var spawner = new Spawner()
+spawner.Spawned += (kind, n) => print($"{kind} appears ({n} alive)")
+
+async function Wave(name, count, gapMs) {
+    for (var i = 0; i < count; i++) {
+        await delay(gapMs)
+        spawner.Spawn(name)
+    }
+    return count
+}
+
+async function Level() {
+    var spawned = await Wave("slime", 2, 1)
+    spawned += await Wave("bat", 1, 1)
+    print($"level done: {spawned} enemies")
+}
+
+await Level()
+```
+
+```output
+slime appears (1 alive)
+slime appears (2 alive)
+bat appears (3 alive)
+level done: 3 enemies
 ```

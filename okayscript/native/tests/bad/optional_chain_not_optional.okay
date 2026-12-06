@@ -1,7 +1,7 @@
 module m
 // OS2002 (round E1, X13): `?.` needs a `T?` on its left
 
-struct P { long x }
+struct P { public long x }
 
 function main() {
     P p = P(3)

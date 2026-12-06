@@ -4815,6 +4815,70 @@ Unverified: a real Windows run, an ARM64 run, quiet-machine timings, the whole e
 conflicts: none found in the new code; the RFC's dictionary and transform list stay where they were recorded
 (`docs/status/THIRD_PARTY.md`, `engine/src/Core/BrotliDictionary-LICENSE.txt`) and are not copied.
 
+### 59.11 Input: the engine's input glue in OkayScript, chosen at start (2026-12-06)
+
+`okayscript/engine/input/input.okay` holds the decisions of the engine's Input folder (`engine/include/okay/Input/**`,
+`engine/src/Input/**`, the tracker's row "Input"): `TapHold` (tap or hold), the physical-key glue of `PlatformKeys.hpp`
+(`KeyForLetter`, the chars of a key press, of the held main keys and of the extended keys, the mouse masks, the Game
+view's button rule), the touch controls of `TouchControls.cpp` (which control holds which finger or the mouse, the pad's
+directions, the stick's knob, value and dead zone) and `GameInput.cpp` (the order of the block reasons, the Interact
+action's bindings, a component's use key, who owns a pickup, drop or lean key). Decisions:
+
+- **What stays C++, and why.** Walking the scene and reading and writing components stays: the scene is C++ (row
+  "Scenes") and OkayScript cannot hold its objects. The calls into OkayInput (`Input::...`, `InputActions::...`) stay:
+  OkayInput is C++ (its own row). `engine/src/Input/EngineInputHost.cpp` stays whole: it is only the engine's side of
+  OkayInput's C++ interfaces (Prefs, Paths, Accessibility, the platform's controllers, the toast), C++ virtual classes
+  installed before `main`. `FeedMouseWheelEvent` stays: two OkayInput calls and a sign. The C++ hands the decisions
+  plain facts (structs with the same fields in the same order on both sides, flags as `unsigned char`) or, where a fact
+  must be read lazily and in order, a C callback with a context pointer: the block reasons ask `probe(ctx, reason)` one
+  at a time, the Interact bindings `read(ctx, device, what, code, player)`, the key glue `held(ctx, key)` and
+  `charKey(ctx, c)`. A C++ template that took a lambda gets one `extern "C"` thunk per lambda type (`inputlogic::thunk`).
+- **One home for the C++ decisions.** `engine/include/okay/Input/InputLogic.hpp` has every decision as a `...Cpp`
+  function on the same facts, and the dispatching functions the engine calls. It includes only the standard library, so
+  the comparison test includes it; the key numbers it writes out are checked against `okay::platform::Key` and
+  `okay::Input`'s key chars by `static_assert` in `PlatformKeys.hpp`. The C++ files now gather facts first and decide
+  after; the decisions are the same, but some facts are now read even when an earlier one already decided (a seat list
+  when a build key already matched); none of those reads has an effect.
+- **Chosen at start, C++ by default.** With `--release` the OkayScript calls are 1.6x to 3.2x the C++ time per call
+  (table below): the C++ inlines these small functions and its lambdas, the OkayScript ones are calls into an object and
+  each callback an indirect call. Rule 2b allows no measured path to get slower, so the engine built with
+  `OKAY_OKAYSCRIPT_INPUT` (on wherever OkayScript builds objects, as for every system) has both versions and runs the
+  C++ one unless the environment variable `OKAY_OKAYSCRIPT_INPUT=1` is set when it starts (`inputlogic::UseOkayScript`,
+  read once; tests switch with `SetUseOkayScript`). That keeps the release as fast as before and lets the owner try the
+  OkayScript version on it (docs/try_it.md "osinput"). The player and the editor log which one runs
+  (`[input] input glue: ...`). `-DOKAY_OKAYSCRIPT_INPUT=OFF` builds the C++ one only. The dispatching functions sit in an
+  inline namespace named after the build (`okayscript_version` / `cpp_version`): OkayConsole links the engine and
+  `console/system`, which uses `TapHold.hpp` without the engine, so the two sets keep different names.
+- **One file.** The four parts share the key numbers and `Char` (a C++ `char` as a sign-extended int); engine modules
+  cannot import each other yet (59, "imports between engine modules"), so they are one module.
+- **No language capability was missing.** Everything used was there: structs at the C boundary, `ref` to an element
+  through a `ptr`, C function pointers with a context, `switch`, float `math.Sqrt`.
+
+Checked: `tests/okayscript_compare/interop/input_compare.cpp`: 2,000 tap-or-hold buttons over 200 frames, 153,600
+letter keys, 384,000 key presses, 9,000 held-key sets on 3,000 random keyboard layouts (letters missing, repeated or
+anywhere), 10,269 mouse masks and buttons, 2,000 Game-view sequences, 360,000 touch frames (3,000 scenes of up to 8
+controls with fingers that land, move, lift, repeat an id and come back, and a mouse), 8,000 edge cases (a finger on a
+pad's exact diagonal, a stick exactly at its dead zone, a pickup or seat exactly at its reach), 204,800 block-reason
+masks, 120,000 Interact reads and 160,000 each of the four use-key questions, 50,000 each of the pickup and lean owners:
+0 differences, floats bit for bit, and every callback asked the same questions in the same order; on linux-x64 (debug
+and `--release`), linux-x64-shared and the windows-x64 stand-ins. Changing the OkayScript in five places (a `<` for a
+`<=` at the dead zone, at the pad's diagonal, at a seat's and a pickup's reach, a skipped taken-finger check, a wrong
+reason bit) made the test fail each time. Time per call or frame, `--release`, best of 5, a machine with load about 10 on
+4 cores: a touch frame of 8 controls 2.7x (59 against 163 ns), the held main keys 2.8-3.0x, the extended keys 1.6-1.7x,
+tap-or-hold 2.1x (1.2 against 2.5 ns), "use key is" 3.1x. In the engine (Release build, `tests/test_okayscript_systems.cpp`, a 210-object scene with 8 touch controls and 2 fingers, best of 5): `TouchControls::Sample` 4.0 against 4.1 us (+3%, the scene walk dominates), `LeanKeyTaken` 0.96 against 0.99 us (+3%), the held keys 0.17 against 0.44 us (2.5x); the same test found 24,000 touch frames and 155,600 key cases the same. The engine's input tests (`test_input_deep`, `test_input_keyboard_mouse`, `test_touch_controls`, `test_ui_input_guard`, `test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_INPUT=1` and with `=0` (`test_input_wiring`, `test_interact_seat_dialogue` and `test_mobile` were not run here: the disk was too full to link them). Unverified: a real Windows run,
+quiet-machine timings.
+
+**Plain char on ARM64.** The first real ARM64 run (CI) differed in the Interact reads and "use key down": the C++
+widened a key's char with `(int)(char)code`, and plain char is unsigned on Linux AArch64 (signed on x86-64 and with
+MSVC), so a code above 127 reached the device read as 200 there and as -56 everywhere else; the OkayScript always
+sign-extends (`Char`). The C++ now says `signed char`, the same answer on every machine (the engine turns the code
+back into a `char`, so nothing it reads changes). `input_compare` checks codes -128 to 255 directly, and
+`input_compare_uchar` runs the whole program with `-funsigned-char` (`interop/NAME.cxxflags`), which gave the ARM64
+job's exact counts on x86-64 before the fix. Not a compiler problem: the ARM64 code generator did what it was asked.
+
+**Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
+found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,
@@ -6193,3 +6257,193 @@ far as they could go when the script loaded. Now the engine runs them every fram
   top-level wait refused) and `tests/test_scripting_examples.cpp` (the shipped scene `examples/okayscript_async/
   hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
 - **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.
+
+## 75. Syntax wave 3: visibility, named arguments, properties (owner points 3, 8, 9; 2026-12-05)
+
+The third wave of the owner's 15 syntax points (the tracker on the wiki's Language Development Roadmap page), in the
+native compiler (`okayscript/native/src/`) and the script VM (`okayscript/src/`, `okayscript/include/okayscript/`).
+Sections 72, 73 and 74 are round E8, async/events and script tasks in the engine, so this is 75 (it was 73 on its
+branch). Error codes OS2190 to OS2199. It extends what was
+there (rule 19d): the parser's `public` on members (accepted, never checked), the VM's run-time privacy check, its
+named arguments and its properties; no second system.
+
+- **Visibility, the rule (point 3).** The coordinator's announced default: a member (field, method, constructor,
+  property, accessor) with no word is **private**, as in a C++ class; `internal` is its module; `public` everyone.
+  "Private" means the type's own code: its methods, constructor, destructor and accessors, the lambdas written in
+  them, and the methods of an `extend` of the type written in the type's module, on any value of the type (a
+  `Richer(Account other)` method reads `other.cents`); the instances of one generic template are one type for this.
+  Top-level names keep their rule (`public`, else the module; `private` and `internal` may be written and mean the
+  same). The library's modules (`okay.*`) are one module for `internal`, because they are built and shipped together
+  and read each other's internals (okay.dynamic a List's items, okay.json a string's bytes); without that, List's
+  memory would have had to be `public`. **`protected` is refused** (OS2191) in both front ends: native types do not
+  inherit (interfaces and `extend` only), and in the VM the classes that extend a class already count as its own code,
+  so there is nothing left for it to mean. A destructor takes no word (it runs wherever the value ends, OS2192), an
+  interface's methods take none (they are public), and a method that implements an interface method must be `public`
+  (anyone holding the interface may call it; OS2192 names its declaration). An accessor may be less visible than its
+  property, never more (OS2192). One word per declaration (OS2192).
+- **Where it is checked (Check.cpp).** `Sees(sid, vis, module)`, built on `MemberSeen` (Check.hpp, shared with the
+  language server): a field read or written (`x.f`, a bare field name inside a method becomes `this.f` first), a method
+  call, `P(args)` (the constructor), a struct literal, `with`, `P(a, b)` made from the fields (each field they set),
+  `meta.Make` (it sets every field). A miss is **OS2190**, which names the member, the type and its declaration's
+  place, and the word that would make it visible there (`internal` when the use is in the member's module). Compiler-made
+  accesses are not checked: okay.meta's `f.Get(v)` (already filtered, below), a tuple's items (`$tuple`, and tuple
+  types' literals), `$init`, and the lowering's own field reads (foreach over a List reads its items in Lower.cpp).
+- **okay.meta and the made methods.** `meta.Fields<T>()`, `meta.Count<T>()` and `meta.All<T>()` see only the fields
+  visible at the use site, renumbered (`f.index` counts the fields seen, so `index < Count` stays true); a free generic
+  over a type with private fields sees only its public ones. An interface's default body that a type takes by listing
+  the interface is that type's own code (the type asked for it), so `Equality`, `Hashing`, `Ordered`, `Copying`, `Text`,
+  `json.Fields`, `binary.Fields` and `Fieldwise` work on every field: **json.Fields saves and loads private fields too**
+  (the decision the brief left open; the safe default it named). The copies of default bodies are public methods.
+- **Named arguments (point 8).** `F(1, height: 4)`, the VM's form. The parser keeps the names beside the arguments
+  (`Expr::argNames`); the checker's `NameArgs` puts the arguments in parameter order before anything else looks at them
+  (generic inference included) and fills a skipped parameter with its default value (the same `defaultArg` copy
+  FillDefaults makes, checked in the function's module), then clears the names: the tree is the positional call's, so
+  the IR is too (`same_code/named_args`). Functions, methods, constructors (generic ones: the template's constructor),
+  interface methods through an interface value, and `P(name: v)` made from the fields (which becomes a struct literal
+  with those names, its values worked out as written). Refused: an unknown name (OS2193, listing the parameters), a
+  parameter given twice (OS2194), a positional argument after a named one (OS2195), a required parameter left out, and
+  names for a callee that has none, a function value or a built-in (OS2196; `Call` refuses any names a path did not
+  take). **Evaluation order:** the arguments run in parameter order (zero cost: no temporaries). When named arguments
+  are written in another order and two of the moved ones contain a call, the order the program runs them in would
+  differ from the written one: OS2197 (decided instead of silently running them out of written order, or adding
+  temporaries that would change ownership and the code).
+- **Properties (point 9).** The VM's form, used in both: `T Name { get { .. } set { .. } }`, `get => expr`, a
+  visibility word before an accessor. The parser makes the accessors methods named `get_Name` (`this` read, result T)
+  and `set_Name` (`ref this`, one parameter `T value`), the names the VM gives them, so they show in traces and can be
+  called by name, and a struct cannot have a property and a method of those names. The checker turns `x.Name` into the
+  call `x.get_Name()` (`PropertyRead`), `x.Name = v` into `x.set_Name(v)`, and `x.Name op= v` / `x.Name++` into
+  `x.set_Name(x.get_Name() op v)` (`PropertyWrite`; refused when the code before `.Name` calls something, since it would
+  run twice, OS2198); a property's name alone inside a method is `this.Name`. A property is not a place: `ref x.Name`
+  is OS2198, okay.meta does not list it, literals do not set it. Zero cost: the same trees as the method calls, so the
+  same IR once inlined (`same_code/properties` compares a program with properties against the same program calling
+  `get_`/`set_` methods by hand). Not done: properties in interfaces; `{ get; set; }` without bodies is OS2199 (it would
+  be a field).
+- **The script VM, made to agree.** Private was "the same object only" (`SameInstance`); it is now the class's own code
+  (`methodClass` or a class extending it is the member's owner) on any object, as native. `internal` (the whole script
+  file, one module) is kept per member (`FieldDef`/`MethodDef::isInternal`) and is not shown in the Inspector. A
+  constructor was always public; it now has the written visibility, private by default, checked in `MakeInstance`. An
+  accessor's own word (`private set`) was ignored; it is kept. `protected` is OS2191 and a word on a destructor OS2192,
+  at parse time. A property's name alone inside a method was read as an unknown global; it now runs the accessor
+  (`SelfProperty` in `Get`, `Assign`, `AssignCached`). `new P(y: 4, x: 1)` takes named arguments (`NewExpr::argNames`,
+  `Op::New` with its name list in `c`), and a constructor with default values takes fewer values (it needed the exact
+  count). Bytecode files are language version 3 (a visibility byte may be 2, `new` may carry names); version 2 files
+  are refused with "compile again".
+- **Migration (point 14's tool, rule 19c: one tool).** Step 9 of `scripts/okayscript_migrate_types.py`, `--visibility`:
+  it runs `okayscript check --visibility-list` on each program (the checker notes, instead of failing, each declaration a
+  use needs made visible, `file:line:col: word`), writes `public` before the declaration (after its attributes; a wider
+  word replaces `internal`/`private`, never the reverse), `internal` in the library when the use is in the library, and
+  handles test folders, `.flags` files, `--emit obj` programs and the wiki's ```okayscript blocks. Run over the
+  library (rebuilt between runs), the native tests, the engine ports, the self-hosted lexer and the wiki. Results:
+  1,154 declaration lines in 238 files: 11 library files (only `internal` words, apart from okay.fs's `Info` fields
+  `size`, `isDir`, `modifiedNs`, which programs read and are `public`), 15 wiki pages, the rest tests and engine ports. Fixed by hand: one
+  test that read a List's memory (`os_cmdline`, now copies the items), one that used okay.meta on a type with private
+  fields (`when_type_kinds`, fields made `public`), a destructor written `public` (`err_cleanup`), the tuple types'
+  items (`internal`), the expected columns of 9 tests whose line gained a word, and the VM scripts with a constructor
+  (`public constructor`, 14 places: CLI cases, the bytecode example, C++ test strings, one wiki block). The known gap is
+  closed: `m.Find(1)` on a Map from user code is OS2190 (`bad/vis_map_find`), and so is a List's `items`.
+  `okayscript migrate` (a person's own project) has the same step as its step 9: in the native compiler's `okayscript`
+  it checks each native file with the list on (`SetVisibilityLister` in `okayscript/native/src/Driver.cpp`) and writes
+  `public` in the project's own files; the words and the refusal codes are in `okayscript/src/MigrateRules.inc`
+  (`[visibility]`, `refused`), which the script reads too. Written from the script's step, compared with it on the
+  same project (`commands.sh`, `test_okayscript_migrate_cmd.py`).
+- **Language server.** Completion after `value.` offers only the members visible at the cursor (the enclosing
+  function's module and type), and properties as properties; hover and the outline show the words and the properties.
+- **Tests.** `run/visibility` (two modules), `run/named_args`, `run/properties`, `panic/property_get_panic`, 35
+  `bad/` tests (`vis_*`, `named_*`, `prop_*`), `same_code/named_args` and `same_code/properties`, one LSP check; VM:
+  `test_classes.cpp` (visibility, accessors, `new` with names), `tests/okayscript_cli/members`, `vm_expected.txt`.
+- **Written from** the owner's points 3, 8 and 9, the syntax inspection of 2026-12-04, and general language ideas
+  (member access control, named arguments matched to parameters, accessor methods); our own code, names and messages.
+  The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
+  conflicts: none found.
+
+## 80. Comparative ports: AI grid paths, perception and navmesh paths (2026-12-06)
+
+The first pieces of "AI and navigation" (`docs/status/okayscript_migration.md`), ported the way of section 59: written
+again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same inputs.
+The engine keeps running its C++; nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/ai/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `grid_path.okay` (C interface `grid_path_c.okay`) | `Navigation::GridPath`, `GridLineClear`, `SmoothGridPath` (`AI/NavigationGrid.cpp`) and the dense A* of `AI/GridAStar.hpp` | `grid_path_compare` (includes `NavigationGrid.cpp`; `Tilemap` is inline) | 6,000 searches on grids up to 80 x 80 (walls 0-55%, open grids full of equal routes, grids cut in two; 4 and 8 directions; prices including 0, negative, infinite, NaN and lists of the wrong length; smoothing; ends on walls, outside, equal), 7 bad sizes, 50,000 line tests, 6,000 string pulls (found paths and random walks): the same cells in the same order |
+| `perception.okay` (C interface `perception_c.okay`) | `HorizontalDistance`, `InSightCone`, and `Sense` after its ray (`SenseWithLine`), moved from `AI/Perception.cpp` to the new `AI/PerceptionMath.hpp` (inline, only `Vec3`; the cone's cosine is its own function, `SightConeCosine`, which the test reuses for its acos check) so the test can include them; `Perception.cpp` keeps the ray and calls `SenseWithLine` | `perception_compare` | 200,000 cases: targets near, far, behind, on top, exactly on the cone's edge; facings straight up; cones 0-365 degrees; deaf and hearing; line of sight on and off with either ray answer: the same distance bits and flags |
+| `navmesh.okay` (C interface `navmesh_c.okay`) | `NavMesh::FindPath` and `FindNearestPoly` with what they call: the lookup grid (`BuildGrid`, `PolysNear`), `HeightAt`, `FindPolyPath` (area mask, area costs, off-mesh edges), `PortalLeftRight`, `StringPull` (`AI/NavMesh.cpp`); the mesh comes in as the C++ keeps it after `Finalize` | `navmesh_compare` (includes `NavMesh.cpp`) | 400 random meshes (irregular grids of rectangles with holes, sloped corners, rectangles of no or 0.0005 width, areas 0-4, partial portals in either order, second floors 3 units up, one empty mesh, some wider than 64 grid cells), 25 queries each (on, beside and off the mesh, either floor, smoothed or not, no filter or a random mask, costs including 0 and below 0, up to 4 off-mesh edges): the same corners, float bits and edge ids; 20,000 nearest-polygon queries |
+
+- **How the search is matched.** The C++ open list is `std::priority_queue` of (f, cell id) under `std::greater`: the
+  smallest f first, the smaller id on a tie. The port keeps its own binary min-heap with that order. Because a cell is
+  only pushed again with a strictly smaller g, two entries are never ordered differently by any correct heap, so the
+  pop sequence, and so every path, is the same. Every float step is the C++'s in its order (`ng = g + step * price`,
+  `f = ng + h`, the octile heuristic `(dx + dy) + (1.41421356 - 2) * min(dx, dy)`, times the cheapest price). Breaking
+  the tie rule on purpose changes 1,107 of the 6,000 paths; the line test's corner rule, 235 paths and 116 lines. The
+  navmesh search uses the same heap (grid_path's `OpenList`, public for it) with the polygon as the id, as the C++'s
+  `std::push_heap` of (f, polygon) pairs; the funnel's `<=` broken on purpose changes 2,970 of the 10,000 navmesh paths,
+  the area cost 514, HeightAt's 1e-4 flat-case limit 134 paths and 192 nearest points.
+- **acos.** `InSightCone` compares `acos(dot)` in degrees with half the cone. glibc 2.39's `acosf` is not correctly
+  rounded (on 40 million floats in [2^-31, 1), 418,088 are off from `acosl` rounded to float, against 4,986 for
+  `math.Acos`), so on the cone's exact edge the C++'s answer depends on the C library (Linux and Windows differ). The
+  test recomputes a differing case with a correctly rounded acos; 53 of 200,000 cases needed it, none differed
+  otherwise. The count goes to standard error only with `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
+- **The C interface in its own file.** A windows-x64 program may not contain `export "C"` (OS2040), and the shipped
+  example `examples/okayscript_ai/path_demo.okay` imports the ports, so each port's export list lives in `*_c.okay`,
+  which imports the port and wraps each function (an export list names only its own module's functions, OS2180).
+  Only the `*_c.okay` file is listed in the test's `.sources`: its object carries the imported port.
+- **Module names.** `grid_path`, `perception` and `navmesh`, not `engine.ai.*`: imports are looked for beside the importing file
+  and beside the program, and there is no package root yet (the "Math" row's plan).
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): the 6,000 searches 0.33x (`--release`)
+  to 0.64x (debug) the C++ time, because the C++ string pulling rebuilds the whole open grid for every line test;
+  one 200 x 200 priced eight-way search 2.2x (`--release`) to 3.0x (debug); `Sense` 1.6-4.6x per call (acos in double,
+  and three structs by value across the C boundary); navmesh paths 11.5x (`--release`) to 19-37x (debug), because the port builds the lookup grid (up to
+  600 x 600 cells on the widest test meshes) and its scratch lists on every call, where the C++ keeps them in the mesh:
+  the C interface has no mesh handle yet. No speed work was done.
+- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no
+  priority queue in `okay.collections`; C-library float functions cannot be matched bit for bit; `export "C"` refused
+  in windows-x64 programs; export lists only of the own module; no package root; no `List` of n copies of a value.
+
+**Written from** our own C++ (the functions named above) and the textbook A* algorithm (Hart, Nilsson and Raphael,
+1968) and binary heap; the line test from plain geometry (where a segment meets the grid lines); the funnel from the
+general string-pulling idea (a funnel from the apex to the portal ends that narrows and drops a corner where its sides
+cross), following our C++'s steps. Our own code. Possible
+IP conflicts: none found.
+
+## 81. A kept navmesh, Finalize and Raycast (2026-12-06)
+
+The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmesh.okay`, `navmesh_c.okay`).
+
+- **A kept mesh.** `navmesh.Mesh` holds what `okay::NavMesh` holds between queries: the vertices, polygons and links
+  (as `List`s, copied in), the mesh bounds, the lookup grid, and the search's scratch lists (`g`, `parent`,
+  `parentLink`, the epoch stamps that make old entries count as unseen so nothing is cleared per query, `closed`,
+  the `PolysNear` marks with their own stamp, the open list, the near-polygon, path, funnel and corner lists). Every
+  query takes it by `ref` and reuses the lists. `Build(vertices, polys, links)` makes one from the arrays before
+  `Finalize`; `FromFinalized` from arrays `Finalize` filled in (the round-1 interface uses it once per call).
+- **The handle.** `okay_navmesh_create` allocates one `Mesh` with `okay.mem.Alloc`, stores `Build`'s result into it
+  (`*p = value`) and returns its address as a `uint64_t`; `okay_navmesh_destroy` moves the `Mesh` out (so its lists
+  are cleaned up when the function ends) and frees the block. `path`, `nearest` and `raycast` pass `ref *p` to the
+  port; `polys`, `links` and `bounds` copy the finalized arrays out for the test. `create` refuses (returns 0) arrays
+  `Finalize` would read out of range: a corner that names no vertex, a link from no polygon. A handle of 0 is a mesh
+  with nothing on it.
+- **Finalize.** Per polygon its bounds (start at 1e30 / -1e30, `std::min` / `std::max` over the four corners, NaN
+  handled the same way) and centre (`+= v * 0.25`, in corner order); the links grouped by `from` with a counting sort,
+  which is stable as `std::stable_sort` is (links of one polygon keep their order); `firstLink` / `linkCount`; the mesh
+  bounds; the grid; the scratch sizes. The fields `Finalize` fills in are given rubbish in the test, so a port that
+  read them would differ. The area sums for random points are not ported (random points are not).
+- **Raycast.** From the start snapped onto the mesh, leave each rectangle by the side the line crosses first (the
+  smallest crossing parameter of the sides it moves toward, `kEps` on the direction), clamp a negative parameter to 0,
+  and go on through a link on that side (both ends within 1e-3 of it) whose span holds the crossing point (1e-3 to
+  spare), nudged 1e-5 of the direction past it; stop at a side with no such link, when the end is inside the rectangle
+  (with `kEps`), or after polygons + 2 steps. One difference by design: a link leading to no polygon makes the C++
+  read past its array; the port stops there as at a wall (the test meshes have none).
+- **Tests** (`navmesh_compare`): `Finalize` on 400 meshes (39,428 links), polygons, links and bounds byte for byte;
+  10,000 paths through the handle and through the round-1 interface; 20,000 nearest-polygon queries through both;
+  40,000 raycasts (random, along x, along z, of no length, ending up to 200 units off the mesh): the same answer, hit
+  point bits and last polygon. 0 differences, debug and `--release`, as objects, as a shared library and as Windows
+  code through the stand-ins. Mutations seen failing: the 1e-5 nudge made 1e-4, 4,275 raycasts; the clamp of a
+  negative parameter dropped, 81 raycasts; the centre summed then scaled, 398 meshes.
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, machine loaded by other builds): paths on the kept mesh 2.1x
+  (`--release`) to 3.5x (debug) the C++ time (was 11.5x to 37x with the grid built per call), raycasts 1.7x to 2.6x,
+  create (copy in, Finalize, grid, scratch) 7.2x to 8.2x the C++ copy-and-Finalize. The round-1 interface now copies
+  the arrays into a `Mesh` per call, 22x to 33x. No other speed work was done.
+- **Gap found:** no library type for one value on the heap that C owns through a handle (`Box<T>` has no way to give
+  up its pointer and take it back); the port writes `Alloc`, `*p = value`, a move out and `Free` by hand.
+
+**Written from** our own C++ (`NavMesh::Finalize`, `BuildGrid`, `Contains`, `Raycast` in `engine/src/AI/NavMesh.cpp`,
+the same float operations in the same order and the same constants), the general counting sort, and plain geometry
+(where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.

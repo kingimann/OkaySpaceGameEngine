@@ -71,7 +71,7 @@ struct Wide : json.Fields {
     long f66 = 66
     long f67 = 67
     long f68 = 68
-    long f69 = 69
+    public long f69 = 69
     @json(required) long last
 }
 function T(string_view t) {

@@ -12,32 +12,32 @@ interface Shape {
 }
 
 struct Counter : Shape {
-    long n
+    public long n
     long step
-    constructor(long start, long by = 1) {
+    public constructor(long start, long by = 1) {
         n = start
         step = by
     }
     destructor() { print(-n) }  // runs when the owner of the value ends
-    function Area(this) -> long { return n * step }
-    function Bump(ref this) { n += step }
-    function Slot(ref this) -> ref long { return n }
+    public function Area(this) -> long { return n * step }
+    public function Bump(ref this) { n += step }
+    public function Slot(ref this) -> ref long { return n }
 }
 
 class Node {
-    string name  // its own copy: a class object cannot keep a view of its caller's text (round E5, the view rule)
-    constructor(string_view n) { name = string(n) }
+    public string name  // its own copy: a class object cannot keep a view of its caller's text (round E5, the view rule)
+    public constructor(string_view n) { name = string(n) }
     destructor() { print(name) }
 }
 
 struct Box<T> {
     T value
-    constructor(T v) { value = v }
-    function Get(this) -> T { return value }
+    public constructor(T v) { value = v }
+    public function Get(this) -> T { return value }
 }
 
 extend Counter {
-    function Twice(this) -> long { return n * 2 }
+    public function Twice(this) -> long { return n * 2 }
 }
 
 function Pick<T>(T a, T b, bool second) -> T {

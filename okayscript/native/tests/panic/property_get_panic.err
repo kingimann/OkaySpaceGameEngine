@@ -1,0 +1,3 @@
+panic: division by zero
+  at property_get_panic.Ratio.get_Value (panic/property_get_panic.okay:5:36)
+  at main (panic/property_get_panic.okay:10:9)

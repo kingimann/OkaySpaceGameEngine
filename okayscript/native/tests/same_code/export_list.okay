@@ -7,8 +7,8 @@ import okay.math
 public struct V : math.Fieldwise<float> {
     float x
     float y
-    function Len2(this) -> float { return x * x + y * y }
-    function Grow(ref this, float s) {
+    public function Len2(this) -> float { return x * x + y * y }
+    public function Grow(ref this, float s) {
         x *= s
         y *= s
     }

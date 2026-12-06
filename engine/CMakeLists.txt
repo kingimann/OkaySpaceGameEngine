@@ -280,6 +280,7 @@ add_library(okay_engine
     src/Scripting/OkayApi_World.cpp
     src/Scripting/OkayApi_Physics.cpp
     src/Scripting/OkayApi_Media.cpp
+    src/Scripting/OkayApi_Widgets.cpp
     src/Scripting/OkayApi_Services.cpp
     src/Scripting/ScriptBindings.cpp
     src/Scripting/ScriptBindingsGenerated.cpp
@@ -570,6 +571,7 @@ add_library(okay_engine
     src/Automation/Mcp.cpp             # the table served over MCP (JSON-RPC 2.0); okay mcp and the editor's link use it
     src/Automation/SystemCommands.cpp  # job.*, light.*, nav.*, material.*, terrain.*, animgraph.*, timeline.* (each on its own system)
     src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
+    src/Automation/Chat.cpp            # the AI chat's model: SSE parser, stream assembly, chats, Markdown, settings (no UI)
     src/Automation/Agent.cpp           # the AI agent: a Messages API tool-use loop over the command table (AI Agent panel, okay agent)
     src/Automation/Link.cpp            # the editor's automation link: 127.0.0.1 only, a per-session token (okay mcp's bridge)
     src/Render/FbxReader.cpp
@@ -942,6 +944,9 @@ okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/
 # Inflate calls CRC-32 and Adler-32 through their C names (okay_crc32, okay_adler32): it needs the checksums system.
 okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay NEEDS CHECKSUMS)
 okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
+# The input glue's decisions (engine/include/okay/Input/InputLogic.hpp): TapHold, the physical-key glue, the touch
+# controls and game input; the scene walks and OkayInput calls stay C++.
+okay_okayscript_system(okay_engine NAME INPUT SOURCE okayscript/engine/input/input.okay)
 
 add_library(okay::engine ALIAS okay_engine)
 

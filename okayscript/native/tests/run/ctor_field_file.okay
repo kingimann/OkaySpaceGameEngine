@@ -7,14 +7,14 @@ import okay.fs
 // constructor's `file = ..` first closed that handle 0. Now the first `=` closes nothing, a later `=` closes the file it
 // replaces, and the File is closed once when the Log ends.
 struct Log {
-    fs.File file
-    long lines
+    public fs.File file
+    public long lines
 
-    constructor(string_view path) {
+    public constructor(string_view path) {
         lines = 0
         file = fs.Create(path) catch fs.File()
     }
-    function Line(ref this, string_view text) {
+    public function Line(ref this, string_view text) {
         try {
             try file.Write(text)
             try file.Write("\n")

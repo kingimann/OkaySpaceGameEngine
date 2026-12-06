@@ -257,6 +257,85 @@ and compares both with the engine's own answer; hit stop is checked through `Tim
 | `mouse_wheel()` (written twice, in `OkayScriptVM_Gameplay.cpp` and `_Input.cpp`) | `Okay.Input.mouse_wheel` | none |
 | `hit_stop(seconds, scale)` | `Okay.Time.hit_stop` | `hit_stop()` with no length warns once (did nothing silently); negative numbers count as 0 (the engine already ignored them) |
 
+**Area 2, objects** (branch `claude2/okayscript-one-front-3`): `name`, `set_name`, `tag`, `set_tag`, `has_tag` and
+`tag_of` are now `Okay.Objects.name` / `set_name` / `tag` / `set_tag` / `has_tag` (`tag_of("Door")` is
+`Okay.Objects.tag("Door")`). Checked in `test_script_vm_aliases` (the old and new names on this object and on another
+one). Visible: each takes an optional object as its last argument now; with no object to work on (a missing name, a
+script on no object) it warns once instead of answering "" or doing nothing; `tag_of("self")` is no longer this object
+(use `tag()`). Not aliased: `set_parent` (the API puts the object at the root when the parent's name is not found; the
+VM leaves it where it is) and `parent_of` (a name against an object).
+
+**Area 3, UI** (same branch): `set_text`, `set_image`, `ui_get_text` and `ui_clicked` are now `Okay.UI.set_text` /
+`set_image` / `text` / `was_clicked`, checked in `test_script_vm_aliases`. Visible: `set_text` also sets a button's or
+toggle's label, `set_image` also sets a SpriteRenderer and refuses a path outside the game; on an object with nothing to
+change, or a missing name, they warn once instead of doing nothing.
+
+**Most of the other "same" rows are not the same.** Reading the bodies showed 33 that only share a name or an engine
+call: `stop` stops the body (`Okay.Audio.stop` a sound), `save` / `load` keep keys in a file (`Okay.Save.*` whole-game
+slots), `exists` asks about an object (`Okay.Save.exists` about a slot), `show` / `hide` the renderer (the API switches
+the object), the network and crafting calls answer 1 / 0 (the API yes / no), several take their arguments in another
+order. They now have their own mark, **differs**, with the reason, in `scripts/vm_builtin_coverage.py`
+(`CHECKED_DIFFERENT`). Each needs its own API entry or a decision before it can go. Then the last 43 "same" rows were
+read the same way, and none is a true match: one-number getters (`scale_x`, `forward_x`, `velocity_x`, `action_x`)
+against API entries that answer a vector, the VM's own timers against engine timers (`after`, `every`), slot facts
+(`save_date`) matched to `Okay.Save.label`, a child model's animation machine (`anim_state`). So every row the name
+match called "same" is now either an alias (17 built-ins so far) or **differs** (76), and the page's "same" count is 0.
+
+Area 4, animation: `anim_set_float`, `anim_set_bool`, `anim_trigger`, `anim_get_float` and `anim_state` are now
+aliases of `Okay.Animation.set_number` / `set_flag` / `fire` / `number` / `state`. To make them match, the API took
+the VM's better rule: `Okay.Animation.*` now finds the AnimStateMachine on the object, then on its children (a child
+model), then on its parents, like `FindAnimComponent`. Visible changes: `Okay.Animation.*` now works when the machine
+sits on a child model; the old `anim_*` names now warn once when there is no machine instead of doing nothing quietly.
+`anim_get_bool` (answers 1 / 0) and `anim_get_int` stay hand-written. Checked by running script in
+`test_script_vm_aliases` (suite "animation state machine on the model").
+
+Component rows, group 1 (transform, physics, audio): the API grew six entries, each written from our own engine
+code: `Okay.Transform.move_local_by` (Transform::Translate), `local_rotation` / `set_local_rotation`
+(Transform::localRotation), `Okay.Audio.master_volume` / `set_master_volume` (AudioMixer::masterVolume, NaN ignored)
+and `set_muted` (AudioMixer::muted). Then thirteen VM names became aliases: `move`, `set_pos`, `move3`, `set_pos3`,
+`rotate3`, `set_rot3`, `rotation_euler`, `add_force3`, `add_impulse3`, `set_velocity3`, `set_volume`, `volume`,
+`mute`. The shared call reads three numbers in a row as one vector, so `move3(1, 0, 0)` and `move(2, -1)` (Z 0) call
+the vector entries unchanged. Visible changes: `set_velocity3` now wakes a sleeping body and works on a 2D body;
+`add_force3` / `add_impulse3` also push a 2D body; all of them warn once when the object has no body instead of doing
+nothing quietly; a call with no numbers at all warns instead of moving by 0; `set_volume()` with no number warns
+instead of setting the volume to 1 (the volume is required, so the visual-script check `vs_registry_effect` sees
+every form of the node do something). Checked by running script in
+`test_script_vm_aliases` (suites "transform", "physics", "audio"). Still different, so not aliased: `set_scale3`
+(a missing axis is 1, the API's 0), `set_gravity3` (3D only; the API also sets 2D gravity), `move_to`,
+`on_key_move`, `on_key_move3`, `look_at3` and `move_toward3` (an object, not a point).
+
+Component rows, group 2 (music player and particles, branch `claude2/okayscript-one-front-4`): new entries
+`Okay.Audio.music_play` / `music_next` / `music_previous` / `music_stop` / `music_pause` / `music_resume` (the scene's
+first MusicPlayer), `Okay.Audio.set_ducking` and `mute_group` (AudioMixer), and a new area `Okay.Particles` with
+`emit`, `set_playing` and `alive` (ParticleSystem). The VM's `music_*`, `set_ducking`, `mute_group`, `emit`,
+`particles_on` and `particles_alive` are now aliases of them. Visible: with no MusicPlayer in the scene or no
+ParticleSystem on the object they warn once instead of doing nothing (`music_play` still answers false);
+`music_play("")` replays the current track instead of adding an empty track; `mute_group` with an unknown group name
+warns. Checked in `test_script_vm_aliases` (suites "music player, ducking and group mute" and "particles").
+
+Component rows, group 3 (UI widgets, same branch): 66 new `Okay.UI` entries in a new file
+`engine/src/Scripting/OkayApi_Widgets.cpp`, written from the widgets' own headers (each body is one call of the
+widget): sliders, toggles, dropdowns, tabs (`select_tab`, `set_tab_badge`, `close_tab` ...), search bar, date picker,
+accordion, breadcrumbs, pager, skeleton, bottom sheet, crosshair, ring progress, scroll view, tooltip, text field,
+and the scene-wide toast (`show_toast`), modal, dialogue box and damage numbers. The API keeps its rule that the
+object comes last (`Okay.UI.set_tab_badge(tab, badge, widget)`); the old names take the widget first
+(`ui_set_tab_badge(widget, tab, badge)`), so a new VM helper, `aliasTargetFirst`, moves the first argument to the
+object's place (filling left-out optional arguments with their defaults) and calls the same shared function. 73 VM
+built-ins became aliases this way or plainly (`set_tab_badge(tab, n)`, `slider_value()`, `toggle_on()`,
+`set_toggle`, `tab_value`, `set_tab` on the script's own object). Visible: a missing widget, a missing argument or
+a scene with no toast / modal now warns once instead of doing nothing. Not aliased: `set_slider` (it uses
+`UISlider::SetValue`, which snaps and fires on_change; `ui_set_slider` sets the value as it is), `ui_radio_value`
+(a radio group by name), and the ones whose "nothing there" answer is -1 (`slot_value`, `swatch_value`,
+`ui_dialogue_choice`). Checked in `test_script_vm_aliases` (suite "ui widgets").
+The visual-script side came along: every new entry is a node in the playground coverage graph
+(`examples/visual_script/playground/coverage.okayvs`), each sits in the palette topic of its job (sliders under
+Buttons & Inputs, tabs and pages under Bars & Layout, toasts and modals under Popups & Dialogs, music under Music &
+Volume, particles under Particles & Trails; `editor/VisualScriptPlaceRules.hpp`), and `vs_registry_effect` now also
+watches the mixer's ducking and group mutes, so `Okay.Audio.set_ducking` is proven like the rest.
+
+What is left of step 5 is the 106 "component" rows (the same check against the generated bindings) and the 867
+"missing" ones (the API has to grow first).
+
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a
 yes/no), `mouse_x` / `mouse_y` (one number each; the API gives a vector), `slow_motion` (arguments the other way round).
 The coverage page now lists the done aliases at the top (1,221 built-ins left: same 86, component 166).

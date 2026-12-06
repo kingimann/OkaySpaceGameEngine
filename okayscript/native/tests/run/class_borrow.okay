@@ -7,11 +7,11 @@ import okay.mem
 class Vec {
     double x
     double y
-    constructor(double a, double b) {
+    public constructor(double a, double b) {
         x = a
         y = b
     }
-    function Dot(Vec o) -> double {
+    public function Dot(Vec o) -> double {
         return x * o.x + y * o.y
     }
     destructor() {
@@ -20,11 +20,11 @@ class Vec {
 }
 
 class Bag {
-    List<Vec> items
-    function Keep(Vec v) {
+    public List<Vec> items
+    public function Keep(Vec v) {
         items.Push(v)            // kept: counted here
     }
-    function Take(own Vec v) {
+    public function Take(own Vec v) {
         items.Push(v)            // taken over: no count change
     }
 }

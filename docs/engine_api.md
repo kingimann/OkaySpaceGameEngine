@@ -1160,12 +1160,18 @@ Maths helpers.
 | `Okay.Transform.LocalPosition(target)` | `Okay.Transform.LocalPosition/1` | value | target (Object) | Result (Vector3) | Where the object is relative to its parent. |
 | `Okay.Transform.SetLocalPosition(position)` | `Okay.Transform.SetLocalPosition/1` | step | position (Vector3) | - | Place the object relative to its parent. |
 | `Okay.Transform.SetLocalPosition(position, target)` | `Okay.Transform.SetLocalPosition/2` | step | position (Vector3), target (Object) | - | Place the object relative to its parent. |
+| `Okay.Transform.MoveLocalBy(offset)` | `Okay.Transform.MoveLocalBy/1` | step | offset (Vector3) | - | Move the object by an offset relative to its parent (in its parent's units). |
+| `Okay.Transform.MoveLocalBy(offset, target)` | `Okay.Transform.MoveLocalBy/2` | step | offset (Vector3), target (Object) | - | Move the object by an offset relative to its parent (in its parent's units). |
 | `Okay.Transform.Rotation()` | `Okay.Transform.Rotation/0` | value | - | Result (Vector3) | The object's turn in the world as degrees around X, Y and Z. |
 | `Okay.Transform.Rotation(target)` | `Okay.Transform.Rotation/1` | value | target (Object) | Result (Vector3) | The object's turn in the world as degrees around X, Y and Z. |
 | `Okay.Transform.SetRotation(degrees)` | `Okay.Transform.SetRotation/1` | step | degrees (Vector3) | - | Turn the object to degrees around X, Y and Z (world). |
 | `Okay.Transform.SetRotation(degrees, target)` | `Okay.Transform.SetRotation/2` | step | degrees (Vector3), target (Object) | - | Turn the object to degrees around X, Y and Z (world). |
 | `Okay.Transform.TurnBy(degrees)` | `Okay.Transform.TurnBy/1` | step | degrees (Vector3) | - | Turn the object further by degrees around its own X, Y and Z. |
 | `Okay.Transform.TurnBy(degrees, target)` | `Okay.Transform.TurnBy/2` | step | degrees (Vector3), target (Object) | - | Turn the object further by degrees around its own X, Y and Z. |
+| `Okay.Transform.LocalRotation()` | `Okay.Transform.LocalRotation/0` | value | - | Result (Vector3) | The object's turn relative to its parent as degrees around X, Y and Z. |
+| `Okay.Transform.LocalRotation(target)` | `Okay.Transform.LocalRotation/1` | value | target (Object) | Result (Vector3) | The object's turn relative to its parent as degrees around X, Y and Z. |
+| `Okay.Transform.SetLocalRotation(degrees)` | `Okay.Transform.SetLocalRotation/1` | step | degrees (Vector3) | - | Turn the object to degrees around X, Y and Z relative to its parent. |
+| `Okay.Transform.SetLocalRotation(degrees, target)` | `Okay.Transform.SetLocalRotation/2` | step | degrees (Vector3), target (Object) | - | Turn the object to degrees around X, Y and Z relative to its parent. |
 | `Okay.Transform.Scale()` | `Okay.Transform.Scale/0` | value | - | Result (Vector3) | The object's size relative to its parent. |
 | `Okay.Transform.Scale(target)` | `Okay.Transform.Scale/1` | value | target (Object) | Result (Vector3) | The object's size relative to its parent. |
 | `Okay.Transform.SetScale(scale)` | `Okay.Transform.SetScale/1` | step | scale (Vector3) | - | Set the object's size relative to its parent. |
@@ -1295,6 +1301,38 @@ Maths helpers.
 | `Okay.Audio.OneShotAt(clip, position, volume)` | `Okay.Audio.OneShotAt/3` | step | clip (Text), position (Vector3), volume (Number) | - | Play a sound file once from a place in the world. |
 | `Okay.Audio.SetGroupVolume(group, volume)` | `Okay.Audio.SetGroupVolume/2` | step | group (Text), volume (Number) | - | One mixer group's volume, 0 to 1 ("Music", "SFX", "UI" or "Voice"). |
 | `Okay.Audio.GroupVolume(group)` | `Okay.Audio.GroupVolume/1` | value | group (Text) | Result (Number) | One mixer group's volume. |
+| `Okay.Audio.SetMasterVolume(volume)` | `Okay.Audio.SetMasterVolume/1` | step | volume (Number) | - | The volume of every sound together, 0 to 1 (an options menu's main slider). |
+| `Okay.Audio.MasterVolume()` | `Okay.Audio.MasterVolume/0` | value | - | Result (Number) | The volume of every sound together, 0 to 1. |
+| `Okay.Audio.SetMuted()` | `Okay.Audio.SetMuted/0` | step | - | - | Mute or unmute every sound (the mixer's mute switch). |
+| `Okay.Audio.SetMuted(on)` | `Okay.Audio.SetMuted/1` | step | on (Bool) | - | Mute or unmute every sound (the mixer's mute switch). |
+| `Okay.Audio.MuteGroup(group)` | `Okay.Audio.MuteGroup/1` | step | group (Text) | - | Mute or unmute one mixer group ("Music", "SFX", "UI" or "Voice"). |
+| `Okay.Audio.MuteGroup(group, on)` | `Okay.Audio.MuteGroup/2` | step | group (Text), on (Bool) | - | Mute or unmute one mixer group ("Music", "SFX", "UI" or "Voice"). |
+| `Okay.Audio.SetDucking()` | `Okay.Audio.SetDucking/0` | step | - | - | Dip the Music group while a Voice sound plays; the level (0 to 1) is how loud the music stays (-1 keeps the level). |
+| `Okay.Audio.SetDucking(on)` | `Okay.Audio.SetDucking/1` | step | on (Bool) | - | Dip the Music group while a Voice sound plays; the level (0 to 1) is how loud the music stays (-1 keeps the level). |
+| `Okay.Audio.SetDucking(on, level)` | `Okay.Audio.SetDucking/2` | step | on (Bool), level (Number) | - | Dip the Music group while a Voice sound plays; the level (0 to 1) is how loud the music stays (-1 keeps the level). |
+| `Okay.Audio.MusicPlay()` | `Okay.Audio.MusicPlay/0` | step | - | Result (Bool) | Play a track of the scene's MusicPlayer: a track number from 0, a file (added to the list when new), or nothing for the current track. False when it cannot be played. |
+| `Okay.Audio.MusicPlay(track)` | `Okay.Audio.MusicPlay/1` | step | track (Any) | Result (Bool) | Play a track of the scene's MusicPlayer: a track number from 0, a file (added to the list when new), or nothing for the current track. False when it cannot be played. |
+| `Okay.Audio.MusicNext()` | `Okay.Audio.MusicNext/0` | step | - | - | Go to the MusicPlayer's next track. |
+| `Okay.Audio.MusicPrevious()` | `Okay.Audio.MusicPrevious/0` | step | - | - | Go back to the MusicPlayer's track before. |
+| `Okay.Audio.MusicStop()` | `Okay.Audio.MusicStop/0` | step | - | - | Stop the music, fading out over some seconds (0 = at once). |
+| `Okay.Audio.MusicStop(fade)` | `Okay.Audio.MusicStop/1` | step | fade (Number) | - | Stop the music, fading out over some seconds (0 = at once). |
+| `Okay.Audio.MusicPause()` | `Okay.Audio.MusicPause/0` | step | - | - | Pause the music. |
+| `Okay.Audio.MusicResume()` | `Okay.Audio.MusicResume/0` | step | - | - | Go on with paused music. |
+
+## Okay.Particles
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Particles.Emit()` | `Okay.Particles.Emit/0` | step | - | - | Send out a burst of particles at once. |
+| `Okay.Particles.Emit(count)` | `Okay.Particles.Emit/1` | step | count (Number) | - | Send out a burst of particles at once. |
+| `Okay.Particles.Emit(count, target)` | `Okay.Particles.Emit/2` | step | count (Number), target (Object) | - | Send out a burst of particles at once. |
+| `Okay.Particles.SetPlaying()` | `Okay.Particles.SetPlaying/0` | step | - | - | Start the effect (a finished one-shot starts again) or stop it sending out particles. |
+| `Okay.Particles.SetPlaying(on)` | `Okay.Particles.SetPlaying/1` | step | on (Bool) | - | Start the effect (a finished one-shot starts again) or stop it sending out particles. |
+| `Okay.Particles.SetPlaying(on, target)` | `Okay.Particles.SetPlaying/2` | step | on (Bool), target (Object) | - | Start the effect (a finished one-shot starts again) or stop it sending out particles. |
+| `Okay.Particles.Alive()` | `Okay.Particles.Alive/0` | value | - | Result (Number) | How many of its particles are alive now. |
+| `Okay.Particles.Alive(target)` | `Okay.Particles.Alive/1` | value | target (Object) | Result (Number) | How many of its particles are alive now. |
 
 ## Okay.Animation
 
@@ -1346,6 +1384,136 @@ Maths helpers.
 | `Okay.UI.Progress(target)` | `Okay.UI.Progress/1` | value | target (Object) | Result (Number) | How full the progress bar or slider is. |
 | `Okay.UI.SetClickable(on)` | `Okay.UI.SetClickable/1` | step | on (Bool) | - | Let the button be clicked, or grey it out. |
 | `Okay.UI.SetClickable(on, target)` | `Okay.UI.SetClickable/2` | step | on (Bool), target (Object) | - | Let the button be clicked, or grey it out. |
+| `Okay.UI.SliderValue()` | `Okay.UI.SliderValue/0` | value | - | Result (Number) | A slider's value. |
+| `Okay.UI.SliderValue(target)` | `Okay.UI.SliderValue/1` | value | target (Object) | Result (Number) | A slider's value. |
+| `Okay.UI.SetSlider(value)` | `Okay.UI.SetSlider/1` | step | value (Number) | - | Set a slider's value. |
+| `Okay.UI.SetSlider(value, target)` | `Okay.UI.SetSlider/2` | step | value (Number), target (Object) | - | Set a slider's value. |
+| `Okay.UI.ToggleValue()` | `Okay.UI.ToggleValue/0` | step | - | Result (Bool) | True while a toggle is on. |
+| `Okay.UI.ToggleValue(target)` | `Okay.UI.ToggleValue/1` | step | target (Object) | Result (Bool) | True while a toggle is on. |
+| `Okay.UI.SetToggle(on)` | `Okay.UI.SetToggle/1` | step | on (Bool) | - | Switch a toggle on or off. |
+| `Okay.UI.SetToggle(on, target)` | `Okay.UI.SetToggle/2` | step | on (Bool), target (Object) | - | Switch a toggle on or off. |
+| `Okay.UI.DropdownValue()` | `Okay.UI.DropdownValue/0` | value | - | Result (Number) | The chosen option of a dropdown (0 = the first). |
+| `Okay.UI.DropdownValue(target)` | `Okay.UI.DropdownValue/1` | value | target (Object) | Result (Number) | The chosen option of a dropdown (0 = the first). |
+| `Okay.UI.DropdownText()` | `Okay.UI.DropdownText/0` | value | - | Result (Text) | The text of a dropdown's chosen option. |
+| `Okay.UI.DropdownText(target)` | `Okay.UI.DropdownText/1` | value | target (Object) | Result (Text) | The text of a dropdown's chosen option. |
+| `Okay.UI.SetDropdown(option)` | `Okay.UI.SetDropdown/1` | step | option (Number) | - | Choose a dropdown's option (0 = the first). |
+| `Okay.UI.SetDropdown(option, target)` | `Okay.UI.SetDropdown/2` | step | option (Number), target (Object) | - | Choose a dropdown's option (0 = the first). |
+| `Okay.UI.SetDropdownSearch(on)` | `Okay.UI.SetDropdownSearch/1` | step | on (Bool) | - | Give a dropdown a search box. |
+| `Okay.UI.SetDropdownSearch(on, target)` | `Okay.UI.SetDropdownSearch/2` | step | on (Bool), target (Object) | - | Give a dropdown a search box. |
+| `Okay.UI.SetDropdownMax(count)` | `Okay.UI.SetDropdownMax/1` | step | count (Number) | - | How many options a dropdown's list shows before it scrolls. |
+| `Okay.UI.SetDropdownMax(count, target)` | `Okay.UI.SetDropdownMax/2` | step | count (Number), target (Object) | - | How many options a dropdown's list shows before it scrolls. |
+| `Okay.UI.SetDropdownIcon(option, icon)` | `Okay.UI.SetDropdownIcon/2` | step | option (Number), icon (Text) | - | Put an icon next to one dropdown option. |
+| `Okay.UI.SetDropdownIcon(option, icon, target)` | `Okay.UI.SetDropdownIcon/3` | step | option (Number), icon (Text), target (Object) | - | Put an icon next to one dropdown option. |
+| `Okay.UI.Tab()` | `Okay.UI.Tab/0` | value | - | Result (Number) | The chosen tab of a tab bar (0 = the first). |
+| `Okay.UI.Tab(target)` | `Okay.UI.Tab/1` | value | target (Object) | Result (Number) | The chosen tab of a tab bar (0 = the first). |
+| `Okay.UI.TabText()` | `Okay.UI.TabText/0` | value | - | Result (Text) | The label of a tab bar's chosen tab. |
+| `Okay.UI.TabText(target)` | `Okay.UI.TabText/1` | value | target (Object) | Result (Text) | The label of a tab bar's chosen tab. |
+| `Okay.UI.SelectTab(tab)` | `Okay.UI.SelectTab/1` | step | tab (Number) | - | Choose a tab (0 = the first). |
+| `Okay.UI.SelectTab(tab, target)` | `Okay.UI.SelectTab/2` | step | tab (Number), target (Object) | - | Choose a tab (0 = the first). |
+| `Okay.UI.SetTabBadge(tab, badge)` | `Okay.UI.SetTabBadge/2` | step | tab (Number), badge (Number) | - | Badge a tab: 0 none, -1 a dot, a number shows the number. |
+| `Okay.UI.SetTabBadge(tab, badge, target)` | `Okay.UI.SetTabBadge/3` | step | tab (Number), badge (Number), target (Object) | - | Badge a tab: 0 none, -1 a dot, a number shows the number. |
+| `Okay.UI.SetTabEnabled(tab, on)` | `Okay.UI.SetTabEnabled/2` | step | tab (Number), on (Bool) | - | Let a tab be chosen, or grey it out. |
+| `Okay.UI.SetTabEnabled(tab, on, target)` | `Okay.UI.SetTabEnabled/3` | step | tab (Number), on (Bool), target (Object) | - | Let a tab be chosen, or grey it out. |
+| `Okay.UI.SetTabsClosable(on)` | `Okay.UI.SetTabsClosable/1` | step | on (Bool) | - | Give each tab a close button. |
+| `Okay.UI.SetTabsClosable(on, target)` | `Okay.UI.SetTabsClosable/2` | step | on (Bool), target (Object) | - | Give each tab a close button. |
+| `Okay.UI.CloseTab(tab)` | `Okay.UI.CloseTab/1` | step | tab (Number) | - | Close a tab. |
+| `Okay.UI.CloseTab(tab, target)` | `Okay.UI.CloseTab/2` | step | tab (Number), target (Object) | - | Close a tab. |
+| `Okay.UI.SearchText()` | `Okay.UI.SearchText/0` | value | - | Result (Text) | What is typed in a search bar. |
+| `Okay.UI.SearchText(target)` | `Okay.UI.SearchText/1` | value | target (Object) | Result (Text) | What is typed in a search bar. |
+| `Okay.UI.SetSearchText(query)` | `Okay.UI.SetSearchText/1` | step | query (Text) | - | Type into a search bar. |
+| `Okay.UI.SetSearchText(query, target)` | `Okay.UI.SetSearchText/2` | step | query (Text), target (Object) | - | Type into a search bar. |
+| `Okay.UI.SearchMatches()` | `Okay.UI.SearchMatches/0` | value | - | Result (Number) | How many entries a search bar's text matches. |
+| `Okay.UI.SearchMatches(target)` | `Okay.UI.SearchMatches/1` | value | target (Object) | Result (Number) | How many entries a search bar's text matches. |
+| `Okay.UI.SetDate(year, month, day)` | `Okay.UI.SetDate/3` | step | year (Number), month (Number), day (Number) | - | Set a date picker's day. |
+| `Okay.UI.SetDate(year, month, day, target)` | `Okay.UI.SetDate/4` | step | year (Number), month (Number), day (Number), target (Object) | - | Set a date picker's day. |
+| `Okay.UI.SetTime(hour, minute)` | `Okay.UI.SetTime/2` | step | hour (Number), minute (Number) | - | Set a date picker's time of day. |
+| `Okay.UI.SetTime(hour, minute, target)` | `Okay.UI.SetTime/3` | step | hour (Number), minute (Number), target (Object) | - | Set a date picker's time of day. |
+| `Okay.UI.DateText()` | `Okay.UI.DateText/0` | value | - | Result (Text) | A date picker's date and time as text. |
+| `Okay.UI.DateText(target)` | `Okay.UI.DateText/1` | value | target (Object) | Result (Text) | A date picker's date and time as text. |
+| `Okay.UI.ToggleSection(section)` | `Okay.UI.ToggleSection/1` | step | section (Number) | - | Open or close one section of an accordion. |
+| `Okay.UI.ToggleSection(section, target)` | `Okay.UI.ToggleSection/2` | step | section (Number), target (Object) | - | Open or close one section of an accordion. |
+| `Okay.UI.SectionOpen(section)` | `Okay.UI.SectionOpen/1` | value | section (Number) | Result (Bool) | True while an accordion's section is open. |
+| `Okay.UI.SectionOpen(section, target)` | `Okay.UI.SectionOpen/2` | value | section (Number), target (Object) | Result (Bool) | True while an accordion's section is open. |
+| `Okay.UI.SelectCrumb(crumb)` | `Okay.UI.SelectCrumb/1` | step | crumb (Number) | - | Go back to one step of a breadcrumb trail. |
+| `Okay.UI.SelectCrumb(crumb, target)` | `Okay.UI.SelectCrumb/2` | step | crumb (Number), target (Object) | - | Go back to one step of a breadcrumb trail. |
+| `Okay.UI.CrumbPath()` | `Okay.UI.CrumbPath/0` | value | - | Result (Text) | A breadcrumb trail as one text. |
+| `Okay.UI.CrumbPath(target)` | `Okay.UI.CrumbPath/1` | value | target (Object) | Result (Text) | A breadcrumb trail as one text. |
+| `Okay.UI.Page()` | `Okay.UI.Page/0` | value | - | Result (Number) | The page a pager shows. |
+| `Okay.UI.Page(target)` | `Okay.UI.Page/1` | value | target (Object) | Result (Number) | The page a pager shows. |
+| `Okay.UI.PageCount()` | `Okay.UI.PageCount/0` | value | - | Result (Number) | How many pages a pager has. |
+| `Okay.UI.PageCount(target)` | `Okay.UI.PageCount/1` | value | target (Object) | Result (Number) | How many pages a pager has. |
+| `Okay.UI.SetPage(page)` | `Okay.UI.SetPage/1` | step | page (Number) | - | Go to a page. |
+| `Okay.UI.SetPage(page, target)` | `Okay.UI.SetPage/2` | step | page (Number), target (Object) | - | Go to a page. |
+| `Okay.UI.SetLoading(on)` | `Okay.UI.SetLoading/1` | step | on (Bool) | - | Show a skeleton's loading shimmer, or the content. |
+| `Okay.UI.SetLoading(on, target)` | `Okay.UI.SetLoading/2` | step | on (Bool), target (Object) | - | Show a skeleton's loading shimmer, or the content. |
+| `Okay.UI.OpenSheet()` | `Okay.UI.OpenSheet/0` | step | - | - | Slide a bottom sheet up. |
+| `Okay.UI.OpenSheet(target)` | `Okay.UI.OpenSheet/1` | step | target (Object) | - | Slide a bottom sheet up. |
+| `Okay.UI.CloseSheet()` | `Okay.UI.CloseSheet/0` | step | - | - | Slide a bottom sheet down. |
+| `Okay.UI.CloseSheet(target)` | `Okay.UI.CloseSheet/1` | step | target (Object) | - | Slide a bottom sheet down. |
+| `Okay.UI.SheetIsOpen()` | `Okay.UI.SheetIsOpen/0` | value | - | Result (Bool) | True while a bottom sheet is up. |
+| `Okay.UI.SheetIsOpen(target)` | `Okay.UI.SheetIsOpen/1` | value | target (Object) | Result (Bool) | True while a bottom sheet is up. |
+| `Okay.UI.KickSpread(amount)` | `Okay.UI.KickSpread/1` | step | amount (Number) | - | Open a crosshair up for a moment (a shot's kick). |
+| `Okay.UI.KickSpread(amount, target)` | `Okay.UI.KickSpread/2` | step | amount (Number), target (Object) | - | Open a crosshair up for a moment (a shot's kick). |
+| `Okay.UI.SetSpread(spread)` | `Okay.UI.SetSpread/1` | step | spread (Number) | - | Set how far open a crosshair is. |
+| `Okay.UI.SetSpread(spread, target)` | `Okay.UI.SetSpread/2` | step | spread (Number), target (Object) | - | Set how far open a crosshair is. |
+| `Okay.UI.SetSpreadRecover(speed)` | `Okay.UI.SetSpreadRecover/1` | step | speed (Number) | - | How fast a crosshair closes again. |
+| `Okay.UI.SetSpreadRecover(speed, target)` | `Okay.UI.SetSpreadRecover/2` | step | speed (Number), target (Object) | - | How fast a crosshair closes again. |
+| `Okay.UI.SetRadial(value)` | `Okay.UI.SetRadial/1` | step | value (Number) | - | Fill a ring progress, 0 to 1. |
+| `Okay.UI.SetRadial(value, target)` | `Okay.UI.SetRadial/2` | step | value (Number), target (Object) | - | Fill a ring progress, 0 to 1. |
+| `Okay.UI.SetRadialThickness(thickness)` | `Okay.UI.SetRadialThickness/1` | step | thickness (Number) | - | How thick a ring progress is. |
+| `Okay.UI.SetRadialThickness(thickness, target)` | `Okay.UI.SetRadialThickness/2` | step | thickness (Number), target (Object) | - | How thick a ring progress is. |
+| `Okay.UI.SetRadialStart(degrees)` | `Okay.UI.SetRadialStart/1` | step | degrees (Number) | - | Where a ring progress starts filling, in degrees. |
+| `Okay.UI.SetRadialStart(degrees, target)` | `Okay.UI.SetRadialStart/2` | step | degrees (Number), target (Object) | - | Where a ring progress starts filling, in degrees. |
+| `Okay.UI.SetRadialSpin(on)` | `Okay.UI.SetRadialSpin/1` | step | on (Bool) | - | Spin a ring progress (a busy sign). |
+| `Okay.UI.SetRadialSpin(on, target)` | `Okay.UI.SetRadialSpin/2` | step | on (Bool), target (Object) | - | Spin a ring progress (a busy sign). |
+| `Okay.UI.SetRadialClockwise(on)` | `Okay.UI.SetRadialClockwise/1` | step | on (Bool) | - | Fill a ring progress clockwise or the other way. |
+| `Okay.UI.SetRadialClockwise(on, target)` | `Okay.UI.SetRadialClockwise/2` | step | on (Bool), target (Object) | - | Fill a ring progress clockwise or the other way. |
+| `Okay.UI.SetRadialPercent(on)` | `Okay.UI.SetRadialPercent/1` | step | on (Bool) | - | Show the percent in the middle of a ring progress. |
+| `Okay.UI.SetRadialPercent(on, target)` | `Okay.UI.SetRadialPercent/2` | step | on (Bool), target (Object) | - | Show the percent in the middle of a ring progress. |
+| `Okay.UI.SetScrollInertia(amount)` | `Okay.UI.SetScrollInertia/1` | step | amount (Number) | - | How long a scroll view keeps gliding after a flick. |
+| `Okay.UI.SetScrollInertia(amount, target)` | `Okay.UI.SetScrollInertia/2` | step | amount (Number), target (Object) | - | How long a scroll view keeps gliding after a flick. |
+| `Okay.UI.SetScrollElastic(on)` | `Okay.UI.SetScrollElastic/1` | step | on (Bool) | - | Let a scroll view stretch past its ends and spring back. |
+| `Okay.UI.SetScrollElastic(on, target)` | `Okay.UI.SetScrollElastic/2` | step | on (Bool), target (Object) | - | Let a scroll view stretch past its ends and spring back. |
+| `Okay.UI.SetScrollBar(style)` | `Okay.UI.SetScrollBar/1` | step | style (Number) | - | A scroll view's bar style (a number). |
+| `Okay.UI.SetScrollBar(style, target)` | `Okay.UI.SetScrollBar/2` | step | style (Number), target (Object) | - | A scroll view's bar style (a number). |
+| `Okay.UI.SetTooltipRich(on)` | `Okay.UI.SetTooltipRich/1` | step | on (Bool) | - | Read a tooltip's text as rich text (colours, bold). |
+| `Okay.UI.SetTooltipRich(on, target)` | `Okay.UI.SetTooltipRich/2` | step | on (Bool), target (Object) | - | Read a tooltip's text as rich text (colours, bold). |
+| `Okay.UI.SetTooltipOffset(x, y)` | `Okay.UI.SetTooltipOffset/2` | step | x (Number), y (Number) | - | Where a tooltip sits next to the pointer. |
+| `Okay.UI.SetTooltipOffset(x, y, target)` | `Okay.UI.SetTooltipOffset/3` | step | x (Number), y (Number), target (Object) | - | Where a tooltip sits next to the pointer. |
+| `Okay.UI.SetTooltipDelay(seconds)` | `Okay.UI.SetTooltipDelay/1` | step | seconds (Number) | - | How long the pointer rests before a tooltip shows. |
+| `Okay.UI.SetTooltipDelay(seconds, target)` | `Okay.UI.SetTooltipDelay/2` | step | seconds (Number), target (Object) | - | How long the pointer rests before a tooltip shows. |
+| `Okay.UI.SetInputMultiline(on)` | `Okay.UI.SetInputMultiline/1` | step | on (Bool) | - | Let a text field take several lines. |
+| `Okay.UI.SetInputMultiline(on, target)` | `Okay.UI.SetInputMultiline/2` | step | on (Bool), target (Object) | - | Let a text field take several lines. |
+| `Okay.UI.SetInputLimit(count)` | `Okay.UI.SetInputLimit/1` | step | count (Number) | - | The most characters a text field takes. |
+| `Okay.UI.SetInputLimit(count, target)` | `Okay.UI.SetInputLimit/2` | step | count (Number), target (Object) | - | The most characters a text field takes. |
+| `Okay.UI.SetInputType(type)` | `Okay.UI.SetInputType/1` | step | type (Number) | - | What a text field takes (a number: any text, numbers, a password ...). |
+| `Okay.UI.SetInputType(type, target)` | `Okay.UI.SetInputType/2` | step | type (Number), target (Object) | - | What a text field takes (a number: any text, numbers, a password ...). |
+| `Okay.UI.ShowToast()` | `Okay.UI.ShowToast/0` | step | - | - | Slide in a toast card on the scene's UIToast. |
+| `Okay.UI.ShowToast(title)` | `Okay.UI.ShowToast/1` | step | title (Text) | - | Slide in a toast card on the scene's UIToast. |
+| `Okay.UI.ShowToast(title, message)` | `Okay.UI.ShowToast/2` | step | title (Text), message (Text) | - | Slide in a toast card on the scene's UIToast. |
+| `Okay.UI.ShowToast(title, message, kind)` | `Okay.UI.ShowToast/3` | step | title (Text), message (Text), kind (Number) | - | Slide in a toast card on the scene's UIToast. |
+| `Okay.UI.SetToastDuration()` | `Okay.UI.SetToastDuration/0` | step | - | - | How long a toast stays. |
+| `Okay.UI.SetToastDuration(seconds)` | `Okay.UI.SetToastDuration/1` | step | seconds (Number) | - | How long a toast stays. |
+| `Okay.UI.SetToastCorner()` | `Okay.UI.SetToastCorner/0` | step | - | - | Which screen corner toasts come in at (a number, 0 to 4). |
+| `Okay.UI.SetToastCorner(corner)` | `Okay.UI.SetToastCorner/1` | step | corner (Number) | - | Which screen corner toasts come in at (a number, 0 to 4). |
+| `Okay.UI.SetToastMax()` | `Okay.UI.SetToastMax/0` | step | - | - | The most toasts shown at once. |
+| `Okay.UI.SetToastMax(count)` | `Okay.UI.SetToastMax/1` | step | count (Number) | - | The most toasts shown at once. |
+| `Okay.UI.ToastCount()` | `Okay.UI.ToastCount/0` | value | - | Result (Number) | How many toasts are showing. |
+| `Okay.UI.OpenModal()` | `Okay.UI.OpenModal/0` | step | - | - | Open the scene's UIModal. |
+| `Okay.UI.CloseModal()` | `Okay.UI.CloseModal/0` | step | - | - | Close the scene's UIModal. |
+| `Okay.UI.SetModalCard()` | `Okay.UI.SetModalCard/0` | step | - | - | Draw the modal as a card (or plain). |
+| `Okay.UI.SetModalCard(on)` | `Okay.UI.SetModalCard/1` | step | on (Bool) | - | Draw the modal as a card (or plain). |
+| `Okay.UI.SetModalTitle()` | `Okay.UI.SetModalTitle/0` | step | - | - | The modal's title. |
+| `Okay.UI.SetModalTitle(title)` | `Okay.UI.SetModalTitle/1` | step | title (Text) | - | The modal's title. |
+| `Okay.UI.SetModalMessage()` | `Okay.UI.SetModalMessage/0` | step | - | - | The modal's message. |
+| `Okay.UI.SetModalMessage(message)` | `Okay.UI.SetModalMessage/1` | step | message (Text) | - | The modal's message. |
+| `Okay.UI.SetModalConfirm()` | `Okay.UI.SetModalConfirm/0` | step | - | - | The modal's confirm button label. |
+| `Okay.UI.SetModalConfirm(label)` | `Okay.UI.SetModalConfirm/1` | step | label (Text) | - | The modal's confirm button label. |
+| `Okay.UI.SetModalCancel()` | `Okay.UI.SetModalCancel/0` | step | - | - | The modal's cancel button label. |
+| `Okay.UI.SetModalCancel(label)` | `Okay.UI.SetModalCancel/1` | step | label (Text) | - | The modal's cancel button label. |
+| `Okay.UI.DialogueOpen()` | `Okay.UI.DialogueOpen/0` | value | - | Result (Bool) | True while the scene's dialogue box shows a line. |
+| `Okay.UI.DamageNumber(text, x, y)` | `Okay.UI.DamageNumber/3` | step | text (Text), x (Number), y (Number) | - | A rising number at a screen point on the scene's UIDamageNumbers (kind: crit, heal, miss or info). |
+| `Okay.UI.DamageNumber(text, x, y, kind)` | `Okay.UI.DamageNumber/4` | step | text (Text), x (Number), y (Number), kind (Text) | - | A rising number at a screen point on the scene's UIDamageNumbers (kind: crit, heal, miss or info). |
 
 ## Okay.Camera
 

@@ -36,6 +36,7 @@ v2.904.1
   - Voice chat uses the engine's shared, tested encryption code.
   - On Linux the editor can run on our own window layer instead of SDL (Windows keeps SDL until it is tried there).
   - Many fixes so the full test run passes again, and fixes for names that clash with Windows headers.
+  - Editor at 125% and 150%: the Hierarchy's eye, padlock, part letters and problem dot grow with the text, the Inspector's Lock and Technical names toggles show their full names, the default layout leaves room for Console lines, and the Add Part browser grows so no group name is cut. A 3D object with a collider now shows the C letter in the Hierarchy.
 
 v2.904.0
   The editor works again, and faster

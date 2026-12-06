@@ -141,16 +141,16 @@ std::string TipFor(const std::vector<Diagnostic>& rows) {
     return tip;
 }
 
-void DrawMarker(ImVec2 c, bool error, const std::string& tip) {
+void DrawMarker(ImVec2 c, bool error, const std::string& tip, float scale = 1.0f) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImU32 col = error ? IM_COL32(230, 78, 70, 255) : IM_COL32(230, 176, 64, 255);
-    dl->AddCircleFilled(c, 6.5f, col, 14);
-    dl->AddCircle(c, 6.5f, IM_COL32(28, 22, 18, 230), 14, 1.2f);
+    dl->AddCircleFilled(c, 6.5f * scale, col, 14);
+    dl->AddCircle(c, 6.5f * scale, IM_COL32(28, 22, 18, 230), 14, 1.2f * scale);
     const ImVec2 ts = ImGui::CalcTextSize("!");
     dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32(32, 22, 16, 255), "!");
     const ImVec2 m = ImGui::GetIO().MousePos;
     if (tip.empty()) return;
-    if (std::fabs(m.x - c.x) <= 9.0f && std::fabs(m.y - c.y) <= 9.0f && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
+    if (std::fabs(m.x - c.x) <= 9.0f * scale && std::fabs(m.y - c.y) <= 9.0f * scale && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
         ImGui::SetTooltip("%s", tip.c_str());
 }
 
@@ -272,14 +272,14 @@ int ComponentDiagLevel(const GameObject* go, const char* label, std::string* tip
     return error ? 2 : 1;
 }
 
-void DrawObjectDiagMarker(const GameObject* go, ImVec2 rowMin, ImVec2 rowMax) {
+void DrawObjectDiagMarker(const GameObject* go, ImVec2 rowMin, ImVec2 rowMax, float fromRight, float scale) {
     if (!go) return;
     const std::vector<Diagnostic> rows = EditorDiagnostics().ForObject(go->Guid());
     if (rows.empty()) return;
     bool error = false;
     for (const Diagnostic& d : rows) if (d.severity == DiagSeverity::Error) error = true;
     const float mid = (rowMin.y + rowMax.y) * 0.5f;
-    DrawMarker(ImVec2(rowMax.x - 48.0f, mid), error, TipFor(rows));
+    DrawMarker(ImVec2(rowMax.x - fromRight, mid), error, TipFor(rows), scale);
 }
 
 void DrawComponentDiagMarker(const GameObject* go, const char* label, ImVec2 headerMin, ImVec2 headerMax) {

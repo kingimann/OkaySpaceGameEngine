@@ -987,6 +987,8 @@ static void RunEditorPlayKeyTest(int& failures) {
 #include "EditorWidgets.hpp"       // accent, category tints, toolbar icons, icon/search buttons
 #include "ConsolePanel.hpp"        // ConsoleLog + the Console panel
 #include "ProblemsPanel.hpp"       // Problems panel: one list of what is wrong
+#include "HierarchyPanelModel.hpp" // okaypanels::HierDraw*: the Hierarchy row marks (one copy with the OkayUI screen), sized by HierMetrics
+#include "OkayUIPen.hpp"           // the shared marks drawn on the editor's (OkayUI) draw list
 #include "okay/Graphics/Image.hpp"
 #include "SceneManagerPanel.hpp"   // Scene Manager window + build-list bridge
 #include "NetSimPanel.hpp"         // net simulator + per-object traffic
@@ -2245,6 +2247,9 @@ static void WriteSlowFrame(okay::editor::perf::SlowFrameLog& log, double frameMs
 
 bool g_darkMode = true;         // Edit > Dark Mode / Light Mode (the only theme choice); saved as "darkmode"
 float g_uiScale = 1.00f;         // global UI scale (1.0 keeps the font crisp)
+// What the UI is scaled by in the end: the display's scale (g_uiScale) times Edit > Appearance > UI scale. Set by ApplyTheme. Sizes
+// drawn by hand (the Hierarchy's row marks, the Add Part browser) use it, so they follow both.
+static float g_uiScaleAll = 1.00f;
 bool  g_firstRun = false;        // true when no settings file existed at load (brand-new install)
 int  g_gameResPreset = 0;        // Game-view resolution preset (persisted)
 int  g_symDefaultMask = 0;       // mesh edit: symmetry planes switched on whenever edit mode starts (1 = X, 2 = Y, 4 = Z); saved
@@ -4484,6 +4489,7 @@ void ApplyTheme() {
     s.TabMinWidthShrink  = 120.0f;   // squeezed dock tabs still show the icon + a few letters
     // Apply the global UI scale LAST so every metric above is scaled together.
     const float scale = g_uiScale * tok.uiScale;
+    g_uiScaleAll = scale > 0.0f && std::isfinite(scale) ? scale : 1.0f;
     if (scale != 1.0f) s.ScaleAllSizes(scale);
     ImGui::GetIO().FontGlobalScale = scale * tok.textSize;
 
@@ -4994,7 +5000,8 @@ static void BuildLayoutPreset(int preset, ImGuiID dockId, ImVec2 size) {
     default: {   // Default: the original layout
         ImGuiID left  = split(center, ImGuiDir_Left, 0.20f);
         ImGuiID right = split(center, ImGuiDir_Right, 0.42f);
-        ImGuiID down  = split(center, ImGuiDir_Down, std::getenv("OKAY_UI_DIAG") ? 0.36f : 0.22f);
+        // the bottom row keeps room for a few Console lines at 125% and 150% (it had none at 1280 x 800)
+        ImGuiID down  = split(center, ImGuiDir_Down, std::getenv("OKAY_UI_DIAG") ? 0.36f : okay::edlayout::DefaultBottomRatio(size.y, ImGui::GetFrameHeight()));
         g_sceneDockId = center;
         dock("Hierarchy", left);
         dock("Inspector", right);
@@ -13926,62 +13933,42 @@ static std::string HierPath(GameObject* g) {
 }
 static int  g_hierOpenVal = 0;               // 1 = expand, 0 = collapse (one frame)
 
-// Component "icon" badges at a Hierarchy row's right edge (showing
-// component icons): a quick read of what's attached. Drawn via the draw list so
-// they don't interfere with the row's own click/drag handling.
+// The right-hand marks of a Hierarchy row (component letters, the eye, the padlock) are drawn by the shared code of
+// shared/HierarchyPanelModel.hpp (one copy for the editor and the OkayUI screen), sized for the UI scale (HierMetrics): at 125% and
+// 150% they grew with nothing else and stayed 100% size next to bigger names (round 10 audit). The row-click handler below treats
+// the eye zone as "toggle active" and the zone left of it as "toggle lock".
+static okaypanels::HierRowMetrics HierRowMarks() { return okaypanels::HierMetrics(g_uiScaleAll); }
+
+// Component letters at a Hierarchy row's right edge: a quick read of what's attached. Drawn via the draw list so they don't
+// interfere with the row's own click/drag handling. "C" is any collider, 2D or 3D (it used to miss the 3D ones).
+static unsigned HierBadgeBits(GameObject* go) {
+    unsigned bits = 0;
+    if (!go->GetComponents<ScriptComponent>().empty()) bits |= okaypanels::HierBadgeScript;
+    if (go->GetComponent<Light>()) bits |= okaypanels::HierBadgeLight;
+    if (go->GetComponent<Rigidbody2D>() || go->GetComponent<Rigidbody3D>()) bits |= okaypanels::HierBadgeRigidbody;
+    if (go->GetComponent<BoxCollider2D>() || go->GetComponent<CircleCollider2D>() || go->GetComponent<Collider3D>())
+        bits |= okaypanels::HierBadgeCollider;
+    if (go->GetComponent<Animator>()) bits |= okaypanels::HierBadgeAnimator;
+    if (go->GetComponent<ParticleSystem>()) bits |= okaypanels::HierBadgeParticles;
+    return bits;
+}
 static void HierComponentBadges(GameObject* go, ImVec2 rowMin, ImVec2 rowMax, float minX = 0.0f) {
-    struct Badge { bool on; ImU32 col; const char* s; };
-    bool hasRb = go->GetComponent<Rigidbody2D>() != nullptr ||
-                 go->GetComponent<Rigidbody3D>() != nullptr;
-    bool hasCol = go->GetComponent<BoxCollider2D>() != nullptr ||
-                  go->GetComponent<CircleCollider2D>() != nullptr;
-    Badge badges[] = {
-        { !go->GetComponents<ScriptComponent>().empty(), IM_COL32(150, 140, 235, 255), "S" },
-        { go->GetComponent<Light>()    != nullptr,       IM_COL32(235, 205, 90, 255),  "L" },
-        { hasRb,                                         IM_COL32(235, 140, 70, 255),  "R" },
-        { hasCol,                                        IM_COL32(120, 200, 130, 255), "C" },
-        { go->GetComponent<Animator>() != nullptr,       IM_COL32(110, 200, 160, 255), "A" },
-        { go->GetComponent<ParticleSystem>() != nullptr, IM_COL32(110, 200, 235, 255), "P" },
-    };
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    float x = rowMax.x - 4.0f, cy = (rowMin.y + rowMax.y) * 0.5f;
-    for (const Badge& b : badges) {
-        if (!b.on) continue;
-        const float w = 13.0f;
-        if (x - w < minX) break;   // no room left: a long name wins over the small badges
-        ImVec2 mn(x - w, cy - 7.0f), mx(x, cy + 7.0f);
-        dl->AddRectFilled(mn, mx, (b.col & 0x00FFFFFF) | 0x55000000, 3.0f);
-        dl->AddText(ImVec2(mn.x + 3.5f, mn.y - 1.0f), b.col, b.s);
-        x -= (w + 3.0f);
-    }
+    okaypanels::OkayUIPen pen{*ImGui::GetWindowDrawList()};
+    const ImVec2 letter = ImGui::CalcTextSize("S");
+    okaypanels::HierDrawBadges(pen, HierBadgeBits(go), rowMax.x, rowMin.y, rowMax.y, minX, HierRowMarks(), letter.x, letter.y);
 }
 
-// The eye (active) toggle hotspot at a Hierarchy row's right edge. Width of the
-// zone the row-click handler treats as "toggle active" instead of "select".
-// The lock hotspot sits immediately left of it, same width.
-static constexpr float kHierEyeW = 20.0f;
-
-// visibility eye at the row's far right: open when active, struck
-// through when off. Draw-list only — the row's own click handler owns the input.
+// visibility eye at the row's far right: open when active, struck through when off.
 static void HierEye(GameObject* go, ImVec2 rowMin, ImVec2 rowMax) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    float cx = rowMax.x - kHierEyeW * 0.5f, cy = (rowMin.y + rowMax.y) * 0.5f;
-    ImU32 col = go->active ? IM_COL32(190, 195, 205, 200) : IM_COL32(120, 124, 132, 160);
-    dl->AddCircle(ImVec2(cx, cy), 4.5f, col, 0, 1.5f);
-    dl->AddCircleFilled(ImVec2(cx, cy), 1.8f, col);
-    if (!go->active)
-        dl->AddLine(ImVec2(cx - 6.0f, cy + 5.0f), ImVec2(cx + 6.0f, cy - 5.0f), col, 1.5f);
+    okaypanels::OkayUIPen pen{*ImGui::GetWindowDrawList()};
+    okaypanels::HierDrawEye(pen, go->active, rowMax.x, rowMin.y, rowMax.y, HierRowMarks());
 }
 
 // Padlock next to the eye: locked objects can't be click-picked in the Scene view.
 // Amber when locked; a faint hint appears on row hover so the hotspot is findable.
 static void HierLock(GameObject* go, bool rowHovered, ImVec2 rowMin, ImVec2 rowMax) {
-    if (!go->editorLocked && !rowHovered) return;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    float cx = rowMax.x - kHierEyeW * 1.5f, cy = (rowMin.y + rowMax.y) * 0.5f;
-    ImU32 col = go->editorLocked ? IM_COL32(235, 190, 90, 230) : IM_COL32(140, 144, 152, 110);
-    dl->AddCircle(ImVec2(cx, cy - 2.0f), 2.8f, col, 12, 1.4f);           // shackle
-    dl->AddRectFilled(ImVec2(cx - 3.5f, cy - 0.5f), ImVec2(cx + 3.5f, cy + 5.0f), col, 1.0f);  // body
+    okaypanels::OkayUIPen pen{*ImGui::GetWindowDrawList()};
+    okaypanels::HierDrawLock(pen, go->editorLocked, rowHovered, rowMax.x, rowMin.y, rowMax.y, HierRowMarks());
 }
 
 // Lock/unlock an object and its whole subtree.
@@ -14453,8 +14440,8 @@ void DrawHierarchy(EditorState& ed) {
                 - (ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f)
                 - ImGui::CalcTextSize("     ").x
                 - ImGui::CalcTextSize(tail.c_str()).x
-                - kHierEyeW * 2.0f - 8.0f
-                - (diag ? 22.0f : 0.0f) : 0.0f;
+                - HierRowMarks().nameReserve()
+                - (diag ? HierRowMarks().diagReserve() : 0.0f) : 0.0f;
             const std::string shown = rowShown ? EllipsizeToWidth(node->name, nameRoom) : node->name;
             bool open = ImGui::TreeNodeEx(node, flags, "     %s%s", shown.c_str(), tail.c_str());
             if (shown != node->name && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", node->name.c_str());
@@ -14476,14 +14463,16 @@ void DrawHierarchy(EditorState& ed) {
             if (rowShown) {   // badges only where the name leaves room
                 const float labelEnd = rowMin.x + ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f +
                                        ImGui::CalcTextSize(("     " + shown + tail).c_str()).x + 8.0f;
-                HierComponentBadges(node, rowMin, ImVec2(rowMax.x - kHierEyeW * 2.0f, rowMax.y), labelEnd);
-                DrawObjectDiagMarker(node, rowMin, rowMax);
+                const okaypanels::HierRowMetrics marks = HierRowMarks();
+                HierComponentBadges(node, rowMin, ImVec2(rowMax.x - marks.eyeW * 2.0f, rowMax.y), labelEnd);
+                DrawObjectDiagMarker(node, rowMin, rowMax, marks.diagFromRight, marks.scale);
                 HierEye(node, rowMin, rowMax);
                 HierLock(node, ImGui::IsItemHovered(), rowMin, rowMax);
             }
             float mx = ImGui::GetIO().MousePos.x;
-            bool inEye  = mx >= rowMax.x - kHierEyeW && mx <= rowMax.x;
-            bool inLock = mx >= rowMax.x - kHierEyeW * 2.0f && mx < rowMax.x - kHierEyeW;
+            const float eyeW = HierRowMarks().eyeW;
+            bool inEye  = mx >= rowMax.x - eyeW && mx <= rowMax.x;
+            bool inLock = mx >= rowMax.x - eyeW * 2.0f && mx < rowMax.x - eyeW;
             if (ImGui::IsItemHovered() && inEye)
                 ImGui::SetTooltip(node->active ? "Hide (deactivate) this object and its children"
                                                : "Show (activate) this object (its children keep their own setting)");
@@ -23545,15 +23534,22 @@ void DrawInspector(EditorState& ed) {
     // take the old one's address, which used to make a locked Inspector show the wrong object.
     static InspectorLock s_lock;
     {
+        // The two panel toggles are not fields: no label column for them. In it their labels were cut to the column ("Show
+        // technic...", with half the panel empty beside it at 150%) and the second was pushed onto a row of its own.
+        OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, 0.0f);
         bool lockBox = s_lock.locked;
         if (ImGui::Checkbox("Lock Inspector", &lockBox)) { if (lockBox) s_lock.Lock(ed.selected()); else s_lock.Unlock(); }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keep showing this object while you select others");
         // The engine's own names (Rigidbody3D) instead of the plain ones (Physics Body); off by default, saved with the settings.
         oked::InspectorTechnicalNames() = g_view.technicalNames;
-        ImGui::SameLine();
+        {   // beside Lock when both fit, else on the next line
+            const std::string techLabel = okay::displaynames::Word("Technical names");
+            oked::SameLineIfFits(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(techLabel.c_str()).x);
+        }
         bool tech = g_view.technicalNames;
         if (ImGui::Checkbox(okay::displaynames::Word("Technical names").c_str(), &tech)) { g_view.technicalNames = tech; oked::InspectorTechnicalNames() = tech; SaveSettings(); }
         if (ImGui::IsItemHovered()) if (const auto* w = okay::displaynames::FindWord("Technical names")) ImGui::SetTooltip("%s", w->tooltip.c_str());
+        OkayUI::PopStyleVar();
     }
     const bool s_locked = s_lock.locked;
 
@@ -35611,7 +35607,9 @@ void DrawInspector(EditorState& ed) {
         acFilter[0] = '\0'; ImGui::OpenPopup("AddComponent");
         s_acCat = s_acRecent.empty() ? okay::displaynames::Categories().front() : std::string("Recent");
     }
-    ImGui::SetNextWindowSize(ImVec2(680, 0), ImGuiCond_Always);
+    // Sized for the UI scale (it was 680 x 400 pixels at every scale, its group names cut at 150%).
+    const float acS = g_uiScaleAll;
+    ImGui::SetNextWindowSize(ImVec2(std::round(680.0f * acS), 0), ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopup("AddComponent")) {
         // Centered "Component" title + search box, like Add Component.
@@ -35671,7 +35669,7 @@ void DrawInspector(EditorState& ed) {
             if (!show) return false;
             const std::string rowText = okay::displaynames::MenuRowText(label, acTech);
             ImGui::PushID(label);
-            bool clicked = ImGui::Selectable(rowText.c_str(), false, ImGuiSelectableFlags_None, ImVec2(0, 24));
+            bool clicked = ImGui::Selectable(rowText.c_str(), false, ImGuiSelectableFlags_None, ImVec2(0, std::round(24.0f * acS)));
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 if (const okay::displaynames::ComponentWords* w = okay::displaynames::ForAnyName(label)) {
                     const std::string tip = okay::displaynames::HeaderTooltip(w->type);
@@ -35696,7 +35694,11 @@ void DrawInspector(EditorState& ed) {
             return clicked;
         };
         const ImVec2 acBody = ImGui::GetCursorPos();
-        const float acLeftW = 210.0f, acBodyH = 400.0f;   // room for the longest group name ("Items, Stats & Quests")
+        // The group list is as wide as its longest name and a count need (at least 210 px at 100%), so no name is cut at 125% or 150%.
+        float acLeftW = std::round(210.0f * acS);
+        for (const std::string& c : okay::displaynames::Categories())
+            acLeftW = std::max(acLeftW, ImGui::CalcTextSize(c.c_str()).x + ImGui::CalcTextSize("000").x + std::round(40.0f * acS));
+        const float acBodyH = std::round(400.0f * acS);
         ImGui::SetCursorPos(ImVec2(acBody.x + acLeftW + 8.0f, acBody.y));
         ImGui::BeginChild("##acitems", ImVec2(0, acBodyH), ImGuiChildFlags_Borders);
 
@@ -36148,10 +36150,11 @@ void DrawInspector(EditorState& ed) {
             const bool on = !searching && s_acCat == name;
             ImGui::PushStyleColor(ImGuiCol_Text, col);
             char lbl[96]; std::snprintf(lbl, sizeof lbl, "%s##cat", name.c_str());
-            if (ImGui::Selectable(lbl, on, ImGuiSelectableFlags_DontClosePopups, ImVec2(0, 24))) { s_acCat = name; acFilter[0] = '\0'; }
+            if (ImGui::Selectable(lbl, on, ImGuiSelectableFlags_DontClosePopups, ImVec2(0, std::round(24.0f * acS)))) { s_acCat = name; acFilter[0] = '\0'; }
             ImGui::PopStyleColor();
-            ImGui::SameLine(acLeftW - 34.0f);
-            ImGui::TextDisabled("%d", count);
+            char num[16]; std::snprintf(num, sizeof num, "%d", count);
+            ImGui::SameLine(acLeftW - ImGui::CalcTextSize(num).x - std::round(16.0f * acS));   // right-aligned, whatever its digits
+            ImGui::TextDisabled("%s", num);
         };
         catRow("Recent", acRecentCount, ImVec4(0.86f, 0.88f, 0.94f, 1.0f));
         ImGui::Separator();

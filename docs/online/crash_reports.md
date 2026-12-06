@@ -246,6 +246,12 @@ proposed here and not done** (this task does not touch `release.yml`):
    editor's own files are compiled with `-g`, so `x86_64-w64-mingw32-addr2line -e OkayEngine.debug -f -C <address>` names file and line
    there and prints `??` for engine code; `x86_64-w64-mingw32-nm -C --defined-only OkayEngine.debug` lists every function (the `.debug` file
    keeps the PE symbol table), and the nearest symbol at or below the address is the function.
+4. Without the build's own `.debug` file, a rebuild of the same commit here does not have the same addresses. In December 2026 GitHub's
+   `ubuntu-latest` was Ubuntu 26.04: the same GCC 13.2 as Ubuntu 24.04, but MinGW-w64 13 headers and start-up code and binutils 2.45. A
+   build here uses 24.04's MinGW-w64 11, and every function then sits elsewhere (found from the start-up return addresses `+0x10D6`,
+   `+0x13E9`, `+0x140A`, which only MinGW-w64 13's `crt2.o` gives). The two crashes of 2026-12-06 were read that way: a rebuild with
+   26.04's MinGW-w64 13 and binutils, then for each part of the program the shift at which every frame sits just after a call to the
+   next frame's function. That took hours; the `symbols-<build id>` artifact makes it a one-line lookup.
 
 Linux and macOS reports (parked builds) get function names only for exported symbols (`backtrace_symbols`), and the test binary here is linked
 with `-rdynamic` so the tests can name the faulting functions.

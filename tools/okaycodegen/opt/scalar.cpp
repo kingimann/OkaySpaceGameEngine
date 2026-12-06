@@ -153,6 +153,13 @@ void simplify(Inst& in) {
         }
         return;
     }
+    if (in.op == Inst::Op::Select) {
+        // a known condition, or the same value on both sides: a copy
+        const Operand no = in.args.empty() ? Operand::none() : in.args[0];
+        const bool same = in.b.kind == no.kind && (in.b.kind == Operand::Kind::Reg ? in.b.reg == no.reg : in.b.imm == no.imm);
+        if (in.a.kind == Operand::Kind::Imm || same) makeCopy(in, in.a.kind == Operand::Kind::Imm && in.a.imm == 0 ? no : in.b);
+        return;
+    }
     if (in.fp && (in.op == Inst::Op::Add || in.op == Inst::Op::Mul) && in.a.kind == Operand::Kind::Imm && isReg(in.b) &&
         !floatImmIsNan(in.a.imm, in.extra)) {
         // A float sum or product is the same value in either order (IEEE 754-2019 6.3 and 5.4.1: also the sign of a

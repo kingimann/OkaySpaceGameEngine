@@ -361,7 +361,7 @@ void ScriptIdeApp::Impl::finishRun(RunRecord& r) {
     std::string end = r.stopped ? "Stopped after " + Seconds(r.seconds)
                                 : "Ended with exit code " + std::to_string(r.exitCode) + " after " + Seconds(r.seconds);
     if (!r.stopped && r.exitCode == 2) end += " (the code has a mistake: click a red line to go to it)";
-    addRunLine(r, r.ok ? 0 : 2, end);
+    addRunLine(r, (r.ok || r.stopped) ? 0 : 2, end);   // a stop asked for is not an error
     notice = r.label + ": " + end;
     proc.reset();
     if (!runTemp.empty()) { std::error_code ec; fs::remove(fs::u8path(runTemp), ec); runTemp.clear(); }

@@ -13,14 +13,14 @@ namespace scriptide {
 
 namespace {
 const char* const kSideNames[ScriptIdeApp::Side_Count] = {"Files", "Outline", "Problems", "Search", "Run", "Examples"};
-constexpr float kRailW = 22.0f;   // the collapsed sidebar
+constexpr float kRailW = 34.0f;   // the strip of page buttons at the sidebar's left (all that shows when it is folded)
 } // namespace
 
 float ScriptIdeApp::Impl::sideWidthFor(float W) const {
     if (!settings.showTree) return std::min(kRailW, W * 0.5f);
     const float lo = 170.0f, hi = std::max(lo, W * 0.6f);
     if (settings.sideWidth > 0) return std::min(hi, std::max(lo, (float)settings.sideWidth));
-    return std::min(280.0f, std::max(lo, W * 0.24f));
+    return std::min(260.0f, std::max(lo, W * 0.22f));
 }
 
 // ---- paths inside the project ------------------------------------------------------------------------------------------------
@@ -463,90 +463,112 @@ void ScriptIdeApp::Impl::drawSideSplitter(float X, float Y, float H, float W, bo
     UI::End();
 }
 
+namespace {
+// The page buttons' pictures, drawn with lines and shapes in a square of `r` around `c` (our own simple marks).
+void DrawPageIcon(const OkayUI::DrawList& dl, int page, UI::Vec2 c, UI::Color32 col) {
+    const float r = 8.0f;
+    switch (page) {
+        case ScriptIdeApp::Side_Files:      // a folder
+            dl.AddRect(UI::Vec2(c.x - r, c.y - r + 4), UI::Vec2(c.x + r, c.y + r - 1), col, 2.0f, 1.5f);
+            dl.AddLine(UI::Vec2(c.x - r, c.y - r + 4), UI::Vec2(c.x - r + 2, c.y - r + 1), col, 1.5f);
+            dl.AddLine(UI::Vec2(c.x - r + 2, c.y - r + 1), UI::Vec2(c.x - 1, c.y - r + 1), col, 1.5f);
+            dl.AddLine(UI::Vec2(c.x - 1, c.y - r + 1), UI::Vec2(c.x + 1, c.y - r + 4), col, 1.5f);
+            break;
+        case ScriptIdeApp::Side_Outline:    // a list of members: dots and lines, the inner ones indented
+            for (int i = 0; i < 3; ++i) {
+                const float y = c.y - 6 + 6.0f * (float)i, x = c.x - r + (i ? 4.0f : 0.0f);
+                dl.AddRectFilled(UI::Vec2(x, y - 1.5f), UI::Vec2(x + 3, y + 1.5f), col);
+                dl.AddLine(UI::Vec2(x + 6, y), UI::Vec2(c.x + r, y), col, 1.5f);
+            }
+            break;
+        case ScriptIdeApp::Side_Problems:   // a warning triangle with a mark
+            dl.AddTriangle(UI::Vec2(c.x, c.y - r), UI::Vec2(c.x + r, c.y + r - 1), UI::Vec2(c.x - r, c.y + r - 1), col, 1.5f);
+            dl.AddLine(UI::Vec2(c.x, c.y - 3), UI::Vec2(c.x, c.y + 2), col, 1.5f);
+            dl.AddRectFilled(UI::Vec2(c.x - 0.75f, c.y + 4), UI::Vec2(c.x + 0.75f, c.y + 5.5f), col);
+            break;
+        case ScriptIdeApp::Side_Search:     // a magnifying glass
+            dl.AddCircle(UI::Vec2(c.x - 2, c.y - 2), 5.5f, col, 16, 1.5f);
+            dl.AddLine(UI::Vec2(c.x + 2, c.y + 2), UI::Vec2(c.x + r, c.y + r), col, 2.0f);
+            break;
+        case ScriptIdeApp::Side_Run:        // a play triangle
+            dl.AddTriangleFilled(UI::Vec2(c.x - 5, c.y - r + 1), UI::Vec2(c.x - 5, c.y + r - 1), UI::Vec2(c.x + 7, c.y), col);
+            break;
+        case ScriptIdeApp::Side_Examples:   // an open book
+            dl.AddLine(UI::Vec2(c.x, c.y - r + 3), UI::Vec2(c.x, c.y + r - 1), col, 1.5f);
+            dl.AddQuad(UI::Vec2(c.x - r, c.y - r + 1), UI::Vec2(c.x, c.y - r + 3), UI::Vec2(c.x, c.y + r - 1), UI::Vec2(c.x - r, c.y + r - 3), col, 1.5f);
+            dl.AddQuad(UI::Vec2(c.x, c.y - r + 3), UI::Vec2(c.x + r, c.y - r + 1), UI::Vec2(c.x + r, c.y + r - 3), UI::Vec2(c.x, c.y + r - 1), col, 1.5f);
+            break;
+        default: break;
+    }
+}
+} // namespace
+
 void ScriptIdeApp::Impl::drawSide(float X, float Y, float W, float H, bool modal) {
     const std::string pre = cfg.idPrefix;
-    if (!settings.showTree) {   // collapsed: a rail with a chevron that opens it again
-        if (okayuiapp::BeginFilled(pre + "_siderail", X, Y, W, H, kPanel)) {
-            const auto& dl = UI::GetWindowDrawList();
-            dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);
-            UI::SetCursorScreenPos(UI::Vec2(X, Y + 4));
-            if (UI::InvisibleButton("##sideopen", W, 24) && !modal) { settings.showTree = true; saveSettings(); }
-            if (UI::IsItemHovered()) UI::SetTooltip("Show the sidebar (Alt+1)");
-            UI::DrawChevron(dl, UI::Vec2(X + W * 0.5f - 1, Y + 16), 9.0f, 0, UI::IsItemHovered() ? kText : kDim);
-        }
-        UI::End();
-        return;
-    }
     if (settings.sideTab < 0 || settings.sideTab >= ScriptIdeApp::Side_Count) settings.sideTab = 0;
-    // the tabs, as many rows as the width needs
-    float stripH = 0;
-    {
-        const float tabH = 24.0f, padX = 8.0f, gap = 2.0f, collapseW = 22.0f;
-        struct Cell { float x, y, w; std::string text; };
-        std::vector<Cell> cells;
-        float x = X + 4, y = Y + 4;
+    // the page buttons, one under the other at the left; a click on the page shown folds the sidebar, any other shows it
+    const float railW = std::min(kRailW, W);
+    if (okayuiapp::BeginFilled(pre + "_siderail", X, Y, railW, H, kStrip)) {
+        const auto& dl = UI::GetWindowDrawList();
+        dl->AddLine(UI::Vec2(X + railW - 1, Y), UI::Vec2(X + railW - 1, Y + H), kLine);
+        const float bh = 34.0f;
         for (int t = 0; t < ScriptIdeApp::Side_Count; ++t) {
-            std::string text = kSideNames[t];
-            if (t == ScriptIdeApp::Side_Problems) {
+            const float y = Y + 4 + bh * (float)t;
+            UI::SetCursorScreenPos(UI::Vec2(X, y));
+            const bool clicked = UI::InvisibleButton(("##sidepage" + std::to_string(t)).c_str(), railW - 1, bh);
+            const bool on = settings.showTree && settings.sideTab == t, hover = UI::IsItemHovered();
+            if (hover) {
+                std::string tip = kSideNames[t];
+                if (t == ScriptIdeApp::Side_Problems) {
+                    const Doc* d = activeDoc();
+                    std::size_t n = d ? d->problems.size() : 0;
+                    for (const auto& kv : projectProblems) if (!d || (kv.first != d->path && kv.first != d->key)) n += kv.second.size();
+                    tip += " (" + std::to_string(n) + ")";
+                }
+                if (on) tip += " (click again to fold the sidebar; Alt+1)";
+                UI::SetTooltip("%s", tip.c_str());
+            }
+            if (on || hover) dl->AddRectFilled(UI::Vec2(X + 3, y + 2), UI::Vec2(X + railW - 4, y + bh - 2), on ? kTabOn : kHover, 4.0f);
+            if (on) dl->AddRectFilled(UI::Vec2(X, y + 6), UI::Vec2(X + 2.5f, y + bh - 6), kAccent);
+            UI::Color32 col = on ? kText : kDim;
+            if (t == ScriptIdeApp::Side_Run && proc) col = kAdd;   // something runs
+            DrawPageIcon(*dl, t, UI::Vec2(X + railW * 0.5f, y + bh * 0.5f), col);
+            if (t == ScriptIdeApp::Side_Problems) {   // a dot when the shown file has an error
                 const Doc* d = activeDoc();
-                std::size_t n = d ? d->problems.size() : 0;
-                for (const auto& kv : projectProblems) if (!d || (kv.first != d->path && kv.first != d->key)) n += kv.second.size();
-                if (n) text += " " + std::to_string(n);
+                const bool err = d && std::any_of(d->problems.begin(), d->problems.end(), [](const Diagnostic& p) { return p.severity == 0; });
+                if (err) dl->AddCircleFilled(UI::Vec2(X + railW - 9, y + 9), 3.0f, kError);
             }
-            if (t == ScriptIdeApp::Side_Run && proc) text += " *";
-            const float w = UI::CalcTextWidth(text.c_str()) + padX * 2;
-            const float limit = X + W - 4 - (cells.empty() || y == Y + 4 ? collapseW : 0.0f);
-            if (x + w > limit && x > X + 4) { x = X + 4; y += tabH + gap; }
-            cells.push_back(Cell{x, y, w, text});
-            x += w + gap;
-        }
-        stripH = cells.back().y + tabH + 4 - Y;
-        if (okayuiapp::BeginFilled(pre + "_sidetabs", X, Y, W, stripH, kStrip)) {
-            const auto& dl = UI::GetWindowDrawList();
-            for (int t = 0; t < ScriptIdeApp::Side_Count; ++t) {
-                const Cell& c = cells[(std::size_t)t];
-                UI::SetCursorScreenPos(UI::Vec2(c.x, c.y));
-                const bool clicked = UI::InvisibleButton(("##sidetab" + std::to_string(t)).c_str(), c.w, tabH);
-                const bool on = settings.sideTab == t, hover = UI::IsItemHovered();
-                if (on || hover) dl->AddRectFilled(UI::Vec2(c.x, c.y), UI::Vec2(c.x + c.w, c.y + tabH), on ? kTabOn : kHover, 4.0f);
-                if (on) dl->AddRectFilled(UI::Vec2(c.x + 4, c.y + tabH - 2), UI::Vec2(c.x + c.w - 4, c.y + tabH), kAccent, 1.0f);
-                dl->AddText(UI::Vec2(c.x + padX, c.y + (tabH - UI::GetTextLineHeight()) * 0.5f), on ? kText : kDim, c.text.c_str());
-                if (clicked && !modal) { settings.sideTab = t; saveSettings(); if (t == ScriptIdeApp::Side_Search) findFocus = true; }
+            if (clicked && !modal) {
+                if (on) settings.showTree = false;
+                else { settings.showTree = true; settings.sideTab = t; if (t == ScriptIdeApp::Side_Search) findFocus = true; }
+                saveSettings();
             }
-            // collapse: a chevron pointing left, at the end of the first row
-            const float cx = X + W - 4 - collapseW;
-            UI::SetCursorScreenPos(UI::Vec2(cx, Y + 4));
-            if (UI::InvisibleButton("##sideclose", collapseW, tabH) && !modal) { settings.showTree = false; saveSettings(); }
-            const bool hov = UI::IsItemHovered();
-            if (hov) UI::SetTooltip("Hide the sidebar (Alt+1)");
-            UI::DrawChevron(dl, UI::Vec2(cx + collapseW * 0.5f, Y + 4 + tabH * 0.5f), 9.0f, 2, hov ? kText : kDim);
-            dl->AddLine(UI::Vec2(X, Y + stripH - 1), UI::Vec2(X + W, Y + stripH - 1), kLine);
-            dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + stripH), kLine);
         }
-        UI::End();
     }
-    const float bodyY = Y + stripH, bodyH = std::max(20.0f, H - stripH);
-    if (settings.sideTab == ScriptIdeApp::Side_Files) drawTree(X, bodyY, W, bodyH, modal);
-    else if (okayuiapp::BeginFilled(pre + "_sidepage", X, bodyY, W, bodyH, kPanel)) {
-        UI::GetWindowDrawList()->AddLine(UI::Vec2(X + W - 2, bodyY), UI::Vec2(X + W - 2, bodyY + bodyH), kLine);
+    UI::End();
+    if (!settings.showTree || W <= railW + 20) return;
+    const float px = X + railW, pw = W - railW;
+    if (settings.sideTab == ScriptIdeApp::Side_Files) { drawTree(px, Y, pw, H, modal); return; }
+    if (okayuiapp::BeginFilled(pre + "_sidepage", px, Y, pw, H, kPanel)) {
+        UI::GetWindowDrawList()->AddLine(UI::Vec2(px + pw - 2, Y), UI::Vec2(px + pw - 2, Y + H), kLine);
         switch (settings.sideTab) {
-            case ScriptIdeApp::Side_Outline: drawOutlinePage(X, bodyY, W - 2, bodyH, modal); break;
+            case ScriptIdeApp::Side_Outline: drawOutlinePage(px, Y, pw - 2, H, modal); break;
             case ScriptIdeApp::Side_Problems: {
                 const Doc* d = activeDoc();
-                UI::SetCursorScreenPos(UI::Vec2(X + 8, bodyY + 6));
-                UI::TextUnformatted(d ? Fit("Problems in " + d->label, W - 16).c_str() : "Problems");
-                UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
+                UI::SetCursorScreenPos(UI::Vec2(px + 8, Y + 6));
+                UI::TextUnformatted(d ? Fit("Problems in " + d->label, pw - 16).c_str() : "Problems");
+                UI::SetCursorScreenPos(UI::Vec2(px + 8, UI::GetCursorScreenPos().y + 2));
                 if (UI::SmallButton("Check All Scripts##side") && !modal && !folder.empty() && !checkAll) startCheckAll();
-                drawProblemsList(pre + "_sideprob", X, W - 2, bodyY + bodyH, modal);
+                drawProblemsList(pre + "_sideprob", px, pw - 2, Y + H, modal);
                 break;
             }
-            case ScriptIdeApp::Side_Search: drawSearchPage(X, bodyY, W - 2, bodyH, modal); break;
-            case ScriptIdeApp::Side_Run: drawRunPage(X, bodyY, W - 2, bodyH, modal); break;
-            case ScriptIdeApp::Side_Examples: drawExamplesPage(X, bodyY, W - 2, bodyH, modal); break;
+            case ScriptIdeApp::Side_Search: drawSearchPage(px, Y, pw - 2, H, modal); break;
+            case ScriptIdeApp::Side_Run: drawRunPage(px, Y, pw - 2, H, modal); break;
+            case ScriptIdeApp::Side_Examples: drawExamplesPage(px, Y, pw - 2, H, modal); break;
             default: break;
         }
     }
-    if (settings.sideTab != ScriptIdeApp::Side_Files) UI::End();
+    UI::End();
 }
 
 // ---- ScriptIdeApp ------------------------------------------------------------------------------------------------------------

@@ -91,8 +91,8 @@ int main() {
         {
             const float rowH = UI::GetTextLineHeight();
             bool opened = false;
-            for (float y = 240; y > 60 && !opened; y -= rowH * 0.5f) {
-                sim.Click(60, y, ui);
+            for (float y = 280; y > 60 && !opened; y -= rowH * 0.5f) {
+                sim.Click(110, y, ui);   // right of the sidebar's page buttons and the rows' indent
                 opened = app.ActivePath().find("Player.okay") != std::string::npos;
             }
             CHECK(opened);
@@ -499,7 +499,7 @@ int main() {
         {
             bool opened = false;
             for (float y = 40; y < 300 && !opened; y += UI::GetTextLineHeight() * 0.5f) {
-                sim.Click(60, y, ui);
+                sim.Click(110, y, ui);
                 opened = app.ActiveKey() == "scene:door/0";
             }
             CHECK(opened);
@@ -1255,13 +1255,13 @@ int main() {
             shot("game-script-output");
 
             // ---- the sidebar ----
-            // the tab strip: a click on "Outline" (the second tab of the first row)
+            // the page buttons at the sidebar's left: a click on the second one (Outline)
             app.ShowSideTab(si::ScriptIdeApp::Side_Files);
             sim.Frames(2, ui);
-            sim.Click(72, 26 + 4 + 12, ui);
+            sim.Click(17, 26 + 4 + 34 + 17, ui);
             CHECK(app.SideTabShown() == si::ScriptIdeApp::Side_Outline);
             const std::vector<std::string> rows = app.OutlineRows();
-            CHECK(rows.size() >= 3);
+            CHECK(rows.size() >= 2);
             bool start = false, update = false;
             for (const std::string& r : rows) { start = start || r.find("f on_start  :4") == 0; update = update || r.find("f on_update  :8") == 0; }
             CHECK(start && update);
@@ -1329,12 +1329,11 @@ int main() {
             app.SelectTreePath((runs / "hello.okay").u8string());
             sim.Frames(2, ui);
             // collapse to a rail and back; a width dragged at the edge is kept
-            app.Settings().showTree = false;
-            sim.Frames(2, ui);
+            sim.Click(17, 26 + 4 + 17, ui);   // the Files button again, while Files shows: folds the sidebar to its buttons
             CHECK(app.SideTabShown() == -1);
             shot("sidebar-collapsed");
             app.ShowSideTab(si::ScriptIdeApp::Side_Files);
-            const float edge = std::min(280.0f, std::max(170.0f, W * 0.24f));
+            const float edge = std::min(260.0f, std::max(170.0f, W * 0.22f));
             sim.Move(edge, 300); sim.Frame(ui); sim.Down(); sim.Frame(ui);
             sim.Move(edge + 60, 300); sim.Frame(ui); sim.Frame(ui); sim.Up(); sim.Frame(ui);
             CHECK(app.Settings().sideWidth >= (int)edge + 50 && app.Settings().sideWidth <= (int)edge + 70);

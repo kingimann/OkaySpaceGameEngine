@@ -410,30 +410,39 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
         dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         const std::string head = folder.empty() ? std::string("No folder open") : fs::u8path(folder).filename().u8string();
-        UI::TextUnformatted(Fit(head, W - 16).c_str());
+        UI::TextUnformatted(Fit(head, W - (folder.empty() ? 16 : 72)).c_str());
         UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
         if (folder.empty()) {
             UI::TextDisabled("File > Open Folder");
             UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 6));
             drawSceneScripts(X, W, modal);
         } else {
-            // New File, New Folder and the selected row's Rename / Delete / Reveal (the same as a row's right-click menu)
-            UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
-            if (UI::SmallButton("New File##tree") && !modal) openFileOp(1, treeSel);
-            UI::SameLine();
-            if (UI::SmallButton("New Folder##tree") && !modal) openFileOp(2, treeSel);
-            UI::SameLine();
-            UI::BeginDisabled(treeSel.empty() || !insideProject(treeSel));
-            if (UI::SmallButton("...##treemore") && !modal) UI::OpenPopup("##treemorepop");
-            UI::EndDisabled();
-            if (UI::IsItemHovered()) UI::SetTooltip("Rename, Delete or Reveal the selected file or folder");
-            if (UI::BeginPopup("##treemorepop")) {
-                if (UI::MenuItem("Rename...")) openFileOp(3, treeSel);
-                if (UI::MenuItem("Delete...")) openFileOp(4, treeSel);
-                if (cfg.reveal && UI::MenuItem("Reveal in File Manager")) cfg.reveal(treeSel);
-                UI::EndPopup();
+            // the head line's "+" (New File, New Folder) and "..." (the selected row's Rename, Delete, Reveal; a row's
+            // right-click menu has the same)
+            {
+                const UI::Vec2 back = UI::GetCursorScreenPos();
+                const float bw = 22.0f, by = Y + 4;
+                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw * 2 - 4, by));
+                if (UI::SmallButton("+##treenew") && !modal) UI::OpenPopup("##treenewpop");
+                if (UI::IsItemHovered()) UI::SetTooltip("New File or New Folder");
+                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw, by));
+                UI::BeginDisabled(treeSel.empty() || !insideProject(treeSel));
+                if (UI::SmallButton("...##treemore") && !modal) UI::OpenPopup("##treemorepop");
+                UI::EndDisabled();
+                if (UI::IsItemHovered()) UI::SetTooltip("Rename, Delete or Reveal the selected file or folder");
+                if (UI::BeginPopup("##treenewpop")) {
+                    if (UI::MenuItem("New File...")) openFileOp(1, treeSel);
+                    if (UI::MenuItem("New Folder...")) openFileOp(2, treeSel);
+                    UI::EndPopup();
+                }
+                if (UI::BeginPopup("##treemorepop")) {
+                    if (UI::MenuItem("Rename...")) openFileOp(3, treeSel);
+                    if (UI::MenuItem("Delete...")) openFileOp(4, treeSel);
+                    if (cfg.reveal && UI::MenuItem("Reveal in File Manager")) cfg.reveal(treeSel);
+                    UI::EndPopup();
+                }
+                UI::SetCursorScreenPos(back);
             }
-            UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
             UI::SetNextItemWidth(W - 16);
             UI::InputTextWithHint("##treefilter", "Filter", treeFilter, (int)sizeof treeFilter);
             UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));

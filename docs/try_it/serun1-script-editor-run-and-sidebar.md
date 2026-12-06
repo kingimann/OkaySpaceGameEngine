@@ -18,11 +18,11 @@ The Script Editor (`Tools\OkaySpaceScriptEditor.exe`, and the editor's Script Ed
 * **Run as**: Auto (the default; it says which kind it picked), Game script, Program, or Script VM
   (`okayscript script <file>`). Your choice is remembered for each file.
 
-The left **sidebar** now has pages, picked at its top: **Files** (the project tree with New File, New Folder and a "..."
+The left **sidebar** now has pages, picked with the icons on its thin left rail: **Files** (the project tree with New File, New Folder and a "..."
 button for Rename, Delete and Reveal; right-click a row for the same), **Outline** (the functions, classes and fields of
 the open file; click one to go there), **Problems**, **Search** (Find in Files), **Run** (Run as, frames, arguments,
 working folder, which compiler is used, recent runs) and **Examples** (the shipped OkayScript examples). Drag its right
-edge to make it wider; the left-pointing arrow at its top (or Alt+1) folds it to a thin strip. It remembers its page and
+edge to make it wider; click the icon of the page already shown (or press Alt+1) to fold it so only the rail stays. It remembers its page and
 width.
 
 Steps (in the folder where you unpacked the release, the one with `OkaySpace.exe`):
@@ -41,8 +41,9 @@ Steps (in the folder where you unpacked the release, the one with `OkaySpace.exe
 4. Make a mistake: change `total = total + i` to `total = totl + i`, press Run. It saves the file first, then a red line
    `hello.okay:6:...: error ...` appears. Click it: the caret goes to that place. Undo the change and save.
 5. A game script: in Examples click `player.okay` (under `scripting/okayscript`). Run as says "Auto: Game script". Press
-   Run. The Output panel shows `Player (OkayScript) starts` and the other lines it logs, then
-   "Test run OK: start() + 60 update() frames (sandbox)". On the sidebar's **Run** page set the frames to 600 (ten seconds
+   Run. The Output panel should show the lines the script prints or logs, then
+   "Test run OK: start() + 60 update() frames (sandbox)" (this exact file was not tried on a release yet; the test
+   suite checks the same path with its own small game script). On the sidebar's **Run** page set the frames to 600 (ten seconds
    of game time) and run again.
 6. Stop: write a program that never ends, for example a new file (Files > New File, `forever.okay`) with
    `while (true) { }` and run it. Press the red **Stop** square (or Shift+F5): the Output panel says "Stopped after ...".

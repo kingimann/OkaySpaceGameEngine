@@ -498,7 +498,12 @@ bool IsWindowHovered() {
     return true;
 }
 bool IsWindowFocused() { return g_curWin.valid && g_focusWin == g_curWin.id; }
-bool IsWindowAppearing() { return g_curWin.valid && g_curWin.appearing; }
+// Inside a popup or modal body the popup is the window (Dear ImGui's rule): true in the first frame it is shown. It used to answer for the
+// window the popup was begun in, so a popup's "focus the search box as it opens" never ran (the Add Part browser's search, 2026-12-06).
+bool IsWindowAppearing() {
+    if (g_popupTop > 0 && !g_popupStack[g_popupTop - 1].menu) return g_popupStack[g_popupTop - 1].appearing;
+    return g_curWin.valid && g_curWin.appearing;
+}
 bool FindWindowSlot(const char* title, Vec2& pos, Vec2& size, bool& focused) {
     if (!title || !*title) return false;
     const int id = windowId(title);

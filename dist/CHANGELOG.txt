@@ -40,6 +40,7 @@ v2.904.1
   - Editor: Edit > Appearance > UI scale now also grows the panel tab icons, the side tab strip, the Inspector's spacing and the panel switcher, not only the text.
   - Editor: a panel tab whose title does not fit shows only its icon (full name on hover) instead of "Consol..."; empty panels and lists share one centred look with a hint; Build Settings, the Timeline and the collider Layer dropdown grow with the UI scale so their text is no longer cut at 125% and 150%.
   - Editor at 125% and 150%: many more fields, buttons and dialogs (New Project, Save questions, About, Project Settings, Simulator, UI Gallery, Items, Localization and others) grow with Edit > Appearance > UI scale so their text is not cut, and the Animator's state names no longer touch the line under them.
+  - Editor: + Add Part works again. Clicking a part in the list adds it, typing a name and pressing Enter adds the first match, and the list opens in the middle of the screen at its full size. Lists inside pop-up windows (such as Move to... in the Project panel) no longer react to rows that are scrolled out of view.
 
 v2.904.0
   The editor works again, and faster

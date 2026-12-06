@@ -1,0 +1,1 @@
+bad/vis_event_private.okay:7:3: error OS2190: the field `Opened` is private to Door: only Door's own code may use it (add `internal` before its declaration, bad/vis_event_private.okay:3:5, to use it anywhere in module `vis_event_private`, or `public` for every module)

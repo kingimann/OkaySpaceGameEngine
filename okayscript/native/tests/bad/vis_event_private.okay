@@ -1,0 +1,7 @@
+// an event is a member: with no word it is private to its type, so other code cannot subscribe to it
+struct Door {
+    event Opened(int n)
+    public constructor() { }
+}
+var d = Door()
+d.Opened += (int n) => print(n)

@@ -278,7 +278,8 @@ Words with a meaning in module files:
 | `->` | before a function's result type (`-> long`, `-> ref T`); function types and lambdas keep `=>` |
 | `constructor`, `destructor` | `constructor(params) { .. }` and `destructor() { .. }` in a struct or class (since 2026-12-05; the methods `Init` and `Cleanup` are OS2101). Not reserved: only at the start of a member, before `(` |
 | `defer` | `defer statement`: runs the statement when its block is left ([below](#statements), round E8); not reserved (only at the start of a statement, before a name, `{` or `if` on the same line) |
-| `async`, `await` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
+| `async`, `await` | `async function F()` runs as a task on okay.async's worker threads; `await t` waits for one ([async and await](Multithreading-and-Async#async-and-await), design note 73) |
+| `event`, `emit` | `event Died(int hp)` declares an event; `emit x.Died(5)` calls its handlers in order ([Events](Structures-and-Objects#events-event-emit-subscribe-and-unsubscribe)); not reserved (only before a name and `(`) |
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `virtual`, `override`, `namespace`,

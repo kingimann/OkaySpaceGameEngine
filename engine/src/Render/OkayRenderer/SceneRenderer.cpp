@@ -235,7 +235,8 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
         list.push_back({n, "", none, n});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
     }
-    for (const char* n : {"taa", "ssr", "volfog_atlas", "volfog_apply"}) list.push_back({n, "", none, n});
+    for (const char* n : {"taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply"}) list.push_back({n, "", none, n});
+    for (float mode : {0.0f, 1.0f, 2.0f}) list.push_back({"gtao", "", {{"MODE", mode}}, std::string("gtao (MODE ") + (mode > 1.5f ? "2)" : mode > 0.5f ? "1)" : "0)")});
     for (float mode : {0.0f, 1.0f, 2.0f}) {
         const std::string label = mode > 0.5f ? std::string("motion (MODE ") + (mode > 1.5f ? "2" : "1") : std::string("motion (MODE 0");
         list.push_back({"motion", "", {{"MODE", mode}}, label + ")"});
@@ -470,7 +471,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog", "volfog_atlas", "volfog_apply"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -882,7 +883,8 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         const float rough = std::min(std::max(1.0f - (mr->shininess - 4.0f) / 124.0f, 0.0f), 1.0f);
         const float metal = std::min(std::max(mr->metallic, 0.0f), 1.0f);
         const float reflK = unlit ? 0.0f : std::min(std::max(std::max(mr->reflectivity, metal), 0.0f), 1.0f);
-        prog.Uniform4("u_mMat", reflK, (1.0f - rough) * (1.0f - rough), metal);
+        // The fade: a rough surface's reflection is blurred by SSR (ssr.okayshader), so only the roughest fade out.
+        prog.Uniform4("u_mMat", reflK, 1.0f - 0.7f * rough * rough, metal, rough);
         auto lin = [&](float c) { return m_tHdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
         prog.Uniform4("u_mBase", lin(mr->color.r), lin(mr->color.g), lin(mr->color.b), 1.0f);
         RenderState st;
@@ -1910,7 +1912,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
                                                              m_screenSettings.ssr, start, top, hor, bot, sky.enabled);
-            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 2; }
+            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 1 + (std::uint32_t)m_screenFx.LastPasses(); }
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }
     }

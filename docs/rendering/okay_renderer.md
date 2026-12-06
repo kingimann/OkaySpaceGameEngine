@@ -413,7 +413,12 @@ fought).
   reflectivity:** where the ray hits, what it hits takes the place of lit's sky term (colour + weight x (hit - sky in that
   direction), the sky gradient lit uses); where it misses, lit's sky term stays, so nothing is counted twice. With lit's
   sky reflection off (no skybox) a hit is mixed in by the same weight. Faded near the picture's edges and where the ray
-  turns back to the camera; a rough surface keeps more of the sky (no blur). With TAA the march starts at a different
+  turns back to the camera. **Rough surfaces blur** (`ssrblur.okayshader`): the frame is copied at half and quarter size
+  with a tent blur, and each hit reads the sharp frame or those copies by the width of the reflected cone (roughness x 0.6
+  x the ray's length, in pixels at the hit's distance), blended between levels; MODE 1 stores the roughness for it, and
+  the weight now fades only the roughest (1 - 0.7 roughness^2). Measured: the cube's mirror image has a soft edge of 0
+  pixels on the mirror and 4 on the half-rough floor; redness at the hit point 210 / 159 / 19 (mirror, half rough,
+  roughest) against -58 with SSR off. With TAA the march starts at a different
   offset each frame and the history smooths it. Before the post chain. Approximations: the weight uses the geometric
   normal and the material colour (no normal, gloss, metal-roughness or albedo maps), and in the filmic path without the
   post chain the sky term is replaced in the encoded colour, not in linear light. When the PBR / IBL work replaces lit's

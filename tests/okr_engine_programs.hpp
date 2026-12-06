@@ -8,7 +8,7 @@ namespace okrtest {
 inline const std::vector<std::string>& EnginePrograms() {
     static const std::vector<std::string> k = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles",
                                                "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog_atlas",
-                                               "volfog_apply", "gtao"};
+                                               "volfog_apply", "gtao", "ssrblur"};
     return k;
 }
 } // namespace okrtest

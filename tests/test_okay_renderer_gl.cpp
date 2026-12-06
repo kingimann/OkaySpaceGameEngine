@@ -1132,16 +1132,48 @@ int main() {
             std::printf("    shininess %.0f, SSR %s: floor pixel (%d, %d) = %d %d %d\n", shininess, on ? "on" : "off", px, py, p[at], p[at + 1], p[at + 2]);
             return (int)p[at] - ((int)p[at + 1] + (int)p[at + 2]) / 2;
         };
+        // The reflection's edge along the row through the hit point: on a rough floor the cube's mirror image is blurred
+        // (more pixels in the soft edge between the floor and the reflected cube).
+        int edgeWidth = 0;
+        auto softEdge = [&](const std::vector<std::uint8_t>& p) {
+            int peak = 0, lo = 1 << 20, n = 0;
+            for (int x = 0; x < SW; ++x) { const std::size_t i = ((std::size_t)py * SW + (std::size_t)x) * 4; const int rr = (int)p[i] - ((int)p[i + 1] + (int)p[i + 2]) / 2; peak = std::max(peak, rr); lo = std::min(lo, rr); }
+            for (int x = 0; x < SW; ++x) {
+                const std::size_t i = ((std::size_t)py * SW + (std::size_t)x) * 4;
+                const int rr = (int)p[i] - ((int)p[i + 1] + (int)p[i + 2]) / 2;
+                n += rr > lo + (peak - lo) / 5 && rr < lo + (peak - lo) * 4 / 5;
+            }
+            return n;
+        };
+        std::vector<std::uint8_t> lastPx;
+        auto redness2 = [&](float shininess, bool on, double* ms) {
+            Scene s{"ssr"};
+            make(s, shininess);
+            sc->Screen().ssr.on = on;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 4; ++f) lastPx = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, black), SW, SH);
+            if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
+            std::printf("    shininess %.0f, SSR %s: floor pixel (%d, %d) = %d %d %d\n", shininess, on ? "on" : "off", px, py, lastPx[at], lastPx[at + 1], lastPx[at + 2]);
+            return (int)lastPx[at] - ((int)lastPx[at + 1] + (int)lastPx[at + 2]) / 2;
+        };
+        (void)redness;
         double msOff = 0, msOn = 0;
-        const int off = redness(128.0f, false, &msOff), mirror = redness(128.0f, true, &msOn), half = redness(66.0f, true, nullptr),
-                  rough = redness(4.0f, true, nullptr);
+        const int off = redness2(128.0f, false, &msOff);
+        const int mirror = redness2(128.0f, true, &msOn);
+        const int edgeMirror = softEdge(lastPx);
+        const int half = redness2(66.0f, true, nullptr);
+        const int edgeHalf = softEdge(lastPx);
+        const int rough = redness2(4.0f, true, nullptr);
+        edgeWidth = edgeHalf;
+        std::printf("  the reflection's soft edge along the row: %d pixels on the mirror, %d on the half-rough floor\n", edgeMirror, edgeWidth);
         std::printf("  redness: SSR off %d, mirror %d, half rough %d, rough %d; %.1f ms a frame without, %.1f with SSR\n", off, mirror,
                     half, rough, msOff, msOn);
         CHECK(sc->LastStats().ssr);
         CHECK(off < 0);                   // lit's sky reflection: a bluish floor
         CHECK(mirror > 120);              // the red cube in the mirror, in place of the sky
-        CHECK(half > off + 20 && half < mirror);   // a rougher floor: some of the cube, the rest stays sky
-        CHECK(std::abs(rough - off) < 10);         // a rough floor keeps lit's sky reflection only (no double reflection)
+        CHECK(half > off + 60 && half <= mirror);  // a half-rough floor: the cube's reflection is there ...
+        CHECK(edgeHalf > edgeMirror);              // ... and blurred
+        CHECK(rough < half && rough > off);        // the roughest: faint and blurred, mostly lit's sky
         sc->Screen() = keep;
     }
 

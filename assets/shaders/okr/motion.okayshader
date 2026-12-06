@@ -5,11 +5,12 @@
 //                    previous, the post passes' uv with v = 0 at the bottom); b = the distance from the camera; a = 1.
 //                    Rasterized with the frame's jittered matrix (so its pixels line up with the colour pass), the motion
 //                    computed without the jitter.
-//   MODE 1 (surface): rgb = the world normal, a = 1, for the screen-space reflections.
+//   MODE 1 (surface): rgb = the world normal, a = the roughness its gloss implies, for the screen-space reflections (the
+//                    blur of a rough surface's reflection) and the ambient occlusion (the normal).
 //   MODE 2 (reflection weight): what lit.okayshader multiplies its sky reflection by, so SSR can put what it hits in
 //                    place of the sky term: rgb = f0 x kk, a = kk, with lit's own rule (kk = reflK + (1 - reflK)(1 - n.v)^5,
-//                    reflK = max(reflectivity, metalness), f0 = mix(1, base colour, metalness)), times the fade by the
-//                    roughness its gloss implies (rough surfaces keep the sky). Geometric normal; no gloss, normal or
+//                    reflK = max(reflectivity, metalness), f0 = mix(1, base colour, metalness)), times a fade by the
+//                    roughness its gloss implies (a rough surface's reflection is blurred, and only the roughest fade). Geometric normal; no gloss, normal or
 //                    metal-roughness maps, no albedo picture (u_mBase is the material colour): an approximation of lit there.
 // Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices).
 // The previous position of a skinned vertex follows the object's motion only (last frame's joints are not kept).
@@ -35,7 +36,7 @@ uniform mat4 u_mPrevViewProj;  // the last frame's, without the jitter
 uniform mat4 u_mModel;         // object -> world (not used when SKINNED)
 uniform mat4 u_mPrevFromCur;   // world now -> world last frame (the object's motion: last model x inverse of this model)
 uniform vec4 u_mEye;           // xyz camera position
-uniform vec4 u_mMat;           // MODE 2: x reflK (0: none, unlit), y the roughness fade, z metalness
+uniform vec4 u_mMat;           // x reflK (0: none, unlit), y the roughness fade, z metalness, w the roughness
 uniform vec4 u_mBase;          // MODE 2: rgb the material colour in the frame's light (linear when lit works linearly)
 
 vertex {
@@ -61,7 +62,7 @@ fragment {
         vec2 prev = v_prev.xy / v_prev.w;
         color = vec4((cur - prev) * 0.5, length(v_world - u_mEye.xyz), 1.0);
     } else if (MODE < 1.5) {
-        color = vec4(normalize(v_normal), 1.0);
+        color = vec4(normalize(v_normal), u_mMat.w);
     } else {
         vec3 n = normalize(v_normal);
         vec3 v = normalize(u_mEye.xyz - v_world);

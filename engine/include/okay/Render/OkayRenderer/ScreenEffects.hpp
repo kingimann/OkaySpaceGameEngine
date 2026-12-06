@@ -98,7 +98,10 @@ public:
 private:
     void Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p);
     Device* m_dev = nullptr;
-    PassProgram m_taa, m_ssr;
+    PassProgram m_taa, m_ssr, m_ssrBlur;
+    RenderTargetHandle m_blur[2];   // the frame blurred at half and quarter size (rough reflections)
+    int m_bw = 0, m_bh = 0;
+    TextureFormat m_bf = TextureFormat::RGBA8;
     ScreenQuad m_quad;
     RenderTargetHandle m_motion, m_surface, m_weight;
     int m_mw = 0, m_mh = 0;

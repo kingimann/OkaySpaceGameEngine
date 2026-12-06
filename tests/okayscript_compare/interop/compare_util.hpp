@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 inline uint32_t Bits(float f) {
@@ -136,6 +137,19 @@ struct DecodeSides {
     std::vector<float> s;       // the port's samples
     int file = 0;
     size_t bytes = 0;
+    // The port's two calls: `call(out, room)` returns its code; `count()` is the sample count the first one reported.
+    template <class Call, class Count>
+    void AskPort(Call call, Count count) {
+        code0 = call(nullptr, uint64_t(0));
+        s.resize(size_t(count()));
+        code = call(s.data(), uint64_t(s.size()));
+    }
+    void Describe(std::string portMessage, size_t cppSampleCount, int fileNumber, size_t fileBytes) {
+        message = std::move(portMessage);
+        cppSamples = cppSampleCount;
+        file = fileNumber;
+        bytes = fileBytes;
+    }
     bool Show(const char* what) const {
         static int shown = 0;
         if (shown++ < 10)

@@ -321,13 +321,9 @@ bool CompareDecode(const Bytes& f, Counts& n, int i) {
     DecodeSides d;
     d.okC = okay::DecodeFlac(f.data(), f.size(), a, &d.err);
     FlacInfo info{};
-    d.code0 = okay_flac_decode(f.data(), f.size(), nullptr, 0, &info);
-    d.s.resize(size_t(info.samples));
-    d.code = okay_flac_decode(f.data(), f.size(), d.s.data(), d.s.size(), &info);
-    d.message = Message(d.code);
-    d.cppSamples = a.samples.size();
-    d.file = i;
-    d.bytes = f.size();
+    d.AskPort([&](float* out, uint64_t room) { return okay_flac_decode(f.data(), f.size(), out, room, &info); },
+              [&] { return info.samples; });
+    d.Describe(Message(d.code), a.samples.size(), i, f.size());
     ++n.files;
     const int start = d.Start(n.refused);
     if (start <= 0) return start == 0;

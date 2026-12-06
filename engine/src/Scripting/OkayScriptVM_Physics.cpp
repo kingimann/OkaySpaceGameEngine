@@ -13,37 +13,13 @@ void OkayScriptVM::Impl::RegisterTransformHelperBuiltins(BuiltinCtx& c) {
         b["set_z"] = [tf](std::vector<Value>& a) { if (Transform* t = tf()) t->localPosition.z = a.empty() ? 0 : a[0].AsFloat(); return Value{}; };
         b["pos_z"] = [tf](std::vector<Value>&) { Transform* t = tf(); return Value{t ? t->localPosition.z : 0.0f}; };
         // 3D movement / placement / rotation.
-        b["move3"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->Translate({a.size() > 0 ? a[0].AsFloat() : 0.0f, a.size() > 1 ? a[1].AsFloat() : 0.0f,
-                              a.size() > 2 ? a[2].AsFloat() : 0.0f});
-            return Value{};
-        };
-        b["set_pos3"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->localPosition = {a.size() > 0 ? a[0].AsFloat() : 0.0f, a.size() > 1 ? a[1].AsFloat() : 0.0f,
-                                    a.size() > 2 ? a[2].AsFloat() : 0.0f};
-            return Value{};
-        };
-        b["rotate3"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->Rotate({a.size() > 0 ? a[0].AsFloat() : 0.0f, a.size() > 1 ? a[1].AsFloat() : 0.0f,
-                           a.size() > 2 ? a[2].AsFloat() : 0.0f});
-            return Value{};
-        };
+        c.alias("move3", "Okay.Transform.move_local_by");     // three numbers or a vector, relative to the parent
+        c.alias("set_pos3", "Okay.Transform.set_local_position");
+        c.alias("rotate3", "Okay.Transform.turn_by");          // around its own axes, as Transform::Rotate
         // Absolute 3D euler rotation (degrees) — face a direction outright.
-        b["set_rot3"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->localRotation = Quat::Euler({a.size() > 0 ? a[0].AsFloat() : 0.0f,
-                                                a.size() > 1 ? a[1].AsFloat() : 0.0f,
-                                                a.size() > 2 ? a[2].AsFloat() : 0.0f});
-            return Value{};
-        };
+        c.alias("set_rot3", "Okay.Transform.set_local_rotation");
         // Current local rotation as Euler degrees (vec3).
-        b["rotation_euler"] = [tf](std::vector<Value>&) {
-            Transform* t = tf();
-            return Value{t ? t->localRotation.ToEuler() : Vec3::Zero};
-        };
+        c.alias("rotation_euler", "Okay.Transform.local_rotation");
         // 3D scale: set all axes, or read one.
         b["set_scale3"] = [tf](std::vector<Value>& a) {
             if (Transform* t = tf())
@@ -111,30 +87,14 @@ void OkayScriptVM::Impl::RegisterTransformHelperBuiltins(BuiltinCtx& c) {
             if (GameObject* g = go()) if (auto* rb = g->GetComponent<Rigidbody3D>()) return Value{rb->velocity.z};
             return Value{0.0f};
         };
-        b["set_velocity3"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go()) if (auto* rb = g->GetComponent<Rigidbody3D>())
-                rb->velocity = {a.size() > 0 ? a[0].AsFloat() : 0.0f,
-                                a.size() > 1 ? a[1].AsFloat() : 0.0f,
-                                a.size() > 2 ? a[2].AsFloat() : 0.0f};
-            return Value{};
-        };
+        c.alias("set_velocity3", "Okay.Physics.set_velocity");   // also wakes the body, and works on a 2D body
         b["set_vz"] = [go](std::vector<Value>& a) {
             if (GameObject* g = go()) if (auto* rb = g->GetComponent<Rigidbody3D>())
                 rb->velocity.z = a.empty() ? 0.0f : a[0].AsFloat();
             return Value{};
         };
-        b["add_force3"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go()) if (auto* rb = g->GetComponent<Rigidbody3D>())
-                rb->AddForce({a.size() > 0 ? a[0].AsFloat() : 0.0f, a.size() > 1 ? a[1].AsFloat() : 0.0f,
-                              a.size() > 2 ? a[2].AsFloat() : 0.0f});
-            return Value{};
-        };
-        b["add_impulse3"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go()) if (auto* rb = g->GetComponent<Rigidbody3D>())
-                rb->AddImpulse({a.size() > 0 ? a[0].AsFloat() : 0.0f, a.size() > 1 ? a[1].AsFloat() : 0.0f,
-                                a.size() > 2 ? a[2].AsFloat() : 0.0f});
-            return Value{};
-        };
+        c.alias("add_force3", "Okay.Physics.push");
+        c.alias("add_impulse3", "Okay.Physics.kick");
         // Jump helper: set vertical velocity straight up (2D uses y, 3D uses y too).
         b["jump"] = [go](std::vector<Value>& a) {
             float v = a.empty() ? 5.0f : a[0].AsFloat();

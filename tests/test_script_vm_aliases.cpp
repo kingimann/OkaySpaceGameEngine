@@ -9,9 +9,17 @@
 //   set_text / set_image / ui_get_text / ui_clicked -> Okay.UI.set_text / set_image / text / was_clicked
 //   anim_set_float / anim_set_bool / anim_trigger / anim_get_float / anim_state -> Okay.Animation.* (which now finds
 //   the state machine on a child model too, as the VM always did)
+//   move / set_pos / move3 / set_pos3 / rotate3 / set_rot3 / rotation_euler -> Okay.Transform.move_local_by / set_local_position /
+//   turn_by / set_local_rotation / local_rotation
+//   add_force3 / add_impulse3 / set_velocity3 -> Okay.Physics.push / kick / set_velocity
+//   set_volume / volume / mute -> Okay.Audio.set_master_volume / master_volume / set_muted
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
+#include "okay/Audio/AudioMixer.hpp"
+#include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Scripting/ScriptApiRegistry.hpp"
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -169,6 +177,110 @@ static void AnimNames() {
     CHECK(s.sc->VM()->GetGlobal("st2").AsString() == sm->Current());
 }
 
+// The hero sits under a moved, turned parent, so "relative to the parent" and "in the world" give different numbers.
+static void TransformNames() {
+    RUN_SUITE("transform: local position and rotation");
+    Script s("var r1 = vec3(0,0,0); var r2 = vec3(0,0,0); var step = 0;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { set_pos3(1, 2, 3); set_rot3(0, 90, 0); }\n"
+             "  if (step == 2) { Okay.Transform.set_local_position(vec3(1, 2, 3)); Okay.Transform.set_local_rotation(vec3(0, 90, 0)); }\n"
+             "  if (step == 3) { move3(1, 0, 0); rotate3(0, 0, 30); }\n"
+             "  if (step == 4) { Okay.Transform.move_local_by(1, 0, 0); Okay.Transform.turn_by(vec3(0, 0, 30)); }\n"
+             "  if (step == 5) move(2, -1);\n"
+             "  if (step == 6) set_pos(4, 5);\n"
+             "  r1 = rotation_euler(); r2 = Okay.Transform.local_rotation();\n"
+             "}\n");
+    GameObject* parent = s.scene.CreateGameObject("Base");
+    parent->transform->localPosition = {10, 0, 0};
+    parent->transform->localRotation = Quat::Euler({0, 45, 0});
+    Transform* t = s.sc->gameObject->transform;
+    t->SetParent(parent->transform, false);
+    CHECK(s.ok);
+    auto near = [](Vec3 a, Vec3 b) { return (a - b).Magnitude() < 1e-3f; };
+    s.Frame();
+    const Vec3 pos1 = t->localPosition; const Quat rot1 = t->localRotation;
+    CHECK(near(pos1, {1, 2, 3}));
+    CHECK(near(rot1 * Vec3::Forward, Quat::Euler({0, 90, 0}) * Vec3::Forward));
+    t->localPosition = {0, 0, 0}; t->localRotation = Quat::Identity;
+    s.Frame();   // the Okay.* names give the same place and turn
+    CHECK(near(t->localPosition, pos1));
+    CHECK(near(t->localRotation * Vec3::Forward, rot1 * Vec3::Forward));
+    s.Frame();
+    const Vec3 pos3 = t->localPosition; const Quat rot3 = t->localRotation;
+    CHECK(near(pos3, {2, 2, 3}));
+    CHECK(near(s.sc->VM()->GetGlobal("r1").AsVec3(), s.sc->VM()->GetGlobal("r2").AsVec3()));
+    CHECK(near(s.sc->VM()->GetGlobal("r1").AsVec3(), t->LocalEulerAngles()));
+    t->localPosition = pos1; t->localRotation = rot1;
+    s.Frame();
+    CHECK(near(t->localPosition, pos3));
+    CHECK(near(t->localRotation * Vec3::Up, rot3 * Vec3::Up));
+    CHECK(near(t->localRotation * Vec3::Forward, rot3 * Vec3::Forward));
+    s.Frame();   // move(dx, dy) moves relative to the parent, Z unchanged
+    CHECK(near(t->localPosition, pos3 + Vec3{2, -1, 0}));
+    s.Frame();   // set_pos(x, y) places relative to the parent with Z 0
+    CHECK(near(t->localPosition, {4, 5, 0}));
+}
+
+static void PhysicsNames() {
+    RUN_SUITE("physics: impulse, force and velocity on a 3D body");
+    Script s("var step = 0;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) add_impulse3(0, 0, 4);\n"
+             "  if (step == 2) Okay.Physics.kick(vec3(0, 0, 4));\n"
+             "  if (step == 3) set_velocity3(1, 2, 3);\n"
+             "  if (step == 4) Okay.Physics.set_velocity(1, 2, 3);\n"
+             "  if (step == 5) add_force3(0, 0, 60);\n"
+             "  if (step == 6) Okay.Physics.push(vec3(0, 0, 60));\n"
+             "}\n");
+    auto* rb = s.sc->gameObject->AddComponent<Rigidbody3D>();
+    rb->gravityScale = 0.0f;
+    rb->drag = 0.0f;
+    CHECK(s.ok);
+    s.Frame(); const float k1 = rb->velocity.z; rb->velocity = Vec3::Zero;
+    s.Frame(); const float k2 = rb->velocity.z; rb->velocity = Vec3::Zero;
+    CHECK(k1 > 0.0f);
+    CHECK(std::fabs(k1 - k2) < 1e-4f);
+    rb->sleeping = true;
+    s.Frame(); const Vec3 v1 = rb->velocity; const bool awake1 = !rb->sleeping; rb->sleeping = true;
+    s.Frame(); const Vec3 v2 = rb->velocity; const bool awake2 = !rb->sleeping;
+    CHECK((v1 - Vec3{1, 2, 3}).Magnitude() < 1e-4f && (v2 - v1).Magnitude() < 1e-4f);
+    CHECK(awake1 && awake2);   // set_velocity3 now wakes the body, as the Okay.* one always did
+    rb->velocity = Vec3::Zero;
+    s.Frame(); const float f1 = rb->velocity.z; rb->velocity = Vec3::Zero;
+    s.Frame(); const float f2 = rb->velocity.z;
+    CHECK(f1 > 0.0f);
+    CHECK(std::fabs(f1 - f2) < 1e-4f);
+}
+
+static void AudioNames() {
+    RUN_SUITE("audio: master volume and mute");
+    const float oldVolume = AudioMixer::masterVolume; const bool oldMuted = AudioMixer::muted;
+    Script s("var v1 = 0; var v2 = 0; var step = 0;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { set_volume(0.25); mute(); }\n"
+             "  if (step == 2) { Okay.Audio.set_master_volume(0.75); Okay.Audio.set_muted(false); }\n"
+             "  if (step == 3) { set_volume(7); mute(false); }\n"
+             "  if (step == 4) set_volume(0.5);\n"
+             "  v1 = volume(); v2 = Okay.Audio.master_volume();\n"
+             "}\n");
+    CHECK(s.ok);
+    s.Frame(); CHECK(std::fabs(AudioMixer::masterVolume - 0.25f) < 1e-6f && AudioMixer::muted);
+    CHECK(s.F("v1") == AudioMixer::masterVolume && s.F("v2") == AudioMixer::masterVolume);
+    s.Frame(); CHECK(std::fabs(AudioMixer::masterVolume - 0.75f) < 1e-6f && !AudioMixer::muted);
+    s.Frame(); CHECK(AudioMixer::masterVolume == 1.0f && !AudioMixer::muted);   // clamped to 1
+    s.Frame(); CHECK(AudioMixer::masterVolume == 0.5f);
+    CHECK(s.F("v1") == 0.5f && s.F("v2") == 0.5f);
+    // A NaN volume is ignored by the shared function (the old built-in did the same, #888 F48).
+    const ScriptApiEntry* e = FindScriptApi("Okay.Audio.set_master_volume");
+    CHECK(e != nullptr);
+    if (e) CallScriptApiDynamic(*e, nullptr, {vs::VsValue(std::nanf(""))}, nullptr);
+    CHECK(AudioMixer::masterVolume == 0.5f);
+    AudioMixer::masterVolume = oldVolume; AudioMixer::muted = oldMuted;
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -177,5 +289,8 @@ int main() {
     ObjectNames();
     UiNames();
     AnimNames();
+    TransformNames();
+    PhysicsNames();
+    AudioNames();
     TEST_MAIN_RESULT();
 }

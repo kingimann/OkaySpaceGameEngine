@@ -210,6 +210,9 @@ def component_hit(name, body, comps):
 # tests/test_script_vm_aliases.cpp) showed a different job, argument shape or answer. Each needs its own API entry
 # (or a decision) before it can go; an alias would change what scripts do.
 CHECKED_DIFFERENT = {
+    "move_to": "walks toward a 2D point at a speed this frame; Okay.Transform.move_local_by moves by an offset",
+    "on_key_move": "reads WASD and moves on the XY plane (or drives a 2D body); no API entry does that",
+    "on_key_move3": "reads WASD and moves on the XZ ground (or drives a 3D body); no API entry does that",
     "action_held": "seconds held; the API answers yes / no",
     "mouse_x": "one number; the API gives the position as a vector",
     "mouse_y": "one number; the API gives the position as a vector",
@@ -218,14 +221,12 @@ CHECKED_DIFFERENT = {
     "spin": "turns the object by degrees a second; Okay.Physics.spin reads a body's spin",
     "face": "turns toward a named object on Y or Z; Okay.Transform.face takes a point",
     "follow": "this object chases a named one; Okay.Camera.follow points the camera",
-    "set_volume": "the master volume; Okay.Audio.set_volume is one source's",
     "stop": "stops the body; Okay.Audio.stop stops a sound",
     "exists": "whether an object exists; Okay.Save.exists is about a save slot",
     "save": "a key in a save file; Okay.Save.save writes a whole-game slot",
     "load": "a key from a save file; Okay.Save.load loads a whole-game slot",
     "set_scale": "one number for all three axes; the API takes a vector",
     "set_velocity": "x, y, z numbers, a 2D body first; the API takes a vector, a 3D body first",
-    "set_velocity3": "x, y, z numbers, 3D only and no wake-up; the API takes a vector",
     "show": "shows the renderer; Okay.UI.show switches the object on",
     "hide": "hides the renderer; Okay.UI.hide switches the object off",
     "set_color": "takes r, g, b (and alpha); the API takes a colour and keeps alpha",

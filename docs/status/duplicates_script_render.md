@@ -288,6 +288,19 @@ sits on a child model; the old `anim_*` names now warn once when there is no mac
 `anim_get_bool` (answers 1 / 0) and `anim_get_int` stay hand-written. Checked by running script in
 `test_script_vm_aliases` (suite "animation state machine on the model").
 
+Component rows, group 1 (transform, physics, audio): the API grew six entries, each written from our own engine
+code: `Okay.Transform.move_local_by` (Transform::Translate), `local_rotation` / `set_local_rotation`
+(Transform::localRotation), `Okay.Audio.master_volume` / `set_master_volume` (AudioMixer::masterVolume, NaN ignored)
+and `set_muted` (AudioMixer::muted). Then thirteen VM names became aliases: `move`, `set_pos`, `move3`, `set_pos3`,
+`rotate3`, `set_rot3`, `rotation_euler`, `add_force3`, `add_impulse3`, `set_velocity3`, `set_volume`, `volume`,
+`mute`. The shared call reads three numbers in a row as one vector, so `move3(1, 0, 0)` and `move(2, -1)` (Z 0) call
+the vector entries unchanged. Visible changes: `set_velocity3` now wakes a sleeping body and works on a 2D body;
+`add_force3` / `add_impulse3` also push a 2D body; all of them warn once when the object has no body instead of doing
+nothing quietly; a call with no numbers at all warns instead of moving by 0. Checked by running script in
+`test_script_vm_aliases` (suites "transform", "physics", "audio"). Still different, so not aliased: `set_scale3`
+(a missing axis is 1, the API's 0), `set_gravity3` (3D only; the API also sets 2D gravity), `move_to`,
+`on_key_move`, `on_key_move3`, `look_at3` and `move_toward3` (an object, not a point).
+
 What is left of step 5 is the 166 "component" rows (the same check against the generated bindings) and the 909
 "missing" ones (the API has to grow first).
 

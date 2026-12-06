@@ -1160,12 +1160,18 @@ Maths helpers.
 | `Okay.Transform.LocalPosition(target)` | `Okay.Transform.LocalPosition/1` | value | target (Object) | Result (Vector3) | Where the object is relative to its parent. |
 | `Okay.Transform.SetLocalPosition(position)` | `Okay.Transform.SetLocalPosition/1` | step | position (Vector3) | - | Place the object relative to its parent. |
 | `Okay.Transform.SetLocalPosition(position, target)` | `Okay.Transform.SetLocalPosition/2` | step | position (Vector3), target (Object) | - | Place the object relative to its parent. |
+| `Okay.Transform.MoveLocalBy(offset)` | `Okay.Transform.MoveLocalBy/1` | step | offset (Vector3) | - | Move the object by an offset relative to its parent (in its parent's units). |
+| `Okay.Transform.MoveLocalBy(offset, target)` | `Okay.Transform.MoveLocalBy/2` | step | offset (Vector3), target (Object) | - | Move the object by an offset relative to its parent (in its parent's units). |
 | `Okay.Transform.Rotation()` | `Okay.Transform.Rotation/0` | value | - | Result (Vector3) | The object's turn in the world as degrees around X, Y and Z. |
 | `Okay.Transform.Rotation(target)` | `Okay.Transform.Rotation/1` | value | target (Object) | Result (Vector3) | The object's turn in the world as degrees around X, Y and Z. |
 | `Okay.Transform.SetRotation(degrees)` | `Okay.Transform.SetRotation/1` | step | degrees (Vector3) | - | Turn the object to degrees around X, Y and Z (world). |
 | `Okay.Transform.SetRotation(degrees, target)` | `Okay.Transform.SetRotation/2` | step | degrees (Vector3), target (Object) | - | Turn the object to degrees around X, Y and Z (world). |
 | `Okay.Transform.TurnBy(degrees)` | `Okay.Transform.TurnBy/1` | step | degrees (Vector3) | - | Turn the object further by degrees around its own X, Y and Z. |
 | `Okay.Transform.TurnBy(degrees, target)` | `Okay.Transform.TurnBy/2` | step | degrees (Vector3), target (Object) | - | Turn the object further by degrees around its own X, Y and Z. |
+| `Okay.Transform.LocalRotation()` | `Okay.Transform.LocalRotation/0` | value | - | Result (Vector3) | The object's turn relative to its parent as degrees around X, Y and Z. |
+| `Okay.Transform.LocalRotation(target)` | `Okay.Transform.LocalRotation/1` | value | target (Object) | Result (Vector3) | The object's turn relative to its parent as degrees around X, Y and Z. |
+| `Okay.Transform.SetLocalRotation(degrees)` | `Okay.Transform.SetLocalRotation/1` | step | degrees (Vector3) | - | Turn the object to degrees around X, Y and Z relative to its parent. |
+| `Okay.Transform.SetLocalRotation(degrees, target)` | `Okay.Transform.SetLocalRotation/2` | step | degrees (Vector3), target (Object) | - | Turn the object to degrees around X, Y and Z relative to its parent. |
 | `Okay.Transform.Scale()` | `Okay.Transform.Scale/0` | value | - | Result (Vector3) | The object's size relative to its parent. |
 | `Okay.Transform.Scale(target)` | `Okay.Transform.Scale/1` | value | target (Object) | Result (Vector3) | The object's size relative to its parent. |
 | `Okay.Transform.SetScale(scale)` | `Okay.Transform.SetScale/1` | step | scale (Vector3) | - | Set the object's size relative to its parent. |
@@ -1295,6 +1301,11 @@ Maths helpers.
 | `Okay.Audio.OneShotAt(clip, position, volume)` | `Okay.Audio.OneShotAt/3` | step | clip (Text), position (Vector3), volume (Number) | - | Play a sound file once from a place in the world. |
 | `Okay.Audio.SetGroupVolume(group, volume)` | `Okay.Audio.SetGroupVolume/2` | step | group (Text), volume (Number) | - | One mixer group's volume, 0 to 1 ("Music", "SFX", "UI" or "Voice"). |
 | `Okay.Audio.GroupVolume(group)` | `Okay.Audio.GroupVolume/1` | value | group (Text) | Result (Number) | One mixer group's volume. |
+| `Okay.Audio.SetMasterVolume()` | `Okay.Audio.SetMasterVolume/0` | step | - | - | The volume of every sound together, 0 to 1 (an options menu's main slider). |
+| `Okay.Audio.SetMasterVolume(volume)` | `Okay.Audio.SetMasterVolume/1` | step | volume (Number) | - | The volume of every sound together, 0 to 1 (an options menu's main slider). |
+| `Okay.Audio.MasterVolume()` | `Okay.Audio.MasterVolume/0` | value | - | Result (Number) | The volume of every sound together, 0 to 1. |
+| `Okay.Audio.SetMuted()` | `Okay.Audio.SetMuted/0` | step | - | - | Mute or unmute every sound (the mixer's mute switch). |
+| `Okay.Audio.SetMuted(on)` | `Okay.Audio.SetMuted/1` | step | on (Bool) | - | Mute or unmute every sound (the mixer's mute switch). |
 
 ## Okay.Animation
 

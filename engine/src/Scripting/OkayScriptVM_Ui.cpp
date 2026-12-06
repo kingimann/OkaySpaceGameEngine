@@ -80,18 +80,8 @@ void OkayScriptVM::Impl::RegisterScriptUiBuiltins(BuiltinCtx& c) {
             float lo = a.size() > 2 ? a[2].AsFloat() : 0.0f, hi = a.size() > 3 ? a[3].AsFloat() : 1.0f;
             return Value{u ? u->Slider(a.empty() ? "" : a[0].AsString().c_str(), v, lo, hi) : v};
         };
-        b["move"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->Translate({a.size() > 0 ? a[0].AsFloat() : 0.0f,
-                              a.size() > 1 ? a[1].AsFloat() : 0.0f, 0.0f});
-            return Value{};
-        };
-        b["set_pos"] = [tf](std::vector<Value>& a) {
-            if (Transform* t = tf())
-                t->localPosition = {a.size() > 0 ? a[0].AsFloat() : 0.0f,
-                                    a.size() > 1 ? a[1].AsFloat() : 0.0f, 0.0f};
-            return Value{};
-        };
+        c.alias("move", "Okay.Transform.move_local_by");   // move(dx, dy): the missing Z is 0
+        c.alias("set_pos", "Okay.Transform.set_local_position");   // set_pos(x, y): Z becomes 0, as before
         b["rotate"] = [tf](std::vector<Value>& a) {
             if (Transform* t = tf()) t->Rotate({0, 0, a.empty() ? 0.0f : a[0].AsFloat()});
             return Value{};

@@ -23,7 +23,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Debug | 11 | 89 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |
 | engine-Environment | 5 | 51 | [code_index/engine-Environment.md](code_index/engine-Environment.md) |
 | engine-Graphics | 6 | 38 | [code_index/engine-Graphics.md](code_index/engine-Graphics.md) |
-| engine-Input | 3 | 21 | [code_index/engine-Input.md](code_index/engine-Input.md) |
+| engine-Input | 4 | 69 | [code_index/engine-Input.md](code_index/engine-Input.md) |
 | engine-Inventory | 9 | 64 | [code_index/engine-Inventory.md](code_index/engine-Inventory.md) |
 | engine-JavaScript | 2 | 31 | [code_index/engine-JavaScript.md](code_index/engine-JavaScript.md) |
 | engine-Lua | 2 | 18 | [code_index/engine-Lua.md](code_index/engine-Lua.md) |

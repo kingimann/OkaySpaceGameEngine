@@ -370,7 +370,7 @@ void TimeInput() {
 // bits; the motion uses sin, cos, atan2, acos and pow, whose last bit is the C library's own (okay.math's are correctly
 // rounded or within 1 ulp), so the poses must agree within a bound, which the line prints. The interop test
 // (tests/okayscript_compare/interop/animation_compare.cpp) checks them bit for bit with the same math on both sides.
-float RandF(float lo, float hi) { return lo + (hi - lo) * static_cast<float>(Next() >> 40) / static_cast<float>(1u << 24); }
+// RandF: the one the Input section above defines.
 
 void CompareAnimation() {
     namespace hm = okay::HumanoidMotion;

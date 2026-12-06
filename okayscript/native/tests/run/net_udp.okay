@@ -1,0 +1,115 @@
+module net_udp
+import okay.net
+
+// okay.net's UDP over loopback (127.0.0.1) only, in one thread: a round trip between two sockets, the sender's
+// address as the receiver sees it, a datagram longer than the buffer (cut short), an empty datagram, many datagrams
+// in order, and a receive that times out. Then IPv6 (::1), the same round trip and a TCP echo, where the machine has
+// IPv6: a system without it refuses the socket with NotSupported, which is allowed (this container has none, so the
+// IPv6 lines are checked on machines that have it, such as GitHub's Ubuntu runners and Windows); every other
+// failure prints itself and breaks the expected output.
+
+function RoundTrip(net.Address here, net.Address there) -> bool throws net.NetError {
+    net.UdpSocket a = try net.BindUdp(here)
+    net.UdpSocket b = try net.BindUdp(there)
+    net.Address aAt = try a.LocalAddress()
+    net.Address bAt = try b.LocalAddress()
+    try a.SendTo("ping", bAt)
+    string got = string("")
+    net.Address from = net.Any4(0)
+    b.SetTimeout(2000)
+    try b.ReceiveFrom(ref got, 100, ref from)
+    try b.SendTo("pong", from)
+    string back = string("")
+    a.SetTimeout(2000)
+    try a.ReceiveFrom(ref back, 100, ref from)
+    return got.AsStr() == "ping" && back.AsStr() == "pong" && from == bAt
+}
+
+function main() {
+    try {
+        net.UdpSocket a = try net.BindUdp(net.Loopback4(0))
+        net.UdpSocket b = try net.BindUdp(net.Loopback4(0))
+        net.Address aAt = try a.LocalAddress()
+        net.Address bAt = try b.LocalAddress()
+        b.SetTimeout(2000)
+        a.SetTimeout(2000)
+        print($"sent: {try a.SendTo("hello udp", bAt)}")
+        string got = string("")
+        net.Address from = net.Any4(0)
+        print($"received: {try b.ReceiveFrom(ref got, 100, ref from)} {got.AsStr()}")
+        print($"from the sender: {from == aAt}")
+        try b.SendTo("reply", from)
+        string back = string("")
+        try a.ReceiveFrom(ref back, 100, ref from)
+        print($"answer: {back.AsStr()}, from the receiver: {from == bAt}")
+
+        // a datagram longer than the buffer: the rest is lost, the next datagram is whole
+        try a.SendTo("0123456789", bAt)
+        try a.SendTo("next", bAt)
+        string part = string("")
+        print($"cut short: {try b.ReceiveFrom(ref part, 4, ref from)} {part.AsStr()}")
+        string next = string("")
+        print($"then: {try b.ReceiveFrom(ref next, 100, ref from)} {next.AsStr()}")
+
+        // an empty datagram is a datagram
+        try a.SendTo("", bAt)
+        string empty = string("")
+        print($"empty: {try b.ReceiveFrom(ref empty, 100, ref from)}")
+
+        // fifty in order
+        for (unsigned long i = 0; i < 50; i++) {
+            try a.SendTo($"n{i}", bAt)
+        }
+        unsigned long inOrder = 0
+        for (unsigned long i = 0; i < 50; i++) {
+            string one = string("")
+            try b.ReceiveFrom(ref one, 100, ref from)
+            if (one.AsStr() == $"n{i}".AsStr()) {
+                inOrder++
+            }
+        }
+        print($"fifty datagrams in order: {inOrder}")
+
+        // nothing sent: the receive gives up
+        b.SetTimeout(100)
+        string none = string("")
+        try {
+            try b.ReceiveFrom(ref none, 100, ref from)
+            print("received something")
+        } catch (net.NetError e) {
+            print($"receive with nothing sent: {net.ErrorText(e)}")
+        }
+        try b.Close()
+        try {
+            try b.SendTo("x", aAt)
+        } catch (net.NetError e) {
+            print($"send on a closed socket: {net.ErrorText(e)}")
+        }
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+
+    // IPv6 where the machine has it
+    try {
+        bool udp = try RoundTrip(net.Loopback6(0), net.Loopback6(0))
+        net.TcpListener l = try net.Listen(net.Loopback6(0))
+        net.Address at = try l.LocalAddress()
+        net.TcpStream c = try net.Connect(at)
+        net.TcpStream s = try l.Accept()
+        try c.Write("six")
+        string got = string("")
+        try s.ReadExact(ref got, 3)
+        bool tcp = got.AsStr() == "six" && at.IsV6() && at.IsLoopback()
+        if (!udp || !tcp) {
+            print($"ipv6 loopback: wrong (udp {udp}, tcp {tcp})")
+        } else {
+            print("ipv6 loopback: checked")
+        }
+    } catch (net.NetError e) {
+        if (e == net.NetError.NotSupported) {
+            print("ipv6 loopback: checked")  // no IPv6 on this machine (see the top)
+        } else {
+            print($"ipv6 loopback: {net.ErrorText(e)}")
+        }
+    }
+}

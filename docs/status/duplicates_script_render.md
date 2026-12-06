@@ -327,6 +327,11 @@ a scene with no toast / modal now warns once instead of doing nothing. Not alias
 `UISlider::SetValue`, which snaps and fires on_change; `ui_set_slider` sets the value as it is), `ui_radio_value`
 (a radio group by name), and the ones whose "nothing there" answer is -1 (`slot_value`, `swatch_value`,
 `ui_dialogue_choice`). Checked in `test_script_vm_aliases` (suite "ui widgets").
+The visual-script side came along: every new entry is a node in the playground coverage graph
+(`examples/visual_script/playground/coverage.okayvs`), each sits in the palette topic of its job (sliders under
+Buttons & Inputs, tabs and pages under Bars & Layout, toasts and modals under Popups & Dialogs, music under Music &
+Volume, particles under Particles & Trails; `editor/VisualScriptPlaceRules.hpp`), and `vs_registry_effect` now also
+watches the mixer's ducking and group mutes, so `Okay.Audio.set_ducking` is proven like the rest.
 
 What is left of step 5 is the 106 "component" rows (the same check against the generated bindings) and the 867
 "missing" ones (the API has to grow first).

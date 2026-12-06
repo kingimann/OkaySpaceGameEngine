@@ -1740,6 +1740,38 @@ Maths helpers.
 | `Okay.Story.QuestCompleted(quest)` | `Okay.Story.QuestCompleted/1` | value | quest (Text) | Result (Bool) | True once a quest is finished. |
 | `Okay.Story.ToggleJournal()` | `Okay.Story.ToggleJournal/0` | step | - | - | Show or hide the quest journal. |
 
+## Okay.Spawners
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Spawners.Start()` | `Okay.Spawners.Start/0` | step | - | Result (Bool) | Start the object's Spawner sending its waves. True when it has one. |
+| `Okay.Spawners.Start(target)` | `Okay.Spawners.Start/1` | step | target (Object) | Result (Bool) | Start the object's Spawner sending its waves. True when it has one. |
+| `Okay.Spawners.Stop()` | `Okay.Spawners.Stop/0` | step | - | Result (Bool) | Stop the object's Spawner (what it already made stays). True when it has one. |
+| `Okay.Spawners.Stop(target)` | `Okay.Spawners.Stop/1` | step | target (Object) | Result (Bool) | Stop the object's Spawner (what it already made stays). True when it has one. |
+| `Okay.Spawners.Alive()` | `Okay.Spawners.Alive/0` | value | - | Result (Number) | How many objects the Spawner made are still in the scene ("3 enemies left"). |
+| `Okay.Spawners.Alive(target)` | `Okay.Spawners.Alive/1` | value | target (Object) | Result (Number) | How many objects the Spawner made are still in the scene ("3 enemies left"). |
+
+## Okay.Logic
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Logic.Press()` | `Okay.Logic.Press/0` | step | - | Result (Bool) | Press the object's Logic Source: a button presses, any other source flips its output. True when it has one. |
+| `Okay.Logic.Press(target)` | `Okay.Logic.Press/1` | step | target (Object) | Result (Bool) | Press the object's Logic Source: a button presses, any other source flips its output. True when it has one. |
+| `Okay.Logic.State()` | `Okay.Logic.State/0` | value | - | Result (Bool) | A Logic Target's on / off state, or a Logic Source's output. False when the object has neither. |
+| `Okay.Logic.State(target)` | `Okay.Logic.State/1` | value | target (Object) | Result (Bool) | A Logic Target's on / off state, or a Logic Source's output. False when the object has neither. |
+| `Okay.Logic.FireOutput(output)` | `Okay.Logic.FireOutput/1` | step | output (Text) | Result (Number) | Raise a named output ("OnOpened") on the object's Logic Sources, running their links. Gives how many links it reached. |
+| `Okay.Logic.FireOutput(output, value)` | `Okay.Logic.FireOutput/2` | step | output (Text), value (Text) | Result (Number) | Raise a named output ("OnOpened") on the object's Logic Sources, running their links. Gives how many links it reached. |
+| `Okay.Logic.FireOutput(output, value, target)` | `Okay.Logic.FireOutput/3` | step | output (Text), value (Text), target (Object) | Result (Number) | Raise a named output ("OnOpened") on the object's Logic Sources, running their links. Gives how many links it reached. |
+| `Okay.Logic.SendMessage(message)` | `Okay.Logic.SendMessage/1` | step | message (Text) | - | Send a named message to every Actions list in the scene (their On Message steps run). |
+| `Okay.Logic.RunAction(step)` | `Okay.Logic.RunAction/1` | step | step (Text) | - | Run one step of the no-code Actions ("move 1 0 0") on the object, now. |
+| `Okay.Logic.RunAction(step, target)` | `Okay.Logic.RunAction/2` | step | step (Text), target (Object) | - | Run one step of the no-code Actions ("move 1 0 0") on the object, now. |
+| `Okay.Logic.LoadActions(text)` | `Okay.Logic.LoadActions/1` | step | text (Text) | - | Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice. |
+| `Okay.Logic.LoadActions(text, target)` | `Okay.Logic.LoadActions/2` | step | text (Text), target (Object) | - | Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice. |
+
 ## Okay.Math
 
 

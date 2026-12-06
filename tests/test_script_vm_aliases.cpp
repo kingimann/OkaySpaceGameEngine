@@ -25,7 +25,9 @@
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/LogicLinks.hpp"
 #include "okay/Components/QuestLog.hpp"
+#include "okay/Components/Spawner.hpp"
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/Crosshair.hpp"
@@ -492,6 +494,51 @@ static void StoryNames() {
     CHECK(s.B("a1") && !s.B("a2"));
 }
 
+static void SpawnerLogicNames() {
+    RUN_SUITE("spawner and logic names");
+    Script s("var step = 0; var p1 = false; var p2 = false; var s1 = false; var s2 = false; var n1 = true; var n2 = true;\n"
+             "var a1 = -1; var a2 = -1; var f1 = -1; var f2 = -1;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { spawner_stop(); n1 = spawner_start(\"Gate\"); n2 = Okay.Spawners.start(\"Gate\");\n"
+             "    a1 = spawner_alive(\"self\"); a2 = Okay.Spawners.alive(); p1 = logic_press(\"Gate\"); s1 = logic_state(\"Gate\");\n"
+             "    f1 = fire_output(\"OnOpened\"); f2 = Okay.Logic.fire_output(\"OnOpened\", \"x\", \"Gate\");\n"
+             "    run_action(\"move 1 0 0\"); Okay.Logic.run_action(\"move 0 2 0\"); }\n"
+             "  if (step == 2) { Okay.Spawners.start(); p2 = Okay.Logic.press(\"Gate\"); s2 = Okay.Logic.state(\"Gate\"); }\n"
+             "  if (step == 3) { spawner_stop(\"\"); }\n"
+             "  if (step == 4) { spawner_start(\"Hero\"); var t1 = \"trigger 6 go 0\\ni move 0 0 1\\n\";\n"
+             "    actions_load(t1); Okay.Logic.load_actions(t1); Okay.Logic.load_actions(\"trigger 6 go2 0\\ni move 0 0 1\\n\"); }\n"
+             "  if (step == 5) { send_message(\"go\"); Okay.Logic.send_message(\"go2\"); }\n"
+             "}\n");
+    CHECK(s.ok);
+    GameObject* hero = s.sc->gameObject;
+    Spawner* sp = hero->AddComponent<Spawner>();
+    sp->autoStart = false;   // the script starts it
+    GameObject* gate = s.scene.CreateGameObject("Gate");
+    LogicSource* ls = gate->AddComponent<LogicSource>();
+    ls->kind = LogicSource::Kind::Relay;   // a relay keeps the output it is given (a plate reads what stands on it)
+    const Vec3 before = hero->transform->Position();
+    s.Frame();
+    CHECK(!sp->Running());
+    CHECK(!s.B("n1") && !s.B("n2"));                       // Gate has no Spawner: both answer false
+    CHECK(s.F("a1") == 0.0f && s.F("a2") == 0.0f);
+    CHECK(s.B("p1") && s.B("s1") && ls->Output());          // a source that is not a button flips its output
+    CHECK(s.F("f1") == 0.0f && s.F("f2") == 0.0f);          // no I/O links yet
+    const Vec3 moved = hero->transform->Position() - before;
+    CHECK(std::fabs(moved.x - 1.0f) < 1e-4f && std::fabs(moved.y - 2.0f) < 1e-4f);
+    s.Frame();
+    CHECK(sp->Running());
+    CHECK(s.B("p2") && !s.B("s2") && !ls->Output());
+    s.Frame();
+    CHECK(!sp->Running());                                  // "" is this object, as before
+    s.Frame();
+    CHECK(sp->Running());
+    CHECK(hero->GetComponents<ActionList>().size() == 2);   // the same list text is added once
+    const float z0 = hero->transform->Position().z;
+    s.Frame(); s.Frame(); s.Frame();
+    CHECK(std::fabs(hero->transform->Position().z - z0 - 2.0f) < 1e-4f);   // each message ran its own list once
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -507,5 +554,6 @@ int main() {
     ParticleNames();
     WidgetNames();
     StoryNames();
+    SpawnerLogicNames();
     TEST_MAIN_RESULT();
 }

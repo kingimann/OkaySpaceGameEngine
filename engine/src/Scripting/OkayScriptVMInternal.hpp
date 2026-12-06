@@ -478,13 +478,17 @@ struct BuiltinAliasFn {
 };
 // aliasTargetFirst("from", "Okay.Area.fn"): an old name that takes the object first, as fn(widget, x, y), for a shared
 // function that takes it last, as fn(x, y, widget). The call moves the first argument to the object's place, filling
-// left-out optional arguments in between with their defaults, so both names run the same shared code.
+// left-out optional arguments in between with their defaults, so both names run the same shared code. A first
+// argument of "" or "self" means this object, as it did for the old built-ins.
 struct TargetFirstCall {
     std::function<Value(std::vector<Value>&)> to;
     std::shared_ptr<const ScriptApiEntry> entry;
     Value operator()(std::vector<Value>& a) const {
         if (a.empty() || entry->params.empty()) return to(a);
         const std::size_t before = entry->params.size() - 1;   // the arguments ahead of the object
+        // The old built-ins read "" and "self" as this object (FindNamedFn); the shared entry reads its default.
+        const bool self = a[0].IsString() && (a[0].AsString().empty() || a[0].AsString() == "self");
+        const Value target = self ? entry->params.back().def : a[0];
         std::vector<Value> r(a.begin() + 1, a.end());
         if (r.size() > before) r.resize(before);                // the old built-ins ignored extra arguments
         while (r.size() < before) {
@@ -492,7 +496,7 @@ struct TargetFirstCall {
             if (!p.optional) return to(r);                     // reports the missing argument
             r.push_back(p.def);
         }
-        r.push_back(a[0]);
+        r.push_back(target);
         return to(r);
     }
 };

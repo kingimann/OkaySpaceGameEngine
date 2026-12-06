@@ -344,7 +344,26 @@ Checked in `test_script_vm_aliases` (suite "story values, flags and quests"); `v
 toggle with a start-only scenario (a toggle run every frame for 8 frames ends where it began) and lists
 `StopDialogue` with no dialogue running as silent, like `Okay.Audio.Stop` on a silent source.
 
-What is left of step 5 is the 95 "component" rows (the same check against the generated bindings) and the 861
+Component rows, group 5 (spawners, logic and actions, branch `claude2/okayscript-one-front-6`): two new areas.
+`Okay.Spawners` (`start`, `stop`, `alive`, from Spawner) and `Okay.Logic` (`press`, `state`, `fire_output`,
+`send_message`, `run_action`, `load_actions`, from LogicSource, LogicTarget and ActionList). The VM's `spawner_start`,
+`spawner_stop`, `spawner_alive`, `logic_press`, `logic_state`, `send_message`, `fire_output`, `run_action` and
+`actions_load` are aliases of them. The old names take the object first; left out, `""` or `"self"` still mean this
+object (the target-first alias now reads `""` and `"self"` that way for every old name, as `FindNamedFn` did). A missing
+Spawner or Logic Source now warns once and answers false, as the music aliases do. Checked in
+`test_script_vm_aliases` (suite "spawner and logic names"); `vs_registry_effect` proves `run_action` with a move step
+and `send_message` with an Actions list that listens for it, and lists `load_actions` as silent (the probe does not
+count components; the alias test loads a real list under both names).
+
+Build mode and navigation are kept as they are, on purpose. The build-mode built-ins (`build_enter`, `build_exit`,
+`build_toggle`, `build_active`, `build_link_mode`, `build_palette_clear`, `build_selected`, `build_clear`, `build_undo`,
+`build_redo`) drive the scene's first BuildMode (the player's) and are quiet without one; the `Okay.Inventory` build
+entries act on the target object's BuildMode. The navigation built-ins (`nav_move_to`, `nav_arrived`, `nav_remaining`,
+`grid_move_to`, `grid_move_cell`, `grid_arrived`, `grid_set_tile_cost`, `grid_set_cell_cost`, `grid_block`) take an
+optional object name first and answer 1 / 0 quietly. Making them aliases would change what existing game scripts do,
+so they stay hand-written and the coverage page lists them as "differs" with the reason.
+
+What is left of step 5 is the 67 "component" rows (the same check against the generated bindings) and the 861
 "missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a

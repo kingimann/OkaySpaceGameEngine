@@ -1909,3 +1909,12 @@ node 1983 Fn.Okay.Story.start_quest
 node 1984 Fn.Okay.Story.stop_dialogue
 node 1985 Fn.Okay.Story.toggle_journal
 node 1986 Fn.Okay.Story.value
+node 1987 Fn.Okay.Logic.fire_output
+node 1988 Fn.Okay.Logic.load_actions
+node 1989 Fn.Okay.Logic.press
+node 1990 Fn.Okay.Logic.run_action
+node 1991 Fn.Okay.Logic.send_message
+node 1992 Fn.Okay.Logic.state
+node 1993 Fn.Okay.Spawners.alive
+node 1994 Fn.Okay.Spawners.start
+node 1995 Fn.Okay.Spawners.stop

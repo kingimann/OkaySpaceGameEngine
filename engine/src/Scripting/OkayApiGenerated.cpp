@@ -304,6 +304,15 @@ V StoryQuestState(GameObject* self, Args& a);
 V StoryQuestActive(GameObject* self, Args& a);
 V StoryQuestCompleted(GameObject* self, Args& a);
 V StoryToggleJournal(GameObject* self, Args& a);
+V SpawnersStart(GameObject* self, Args& a);
+V SpawnersStop(GameObject* self, Args& a);
+V SpawnersAlive(GameObject* self, Args& a);
+V LogicPress(GameObject* self, Args& a);
+V LogicState(GameObject* self, Args& a);
+V LogicFireOutput(GameObject* self, Args& a);
+V LogicSendMessage(GameObject* self, Args& a);
+V LogicRunAction(GameObject* self, Args& a);
+V LogicLoadActions(GameObject* self, Args& a);
 V MathRandom(GameObject* self, Args& a);
 V MathRandomWhole(GameObject* self, Args& a);
 V MathLerp(GameObject* self, Args& a);
@@ -1208,6 +1217,33 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Story", "toggle_journal", {}, T::Void, static_cast<ScriptApiFnPtr>(&StoryToggleJournal), false,
         "Show or hide the quest journal.",
         "QuestLog::ToggleJournal"));
+    out.push_back(Entry("Spawners", "start", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&SpawnersStart), false,
+        "Start the object's Spawner sending its waves. True when it has one.",
+        "Spawner::StartWaves"));
+    out.push_back(Entry("Spawners", "stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&SpawnersStop), false,
+        "Stop the object's Spawner (what it already made stays). True when it has one.",
+        "Spawner::StopWaves"));
+    out.push_back(Entry("Spawners", "alive", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&SpawnersAlive), true,
+        "How many objects the Spawner made are still in the scene (\"3 enemies left\").",
+        "Spawner::AliveCount"));
+    out.push_back(Entry("Logic", "press", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&LogicPress), false,
+        "Press the object's Logic Source: a button presses, any other source flips its output. True when it has one.",
+        "LogicSource::Press, LogicSource::SetOutput"));
+    out.push_back(Entry("Logic", "state", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&LogicState), true,
+        "A Logic Target's on / off state, or a Logic Source's output. False when the object has neither.",
+        "LogicTarget::State, LogicSource::Output"));
+    out.push_back(Entry("Logic", "fire_output", {P("output", T::String), Opt("value", T::String, V(std::string(""))), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&LogicFireOutput), false,
+        "Raise a named output (\"OnOpened\") on the object's Logic Sources, running their links. Gives how many links it reached.",
+        "LogicSource::FireOutput"));
+    out.push_back(Entry("Logic", "send_message", {P("message", T::String)}, T::Void, static_cast<ScriptApiFnPtr>(&LogicSendMessage), false,
+        "Send a named message to every Actions list in the scene (their On Message steps run).",
+        "ActionList::ReceiveMessage"));
+    out.push_back(Entry("Logic", "run_action", {P("step", T::String), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&LogicRunAction), false,
+        "Run one step of the no-code Actions (\"move 1 0 0\") on the object, now.",
+        "ActionList::DecodeItems, ActionList::BeginRun"));
+    out.push_back(Entry("Logic", "load_actions", {P("text", T::String), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&LogicLoadActions), false,
+        "Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice.",
+        "ActionList::FromText"));
     out.push_back(Entry("Math", "random", {Opt("low", T::Float, V(0.0f)), Opt("high", T::Float, V(1.0f))}, T::Float, static_cast<ScriptApiFnPtr>(&MathRandom), false,
         "A random number from low up to high.",
         "Random::Range"));

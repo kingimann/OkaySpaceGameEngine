@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1888 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1897 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -130,6 +130,12 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Inventory.is_full` | `Fn.Okay.Inventory.is_full` |
 | `Okay.Inventory.set_building` | `Fn.Okay.Inventory.set_building` |
 | `Okay.Inventory.take` | `Fn.Okay.Inventory.take` |
+| `Okay.Logic.fire_output` | `Fn.Okay.Logic.fire_output` |
+| `Okay.Logic.load_actions` | `Fn.Okay.Logic.load_actions` |
+| `Okay.Logic.press` | `Fn.Okay.Logic.press` |
+| `Okay.Logic.run_action` | `Fn.Okay.Logic.run_action` |
+| `Okay.Logic.send_message` | `Fn.Okay.Logic.send_message` |
+| `Okay.Logic.state` | `Fn.Okay.Logic.state` |
 | `Okay.Math.clamp` | `Fn.Okay.Math.clamp` |
 | `Okay.Math.lerp` | `Fn.Okay.Math.lerp` |
 | `Okay.Math.pi` | `Fn.Okay.Math.pi` |
@@ -223,6 +229,9 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Scripts.get` | `Fn.Okay.Scripts.get` |
 | `Okay.Scripts.has` | `Fn.Okay.Scripts.has` |
 | `Okay.Scripts.set` | `Fn.Okay.Scripts.set` |
+| `Okay.Spawners.alive` | `Fn.Okay.Spawners.alive` |
+| `Okay.Spawners.start` | `Fn.Okay.Spawners.start` |
+| `Okay.Spawners.stop` | `Fn.Okay.Spawners.stop` |
 | `Okay.Store.erase` | `Fn.Okay.Store.erase` |
 | `Okay.Store.get` | `Fn.Okay.Store.get` |
 | `Okay.Store.get_global` | `Fn.Okay.Store.get_global` |

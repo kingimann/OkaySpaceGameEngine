@@ -7,9 +7,12 @@
 #include "okay/Components/BuildMode.hpp"
 #include "okay/Components/Crafting.hpp"
 #include "okay/Components/DialogueRunner.hpp"
+#include "okay/Components/ActionList.hpp"
 #include "okay/Components/Inventory.hpp"
+#include "okay/Components/LogicLinks.hpp"
 #include "okay/Components/QuestLog.hpp"
 #include "okay/Components/ScriptComponent.hpp"
+#include "okay/Components/Spawner.hpp"
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Core/Log.hpp"
@@ -18,6 +21,7 @@
 #include "okay/Core/SaveGame.hpp"
 #include "okay/Core/SafeCast.hpp"
 #include "okay/Core/ScriptPaths.hpp"
+#include "okay/Core/Time.hpp"
 #include "okay/Net/Net.hpp"
 #include "okay/Net/NetworkManager.hpp"
 #include "okay/Testing/ObjectPath.hpp"
@@ -522,6 +526,54 @@ V StoryToggleJournal(GameObject* self, Args&) {
     QuestLog* q = Quests(self, false);
     if (!q) throw ScriptApiError("the scene has no QuestLog, so there is no journal to show");
     q->ToggleJournal();
+    return V();
+}
+
+// ---- Spawners ----
+V SpawnersStart(GameObject* self, Args& a) { Need<Spawner>(Me(self, a[0]), "Spawner").StartWaves(); return V(true); }
+V SpawnersStop(GameObject* self, Args& a) { Need<Spawner>(Me(self, a[0]), "Spawner").StopWaves(); return V(true); }
+V SpawnersAlive(GameObject* self, Args& a) { return V((float)Need<Spawner>(Me(self, a[0]), "Spawner").AliveCount()); }
+
+// ---- Logic ----
+V LogicPress(GameObject* self, Args& a) {
+    LogicSource& ls = Need<LogicSource>(Me(self, a[0]), "LogicSource");
+    // A button runs its press (and its release timer); a plate, zone, timer or relay flips its output.
+    if (ls.kind == LogicSource::Kind::Button) ls.Press(); else ls.SetOutput(!ls.Output());
+    return V(true);
+}
+V LogicState(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[0]);
+    if (const auto* lt = g->GetComponent<LogicTarget>()) return V(lt->State());
+    if (const auto* ls = g->GetComponent<LogicSource>()) return V(ls->Output());
+    return V(false);
+}
+V LogicFireOutput(GameObject* self, Args& a) {
+    int n = 0;
+    for (LogicSource* ls : Me(self, a[2])->GetComponents<LogicSource>())
+        n += ls->FireOutput(a[0].AsString(), a[1].AsString());
+    return V((float)n);
+}
+V LogicSendMessage(GameObject* self, Args& a) {
+    for (ActionList* al : NeedScene(self).FindObjectsOfType<ActionList>()) al->ReceiveMessage(a[0].AsString());
+    return V();
+}
+V LogicRunAction(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    // A one-off list that is not added to the object: it runs its step once, this frame.
+    ActionList runner;
+    runner.gameObject = g;
+    runner.transform = g->transform;
+    runner.instructions = ActionList::DecodeItems(a[0].AsString());
+    const float d = ScriptDelta();
+    if (runner.BeginRun()) runner.Update(d >= 0.0f ? d : Time::DeltaTime());
+    return V();
+}
+V LogicLoadActions(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    const std::string text = a[0].AsString();
+    for (const ActionList* have : g->GetComponents<ActionList>())
+        if (have->ToText() == text) return V();
+    g->AddComponent<ActionList>()->FromText(text);
     return V();
 }
 

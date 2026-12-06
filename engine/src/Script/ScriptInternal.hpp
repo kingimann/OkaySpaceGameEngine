@@ -272,6 +272,7 @@ struct Token {
 };
 /// Tokenize; lexical errors (bad character, unterminated string) go to `diags`. `csharp`: C#'s
 /// extra lexical forms (#region lines, @"verbatim" text, 2.5d / 2.5m numbers, clear errors for 'c' chars).
+/// Reads with the one shared OkayScript lexer (okayscript::Lexer, engine dialect); defined in Parser.cpp.
 std::vector<Token> Lex(const std::string& src, std::vector<ScriptDiagnostic>& diags, bool csharp = false);
 const char* TokenName(T t);
 

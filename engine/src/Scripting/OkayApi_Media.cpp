@@ -4,6 +4,7 @@
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Audio/AudioLoad.hpp"
 #include "okay/Audio/AudioMixer.hpp"
+#include "okay/Components/AnimControl.hpp"
 #include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/Animator.hpp"
 #include "okay/Components/AudioSource.hpp"
@@ -62,7 +63,12 @@ void OneShot(GameObject* self, const std::string& path, float volume, const Vec3
 }
 
 // ---- Animation ----
-AnimStateMachine& MachineOf(GameObject* g) { return Need<AnimStateMachine>(g, "AnimStateMachine"); }
+// The object's state machine, else one on its model (a child) or above it: where a character keeps it, and what
+// OkayScript's anim_* and the visual-script nodes have always looked at (AnimControl.hpp).
+AnimStateMachine& MachineOf(GameObject* g) {
+    if (AnimStateMachine* m = FindAnimComponent<AnimStateMachine>(g)) return *m;
+    throw ScriptApiError("'" + g->name + "' has no AnimStateMachine (add one in the Inspector)");
+}
 
 // ---- Camera ----
 Camera& CameraOf(GameObject* self, const V& v) {
@@ -102,6 +108,14 @@ V AudioOneShot(GameObject* self, Args& a) { OneShot(self, a[0].AsString(), a[1].
 V AudioOneShotAt(GameObject* self, Args& a) { const Vec3 p = a[1].AsVec3(); OneShot(self, a[0].AsString(), a[2].AsFloat(), &p); return V(); }
 V AudioSetGroupVolume(GameObject*, Args& a) { AudioMixer::groupVolume[GroupOf(a[0])] = Mathf::Clamp(a[1].AsFloat(), 0.0f, 1.0f); return V(); }
 V AudioGroupVolume(GameObject*, Args& a) { return V(AudioMixer::groupVolume[GroupOf(a[0])]); }
+// The whole mix. A NaN volume is ignored: it passes a clamp and would turn every sound into NaN (#888 F48).
+V AudioSetMasterVolume(GameObject*, Args& a) {
+    const float v = a[0].AsFloat();
+    if (!std::isnan(v)) AudioMixer::masterVolume = Mathf::Clamp(v, 0.0f, 1.0f);
+    return V();
+}
+V AudioMasterVolume(GameObject*, Args&) { return V(AudioMixer::masterVolume); }
+V AudioSetMuted(GameObject*, Args& a) { AudioMixer::muted = a[0].AsBool(); return V(); }
 
 V AnimationSetNumber(GameObject* self, Args& a) { MachineOf(Me(self, a[2])).SetFloat(a[0].AsString(), a[1].AsFloat()); return V(); }
 V AnimationNumber(GameObject* self, Args& a) { return V(MachineOf(Me(self, a[1])).GetFloat(a[0].AsString())); }

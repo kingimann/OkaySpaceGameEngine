@@ -120,6 +120,13 @@ void SolidBc7(int r, int g, int b, int a, std::uint8_t out[16]) {
     std::memcpy(out, w.b, 16);
 }
 
+// The byte offset (RGBA8, rows top-down) of the pixel a world point lands on in a w x h picture drawn with `vp`.
+std::size_t PixelOf(const Mat4& vp, const Vec3& p, int w, int h) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    const int x = (int)((c.x / c.w * 0.5f + 0.5f) * (float)w), y = (int)((0.5f - c.y / c.w * 0.5f) * (float)h);
+    return ((std::size_t)y * (std::size_t)w + (std::size_t)x) * 4;
+}
+
 bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
     return std::abs(px[0] - r) <= tol && std::abs(px[1] - g) <= tol && std::abs(px[2] - b) <= tol;
 }
@@ -225,9 +232,7 @@ int main() {
         s.Start(); s.Update(0.0f);
         ApplySceneLight(s);
         std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 128, 96, clear), 128, 96);
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * 128), y = (int)((0.5f - c.y / c.w * 0.5f) * 96);
-            return ((std::size_t)y * 128 + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, 128, 96); };
         const std::size_t nearL = pix(Vec3{-2.0f, 0.0f, 0.0f}), farL = pix(Vec3{2.5f, 0.0f, 0.0f});
         std::printf("  near the lamp %d %d %d, far %d %d %d\n", px[nearL], px[nearL + 1], px[nearL + 2], px[farL], px[farL + 1], px[farL + 2]);
         CHECK(px[nearL] > px[nearL + 1] + 40);            // red light: red well above green near it
@@ -250,9 +255,7 @@ int main() {
         const Mat4 vp = Mat4::Perspective(50.0f, 128.0f / 96.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
         s.Start(); s.Update(0.0f);
         ApplySceneLight(s);
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * 128), y = (int)((0.5f - c.y / c.w * 0.5f) * 96);
-            return ((std::size_t)y * 128 + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, 128, 96); };
         // A floor point the box does not cover in the picture but is under it from the sun: just behind the box's foot.
         const Vec3 under{0.0f, 0.0f, -0.35f}, open{3.0f, 0.0f, 2.0f};
         const bool wasOn = ShadowsEnabled();
@@ -457,9 +460,7 @@ int main() {
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const Vec3 eye{0, 8, 7};
         const Mat4 vp = Mat4::Perspective(55.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * SW), y = (int)((0.5f - c.y / c.w * 0.5f) * SH);
-            return ((std::size_t)y * SW + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, SW, SH); };
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
         const std::vector<std::uint8_t> on = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, clear), SW, SH);
@@ -503,9 +504,7 @@ int main() {
         const Mat4 vp = Mat4::Perspective(55.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
         const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, clear), SW, SH);
         // The blinds: stripes under the spot, so the floor there is not one brightness.
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * SW), y = (int)((0.5f - c.y / c.w * 0.5f) * SH);
-            return ((std::size_t)y * SW + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, SW, SH); };
         float lo = 1e9f, hi = -1e9f;
         for (int k = 0; k < 24; ++k) { const float l = Luma(px, pix(Vec3{-2.0f, 0.0f, -1.2f + 0.1f * (float)k})); lo = std::min(lo, l); hi = std::max(hi, l); }
         std::printf("  under the masked spot: luma %.1f .. %.1f\n", lo, hi);
@@ -1357,9 +1356,7 @@ int main() {
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const Vec3 eye{0, 2.2f, 4.0f};
         const Mat4 vp = Mat4::Perspective(55.0f, (float)AW / (float)AH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.3f, -1.0f}, Vec3{0, 1, 0});
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * AW), y = (int)((0.5f - c.y / c.w * 0.5f) * AH);
-            return ((std::size_t)y * AW + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, AW, AH); };
         auto frames = [&](int n) { std::vector<std::uint8_t> px; for (int f = 0; f < n; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, AW, AH, sky), AW, AH); return px; };
         s.renderSettings.post.ssao = false;
         const std::vector<std::uint8_t> noAo = frames(1);
@@ -1546,9 +1543,7 @@ int main() {
                 sc->Screen().fog.on = true;
                 out = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
                 // The fog just below the plate's height, left (x -1.5) and right (x 1.5) of the lamp, 6 m in.
-                auto at = [&](Vec3 pnt) { const Vec4 c = vp * Vec4{pnt, 1.0f};
-                    const int x = (int)((c.x / c.w * 0.5f + 0.5f) * FW), y = (int)((0.5f - c.y / c.w * 0.5f) * FH);
-                    return ((std::size_t)y * FW + (std::size_t)x) * 4; };
+                auto at = [&](Vec3 pnt) { return PixelOf(vp, pnt, FW, FH); };
                 return std::make_pair(Luma(out, at(Vec3{-1.5f, 1.2f, -6.0f})), Luma(out, at(Vec3{1.5f, 1.2f, -6.0f})));
             };
             const bool wasOn = ShadowsEnabled();

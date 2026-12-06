@@ -454,15 +454,12 @@ a few pixels wide under an orbiting camera). Not measured on a GPU or at a full-
 
 **Answers to the open texture items (part 5), not built:**
 
-- *The C interface for cube and compressed textures* (`OkayRendererC.h`). Add one call that mirrors
-  `Device::CreateTextureLevels`: `okr_texture okr_create_texture_levels(okr_renderer*, const okr_texture_desc*,
-  const okr_texture_level* levels, int32_t level_count)`, with `okr_texture_desc { int32_t width, height; int32_t format;
-  int32_t cube; int32_t linear, clamp; }` and `okr_texture_level { const void* data; uint32_t bytes; }`, the format
-  numbers fixed in the header (`OKR_FORMAT_RGBA8 = 0, RGBA16F = 1, BC1 = 4 ... BC7 = 10`, the `TextureFormat` values, so
-  no table is needed); plus `int32_t okr_format_usable(okr_renderer*, int32_t format, int32_t cube)` and
-  `uint32_t okr_texture_level_bytes(int32_t format, int32_t w, int32_t h)`. Same checks and refusals as the device
-  (`okr_last_error`). `okr_set_texture` needs no change (a cube is bound like any texture). OkayScript reaches it through
-  this header later; nothing else changes.
+- *The C interface for cube and compressed textures* (**built**, `OkayRendererC.h`): `okr_create_texture_levels(r, desc,
+  levels, level_count)` with `okr_texture_desc { width, height, format, cube, linear, clamp }` and `okr_texture_level { data,
+  bytes }`, `okr_format_usable(r, format, cube)` and `okr_texture_level_bytes(format, w, h)`; the format numbers
+  (`OKR_FORMAT_RGBA8 = 0, RGBA16F = 1, BC1 = 4 ... BC7 = 10`) are `okr::TextureFormat`'s (a static assert keeps them so);
+  depth formats are refused; the device's refusals come back through `okr_last_error`. Tested on Noop in `okay_renderer`
+  (sizes, usability, a BC1 chain, an RGBA8 cube, the refusals).
 - *BC6H, BC7 and cube textures in the DDS reader* (**built**, `Texture/Dds.hpp`): DXGI 95 (BC6H unsigned; 96, signed,
   is refused), 98 / 99 (BC7, sRGB) and cube maps (the caps2 flags with all six faces, or the DX10 header's TEXTURECUBE;
   `DdsImage::faces` 6, `mips` face after face, `Levels()`) are read and written as they are; a cube with missing faces,

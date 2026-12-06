@@ -585,6 +585,32 @@ int main() {
         CHECK(okr_last_frame_draws(c) == 1);
         std::vector<std::uint8_t> pixels(32 * 32 * 4, 7);
         CHECK(okr_read_target(c, t, pixels.data()) == 1);   // Noop: the call works; the bytes say nothing
+        // Textures of any format through the C interface: sizes, what the device takes, a BC1 2D chain, an RGBA8 cube,
+        // refusals with the reason.
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_RGBA8, 3, 2) == 24 && okr_texture_level_bytes(OKR_FORMAT_RGBA16F, 2, 2) == 32);
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_BC1, 5, 5) == 32 && okr_texture_level_bytes(OKR_FORMAT_BC7, 4, 4) == 16);
+        CHECK(okr_texture_level_bytes(2, 4, 4) == 0 && okr_texture_level_bytes(OKR_FORMAT_BC3, 0, 4) == 0);   // a depth format, a bad size
+        CHECK(okr_format_usable(c, OKR_FORMAT_RGBA8, 0) == 1 && okr_format_usable(c, OKR_FORMAT_RGBA8, 1) == 1);
+        CHECK(okr_format_usable(c, 3, 0) == 0);
+        {
+            std::vector<std::uint8_t> b8(8, 0x55);
+            const okr_texture_level bc[3] = {{b8.data(), 8}, {b8.data(), 8}, {b8.data(), 8}};   // 4 x 4, 2 x 2, 1 x 1
+            okr_texture_desc td{4, 4, OKR_FORMAT_BC1, 0, 1, 1};
+            const okr_texture bt = okr_create_texture_levels(c, &td, bc, 3);
+            CHECK(bt.id != 0xffff);
+            okr_destroy_texture(c, bt);
+            CHECK(okr_create_texture_levels(c, &td, bc, 2).id == 0xffff && std::strlen(okr_last_error(c)) > 0);   // neither 1 level nor the chain
+            std::vector<std::uint8_t> px(2 * 2 * 4, 9);
+            std::vector<okr_texture_level> faces(6, okr_texture_level{px.data(), 16});
+            okr_texture_desc cd{2, 2, OKR_FORMAT_RGBA8, 1, 0, 1};
+            const okr_texture ct = okr_create_texture_levels(c, &cd, faces.data(), 1);
+            CHECK(ct.id != 0xffff);
+            okr_destroy_texture(c, ct);
+            cd.height = 1;
+            CHECK(okr_create_texture_levels(c, &cd, faces.data(), 1).id == 0xffff && std::string(okr_last_error(c)).find("square") != std::string::npos);
+            okr_texture_desc bad{4, 4, 2, 0, 1, 1};   // a depth format
+            CHECK(okr_create_texture_levels(c, &bad, bc, 1).id == 0xffff && std::string(okr_last_error(c)).find("format") != std::string::npos);
+        }
         okr_destroy_program(c, p);
         okr_destroy_target(c, t);
         okr_destroy_vertex_buffer(c, vb);

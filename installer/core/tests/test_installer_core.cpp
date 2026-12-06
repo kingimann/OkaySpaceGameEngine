@@ -399,6 +399,24 @@ static void TestOperations() {
     r = Update(root, p.v1, ctx);
     CHECK_MSG(r.ok(), r.error);
     CHECK(Get(root / "App.exe") == "app version 1" && fs::exists(root / "Data" / "a.dat") && !fs::exists(root / "New"));
+    // A newer version whose files are byte for byte the installed ones (okaychanged::Decide, the rule the launcher shares): nothing is
+    // fetched or written, the version label moves forward, and the log says so.
+    {
+        Manifest same = p.v1;
+        same.version = "3.0.0";
+        fetches = 0;
+        ctx.payload.fetch = [&](const FileEntry& f, const fs::path& d, std::string& e) { ++fetches; return v1.fetch(f, d, e); };
+        r = Update(root, same, ctx);
+        CHECK_MSG(r.ok(), r.error);
+        CHECK(fetches == 0 && r.filesWritten == 0);
+        CHECK(ReadRecordAt(root, rec, err) && rec.manifest.version == "3.0.0");
+        bool logged = false;
+        for (const std::string& l : log.Lines()) logged = logged || l.find("update check: v3.0.0 has no changed program files; nothing to download") != std::string::npos;
+        CHECK(logged);
+        r = Update(root, p.v1, ctx);   // and back to 1.0.0 the same way (the side-by-side checks below expect it)
+        CHECK(r.ok() && fetches == 0 && ReadRecordAt(root, rec, err) && rec.manifest.version == "1.0.0");
+        ctx.payload = v1;
+    }
 
     // Side by side: version 2 in its own folder, both listed, newest first.
     const fs::path root2 = w.base / "home" / "programs" / "Demo2";

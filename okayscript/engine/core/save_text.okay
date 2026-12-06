@@ -1,0 +1,430 @@
+module engine.core.save_text
+import okay.math
+import engine.core.cxx_stream as cs
+
+// The engine's save-file text (engine/include/okay/Core/SaveData.hpp and engine/src/Core/SaveFile.cpp: okay::savefmt
+// and okay::SaveFile) in OkayScript, a comparative port (design note 90; docs/status/okayscript_migration.md, "Core:
+// assets and saves"). Ported: the line helpers (Escape, Unescape, FindSeparator), the number text (FormatFloat,
+// TryParseFloat, ParseFloat, ParseInt), the checksum (Fnv1a, Hex16), the text a SaveFile writes (SaveText: format
+// `okaysave 3` with its end marker and checksum) and reads (ParseSaveText: also the older formats 2, 1 and no header,
+// and every way a file can be damaged), and SaveFile's typed values (Store: Set and Get of float, int, bool, string and
+// Vec3 as `type:payload` texts). Not ported: the file writing and the backups (AtomicWriteChecked, KeepBackup, Load and
+// Save on the disk) and the `Save` facade. The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same checks in the same order, the same messages) and from the C library's and the
+// C++ standard's descriptions of what the C++ calls: strtoll (base 10, white space first, ERANGE when too large),
+// `stream >> float` and `stream >> double` (engine.core.cxx_stream), a stream's float text at precision 9 ("%.9g":
+// okay.text's AppendGeneral) and FNV-1a 64 (Fowler, Noll and Vo, prime 1099511628211). The engine's save checksum
+// starts from 1469598103934665603, not FNV's published offset basis 14695981039346656037 (one digit shorter): saves
+// already on players' disks carry sums made that way, so the port keeps it. No outside source. Our own code. Its C
+// interface is save_text_c.okay; tests/okayscript_compare/interop/save_text_compare.cpp checks it against the C++.
+
+public const int FORMAT_VERSION = 3              // SaveFile::kFormatVersion
+const unsigned long FNV_BASIS = 1469598103934665603   // savefmt::Fnv1a's start value (see above)
+const unsigned long FNV_PRIME = 1099511628211
+const int INT_MAX = 2147483647
+const int INT_MIN = -2147483648
+
+// One value on one line: backslash, newline, carriage return and tab are escaped; with `key` set, '=' is too.
+public function Escape(string_view s, bool key) -> string {
+    var o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 92) { o.Append("\\\\") }
+        else if (c == 10) { o.Append("\\n") }
+        else if (c == 13) { o.Append("\\r") }
+        else if (c == 9) { o.Append("\\t") }
+        else if (c == 61 && key) { o.Append("\\=") }
+        else { o.PushByte(c) }
+    }
+    return o
+}
+
+// Undo Escape. `\s` is a space; a backslash before any other byte keeps that byte; a last lone backslash stays.
+public function Unescape(string_view s) -> string {
+    var o = string()
+    unsigned long i = 0
+    while (i < s.length) {
+        if (s[i] == 92 && i + 1 < s.length) {
+            i++
+            unsigned char n = s[i]
+            o.PushByte(if (n == 110) 10 else if (n == 116) 9 else if (n == 114) 13 else if (n == 115) 32 else n)
+        } else {
+            o.PushByte(s[i])
+        }
+        i++
+    }
+    return o
+}
+
+// The byte offset of the first '=' that isn't escaped, or -1.
+public function FindSeparator(string_view s) -> long {
+    unsigned long i = 0
+    while (i < s.length) {
+        if (s[i] == 92) {
+            i++
+        } else if (s[i] == 61) {
+            return i as long
+        }
+        i++
+    }
+    return -1
+}
+
+// A float as text that reads back bit-exact ("%.9g"); infinities and NaN are "inf", "-inf" and "nan".
+public function FormatFloat(float v) -> string {
+    var o = string()
+    if (math.IsNan(v)) {
+        o.Append("nan")
+    } else if (math.IsInf(v)) {
+        o.Append(if (v < 0.0) "-inf" else "inf")
+    } else {
+        o.AppendGeneral(v, 9)
+    }
+    return o
+}
+
+// Read a float written by FormatFloat: a stream's read of the text (a number at its start, after white space, is
+// enough), else the words for infinity and NaN (white space other than \v and \f ignored, any case). False, and `out`
+// as it was, when it is not a number.
+public function TryParseFloat(string_view s, ref float out) -> bool {
+    var r = cs.Over(s)
+    float v = 0.0
+    if (r.Float(ref v)) {
+        out = v
+        return true
+    }
+    var w = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 32 || c == 9 || c == 13 || c == 10) { continue }
+        w.PushByte(if (c >= 65 && c <= 90) c + 32 else c)   // tolower in the "C" locale
+    }
+    string_view t = w.AsStr()
+    if (t == "inf" || t == "+inf" || t == "infinity" || t == "+infinity") {
+        out = math.INF
+        return true
+    }
+    if (t == "-inf" || t == "-infinity") {
+        out = -math.INF
+        return true
+    }
+    if (t == "nan" || t == "+nan" || t == "-nan") {
+        out = math.NAN
+        return true
+    }
+    return false
+}
+
+// TryParseFloat, with `def` when `s` isn't a number.
+public function ParseFloat(string_view s, float def) -> float {
+    float v = 0.0
+    return if (TryParseFloat(s, ref v)) v else def
+}
+
+// An int out of text: digits (strtoll: white space, a sign, base 10), or a float's text ("1e+09", "3.7": read whole by
+// a stream, cut toward zero). Values beyond the int range are clamped. `ok` says whether the text started with a number
+// at all; a text without one is 0.
+public function ParseInt(string_view s, ref bool ok) -> int {
+    // strtoll
+    unsigned long i = 0
+    while (i < s.length && cs.IsStreamSpace(s[i])) { i++ }
+    bool negative = false
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        negative = s[i] == 45
+        i++
+    }
+    unsigned long first = i
+    unsigned long mag = 0
+    bool range = false   // errno == ERANGE
+    unsigned long limit = if (negative) 9223372036854775808 else 9223372036854775807
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        unsigned long d = (s[i] - 48) as unsigned long
+        if (!range) {
+            if (mag > (limit - d) / 10) {
+                range = true
+                mag = limit
+            } else {
+                mag = mag * 10 + d
+            }
+        }
+        i++
+    }
+    ok = i > first
+    if (i == first) { return 0 }
+    long v = if (negative) (if (mag == 9223372036854775808) -9223372036854775807 - 1 else 0 - (mag as long)) else mag as long
+    if (i < s.length && (s[i] == 46 || s[i] == 101 || s[i] == 69)) {   // a float's text: read it whole
+        var r = cs.Over(s)
+        double d = 0.0
+        bool overflow = false
+        if (r.Double(ref d, ref overflow)) {
+            if (math.IsNan(d)) { return 0 }
+            if (d >= 2147483647.0) { return INT_MAX }
+            if (d <= -2147483648.0) { return INT_MIN }
+            return d as int
+        }
+        if (overflow) { range = true }   // strtod set errno to ERANGE
+    }
+    if (range || v > (INT_MAX as long)) { return if (v < 0) INT_MIN else INT_MAX }
+    if (v < (INT_MIN as long)) { return INT_MIN }
+    return v as int
+}
+
+// FNV-1a 64-bit of bytes 0..n of `s`.
+public function Fnv1a(string_view s, unsigned long n, unsigned long h0 = FNV_BASIS) -> unsigned long {
+    unsigned long h = h0
+    for (unsigned long i = 0; i < n; i++) {
+        h = h ^ (s[i] as unsigned long)
+        h = h *% FNV_PRIME
+    }
+    return h
+}
+
+// 16 lower-case hex digits ("%016llx").
+public function Hex16(unsigned long v) -> string {
+    var o = string()
+    o.AppendHex(v, 16)
+    return o
+}
+
+// ---- the text of a save file
+
+// The text SaveFile::Save writes for these keys: "okaysave 3", one `key=value` line per key (keys in byte order, both
+// escaped), "#end" and "#sum " with the checksum of everything before it.
+public function SaveText(Map<string, string> data) -> string {
+    var keys = List<string>()
+    for (unsigned long slot = 0; slot < data.Slots(); slot++) {
+        if (data.Filled(slot)) { keys.Push(data.KeyAt(slot).Copy()) }
+    }
+    keys.SortBy((a, b) => a.Compare(b) < 0)
+    var out = string()
+    out.Append("okaysave ")
+    out.AppendI64(FORMAT_VERSION)
+    out.Append("\n")
+    for (unsigned long k = 0; k < keys.Length(); k++) {
+        string_view key = keys.Get(k).AsStr()
+        out.Append(Escape(key, true).AsStr())
+        out.Append("=")
+        out.Append(Escape(data.Get(keys.Get(k)).AsStr(), false).AsStr())
+        out.Append("\n")
+    }
+    out.Append("#end\n#sum ")
+    // the checksum covers the text up to and including "#end\n"
+    string sum = Hex16(Fnv1a(out.AsStr(), out.Length() - 5))
+    out.Append(sum.AsStr())
+    out.Append("\n")
+    return out
+}
+
+// The first `c` in s at or after `from`, or -1.
+function FindByte(string_view s, unsigned char c, unsigned long from) -> long {
+    for (unsigned long i = from; i < s.length; i++) {
+        if (s[i] == c) { return i as long }
+    }
+    return -1
+}
+
+// The last place `t` starts in `s`, or -1.
+function FindLastText(string_view s, string_view t) -> long {
+    if (t.length > s.length) { return -1 }
+    unsigned long i = s.length - t.length + 1
+    while (i > 0) {
+        i--
+        if (ByteRange(s, i, i + t.length) == t) { return i as long }
+    }
+    return -1
+}
+
+function Damaged(ref string why, string_view text) -> bool {
+    why.Clear()
+    why.Append(text)
+    return false
+}
+
+// Read a save file's text into `out` (savefmt::ParseSaveText): true for a good one, also for the older formats
+// (`okaysave 2`: escaped lines, no end marker; `okaysave 1` and no header: plain `key=value` lines) and for an empty
+// text; false for a damaged one, with `why` saying what is wrong. A later line with the same key wins.
+public function ParseSaveText(string_view raw, ref Map<string, string> out, ref string why) -> bool {
+    out = Map<string, string>()
+    // A raw carriage return can only come from a tool that changed the line ends: it is dropped before all else.
+    var clean = string()
+    for (unsigned long i = 0; i < raw.length; i++) {
+        if (raw[i] != 13) { clean.PushByte(raw[i]) }
+    }
+    string_view text = clean.AsStr()
+    long nl = FindByte(text, 10, 0)
+    string_view first = ByteRange(text, 0, if (nl < 0) text.length else nl as unsigned long)
+    bool header = first.length >= 8 && ByteRange(first, 0, 8) == "okaysave"
+    int version = 0   // 0: no header (the oldest files)
+    if (header) {
+        // exactly "okaysave <n>"; anything else on that line is a damaged header (it must not switch the checksum off)
+        bool digits = first.length == 10 && first[8] == 32 && first[9] >= 49 && first[9] <= 57
+        version = if (digits) (first[9] - 48) as int else -1
+        if (version < 1 || version > FORMAT_VERSION) {
+            return Damaged(ref why, if (version > FORMAT_VERSION) "was written by a newer version of the game"
+                                    else "has a damaged header")
+        }
+    }
+    string_view tail = "#end\n#sum "
+    // Only the current format ends with "#end" and a checksum: an older header (or none) on a file that ends that way
+    // is a current file whose first line was damaged.
+    long trailerAt = FindLastText(text, tail)
+    if (version != FORMAT_VERSION && trailerAt >= 0) {
+        long after = FindByte(text, 10, (trailerAt as unsigned long) + tail.length)
+        if (after < 0 || after as unsigned long >= text.length - 1) { return Damaged(ref why, "has a damaged header") }
+    }
+    unsigned long bodyEnd = text.length
+    if (version == FORMAT_VERSION) {
+        if (trailerAt < 0) { return Damaged(ref why, "is cut short (no end marker)") }
+        unsigned long at = trailerAt as unsigned long
+        unsigned long hexEnd = text.length
+        while (hexEnd > at + tail.length && text[hexEnd - 1] == 10) { hexEnd-- }
+        string_view hex = ByteRange(text, at + tail.length, hexEnd)
+        if (hex.length != 16) { return Damaged(ref why, "is cut short (bad checksum line)") }
+        if (Hex16(Fnv1a(text, at + 5)).AsStr() != hex) {
+            return Damaged(ref why, "doesn't match its checksum (damaged or edited)")
+        }
+        bodyEnd = at
+    }
+    bool escaped = version >= 2
+    unsigned long pos = if (header) (if (nl < 0) text.length else (nl as unsigned long) + 1) else 0
+    while (pos < bodyEnd) {
+        long e0 = FindByte(text, 10, pos)
+        unsigned long e = if (e0 < 0 || e0 as unsigned long > bodyEnd) bodyEnd else e0 as unsigned long
+        string_view line = ByteRange(text, pos, e)
+        if (line.length > 0) {
+            long eq = if (escaped) FindSeparator(line) else FindByte(line, 61, 0)
+            if (eq >= 0) {
+                string_view k = ByteRange(line, 0, eq as unsigned long)
+                string_view v = ByteRange(line, (eq as unsigned long) + 1, line.length)
+                if (escaped) {
+                    out.Set(Unescape(k), Unescape(v))
+                } else {
+                    var ks = string()
+                    ks.Append(k)
+                    var vs = string()
+                    vs.Append(v)
+                    out.Set(ks, vs)
+                }
+            }
+        }
+        pos = e + 1
+    }
+    // A text with content but no header and not one key is not a save (a zero-filled file after a power cut).
+    if (!header && out.Length() == 0) {
+        for (unsigned long i = 0; i < text.length; i++) {
+            if (text[i] != 32 && text[i] != 9 && text[i] != 10) { return Damaged(ref why, "isn't a save file") }
+        }
+    }
+    return true
+}
+
+// ---- SaveFile's typed values
+
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+
+// The keys of a SaveFile with their `type:payload` texts (f float, i int, b bool, s string, v Vec3).
+public struct Store {
+    public Map<string, string> data
+
+    public function SetFloat(ref this, string_view k, float v) { Put(k, "f:", FormatFloat(v).AsStr()) }
+    public function SetInt(ref this, string_view k, int v) {
+        var t = string()
+        t.AppendI64(v)
+        Put(k, "i:", t.AsStr())
+    }
+    public function SetBool(ref this, string_view k, bool v) { Put(k, "b:", if (v) "1" else "0") }
+    public function SetString(ref this, string_view k, string_view v) { Put(k, "s:", v) }
+    public function SetVec3(ref this, string_view k, Vec3 v) {
+        var t = FormatFloat(v.x)
+        t.Append(",")
+        t.Append(FormatFloat(v.y).AsStr())
+        t.Append(",")
+        t.Append(FormatFloat(v.z).AsStr())
+        Put(k, "v:", t.AsStr())
+    }
+    public function SetRaw(ref this, string_view k, string_view typedValue) { Put(k, "", typedValue) }
+
+    function Put(ref this, string_view k, string_view type, string_view payload) {
+        var key = string()
+        key.Append(k)
+        var v = string()
+        v.Append(type)
+        v.Append(payload)
+        data.Set(key, v)
+    }
+
+    // The payload of a key (after the first ':', or all of it), false when there is no such key.
+    function Payload(this, string_view k, ref string out) -> bool {
+        var key = string()
+        key.Append(k)
+        if (!data.Has(key)) { return false }
+        string_view s = data.Get(key).AsStr()
+        long c = FindByte(s, 58, 0)
+        out.Clear()
+        out.Append(if (c < 0) s else ByteRange(s, (c as unsigned long) + 1, s.length))
+        return true
+    }
+
+    public function GetFloat(this, string_view k, float def) -> float {
+        var p = string()
+        if (!Payload(k, ref p)) { return def }
+        return ParseFloat(p.AsStr(), 0.0)
+    }
+    public function GetInt(this, string_view k, int def) -> int {
+        var p = string()
+        if (!Payload(k, ref p)) { return def }
+        bool ok = false
+        return ParseInt(p.AsStr(), ref ok)
+    }
+    public function GetBool(this, string_view k, bool def) -> bool {
+        var p = string()
+        if (!Payload(k, ref p)) { return def }
+        return p.AsStr() == "1" || p.AsStr() == "true"
+    }
+    public function GetString(this, string_view k, string_view def) -> string {
+        var p = string()
+        if (!Payload(k, ref p)) { p.Append(def) }
+        return p
+    }
+    // A Vec3 key; `def` when the text isn't three words (commas count as spaces).
+    public function GetVec3(this, string_view k, Vec3 def) -> Vec3 {
+        var p = string()
+        if (!Payload(k, ref p)) { return def }
+        var q = string()
+        string_view ps = p.AsStr()
+        for (unsigned long i = 0; i < ps.length; i++) { q.PushByte(if (ps[i] == 44) 32 else ps[i]) }
+        var r = cs.Over(q.AsStr())
+        string_view a = ""
+        string_view b = ""
+        string_view c = ""
+        if (!r.Word(ref a) || !r.Word(ref b) || !r.Word(ref c)) { return def }
+        return Vec3 { x = ParseFloat(a, def.x), y = ParseFloat(b, def.y), z = ParseFloat(c, def.z) }
+    }
+
+    public function Has(this, string_view k) -> bool {
+        var key = string()
+        key.Append(k)
+        return data.Has(key)
+    }
+    public function Delete(ref this, string_view k) {
+        var key = string()
+        key.Append(k)
+        data.Remove(key)
+    }
+    public function Count(this) -> unsigned long { return data.Length() }
+    // The text Save writes.
+    public function Text(this) -> string { return SaveText(data) }
+    // Replace the keys with a save text's (false and empty when it is damaged; `why` says what is wrong).
+    public function Read(ref this, string_view text, ref string why) -> bool {
+        bool ok = ParseSaveText(text, ref data, ref why)
+        if (!ok) { data = Map<string, string>() }
+        return ok
+    }
+}
+
+public function NewStore() -> Store { return Store { data = Map<string, string>() } }

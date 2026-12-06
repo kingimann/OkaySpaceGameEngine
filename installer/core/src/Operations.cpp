@@ -10,6 +10,7 @@
 #include <system_error>
 
 #include "ProjectDelete.hpp"
+#include "okay/Core/FileCopy.hpp"   // okay::CopyFileOver: MinGW copy_file with overwrite_existing fails over an existing file
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Crypto/Sha256.hpp"
 #include "okayinstall/Download.hpp"
@@ -24,7 +25,7 @@ Payload FolderPayload(const fs::path& folder) {
         const fs::path from = ResolveInside(folder, f.source.empty() ? f.path : f.source, &err);
         if (from.empty()) return false;
         std::error_code ec;
-        fs::copy_file(SysPath(from), SysPath(dest), fs::copy_options::overwrite_existing, ec);
+        okay::CopyFileOver(SysPath(from), SysPath(dest), ec);
         if (ec) { err = "cannot copy " + PathText(from) + ": " + ec.message(); return false; }
         return true;
     };

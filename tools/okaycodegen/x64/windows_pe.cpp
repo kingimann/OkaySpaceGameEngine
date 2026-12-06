@@ -11,6 +11,7 @@
 #include "ir/build.hpp"
 #include "obj/coff.hpp"
 #include "obj/elf.hpp"  // resolveLocal: the jumps between labels of one Image
+#include "obj/pdb.hpp"
 #include "obj/pe.hpp"
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
@@ -431,25 +432,106 @@ bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Imag
 }  // namespace
 
 std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options) {
+    std::vector<unsigned char> pdb;
+    PeOptions o = options;
+    o.pdbPath.clear();
+    return peExecutable(m, error, o, pdb);
+}
+
+std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options,
+                                        std::vector<unsigned char>& pdb) {
+    pdb.clear();
     if (!defines(m, "main")) {
         error = "missing main";
         return {};
     }
     if (!options.systemVInside) return peExecutable(m, error);
     Image im;
+    im.debugTypes = m.debugTypes;  // for the PDB (obj/pdb.hpp); the selector records the functions and variables
     std::size_t entry = 0;
     if (!systemVImage(m, options, false, im, entry, error)) return {};
     if (!resolveLocal(im)) {
         error = im.why;
         return {};
     }
-    std::vector<unsigned char> object = writeCoffObject(im);
+    // The unwind tables (.pdata, .xdata), as an object for a C++ program has them: a debugger walks the stack with them
+    // (without them it takes every function for a leaf and stops at the first frame), and so does the system's unwinder.
+    CoffUnwind unwind;
+    if (!unwindTables(im, unwind, error)) return {};
+    std::vector<unsigned char> object = writeCoffObject(im, unwind);
     std::vector<PeImport> imports;
     for (const std::string& n : options.imports) {
         auto dll = options.importDlls.find(n);
         imports.push_back({dll == options.importDlls.end() ? "kernel32.dll" : dll->second, n});
     }
-    return linkPe({object}, imports, "_start", error, options.stackReserve);
+    if (options.pdbPath.empty()) return linkPe({object}, imports, "_start", error, options.stackReserve);
+    // The PDB's GUID comes from the object and the PDB's name, so the same build gives the same files.
+    PeDebugRecord rec;
+    rec.pdbPath = options.pdbPath;
+    std::vector<unsigned char> seed = object;
+    seed.insert(seed.end(), options.pdbPath.begin(), options.pdbPath.end());
+    pdbGuidOf(seed, rec.guid);
+    std::string map;
+    std::vector<unsigned char> exe = linkPe({object}, imports, "_start", error, options.stackReserve, &rec, &map);
+    if (exe.empty()) return exe;
+    // Where the object's code landed: okay-link's map has a "piece .text <rva> <size> <object> .text" line for it.
+    PdbInput in;
+    bool found = false;
+    std::size_t at = 0;
+    while (!found && at < map.size()) {
+        std::size_t end = map.find('\n', at);
+        if (end == std::string::npos) end = map.size();
+        const std::string line = map.substr(at, end - at);
+        at = end + 1;
+        if (line.compare(0, 12, "piece .text ") != 0 || line.size() < 6 || line.compare(line.size() - 6, 6, " .text") != 0)
+            continue;
+        in.codeRva = static_cast<std::uint32_t>(std::stoul(line.substr(12, 8), nullptr, 16));
+        found = true;
+    }
+    // The PE's section table ("PE Format": e_lfanew at 0x3C, the 20-byte COFF header after "PE\0\0", its section count
+    // at +2 and optional header size at +16, then 40 bytes per section).
+    auto rd = [&](std::size_t p, int n) {
+        std::uint32_t v = 0;
+        for (int i = 0; i < n; ++i) v |= static_cast<std::uint32_t>(exe[p + static_cast<std::size_t>(i)]) << (8 * i);
+        return v;
+    };
+    if (!found || exe.size() < 0x40) {
+        error = "okay-link's map does not say where the code is";
+        return {};
+    }
+    const std::size_t pe = rd(0x3C, 4);
+    const std::size_t count = rd(pe + 6, 2);
+    const std::size_t table = pe + 24 + rd(pe + 20, 2);
+    if (table + 40 * count > exe.size()) {
+        error = "the PE file's section table is cut short";
+        return {};
+    }
+    in.sectionHeaders.assign(exe.begin() + static_cast<std::ptrdiff_t>(table),
+                             exe.begin() + static_cast<std::ptrdiff_t>(table + 40 * count));
+    in.image = &im;
+    in.codeEnd = im.textEnd;
+    for (std::string f : m.files) {
+        if (!options.pdbSourceDir.empty() && !f.empty() && f[0] != '/' && f[0] != '\\' &&
+            !(f.size() > 1 && f[1] == ':')) {
+            while (f.compare(0, 2, "./") == 0 || f.compare(0, 2, ".\\") == 0) f = f.substr(2);
+            const char sep = options.pdbSourceDir.find('\\') != std::string::npos ? '\\' : '/';
+            std::string dir = options.pdbSourceDir;
+            if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += sep;
+            if (sep == '\\')
+                for (char& c : f)
+                    if (c == '/') c = '\\';
+            f = dir + f;
+        }
+        in.files.push_back(f);
+    }
+    in.moduleName = in.files.empty() ? std::string("program") : in.files[0];
+    for (int i = 0; i < 16; ++i) in.guid[i] = rec.guid[i];
+    in.age = rec.age;
+    in.signature = static_cast<std::uint32_t>(rec.guid[0]) | static_cast<std::uint32_t>(rec.guid[1]) << 8 |
+                   static_cast<std::uint32_t>(rec.guid[2]) << 16 | static_cast<std::uint32_t>(rec.guid[3]) << 24;
+    pdb = writePdb(in, error);
+    if (pdb.empty()) return {};
+    return exe;
 }
 
 std::vector<unsigned char> standInElf(const Module& m, std::string& error, const PeOptions& options) {

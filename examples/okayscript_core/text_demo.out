@@ -1,0 +1,21 @@
+setting 'volume ' -> ' 0.8' (trimmed: 6 and 3 bytes)
+setting 'name' -> 'Okay Player' (trimmed: 4 and 11 bytes)
+setting 'fullscreen' -> 'yes' (trimmed: 10 and 3 bytes)
+piece 'red'
+piece 'green'
+piece 'blue'
+xml: &lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&apos;s&lt;/a&gt;
+path 'slot1.sav': ok
+path '../secret.sav': contains '..'
+path 'CON.txt': a reserved device name (CON, NUL, COM1 ...)
+path 'saves/slot 2.sav': ok
+path 'c:boot.sav': contains ':' (a drive letter or a hidden stream)
+path 'dots.': a part ends in a dot or a space
+StringId of 'PlayerSpawn': #d47391899405cdef
+colour '#f80': 255 136 0 255
+colour '#11223344': 17 34 51 68
+colour 'rgb(255 128 0 / 50%)': 255 128 0 128
+colour 'hsl(120, 100%, 25%)': 0 128 0 255
+colour 'RebeccaPurple': 102 51 153 255
+colour 'transparent': 0 0 0 0
+colour 'rgb(1, 2)': not a colour

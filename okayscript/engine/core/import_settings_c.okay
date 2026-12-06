@@ -1,0 +1,203 @@
+module import_settings_c
+import okay.math
+import engine.core.import_settings as is
+
+// The C interface of import_settings.okay (design note 90; an `export "C"` list), in its own file as the other ports'
+// are. Lists of texts go in and come out as items "<length>:<bytes>" one after another (a list of pairs is key, value,
+// key, value, ...); results are copied into a buffer: the return value is the whole length, `room` bytes are copied.
+// A kind is the C++ AssetType's int value (any int: the C++ takes any).
+//   uint64_t okay_imp_type_name(int32_t kind, char* out, uint64_t room)
+//   int32_t  okay_imp_type_from_name(const char* s, uint64_t n), _type_from_extension(s, n), _type_from_path(s, n)
+//   uint64_t okay_imp_extension(const char* s, uint64_t n, char* out, uint64_t room), _file_name(the same)
+//   uint64_t okay_imp_extensions_of_type(int32_t kind, char* out, uint64_t room)        items
+//   int32_t  okay_imp_current_version(int32_t kind)
+//   uint64_t okay_imp_defaults(int32_t kind, char* out, uint64_t room)                   a report (below)
+//   uint64_t okay_imp_from_pairs(int32_t kind, int32_t version, const char* pairs, uint64_t n, char* out, uint64_t room)
+//            FromPairs: a report of the settings and then the notes
+//   uint64_t okay_imp_migrate(int32_t kind, int32_t from, const char* pairs, uint64_t n, char* out, uint64_t room)
+//            the pairs' count, the pairs, the notes' count, the notes
+//   uint64_t okay_imp_accept_older(int32_t kind, const char* pairs, uint64_t n, char* out, uint64_t room)
+//   bool     okay_imp_same_as(int32_t kindA, int32_t verA, const char* a, uint64_t na,
+//                             int32_t kindB, int32_t verB, const char* b, uint64_t nb)   FromPairs of both, SameAs
+// A report is the items: kind, version, fromNewerVersion, the texture block (srgb, filter, wrap, maxSize, mipmaps,
+// compress), the model block (scale's bits in hex, normals, importAnimations, smoothingAngle's bits), the audio block
+// (loadMode, forceMono, quality's bits), extra's count and pairs, ToPairs' count and pairs, Describe, Fingerprint.
+// tests/okayscript_compare/interop/import_settings_compare.cpp writes the same items from the C++. Our own code.
+
+function Bytes(unsigned char[] bytes) -> string {
+    var s = string()
+    unsafe {
+        if (bytes.length > 0) { s.AppendBytes(&bytes[0], bytes.length) }
+    }
+    return s
+}
+
+function CopyOut(string_view t, unsigned char[] out) -> unsigned long {
+    for (unsigned long k = 0; k < t.length && k < out.length; k++) { out[k] = t[k] }
+    return t.length
+}
+
+function Item(ref string out, string_view s) {
+    out.AppendU64(s.length)
+    out.Append(":")
+    out.Append(s)
+}
+
+function Num(ref string out, long v) {
+    var t = string()
+    t.AppendI64(v)
+    Item(ref out, t.AsStr())
+}
+
+function Bits(ref string out, float v) {
+    var t = string()
+    t.AppendHex(math.Bits(v) as unsigned long, 8)
+    Item(ref out, t.AsStr())
+}
+
+function PairItems(ref string out, List<is.Pair> p) {
+    Num(ref out, p.Length() as long)
+    for (unsigned long i = 0; i < p.Length(); i++) {
+        Item(ref out, p.Get(i).key.AsStr())
+        Item(ref out, p.Get(i).value.AsStr())
+    }
+}
+
+function TextItems(ref string out, List<string> t) {
+    Num(ref out, t.Length() as long)
+    for (unsigned long i = 0; i < t.Length(); i++) { Item(ref out, t.Get(i).AsStr()) }
+}
+
+// The items of `s` read back; a broken list stops at the break.
+function ReadItems(string_view s) -> List<string> {
+    var out = List<string>()
+    unsigned long at = 0
+    while (at < s.length) {
+        unsigned long n = 0
+        while (at < s.length && s[at] >= 48 && s[at] <= 57) {
+            n = n * 10 + (s[at] - 48) as unsigned long
+            at++
+        }
+        if (at >= s.length || s[at] != 58 || n > s.length - at - 1) { return out }
+        at++
+        var t = string()
+        t.Append(ByteRange(s, at, at + n))
+        out.Push(t)
+        at = at + n
+    }
+    return out
+}
+
+function ReadPairs(unsigned char[] bytes) -> List<is.Pair> {
+    string s = Bytes(bytes)
+    List<string> items = ReadItems(s.AsStr())
+    var out = List<is.Pair>()
+    unsigned long i = 0
+    while (i + 1 < items.Length()) {
+        out.Push(is.MakePair(items.Get(i).AsStr(), items.Get(i + 1).AsStr()))
+        i = i + 2
+    }
+    return out
+}
+
+function Report(ref string out, is.Settings s) {
+    Num(ref out, s.kind)
+    Num(ref out, s.version)
+    Num(ref out, if (s.fromNewerVersion) 1 else 0)
+    Num(ref out, if (s.srgb) 1 else 0)
+    Num(ref out, s.filter)
+    Num(ref out, s.wrap)
+    Num(ref out, s.maxSize)
+    Num(ref out, if (s.mipmaps) 1 else 0)
+    Num(ref out, if (s.compress) 1 else 0)
+    Bits(ref out, s.scale)
+    Num(ref out, s.normals)
+    Num(ref out, if (s.importAnimations) 1 else 0)
+    Bits(ref out, s.smoothingAngle)
+    Num(ref out, s.loadMode)
+    Num(ref out, if (s.forceMono) 1 else 0)
+    Bits(ref out, s.quality)
+    PairItems(ref out, s.extra)
+    PairItems(ref out, s.ToPairs())
+    Item(ref out, s.Describe().AsStr())
+    Item(ref out, s.Fingerprint().AsStr())
+}
+
+function TypeNameC(int kind, unsigned char[] out) -> unsigned long { return CopyOut(is.TypeName(kind), out) }
+function TypeFromNameC(unsigned char[] s) -> int {
+    string t = Bytes(s)
+    return is.TypeFromName(t.AsStr())
+}
+function TypeFromExtensionC(unsigned char[] s) -> int {
+    string t = Bytes(s)
+    return is.TypeFromExtension(t.AsStr())
+}
+function TypeFromPathC(unsigned char[] s) -> int {
+    string t = Bytes(s)
+    return is.TypeFromPath(t.AsStr())
+}
+function ExtensionC(unsigned char[] s, unsigned char[] out) -> unsigned long {
+    string t = Bytes(s)
+    return CopyOut(is.Extension(t.AsStr()).AsStr(), out)
+}
+function FileNameC(unsigned char[] s, unsigned char[] out) -> unsigned long {
+    string t = Bytes(s)
+    return CopyOut(is.FileName(t.AsStr()), out)
+}
+function ExtensionsOfTypeC(int kind, unsigned char[] out) -> unsigned long {
+    var o = string()
+    TextItems(ref o, is.ExtensionsOfType(kind))
+    return CopyOut(o.AsStr(), out)
+}
+function CurrentVersionC(int kind) -> int { return is.CurrentVersion(kind) }
+function DefaultsC(int kind, unsigned char[] out) -> unsigned long {
+    var o = string()
+    Report(ref o, is.Defaults(kind))
+    return CopyOut(o.AsStr(), out)
+}
+function FromPairsC(int kind, int version, unsigned char[] pairs, unsigned char[] out) -> unsigned long {
+    List<is.Pair> p = ReadPairs(pairs)
+    var notes = List<string>()
+    is.Settings s = is.FromPairs(kind, version, p, ref notes)
+    var o = string()
+    Report(ref o, s)
+    TextItems(ref o, notes)
+    return CopyOut(o.AsStr(), out)
+}
+function MigrateC(int kind, int from, unsigned char[] pairs, unsigned char[] out) -> unsigned long {
+    List<is.Pair> p = ReadPairs(pairs)
+    var notes = List<string>()
+    List<is.Pair> m = is.Migrate(kind, from, p, ref notes)
+    var o = string()
+    PairItems(ref o, m)
+    TextItems(ref o, notes)
+    return CopyOut(o.AsStr(), out)
+}
+function AcceptOlderC(int kind, unsigned char[] pairs, unsigned char[] out) -> unsigned long {
+    List<is.Pair> p = ReadPairs(pairs)
+    var o = string()
+    PairItems(ref o, is.AcceptOlderKeys(kind, p))
+    return CopyOut(o.AsStr(), out)
+}
+function SameAsC(int kindA, int verA, unsigned char[] a, int kindB, int verB, unsigned char[] b) -> bool {
+    var notes = List<string>()
+    is.Settings sa = is.FromPairs(kindA, verA, ReadPairs(a), ref notes)
+    is.Settings sb = is.FromPairs(kindB, verB, ReadPairs(b), ref notes)
+    return sa.SameAs(sb)
+}
+
+export "C" "okay_imp_" {
+    type_name = TypeNameC
+    type_from_name = TypeFromNameC
+    type_from_extension = TypeFromExtensionC
+    type_from_path = TypeFromPathC
+    extension = ExtensionC
+    file_name = FileNameC
+    extensions_of_type = ExtensionsOfTypeC
+    current_version = CurrentVersionC
+    defaults = DefaultsC
+    from_pairs = FromPairsC
+    migrate = MigrateC
+    accept_older = AcceptOlderC
+    same_as = SameAsC
+}

@@ -610,7 +610,8 @@ int memIndex(Image& im, const Inst& in) {
 // Address folding (x86-64 addressing modes, Intel SDM vol. 2, 2.1.5: base + index * scale + disp32). In straight-line
 // code (a run of blocks, each entered only from the one before), a Load or Store whose address register was set once,
 // earlier in the run, by "a = b + c" (c a constant: a
-// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) reads b and i
+// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) / "a = b + j" with
+// "j = i + c" (an index plus a constant, as in text[i + 1]: i and c as index and displacement) reads b and i
 // itself, when neither changes in between; then the add and shift, read by nothing else, go. Runs on selection's own
 // copy of the function, before registers are assigned (the folded registers are then read at the memory access).
 void foldAddresses(Function& f) {
@@ -718,6 +719,13 @@ void foldAddresses(Function& f) {
                         sh.b.imm <= 3 && unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
                         index = sh.a;
                         scale = 1 << sh.b.imm;
+                    } else if (sh.op == Inst::Op::Add && !sh.fp && !sh.low32 && plain(sh.a) && sh.a.reg != add.b.reg &&
+                               sh.b.kind == Operand::Kind::Imm && sh.b.imm >= -(1 << 20) && sh.b.imm <= (1 << 20) &&
+                               unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
+                        // an index "i + c" set once, earlier in the run (text[i + 1], out[w + 2]): base + i + c, the
+                        // constant in the displacement
+                        index = sh.a;
+                        disp = sh.b.imm;
                     }
                 }
             } else {
@@ -1615,76 +1623,12 @@ int dwarfRegOf(int machine) {
 }
 
 void recordDebug(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff, const RegHomes& homes) {
-    Image::DebugFunc df;
-    df.name = f.debugName.empty() ? f.name : f.debugName;
-    df.start = start;
-    df.end = im.bytes.size();
-    df.file = f.debugFile;
-    df.line = f.debugLine;
-    dwarfOpBreg(df.frameBase, dwarfRegOf(Rbp), 0);
-    std::set<int> seen;
-    std::map<int, int> localAt;  // the value a Local makes -> its place below rbp
-    std::size_t k = 0;
-    auto see = [&](const Operand& o) {
-        if (o.kind == Operand::Kind::Reg) seen.insert(o.reg);
-    };
-    for (const Block& b : f.blocks)
-        for (const Inst& in : b.code) {
-            if (in.dst >= 0) seen.insert(in.dst);
-            see(in.a);
-            see(in.b);
-            for (const Operand& o : in.args) see(o);
-            for (const Operand& o : in.memArgs) see(o);
-            for (const Operand& o : in.fpArgs) see(o);
-            if (in.op == Inst::Op::Local && k < localOff.size()) localAt[in.dst] = localOff[k++];
-        }
-    for (int i = 0; i < f.params; ++i) seen.insert(i);
-    for (int r : f.fpParams) seen.insert(r);
-    const std::vector<char> vec = vectorRegs(f);
-    const auto ep = im.labels.find(f.name + "_epilogue");
-    const std::size_t epilogueAt = ep != im.labels.end() ? ep->second : im.bytes.size();
-    for (const DebugVar& v : f.debugVars) {
-        Image::DebugVarLoc d;
-        d.name = v.name;
-        d.type = v.type;
-        d.param = v.param;
-        d.line = v.line;
-        const int r = v.reg;
-        const bool vector = r >= 0 && static_cast<std::size_t>(r) < vec.size() && vec[static_cast<std::size_t>(r)];
-        if (r >= 0 && seen.count(r) && !vector) {
-            auto local = localAt.find(r);
-            if (v.indirect && local != localAt.end()) {
-                dwarfOpFbreg(d.loc, local->second);
-            } else if (intRegOf(r) >= 0 || fpHome(r) >= 0) {
-                if (intRegOf(r) >= 0) {
-                    if (v.indirect) dwarfOpBreg(d.loc, dwarfRegOf(intRegOf(r)), 0);
-                    else dwarfOpReg(d.loc, dwarfRegOf(intRegOf(r)));
-                } else if (!v.indirect) {
-                    dwarfOpReg(d.loc, 17 + fpHome(r));
-                }
-                // A home register holds the value only over its live interval (the allocator gives the register to
-                // other values outside it): the location is a list with that one range, from the instruction that
-                // starts the interval (the function's start for a parameter) to the end of the one that ends it.
-                const std::size_t ri = static_cast<std::size_t>(r);
-                const int b = ri < homes.liveBegin.size() ? homes.liveBegin[ri] : -2;
-                const int e = ri < homes.liveEnd.size() ? homes.liveEnd[ri] : -2;
-                if (b < -1 || e < 0 || static_cast<std::size_t>(e) >= im.instStarts.size()) {
-                    d.loc.clear();
-                } else {
-                    const bool param = r < f.params || std::find(f.fpParams.begin(), f.fpParams.end(), r) != f.fpParams.end();
-                    d.from = param || b <= 0 ? start : im.instStarts[static_cast<std::size_t>(b)];
-                    d.to = static_cast<std::size_t>(e) + 1 < im.instStarts.size() ? im.instStarts[static_cast<std::size_t>(e) + 1]
-                                                                              : epilogueAt;
-                    if (d.to <= d.from) d.loc.clear();
-                }
-            } else {
-                dwarfOpFbreg(d.loc, slotDisp(r));
-                if (v.indirect) dwarfOpDeref(d.loc);
-            }
-        }
-        df.vars.push_back(std::move(d));
-    }
-    im.debugFuncs.push_back(std::move(df));
+    DebugFrameMap map;
+    map.frameReg = dwarfRegOf(Rbp);
+    map.intReg = [](int v) { return intRegOf(v) >= 0 ? dwarfRegOf(intRegOf(v)) : -1; };
+    map.fpReg = [](int v) { return fpHome(v) >= 0 ? 17 + fpHome(v) : -1; };
+    map.slot = [](int v) { return slotDisp(v); };
+    recordDebugFunction(im, f, start, localOff, homes, map);
 }
 
 }  // namespace

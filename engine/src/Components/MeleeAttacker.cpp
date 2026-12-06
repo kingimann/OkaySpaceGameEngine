@@ -1,5 +1,6 @@
 #include "okay/Components/MeleeAttacker.hpp"
 #include "okay/Combat/WeaponDefinition.hpp"
+#include "okay/Combat/CombatLogic.hpp"
 #include "okay/Components/ActionList.hpp"
 #include "okay/Components/NPCController.hpp"
 #include "okay/Components/Stats.hpp"
@@ -32,10 +33,19 @@ struct MeleeTune {
     float depth = 1.4f;
 };
 
+// The swing's numbers, its bookkeeping and the reach test are in Combat/CombatLogic.hpp (shared with the OkayScript
+// comparison test); this file keeps the scene walk and the damage calls.
 Vec3 Flat(const Vec3& v) {
-    Vec3 p{v.x, 0.0f, v.z};
-    const float m = std::sqrt(p.x * p.x + p.z * p.z);
-    return m > 1e-5f ? Vec3{p.x / m, 0.0f, p.z / m} : Vec3{0.0f, 0.0f, 1.0f};
+    float x = 0.0f, z = 0.0f;
+    combatlogic::Flat(v.x, v.z, x, z);
+    return Vec3{x, 0.0f, z};
+}
+
+combatlogic::MeleeTiming Timing(const MeleeTune& t) {
+    combatlogic::MeleeTiming m{};
+    m.damage = t.damage; m.recovery = t.recovery; m.swing = t.swing; m.hitStart = t.hitStart; m.hitEnd = t.hitEnd;
+    m.comboWindow = t.comboWindow; m.comboScale = t.comboScale; m.combo = t.combo;
+    return m;
 }
 
 bool CanBeHurt(const GameObject* g) {
@@ -91,19 +101,9 @@ bool Inside(const MeleeAttacker& m, const MeleeTune& t, const Vec3& target) {
     if (!m.transform) return false;
     const Vec3 pos = m.transform->Position();
     const Vec3 fwd = Flat(m.transform->Forward());
-    const Vec3 right{-fwd.z, 0.0f, fwd.x};
-    const Vec3 d = target - pos;
-    if (t.hitbox) {
-        const float side = d.x * right.x + d.z * right.z;
-        const float ahead = d.x * fwd.x + d.z * fwd.z;
-        return std::fabs(side) <= t.width * 0.5f && d.y >= -0.25f && d.y <= t.height &&
-               ahead >= 0.0f && ahead <= t.depth;
-    }
-    const float dist = std::sqrt(d.x * d.x + d.z * d.z);
-    if (dist > t.range || dist < 1e-4f) return false;
-    const float cosHalf = std::cos(t.arc * 0.5f * Mathf::Deg2Rad);
-    const float dot = (d.x / dist) * fwd.x + (d.z / dist) * fwd.z;
-    return dot >= cosHalf - 1e-4f;
+    const float cosHalf = t.hitbox ? 0.0f : std::cos(t.arc * 0.5f * Mathf::Deg2Rad);
+    return combatlogic::MeleeInside(t.hitbox, t.width, t.height, t.depth, t.range, cosHalf, pos.x, pos.y, pos.z, fwd.x,
+                                    fwd.z, target.x, target.y, target.z);
 }
 
 } // namespace
@@ -111,16 +111,14 @@ bool Inside(const MeleeAttacker& m, const MeleeTune& t, const Vec3& target) {
 void MeleeAttacker::Swing() {
     if (!gameObject || !transform || m_swinging) return;
     const MeleeTune t = TuneOf(*this);
-    if (m_comboTimer > 0.0f && m_comboStep + 1 < t.combo) ++m_comboStep;
-    else m_comboStep = 0;
-    m_comboTimer = 0.0f;
+    const combatlogic::MeleeTiming tm = Timing(t);
+    combatlogic::MeleeState st{m_timer, m_swing, m_comboTimer, m_comboStep, (unsigned char)(m_swinging ? 1 : 0), {}};
+    const bool timed = combatlogic::MeleeBeginSwing(st, tm);
+    m_timer = st.timer; m_swing = st.swing; m_comboTimer = st.comboTimer; m_comboStep = st.comboStep;
+    m_swinging = st.swinging != 0;
     m_hit.clear();
-    m_swing = 0.0f;
-    m_timer = std::max(0.0f, t.recovery);
-    const bool timed = t.swing > 0.0f && t.hitEnd > t.hitStart;
-    m_swinging = timed;
     if (!timed) {
-        const float amount = t.damage * (1.0f + m_comboStep * t.comboScale);
+        const float amount = combatlogic::MeleeDamage(tm, m_comboStep);
         const Vec3 pos = transform->Position();
         Scene* scene = gameObject->scene();
         if (scene && amount > 0.0f) {
@@ -133,21 +131,24 @@ void MeleeAttacker::Swing() {
                 ApplyCombatDamage(g, amount, pos, away * t.knockback);
             }
         }
-        m_comboTimer = t.comboWindow;
+        combatlogic::MeleeInstantDone(st, tm);
+        m_comboTimer = st.comboTimer;
     }
     if (Scene* scene = gameObject->scene())
         for (ActionList* al : scene->FindObjectsOfType<ActionList>()) al->ReceiveMessage("player_attack");
 }
 
 void MeleeAttacker::Update(float dt) {
-    if (m_timer > 0.0f) m_timer -= dt;
-    if (m_comboTimer > 0.0f) m_comboTimer -= dt;
+    combatlogic::MeleeState st{m_timer, m_swing, m_comboTimer, m_comboStep, (unsigned char)(m_swinging ? 1 : 0), {}};
+    combatlogic::MeleeTimers(st, dt);
+    m_timer = st.timer; m_comboTimer = st.comboTimer;
     if (m_swinging && transform && gameObject) {
         const MeleeTune t = TuneOf(*this);
-        const float prev = m_swing;
-        m_swing += dt;
-        if (m_swing >= t.hitStart && prev <= t.hitEnd) {
-            const float amount = t.damage * (1.0f + m_comboStep * t.comboScale);
+        const combatlogic::MeleeTiming tm = Timing(t);
+        const int step = combatlogic::MeleeAdvance(st, tm, dt);
+        m_swing = st.swing;   // the end of the swing is written after the hits, as before
+        if (step & 1) {
+            const float amount = combatlogic::MeleeDamage(tm, m_comboStep);
             const Vec3 pos = transform->Position();
             if (Scene* scene = gameObject->scene(); scene && amount > 0.0f) {
                 for (const auto& up : scene->Objects()) {
@@ -162,9 +163,9 @@ void MeleeAttacker::Update(float dt) {
                 }
             }
         }
-        if (m_swing >= t.swing) {
+        if (step & 2) {
             m_swinging = false;
-            m_comboTimer = t.comboWindow;
+            m_comboTimer = st.comboTimer;
         }
     }
     if (!IsLocallyControlled(gameObject)) return;

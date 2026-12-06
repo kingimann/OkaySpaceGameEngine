@@ -50,6 +50,18 @@ struct InputRandom {
     uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
 };
 
+// A float in lo..hi from the top 24 bits of the next number.
+inline float RandIn(InputRandom& r, float lo, float hi) {
+    return lo + (hi - lo) * float(r.Next() >> 40) / float(1u << 24);
+}
+// a and b are the same value: equal (a zero of either sign), or both a NaN; else the first 10 differences are printed.
+inline bool SameValueShown(float a, float b, const char* name, int i) {
+    if (a == b || (a != a && b != b)) return true;
+    static int shown = 0;
+    if (shown++ < 10) std::printf("  %s #%d: C++ %.9g (%08x), OkayScript %.9g (%08x)\n", name, i, a, Bits(a), b, Bits(b));
+    return false;
+}
+
 // "name: N compared, M differ", and the total of differences for the last line.
 inline int& DifferTotal() {
     static int total = 0;

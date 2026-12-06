@@ -8,12 +8,17 @@ import okay.math
 //   - The built-in humanoid's procedural motion (engine/src/Animation/HumanoidMotion.cpp): the stride laid out from the
 //     ground speed (walk, run, crouch-walk; the natural gait and the old one), the stance and air poses, the prone
 //     crawl, the gestures and emotions, the landing's knee give and the kneeling poses.
-// The C++ copy stays as the fallback and the reference (engine/include/okay/Animation/AnimationLogic.hpp and
-// HumanoidMotion::cpp); an engine built with this file runs the C++ copy unless OKAY_OKAYSCRIPT_ANIMATION=1 is set
-// when it starts, while this one is slower per call (CLAUDE.md rule 2b).
-// tests/okayscript_compare/interop/animation_compare.cpp checks both give the same results: bit for bit when the C++
-// is given okay.math's sin, cos, atan2, acos and pow (the same IEEE 754 single-precision operations in the same order),
-// and within a small bound with the C library's, whose last bit is its own. Written from our own C++ (the functions
+//   - The clip graph's evaluation on plain numbers (engine/include/okay/Animation/ClipGraphLogic.hpp, design note 59.13):
+//     clip sampling (key quaternions, the shorter-arc slerp, the rotation reduction), blend trees (2D and 1D weights,
+//     speed matching), transitions (exit times, conditions), layer times and phases, and pose blending (the blend
+//     phase, the directional pair, crossfades, the many-clip weighted sum and how a layer lands on a bone).
+// The C++ copy stays as the fallback and the reference (engine/include/okay/Animation/AnimationLogic.hpp,
+// ClipGraphLogic.hpp and HumanoidMotion::cpp); an engine built with this file runs the C++ copy unless
+// OKAY_OKAYSCRIPT_ANIMATION=1 is set when it starts, while this one is slower per call (CLAUDE.md rule 2b).
+// tests/okayscript_compare/interop/animation_compare.cpp and clipgraph_compare.cpp check both give the same results:
+// bit for bit when the C++ is given okay.math's sin, cos, atan2, acos and pow (the same IEEE 754 single- and, in the
+// slerp of two keys, double-precision operations in the same order), and within a small bound with the C library's,
+// whose last bit is its own. Written from our own C++ (the functions
 // named above); no outside source. Our own code.
 
 // ---- AnimationCurve -------------------------------------------------------------------------------------------------
@@ -1084,5 +1089,674 @@ export "C" function okay_anim_motion_kneel_pose(int which, ptr<Vec3> out) -> flo
         float y = KneelPose(which, ref r)
         WritePose(r, out)
         return y
+    }
+}
+
+// ---- The clip graph (engine/include/okay/Animation/ClipGraphLogic.hpp) ------------------------------------------------
+// Clip sampling, blend trees, transitions and pose blending on plain numbers; the C++ copy there says what each one
+// is for and where the engine calls it. The same float (and, in the slerp of two keys, double) operations in the same
+// order. One difference of method: PickMotions finds the pair a value falls between with one pass over the motions
+// instead of sorting them (the pair the sorted walk stops at is the nearest threshold at or above the value and the
+// nearest below it, ties kept in index order), and needs no memory; clipgraph_compare checks the two agree.
+
+// okay::Quat's layout.
+public struct Quat {
+    float x
+    float y
+    float z
+    float w
+}
+
+// A blend-tree motion's place (cliplogic::Point2).
+public struct Point2 {
+    float x
+    float y
+}
+
+// One key of an IK weight curve (cliplogic::IkKey).
+public struct IkKey {
+    float t
+    float w
+}
+
+// One bone's local transform (cliplogic::Trs).
+public struct Trs {
+    Vec3 p
+    Quat r
+    Vec3 s
+}
+
+// One bone's running weighted sum (cliplogic::PoseAccum).
+public struct PoseAccum {
+    Vec3 p
+    Vec3 s
+    Quat q
+    Quat qref
+    Vec3 rp
+    Vec3 rs
+    Quat rq
+    Quat rqref
+    float w
+}
+
+function Q(float x, float y, float z, float w) -> Quat {
+    return Quat { x = x, y = y, z = z, w = w }
+}
+
+function QNeg(Quat q) -> Quat {
+    return Quat { x = -q.x, y = -q.y, z = -q.z, w = -q.w }
+}
+
+function QDot(Quat a, Quat b) -> float {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+// Quat::Normalized: a length under Mathf::Epsilon (or NaN) gives the identity.
+function QNormalized(Quat q) -> Quat {
+    float m = math.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if (!(m >= 0.000001)) {
+        return Q(0.0, 0.0, 0.0, 1.0)
+    }
+    return Q(q.x / m, q.y / m, q.z / m, q.w / m)
+}
+
+// Quat's product a * q (q first, then a).
+function QMul(Quat a, Quat q) -> Quat {
+    return Q(a.w * q.x + a.x * q.w + a.y * q.z - a.z * q.y,
+             a.w * q.y - a.x * q.z + a.y * q.w + a.z * q.x,
+             a.w * q.z + a.x * q.y - a.y * q.x + a.z * q.w,
+             a.w * q.w - a.x * q.x - a.y * q.y - a.z * q.z)
+}
+
+// Quat::Inverse: the conjugate over the squared length (the identity under Mathf::Epsilon).
+function QInverse(Quat q) -> Quat {
+    float n = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    if (n < 0.000001) {
+        return Q(0.0, 0.0, 0.0, 1.0)
+    }
+    float inv = 1.0 / n
+    return Q(-q.x * inv, -q.y * inv, -q.z * inv, q.w * inv)
+}
+
+// Quat::Slerp in single precision: t clamped to 0..1, the shorter arc, a normalised lerp when the two are within
+// about 1.8 degrees.
+function QSlerp(Quat a, Quat b0, float t0) -> Quat {
+    float t = if (t0 < 0.0) 0.0 else (if (t0 > 1.0) 1.0 else t0)
+    Quat b = b0
+    float dot = QDot(a, b)
+    if (dot < 0.0) {
+        b = QNeg(b)
+        dot = -dot
+    }
+    if (dot > 0.9995) {
+        return QNormalized(Q(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t,
+                             a.w + (b.w - a.w) * t))
+    }
+    float theta0 = math.Acos(dot)
+    float theta = theta0 * t
+    float sinT = math.Sin(theta)
+    float sinT0 = math.Sin(theta0)
+    float s0 = math.Cos(theta) - dot * sinT / sinT0
+    float s1 = sinT / sinT0
+    return Q(a.x * s0 + b.x * s1, a.y * s0 + b.y * s1, a.z * s0 + b.z * s1, a.w * s0 + b.w * s1)
+}
+
+function Clamp01f(float v) -> float {
+    return math.Min(math.Max(v, 0.0), 1.0)
+}
+
+// ---- Clip sampling
+
+public function KeyQuat(float x, float y, float z, float w) -> Quat {
+    float n = math.Sqrt(x * x + y * y + z * z + w * w)
+    if (n < 0.00000001) {
+        return Q(0.0, 0.0, 0.0, 1.0)
+    }
+    return Q(x / n, y / n, z / n, w / n)
+}
+
+public function TrackQuat(float x, float y, float z, float w) -> Quat {
+    float ln = math.Sqrt(x * x + y * y + z * z + w * w)
+    float ww = w
+    if (ln < 0.00000001) {
+        ww = 1.0
+        ln = 1.0
+    }
+    return Q(x / ln, y / ln, z / ln, ww / ln)
+}
+
+function Dbl(float x) -> double {
+    return x as double
+}
+
+public function SlerpShort(Quat a, Quat b0, float u) -> Quat {
+    Quat b = b0
+    double d = Dbl(a.x) * Dbl(b.x) + Dbl(a.y) * Dbl(b.y) + Dbl(a.z) * Dbl(b.z) + Dbl(a.w) * Dbl(b.w)
+    if (d < 0.0) {
+        b = QNeg(b)
+        d = -d
+    }
+    double du = Dbl(u)
+    double wa = 1.0 - du
+    double wb = du
+    if (d < 0.99999) {
+        double th = math.Acos(if (d > 1.0) 1.0 else d)
+        double s = math.Sin(th)
+        wa = math.Sin((1.0 - du) * th) / s
+        wb = math.Sin(du * th) / s
+    }
+    double x = wa * Dbl(a.x) + wb * Dbl(b.x)
+    double y = wa * Dbl(a.y) + wb * Dbl(b.y)
+    double z = wa * Dbl(a.z) + wb * Dbl(b.z)
+    double w = wa * Dbl(a.w) + wb * Dbl(b.w)
+    double n = math.Sqrt(x * x + y * y + z * z + w * w)
+    if (n < 0.000000000001) {
+        return a
+    }
+    return Q((x / n) as float, (y / n) as float, (z / n) as float, (w / n) as float)
+}
+
+public function QuatAngle(Quat a, Quat b) -> float {
+    double d = math.Abs(Dbl(a.x) * Dbl(b.x) + Dbl(a.y) * Dbl(b.y) + Dbl(a.z) * Dbl(b.z) + Dbl(a.w) * Dbl(b.w))
+    return (2.0 * math.Acos(if (d > 1.0) 1.0 else d)) as float
+}
+
+public unsafe function ReduceQuat(ptr<Quat> qs, ptr<float> ts, long n, float tolRad, ptr<long> keep) -> long {
+    long m = 0
+    keep[0] = 0
+    m = 1
+    long a = 0
+    while (a + 1 < n) {
+        long b = a + 1
+        while (b + 1 < n) {
+            long c = b + 1
+            float ta = ts[a as unsigned long]
+            float span = ts[c as unsigned long] - ta
+            bool fits = span > 0.0
+            long i = a + 1
+            while (i < c && fits) {
+                Quat s = SlerpShort(qs[a as unsigned long], qs[c as unsigned long], (ts[i as unsigned long] - ta) / span)
+                if (QuatAngle(s, qs[i as unsigned long]) > tolRad) {
+                    fits = false
+                }
+                i = i + 1
+            }
+            if (!fits) {
+                break
+            }
+            b = c
+        }
+        keep[m as unsigned long] = b
+        m = m + 1
+        a = b
+    }
+    return m
+}
+
+// ---- Blend trees and transitions
+
+public unsafe function Weights2D(ptr<Point2> m, int n, float px, float py, ptr<float> w) {
+    if (n <= 0) {
+        return
+    }
+    float sum = 0.0
+    for (int i = 0; i < n; i++) {
+        Point2 mi = m[i as unsigned long]
+        float wi = 1.0
+        int j = 0
+        while (j < n && wi > 0.0) {
+            if (i != j) {
+                Point2 mj = m[j as unsigned long]
+                float vx = mj.x - mi.x
+                float vy = mj.y - mi.y
+                float l2 = vx * vx + vy * vy
+                if (!(l2 < 0.00000001)) {
+                    float h = 1.0 - ((px - mi.x) * vx + (py - mi.y) * vy) / l2
+                    wi = math.Min(wi, if (h < 0.0) 0.0 else (if (h > 1.0) 1.0 else h))
+                }
+            }
+            j = j + 1
+        }
+        w[i as unsigned long] = wi
+        sum = sum + wi
+    }
+    if (sum > 0.000001) {
+        for (int i = 0; i < n; i++) {
+            w[i as unsigned long] = w[i as unsigned long] / sum
+        }
+        return
+    }
+    int best = 0
+    float bd = 1000000000000000000000000000000.0
+    for (int i = 0; i < n; i++) {
+        Point2 mi = m[i as unsigned long]
+        float dx = px - mi.x
+        float dy = py - mi.y
+        float d = dx * dx + dy * dy
+        if (d < bd) {
+            bd = d
+            best = i
+        }
+    }
+    w[best as unsigned long] = 1.0
+}
+
+// The thresholds must not be NaN (the C++ sort has no order for them).
+public unsafe function PickMotions(ptr<Point2> m, int n, float v, ref int lo, ref int hi, ref float w) {
+    lo = -1
+    hi = -1
+    w = 0.0
+    if (n <= 0) {
+        return
+    }
+    int f = 0
+    int bk = 0
+    for (int i = 0; i < n; i++) {
+        float x = m[i as unsigned long].x
+        if (x < m[f as unsigned long].x) {
+            f = i
+        }
+        if (x >= m[bk as unsigned long].x) {
+            bk = i
+        }
+    }
+    if (v <= m[f as unsigned long].x) {
+        lo = f
+        hi = f
+        return
+    }
+    if (v >= m[bk as unsigned long].x) {
+        lo = bk
+        hi = bk
+        return
+    }
+    if (v != v) {
+        return
+    }
+    int l = -1
+    int h = -1
+    for (int i = 0; i < n; i++) {
+        float x = m[i as unsigned long].x
+        if (x >= v) {
+            if (h < 0 || x < m[h as unsigned long].x) {
+                h = i
+            }
+        } else if (l < 0 || x >= m[l as unsigned long].x) {
+            l = i
+        }
+    }
+    float a = m[l as unsigned long].x
+    float b = m[h as unsigned long].x
+    lo = l
+    hi = h
+    w = if (b - a > 0.000001) (v - a) / (b - a) else 0.0
+}
+
+public unsafe function SampleIkCurve(ptr<IkKey> keys, int n, float normTime, float scale0) -> float {
+    float scale = Clamp01f(scale0)
+    if (n <= 0) {
+        return scale
+    }
+    float t = normTime - math.Floor(normTime)
+    if (t < 0.0) {
+        t = t + 1.0
+    }
+    IkKey k0 = keys[0]
+    IkKey kn = keys[(n - 1) as unsigned long]
+    if (t <= k0.t) {
+        return Clamp01f(k0.w) * scale
+    }
+    if (t >= kn.t) {
+        return Clamp01f(kn.w) * scale
+    }
+    for (int i = 1; i < n; i++) {
+        IkKey ki = keys[i as unsigned long]
+        if (t <= ki.t) {
+            IkKey kp = keys[(i - 1) as unsigned long]
+            float a = kp.t
+            float b = ki.t
+            float u = if ((b - a) > 0.00001) (t - a) / (b - a) else 0.0
+            return Clamp01f(kp.w + (ki.w - kp.w) * u) * scale
+        }
+    }
+    return Clamp01f(kn.w) * scale
+}
+
+public unsafe function MatchRate(ptr<Point2> m, int n, ptr<float> w, bool two, float want) -> float {
+    float have = 0.0
+    for (int i = 0; i < n; i++) {
+        Point2 mi = m[i as unsigned long]
+        float y = if (two) mi.y else 0.0
+        have = have + w[i as unsigned long] * math.Sqrt(mi.x * mi.x + y * y)
+    }
+    return if (have > 0.0001) want / have else 1.0
+}
+
+public function ExitTimeReached(float normTime, float exitTime, bool looping) -> bool {
+    float t = normTime
+    if (looping && exitTime < 1.0) {
+        t = t - math.Floor(t)
+    }
+    return !(t < exitTime)
+}
+
+// std::lround then int: halves away from zero. Values beyond int's range are not compared (C++ leaves them to the
+// platform: long is 32 bits on Windows and 64 on Linux).
+function RoundInt(float x) -> int {
+    return math.Round(x) as int
+}
+
+public function CondHolds(int cond, float f, bool b, float value) -> bool {
+    if (cond == 1) {
+        return f > value
+    }
+    if (cond == 2) {
+        return f < value
+    }
+    if (cond == 3) {
+        return b
+    }
+    if (cond == 4) {
+        return !b
+    }
+    if (cond == 6) {
+        return true
+    }
+    if (cond == 7) {
+        return RoundInt(f) == RoundInt(value)
+    }
+    if (cond == 8) {
+        return RoundInt(f) != RoundInt(value)
+    }
+    return false
+}
+
+public function LayerClipTime(float t, float len, bool loop) -> float {
+    if (loop) {
+        return math.Fmod(math.Fmod(t, len) + len, len)
+    }
+    return math.Min(math.Max(t, 0.0), len)
+}
+
+public function LayerPhase(float phase, float dt, float rate, float cycle) -> float {
+    return math.Fmod(phase + dt * rate / math.Max(cycle, 0.0001), 1.0)
+}
+
+// ---- Blending poses
+
+public function AdvanceBlendPhase(float prev, float step, bool loop) -> float {
+    float next = prev + step
+    if (!loop) {
+        return if (next >= 1.0) 1.0 else (if (next < 0.0) 0.0 else next)
+    }
+    next = math.Fmod(next, 1.0)
+    if (next < 0.0) {
+        next = next + 1.0
+    }
+    return next
+}
+
+public unsafe function DirectionalPick(ptr<Point2> m, int n, float mx, float mz, ptr<float> w, ref int a, ref int b,
+                                       ref float blend) {
+    float sum = 0.0
+    for (int i = 0; i < n; i++) {
+        Point2 mi = m[i as unsigned long]
+        float wi = 1.0
+        int j = 0
+        while (j < n && wi > 0.0) {
+            if (i != j) {
+                Point2 mj = m[j as unsigned long]
+                float vx = mj.x - mi.x
+                float vy = mj.y - mi.y
+                float l2 = vx * vx + vy * vy
+                if (!(l2 < 0.00000001)) {
+                    float h = 1.0 - ((mx - mi.x) * vx + (mz - mi.y) * vy) / l2
+                    if (h < 0.0) {
+                        h = 0.0
+                    }
+                    if (h > 1.0) {
+                        h = 1.0
+                    }
+                    wi = math.Min(wi, h)
+                }
+            }
+            j = j + 1
+        }
+        w[i as unsigned long] = wi
+        sum = sum + wi
+    }
+    a = 0
+    b = 0
+    if (sum <= 0.000001) {
+        float best = 1000000000000000000000000000000.0
+        for (int i = 0; i < n; i++) {
+            Point2 mi = m[i as unsigned long]
+            float dx = mx - mi.x
+            float dy = mz - mi.y
+            float d = dx * dx + dy * dy
+            if (d < best) {
+                best = d
+                a = i
+            }
+        }
+        b = a
+        w[a as unsigned long] = 1.0
+    } else {
+        float wa = -1.0
+        float wb = -1.0
+        for (int i = 0; i < n; i++) {
+            float wi = w[i as unsigned long]
+            if (wi >= wa) {
+                wb = wa
+                b = a
+                wa = wi
+                a = i
+            } else if (wi > wb) {
+                wb = wi
+                b = i
+            }
+        }
+    }
+    float fa = w[a as unsigned long]
+    float fb = if (a == b) 0.0 else w[b as unsigned long]
+    blend = if ((fa + fb) > 0.0001) fb / (fa + fb) else 0.0
+}
+
+public function KeepPairOrder(bool havePair, int clipA, int clipB, int lastA, int lastB, ref int a, ref int b,
+                              ref float blend) {
+    if (havePair && a != b && clipA == lastB && clipB == lastA) {
+        int tmp = a
+        a = b
+        b = tmp
+        blend = 1.0 - blend
+    }
+}
+
+function Lerp3(Vec3 a, Vec3 b, float t) -> Vec3 {
+    return V(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+}
+
+function AddScaled3(Vec3 a, Vec3 v, float k) -> Vec3 {
+    return V(a.x + v.x * k, a.y + v.y * k, a.z + v.z * k)
+}
+
+function AddScaledQ(Quat a, Quat r, float k) -> Quat {
+    return Q(a.x + r.x * k, a.y + r.y * k, a.z + r.z * k, a.w + r.w * k)
+}
+
+function Scale3(Vec3 a, float k) -> Vec3 {
+    return V(a.x * k, a.y * k, a.z * k)
+}
+
+function ScaleQ(Quat a, float k) -> Quat {
+    return Q(a.x * k, a.y * k, a.z * k, a.w * k)
+}
+
+// cur + (to - from) * u, per component.
+function AddDiff3(Vec3 cur, Vec3 to, Vec3 from, float u) -> Vec3 {
+    return V(cur.x + (to.x - from.x) * u, cur.y + (to.y - from.y) * u, cur.z + (to.z - from.z) * u)
+}
+
+public function Crossfade(Trs ta, Trs tb, float bw) -> Trs {
+    Quat ra = ta.r
+    Quat rb = tb.r
+    if (QDot(ra, rb) < 0.0) {
+        rb = QNeg(rb)
+    }
+    Quat r = QNormalized(Q(ra.x + (rb.x - ra.x) * bw, ra.y + (rb.y - ra.y) * bw, ra.z + (rb.z - ra.z) * bw,
+                           ra.w + (rb.w - ra.w) * bw))
+    return Trs { p = Lerp3(ta.p, tb.p, bw), r = r, s = Lerp3(ta.s, tb.s, bw) }
+}
+
+public function PoseAccumAdd(ref PoseAccum a, Trs smp, Trs first, float wk, bool additive) {
+    Quat r = smp.r
+    if (a.w == 0.0) {
+        a.qref = r
+    }
+    if (QDot(a.qref, r) < 0.0) {
+        r = QNeg(r)
+    }
+    a.p = AddScaled3(a.p, smp.p, wk)
+    a.s = AddScaled3(a.s, smp.s, wk)
+    a.q = AddScaledQ(a.q, r, wk)
+    if (additive) {
+        Quat rr = first.r
+        if (a.w == 0.0) {
+            a.rqref = rr
+        }
+        if (QDot(a.rqref, rr) < 0.0) {
+            rr = QNeg(rr)
+        }
+        a.rp = AddScaled3(a.rp, first.p, wk)
+        a.rs = AddScaled3(a.rs, first.s, wk)
+        a.rq = AddScaledQ(a.rq, rr, wk)
+    }
+    a.w = a.w + wk
+}
+
+public function PoseAccumApply(PoseAccum a, ref Trs cur, float amount, bool additive) -> bool {
+    if (a.w <= 0.000001) {
+        return false
+    }
+    float iw = 1.0 / a.w
+    Vec3 p = Scale3(a.p, iw)
+    Vec3 sc = Scale3(a.s, iw)
+    Quat q = QNormalized(ScaleQ(a.q, iw))
+    if (additive) {
+        Vec3 rp = Scale3(a.rp, iw)
+        Vec3 rs = Scale3(a.rs, iw)
+        Quat rq = QNormalized(ScaleQ(a.rq, iw))
+        Quat delta = QNormalized(QMul(QInverse(rq), q))
+        Quat added = QNormalized(QMul(cur.r, delta))
+        float u = Clamp01f(amount)
+        cur.p = AddDiff3(cur.p, p, rp, u)
+        cur.s = AddDiff3(cur.s, sc, rs, u)
+        cur.r = QNormalized(QSlerp(cur.r, added, u))
+        return true
+    }
+    if (amount >= 0.999) {
+        cur.p = p
+        cur.s = sc
+        cur.r = q
+        return true
+    }
+    cur.p = AddDiff3(cur.p, p, cur.p, amount)
+    cur.s = AddDiff3(cur.s, sc, cur.s, amount)
+    cur.r = QNormalized(QSlerp(cur.r, q, amount))
+    return true
+}
+
+// ---- C functions the engine calls (ClipGraphLogic.hpp) ----------------------------------------------------------------
+
+export "C" function okay_anim_key_quat(float x, float y, float z, float w, ptr<Quat> out) {
+    unsafe { out[0] = KeyQuat(x, y, z, w) }
+}
+export "C" function okay_anim_track_quat(float x, float y, float z, float w, ptr<Quat> out) {
+    unsafe { out[0] = TrackQuat(x, y, z, w) }
+}
+export "C" function okay_anim_slerp_short(ptr<Quat> a, ptr<Quat> b, float u, ptr<Quat> out) {
+    unsafe { out[0] = SlerpShort(a[0], b[0], u) }
+}
+export "C" function okay_anim_quat_angle(ptr<Quat> a, ptr<Quat> b) -> float {
+    unsafe { return QuatAngle(a[0], b[0]) }
+}
+export "C" function okay_anim_reduce_quat(ptr<Quat> qs, ptr<float> ts, long n, float tolRad, ptr<long> keep) -> long {
+    unsafe { return ReduceQuat(qs, ts, n, tolRad, keep) }
+}
+export "C" function okay_anim_weights_2d(ptr<Point2> m, int n, float px, float py, ptr<float> w) {
+    unsafe { Weights2D(m, n, px, py, w) }
+}
+export "C" function okay_anim_pick_motions(ptr<Point2> m, int n, float v, ptr<int> lo, ptr<int> hi, ptr<float> w) {
+    unsafe {
+        int l = -1
+        int h = -1
+        float x = 0.0
+        PickMotions(m, n, v, ref l, ref h, ref x)
+        lo[0] = l
+        hi[0] = h
+        w[0] = x
+    }
+}
+export "C" function okay_anim_sample_ik_curve(ptr<IkKey> keys, int n, float normTime, float scale) -> float {
+    unsafe { return SampleIkCurve(keys, n, normTime, scale) }
+}
+export "C" function okay_anim_match_rate(ptr<Point2> m, int n, ptr<float> w, bool two, float want) -> float {
+    unsafe { return MatchRate(m, n, w, two, want) }
+}
+export "C" function okay_anim_exit_time_reached(float normTime, float exitTime, bool looping) -> bool {
+    return ExitTimeReached(normTime, exitTime, looping)
+}
+export "C" function okay_anim_cond_holds(int cond, float f, bool b, float value) -> bool {
+    return CondHolds(cond, f, b, value)
+}
+export "C" function okay_anim_layer_clip_time(float t, float len, bool loop) -> float {
+    return LayerClipTime(t, len, loop)
+}
+export "C" function okay_anim_layer_phase(float phase, float dt, float rate, float cycle) -> float {
+    return LayerPhase(phase, dt, rate, cycle)
+}
+export "C" function okay_anim_advance_blend_phase(float prev, float step, bool loop) -> float {
+    return AdvanceBlendPhase(prev, step, loop)
+}
+export "C" function okay_anim_directional_pick(ptr<Point2> m, int n, float mx, float mz, ptr<float> w, ptr<int> a,
+                                               ptr<int> b, ptr<float> blend) {
+    unsafe {
+        int ia = 0
+        int ib = 0
+        float x = 0.0
+        DirectionalPick(m, n, mx, mz, w, ref ia, ref ib, ref x)
+        a[0] = ia
+        b[0] = ib
+        blend[0] = x
+    }
+}
+export "C" function okay_anim_keep_pair_order(bool havePair, int clipA, int clipB, int lastA, int lastB, ptr<int> a,
+                                              ptr<int> b, ptr<float> blend) {
+    unsafe {
+        int ia = a[0]
+        int ib = b[0]
+        float x = blend[0]
+        KeepPairOrder(havePair, clipA, clipB, lastA, lastB, ref ia, ref ib, ref x)
+        a[0] = ia
+        b[0] = ib
+        blend[0] = x
+    }
+}
+export "C" function okay_anim_crossfade(ptr<Trs> a, ptr<Trs> b, float bw, ptr<Trs> out) {
+    unsafe { out[0] = Crossfade(a[0], b[0], bw) }
+}
+export "C" function okay_anim_pose_accum_add(ptr<PoseAccum> acc, ptr<Trs> smp, ptr<Trs> first, float wk, bool additive) {
+    unsafe {
+        PoseAccum x = acc[0]
+        PoseAccumAdd(ref x, smp[0], first[0], wk, additive)
+        acc[0] = x
+    }
+}
+export "C" function okay_anim_pose_accum_apply(ptr<PoseAccum> acc, ptr<Trs> cur, float amount, bool additive) -> bool {
+    unsafe {
+        Trs c = cur[0]
+        bool ok = PoseAccumApply(acc[0], ref c, amount, additive)
+        cur[0] = c
+        return ok
     }
 }

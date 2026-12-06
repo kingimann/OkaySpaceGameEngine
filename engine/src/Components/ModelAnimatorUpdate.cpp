@@ -291,48 +291,12 @@ namespace okay {
         add(SlotRunBack, 0.0f, rAt);
         if (mot.size() < 2) return false;
         std::vector<float> w(mot.size(), 0.0f);
-        float sum = 0.0f;
-        for (std::size_t i = 0; i < mot.size(); ++i) {
-            float wi = 1.0f;
-            for (std::size_t j = 0; j < mot.size() && wi > 0.0f; ++j) {
-                if (i == j) continue;
-                const float vx = mot[j].x - mot[i].x, vy = mot[j].y - mot[i].y;
-                const float l2 = vx * vx + vy * vy;
-                if (l2 < 1e-8f) continue;
-                float h = 1.0f - ((mx - mot[i].x) * vx + (mz - mot[i].y) * vy) / l2;
-                if (h < 0.0f) h = 0.0f;
-                if (h > 1.0f) h = 1.0f;
-                wi = std::fmin(wi, h);
-            }
-            w[i] = wi; sum += wi;
-        }
         int a = 0, b = 0;
-        if (sum <= 1e-6f) {
-            float best = 1e30f;
-            for (std::size_t i = 0; i < mot.size(); ++i) {
-                const float dx = mx - mot[i].x, dy = mz - mot[i].y, d = dx * dx + dy * dy;
-                if (d < best) { best = d; a = (int)i; }
-            }
-            b = a; w[a] = 1.0f;
-        } else {
-            float wa = -1.0f, wb = -1.0f;
-            for (std::size_t i = 0; i < w.size(); ++i) {
-                if (w[i] >= wa) { wb = wa; b = a; wa = w[i]; a = (int)i; }
-                else if (w[i] > wb) { wb = w[i]; b = (int)i; }
-            }
-        }
-        const float wa = w[a], wb = (a == b) ? 0.0f : w[b];
-        float blend = (wa + wb) > 1e-4f ? wb / (wa + wb) : 0.0f;
-        // The two winners trade places when their weights cross. The blend is
-        // "how much of B", so a swap turns 0.49 of the strafe into 0.51 of the
-        // walk and the pose pops. Keep last frame's clip order and flip the weight.
-        if (m_haveDirPair && a != b) {
-            const int ca = mot[a].clip, cb = mot[b].clip;
-            if (ca == m_dirB && cb == m_dirA) {
-                const int tmp = a; a = b; b = tmp;
-                blend = 1.0f - blend;
-            }
-        }
+        float blend = 0.0f;
+        cliplogic::DirectionalPick((int)mot.size(), [&mot](int i) { return cliplogic::Point2{mot[(std::size_t)i].x, mot[(std::size_t)i].y}; },
+                                   mx, mz, w.data(), a, b, blend);
+        // The two winners trade places when their weights cross: keep last frame's clip order (KeepPairOrderCpp).
+        cliplogic::KeepPairOrder(m_haveDirPair, mot[a].clip, mot[b].clip, m_dirA, m_dirB, a, b, blend);
         if (a != b) {
             m_dirA = mot[a].clip;
             m_dirB = mot[b].clip;
@@ -485,18 +449,15 @@ namespace okay {
         const auto& bB = Bind(B);
         const PairMap& pm = Pair(A, B);
         auto blendWrite = [&](Transform* t, int ia, int ib) {
-            Vec3 pA = t->localPosition, sA = t->localScale; Quat rA = t->localRotation;
-            Vec3 pB = pA, sB = sA; Quat rB = rA;
-            if (ia >= 0) SampleNode(A, ia, tA, pA, rA, sA);
-            if (ib >= 0) SampleNode(B, ib, tB, pB, rB, sB);
+            cliplogic::Trs sa{t->localPosition, t->localRotation, t->localScale};
+            cliplogic::Trs sb = sa;
+            if (ia >= 0) SampleNode(A, ia, tA, sa.p, sa.r, sa.s);
+            if (ib >= 0) SampleNode(B, ib, tB, sb.p, sb.r, sb.s);
             float bw = (ia >= 0 && ib >= 0) ? w : (ib >= 0 ? 1.0f : 0.0f);
-            float dq = rA.x*rB.x + rA.y*rB.y + rA.z*rB.z + rA.w*rB.w;
-            if (dq < 0.0f) { rB.x = -rB.x; rB.y = -rB.y; rB.z = -rB.z; rB.w = -rB.w; }
-            Quat r{rA.x + (rB.x - rA.x) * bw, rA.y + (rB.y - rA.y) * bw,
-                   rA.z + (rB.z - rA.z) * bw, rA.w + (rB.w - rA.w) * bw};
-            t->localPosition = pA + (pB - pA) * bw;
-            t->localScale    = sA + (sB - sA) * bw;
-            t->localRotation = r.Normalized();
+            const cliplogic::Trs o = cliplogic::Crossfade(sa, sb, bw);
+            t->localPosition = o.p;
+            t->localScale    = o.s;
+            t->localRotation = o.r;
         };
         for (std::size_t n = 0; n < bA.size(); ++n)
             if (bA[n]) blendWrite(bA[n], (int)n, A != B ? pm.aToB[n] : (int)n);
@@ -571,52 +532,27 @@ namespace okay {
                 if (!t || (mask && !mask->count(t))) continue;
                 auto it = at.find(t);
                 int ai;
-                if (it == at.end()) { ai = (int)acc.size(); at.emplace(t, ai); acc.push_back({t}); acc.back().ref = t->localRotation; }
+                if (it == at.end()) { ai = (int)acc.size(); at.emplace(t, ai); acc.push_back({t}); acc.back().a.ref = t->localRotation; }
                 else ai = it->second;
-                Vec3 p = t->localPosition, sc = t->localScale; Quat r = t->localRotation;
-                SampleNode(c, (int)n, clipTimes[k].second, p, r, sc);
-                Vec3 rp = p, rsc = sc; Quat rr = r;
-                if (additive) SampleNode(c, (int)n, 0.0f, rp, rr, rsc);
-                PwAcc& a = acc[ai];
-                if (a.w == 0.0f) a.ref = r;
-                if (Quat::Dot(a.ref, r) < 0.0f) r = Quat{-r.x, -r.y, -r.z, -r.w};
-                a.p = a.p + p * wk; a.s = a.s + sc * wk;
-                a.q = Quat{a.q.x + r.x * wk, a.q.y + r.y * wk, a.q.z + r.z * wk, a.q.w + r.w * wk};
-                if (additive) {
-                    if (a.w == 0.0f) a.rref = rr;
-                    if (Quat::Dot(a.rref, rr) < 0.0f) rr = Quat{-rr.x, -rr.y, -rr.z, -rr.w};
-                    a.rp = a.rp + rp * wk; a.rs = a.rs + rsc * wk;
-                    a.rq = Quat{a.rq.x + rr.x * wk, a.rq.y + rr.y * wk, a.rq.z + rr.z * wk, a.rq.w + rr.w * wk};
-                }
-                a.w += wk;
+                cliplogic::Trs smp{t->localPosition, t->localRotation, t->localScale};
+                SampleNode(c, (int)n, clipTimes[k].second, smp.p, smp.r, smp.s);
+                cliplogic::Trs first = smp;
+                if (additive) SampleNode(c, (int)n, 0.0f, first.p, first.r, first.s);
+                cliplogic::PoseAccumAdd(acc[ai].a, smp, first, wk, additive);
             }
         }
         for (PwAcc& a : acc) {
-            if (a.w <= 1e-6f) continue;
-            float iw = 1.0f / a.w;
-            Vec3 p = a.p * iw, sc = a.s * iw;
-            Quat q = Quat{a.q.x * iw, a.q.y * iw, a.q.z * iw, a.q.w * iw}.Normalized();
             Transform* t = a.t;
-            if (additive) {
-                Vec3 rp = a.rp * iw, rs = a.rs * iw;
-                Quat rq = Quat{a.rq.x * iw, a.rq.y * iw, a.rq.z * iw, a.rq.w * iw}.Normalized();
-                Quat delta = (rq.Inverse() * q).Normalized();
-                Quat added = (t->localRotation * delta).Normalized();
-                const float u = std::fmin(std::fmax(amount, 0.0f), 1.0f);
-                t->localPosition = t->localPosition + (p - rp) * u;
-                t->localScale    = t->localScale + (sc - rs) * u;
-                t->localRotation = Quat::Slerp(t->localRotation, added, u).Normalized();
-                continue;
-            }
-            if (amount >= 0.999f) { t->localPosition = p; t->localScale = sc; t->localRotation = q; continue; }
-            t->localPosition = t->localPosition + (p - t->localPosition) * amount;
-            t->localScale    = t->localScale + (sc - t->localScale) * amount;
-            t->localRotation = Quat::Slerp(t->localRotation, q, amount).Normalized();
+            cliplogic::Trs cur{t->localPosition, t->localRotation, t->localScale};
+            if (!cliplogic::PoseAccumApply(a.a, cur, amount, additive)) continue;
+            t->localPosition = cur.p;
+            t->localScale    = cur.s;
+            t->localRotation = cur.r;
         }
         if (m_stateMirror) {
             std::vector<std::pair<std::string, Transform*>> ns;
             for (const PwAcc& a : acc)
-                if (a.w > 1e-6f && a.t && a.t->gameObject) ns.push_back({a.t->gameObject->name, a.t});
+                if (a.a.w > 1e-6f && a.t && a.t->gameObject) ns.push_back({a.t->gameObject->name, a.t});
             MirrorPairs(ns);
         }
     }

@@ -949,12 +949,17 @@ struct Mp3Stream::Impl {
     std::int64_t outPos = 0;                          // next output (trimmed) frame
 
     // Bytes from `at` on (as many as the window holds, `avail`); the pointer
-    // stays valid until the next call.
+    // stays valid until the next call. The window moves when `at` is outside it
+    // or has no more than the longest frame and a header after it (unless the
+    // window reaches the end of the data): Locate scans only the bytes before
+    // that margin, so with exactly the margin left it would scan nothing and
+    // give up. (It once did: a run of junk longer than the window, before the
+    // first frame or between two, ended the file there.)
     const std::uint8_t* Bytes(std::uint64_t at, std::size_t& avail) {
         avail = 0;
         if (at >= size) return win.data();
         const bool inWin = winLen > 0 && at >= winPos && at < winPos + winLen &&
-                           (winPos + winLen >= size || at + kMaxFrame + 8 <= winPos + winLen);
+                           (winPos + winLen >= size || at + kMaxFrame + 8 < winPos + winLen);
         if (!inWin) {
             winPos = at;
             winLen = src->Read(at, win.data(), static_cast<std::size_t>(std::min<std::uint64_t>(kWindow, size - at)));

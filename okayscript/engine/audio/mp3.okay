@@ -1284,14 +1284,15 @@ public struct Stream {
     }
 
     // The C++'s read window over its byte source (8 KiB at a time): the bytes readable from `at` on, moving the window
-    // when `at` is outside it or too near its end (less than the longest frame and a header left, unless the window
-    // reaches the end of the data). Over bytes in memory the window holds no copy, only its place, but where it lies
-    // decides how far a scan looks before it moves on, so it is kept as the C++ keeps it.
+    // when `at` is outside it or too near its end (no more than the longest frame and a header left, unless the window
+    // reaches the end of the data; with exactly that much left a scan could look at nothing, so it moves too). Over
+    // bytes in memory the window holds no copy, only its place, but where it lies decides how far a scan looks before
+    // it moves on, so it is kept as the C++ keeps it.
     function Avail(ref this, unsigned long at) -> unsigned long {
         unsigned long size = data.length
         if (at >= size) { return 0 }
         bool inWin = winLen > 0 && at >= winPos && at < winPos + winLen &&
-                     (winPos + winLen >= size || at + MAX_FRAME + 8 <= winPos + winLen)
+                     (winPos + winLen >= size || at + MAX_FRAME + 8 < winPos + winLen)
         if (!inWin) {
             winPos = at
             winLen = math.Min(WINDOW_BYTES, size - at)

@@ -1,3 +1,3 @@
-mp3 repository files: 280 decodes (40 of the files with and without the gapless trim, 240 of damaged copies; 271 decoded, 9 refused, 144 with a LAME tag; 3653 frames, 2 as silence; 6221178 samples), 0 missing, 0 differ
-mp3 repository streams: 311 opened, 7820 calls, 10230864 samples
+mp3 repository files: 280 decodes (40 of the files with and without the gapless trim, 240 of damaged copies; 271 decoded, 9 refused, 144 with a LAME tag; 3659 frames, 2 as silence; 6235002 samples), 0 missing, 0 differ
+mp3 repository streams: 311 opened, 7820 calls, 10241948 samples
 identical

@@ -30,7 +30,7 @@ GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", th
 the last line must say `identical`. On Linux: `bash okayscript/native/build.sh`, then
 `OKAY_INTEROP_NAMES="mp3_compare mp3_files_compare" bash okayscript/native/tests/run_interop.sh $PWD/okayscript/native/build/okayscript`.
 
-**Status.** Verified here on Linux: the demo and the two comparisons (1,500 made-up MP3 files and 456 streams; the 20
+**Status.** Verified here on Linux: the demo and the two comparisons (1,500 made-up MP3 files and 454 streams; the 20
 real MP3 files in `tests/data/audio/mp3` and 240 damaged copies, 311 streams: 0 differences). Unverified: a real
 Windows run of the demo and of `mp3_compare.exe`, MP3 files from encoders other than LAME and the test's own writer,
 and the release packaging step that copies `mp3.okay` beside the demo (not run end to end).

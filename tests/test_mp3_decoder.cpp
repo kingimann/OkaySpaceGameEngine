@@ -305,5 +305,43 @@ int main() {
         }
     }
 
+    // ---- junk longer than the stream's 8 KiB read window ----------------------------------------
+    // A run of bytes with no frame header in it, longer than the window, before the first frame and between two copies
+    // of a file: the frame search must read on past the window's end. Until 2026-12-06 it gave up when the window had
+    // exactly the longest frame and a header left, so these files decoded to nothing or stopped at the junk.
+    {
+        std::vector<unsigned char> src;
+        CHECK(ReadAll(kDir + "noxing_44k.mp3", src));
+        bool ok = false;
+        const Mp3Audio plain = Decode(src, false, &ok);
+        CHECK(ok && plain.framesDecoded > 10);
+        for (std::size_t junk : {std::size_t(6683), std::size_t(6684), std::size_t(6685), std::size_t(9000),
+                                 std::size_t(20000)}) {
+            std::vector<unsigned char> front(junk, 0);
+            front.insert(front.end(), src.begin(), src.end());
+            const Mp3Audio a = Decode(front, false, &ok);
+            CHECK(ok);
+            CHECK(a.framesDecoded == plain.framesDecoded);
+            CHECK(a.samples == plain.samples);
+            std::vector<unsigned char> twice = src;
+            twice.insert(twice.end(), junk, 0);
+            twice.insert(twice.end(), src.begin(), src.end());
+            const Mp3Audio b = Decode(twice, false, &ok);
+            CHECK(ok);
+            CHECK(b.framesDecoded == 2 * plain.framesDecoded);
+            // The stream gives the same samples.
+            Mp3Stream st;
+            Mp3Options o;
+            o.trimGapless = false;
+            CHECK(st.Open(AudioByteSource::FromPointer(twice.data(), twice.size()), nullptr, &o, true));
+            CHECK(st.TotalFrames() == static_cast<std::int64_t>(b.FrameCount()));
+            std::vector<float> got(b.samples.size() + 2);
+            std::size_t n = 0, r = 0;
+            while ((r = st.Read(got.data() + n * 2, 1000 < (got.size() / 2 - n) ? 1000 : got.size() / 2 - n)) > 0) n += r;
+            got.resize(n * 2);
+            CHECK(got == b.samples);
+        }
+    }
+
     TEST_MAIN_RESULT();
 }

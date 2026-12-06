@@ -393,6 +393,16 @@ Format RandomFormat() {
     return f;
 }
 
+// A run of junk longer than the decoder's 8 KiB read window can be (6,000 to 20,000 bytes, none 0xFF so no frame
+// header appears in it): the frame search must read on past the window's end.
+void PutLongJunk(Bytes& out) {
+    const uint32_t n = 6000 + rnd.Below(14000);
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t b = rnd.Below(255);
+        out.push_back((unsigned char)b);
+    }
+}
+
 Bytes MakeFile() {
     Bytes out;
     const uint32_t noise = rnd.Below(40);
@@ -415,6 +425,7 @@ Bytes MakeFile() {
             out.push_back((unsigned char)b);
         }
     }
+    if (rnd.Below(30) == 0) PutLongJunk(out);
     const Format f = RandomFormat();
     const int frames = 1 + int(rnd.Below(10));
     if (rnd.Below(4) == 0) {
@@ -425,10 +436,14 @@ Bytes MakeFile() {
     for (int k = 0; k < frames; ++k) {
         const uint32_t extra = rnd.Below(15);
         if (extra == 0) {   // junk between frames: the reservoir does not see it
-            const uint32_t n = rnd.Below(60);
-            for (uint32_t j = 0; j < n; ++j) {
-                const uint32_t b = rnd.Below(256);
-                out.push_back((unsigned char)b);
+            if (rnd.Below(6) == 0) {
+                PutLongJunk(out);
+            } else {
+                const uint32_t n = rnd.Below(60);
+                for (uint32_t j = 0; j < n; ++j) {
+                    const uint32_t b = rnd.Below(256);
+                    out.push_back((unsigned char)b);
+                }
             }
             res.free = 0;
         } else if (extra == 1) {   // a frame of another format (skipped once the first frame is known)

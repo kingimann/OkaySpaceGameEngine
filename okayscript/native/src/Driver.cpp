@@ -288,7 +288,15 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
 }
 
 bool WriteExecutable(const std::string& path, const std::vector<unsigned char>& bytes) {
+#ifndef _WIN32
+    // Only an old regular file (or a link) is removed and made executable. A device such as -o /dev/null is written
+    // through as it is: removing it replaced the machine's /dev/null with a plain file (the tests build with -o /dev/null).
+    struct stat st;
+    const bool special = lstat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode);
+    if (!special) std::remove(path.c_str());
+#else
     std::remove(path.c_str());
+#endif
     std::ofstream out(path, std::ios::binary);
     if (!out) return false;
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
@@ -297,7 +305,7 @@ bool WriteExecutable(const std::string& path, const std::vector<unsigned char>& 
 #ifdef _WIN32
     return true;  // a .exe runs because of its name
 #else
-    return chmod(path.c_str(), 0755) == 0;
+    return special || chmod(path.c_str(), 0755) == 0;
 #endif
 }
 

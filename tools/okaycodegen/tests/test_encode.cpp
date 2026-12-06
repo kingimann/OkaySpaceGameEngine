@@ -53,7 +53,10 @@ int main() {
     enc("add rbx, [rbp-8]", [](Image& im) { aluFrame(im, 0x03, Rbx, -8); }, {0x48, 0x03, 0x9D, 0xF8, 0xFF, 0xFF, 0xFF});
     enc("shl r12, 3", [](Image& im) { shiftImm(im, R12, 4, 3); }, {0x49, 0xC1, 0xE4, 3});
     enc("imul r14, r14, 1000", [](Image& im) { imulImm(im, R14, R14, 1000); }, {0x4D, 0x69, 0xF6, 0xE8, 0x03, 0, 0});
-    enc("setl dil; movzx edi, dil", [](Image& im) { setccReg(im, 0xC, Rdi); }, {0x40, 0x0F, 0x9C, 0xC7, 0x40, 0x0F, 0xB6, 0xFF});
+    enc("mov edi, 0; setl dil", [](Image& im) { setccReg(im, 0xC, Rdi); }, {0xBF, 0, 0, 0, 0, 0x40, 0x0F, 0x9C, 0xC7});
+    enc("mov r14d, 0; setl r14b", [](Image& im) { setccReg(im, 0xC, R14); },
+        {0x41, 0xBE, 0, 0, 0, 0, 0x41, 0x0F, 0x9C, 0xC6});
+    enc("mov eax, 0; sete al", [](Image& im) { setccReg(im, 0x4, Rax); }, {0xB8, 0, 0, 0, 0, 0x0F, 0x94, 0xC0});
     enc("movsxd r9, r9d", [](Image& im) { sextReg(im, R9, 4, false); }, {0x4D, 0x63, 0xC9});
     // SSE with xmm8-xmm15: REX after the mandatory prefix.
     enc("addss xmm9, xmm10", [](Image& im) { sse(im, "addss", 0xF3, 0x58, 9, 10); }, {0xF3, 0x45, 0x0F, 0x58, 0xCA});

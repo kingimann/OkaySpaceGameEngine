@@ -232,12 +232,18 @@ mangled `_ZN...` form). It cannot give file and line numbers from a stripped exe
 proposed here and not done** (this task does not touch `release.yml`):
 
 1. Record the build id of each release next to its `OkayEngine.debug` (a line in the release notes or a small `symbols.json` asset), so a
-   report's `Build:` finds its symbols file without guessing.
+   report's `Build:` finds its symbols file without guessing. **Done for test builds** (2026-12-06): `dev-build.yml` keeps the editor's
+   `OkayEngine.debug` and a `symbols.json` (build id, version, commit) as a GitHub artifact named `symbols-<build id>`, for 14 days (step
+   "Name the editor's debug file after its build"). The build id is the stripped exe's, the one a report shows (the `.debug` file's own
+   `SizeOfImage` is larger, so it cannot be matched by its own header). Releases still only attach the `.debug` file.
 2. A step in `crash_to_issue.py` (off by default) that, for a new signature, downloads that release's `OkayEngine.debug` and runs the MinGW
    `addr2line` on the top frames' offsets, then adds `file:line` to the issue. The report's offset is the address minus the module's load
    address (an RVA); `addr2line` on a PE file wants the image base added, which has to be checked against a real build before it is trusted.
    Not verified.
-3. Until then: anyone can do the same by hand with `x86_64-w64-mingw32-addr2line -e OkayEngine.debug -f -C <address>`.
+3. Until then: anyone can do the same by hand. The address is `0x140000000 + offset` (the image base, checked on a MinGW build). Only the
+   editor's own files are compiled with `-g`, so `x86_64-w64-mingw32-addr2line -e OkayEngine.debug -f -C <address>` names file and line
+   there and prints `??` for engine code; `x86_64-w64-mingw32-nm -C --defined-only OkayEngine.debug` lists every function (the `.debug` file
+   keeps the PE symbol table), and the nearest symbol at or below the address is the function.
 
 Linux and macOS reports (parked builds) get function names only for exported symbols (`backtrace_symbols`), and the test binary here is linked
 with `-rdynamic` so the tests can name the faulting functions.

@@ -626,8 +626,8 @@ okayscript migrate --convert <file> [--native]   print one file after the rules 
   one outside its type is refused (OS2190; OS2192 for an interface method). In the native compiler's `okayscript`, each
   native file is checked with `--visibility-list` (every file read as it will be after the other steps) and `public` is
   written before each declaration the list names, in the project's own files (a wider word replaces `internal` or
-  `private`, never the reverse; the standard library is never edited). The VM-only `okayscript` (the one in the release
-  today) cannot do this step: its report says so in a `note:` line when the project has native files, and the
+  `private`, never the reverse; the standard library is never edited). The VM-only `okayscript` (the script runner alone, as
+  CMake builds it) cannot do this step: its report says so in a `note:` line when the project has native files, and the
   compiler's OS2190 message names the declaration and the word. `--no-visibility` skips the step. VM scripts are not
   covered (the VM checks visibility when the script runs).
 - Without `--apply` it only reports: one line per file to upgrade with what changes in it (`--diff`: each changed

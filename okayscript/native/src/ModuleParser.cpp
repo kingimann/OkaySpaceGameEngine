@@ -487,7 +487,8 @@ private:
     int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
     // In the head of `for i in a..b`, a `{` after an expression starts the loop's body, not a struct literal (design
     // note 82): `for i in 0..fx.LINES {`. noStructAt_ is the depth_ of that head (-1: none); inside ( or [ deeper than
-    // it, and inside any block (Block clears it), struct literals are read as usual.
+    // it, inside any block (Block clears it) and in a `match` value's arms (MatchArms), struct literals are read as
+    // usual.
     int noStructAt_ = -1;
     bool StructLitHere() const { return noStructAt_ < 0 || depth_ > noStructAt_; }
     // Where a `Name {` in that head was read as the end of the head; if what follows the body shows it was meant as a
@@ -2168,8 +2169,10 @@ private:
         Expect(Tok::RParen);
         Expect(Tok::LBrace);
         int saved = depth_;
+        int savedNoStruct = noStructAt_;  // a `match` value inside a `for` head: its arms read literals as usual
         bool savedArm = inArm_;
         depth_ = 0;
+        noStructAt_ = -1;
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             MatchArm arm;
@@ -2194,6 +2197,7 @@ private:
             s.arms.push_back(std::move(arm));
         }
         depth_ = saved;
+        noStructAt_ = savedNoStruct;
         Next();
         if (s.arms.empty()) Fail("OS1002", s.line, s.col, "a `match` needs at least one arm");
         return value;

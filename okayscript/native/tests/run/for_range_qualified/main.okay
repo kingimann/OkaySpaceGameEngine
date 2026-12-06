@@ -31,6 +31,11 @@ function main() {
     }
     for i in 0..fx.LINES s += 100000  // a body without braces
     print(s)
+    // a `match` value in the head: its arms read struct literals as usual
+    int k = 1
+    for i in 0..match (k) { 0 => 1, _ => P { n = 3 }.n } {
+        print(i)
+    }
     for i in 0..fx.LINES {
         P q = P { n = i }  // a struct literal in the body is read as usual
         var r = q with { n = 7 }

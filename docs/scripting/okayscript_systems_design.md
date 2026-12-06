@@ -6432,8 +6432,9 @@ changed (it already had `~`; it has no `for i in a..b`, constant arrays or these
   name whose last part starts with a capital, then `{` on the same line), so the body became the literal's fields and
   the program failed to parse; `for i in 0..Color.Count {` (an enum's case count) failed the same way. The rule now:
   while the head is read, a `{` after an expression starts the body, not a struct literal (nor `with { .. }`); inside
-  `( )` or `[ ]` deeper than the head, and inside any block (a lambda's body), literals are read as usual
-  (`ModuleParser.cpp`: `noStructAt_`, the head's bracket depth, cleared by `Block`). So a struct literal in the head goes
+  `( )` or `[ ]` deeper than the head, inside any block (a lambda's body) and in the arms of a `match` value,
+  literals are read as usual (`ModuleParser.cpp`: `noStructAt_`, the head's bracket depth, cleared by `Block` and
+  `MatchArms`). So a struct literal in the head goes
   in parentheses: `for i in 0..(Span { n = 4 }).n {`. Written without them, the body is the literal's braces and a `.`
   or `{` follows them on the same line; the parser then says so (OS1002, "the `{` after `P` starts the loop's body; a
   struct literal there goes in parentheses") instead of a bare syntax error. `if`, `while`, `switch`, `match` and

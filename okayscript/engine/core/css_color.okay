@@ -1,0 +1,331 @@
+module engine.core.css_color
+import okay.math
+import okay.text
+import engine.core.text_util as tu
+
+// The engine's CSS colour parser (engine/include/okay/Core/CssColor.hpp, okay::csscolor::Parse; the browser's CSS and
+// the SVG renderer both call it) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
+// 86). "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", rgb() / rgba() and hsl() / hsla() (comma, space or "/" separated),
+// "transparent" and the 147 named colours. Written from the CSS Color Module Level 4 specification (the hex forms,
+// the functions, the HSL to RGB conversion of its section 7.1 and the table of named colours) and the behaviour of
+// our own C++: the same float operations in the same order, numbers read as C's strtod reads a decimal number (here
+// okay.text's ParseF64, correctly rounded as strtod is) and rounded to a byte half away from zero as lround does.
+// tests/okayscript_compare/interop/css_color_compare.cpp checks it against the C++. Our own code.
+
+public struct Rgba {
+    public unsigned char r
+    public unsigned char g
+    public unsigned char b
+    public unsigned char a
+}
+
+public struct Named {
+    public string_view name
+    public unsigned int rgb
+}
+
+// CSS Color 4's named colours (the C++ table, in its order).
+Named[147] kNamed = [
+    Named { name = "black", rgb = 0x000000 }, Named { name = "silver", rgb = 0xC0C0C0 },
+    Named { name = "gray", rgb = 0x808080 }, Named { name = "grey", rgb = 0x808080 },
+    Named { name = "white", rgb = 0xFFFFFF }, Named { name = "maroon", rgb = 0x800000 },
+    Named { name = "red", rgb = 0xFF0000 }, Named { name = "purple", rgb = 0x800080 },
+    Named { name = "fuchsia", rgb = 0xFF00FF }, Named { name = "magenta", rgb = 0xFF00FF },
+    Named { name = "green", rgb = 0x008000 }, Named { name = "lime", rgb = 0x00FF00 },
+    Named { name = "olive", rgb = 0x808000 }, Named { name = "yellow", rgb = 0xFFFF00 },
+    Named { name = "navy", rgb = 0x000080 }, Named { name = "blue", rgb = 0x0000FF },
+    Named { name = "teal", rgb = 0x008080 }, Named { name = "aqua", rgb = 0x00FFFF },
+    Named { name = "cyan", rgb = 0x00FFFF }, Named { name = "orange", rgb = 0xFFA500 },
+    Named { name = "pink", rgb = 0xFFC0CB }, Named { name = "brown", rgb = 0xA52A2A },
+    Named { name = "gold", rgb = 0xFFD700 }, Named { name = "indigo", rgb = 0x4B0082 },
+    Named { name = "violet", rgb = 0xEE82EE }, Named { name = "crimson", rgb = 0xDC143C },
+    Named { name = "coral", rgb = 0xFF7F50 }, Named { name = "salmon", rgb = 0xFA8072 },
+    Named { name = "tomato", rgb = 0xFF6347 }, Named { name = "orchid", rgb = 0xDA70D6 },
+    Named { name = "khaki", rgb = 0xF0E68C }, Named { name = "beige", rgb = 0xF5F5DC },
+    Named { name = "ivory", rgb = 0xFFFFF0 }, Named { name = "lavender", rgb = 0xE6E6FA },
+    Named { name = "tan", rgb = 0xD2B48C }, Named { name = "chocolate", rgb = 0xD2691E },
+    Named { name = "turquoise", rgb = 0x40E0D0 }, Named { name = "skyblue", rgb = 0x87CEEB },
+    Named { name = "steelblue", rgb = 0x4682B4 }, Named { name = "royalblue", rgb = 0x4169E1 },
+    Named { name = "dodgerblue", rgb = 0x1E90FF }, Named { name = "slategray", rgb = 0x708090 },
+    Named { name = "slategrey", rgb = 0x708090 }, Named { name = "darkgray", rgb = 0xA9A9A9 },
+    Named { name = "darkgrey", rgb = 0xA9A9A9 }, Named { name = "lightgray", rgb = 0xD3D3D3 },
+    Named { name = "lightgrey", rgb = 0xD3D3D3 }, Named { name = "gainsboro", rgb = 0xDCDCDC },
+    Named { name = "whitesmoke", rgb = 0xF5F5F5 }, Named { name = "dimgray", rgb = 0x696969 },
+    Named { name = "dimgrey", rgb = 0x696969 }, Named { name = "darkred", rgb = 0x8B0000 },
+    Named { name = "darkgreen", rgb = 0x006400 }, Named { name = "darkblue", rgb = 0x00008B },
+    Named { name = "darkorange", rgb = 0xFF8C00 }, Named { name = "lightblue", rgb = 0xADD8E6 },
+    Named { name = "lightgreen", rgb = 0x90EE90 }, Named { name = "lightyellow", rgb = 0xFFFFE0 },
+    Named { name = "limegreen", rgb = 0x32CD32 }, Named { name = "forestgreen", rgb = 0x228B22 },
+    Named { name = "seagreen", rgb = 0x2E8B57 }, Named { name = "midnightblue", rgb = 0x191970 },
+    Named { name = "firebrick", rgb = 0xB22222 }, Named { name = "goldenrod", rgb = 0xDAA520 },
+    Named { name = "plum", rgb = 0xDDA0DD }, Named { name = "rebeccapurple", rgb = 0x663399 },
+    Named { name = "aliceblue", rgb = 0xF0F8FF }, Named { name = "ghostwhite", rgb = 0xF8F8FF },
+    Named { name = "snow", rgb = 0xFFFAFA }, Named { name = "linen", rgb = 0xFAF0E6 },
+    Named { name = "mintcream", rgb = 0xF5FFFA }, Named { name = "honeydew", rgb = 0xF0FFF0 },
+    Named { name = "azure", rgb = 0xF0FFFF }, Named { name = "cornflowerblue", rgb = 0x6495ED },
+    Named { name = "darkslategray", rgb = 0x2F4F4F }, Named { name = "darkslategrey", rgb = 0x2F4F4F },
+    Named { name = "lightslategray", rgb = 0x778899 }, Named { name = "hotpink", rgb = 0xFF69B4 },
+    Named { name = "deeppink", rgb = 0xFF1493 }, Named { name = "chartreuse", rgb = 0x7FFF00 },
+    Named { name = "olivedrab", rgb = 0x6B8E23 }, Named { name = "sienna", rgb = 0xA0522D },
+    Named { name = "peru", rgb = 0xCD853F }, Named { name = "wheat", rgb = 0xF5DEB3 },
+    Named { name = "moccasin", rgb = 0xFFE4B5 }, Named { name = "navajowhite", rgb = 0xFFDEAD },
+    Named { name = "darkcyan", rgb = 0x008B8B }, Named { name = "darkmagenta", rgb = 0x8B008B },
+    Named { name = "darkviolet", rgb = 0x9400D3 }, Named { name = "darkkhaki", rgb = 0xBDB76B },
+    Named { name = "lightcoral", rgb = 0xF08080 }, Named { name = "lightpink", rgb = 0xFFB6C1 },
+    Named { name = "lightsalmon", rgb = 0xFFA07A }, Named { name = "lightseagreen", rgb = 0x20B2AA },
+    Named { name = "lightskyblue", rgb = 0x87CEFA }, Named { name = "lightsteelblue", rgb = 0xB0C4DE },
+    Named { name = "mediumblue", rgb = 0x0000CD }, Named { name = "mediumseagreen", rgb = 0x3CB371 },
+    Named { name = "mediumpurple", rgb = 0x9370DB }, Named { name = "palegreen", rgb = 0x98FB98 },
+    Named { name = "paleturquoise", rgb = 0xAFEEEE }, Named { name = "papayawhip", rgb = 0xFFEFD5 },
+    Named { name = "peachpuff", rgb = 0xFFDAB9 }, Named { name = "powderblue", rgb = 0xB0E0E6 },
+    Named { name = "seashell", rgb = 0xFFF5EE }, Named { name = "springgreen", rgb = 0x00FF7F },
+    Named { name = "thistle", rgb = 0xD8BFD8 }, Named { name = "oldlace", rgb = 0xFDF5E6 },
+    Named { name = "cornsilk", rgb = 0xFFF8DC }, Named { name = "lemonchiffon", rgb = 0xFFFACD },
+    Named { name = "mistyrose", rgb = 0xFFE4E1 }, Named { name = "blanchedalmond", rgb = 0xFFEBCD },
+    Named { name = "bisque", rgb = 0xFFE4C4 }, Named { name = "floralwhite", rgb = 0xFFFAF0 },
+    Named { name = "antiquewhite", rgb = 0xFAEBD7 }, Named { name = "darkslateblue", rgb = 0x483D8B },
+    Named { name = "slateblue", rgb = 0x6A5ACD }, Named { name = "mediumslateblue", rgb = 0x7B68EE },
+    Named { name = "cadetblue", rgb = 0x5F9EA0 }, Named { name = "darkturquoise", rgb = 0x00CED1 },
+    Named { name = "deepskyblue", rgb = 0x00BFFF }, Named { name = "mediumturquoise", rgb = 0x48D1CC },
+    Named { name = "aquamarine", rgb = 0x7FFFD4 }, Named { name = "mediumaquamarine", rgb = 0x66CDAA },
+    Named { name = "darkseagreen", rgb = 0x8FBC8F }, Named { name = "greenyellow", rgb = 0xADFF2F },
+    Named { name = "lawngreen", rgb = 0x7CFC00 }, Named { name = "yellowgreen", rgb = 0x9ACD32 },
+    Named { name = "darkolivegreen", rgb = 0x556B2F }, Named { name = "saddlebrown", rgb = 0x8B4513 },
+    Named { name = "sandybrown", rgb = 0xF4A460 }, Named { name = "rosybrown", rgb = 0xBC8F8F },
+    Named { name = "indianred", rgb = 0xCD5C5C }, Named { name = "orangered", rgb = 0xFF4500 },
+    Named { name = "palevioletred", rgb = 0xDB7093 }, Named { name = "mediumvioletred", rgb = 0xC71585 },
+    Named { name = "blueviolet", rgb = 0x8A2BE2 }, Named { name = "darkorchid", rgb = 0x9932CC },
+    Named { name = "mediumorchid", rgb = 0xBA55D3 }, Named { name = "lightcyan", rgb = 0xE0FFFF },
+    Named { name = "lightgoldenrodyellow", rgb = 0xFAFAD2 }, Named { name = "palegoldenrod", rgb = 0xEEE8AA },
+    Named { name = "darkgoldenrod", rgb = 0xB8860B }, Named { name = "burlywood", rgb = 0xDEB887 },
+    Named { name = "lavenderblush", rgb = 0xFFF0F5 }, Named { name = "mediumspringgreen", rgb = 0x00FA9A },
+    Named { name = "lightslategrey", rgb = 0x778899 }
+]
+
+// v kept within 0..255 and rounded half away from zero (std::lround of the clamped float).
+function ToByte(float v) -> unsigned char {
+    float c = v
+    if (255.0 < c) { c = 255.0 }
+    if (c < 0.0) { c = 0.0 }
+    return math.Round(c) as unsigned char
+}
+
+function HueChannel(float lo, float hi, float tIn) -> float {
+    float one = 1.0
+    float two = 2.0
+    float three = 3.0
+    float sixth = one / 6.0       // 1.0f / 6
+    float twoThirds = two / three  // 2.0f / 3
+    float t = tIn
+    if (t < 0.0) { t += 1.0 }
+    if (t > 1.0) { t -= 1.0 }
+    if (t < sixth) { return lo + (hi - lo) * 6.0 * t }
+    if (t < 0.5) { return hi }
+    if (t < twoThirds) { return lo + (hi - lo) * (twoThirds - t) * 6.0 }
+    return lo
+}
+
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+
+// The longest start of `w` that C's strtod reads as a decimal number: a sign, digits with an optional '.' and more
+// digits (at least one digit in all), then an exponent only when a digit follows its 'e' and sign. 0 when none.
+function NumberLength(unsigned char[] w) -> unsigned long {
+    unsigned long i = 0
+    if (i < w.length && (w[i] == 43 || w[i] == 45)) { i++ }
+    unsigned long digits = 0
+    while (i < w.length && IsDigit(w[i])) {
+        i++
+        digits++
+    }
+    if (i < w.length && w[i] == 46) {
+        i++
+        while (i < w.length && IsDigit(w[i])) {
+            i++
+            digits++
+        }
+    }
+    if (digits == 0) { return 0 }
+    if (i < w.length && (w[i] == 101 || w[i] == 69)) {
+        unsigned long j = i + 1
+        if (j < w.length && (w[j] == 43 || w[j] == 45)) { j++ }
+        if (j < w.length && IsDigit(w[j])) {
+            while (j < w.length && IsDigit(w[j])) { j++ }
+            i = j
+        }
+    }
+    return i
+}
+
+// A CSS number with an optional unit: the number (kept within +-1e7, as a float) and where its unit starts; false when
+// `word` does not start with a decimal number (no "inf", "nan" or hex).
+function NumberWithUnit(unsigned char[] word, ref float value, ref unsigned long unitAt) -> bool {
+    if (word.length == 0) { return false }
+    unsigned char lead = word[0]
+    if (lead == 43 || lead == 45) {
+        if (word.length < 2) { return false }
+        lead = word[1]
+    }
+    if (!(IsDigit(lead) || lead == 46)) { return false }
+    unsigned long n = NumberLength(word)
+    if (n == 0) { return false }
+    string number = string()
+    tu.LowerAscii(word[0..n], ref number)
+    double d = 0.0
+    if (text.ParseF64Status(number.AsStr(), ref d) == 1 || !math.IsFinite(d)) { return false }
+    if (1e7 < d) { d = 1e7 }
+    if (d < -1e7) { d = -1e7 }
+    value = d as float
+    unitAt = n
+    return true
+}
+
+// Whether `u` is the text `t`.
+function Is(unsigned char[] u, string_view t) -> bool {
+    if (u.length != t.length) { return false }
+    for i in 0..u.length {
+        if (u[i] != t[i]) { return false }
+    }
+    return true
+}
+
+// Whether `s` starts with `t`.
+function Starts(unsigned char[] s, string_view t) -> bool {
+    if (s.length < t.length) { return false }
+    return Is(s[0..t.length], t)
+}
+
+// White space, ',' and '/': what separates a colour function's arguments.
+function IsArgSeparator(unsigned char c) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 44 || c == 47
+}
+
+// A colour value read from `textIn` into `out`; false (and `out` unchanged) when it is not one.
+public function Parse(unsigned char[] textIn, ref Rgba out) -> bool {
+    List<unsigned char> bytes = List<unsigned char>()
+    foreach (c in tu.Trim(textIn)) {
+        bytes.Push(tu.LowerAsciiChar(c))
+    }
+    unsigned char[] t = bytes.Items()
+    if (t.length == 0) { return false }
+    if (t[0] == 35) {  // '#'
+        unsigned long n = t.length - 1
+        if (n != 3 && n != 4 && n != 6 && n != 8) { return false }
+        int[8] h
+        for i in 0..n {
+            h[i] = tu.HexDigitValue(t[i + 1])
+            if (h[i] < 0) { return false }
+        }
+        var c = Rgba { r = 0, g = 0, b = 0, a = 255 }
+        if (n <= 4) {
+            c.r = (h[0] * 17) as unsigned char
+            c.g = (h[1] * 17) as unsigned char
+            c.b = (h[2] * 17) as unsigned char
+            if (n == 4) { c.a = (h[3] * 17) as unsigned char }
+        } else {
+            c.r = (h[0] * 16 + h[1]) as unsigned char
+            c.g = (h[2] * 16 + h[3]) as unsigned char
+            c.b = (h[4] * 16 + h[5]) as unsigned char
+            if (n == 8) { c.a = (h[6] * 16 + h[7]) as unsigned char }
+        }
+        out = c
+        return true
+    }
+    bool isRgb = Starts(t, "rgb(") || Starts(t, "rgba(")
+    bool isHsl = Starts(t, "hsl(") || Starts(t, "hsla(")
+    if (isRgb || isHsl) {
+        unsigned long open = 0
+        while (t[open] != 40) { open++ }  // there is a '(' (the start says so)
+        unsigned long close = t.length
+        unsigned long k = t.length
+        while (k > 0) {
+            k--
+            if (t[k] == 41) {
+                close = k
+                break
+            }
+        }
+        if (close == t.length || close < open) { return false }
+        unsigned char[] inner = t[open + 1..close]
+        // the arguments: split at white space, ',' and '/' (dropped); at most 4 are wanted, so 5 means too many
+        unsigned long[5] from
+        unsigned long[5] to
+        unsigned long count = 0
+        unsigned long i = 0
+        while (i < inner.length) {
+            while (i < inner.length && IsArgSeparator(inner[i])) { i++ }
+            if (i == inner.length) { break }
+            unsigned long start = i
+            while (i < inner.length && !IsArgSeparator(inner[i])) { i++ }
+            if (count == 5) { return false }
+            from[count] = start
+            to[count] = i
+            count++
+        }
+        if (count != 3 && count != 4) { return false }
+        float[4] ch = [0.0, 0.0, 0.0, 255.0]
+        for a in 0..count {
+            unsigned char[] word = inner[from[a]..to[a]]
+            float num = 0.0
+            unsigned long unitAt = 0
+            if (!NumberWithUnit(word, ref num, ref unitAt)) { return false }
+            unsigned char[] unit = word[unitAt..]
+            if (a == 3) {  // alpha: a number 0..1 or a percentage
+                if (Is(unit, "%")) {
+                    ch[3] = num * 255.0 / 100.0
+                } else if (unit.length == 0) {
+                    ch[3] = num * 255.0
+                } else {
+                    return false
+                }
+                if (ch[3] < -0.5) { return false }  // a clearly negative alpha is not a colour
+                continue
+            }
+            if (isRgb) {
+                if (Is(unit, "%")) {
+                    ch[a] = num * 255.0 / 100.0
+                } else if (unit.length == 0) {
+                    ch[a] = num
+                } else {
+                    return false
+                }
+            } else if (a == 0) {
+                if (!(unit.length == 0 || Is(unit, "deg"))) { return false }
+                ch[0] = num
+            } else {
+                if (!(Is(unit, "%") || unit.length == 0)) { return false }
+                ch[a] = num / 100.0
+            }
+        }
+        if (isHsl) {
+            float turn = 360.0
+            float hue = math.Fmod(math.Fmod(ch[0], turn) + turn, turn) / turn
+            float s = ch[1]
+            if (1.0 < s) { s = 1.0 }
+            if (s < 0.0) { s = 0.0 }
+            float l = ch[2]
+            if (1.0 < l) { l = 1.0 }
+            if (l < 0.0) { l = 0.0 }
+            float hi = if (l < 0.5) l * (1.0 + s) else l + s - l * s
+            float lo = 2.0 * l - hi
+            float one = 1.0
+            float third = one / 3.0
+            ch[0] = HueChannel(lo, hi, hue + third) * 255.0
+            ch[1] = HueChannel(lo, hi, hue) * 255.0
+            ch[2] = HueChannel(lo, hi, hue - third) * 255.0
+        }
+        out = Rgba { r = ToByte(ch[0]), g = ToByte(ch[1]), b = ToByte(ch[2]), a = ToByte(ch[3]) }
+        return true
+    }
+    if (Is(t, "transparent")) {
+        out = Rgba { r = 0, g = 0, b = 0, a = 0 }
+        return true
+    }
+    foreach (named in kNamed) {
+        if (Is(t, named.name)) {
+            out = Rgba { r = (named.rgb >> 16) as unsigned char, g = ((named.rgb >> 8) & 255) as unsigned char,
+                b = (named.rgb & 255) as unsigned char, a = 255 }
+            return true
+        }
+    }
+    return false
+}

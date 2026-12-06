@@ -82,6 +82,9 @@ static const char* kKnownSilentBindings[] = {
     // Stopping a dialogue when none runs is no mistake (like Okay.Audio.Stop on a silent source); the probe's scene has
     // no Dialogue Runner. tests/test_script_vm_aliases.cpp and the dialogue tests cover a running one.
     "Okay.Story.StopDialogue/0",
+    // Adds an Actions list from the Actions export text; the probe's text "Other" holds no step, and the probe does not
+    // count components. tests/test_script_vm_aliases.cpp loads a real list under both names.
+    "Okay.Logic.LoadActions/1",
     "Rigidbody.AddTorque/1", "Input.DefineAction/3", "Input.DefineDirection/3", "Audio.SaveSettings/0",
     // Drawing between steps does not move the saved pose. With one step per frame the
     // drawn pose and the physics pose are the same, so the snapshot does not change.
@@ -358,6 +361,19 @@ static std::vector<Fix> BuildFixes() {
     { Fix x{"AnimTrigger"}; x.setup = [](Scene&, GameObject* me) { me->AddComponent<Character>(); }; add(x); }
     { Fix x{"SetPostEffect"}; x.arg = "exposure"; x.pinN = "2"; add(x); }
     { Fix x{"IkHand"}; add(x); }
+    // One Actions step run now: the probe's text "Other" is no step, so give it a move.
+    { Fix x{"Okay.Logic.RunAction/1"}; x.pinT = "move 1 0 0"; add(x); }
+    {
+        // A message reaches only an Actions list listening for it: give the object one that moves it.
+        Fix x{"Okay.Logic.SendMessage/1"};
+        x.setup = [](Scene&, GameObject* me) {
+            ActionList* al = me->AddComponent<ActionList>();
+            al->trigger = ActionList::Trigger::OnMessage;
+            al->triggerKey = "Other";
+            al->instructions = ActionList::DecodeItems("move 1 0 0");
+        };
+        add(x);
+    }
     {
         // A toggle run every frame for an even number of frames ends where it began: show the journal once, at start.
         Fix x{"Okay.Story.ToggleJournal/0"};

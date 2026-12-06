@@ -25,7 +25,15 @@
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/GridCostLayer.hpp"
+#include "okay/Components/GridInventory.hpp"
+#include "okay/Components/GridObstacle2D.hpp"
+#include "okay/Components/GridPathAgent2D.hpp"
+#include "okay/Components/InventoryUI.hpp"
+#include "okay/Components/LogicLinks.hpp"
+#include "okay/Components/NavMeshAgent.hpp"
 #include "okay/Components/QuestLog.hpp"
+#include "okay/Components/Spawner.hpp"
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/Crosshair.hpp"
@@ -492,6 +500,133 @@ static void StoryNames() {
     CHECK(s.B("a1") && !s.B("a2"));
 }
 
+static void SpawnerLogicNames() {
+    RUN_SUITE("spawner and logic names");
+    Script s("var step = 0; var p1 = false; var p2 = false; var s1 = false; var s2 = false; var n1 = true; var n2 = true;\n"
+             "var a1 = -1; var a2 = -1; var f1 = -1; var f2 = -1;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { spawner_stop(); n1 = spawner_start(\"Gate\"); n2 = Okay.Spawners.start(\"Gate\");\n"
+             "    a1 = spawner_alive(\"self\"); a2 = Okay.Spawners.alive(); p1 = logic_press(\"Gate\"); s1 = logic_state(\"Gate\");\n"
+             "    f1 = fire_output(\"OnOpened\"); f2 = Okay.Logic.fire_output(\"OnOpened\", \"x\", \"Gate\");\n"
+             "    run_action(\"move 1 0 0\"); Okay.Logic.run_action(\"move 0 2 0\"); }\n"
+             "  if (step == 2) { Okay.Spawners.start(); p2 = Okay.Logic.press(\"Gate\"); s2 = Okay.Logic.state(\"Gate\"); }\n"
+             "  if (step == 3) { spawner_stop(\"\"); }\n"
+             "  if (step == 4) { spawner_start(\"Hero\"); var t1 = \"trigger 6 go 0\\ni move 0 0 1\\n\";\n"
+             "    actions_load(t1); Okay.Logic.load_actions(t1); Okay.Logic.load_actions(\"trigger 6 go2 0\\ni move 0 0 1\\n\"); }\n"
+             "  if (step == 5) { send_message(\"go\"); Okay.Logic.send_message(\"go2\"); }\n"
+             "}\n");
+    CHECK(s.ok);
+    GameObject* hero = s.sc->gameObject;
+    Spawner* sp = hero->AddComponent<Spawner>();
+    sp->autoStart = false;   // the script starts it
+    GameObject* gate = s.scene.CreateGameObject("Gate");
+    LogicSource* ls = gate->AddComponent<LogicSource>();
+    ls->kind = LogicSource::Kind::Relay;   // a relay keeps the output it is given (a plate reads what stands on it)
+    const Vec3 before = hero->transform->Position();
+    s.Frame();
+    CHECK(!sp->Running());
+    CHECK(!s.B("n1") && !s.B("n2"));                       // Gate has no Spawner: both answer false
+    CHECK(s.F("a1") == 0.0f && s.F("a2") == 0.0f);
+    CHECK(s.B("p1") && s.B("s1") && ls->Output());          // a source that is not a button flips its output
+    CHECK(s.F("f1") == 0.0f && s.F("f2") == 0.0f);          // no I/O links yet
+    const Vec3 moved = hero->transform->Position() - before;
+    CHECK(std::fabs(moved.x - 1.0f) < 1e-4f && std::fabs(moved.y - 2.0f) < 1e-4f);
+    s.Frame();
+    CHECK(sp->Running());
+    CHECK(s.B("p2") && !s.B("s2") && !ls->Output());
+    s.Frame();
+    CHECK(!sp->Running());                                  // "" is this object, as before
+    s.Frame();
+    CHECK(sp->Running());
+    CHECK(hero->GetComponents<ActionList>().size() == 2);   // the same list text is added once
+    const float z0 = hero->transform->Position().z;
+    s.Frame(); s.Frame(); s.Frame();
+    CHECK(std::fabs(hero->transform->Position().z - z0 - 2.0f) < 1e-4f);   // each message ran its own list once
+}
+
+static void InventoryNames() {
+    RUN_SUITE("inventory and grid inventory names");
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    Inventory* inv = hero->AddComponent<Inventory>();
+    inv->capacity = 1;
+    inv->maxStack = 4;
+    InventoryUI* ui = hero->AddComponent<InventoryUI>();
+    ui->hotbarSlots = 1;
+    scene.CreateGameObject("Rock");                                  // no Inventory: nothing fits
+    GridInventory* bag = scene.CreateGameObject("Bag")->AddComponent<GridInventory>();
+    bag->cols = 2; bag->rows = 1;
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var l1 = -1; var l2 = -1; var l3 = -1; var l4 = -1; var sel1 = \"x\"; var sel2 = \"x\";\n"
+        "var g1 = false; var g2 = false; var f1 = true; var f2 = true; var w1 = -1; var w2 = -1;\n"
+        "function on_start() {\n"
+        "  l1 = inv_add(\"pebble\", 3); l2 = Okay.Inventory.add_some(\"pebble\", 2);\n"
+        "  l3 = inv_add(\"pebble\", 4, \"Rock\"); l4 = Okay.Inventory.add_some(\"pebble\", 5, \"Rock\");\n"
+        "  sel1 = inv_selected(); sel2 = Okay.Inventory.selected_item();\n"
+        "  g1 = grid_add(\"pebble\", 1, \"Bag\"); g2 = Okay.Inventory.grid_add(\"pebble\", 1, \"Bag\");\n"
+        "  f1 = grid_fits(\"pebble\", \"Bag\"); f2 = Okay.Inventory.grid_fits(\"pebble\", \"Bag\");\n"
+        "  w1 = grid_weight(\"Bag\"); w2 = Okay.Inventory.grid_weight(\"Bag\");\n"
+        "}\n", &err));
+    scene.Start();
+    auto F = [&](const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); };
+    auto B = [&](const char* n) { return sc->VM()->GetGlobal(n).AsBool(); };
+    CHECK(F("l1") == 0.0f && F("l2") == 1.0f && inv->Count("pebble") == 4);   // one slot of 4: the fifth is left over
+    CHECK(F("l3") == 4.0f && F("l4") == 5.0f);                               // no Inventory: all of it is left
+    CHECK(sc->VM()->GetGlobal("sel1").AsString() == "pebble" && sc->VM()->GetGlobal("sel2").AsString() == "pebble");
+    CHECK(B("g1") && B("g2") && bag->items.size() == 2);
+    CHECK(!B("f1") && !B("f2"));                                             // both cells are used
+    CHECK(F("w1") == F("w2") && F("w1") == bag->TotalWeight());
+}
+
+static void NavigationNames() {
+    RUN_SUITE("navigation names: the object may come first, yes / no stays 1 / 0");
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    NavMeshAgent* mine = hero->AddComponent<NavMeshAgent>();
+    GridPathAgent2D* walker = hero->AddComponent<GridPathAgent2D>();
+    GameObject* guard = scene.CreateGameObject("Guard");
+    NavMeshAgent* theirs = guard->AddComponent<NavMeshAgent>();
+    GameObject* map = scene.CreateGameObject("Map");
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var m1 = -1; var m2 = -1; var m3 = false; var s1 = -1; var a1 = -1; var a2 = true; var r1 = -1; var r2 = -1;\n"
+        "var none1 = -1; var short1 = -1; var g1 = -1; var g2 = false; var c1 = -1; var c2 = false; var b1 = -1; var u1 = -1;\n"
+        "function on_start() {\n"
+        "  m1 = nav_move_to(1, 2, 3); m2 = nav_move_to(\"Guard\", 4, 5, 6); s1 = nav_stop(\"Guard\");\n"
+        "  a1 = nav_arrived(); a2 = Okay.Navigation.arrived(\"Guard\"); r1 = nav_remaining(\"Guard\"); r2 = Okay.Navigation.remaining();\n"
+        "  none1 = nav_arrived(\"Map\"); short1 = nav_move_to(\"Guard\", 7, 8);\n"
+        "  g1 = grid_move_cell(2, 3); g2 = Okay.Navigation.grid_move_cell(2, 3);\n"
+        "  c1 = grid_set_tile_cost(\"Map\", 3, 5); c2 = Okay.Navigation.set_cell_cost(1, 1, 9, \"Map\");\n"
+        "  b1 = grid_block(\"Map\", 4, 4); u1 = grid_clear(\"Map\");\n"
+        "  m3 = Okay.Navigation.move_to(Vector3(9, 9, 9), \"Map\");\n"
+        "}\n", &err));
+    scene.Start();
+    auto F = [&](const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); };
+    auto G = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK(F("m1") == 1.0f && F("m2") == 1.0f && F("s1") == 1.0f);   // the old names still answer the number 1
+    CHECK(G("m1").IsNumber() && G("s1").IsNumber() && G("a1").IsNumber() && G("none1").IsNumber());
+    CHECK(mine->Destination().x == 1.0f && mine->Destination().z == 3.0f);
+    CHECK(theirs->Destination().x == 4.0f && theirs->Destination().z == 6.0f && theirs->IsStopped());
+    CHECK(F("a1") == 0.0f && !G("a2").AsBool() && F("r1") == 0.0f && F("r2") == 0.0f);
+    CHECK(F("none1") == 0.0f);                                      // no agent: 0, as before (now with a warning)
+    CHECK(F("short1") == 0.0f && theirs->Destination().x == 4.0f);   // two numbers are not a point: nothing moves
+    CHECK(F("g1") == 1.0f && G("g2").AsBool() && walker->HasGoal());
+    GridCostLayer* layer = map->GetComponent<GridCostLayer>();
+    CHECK(F("c1") == 1.0f && G("c2").AsBool() && layer != nullptr);
+    if (layer) {
+        std::vector<float> costs;
+        layer->FillTileCosts(costs);
+        float cell = 0.0f;
+        CHECK(costs.size() > 3 && costs[3] == 5.0f && layer->CellOverride(1, 1, cell) && cell == 9.0f);
+    }
+    CHECK(F("b1") == 1.0f && F("u1") == 1.0f && map->GetComponent<GridObstacle2D>() != nullptr);
+    CHECK(!G("m3").AsBool());                                       // Map has no Nav Mesh Agent
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -507,5 +642,8 @@ int main() {
     ParticleNames();
     WidgetNames();
     StoryNames();
+    SpawnerLogicNames();
+    InventoryNames();
+    NavigationNames();
     TEST_MAIN_RESULT();
 }

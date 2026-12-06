@@ -282,6 +282,11 @@ V InventoryIsFull(GameObject* self, Args& a);
 V InventoryEmptyOut(GameObject* self, Args& a);
 V InventoryCraft(GameObject* self, Args& a);
 V InventoryCanCraft(GameObject* self, Args& a);
+V InventoryAddSome(GameObject* self, Args& a);
+V InventorySelectedItem(GameObject* self, Args& a);
+V InventoryGridAdd(GameObject* self, Args& a);
+V InventoryGridFits(GameObject* self, Args& a);
+V InventoryGridWeight(GameObject* self, Args& a);
 V InventorySetBuilding(GameObject* self, Args& a);
 V InventoryIsBuilding(GameObject* self, Args& a);
 V InventoryAddBuildPiece(GameObject* self, Args& a);
@@ -304,6 +309,27 @@ V StoryQuestState(GameObject* self, Args& a);
 V StoryQuestActive(GameObject* self, Args& a);
 V StoryQuestCompleted(GameObject* self, Args& a);
 V StoryToggleJournal(GameObject* self, Args& a);
+V SpawnersStart(GameObject* self, Args& a);
+V SpawnersStop(GameObject* self, Args& a);
+V SpawnersAlive(GameObject* self, Args& a);
+V LogicPress(GameObject* self, Args& a);
+V LogicState(GameObject* self, Args& a);
+V LogicFireOutput(GameObject* self, Args& a);
+V LogicSendMessage(GameObject* self, Args& a);
+V LogicRunAction(GameObject* self, Args& a);
+V LogicLoadActions(GameObject* self, Args& a);
+V NavigationMoveTo(GameObject* self, Args& a);
+V NavigationStop(GameObject* self, Args& a);
+V NavigationArrived(GameObject* self, Args& a);
+V NavigationRemaining(GameObject* self, Args& a);
+V NavigationGridMoveTo(GameObject* self, Args& a);
+V NavigationGridMoveCell(GameObject* self, Args& a);
+V NavigationGridStop(GameObject* self, Args& a);
+V NavigationGridArrived(GameObject* self, Args& a);
+V NavigationSetTileCost(GameObject* self, Args& a);
+V NavigationSetCellCost(GameObject* self, Args& a);
+V NavigationBlockCells(GameObject* self, Args& a);
+V NavigationUnblockCells(GameObject* self, Args& a);
 V MathRandom(GameObject* self, Args& a);
 V MathRandomWhole(GameObject* self, Args& a);
 V MathLerp(GameObject* self, Args& a);
@@ -1142,6 +1168,21 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Inventory", "can_craft", {P("output", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryCanCraft), true,
         "True when the Inventory has what the recipe needs.",
         "Crafting::CanCraft"));
+    out.push_back(Entry("Inventory", "add_some", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&InventoryAddSome), false,
+        "Put as many of the items as fit in the object's Inventory (on it or its root); the item may be an id or a name. Gives how many did not fit (all of them when there is no Inventory).",
+        "ItemPickup::InventoryOf, ItemDatabase::Resolve, Inventory::AddPartial"));
+    out.push_back(Entry("Inventory", "selected_item", {Opt("target", T::Object, DefaultTarget())}, T::String, static_cast<ScriptApiFnPtr>(&InventorySelectedItem), true,
+        "The item in the selected hotbar slot of the object's Inventory UI (\"\" for an empty slot).",
+        "InventoryUI::SelectedItem"));
+    out.push_back(Entry("Inventory", "grid_add", {P("item", T::String), Opt("count", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryGridAdd), false,
+        "Put items in the object's Grid Inventory, all or nothing (turned when that is the only way they fit); fewer than 1 adds one.",
+        "GridInventory::AddDefined"));
+    out.push_back(Entry("Inventory", "grid_fits", {P("item", T::String), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&InventoryGridFits), true,
+        "True when one more of the item has room in the Grid Inventory (either way round) and its weight is allowed.",
+        "GridInventory::FindSpot, GridInventory::WeightAllows"));
+    out.push_back(Entry("Inventory", "grid_weight", {Opt("target", T::Object, DefaultTarget())}, T::Float, static_cast<ScriptApiFnPtr>(&InventoryGridWeight), true,
+        "What everything in the Grid Inventory weighs together.",
+        "GridInventory::TotalWeight"));
     out.push_back(Entry("Inventory", "set_building", {P("on", T::Bool), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&InventorySetBuilding), false,
         "Switch the object's BuildMode on or off.",
         "BuildMode::SetActive"));
@@ -1208,6 +1249,69 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Story", "toggle_journal", {}, T::Void, static_cast<ScriptApiFnPtr>(&StoryToggleJournal), false,
         "Show or hide the quest journal.",
         "QuestLog::ToggleJournal"));
+    out.push_back(Entry("Spawners", "start", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&SpawnersStart), false,
+        "Start the object's Spawner sending its waves. True when it has one.",
+        "Spawner::StartWaves"));
+    out.push_back(Entry("Spawners", "stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&SpawnersStop), false,
+        "Stop the object's Spawner (what it already made stays). True when it has one.",
+        "Spawner::StopWaves"));
+    out.push_back(Entry("Spawners", "alive", {Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&SpawnersAlive), true,
+        "How many objects the Spawner made are still in the scene (\"3 enemies left\").",
+        "Spawner::AliveCount"));
+    out.push_back(Entry("Logic", "press", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&LogicPress), false,
+        "Press the object's Logic Source: a button presses, any other source flips its output. True when it has one.",
+        "LogicSource::Press, LogicSource::SetOutput"));
+    out.push_back(Entry("Logic", "state", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&LogicState), true,
+        "A Logic Target's on / off state, or a Logic Source's output. False when the object has neither.",
+        "LogicTarget::State, LogicSource::Output"));
+    out.push_back(Entry("Logic", "fire_output", {P("output", T::String), Opt("value", T::String, V(std::string(""))), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&LogicFireOutput), false,
+        "Raise a named output (\"OnOpened\") on the object's Logic Sources, running their links. Gives how many links it reached.",
+        "LogicSource::FireOutput"));
+    out.push_back(Entry("Logic", "send_message", {P("message", T::String)}, T::Void, static_cast<ScriptApiFnPtr>(&LogicSendMessage), false,
+        "Send a named message to every Actions list in the scene (their On Message steps run).",
+        "ActionList::ReceiveMessage"));
+    out.push_back(Entry("Logic", "run_action", {P("step", T::String), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&LogicRunAction), false,
+        "Run one step of the no-code Actions (\"move 1 0 0\") on the object, now.",
+        "ActionList::DecodeItems, ActionList::BeginRun"));
+    out.push_back(Entry("Logic", "load_actions", {P("text", T::String), Opt("target", T::Object, DefaultTarget())}, T::Void, static_cast<ScriptApiFnPtr>(&LogicLoadActions), false,
+        "Add an Actions list, written as the Actions export text, to the object; the scene runs it. The same list is not added twice.",
+        "ActionList::FromText"));
+    out.push_back(Entry("Navigation", "move_to", {P("point", T::Vector3), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationMoveTo), false,
+        "Send the object's Nav Mesh Agent walking to a point over the navmesh. True once it has the new destination.",
+        "NavMeshAgent::SetDestination"));
+    out.push_back(Entry("Navigation", "stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationStop), false,
+        "Stop the Nav Mesh Agent where it is (it keeps its destination). True when it has one.",
+        "NavMeshAgent::Stop"));
+    out.push_back(Entry("Navigation", "arrived", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationArrived), true,
+        "True once the Nav Mesh Agent reached its last destination.",
+        "NavMeshAgent::Arrived"));
+    out.push_back(Entry("Navigation", "remaining", {Opt("target", T::Object, DefaultTarget())}, T::Float, static_cast<ScriptApiFnPtr>(&NavigationRemaining), true,
+        "How far the Nav Mesh Agent still has to walk along its path (0 when it has none).",
+        "NavMeshAgent::RemainingDistance"));
+    out.push_back(Entry("Navigation", "grid_move_to", {P("x", T::Float), P("y", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridMoveTo), false,
+        "Send the object's Grid Path Agent 2D walking to the grid cell that holds this world point. True once it has the goal.",
+        "GridPathAgent2D::SetDestination"));
+    out.push_back(Entry("Navigation", "grid_move_cell", {P("x", T::Int), P("y", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridMoveCell), false,
+        "Send the Grid Path Agent 2D walking to this grid cell. True once it has the goal.",
+        "GridPathAgent2D::SetCell"));
+    out.push_back(Entry("Navigation", "grid_stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridStop), false,
+        "Stop the Grid Path Agent 2D. True when it has one.",
+        "GridPathAgent2D::Stop"));
+    out.push_back(Entry("Navigation", "grid_arrived", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationGridArrived), true,
+        "True once the Grid Path Agent 2D reached its goal.",
+        "GridPathAgent2D::Arrived"));
+    out.push_back(Entry("Navigation", "set_tile_cost", {P("tile", T::Int), P("cost", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationSetTileCost), false,
+        "Make every cell of this tile kind cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none).",
+        "GridCostLayer::SetTileCost"));
+    out.push_back(Entry("Navigation", "set_cell_cost", {P("x", T::Int), P("y", T::Int), P("cost", T::Float), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationSetCellCost), false,
+        "Make one grid cell cost more (or less) to walk through, on the object's Grid Cost Layer (added when it has none).",
+        "GridCostLayer::SetCellCost"));
+    out.push_back(Entry("Navigation", "block_cells", {P("x", T::Int), P("y", T::Int), Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationBlockCells), false,
+        "Block grid cells with the object's Grid Obstacle 2D (added when it has none), starting at this cell; agents whose route used them find a new one.",
+        "GridObstacle2D::Place"));
+    out.push_back(Entry("Navigation", "unblock_cells", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&NavigationUnblockCells), false,
+        "Stop the object's Grid Obstacle 2D blocking its cells.",
+        "GridObstacle2D::Clear"));
     out.push_back(Entry("Math", "random", {Opt("low", T::Float, V(0.0f)), Opt("high", T::Float, V(1.0f))}, T::Float, static_cast<ScriptApiFnPtr>(&MathRandom), false,
         "A random number from low up to high.",
         "Random::Range"));

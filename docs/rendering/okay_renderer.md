@@ -463,19 +463,15 @@ a few pixels wide under an orbiting camera). Not measured on a GPU or at a full-
   `uint32_t okr_texture_level_bytes(int32_t format, int32_t w, int32_t h)`. Same checks and refusals as the device
   (`okr_last_error`). `okr_set_texture` needs no change (a cube is bound like any texture). OkayScript reaches it through
   this header later; nothing else changes.
-- *BC6H, BC7 and cube textures in the DDS reader* (`Texture/Dds.hpp`, used by every renderer and the `okay-texture`
-  tool). Reading them is file layout only: the DX10 header's DXGI numbers 95 / 96 (BC6H unsigned / signed) and 98 / 99
-  (BC7, BC7 sRGB), the caps2 cube flag (all six faces present, faces one after the other, each with its mips) and
-  `arraySize`/`miscFlag` TEXTURECUBE in the DX10 header. Plan: `DdsFormat` gains `BC6H` and `BC7` at the end (the older
-  values keep their numbers; every `switch` on it updated), `DdsImage` gains `faces` (1 or 6) with `mips` holding face
-  after face; `DdsLevelBytes` takes the 16-byte blocks; the writer writes them back (round-trip test with every
-  truncation, as today). Uploads: OkayRenderer passes them to `CreateTextureLevels` as they are (cube and BC6H / BC7 where
-  `TextureFormatUsable`); the OpenGL renderer through `GL_ARB_texture_compression_bptc` and `GL_TEXTURE_CUBE_MAP`. The
-  one hard part is a device that does not sample BC6H / BC7: bgfx decodes them itself where the API lacks them (its
-  fallback), but the software renderer and the old OpenGL path would need our own BC6H / BC7 decoder, and that needs the
-  BPTC partition and anchor tables, data from the format's specification: rule 19a says such data is asked for one by one
-  and recorded. So: ask the owner for the BPTC tables (Khronos Data Format Specification), then write the decoder; until
-  then those readers keep refusing BC6H / BC7 for the software renderer and decode nothing.
+- *BC6H, BC7 and cube textures in the DDS reader* (**built**, `Texture/Dds.hpp`): DXGI 95 (BC6H unsigned; 96, signed,
+  is refused), 98 / 99 (BC7, sRGB) and cube maps (the caps2 flags with all six faces, or the DX10 header's TEXTURECUBE;
+  `DdsImage::faces` 6, `mips` face after face, `Levels()`) are read and written as they are; a cube with missing faces,
+  cut off anywhere or not square is refused. OkayRenderer uploads BC6H / BC7 pictures natively where the device takes
+  them (`PlanDdsUpload`; with no picture asset, the streamer reads the file itself) and makes cube maps with
+  `CreateDdsCube`. There is no CPU decoder for BC6H / BC7 (it needs the BPTC partition and anchor tables from the format's
+  specification, which wait on the owner's approval, rule 19a): the CPU paths (the picture asset, the software renderer,
+  the old renderers' decode fallback) refuse those files with that reason (`DdsLevelToRGBA8`'s `why`). A cube map used
+  as a material's picture shows its +X face.
 
 ## Stage 5: GPU-driven rendering (compute, indirect draws, culling on the GPU)
 
@@ -641,7 +637,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |
-| Compressed / cube textures from files beyond BC1-BC5 2D (.dds BC6H, BC7, cube faces); the C interface's textures | - | the device takes them; the DDS reader and `OkayRendererC.h` do not yet |
+| BC6H / BC7 decoded on the CPU (software renderer, decode fallback) | - | waits on the owner's approval of the BPTC tables (rule 19a); GPUs that sample them draw them |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
 ## Deleting the old backends (stage 3): the finish line

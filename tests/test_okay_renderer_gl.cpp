@@ -869,6 +869,78 @@ int main() {
         }
     }
 
+    TEST_STEP("BC7 and cube .dds files: a BC7 picture drawn from its blocks, a BC1 cube map made from a file");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+        // An 8 x 8 BC7 picture, every block the colour (201, 101, 51) in mode 6, the whole chain (8, 4, 2, 1).
+        tex::DdsImage d7;
+        d7.format = tex::DdsFormat::BC7; d7.width = d7.height = 8;
+        std::uint8_t blk[16];
+        SolidBc7(201, 101, 51, 255, blk);
+        for (int l = 0; l < 4; ++l) {
+            int w = 0, h = 0; tex::MipSize(8, 8, l, &w, &h);
+            const int blocks = ((w + 3) / 4) * ((h + 3) / 4);
+            std::vector<std::uint8_t> m;
+            for (int b = 0; b < blocks; ++b) m.insert(m.end(), blk, blk + 16);
+            d7.mips.push_back(m);
+        }
+        const std::string p7 = dir + "/okr_tex_bc7.dds";
+        { const std::vector<std::uint8_t> f = tex::WriteDds(d7); std::ofstream o(p7, std::ios::binary); o.write((const char*)f.data(), (std::streamsize)f.size()); }
+        // The CPU renderers cannot decode it: the picture asset is refused with the reason.
+        std::string why;
+        CHECK(!textures::Load(p7, &why).Valid() && why.find("BPTC") != std::string::npos);
+        Scene s{"bc7"};
+        GameObject* q = s.CreateGameObject("Box");
+        auto* mr = q->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Cube(2.0f); mr->unlit = true; mr->texture = p7;
+        const Vec3 eye{0, 0, 3.2f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+        const std::size_t c = ((std::size_t)32 * 64 + 32) * 4;
+        std::printf("  BC7 .dds on a box: %s on the device, centre %d %d %d\n", sc->Textures().Describe(p7).c_str(), px[c], px[c + 1], px[c + 2]);
+        if (TextureFormatUsable(r->GetDevice()->GetCaps(), TextureFormat::BC7)) {
+            CHECK(sc->Textures().Describe(p7) == "BC7");
+            CHECK(Near(&px[c], 201, 101, 51, 3));
+        }
+        std::remove(p7.c_str());
+        // A BC1 cube map from a file: six solid faces of different colours, sampled by direction.
+        tex::DdsImage dc;
+        dc.format = tex::DdsFormat::BC1; dc.width = dc.height = 4; dc.faces = 6;
+        const int faceRgb[6][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}, {255, 0, 255}, {0, 255, 255}};
+        for (int f = 0; f < 6; ++f) {
+            std::vector<std::uint8_t> solid(64);
+            for (int i = 0; i < 16; ++i) { solid[i * 4] = (std::uint8_t)faceRgb[f][0]; solid[i * 4 + 1] = (std::uint8_t)faceRgb[f][1]; solid[i * 4 + 2] = (std::uint8_t)faceRgb[f][2]; solid[i * 4 + 3] = 255; }
+            dc.mips.push_back(tex::EncodeBc(solid.data(), 4, 4, tex::BcFormat::BC1));
+        }
+        const std::vector<std::uint8_t> cf = tex::WriteDds(dc);
+        tex::DdsImage rc;
+        std::string err;
+        CHECK(tex::ReadDds(cf.data(), cf.size(), &rc, &err) && rc.faces == 6);
+        SamplerDesc sd; sd.linear = false; sd.clamp = true;
+        const okr::TextureHandle cube = CreateDdsCube(*r->GetDevice(), rc, sd, &err);
+        if (!cube.Valid()) std::printf("  cube map refused: %s\n", err.c_str());
+        CHECK(cube.Valid());
+        const std::string program =
+            "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment {\n"
+            "  float i = floor(fragcoord.x);\n"
+            "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
+            "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
+            "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
+            "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
+            "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
+            "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n"
+            "  color = sampleLevel(tex, d, u_lod.x);\n"
+            "}\n";
+        const std::vector<std::uint8_t> faces = cube.Valid() ? Probe(*r->GetDevice(), program, cube, sd, 0.0f, 6) : std::vector<std::uint8_t>();
+        CHECK(faces.size() == 24);
+        for (int f = 0; f < 6 && faces.size() == 24; ++f) CHECK(Near(&faces[(std::size_t)f * 4], faceRgb[f][0], faceRgb[f][1], faceRgb[f][2], 8));
+        if (cube.Valid()) r->GetDevice()->Destroy(cube);
+    }
+
     TEST_STEP("texture streaming: far away only the small levels are on the device, close up the finer ones stream in");
     {
         SceneRenderer* sc = r->Scene3D();

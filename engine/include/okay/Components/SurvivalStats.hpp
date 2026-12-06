@@ -131,16 +131,16 @@ public:
     /// Same hit as a Health Stat takes (type, source, hit point); listeners are told. This holder has no
     /// per-type resistances; add a Health Stat to the object when you need them (it is used first).
     bool Damage(DamageEvent ev) {
-        const float amount = SaneDamage(ev.amount);
-        if (dead || godMode || m_iframes > 0.0f || amount <= 0.0f) return false;
-        float dmg = Mathf::Max(0.0f, amount - (armor + equipArmor)) * (1.0f - Mathf::Clamp01(resistance));
-        const float before = health;
-        health -= dmg;
+        combatlogic::HealthHit h{};   // the arithmetic is combatlogic::SurvivalDamage (Combat/CombatLogic.hpp)
+        h.health = health; h.armor = armor; h.equipArmor = equipArmor; h.resistance = resistance; h.amount = ev.amount;
+        h.blocked = dead || godMode || m_iframes > 0.0f;
+        if (!combatlogic::SurvivalDamage(h)) return false;
+        health = h.health;
         m_regenTimer = regenDelay;
         m_iframes = invincibleTime;
-        ev.target = gameObject; ev.amount = amount;
-        ev.dealt = Mathf::Max(0.0f, before - Mathf::Max(0.0f, health));
-        ev.killed = health <= 0.0f;
+        ev.target = gameObject; ev.amount = h.sane;
+        ev.dealt = h.dealt;
+        ev.killed = h.killed != 0;
         NotifyDamaged(ev);
         if (health <= 0.0f) { health = 0.0f; dead = true; OnDeath(); NotifyDeath(ev); }
         return true;

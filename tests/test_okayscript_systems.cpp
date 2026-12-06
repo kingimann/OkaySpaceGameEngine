@@ -1,9 +1,11 @@
 #include "test_framework.hpp"
 #include "brotli_writer.hpp"
+#include "okay/Core/Base64.hpp"
 #include "okay/Core/Brotli.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Inflate.hpp"
 #include "okay/Core/Random.hpp"
+#include "okay/Core/Utf8.hpp"
 #include "okay/Components/Inventory.hpp"
 #include "okay/Components/InventoryUI.hpp"
 #include "okay/Components/TouchControls.hpp"
@@ -14,13 +16,16 @@
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Animation/AnimationCurve.hpp"
+#include "okay/Animation/ClipGraphLogic.hpp"
 #include "okay/Animation/HumanoidMotion.hpp"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -245,6 +250,168 @@ void TimeBrotli() {
     std::printf("  brotli %zu -> %zu bytes: engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", s.size(),
                 want.size(), best[0] * 1e9 / want.size(), best[1] * 1e9 / want.size(), best[0] / best[1]);
     CHECK(ok[0] && ok[1]);
+}
+// Base64: the engine's okay::base64 functions (OkayScript when built with it) against EncodeCpp and the three *Cpp
+// decoders on 6,000 random byte strings (both alphabets, with and without padding) and on text for the decoders: the
+// encoder's own, the same broken (a character changed, added or removed, '=' added, spaces and line breaks put in)
+// and random characters. The same text, bytes and answers; the lenient decoder appends to what the vector held.
+std::string Base64Text(okay::base64::Alphabet a) {
+    namespace b64 = okay::base64;
+    const char* other = "=+/-_ \n\r\t.!~A0z";
+    std::vector<std::uint8_t> b(Next() % 80);
+    for (auto& x : b) x = static_cast<std::uint8_t>(Next());
+    std::string t = b64::EncodeCpp(b.data(), b.size(), a, Next() % 2 != 0);
+    switch (Next() % 7) {
+    case 0: case 1: break;
+    case 2: if (!t.empty()) t[Next() % t.size()] = other[Next() % 16]; break;
+    case 3: t.insert(t.begin() + static_cast<long>(Next() % (t.size() + 1)), other[Next() % 16]); break;
+    case 4: if (!t.empty()) t.erase(t.begin() + static_cast<long>(Next() % t.size())); break;
+    case 5: for (std::size_t i = 20; i < t.size(); i += 21) t.insert(t.begin() + static_cast<long>(i), Next() % 2 ? '\n' : ' '); break;
+    default: t.clear(); for (std::size_t i = 0, n = Next() % 50; i < n; ++i) t += static_cast<char>(Next()); break;
+    }
+    return t;
+}
+void CompareBase64() {
+    namespace b64 = okay::base64;
+    int same = 0, cases = 0, accepted = 0;
+    for (int c = 0; c < 6000; ++c) {
+        const b64::Alphabet a = Next() % 2 ? b64::Alphabet::Url : b64::Alphabet::Standard;
+        std::vector<std::uint8_t> b(c < 64 ? static_cast<std::size_t>(c) : Next() % 600);
+        for (auto& x : b) x = static_cast<std::uint8_t>(Next());
+        const bool pad = Next() % 2 != 0;
+        bool ok = b64::Encode(b, a, pad) == b64::EncodeCpp(b.data(), b.size(), a, pad);
+        const std::string t = Base64Text(a);
+        std::vector<std::uint8_t> x(Next() % 3, 7), y = x;   // the lenient decoder appends
+        b64::DecodeLenient(t, x, a);
+        b64::DecodeLenientCpp(t.data(), t.size(), y, a);
+        ok = ok && x == y;
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+        // The lenient decoder stays C++ in the engine (Base64.hpp: slower in OkayScript); its OkayScript version is
+        // still checked here, called directly.
+        std::vector<std::uint8_t> z(t.size() / 4 * 3 + 3);
+        z.resize(okay_base64_decode_lenient(t.data(), t.size(), z.data(), z.size(), static_cast<int>(a)));
+        ok = ok && y.size() >= z.size() && std::equal(z.begin(), z.end(), y.end() - static_cast<long>(z.size()));
+#endif
+        x.assign(5, 1); y.assign(3, 2);   // the strict ones replace what was there
+        const bool p1 = b64::DecodePadded(t, x, a), p2 = b64::DecodePaddedCpp(t.data(), t.size(), y, a);
+        ok = ok && p1 == p2 && x == y;
+        x.assign(5, 1); y.assign(3, 2);
+        const bool u1 = b64::DecodeUnpadded(t, x, a), u2 = b64::DecodeUnpaddedCpp(t.data(), t.size(), y, a);
+        ok = ok && u1 == u2 && x == y;
+        accepted += p2 + u2;
+        ++cases;
+        if (ok) ++same;
+    }
+    std::printf("  %d of %d cases give the same text, bytes and answers (%d strict decodes accepted)\n", same, cases, accepted);
+    CHECK(same == cases);
+    CHECK(accepted > 1000);
+    std::vector<std::uint8_t> out;
+    CHECK(b64::DecodePadded("TWFu", out) && std::string(out.begin(), out.end()) == "Man");   // RFC 4648 section 4's example
+    CHECK(b64::Encode(reinterpret_cast<const std::uint8_t*>("foobar"), 6) == "Zm9vYmFy");  // section 10's test vectors
+    CHECK(b64::Encode(reinterpret_cast<const std::uint8_t*>("fo"), 2) == "Zm8=");
+}
+template <class Fn>
+void TimePair(const char* name, double bytes, Fn engine, Fn cpp) {
+    double best[2] = {1e9, 1e9};
+    for (int round = 0; round < 5; ++round)
+        for (int k = 0; k < 2; ++k) {
+            auto t = std::chrono::steady_clock::now();
+            (k == 0 ? engine : cpp)();
+            best[k] = std::min(best[k], Seconds(t));
+        }
+    std::printf("  %-16s engine path %.2f ns/byte, C++ %.2f ns/byte (ratio %.2f; best of 5)\n", name, best[0] * 1e9 / bytes,
+                best[1] * 1e9 / bytes, best[0] / best[1]);
+}
+void TimeBase64() {
+    namespace b64 = okay::base64;
+    std::vector<std::uint8_t> big(4u << 20);
+    for (auto& b : big) b = static_cast<std::uint8_t>(Next());
+    const std::string text = b64::EncodeCpp(big.data(), big.size());
+    const std::string url = b64::EncodeCpp(big.data(), big.size(), b64::Alphabet::Url, false);
+    std::vector<std::uint8_t> out;
+    std::size_t sink = 0;
+    using F = std::function<void()>;
+    TimePair("encode", double(big.size()), F([&] { sink += b64::Encode(big).size(); }),
+             F([&] { sink += b64::EncodeCpp(big.data(), big.size()).size(); }));
+    TimePair("lenient", double(big.size()), F([&] { out.clear(); b64::DecodeLenient(text, out); sink += out.size(); }),
+             F([&] { out.clear(); b64::DecodeLenientCpp(text.data(), text.size(), out); sink += out.size(); }));
+    TimePair("padded", double(big.size()), F([&] { sink += b64::DecodePadded(text, out); }),
+             F([&] { sink += b64::DecodePaddedCpp(text.data(), text.size(), out); }));
+    TimePair("unpadded", double(big.size()), F([&] { sink += b64::DecodeUnpadded(url, out); }),
+             F([&] { sink += b64::DecodeUnpaddedCpp(url.data(), url.size(), out); }));
+    CHECK(sink > 0);
+}
+
+// UTF-8: the whole-text functions of okay::utf8 (OkayScript when built with it) against their *Cpp versions on 6,000
+// random texts: well-formed characters of every length mixed with every broken kind (a continuation byte alone, a
+// sequence cut short, overlong forms, encoded surrogates, values above U+10FFFF, bytes that never start one) and random
+// bytes. The same strings; FromUtf16 also gets lone surrogates.
+std::string Utf8Text() {
+    std::string s;
+    for (std::uint64_t k = 0, parts = Next() % 30; k < parts; ++k) {
+        switch (Next() % 9) {
+        case 0: s += static_cast<char>(0x80 + Next() % 0x40); break;                                  // continuation alone
+        case 1: { std::string c; okay::utf8::Append(c, static_cast<std::uint32_t>(0x800 + Next() % 0x10F000));
+                  s += c.substr(0, 1 + Next() % (c.size() - 1)); break; }                              // cut short
+        case 2: s += static_cast<char>(0xC0 + Next() % 2); s += static_cast<char>(0x80 + Next() % 0x40); break;  // overlong
+        case 3: s += '\xED'; s += static_cast<char>(0xA0 + Next() % 0x20); s += static_cast<char>(0x80); break;  // surrogate
+        case 4: s += '\xF4'; s += static_cast<char>(0x90 + Next() % 0x30); s += "\x80\x80"; break;  // above U+10FFFF
+        case 5: s += static_cast<char>(Next()); break;                                                // any byte
+        default: {                                                                                    // a real character
+            const std::uint32_t lens[] = {0x80, 0x800, 0x10000, 0x110000};
+            const std::uint32_t cp = static_cast<std::uint32_t>(Next() % lens[Next() % 4]);
+            if (cp < 0xD800 || cp > 0xDFFF) okay::utf8::Append(s, cp);
+        }
+        }
+    }
+    return s;
+}
+void CompareUtf8() {
+    namespace u8 = okay::utf8;
+    int same = 0, cases = 0;
+    for (int c = 0; c < 6000; ++c) {
+        const std::string s = Utf8Text();
+        bool ok = u8::Sanitize(s) == u8::SanitizeCpp(s);
+        for (std::size_t start : {std::size_t(0), std::size_t(1), std::size_t(4), std::size_t(30)})
+            for (std::size_t count : {std::size_t(0), std::size_t(2), std::size_t(9), std::size_t(-1)})
+                ok = ok && u8::Substr(s, start, count) == u8::SubstrCpp(s, start, count);
+        for (std::size_t m : {std::size_t(0), std::size_t(1), std::size_t(3), std::size_t(8), s.size() / 2, s.size()})
+            ok = ok && u8::TruncateBytes(s, m) == u8::TruncateBytesCpp(s, m);
+        ok = ok && u8::ToUtf16(s) == u8::ToUtf16Cpp(s.data(), s.size()) && u8::ToUtf32(s) == u8::ToUtf32Cpp(s);
+        std::u16string w = u8::ToUtf16Cpp(s.data(), s.size());
+        for (auto& unit : w)
+            if (Next() % 8 == 0) unit = static_cast<char16_t>(0xD800 + Next() % 0x800);
+        ok = ok && u8::FromUtf16(w) == u8::FromUtf16Cpp(w);
+        ok = ok && u8::FromWide(u8::ToWide(u8::SanitizeCpp(s))) == u8::SanitizeCpp(s);   // the wide string round trip
+        ++cases;
+        if (ok) ++same;
+    }
+    std::printf("  %d of %d texts give the same strings\n", same, cases);
+    CHECK(same == cases);
+    CHECK(u8::ToUtf16("\xF0\x9F\x98\x80") == std::u16string(u"\U0001F600"));   // U+1F600 as a surrogate pair (RFC 2781)
+}
+void TimeUtf8() {
+    namespace u8 = okay::utf8;
+    std::string good, broken;
+    while (good.size() < (4u << 20)) {
+        const std::string t = Utf8Text();
+        broken += t;
+        good += u8::SanitizeCpp(t);
+    }
+    const std::u16string w = u8::ToUtf16Cpp(good.data(), good.size());
+    std::size_t sink = 0;
+    using F = std::function<void()>;
+    TimePair("sanitize broken", double(broken.size()), F([&] { sink += u8::Sanitize(broken).size(); }), F([&] { sink += u8::SanitizeCpp(broken).size(); }));
+    TimePair("sanitize valid", double(good.size()), F([&] { sink += u8::Sanitize(good).size(); }), F([&] { sink += u8::SanitizeCpp(good).size(); }));
+    TimePair("substr", double(good.size()), F([&] { sink += u8::Substr(good, 1000, 500000).size(); }),
+             F([&] { sink += u8::SubstrCpp(good, 1000, 500000).size(); }));
+    TimePair("truncate_bytes", double(good.size()), F([&] { sink += u8::TruncateBytes(good, good.size() - 9).size(); }),
+             F([&] { sink += u8::TruncateBytesCpp(good, good.size() - 9).size(); }));
+    TimePair("to_utf16", double(good.size()), F([&] { sink += u8::ToUtf16(good).size(); }),
+             F([&] { sink += u8::ToUtf16Cpp(good.data(), good.size()).size(); }));
+    TimePair("from_utf16", double(good.size()), F([&] { sink += u8::FromUtf16(w).size(); }), F([&] { sink += u8::FromUtf16Cpp(w).size(); }));
+    TimePair("to_utf32", double(good.size()), F([&] { sink += u8::ToUtf32(good).size(); }), F([&] { sink += u8::ToUtf32Cpp(good).size(); }));
+    CHECK(sink > 0);
 }
 
 // ---- Input (okay/Input/InputLogic.hpp): the engine's path (OkayScript in a build with OKAY_OKAYSCRIPT_INPUT) against
@@ -476,9 +643,118 @@ void TimeAnimation() {
     }
     okay::animlogic::SetUseOkayScript(false);
 }
+
+// ---- The clip graph (okay/Animation/ClipGraphLogic.hpp): the engine's path against the C++ versions. Blend weights,
+// pairs, crossfades and phases use no C library function: the same bits. The slerps and the layer sums use sin, cos
+// and acos: within a bound, which the line prints (clipgraph_compare.cpp checks them bit for bit with the same math).
+void CompareClipGraph() {
+    namespace cl = okay::cliplogic;
+    using okay::Quat;
+    okay::animlogic::SetUseOkayScript(true);
+    auto unit = [] { return cl::QNormalized(Quat{RandF(-1, 1), RandF(-1, 1), RandF(-1, 1), RandF(-1, 1)}); };
+    auto qd = [](const Quat& a, const Quat& b) {
+        return std::fmax(std::fmax(std::fabs(a.x - b.x), std::fabs(a.y - b.y)), std::fmax(std::fabs(a.z - b.z), std::fabs(a.w - b.w)));
+    };
+    int n = 0, exact = 0;
+    float worst = 0.0f;
+    for (int i = 0; i < 20000; ++i) {
+        const Quat a = unit(), b = unit();
+        const float u = RandF(0.0f, 1.0f);
+        const float d = qd(cl::SlerpShort(a, b, u), cl::SlerpShortCpp(a, b, u));
+        worst = std::fmax(worst, d);
+        cl::Trs ta, tb;
+        ta.r = a; tb.r = b; ta.p = okay::Vec3{RandF(-1, 1), 0, 1}; tb.p = okay::Vec3{0, RandF(-1, 1), 2};
+        const cl::Trs c1 = cl::Crossfade(ta, tb, u), c2 = cl::CrossfadeCpp(ta, tb, u);
+        cl::PoseAccum s1, s2;
+        cl::PoseAccumAdd(s1, ta, tb, 0.25f + u, (i & 1) != 0);
+        cl::PoseAccumAddCpp(s2, ta, tb, 0.25f + u, (i & 1) != 0);
+        cl::PoseAccumAdd(s1, tb, ta, 1.0f - u, (i & 1) != 0);
+        cl::PoseAccumAddCpp(s2, tb, ta, 1.0f - u, (i & 1) != 0);
+        cl::Trs o1 = ta, o2 = ta;
+        cl::PoseAccumApply(s1, o1, u, (i & 1) != 0);
+        cl::PoseAccumApplyCpp(s2, o2, u, (i & 1) != 0);
+        worst = std::fmax(worst, qd(o1.r, o2.r));
+        std::vector<cl::Point2> m;
+        const int k = 1 + static_cast<int>(Next() % 7);
+        for (int j = 0; j < k; ++j) m.push_back(cl::Point2{RandF(-3, 3), RandF(-3, 3)});
+        auto at = [&m](int j) { return m[static_cast<std::size_t>(j)]; };
+        std::vector<float> w1(m.size()), w2(m.size());
+        const float px = RandF(-4, 4), py = RandF(-4, 4);
+        cl::Weights2D(k, at, px, py, w1.data());
+        cl::Weights2DCpp(k, at, px, py, w2.data());
+        int l1, h1, l2, h2;
+        float x1, x2;
+        cl::PickMotions(k, at, px, l1, h1, x1);
+        cl::PickMotionsCpp(k, at, px, l2, h2, x2);
+        const float ph = RandF(-2, 2);
+        ++n;
+        if (w1 == w2 && l1 == l2 && h1 == h2 && x1 == x2 && c1.r.x == c2.r.x && c1.r.w == c2.r.w && c1.p.x == c2.p.x &&
+            s1.q.x == s2.q.x && s1.w == s2.w && cl::AdvanceBlendPhase(ph, u, true) == cl::AdvanceBlendPhaseCpp(ph, u, true) &&
+            cl::ExitTimeReached(ph, u, true) == cl::ExitTimeReachedCpp(ph, u, true))
+            ++exact;
+    }
+    okay::animlogic::SetUseOkayScript(false);
+    std::printf("  %d of %d blend weights, pairs, crossfades, sums and phases the same bits; slerps and landed sums "
+                "within %.9f (C library against okay.math)\n", exact, n, worst);
+    CHECK(exact == n);
+    CHECK(worst < 1e-5f);
+}
+
+// The time of the clip graph's engine functions, with the C++ and then the OkayScript version.
+void TimeClipGraph() {
+    namespace cl = okay::cliplogic;
+    using okay::Quat;
+    const Quat qa = cl::QNormalized(Quat{0.1f, 0.2f, 0.3f, 0.9f}), qb = cl::QNormalized(Quat{-0.4f, 0.1f, 0.2f, 0.8f});
+    const std::vector<cl::Point2> m = {{0, 0}, {0, -1.4f}, {0, -4}, {-1.4f, 0}, {1.4f, 0}, {0, 1.4f}, {0, 4}};
+    auto at = [&m](int j) { return m[static_cast<std::size_t>(j)]; };
+    const int kCalls = 400000;
+    for (int version = 0; version < 2; ++version) {
+        okay::animlogic::SetUseOkayScript(version == 1);
+        double best[3] = {1e9, 1e9, 1e9};
+        float sink = 0.0f, w[7];
+        for (int round = 0; round < 5; ++round) {
+            auto t = std::chrono::steady_clock::now();
+            for (int r = 0; r < kCalls; ++r) sink += cl::SlerpShort(qa, qb, static_cast<float>(r) * 2.4e-6f).x;
+            best[0] = std::min(best[0], Seconds(t));
+            t = std::chrono::steady_clock::now();
+            for (int r = 0; r < kCalls; ++r) { cl::Weights2D(7, at, static_cast<float>(r) * 1e-6f, -1.0f, w); sink += w[1]; }
+            best[1] = std::min(best[1], Seconds(t));
+            t = std::chrono::steady_clock::now();
+            cl::Trs t1, t2;
+            t1.r = qa; t2.r = qb;
+            for (int r = 0; r < kCalls; ++r) {
+                cl::PoseAccum acc;
+                cl::PoseAccumAdd(acc, t1, t1, 0.3f, false);
+                cl::PoseAccumAdd(acc, t2, t2, 0.7f, false);
+                cl::Trs c = t1;
+                cl::PoseAccumApply(acc, c, 0.5f, false);
+                sink += c.r.x;
+            }
+            best[2] = std::min(best[2], Seconds(t));
+        }
+        std::printf("  clip graph %s: SlerpShort %.1f ns, Weights2D (7 motions) %.1f ns, a bone's two-clip layer blend "
+                    "%.1f ns (best of 5)\n", okay::animlogic::ImplementationName(), best[0] * 1e9 / kCalls,
+                    best[1] * 1e9 / kCalls, best[2] * 1e9 / kCalls);
+        CHECK(sink == sink);
+    }
+    okay::animlogic::SetUseOkayScript(false);
+}
 }  // namespace
 
 int main() {
+    // OKAY_REQUIRE_OKAYSCRIPT_SYSTEMS=1 (the real-Windows run, .github/workflows/windows-tests.yml): a build without
+    // every OkayScript system would compare the C++ with itself, so it fails instead.
+    const char* require = std::getenv("OKAY_REQUIRE_OKAYSCRIPT_SYSTEMS");
+    if (require && std::string(require) == "1") {
+        RUN_SUITE("Every OkayScript system is built in");
+#if defined(OKAY_OKAYSCRIPT_CHECKSUMS) && defined(OKAY_OKAYSCRIPT_INFLATE) && defined(OKAY_OKAYSCRIPT_DEFLATE) && \
+    defined(OKAY_OKAYSCRIPT_BROTLI) && defined(OKAY_OKAYSCRIPT_BASE64) && defined(OKAY_OKAYSCRIPT_UTF8)
+        CHECK(true);
+#else
+        std::printf("  this build has the C++ fallback for at least one system\n");
+        CHECK(false);
+#endif
+    }
 #if defined(OKAY_OKAYSCRIPT_CHECKSUMS)
     std::printf("CHECKSUMS: OkayScript (okayscript/engine/core/checksum.okay)\n");
 #else
@@ -527,6 +803,24 @@ int main() {
     CompareBrotli();
     RUN_SUITE("Brotli: time over 16 MiB");
     TimeBrotli();
+#if defined(OKAY_OKAYSCRIPT_BASE64)
+    std::printf("BASE64: OkayScript (okayscript/engine/core/base64.okay)\n");
+#else
+    std::printf("BASE64: C++ fallback\n");
+#endif
+    RUN_SUITE("Base64: OkayScript against C++");
+    CompareBase64();
+    RUN_SUITE("Base64: time over 4 MiB");
+    TimeBase64();
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    std::printf("UTF8: OkayScript (okayscript/engine/core/utf8.okay)\n");
+#else
+    std::printf("UTF8: C++ fallback\n");
+#endif
+    RUN_SUITE("UTF-8: OkayScript against C++");
+    CompareUtf8();
+    RUN_SUITE("UTF-8: time over 4 MiB");
+    TimeUtf8();
 #if defined(OKAY_OKAYSCRIPT_INPUT)
     std::printf("INPUT: OkayScript (okayscript/engine/input/input.okay) and C++, chosen at start (OKAY_OKAYSCRIPT_INPUT=1)\n");
 #else
@@ -545,5 +839,9 @@ int main() {
     CompareAnimation();
     RUN_SUITE("Animation: time of the engine's functions");
     TimeAnimation();
+    RUN_SUITE("Clip graph: OkayScript against C++");
+    CompareClipGraph();
+    RUN_SUITE("Clip graph: time of the engine's functions");
+    TimeClipGraph();
     TEST_MAIN_RESULT();
 }

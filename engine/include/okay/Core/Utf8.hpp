@@ -8,6 +8,23 @@
 #include <cstdint>
 #include <string>
 
+// The calling convention of OkayScript's C functions: the platform's own (as in okay/Core/ImageWrite.hpp; only the
+// compiler's interop tests set it).
+#ifndef OKAY_OKAYSCRIPT_CALL
+#define OKAY_OKAYSCRIPT_CALL
+#endif
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+// The whole-text UTF-8 functions in OkayScript (okayscript/engine/core/utf8.okay, its `export "C"` list); text is `n`
+// bytes at `p`, and `room` is how many units `out` holds (each OkayScript slice is a pointer and a count).
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_sanitize(const char* p, std::uint64_t n, char* out, std::uint64_t room);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_substr(const char* p, std::uint64_t n, std::uint64_t start,
+                                                               std::uint64_t count, std::uint64_t* from);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_truncate_bytes(const char* p, std::uint64_t n, std::uint64_t maxBytes);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_to_utf16(const char* p, std::uint64_t n, char16_t* out, std::uint64_t room);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_from_utf16(const char16_t* u, std::uint64_t n, char* out, std::uint64_t room);
+extern "C" OKAY_OKAYSCRIPT_CALL std::uint64_t okay_utf8_to_utf32(const char* p, std::uint64_t n, char32_t* out, std::uint64_t room);
+#endif
+
 namespace okay::utf8 {
 
 constexpr std::uint32_t kReplacement = 0xFFFD;
@@ -116,10 +133,8 @@ inline bool IsValid(const char* data, std::size_t size) {
 }
 inline bool IsValid(const std::string& s) { return IsValid(s.data(), s.size()); }
 
-/// `s` with every malformed sequence replaced by one U+FFFD per Next's reading (a well-formed
-/// string comes back unchanged). Use it on text from a file, a socket or a text field before you
-/// show it or store it.
-inline std::string Sanitize(const std::string& s) {
+/// The C++ Sanitize (fallback and reference; see Sanitize below).
+inline std::string SanitizeCpp(const std::string& s) {
     if (IsValid(s)) return s;
     std::string out;
     out.reserve(s.size() + 8);
@@ -147,20 +162,16 @@ inline std::uint32_t Prev(const std::string& s, std::size_t& i) {
     return kReplacement;
 }
 
-/// The first `count` code points of `s` after skipping `start` of them (clamped to the string).
-inline std::string Substr(const std::string& s, std::size_t start, std::size_t count = (std::size_t)-1) {
+/// The C++ Substr (fallback and reference; see Substr below).
+inline std::string SubstrCpp(const std::string& s, std::size_t start, std::size_t count = (std::size_t)-1) {
     const std::size_t from = Offset(s, start);
     std::size_t i = from;
     for (std::size_t k = 0; k < count && i < s.size(); ++k) Next(s, i);
     return s.substr(from, i - from);
 }
 
-/// At most `maxCodePoints` code points of `s`.
-inline std::string Truncate(const std::string& s, std::size_t maxCodePoints) { return Substr(s, 0, maxCodePoints); }
-
-/// The longest prefix of `s` that is at most `maxBytes` long and does not cut a character in
-/// half (a name that must fit a 32 byte network field, a save slot label).
-inline std::string TruncateBytes(const std::string& s, std::size_t maxBytes) {
+/// The C++ TruncateBytes (fallback and reference; see TruncateBytes below).
+inline std::string TruncateBytesCpp(const std::string& s, std::size_t maxBytes) {
     if (s.size() <= maxBytes) return s;
     std::size_t i = 0, good = 0;
     while (i < s.size()) {
@@ -191,8 +202,8 @@ inline int CellWidth(std::uint32_t cp) {
 
 // ---- UTF-16, UTF-32 and wide strings ------------------------------------------------------------
 
-/// The text as UTF-16. A malformed sequence becomes U+FFFD.
-inline std::u16string ToUtf16(const char* data, std::size_t size) {
+/// The C++ ToUtf16 (fallback and reference; see ToUtf16 below).
+inline std::u16string ToUtf16Cpp(const char* data, std::size_t size) {
     std::u16string out;
     out.reserve(size);
     const char* p = data;
@@ -209,10 +220,9 @@ inline std::u16string ToUtf16(const char* data, std::size_t size) {
     }
     return out;
 }
-inline std::u16string ToUtf16(const std::string& s) { return ToUtf16(s.data(), s.size()); }
 
-/// UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
-inline std::string FromUtf16(const std::u16string& w) {
+/// The C++ FromUtf16 (fallback and reference; see FromUtf16 below).
+inline std::string FromUtf16Cpp(const std::u16string& w) {
     std::string out;
     out.reserve(w.size());
     for (std::size_t i = 0; i < w.size(); ++i) {
@@ -227,8 +237,8 @@ inline std::string FromUtf16(const std::u16string& w) {
     return out;
 }
 
-/// The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
-inline std::u32string ToUtf32(const std::string& s) {
+/// The C++ ToUtf32 (fallback and reference; see ToUtf32 below).
+inline std::u32string ToUtf32Cpp(const std::string& s) {
     std::u32string out;
     out.reserve(s.size());
     const char* p = s.data();
@@ -243,6 +253,86 @@ inline std::string FromUtf32(const std::u32string& w) {
     out.reserve(w.size());
     for (char32_t c : w) Append(out, (std::uint32_t)c);
     return out;
+}
+
+// ---- the entry points the engine calls for the whole-text functions: the OkayScript version
+// (okayscript/engine/core/utf8.okay, built into the engine by cmake/OkayScriptSystems.cmake) in an engine built with it
+// (OKAY_OKAYSCRIPT_UTF8), otherwise the C++ one above (the *Cpp functions: the fallback and the reference
+// tests/test_okayscript_systems.cpp checks them against). Each was measured at or below the C++ time. The functions
+// called once per character (Next, NextChecked, Prev, Append, CellWidth) and Length, Offset, IsValid, IsAscii and
+// FromUtf32 stay C++ for now: a call across the C boundary per character, or for a short walk, is slower than the
+// inlined C++ (docs/status/okayscript_migration.md).
+
+/// `s` with every malformed sequence replaced by one U+FFFD per Next's reading (a well-formed
+/// string comes back unchanged). Use it on text from a file, a socket or a text field before you
+/// show it or store it.
+inline std::string Sanitize(const std::string& s) {
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    std::string out(s.size() * 3, '\0');   // each broken byte can become three
+    out.resize(okay_utf8_sanitize(s.data(), s.size(), &out[0], out.size()));
+    return out;
+#else
+    return SanitizeCpp(s);
+#endif
+}
+
+/// The first `count` code points of `s` after skipping `start` of them (clamped to the string).
+inline std::string Substr(const std::string& s, std::size_t start, std::size_t count = (std::size_t)-1) {
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    std::uint64_t from = 0;
+    const std::uint64_t n = okay_utf8_substr(s.data(), s.size(), start, count, &from);
+    return s.substr(static_cast<std::size_t>(from), static_cast<std::size_t>(n));
+#else
+    return SubstrCpp(s, start, count);
+#endif
+}
+
+/// At most `maxCodePoints` code points of `s`.
+inline std::string Truncate(const std::string& s, std::size_t maxCodePoints) { return Substr(s, 0, maxCodePoints); }
+
+/// The longest prefix of `s` that is at most `maxBytes` long and does not cut a character in
+/// half (a name that must fit a 32 byte network field, a save slot label).
+inline std::string TruncateBytes(const std::string& s, std::size_t maxBytes) {
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    if (s.size() <= maxBytes) return s;
+    return s.substr(0, static_cast<std::size_t>(okay_utf8_truncate_bytes(s.data(), s.size(), maxBytes)));
+#else
+    return TruncateBytesCpp(s, maxBytes);
+#endif
+}
+
+/// The text as UTF-16. A malformed sequence becomes U+FFFD.
+inline std::u16string ToUtf16(const char* data, std::size_t size) {
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    std::u16string out(size, u'\0');   // at most one unit per byte
+    out.resize(okay_utf8_to_utf16(data, size, &out[0], out.size()));
+    return out;
+#else
+    return ToUtf16Cpp(data, size);
+#endif
+}
+inline std::u16string ToUtf16(const std::string& s) { return ToUtf16(s.data(), s.size()); }
+
+/// UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
+inline std::string FromUtf16(const std::u16string& w) {
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    std::string out(w.size() * 3, '\0');   // at most three bytes per unit
+    out.resize(okay_utf8_from_utf16(w.data(), w.size(), &out[0], out.size()));
+    return out;
+#else
+    return FromUtf16Cpp(w);
+#endif
+}
+
+/// The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
+inline std::u32string ToUtf32(const std::string& s) {
+#if defined(OKAY_OKAYSCRIPT_UTF8)
+    std::u32string out(s.size(), U'\0');   // at most one code point per byte
+    out.resize(okay_utf8_to_utf32(s.data(), s.size(), &out[0], out.size()));
+    return out;
+#else
+    return ToUtf32Cpp(s);
+#endif
 }
 
 /// The platform's wide string (std::wstring): UTF-16 where wchar_t is 16 bits (Windows API calls

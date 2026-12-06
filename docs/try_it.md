@@ -116,11 +116,15 @@ release job or the installer build for this change.
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | osai | The engine's grid pathfinding, NPC sight check and navmesh paths written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay` | New on `claude2/okayscript-port-ai` and `claude2/okayscript-port-ai-2`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | osanim | The animation math with no scene (keyframe curves, the built-in humanoid's walk, run, crouch, crawl, gestures) in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Ctrl, Space: everything as before | Same results as the C++ on random inputs when both use the same sin/cos (Linux, and the Windows code through our stand-ins), within 0.05 degrees with the C library's; off by default (slower per call); nothing run on Windows |
+| osanimgraph | Clip sampling and blending, blend trees, layers and the Animator's transition tests in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Space, Ctrl: the same states and motion as before; an imported model with clips blends as before | Same results as the C++ on about 2.6 million random cases when both use the same sin, cos and acos (Linux, and the Windows code through our stand-ins); within 0.00000015 with the C library's; off by default (slower per call); no animated imported model ships, so the blending part needs your own; nothing run on Windows |
+| osasyncio | OkayScript async I/O: `async` code awaits sockets (`ReadAsync`, `WriteAsync`, `AcceptAsync`, `ConnectAsync`), files (`async.ReadFile`, `WriteFile`, `AppendFile`) and other programs (`okay.process`) without a thread per waiting task | `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo` | New on `claude2/okayscript-async-io`, not merged or released; tested on Linux (all three targets; Windows through our stand-ins); real Windows is unverified |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
+| osdebug | Debugging compiled OkayScript: `okayscript debug` opens a program in a debugger; every Windows .exe gets a .pdb beside it | `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay` (needs WinDbg or Visual Studio) | New on `claude2/okayscript-debug`, not merged or released; tested on Linux (gdb, LLDB) and on GitHub's Windows runner with the console debugger cdb (a breakpoint by source line, the variables, the stack); the WinDbg and Visual Studio windows are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
 | osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
+| osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
@@ -2551,6 +2555,84 @@ on linux-x64 and on the windows-x64 code through our stand-ins; the engine's own
 the engine build with the C library within a bound. Unverified: a real Windows run (steps 2 to 6). Builds for other systems
 than Linux and Windows (MSVC, macOS, the web) have only the C++ version.
 
+## osanimgraph. Clip sampling, blending and the Animator's transitions in OkayScript (switch it on to try it)
+
+**What it is.** More of the engine's animation code that works on plain numbers is now also written in OkayScript (the
+"clip graph" part of `okayscript/engine/animation/animation.okay`):
+
+- how a clip is sampled: a rotation key made unit length, the smooth turn between two rotation keys, and dropping rotation
+  keys the turn already gives (Reduce);
+- the Animator's blend trees: the 2D weights, which two motions a 1D value falls between, and the playback rate of a
+  speed-matched tree; an IK weight curve;
+- the Animator's transitions: whether the exit time has come and whether a float, int or bool condition holds;
+- layers: a layer motion's clip time and phase, how many clips' samples are summed for one bone and how that lands on the
+  bone (override at an amount, or added on top for an additive layer);
+- the Model Animator's crossfade of two clips, the shared blend phase, and the directional walk/strafe blend (which two
+  clips play and how much of each).
+
+It is the same switch as the keyframe curves and the humanoid's motion (try-it `osanim`): one variable turns all of it
+on. The release has both versions and runs the C++ one unless you ask, because the OkayScript one is slower per call
+(rule 2b; numbers in `docs/status/okayscript_migration.md`, row "Animation").
+
+**Steps (Windows release).**
+1. Open a Command Prompt in the install folder (the one with `OkayEngine.exe`).
+2. `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`.
+3. Open the Console. Expected line: `[anim] animation math: OkayScript (okayscript/engine/animation/animation.okay)`.
+4. In the launcher make a new project from the **Third Person** template and press **Play**. Stand still, then hold **W**
+   (walk), **Shift+W** (run), press **Space** (jump, fall, land) and hold **Ctrl** (crouch). The Animator moves between
+   its states (Idle, Walk, Run, Jump, Fall, landing) at the same moments as without the variable: those switches are the
+   transition tests that now run in OkayScript, and the foot IK weight follows its curve.
+5. The blending part (crossfades, blend trees, layers, the walk/strafe blend) runs on a model with its own animation
+   clips under a **Model Animator**. No such model ships with the release today, so this step needs your own: import a
+   character with clips (for example a Mixamo FBX or glTF with idle, walk and run), give it a Model Animator, press Play
+   and move it. It must blend exactly as it does without the variable.
+6. `set OKAY_OKAYSCRIPT_ANIMATION=` to go back to the default (C++).
+
+**What you should see.** The same states and the same motion as before; only the log line changes. The OkayScript sine,
+cosine and arc cosine are its own (correctly rounded), so a rotation can differ from the C++ one in its last digits (at
+most 0.00000015 of a unit quaternion in the tests), far below anything visible. If a transition fires at a different
+moment, or a blend looks different, please say which: that is a bug in the OkayScript version.
+
+**Status.** Checked on Linux: the comparison test (`tests/okayscript_compare/interop/clipgraph_compare.cpp`) gives the
+same values as the C++ on about 2.6 million random cases when the C++ is given OkayScript's sin, cos and acos, on
+linux-x64 (debug and release), as a shared library, and on the windows-x64 code through our stand-ins; the arm64 objects
+build and the windows-x64 objects link into a MinGW program (not run). The engine's own test (`test_okayscript_systems`)
+checks the engine build with the C library within a bound, and the engine's animation tests pass with the switch on and
+off. Unverified: a real Windows run (steps 2 to 5). Not shipped: an animated imported model for step 5.
+
+## osasyncio. OkayScript async I/O: awaiting sockets, files and programs (design note 73.7, branch `claude2/okayscript-async-io`, not merged or released yet)
+
+An `async` function can now wait for a socket, a file or another program with `await`. A waiting task holds no thread:
+sockets are watched by one reactor thread (epoll on Linux, `WSAPoll` on Windows); files and programs wait on a small
+pool of blocking threads (`async.Offload`; Windows has no IOCP backend yet, Linux no io_uring). `okay.process` starts a
+program without waiting for it: write to its input, read its output and errors as they come, wait with a time limit,
+`Kill` it, or `await p.WaitAsync()`. No TLS (encryption stays with libsodium, rule 18). Guides:
+[Multithreading and Async](../wiki/okayscript/Multithreading-and-Async.md#waiting-on-sockets-files-and-programs) and
+[Standard Library Reference](../wiki/okayscript/Standard-Library-Reference.md#okayprocess).
+
+1. Open a Command Prompt in the install folder and run
+   `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo`. You should see
+   `demo: 60 of 60 lines came back` and then `server stopped: 21 clients served, 60 lines echoed`. (The server and 20
+   client tasks run in one program; no thread waits for a socket.)
+2. Two windows: in the first run `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay`. It
+   prints `echo server on 127.0.0.1:7878: waiting for clients (stop it with async_echo_client.okay, or Ctrl+C)`.
+   Windows may ask whether to allow network access; loopback works either way.
+3. In the second window run `Tools\okayscript.exe run examples\okayscript_async\async_echo_client.okay`. You should
+   see `50 clients, 150 of 150 lines came back (N ms)` and `server said: bye`; the first window then prints
+   `server stopped: 51 clients served, 150 lines echoed` and ends.
+4. Without the server running, step 3 prints `client: connection refused (is async_echo_server.okay running?)`.
+   (Windows before 10 version 2004 may report this differently: unverified.)
+5. Files and programs: the runnable examples on the guide page above (a file written and read back with `await`, a
+   child program started with `okay.process.Start` and read through a pipe) can be pasted into a file and run with
+   `Tools\okayscript.exe run`.
+
+Verified: all of the above on Linux (steps 1 to 3 run by hand with the compiler built here; step 1 is also in
+`okayscript/native/tests/shipped_examples.sh`); the native tests `run/async_net`, `run/async_files`,
+`run/async_process` and `run/thread_async_echo` pass on linux-x64, on linux-arm64 in our simulator and on windows-x64
+through our stand-ins of the Windows calls (the echo test 1000 times on each). Unverified: a real Windows PC (`WSAPoll`,
+non-blocking sockets, `CreateProcessW` pipes, `TerminateProcess`), real ARM64 hardware, and that the release copies
+the two new example files (`examples/okayscript_async` is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`).
+
 ## oscript. One table of engine functions for OkayScript and C#
 
 What changed: 20 engine functions are now written once and used by both script languages (and by the visual-script
@@ -2576,6 +2658,59 @@ and C# key reads are off while a text field has the keyboard, like OkayScript's 
 
 Verified here: the headless test `script_api_parity` (every shared function called from both languages, same answer and
 same effect). Not verified: the editor steps above (no editor window is opened in these sessions).
+
+## osdebug. Debugging compiled OkayScript (`okayscript debug`, PDB files)
+
+What it is: `okayscript debug <file.okay>` builds a program for debugging (no optimization, so every variable can be
+read) and opens it in a debugger. On Windows every program `okayscript build` makes now also gets a `.pdb` file beside
+the `.exe`: that is the file Windows debuggers read to show functions, source lines and variables. Guide: the wiki's
+Compiler Commands and Options, sections "okayscript debug" and "Debugging on Windows: the PDB".
+
+Where: the release (from the first release after this is merged) and the test build from the "Dev build" workflow:
+`Tools\okayscript.exe` and the example `examples\okayscript_native\debug_me.okay`.
+
+You need a debugger. Either:
+* WinDbg: open a Command Prompt and run `winget install Microsoft.WinDbg` (or install "WinDbg" from the Microsoft
+  Store), or
+* Visual Studio Community with "Desktop development with C++".
+
+Steps on Windows:
+1. Open a Command Prompt in the folder where you unpacked the release or test build (the one with `OkaySpace.exe`).
+2. Run `Tools\okayscript.exe debug --no-launch examples\okayscript_native\debug_me.okay`.
+   You should see lines `exe ...\debug_me-debug.exe`, `pdb ...\debug_me-debug.pdb`, `debugger <path>` (or `none`) and
+   `command ...`. The two files are now in `examples\okayscript_native`.
+3. Run `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay`.
+   * With **WinDbg**: WinDbg opens, loads the program and stops at `main` (it was told `bu main; g`). Open
+     `examples\okayscript_native\debug_me.okay` in WinDbg (File > Open source file), click on the line
+     `print($"{title} {p.name}: {total}")` and press F9 (breakpoint), then F5 (go). It should stop there. The Locals
+     window should list `p`, `bonus`, `hits`, `seen`, `title` and `total` with values: `bonus` 2, `total` 47, and `p` as
+     a `Player *` (a pointer: expand it to see `name` and `level` 4). The Call Stack should show `Score` (line 22) then
+     `main` (line 28); the frame under `main` is the program's start code and may carry a wrong name. F10 steps one line.
+   * With **Visual Studio**: Visual Studio opens with the program as a project. Press F11: it should stop at the first
+     line of `main` in `debug_me.okay`. Set a breakpoint on the `print($"{title} ...` line in `Score`, press F5, and look
+     at the Locals window as above.
+   * With **neither**: the command prints how to install one and how to open the program by hand, and exits with code
+     69 (check with `echo %ERRORLEVEL%`).
+4. Optional: `set OKAYSCRIPT_DEBUGGER=C:\path\to\cdb.exe` (or windbg.exe) and run step 3 again to choose the debugger.
+5. A plain build also writes the PDB: `Tools\okayscript.exe build examples\okayscript_native\hello.okay -o hello.exe`
+   leaves `hello.exe` and `hello.pdb`.
+
+What you should see: the debugger shows the `.okay` source, stops at lines, and shows the variables with their values
+(numbers, the struct `p`, the `List` `hits` and the `Map` `seen` as their fields, the string `title`). A `List` and a
+`Map` show their raw fields on Windows (items pointer, count, room); only gdb on Linux shows their items as a list.
+
+Linux (what was run): `okayscript debug examples/okayscript_native/debug_me.okay` starts gdb; `break debug_me.okay:22`,
+`run` stops at `Score (p=..., bonus=2)`; `info args` shows `p = {name = "ann", level = 4}` and `bonus = 2`; `info locals`
+shows `hits = List<int>, 2 items = {3, 5}`, `seen = Map<string_view, int>, 1 items = {["ann"] = 4}`, `title = "hero"`,
+`total = 47`; `bt` shows `Score` then `main`.
+
+Status: on Linux, gdb as above; the PDB is checked by our own reader on every Windows test program, LLVM's
+`llvm-pdbutil` reads it without errors, and LLDB finds lines, functions, variables and types in it. On Windows (GitHub's
+runner, every CI run): `okayscript debug --no-launch debug_me.okay` builds the .exe and .pdb (it found Visual Studio
+there), and the console debugger `cdb` stops at `debug_me.okay:22` and lists `int bonus = 0n2`, `int64 total = 0n47`,
+`p`, `hits`, `seen` and `title` with their types, and the stack `Score` (line 22), `main` (line 28). **Not run:** the
+WinDbg and Visual Studio windows, and `okayscript debug` actually starting them. If a step fails, the PDB or the
+debugger search is wrong: tell us which debugger and what it said.
 
 ## osinput. The engine's input glue in OkayScript (switch it on to try it)
 
@@ -2744,6 +2879,34 @@ What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` f
 simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
 `ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
 ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
+
+## osport-gameplay. Inventory and combat in OkayScript, compared with the C++ (branch `claude2/okayscript-port-gameplay`)
+
+What it is: the engine's inventory rules (stacking, splitting, slot and weight limits, moves, shift-click, chest
+transfers, sorting, crafting, wear and repair) and combat maths (damage after armor and resistance, healing, weapon
+clean-up, melee combo, timing and reach, gun magazine and reload) written a second time in OkayScript
+(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 82 of
+`docs/scripting/okayscript_systems_design.md` has the details.
+
+How to try it on Windows (needs the source and MinGW's g++, for example from MSYS2; it is not part of a release):
+1. In the source folder, use the Windows `okayscript.exe` (`Tools\okayscript.exe` of a test build, or
+   `okayscript/native/build.sh --windows`).
+2. `okayscript.exe build okayscript\engine\gameplay\inventory.okay --target windows-x64 --emit obj -o inv.o`
+3. `x86_64-w64-mingw32-g++ -std=c++17 -O2 -ffp-contract=off -I engine\include -I okayscript\native\tests\interop
+   -I tests\okayscript_compare\interop tests\okayscript_compare\interop\inventory_compare.cpp inv.o -static -o inv.exe`
+4. `inv.exe`. You should see one line per operation ending in `0 differ` and the last line `identical` (the same text as
+   `tests\okayscript_compare\interop\inventory_compare.out`). Run `set OKAY_INTEROP_TIMING=1` first to also see the
+   times of both sides.
+5. The same with `combat.okay` and `combat_compare.cpp` (expected text: `combat_compare.out`).
+
+In the game nothing should look different: pick up, drag, split, shift-click, sort and craft in a bag, hit and get hit,
+swing a melee weapon, reload a gun. Those paths now go through the moved C++ (`Inventory/InventoryLogic.hpp`,
+`Combat/CombatLogic.hpp`), which the engine's own tests check.
+
+What was run: on Linux, both comparisons (64,256 inventory and 254,000 combat cases, 0 differences) as linux-x64 code,
+as a shared library and as windows-x64 code through our stand-ins of the Windows calls; steps 2 and 3 were run with
+MinGW on Linux and made both `.exe` files (not run there). Unverified: a real Windows PC (GitHub's `okaycodegen-run`
+Windows job runs these programs once the branch is in a PR), and the game itself on Windows.
 
 ## ostools. OkayScript tools: fmt, rename, debugger variables, profile (branch `claude2/okayscript-tools`, not merged or released yet)
 

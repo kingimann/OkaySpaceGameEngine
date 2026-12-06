@@ -417,6 +417,23 @@ int main() {
     ReportCount("use key down", keyCases, badDown);
     ReportCount("use key is", keyCases, badIs);
     ReportCount("use key name", keyCases, badName);
+    // A key code above 127 reaches the device read as a signed char on every machine, from both sides (plain char is
+    // unsigned on Linux AArch64; input_compare_uchar runs this program with -funsigned-char to check that on x86-64).
+    bad = 0;
+    for (int code = -128; code < 256; ++code) {
+        const UseBinding one{kBindKey, code, 0};
+        Devices da{rnd.Next(), {}}, db = da;
+        InteractReadCpp(&one, 1, kHeld, false, [&](int d, int w, int c, int p) { return da.Read(d, w, c, p); });
+        okay_input_interact_read(&one, 1, kHeld, false, &db, &DevRead);
+        const int want = (int)(signed char)code;
+        if (da.log.size() != 4 || da.log[2] != want || da.log != db.log) ++bad;
+        da.log.clear(); db.log.clear();
+        UseKeyDownCpp((char)code, false, nullptr, 0, [&](int d, int w, int c, int p) { return da.Read(d, w, c, p); });
+        okay_input_use_key_down(code, false, nullptr, 0, &db, &DevRead);
+        if (want != 0 && want != 'e' && (da.log.size() != 4 || da.log[2] != want)) ++bad;
+        if (da.log != db.log) ++bad;
+    }
+    ReportCount("key codes -128 to 255 read as signed chars", 384, bad);
 
     // Pickup, drop and lean key owners: 50,000 random scenes.
     int badClaim = 0, badLean = 0;

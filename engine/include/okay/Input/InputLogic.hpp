@@ -392,13 +392,14 @@ inline int BlockReasonCpp(unsigned mask, Probe probe) {
     return kReasonNone;
 }
 
-// The Interact action's bindings. `read(device, what, code, player)` reads one device (a key's code is its char).
+// The Interact action's bindings. `read(device, what, code, player)` reads one device (a key's code is its char, widened
+// as a signed char on every machine: plain char is unsigned on Linux AArch64, which handed 200 where x86-64 hands -56).
 template <class Read>
 inline bool InteractReadCpp(const UseBinding* b, long long n, int what, bool pads, Read read) {
     for (long long i = 0; i < n; ++i) {
         switch (b[i].kind) {
         case kBindKey:
-            if (read(kBindKey, what, (int)(char)b[i].code, 0)) return true;
+            if (read(kBindKey, what, (int)(signed char)b[i].code, 0)) return true;
             break;
         case kBindMouse:
             if (read(kBindMouse, what, b[i].code, 0)) return true;
@@ -422,7 +423,7 @@ template <class Read>
 inline bool UseKeyDownCpp(char componentKey, bool pads, const UseBinding* b, long long n, Read read) {
     if (!componentKey) return false;
     if (componentKey == 'e') return InteractReadCpp(b, n, kPressed, pads, read);
-    return read(kReadPlainKeyDown, kPressed, (int)componentKey, 0);
+    return read(kReadPlainKeyDown, kPressed, (int)(signed char)componentKey, 0);
 }
 inline bool UseKeyIsCpp(char componentKey, char key, const UseBinding* b, long long n) {
     if (!componentKey || !key) return false;

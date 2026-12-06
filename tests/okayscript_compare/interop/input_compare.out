@@ -13,6 +13,7 @@ interact keys: 160000 compared, 0 differ
 use key down: 160000 compared, 0 differ
 use key is: 160000 compared, 0 differ
 use key name: 160000 compared, 0 differ
+key codes -128 to 255 read as signed chars: 384 compared, 0 differ
 interact claims key: 50000 compared, 0 differ
 lean key taken: 50000 compared, 0 differ
 identical

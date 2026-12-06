@@ -10,15 +10,25 @@
 //     and the same file names;
 //   - for each line `FUNCTION LINE:COL` of expected.rows: a row at that line and column exists, and its address lies inside
 //     the function of that name in the trace table (the table's function ranges).
+// When the executable has .debug_info and .debug_abbrev (x86-64 programs), it also decodes them as DWARF 5 (7.5: the unit
+// header, the abbreviation table and every entry with its attribute forms) and checks: version 5, one compile unit whose
+// line table is .debug_line at offset 0 and whose range covers the code, every type reference lands on an entry, every
+// subprogram starts where a function of the trace table starts and ends inside the code, every location is a known
+// DWARF expression, and every location list in .debug_loclists has a valid header and ranges inside its subprogram;
+// and for each line `FUNCTION VARIABLE TYPE` of an expected.vars file (an argument ending in .vars):
+// the subprogram of that name has that parameter or variable, with a location, of a type of that name (a pointer is
+// `*T`, an array `T[N]`).
 // Prints one line "ok: N rows" or a reason on standard error; exit code 1 on a failure.
 // Written from the DWARF Debugging Information Format, version 5, sections 6.2 and 7.22 (the line number program header and
-// opcodes), 7.6 (LEB128), and the System V ELF gABI (section headers). Our own code; it shares nothing with the writer.
+// opcodes), 7.6 (LEB128), 7.5 (debugging information entries and their forms), 2.5 and 2.6.2 (location expressions and lists), 7.29 (.debug_loclists), and the System
+// V ELF gABI (section headers). Our own code; it shares nothing with the writer.
 #include "reader_util.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <sstream>
@@ -99,7 +109,13 @@ struct Func {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) return fail("usage: check_dwarf <executable> [expected.rows]");
+    if (argc < 2) return fail("usage: check_dwarf <executable> [expected.rows] [expected.vars]");
+    std::string rowsPath, varsPath;
+    for (int i = 2; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a.size() > 5 && a.compare(a.size() - 5, 5, ".vars") == 0) varsPath = a;
+        else rowsPath = a;
+    }
     std::ifstream in(argv[1], std::ios::binary);
     Bytes b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (b.size() < 64 || b[0] != 0x7F || b[1] != 'E' || b[2] != 'L' || b[3] != 'F') return fail("not an ELF file");
@@ -113,8 +129,9 @@ int main(int argc, char** argv) {
     if (shstrndx >= shnum) return fail("bad section name table index");
     std::uint64_t strOff = sh(shstrndx, 24, 8), strSize = sh(shstrndx, 32, 8);
     if (strOff + strSize > b.size()) return fail("section name table is outside the file");
-    std::uint64_t lineOff = 0, lineSize = 0;
-    bool found = false;
+    std::uint64_t lineOff = 0, lineSize = 0, infoOff = 0, infoSize = 0, abbrevOff = 0, abbrevSize = 0, listsOff = 0, listsSize = 0;
+    bool haveLists = false;
+    bool found = false, haveInfo = false;
     for (std::uint64_t i = 0; i < shnum; ++i) {
         std::uint64_t nameAt = sh(i, 0, 4);
         if (nameAt >= strSize) return fail("a section name is outside the name table");
@@ -123,6 +140,20 @@ int main(int argc, char** argv) {
             lineOff = sh(i, 24, 8);
             lineSize = sh(i, 32, 8);
             found = true;
+        }
+        if (name == ".debug_info") {
+            infoOff = sh(i, 24, 8);
+            infoSize = sh(i, 32, 8);
+            haveInfo = true;
+        }
+        if (name == ".debug_loclists") {
+            listsOff = sh(i, 24, 8);
+            listsSize = sh(i, 32, 8);
+            haveLists = true;
+        }
+        if (name == ".debug_abbrev") {
+            abbrevOff = sh(i, 24, 8);
+            abbrevSize = sh(i, 32, 8);
         }
     }
     if (!found) return fail("no .debug_line section");
@@ -289,10 +320,225 @@ int main(int argc, char** argv) {
         funcs.push_back(f);
     }
 
+    // ---- .debug_abbrev and .debug_info (DWARF 5, 7.5)
+    struct Die {
+        unsigned tag = 0;
+        std::size_t parent = 0;  // index of the parent entry + 1 (0: none)
+        std::string name;
+        std::uint64_t lowPc = 0, highPc = 0, typeRef = 0, count = 0;
+        bool hasLow = false, hasType = false, hasLoc = false, hasList = false;
+        std::uint64_t listAt = 0;  // a location list: its offset in .debug_loclists
+        std::vector<unsigned char> loc;
+    };
+    std::vector<Die> dies;
+    std::map<std::uint64_t, std::size_t> dieAt;  // unit offset -> index
+    std::size_t subprograms = 0, variables = 0;
+    if (haveInfo) {
+        if (infoOff + infoSize > b.size() || abbrevOff + abbrevSize > b.size()) return fail(".debug_info or .debug_abbrev is outside the file");
+        struct Abbrev {
+            unsigned tag = 0;
+            bool children = false;
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> attrs;
+        };
+        std::map<std::uint64_t, Abbrev> abbrevs;
+        Cursor a(b, static_cast<std::size_t>(abbrevOff), static_cast<std::size_t>(abbrevOff + abbrevSize));
+        for (;;) {
+            std::uint64_t code = a.uleb();
+            if (a.bad) return fail(".debug_abbrev is cut short");
+            if (code == 0) break;
+            Abbrev ab;
+            ab.tag = static_cast<unsigned>(a.uleb());
+            ab.children = a.u(1) != 0;
+            for (;;) {
+                std::uint64_t at = a.uleb(), form = a.uleb();
+                if (a.bad) return fail(".debug_abbrev is cut short");
+                if (at == 0 && form == 0) break;
+                ab.attrs.push_back({at, form});
+            }
+            if (abbrevs.count(code)) return fail("abbreviation code " + std::to_string(code) + " is defined twice");
+            abbrevs[code] = ab;
+        }
+        Cursor d(b, static_cast<std::size_t>(infoOff), static_cast<std::size_t>(infoOff + infoSize));
+        std::uint64_t len = d.u(4);
+        if (len + 4 != infoSize) return fail(".debug_info: unit_length does not cover the section (one unit)");
+        if (d.u(2) != 5) return fail(".debug_info: version is not 5");
+        if (d.u(1) != 1) return fail(".debug_info: unit_type is not DW_UT_compile");
+        if (d.u(1) != 8) return fail(".debug_info: address_size is not 8");
+        if (d.u(4) != 0) return fail(".debug_info: debug_abbrev_offset is not 0");
+        std::vector<std::size_t> parents;  // open entries with children
+        std::vector<std::pair<std::uint64_t, std::size_t>> refs;  // (target unit offset, referring entry)
+        while (d.at < d.end && !d.bad) {
+            const std::uint64_t off = d.at - infoOff;
+            std::uint64_t code = d.uleb();
+            if (code == 0) {
+                if (parents.empty()) return fail(".debug_info: a 0 entry with no open parent");
+                parents.pop_back();
+                continue;
+            }
+            auto it = abbrevs.find(code);
+            if (it == abbrevs.end()) return fail(".debug_info: unknown abbreviation code " + std::to_string(code));
+            Die die;
+            die.tag = it->second.tag;
+            die.parent = parents.empty() ? 0 : parents.back() + 1;
+            std::uint64_t stmtList = 1;
+            for (const auto& at : it->second.attrs) {
+                std::uint64_t v = 0;
+                switch (at.second) {
+                case 0x01: v = d.u(8); break;                    // addr
+                case 0x05: v = d.u(2); break;                    // data2
+                case 0x06: v = d.u(4); break;                    // data4
+                case 0x07: v = d.u(8); break;                    // data8
+                case 0x0b: v = d.u(1); break;                    // data1
+                case 0x0d: v = static_cast<std::uint64_t>(d.sleb()); break;  // sdata
+                case 0x0f: v = d.uleb(); break;                  // udata
+                case 0x13: v = d.u(4); refs.push_back({v, dies.size()}); break;  // ref4
+                case 0x17:                                       // sec_offset
+                    v = d.u(4);
+                    if (at.first == 0x02) { die.hasList = true; die.listAt = v; }
+                    break;
+                case 0x19: v = 1; break;                         // flag_present
+                case 0x08: {                                     // string
+                    std::string text = d.cstr();
+                    if (at.first == 0x03) die.name = text;
+                    break;
+                }
+                case 0x18: {                                     // exprloc
+                    std::uint64_t n = d.uleb();
+                    if (d.at + n > d.end) return fail(".debug_info: an expression is cut short");
+                    die.loc.assign(b.begin() + static_cast<std::ptrdiff_t>(d.at), b.begin() + static_cast<std::ptrdiff_t>(d.at + n));
+                    d.at += static_cast<std::size_t>(n);
+                    if (at.first == 0x02) die.hasLoc = true;
+                    else if (at.first == 0x40) die.loc.clear();  // the frame base: checked below with the others
+                    break;
+                }
+                default: return fail(".debug_info: a form we do not write: " + std::to_string(at.second));
+                }
+                if (at.first == 0x11) { die.lowPc = v; die.hasLow = true; }
+                if (at.first == 0x12) die.highPc = v;
+                if (at.first == 0x49) { die.typeRef = v; die.hasType = true; }
+                if (at.first == 0x37) die.count = v;
+                if (at.first == 0x10) stmtList = v;
+            }
+            if (die.tag == 0x11 && stmtList != 0) return fail(".debug_info: the compile unit's DW_AT_stmt_list is not 0");
+            dieAt[off] = dies.size();
+            dies.push_back(die);
+            if (it->second.children) parents.push_back(dies.size() - 1);
+        }
+        if (d.bad) return fail(".debug_info is cut short");
+        if (!parents.empty()) return fail(".debug_info: an entry's children are not closed");
+        if (dies.empty() || dies[0].tag != 0x11) return fail(".debug_info: the first entry is not a compile unit");
+        for (const auto& r : refs)
+            if (!dieAt.count(r.first)) return fail(".debug_info: a reference to offset " + std::to_string(r.first) + " lands on no entry");
+        if (dies[0].lowPc != base) return fail(".debug_info: the compile unit does not start at the code");
+        // location lists (DWARF 5, 2.6.2 and 7.29): the header, then for each variable that has one, DW_LLE_start_length
+        // entries (the only kind we write), each range inside its subprogram, ended by DW_LLE_end_of_list
+        bool anyList = false;
+        for (const Die& die : dies) anyList = anyList || die.hasList;
+        if (anyList) {
+            if (!haveLists) return fail(".debug_info: a location list but no .debug_loclists section");
+            if (listsOff + listsSize > b.size()) return fail(".debug_loclists is outside the file");
+            Cursor h(b, static_cast<std::size_t>(listsOff), static_cast<std::size_t>(listsOff + listsSize));
+            if (h.u(4) + 4 != listsSize) return fail(".debug_loclists: unit_length does not cover the section");
+            if (h.u(2) != 5 || h.u(1) != 8 || h.u(1) != 0 || h.u(4) != 0)
+                return fail(".debug_loclists: the header is not version 5, address size 8, no segments, no offsets");
+            for (Die& die : dies) {
+                if (!die.hasList) continue;
+                if (die.parent == 0 || dies[die.parent - 1].tag != 0x2e)
+                    return fail(".debug_info: variable " + die.name + " with a location list is not in a subprogram");
+                const Die& sp = dies[die.parent - 1];
+                if (die.listAt < 12 || die.listAt >= listsSize) return fail(".debug_info: variable " + die.name + "'s location list is outside .debug_loclists");
+                Cursor l(b, static_cast<std::size_t>(listsOff + die.listAt), static_cast<std::size_t>(listsOff + listsSize));
+                int entries = 0;
+                for (;;) {
+                    unsigned kind = static_cast<unsigned>(l.u(1));
+                    if (l.bad) return fail(".debug_loclists: the list of " + die.name + " is cut short");
+                    if (kind == 0x00) break;
+                    if (kind != 0x08) return fail(".debug_loclists: the list of " + die.name + " has an entry kind we do not write: " + std::to_string(kind));
+                    std::uint64_t from = l.u(8), len = l.uleb(), n = l.uleb();
+                    if (l.bad || l.at + n > l.end) return fail(".debug_loclists: the list of " + die.name + " is cut short");
+                    if (len == 0 || from < sp.lowPc || from + len > sp.lowPc + sp.highPc)
+                        return fail(".debug_loclists: a range of " + die.name + " is not inside subprogram " + sp.name);
+                    die.loc.insert(die.loc.end(), b.begin() + static_cast<std::ptrdiff_t>(l.at), b.begin() + static_cast<std::ptrdiff_t>(l.at + n));
+                    l.at += static_cast<std::size_t>(n);
+                    ++entries;
+                }
+                if (entries == 0) return fail(".debug_loclists: the list of " + die.name + " is empty");
+                die.hasLoc = true;
+            }
+        }
+        for (const Die& die : dies) {
+            if (die.tag == 0x2e) {
+                ++subprograms;
+                bool known = false;
+                for (const Func& f : funcs) known = known || f.start == die.lowPc;
+                if (!known) return fail(".debug_info: subprogram " + die.name + " does not start where a function starts");
+                if (die.lowPc + die.highPc > codeEnd + base) return fail(".debug_info: subprogram " + die.name + " ends after the code");
+            }
+            if ((die.tag == 0x05 || die.tag == 0x34) && die.hasLoc) {
+                ++variables;
+                // the location: one of the operations we write (DW_OP_reg*, breg*, regx, bregx, fbreg, deref)
+                Cursor e(die.loc, 0, die.loc.size());
+                while (e.at < e.end && !e.bad) {
+                    unsigned op = static_cast<unsigned>(e.u(1));
+                    if (op >= 0x50 && op <= 0x6f) continue;
+                    if (op >= 0x70 && op <= 0x8f) { e.sleb(); continue; }
+                    if (op == 0x90) { e.uleb(); continue; }
+                    if (op == 0x92) { e.uleb(); e.sleb(); continue; }
+                    if (op == 0x91) { e.sleb(); continue; }
+                    if (op == 0x06) continue;
+                    return fail(".debug_info: variable " + die.name + " has an unknown location operation " + std::to_string(op));
+                }
+                if (e.bad) return fail(".debug_info: variable " + die.name + " has a cut-short location");
+            }
+        }
+    }
+    // The name a debugger shows for the type at a unit offset.
+    std::function<std::string(std::uint64_t, int)> typeName = [&](std::uint64_t off, int depth) -> std::string {
+        auto it = dieAt.find(off);
+        if (it == dieAt.end() || depth > 8) return "?";
+        const Die& t = dies[it->second];
+        if (t.tag == 0x0f) return t.hasType ? "*" + typeName(t.typeRef, depth + 1) : "*void";
+        if (t.tag == 0x01) {
+            std::uint64_t n = 0;
+            for (std::size_t k = it->second + 1; k < dies.size() && dies[k].parent == it->second + 1; ++k)
+                if (dies[k].tag == 0x21) n = dies[k].count;
+            return typeName(t.typeRef, depth + 1) + "[" + std::to_string(n) + "]";
+        }
+        return t.name;
+    };
+    int varsChecked = 0;
+    if (!varsPath.empty()) {
+        if (!haveInfo) return fail("no .debug_info section");
+        std::ifstream ex(varsPath);
+        std::string text;
+        while (std::getline(ex, text)) {
+            if (text.empty() || text[0] == '#') continue;
+            std::istringstream ls(text);
+            std::string fn, var, type;
+            ls >> fn >> var >> type;
+            if (type.empty()) return fail("bad line in the vars file: " + text);
+            bool sub = false, ok = false;
+            std::string got;
+            for (std::size_t k = 0; k < dies.size(); ++k) {
+                if (dies[k].tag != 0x2e || dies[k].name != fn) continue;
+                sub = true;
+                for (std::size_t j = k + 1; j < dies.size() && dies[j].parent == k + 1; ++j) {
+                    if ((dies[j].tag != 0x05 && dies[j].tag != 0x34) || dies[j].name != var) continue;
+                    got = typeName(dies[j].typeRef, 0) + (dies[j].hasLoc ? "" : " (no location)");
+                    ok = ok || (dies[j].hasLoc && typeName(dies[j].typeRef, 0) == type);
+                }
+            }
+            if (!sub) return fail("no subprogram '" + fn + "' in .debug_info");
+            if (!ok) return fail("subprogram " + fn + ": no variable " + var + " of type " + type + " with a location (found: " +
+                                 (got.empty() ? "none" : got) + ")");
+            ++varsChecked;
+        }
+    }
+
     // ---- the expected rows
     int checked = 0;
-    if (argc >= 3) {
-        std::ifstream ex(argv[2]);
+    if (!rowsPath.empty()) {
+        std::ifstream ex(rowsPath);
         std::string text;
         while (std::getline(ex, text)) {
             if (text.empty() || text[0] == '#') continue;
@@ -313,6 +559,10 @@ int main(int argc, char** argv) {
             ++checked;
         }
     }
-    std::printf("ok: %zu rows, %zu functions, %d expected rows found\n", rows.size(), funcs.size(), checked);
+    std::printf("ok: %zu rows, %zu functions, %d expected rows found", rows.size(), funcs.size(), checked);
+    if (haveInfo)
+        std::printf("; .debug_info: %zu entries, %zu subprograms, %zu located variables, %d expected variables found",
+                    dies.size(), subprograms, variables, varsChecked);
+    std::printf("\n");
     return 0;
 }

@@ -1,0 +1,14 @@
+ended within 50 ms: false
+done: false
+killed: 137
+done: true
+wait again: 137
+output: to output
+error: to error
+ended: true code 3
+CHILD NUMBER 0|SECOND LINE| (exit 0)
+CHILD NUMBER 1|SECOND LINE| (exit 0)
+CHILD NUMBER 2|SECOND LINE| (exit 0)
+CHILD NUMBER 3|SECOND LINE| (exit 0)
+write without kInput: not an open file
+start: no such file or folder

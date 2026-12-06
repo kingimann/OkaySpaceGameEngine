@@ -1,0 +1,22 @@
+module clipgraph_compare
+
+import okay.math
+
+// okay.math's sin, cos and acos (single and double precision) as C functions: clipgraph_compare.cpp gives the C++
+// copy of the clip graph (ClipGraphLogic.hpp) these in place of the C library's, so the two copies must then agree to
+// the bit. Our own code.
+export "C" function okay_test_cg_sinf(float x) -> float {
+    return math.Sin(x)
+}
+export "C" function okay_test_cg_cosf(float x) -> float {
+    return math.Cos(x)
+}
+export "C" function okay_test_cg_acosf(float x) -> float {
+    return math.Acos(x)
+}
+export "C" function okay_test_cg_sin(double x) -> double {
+    return math.Sin(x)
+}
+export "C" function okay_test_cg_acos(double x) -> double {
+    return math.Acos(x)
+}

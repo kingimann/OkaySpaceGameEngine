@@ -44986,6 +44986,8 @@ int main(int argc, char** argv) {
 
     ConsoleLog("Welcome to OkaySpace v" OKAY_ENGINE_VERSION
                ". Choose a 2D or 3D project to begin.");
+    // Which version runs Play's input glue (OKAY_OKAYSCRIPT_INPUT=1: the OkayScript one; docs/try_it.md "osinput").
+    Log::Info("[input] input glue: ", okay::inputlogic::ImplementationName());
 
     // Automatically check for a newer build at startup, in the background so it
     // never blocks the editor. The result is picked up in the main loop and, if

@@ -972,7 +972,9 @@ The intended path (design note 23) is gradual, one function or class at a time, 
    same ones in the same order.
 6. Call costs: a function the C++ inlined (a one-line check, a per-key test) is slower as a call into an object,
    and a callback that C++ inlined (a lambda) costs an indirect call each time. Measure both sides; a port that is
-   slower stays behind its `OKAY_OKAYSCRIPT_<NAME>` switch, off, until it is not.
+   slower does not run by default until it is not. The input glue, 1.6x to 3.2x slower per call, is in the engine
+   with its C++ beside it and runs only when `OKAY_OKAYSCRIPT_INPUT=1` is set at start, so it can be tried in a release
+   without making the release slower.
 
 Details: [Native Library Interoperability](Native-Library-Interoperability).
 

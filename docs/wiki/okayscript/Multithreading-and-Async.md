@@ -258,6 +258,12 @@ A Guard cannot leave the function that locked: it cannot be returned, stored in 
 A module variable may be a `Mutex` only of data that needs no cleanup (`sync.Mutex<long>`); a `Mutex<List<T>>` is shared
 through `sync.Shared` or a field of a `shareable class` (OS2060 for a module variable).
 
+A Mutex (like an Atomic or a Channel) is never copied: a function that takes it as a plain parameter
+(`function Bump(sync.Mutex<long> m)`) gets the caller's own Mutex, lent; `var b = a` moves it; taking it out of a
+field or a module variable is refused (OS2058). `spawn F(m)` cannot lend it to a new thread (OS2081). (Before
+2026-12-06 a plain parameter got a copy, and the function locked that copy instead: see [Common Errors and
+Solutions](Common-Errors-and-Solutions#a-mutex-an-atomic-or-a-channel-is-never-copied).)
+
 ```okayscript run
 module main
 import okay.thread

@@ -1,0 +1,1 @@
+bad/mutex_copy_var.okay:8:13: error OS2059: `a` was moved on line 7: it cannot be used until it is set again

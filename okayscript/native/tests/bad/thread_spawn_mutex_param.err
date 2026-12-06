@@ -1,0 +1,1 @@
+bad/thread_spawn_mutex_param.okay:13:23: error OS2081: `m` of Add borrows a Mutex<long>, and a borrow cannot go to another thread: take it with `own Mutex<long> m`

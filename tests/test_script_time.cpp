@@ -10,6 +10,7 @@
 //
 // Every frame time is made up; nothing sleeps.
 #include "test_framework.hpp"
+#include "okayscript_test_object.hpp"
 #include <Okay.hpp>
 #include "okay/Core/GameLoop.hpp"
 #include "okay/Scripting/NextScriptVM.hpp"
@@ -32,21 +33,10 @@ static void Fresh() {
 }
 
 // One OkayScript object with `body` as its script.
-struct Okay {
-    Scene scene{"S"};
-    ScriptComponent* sc = nullptr;
-    bool ok = false;
-    explicit Okay(const std::string& body) {
-        sc = scene.CreateGameObject("Hero")->AddComponent<ScriptComponent>();
-        std::string e;
-        ok = sc->LoadSource(body, &e);
-        if (!ok) std::printf("  parse error: %s\n", e.c_str());
-        scene.Start();
-    }
+struct Okay : OkayScriptTestObject {
+    using OkayScriptTestObject::OkayScriptTestObject;
     // One frame: Time steps by `real`, then the scene updates by the scaled step (what a loop host does).
     void Frame(float real) { Time::Step(real); scene.Update(Time::DeltaTime()); }
-    float F(const char* n) { return sc->VM()->GetGlobal(n).AsFloat(); }
-    bool B(const char* n) { return sc->VM()->GetGlobal(n).AsBool(); }
 };
 
 // One typed-language object.

@@ -177,8 +177,8 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 8 | Windows x64 | **Done in our stand-ins; partly on real Windows** | 2026-12-02/03 (sections 17, 20, 28, 33) | the exit test asks for the whole test set on Windows CI: 36 programs and 11 interop programs run there today; `.pdata` in programs |
 | 9 | C interop and libraries | **Done for objects** | 2026-12-02/03 (sections 21, 33, 37, 40, 41, 42) | `okayscript build --lib`/`--shared` options (a shared library is linked by g++ from our objects today); loading a dynamic library at run time and COM-style calls (23.2 row 17) |
 | 10 | Threads | **Done** | 2026-12-03 (section 30) | spawning a lambda or a method; `Once`, `WaitGroup`, read-write locks, timed waits, thread pools |
-| 11 | Optimizer | **Done for the speed target** | 2026-12-02/03 (sections 25, 26, 32, 39, 45) | (round F1, 2026-12-05, #1575, added conditional moves and bounds checks taken out of counted loops by loop versioning; round I1, #1579, devirtualization, inlining and calls run while compiling) strength reduction, memory operands, unrolling, vectorization, struct results in registers, AArch64 division by a constant and addressing modes ([Faster Than C++](Faster-Than-Cpp)); the IR stays non-SSA (decided, see below) |
-| 12 | Debug and tools | **Partly done** | language server 2026-12-03 (section 31); unwind tables (44) | DWARF types and variables, `okayscript debug`, `profile`, `fmt`; rename in the language server (`okayscript migrate` done 2026-12-05, #1573) |
+| 11 | Optimizer | **Done for the speed target** | 2026-12-02/03 (sections 25, 26, 32, 39, 45) | (round F1, #1575: conditional moves and loop versioning for bounds checks; round I1, #1579: devirtualization, inlining, calls run while compiling) specialization for function values, struct results in registers, AArch64 division by a constant and addressing modes; the IR stays non-SSA (decided, see below) |
+| 12 | Debug and tools | **Mostly done** (2026-12-05) | language server 2026-12-03 (section 31); unwind tables (44); `migrate` 2026-12-05; `fmt`, rename and formatting in the language server, DWARF types and variables (linux-x64), `profile` (Linux x86-64) 2026-12-05, register locations as location lists 2026-12-06 (design note "Stage 12 tools") | `okayscript debug`; a variable that moves between a register and memory is shown only while in its register (one range per variable); DWARF for linux-arm64 and PDB for Windows; `profile` of other threads and other machines |
 | 13 | ARM64 | **Done in our simulator; partly on real ARM64** | 2026-12-02/03 (sections 18, 20, 37) | the exit test asks for the whole test set on an ARM64 runner: 36 programs and 11 interop programs run there today |
 | 14 | Async and networking | **In part** | async 2026-12-05: the executor, `async`/`await` and timers (and in game scripts, tasks once a frame in game time); networking 2026-12-06: `okay.net` (TCP, UDP, IPv4/IPv6 addresses, DNS of our own on Linux, `GetAddrInfoW` on Windows, `net.Poller` over epoll / `WSAPoll`), linux-x64, linux-arm64, windows-x64 in our simulator and stand-ins over loopback | awaiting socket readiness from `async` code (an executor that waits on `net.Poller`), an IOCP backend; `okay.net` not yet run on real Windows or real ARM64; no TLS |
 | 15 | Self-hosting; engine scripts native | **Started** (step 1 of 5) | lexer 2026-12-03 (section 27) | the parser, checker, lowering and back end in OkayScript; `GameScripts.dll` for engine scripts |
@@ -276,11 +276,9 @@ page shows them as working code. Each moves into the tables above when it merges
 |---|---|
 | `claude2/okayscript-async-io` | `await` on sockets, files and child programs (an executor that waits on the poller) |
 | `claude2/okayscript-debug` | `okayscript debug`; PDB (CodeView) debug information for windows-x64 programs |
-| `claude2/okayscript-tools` | `okayscript fmt` and Format Document; rename across files in the language server; DWARF types and variables on linux-x64 so gdb shows locals |
 | `claude2/okayscript-stdlib-gaps` | buffered `okay.io`, seek and reads at an offset, environment changes, a working folder for a started program; `Once`, `WaitGroup`, `Condition`, `RwLock`, timed waits, `thread.Pool` |
 | `claude2/okayscript-vectorize-2` | a loop vectorizer and `--cpu` levels |
 | `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
-| `claude2/okayscript-shortest-digits` | the shortest digits when a float is printed (faster JSON writing) |
 | `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
 
 ## Tools
@@ -291,14 +289,14 @@ The plan for the `okayscript` command (design note 10):
 |---|---|
 | `okayscript build`, `check`, `run` | **Done** |
 | `okayscript script` (the script VM; the command picks the way, 2026-12-05) | **Done** |
-| `okayscript lsp` | **Done** except rename, references, signature help, incremental sync, several diagnostics at once |
+| `okayscript lsp` | **Done** except find references, signature help, incremental sync, several diagnostics at once (rename and formatting since 2026-12-05) |
 | VS Code extension | **Written**, unverified in VS Code |
 | `okayscript test` | **Planned** |
-| `okayscript fmt` (one fixed style) | **Planned** |
+| `okayscript fmt` (one fixed style) | **Done** 2026-12-05: `okayscript fmt [--check] <files or folders>`, and Format Document in the language server |
 | `okayscript doc` (internal pages from `///` comments) | **Planned** |
-| `okayscript migrate` (upgrade a project's scripts to the current syntax) | **Done** (2026-12-05, #1573); the `public` step is not merged |
-| `okayscript debug` (breakpoints, stepping, locals on our DWARF) | **Planned** (a branch, not merged); gdb can follow the stack today |
-| `okayscript profile` | **Planned**; perf can follow the stack today |
+| `okayscript migrate` (old script files to module files) | **Done** 2026-12-05 (point 14 above) |
+| `okayscript debug` (breakpoints, stepping, locals on our DWARF) | **Planned**; gdb shows lines, the stack, `info locals` and structs today (DWARF types and variables, 2026-12-05) |
+| `okayscript profile` | **Done (simple)** 2026-12-05: a sampling profiler on Linux x86-64 (ptrace, the main thread, 1 ms), the busiest functions and lines |
 | `okayscript pkg` (packages on our own server, signatures with libsodium) | **Planned** |
 | The engine's Script Editor with checker errors for module files | **Planned** (the Script Editor uses the VM's completion) |
 

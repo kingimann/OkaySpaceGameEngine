@@ -3053,7 +3053,7 @@ if(NOT WIN32)
         ${PROJECT_SOURCE_DIR}/launcher/Publishing/StorePage.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingWizard.cpp
         ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamFeatures.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingAudit.cpp
         ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingExport.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/Publishing.cpp
-        ${PROJECT_SOURCE_DIR}/shared/DownloadQueue.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp
+        ${PROJECT_SOURCE_DIR}/shared/DownloadQueue.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp
         ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
         ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)
     add_executable(test_publishing test_publishing.cpp test_publishing_web.cpp test_publishing_flow.cpp ${OKAY_PUBLISHING_SOURCES}

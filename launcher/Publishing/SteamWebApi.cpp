@@ -69,9 +69,7 @@ std::uint64_t U64(const json::Value* v) {
     if (!v) return 0;
     std::uint64_t n = 0;
     if (v->AsIndex(n)) return n;
-    if (!v->IsString() || v->string.empty() || v->string.size() > 20) return 0;
-    for (char c : v->string) { if (c < '0' || c > '9') return 0; n = n * 10 + (std::uint64_t)(c - '0'); }
-    return n;
+    return v->IsString() ? DigitsToU64(v->string) : 0;
 }
 std::uint64_t U64(const json::Value& o, const char* name) { return U64(GetCI(o, name)); }
 bool Truthy(const json::Value* v) {

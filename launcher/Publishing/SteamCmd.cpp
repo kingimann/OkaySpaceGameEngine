@@ -4,6 +4,9 @@
 #include "SteamCmd.hpp"
 
 #include "Process.hpp"          // tools/okay-cli: okaycli::Child, FindOnPath, Run
+#include "FileDialog.hpp"       // shared/: okay::filedialog::MatchPattern (the "*" / "?" match)
+
+#include "okay/Core/StringUtil.hpp"   // okay::str::LowerAscii
 
 #include <algorithm>
 #include <cctype>
@@ -37,10 +40,6 @@ void NapMs(int ms) {
 std::string EnvOr(const char* name) {
     const char* v = std::getenv(name);
     return v ? std::string(v) : std::string();
-}
-std::string Lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
 }
 std::string NowText() {
     const std::time_t t = std::time(nullptr);
@@ -245,7 +244,7 @@ CheckResult RunCheck(const std::string& steamcmd, int timeoutMs) {
     reader.Finish(r.exitCode, c.Stopped());
     r.lines = reader.TakeLines();
     for (const std::string& l : r.lines) {
-        const std::string low = Lower(l);
+        const std::string low = okay::str::LowerAscii(l);
         if (low.find("update complete") != std::string::npos || low.find("downloading update") != std::string::npos) r.updated = true;
         if (r.version.empty() && low.find("version") != std::string::npos) r.version = l;
     }
@@ -263,19 +262,6 @@ const char* CheckStateName(CheckState s) {
     return "";
 }
 
-bool WildcardMatch(const std::string& pattern, const std::string& name) {
-    const std::string p = Lower(pattern), n = Lower(name);
-    std::size_t pi = 0, ni = 0, star = std::string::npos, mark = 0;
-    while (ni < n.size()) {
-        if (pi < p.size() && (p[pi] == '?' || p[pi] == n[ni])) { ++pi; ++ni; }
-        else if (pi < p.size() && p[pi] == '*') { star = pi++; mark = ni; }
-        else if (star != std::string::npos) { pi = star + 1; ni = ++mark; }
-        else return false;
-    }
-    while (pi < p.size() && p[pi] == '*') ++pi;
-    return pi == p.size();
-}
-
 FolderSize MeasureContent(const std::string& folder, const std::vector<std::string>& exclusions) {
     FolderSize s;
     std::error_code ec;
@@ -286,7 +272,7 @@ FolderSize MeasureContent(const std::string& folder, const std::vector<std::stri
         if (!it->is_regular_file(ec)) continue;
         const std::string name = it->path().filename().string();
         bool skip = false;
-        for (const std::string& x : exclusions) if (WildcardMatch(x, name)) { skip = true; break; }
+        for (const std::string& x : exclusions) if (okay::filedialog::MatchPattern(x, name)) { skip = true; break; }
         if (skip) continue;
         ++s.files;
         s.bytes += (std::uint64_t)it->file_size(ec);

@@ -164,6 +164,8 @@ std::vector<Issue> CheckProduct(const Catalog& c, const Product& p);
 
 /// A Steam branch name Steam accepts here: letters, digits, '-', '_', '.' (1 to 64). Written from Valve's branch page.
 bool SteamBranchNameOk(const std::string& name);
+/// A 64-bit id written as decimal digits (build ids, SteamIDs, ids Steam sends as text). 0 for anything else or too big.
+std::uint64_t DigitsToU64(const std::string& s);
 /// "default" or "public": the branch every player gets.
 bool IsDefaultBranch(const std::string& name);
 

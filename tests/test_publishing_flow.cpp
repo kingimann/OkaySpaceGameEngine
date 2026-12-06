@@ -4,6 +4,8 @@
 #include "test_framework.hpp"
 
 #include "Publishing.hpp"
+#include "okay/Core/ImageWrite.hpp"   // okay::ImageWrite::Crc32
+#include "publishing_test_util.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -14,33 +16,13 @@
 
 namespace fs = std::filesystem;
 using namespace okaypub;
+using pubtest::Contains;
+using pubtest::Get;
+using pubtest::TempDir;
 
 namespace {
 
-fs::path TempDir(const std::string& name) {
-    const fs::path d = fs::temp_directory_path() / ("okay_publishing_test_" + name);
-    std::error_code ec;
-    fs::remove_all(d, ec);
-    fs::create_directories(d);
-    return d;
-}
-std::string Get(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-bool Contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
-
-// A PNG with only its signature and IHDR chunk (CRC-32 from RFC 1952's description), enough for a header read.
-std::uint32_t Crc32(const std::string& s) {
-    std::uint32_t c = 0xFFFFFFFFu;
-    for (unsigned char b : s) {
-        c ^= b;
-        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
-    }
-    return c ^ 0xFFFFFFFFu;
-}
+// A PNG with only its signature and IHDR chunk (CRC-32 by okay::ImageWrite::Crc32), enough for a header read.
 void Be32(std::string& o, std::uint32_t v) { for (int i = 3; i >= 0; --i) o.push_back((char)((v >> (8 * i)) & 0xFF)); }
 fs::path Png(const fs::path& dir, const std::string& name, int w, int h) {
     std::string body = "IHDR";
@@ -50,7 +32,7 @@ fs::path Png(const fs::path& dir, const std::string& name, int w, int h) {
     std::string f = "\x89PNG\r\n\x1a\n";
     Be32(f, 13);
     f += body;
-    Be32(f, Crc32(body));
+    Be32(f, okay::ImageWrite::Crc32(body));
     const fs::path p = dir / name;
     std::ofstream(p, std::ios::binary) << f;
     return p;

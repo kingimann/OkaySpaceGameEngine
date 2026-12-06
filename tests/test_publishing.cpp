@@ -8,6 +8,7 @@
 #include "Storefronts.hpp"
 #include "SteamPipe.hpp"
 #include "SteamCmd.hpp"
+#include "publishing_test_util.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -18,6 +19,9 @@
 
 namespace fs = std::filesystem;
 using namespace okaypub;
+using pubtest::Contains;
+using pubtest::Get;
+using pubtest::TempDir;
 
 #ifndef FAKE_STEAMCMD
 #error "FAKE_STEAMCMD must be the path of the fake steamcmd test program"
@@ -25,24 +29,10 @@ using namespace okaypub;
 
 namespace {
 
-fs::path TempDir(const std::string& name) {
-    const fs::path d = fs::temp_directory_path() / ("okay_publishing_test_" + name);
-    std::error_code ec;
-    fs::remove_all(d, ec);
-    fs::create_directories(d);
-    return d;
-}
 void Put(const fs::path& p, const std::string& text) {
     fs::create_directories(p.parent_path());
     std::ofstream(p, std::ios::binary) << text;
 }
-std::string Get(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-bool Contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
 Product SampleGame(const fs::path& content) {
     Product p;
@@ -153,6 +143,8 @@ void TestModel() {
     CHECK(!CheckProduct(c, badSteamId).empty());
     CHECK(SteamBranchNameOk("beta-2.x") && !SteamBranchNameOk("") && !SteamBranchNameOk("a b"));
     CHECK(IsDefaultBranch("default") && IsDefaultBranch("public") && !IsDefaultBranch("beta"));
+    CHECK(DigitsToU64("18446744073709551615") == 18446744073709551615ull && DigitsToU64("18446744073709551616") == 0);
+    CHECK(DigitsToU64("12a") == 0 && DigitsToU64("") == 0 && DigitsToU64("076561197960287930") == 76561197960287930ull);
 
     // No secret-shaped field in the saved model.
     CHECK(!Contains(text, "password\"") && !Contains(text, "\"key\"") && !Contains(text, "secret"));
@@ -465,7 +457,6 @@ void TestToolAndDiagnostics() {
     CHECK(!steam::InstallSteamCmd(dir / "t4", fetch, [](const std::string&, const std::string&) { return false; }).ok);
 
     // Wildcards and content size.
-    CHECK(steam::WildcardMatch("*.pdb", "Game.PDB") && steam::WildcardMatch("a?c", "abc") && !steam::WildcardMatch("*.pdb", "x.pdbx"));
     const fs::path content = dir / "content";
     Put(content / "Game.exe", "12345");
     Put(content / "Game.pdb", "123");

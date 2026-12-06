@@ -5,18 +5,18 @@
 
 #include "PublishingModel.hpp"
 #include "SteamWebApi.hpp"
+#include "publishing_test_util.hpp"
 
 #include <string>
 
 using namespace okaypub;
 using namespace okaypub::steam;
+using pubtest::Contains;
 using okay::backend::RecordingTransport;
 using okay::backend::Request;
 using okay::backend::Response;
 
 namespace {
-
-bool Contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
 Response Answer(long status, const std::string& body) {
     Response r;

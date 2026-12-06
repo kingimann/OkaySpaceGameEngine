@@ -260,6 +260,20 @@ bool StartDetached(const std::vector<std::string>& argv, const std::string& cwd,
     return true;
 }
 
+namespace {
+/// Write all of `bytes` to a pipe (Child's standard input, Pty's input). False when the reader is gone (ERROR_NO_DATA).
+bool WritePipeAll(HANDLE h, const std::string& bytes) {
+    std::size_t at = 0;
+    while (at < bytes.size()) {
+        DWORD put = 0;
+        const DWORD n = (DWORD)std::min<std::size_t>(bytes.size() - at, 65536);
+        if (!WriteFile(h, bytes.data() + at, n, &put, nullptr) || put == 0) return false;
+        at += put;
+    }
+    return true;
+}
+} // namespace
+
 // ---- Child (Windows) ---------------------------------------------------------------------------------------------
 struct Child::Impl {
     HANDLE process = nullptr, job = nullptr, outRead = nullptr, errRead = nullptr, inWrite = nullptr;
@@ -312,14 +326,7 @@ bool Child::StartWithInput(const std::vector<std::string>& argv, const std::stri
 bool Child::WriteInput(const std::string& bytes) {
     Impl& m = *impl_;
     if (!m.running || !m.inWrite) return false;
-    std::size_t at = 0;
-    while (at < bytes.size()) {
-        DWORD put = 0;
-        const DWORD n = (DWORD)std::min<std::size_t>(bytes.size() - at, 65536);
-        if (!WriteFile(m.inWrite, bytes.data() + at, n, &put, nullptr) || put == 0) return false;   // reader gone: ERROR_NO_DATA
-        at += put;
-    }
-    return true;
+    return WritePipeAll(m.inWrite, bytes);
 }
 void Child::CloseInput() {
     if (impl_->inWrite) { CloseHandle(impl_->inWrite); impl_->inWrite = nullptr; }
@@ -589,14 +596,7 @@ bool Pty::Read(std::string& out) {
 bool Pty::Write(const std::string& bytes) {
     Impl& m = *impl_;
     if (!m.running || !m.inWrite) return false;
-    std::size_t at = 0;
-    while (at < bytes.size()) {
-        DWORD put = 0;
-        const DWORD n = (DWORD)std::min<std::size_t>(bytes.size() - at, 65536);
-        if (!WriteFile(m.inWrite, bytes.data() + at, n, &put, nullptr) || put == 0) return false;
-        at += put;
-    }
-    return true;
+    return WritePipeAll(m.inWrite, bytes);
 }
 
 void Pty::Resize(int cols, int rows) {

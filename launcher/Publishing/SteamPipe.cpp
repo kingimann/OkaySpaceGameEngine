@@ -3,6 +3,8 @@
 // engine/src/Platform/StoreExport.cpp), written there from the same Valve SteamPipe page.
 #include "SteamPipe.hpp"
 
+#include "okay/Core/StringUtil.hpp"   // okay::str::LowerAscii
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -221,10 +223,6 @@ const std::vector<KnownError>& KnownErrors() {
 
 namespace {
 
-std::string Lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
 bool Has(const std::string& lowerLine, const char* lowerText) { return lowerLine.find(lowerText) != std::string::npos; }
 
 // A number at `at` in `s` ("12", "12.5"); `end` is set past it.
@@ -256,7 +254,7 @@ std::string UnitAfter(const std::string& s, std::size_t at, std::size_t& end) {
     std::size_t j = i;
     while (j < s.size() && std::isalpha((unsigned char)s[j])) ++j;
     end = j;
-    return Lower(s.substr(i, j - i));
+    return okay::str::LowerAscii(s.substr(i, j - i));
 }
 
 }  // namespace
@@ -302,7 +300,7 @@ void OutputReader::Feed(const std::string& bytes) {
         }
     }
     // A prompt waits on the same line with no line end: look at the unfinished line too. The prompt texts are unverified.
-    const std::string low = Lower(partial_);
+    const std::string low = okay::str::LowerAscii(partial_);
     if (Has(low, "steam guard code") || Has(low, "two-factor code") || Has(low, "two factor code")) {
         p_.phase = Phase::WaitingForGuardCode;
         p_.lastLine = MaskSecrets(partial_, secrets_);
@@ -317,7 +315,7 @@ void OutputReader::Line(const std::string& rawLine) {
     fresh_.push_back(trimmed);
     ++p_.lines;
     p_.lastLine = trimmed;
-    const std::string low = Lower(trimmed);
+    const std::string low = okay::str::LowerAscii(trimmed);
 
     // Phases. These line texts are from memory of steamcmd's output (unverified); an unknown line changes nothing.
     if (Has(low, "steam guard code") || Has(low, "two-factor code:") || Has(low, "two factor code")) p_.phase = Phase::WaitingForGuardCode;

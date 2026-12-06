@@ -145,8 +145,8 @@ struct DiagnosticsInput {
 /// Every check, in a fixed order, with plain results and fixes.
 std::vector<Diagnostic> RunDiagnostics(const DiagnosticsInput& in);
 
-/// Size and file count of a folder, leaving out files that match `exclusions` ("*.pdb" style, on file names).
 struct FolderSize { std::uint64_t bytes = 0; std::uint64_t files = 0; bool exists = false; };
+/// Size and file count of a folder, leaving out files that match `exclusions` ("*.pdb" style, on file names).
 FolderSize MeasureContent(const std::string& folder, const std::vector<std::string>& exclusions);
 /// A "*"/"?" pattern match on a file name, case-insensitive (SteamPipe wildcards).
 bool WildcardMatch(const std::string& pattern, const std::string& name);

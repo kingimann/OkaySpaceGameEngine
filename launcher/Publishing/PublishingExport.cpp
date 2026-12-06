@@ -2,7 +2,8 @@
 #include "PublishingExport.hpp"
 
 #include "Process.hpp"    // tools/okay-cli: okaycli::Child
-#include "SteamCmd.hpp"   // MeasureContent, WildcardMatch
+#include "SteamCmd.hpp"   // MeasureContent
+#include "FileDialog.hpp" // shared/: okay::filedialog::MatchPattern
 
 #include <cctype>
 #include <system_error>
@@ -98,7 +99,7 @@ bool CheckContentFolder(const std::string& folder, const std::vector<std::string
         bool exe = false;
         std::error_code ec;
         for (fs::directory_iterator it(fs::u8path(folder), ec), end; !ec && it != end; it.increment(ec))
-            if (steam::WildcardMatch("*.exe", it->path().filename().string())) exe = true;
+            if (okay::filedialog::MatchPattern("*.exe", it->path().filename().string())) exe = true;
         if (!exe) *warning = "There is no .exe directly in " + folder + "; check that it is the game's folder (fine for a Linux or macOS depot).";
     }
     return true;

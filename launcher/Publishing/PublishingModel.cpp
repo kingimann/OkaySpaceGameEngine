@@ -202,12 +202,7 @@ std::uint64_t U64Of(const json::Value& o, const char* k) {
     if (!v) return 0;
     std::uint64_t n = 0;
     if (v->AsIndex(n)) return n;
-    if (!v->IsString() || v->string.empty() || v->string.size() > 20) return 0;
-    for (char c : v->string) {
-        if (c < '0' || c > '9') return 0;
-        n = n * 10 + (std::uint64_t)(c - '0');
-    }
-    return n;
+    return v->IsString() ? DigitsToU64(v->string) : 0;
 }
 std::vector<std::string> StrList(const json::Value& o, const char* k) {
     std::vector<std::string> out;
@@ -389,6 +384,18 @@ bool SteamBranchNameOk(const std::string& name) {
     for (char c : name) if (!(std::isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.')) return false;
     return true;
 }
+std::uint64_t DigitsToU64(const std::string& s) {
+    if (s.empty() || s.size() > 20) return 0;
+    std::uint64_t n = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return 0;
+        const std::uint64_t d = (std::uint64_t)(c - '0');
+        if (n > (~0ull - d) / 10) return 0;   // past 2^64 - 1
+        n = n * 10 + d;
+    }
+    return n;
+}
+
 bool IsDefaultBranch(const std::string& name) { return name == "default" || name == "public"; }
 
 std::vector<Issue> CheckProduct(const Catalog& c, const Product& p) {

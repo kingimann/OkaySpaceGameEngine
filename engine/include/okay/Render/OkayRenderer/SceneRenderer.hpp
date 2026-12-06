@@ -20,6 +20,7 @@
 // again while the renderer runs and the new program replaces the old one (hot reload).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
@@ -152,7 +153,14 @@ public:
         bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
         std::uint32_t gpuCasters = 0;            ///< sun casters handed to the GPU culling pass (GpuShadowCulling)
         std::uint32_t gpuCasterGroups = 0;       ///< their mesh groups: one indirect draw per group and cascade
+        bool environment = false;          ///< the environment atlas lit the frame (image-based light)
+        bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
+        bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
     };
+    /// The environment atlas's bakes so far (a still scene bakes once).
+    std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
+    /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
+    std::uint32_t ProbeUploads() const { return m_probes.Uploads(); }
     /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
     /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
     /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
@@ -348,6 +356,8 @@ private:
     RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
     bool m_tHdr = false, m_tOut = false;
+    bool m_envFrame = false;    ///< this frame's environment atlas lit it (the SSR weight and SSR read it as lit does)
+    bool m_litLinear = false;   ///< this frame's lit works in linear light (the filmic output)
     int m_tSamples = 1;
     RenderTargetHandle m_out;                 // the post chain's display picture (RGBA8, read back)
     RenderTargetHandle m_depthRt;             // linear depth (half size) for AO / depth of field
@@ -377,6 +387,9 @@ private:
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;
+    EnvironmentLight m_env;          // the image-based light's atlas (built with the passes; baked when the sky changes)
+    ProbeGridTexture m_probes;       // the scene's baked light probes on the device
+    bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
     ParticleFramePass m_particles;
     PassProgram m_depthProg;

@@ -125,8 +125,13 @@ void ScreenQuad::Bind() const { if (m_dev) m_dev->SetVertexBuffer(m_vb); }
 
 // ---- SkyPass ------------------------------------------------------------------------------------------------------------
 
-bool SkyPass::Init(Device& dev) { return m_prog.Build(dev, "sky"); }
-void SkyPass::Destroy() { m_prog.Destroy(); }
+bool SkyPass::Init(Device& dev) {
+    if (!m_prog.Build(dev, "sky")) return false;
+    if (!m_octProg.Build(dev, "sky", std::string(), {{"OCTA", 1.0f}}))
+        Log::Warning("[OkayRenderer] sky directions (environment light): ", m_octProg.Error(), " (left out)");
+    return true;
+}
+void SkyPass::Destroy() { m_prog.Destroy(); m_octProg.Destroy(); }
 
 bool SkyPass::Wanted(const Scene& scene, bool postChain) {
     const auto& rs = scene.renderSettings;
@@ -134,9 +139,8 @@ bool SkyPass::Wanted(const Scene& scene, bool postChain) {
     return rs.skybox && SkyPassEnabled() && (procedural || postChain);
 }
 
-void SkyPass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, bool linearOut,
-                   const ScreenQuad& quad) {
-    if (!m_prog.Valid() || !quad.Valid()) return;
+// The sky's uniforms both forms share (the clock, the clouds' drift, the sun, the settings), advancing the clock.
+void SkyPass::SetSkyUniforms(PassProgram& p, const Scene& scene, const Vec3& eye, int w, int h) {
     const auto& rs = scene.renderSettings;
     const bool procedural = rs.skyMode == Scene::RenderSettings::SkyProcedural;
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -150,30 +154,61 @@ void SkyPass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const
     m_cloud[1] += (0.005f * rs.cloudSpeed + wind.z * 0.004f) * dt;
     const Vec3 sun = SunDirection();
     const SkyPalette pal = SkyPaletteFor(sun.y);
+    p.Uniform4("u_eye", eye.x, eye.y, eye.z, t);
+    p.Uniform4("u_sunDir", sun.x, sun.y, sun.z, 0.0f);
+    if (procedural) p.Uniform4("u_sunColor", pal.sun.x, pal.sun.y, pal.sun.z, 0.0f);
+    else p.Uniform4("u_sunColor", rs.skySunColor.r, rs.skySunColor.g, rs.skySunColor.b, 0.0f);
+    p.Uniform4("u_skyZenith", pal.zenith.x, pal.zenith.y, pal.zenith.z, 0.0f);
+    p.Uniform4("u_skyHorizon", pal.horizon.x, pal.horizon.y, pal.horizon.z, 0.0f);
+    p.Uniform4("u_skyGround", pal.ground.x, pal.ground.y, pal.ground.z, 0.0f);
+    p.Uniform4("u_skySun", rs.skySunDisc * 0.0174532925f, rs.skySunHalo, pal.sunDisc, rs.skyHaze);
+    p.Uniform4("u_skyNight", pal.night, rs.skyStarDensity, rs.skyStarBright, rs.skyStars ? 1.0f : 0.0f);
+    p.Uniform4("u_skyClouds", rs.cloudCover, rs.cloudDensity, rs.cloudScale, 0.0f);
+    p.Uniform4("u_cloudOffset", m_cloud[0], m_cloud[1], 0.0f, 0.0f);
+    p.Uniform4("u_skyMode", procedural ? 1.0f : 0.0f, rs.skyHorizonPos, rs.skySun ? 1.0f : 0.0f, rs.skySunSize);
+    p.Uniform4("u_gradTop", rs.skyTop.r, rs.skyTop.g, rs.skyTop.b, 0.0f);
+    p.Uniform4("u_gradHorizon", rs.skyHorizon.r, rs.skyHorizon.g, rs.skyHorizon.b, 0.0f);
+    p.Uniform4("u_gradBottom", rs.skyBottom.r, rs.skyBottom.g, rs.skyBottom.b, 0.0f);
+    p.Uniform4("u_gradSun", rs.skySunX, rs.skySunY, (float)w, (float)h);
+}
+
+void SkyPass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, bool linearOut,
+                   const ScreenQuad& quad) {
+    if (!m_prog.Valid() || !quad.Valid()) return;
+    const auto& rs = scene.renderSettings;
+    SetSkyUniforms(m_prog, scene, eye, w, h);
     const Mat4 inv = vp.Inverse();
     m_prog.Uniform("u_skyInvVP", inv.m);
-    m_prog.Uniform4("u_eye", eye.x, eye.y, eye.z, t);
-    m_prog.Uniform4("u_sunDir", sun.x, sun.y, sun.z, 0.0f);
-    if (procedural) m_prog.Uniform4("u_sunColor", pal.sun.x, pal.sun.y, pal.sun.z, 0.0f);
-    else m_prog.Uniform4("u_sunColor", rs.skySunColor.r, rs.skySunColor.g, rs.skySunColor.b, 0.0f);
-    m_prog.Uniform4("u_skyZenith", pal.zenith.x, pal.zenith.y, pal.zenith.z, 0.0f);
-    m_prog.Uniform4("u_skyHorizon", pal.horizon.x, pal.horizon.y, pal.horizon.z, 0.0f);
-    m_prog.Uniform4("u_skyGround", pal.ground.x, pal.ground.y, pal.ground.z, 0.0f);
-    m_prog.Uniform4("u_skySun", rs.skySunDisc * 0.0174532925f, rs.skySunHalo, pal.sunDisc, rs.skyHaze);
-    m_prog.Uniform4("u_skyNight", pal.night, rs.skyStarDensity, rs.skyStarBright, rs.skyStars ? 1.0f : 0.0f);
     m_prog.Uniform4("u_skyClouds", rs.cloudCover, rs.cloudDensity, rs.cloudScale, linearOut ? 1.0f : 0.0f);
-    m_prog.Uniform4("u_cloudOffset", m_cloud[0], m_cloud[1], 0.0f, 0.0f);
-    m_prog.Uniform4("u_skyMode", procedural ? 1.0f : 0.0f, rs.skyHorizonPos, rs.skySun ? 1.0f : 0.0f, rs.skySunSize);
-    m_prog.Uniform4("u_gradTop", rs.skyTop.r, rs.skyTop.g, rs.skyTop.b, 0.0f);
-    m_prog.Uniform4("u_gradHorizon", rs.skyHorizon.r, rs.skyHorizon.g, rs.skyHorizon.b, 0.0f);
-    m_prog.Uniform4("u_gradBottom", rs.skyBottom.r, rs.skyBottom.g, rs.skyBottom.b, 0.0f);
-    m_prog.Uniform4("u_gradSun", rs.skySunX, rs.skySunY, (float)w, (float)h);
     quad.Bind();
     RenderState st;
     st.depth = RenderState::Depth::Off;
     st.depthWrite = false;
     st.cull = RenderState::Cull::None;
     m_prog.Submit(view, st);
+}
+
+bool SkyPass::DrawDirections(std::uint16_t view, const Scene& scene, const Vec3& zenith, const Vec3& horizon,
+                             const Vec3& ground, bool sunOn, bool clouds, bool rowsFromTop, const ScreenQuad& quad) {
+    if (!m_octProg.Valid() || !quad.Valid()) return false;
+    const auto& rs = scene.renderSettings;
+    SetSkyUniforms(m_octProg, scene, Vec3{0, 0, 0}, 1, 1);
+    const SkyPalette pal = SkyPaletteFor(SunDirection().y);
+    m_octProg.Uniform4("u_skyMode", 1.0f, 0.0f, 0.0f, 0.0f);   // the Procedural branch, whatever the scene's mode
+    m_octProg.Uniform4("u_skyZenith", zenith.x, zenith.y, zenith.z, 0.0f);
+    m_octProg.Uniform4("u_skyHorizon", horizon.x, horizon.y, horizon.z, 0.0f);
+    m_octProg.Uniform4("u_skyGround", ground.x, ground.y, ground.z, 0.0f);
+    m_octProg.Uniform4("u_skySun", rs.skySunDisc * 0.0174532925f, rs.skySunHalo, sunOn ? pal.sunDisc : 0.0f, sunOn ? rs.skyHaze : 0.0f);
+    m_octProg.Uniform4("u_skyNight", sunOn ? pal.night : 0.0f, rs.skyStarDensity, rs.skyStarBright, 0.0f);
+    m_octProg.Uniform4("u_skyClouds", clouds ? rs.cloudCover : 0.0f, rs.cloudDensity, rs.cloudScale, 1.0f);   // linear light
+    m_octProg.Uniform4("u_skyOcta", rowsFromTop ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    quad.Bind();
+    RenderState st;
+    st.depth = RenderState::Depth::Off;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;
+    m_octProg.Submit(view, st);
+    return true;
 }
 
 // ---- ParticleFramePass --------------------------------------------------------------------------------------------------

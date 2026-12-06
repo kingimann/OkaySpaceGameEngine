@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
 
 #include "okay/Components/Character.hpp"
@@ -230,6 +231,8 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
         list.push_back({n, "", instanced, std::string(n) + " (INSTANCED)"});
     }
     list.push_back({"sky", "", none, "sky"});
+    list.push_back({"sky", "", {{"OCTA", 1.0f}}, "sky (OCTA)"});
+    list.push_back({"envlight", "", none, "envlight"});
     list.push_back({"particles", "", none, "particles"});
     for (const char* n : {"lineardepth", "contactshadow"}) {
         list.push_back({n, "", none, n});
@@ -430,6 +433,7 @@ void SceneRenderer::BuildVariants() {
 // the middle of a scene's submission. One that cannot be built is reported once and left out (the frame is complete
 // without it), as the old renderers do with their RHI passes. Also run again when a pass's file in OKAY_SHADER_DIR changes.
 void SceneRenderer::BuildPasses() {
+    m_env.Destroy();
     m_sky.Destroy(); m_post.Destroy(); m_particles.Destroy(); m_depthProg.Destroy(); m_contactProg.Destroy();
     m_presentProg.Destroy();
     auto pass = [&](bool& tried, bool& ok, const char* what, bool built, const std::string& why) {
@@ -443,6 +447,7 @@ void SceneRenderer::BuildPasses() {
     pass(m_particlesTried, m_particlesOk, "particle pass", m_particles.Init(m_dev), m_particles.Error());
     pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
     pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
+    pass(m_envTried, m_envOk, "environment light", quad && m_skyOk && m_env.Init(m_dev), m_env.Error());
     // The screen effects are made again on their next use (they are off unless asked for).
     m_screenFx.Destroy();
     for (int i = 0; i < 3; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); }
@@ -469,7 +474,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog", "volfog_atlas", "volfog_apply"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "envlight", "motion", "taa", "ssr", "volfog", "volfog_atlas", "volfog_apply"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -841,7 +846,8 @@ PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgr
     return &prog;
 }
 
-// The motion pass (mode 0: screen motion and distance) or the surface pass (mode 1: normal and how much it mirrors) of
+// The motion pass (mode 0: screen motion and distance), the surface pass (mode 1: normal and roughness) or the weight pass
+// (mode 2: the share lit gives its environment reflection) of
 // the opaque items, into the screen effects' targets (motion.okayshader). Rasterized with the jittered matrix; the motion
 // from this and the last frame's matrices without the jitter, and each object's last model matrix (skinned objects: the
 // object's motion only).
@@ -874,15 +880,26 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         prog.Uniform("u_mModel", it.model.m);
         prog.Uniform("u_mPrevFromCur", prevFromCur.m);
         prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
-        // Mode 2: lit's sky-reflection weight (its reflK = max(reflectivity, metalness), none when unlit or a custom
-        // surface), the fade by the roughness its gloss implies, the metalness and the colour that tints a metal's f0.
-        const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || mr->shader == MeshRenderer::Shader::Custom;
-        const float rough = std::min(std::max(1.0f - (mr->shininess - 4.0f) / 124.0f, 0.0f), 1.0f);
-        const float metal = std::min(std::max(mr->metallic, 0.0f), 1.0f);
-        const float reflK = unlit ? 0.0f : std::min(std::max(std::max(mr->reflectivity, metal), 0.0f), 1.0f);
-        prog.Uniform4("u_mMat", reflK, (1.0f - rough) * (1.0f - rough), metal);
-        auto lin = [&](float c) { return m_tHdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
-        prog.Uniform4("u_mBase", lin(mr->color.r), lin(mr->color.g), lin(mr->color.b), 1.0f);
+        // Modes 1 and 2: lit's reflectance (Pbr.hpp: the roughness from the shininess, or the importer's factor when a
+        // metal-roughness map scales it; the dielectric F0 from specular and reflectivity; the metalness and the colour
+        // that is a metal's F0), and the fade by roughness that leaves rough surfaces to lit's blurred environment. No
+        // reflection for unlit and custom surfaces.
+        if (mode > 0) {
+            const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || mr->shader == MeshRenderer::Shader::Custom;
+            const float rough = mr->metallicRoughnessMap.empty() ? pbr::RoughnessFromShininess(mr->shininess)
+                                : std::max(pbr::kMinRoughness, pbr::RoughnessFromImportedShininess(mr->shininess));
+            const float metal = std::min(std::max(mr->metallic, 0.0f), 1.0f);
+            const float f0 = mr->metallicRoughnessMap.empty() ? pbr::DielectricF0(mr->specular, mr->reflectivity)
+                                                              : pbr::DielectricF0(0.5f, mr->reflectivity);
+            const SsrSettings& ss = m_screenSettings.ssr;
+            const float span = std::max(ss.roughFadeEnd - ss.roughFadeStart, 1e-4f);
+            const float ft = std::min(std::max((rough - ss.roughFadeStart) / span, 0.0f), 1.0f);
+            const float fade = unlit ? 0.0f : 1.0f - ft * ft * (3.0f - 2.0f * ft);
+            prog.Uniform4("u_mMat", rough, fade, metal, f0);
+            auto lin = [&](float c) { return m_litLinear ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
+            prog.Uniform4("u_mBase", lin(mr->color.r), lin(mr->color.g), lin(mr->color.b), 1.0f);
+            if (mode == 2) m_env.Bind(prog, m_envFrame, m_white);
+        }
         RenderState st;
         st.depth = RenderState::Depth::LessEqual;
         st.cull = RenderState::Cull::None;
@@ -1358,6 +1375,22 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
     m_streamer->Plan();
 
+    // ---- image-based light and light probes ----------------------------------------------------------------------------
+    // The ambient colours (also the environment of a scene without a sky), then the environment atlas, baked again only when
+    // the sky changed: in a device frame of its own, so before anything of this frame is submitted.
+    Vec3 amb = SceneLights::AmbientColor();
+    if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
+    Vec3 ambSky, ambGround;
+    SceneAmbientColors(rs, amb, ambSky, ambGround);
+    const std::uint32_t bakesBefore = m_env.Bakes();
+    const bool envOn = m_envOk && m_skyOk && m_env.Update(scene, ambSky, ambGround, m_sky, m_quad);
+    m_stats.environment = envOn;
+    m_envFrame = envOn;
+    m_litLinear = rs.tonemap;
+    m_stats.environmentBaked = m_env.Bakes() != bakesBefore;
+    const bool probesOn = m_probes.Update(m_dev, (rs.probes.enabled && rs.probes.Baked()) ? &rs.probes : nullptr);
+    m_stats.probes = probesOn;
+
     // ---- the lights: the gathered list, or the global sun when the scene has none (as the GL renderer does) ----------
     std::vector<LightSample> lights = SceneLights::List();
     int sunIndex = SceneLights::SunIndex();
@@ -1447,11 +1480,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         m_stats.sky = true;
     }
 
-    // Frame-wide values.
-    Vec3 amb = SceneLights::AmbientColor();
-    if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
-    Vec3 ambSky, ambGround;
-    SceneAmbientColors(rs, amb, ambSky, ambGround);
+    // Frame-wide values (the ambient colours are above, with the environment).
     EnvSky().enabled = rs.skybox;
     EffectiveSkyColors(rs, EnvSky().top, EnvSky().horizon, EnvSky().bottom);
     const EnvSkyData& sky = EnvSky();
@@ -1459,6 +1488,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const float eyeU[4] = {eye.x, eye.y, eye.z, 0.0f};
     const float frameU[4] = {rs.tonemap ? 1.0f : 0.0f, hdr ? 1.0f : 0.0f, sky.enabled ? 1.0f : 0.0f, 0.0f};
     const float ambSkyU[4] = {ambSky.x, ambSky.y, ambSky.z, 0}, ambGroundU[4] = {ambGround.x, ambGround.y, ambGround.z, 0};
+    // The environment atlas (lit.okayshader u_env*): on, its last level, the Sky ambient mode's tint for the irradiance.
+    const bool skyAmbient = rs.ambientMode == Scene::RenderSettings::AmbientSky;
+    const float envU[4] = {envOn ? 1.0f : 0.0f, (float)(EnvironmentLight::kLevels - 1), (envOn && skyAmbient) ? std::max(rs.ambientSkyTint, 0.0f) : 0.0f, 0.0f};
+    float envRects[EnvironmentLight::kTiles * 4], envAtlasU[4];
+    m_env.TileRects(envRects, envAtlasU);
+    const TextureHandle envTex = envOn ? m_env.Atlas() : m_white;
+    float probeOrigin[4], probeDims[4], probeTex[4];
+    m_probes.Uniforms(probeOrigin, probeDims, probeTex);
+    const TextureHandle probeTexH = probesOn ? m_probes.Texture() : m_white;
     const float skyTop[4] = {sky.top.x, sky.top.y, sky.top.z, 0}, skyHor[4] = {sky.horizon.x, sky.horizon.y, sky.horizon.z, 0},
                 skyBot[4] = {sky.bottom.x, sky.bottom.y, sky.bottom.z, 0};
     const Vec3 fc = EffectiveFogColor(rs);
@@ -1580,6 +1618,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_lightUp", lup, 16);
         Uniform("u_lightMasks", masksU);
         Uniform("u_sunSoft", sunSoftU);
+        Uniform("u_env", envU);
+        Uniform("u_envRect", envRects, EnvironmentLight::kTiles);
+        Uniform("u_envAtlas", envAtlasU);
+        Uniform("u_probeOrigin", probeOrigin);
+        Uniform("u_probeDims", probeDims);
+        Uniform("u_probeTex", probeTex);
     };
 
     // One item's material: the lit program's properties (uniform okp_<name>) and its pictures. Two items whose
@@ -1661,6 +1705,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Bind("s_localShadowMap", localTex, depthCompare);
         SamplerDesc maskSmp; maskSmp.clamp = true;
         Bind("s_lightMasks", masksTex, maskSmp);
+        SamplerDesc envSmp; envSmp.clamp = true; envSmp.linear = true;   // the atlas and the probes: bilinear, no mips
+        Bind("s_envMap", envTex, envSmp);
+        Bind("s_probeGrid", probeTexH, envSmp);
     };
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.
@@ -1884,17 +1931,19 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (ssrOn) {
             DrawMotion(postView++, 1, cvp, vp, eye, w, h);
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
-            // lit's sky gradient (EnvSky) in the frame's light: linear when the frame is (the HDR chain), else as lit adds it.
+            // lit's sky gradient (EnvSky), its environment when the atlas could not be made, in lit's light: linear when
+            // lit works linearly (the filmic output), else as lit adds it.
             auto col = [&](const Vec3& c, float* out) {
                 const float v[3] = {c.x, c.y, c.z};
-                for (int i = 0; i < 3; ++i) out[i] = hdr ? std::pow(std::max(v[i], 0.0f), 2.2f) : v[i];
+                for (int i = 0; i < 3; ++i) out[i] = m_litLinear ? std::pow(std::max(v[i], 0.0f), 2.2f) : v[i];
             };
             float top[3], hor[3], bot[3];
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
             const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
-                                                             m_screenSettings.ssr, start, top, hor, bot, sky.enabled);
+                                                             m_screenSettings.ssr, start, top, hor, bot, m_litLinear,
+                                                             m_env, m_envFrame, m_white);
             if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 3; }
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }

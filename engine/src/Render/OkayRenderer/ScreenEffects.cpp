@@ -131,7 +131,8 @@ void ScreenEffects::Pass(std::uint16_t view, RenderTargetHandle dst, int w, int 
 RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
                                            const Mat4& vp, const Vec3& eye, const SsrSettings& s, float startOffset,
                                            const float skyTop[3], const float skyHorizon[3], const float skyBottom[3],
-                                           bool litSkyReflection) {
+                                           bool litLinear, const EnvironmentLight& env, bool envOn,
+                                           TextureHandle fallback) {
     m_passes = 0;
     if (!m_dev || !frame.Valid() || !m_motion.Valid() || !m_surface.Valid() || !m_weight.Valid()) return {};
     if (!EnsureFrameTarget(*m_dev, m_ssrOut, m_sw, m_sh, m_sf, w, h, format)) { m_error = "ssr target: " + m_dev->LastError(); return {}; }
@@ -149,7 +150,8 @@ RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle fr
     m_ssr.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
     m_ssr.Texture("surface", m_dev->RenderTargetColor(m_surface), nearest);
     m_ssr.Texture("weight", m_dev->RenderTargetColor(m_weight), nearest);
-    m_ssr.Uniform4("u_ssrMode", litSkyReflection ? 1.0f : 0.0f);
+    m_ssr.Uniform4("u_ssrMode", litLinear ? 1.0f : 0.0f);
+    env.Bind(m_ssr, envOn, fallback);
     Pass(view++, m_ssrOut, w, h, m_ssr);
     return m_ssrOut;
 }

@@ -43,7 +43,7 @@ template <class Draw>
 bool PanelWindow(const char* title, bool* open, const char*, Draw draw, float firstW = 440.0f, float firstH = 340.0f,
                  ImGuiWindowFlags flags = 0, const ImVec2* fit = nullptr) {
     if (open && !*open) return false;
-    if (!fit) ImGui::SetNextWindowSize(ImVec2(firstW * g_uiScale, firstH * g_uiScale), ImGuiCond_FirstUseEver);
+    if (!fit) ImGui::SetNextWindowSize(ImVec2(firstW * g_uiScaleAll, firstH * g_uiScaleAll), ImGuiCond_FirstUseEver);
     const bool shown = ImGui::Begin(title, open, flags);
     if (shown) {
         const ImVec2 p = ImGui::GetCursorScreenPos(), a = fit ? *fit : ImGui::GetContentRegionAvail();

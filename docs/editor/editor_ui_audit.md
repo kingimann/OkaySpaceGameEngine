@@ -3,7 +3,7 @@
 > **What this is:** a list of concrete problems in how the editor looks and feels, each with its file and line, what was fixed and what is
 > left. Owner request (2026-12-06): "focus an agent on improving the UI of the editor." Small, testable fixes, not a redesign.
 >
-> **Status:** batch 1 fixed (below); the rest is open.
+> **Status:** batches 1 and 2 fixed (below); the rest is open.
 >
 > **How it was done:** by reading the code (`editor/`, `okayui/`, `shared/`) and the earlier screenshot audits (`docs/ui/own_ui_toolkit.md`
 > sections 39 and 42, round 10, which looked at the running editor at 100%, 125% and 150%). **No new screenshots were taken this time.**
@@ -20,6 +20,12 @@
 | 4 | Default layout, `editor/main.cpp` `BuildLayoutPreset` (Default) | The bottom row (Console, Problems, Project) was always 22% of the height. At 1280 x 800 and 125% or 150%, once the Console's search box took a row of its own, no log line was left (round 10). | `okay::edlayout::DefaultBottomRatio` (`editor/EditorLayoutMath.hpp`): 22%, or enough for about 7 rows at the current size, up to 42% of the height. At 100% the layout is unchanged. | `editor_layout`: 100% unchanged, 125% and 150% get 7 rows, capped on a short window, unchanged on a tall one, safe before the size is known |
 | 5 | Add Part browser, `editor/main.cpp` (~35606, ~35691, ~36140) | 680 x 400 px, rows 24 px tall and a 210 px group list at every UI scale. At 150% the group names ("Items, Stats & Quests") ran into the counts. The counts sat at a fixed spot, so a 3-digit count was cut. | Width, height and row height follow the UI scale. The group list is as wide as its longest name plus a count needs. The counts are right-aligned by their own width. | none of its own (drawing code). Clicking in the browser is covered by `okayui_port_addpart` (PR #1622). |
 
+## Batch 2: fixed on `claude2/editor-ui-2`
+
+| # | Where | Problem | Fix | Test |
+|---|---|---|---|---|
+| 11 | `editor/main.cpp`: tab icons and tab padding (`TabIconPx`, `TabIconInset`, `TabPadX` ~4741), the Layout save box (~5111), the panel list rows (`PanelListRow` ~5138), a collapsed panel's restore width (~5264), the side tab strip (`SideStripWidth`, `DrawSideTabStrip` ~5459), the panel switcher (~5567), the Modeling window's page list and search box (~21631), the Inspector's spacing (`ComputeInspectorMetrics` ~23513), a Scene view box (~42114); `editor/OkayPanels.cpp` `PanelWindow` first size (~45) | These used `g_uiScale`, the display's scale only. Edit > Appearance > UI scale grows the fonts and the style (`ApplyTheme`) but not these, so with that slider the tab icons, the side strip, the Inspector's spacing and these widths stayed at 100%. | They use `g_uiScaleAll` (the display's scale times the slider), set in `ApplyTheme`. With the slider at 1.00x nothing changes. `g_uiScale` is now only read where `ApplyTheme` works out the scale. | none of its own (drawing code). Compile-checked. |
+
 ## Open: found, not fixed yet
 
 | # | Where | Problem | Size |
@@ -29,9 +35,8 @@
 | 8 | `okayui/screens/OkayUIEditorPanels.cpp` `DrawHierarchy` (~1402) | The OkayUI screen version of the Hierarchy indents children a fixed 22 px and draws its marks at 100% (`HierRowMetrics{}`). The editor does not draw this version today (it draws `editor/main.cpp` `DrawHierarchy`), so nothing is visible. | Small |
 | 9 | Dock tabs at 125% and 150% in the default 1280 x 800 window (round 10) | Tab titles are cut ("Consol...", "Pr..."). This is the intended cut for narrow panels. A tab could show its icon only when its title would be cut below 3 letters. | Medium |
 | 10 | Empty panels: `editor/*.cpp`, 53 places with a bare `TextDisabled("No ...")` at the top left (for example `AssetManagerWindow.cpp:302`, `BehaviorTreeWindow.cpp:1526`, `PluginsWindow.cpp:464`) | Most say what to do next, but they are styled three ways: the centred `EmptyState` (only 4 users in `main.cpp`), grey text at the top left, or grey text with a manual line break. One empty-state style used in a panel's main list (Plugins, Scene Manager, Timeline, Dialogue) would read better. | Medium |
-| 11 | `editor/main.cpp`: every size drawn by hand with `g_uiScale` (tab icons ~4740, side tabs ~5456, the Inspector's density metrics ~23510, ...) | `g_uiScale` is the display's scale only. Edit > Appearance > UI scale multiplies the style and the fonts (`ApplyTheme`) but not these, so with that slider they stay small. The new code in batch 1 uses `g_uiScaleAll` (both); the older places still use `g_uiScale`. | Small each |
 | 12 | The editor at 150% with a project open (round 10 only checked `examples/lighting`) | Not looked at: the Build Settings window, the Animator, the Timeline, the Modeling window and the Visual Script window at 150%. They have many fixed widths (item 6). | Audit |
 
-## How to try batch 1
+## How to try
 
-See `docs/try_it/editor-ui-1.md`.
+Batch 1: `docs/try_it/editor-ui-1.md`. Batch 2: `docs/try_it/editor-ui-2.md`.

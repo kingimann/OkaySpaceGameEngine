@@ -2249,7 +2249,7 @@ bool g_darkMode = true;         // Edit > Dark Mode / Light Mode (the only theme
 float g_uiScale = 1.00f;         // global UI scale (1.0 keeps the font crisp)
 // What the UI is scaled by in the end: the display's scale (g_uiScale) times Edit > Appearance > UI scale. Set by ApplyTheme. Sizes
 // drawn by hand (the Hierarchy's row marks, the Add Part browser) use it, so they follow both.
-static float g_uiScaleAll = 1.00f;
+float g_uiScaleAll = 1.00f;
 bool  g_firstRun = false;        // true when no settings file existed at load (brand-new install)
 int  g_gameResPreset = 0;        // Game-view resolution preset (persisted)
 int  g_symDefaultMask = 0;       // mesh edit: symmetry planes switched on whenever edit mode starts (1 = X, 2 = Y, 4 = Z); saved
@@ -4739,9 +4739,9 @@ static void DrawPanelIcon(ImDrawList* dl, ImVec2 c, float s, int icon, ImU32 col
 // main window), so the wider FramePadding.x is applied around just those two calls:
 // every other widget keeps the normal padding.
 static float g_tabIconPx = 0.0f;     // icon size on panel tabs (from the font, updated each frame)
-static float TabIconPx()    { return g_tabIconPx > 0.0f ? g_tabIconPx : std::round(12.0f * g_uiScale); }
-static float TabIconInset() { return std::round(7.0f * g_uiScale); }
-static float TabPadX()      { return TabIconInset() + TabIconPx() + std::round(6.0f * g_uiScale); }
+static float TabIconPx()    { return g_tabIconPx > 0.0f ? g_tabIconPx : std::round(12.0f * g_uiScaleAll); }
+static float TabIconInset() { return std::round(7.0f * g_uiScaleAll); }
+static float TabPadX()      { return TabIconInset() + TabIconPx() + std::round(6.0f * g_uiScaleAll); }
 struct TabPaddingScope {
     TabPaddingScope() { ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(TabPadX(), ImGui::GetStyle().FramePadding.y)); }
     ~TabPaddingScope() { ImGui::PopStyleVar(); }
@@ -5109,7 +5109,7 @@ static void DrawLayoutPopups() {
     if (!ImGui::BeginPopupModal("Save Layout", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextUnformatted("Save the current panel arrangement as:");
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(280.0f * g_uiScale);
+    ImGui::SetNextItemWidth(280.0f * g_uiScaleAll);
     const bool enter = ImGui::InputTextWithHint("##layoutname", "Layout name", s_name, sizeof(s_name), ImGuiInputTextFlags_EnterReturnsTrue);
     const std::string clean = okay::edtabs::CleanLayoutName(s_name);
     const bool builtIn = okay::edtabs::PresetFromName(clean) >= 0;
@@ -5136,14 +5136,14 @@ static bool PanelListRow(const char* label, int icon, bool selected, const char*
     ImGui::PushID(label);
     const float ic = TabIconPx();
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float w = std::max(ImGui::GetContentRegionAvail().x, 250.0f * g_uiScale);
+    const float w = std::max(ImGui::GetContentRegionAvail().x, 250.0f * g_uiScaleAll);
     const bool hit = ImGui::Selectable("##row", selected, ImGuiSelectableFlags_None, ImVec2(w, 0));
     const float h = ImGui::GetItemRectSize().y;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     DrawPanelIcon(dl, ImVec2(p.x + 2.0f + ic * 0.5f, p.y + h * 0.5f), ic, icon,
                   ImGui::GetColorU32(selected ? AccentCol(1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)));
     const float ty = p.y + (h - ImGui::GetTextLineHeight()) * 0.5f;
-    dl->AddText(ImVec2(p.x + ic + 10.0f * g_uiScale, ty), ImGui::GetColorU32(ImGuiCol_Text), label);
+    dl->AddText(ImVec2(p.x + ic + 10.0f * g_uiScaleAll, ty), ImGui::GetColorU32(ImGuiCol_Text), label);
     if (hint && *hint) {
         const float hw = ImGui::CalcTextSize(hint).x;
         dl->AddText(ImVec2(p.x + w - hw - 4.0f, ty), ImGui::GetColorU32(ImGuiCol_TextDisabled), hint);
@@ -5262,7 +5262,7 @@ static void DrawPanelTabMenu() {
                 if (!isCollapsed) { s_beforeCollapse[node->ID] = node->Size[ax]; node->SizeRef[ax] = stripH; node->WantLockSizeOnce = false; }
                 else {
                     auto it = s_beforeCollapse.find(node->ID);
-                    node->SizeRef[ax] = it != s_beforeCollapse.end() ? it->second : 280.0f * g_uiScale;
+                    node->SizeRef[ax] = it != s_beforeCollapse.end() ? it->second : 280.0f * g_uiScaleAll;
                 }
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shrink this tab group down to its tab strip (the other panels take the room).\nThe layout is saved like any resize.");
@@ -5457,14 +5457,14 @@ static void UpdateSideTabs() {
         else                                                w->WindowClass.DockNodeFlagsOverrideSet &= ~ImGuiDockNodeFlags_NoTabBar;
     }
 }
-static float SideStripWidth() { return std::round(64.0f * g_uiScale); }
+static float SideStripWidth() { return std::round(64.0f * g_uiScaleAll); }
 // The vertical strip itself: an icon + short name per panel of the side group.
 // Click shows that panel; right-click opens its tab menu.
 static void DrawSideTabStrip(float height) {
     const float w = SideStripWidth();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 4.0f * g_uiScale));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 2.0f * g_uiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 4.0f * g_uiScaleAll));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 2.0f * g_uiScaleAll));
     ImGui::BeginChild("##sidetabs", ImVec2(w, height), ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav);
     ImGuiDockNode* node = g_sideTabsNode ? ImGui::DockBuilderGetNode(g_sideTabsNode) : nullptr;
@@ -5487,7 +5487,7 @@ static void DrawSideTabStrip(float height) {
             if (active || hov)
                 dl->AddRectFilled(p, ImVec2(p.x + w, p.y + itemH), ImGui::GetColorU32(active ? ImGuiCol_TabSelected : ImGuiCol_TabHovered));
             if (active) {   // accent bar on the outer edge, like VS Code
-                const float bw = std::max(2.0f, std::round(2.0f * g_uiScale));
+                const float bw = std::max(2.0f, std::round(2.0f * g_uiScaleAll));
                 const float x0 = g_sideTabs == 2 ? p.x + w - bw : p.x;
                 dl->AddRectFilled(ImVec2(x0, p.y), ImVec2(x0 + bw, p.y + itemH), ImGui::GetColorU32(AccentCol(1.0f)));
             }
@@ -5565,7 +5565,7 @@ static void DrawPanelSwitcher() {
     ImGui::SetNextWindowViewport(vp->ID);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * g_uiScale, 10.0f * g_uiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * g_uiScaleAll, 10.0f * g_uiScaleAll));
     ImGui::Begin("##panelswitcher", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
                  ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove);
@@ -21629,7 +21629,7 @@ void DrawModeling(EditorState& ed) {
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Backslash, false)) sbToggle();
     {   // the page list (ModelingSidebarUi.cpp): icons + full names open, icons only folded; text is never cut
         const auto why = [&](int i) { return oked::modeltools::PageDisabledReason(kPages[i].needsMesh, haveMesh); };
-        const oked::modeltools::PageListResult pl = oked::modeltools::DrawPageList(s_sb, s_mdlPage, why, g_uiScale, ImGui::GetWindowSize().x);
+        const oked::modeltools::PageListResult pl = oked::modeltools::DrawPageList(s_sb, s_mdlPage, why, g_uiScaleAll, ImGui::GetWindowSize().x);
         if (pl.clicked >= 0) s_mdlPage = pl.clicked;
         if (pl.toggled) { g_view.modelingSidebar = oked::modeltools::SidebarToPref(s_sb); SaveSettings(); }
     }
@@ -21641,7 +21641,7 @@ void DrawModeling(EditorState& ed) {
     g_mdlCurPage = s_mdlPage;
     {   // Find a tool: type "bevel" or "round"; matches are listed with their page and outlined on that page.
         static char s_find[40] = "";
-        ImGui::SetNextItemWidth(-90.0f * g_uiScale);
+        ImGui::SetNextItemWidth(-90.0f * g_uiScaleAll);
         if (ImGui::InputTextWithHint("##mdlfind", "Find a tool (try: bevel, round, mirror, uv)...", s_find, sizeof(s_find))) g_mdlFind = s_find;
         ImGui::SameLine();
         if (ImGui::Button("Clear##mdlfind")) { s_find[0] = 0; g_mdlFind.clear(); }
@@ -23511,7 +23511,7 @@ void DrawInspector(EditorState& ed) {
     // Row spacing, field height and the value / label split come from the density setting (Appearance > Density)
     // and the panel's width (EditorLayoutMath.hpp): readable at the 440 px narrow width, consistent row heights.
     {
-        const auto im = okay::edlayout::ComputeInspectorMetrics((okay::edlayout::Density)g_view.density, g_uiScale,
+        const auto im = okay::edlayout::ComputeInspectorMetrics((okay::edlayout::Density)g_view.density, g_uiScaleAll,
                                                                 ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(im.itemSpacing.x, im.itemSpacing.y));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
@@ -42112,7 +42112,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
             }
             if (ImGui::MenuItem("Collapse camera overlay", nullptr, g_view.camHudCollapsed, g_view.camHud)) { g_view.camHudCollapsed = !g_view.camHudCollapsed; SaveSettings(); }
             ImGui::BeginDisabled(!g_view.camHud);
-            ImGui::SetNextItemWidth(130.0f * g_uiScale);
+            ImGui::SetNextItemWidth(130.0f * g_uiScaleAll);
             if (ImGui::SliderInt("Opacity##camhud", &g_view.camHudOpacityPct, 20, 100, "%d%%")) SaveSettings();
             ImGui::EndDisabled();
             if (ImGui::MenuItem("Object names", nullptr, g_view.showNames)) { g_view.showNames = !g_view.showNames; SaveSettings(); }

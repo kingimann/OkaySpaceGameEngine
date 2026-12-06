@@ -962,6 +962,17 @@ The intended path (design note 23) is gradual, one function or class at a time, 
 3. Run both on the same inputs and compare results bit for bit. The engine's Noise was ported this way and gives
    bit-identical results on 100,000 inputs per function (`tests/okayscript_compare/interop/noise_compare.cpp`).
 4. OkayScript can call the rest of the C++ code through `extern "C" { ... }` declarations (calls are `unsafe`).
+5. Code that walks C++ objects (a scene, components, another library's classes) moves in two parts: the decisions
+   move to OkayScript, and the C++ that reads the objects stays until those objects move. The C++ hands OkayScript
+   plain structs of facts (written out with the same fields in the same order on both sides, flags as
+   `unsigned char`), or a C callback with a context pointer when a fact must be read lazily, in order (a scene
+   question, a device read). A C++ template that took a lambda becomes a small `extern "C"` thunk per lambda type
+   that casts the context back. The engine's input glue was moved this way (`okayscript/engine/input/input.okay`,
+   design note 59.11); its comparison test also records every callback's questions and checks both sides ask the
+   same ones in the same order.
+6. Call costs: a function the C++ inlined (a one-line check, a per-key test) is slower as a call into an object,
+   and a callback that C++ inlined (a lambda) costs an indirect call each time. Measure both sides; a port that is
+   slower stays behind its `OKAY_OKAYSCRIPT_<NAME>` switch, off, until it is not.
 
 Details: [Native Library Interoperability](Native-Library-Interoperability).
 

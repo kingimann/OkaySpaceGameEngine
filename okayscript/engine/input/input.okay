@@ -1,0 +1,952 @@
+module engine.input.input
+import okay.math
+
+// The engine's input glue in OkayScript (docs/status/okayscript_migration.md, row "Input"; design note 59.11 of
+// docs/scripting/okayscript_systems_design.md): what engine/include/okay/Input/** and engine/src/Input/** decide, as
+// plain decisions on plain data:
+//   - TapHold (TapHold.hpp): one button, a tap or a hold.
+//   - The physical-key glue (PlatformKeys.hpp): the key a letter is on, the chars a key press or the held keys give
+//     the char-based keyboard feed, the mouse button masks, and the editor's Game-view button rule.
+//   - The touch controls (engine/src/Input/TouchControls.cpp): which on-screen control holds which finger or the
+//     mouse, and what a button, a directional pad and a joystick read.
+//   - Game input (engine/src/Input/GameInput.cpp): why a world action is blocked (in which order the reasons are
+//     asked), the shared Interact action's bindings, a component's use key, who owns a pickup or drop key, and when a
+//     lean key is taken.
+// The engine's C++ keeps what is not input logic: walking the scene and reading and writing components (the scene
+// is C++, row "Scenes"), and the calls into OkayInput (okayinput/, C++, its own row); it hands this file the facts and
+// is called back for device reads and scene questions. The C++ copy of every decision stays as the fallback
+// (engine/include/okay/Input/InputLogic.hpp, the `...Cpp` functions; an engine built with this file runs the C++ copy
+// unless OKAY_OKAYSCRIPT_INPUT=1 is set when it starts, while this one is slower per call: CLAUDE.md rule 2b);
+// tests/okayscript_compare/interop/input_compare.cpp
+// checks both give the same results, bit for bit for the floats (the same IEEE 754 single-precision operations in the
+// same order). Written from our own C++ (the functions named above); no outside source. Our own code.
+
+// ---- Key numbers: okay::platform::Key (USB HID usage ids) and okay::Input's key chars (their byte values) ----------
+const int hidUnknown = 0
+const int hidA = 4
+const int hidN1 = 30
+const int hidN0 = 39
+const int hidReturn = 40
+const int hidEscape = 41
+const int hidBackspace = 42
+const int hidTab = 43
+const int hidSpace = 44
+const int hidF1 = 58
+const int hidRight = 79
+const int hidLeft = 80
+const int hidDown = 81
+const int hidUp = 82
+const int hidKpEnter = 88
+const int hidKp1 = 89
+const int hidLCtrl = 224
+const int hidLShift = 225
+const int hidLGui = 227
+const int hidRCtrl = 228
+const int hidRShift = 229
+const int hidRGui = 231
+
+const int chUp = 1
+const int chDown = 2
+const int chLeft = 3
+const int chRight = 4
+const int chShift = 16
+const int chCtrl = 17
+const int chF1 = 128
+const int chCmd = 153
+const int chKp0 = 154
+
+// AppendExtendedKeys's table after the F keys and the numpad digits: a physical key, then the char it gives.
+function MakeExtendedTable() -> int[74] {
+    int[74] t = [
+        43, 9,      // Tab
+        73, 140,    // Insert
+        76, 141,    // Delete
+        74, 142,    // Home
+        77, 143,    // End
+        75, 144,    // PageUp
+        78, 145,    // PageDown
+        225, 146,   // LShift
+        229, 147,   // RShift
+        224, 148,   // LCtrl
+        228, 149,   // RCtrl
+        226, 151,   // LAlt
+        230, 152,   // RAlt
+        45, 45,     // Minus '-'
+        46, 61,     // Equals '='
+        47, 91,     // LeftBracket '['
+        48, 93,     // RightBracket ']'
+        49, 92,     // Backslash
+        51, 59,     // Semicolon ';'
+        52, 39,     // Apostrophe
+        53, 96,     // Grave '`'
+        54, 44,     // Comma ','
+        55, 46,     // Period '.'
+        56, 47,     // Slash '/'
+        98, 154,    // Kp0
+        84, 164,    // KpDivide
+        85, 165,    // KpMultiply
+        86, 166,    // KpMinus
+        87, 167,    // KpPlus
+        88, 168,    // KpEnter
+        99, 169,    // KpPeriod
+        57, 170,    // CapsLock
+        70, 171,    // PrintScreen
+        71, 172,    // ScrollLock
+        72, 173,    // Pause
+        83, 174,    // NumLock
+        101, 175    // Application (Menu)
+    ]
+    return t
+}
+int[74] extendedTable = MakeExtendedTable()
+
+// A C++ `char` (signed on the engine's targets) as an int: the low 8 bits, sign-extended. Keys travel as ints whose
+// low byte is the char; two keys are the same when their chars are.
+function Char(int v) -> int {
+    int b = v & 255
+    if (b >= 128) {
+        return b - 256
+    }
+    return b
+}
+
+// ---- TapHold ----------------------------------------------------------------------------------------------------
+
+// okay::TapHold's state (its three members, in order).
+public struct TapHoldState {
+    float held
+    bool down
+    bool fired
+}
+
+// Feed the button state once a frame: 0 nothing, 1 a tap (let go before `holdTime`), 2 a hold (still down at it).
+public function TapHoldUpdate(ref TapHoldState s, bool isDown, float dt, float holdTime) -> int {
+    int r = 0
+    if (isDown) {
+        if (!s.down) {
+            s.held = 0.0
+            s.fired = false
+        }
+        s.held += dt
+        if (!s.fired && s.held >= holdTime) {
+            s.fired = true
+            r = 2
+        }
+    } else if (s.down && !s.fired) {
+        r = 1
+    }
+    s.down = isDown
+    return r
+}
+
+// How far into the hold (0..1); 0 when up, once the hold fired, or for a hold time of 0 or less.
+public function TapHoldProgress(TapHoldState s, float holdTime) -> float {
+    if (!s.down || s.fired || holdTime <= 0.0) {
+        return 0.0
+    }
+    float p = s.held / holdTime
+    if (p < 0.0) {
+        return 0.0
+    }
+    if (p > 1.0) {
+        return 1.0
+    }
+    return p
+}
+
+// ---- Physical keys ------------------------------------------------------------------------------------------------
+
+// The key a letter or digit is on: what the layout reported (`found`), unless it reported none or the player reads
+// keys by position; then the key at that character's place on a US keyboard.
+public function KeyForLetter(int found, int c, bool byPosition) -> int {
+    if (found != hidUnknown && !byPosition) {
+        return found
+    }
+    if (c >= 97 && c <= 122) {          // 'a'..'z'
+        return hidA + (c - 97)
+    }
+    if (c >= 49 && c <= 57) {           // '1'..'9'
+        return hidN1 + (c - 49)
+    }
+    if (c == 48) {                      // '0'
+        return hidN0
+    }
+    return hidUnknown
+}
+
+// The chars one press of `key` gives the keyboard feed: the letters and digits on it (`charKey(ctx, c)` is the key of
+// character c), then Space, Enter, Escape, Backspace, Tab or an arrow as itself. Written to `out`; the count returned.
+unsafe function TapChars(int key, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => int charKey, ptr<unsigned char> out) -> long {
+    long n = 0
+    if (key == hidUnknown) {
+        return 0
+    }
+    for (int c = 97; c <= 122; c++) {
+        if (charKey(ctx, c) == key) {
+            out[n as unsigned long] = c as unsigned char
+            n += 1
+        }
+    }
+    for (int c = 48; c <= 57; c++) {
+        if (charKey(ctx, c) == key) {
+            out[n as unsigned long] = c as unsigned char
+            n += 1
+        }
+    }
+    int extra = 0
+    switch (key) {
+        case 44: extra = 32               // Space
+        case 40: extra = 13               // Return
+        case 88: extra = 13               // KpEnter
+        case 41: extra = 27               // Escape
+        case 42: extra = 8                // Backspace
+        case 43: extra = 9                // Tab
+        case 82: extra = chUp
+        case 80: extra = chLeft
+        case 81: extra = chDown
+        case 79: extra = chRight
+        default: extra = 0
+    }
+    if (extra != 0) {
+        out[n as unsigned long] = extra as unsigned char
+        n += 1
+    }
+    return n
+}
+
+// The chars of the main keys held now (`held(ctx, key)`): letters and digits by the layout, Space, Shift, Ctrl,
+// Command, Backspace, Enter, Escape when `escape`, and the arrows. Each test asks in the same order as the C++, and an
+// `||` asks its second key only when the first is up.
+unsafe function HeldMainKeys(ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => bool held,
+                             extern "C" (ptr<unsigned char>, int) => int charKey, bool escape, ptr<unsigned char> out) -> long {
+    long n = 0
+    for (int c = 97; c <= 122; c++) {
+        if (held(ctx, charKey(ctx, c))) {
+            out[n as unsigned long] = c as unsigned char
+            n += 1
+        }
+    }
+    for (int c = 48; c <= 57; c++) {
+        if (held(ctx, charKey(ctx, c))) {
+            out[n as unsigned long] = c as unsigned char
+            n += 1
+        }
+    }
+    if (held(ctx, hidSpace)) {
+        out[n as unsigned long] = 32
+        n += 1
+    }
+    if (held(ctx, hidLShift) || held(ctx, hidRShift)) {
+        out[n as unsigned long] = chShift as unsigned char
+        n += 1
+    }
+    if (held(ctx, hidLCtrl) || held(ctx, hidRCtrl)) {
+        out[n as unsigned long] = chCtrl as unsigned char
+        n += 1
+    }
+    if (held(ctx, hidLGui) || held(ctx, hidRGui)) {
+        out[n as unsigned long] = chCmd as unsigned char
+        n += 1
+    }
+    if (held(ctx, hidBackspace)) {
+        out[n as unsigned long] = 8
+        n += 1
+    }
+    if (held(ctx, hidReturn) || held(ctx, hidKpEnter)) {
+        out[n as unsigned long] = 13
+        n += 1
+    }
+    if (escape) {
+        out[n as unsigned long] = 27
+        n += 1
+    }
+    if (held(ctx, hidUp)) {
+        out[n as unsigned long] = chUp as unsigned char
+        n += 1
+    }
+    if (held(ctx, hidLeft)) {
+        out[n as unsigned long] = chLeft as unsigned char
+        n += 1
+    }
+    if (held(ctx, hidDown)) {
+        out[n as unsigned long] = chDown as unsigned char
+        n += 1
+    }
+    if (held(ctx, hidRight)) {
+        out[n as unsigned long] = chRight as unsigned char
+        n += 1
+    }
+    return n
+}
+
+// The chars of the extended keys held now: F1-F12, numpad 1-9, then the table above in its order.
+unsafe function ExtendedKeys(ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => bool held, ptr<unsigned char> out) -> long {
+    long n = 0
+    for (int k = 1; k <= 12; k++) {
+        if (held(ctx, hidF1 + (k - 1))) {
+            out[n as unsigned long] = (chF1 + k - 1) as unsigned char
+            n += 1
+        }
+    }
+    for (int k = 1; k <= 9; k++) {
+        if (held(ctx, hidKp1 + (k - 1))) {
+            out[n as unsigned long] = (chKp0 + k) as unsigned char
+            n += 1
+        }
+    }
+    for (unsigned long i = 0; i < 74; i += 2) {
+        if (held(ctx, extendedTable[i])) {
+            out[n as unsigned long] = extendedTable[i + 1] as unsigned char
+            n += 1
+        }
+    }
+    return n
+}
+
+// Input::FeedMouse's button bits (0 left, 1 right, 2 middle, 3 and 4 the side buttons) from a platform mouse mask
+// (bit button-1 for MouseLeft 1, MouseMiddle 2, MouseRight 3, MouseX1 4, MouseX2 5).
+public function MouseMask(unsigned int platformMask) -> unsigned int {
+    unsigned int mask = 0
+    if ((platformMask & 1) != 0) { mask = mask | 1 }      // left
+    if ((platformMask & 4) != 0) { mask = mask | 2 }      // right
+    if ((platformMask & 2) != 0) { mask = mask | 4 }      // middle
+    if ((platformMask & 8) != 0) { mask = mask | 8 }      // first side button
+    if ((platformMask & 16) != 0) { mask = mask | 16 }    // second side button
+    return mask
+}
+
+// The Input mouse button (0..4) of a platform button, or -1.
+public function MouseButton(int platformButton) -> int {
+    switch (platformButton) {
+        case 1: return 0
+        case 3: return 1
+        case 2: return 2
+        case 4: return 3
+        case 5: return 4
+        default: return -1
+    }
+}
+
+// The editor's Game view: a button counts only when it went down over the game, and stays until let go.
+public function GameViewButtons(unsigned int down, unsigned int pressed, bool overGame, ref unsigned int fromGame) -> unsigned int {
+    fromGame = fromGame & down
+    unsigned int over = 0
+    if (overGame) {
+        over = pressed & down
+    }
+    fromGame = (fromGame & (pressed ^ 0xFFFFFFFF)) | over
+    return fromGame
+}
+
+// ---- Touch controls -------------------------------------------------------------------------------------------------
+
+// A finger this frame (Input::Touch).
+public struct TouchFinger {
+    long id
+    float x
+    float y
+    unsigned char began
+    unsigned char ended
+}
+
+// An on-screen control: kind 0 button, 1 directional pad, 2 joystick. The zone is the control's rectangle on the
+// canvas now (origin top-left). The flags are 0 or 1.
+public struct TouchControl {
+    long fingerId
+    float originX
+    float originY
+    float sizeX
+    float sizeY
+    float valueX
+    float valueY
+    float knobX
+    float knobY
+    float floatX
+    float floatY
+    float deadZone
+    int kind
+    unsigned char hidden
+    unsigned char tracking
+    unsigned char hasFinger
+    unsigned char mouseHeld
+    unsigned char pressed
+    unsigned char floating
+    unsigned char diagonals
+    unsigned char pad
+}
+
+// The mouse as the touch controls see it.
+public struct TouchPointer {
+    float x
+    float y
+    unsigned char down
+    unsigned char pressed
+    unsigned char isTouch
+    unsigned char pad
+}
+
+// A dead zone and the pad's thresholds are kept below 0.9.
+function Clamp09(float v) -> float {
+    if (v < 0.0) { return 0.0 }
+    if (v > 0.9) { return 0.9 }
+    return v
+}
+
+// |x| for the comparisons here (a NaN compares false either way, as with std::fabs).
+function AbsF(float x) -> float {
+    if (x <= 0.0) {
+        return 0.0 - x
+    }
+    return x
+}
+
+function InZone(TouchControl c, float px, float py) -> bool {
+    return px >= c.originX && py >= c.originY && px < c.originX + c.sizeX && py < c.originY + c.sizeY
+}
+
+// Let go: what each control's Release() resets.
+function Release(ref TouchControl c) {
+    c.tracking = 0
+    c.hasFinger = 0
+    c.mouseHeld = 0
+    if (c.kind == 0) {
+        c.pressed = 0
+    } else {
+        c.valueX = 0.0
+        c.valueY = 0.0
+    }
+    if (c.kind == 2) {
+        c.knobX = 0.0
+        c.knobY = 0.0
+    }
+}
+
+// What one Sample keeps between the controls: the fingers taken this frame, the claims and whether the mouse is taken.
+struct Taken {
+    ptr<long> used
+    long nUsed
+    ptr<long> claims
+    long nClaims
+    bool mouse
+}
+
+// Follow the finger the control already owns, or the mouse it holds, or take a new finger that just landed in its
+// zone, or the mouse just pressed in it. True with the point to read in ax, ay; false when nothing is held.
+unsafe function Hold(ref TouchControl c, ptr<TouchFinger> fingers, long nf, ref Taken t, bool mouseDown, bool mousePressed,
+                     TouchPointer p, ref float ax, ref float ay) -> bool {
+    if (c.hasFinger != 0) {
+        long found = -1
+        for (long i = 0; i < nf; i++) {
+            if (fingers[i as unsigned long].id == c.fingerId) {
+                found = i
+            }
+        }
+        if (found >= 0) {
+            TouchFinger f = fingers[found as unsigned long]
+            // Claim the lift too, so the finger leaving a stick is not also a tap.
+            t.used[t.nUsed as unsigned long] = f.id
+            t.nUsed += 1
+            t.claims[t.nClaims as unsigned long] = f.id
+            t.nClaims += 1
+            if (f.ended == 0) {
+                ax = f.x
+                ay = f.y
+                c.tracking = 1
+                return true
+            }
+        }
+        Release(ref c)
+    }
+    if (c.mouseHeld != 0) {
+        if (!mouseDown || t.mouse) {
+            Release(ref c)
+        } else {
+            t.mouse = true
+            ax = p.x
+            ay = p.y
+            c.tracking = 1
+            return true
+        }
+    }
+    for (long i = 0; i < nf; i++) {
+        if (fingers[i as unsigned long].began == 0 || fingers[i as unsigned long].ended != 0) {
+            continue
+        }
+        TouchFinger f = fingers[i as unsigned long]
+        bool taken = false
+        for (long u = 0; u < t.nUsed; u++) {
+            if (t.used[u as unsigned long] == f.id) {
+                taken = true
+                break
+            }
+        }
+        if (taken || !InZone(c, f.x, f.y)) {
+            continue
+        }
+        c.hasFinger = 1
+        c.fingerId = f.id
+        c.tracking = 1
+        t.used[t.nUsed as unsigned long] = f.id
+        t.nUsed += 1
+        t.claims[t.nClaims as unsigned long] = f.id
+        t.nClaims += 1
+        ax = f.x
+        ay = f.y
+        return true
+    }
+    if (mousePressed && !t.mouse && p.isTouch == 0 && InZone(c, p.x, p.y)) {
+        c.mouseHeld = 1
+        c.tracking = 1
+        t.mouse = true
+        ax = p.x
+        ay = p.y
+        return true
+    }
+    c.tracking = 0
+    return false
+}
+
+// What a held directional pad reads: -1, 0 or 1 on each axis, y up; without diagonals the longer axis wins.
+function ReadPad(ref TouchControl c, float ax, float ay) {
+    float cx = c.originX + c.sizeX * 0.5
+    float cy = c.originY + c.sizeY * 0.5
+    float hx = 1.0
+    if (c.sizeX * 0.5 > 1.0) { hx = c.sizeX * 0.5 }
+    float hy = 1.0
+    if (c.sizeY * 0.5 > 1.0) { hy = c.sizeY * 0.5 }
+    float x = (ax - cx) / hx
+    float y = (cy - ay) / hy
+    float dead = Clamp09(c.deadZone)
+    if (AbsF(x) < dead) {
+        x = 0.0
+    } else if (x > 0.0) {
+        x = 1.0
+    } else {
+        x = -1.0
+    }
+    if (AbsF(y) < dead) {
+        y = 0.0
+    } else if (y > 0.0) {
+        y = 1.0
+    } else {
+        y = -1.0
+    }
+    if (c.diagonals == 0 && x != 0.0 && y != 0.0) {
+        if (AbsF(ax - cx) >= AbsF(ay - cy)) {
+            y = 0.0
+        } else {
+            x = 0.0
+        }
+    }
+    c.valueX = x
+    c.valueY = y
+}
+
+// What a held joystick reads: the knob (pixels from the centre, y down, at most the stick's radius) and the value
+// (-1..1, y up) after the dead zone. A floating stick centres where its finger landed.
+function ReadStick(ref TouchControl c, float ax, float ay, bool was) {
+    if (c.floating != 0 && !was) {
+        c.floatX = ax
+        c.floatY = ay
+    }
+    float ccx = c.originX + c.sizeX * 0.5
+    float ccy = c.originY + c.sizeY * 0.5
+    if (c.floating != 0) {
+        ccx = c.floatX
+        ccy = c.floatY
+    }
+    float half = c.sizeX
+    if (c.sizeY < c.sizeX) { half = c.sizeY }
+    half = half * 0.5
+    float rad = 1.0
+    if (1.0 < half) { rad = half }
+    float dx = ax - ccx
+    float dy = ay - ccy
+    float len = math.Sqrt(dx * dx + dy * dy)
+    if (len > rad) {
+        float s = rad / len
+        dx = dx * s
+        dy = dy * s
+    }
+    c.knobX = dx
+    c.knobY = dy
+    float vx = dx / rad
+    float vy = -dy / rad
+    float dead = Clamp09(c.deadZone)
+    float vlen = math.Sqrt(vx * vx + vy * vy)
+    if (vlen <= dead || vlen < 0.0001) {
+        c.valueX = 0.0
+        c.valueY = 0.0
+        return
+    }
+    float s = (vlen - dead) / (1.0 - dead)
+    if (s > 1.0) { s = 1.0 }
+    float k = s / vlen
+    c.valueX = vx * k
+    c.valueY = vy * k
+}
+
+// One control's frame, in place.
+unsafe function SampleOne(ref TouchControl c, ptr<TouchFinger> fingers, long nf, ref Taken t, bool mouseDown, bool mousePressed,
+                          TouchPointer p) {
+    if (c.hidden != 0) {
+        Release(ref c)
+        return
+    }
+    float ax = 0.0
+    float ay = 0.0
+    bool was = c.tracking != 0
+    bool on = Hold(ref c, fingers, nf, ref t, mouseDown, mousePressed, p, ref ax, ref ay)
+    if (c.kind == 0) {
+        c.pressed = c.tracking
+    } else if (!on) {
+        c.valueX = 0.0
+        c.valueY = 0.0
+        if (c.kind == 2) {
+            c.knobX = 0.0
+            c.knobY = 0.0
+        }
+    } else if (c.kind == 1) {
+        ReadPad(ref c, ax, ay)
+    } else {
+        ReadStick(ref c, ax, ay, was)
+    }
+}
+
+// One frame of every control, in the caller's order (buttons, pads, joysticks). `used` and `claims` have room for two
+// ids per control; the number of claims is returned.
+unsafe function TouchSample(ptr<TouchFinger> fingers, long nf, ptr<TouchControl> controls, long nc, TouchPointer p,
+                            ptr<long> used, ptr<long> claims) -> long {
+    bool allowMouse = p.isTouch == 0
+    bool mouseDown = p.down != 0 && allowMouse
+    bool mousePressed = p.pressed != 0 && allowMouse
+    var t = Taken { used = used, nUsed = 0, claims = claims, nClaims = 0, mouse = false }
+    for (long i = 0; i < nc; i++) {
+        SampleOne(ref controls[i as unsigned long], fingers, nf, ref t, mouseDown, mousePressed, p)
+    }
+    return t.nClaims
+}
+
+// ---- Game input -----------------------------------------------------------------------------------------------------
+
+// The reasons GameInputBlockReason gives, in the order it asks them, and the GameInputMask bit of each:
+// 1 pause (Pause), 2 bag (Bag), 3 chest, 4 craft, 5 text, 6 modal, 7 dialogue, 8 sequence, 9 map (Bag), 10 pointer.
+function ReasonBit(int r) -> unsigned int {
+    switch (r) {
+        case 1: return 1
+        case 2: return 2
+        case 3: return 4
+        case 4: return 8
+        case 5: return 16
+        case 6: return 32
+        case 7: return 64
+        case 8: return 256
+        case 9: return 2
+        case 10: return 128
+        default: return 0
+    }
+}
+
+// The first reason in `mask` whose scene fact holds (`probe(ctx, reason)`, asked in order), or 0.
+unsafe function BlockReason(unsigned int mask, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => bool probe) -> int {
+    for (int r = 1; r <= 10; r++) {
+        if ((mask & ReasonBit(r)) != 0 && probe(ctx, r)) {
+            return r
+        }
+    }
+    return 0
+}
+
+// One binding of the Interact action: kind 1 key (code is its char), 2 mouse button, 3 controller button, 0 other.
+public struct UseBinding {
+    int kind
+    int code
+    int player
+}
+
+// Read the Interact action's bindings: `what` 0 held, 1 pressed this frame, 2 released this frame; `pads` false
+// leaves out the controller buttons. `read(ctx, device, what, code, player)` reads one device.
+unsafe function InteractRead(ptr<UseBinding> b, long n, int what, bool pads, ptr<unsigned char> ctx,
+                             extern "C" (ptr<unsigned char>, int, int, int, int) => bool read) -> bool {
+    for (long i = 0; i < n; i++) {
+        UseBinding x = b[i as unsigned long]
+        if (x.kind == 1) {
+            if (read(ctx, 1, what, Char(x.code), 0)) { return true }
+        } else if (x.kind == 2) {
+            if (read(ctx, 2, what, x.code, 0)) { return true }
+        } else if (x.kind == 3 && pads) {
+            if (read(ctx, 3, what, x.code, x.player)) { return true }
+        }
+    }
+    return false
+}
+
+// `key` is one of the Interact action's keyboard bindings.
+unsafe function IsInteractKey(ptr<UseBinding> b, long n, int key) -> bool {
+    int k = Char(key)
+    if (k == 0) {
+        return false
+    }
+    for (long i = 0; i < n; i++) {
+        UseBinding x = b[i as unsigned long]
+        if (x.kind == 1 && Char(x.code) == k) {
+            return true
+        }
+    }
+    return false
+}
+
+// The Interact action's default key, 'e': a component key equal to it follows the action.
+const int interactDefaultKey = 101
+
+// A component's use key pressed this frame: 'e' follows the Interact action, any other key is read as it is, 0 is off.
+unsafe function UseKeyDown(int componentKey, bool pads, ptr<UseBinding> b, long n, ptr<unsigned char> ctx,
+                           extern "C" (ptr<unsigned char>, int, int, int, int) => bool read) -> bool {
+    int k = Char(componentKey)
+    if (k == 0) {
+        return false
+    }
+    if (k == interactDefaultKey) {
+        return InteractRead(b, n, 1, pads, ctx, read)
+    }
+    return read(ctx, 4, 1, k, 0)
+}
+
+// The component key `componentKey` answers to the physical key `key`.
+unsafe function UseKeyIs(int componentKey, int key, ptr<UseBinding> b, long n) -> bool {
+    int ck = Char(componentKey)
+    int k = Char(key)
+    if (ck == 0 || k == 0) {
+        return false
+    }
+    if (ck == interactDefaultKey) {
+        return IsInteractKey(b, n, k)
+    }
+    return ck == k
+}
+
+// The binding whose label names a component's use key (its first key or mouse binding when the key is 'e'), or -1.
+unsafe function UseKeyNameBinding(int componentKey, ptr<UseBinding> b, long n) -> long {
+    if (Char(componentKey) == interactDefaultKey) {
+        for (long i = 0; i < n; i++) {
+            int kind = b[i as unsigned long].kind
+            if (kind == 1 || kind == 2) {
+                return i
+            }
+        }
+    }
+    return -1
+}
+
+// A HoldPrompt whose object holds something: its drop keys.
+public struct HoldFact {
+    int dropKey
+    int altDropKey
+}
+
+// An enabled ItemPickup: where it is, its reach, its key, in hands, and whether its object is there and active.
+public struct PickupFact {
+    float x
+    float y
+    float z
+    float range
+    int interactKey
+    unsigned char held
+    unsigned char usable
+    unsigned char pad0
+    unsigned char pad1
+}
+
+// InteractClaimsKey's facts: the inventory player's position, the key, whether an interactable in range wants it,
+// and whether there is an inventory player.
+public struct ClaimFacts {
+    float atX
+    float atY
+    float atZ
+    int key
+    unsigned char nearest
+    unsigned char havePlayer
+    unsigned char pad0
+    unsigned char pad1
+}
+
+// Pickup or drop owns `key` this frame: an interactable in range wants it, a held item drops on it, or a pickup in
+// reach of the player answers to it.
+unsafe function InteractClaimsKey(ClaimFacts f, ptr<HoldFact> holds, long nh, ptr<PickupFact> pk, long np, ptr<UseBinding> b, long n) -> bool {
+    int key = Char(f.key)
+    if (key == 0) {
+        return false
+    }
+    if (f.nearest != 0) {
+        return true
+    }
+    for (long i = 0; i < nh; i++) {
+        HoldFact h = holds[i as unsigned long]
+        if (UseKeyIs(h.dropKey, key, b, n) || (Char(h.altDropKey) != 0 && Char(h.altDropKey) == key)) {
+            return true
+        }
+    }
+    if (f.havePlayer == 0) {
+        return false
+    }
+    for (long i = 0; i < np; i++) {
+        PickupFact p = pk[i as unsigned long]
+        if (!UseKeyIs(p.interactKey, key, b, n) || p.held != 0 || p.usable == 0) {
+            continue
+        }
+        float dx = p.x - f.atX
+        float dy = p.y - f.atY
+        float dz = p.z - f.atZ
+        if (math.Sqrt(dx * dx + dy * dy + dz * dz) <= p.range) {
+            return true
+        }
+    }
+    return false
+}
+
+// An enabled Seat: the leaning player's position and the seat's sitting point (when both have transforms), its use
+// radius, and whether the leaning player sits on it, a player is in range, and its occupant is a local Character.
+public struct SeatFact {
+    float whoX
+    float whoY
+    float whoZ
+    float sitX
+    float sitY
+    float sitZ
+    float useRadius
+    unsigned char occupantIsWho
+    unsigned char playerInRange
+    unsigned char measurable
+    unsigned char occupantLocal
+}
+
+public struct LeanFacts {
+    int key
+    unsigned char claimed
+    unsigned char haveWho
+    unsigned char keyDown
+    unsigned char pad
+}
+
+// A lean key is taken this frame: pickup or drop owns it, build mode is on and it is one of its keys, it is the
+// Interact key and a seat wants it, or it was just pressed and is a bag's toggle key. One press, one owner.
+unsafe function LeanKeyTaken(LeanFacts f, ptr<signed char> buildKeys, long nBuild, ptr<UseBinding> b, long n,
+                             ptr<SeatFact> seats, long ns, ptr<int> toggles, long nt) -> bool {
+    int key = Char(f.key)
+    if (key == 0) {
+        return false
+    }
+    if (f.claimed != 0) {
+        return true
+    }
+    for (long i = 0; i < nBuild; i++) {
+        int k = buildKeys[i as unsigned long] as int
+        if (k != 0 && k == key) {
+            return true
+        }
+    }
+    if (IsInteractKey(b, n, key)) {
+        for (long i = 0; i < ns; i++) {
+            SeatFact s = seats[i as unsigned long]
+            if (f.haveWho != 0) {
+                if (s.occupantIsWho != 0) {
+                    return true
+                }
+                if (s.playerInRange != 0 && s.measurable != 0) {
+                    float dx = s.whoX - s.sitX
+                    float dy = 0.0
+                    float dz = s.whoZ - s.sitZ
+                    if (math.Sqrt(dx * dx + dy * dy + dz * dz) < s.useRadius) {
+                        return true
+                    }
+                }
+            } else {
+                if (s.playerInRange != 0 || s.occupantLocal != 0) {
+                    return true
+                }
+            }
+        }
+    }
+    if (f.keyDown == 0) {
+        return false
+    }
+    for (long i = 0; i < nt; i++) {
+        if (Char(toggles[i as unsigned long]) == key) {
+            return true
+        }
+    }
+    return false
+}
+
+// ---- The C interface: what engine/include/okay/Input/InputLogic.hpp declares --------------------------------------
+// A struct the C++ passes by pointer is laid out as the struct of the same name there; counts are C's int64_t.
+
+export "C" function okay_input_tap_hold_update(ptr<TapHoldState> s, bool isDown, float dt, float holdTime) -> int {
+    unsafe {
+        TapHoldState st = s[0]
+        int r = TapHoldUpdate(ref st, isDown, dt, holdTime)
+        s[0] = st
+        return r
+    }
+}
+export "C" function okay_input_tap_hold_progress(ptr<TapHoldState> s, float holdTime) -> float {
+    unsafe { return TapHoldProgress(s[0], holdTime) }
+}
+export "C" function okay_input_key_for_letter(int found, int c, bool byPosition) -> int {
+    return KeyForLetter(found, c, byPosition)
+}
+export "C" function okay_input_tap_chars(int key, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => int charKey,
+                                         ptr<unsigned char> out) -> long {
+    unsafe { return TapChars(key, ctx, charKey, out) }
+}
+export "C" function okay_input_held_main_keys(ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => bool held,
+                                              extern "C" (ptr<unsigned char>, int) => int charKey, bool escape,
+                                              ptr<unsigned char> out) -> long {
+    unsafe { return HeldMainKeys(ctx, held, charKey, escape, out) }
+}
+export "C" function okay_input_extended_keys(ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => bool held,
+                                             ptr<unsigned char> out) -> long {
+    unsafe { return ExtendedKeys(ctx, held, out) }
+}
+export "C" function okay_input_mouse_mask(unsigned int platformMask) -> unsigned int { return MouseMask(platformMask) }
+export "C" function okay_input_mouse_button(int platformButton) -> int { return MouseButton(platformButton) }
+export "C" function okay_input_game_view_buttons(unsigned int down, unsigned int pressed, bool overGame, ptr<unsigned int> fromGame) -> unsigned int {
+    unsafe {
+        unsigned int from = fromGame[0]
+        unsigned int r = GameViewButtons(down, pressed, overGame, ref from)
+        fromGame[0] = from
+        return r
+    }
+}
+export "C" function okay_input_touch_sample(ptr<TouchFinger> fingers, long nf, ptr<TouchControl> controls, long nc,
+                                            ptr<TouchPointer> p, ptr<long> used, ptr<long> claims) -> long {
+    unsafe { return TouchSample(fingers, nf, controls, nc, p[0], used, claims) }
+}
+export "C" function okay_input_block_reason(unsigned int mask, ptr<unsigned char> ctx, extern "C" (ptr<unsigned char>, int) => bool probe) -> int {
+    unsafe { return BlockReason(mask, ctx, probe) }
+}
+export "C" function okay_input_interact_read(ptr<UseBinding> b, long n, int what, bool pads, ptr<unsigned char> ctx,
+                                             extern "C" (ptr<unsigned char>, int, int, int, int) => bool read) -> bool {
+    unsafe { return InteractRead(b, n, what, pads, ctx, read) }
+}
+export "C" function okay_input_is_interact_key(ptr<UseBinding> b, long n, int key) -> bool {
+    unsafe { return IsInteractKey(b, n, key) }
+}
+export "C" function okay_input_use_key_down(int componentKey, bool pads, ptr<UseBinding> b, long n, ptr<unsigned char> ctx,
+                                            extern "C" (ptr<unsigned char>, int, int, int, int) => bool read) -> bool {
+    unsafe { return UseKeyDown(componentKey, pads, b, n, ctx, read) }
+}
+export "C" function okay_input_use_key_is(int componentKey, int key, ptr<UseBinding> b, long n) -> bool {
+    unsafe { return UseKeyIs(componentKey, key, b, n) }
+}
+export "C" function okay_input_use_key_name_binding(int componentKey, ptr<UseBinding> b, long n) -> long {
+    unsafe { return UseKeyNameBinding(componentKey, b, n) }
+}
+export "C" function okay_input_interact_claims_key(ptr<ClaimFacts> f, ptr<HoldFact> holds, long nh, ptr<PickupFact> pickups, long np,
+                                                   ptr<UseBinding> b, long n) -> bool {
+    unsafe { return InteractClaimsKey(f[0], holds, nh, pickups, np, b, n) }
+}
+export "C" function okay_input_lean_key_taken(ptr<LeanFacts> f, ptr<signed char> buildKeys, long nBuild, ptr<UseBinding> b, long n,
+                                              ptr<SeatFact> seats, long ns, ptr<int> toggles, long nt) -> bool {
+    unsafe { return LeanKeyTaken(f[0], buildKeys, nBuild, b, n, seats, ns, toggles, nt) }
+}

@@ -1,0 +1,28 @@
+section: Fixes and new things
+roadmap: Editor: Connect to Claude's AI Agent is a real chat; no lag; far fewer tokens
+---
+- Editor: the AI Agent tab of Connect to Claude (View > Automation Link) is
+  now a chat: a list of your chats, your messages and Claude's replies as
+  bubbles, the reply appears as it is written, follow-up questions in the
+  same conversation, Retry, Edit, Copy, Copy code, Undo this reply, and an
+  Allow / Allow all / Deny card before Claude changes anything.
+- Editor: new chat settings: reply length, your own instructions, text
+  size, Enter or Ctrl+Enter to send, "Only chat" / "Look (read-only)" /
+  "Look and change", which tool groups Claude may use, and saving or
+  clearing chat history.
+- Editor: opening the AI Agent tab and sending a message no longer freeze
+  the editor, and a question uses far fewer tokens (they were counted
+  several times over, and every tool was sent with every question).
+- Editor: the API key can also come from the OKAY_AI_API_KEY environment
+  variable.
+- Editor: the AI agent uses fewer tokens by default. Claude now looks up
+  only the tools it needs instead of receiving every tool with every
+  question, thinks at "low" effort unless you raise it, sees at most 8,000
+  characters of each command's answer, and long chats drop old command
+  answers once. A reply now stops at 200,000 tokens or $1.00 (was 600,000
+  and $3.00). All of these can be changed in the chat's Settings.
+- Editor: AI chat fixes: an answer cut off by a dropped connection is no
+  longer used (a half-received step could run with empty settings), the price
+  estimate counts cached input at its lower price (the $1.00 limit stopped
+  long chats too early), and effort and tool search are only sent to models
+  that accept them.

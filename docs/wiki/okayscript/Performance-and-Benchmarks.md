@@ -347,8 +347,8 @@ From design note 32.3, 34.4 and 39 and the [Faster Than C++](Faster-Than-Cpp) pl
 - **dispatch**: three `Shape` implementations, so the interface calls stay indirect (round I1 tests at most two
   targets; three measured slower than the call).
 - **lexer**: byte classification goes through `string.At` with its bounds check.
-- **AArch64** gains less from the optimizer than x86-64: no division by a constant, no addressing-mode folding, no
-  float literal pool yet.
+- **AArch64** still has no division by a constant and no float literal pool (round F2 added registers in place,
+  `cmp; b.cond` and register-offset addressing: 13% to 83% fewer instructions).
 - **Struct results** come back through memory, not registers (this keeps `okay.math`'s double-double values in memory).
 
 ## How to run the measurements

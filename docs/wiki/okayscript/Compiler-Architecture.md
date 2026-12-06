@@ -215,8 +215,9 @@ build, **level 2** for `--release`, **none** for `--no-opt`.
 | `inline.cpp` | inlining of small functions and leaves called in loops (an inlined call has no frame in a panic trace) | 2 |
 | `licm.cpp` | loop-invariant code motion (loads too, when the loop writes no memory); copies of read-only values into innermost loops so they stay in registers; constants too wide for a 32-bit immediate put in a register in front of innermost loops; float copies and arithmetic too (round F2: IEEE 754 gives the same bits anywhere) | 2 |
 | `select.cpp` | if-conversion: a small `if`, `if`/`else` or two returning sides of integer work becomes `select` (CMOVcc on x86-64, CSEL on AArch64), after Allen, Kennedy, Porterfield and Warren (1983) | 2 |
-| `version.cpp` | loop versioning: a loop counting up by 1 gets a copy without bounds checks, picked by one test in front of the loop that proves every check would pass (after ABCD, Bodik, Gupta and Sarkar 2000) | 2 |
+| `version.cpp` | loop versioning: a loop counting up by a constant step (to `i < N` or `i <= N`) gets a copy without bounds checks, picked by one test in front of the loop that proves every check would pass (after ABCD, Bodik, Gupta and Sarkar 2000) | 2 |
 | `unroll.cpp` | unrolling by two: a one-block loop counting up by 1 runs two bodies per test in a copy, behind a guard that there is room for two (round F2; Muchnick 17.4.3, Allen and Kennedy 8.4) | 2 |
+| `divisible.cpp` | `x % c == 0` with a constant `c`: a multiply by the inverse, a rotate and an unsigned compare instead of a division (round F2; Granlund and Montgomery 1994) | 2 |
 | `strength.cpp` | strength reduction of addresses: `base + ((x + i) << s)` in an innermost loop becomes `p + (i << s)` with `p` made in front of the loop (round F2; Cocke and Kennedy 1977), run after rotation, before cold-block placement | 2 |
 
 Level 1 runs `promote`, then up to 8 rounds of block clean-up, propagation, redundancy elimination and dead code
@@ -242,8 +243,9 @@ interpreter before and after optimization), and every OkayScript test program mu
   pool after each function, read RIP-relative; dense `switch`es become a `jmp` through a table of 32-bit offsets.
   Calling conventions: System V AMD64 (`x64/abi_sysv.cpp`) and Microsoft x64 (`x64/abi_win64.cpp`).
 - **AArch64** (`arm64/select.cpp`, `arm64/encode.cpp`): the same IR to A64 instructions, AAPCS64 calling convention
-  (`arm64/abi_aapcs64.cpp`), `svc #0` system calls. It has fewer tricks than x86-64 (no division by a constant, no
-  addressing-mode folding, no float literal pool yet), so ARM64 code gains less from the optimizer.
+  (`arm64/abi_aapcs64.cpp`), `svc #0` system calls. Since round F2 integer operations read and write values in their home registers, a compare
+  feeding a branch is `cmp; b.cond`, and `base + (i << s)` addresses fold into `[base, i, lsl #s]`; still missing:
+  division by a constant and a float literal pool.
 - **Windows: System V inside, kernel32 at the edge.** A windows-x64 program's own functions use the System V
   convention (the same code as Linux, plus a page-by-page stack touch for frames of 4 KiB or more). Only calls into
   Windows cross conventions: each imported kernel32 function gets one small adapter `__okay_win_<Name>` that moves the

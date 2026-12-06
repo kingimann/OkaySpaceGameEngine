@@ -1,1 +1,1 @@
-okay/math.okay:811:24: error OS2062: int does not implement math.Floating (float and double), which Sin needs of `T` (used at bad/constraint_not_met.okay:5:16)
+okay/math.okay:861:24: error OS2062: int does not implement math.Floating (float and double), which Sin needs of `T` (used at bad/constraint_not_met.okay:5:16)

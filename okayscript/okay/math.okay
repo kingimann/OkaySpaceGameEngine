@@ -21,9 +21,9 @@ import okay.meta
 // own Remez fit). No code, table or coefficient was taken from another math library. Our own code.
 //
 // Accuracy (measured against g++'s <cmath> by okayscript/native/tests/math/run_math.sh, table in section 24): Sqrt,
-// Floor, Ceil, Trunc, Round, Fmod, Abs, Min, Max, Clamp and CopySign are exact; the others are within 1 ulp, most of
-// them correctly rounded in nearly every case (double-double evaluation, final error a little above half an ulp). The
-// float versions compute in double and round once.
+// Floor, Ceil, Trunc, Round, RoundEven, Fmod, Abs, Min, Max, MinOrFirst, MaxOrFirst, Clamp and CopySign are exact; the
+// others are within 1 ulp, most of them correctly rounded in nearly every case (double-double evaluation, final error a
+// little above half an ulp). The float versions compute in double and round once.
 // Names (round E2, design note 66): one generic function for every type it means something for (no overloading,
 // design note 23.4): `math.Sin(x)` is the float version for a float x and the double version for a double, each the
 // same code as the separate function it replaced (a `when T == float` choice keeps the float body, which works in double
@@ -199,6 +199,19 @@ public function Max<T: Ordered>(T a, T b) -> T {
     }
 }
 
+// C++'s std::min and std::max, for code that must give their exact answers (a port compared bit for bit with C++):
+// MinOrFirst(a, b) is `b < a ? b : a` and MaxOrFirst(a, b) is `a < b ? b : a`, so when neither is smaller (equal,
+// two zeros of either sign, or a NaN on either side, where every comparison is false) the answer is the FIRST argument.
+// Min and Max above are IEEE 754's minimumNumber and maximumNumber instead: a NaN counts as missing and -0 is below +0,
+// the same answer whichever order the arguments come in. Not called MinNum: IEEE 754-2008's minNum ignores NaNs too.
+public function MinOrFirst<T: Ordered>(T a, T b) -> T {
+    return if (b < a) b else a
+}
+
+public function MaxOrFirst<T: Ordered>(T a, T b) -> T {
+    return if (a < b) b else a
+}
+
 // lo when x < lo, hi when x > hi, else x (a NaN x stays NaN). lo <= hi is the caller's promise. One body for every
 // ordered type; a float is clamped as a float (before round E2 ClampF32 went through double: the same values, except
 // that a signaling NaN came back quieted).
@@ -248,6 +261,43 @@ public function Round<T: Floating>(T x) -> T {
             return x
         }
         return if (e < -1) FromBits(b & SIGN) else Trunc(FromBits(b + (HIDDEN >> ((e + 1) as unsigned long))))
+    }
+}
+
+// The nearest integer, halves to the even one (IEEE 754-2019 roundToIntegralTiesToEven; C's nearbyint and rint in
+// the default rounding mode). -0.0, NaN and infinities stay; a result of zero keeps x's sign (-0.5 gives -0.0). Worked
+// on the bits as Round is: for 2^0 <= |x| < 2^52 the integer's lowest bit is `unit` (the hidden bit when |x| < 2), the
+// bits below it are the fraction, and adding `unit` to the bits carries into the exponent when it must (1.5 gives 2.0).
+public function RoundEven<T: Floating>(T x) -> T {
+    when T == float {
+        return RoundEven(x as double) as float  // exact: a float's halves and integers are doubles, the result a float
+    } else {
+        unsigned long b = Bits(x)
+        long e = (((b >> 52) & 2047) as long) - 1023
+        if (e >= 52) {
+            if (x != x) {
+                return x + x  // a NaN comes back quiet (a signaling one too, as IEEE 754 asks), its payload kept
+            }
+            return x  // already an integer, or inf
+        }
+        if (e < -1) {
+            return FromBits(b & SIGN)  // |x| < 0.5: a zero of x's sign
+        }
+        if (e == -1) {  // 0.5 <= |x| < 1: exactly a half goes to 0 (even), anything above to 1
+            if ((b & ABS_MASK) == 4602678819172646912) {
+                return FromBits(b & SIGN)
+            }
+            return FromBits((b & SIGN) | 4607182418800017408)
+        }
+        unsigned long unit = HIDDEN >> (e as unsigned long)
+        unsigned long below = unit - 1
+        unsigned long half = unit >> 1
+        unsigned long r = b & below
+        unsigned long t = b - r
+        if (r > half || (r == half && (b & unit) != 0)) {
+            return FromBits(t + unit)
+        }
+        return FromBits(t)
     }
 }
 

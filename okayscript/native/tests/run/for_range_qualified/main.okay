@@ -1,0 +1,39 @@
+module main
+import fx
+
+// design note 82: in the head of `for i in a..b`, a `{` after the range's end starts the body, so the end may be a
+// constant of another module (`fx.LINES`), which used to be read as the struct literal `fx.LINES { ... }`. A struct
+// literal in the head goes in parentheses.
+
+struct P {
+    public int n
+}
+
+function Count(P p) -> int { return p.n }
+
+function main() {
+    long s = 0
+    for i in 0..fx.LINES {
+        s += i
+    }
+    print(s)
+    for i in 0..fx.LINES + 1 { print(i) }
+    for i in fx.WIDE..fx.LINES * 2 {
+        s += 10
+    }
+    print(s)
+    for i in 0..(P { n = 2 }).n {
+        s += 100
+    }
+    for i in 0..(fx.Span { n = 4 }).n { s += 1000 }
+    for i in 0..Count(P { n = 1 }) {
+        s += 10000
+    }
+    for i in 0..fx.LINES s += 100000  // a body without braces
+    print(s)
+    for i in 0..fx.LINES {
+        P q = P { n = i }  // a struct literal in the body is read as usual
+        var r = q with { n = 7 }
+        print(r.n + q.n)
+    }
+}

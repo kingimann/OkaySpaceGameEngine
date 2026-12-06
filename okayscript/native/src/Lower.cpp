@@ -3736,6 +3736,7 @@ private:
                 return Fit(Bin(Op::Sub, I(0), x), e.ty);
             }
             if (e.op == "!") return R(Bin(Op::Xor, Value(k), I(1)));
+            if (e.op == "~") return Fit(Bin(Op::Xor, Value(k), I(-1)), e.ty);  // all bits; Fit cuts to the width
             if (e.op == "*") return LoadOrAddress(Value(k), e.ty);
             {  // `&x`: x's slot may now be kept by anything
                 const Expr* root = &k;

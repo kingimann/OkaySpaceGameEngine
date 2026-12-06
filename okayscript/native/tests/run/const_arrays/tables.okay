@@ -1,0 +1,15 @@
+module tables
+
+// Constant arrays another module reads (design note 82).
+public const unsigned int[] SEEDS = [0x77073096, 0xEE0E612C, 0x990951BA]
+public const string_view[3] NAMES = ["one", "two", "three"]
+// computed while compiling (design note 57), with the length written
+public const long[6] SQUARES = Squares()
+
+function Squares() -> long[6] {
+    long[6] r
+    for i in 0..6 {
+        r[i] = (i * i) as long
+    }
+    return r
+}

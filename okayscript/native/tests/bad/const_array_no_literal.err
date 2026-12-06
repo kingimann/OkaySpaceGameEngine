@@ -1,0 +1,1 @@
+bad/const_array_no_literal.okay:3:17: error OS2020: `const T[] E` takes its length from an array literal `[...]`; with any other value write the length: `const T[N] E`

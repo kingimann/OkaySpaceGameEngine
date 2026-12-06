@@ -8,6 +8,7 @@
 #include "opt/opt.hpp"
 #include "switch_programs.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -173,6 +174,7 @@ struct Machine {
             case Op::Cle: set(in.uns ? x <= y : sx <= sy); break;
             case Op::Cgt: set(in.uns ? x > y : sx > sy); break;
             case Op::Cge: set(in.uns ? x >= y : sx >= sy); break;
+            case Op::Select: set(x != 0 ? sy : val(in.args.at(0))); break;
             case Op::Jmp: bi = id.at(in.label); ii = 0; break;
             case Op::Br: bi = id.at(x != 0 ? in.label : in.label2); ii = 0; break;
             case Op::Switch: {
@@ -1275,9 +1277,9 @@ void unknownTests() {
         optimizeModule(m);
         check("setjmp function left alone", text(m) == before, text(m));
     }
-    // A function that refuses to be understood keeps its code: every opcode here is known, so this checks the
-    // floating-point flag instead: an fp add of two constants is not folded as an integer add.
-    Inst fadd = op(Op::Add, 0, n(1), n(2));
+    // The floating-point flag: an fp add is never folded as an integer add. Its operands here are a NaN (all exponent
+    // bits, fraction 1) and 2, which as integers would give 0x7FF0000000000003; a NaN is not folded at all.
+    Inst fadd = op(Op::Add, 0, n(0x7FF0000000000001LL), n(2));
     fadd.fp = true;
     fadd.extra = 8;
     Module m = one(func("f", 0, {block("entry", {fadd, ret(v(0))})}));
@@ -1285,6 +1287,149 @@ void unknownTests() {
     bool kept = false;
     for (const Inst& in : m.funcs[0].blocks[0].code) kept = kept || (in.op == Op::Add && in.fp);
     check("fp add not folded as integer", kept, text(m));
+}
+
+// Float constant folding (opt/scalar.cpp foldFloatConstant, and opt/ctfe.cpp through it): the result is the bits the host's
+// IEEE 754 arithmetic gives, worked out here the same way with volatile operands (one rounding per operation); NaN
+// results and out-of-range conversions stay for run time.
+std::int64_t dbits(double d) {
+    std::int64_t b = 0;
+    std::memcpy(&b, &d, 8);
+    return b;
+}
+std::int64_t fbits32(float f) {
+    std::uint32_t b = 0;
+    std::memcpy(&b, &f, 4);
+    return static_cast<std::int64_t>(b);
+}
+Inst fop(Op o, int dst, Operand a, Operand b, int width) {
+    Inst in = op(o, dst, a, b);
+    in.fp = true;
+    in.extra = width;
+    return in;
+}
+Inst fcvt(int dst, Operand a, int src, int code) {
+    Inst in = op(Op::Cvt, dst, a, n(code));
+    in.fp = true;
+    in.extra = src;
+    return in;
+}
+// Optimizes "code; ret v<last>" and gives the returned constant, or says it was not one (fpLeft: float ops left).
+bool foldsTo(std::vector<Inst> code, int last, std::int64_t& value, int* fpLeft = nullptr) {
+    Inst r = ret(v(last));
+    code.push_back(r);
+    Module m = one(func("f", 0, {block("entry", code)}));
+    optimizeModule(m);
+    int left = 0;
+    bool constant = false;
+    for (const Block& b : m.funcs[0].blocks)
+        for (const Inst& in : b.code) {
+            if (in.fp && in.op != Op::Ret) ++left;
+            if (in.op == Op::Ret && in.a.kind == Operand::Kind::Imm) {
+                constant = true;
+                value = in.a.imm;
+            }
+        }
+    if (fpLeft) *fpLeft = left;
+    return constant && left == 0;
+}
+
+void floatFoldTests() {
+    volatile double a = 0.1, b = 0.2, three = 3.0, zero = 0.0, two = 2.0;
+    volatile float fa = 0.1f, fb = 0.2f;
+    std::int64_t got = 0;
+    int left = 0;
+    {
+        const double sum = a + b;
+        const double want = sum * three;
+        check("float: 0.1 + 0.2, then * 3, folds bit for bit",
+              foldsTo({fop(Op::Add, 0, n(dbits(0.1)), n(dbits(0.2)), 8), fop(Op::Mul, 1, v(0), n(dbits(3.0)), 8)}, 1, got) &&
+                  got == dbits(want),
+              std::to_string(got));
+    }
+    {
+        const float want = fa + fb;
+        check("float: f32 0.1 + 0.2 folds to its own bits",
+              foldsTo({fop(Op::Add, 0, n(fbits32(0.1f)), n(fbits32(0.2f)), 4)}, 0, got) && got == fbits32(want),
+              std::to_string(got));
+    }
+    check("float: 1 / 0 is +inf", foldsTo({fop(Op::Div, 0, n(dbits(1.0)), n(dbits(0.0)), 8)}, 0, got) &&
+                                       got == 0x7FF0000000000000LL, std::to_string(got));
+    check("float: 0 / 0 (a NaN) is left for run time",
+          !foldsTo({fop(Op::Div, 0, n(dbits(0.0)), n(dbits(zero)), 8)}, 0, got, &left) && left == 1, std::to_string(left));
+    check("float: sqrt(-1) (a NaN) is left", !foldsTo({fop(Op::Sqrt, 0, n(dbits(-1.0)), Operand::none(), 8)}, 0, got));
+    check("float: sqrt(2) is the correctly rounded root",
+          foldsTo({fop(Op::Sqrt, 0, n(dbits(2.0)), Operand::none(), 8)}, 0, got) && got == dbits(std::sqrt(static_cast<double>(two))));
+    check("float: -0 + 0 is +0 and -0 + -0 is -0",
+          foldsTo({fop(Op::Add, 0, n(dbits(-0.0)), n(dbits(0.0)), 8)}, 0, got) && got == 0 &&
+              foldsTo({fop(Op::Add, 0, n(dbits(-0.0)), n(dbits(-0.0)), 8)}, 0, got) && got == INT64_MIN);
+    check("float: a subnormal result is kept (no flush to zero)",
+          foldsTo({fop(Op::Mul, 0, n(dbits(2.2250738585072014e-308)), n(dbits(0.5)), 8)}, 0, got) &&
+              got == dbits(1.1125369292536007e-308));
+    check("float: sign flip is the bits", foldsTo({fop(Op::Xor, 0, n(dbits(1.5)), n(INT64_MIN), 8)}, 0, got) &&
+                                               got == dbits(-1.5));
+    check("float: 3.9 and -3.9 to long are 3 and -3",
+          foldsTo({fcvt(0, n(dbits(3.9)), 8, -8)}, 0, got) && got == 3 && foldsTo({fcvt(0, n(dbits(-3.9)), 8, -8)}, 0, got) &&
+              got == -3);
+    check("float: 1e19 to long (out of range) is left", !foldsTo({fcvt(0, n(dbits(1e19)), 8, -8)}, 0, got));
+    check("float: 3e9 to int (out of range) is left, -2^31 folds",
+          !foldsTo({fcvt(0, n(dbits(3e9)), 8, -4)}, 0, got) && foldsTo({fcvt(0, n(dbits(-2147483648.0)), 8, -4)}, 0, got) &&
+              got == -2147483648LL);
+    check("float: 2^53 + 1 to double rounds to even (2^53)",
+          foldsTo({fcvt(0, n(9007199254740993LL), 0, 8)}, 0, got) && got == dbits(9007199254740992.0));
+    check("float: 2^24 + 1 to float rounds once (2^24)",
+          foldsTo({fcvt(0, n(16777217), 0, 4)}, 0, got) && got == fbits32(16777216.0f));
+    check("float: double 1 + 2^-24 to float is a tie, to even (1)",
+          foldsTo({fcvt(0, n(dbits(1.0 + 1.0 / 16777216.0)), 8, 4)}, 0, got) && got == fbits32(1.0f));
+    check("float: float 0.1 to double is exact",
+          foldsTo({fcvt(0, n(fbits32(0.1f)), 4, 8)}, 0, got) && got == dbits(static_cast<double>(0.1f)));
+    check("float: compares fold (1.5 < 2.5, -0 == 0)",
+          foldsTo({fop(Op::Clt, 0, n(dbits(1.5)), n(dbits(2.5)), 8)}, 0, got) && got == 1 &&
+              foldsTo({fop(Op::Ceq, 0, n(dbits(-0.0)), n(dbits(0.0)), 8)}, 0, got) && got == 1 &&
+              foldsTo({fop(Op::Cgt, 0, n(fbits32(1.0f)), n(fbits32(2.0f)), 4)}, 0, got) && got == 0);
+    check("float: a compare with a NaN is left", !foldsTo({fop(Op::Clt, 0, n(0x7FF8000000000000LL), n(dbits(1.0)), 8)}, 0, got));
+    {  // compile-time calls with float arguments: sq(x) = x * x + 1 with x = 3 is 10; with x a NaN the call or its
+       // inlined code stays
+        auto sq = [] {
+            Inst r = ret(v(2));
+            r.fp = true;
+            r.extra = 8;
+            Function f = func("sq", 0, {block("entry", {fop(Op::Mul, 1, v(0), v(0), 8), fop(Op::Add, 2, v(1), n(dbits(1.0)), 8), r})});
+            f.fpParams = {0};
+            f.fpParamWidths = {8};
+            return f;
+        };
+        auto main = [](std::int64_t x) {
+            Inst c = call("sq", 0, {});
+            c.fp = true;
+            c.fpArgs = {n(x)};
+            c.fpWidths = {8};
+            Inst r = ret(v(0));
+            r.fp = true;
+            r.extra = 8;
+            return func("main", 0, {block("entry", {c, r})});
+        };
+        Module m;
+        m.funcs.push_back(sq());
+        m.funcs.push_back(main(dbits(3.0)));
+        optimizeModule(m);
+        const Function& mf = *find(m, "main");
+        bool ten = countOp(mf, Op::Call) == 0;
+        for (const Block& bl : mf.blocks)
+            for (const Inst& in : bl.code)
+                if (in.op == Op::Ret) ten = ten && in.a.kind == Operand::Kind::Imm && in.a.imm == dbits(10.0);
+        check("float: sq(3.0) folds to 10.0", ten, text(m));
+        // the interpreter itself (foldConstantCalls), before any inlining
+        Module m2;
+        m2.funcs.push_back(sq());
+        m2.funcs.push_back(main(dbits(3.0)));
+        check("float: foldConstantCalls runs a float function", opt::foldConstantCalls(m2) && countOp(*find(m2, "main"), Op::Call) == 0,
+              text(m2));
+        Module m3;
+        m3.funcs.push_back(sq());
+        m3.funcs.push_back(main(0x7FF8000000000000LL));
+        check("float: foldConstantCalls leaves a NaN argument's call", !opt::foldConstantCalls(m3), text(m3));
+    }
 }
 
 void differentialTests() {
@@ -1621,7 +1766,206 @@ void switchTests() {
     }
 }
 
+// If-conversion (opt/select.cpp): the shapes it converts, the ones it must not, and the results on many inputs.
+void selectTests() {
+    auto same = [](const Module& before, const Module& after, std::vector<std::vector<std::int64_t>> inputs) {
+        for (const auto& in : inputs)
+            if (!(runFunction(before, "f", in) == runFunction(after, "f", in))) return false;
+        return true;
+    };
+    const std::vector<std::vector<std::int64_t>> pairs = {{0, 0}, {1, 2}, {2, 1}, {-5, 3}, {3, -5}, {100, 7},
+                                                          {INT64_MIN, 1}, {INT64_MAX, -1}, {7, 7}};
+    {  // a triangle: if (a > b) a = a - b
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", {op(Op::Sub, 0, v(0), v(1)), jmp("j")}), block("j", {ret(v(0))})}));
+        Module before = m;
+        optimizeModule(m);
+        const Function& f = m.funcs[0];
+        check("select: a triangle becomes one select", countOp(f, Op::Select) == 1 && countOp(f, Op::Br) == 0, text(m));
+        check("select: the triangle gives the same results", same(before, m, pairs), text(m));
+    }
+    {  // the mirror image (only the else side), which falls into the join
+        Module m = one(func("f", 2, {block("entry", {op(Op::Clt, 2, v(0), v(1)), br(v(2), "j", "e")}),
+                                     block("e", {op(Op::Add, 0, v(0), n(5))}), block("j", {ret(v(0))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("select: an else-only triangle becomes a select", countOp(m.funcs[0], Op::Br) == 0, text(m));
+        check("select: the else-only triangle gives the same results", same(before, m, pairs), text(m));
+    }
+    {  // an accumulator in a loop: s += i when i & 3 == 0, n += 1 when i > a. The select chooses the amount (or 0), so s
+       // is never a select's result (the chain from one turn to the next stays one add long); n adds the compare itself.
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mov, 2, n(0)), op(Op::Mov, 3, n(0)), op(Op::Mov, 4, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::And, 5, v(4), n(3)), op(Op::Ceq, 6, v(5), n(0)), br(v(6), "add", "j")}),
+                                     block("add", {op(Op::Add, 2, v(2), v(4)), jmp("j")}),
+                                     block("j", {op(Op::Cgt, 7, v(4), v(0)), br(v(7), "cnt", "k")}),
+                                     block("cnt", {op(Op::Add, 3, v(3), n(1)), jmp("k")}),
+                                     block("k", {op(Op::Add, 4, v(4), n(1)), op(Op::Clt, 8, v(4), v(1)), br(v(8), "loop", "done")}),
+                                     block("done", {op(Op::Mul, 9, v(3), n(1000003)), op(Op::Add, 9, v(9), v(2)), ret(v(9))})}));
+        Module before = m;
+        optimizeModule(m);
+        bool zeroNo = countOp(m.funcs[0], Op::Select) == 1 && countOp(m.funcs[0], Op::Br) == 1;
+        for (const Block& b : m.funcs[0].blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Op::Select)
+                    zeroNo = zeroNo && in.args[0].kind == Operand::Kind::Imm && in.args[0].imm == 0 && in.dst != 2 && in.dst != 3;
+        check("select: an accumulator's select chooses the amount or 0, a count adds the compare", zeroNo, text(m));
+        check("select: the accumulators give the same results",
+              same(before, m, {{0, 0}, {5, 10}, {-1, 100}, {50, 30}, {200, 300}, {0, 1}}), text(m));
+    }
+    {  // a condition made by a remainder stays a branch (a predicted branch does not wait for it)
+        Module m = one(func("f", 2, {block("entry", {op(Op::Mod, 3, v(0), n(7)), op(Op::Ceq, 4, v(3), n(0)), br(v(4), "t", "j")}),
+                                     block("t", {op(Op::Add, 1, v(1), v(0)), jmp("j")}), block("j", {ret(v(1))})}));
+        optimizeModule(m);
+        check("select: a remainder-fed condition stays a branch", countOp(m.funcs[0], Op::Select) == 0, text(m));
+    }
+    {  // a count on the else side: n += 1 when not (a < b) becomes n += (a < b) ^ 1
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 4, n(0)), jmp("loop")}),
+                                     block("loop", {op(Op::Clt, 3, v(4), v(0)), br(v(3), "k", "e")}),
+                                     block("e", {op(Op::Add, 2, v(2), n(1))}),
+                                     block("k", {op(Op::Add, 4, v(4), n(1)), op(Op::Clt, 5, v(4), v(1)), br(v(5), "loop", "done")}),
+                                     block("done", {ret(v(2))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("select: an else-side count has no branch and no select",
+              countOp(m.funcs[0], Op::Br) == 1 && countOp(m.funcs[0], Op::Select) == 0, text(m));
+        check("select: the else-side count gives the same results",
+              same(before, m, {{0, 0, 5}, {1, 2, 5}, {2, 1, 5}, {-5, 3, -1}, {3, 50, INT64_MAX}, {7, 7, INT64_MIN}, {40, 9, 0}}), text(m));
+    }
+    {  // a diamond: r = a < 0 ? -a : a + 1; both sides set two registers
+        Module m = one(func("f", 2, {block("entry", {op(Op::Clt, 2, v(0), n(0)), br(v(2), "t", "e")}),
+                                     block("t", {op(Op::Neg, 3, v(0)), op(Op::Mov, 4, n(1)), jmp("j")}),
+                                     block("e", {op(Op::Add, 3, v(0), n(1)), op(Op::Mov, 4, v(1)), jmp("j")}),
+                                     block("j", {op(Op::Mul, 5, v(3), v(4)), ret(v(5))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("select: a diamond becomes selects", countOp(m.funcs[0], Op::Br) == 0 && countOp(m.funcs[0], Op::Select) >= 1,
+              text(m));
+        check("select: the diamond gives the same results", same(before, m, pairs), text(m));
+    }
+    {  // a side that sets the condition's register: the other selects read the condition as it was
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", {op(Op::Add, 2, v(0), n(10)), op(Op::Sub, 3, v(1), v(0)), jmp("j")}),
+                                     block("j", {op(Op::Mul, 4, v(2), n(1000)), op(Op::Add, 4, v(4), v(3)), ret(v(4))})}));
+        Module before = m;
+        // v3 is read at the join before any set on the else path: give it a value first
+        m.funcs[0].blocks[0].code.insert(m.funcs[0].blocks[0].code.begin(), op(Op::Mov, 3, n(-7)));
+        before = m;
+        optimizeModule(m);
+        check("select: a side that sets the condition register is converted", countOp(m.funcs[0], Op::Br) == 0, text(m));
+        check("select: the condition register's own select comes last", same(before, m, pairs), text(m));
+    }
+    {  // not converted: a side that loads (it may fault when the branch would have skipped it), or divides by a register
+        Module m = one(func("f", 2, {block("entry", {op(Op::Ceq, 2, v(0), n(0)), br(v(2), "j", "t")}),
+                                     block("t", {op(Op::Load, 1, v(0)), jmp("j")}), block("j", {ret(v(1))})}));
+        optimizeModule(m);
+        check("select: a side with a load keeps its branch", countOp(m.funcs[0], Op::Br) == 1, text(m));
+        Module d = one(func("f", 2, {block("entry", {op(Op::Ceq, 2, v(1), n(0)), br(v(2), "j", "t")}),
+                                     block("t", {op(Op::Div, 0, v(0), v(1)), jmp("j")}), block("j", {ret(v(0))})}));
+        Module before = d;
+        optimizeModule(d);
+        check("select: a side that divides by a register keeps its branch", countOp(d.funcs[0], Op::Br) == 1, text(d));
+        check("select: the guarded division still gives the same results", same(before, d, pairs), text(d));
+    }
+    {  // not converted: a side too long to be worth computing every time
+        std::vector<Inst> longSide;
+        for (int k = 0; k < 6; ++k) longSide.push_back(op(Op::Add, 0, v(0), n(k + 1)));
+        longSide.push_back(op(Op::Xor, 0, v(0), v(1)));
+        longSide.push_back(jmp("j"));
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", longSide), block("j", {ret(v(0))})}));
+        optimizeModule(m, 2);
+        check("select: a long side keeps its branch", countOp(m.funcs[0], Op::Br) == 1, text(m));
+    }
+    {  // level 1 (debug builds) does not convert
+        Module m = one(func("f", 2, {block("entry", {op(Op::Cgt, 2, v(0), v(1)), br(v(2), "t", "j")}),
+                                     block("t", {op(Op::Sub, 0, v(0), v(1)), jmp("j")}), block("j", {ret(v(0))})}));
+        optimizeModule(m, 1);
+        check("select: level 1 keeps the branch", countOp(m.funcs[0], Op::Select) == 0, text(m));
+    }
+    {  // the optimizer folds a select whose condition it knows, and one with the same value on both sides
+        Module m = one(func("f", 2, {block("entry", {select(2, n(1), v(0), v(1)), select(3, v(1), v(0), v(0)),
+                                                     op(Op::Add, 4, v(2), v(3)), ret(v(4))})}));
+        optimizeModule(m);
+        check("select: known condition and equal sides fold to copies", countOp(m.funcs[0], Op::Select) == 0, text(m));
+    }
+}
+
+// Loop versioning (opt/version.cpp): f(n, base, len, start) sums 3 * (base + i) for i = start .. n - 1, each index
+// checked against len; a failed check calls panic (it does not return) and the function returns what it had summed
+// plus a marker, so a check that fails at another turn (or not at all) gives another result.
+Module versionModule(bool unsignedLoop, bool indexIsI) {
+    Inst test = op(Op::Clt, 9, v(5), v(0));
+    test.uns = unsignedLoop;
+    Inst bad = op(Op::Cge, 7, v(6), v(2));
+    bad.uns = true;
+    Inst panic = call("panic", -1, {v(6)});
+    panic.noReturn = true;
+    Module m = one(func("f", 4, {block("entry", {op(Op::Mov, 4, n(0)), op(Op::Mov, 5, v(3)), jmp("loop")}),
+                                 block("loop", {indexIsI ? op(Op::Mov, 6, v(5)) : op(Op::Add, 6, v(1), v(5)), bad,
+                                                br(v(7), "fail", "ok")}),
+                                 block("ok", {op(Op::Mul, 8, v(6), n(3)), op(Op::Add, 4, v(4), v(8)),
+                                              op(Op::Add, 5, v(5), n(1)), test, br(v(9), "loop", "done")}),
+                                 block("done", {ret(v(4))}),
+                                 block("fail", {op(Op::Add, 10, v(4), n(1000000007)), panic, ret(v(10))})}));
+    return m;  // panic is defined elsewhere (the interpreter returns 0 from it): it cannot be inlined
+}
+
+void versionTests() {
+    const std::vector<std::vector<std::int64_t>> inputs = {
+        {10, 0, 10, 0},  {10, 0, 9, 0},   {10, 5, 20, 0},  {10, 5, 14, 0},   {10, -3, 100, 0}, {5, 0, 10, -2},
+        {0, 0, 10, 0},   {1, 0, 1, 0},    {3, 7, 10, 2},   {3, 7, 9, 2},     {-5, 0, 10, 0},   {20, 0, 30, 25},
+        {INT64_MAX, 0, 50, INT64_MAX - 3}, {4, INT64_MAX - 1, -1, 0}, {6, 2, 8, 0}, {6, 2, 7, 0}};
+    for (int variant = 0; variant < 4; ++variant) {
+        const bool uns = variant & 1, plain = (variant & 2) != 0;
+        Module m = versionModule(uns, plain);
+        Module before = m;
+        optimizeModule(m);
+        const std::string what = std::string("version") + (uns ? ", unsigned loop" : "") + (plain ? ", index i" : "");
+        check(what + ": the loop gets a copy without the check", text(m).find(".fast") != std::string::npos, text(m));
+        bool all = true;
+        for (const auto& in : inputs)
+            if (!(runFunction(before, "f", in) == runFunction(m, "f", in))) {
+                all = false;
+                std::fprintf(stderr, "  %s: f(%lld, %lld, %lld, %lld) differs\n", what.c_str(), (long long)in[0],
+                             (long long)in[1], (long long)in[2], (long long)in[3]);
+            }
+        check(what + ": the same results, the check failing at the same turn", all, text(m));
+    }
+    {  // an index with a known range (1 + (x >> 60): 1 to 16), whatever the counter: the test is 16 < len
+        Inst bad = op(Op::Cge, 9, v(8), v(1));
+        bad.uns = true;
+        Inst sh = op(Op::Shr, 7, v(6), n(60));
+        Inst panic = call("panic", -1, {v(8)});
+        panic.noReturn = true;
+        Module m = one(func("f", 3, {block("entry", {op(Op::Mov, 4, n(0)), op(Op::Mov, 5, n(0)), op(Op::Mov, 6, v(2)), jmp("loop")}),
+                                     block("loop", {op(Op::Mul, 6, v(6), n(0x123456789ABCDEFLL)),
+                                                    op(Op::Add, 6, v(6), n(0x0FEDCBA987654321LL)), sh,
+                                                    op(Op::Add, 8, v(7), n(1)), bad, br(v(9), "fail", "ok")}),
+                                     block("ok", {op(Op::Add, 4, v(4), v(8)), op(Op::Add, 5, v(5), n(1)),
+                                                  op(Op::Clt, 10, v(5), v(0)), br(v(10), "loop", "done")}),
+                                     block("done", {ret(v(4))}),
+                                     block("fail", {op(Op::Add, 11, v(4), n(1000000007)), panic, ret(v(11))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("version: an index with a known range gets a copy without its check", text(m).find(".fast") != std::string::npos,
+              text(m));
+        bool all = true;
+        for (const auto& in : std::vector<std::vector<std::int64_t>>{
+                 {50, 17, 1}, {50, 16, 7}, {50, 5, 3}, {0, 17, 9}, {50, 0, 2}, {50, -1, 4}, {200, 12, 11}})
+            all = all && runFunction(before, "f", in) == runFunction(m, "f", in);
+        check("version: the known-range copy gives the same results", all, text(m));
+    }
+    {  // not versioned: the length changes in the loop
+        Module m = versionModule(false, false);
+        m.funcs[0].blocks[2].code.insert(m.funcs[0].blocks[2].code.begin(), op(Op::Add, 2, v(2), n(1)));
+        optimizeModule(m);
+        check("version: a length changed in the loop keeps its check", text(m).find(".fast") == std::string::npos, text(m));
+    }
+}
+
 int main() {
+    versionTests();
+    selectTests();
     switchTests();
     rangeTests();
     coalesceTests();
@@ -1636,6 +1980,7 @@ int main() {
     licmTests();
     levelTests();
     unknownTests();
+    floatFoldTests();
     differentialTests();
     return okaycodegen_test::finish("opt");
 }

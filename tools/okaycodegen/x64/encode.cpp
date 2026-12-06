@@ -447,16 +447,33 @@ void leaRbp(Image& im, int dst, std::int32_t disp) {
     i32(im, disp);
 }
 
+void cmovReg(Image& im, int cc, int dst, int src) {
+    note(im, [&] { return "cmov" + ccName(0x90 | (cc & 15)) + " " + r64(dst) + ", " + r64(src); });
+    rexW(im, dst, src);
+    u8(im, 0x0F);
+    u8(im, 0x40 | (cc & 15));
+    u8(im, modrm(3, dst, src));
+}
+
+void leaMem(Image& im, int dst, int base, int disp, int index, int scale) {
+    note(im, [&] { return "lea " + r64(dst) + ", " + memAt(base, disp, index, scale); });
+    u8(im, 0x48 | ((dst & 8) ? 4 : 0) | rexX(index) | ((base & 8) ? 1 : 0));
+    u8(im, 0x8D);
+    memOperand(im, dst, base, disp, index, scale);
+}
+
 void setccReg(Image& im, int cc, int reg) {
-    note(im, [&] { return "set" + ccName(cc) + " " + r8(reg) + "; movzx " + r32(reg) + ", " + r8(reg); });
+    // MOV r32, 0 first (it leaves the flags alone): SETcc writes only the low byte, which would otherwise wait for the
+    // register's previous value, a chain from one turn of a loop to the next (Intel's optimization manual, partial
+    // register writes). The MOV writes the whole register, so SETcc needs no MOVZX after it.
+    note(im, [&] { return "mov " + r32(reg) + ", 0; set" + ccName(cc) + " " + r8(reg); });
+    if (reg & 8) u8(im, 0x41);
+    u8(im, 0xB8 | (reg & 7));
+    for (int k = 0; k < 4; ++k) u8(im, 0);
     if (reg >= 4) u8(im, 0x40 | ((reg & 8) ? 1 : 0));
     u8(im, 0x0F);
     u8(im, 0x90 | (cc & 15));
     u8(im, modrm(3, 0, reg));
-    if (reg >= 4) u8(im, 0x40 | ((reg & 8) ? 5 : 0));
-    u8(im, 0x0F);
-    u8(im, 0xB6);
-    u8(im, modrm(3, reg, reg));
 }
 
 void loadRipRax(Image& im, const std::string& target, int width, bool uns) {

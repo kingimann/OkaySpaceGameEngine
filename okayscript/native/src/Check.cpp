@@ -60,6 +60,27 @@ bool TypeNeedsCleanup(const Program& P, const Type* t) {
     return need;
 }
 
+// Design note 22.1, "Values that hold a lock": a value of okay.sync (an Atomic, a Mutex, a Channel ..), or a struct,
+// array or enum case that holds one by value. Its bytes are shared state other threads use, so it is never copied: a
+// plain parameter lends the caller's own value (by its address), and `=`, `own` and the like move it.
+bool TypeHoldsLock(const Program& P, const Type* t) {
+    if (t->isClass) return false;  // a reference: the object is not copied
+    if (t->kind == Type::Kind::Array) return TypeHoldsLock(P, t->elem);
+    if (t->kind == Type::Kind::Struct) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        const StructInfo& tp = si.templ >= 0 ? P.structs[static_cast<std::size_t>(si.templ)] : si;
+        if (tp.module == "okay.sync") return true;
+        for (const FieldInfo& f : si.fields)
+            if (TypeHoldsLock(P, f.type)) return true;
+        return false;
+    }
+    if (t->kind == Type::Kind::Enum)
+        for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+            for (const FieldInfo& f : v.fields)
+                if (TypeHoldsLock(P, f.type)) return true;
+    return false;
+}
+
 bool TypeHasInits(const Program& P, const Type* t) {
     if (t->inits >= 0) return t->inits == 1;
     bool has = false;
@@ -530,6 +551,14 @@ private:
         std::vector<std::pair<int, int>> moved;
         bool dead = false;      // no path reaches here (after `return`)
     } flow;
+    // Inside a constructor: its struct's fields that need cleanup and cannot start as zeros (an `fs.File`, whose zero
+    // handle is standard input), each with a hidden variable that is set once the field holds a value on every path
+    // (design note 22.1, "Fields a constructor sets"). Empty elsewhere.
+    std::map<std::string, int> ctorFields_;
+    std::map<std::string, std::string> ctorWhy_;  // why each of them cannot start as zeros (Zeroable's words)
+    const FuncInfo* ctorFn_ = nullptr;
+    const Expr* topTarget_ = nullptr;  // the place a plain `=` sets, while its target is checked (it is not read)
+    bool thisFieldBase_ = false;       // `this` is checked as the base of `this.field` (not used as a whole)
     int unsafeDepth = 0;
     std::vector<ConstInfo> localConsts;  // the function's `const` statements; a scope maps a name to -2 - index
     // What `break` and `continue` leave: the flows at each of them, merged where the loop or switch ends.
@@ -3533,7 +3562,11 @@ private:
         }
         if (f.decl->isAsync && !f.templateCheck) AsyncDecl(f);  // design note 73
         const int unrolledBefore = unrolled_;
+        CtorFieldsBegin(f);
         BlockStmts(*f.decl->body);
+        if (!flow.dead) CtorFieldsSetCheck(f.decl->line, f.decl->col, "can reach its end");
+        ctorFields_.clear();
+        ctorFn_ = nullptr;
         // the generated `main` of a program file (design note 65) may end without `return`: the exit code is then 0
         if (!flow.dead && f.result != voidT && !f.decl->generated)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
@@ -3541,6 +3574,52 @@ private:
         f.viewsChecked = true;
         fn = nullptr;
         bind = nullptr;
+    }
+
+    // Design note 22.1, "Fields a constructor sets": `T(args)` starts as zeros and then runs the constructor. A field
+    // whose type needs cleanup and cannot start as zeros (it has a constructor and no @zeroable, an `fs.File`) does not
+    // hold a value of its type until the constructor sets it, so: the constructor must set it on every path (OS2250),
+    // must not read it or use `this` as a whole before then (OS2250), and its first `=` cleans up no old value.
+    void CtorFieldsBegin(FuncInfo& f) {
+        ctorFields_.clear();
+        ctorWhy_.clear();
+        ctorFn_ = nullptr;
+        if (f.methodOf < 0 || f.defaultOf >= 0 || f.decl->name != "Init") return;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(f.methodOf)];
+        for (const FieldInfo& fi : si.fields) {
+            const FieldDecl* fd = nullptr;
+            for (const FieldDecl& d : si.decl->fields)
+                if (d.name == fi.name) fd = &d;
+            std::string why;
+            if (!fd || fd->init || fd->isWeak || !NeedsCleanup(fi.type) || Zeroable(fi.type, why)) continue;
+            const std::string hidden = "$set " + fi.name;  // not a name code can write
+            int v = -1;
+            for (std::size_t i = 0; i < f.vars.size(); ++i)
+                if (f.vars[i].ctorField && f.vars[i].name == hidden) v = static_cast<int>(i);
+            if (v < 0) {
+                v = NewVar(hidden, boolT, fd->line, false, fd->col);
+                f.vars[static_cast<std::size_t>(v)].ctorField = true;
+            }
+            if (static_cast<std::size_t>(v) < flow.set.size()) flow.set[static_cast<std::size_t>(v)] = 0;
+            ctorFields_[fi.name] = v;
+            ctorWhy_[fi.name] = why;
+        }
+        if (!ctorFields_.empty()) ctorFn_ = &f;
+    }
+    // The fields of CtorFieldsBegin not set on every path to here, as "`a` (why it has no zero)" (empty when all are
+    // set; the first such field is named).
+    std::string CtorFieldsUnset() const {
+        if (fn != ctorFn_) return "";
+        for (const auto& cf : ctorFields_)
+            if (!IsSet(cf.second)) return "`" + cf.first + "`, which cannot start as zeros (" + ctorWhy_.at(cf.first) + ")";
+        return "";
+    }
+    void CtorFieldsSetCheck(int line, int col, const std::string& what) {
+        const std::string unset = CtorFieldsUnset();
+        if (unset.empty()) return;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(ctorFn_->methodOf)];
+        Fail("OS2250", line, col, "the constructor of " + si.name + " " + what + " without setting " + unset +
+                                      ": set it on every path before then");
     }
 
     int Lookup(const std::string& name) const {
@@ -3879,7 +3958,9 @@ private:
         case StmtKind::IncDec: {
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
+            topTarget_ = plain ? &target : nullptr;
             const Type* t = Target(target, plain);
+            topTarget_ = nullptr;
             const int changedRoot = RootVar(&target);  // the names that point into it end after the value is read
             if (!defers_.empty() && changedRoot >= 0 && SeesText(fn->vars[static_cast<std::size_t>(changedRoot)].type))
                 DeferMoveCheck(changedRoot, s.line, s.col, true);  // round E8: a view parameter a `defer` uses
@@ -3948,6 +4029,14 @@ private:
             if (s.expr && target.kind != ExprKind::Name) ClassLendCheck(target, *s.expr);
             ChangedPlace(target, changedRoot, s.line, s.col);
             if (target.kind == ExprKind::Name) MarkSet(target.var);
+            if (plain && fn == ctorFn_ && target.kind == ExprKind::Field && target.kids[0]->kind == ExprKind::Name &&
+                target.kids[0]->text == "this" && target.kids[0]->qual.empty()) {
+                auto cf = ctorFields_.find(target.text);
+                if (cf != ctorFields_.end() && !IsSet(cf->second)) {  // the first `=` on some path (CtorFieldsBegin)
+                    s.fieldSetVar = cf->second;
+                    MarkSet(cf->second);
+                }
+            }
             return;
         }
         case StmtKind::ExprStmt:
@@ -4296,6 +4385,7 @@ private:
                     returning_ = false;
                 }
             }
+            if (fn == ctorFn_) CtorFieldsSetCheck(s.line, s.col, "can return here");
             flow.dead = true;
             return;
         }
@@ -5455,6 +5545,13 @@ private:
             int v = Lookup(e.text);
             if (v == -1) v = CaptureNamed(e);
             if (v == -1 && ToThisField(e)) return CheckInner(e, want);
+            if (v >= 0 && fn == ctorFn_ && !thisFieldBase_ && fn->vars[static_cast<std::size_t>(v)].isParam &&
+                e.text == "this") {
+                const std::string unset = CtorFieldsUnset();
+                if (!unset.empty())
+                    FailAt("OS2250", e, "`this` is used before the constructor sets " + unset + ": a method could read or "
+                                        "clean up its zero bytes, so set it first");
+            }
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
                 e.isConst = true;
@@ -5532,7 +5629,16 @@ private:
             if (base.kind == ExprKind::Name && IsImportAlias(base.text))
                 Fail("OS2001", e.line, e.col,
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
+            const bool thisBase = fn == ctorFn_ && base.kind == ExprKind::Name && base.text == "this" && base.qual.empty();
+            if (thisBase) {
+                auto cf = ctorFields_.find(e.text);
+                if (cf != ctorFields_.end() && &e != topTarget_ && !IsSet(cf->second))
+                    FailAt("OS2250", e, "`" + e.text + "` is used before the constructor sets it: it cannot start as zeros (" +
+                                        ctorWhy_.at(e.text) + "), so it holds no value yet");
+                thisFieldBase_ = true;
+            }
             const Type* bt = Check(base, nullptr);
+            thisFieldBase_ = false;
             Consume(base, false);
             if (e.qual != "$tuple" && IsTuple(bt) && mod->name != "okay.core")  // round E6 (owner default 12): no `.0`, no item names
                 Fail("OS2162", e.line, e.col, "a tuple's items have no names: take it apart with `var (a, b) = ..`, or use a "
@@ -6283,7 +6389,12 @@ private:
     void Consume(Expr& e, bool move) {
         if (e.boxTo) e.boxOwn = move;  // given away: the interface value owns it; only lent: it looks at it
         const Type* t = e.ty;
-        if (!t || t == voidT || !NeedsCleanup(t)) return;
+        if (!t || t == voidT) return;
+        if (!NeedsCleanup(t)) {
+            // a value that holds a lock (design note 22.1) is never copied: taking it from a place moves it, as a
+            // value that needs cleanup (`var b = a` leaves `a` moved; a field, a module variable or a borrow refuse it)
+            if (!move || !HoldsLock(t) || IsTemporary(e) || e.builtin == kEnumMake) return;
+        }
         if (t->isClass && move && !IsTemporary(e) && e.builtin != kEnumMake && !RawRoot(e)) {
             // A class reference is shared (design note 38): taking one from a place copies it and adds one to the count.
             // It moves only out of a variable of this function's own that ends anyway: `return x`, or `own x` written at
@@ -6329,6 +6440,10 @@ private:
             return;
         }
         if (RawRoot(e)) return;  // behind a pointer in `unsafe` code: the bytes are copied, the code answers for them
+        if (!NeedsCleanup(t))  // it holds a lock (design note 22.1)
+            FailAt("OS2058", e, A(t->name) + " holds a lock, so it is never copied, and it cannot move out of " +
+                                    (e.kind == ExprKind::Name ? "a module variable" : "a field, an element or a place a call lends") +
+                                    ": use it where it is, or lend it (a plain or `ref` parameter takes the value itself)");
         if (e.kind == ExprKind::Name)
             FailAt("OS2058", e, "`" + e.text + "` is a module variable: its value cannot move out of it");
         FailAt("OS2058", e, "" + A(t->name) + " cannot move out of a field, an element or a place a call lends: it stays "
@@ -7212,7 +7327,7 @@ private:
             // checked the lambda where it was written: ThreadLambda)
             if (g.modes[i] == ParamMode::Read && pt->kind == Type::Kind::Func && unsafeDepth > 0 && mod && mod->name == "okay.thread")
                 continue;
-            if (g.modes[i] == ParamMode::Read && NeedsCleanup(pt))
+            if (g.modes[i] == ParamMode::Read && (NeedsCleanup(pt) || HoldsLock(pt)))
                 FailAt("OS2081", arg, "`" + pname + "` of " + g.display + " borrows " + A(pt->name) +
                                           ", and a borrow cannot go to another thread: take it with `own " + pt->name + " " +
                                           pname + "`");
@@ -7299,7 +7414,7 @@ private:
             if (f.modes[i] == ParamMode::Ref)
                 Fail("OS2205", p.line, p.col, "`" + p.name + "` is a `ref` parameter, and an async function's task outlives "
                                               "the call that lends it: take the value with `own`");
-            if (f.modes[i] == ParamMode::Read && NeedsCleanup(t))
+            if (f.modes[i] == ParamMode::Read && (NeedsCleanup(t) || HoldsLock(t)))
                 Fail("OS2205", p.line, p.col, "`" + p.name + "` borrows " + A(t->name) + ", and an async function's task "
                                               "outlives the call that lends it: take it with `own " + t->name + " " + p.name + "`");
             std::string why;
@@ -7616,6 +7731,10 @@ private:
         return nullptr;
     }
     // Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does.
+    bool HoldsLock(const Type* t) {
+        NeedsCleanup(t);  // lays the type out
+        return TypeHoldsLock(P, t);
+    }
     bool NeedsCleanup(const Type* t) {
         if (t->cleanup >= 0) return t->cleanup == 1;
         if (t->kind == Type::Kind::Struct) Layout(t->structId);

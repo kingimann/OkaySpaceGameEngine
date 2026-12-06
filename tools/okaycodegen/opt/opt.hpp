@@ -10,6 +10,8 @@
 //   licm.cpp    loop-invariant code motion
 //   promote.cpp scalar replacement of stack slots (their parts in registers)
 //   cse.cpp     redundancy elimination (common subexpressions, repeated loads, compares a branch decided)
+//   version.cpp loop versioning: a loop whose bounds checks one test before it proves gets a copy without them
+//   select.cpp  if-conversion: a small if or if-else that only computes values becomes Select (a conditional move)
 //   devirt.cpp  constant tables, direct and guarded calls through function addresses (round I1, docs/wiki/okayscript/Performance-and-Benchmarks.md)
 //   ctfe.cpp    calls with constant arguments worked out while compiling (round I1, docs/wiki/okayscript/Performance-and-Benchmarks.md)
 //   escape.cpp  heap blocks that never escape a function moved to its stack (round I1, docs/wiki/okayscript/Performance-and-Benchmarks.md)
@@ -94,6 +96,10 @@ bool dominates(const std::vector<int>& idom, int a, int b);
 // Each pass changes the function in place and keeps its meaning. run() repeats them until a round changes nothing.
 void simplifyCfg(Function& f);       // removes what cannot run, threads jumps, joins blocks that run in a row
 void foldAndPropagate(Function& f);  // constant folding and propagation, copy propagation, simple algebra
+// The constant result of a float instruction (fp: Add, Sub, Mul, Div, Sqrt, Xor, the compares, Cvt) whose operands are
+// constants, when every target gives the same bits: no NaN in or out, no float-to-integer conversion out of range
+// (opt/scalar.cpp). A compare gives 0 or 1, a float its bits (a float's zero-extended).
+bool foldFloatConstant(const Inst& in, std::int64_t& out);
 void eliminateDead(Function& f);     // removes instructions whose result nobody reads
 void hoistInvariants(Function& f);   // loop-invariant code motion
 // Innermost loops read copies of the registers they only read (made in the block in front), so the allocator can keep
@@ -102,6 +108,13 @@ void copyInvariantsIntoLoops(Function& f);
 void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
 void eliminateRedundancy(Function& f);  // common subexpressions, repeated loads, compares a branch decided
 void inlineCalls(Module& m);         // inlines small functions into their callers
+// If-conversion (level 2): a small if or if-else whose sides only compute integer values becomes straight-line code
+// with Select. Returns whether it changed f.
+bool convertToSelects(Function& f);
+// Loop versioning for bounds checks (level 2): an innermost loop counting i up by 1 to N, whose body checks base + i
+// against a length, runs a copy without the checks when one test in front of it shows they all pass. Returns whether
+// it changed f.
+bool versionLoops(Function& f);
 // Loads from read-only tables at fixed offsets become constants (or the symbol stored there), calls through a known
 // function address become direct calls, and a call through a vtable-shaped load gets guarded direct calls of the few
 // functions the module's tables hold at that offset (opt/devirt.cpp). inlineCalls runs it. True when it changed code.

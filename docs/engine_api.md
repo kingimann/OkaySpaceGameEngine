@@ -23,8 +23,8 @@ An object in the scene.
 | `gameObject.active` | `GameObject.active` | value | Target (Object) | active (Bool) | Whether the object is active. Inactive objects don't update or draw. |
 | `gameObject.active = active` | `GameObject.active=` | step | active (Bool), Target (Object) | - | Whether the object is active. Inactive objects don't update or draw. |
 | `gameObject.transform` | `GameObject.transform` | value | Target (Object) | transform (Object) | The object's Transform (position, rotation, scale). |
-| `GameObject.Find(name)` | `GameObject.Find/1` | value | name (Text) | Result (Object) | The first active object with this name, or null if there is none. |
-| `GameObject.FindWithTag(tag)` | `GameObject.FindWithTag/1` | value | tag (Text) | Result (Object) | The first active object with this tag, or null if there is none. |
+| `GameObject.Find(name)` | `GameObject.Find/1` | value | name (Text) | Result (Object) | The first switched-on object with this name, or a "Parent/Child" path; none when there is none. |
+| `GameObject.FindWithTag(tag)` | `GameObject.FindWithTag/1` | value | tag (Text) | Result (Object) | The first switched-on object with this tag. |
 
 ## Transform
 
@@ -616,7 +616,8 @@ Frame timing.
 | `Time.PushPause(reason)` | `Time.PushPause/1` | step | reason (Text) | - | Hold the game paused for a reason of your own ("dialogue", "shop"). The game stays paused until every reason is let go, so two scripts that pause never resume each other. |
 | `Time.PopPause(reason)` | `Time.PopPause/1` | step | reason (Text) | Result (Bool) | Let go of one hold of that reason. False when nothing held it. |
 | `Time.IsPausedBy(reason)` | `Time.IsPausedBy/1` | value | reason (Text) | Result (Bool) | True while that reason is holding the pause. |
-| `Time.HitStop(seconds, scale)` | `Time.HitStop/2` | step | seconds (Number), scale (Number) | - | A freeze frame or a brief slow-down for an impact: for some real seconds the game runs at this scale (0 = frozen), then goes back by itself. |
+| `Time.HitStop(seconds)` | `Time.HitStop/1` | step | seconds (Number) | - | Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed). |
+| `Time.HitStop(seconds, scale)` | `Time.HitStop/2` | step | seconds (Number), scale (Number) | - | Freeze game time for a moment (a heavy hit); scale above 0 slows it instead (0.1 = a tenth of the speed). |
 | `Time.SlowMotion(scale, seconds)` | `Time.SlowMotion/2` | step | scale (Number), seconds (Number) | - | Bullet time: run at this speed (0.2 = a fifth) for some real seconds, then back to normal by itself. Composes with Time.timeScale. |
 | `Time.RampTimeScale(target, seconds)` | `Time.RampTimeScale/2` | step | target (Number), seconds (Number) | - | Ease Time.timeScale to a new value over some real seconds, in a straight line. |
 

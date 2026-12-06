@@ -5,11 +5,14 @@
 // to one side only, so code that can never run adds nothing to the facts (the idea of Wegman and Zadeck, "Constant
 // Propagation with Conditional Branches", 1991, on a form that is not SSA). The integer rules are those of two's
 // complement and ISO/IEC 9899: results wrap, a division by a constant zero or INT64_MIN / -1 is left for run
-// time, and a shift count outside 0..63 is not folded.
+// time, and a shift count outside 0..63 is not folded. Float instructions whose operands are all constants are folded
+// by foldFloatConstant (below) only when the IEEE 754 result is the same bits on every target.
 #include "opt/opt.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace okaycodegen {
 namespace opt {
@@ -136,9 +139,21 @@ bool floatImmIsNan(std::int64_t v, int width) {
 bool isImmOf(const Operand& o, std::int64_t v) { return o.kind == Operand::Kind::Imm && o.imm == v; }
 bool sameReg(const Operand& a, const Operand& b) { return isReg(a) && isReg(b) && a.reg == b.reg; }
 
+bool floatFoldable(Inst::Op op) {
+    switch (op) {
+    case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::Div: case Inst::Op::Sqrt:
+    case Inst::Op::Xor: case Inst::Op::Cvt: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt:
+    case Inst::Op::Cle: case Inst::Op::Cgt: case Inst::Op::Cge:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // Folds an integer instruction whose operands are known, or rewrites it by an algebraic identity into a copy, a
-// constant or a cheaper operation. A branch on a constant becomes a jump.
-void simplify(Inst& in) {
+// constant or a cheaper operation. A branch on a constant becomes a jump. With floats, a float instruction whose
+// operands are constants is folded too (foldFloatConstant).
+void simplify(Inst& in, bool floats) {
     if (in.op == Inst::Op::Vec) return;  // design note 61: nothing to fold
     if (in.op == Inst::Op::Switch) {
         foldSwitch(in);
@@ -153,6 +168,13 @@ void simplify(Inst& in) {
         }
         return;
     }
+    if (in.op == Inst::Op::Select) {
+        // a known condition, or the same value on both sides: a copy
+        const Operand no = in.args.empty() ? Operand::none() : in.args[0];
+        const bool same = in.b.kind == no.kind && (in.b.kind == Operand::Kind::Reg ? in.b.reg == no.reg : in.b.imm == no.imm);
+        if (in.a.kind == Operand::Kind::Imm || same) makeCopy(in, in.a.kind == Operand::Kind::Imm && in.a.imm == 0 ? no : in.b);
+        return;
+    }
     if (in.fp && (in.op == Inst::Op::Add || in.op == Inst::Op::Mul) && in.a.kind == Operand::Kind::Imm && isReg(in.b) &&
         !floatImmIsNan(in.a.imm, in.extra)) {
         // A float sum or product is the same value in either order (IEEE 754-2019 6.3 and 5.4.1: also the sign of a
@@ -161,7 +183,16 @@ void simplify(Inst& in) {
         // constant be the instruction's memory operand (x86-64's constant pool).
         std::swap(in.a, in.b);
     }
-    if (in.fp || in.dst < 0) return;
+    if (in.fp && in.dst >= 0) {
+        std::int64_t v = 0;
+        if (floats && foldFloatConstant(in, v)) {
+            makeConst(in, v);
+            in.fp = false;
+            in.fpB = false;
+        }
+        return;
+    }
+    if (in.dst < 0) return;
     std::int64_t folded = 0;
     if (foldInst(in, folded)) {
         // A Mov that is already "mov v, imm" with the full width is left as it is.
@@ -347,7 +378,7 @@ void applyCell(Operand& o, const std::vector<Cell>& st, bool asValue) {
 // Puts known constants and the originals of copies into an instruction's operands. A float instruction is left
 // alone (its operands are not integers), and so are float call arguments, Lea's operand (a register whose address
 // is taken) and a Call's second result.
-void rewriteUses(Inst& in, const std::vector<Cell>& st) {
+void rewriteUses(Inst& in, const std::vector<Cell>& st, bool floats) {
     if (in.op == Inst::Op::Lea) return;
     if (in.op == Inst::Op::Vec) {
         // design note 61: a vector operand reads the original of a copy only; a scalar one (a lane value, a shift count)
@@ -363,6 +394,18 @@ void rewriteUses(Inst& in, const std::vector<Cell>& st) {
     }
     // a float operand, argument or result can still read the original of a copy (the same bits); it takes no constant
     for (Operand& arg : in.fpArgs) applyCell(arg, st, false);
+    if (floats && in.fp && in.dst >= 0 && floatFoldable(in.op)) {
+        // every operand a known constant and the result one the targets agree on: take the constants (simplify folds)
+        Inst probe = in;
+        applyCell(probe.a, st, true);
+        if (in.op != Inst::Op::Sqrt && in.op != Inst::Op::Cvt) applyCell(probe.b, st, true);
+        std::int64_t v = 0;
+        if (foldFloatConstant(probe, v)) {
+            in.a = probe.a;
+            in.b = probe.b;
+            return;
+        }
+    }
     if (in.fp) {
         applyCell(in.a, st, false);
         if (in.op != Inst::Op::Call) applyCell(in.b, st, false);
@@ -388,8 +431,13 @@ void walk(Block& b, std::vector<Cell>& st, const std::vector<char>& taken, bool 
             scratch = *p;
             p = &scratch;
         }
-        rewriteUses(*p, st);
-        simplify(*p);
+        // Floats are folded only when rewriting, with the facts of the finished analysis. Folding them while the
+        // analysis still runs would be optimistic: on its first pass round a loop, a loop counter is still its
+        // starting value, so "i as double" would be a constant whose copies, once the counter is known to vary, are
+        // joined with a register copy into "many values" that the next rounds keep (the iteration below replaces
+        // states, it does not search for the least one), losing copy propagation the integer facts already had.
+        rewriteUses(*p, st, mutate);
+        simplify(*p, mutate);
         transfer(*p, st, taken);
         auto go = [&](const std::string& label) {
             if (!feasible) return;
@@ -490,7 +538,7 @@ void foldLocal(Function& f, const std::vector<char>& taken) {
                 for (Operand& o : in.args) sub(o, true);
                 for (Operand& o : in.memArgs) sub(o, true);
             }
-            simplify(in);
+            simplify(in, true);  // one block in order: only constants written in it, nothing optimistic
             if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) known.erase(in.b.reg);
             if (in.dst < 0) continue;
             if (!in.fp && !isTaken(taken, in.dst) && in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Imm)
@@ -643,6 +691,122 @@ void coalesceCopies(Function& f, const std::vector<char>& taken) {
 }
 
 }  // namespace
+
+// Float constant folding. A float value is its bits: a double's 64, a float's 32 in the low half (the high half is not
+// read; results are written zero-extended, as the front end writes float constants). The host computes each operation
+// once in its own type: C++ on an IEEE 754 machine with round-to-nearest-even and no flush of subnormals, which is what
+// both targets do (SSE2 on x86-64, the A64 FP unit with FPCR's default on Linux and Windows), and one operation per
+// statement, so nothing can be fused or kept wider. NaN is the one result the targets write differently (x86-64's
+// default NaN has the sign set, AArch64's does not, and payloads pass through differently), so an operand or result
+// that is a NaN is not folded, nor is a float-to-integer conversion out of the integer's range (CVTTSD2SI gives
+// 2^63, FCVTZS saturates; the front end only converts values it checked). Written from IEEE 754-2019 (5.4, 5.6, 5.8,
+// 6.3) and the two instruction-set manuals; our own code.
+bool foldFloatConstant(const Inst& in, std::int64_t& out) {
+    if (!in.fp || in.a.kind != Operand::Kind::Imm) return false;
+    const auto bitsA = static_cast<std::uint64_t>(in.a.imm);
+    auto asDouble = [](std::uint64_t u) {
+        double d = 0;
+        std::memcpy(&d, &u, 8);
+        return d;
+    };
+    auto asFloat = [](std::uint64_t u) {
+        const auto w = static_cast<std::uint32_t>(u);
+        float f = 0;
+        std::memcpy(&f, &w, 4);
+        return f;
+    };
+    auto ofDouble = [](double d) {
+        std::uint64_t u = 0;
+        std::memcpy(&u, &d, 8);
+        return static_cast<std::int64_t>(u);
+    };
+    auto ofFloat = [](float f) {
+        std::uint32_t u = 0;
+        std::memcpy(&u, &f, 4);
+        return static_cast<std::int64_t>(u);
+    };
+    if (in.op == Inst::Op::Cvt) {
+        const int src = in.extra;
+        if (in.b.kind != Operand::Kind::Imm) return false;
+        const std::int64_t code = in.b.imm;
+        if (src == 0) {  // a signed 64-bit integer to a float, rounded once
+            const auto n = static_cast<std::int64_t>(bitsA);
+            if (code == 8) out = ofDouble(static_cast<double>(n));
+            else if (code == 4) out = ofFloat(static_cast<float>(n));
+            else return false;
+            return true;
+        }
+        if (src != 4 && src != 8) return false;
+        const double v = src == 8 ? asDouble(bitsA) : static_cast<double>(asFloat(bitsA));  // float to double is exact
+        if (std::isnan(v)) return false;
+        if (code == -8 || code == -4) {  // toward zero, only inside the range
+            const double t = std::trunc(v);
+            const double lim = code == -8 ? 9223372036854775808.0 : 2147483648.0;
+            if (!(t >= -lim && t < lim)) return false;
+            out = static_cast<std::int64_t>(t);
+            return true;
+        }
+        if (code == 8) out = ofDouble(v);
+        else if (code == 4) out = src == 4 ? ofFloat(asFloat(bitsA)) : ofFloat(static_cast<float>(v));
+        else return false;
+        return true;
+    }
+    if (in.extra != 4 && in.extra != 8) return false;
+    const bool single = in.extra == 4;
+    if (in.op == Inst::Op::Xor) {  // a sign flip: the bits themselves
+        if (in.b.kind != Operand::Kind::Imm) return false;
+        const std::uint64_t r = bitsA ^ static_cast<std::uint64_t>(in.b.imm);
+        out = static_cast<std::int64_t>(single ? (r & 0xffffffffull) : r);
+        return true;
+    }
+    const bool unary = in.op == Inst::Op::Sqrt;
+    if (!unary && in.b.kind != Operand::Kind::Imm) return false;
+    const auto bitsB = static_cast<std::uint64_t>(in.b.imm);
+    if (single) {
+        const float x = asFloat(bitsA);
+        const float y = unary ? 0.0f : asFloat(bitsB);
+        if (std::isnan(x) || std::isnan(y)) return false;
+        float r = 0;
+        switch (in.op) {
+        case Inst::Op::Add: r = x + y; break;
+        case Inst::Op::Sub: r = x - y; break;
+        case Inst::Op::Mul: r = x * y; break;
+        case Inst::Op::Div: r = x / y; break;
+        case Inst::Op::Sqrt: r = std::sqrt(x); break;
+        case Inst::Op::Ceq: out = x == y; return true;
+        case Inst::Op::Cne: out = x != y; return true;
+        case Inst::Op::Clt: out = x < y; return true;
+        case Inst::Op::Cle: out = x <= y; return true;
+        case Inst::Op::Cgt: out = x > y; return true;
+        case Inst::Op::Cge: out = x >= y; return true;
+        default: return false;
+        }
+        if (std::isnan(r)) return false;
+        out = ofFloat(r);
+        return true;
+    }
+    const double x = asDouble(bitsA);
+    const double y = unary ? 0.0 : asDouble(bitsB);
+    if (std::isnan(x) || std::isnan(y)) return false;
+    double r = 0;
+    switch (in.op) {
+    case Inst::Op::Add: r = x + y; break;
+    case Inst::Op::Sub: r = x - y; break;
+    case Inst::Op::Mul: r = x * y; break;
+    case Inst::Op::Div: r = x / y; break;
+    case Inst::Op::Sqrt: r = std::sqrt(x); break;
+    case Inst::Op::Ceq: out = x == y; return true;
+    case Inst::Op::Cne: out = x != y; return true;
+    case Inst::Op::Clt: out = x < y; return true;
+    case Inst::Op::Cle: out = x <= y; return true;
+    case Inst::Op::Cgt: out = x > y; return true;
+    case Inst::Op::Cge: out = x >= y; return true;
+    default: return false;
+    }
+    if (std::isnan(r)) return false;
+    out = ofDouble(r);
+    return true;
+}
 
 void foldAndPropagate(Function& f) {
     if (!understood(f)) return;

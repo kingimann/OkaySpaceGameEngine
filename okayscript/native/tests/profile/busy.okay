@@ -1,0 +1,26 @@
+module busy
+// `okayscript profile` test (tests/profile/run_profile.sh): Slow does about ten times the work of Fast.
+
+function Slow(int n) -> long {
+    long s = 0
+    for (int i = 0; i < n; i++) {
+        s = s + (i % 1000) * (i % 7)
+    }
+    return s
+}
+
+function Fast(int n) -> long {
+    long s = 0
+    for (int i = 0; i < n; i++) {
+        s = s + i
+    }
+    return s
+}
+
+function main() {
+    long t = 0
+    for (int k = 0; k < 300; k++) {
+        t = t + Slow(200000) + Fast(20000)
+    }
+    print(t)
+}

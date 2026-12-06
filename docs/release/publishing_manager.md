@@ -3,8 +3,9 @@
 > **What this is:** The internal record of the launcher's Publishing Manager core: how it is built, what it does itself and
 > what it leaves to each store's website, and which Steamworks facts are confirmed or unverified.
 >
-> **Status:** Internal record. The core (no UI) was built on 2026-12-06 on the owner's request and CLAUDE.md rule 24f. It has
-> been tested on Linux only and never run against a real Steam account.
+> **Status:** Internal record. The core and the Admin > Publishing page were built on 2026-12-06 on the owner's request and
+> CLAUDE.md rule 24f. Tested on Linux only (the page under Xvfb with demo data); never run on Windows or against a real Steam
+> account.
 
 Feature map: [18.23](../feature_map/18-build-export-release.md). Code: `launcher/Publishing/` (entry `Publishing.hpp`, namespace
 `okaypub`). Test: `publishing` (`tests/test_publishing*.cpp`, `tests/fake_steamcmd.cpp`).
@@ -38,6 +39,25 @@ A Publishing Manager in the launcher's admin section, starting with Steamworks. 
 | `Publishing.hpp/.cpp` | The entry file. `SteamUpload` runs one upload: it writes the scripts, runs steamcmd, logs to `<config>/publishing/logs/<product>/upload-<time>.log`, records `upload_start` and `upload_done` (or `upload_failed`), and returns the build history line. |
 
 `tools/okay-cli/Process.hpp` gains `Child::StartWithInput`, `WriteInput` and `CloseInput`: a standard input pipe, with no SIGPIPE on POSIX. No `<mutex>` or `<thread>` is used anywhere (rule 21a). Everything is polled.
+
+### The page (Admin > Publishing)
+`launcher/PublishingPage.cpp` draws the core. It is a sub-tab of Admin for rank 3 and up; the page then asks the server's
+`publishing_can` (view, upload, golive, secrets) and greys out what the admin may not do. The server still enforces it.
+- **Products:** a card per product (type, release status, Steam app, last upload, the live build per branch, steps done out of 10), Add a product (DLC picks its base game), and every store with its status and official tool.
+- **A product:** five tabs.
+  - Setup: name, type, version, release status, platforms, Steam app number, upload account, approver's Steam ID, file sets (depots) with system, folder and left-out files, branches; CheckProduct's problems; Save, Remove.
+  - Builds: each file set's readiness, Export from a project (the editor beside the launcher), Upload (Check only, a test branch to make live after, a one-time password, the command-line password switch), live progress, the masked log, Cancel, the Steam Guard box; the build list (Steam's and this PC's) with Make live on test branch, Make live for everyone and Roll back.
+  - Store page: the draft text with its checks, the pictures per slot with their size checks, screenshots, a rough preview, Open in Steamworks.
+  - Steps to release: the ten steps with their state, next action, Valve's page and the tick boxes.
+  - Steam features: what is managed here and what is on the website, the Auto-Cloud lines, the Steam Input actions file, achievements from Steam with the missing ids, the Steam Deck checklist.
+- **Connection:** the upload password and the publisher key (saved through `PublishingSecrets.hpp`, shown only as Saved / Not saved, with Forget), SteamCMD found / Download from Valve / Check, Run diagnostics, List my apps and Add as a product.
+- **Activity:** the local audit log, newest first (the server's copy is in Admin > Audit log).
+
+The worker: one job at a time on an `okay::thr` thread (permissions, apps, history, go-live, schema, diagnostics, SteamCMD
+download and check). Uploads and exports are polled each frame. Audit events go to the local file at once and to
+`log_publishing_action` on a short-lived thread. Every go-live for everyone and rollback goes through the typed-phrase dialog;
+uploads and removals ask first. Demo data only with `OKAY_UI_DEMO_USER` (`OKAY_UI_DEMO_ADSUB=9`, `OKAY_UI_DEMO_PUBVIEW` = overview,
+setup, builds, upload, golive, store, wizard, features, connection, activity); it is never saved.
 
 ### For the UI
 - **Upload:** call `SteamUpload::Start(configDir, product, UploadRequest, FindSteamCmd(...), &auditSink, err)`. Then each frame:
@@ -141,14 +161,14 @@ All facts were found by search of Valve's pages on 2026-12-06; direct page fetch
 - [U] The Auto-Cloud root names, the Steam Input VDF layout, and the Deck "Seamlessness" items.
 
 ## 5. Security
-- The steamcmd password goes only into the program's argument list. It is never written to products.json, a log, the audit or chat. While the program runs, another program on the same PC could see the argument list. Valve's own command form does the same; leaving the password empty uses steamcmd's saved sign-in.
+- By default the steamcmd password is typed into steamcmd's own "password:" prompt through its standard input (`LoginInfo::passwordInArguments` false), so it is not in the argument list other programs on the PC can read. The switch "Password on the command line" uses Valve's documented `+login <account> <password>` instead, for a steamcmd that does not read its prompt from a pipe. Both the prompt text and whether steamcmd reads it from a pipe on Windows are unverified. It is never written to products.json, a log, the audit or chat; leaving it empty uses steamcmd's saved sign-in.
 - Every logged line and the logged command line are masked with the password and any Steam Guard code (`MaskSecrets`). A test runs a whole upload with a steamcmd stand-in that prints the password back, then searches every file written for the password and the key.
 - The publisher key goes in the request as `key` (Valve's form). `LastRequest()` and `RedactKey` hide it. The key never appears in an error text.
 - The default branch and every rollback need a `Confirmation` naming the same app, branch and build, plus the typed phrase. A mismatch sends nothing.
 - The audit refuses detail keys that look like secrets, and values that look like Bearer, Basic or JWT credentials, before sending.
 
 ## 6. Limits and what is next
-- No admin page yet: the UI is the next piece.
+- The page has been seen only under Xvfb on Linux with demo data; never on Windows.
 - Never run against a real Steam account. Everything in section 4 marked [U] needs a real run to confirm.
 - On Windows, steamcmd may read the Steam Guard prompt from the console rather than standard input (unverified). The fallback is `LoginInfo::guardCode` (`+set_steam_guard_code`).
 - The other stores' adapters are not built.

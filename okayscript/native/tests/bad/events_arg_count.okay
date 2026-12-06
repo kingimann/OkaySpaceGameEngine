@@ -1,3 +1,3 @@
-// Design note 72: an emit gives the event exactly its parameters.
+// Design note 73: an emit gives the event exactly its parameters.
 event Moved(int x, int y)
 emit Moved(1)

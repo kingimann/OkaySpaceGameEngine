@@ -1,0 +1,1 @@
+bad/export_list_generic.okay:4:13: error OS2181: `okay_twice = Twice`: a generic function has no one C signature (list a function with fixed types that calls it)

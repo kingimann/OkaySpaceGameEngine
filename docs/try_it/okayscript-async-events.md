@@ -1,8 +1,8 @@
 ---
 id: async-events
-row: | async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async`; the scene `examples\okayscript_async\hopper.okayscene` in the editor | Language in PR #1577; the engine running script tasks each frame and the scene are new on `claude2/okayscript-async-2`, not merged or released; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
+row: | async-events | OkayScript `async`/`await` (tasks on a pool of worker threads in compiled programs, a scheduler of its own in scripts) and events (`event`, `emit`, `+=`, `-=`) | `Tools\okayscript.exe` with `examples\okayscript_async`; the scene `examples\okayscript_async\hopper.okayscene` in the editor | Language merged (#1577), not released yet; the engine running script tasks each frame and the scene are new on `claude2/okayscript-async-2` (design note 74), not merged; tested on Linux (Windows programs through stand-ins only), the Windows steps are unverified |
 ---
-## async-events. OkayScript async/await and events (design note 72, branch `claude2/okayscript-async-events`, not merged or released yet)
+## async-events. OkayScript async/await and events (design note 73, merged in #1577, not released yet; the engine part, design note 74, on `claude2/okayscript-async-2`)
 
 OkayScript has two new language features, in compiled programs (`okayscript run`) and in scripts (`okayscript
 script`, the same VM the engine's scripts use):

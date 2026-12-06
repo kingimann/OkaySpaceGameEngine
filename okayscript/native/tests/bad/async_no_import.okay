@@ -1,4 +1,4 @@
-// Design note 72: the Task a call gives is okay.async's.
+// Design note 73: the Task a call gives is okay.async's.
 async function Work() -> long {
     return 1
 }

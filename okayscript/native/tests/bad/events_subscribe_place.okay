@@ -1,4 +1,4 @@
-// Design note 72: += on an event goes through a name or a field.
+// Design note 73: += on an event goes through a name or a field.
 struct Door {
     event Opened(int n)
 }

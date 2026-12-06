@@ -36,7 +36,7 @@ gameobject 3 "Hopper"
   transform -2 0.5 0 0 0 0 1 1 1 1
   mesh "Cube" 0.9 0.6 0.2 1 0 "" 0
   material 0 0 0 0 16 0 "" 1 1
-  script "okayscript" "// Hopper (OkayScript async and events, design notes 72 and 73): an async function moves this cube one unit every second
+  script "okayscript" "// Hopper (OkayScript async and events, design notes 73 and 74): an async function moves this cube one unit every second
 // of game time with `await delay(1000)`, and raises the Landed event each time it lands. Every fourth hop it turns
 // round. The engine runs the script's tasks once a frame, after on_update; pause the game and the cube waits.
 event Landed

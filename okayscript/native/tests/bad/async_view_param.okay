@@ -1,4 +1,4 @@
-// Design note 72: a string_view may point into a string that ends while the task runs.
+// Design note 73: a string_view may point into a string that ends while the task runs.
 import okay.async
 async function Show(string_view text) {
     print(text)

@@ -1,2 +1,2 @@
-// Design note 72: an event gives no result.
+// Design note 73: an event gives no result.
 event Asked(int n) -> bool

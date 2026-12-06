@@ -1607,7 +1607,7 @@ are usable everywhere without an import or a module name.
 
 ## Events: event, emit, subscribe and unsubscribe
 
-**Status: Implemented** (design note 72) in compiled code and in the script VM.
+**Status: Implemented** (design note 73) in compiled code and in the script VM.
 
 - `event Died(string_view who, int lastHit)` in a struct or a class, or as a local variable, declares an **event**: a
   list of handlers, empty to start with. It is a value of okay.core's `Event<(string_view, int) => void>`.
@@ -1752,5 +1752,5 @@ died: elf
   `enum_layout`, `generics_basic`, `interfaces`, `interface_default`, `interface_extends`, `generic_interface`,
   `generic_implements`, `extend_local`, `extend_modules/`, `operators`, `operators_class`, `class_*`; round E3:
   `derive_basic`, `derive_map_key`, `derive_cleanup`, `fieldwise`, `enum_reflect`, `enum_array`, `print_text`,
-  `attributes`, `meta_fields`, `meta_cases`; design note 72: `events_basic`, `events_order`; `tests/bad/` for the
+  `attributes`, `meta_fields`, `meta_cases`; design note 73: `events_basic`, `events_order`; `tests/bad/` for the
   refusals.

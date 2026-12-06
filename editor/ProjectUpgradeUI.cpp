@@ -580,7 +580,10 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     const std::vector<okayup::BackupInfo> list = okayup::ListBackups(dir);
     if (list.empty()) ImGui::TextDisabled("  None. A backup is made only before a project format upgrade.");
     else ImGui::TextWrapped("Older editors made a full copy at every update. These folders are kept until you delete them here.");
-    ImGui::BeginChild("##backups", ImVec2(0, list.empty() ? 0.0f : std::min(206.0f, (float)list.size() * 64.0f + 6.0f)));
+    // Only a list that has rows gets a child, and always with a fixed height: a child of height 0 fills the rest of the
+    // window, and this window sizes itself to its contents, so the two grew each other every frame (2.904.0.756: the
+    // window scrolled without end and its Close button was never reached).
+    if (!list.empty()) ImGui::BeginChild("##backups", ImVec2(0, okayup::BackupListHeight(list.size())));
     const float rowW = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize;
     for (std::size_t i = 0; i < list.size(); ++i) {
         const okayup::BackupInfo& b = list[i];
@@ -608,7 +611,7 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
         ImGui::Dummy(ImVec2(0, 6));
         ImGui::PopID();
     }
-    ImGui::EndChild();
+    if (!list.empty()) ImGui::EndChild();
     ImGui::Dummy(ImVec2(0, 6));
     if (ImGui::Button("Close", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
 

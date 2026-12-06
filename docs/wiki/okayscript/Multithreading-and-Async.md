@@ -809,7 +809,7 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 
 ## async and await
 
-**Status: Implemented** (design note 72, `docs/scripting/okayscript_systems_design.md`) on linux-x64, linux-arm64 and
+**Status: Implemented** (design note 73, `docs/scripting/okayscript_systems_design.md`) on linux-x64, linux-arm64 and
 windows-x64 executables. Our own design, written from compiler texts on stackless coroutines and work queues, not from
 another compiler or runtime.
 
@@ -934,7 +934,7 @@ main.okay:8:14: error OS2202: `await` is only inside an `async function` (elsewh
 | OS2208 | `try` on the call of an async function (the error comes with `try await`) |
 | OS2209 | a task of a throwing async function dropped without being awaited |
 
-**How it works.** The compiler turns an async function into a resume function and a heap block (design note 72):
+**How it works.** The compiler turns an async function into a resume function and a heap block (design note 73):
 the block holds a 64-byte header (state number, done and failed flags, a lock word, the waiting task, the queue link),
 the result, the error, the parameters and every local variable. Each `await` is a numbered stop: the values that are
 still needed after it are saved in the block, the function returns, and when the awaited task ends the waiting task is

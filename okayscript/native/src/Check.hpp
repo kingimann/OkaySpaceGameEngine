@@ -335,7 +335,7 @@ enum Builtin {
     kCleanupAndFree = 97,  // CleanupAndFree(p, size): CleanupAt(p), then okay.mem's Free(p, size), with a work list (Box)
     kCFuncName = 98,   // a C function (export or extern "C") named as a value: its address (design note 41)
     kCallCValue = 99,  // f(args) where f is a C function pointer (kids[0]): a call with the C convention through it
-    kAsyncCall = 100,  // a call of an `async function` (design note 72): its Task; Expr::made is the task's result type
+    kAsyncCall = 100,  // a call of an `async function` (design note 73): its Task; Expr::made is the task's result type
     // Function values (section 29)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}
@@ -393,7 +393,7 @@ struct Program {
     // cleanup-and-free function (Program::funcs).
     bool usesClasses = false;
     std::map<int, int> classDrop;
-    // async functions (design note 72): okay.async's NewTask, Start, AwaitReady and FreeTask, which the lowering calls.
+    // async functions (design note 73): okay.async's NewTask, Start, AwaitReady and FreeTask, which the lowering calls.
     std::map<std::string, int> asyncFn;
 };
 

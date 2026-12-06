@@ -482,7 +482,7 @@ public:
     std::unique_ptr<Generator<V>> NewGenerator(ChunkPtr code, V* slots, unsigned char* state, std::size_t n,
                                                const V& env, const std::vector<std::string>* boxed);
 
-    // ---- Tasks (design note 72): a call of an `async function` returns {"__task": id} ----
+    // ---- Tasks (design note 73): a call of an `async function` returns {"__task": id} ----
     // Our own cooperative scheduler, one per runtime: a queue of tasks ready to run, each run (Resume) until it ends
     // or stops at an `await` of a task that has not ended; it is queued again when that task ends. delay(ms) is a task
     // with a deadline. Everything runs on the thread that runs the script, in a fixed order (first queued, first run).
@@ -526,7 +526,7 @@ public:
     /// t.done(), t.wait() on a task. True when answered.
     bool TaskMethod(const V& v, const std::string& name, std::vector<V>& args, V& out);
 
-    // ---- Events: emit, and removal while an emit runs (design note 72) ----
+    // ---- Events: emit, and removal while an emit runs (design note 73) ----
     /// `emit ev(args)` and `ev(args)`: the handlers in the order they were added. One removed during the emit is not
     /// called if it has not run yet; one added during it is not called by it.
     void EmitEvent(const V& ev, std::vector<V>& args, int line);

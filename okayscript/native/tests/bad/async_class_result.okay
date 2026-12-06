@@ -1,4 +1,4 @@
-// Design note 72: a plain class object cannot come back from the worker threads.
+// Design note 73: a plain class object cannot come back from the worker threads.
 import okay.async
 class Node {
     long v

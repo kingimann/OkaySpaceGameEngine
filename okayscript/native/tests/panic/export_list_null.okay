@@ -1,0 +1,12 @@
+// Round E8 (X27): a function of an `export "C"` list checks the pointers C gives it: a null `ref` place is a panic
+// that names the function and the parameter (C programs call these; here OkayScript calls it the way C would).
+function Bump(ref long n, long by) { n += by }
+export "C" "okay_t_" {
+    bump = Bump
+}
+long v = 1
+unsafe {
+    okay_t_bump(&v, 2)
+    print(v)
+    okay_t_bump(0 as ptr<long>, 1)
+}

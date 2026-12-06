@@ -1,4 +1,4 @@
-// Design note 72: an await in a condition is refused; put it on its own line first.
+// Design note 73: an await in a condition is refused; put it on its own line first.
 import okay.async
 async function Ready() -> bool {
     return true

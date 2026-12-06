@@ -201,7 +201,7 @@ bool WriteMixedScene(const fs::path& dir) {
     std::printf("  wrote %s%s%s\n", (dir / "mixed.okayscene").string().c_str(), ok ? "" : ": ", err.c_str());
     return ok;
 }
-// examples/okayscript_async/hopper.okayscene: a cube whose async function hops it one unit a second (design note 73).
+// examples/okayscript_async/hopper.okayscene: a cube whose async function hops it one unit a second (design note 74).
 bool WriteAsyncScene(const fs::path& dir) {
     Scene s("OkayScript async example (a hopping cube)");
     AddWorld(s);

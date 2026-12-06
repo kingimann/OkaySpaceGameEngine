@@ -420,7 +420,7 @@ template <class V> bool BasicRuntime<V>::GeneratorMethod(const V& v, const std::
     return false;
 }
 
-// ---- Tasks (design note 72) -----------------------------------------------------------------------------------------
+// ---- Tasks (design note 73) -----------------------------------------------------------------------------------------
 // Our own design: a stackless resume of the async body (the generator machinery: its frame and operand stack are
 // kept between runs), a first-in first-out queue of ready tasks, and a list of delays. A task stopped at `await t`
 // is in t's waiter list and is queued again when t ends; Op::Await then runs again and finds t ended.
@@ -583,7 +583,7 @@ template <class V> bool BasicRuntime<V>::TaskMethod(const V& v, const std::strin
     return false;
 }
 
-// ---- Events (design note 72) ----------------------------------------------------------------------------------------
+// ---- Events (design note 73) ----------------------------------------------------------------------------------------
 // An object's event keeps its handlers in "__subs"; "__emitting" counts the emits running over it. While one runs, -=
 // writes null over the handler (BinarySlow) instead of erasing it, so the indexes stay; the outermost emit erases them.
 template <class V> void BasicRuntime<V>::EmitEvent(const V& ev, std::vector<V>& args, int line) {

@@ -96,7 +96,7 @@ int main() {
                  "b.Died += who => print(\"b:\", who)\na.Hit()\nb.Hit()\na.Died -= Report\na.Died(\"again\")"),
              std::string("a: orc\nreport orc\nb: elf\na: again\n"));
 
-    // design note 72: emit, removal and adding while an emit runs, and -= taking the most recent equal handler
+    // design note 73: emit, removal and adding while an emit runs, and -= taking the most recent equal handler
     TEST("events: emit; one removed during an emit is not called, one added is not called by it");
     CHECK_EQ(Run("event Tick\nvar log = \"\"\nfunction A(n) { log += \"a\" + n + \" \" }\nfunction B(n) { log += \"b\" + n + \" \" }\n"
                  "Tick += n => { log += \"r \"; Tick -= B; Tick += A }\nTick += B\nemit Tick(1)\nemit Tick(2)\nprint(log)"),

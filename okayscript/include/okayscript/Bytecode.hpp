@@ -102,7 +102,7 @@ enum class Op : unsigned char {
     LoopInit,      ///< loop counter a = 0
     LoopCount,     ///< count one iteration of loop a (strings[k] names it in the error)
     End,           ///< the end of the body: Flow::Normal
-    // async and events (design note 72). Added after End so the numbers of the older ops stay the same.
+    // async and events (design note 73). Added after End so the numbers of the older ops stay the same.
     Await,         ///< the value on top is a task: replace it by its result once it has ended (line a). In an async
                    ///< body whose task has not ended, the body stops here and runs this op again when it is woken
     Emit,          ///< pop a arguments and the event under them, call its handlers in order, push null (line b)
@@ -156,7 +156,7 @@ struct Chunk {
     /// shared box (BasicEnvironment::env), so a lambda made here keeps them after the body returns.
     std::vector<std::string> boxNames;
     bool generator = false;   ///< a `yield value` in the body: calling it makes a generator
-    bool async = false;       ///< an `async function`'s body: calling it makes a task (design note 72)
+    bool async = false;       ///< an `async function`'s body: calling it makes a task (design note 73)
     // ---- Run-time caches (not saved: a loaded chunk gets empty ones of these sizes) ----
     mutable std::vector<NameCache> caches;
     mutable std::vector<CallCache> calls;

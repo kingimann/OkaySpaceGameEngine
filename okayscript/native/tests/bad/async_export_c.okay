@@ -1,4 +1,4 @@
-// Design note 72: an async function cannot be a C function.
+// Design note 73: an async function cannot be a C function.
 module lib
 export "C" async function Work() -> long {
     return 1

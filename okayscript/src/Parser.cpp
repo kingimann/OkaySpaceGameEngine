@@ -259,7 +259,7 @@ public:
             return;
         }
         if (FunctionAhead()) {                          // `[modifiers] function Name(params) [-> type] { }`
-            m_asyncNext = AsyncModifierAhead();         // `async function` (design note 72)
+            m_asyncNext = AsyncModifierAhead();         // `async function` (design note 73)
             SkipModifiers();
             const int fl = Peek().line; std::string name; FunctionDecl decl = ParseFunction(name);
             decl.name = name; decl.line = fl; funcs[name] = std::move(decl);
@@ -434,7 +434,7 @@ private:
     // is a run of >= 2 identifiers (modifiers + return type + name) ending in a
     // name immediately followed by '('. (A plain call `foo()` is a single ident.)
     bool IsTypedFunctionAhead() const {
-        if (AwaitAhead() || EmitAhead()) return false;   // `await Load()`, `emit Died(5)` (design note 72)
+        if (AwaitAhead() || EmitAhead()) return false;   // `await Load()`, `emit Died(5)` (design note 73)
         int idents = 0;
         std::size_t i = ScanIdentRun(m_pos, idents);
         return idents >= 2 && m_toks[i].type == Tok::LParen;
@@ -567,7 +567,7 @@ private:
         }
         return decl;
     }
-    // ---- async, await and emit (design note 72) ----
+    // ---- async, await and emit (design note 73) ----
     // A run of modifier words at m_pos that has `async` in it.
     bool AsyncModifierAhead() const {
         for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && IsModifierWord(m_toks[i].text); ++i)
@@ -769,7 +769,7 @@ private:
                 continue;
             }
             const bool isPublic = HasPublicModifier();
-            const bool isAsync = AsyncModifierAhead();   // `async function` (design note 72)
+            const bool isAsync = AsyncModifierAhead();   // `async function` (design note 73)
             unsigned char flags = DeclKindAhead();
             // `public var hp = 3`, `static function Make()`: modifiers before `var` or `function` (a run of words
             // that does not end in a name). Read them here and step over them.
@@ -967,7 +967,7 @@ private:
         return s;
     }
     StmtPtr ParseStatementInner() {
-        if (EmitAhead()) return ParseEmit();   // design note 72
+        if (EmitAhead()) return ParseEmit();   // design note 73
         // yield return <expr>; / yield break;  (coroutines)
         if (Check(Tok::Ident) && Peek().text == "yield" && m_toks[m_pos + 1].line == Peek().line &&
             m_toks[m_pos + 1].type != Tok::Assign && m_toks[m_pos + 1].type != Tok::LParen) {
@@ -1407,7 +1407,7 @@ private:
     ExprPtr ParseLambda() {
         StmtNestGuard guard(m_stmtNesting, *this);
         struct Plain { int& k; int v; ~Plain() { k = v; } } plain{m_fnKind, m_fnKind};
-        m_fnKind = 1;   // a lambda is a plain function: no `await` in it (design note 72)
+        m_fnKind = 1;   // a lambda is a plain function: no `await` in it (design note 73)
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
         if (Check(Tok::Ident)) lam->params.push_back(m_toks[m_pos++].text);
@@ -1622,7 +1622,7 @@ private:
         struct NestGuard { int& n; explicit NestGuard(int& d) : n(d) { ++n; } ~NestGuard() { --n; } } guard(m_nesting);
         if (Match(Tok::Plus)) return ParseUnary();   // +x is x
         if (Check(Tok::Minus) || Check(Tok::Not) || Check(Tok::BitNot)) { Tok op = Peek().type; ++m_pos; return std::make_unique<UnaryExpr>(op, ParseUnary()); }
-        if (AwaitAhead()) return ParseAwait();   // design note 72
+        if (AwaitAhead()) return ParseAwait();   // design note 73
         // Prefix ++x / --x  ->  x = x + 1 / x = x - 1.
         if (Check(Tok::Inc) || Check(Tok::Dec)) {
             Tok bin = Peek().type == Tok::Inc ? Tok::Plus : Tok::Minus; ++m_pos;

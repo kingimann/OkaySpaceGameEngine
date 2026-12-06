@@ -213,7 +213,7 @@ private:
         o.I32(c.iterators);
         o.U32((std::uint32_t)c.caches.size());
         o.U32((std::uint32_t)c.calls.size());
-        o.U8((c.generator ? 1 : 0) | (c.async ? 2 : 0));   // bit 2: an async body (design note 72)
+        o.U8((c.generator ? 1 : 0) | (c.async ? 2 : 0));   // bit 2: an async body (design note 73)
         o.U32((std::uint32_t)c.slotNames.size());
         for (const std::string& n : c.slotNames) o.U32(S(n));
         o.U32((std::uint32_t)c.paramSlot.size());

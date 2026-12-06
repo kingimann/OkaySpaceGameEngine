@@ -1,0 +1,14 @@
+// Round E8 (X27): a slice from C is a pointer and a count; a null pointer with a count above 0 is a panic (a null
+// pointer with 0 is an empty slice).
+function Sum(long[] xs) -> long {
+    long t = 0
+    foreach (x in xs) { t += x }
+    return t
+}
+export "C" "okay_t_" {
+    sum = Sum
+}
+unsafe {
+    print(okay_t_sum(0 as ptr<long>, 0))
+    print(okay_t_sum(0 as ptr<long>, 3))
+}

@@ -1,0 +1,5 @@
+// Round E8: a `defer` cannot move a variable's value out (it runs when the block ends; the variable's own cleanup
+// runs after it).
+function Take(own List<long> l) -> unsigned long { return l.Length() }
+List<long> l = List<long>()
+defer print(Take(own l))

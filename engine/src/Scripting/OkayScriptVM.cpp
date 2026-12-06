@@ -598,7 +598,7 @@ OkayScriptVM::OkayScriptVM() : m_impl(std::make_unique<Impl>()) {
     static const bool carrier = (hotreload::RegisterStateCarrier("okayscript", CarryOkayScriptState), true);
     (void)carrier;
     m_impl->debugBridge.rt = &m_impl->rt;
-    m_impl->rt.UseGameClock();   // delay(ms) counts game time: it stops while the game is paused (design note 73)
+    m_impl->rt.UseGameClock();   // delay(ms) counts game time: it stops while the game is paused (design note 74)
     m_impl->RegisterBuiltins();
 }
 OkayScriptVM::~OkayScriptVM() = default;
@@ -759,7 +759,7 @@ std::string ErrorText(const Runtime& rt, const std::exception& e) {
     if (line > 0) return "line " + std::to_string(line) + ": " + e.what();
     return e.what();
 }
-// The script's tasks (`async function` calls, design note 72/73): the ready ones run until each ends or stops at an
+// The script's tasks (`async function` calls, design notes 73 and 74): the ready ones run until each ends or stops at an
 // await of something not done yet, and delays whose game time has come end. A task error nobody awaited goes to the
 // Console like any script error (its line, and the object and file through the caller's ConsoleSourceScope).
 void RunScriptTasks(Runtime& rt) {

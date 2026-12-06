@@ -1,4 +1,4 @@
-// Events in a compiled OkayScript program (design note 72).
+// Events in a compiled OkayScript program (design note 73).
 // Try it: okayscript run events.okay
 struct Player {
     string name

@@ -1,4 +1,4 @@
-// async and await in a compiled OkayScript program (design note 72).
+// async and await in a compiled OkayScript program (design note 73).
 // Try it: okayscript run async_tasks.okay
 // Each Load runs as a task on okay.async's worker threads; await waits without holding a thread.
 import okay.async

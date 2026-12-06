@@ -1,0 +1,1 @@
+bad/export_list_other_module.okay:4:12: error OS2180: `okay_sqrt = math.Sqrt`: `math` is another module: an `export "C"` list names functions and methods of its own module (write a function here that calls it, and list that)

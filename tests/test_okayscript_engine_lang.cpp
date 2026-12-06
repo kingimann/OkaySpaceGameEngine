@@ -51,7 +51,7 @@ function on_update(dt) {
 }
 )";
 
-// Async in the engine (design note 73): a task moves the cube one unit every second of game time and raises an event
+// Async in the engine (design note 74): a task moves the cube one unit every second of game time and raises an event
 // when it lands; another task fails with nobody awaiting it, and its error reaches the Console with its line.
 const char* kHopper = R"(
 event Landed
@@ -183,7 +183,7 @@ int main() {
         scene.Update(0.1f);
         if (sc->VM()) CHECK_NEAR(sc->VM()->GetGlobal("steps").AsFloat(), 41.0f, 1e-6f);
     }
-    // ---- 4. Async: script tasks run once a frame on the game's clock (design note 73) ----
+    // ---- 4. Async: script tasks run once a frame on the game's clock (design note 74) ----
     {
         errs.clear();
         Scene s4("Async");

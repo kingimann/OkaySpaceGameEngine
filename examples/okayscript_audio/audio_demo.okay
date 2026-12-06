@@ -1,16 +1,17 @@
 // The engine's audio maths, written in OkayScript: ports of the C++ WAV decoder (okay::wav::DecodeWav, ToS16,
-// WavStream), the FLAC decoder (okay::DecodeFlac, FlacStream), the spatial effects (RoomReverb, DopplerRatio,
+// WavStream), the FLAC decoder (okay::DecodeFlac, FlacStream), the MP3 decoder (okay::DecodeMp3, Mp3Stream), the spatial effects (RoomReverb, DopplerRatio,
 // DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic (distance fade, pan, voice mixing at another rate,
-// low-pass). The ports are okayscript/engine/audio/wav.okay, flac.okay, spatial_fx.okay and mixer_math.okay in the
+// low-pass). The ports are okayscript/engine/audio/wav.okay, flac.okay, mp3.okay, spatial_fx.okay and mixer_math.okay in the
 // source tree; the release puts copies beside this file (scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay   (it prints audio_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/wav_compare.cpp, flac_compare.cpp,
-// spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
+// mp3_compare.cpp, spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
 // Our own code.
 import wav
 import spatial_fx as fx
 import mixer_math as mm
 import flac
+import mp3
 
 // ---- a WAV file made here: RIFF, a 16-byte "fmt " chunk (PCM, mono, 8000 Hz, 16 bit) and 8 samples of data
 function Put16(ref List<unsigned char> b, unsigned int v) {
@@ -93,6 +94,47 @@ print($"FLAC: result {fcode} (0 is success), {fsound.channels} channel, {fsound.
 flacFile[55] = flacFile[55] ^ 1
 int fbad = flac.DecodeFlac(flacFile, ref fsound)
 print($"FLAC with one bit flipped: result {fbad} ({flac.Message(fbad)})")
+
+// ---- an MP3 file made here: 4 MPEG-2.5 Layer III frames (8000 Hz, mono, 72 bytes each). Each frame is the 4-byte
+// header, 9 bytes of side information (one big-values pair coded with Huffman table 1, a global gain that falls by 4
+// from frame to frame) and 59 bytes of main data whose first bits give that pair the values 1 and 0: one short burst
+// of sound a frame (okay::DecodeMp3 and okay::Mp3Stream in the C++)
+function Mp3Frame(ref List<unsigned char> b, int gain) {
+    unsigned char[13] head = [255, 227, 24, 192, 0, 0, 24, 7, 0, 0, 8, 0, 0]
+    head[8] = ((gain & 63) << 2) as unsigned char
+    for (unsigned long i = 0; i < 13; i++) { b.Push(head[i]) }
+    b.Push(64)
+    for (int i = 0; i < 58; i++) { b.Push(0) }
+}
+var mp3List = List<unsigned char>()
+Mp3Frame(ref mp3List, 210)
+Mp3Frame(ref mp3List, 206)
+Mp3Frame(ref mp3List, 202)
+Mp3Frame(ref mp3List, 198)
+unsigned char[288] mp3File
+for (unsigned long i = 0; i < 288; i++) { mp3File[i] = mp3List[i] }
+var msound = mp3.NewAudio()
+int mcode = mp3.DecodeMp3(mp3File, false, ref msound)
+float mloud = 0.0
+unsigned long mloudAt = 0
+for (unsigned long i = 0; i < msound.samples.Length(); i++) {
+    float a = if (msound.samples[i] < 0.0) -msound.samples[i] else msound.samples[i]
+    if (a > mloud) {
+        mloud = a
+        mloudAt = i
+    }
+}
+print($"MP3: result {mcode} (0 is success), {msound.channels} channel, {msound.sampleRate} Hz, {msound.framesDecoded} frames, {msound.samples.Length()} samples")
+print($"  loudest sample {mloud:.6} at {mloudAt}")
+var mstream = mp3.Stream(mp3File)
+int mopen = mstream.Open(false, true)
+print($"MP3 stream: open {mopen}, {mstream.TotalFrames()} frames of {mstream.SamplesPerFrame()} samples")
+float[4] mpiece
+mstream.Seek(1730)
+unsigned long mgot = mstream.Read(mpiece, 4)
+print($"  after a seek to sample 1730: {mpiece[0]:.6} {mpiece[1]:.6} {mpiece[2]:.6} {mpiece[3]:.6} ({mgot} read)")
+int mcut = mp3.DecodeMp3(mp3File[0..40], false, ref msound)
+print($"MP3 cut after 40 bytes: result {mcut} ({mp3.Message(mcut)})")
 
 // ---- the room reverb: a Hall at 48 kHz, one click in, then 2 seconds of tail
 var hall = fx.RoomReverb()

@@ -185,6 +185,28 @@ struct Tables {
     }
 };
 
+// 2^(q/4) as a float, for the requantisation gains: the four quarter steps 2^0, 2^(1/4), 2^(1/2) and 2^(3/4)
+// (rounded to float once), times 2^floor(q/4), which is exact for every q the decoder makes (-400 .. 45: no result
+// is subnormal). This is the correctly rounded 2^(q/4), the same bits std::exp2(q * 0.25f) gave on glibc for every q
+// in -600 .. 200 (checked when it replaced that call), now without the C library's exp2f, whose last bit can differ
+// between C libraries. The OkayScript port (okayscript/engine/audio/mp3.okay) uses the same constants.
+float Pow2Quarter(int q) {
+    static const float kQuarter[4] = {0x1p+0f, 0x1.306fe0p+0f, 0x1.6a09e6p+0f, 0x1.ae89fap+0f};
+    const int n = q >= 0 ? q / 4 : -((-q + 3) / 4);
+    return std::ldexp(kQuarter[q - 4 * n], n);
+}
+
+// MPEG-2 intensity stereo: lsfStep^k for k = 0 .. 8 with lsfStep the float 2^-1/4 (row 0) or 2^-1/2 (row 1), each
+// rounded to float once. These are the bits std::pow(lsfStep, float(k)) gave (checked exactly with rational
+// arithmetic: each is the float nearest the exact power of the rounded step); a table keeps them the same under any C
+// library.
+const float kLsfIntensity[2][9] = {
+    {0x1p+0f, 0x1.ae89fap-1f, 0x1.6a09e8p-1f, 0x1.306fe2p-1f, 0x1p-1f, 0x1.ae89fcp-2f, 0x1.6a09e8p-2f, 0x1.306fe2p-2f,
+     0x1.000002p-2f},
+    {0x1p+0f, 0x1.6a09e6p-1f, 0x1.fffffep-2f, 0x1.6a09e6p-2f, 0x1.fffffep-3f, 0x1.6a09e4p-3f, 0x1.fffffcp-4f,
+     0x1.6a09e4p-4f, 0x1.fffffcp-5f},
+};
+
 const Tables& GetTables() {
     static const Tables t;
     return t;
@@ -538,7 +560,7 @@ void Layer3Decoder::Requantize(const FrameHeader& h, const GranuleInfo& g, const
         if (a >= longEndLine) break;
         const int pre = g.preflag ? kPretab[sfb] : 0;
         const int qe = (g.globalGain - 210) - mult * (sf.l[sfb] + pre);
-        const float scale = std::exp2(static_cast<float>(qe) * 0.25f);
+        const float scale = Pow2Quarter(qe);
         for (int i = a; i < b && i < longEndLine; ++i) xr[i] = is[i] != 0 ? value(is[i], scale) : 0.0f;
     }
     if (g.IsShort()) {
@@ -548,7 +570,7 @@ void Layer3Decoder::Requantize(const FrameHeader& h, const GranuleInfo& g, const
             for (int w = 0; w < 3; ++w) {
                 const int sfv = sfb < 12 ? sf.s[sfb][w] : 0;
                 const int qe = (g.globalGain - 210) - 8 * g.sbGain[w] - mult * sfv;
-                const float scale = std::exp2(static_cast<float>(qe) * 0.25f);
+                const float scale = Pow2Quarter(qe);
                 for (int i = 0; i < width; ++i) {
                     const int idx = start3 + w * width + i;
                     if (idx < kGranuleLines && is[idx] != 0) xr[idx] = value(is[idx], scale);
@@ -612,7 +634,7 @@ void Layer3Decoder::Stereo(const FrameHeader& h, const GranuleInfo g[2], const S
     }
     const float invSqrt2 = 0.70710678118654752440f;
     const int isScale = (g[1].sfCompress & 1);
-    const float lsfStep = isScale ? 0.70710678118654752440f : 0.84089641525371454303f;   // 2^-1/2 or 2^-1/4
+    const float* lsfPow = kLsfIntensity[isScale];   // powers of 2^-1/4, or of 2^-1/2 when isScale
     for (int i = 0; i < kGranuleLines; ++i) {
         const float a = xr[0][i];
         if (isPos[i] >= 0) {
@@ -624,11 +646,11 @@ void Layer3Decoder::Stereo(const FrameHeader& h, const GranuleInfo g[2], const S
             } else if (p == 0) {
                 kl = kr = 1.0f;
             } else if (p & 1) {
-                kl = std::pow(lsfStep, static_cast<float>((p + 1) / 2));
+                kl = lsfPow[(p + 1) / 2];
                 kr = 1.0f;
             } else {
                 kl = 1.0f;
-                kr = std::pow(lsfStep, static_cast<float>(p / 2));
+                kr = lsfPow[p / 2];
             }
             xr[0][i] = a * kl;
             xr[1][i] = a * kr;

@@ -304,7 +304,10 @@ Bytes MakeFile() {
     }
     if (rnd.Below(10) == 0 && !f.empty()) f.resize(rnd.Below(unsigned(f.size()) + 1));
     if (rnd.Below(10) == 0 && !f.empty())
-        for (int k = 0, n = 1 + int(rnd.Below(3)); k < n; ++k) f[rnd.Below(unsigned(f.size()))] ^= (unsigned char)(1u << rnd.Below(8));
+        for (int k = 0, n = 1 + int(rnd.Below(3)); k < n; ++k) {
+            const unsigned bit = rnd.Below(8);   // one draw a statement
+            f[rnd.Below(unsigned(f.size()))] ^= (unsigned char)(1u << bit);
+        }
     return f;
 }
 

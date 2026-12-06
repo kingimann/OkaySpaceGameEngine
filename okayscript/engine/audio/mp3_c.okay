@@ -1,0 +1,127 @@
+module mp3_c
+import okay.mem
+import mp3
+
+// The C interface of mp3.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
+// own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Each slice is a pointer and a count.
+//   int32_t  okay_mp3_decode(const uint8_t* data, uint64_t n, bool trim, float* out, uint64_t room, Mp3Info* info)
+//            0, or an error code (okay_mp3_message gives its text); `info` gets the format, the counts and the LAME
+//            fields; at most `room` samples are copied, so a first call with no room asks for the size.
+//   uint64_t okay_mp3_message(int32_t code, char* buf, uint64_t cap)   the text's length (cap bytes copied)
+//   uint64_t okay_mp3_stream_open(const uint8_t* data, uint64_t n, bool trim, bool index, int32_t* error)
+//            a handle, or 0 with *error set; the bytes must outlive the handle
+//   void     okay_mp3_stream_close(h)       void okay_mp3_stream_info(h, Mp3Info* info) (samples: TotalFrames)
+//   uint64_t okay_mp3_stream_read(h, float* dst, uint64_t room, uint64_t maxFrames)
+//   bool     okay_mp3_stream_seek(h, int64_t frame)      void okay_mp3_stream_rewind(h)
+//   uint64_t okay_mp3_stream_decode_frame(h, float* out, uint64_t room)   one untrimmed frame's sample count
+//            (copied up to room), or UINT64_MAX at the end
+//   void     okay_mp3_tables(float* out, uint64_t room)   the decoder's float tables, in mp3_compare.cpp's order
+// Our own code.
+
+public struct Mp3Info {
+    public int sampleRate
+    public int channels
+    public long samples
+    public int framesDecoded
+    public int framesSkipped
+    public int encoderDelay
+    public int encoderPadding
+    public int hasLameTag
+    public unsigned int xingFrames
+    public int samplesPerFrame
+}
+
+function Decode(unsigned char[] data, bool trim, float[] out, ref Mp3Info info) -> int {
+    var a = mp3.NewAudio()
+    int r = mp3.DecodeMp3(data, trim, ref a)
+    info.sampleRate = a.sampleRate
+    info.channels = a.channels
+    info.samples = a.samples.Length() as long
+    info.framesDecoded = a.framesDecoded
+    info.framesSkipped = a.framesSkipped
+    info.encoderDelay = a.encoderDelay
+    info.encoderPadding = a.encoderPadding
+    info.hasLameTag = if (a.hasLameTag) 1 else 0
+    info.xingFrames = 0
+    info.samplesPerFrame = 0
+    for (unsigned long i = 0; i < out.length && i < a.samples.Length(); i++) { out[i] = a.samples[i] }
+    return r
+}
+
+function Message(int code, unsigned char[] buf) -> unsigned long {
+    string_view m = mp3.Message(code)
+    unsigned long n = m.length
+    if (n > buf.length) { n = buf.length }
+    for (unsigned long i = 0; i < n; i++) { buf[i] = m[i] as unsigned char }
+    return m.length
+}
+
+function Open(unsigned char[] data, bool trim, bool index, ref int error) -> unsigned long {
+    var s = mp3.Stream(data)
+    error = s.Open(trim, index)
+    if (error != mp3.OK) { return 0 }
+    unsafe {
+        ptr<mp3.Stream> h = mem.Alloc(SizeOf<mp3.Stream>()) as ptr<mp3.Stream>
+        *h = s
+        return h as unsigned long
+    }
+}
+function Close(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<mp3.Stream> p = h as ptr<mp3.Stream>
+        mp3.Stream s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<mp3.Stream>())
+    }
+}
+function Info(unsigned long h, ref Mp3Info info) {
+    unsafe {
+        ptr<mp3.Stream> p = h as ptr<mp3.Stream>
+        info.sampleRate = (*p).SampleRate()
+        info.channels = (*p).Channels()
+        info.samples = (*p).TotalFrames()
+        info.framesDecoded = (*p).FramesDecoded()
+        info.framesSkipped = (*p).FramesSkipped()
+        info.encoderDelay = (*p).EncoderDelay()
+        info.encoderPadding = (*p).EncoderPadding()
+        info.hasLameTag = if ((*p).HasLameTag()) 1 else 0
+        info.xingFrames = (*p).XingFrames()
+        info.samplesPerFrame = (*p).SamplesPerFrame()
+    }
+}
+function Read(unsigned long h, float[] dst, unsigned long maxFrames) -> unsigned long {
+    unsafe {
+        ptr<mp3.Stream> p = h as ptr<mp3.Stream>
+        unsigned long ch = (*p).Channels() as unsigned long
+        unsigned long most = if (ch == 0) 0 else dst.length / ch
+        return (*p).Read(dst, if (maxFrames < most) maxFrames else most)
+    }
+}
+function Seek(unsigned long h, long frame) -> bool {
+    unsafe { return (*(h as ptr<mp3.Stream>)).Seek(frame) }
+}
+function Rewind(unsigned long h) {
+    unsafe { (*(h as ptr<mp3.Stream>)).Rewind() }
+}
+function DecodeFrame(unsigned long h, float[] out) -> unsigned long {
+    var got = List<float>()
+    bool more = false
+    unsafe { more = (*(h as ptr<mp3.Stream>)).DecodeOne(ref got) }
+    if (!more) { return 0xFFFFFFFFFFFFFFFF }
+    for (unsigned long i = 0; i < out.length && i < got.Length(); i++) { out[i] = got[i] }
+    return got.Length()
+}
+function Tables(float[] out) { mp3.CopyTables(out) }
+
+export "C" "okay_mp3_" {
+    decode = Decode
+    message = Message
+    stream_open = Open
+    stream_close = Close
+    stream_info = Info
+    stream_read = Read
+    stream_seek = Seek
+    stream_rewind = Rewind
+    stream_decode_frame = DecodeFrame
+    tables = Tables
+}

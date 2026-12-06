@@ -6580,3 +6580,57 @@ messages) and the FLAC format specification (the stream, metadata block, frame h
 the CRC polynomials, the fixed predictor coefficients, the stereo decorrelation) that `FlacDecoder.hpp` cites. The
 test's FLAC writer is written from the same specification. No other program's code was read. Our own code. Possible IP
 conflicts: none found.
+
+## 85. Comparative port: the MP3 decoder (2026-12-06)
+
+Audio part 3, the same way as sections 83 and 84: the engine's MP3 decoder written again in OkayScript beside the C++,
+linked into one C++ test program with the C++ original, run on the same inputs. Nothing in the engine calls the
+OkayScript copy.
+
+| Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `mp3.okay` (C interface `mp3_c.okay`, the stream as a `uint64_t` handle) | all of `Audio/Mp3Decoder.cpp` and its tables `Mp3Tables.hpp`: `DecodeMp3` and `Mp3Stream` (`Open` with and without the index, `Read`, `Seek`, `Rewind`, `DecodeFrame`, the format and LAME getters) | `mp3_compare` (includes `AudioByteSource.cpp` and `Mp3Decoder.cpp` through `mp3_compare_common.hpp`) | the decoder's float tables (10,682 entries, bit for bit); 1,500 files made by the test's own Layer III writer: MPEG-1, 2 and 2.5 at every rate, mono, stereo, dual channel and joint stereo (mid/side, intensity), CRC, long, short, mixed and start/stop blocks, every Huffman table with linbits and signs, count1 tables A and B, scfsi, preflag, subblock gains, the MPEG-2 scalefactor partitions, the bit reservoir (main_data_begin up to its 511 or 255-byte limit, and pointing before the reservoir), Xing/Info headers with and without a LAME, Lavf, Lavc or GOGO tag (some with the tag's delay and padding word ending exactly at, or one byte past, the frame's end), VBRI headers, ID3v2 tags, junk and other MPEG layers between frames; damaged: wrong part2_3 lengths, cuts, flipped bits, noise. Result or error text, format, frame counts, LAME fields, every sample's bits (1,396 decoded, 104 refused, 9,456,164 samples). Every third file also as a stream: 24 random reads, seeks (before the start and past the end too), rewinds and single-frame decodes each (456 opened, 10,944 calls, 6,679,065 samples) |
+| the same | the same | `mp3_files_compare` (Linux only: it reads the repository's files) | the 20 files of `tests/data/audio/mp3` (LAME encodes at every MPEG version, CBR, VBR, ABR, CRC, ID3v2, a file without a Xing header; the `synth_*` streams with intensity stereo, mid/side, short and mixed blocks, scfsi), each with and without the gapless trim and as a stream with and without the index, then 12 damaged copies of each (cut, up to 20 flipped bits, a run of noise): 280 decodes (271 decoded, 9 refused, 6,221,178 samples) and 311 streams (7,820 calls, 10,230,864 samples) |
+
+- **The read window.** The C++ stream reads its `AudioByteSource` through an 8 KiB window, and the frame search
+  (`Locate`) only looks as far as the window holds: when exactly 1,508 bytes are left in it and the file goes on, the
+  search stops (`if (limit == 0) break;`) instead of reloading the window. On one damaged copy of a real file this made
+  the C++ decode 14 frames where 20 were there (a probe build that reloads the window decoded all 20). This is a bug in
+  the C++, not fixed here (a separate task was suggested). The port reads bytes in memory but keeps the window's place
+  (`Stream.Avail`: where it starts and how long it is, not a copy) so it stops at the same places. `mp3_files_compare`
+  is the test that reaches this edge; the made-up files are too short.
+- **No C-library float function decides a bit.** The C++ took the requantisation gain from `std::exp2(q * 0.25f)` and
+  the MPEG-2 intensity factors from `std::pow(step, k)`. Their last bit can differ between C libraries (glibc and the
+  Windows runtime), and OkayScript's own `okay.math` is not glibc. Both were replaced in the C++ by exact constants with
+  the same bits: `Pow2Quarter(q)` (the four float quarter steps 2^0, 2^(1/4), 2^(1/2), 2^(3/4) times 2^floor(q/4),
+  equal to glibc's `exp2f` for every q in -600 .. 200, checked) and `kLsfIntensity[2][9]` (each value the float nearest
+  the exact power of the rounded step, checked with exact rational arithmetic, the same bits `std::pow` gave). The 20
+  real files decode to the same sample bits before and after, and `test_mp3_decoder` still passes (7,633 checks). The
+  port uses the same constants. The other tables (cos, sin, sqrt and pow in double, then rounded to float) are made
+  with `okay.math`'s double functions and compared entry by entry.
+- **Huffman tables.** The pair and quad code tables come from `Mp3Tables.hpp` (the standard's Table B.7 data); the
+  port builds the same lookup tries from them at start-up into module arrays.
+- **Errors as numbers.** `DecodeMp3` and `Stream.Open` return `OK` or `E_NOT_READABLE`; `Message` gives the C++'s exact
+  text ("not a readable MP3 file") and the tests compare the texts.
+- **Mutations seen failing** (each a one-line change to `mp3.okay`, both tests run): count1 table B's values garbled;
+  mid/side with the sign of the side swapped; the MPEG-2 intensity index off by one; the highest legal MPEG-1
+  intensity position 7 instead of 6 (an index out of range stops the program); scfsi taken only for one code; preflag
+  at 501 instead of 500; alias reduction across 2 boundaries of a mixed block instead of 1; the short-block IMDCT's
+  cosine rows reversed; the gapless start skip 528 instead of 529; the bit reservoir kept at 510 bytes instead of 511;
+  the LAME tag needing one byte more room; the read window's reload point one byte later (`mp3_files_compare` only). Not seen: a seek pre-roll of 23 frames instead of 24. The decoder's state
+  (overlap, synthesis buffer, reservoir) depends only on the last frame or two, so after 23 frames of pre-roll it is the
+  same as after 24; the change cannot be seen in the output.
+- **Time** (`OKAY_INTEROP_TIMING=1`, the test's made-up files, a machine shared with other builds): 4.3x the C++ time
+  per sample with debug objects, 2.9x with `--release`. No speed work was done.
+- **The demo.** `examples/okayscript_audio/audio_demo.okay` now also builds a 4-frame MPEG-2.5 file (8 kHz, mono, 72
+  bytes a frame, one Huffman pair a frame), decodes it, streams it after a seek, and shows a cut copy refused. The
+  release copies `mp3.okay` beside it.
+- **Language gap.** `is` is a keyword, so the C++'s `is` array is `iv` in the port. Otherwise the gaps of sections 83
+  and 84 (no split borrows in a method that changes `this`, no constant arrays) were met again and handled the same way.
+
+**Written from** our own C++ (`Mp3Decoder.cpp`: the same steps, the same float operations in the same order, the same
+tables, limits and messages) and the MPEG audio standards it was written from (ISO/IEC 11172-3 and 13818-3 Layer III:
+frame header, side information, scalefactors, Huffman tables, requantisation, stereo processing, reordering, alias
+reduction, IMDCT and windows, polyphase synthesis), plus the public Xing/Info/LAME header layout. The test's Layer III
+writer is written from the same standards. No other decoder's code was read. Our own code. Possible IP conflicts: none
+found.

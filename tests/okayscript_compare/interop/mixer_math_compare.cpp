@@ -185,7 +185,13 @@ void CompareMixVoice() {
         }
         const float gain = rnd.Below(10) == 0 ? Odd(-2, 2) : Range(0, 1);
         const int out = int(rnd.Below(1024));
-        double p0 = rnd.Below(6) == 0 ? double(frames) + double(rnd.Below(5)) : double(rnd.Below(unsigned(frames))) + 0.25 * double(rnd.Below(4));
+        double p0 = 0;
+        if (rnd.Below(6) == 0) {
+            p0 = double(frames) + double(rnd.Below(5));
+        } else {
+            const double whole = double(rnd.Below(unsigned(frames)));   // one draw a statement
+            p0 = whole + 0.25 * double(rnd.Below(4));
+        }
         double pa = p0, pb = p0;
         std::vector<float> La(static_cast<size_t>(out)), Ra(static_cast<size_t>(out)), Lb(static_cast<size_t>(out)), Rb(static_cast<size_t>(out));
         for (int k = 0; k < out; ++k) La[size_t(k)] = Lb[size_t(k)] = Range(-0.1f, 0.1f);   // what other voices added

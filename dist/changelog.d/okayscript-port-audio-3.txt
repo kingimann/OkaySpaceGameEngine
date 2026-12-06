@@ -1,0 +1,11 @@
+section: OkayScript
+---
+- The engine's MP3 music reader now also exists in OkayScript, side by
+  side with the C++ (which stays in use). Tests show both give exactly the
+  same sound on 1,500 made-up MP3 files, the 20 real MP3 test files and
+  damaged copies of them. The OkayScript audio demo now also decodes and
+  streams a small MP3 made inside it:
+  Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay
+- The C++ MP3 reader no longer uses the C library's exp2 and pow for two
+  of its gains; it uses fixed tables with exactly the same values, so the
+  sound cannot change between C libraries.

@@ -7,6 +7,11 @@ WAV stream: open 0, 8 frames
   after a seek to frame 2: 1.0000 0.5000 0.0000, now at frame 5
 FLAC: result 0 (0 is success), 1 channel, 8000 Hz, samples: 0.0000 0.5000 1.0000 0.5000 0.0000 -0.5000 -1.0000 -0.2500
 FLAC with one bit flipped: result 7 (not a readable FLAC file)
+MP3: result 0 (0 is success), 1 channel, 8000 Hz, 4 frames, 2304 samples
+  loudest sample 0.780092 at 922
+MP3 stream: open 0, 2304 frames of 576 samples
+  after a seek to sample 1730: -0.302944 -0.302305 -0.301647 -0.300998 (4 read)
+MP3 cut after 40 bytes: result 1 (not a readable MP3 file)
 Reverb Hall: decay 3.92 s, delay lines (samples): 1061 1163 1277 1381 1511 1657 1801 1973
   loudest echo 0.01286 at sample 1575; after 2 s the tail is -0.00000378; silent: false
 Doppler, source coming at 30 m/s: pitch x1.0958

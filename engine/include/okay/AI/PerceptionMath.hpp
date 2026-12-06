@@ -39,6 +39,24 @@ inline float HorizontalDistance(const Vec3& a, const Vec3& b) {
     return std::sqrt(dx * dx + dz * dz);
 }
 
+/// The cosine of the angle between the horizontal part of `forward` and the horizontal direction to `targetPosition`
+/// (clamped to [-1, 1]), in `dot`. False when there is no angle to test: standing on the target, or facing straight
+/// up or down (both count as inside the cone).
+inline bool SightConeCosine(const Vec3& origin, const Vec3& forward, const Vec3& targetPosition, float& dot) {
+    const float dx = targetPosition.x - origin.x;
+    const float dz = targetPosition.z - origin.z;
+    const float len = std::sqrt(dx * dx + dz * dz);
+    // On top of the target there is no direction to be outside the cone.
+    if (len <= 1e-5f) return false;
+    const float tx = dx / len, tz = dz / len;
+    const float fm = std::sqrt(forward.x * forward.x + forward.z * forward.z);
+    if (fm < 1e-5f) return false;   // facing straight up or down: no horizontal cone
+    dot = (tx * forward.x + tz * forward.z) / fm;
+    if (dot > 1.0f) dot = 1.0f;
+    if (dot < -1.0f) dot = -1.0f;
+    return true;
+}
+
 /// True when `targetPosition` lies inside a cone of `fieldOfViewDegrees` (full
 /// width) around the horizontal part of `forward`. A cone of 359 degrees or
 /// more sees all around. Standing on the target, or facing straight up or
@@ -46,17 +64,8 @@ inline float HorizontalDistance(const Vec3& a, const Vec3& b) {
 inline bool InSightCone(const Vec3& origin, const Vec3& forward, const Vec3& targetPosition,
                         float fieldOfViewDegrees) {
     if (fieldOfViewDegrees >= 359.0f) return true;
-    const float dx = targetPosition.x - origin.x;
-    const float dz = targetPosition.z - origin.z;
-    const float len = std::sqrt(dx * dx + dz * dz);
-    // On top of the target there is no direction to be outside the cone.
-    if (len <= 1e-5f) return true;
-    const float tx = dx / len, tz = dz / len;
-    const float fm = std::sqrt(forward.x * forward.x + forward.z * forward.z);
-    if (fm < 1e-5f) return true;   // facing straight up or down: no horizontal cone
-    float dot = (tx * forward.x + tz * forward.z) / fm;
-    if (dot > 1.0f) dot = 1.0f;
-    if (dot < -1.0f) dot = -1.0f;
+    float dot = 0.0f;
+    if (!SightConeCosine(origin, forward, targetPosition, dot)) return true;
     return std::acos(dot) * 57.29578f <= fieldOfViewDegrees * 0.5f;
 }
 

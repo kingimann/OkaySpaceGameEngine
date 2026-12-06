@@ -76,18 +76,11 @@ Case MakeCase() {
     return c;
 }
 
-// InSightCone with a correctly rounded acos (the same float steps as PerceptionMath.hpp otherwise).
+// InSightCone with a correctly rounded acos (the engine's own steps up to the cosine, SightConeCosine).
 bool ConeRoundedAcos(const Vec3& origin, const Vec3& forward, const Vec3& t, float fov) {
     if (fov >= 359.0f) return true;
-    const float dx = t.x - origin.x, dz = t.z - origin.z;
-    const float len = std::sqrt(dx * dx + dz * dz);
-    if (len <= 1e-5f) return true;
-    const float tx = dx / len, tz = dz / len;
-    const float fm = std::sqrt(forward.x * forward.x + forward.z * forward.z);
-    if (fm < 1e-5f) return true;
-    float dot = (tx * forward.x + tz * forward.z) / fm;
-    if (dot > 1.0f) dot = 1.0f;
-    if (dot < -1.0f) dot = -1.0f;
+    float dot = 0.0f;
+    if (!okay::SightConeCosine(origin, forward, t, dot)) return true;
     return float(std::acos(double(dot))) * 57.29578f <= fov * 0.5f;
 }
 

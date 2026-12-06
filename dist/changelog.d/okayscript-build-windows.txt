@@ -1,0 +1,7 @@
+section: Fixes and new things
+roadmap: Tools\okayscript.exe can now build OkayScript files into Windows programs
+---
+- Tools\okayscript.exe can now make real Windows programs from OkayScript:
+  `okayscript build hello.okay` writes hello.exe, which runs on its own.
+  Try examples\okayscript_native (a hello program and a small benchmark).
+  Running scripts works as before.

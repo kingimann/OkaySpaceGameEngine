@@ -27,6 +27,7 @@ add_executable(okay-editor main.cpp FpHandsWindow.cpp
     ScriptEditorAppHost.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeApp.cpp   # the Script Editor window: the Script Editor program's app
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppScene.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppNav.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppWork.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppEdit.cpp
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppView.cpp   # its scene scripts, New Script, find, navigation, edits, the view and the disk
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppRun.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppSide.cpp ${CMAKE_SOURCE_DIR}/shared/ChildProcess.cpp   # Run and the Output panel, the sidebar, the child process
     VisualScriptAppHost.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptApp.cpp   # the Visual Script window: the Visual Script program's app
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppCanvas.cpp   # its canvas and Add Block list
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppAids.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppFields.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppWork.cpp   # its aids, panels and fields

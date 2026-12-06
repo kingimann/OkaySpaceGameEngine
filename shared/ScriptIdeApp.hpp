@@ -45,6 +45,14 @@ struct AppSettings {
     int density = 1;                          ///< 0 compact, 1 comfortable, 2 spacious: the space between code lines
     std::string lastFolder;                   ///< the folder that was open last (the program opens it again with no argument)
     std::vector<std::string> recentFolders;   ///< most recent first, at most 10
+    // ---- the sidebar and Run (ScriptIdeAppSide.cpp, ScriptIdeAppRun.cpp) ----
+    int sideTab = 0;                          ///< the sidebar's page: 0 Files, 1 Outline, 2 Problems, 3 Search, 4 Run, 5 Examples
+    int sideWidth = 0;                        ///< the sidebar's width in pixels (dragged at its edge; 0 = a share of the window)
+    int runFrames = 60;                       ///< a game script's Run: this many frames of 1/60 s (1..36000)
+    std::string runArgs;                      ///< a program's arguments (split at spaces; "double quotes" keep spaces)
+    std::string runFolder;                    ///< a program's working folder ("" = the file's folder)
+    std::string okayscriptPath;               ///< the OkayScript compiler chosen by hand ("" = looked for: FindOkayScriptCompiler)
+    std::map<std::string, int> runKinds;      ///< Run as, per file (a RunKind; files left on Auto are not kept), at most 200
 
     std::string Serialize() const;
     /// Read what Serialize wrote; unknown keys, bad values and a file that is not JSON are skipped (each field keeps its default),
@@ -65,6 +73,34 @@ std::vector<Diagnostic> CheckScript(const std::string& language, const std::stri
 struct TestRunResult { bool ok = false; std::string message; };
 TestRunResult TestRunScript(const std::string& language, const std::string& text,
                             const std::function<void(okay::ScriptComponent&)>& prepare = {});
+/// The same with `frames` Update frames of 1/60 s (1..36000), and every line the engine's log got meanwhile (the script's
+/// print / log lines, its errors) added to `output` when given.
+TestRunResult TestRunScript(const std::string& language, const std::string& text, int frames, std::vector<std::string>* output,
+                            const std::function<void(okay::ScriptComponent&)>& prepare = {});
+
+/// How Run (F5, the toolbar's Run button) runs a file.
+///   GameScript  a script for an object (on_start / on_update and the engine's API): in a sandbox scene (TestRunScript);
+///   Program     an OkayScript program (top-level statements or `function main()`): `okayscript run <file>`, the native
+///               compiler builds it and runs it, its output streams into the Output panel;
+///   ScriptVm    the whole file on OkayScript's script VM: `okayscript script <file>`.
+/// Auto picks GameScript or Program from the text (DetectRunKind). The numbers are kept in the settings file.
+enum class RunKind { Auto = 0, GameScript = 1, Program = 2, ScriptVm = 3 };
+const char* RunKindName(RunKind kind);
+/// What Auto means for a text: GameScript for every language but OkayScript, and for an OkayScript file that defines a game
+/// callback (on_start, on_update, start, update and the like) or uses the engine's API (`Okay.`); Program for one with
+/// `function main()` or statements at the top level (a program file: `print("hi")`); GameScript otherwise.
+RunKind DetectRunKind(const std::string& language, const std::string& text);
+/// Where the OkayScript compiler (`okayscript`, `okayscript.exe` on Windows) is: `setting` when it names a file, else next to
+/// the running program (`exeFolder`; the Windows package has it in Tools\ beside the editor and the Script Editor), else in
+/// `exeFolder`/Tools, else on PATH. `looked` lists every place tried, in order, for the message when it is found nowhere.
+struct CompilerLookup { std::string path; std::vector<std::string> looked; };
+CompilerLookup FindOkayScriptCompiler(const std::string& setting, const std::string& exeFolder);
+/// A file and line a line of output points at: the compiler's "path:line:col: error CODE: ..." and a panic's
+/// "  at main (path:line:col)" (a line with no column too). Relative paths are left as they are. False when it names none.
+struct OutputPlace { std::string file; int line = 0, col = 0; };
+bool ParseOutputPlace(const std::string& text, OutputPlace& out);
+/// A program's argument text split as the Run page's field means it: at spaces, "double quotes" keep spaces together.
+std::vector<std::string> SplitRunArguments(const std::string& text);
 
 /// The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
 /// ("okayscript", "lua", "javascript"; anything else: C-like words). Made once per language.
@@ -113,6 +149,19 @@ struct ApiEntry { std::string name, signature, doc; };
 
 /// A command of the command list (Ctrl+Shift+P) and Search Everywhere: its title, its keys as text ("" = none), what it does.
 struct AppCommand { std::string title, shortcut; std::function<void()> run; };
+
+/// One line of the Output panel: 0 a line of ours ("Running ..."), 1 the program's standard output, 2 its standard error, 3 a
+/// game script's log line. `file` and `line` when it points at a place (ParseOutputPlace; a click opens it there).
+struct RunOutputLine { int stream = 1; std::string text, file; int line = 0, col = 0; };
+/// One finished (or running) Run: the Run page lists the recent ones, a click shows its output again.
+struct RunRecord {
+    std::string file, label;   ///< the file run (its path, or the document's key) and the tab's name
+    RunKind kind = RunKind::GameScript;
+    bool running = false, ok = false, stopped = false;
+    int exitCode = 0;
+    double seconds = 0.0;       ///< how long it took
+    std::vector<RunOutputLine> output;
+};
 
 /// One script of the host's scene (the editor: a Script component), listed in the tree's "Scene scripts" section.
 struct SceneScript {
@@ -197,6 +246,15 @@ public:
         std::function<std::vector<AppCommand>()> windowCommands;
         /// More commands for the command list and Search Everywhere (the editor: its plugins' commands).
         std::function<std::vector<AppCommand>()> commands;
+        /// Files > Reveal: show a file or folder in the system's file manager (the program and the editor: their Reveal). Empty: no
+        /// such item.
+        std::function<void(const std::string& path)> reveal;
+        /// Where the Examples page looks for the shipped examples (a folder holding `okayscript_native` and the like). Empty: the
+        /// `examples` folder beside the running program, one folder up from it (the Windows package: Tools\..\examples), or
+        /// in a folder above it (a build tree in a checkout).
+        std::string examplesFolder;
+        /// The running program's folder FindOkayScriptCompiler starts from. Empty: okayproc::ExecutableFolder(). Tests set it.
+        std::string exeFolder;
         /// A clock in milliseconds since 1970 for Local History (empty: the system clock). Tests pin it.
         std::function<std::int64_t()> nowMs;
         /// Files at least this big (bytes) open over several frames with a loading bar (read in pieces, then coloured line by
@@ -395,6 +453,55 @@ public:
     /// The Local History versions of the shown file, newest first; Restore puts one back into its tab (one undo step).
     std::vector<HistoryVersion> HistoryOfActive() const;
     bool RestoreVersion(const HistoryVersion& v);
+
+    // ---- Run (ScriptIdeAppRun.cpp): the toolbar's Run and Stop, F5, the Output panel ----
+    /// Run the shown document the way its Run as says (Auto: DetectRunKind). A program is saved first when it has unsaved
+    /// edits (a document with no file is written to a temporary file) and started without waiting; its output comes in while it
+    /// runs (PumpRun, done every frame). False with the reason in Notice() and the Output panel (no compiler found...).
+    bool RunActive();
+    /// End the running program (and what it started). Nothing when none runs.
+    void StopRun();
+    bool RunRunning() const;
+    /// Read the running program's new output now (Frame does this every frame); true while it still runs. WaitRun pumps until
+    /// it ends or `ms` milliseconds pass (tests, hosts that need the result now); true when it ended.
+    bool PumpRun();
+    bool WaitRun(int ms);
+    /// The Output panel's lines: the run shown (the last one, or one picked on the Run page).
+    const std::vector<RunOutputLine>& RunOutput() const;
+    /// Open the place an Output line points at (a click on it does the same). False when it points at none.
+    bool OpenOutputLine(std::size_t index);
+    /// The recent runs, newest first (at most 12).
+    const std::vector<RunRecord>& RecentRuns() const;
+    /// Run as for a document (its key): what was chosen (Auto when nothing was), and what it means for its text now.
+    RunKind RunKindChosen(const std::string& key) const;
+    RunKind RunKindFor(const std::string& key) const;
+    /// Choose Run as for a document; kept per file in the settings (Auto forgets it).
+    void SetRunKind(const std::string& key, RunKind kind);
+    /// The compiler Run would use now and the places it looked (FindOkayScriptCompiler with the settings and Config::exeFolder).
+    CompilerLookup Compiler() const;
+
+    // ---- the sidebar (ScriptIdeAppSide.cpp): Files, Outline, Problems, Search, Run, Examples ----
+    enum SideTab { Side_Files = 0, Side_Outline, Side_Problems, Side_Search, Side_Run, Side_Examples, Side_Count };
+    /// Show a page of the sidebar (and the sidebar, when it was hidden). Kept in the settings.
+    void ShowSideTab(int tab);
+    int SideTabShown() const;
+    /// The Outline page's rows for the shown document: "<kind letter> <name>  :<line>", members indented by two spaces.
+    std::vector<std::string> OutlineRows();
+    /// Go to the Outline row `index` (a click does the same).
+    bool OpenOutlineRow(std::size_t index);
+    /// The Examples page's files (the shipped OkayScript examples; see Config::examplesFolder), and opening one in a tab.
+    std::vector<std::string> ExampleFiles();
+    bool OpenExample(std::size_t index);
+    /// Files page: make a file or folder (`relative` to the project folder; a new file starts empty and opens in a tab), rename
+    /// or move one inside the project, delete one (a folder with everything in it; open tabs of it are closed; the person is
+    /// asked first in the window). False with the reason in Notice().
+    bool CreateFileAt(const std::string& relative);
+    bool CreateFolderAt(const std::string& relative);
+    bool RenamePath(const std::string& path, const std::string& newRelative);
+    bool DeletePath(const std::string& path);
+    /// The row the Files page has selected (a file or a folder; "" none): what New File, Rename and Delete act on.
+    std::string SelectedTreePath() const;
+    void SelectTreePath(const std::string& path);
 
     /// Ctrl+Q or File > Quit (only with Config::quitItem).
     bool WantsQuit() const;

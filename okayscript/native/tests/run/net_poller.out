@@ -1,0 +1,12 @@
+accepted 50, answered 50, closes seen 50, in one thread
+wait with nothing ready: 0 events
+wait after a wake: 0 events
+wait after two wakes by a Waker: 0 events
+watching for reading, nothing sent: 0 events
+watching for writing too: 1 event, token 8, writable true, readable false
+after the server writes: readable true
+after the server closes: readable true
+removed: 0 events
+remove twice: invalid argument
+the all-ones token: invalid argument
+wait on a closed poller: the socket is closed

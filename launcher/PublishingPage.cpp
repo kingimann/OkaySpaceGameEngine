@@ -420,11 +420,10 @@ std::string Join(const std::vector<std::string>& v) {
     for (const std::string& s : v) o += (o.empty() ? "" : ", ") + s;
     return o;
 }
-std::vector<std::string> SplitList(const std::string& s) { return okay::str::SplitTrimmed(s, ','); }
 // A comma list edited as one line.
 void ListField(const char* id, const char* hint, std::vector<std::string>& v, float w = 0.0f) {
     std::string s = Join(v);
-    if (Field(id, hint, s, w)) v = SplitList(s);
+    if (Field(id, hint, s, w)) v = okay::str::SplitTrimmed(s, ',');
 }
 std::string Mb(std::uint64_t b) { char t[32]; std::snprintf(t, sizeof t, "%.1f MB", (double)b / (1024.0 * 1024.0)); return t; }
 std::string When(std::int64_t t) { return t > 0 ? RelTime((long)t) : std::string("-"); }
@@ -1228,7 +1227,7 @@ void DrawFeatures(pub::Product& p, const Results& R) {
                 for (const ps::AchievementDef& a : R.achievements) ImGui::BulletText("%s  (%s)%s", a.displayName.c_str(), a.apiName.c_str(), a.hidden ? "  hidden" : "");
                 ImGui::SetNextItemWidth(UiPx(520.0f));
                 ImGui::InputTextWithHint("##used", "Ids the game unlocks, comma separated (ACH_WIN, ...)", P.usedAchievements, sizeof P.usedAchievements);
-                for (const std::string& m : ps::MissingAchievements(R.achievements, SplitList(P.usedAchievements)))
+                for (const std::string& m : ps::MissingAchievements(R.achievements, okay::str::SplitTrimmed(P.usedAchievements, ',')))
                     ImGui::TextColored(okaytheme::Current().danger, "%s", m.c_str());
             }
         } else if (f.id == "cloud") {

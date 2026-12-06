@@ -1,7 +1,7 @@
 # Compiler Commands and Options
 
-This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`
-and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
+This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`,
+`fmt`, `profile` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
 one environment variable, the default output names, and how the VS Code extension calls the compiler. Every option
 below was run with the compiler built from this repository on 2026-12-04; outputs shown are copied from those runs.
 
@@ -22,6 +22,9 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [Exit codes](#exit-codes)
 - [Imports and where files are found](#imports-and-where-files-are-found)
 - [Environment variables](#environment-variables)
+- [okayscript fmt](#okayscript-fmt)
+- [Debugging with gdb](#debugging-with-gdb)
+- [okayscript profile](#okayscript-profile)
 - [okayscript lsp (the language server)](#okayscript-lsp-the-language-server)
 - [The VS Code extension](#the-vs-code-extension)
 - [okayscript migrate](#okayscript-migrate)
@@ -547,9 +550,145 @@ scripts use their own: `OKAY_TEST_DIR` (an empty folder per test program), `TARG
 targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step count), `OKAYSCRIPT` (the compiler
 `scripts/wiki_examples.py` uses).
 
+## okayscript fmt
+
+**Status: Implemented** 2026-12-05 (native compiler; tested on Linux by `tests/fmt/run_fmt.sh`: two layout cases, and
+the 322 `.okay` files of the library, the run tests and selfhost formatted, formatted again with no change, and the 10
+it changes compiled to the same `--release --ir`; 2026-12-06).
+
+```text
+okayscript fmt [--check] <file.okay | folder>...
+```
+
+Puts each file in the one standard layout, in place; a folder means every `.okay` file under it (folders whose name
+starts with `.` are skipped). `--check` changes nothing: it prints the files that are not in the layout and exits 1
+when there is one. There are no style options. The layout:
+
+- 4 spaces of indent per open `{`, `(` or `[` (several opened on one line count once); a line that starts by closing
+  one goes back to the opening line's indent; `case` and `default` sit one step left of the statements of a `switch`;
+  a line that continues an expression (the line before ends with an operator, or this one starts with `.` or one)
+  gets one more step, except inside `( )` and `[ ]`, where a line written further right (arguments aligned under the
+  line above) keeps its place; the body of `if (...)`, `for (...)`, `while (...)` or `else` written without braces on
+  the next line gets one step. `} while (...)` and `do x while (...)` end a `do` and are not headers.
+- One space around `=` and the binary operators, after `,` and `;`, before `{`, between a keyword and its `(`
+  (`if (`, `while (`); none inside `( )` and `[ ]`, before `,` `;` `)` `]`, or between a name and its call's `(`.
+- `<`, `>`, `.`, `..`, `..=`, `?`, `:`, `++`, `--` and `@` keep the spacing they were written with: `List<int>` and
+  `a < b` look the same to the formatter, and `>>`, `..` and `+%` are two tokens side by side. A `+ - * &` that starts
+  a value (after an operator, `(`, or the `)` of `if (...)`: `if (x < 0) -x else x`) has no space after it; one that
+  starts a line keeps its spacing (`x = x` then `+ 10` on the next line is a sum).
+- At most one blank line in a row, none after a line ending with `{` or before a line starting with `}`; no spaces at
+  line ends; Unix line ends; one line end at the end of the file.
+- Comments stay where they are; a comment after code keeps the gap it was written with (aligned comments stay
+  aligned). The inside of a string or comment that spans lines is never changed. Lines are never joined or split.
+
+Formatting never changes what a program does: before a file is written, the new text is read by the lexer again and must
+give exactly the same tokens (and the same tokens on each line). A file the lexer refuses, or one the formatter would
+change wrongly, is left as it is with a message (exit code 2). Formatting twice gives the same text as formatting once.
+
+Example, as run (`messy.okay` holds `function main() {`, `print(1+2)` and `}`):
+
+```text
+$ okayscript fmt --check messy.okay
+messy.okay
+1 file(s) not formatted (okayscript fmt to format them)
+$ okayscript fmt messy.okay
+formatted messy.okay
+$ cat messy.okay
+function main() {
+    print(1 + 2)
+}
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done (with `--check`: every file is in the layout) |
+| 1 | `--check` only: some file is not in the layout |
+| 2 | a file could not be formatted (the lexer refuses it); it was left as it is |
+| 64 | usage: no file, an unknown option |
+| 66 / 73 | a file cannot be read / written |
+
+The language server does the same for **Format Document** (`textDocument/formatting`, below).
+
+## Debugging with gdb
+
+**Status: Implemented for linux-x64** 2026-12-05 (tested with gdb 15 by `tests/gdb/run_gdb.sh`); linux-arm64 programs
+have the line table and unwind tables only; Windows programs have no debug information yet.
+
+Every linux-x64 program `okayscript build` writes carries DWARF 5 debug information: the line table (`.debug_line`),
+unwind tables (`.eh_frame`), and since 2026-12-05 the types and variables (`.debug_info`, `.debug_abbrev`): each
+function with its parameters and local variables, numbers, `bool`, `char`, structs, classes (a pointer to the object),
+enums (an enum with data is a union of its `tag` and one struct per case), arrays, `ptr<T>`, `string_view` and slices
+(`{data, length}`), `List` and `string` (the structs they are). gdb then stops at a line, shows `info args` and
+`info locals` and prints structs, arrays and enums:
+
+```text
+$ okayscript build --no-opt debug_info.okay -o prog
+$ gdb -q ./prog
+(gdb) break debug_info.okay:29
+(gdb) break debug_info.okay:30
+(gdb) run
+Breakpoint 1, Area (p=..., scale=2) at ./debug_info.okay:29
+29          long total = p.x * p.y * scale + weights[scale - 1]
+(gdb) info args
+p = {x = 3, y = 4}
+scale = 2
+(gdb) continue
+Breakpoint 2, Area (p=..., scale=<optimized out>) at ./debug_info.okay:30
+30          print($"{label} {total} {half} {color as int}")
+(gdb) info locals
+weights = {1, 2, 3}
+color = Green
+shape = {tag = Box, Box = {w = 3, h = 4}}
+label = {data = 0x42f1f8 "area", length = 4}
+half = 0.5
+total = 26
+w = <optimized out>
+h = <optimized out>
+(gdb) bt
+#0  Area (p=..., scale=<optimized out>) at ./debug_info.okay:30
+#1  0x0000000000400675 in main () at ./debug_info.okay:39
+```
+
+(`tests/run/debug_info.okay`, run with GNU gdb 15.1 on 2026-12-06; `tests/gdb/run_gdb.sh` checks these lines.) Limits:
+
+- A value kept in a register is shown only while it is in use (a DWARF location list with that one range): after its
+  last use the register holds other values, so gdb says `<optimized out>` (above: `scale` at the second stop, and `w`
+  and `h`, which are not set yet). A value kept in memory has one place for the whole function, so before its first
+  assignment it shows an old value.
+- A normal build runs the optimizer, which folds constants and splits small structs: such variables show
+  `<optimized out>` (in the example, `label` and `total`). Build with `--no-opt` to keep every variable.
+- There is no `okayscript debug` command of our own yet.
+
+## okayscript profile
+
+**Status: Implemented (simple), Linux x86-64 only** 2026-12-05.
+
+```text
+okayscript profile <file.okay> [args...]
+```
+
+Compiles the program as `run` does (the same options: `--release`, `--no-opt`), runs it, and every millisecond stops
+its main thread for a moment to see where it is (ptrace). When the program ends it prints, on standard error, the
+functions and source lines the samples fell in, the busiest first; the exit code is the program's. Only the main thread
+is sampled, and stopping it each millisecond makes the program run slower (about four times here). On other systems it says `profile works on Linux x86-64 only for now` and exits 64. Example, as run:
+
+```text
+$ okayscript profile busy.okay
+149905800600
+profile: 111 samples of the main thread, one every millisecond
+functions (share of samples, samples, function):
+   98.2%       109  busy.Slow
+    1.8%         2  busy.Fast
+lines:
+   93.7%       104  busy.okay:6  busy.Slow
+    4.5%         5  busy.okay:5  busy.Slow
+    0.9%         1  busy.okay:13  busy.Fast
+    0.9%         1  busy.okay:14  busy.Fast
+```
+
 ## okayscript lsp (the language server)
 
-**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 70 checks passed on 2026-12-05; not yet tried in a real editor
+**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 88 checks passed on 2026-12-06; not yet tried in a real editor
 session).
 
 `okayscript lsp` (with no other argument) speaks the Language Server Protocol 3.17 on standard input and output:
@@ -564,14 +703,23 @@ session).
   imported files and the standard library), **completion** (after `alias.`, `Enum.`, `value.`, `import`, and plain
   names), **document symbols** (the outline; the `main` made from a program file's top-level statements is not
   listed). Hover over a top-level variable says `top-level variable (local of the program's main)`.
-- Not done: rename, find references, signature help, incremental sync, more than one diagnostic at a time.
+- **Rename** (`textDocument/prepareRename`, `textDocument/rename`; 2026-12-05): a variable or parameter in its
+  function; a function, method, struct, class, enum, case, field, constant or module variable in every native `.okay`
+  file of the document's folder and the folders under it (open documents as the editor has them). Only places that
+  mean the same declaration change (not comments, strings, or other names spelled the same). Refused, with the reason:
+  standard library names, `main`, constructors and destructors, keywords and type names, a name already declared in
+  the same place, and any rename after which some file of the project would no longer check.
+- **Formatting** (`textDocument/formatting`; 2026-12-05): the whole document in the layout of
+  [okayscript fmt](#okayscript-fmt), as one edit (none when nothing changes).
+- Not done: find references, signature help, incremental sync, more than one diagnostic at a time.
 
 Its answer to `initialize`, as run:
 
 ```text
 {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,
 "change":1,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"completionProvider":
-{"triggerCharacters":["."]},"documentSymbolProvider":true},"serverInfo":{"name":"okayscript"}}}
+{"triggerCharacters":["."]},"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":
+{"prepareProvider":true}},"serverInfo":{"name":"okayscript"}}}
 ```
 
 (One line in reality; wrapped here.) After opening the `bad.okay` above it published the diagnostic
@@ -695,6 +843,10 @@ front of the file too, and refuses `build`, `run`, `check` and `lsp` with "this 
 - Import search: `okayscript/native/src/Frontend.cpp` (`FindModule`, `LoadImports`).
 - Optimizer levels: `tools/okaycodegen/opt/opt.cpp` (`run`), chosen in `Driver.cpp` (`optimizeModule(m, release ? 2 : 1)`).
 - Language server: `okayscript/native/src/Lsp.cpp`, tests `okayscript/native/tests/lsp/test_lsp.py`; design note section 31.
+- `okayscript fmt`: `okayscript/native/src/Format.cpp`, tests `okayscript/native/tests/fmt/`; `okayscript profile`:
+  `Profile.cpp`; debug information: `DebugTypes.cpp`, `tools/okaycodegen/obj/debug_info.cpp`, `x64/select.cpp`
+  (`recordDebug`), tests `tests/check_dwarf.cpp`, `tests/run/debug_info.vars`, `tests/gdb/run_gdb.sh`; design note
+  section "Stage 12 tools".
 - VS Code: `tools/okayscript-vscode/package.json`, `extension.js`.
 - VM command line: `okayscript/cli/main.cpp`; `docs/scripting/okayscript.md` ("The command line").
 - `okayscript migrate`: `okayscript/src/Migrate.cpp`, the rules `okayscript/src/MigrateRules.inc`; tests

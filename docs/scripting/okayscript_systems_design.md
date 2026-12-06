@@ -5778,3 +5778,59 @@ them). Error codes OS2170 to OS2175.
   and 70 (lambda copies); fork-join and scoped threads as general ideas; our own code, names and messages. The C++
   twins use std::thread only as the comparison (tests not built for Windows, rule 21a). Possible IP conflicts: none
   found.
+
+## Stage 12 tools: `fmt`, rename, DWARF types and variables, `profile` (2026-12-05, location lists 2026-12-06)
+
+Stage 12 of the roadmap ("Debug and tools"), branch `claude2/okayscript-tools`. Native compiler only; the script VM and
+the engine are not changed. Not numbered, so it does not clash with the expressiveness rounds' sections written beside it.
+
+- **`okayscript fmt [--check] <files or folders>`** (`okayscript/native/src/Format.cpp`). One layout, no options: 4
+  spaces per open `{ ( [` (several on one line count once; a line that starts by closing one goes back to the opening
+  line's indent), `case`/`default` one step left of a `switch` body, one more step for a line that continues an
+  expression; one space around assignments and binary operators, after `,` `;`, before `{`, between a keyword and its
+  `(`; none inside brackets or before `, ; ) ]` or a call's `(`. `<`, `>`, `.`, `..`, `..=`, `?`, `:`, `++`, `--`,
+  `@` keep their written spacing (a lexer cannot tell a generic's `<` from a comparison, and `>>`, `..`, `+%` are
+  tokens side by side). Inside `( )` and `[ ]` the bracket's step is the continuation and a line written further right
+  (aligned arguments) keeps its place; a brace-less body after `if (...)`, `for (...)`, `while (...)` or `else` gets one
+  step; a `while` in the middle of a line ends a `do`. A `+ - * &` after an operator, `(` or the `)` of a condition
+  (`if (x < 0) -x`) is a prefix; one that starts a line keeps its spacing (`x = x` then `+ 10` is a sum). Lines are
+  never joined or split (a newline ends a statement), comments stay (a comment after code keeps its gap, so aligned
+  comments stay aligned), the inside of a multi-line string or comment is never touched. Safety: the new text is lexed
+  again and must give the same tokens (kind, text, value, which share a line, and whether the pairs the parser joins,
+  `<<` `>>` `..` `.5` `+%` `@name`, touch); otherwise the file is left as it was with the reason. Tested
+  (`tests/fmt/run_fmt.sh`): two case files against their expected layout, and the 322 `.okay` files of
+  `okayscript/okay`, `tests/run` and `selfhost` formatted, formatted again (no change), and the 10 it changes compiled
+  before and after to the same `--release --ir` without positions. `FMT_FULL=1` also removes every file's indentation
+  first, so every line is re-indented, and compares the IR (by hand; about 20 minutes).
+  The language server answers `textDocument/formatting` with the same text.
+- **Rename** (`Lsp.cpp`, `textDocument/prepareRename` and `textDocument/rename`). Every whole-word place of the old name
+  is looked up with the same finder as go-to-definition, so comments, strings and other names spelled the same stay.
+  A variable or parameter changes in its function; a function, method, struct, class, enum, case, field, constant or
+  module variable in every native `.okay` file of the document's folder and the folders under it. Refused: the standard
+  library's names, `main`, constructors and destructors, a keyword or a type's name, a name already declared in the
+  same place (module, struct, enum, function), a name that a local of a using function already has, and any rename after
+  which a file of the project no longer checks (each changed text is checked again before the edit is sent).
+- **DWARF types and variables** (DWARF 5 sections 2.5, 2.6, 3.1.1, 3.3, 4.1, 5.1 to 5.7, 7.5). The IR gained
+  `DebugType` (Module) and `DebugVar` (Function): the lowering records each named variable's value or address register
+  (`Lower.cpp` `DebugVariables`) and `DebugTypes.cpp` turns checker types into debug types. The x86-64 selector writes a
+  DWARF location for each (`recordDebug`: the register home, else the stack slot `rbp - 8(v+1)`, a variable held by
+  address as the memory there, a `Local`'s own frame place directly; frame base `rbp`; psABI register numbers), and
+  `obj/debug_info.cpp` writes `.debug_abbrev` and `.debug_info` beside `.debug_line` in linux-x64 executables. A value
+  in a home register gets a location list (`.debug_loclists`, section 7.29: one `DW_LLE_start_length` range) over its
+  live interval, which `assignRegs` now keeps (`RegHomes::liveBegin`/`liveEnd`) with the code start of every instruction
+  (`Image::instStarts`, filled by `selectBlocks`); a parameter's range starts at the function's start. Without it gdb
+  showed another value that later got the same register (seen: `scale=26`, the later `total`). A stack-slot value has
+  one place for the whole function: before its first assignment it shows an old value. A variable the optimizer folded
+  away (no instruction mentions its register any more) has no location and shows `<optimized out>`; `--no-opt` keeps
+  them. `check_dwarf` decodes the sections and the lists with its own reader; `tests/run/debug_info.vars` lists what
+  must be there (built with `--no-opt`); `tests/gdb/run_gdb.sh` drives gdb with two stops.
+- **`okayscript profile <file.okay> [args]`** (`Profile.cpp`): ptrace (PTRACE_TRACEME, then a thread-directed SIGSTOP
+  every millisecond with tgkill, PTRACE_GETREGS for the instruction pointer, the SIGSTOP dropped on PTRACE_CONT); the
+  samples are mapped to functions and lines with the program's own trace table. Linux x86-64 and the main thread only.
+  Tested by `tests/profile/run_profile.sh` (a slow and a fast function: the slow one must be on top).
+- **Not done:** `okayscript debug`; location lists with more than one range (a value that moves between a register and
+  its slot around calls is shown only from its register); DWARF on linux-arm64 (the arm64 selector records no variables) and
+  PDB/CodeView for Windows; profiling other threads.
+- **Written from** the DWARF 5 standard, the System V AMD64 psABI (DWARF register numbers), the Language Server
+  Protocol 3.17 (rename, prepareRename, formatting, WorkspaceEdit), the Linux man pages ptrace(2), tgkill(2), waitpid(2),
+  and this design note's lexer rules; our own code. No formatter, debugger or profiler code was looked at.

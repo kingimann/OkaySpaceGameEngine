@@ -685,7 +685,9 @@ its address, and at that address it shows the function, the line, the variables 
 and an enum's names (`tests/pdb/run_lldb_pdb.sh`; the enum values are checked by OkayCodegen's `test_pdb`). Running a program under WinDbg or Visual Studio has **not** been
 done yet (no Windows machine here). A CI check (`okaycodegen-run.yml`, Windows job) runs the Windows SDK's console
 debugger `cdb` on `debug_me.okay` with its PDB when the runner has it: it stops at a source line and must list the
-variables with their values. Limits:
+variables with their values. Its first runs: cdb stopped at the source line and listed the variables with their types
+and values (`bonus = 0n2`, `total = 0n47`). The programs now also carry Windows unwind tables (`.pdata`, `.xdata`), so
+a debugger can walk the call stack past the current function. Limits:
 
 - The source paths in the PDB are the full paths as they were when it was built; standard library files
   (`okay/core.okay` ...) are inside the compiler and not on disk, so a debugger has no text for them.

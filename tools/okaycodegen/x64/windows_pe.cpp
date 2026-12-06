@@ -454,7 +454,11 @@ std::vector<unsigned char> peExecutable(const Module& m, std::string& error, con
         error = im.why;
         return {};
     }
-    std::vector<unsigned char> object = writeCoffObject(im);
+    // The unwind tables (.pdata, .xdata), as an object for a C++ program has them: a debugger walks the stack with them
+    // (without them it takes every function for a leaf and stops at the first frame), and so does the system's unwinder.
+    CoffUnwind unwind;
+    if (!unwindTables(im, unwind, error)) return {};
+    std::vector<unsigned char> object = writeCoffObject(im, unwind);
     std::vector<PeImport> imports;
     for (const std::string& n : options.imports) {
         auto dll = options.importDlls.find(n);

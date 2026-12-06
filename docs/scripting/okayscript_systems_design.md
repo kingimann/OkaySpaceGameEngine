@@ -6123,7 +6123,10 @@ Branch `claude2/okayscript-debug` (on top of `claude2/okayscript-tools`).
   first CI run on Windows; `check_pdb` now checks that the sections are adjacent).
   Line rows that repeat the line before them are merged (the trace table has one per expression): the Windows SDK's
   `cdb` read the PDB on the second CI run, found `debug_me.okay:22` at six addresses and refused the breakpoint as
-  ambiguous. `check_pdb` now refuses a repeated row.
+  ambiguous. `check_pdb` now refuses a repeated row. On the third run cdb stopped at that line and listed `bonus = 0n2`, `total =
+  0n47`, `p`, `hits`, `seen` and `title` with their types, but its stack ended at `Score`: the .exe had no unwind
+  tables. Every windows-x64 .exe now carries `.pdata` and `.xdata` (`unwindTables`, as the `--emit obj` objects already
+  did), the tables Windows debuggers and the system unwinder walk the stack with.
 - **Checks.** `tests/check_pdb.cpp`, our own reader (MSF, every stream above, the hash tables found with its own hash
   function), runs on every windows-x64 test program's PDB and compares its rows with the trace table of the .exe (every
   row, every address) and `NAME.vars`. `tools/okaycodegen/tests/test_pdb.cpp` builds a small module by hand. LLDB reads

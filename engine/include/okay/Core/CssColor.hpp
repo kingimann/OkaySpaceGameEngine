@@ -80,7 +80,8 @@ inline bool NumberWithUnit(const std::string& word, float& value, std::string& u
     if (stop == start || !std::isfinite(d)) return false;
     for (const char* c = start; c < stop; ++c) if (*c == 'x' || *c == 'X') return false;
     value = (float)std::max(-1e7, std::min(1e7, d));
-    unit = str::LowerAscii(std::string(stop));
+    // The whole rest of the word (std::string(stop) would end at a NUL byte and so drop it: test_css_color).
+    unit = str::LowerAscii(word.substr(static_cast<std::size_t>(stop - start)));
     return true;
 }
 

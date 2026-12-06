@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <string>
 
 inline uint32_t Bits(float f) {
     uint32_t b;
@@ -132,4 +133,41 @@ bool SameDecode(const R& a, const R& b, const char* what, int i) {
                     a.ok ? "ok" : "fail", a.why.c_str(), a.out.size(), size_t(a.consumed), b.ok ? "ok" : "fail",
                     b.why.c_str(), b.out.size(), size_t(b.consumed));
     return false;
+}
+
+// Repository inputs (the ports of the engine's Core, design note 86): the repository's root folder is
+// OKAY_INTEROP_ROOT (run_interop.sh sets it), else ../../.. (the runner starts each program in okayscript/native/tests).
+inline std::string RepoRoot() {
+    const char* r = std::getenv("OKAY_INTEROP_ROOT");
+    return (r && r[0]) ? std::string(r) : std::string("../../..");
+}
+// The bytes of the file at `rel` (a path from the repository root); false when it cannot be read.
+inline bool ReadRepoFile(const std::string& rel, std::string& out) {
+    std::FILE* f = std::fopen((RepoRoot() + "/" + rel).c_str(), "rb");
+    if (!f) return false;
+    out.clear();
+    char buf[65536];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) out.append(buf, n);
+    std::fclose(f);
+    return true;
+}
+// Whether the repository is there (its CMakeLists.txt can be read). The real Windows run of the interop programs
+// (okaycodegen-run.yml) has only the programs, no checkout: there the repository part prints one "not run" line, which
+// NAME.windows-x64.out expects (interop_windows.sh); everywhere else the full output is expected, so a missing
+// repository is a difference.
+inline bool RepoHere() {
+    std::string s;
+    return ReadRepoFile("CMakeLists.txt", s);
+}
+inline void RepoNotHere() { std::printf("repository inputs: not run (no repository checkout here)\n"); }
+// One line for a repository input, whose count changes as the repository does: "name: 0 differ" (with fewer than
+// `least` inputs compared it says so and counts as a difference, so a missing folder cannot pass unseen).
+inline void ReportRepo(const char* name, long long compared, long long bad, long long least) {
+    if (compared < least) {
+        std::printf("%s: only %lld compared (expected at least %lld)\n", name, compared, least);
+        DifferTotal() += 1;
+    }
+    if (TimingWanted()) std::fprintf(stderr, "%s: %lld compared\n", name, compared);
+    std::printf("%s: %lld differ\n", name, bad);
+    DifferTotal() += int(bad);
 }

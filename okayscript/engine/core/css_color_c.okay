@@ -1,0 +1,14 @@
+module engine.core.css_color_c
+import engine.core.css_color as cc
+
+// The C interface of css_color.okay (docs/scripting/okayscript_systems_design.md section 21), in its own file so a
+// windows-x64 program that imports css_color holds no `export "C"` (OS2040). The text is a pointer and a count; the
+// colour is okay::csscolor::Rgba (four bytes r, g, b, a), left unchanged when the text is not a colour:
+//   bool okay_csscolor_parse(const uint8_t* text, uint64_t n, Rgba* out)
+// Our own code.
+
+function Parse(unsigned char[] text, ref cc.Rgba out) -> bool { return cc.Parse(text, ref out) }
+
+export "C" "okay_csscolor_" {
+    parse = Parse
+}

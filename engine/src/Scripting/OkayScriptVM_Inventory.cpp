@@ -24,11 +24,8 @@ void OkayScriptVM::Impl::RegisterInventoryBuiltins(BuiltinCtx& c) {
             return a.size() > k ? ItemDatabase::Get().Resolve(a[k].AsString()) : std::string();
         };
         auto intArg = [](std::vector<Value>& a, std::size_t k, int def) { return a.size() > k ? SafeInt(a[k].AsFloat()) : def; };
-        b["inv_add"] = [invAt, itemArg, intArg](std::vector<Value>& a) {   // -> leftover that didn't fit
-            Inventory* inv = invAt(a, 2);
-            const int n = intArg(a, 1, 1);
-            return Value{(float)(inv ? inv->AddPartial(itemArg(a, 0), n) : n)};
-        };
+        // inv_add(item, n, who) -> how many did not fit: the shared Okay.Inventory.add_some (same arguments, object last).
+        c.alias("inv_add", "Okay.Inventory.add_some");
         b["inv_remove"] = [invAt, itemArg, intArg](std::vector<Value>& a) {   // all or nothing
             Inventory* inv = invAt(a, 2);
             const std::string item = itemArg(a, 0);
@@ -74,7 +71,7 @@ void OkayScriptVM::Impl::RegisterInventoryBuiltins(BuiltinCtx& c) {
             if (s && inv) for (auto* ui : s->FindObjectsOfType<InventoryUI>()) if (ui->Inv() == inv) return ui;
             return nullptr;
         };
-        b["inv_selected"] = [invUI](std::vector<Value>& a) { InventoryUI* ui = invUI(a, 0); return Value{ui ? ui->SelectedItem() : std::string()}; };
+        c.alias("inv_selected", "Okay.Inventory.selected_item");
         b["inv_select"] = [invUI, intArg](std::vector<Value>& a) {
             InventoryUI* ui = invUI(a, 1);
             const int i = intArg(a, 0, 0);
@@ -198,23 +195,10 @@ void OkayScriptVM::Impl::RegisterInventoryBuiltins(BuiltinCtx& c) {
             }
             return Value{(float)n};
         };
-        auto gridAt = [invObj](std::vector<Value>& a, std::size_t k) -> GridInventory* {
-            GameObject* g = invObj(a, k);
-            return g ? g->GetComponent<GridInventory>() : nullptr;
-        };
-        b["grid_add"] = [gridAt, itemArg, intArg](std::vector<Value>& a) {   // (item, n = 1) -> bool, all or nothing
-            GridInventory* g = gridAt(a, 2);
-            return Value{g && g->AddDefined(itemArg(a, 0), std::max(1, intArg(a, 1, 1))) >= 0 ? 1.0f : 0.0f};
-        };
-        b["grid_fits"] = [gridAt, itemArg](std::vector<Value>& a) {   // would one more fit (either way round)?
-            GridInventory* g = gridAt(a, 1);
-            const ItemDefinition* d = ItemDatabase::Get().Find(itemArg(a, 0));
-            if (!g || !d) return Value{0.0f};
-            int x = 0, y = 0;
-            const bool room = g->FindSpot(d->gridW, d->gridH, x, y) || g->FindSpot(d->gridH, d->gridW, x, y);
-            return Value{room && g->WeightAllows(d->weight) ? 1.0f : 0.0f};
-        };
-        b["grid_weight"] = [gridAt](std::vector<Value>& a) { GridInventory* g = gridAt(a, 0); return Value{g ? g->TotalWeight() : 0.0f}; };
+        // grid_add / grid_fits / grid_weight: the shared Okay.Inventory grid entries (same arguments, object last).
+        c.alias("grid_add", "Okay.Inventory.grid_add");
+        c.alias("grid_fits", "Okay.Inventory.grid_fits");
+        c.alias("grid_weight", "Okay.Inventory.grid_weight");
 
         b["ik_set_pole"] = [this](std::vector<Value>& a) {
             Vec3 p{a.size() > 0 ? a[0].AsFloat() : 0.0f, a.size() > 1 ? a[1].AsFloat() : 0.0f, a.size() > 2 ? a[2].AsFloat() : 0.0f};

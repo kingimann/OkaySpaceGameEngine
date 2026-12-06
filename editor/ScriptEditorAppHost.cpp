@@ -9,6 +9,7 @@
 #include "PluginScriptApi.hpp"     // ScriptEditorHostApi: what plugins' script_* calls reach
 #include "MainShared.hpp"          // OpenScriptFileInEditorAt (main.cpp)
 #include "ConsolePanel.hpp"        // ConsoleLog
+#include "LaunchFile.hpp"          // Reveal: the sidebar's Reveal in File Manager
 #include "okay/Platform/Platform.hpp"   // PrefPath: the settings folder the Script Editor program uses too
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Scripting/ScriptDebug.hpp"      // the debugger every script language reports to
@@ -453,6 +454,10 @@ scriptide::ScriptIdeApp& App() {
         };
         cfg.showDocs = [] { g_showScriptDocs = true; };
         cfg.openExternal = [](const std::string& path) { extide::OpenExternal(path); ConsoleLog("Opened " + path + " in an outside editor"); };
+        cfg.reveal = [](const std::string& path) {   // the sidebar's Reveal in File Manager
+            const oked::launch::Result r = oked::launch::Reveal(path, true);
+            if (!r.ok) ConsoleLog("Reveal: " + r.error);
+        };
         cfg.windowCommands = [] {
             return std::vector<scriptide::AppCommand>{{"Float Window", "", [] { g_scriptDockReq = 1; }},
                                                       {"Dock Window", "", [] { g_scriptDockReq = 2; }}};

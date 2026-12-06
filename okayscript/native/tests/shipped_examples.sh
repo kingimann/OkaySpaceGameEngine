@@ -25,4 +25,20 @@ for src in "$EX"/*.okay; do
   done
 done
 echo "shipped examples (examples/okayscript_native): $pass passed, $fail failed"
+# examples/okayscript_ai (docs/try_it/osai-*.md): the demo imports the engine's AI ports, which the release copies beside
+# it (scripts/build-windows-dist.sh); laid out the same way here. It must print its .out exactly.
+AI="$(cd "$EX/../okayscript_ai" && pwd)"
+mkdir -p "$W/ai"
+cp "$AI"/*.okay "$W/ai/"
+for f in grid_path perception navmesh; do cp "$EX/../../okayscript/engine/ai/$f.okay" "$W/ai/"; done
+ai_pass=0
+for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+  # shellcheck disable=SC2086
+  if ! "$OK" build $flags "$W/ai/path_demo.okay" -o "$W/ai/path_demo" > "$W/err" 2>&1; then
+    echo "FAIL shipped example okayscript_ai/path_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+  fi
+  if "$W/ai/path_demo" | cmp -s - "$AI/path_demo.out"; then pass=$((pass + 1)); ai_pass=$((ai_pass + 1)); else
+    echo "FAIL shipped example okayscript_ai/path_demo ($flags): output differs from path_demo.out"; fail=$((fail + 1)); fi
+done
+echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path_demo.out"
 [[ "$fail" == 0 ]]

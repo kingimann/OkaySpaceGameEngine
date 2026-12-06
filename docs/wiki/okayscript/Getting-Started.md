@@ -290,6 +290,15 @@ Status: **Implemented** (`okayscript lsp`); **Experimental** (the VS Code extens
 definition"). The VS Code extension in `tools/okayscript-vscode/` starts it. Details are on
 [Compiler Commands and Options](Compiler-Commands-and-Options).
 
+The engine's own **Script Editor** (`Tools\OkaySpaceScriptEditor.exe` in the Windows release, and the editor's Script
+Editor window) runs a program for you: open the file and press **Run** (F5, the green triangle at the right of its menu
+row). It calls `okayscript run <file>` (found beside the Script Editor, in its `Tools` folder, on PATH, or where its Run
+page says), shows what the program prints in its **Output** panel while it runs, turns each `file:line:col: error` line
+into a link to that place, and **Stop** (Shift+F5) ends the program. "Run as" chooses between a program (`okayscript
+run`), the script VM (`okayscript script`) and a game script (the engine's sandbox scene); Auto decides from the file:
+statements at the top or `function main()` make a program, `on_start` / `on_update` or `Okay.` a game script.
+Status: **Implemented** on Linux (tested); the Windows build of this part is unverified.
+
 ## Next steps
 
 - [Language Reference](Language-Reference): every rule of the language in one place.
@@ -298,5 +307,5 @@ definition"). The VS Code extension in `tools/okayscript-vscode/` starts it. Det
 - [Common Errors and Solutions](Common-Errors-and-Solutions) when the compiler says no.
 
 Sources: `okayscript/native/build.sh`, `okayscript/native/src/Driver.cpp` (commands, exit codes, default output
-names), `okayscript/native/src/Frontend.cpp` (where imports are found), `okayscript/native/src/Target.cpp`,
+names), `shared/ScriptIdeAppRun.cpp` (the Script Editor's Run), `okayscript/native/src/Frontend.cpp` (where imports are found), `okayscript/native/src/Target.cpp`,
 `okayscript/okay/os.okay`, `docs/scripting/okayscript_systems_design.md` sections 20 and 31.

@@ -115,6 +115,7 @@ release job or the installer build for this change.
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | osai | The engine's grid pathfinding, NPC sight check and navmesh paths written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_ai\path_demo.okay` | New on `claude2/okayscript-port-ai` and `claude2/okayscript-port-ai-2`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+| osanim | The animation math with no scene (keyframe curves, the built-in humanoid's walk, run, crouch, crawl, gestures) in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Ctrl, Space: everything as before | Same results as the C++ on random inputs when both use the same sin/cos (Linux, and the Windows code through our stand-ins), within 0.05 degrees with the C library's; off by default (slower per call); nothing run on Windows |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
@@ -2515,6 +2516,40 @@ run. It runs in GitHub's `okaycodegen-run` workflow on a real Windows machine (j
 Windows calls) and the three comparisons (6,000 grid searches, 50,000 line tests, 6,000 smoothings, 200,000 sight checks,
 navmesh setup on 400 meshes, 10,000 navmesh paths through each interface, 20,000 nearest points, 40,000 raycasts: 0 differences). Unverified: a real Windows run of the demo and of the comparison programs (they were linked for Windows
 here but not run), and the release packaging step that copies the three port files beside the demo (not run end to end).
+
+## osanim. The animation math in OkayScript (switch it on to try it)
+
+**What it is.** Two parts of the engine's animation code that need no scene are now also written in OkayScript
+(`okayscript/engine/animation/animation.okay`): the keyframe curves every animation clip is made of (finding a time's
+keys, the smooth or straight curve between them, and dropping keys a straight line already gives), and the built-in
+humanoid's own motion (the walk and run strides, the crouch walk and the prone crawl, idle, jump, fall, hang, the gestures
+and emotions, the landing's knee bend, kneeling). The release has both versions. It runs the C++ one unless you ask for the
+OkayScript one, because the OkayScript one is still slower per call (rule 2b; numbers in
+`docs/status/okayscript_migration.md`, row "Animation"). Nothing should look different with either.
+
+**Steps (Windows release).**
+1. Open a Command Prompt in the install folder (the one with `OkayEngine.exe`).
+2. `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`.
+3. Open the Console. Expected line: `[anim] animation math: OkayScript (okayscript/engine/animation/animation.okay)`.
+   Without the variable it says `[anim] animation math: C++ (OKAY_OKAYSCRIPT_ANIMATION=1 runs the OkayScript version)`.
+4. In the launcher make a new project from the **Third Person** template (as in 7r) and press **Play**. Hold **W** (a
+   walk), **Shift+W** (a run), hold **Ctrl** (crouch; add W for the crouch walk), **Space** (jump and land), and stand still
+   (idle breathing, now and then a glance to the side). Everything must look as it does without the variable.
+5. Open `examples\player\player_feel_lab.okayscene` and **Play**: walk and run over the course; same as before.
+6. The player: in the same Command Prompt, `Tools\OkaySpacePlayer.exe examples\player\player_feel_lab.okayscene`. The file
+   `player.log` (or the console) has the same `[anim] animation math: OkayScript ...` line.
+7. `set OKAY_OKAYSCRIPT_ANIMATION=` to go back to the default (C++).
+
+**What you should see.** The same motion as before; only the log line changes. The OkayScript sine and cosine are its own
+(correctly rounded), so an angle can differ from the C++ one in its last digits, far below anything visible (at most a few
+thousandths of a degree in the tests). If a pose looks different, please say which state: that is a bug in the OkayScript
+version.
+
+**Status.** Checked on Linux: the comparison test (`tests/okayscript_compare/interop/animation_compare.cpp`) gives the
+same values as the C++ on about 1.4 million random cases when the C++ is given OkayScript's sin, cos, atan2, acos and pow,
+on linux-x64 and on the windows-x64 code through our stand-ins; the engine's own test (`test_okayscript_systems`) checks
+the engine build with the C library within a bound. Unverified: a real Windows run (steps 2 to 6). Builds for other systems
+than Linux and Windows (MSVC, macOS, the web) have only the C++ version.
 
 ## oscript. One table of engine functions for OkayScript and C#
 

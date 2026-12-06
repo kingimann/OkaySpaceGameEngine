@@ -30,7 +30,7 @@ namespace {
 
 okay::projectsync::Options SyncOptions(const okay_account* a, okay_cloud_progress_fn progress, void* user) {
     okay::projectsync::Options o;
-    o.deviceName = okay::projectsync::DeviceName(a->dir);
+    o.deviceName = okay::projectsync::CloudDeviceName(a->dir);
     o.merge = okay::projectsync::SceneMergeHook();   // two devices' scene edits that do not touch each other merge
 #if defined(OKAY_IOS) || defined(__ANDROID__)
     o.skipNativeDownloads = true;   // a phone never takes program files from the cloud (App Store 2.5.2)

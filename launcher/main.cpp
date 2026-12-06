@@ -481,7 +481,7 @@ static int BackUpProject(GitJob* job) {
         auto db = a.Db();
         auto st = a.Storage();
         okay::projectsync::Options o;
-        o.deviceName = okay::projectsync::DeviceName(fs::path(g_pollCfgDir));
+        o.deviceName = okay::projectsync::CloudDeviceName(fs::path(g_pollCfgDir));
         okay::projectsync::ProjectSync ps(fs::u8path(job->folder), db, st, a.UserId(), o);
         const okay::projectsync::Report r = ps.LinkAndSync(job->backUpAs);
         (r.ok ? job->okMsg : job->failMsg) = job->backUpAs + ": " + okay::projectsync::ReportWords(r);

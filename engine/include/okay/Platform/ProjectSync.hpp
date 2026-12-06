@@ -113,7 +113,7 @@ struct Report {
 
 /// This device's name in conflict copy names ("pc-3fa2", "phone-3fa2"): made once and kept in the account's data folder
 /// (cloud_device.txt), so two devices of one person never name their copies alike. The app and the launcher share it.
-inline std::string DeviceName(const fs::path& dataDir) {
+inline std::string CloudDeviceName(const fs::path& dataDir) {
     const fs::path file = dataDir / "cloud_device.txt";
     std::string word;
     {

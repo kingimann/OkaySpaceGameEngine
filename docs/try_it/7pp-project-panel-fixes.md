@@ -52,5 +52,5 @@ row: | 7pp | Project panel fixes: files stay visible in a short dock, toolbar an
 are tested headless (`ctest -R project_layout`), and the UTF-8 / ANSI path text (`ToNative`, `FromNative` in `editor/ProjectPaths.hpp`)
 in `ctest -R project_context_model`, which CI now also runs on a real Windows machine (the `windows-export` job). `editor/main.cpp` was
 compiled (syntax check) on Linux only. The editor could not be run on the machine that made this change (it was too loaded to build
-the editor), so **nothing above was seen in a real window**, and nothing was run on Windows except that CI test. Not changed yet:
-Favourites with non-Latin names on Windows, and other editor windows that open a file by a non-Latin path.
+the editor), so **nothing above was seen in a real window**, and nothing was run on Windows except that CI test. Favourites (the star list) also use UTF-8 now. Not changed yet:
+other editor windows that open a file by a non-Latin path on Windows (they still use the ANSI code page).

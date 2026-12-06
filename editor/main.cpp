@@ -7756,10 +7756,10 @@ static void LoadProjectViewPrefs() {
     }
 }
 
-static bool IsFavFolder(const std::string& p) { return g_fav.Has(p); }   // (a file or a folder)
+static bool IsFavFolder(const std::string& p) { return g_fav.Has(DbPath(p)); }   // (a file or a folder)
 static void ToggleFavFolder(const std::string& p) {
     std::string err;
-    if (!g_fav.Toggle(p, &err)) ConsoleLog("Favourites: " + err, 1);
+    if (!g_fav.Toggle(DbPath(p), &err)) ConsoleLog("Favourites: " + err, 1);
 }
 
 // A friendly category for a file extension, for import logging / quick validation.
@@ -8728,7 +8728,7 @@ static bool ProjectOpensInEditor(const std::string& extLower, bool isDir) {
 static void ProjectCtxFill(okaypb::ctx::State& st, const std::string& full, bool isDir) {
     st.kind = okaypb::MenuKind(full, isDir);
     st.canOpen = ProjectOpensInEditor(Lower(std::filesystem::path(full).extension().string()), isDir);
-    st.favourite = g_fav.Has(full);
+    st.favourite = g_fav.Has(DbPath(full));
     st.readOnly = !g_projEd || g_projEd->projectDir().empty();
     st.hasClipboard = !g_projClip.empty();
     st.clipboardCount = static_cast<int>(g_projClip.size());
@@ -8851,10 +8851,10 @@ void DrawProject(EditorState& ed) {
     g_projEd = &ed;
     okaypb::Browser& pb = *g_pb;
     if (g_favRoot != root.generic_string()) {   // this project's stars (an old session-wide list moves in once)
-        g_fav.Load(root.generic_string());
+        g_fav.Load(DbPath(root));   // (the list is UTF-8, as the database)
         g_favRoot = root.generic_string();
         if (!ed.projectDir().empty() && g_fav.List().empty() && !fs::exists(fs::path(ed.projectDir()) / ".okay" / "favourites.txt", ec)) {
-            for (const std::string& f : g_favFolders) if (okaypb::IsInside(root.generic_string(), f)) g_fav.Toggle(f);
+            for (const std::string& f : g_favFolders) if (okaypb::IsInside(DbPath(root), DbPath(f))) g_fav.Toggle(DbPath(f));
             g_favFolders.clear();
         }
     }
@@ -9521,9 +9521,9 @@ void DrawProject(EditorState& ed) {
                 std::vector<okaypb::Entry> list = pb.List(scope, lo);
                 std::set<std::string> favSet;
                 if (s_smart == oked::projecttabs::kSmartFavourites)
-                    for (const std::string& f : g_fav.List()) favSet.insert(fs::path(f).generic_string());
+                    for (const std::string& f : g_fav.List()) favSet.insert(okaypb::Slash(f));
                 for (okaypb::Entry& e : list) {
-                    if (s_smart == oked::projecttabs::kSmartFavourites) { if (!favSet.count(fs::path(e.path).generic_string())) continue; }
+                    if (s_smart == oked::projecttabs::kSmartFavourites) { if (!favSet.count(okaypb::Slash(e.path))) continue; }
                     else if (s_smart >= 0 && e.isDir) continue;
                     if (s_smart == 101) {   // Unused Assets: the kinds a scene or script points at, that nothing points at
                         const okay::AssetType k = e.kind;
@@ -9771,7 +9771,7 @@ void DrawProject(EditorState& ed) {
         if (act == "reimport") { reimportSel = true; return; }
         if (act == "properties") {
             oked::projectpanel::PropertyExtras ex;
-            ex.favourite = g_fav.Has(full);
+            ex.favourite = g_fav.Has(DbPath(full));
             const int li = AssetLabelOf(labelProj, full);
             if (li > 0 && li < kAssetLabelCount) ex.colourLabel = kAssetLabelNames[li];
             ex.startScene = ext == ".okayscene" && IsStartSceneFile(full);
@@ -9780,8 +9780,8 @@ void DrawProject(EditorState& ed) {
         }
         // -- organise --
         if (act == "favourite") {   // the clicked item decides: starred ones are unstarred, the others starred, for the whole selection
-            const bool was = g_fav.Has(full);
-            for (const std::string& t : targets()) if (g_fav.Has(t) == was) ToggleFavFolder(t);
+            const bool was = g_fav.Has(DbPath(full));
+            for (const std::string& t : targets()) if (g_fav.Has(DbPath(t)) == was) ToggleFavFolder(t);
             return;
         }
         if (act == "tag:add") { tagFor = full; return; }
@@ -9931,7 +9931,7 @@ void DrawProject(EditorState& ed) {
                 ImGui::GetWindowDrawList()->AddRect(mn, mx, ImGui::GetColorU32(AccentCol(1.0f)),
                                                     4.0f, 0, 2.5f);
             }
-            if (g_fav.Has(full)) {   // starred: a small star at the top-left of the tile
+            if (g_fav.Has(DbPath(full))) {   // starred: a small star at the top-left of the tile
                 ImVec2 mn = ImGui::GetItemRectMin();
                 DrawStar(ImGui::GetWindowDrawList(), ImVec2(mn.x + 11.0f, mn.y + 11.0f), 7.0f, IM_COL32(255, 204, 64, 240));
             }

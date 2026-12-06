@@ -63,5 +63,18 @@ float AbsorbLanding(std::vector<Vec3>& pose, float landK);
 /// height offset for it (rig units, like HipY).
 float KneelPose(int which, std::vector<Vec3>& out);
 
+/// The C++ versions of the functions above (the reference the OkayScript copy, okayscript/engine/animation/animation.okay,
+/// is checked against). The functions above run these unless OKAY_OKAYSCRIPT_ANIMATION=1 (AnimationLogic.hpp).
+namespace cpp {
+void Pose(int state, float t, const Inputs& in, std::vector<Vec3>& out);
+float HipY(int state, const Inputs& in);
+float NaturalSpeed(int state);
+float CycleFreq(int state, float speed, float runW);
+float JogWeight(float speed);
+float StartPhase(int state, float speed);
+float AbsorbLanding(std::vector<Vec3>& pose, float landK);
+float KneelPose(int which, std::vector<Vec3>& out);
+} // namespace cpp
+
 } // namespace HumanoidMotion
 } // namespace okay

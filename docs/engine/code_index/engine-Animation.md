@@ -2,7 +2,7 @@
 
 # Code index: engine-Animation
 
-Back to the [code index](../code_index.md). 13 headers, 118 names.
+Back to the [code index](../code_index.md). 14 headers, 134 names.
 
 ## `engine/include/okay/Animation/AnimationClip.hpp`
 
@@ -10,8 +10,27 @@ Back to the [code index](../code_index.md). 13 headers, 118 names.
 
 ## `engine/include/okay/Animation/AnimationCurve.hpp`
 
-- `Keyframe` struct, line 10: A single keyframe (time in seconds, value).
-- `AnimationCurve` class, line 17: A piecewise curve of keyframes evaluated over time
+- `AnimationCurve` class, line 12: A piecewise curve of keyframes evaluated over time
+
+## `engine/include/okay/Animation/AnimationLogic.hpp`
+
+- `Keyframe` struct, line 30: A single keyframe (time in seconds, value).
+- `CurveWrap` enum, line 38: AnimationCurve::Wrap as a number (Clamp, Loop, PingPong).
+- `Clampf` function, line 41
+- `Repeat` function, line 43: Mathf::Repeat and Mathf::PingPong.
+- `PingPong` function, line 47
+- `WrapTime` function, line 53: t brought into the curve's range by its wrap mode (unchanged when the keys span no time).
+- `FirstNotBefore` function, line 67: The first key in [from, n) whose time is not before t (n when there is none), by halving.
+- `CurveLocateCpp` function, line 83: AnimationCurve::Locate: keys i and i+1 around t (wrapped) and the fraction u between them; false with fewer than two
+- `CurveTangentCpp` function, line 96: The slope at key m from its two neighbouring secants (one is sRight); 0 at the curve's ends, at a peak or valley.
+- `CurveEvaluateCpp` function, line 111: AnimationCurve::Evaluate: linear between keys, or the monotone cubic Hermite (Fritsch-Butland tangents).
+- `CurveReduceCpp` function, line 135: AnimationCurve::Reduce's choice: the indices of the keys a linear curve keeps (each key the straight line between
+- `UseOkayScript` function, line 187
+- `SetUseOkayScript` function, line 197: Tests: run one version or the other from now on.
+- `ImplementationName` function, line 204: Which version of the animation math this program runs, as the player logs it at start-up ("[anim] ...").
+- `CurveLocate` function, line 223
+- `CurveEvaluate` function, line 229
+- `CurveReduce` function, line 235
 
 ## `engine/include/okay/Animation/ClipGraph.hpp`
 

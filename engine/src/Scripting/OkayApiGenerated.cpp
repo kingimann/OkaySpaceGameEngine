@@ -287,6 +287,23 @@ V InventoryIsBuilding(GameObject* self, Args& a);
 V InventoryAddBuildPiece(GameObject* self, Args& a);
 V InventoryChooseBuildPiece(GameObject* self, Args& a);
 V InventoryBuildAt(GameObject* self, Args& a);
+V StoryStartDialogue(GameObject* self, Args& a);
+V StoryStopDialogue(GameObject* self, Args& a);
+V StoryDialogueActive(GameObject* self, Args& a);
+V StorySetValue(GameObject* self, Args& a);
+V StoryValue(GameObject* self, Args& a);
+V StoryHasValue(GameObject* self, Args& a);
+V StorySetFlag(GameObject* self, Args& a);
+V StoryFlag(GameObject* self, Args& a);
+V StoryStartQuest(GameObject* self, Args& a);
+V StoryCompleteObjective(GameObject* self, Args& a);
+V StoryAddQuestProgress(GameObject* self, Args& a);
+V StoryCompleteQuest(GameObject* self, Args& a);
+V StoryFailQuest(GameObject* self, Args& a);
+V StoryQuestState(GameObject* self, Args& a);
+V StoryQuestActive(GameObject* self, Args& a);
+V StoryQuestCompleted(GameObject* self, Args& a);
+V StoryToggleJournal(GameObject* self, Args& a);
 V MathRandom(GameObject* self, Args& a);
 V MathRandomWhole(GameObject* self, Args& a);
 V MathLerp(GameObject* self, Args& a);
@@ -1140,6 +1157,57 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Inventory", "build_at", {P("origin", T::Vector3), P("direction", T::Vector3), Opt("target", T::Object, DefaultTarget())}, T::Object, static_cast<ScriptApiFnPtr>(&InventoryBuildAt), false,
         "Place the chosen piece where a ray from origin along direction lands.",
         "BuildMode::PlaceAt"));
+    out.push_back(Entry("Story", "start_dialogue", {Opt("runner", T::String, V(std::string(""))), Opt("line", T::Int, V(-1.0f))}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryStartDialogue), false,
+        "Start a Dialogue Runner: the one with this name, or this object's when no name is given; at a line number, or its start (-1). False when it cannot start.",
+        "DialogueRunner::StartDialogue"));
+    out.push_back(Entry("Story", "stop_dialogue", {}, T::Void, static_cast<ScriptApiFnPtr>(&StoryStopDialogue), false,
+        "Stop the dialogue that is running in the scene.",
+        "DialogueRunner::Stop"));
+    out.push_back(Entry("Story", "dialogue_active", {}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryDialogueActive), true,
+        "True while a dialogue runs in the scene.",
+        "DialogueRunner::ActiveIn"));
+    out.push_back(Entry("Story", "set_value", {P("name", T::String), P("value", T::Any)}, T::Void, static_cast<ScriptApiFnPtr>(&StorySetValue), false,
+        "Keep a story value (a number, text or yes/no) under a name for the whole scene.",
+        "StoryState::Set"));
+    out.push_back(Entry("Story", "value", {P("name", T::String)}, T::Any, static_cast<ScriptApiFnPtr>(&StoryValue), true,
+        "A story value; none when it was never set.",
+        "StoryState::Get"));
+    out.push_back(Entry("Story", "has_value", {P("name", T::String)}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryHasValue), true,
+        "True when a story value with this name was set.",
+        "StoryState::Has"));
+    out.push_back(Entry("Story", "set_flag", {P("flag", T::String), Opt("on", T::Bool, V(true))}, T::Void, static_cast<ScriptApiFnPtr>(&StorySetFlag), false,
+        "Raise or lower a story flag.",
+        "StoryState::SetFlag"));
+    out.push_back(Entry("Story", "flag", {P("flag", T::String)}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryFlag), true,
+        "True while a story flag is raised.",
+        "StoryState::HasFlag"));
+    out.push_back(Entry("Story", "start_quest", {P("quest", T::String)}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryStartQuest), false,
+        "Start a quest of the scene's QuestLog (one is added when missing). False when there is no such quest or it already started.",
+        "QuestLog::StartQuest"));
+    out.push_back(Entry("Story", "complete_objective", {P("quest", T::String), Opt("objective", T::Int, V(0.0f))}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryCompleteObjective), false,
+        "Tick off one objective of a quest (0 = the first).",
+        "QuestLog::CompleteObjective"));
+    out.push_back(Entry("Story", "add_quest_progress", {P("quest", T::String), Opt("objective", T::Int, V(0.0f)), Opt("amount", T::Int, V(1.0f))}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryAddQuestProgress), false,
+        "Count towards an objective that needs several (collect 5 coins).",
+        "QuestLog::AddProgress"));
+    out.push_back(Entry("Story", "complete_quest", {P("quest", T::String)}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryCompleteQuest), false,
+        "Finish a quest.",
+        "QuestLog::CompleteQuest"));
+    out.push_back(Entry("Story", "fail_quest", {P("quest", T::String)}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryFailQuest), false,
+        "Fail a quest.",
+        "QuestLog::FailQuest"));
+    out.push_back(Entry("Story", "quest_state", {P("quest", T::String)}, T::String, static_cast<ScriptApiFnPtr>(&StoryQuestState), true,
+        "A quest's state as a word: inactive, active, completed or failed.",
+        "QuestLog::StatusName"));
+    out.push_back(Entry("Story", "quest_active", {P("quest", T::String)}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryQuestActive), true,
+        "True while a quest is going.",
+        "QuestLog::IsActive"));
+    out.push_back(Entry("Story", "quest_completed", {P("quest", T::String)}, T::Bool, static_cast<ScriptApiFnPtr>(&StoryQuestCompleted), true,
+        "True once a quest is finished.",
+        "QuestLog::IsCompleted"));
+    out.push_back(Entry("Story", "toggle_journal", {}, T::Void, static_cast<ScriptApiFnPtr>(&StoryToggleJournal), false,
+        "Show or hide the quest journal.",
+        "QuestLog::ToggleJournal"));
     out.push_back(Entry("Math", "random", {Opt("low", T::Float, V(0.0f)), Opt("high", T::Float, V(1.0f))}, T::Float, static_cast<ScriptApiFnPtr>(&MathRandom), false,
         "A random number from low up to high.",
         "Random::Range"));

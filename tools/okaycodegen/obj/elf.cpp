@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -219,10 +220,10 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     StrTab strs;
     std::vector<unsigned char> syms;
     auto addSym = [&](std::uint32_t name, unsigned bind, unsigned type, std::uint16_t shndx, std::uint64_t value,
-                      std::uint64_t size) {
+                      std::uint64_t size, bool hidden = false) {
         au32(syms, name);
         syms.push_back(static_cast<unsigned char>((bind << 4) | (type & 0xf)));
-        syms.push_back(0);
+        syms.push_back(hidden ? 2 : 0);  // st_other: STV_HIDDEN 2, or STV_DEFAULT
         syms.push_back(static_cast<unsigned char>(shndx & 0xff));
         syms.push_back(static_cast<unsigned char>((shndx >> 8) & 0xff));
         au64(syms, value);
@@ -242,13 +243,16 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     for (const Image::Pub& p : im.pubs) {
         if (!p.global) continue;
         idx[p.name] = static_cast<std::uint32_t>(syms.size() / 24);
-        addSym(strs.add(p.name), p.weak ? 2 : 1, p.func ? 2 : 1, static_cast<std::uint16_t>(p.sec), p.off, static_cast<std::uint64_t>(p.size));
+        addSym(strs.add(p.name), p.weak ? 2 : 1, p.func ? 2 : 1, static_cast<std::uint16_t>(p.sec), p.off,
+               static_cast<std::uint64_t>(p.size), p.hidden);
     }
+    // Module::hiddenRefs: undefined, but defined (hidden) by another object of the same program or shared library.
+    const std::set<std::string> hiddenRefs(im.hiddenRefs.begin(), im.hiddenRefs.end());
     auto ensure = [&](const std::string& name) {
         if (idx.count(name)) return idx[name];
         auto id = static_cast<std::uint32_t>(syms.size() / 24);
         idx[name] = id;
-        addSym(strs.add(name), 1, 0, 0, 0, 0);
+        addSym(strs.add(name), 1, 0, 0, 0, 0, hiddenRefs.count(name) != 0);
         return id;
     };
     std::vector<unsigned char> relaText, relaRo, relaData;
@@ -283,7 +287,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
             sym = static_cast<std::uint32_t>(own->second->sec);
             add = static_cast<std::int64_t>(own->second->off);
         }
-        bool undefined = own == strong.end() && !im.labels.count(f.target);
+        // (a hidden one is in the same program or library: reached directly, as the linker resolves it there)
+        bool undefined = own == strong.end() && !im.labels.count(f.target) && !hiddenRefs.count(f.target);
         if (f.kind == FixKind::Abs64) {
             std::uint32_t abs = arm ? a64RelocType(FixKind::Abs64) : 1u;
             if (f.at >= im.dataStart && f.at < im.dataEnd)

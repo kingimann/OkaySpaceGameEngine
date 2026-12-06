@@ -25,6 +25,21 @@
 #include <map>
 #include <sstream>
 #include <string>
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#include <cstring>
+#include <malloc.h>
+// Crash 9189c5556c2cf192 (v2.904.0.781): a frame went on using the tab it started with after that tab was closed in the same
+// frame. Freed memory usually still holds the old bytes, so the mistake goes unseen; while `g_poisonFreed` is on, every block
+// given back is filled with 0xFF first (a freed string then points at 0xFFFFFFFFFFFFFFFF, as in the report), so a use after free
+// crashes here every time. (Under AddressSanitizer its own checks do this.)
+static bool g_poisonFreed = false;
+void operator delete(void* p) noexcept {
+    if (p && g_poisonFreed) std::memset(p, 0xFF, malloc_usable_size(p));
+    std::free(p);
+}
+void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
+#define OKAY_TEST_POISON_FREED 1
+#endif
 
 using namespace okayuitest;
 namespace UI = OkayUI;
@@ -949,6 +964,42 @@ int main() {
         app.FinishWork();
         sim.Frames(2, ui);
         CHECK(app.Active().pan.x == panned && app.Active().pan.y == pannedY);
+    }
+
+    // ---- closing the tab on screen with a click inside the frame (crash 9189c5556c2cf192) ----
+    // The tab's x (or a middle click) closes it while the app draws the tabs; the end of that same frame then tracked undo on the
+    // tab the frame started with, which was gone: freed memory read as a graph (the report: memcmp reading 0xFFFFFFFFFFFFFFFF in
+    // VsEditGraph::toText > nodeLibText > IsCustomNodeType).
+    {
+        vsed::Session() = vsed::VsSession{};
+        const float W = 1000, H = 640;
+        Sim sim(W, H);
+        vsapp::VisualScriptApp::Config ccfg = cfg;
+        ccfg.idPrefix = "##test_vs_close_in_frame";
+        vsapp::VisualScriptApp app(ccfg);
+        auto ui = [&] { app.Frame(0, 0, W, H); };
+        CHECK(app.OpenFile(player));
+        CHECK(app.OpenFile(enemy));
+        app.SetActiveTab(0);
+        sim.Frames(3, ui);
+        CHECK(app.TabCount() == 2 && app.ActiveTab() == 0 && !app.Active().g.dirty);
+        CHECK(app.Active().g.path == player);
+        // the first tab of the strip (menu bar 26 high, tabs 30 high below it): a middle click closes it, like its x
+        sim.Move(20, 26 + 15);
+        sim.Frame(ui);
+#ifdef OKAY_TEST_POISON_FREED
+        g_poisonFreed = true;
+#endif
+        sim.mdown = true; sim.Frame(ui);
+        sim.mdown = false; sim.Frame(ui);
+#ifdef OKAY_TEST_POISON_FREED
+        g_poisonFreed = false;
+#endif
+        CHECK(app.TabCount() == 1);
+        CHECK(app.Active().g.path == enemy);
+        CHECK(!app.Active().g.dirty);
+        sim.Frames(2, ui);
+        CHECK(app.Undo() == false);   // closing a tab is not an edit of the tab that is left
     }
 
     fs::remove_all(dir, ec);

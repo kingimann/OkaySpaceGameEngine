@@ -356,6 +356,22 @@ sun's three cascades, OpenGL on llvmpipe): 2,962 caster draws with every caster,
 142.9 against 80.9 ms per frame, the pictures identical (mean difference 0.000). The nine bench scenes have no caster
 that small: `check_backend.py` PASS, 9 of 9 close.
 
+**Piece 3: occlusion against an earlier frame's occluders (done).** Each frame, the items covering at least
+`SceneRenderer::OccluderScreenSize()` of the view height (15 %) draw their distance into a 160 x 90 picture (the linear
+depth program), read back without stopping the frame (`Device::StartRead` / `FinishRead`, new). When it arrives, a frame
+or two later, it is loaded into the engine's `OcclusionBuffer` (`LoadInverseDepth`, new: 1 / distance, each pixel the
+farthest of its 3 x 3 neighbours so a partly covered pixel hides nothing), and items whose box is behind it in the view
+it was drawn with (`OcclusionBuffer::Test`, 2 % depth margin) are left out of the colour pass. They still cast shadows.
+1 / distance is never above 1 / view depth, so the test can miss a hidden item but never hide a visible one; an item that
+has just come into view shows when the next picture arrives. It runs in frames with at least
+`OcclusionMinItems()` (256) visible items, and after a test that hides less than 1 / 20 of them it rests
+`OcclusionRestFrames()` (30) frames: bgfx's read-back waits for the GPU on OpenGL and Direct3D, so a view with nothing in
+front pays for one occluder pass in 30 frames. Measured in `okay_renderer_gl` (a 40 m wall, 400 balls behind it, 20 in
+front, OpenGL on llvmpipe): 418 items drawn without it, 45 with it (373 left out), 61.9 against 49.3 ms per frame, the
+pictures identical. The bench scenes have no big occluders: `check_backend.py` PASS, 9 of 9 close; in paired runs of
+`many_objects` and `many_lights` the difference was inside this machine's noise. Not done here: the hierarchy on the GPU
+(a mip chain of maxima) and the test in a compute pass; that is piece 4.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -459,7 +475,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
-| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-2 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade); pieces 3-5 not started |
+| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-3 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade; occlusion against an earlier frame's occluders); pieces 4-5 not started |
 | 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started |
 
 ## Tests

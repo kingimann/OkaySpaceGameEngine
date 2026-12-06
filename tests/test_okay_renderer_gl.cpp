@@ -540,7 +540,7 @@ int main() {
         const okr::FrameStats f = r->GetDevice()->LastFrame();
         std::printf("  last frame: %u draws, %llu triangles, %u uploads, %u read-backs, gpu %.3f ms (frame %llu)\n", f.draws,
                     (unsigned long long)f.triangles, f.uploads, f.readbacks, f.gpuMs, (unsigned long long)f.gpuFrame);
-        CHECK(f.draws > 0 && f.triangles > 0 && f.readbacks == 1);
+        CHECK(f.draws > 0 && f.triangles > 0 && f.readbacks >= 1);   // the frame's own, and the occluder picture's when one started
         GpuTimer* t = r->HardwareTimer();
         CHECK(t != nullptr);
         if (t) {
@@ -605,6 +605,66 @@ int main() {
         CHECK(mean < 0.5);
         SceneRenderer::SmallCasterTexels() = 1.0f;
         ShadowsEnabled() = wasOn;
+    }
+
+    TEST_STEP("occlusion: items behind an earlier frame's big occluders are left out of the colour pass");
+    {
+        Scene s{"behind the wall"};
+        AddLightFloor(s, 60.0f);
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* wr = wall->AddComponent<MeshRenderer>();
+        wr->mesh = Mesh::Cube(1.0f);
+        wr->color = Color::FromBytes(120, 120, 130);
+        wall->transform->localPosition = Vec3{0, 4, 0};
+        wall->transform->localScale = Vec3{40, 8, 1};
+        const Mesh ball = Mesh::Sphere(0.4f, 12);
+        for (int i = 0; i < 400; ++i) {   // behind the wall
+            GameObject* go = s.CreateGameObject("Hidden");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = ball;
+            mr->color = Color::FromBytes(200, 60, 60);
+            go->transform->localPosition = Vec3{(float)(i % 20) * 1.5f - 14.0f, 0.5f + (float)((i / 20) % 4), -3.0f - (float)(i / 80) * 1.5f};
+        }
+        for (int i = 0; i < 20; ++i) {   // in front of it
+            GameObject* go = s.CreateGameObject("Shown");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = ball;
+            mr->color = Color::FromBytes(60, 200, 60);
+            go->transform->localPosition = Vec3{(float)i * 1.5f - 14.0f, 0.5f, 4.0f};
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(50.0f, 20.0f, 0);
+        const Vec3 eye{0, 3, 16};
+        const int LW = 160, LH = 90;
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 3, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        auto run = [&](bool occ, std::vector<std::uint8_t>& px, double& ms, SceneRenderer::Stats& st) {
+            SceneRenderer::OcclusionCulling() = occ;
+            for (int f = 0; f < 4; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // the picture arrives
+            const auto t0 = std::chrono::steady_clock::now();
+            const int frames = 8;
+            for (int f = 0; f < frames; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
+            st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        };
+        std::vector<std::uint8_t> off, on;
+        double msOff = 0, msOn = 0;
+        SceneRenderer::Stats stOff, stOn;
+        run(false, off, msOff, stOff);
+        run(true, on, msOn, stOn);
+        run(false, off, msOff, stOff);   // again, in the other order's place
+        int big = 0;
+        const double mean = MeanAbs(off, on, &big);
+        std::printf("  occluders %u; items drawn %u without occlusion, %u with it (%u left out); %.1f vs %.1f ms per frame;"
+                    " pictures: mean difference %.3f, %d pixels off by more than 40\n",
+                    stOn.occluders, stOff.items, stOn.items, stOn.occlusionCulled, msOff, msOn, mean, big);
+        CHECK(stOn.occlusionReady && stOn.occluders >= 1);
+        CHECK(stOn.occlusionCulled >= 300);              // most of the 400 behind the wall
+        CHECK(stOn.items + stOn.occlusionCulled == stOff.items);
+        CHECK(big == 0 && mean < 0.05);                  // nothing that shows was left out
+        SceneRenderer::OcclusionCulling() = true;
     }
 
     TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");

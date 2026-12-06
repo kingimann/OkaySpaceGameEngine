@@ -26,6 +26,8 @@
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
+#include "okay/Optimize/OcclusionBuffer.hpp"
+#include "okay/Render/Visibility.hpp"
 
 #include <array>
 #include <chrono>
@@ -131,7 +133,23 @@ public:
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
+        std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
+        std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
+        bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
     };
+    /// Occlusion against the depth of the big objects of an earlier frame (stage 5, piece 3): each frame the items that
+    /// cover at least OccluderScreenSize() of the view height draw their distance into a small picture, read back without
+    /// waiting; when it arrives (a frame or two later) it becomes an OcclusionBuffer, and items hidden behind it in that
+    /// frame's view are left out of the colour pass (they still cast shadows). On by default.
+    static bool& OcclusionCulling() { static bool on = true; return on; }
+    static float& OccluderScreenSize() { static float fraction = 0.15f; return fraction; }
+    /// Occlusion runs only in frames with at least this many visible items: the occluder pass and its read-back cost a
+    /// little every frame (the read-back waits for the GPU on OpenGL and Direct3D through bgfx), which a small scene
+    /// never wins back.
+    static std::uint32_t& OcclusionMinItems() { static std::uint32_t items = 256; return items; }
+    /// After a test that hides less than 1 / 20 of the items, occlusion rests this many frames before it tries again
+    /// (a view with nothing big in front costs one occluder pass in that many frames, not one every frame).
+    static int& OcclusionRestFrames() { static int frames = 30; return frames; }
     /// A caster whose bounding sphere is narrower than this many texels of a sun cascade is left out of that cascade (its
     /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
     static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
@@ -190,7 +208,12 @@ private:
     bool EnsureDepthTarget(int w, int h);
     bool EnsureLocalAtlas(int size);
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
-    void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
+    /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
+    /// least that fraction of the view height (the occluders).
+    void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen);
+    /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
+    /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
+    const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
@@ -266,6 +289,15 @@ private:
     int m_tSamples = 1;
     RenderTargetHandle m_out;                 // the post chain's display picture (RGBA8, read back)
     RenderTargetHandle m_depthRt;             // linear depth (half size) for AO / depth of field
+    RenderTargetHandle m_occRt;               // the occluders' distance (kOccW x kOccH), read back without waiting
+    bool m_occReading = false;                // a read-back of m_occRt is under way
+    Mat4 m_occReadVp;                         // the view the picture under way was drawn with
+    bool m_occValid = false;                  // m_occ holds an arrived picture
+    int m_occPause = 0;                       // frames left without occlusion (the last test hid almost nothing)
+    optimize::OcclusionBuffer m_occ{160, 90};
+    std::vector<std::uint8_t> m_occPixels;
+    std::vector<float> m_occInv;
+    std::vector<visibility::Item> m_occItems;
     int m_dw = 0, m_dh = 0;
     RenderTargetHandle m_local;               // spot / point / area shadow tiles
     int m_localSize = 0;

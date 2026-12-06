@@ -627,7 +627,14 @@ public:
     void Destroy(VertexBufferHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::VertexBufferHandle{h.id}); }
     void Destroy(IndexBufferHandle h) override { if (h.Valid()) { bgfx::destroy(bgfx::IndexBufferHandle{h.id}); m_index32.erase(h.id); } }
     void Destroy(TextureHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::TextureHandle{h.id}); }
-    void Destroy(RenderTargetHandle h) override { if (Target* t = TargetOf(h)) { FreeTarget(*t); *t = Target{}; } }
+    void Destroy(RenderTargetHandle h) override {
+        if (Target* t = TargetOf(h)) {
+            // bgfx may still write a started read into the buffer: keep it alive until that frame has run.
+            if (t->asyncPending && t->asyncBuf) m_lateReads.push_back({t->asyncReady, t->asyncBuf});
+            FreeTarget(*t);
+            *t = Target{};
+        }
+    }
     void Destroy(ProgramHandle h) override {
         if (h.id < m_programs.size() && m_programs[h.id].used) { FreeProgram(m_programs[h.id]); m_programs[h.id] = Program{}; }
     }
@@ -707,6 +714,34 @@ public:
         Account(RunFrame());
     }
 
+    bool StartRead(RenderTargetHandle rt) override {
+        Target* t = TargetOf(rt);
+        if (!t || !bgfx::isValid(t->readback) || t->colorFormat != TextureFormat::RGBA8 || t->asyncPending) return false;
+        const bgfx::ViewId copyView = (bgfx::ViewId)(m_caps.maxViews > 0 ? m_caps.maxViews - 1 : 255);   // after every drawing view
+        bgfx::TextureRegion dst, src;
+        dst.init(t->readback);
+        src.init(t->color);
+        bgfx::blit(copyView, dst, src);
+        t->asyncBuf = std::make_shared<std::vector<std::uint8_t>>((std::size_t)t->width * (std::size_t)t->height * 4u, 0);
+        bgfx::TextureRegion rd;
+        rd.init(t->readback);
+        t->asyncReady = bgfx::read(rd, t->asyncBuf->data());
+        t->asyncPending = true;
+        ++m_readbacks;
+        return true;
+    }
+    bool FinishRead(RenderTargetHandle rt, std::uint8_t* rgba) override {
+        Target* t = TargetOf(rt);
+        if (!t || !t->asyncPending || !rgba || m_apiFrame < t->asyncReady) return false;
+        t->asyncPending = false;
+        const std::size_t row = (std::size_t)t->width * 4u;
+        for (int y = 0; y < t->height; ++y) {
+            const int sy = m_caps.originBottomLeft ? t->height - 1 - y : y;
+            std::memcpy(rgba + (std::size_t)y * row, t->asyncBuf->data() + (std::size_t)sy * row, row);
+        }
+        return true;
+    }
+
     bool ReadRenderTarget(RenderTargetHandle rt, std::uint8_t* rgba) override {
         m_error.clear();
         Target* t = TargetOf(rt);
@@ -755,6 +790,9 @@ private:
         if (m_gl) m_guard.Enter();
         const std::uint32_t n = bgfx::frame();
         if (m_gl) m_guard.Leave();
+        m_apiFrame = n;
+        for (std::size_t i = 0; i < m_lateReads.size();)
+            if (m_lateReads[i].first <= n) { m_lateReads[i] = m_lateReads.back(); m_lateReads.pop_back(); } else ++i;
         return n;
     }
     void Shutdown() {
@@ -768,6 +806,10 @@ private:
         TextureFormat colorFormat = TextureFormat::RGBA8;
         bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle color = BGFX_INVALID_HANDLE, depth = BGFX_INVALID_HANDLE, readback = BGFX_INVALID_HANDLE;
+        // StartRead / FinishRead: bgfx writes the picture into asyncBuf when it runs API frame asyncReady.
+        std::shared_ptr<std::vector<std::uint8_t>> asyncBuf;
+        std::uint32_t asyncReady = 0;
+        bool asyncPending = false;
     };
     struct Program {
         bool used = false;
@@ -875,6 +917,8 @@ private:
     std::vector<std::uint8_t> m_readScratch;
     std::uint32_t m_draws = 0, m_viewsUsed = 0, m_uploads = 0, m_readbacks = 0, m_presents = 0;
     ComputeCaps m_compute;
+    std::uint32_t m_apiFrame = 0;   // the number bgfx::frame returned last
+    std::vector<std::pair<std::uint32_t, std::shared_ptr<std::vector<std::uint8_t>>>> m_lateReads;   // destroyed targets' reads in flight
     bool m_shared = false, m_swapChains = false, m_profiling = false;
     std::vector<bgfx::ViewId> m_touch;   // views set this frame (touched just before bgfx::frame so their clears run)
     std::uint64_t m_uploadBytes = 0;

@@ -199,6 +199,7 @@ const char* PassOfView(std::uint16_t view, std::uint32_t maxViews) {
     if (view == kColorView) return "colour";
     if (view == kDepthView) return "depth";
     const std::uint32_t present = maxViews >= 4 ? maxViews - 2 : 254;   // RenderTo's copy view
+    if (view == present - 1) return "occluders";   // SceneRenderer::OcclusionCull
     if (view == present) return "present";
     if (view < present) return "post";
     if (view == present + 1) return "readback";   // the device's copy view (BgfxDevice::ReadRenderTarget's blit)
@@ -278,6 +279,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_white);
     m_dev.Destroy(m_out);
     m_dev.Destroy(m_depthRt);
+    m_dev.Destroy(m_occRt);
     m_dev.Destroy(m_local);
     m_dev.Destroy(m_colorTarget);
     m_dev.Destroy(m_shadow);
@@ -771,19 +773,27 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
 
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
 // the OpenGL renderer's DrawLinearDepth: transparent and wireframe materials are left out; the far plane is "no occlusion".
-void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h) {
-    (void)scene;
+void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
+                                    float minScreen) {
     ViewDesc v;
-    v.target = m_depthRt;
+    v.target = target;
     v.width = w; v.height = h;
     v.clearColor = true; v.clear[0] = 1.0f; v.clear[1] = 1.0f; v.clear[2] = 0.0f; v.clear[3] = 1.0f;
     v.clearDepth = true;
-    m_dev.SetView(kDepthView, v);
+    m_dev.SetView(view, v);
     const Caps& caps = m_dev.GetCaps();
+    const float tanHalf = std::tan(0.5f * visibility::RenderViewFovY() * 3.14159265f / 180.0f);
     for (const visibility::Item& it : visibility::Current().items) {
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
         if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) continue;
+        if (minScreen > 0.0f) {   // occluders only: the bounding sphere covers at least minScreen of the view height
+            if (it.box.IsEmpty()) continue;
+            const float r = it.box.extents.Magnitude();
+            const float d = (it.box.center - eye).Magnitude();
+            if (d > r && r < minScreen * d * tanHalf) continue;
+            ++m_stats.occluders;
+        }
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
         const SkinnedMesh* skin = GpuSkin(go, mesh, it.batched);
@@ -796,8 +806,68 @@ void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Ve
         RenderState st;
         st.depth = RenderState::Depth::LessEqual;
         st.cull = RenderState::Cull::None;
-        prog.Submit(kDepthView, st);
+        prog.Submit(view, st);
     }
+}
+
+const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp,
+                                                                  const Vec3& eye) {
+    constexpr int kOccW = 160, kOccH = 90;   // the OcclusionBuffer's size: a 16:9 view at about 1 / 8 of 1280 x 720
+    if (m_occPause > 0 && !m_occReading) {   // resting: nothing drawn, nothing tested (the last picture is too old)
+        --m_occPause;
+        m_occValid = false;
+        return items;
+    }
+    // 1. A picture that has arrived: distance / kFar packed in r + g / 255 (lineardepth.okayshader), rows top-down; the
+    //    buffer keeps 1 / distance, rows from the bottom. 1 / distance is never above 1 / view depth, so the test made with
+    //    it hides less than one with the true depth would: it can only miss culling, never cull what shows.
+    if (m_occReading && m_dev.FinishRead(m_occRt, m_occPixels.data())) {
+        m_occReading = false;
+        m_occInv.assign((std::size_t)kOccW * kOccH, 0.0f);
+        for (int y = 0; y < kOccH; ++y)
+            for (int x = 0; x < kOccW; ++x) {
+                const std::uint8_t* px = &m_occPixels[((std::size_t)y * kOccW + (std::size_t)x) * 4];
+                const float d = (float)px[0] / 255.0f + (float)px[1] / (255.0f * 255.0f);
+                // Nothing drawn there (the clear, 1 + 1/255), or no picture at all (0): no occluder.
+                m_occInv[(std::size_t)(kOccH - 1 - y) * kOccW + (std::size_t)x] = d < 0.999f && d > 1e-3f ? 1.0f / (d * ssao::kFar) : 0.0f;
+            }
+        m_occ.SetViewProjection(m_occReadVp);
+        m_occ.SetDepthBias(0.02f);
+        m_occ.LoadInverseDepth(m_occInv.data(), true);
+        m_occValid = true;
+    }
+    // 2. Test this frame's items against it (in the view it was drawn with: a box that has come into view since shows
+    //    when the next picture arrives, a frame or two later).
+    const std::vector<visibility::Item>* out = &items;
+    if (m_occValid) {
+        m_stats.occlusionReady = true;
+        m_occItems.clear();
+        for (const visibility::Item& it : items) {
+            if (!it.box.IsEmpty() && m_occ.IsOccluded(it.box)) { ++m_stats.occlusionCulled; continue; }
+            m_occItems.push_back(it);
+        }
+        if (m_stats.occlusionCulled > 0) out = &m_occItems;
+        if ((std::size_t)m_stats.occlusionCulled * 20 < items.size()) m_occPause = OcclusionRestFrames();
+    }
+    // 3. This frame's occluders, read back without waiting.
+    if (!m_occReading && m_occPause == 0) {
+        if (!m_occRt.Valid()) {
+            RenderTargetDesc d;
+            d.width = kOccW; d.height = kOccH;
+            d.color = true; d.colorFormat = TextureFormat::RGBA8;
+            d.depth = true; d.readBack = true;
+            m_occRt = m_dev.CreateRenderTarget(d);
+            m_occPixels.assign((std::size_t)kOccW * kOccH * 4, 0);
+        }
+        const std::uint32_t maxViews = m_dev.GetCaps().maxViews;
+        const std::uint16_t view = (std::uint16_t)((maxViews >= 4 ? maxViews - 2 : 254) - 1);   // PassOfView's "occluders"
+        if (m_occRt.Valid()) {
+            DrawLinearDepth(view, m_occRt, vp, eye, kOccW, kOccH, OccluderScreenSize());
+            m_occReadVp = vp;
+            m_occReading = m_dev.StartRead(m_occRt);
+        }
+    }
+    return *out;
 }
 
 bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
@@ -1011,6 +1081,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (!ok) Log::Error("[OkayRenderer] ", what, ": ", why.empty() ? m_dev.LastError() : why);
         return ok;
     };
+    // The linear depth program (the post chain's depth and the occluders' picture).
+    auto linearDepthReady = [&]() {
+        return ensure(m_depthTried, m_depthOk, "linear depth pass",
+                      [&](std::string& why) { const bool k = m_depthProg.Build(m_dev, "lineardepth"); if (!k) why = m_depthProg.Error(); return k; });
+    };
+    if (OcclusionCulling()) linearDepthReady();   // built now: building runs a device frame, never inside this frame's passes
     // The post chain (bloom, grading, exposure, ...) wants linear colour out of the mesh shader into a float target when
     // the filmic tone curve is on; with everything off the frame takes the plain RGBA8 path (the OpenGL renderer's rule).
     const bool chain = PostActive(rs) &&
@@ -1354,7 +1430,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         return true;
     };
 
-    const std::vector<visibility::Item>& items = vis.items;
+    // Occlusion culling (stage 5, piece 3): needs the linear depth program.
+    const bool occOn = OcclusionCulling() && caps.backend != Backend::Noop && vis.items.size() >= OcclusionMinItems() &&
+                       linearDepthReady();   // Noop draws no pixels
+    const std::vector<visibility::Item>& items = occOn ? OcclusionCull(vis.items, vp, eye) : vis.items;
     Material matA, matB;
     m_drawn.assign(items.size(), 0);
     bool instanceSpace = true;   // false once the frame's transient instance space ran out
@@ -1522,11 +1601,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     pt.frame = m_colorTarget; pt.w = w; pt.h = h; pt.hdr = hdr; pt.out = m_out;
     const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
     auto withDepth = [&]() {
-        if (!ensure(m_depthTried, m_depthOk, "linear depth pass",
-                    [&](std::string& why) { const bool k = m_depthProg.Build(m_dev, "lineardepth"); if (!k) why = m_depthProg.Error(); return k; }))
-            return false;
+        if (!linearDepthReady()) return false;
         if (!EnsureDepthTarget(hw, hh)) return false;
-        DrawLinearDepth(scene, vp, eye, hw, hh);
+        DrawLinearDepth(kDepthView, m_depthRt, vp, eye, hw, hh, 0.0f);
         pt.depth = m_dev.RenderTargetColor(m_depthRt);
         pt.dw = hw; pt.dh = hh;
         return true;

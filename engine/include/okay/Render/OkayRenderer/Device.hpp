@@ -352,6 +352,11 @@ public:
     /// SetIndexBuffer, else plain). The vertex / index buffers, state and instance data are set as for Submit.
     virtual void SubmitIndirect(std::uint16_t view, ProgramHandle program, IndirectBufferHandle indirect, std::uint32_t first,
                                 std::uint32_t count) = 0;
+    /// A read-back that does not wait (GPU-driven rendering reads small pictures one or two frames late): start copying
+    /// a readBack target's colour after this frame's views (false when one is already under way for it or it cannot be
+    /// read); FinishRead copies it into `rgbaTopDown` (width*height*4) once it has arrived, else returns false.
+    virtual bool StartRead(RenderTargetHandle rt) = 0;
+    virtual bool FinishRead(RenderTargetHandle rt, std::uint8_t* rgbaTopDown) = 0;
 };
 
 const char* BackendName(Backend b);

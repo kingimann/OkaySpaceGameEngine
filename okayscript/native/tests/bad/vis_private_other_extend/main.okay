@@ -1,0 +1,11 @@
+import lib
+
+// an extend in another module sees what is protected, not what is private
+extend lib.Purse {
+    public function Tag(this) -> long {
+        return tag
+    }
+    public function Coins(this) -> long {
+        return coins
+    }
+}

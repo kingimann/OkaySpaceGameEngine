@@ -1,0 +1,4 @@
+import shapes
+
+var m = shapes.Meter(1)
+m.Value = 3

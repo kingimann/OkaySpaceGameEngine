@@ -1,0 +1,1 @@
+bad/vis_protected_operator/main.okay:4:25: error OS2190: the method `Plus` is protected in Meter: only Meter's own code and its `extend` blocks may use it (add `public` in place of `protected` at its declaration, bad/vis_protected_operator/shapes.okay:13:5)

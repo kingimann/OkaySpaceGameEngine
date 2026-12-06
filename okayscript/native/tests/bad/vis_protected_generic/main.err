@@ -1,0 +1,1 @@
+bad/vis_protected_generic/main.okay:5:14: error OS2190: the field `raw` is protected in Meter: only Meter's own code and its `extend` blocks may use it (add `public` in place of `protected` at its declaration, bad/vis_protected_generic/shapes.okay:5:5) (in Get<Meter>, used at bad/vis_protected_generic/main.okay:7:7)

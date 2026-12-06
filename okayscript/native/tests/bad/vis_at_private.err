@@ -1,0 +1,1 @@
+bad/vis_at_private.okay:12:2: error OS2190: the method `At` is private to Cells: only Cells's own code may use it (add `internal` before its declaration, bad/vis_at_private.okay:7:5, to use it anywhere in module `vis_at_private`, or `public` for every module)

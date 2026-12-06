@@ -1,0 +1,6 @@
+module lib
+
+public struct Purse {
+    long coins = 3      // private: Purse's code and the extends written in this module
+    protected long tag = 1
+}

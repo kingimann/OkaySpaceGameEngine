@@ -1,4 +1,0 @@
-// OkayScript types do not inherit: `protected` has nothing to mean
-struct Base {
-    protected long x
-}

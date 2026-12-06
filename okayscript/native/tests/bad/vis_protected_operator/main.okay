@@ -1,0 +1,4 @@
+import shapes
+
+// `+` is the protected Plus
+var m = shapes.Meter(1) + shapes.Meter(2)

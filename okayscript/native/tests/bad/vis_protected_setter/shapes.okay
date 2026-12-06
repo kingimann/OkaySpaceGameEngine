@@ -1,0 +1,36 @@
+module shapes
+
+// Design note 75: `protected` is the type's own code and every `extend` block of the type, in any module.
+public struct Meter {
+    protected long raw                 // the type and its extends (here and in other modules)
+    public string_view unit = "m"
+    public constructor(long r) {
+        raw = r
+    }
+    protected function Scale(this, long by) -> long {
+        return raw * by
+    }
+    protected function Plus(this, Meter o) -> Meter {  // the `+` operator, protected
+        return Meter(raw + o.raw)
+    }
+    public long Value { get => raw  protected set { raw = value } }  // read by all, set by the type and its extends
+    public function Raw(this) -> long {
+        return raw
+    }
+}
+
+// a generic type: every instance is the same type for `protected`
+public struct Box<T> {
+    protected T item
+    public constructor(T v) {
+        item = v
+    }
+}
+
+// a protected constructor: only the type's code and its extends may make one
+public struct Ticket {
+    public long n
+    protected constructor(long k) {
+        n = k
+    }
+}

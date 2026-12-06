@@ -114,6 +114,7 @@ release job or the installer build for this change.
 | one-input | One input system: one action table and one rebinding store for the built-in controllers, scripts (`action*` and `ia_*`), both Controls screens and local players | Editor: File > Open `examples\input\input_playground.okayscene`, Play, press 6 (station E); or a scene with GameObject > Player and GameObject > UI > Layout & Overlays > Keybind Field (Input Action = Jump) | Tested headless on Linux (30 input, UI and controller suites); nothing run on Windows, in a real editor window or with a real controller |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
+| osprotected | OkayScript `protected` members (native compiler): seen by the type and every `extend` of it, in any module; everything else is OS2190 | `okayscript run okayscript\native\tests\run\visibility_protected\main.okay` with a native `okayscript.exe` built by `okayscript/native/build.sh --windows` | New on `claude2/okayscript-visibility`, not merged or released; tested on Linux (the native test suite); the native compiler is not in the Windows release yet, so it cannot be tried from a release today |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
 | pe1 | Physics: one physics path (our own physics engine core runs every 3D scene), ball and cone-twist joints with drives | Open `examples\physics_engine\physics_engine.okayscene` in `Tools\OkayEngine.exe` and press Play | Tested headless on Linux; the editor menus and the feel on Windows are unverified |
@@ -3682,3 +3683,23 @@ already made from them still open and play, and the scene builders stay in the e
 * Run here: `bash -n` on the script, and the new copy block on its own against the real source tree, then a listing of
   the result. **Not run:** the full Windows cross build, the zip, `makensis`, the installer, anything on Windows.
 * `release.yml` was not changed and no workflow was run.
+
+## osprotected. OkayScript `protected` members (native compiler)
+
+**What it is.** In a native OkayScript module file a struct or class member can be written `protected`: the type's own
+code and every `extend` of the type, in any module, may use it; any other code gets error OS2190 while compiling.
+
+**Can it be tried from a release today?** No. The native compiler (`okayscript run/build/check`) is built outside the
+release (CLAUDE.md rule 24a), so the Windows zip and installer do not have it. What is missing: the native compiler in
+`Tools\`. Until then, on Windows with MinGW: `bash okayscript/native/build.sh --windows` makes
+`okayscript/native/build-win/okayscript.exe`.
+
+1. `okayscript.exe run okayscript\native\tests\run\visibility_protected\main.okay`. You should see `8`, `9`, `40`,
+   `7`, `3`, `raw`, `unit`, `2`, `unit`, `1`, `11`, one per line: another module's `extend` used the protected members.
+2. `okayscript.exe check okayscript\native\tests\bad\vis_protected_field\main.okay`. You should see one line ending
+   `error OS2190: the field raw is protected in Meter: only Meter's own code and its extend blocks may use it ...`.
+3. `okayscript.exe check okayscript\native\tests\bad\vis_protected_toplevel.okay`: OS2192 (`protected` is for members).
+
+**Status.** Tested on Linux only (the native test suite on linux-x64, linux-arm64 in the simulator and windows-x64 by
+cross-compiling); not run on Windows. The script VM (scripts on objects in the editor) still refuses `protected`
+(OS2191).

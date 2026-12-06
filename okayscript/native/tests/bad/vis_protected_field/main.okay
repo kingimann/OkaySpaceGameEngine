@@ -1,0 +1,5 @@
+import shapes
+
+// a function of another module is not Meter's code: `raw` is protected
+var m = shapes.Meter(1)
+print(m.raw)

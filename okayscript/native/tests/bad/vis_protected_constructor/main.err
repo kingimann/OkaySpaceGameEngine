@@ -1,0 +1,1 @@
+bad/vis_protected_constructor/main.okay:3:16: error OS2190: Ticket's constructor is protected in Ticket: only Ticket's own code and its `extend` blocks may use it (add `public` in place of `protected` at its declaration, bad/vis_protected_constructor/shapes.okay:33:5)

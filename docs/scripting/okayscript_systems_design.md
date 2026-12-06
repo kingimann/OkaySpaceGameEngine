@@ -5976,3 +5976,39 @@ named arguments and its properties; no second system.
   (member access control, named arguments matched to parameters, accessor methods); our own code, names and messages.
   The words `public`, `private`, `internal`, `protected`, `get`, `set` and `value` are common keywords. Possible IP
   conflicts: none found.
+
+## 75. `protected` in the native compiler (owner point 3; 2026-12-05)
+
+Section 73 refused `protected` (OS2191) because OkayScript types do not inherit. The owner's point 3 asks for all four
+words, and the coordinator's brief named the simplest sound meaning, which this section gives it in the native compiler
+(`okayscript/native/src/`). Section 74 is taken on another branch, so this is 75. No new error codes: a miss is OS2190,
+a misplaced word OS2192.
+
+- **The rule.** A member (field, method, constructor, property, accessor) written `protected` may be used by the type's
+  own code (as `private`) and by the methods of every `extend` of the type, **in any module**, with the lambdas written
+  in them. `extend` is how code builds on a type when there is no inheritance, so "the types that build on it" is the
+  code that extends it. The instances of a generic template are one type (`RootStruct`), as for `private`. It is not
+  `internal`: a plain function of the declaring module is not the type's code. So the words form two chains, private <
+  protected < public and private < internal < public, and protected and internal do not contain each other
+  (`VisibilityWithin`, ModuleAst.hpp): an accessor cannot be `internal` on a `protected` property, or the reverse
+  (OS2192). On a top-level item the word is OS2192 (there is no type for it to belong to).
+- **Where.** `MemberSeen` (Check.cpp, shared with the language server's completion) gets one line: protected is seen
+  when the code being checked is a method (or an extend method) of the same root type, in any module. Every check of
+  section 73 goes through it, so fields, methods, constructors, properties and accessors, operators, `x[i]`, literals,
+  `with`, `P(a, b)` from fields, `meta.Make`, okay.meta's field lists, lambdas and generic functions (checked in their
+  own module, as code of no type) all follow. OS2190's message says "is protected in T: only T's own code and its
+  `extend` blocks may use it" and asks for `public` in its place (`internal` would take the other modules' extends away).
+- **A gap closed on the way.** `x[i] = v` on a struct calls its `At` method; that path did not check `At`'s visibility
+  (a private `At` beside a public `Get` could be called from anywhere). It does now (`bad/vis_at_private`).
+- **The migration tool** (section 73, step 9) never writes `protected`, and native code written before this section
+  could not contain the word (OS2191), so nothing it upgrades has one.
+- **The script VM** still refuses `protected` (OS2191): giving it this meaning there (a script class's extends) is
+  the VM's part of row 3, not done here.
+- **Tests.** `run/visibility_protected` (two modules: a protected field, method, operator, `set` accessor and
+  constructor used from another module's extend, a lambda in it, okay.meta inside and outside it, a generic type's
+  protected field), `bad/vis_protected_*` (a function of another module: field, method, operator, constructor, setter,
+  lambda, generic function, `with`; the same module's plain function; a top-level item; an `internal` accessor on a
+  protected property), `bad/vis_private_other_extend` (private stays the declaring module's extends only),
+  `bad/vis_at_private`; `bad/vis_protected` (the old refusal) is gone.
+- **Written from** the owner's point 3, the brief's rule ("private plus extend in other modules") and section 73's
+  design; our own code, names and messages. Possible IP conflicts: none found.

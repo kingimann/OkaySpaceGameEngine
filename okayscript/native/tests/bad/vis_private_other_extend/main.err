@@ -1,0 +1,1 @@
+bad/vis_private_other_extend/main.okay:9:16: error OS2190: the field `coins` is private to Purse: only Purse's own code may use it (add `public` before its declaration, bad/vis_private_other_extend/lib.okay:4:5)

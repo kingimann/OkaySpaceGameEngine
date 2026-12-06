@@ -547,14 +547,9 @@ private:
         if (!AtVisibility()) return Visibility::Private;
         const Token& w = Next();
         written = true;
-        if (w.text == "protected")
-            Fail("OS2191", w.line, w.column,
-                 "`protected` would mean \"seen by the types that inherit from this one\", and OkayScript types do not "
-                 "inherit (a struct or a class takes interfaces, not a base type): write `private` (the type's own code, "
-                 "the default for a member), `internal` (this module) or `public`");
         if (AtVisibility())
             Fail("OS2192", Peek().line, Peek().column, "one visibility word is enough: `" + w.text + "` is already written");
-        return w.text == "public" ? Visibility::Public : w.text == "internal" ? Visibility::Internal : Visibility::Private;
+        return VisibilityOfWord(w.text);  // `protected`: design note 75
     }
 
     static std::string Describe(const Token& tk) {
@@ -1067,7 +1062,12 @@ private:
         // module only)
         bool visWritten = false;
         const Token& visAt = Peek();
-        isPublic = ReadVisibility(visWritten) == Visibility::Public;
+        const Visibility topVis = ReadVisibility(visWritten);
+        if (topVis == Visibility::Protected)  // design note 75
+            Fail("OS2192", visAt.line, visAt.column,
+                 "`protected` is for the members of a struct or a class (the type's own code and its `extend` blocks): a "
+                 "top-level item is `public` or seen in its own module only");
+        isPublic = topVis == Visibility::Public;
         if (IsWord("attribute") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
             // `attribute name` (round E3): an attribute this module declares
             NoAttributes(pending_, "an attribute's declaration");
@@ -1389,10 +1389,9 @@ private:
             Visibility accVis = pd.vis;
             if (AtVisibility() || ((IsWord("private") || IsWord("internal") || IsWord("protected")) &&
                                    (IsWord("get", 1) || IsWord("set", 1)))) {
-                if (IsWord("protected")) ReadVisibility(accWritten);  // refused
                 const Token& w = Next();
                 accWritten = true;
-                accVis = w.text == "public" ? Visibility::Public : w.text == "internal" ? Visibility::Internal : Visibility::Private;
+                accVis = VisibilityOfWord(w.text);
             }
             if (!(IsWord("get") || IsWord("set"))) {
                 if (Is(Tok::Semicolon) || Is(Tok::Ident))

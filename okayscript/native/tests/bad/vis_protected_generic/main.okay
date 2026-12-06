@@ -1,0 +1,7 @@
+import shapes
+
+// a generic function is not Meter's code, whatever T it is given
+function Get<T>(T v) -> long {
+    return v.raw
+}
+print(Get(shapes.Meter(1)))

@@ -1,0 +1,4 @@
+// `protected` is for members: a top-level item is `public` or seen in its module only
+protected struct Meter {
+    public long raw
+}

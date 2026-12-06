@@ -51,6 +51,8 @@ bool SameModule(const std::string& a, const std::string& b) {
 bool MemberSeen(const Program& P, int sid, Visibility vis, const std::string& declModule, const std::string& useModule,
                 int useMethodOf) {
     if (vis == Visibility::Public) return true;
+    if (vis == Visibility::Protected)  // design note 75: the type's own code and its `extend` blocks, in any module
+        return useMethodOf >= 0 && RootStruct(P, useMethodOf) == RootStruct(P, sid);
     if (!SameModule(useModule, declModule)) return false;
     if (vis == Visibility::Internal) return true;
     return useModule == declModule && useMethodOf >= 0 && RootStruct(P, useMethodOf) == RootStruct(P, sid);
@@ -2274,7 +2276,7 @@ private:
                 Fail("OS2199", pd ? pd->line : md.line, pd ? pd->col : md.col,
                      "`" + md.propertyOf + "` is already a method of " + si.name + " (line " +
                          std::to_string(P.funcs[static_cast<std::size_t>(same->second)].decl->line) + ")");
-            if (pd && static_cast<int>(md.vis) > static_cast<int>(pd->vis))
+            if (pd && !VisibilityWithin(md.vis, pd->vis))
                 Fail("OS2192", md.declLine, md.declCol,
                      "an accessor can be less visible than its property, not more: `" + md.propertyOf + "` is " +
                          VisibilityWord(pd->vis) + ", so its `" + md.name.substr(0, 3) + "` cannot be " +
@@ -3691,7 +3693,7 @@ private:
     // The visibility word a use here needs, for the message and the migration tool: `internal` when the use is in the
     // member's own module (a private member used outside its type), else `public`.
     std::string NeededWord(Visibility vis, const std::string& declModule) const {
-        return vis == Visibility::Private && mod && SameModule(mod->name, declModule) ? "internal" : "public";
+        return vis == Visibility::Private && mod && SameModule(mod->name, declModule) ? "internal" : "public";  // protected: public (design note 75)
     }
     // OS2190: `what` (a member of `owner`, declared at file:line:col) is not visible here. With the migration tool's
     // list (okayscript check --visibility-list), the word it needs is noted and checking goes on.
@@ -3704,7 +3706,10 @@ private:
             return;
         }
         std::string msg;
-        if (vis == Visibility::Internal)
+        if (vis == Visibility::Protected)  // design note 75
+            msg = what + " is protected in " + owner + ": only " + owner + "'s own code and its `extend` blocks may use it "
+                  "(add `public` in place of `protected` at its declaration, " + at + ")";
+        else if (vis == Visibility::Internal)
             msg = what + " is internal to module `" + declModule + "`: other modules cannot use it (add `public` before its "
                                                                       "declaration, " + at + ")";
         else if (word == "internal")
@@ -4911,6 +4916,7 @@ private:
                 if (r >= 0 && recv.kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(r)].addrTaken = true;
                 ChangedPlace(recv, r, recv.line, recv.col);
             }
+            NeedMethod(recv.ty->structId, g, call.line, call.col);  // design note 73: `x[i] = v` calls At
             call.callee = at->second;
             call.thisMode = static_cast<int>(ParamMode::Ref);
             call.kids[0]->text = atName;

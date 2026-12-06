@@ -186,7 +186,7 @@ program. Codes not in this list are not used.
 | OS2185 | a variable a `defer` uses is moved before its block ends, a `defer` moves a variable, or a view parameter it uses is set | `` `l` is used by the `defer` on line 3, which runs when its block ends: its value cannot move out before then `` |
 | OS2186 | a `defer` uses a view, a name pointing into another variable, or a lambda that borrows names | `` this `defer` uses `v`, which is a view (string_view), and what it looks into may change before the `defer` runs ... `` |
 | OS2190 | a member used where it is not visible: a private field, method, constructor or accessor outside its type, an internal one outside its module (also through a struct literal, `with`, `P(a, b)` made from the fields, `meta.Make`) | `` the field `cents` is private to Account: only Account's own code may use it (add `public` before its declaration, bank.okay:4:5) `` |
-| OS2191 | `protected` | `` `protected` would mean "seen by the types that inherit from this one", and OkayScript types do not inherit ... `` |
+| OS2191 | `protected` in a script file (the script VM; the native compiler takes it, design note 75) | `` `protected` would mean "seen by the types that inherit from this one", and OkayScript types do not inherit ... `` |
 | OS2192 | a visibility word where it has no meaning or is too wide: twice, on a destructor, in an interface, on `extend`, an accessor wider than its property; an interface method implemented without `public` | `` a destructor has no visibility: it runs wherever the value ends, called by nobody; leave out `public` `` |
 | OS2193 | a named argument (or a field name in `P(name: v)`) that is not a parameter | `` `Box` has no parameter `depth` (its parameters: width, height) `` |
 | OS2194 | an argument given twice (by position and by name, or by name twice) | `` `width` is given twice in the call of `Box` (argument 1 is its value, by position) `` |
@@ -1971,9 +1971,11 @@ Fix: write `public` before the declaration (`public long cents = 5`) when other 
 the code of its own module; or use it through a public method or property. A constructor is a member too: `P(args)`
 needs `public constructor(..)`. The migration tool writes the words a whole program needs:
 `python3 scripts/okayscript_migrate_types.py --visibility FILE_OR_FOLDER` (it asks the compiler,
-`okayscript check --visibility-list`). OS2191 is `protected` (there is no inheritance: use `private`, `internal` or
-`public`); OS2192 a word where it means nothing (twice, on a destructor or in an interface, an accessor wider than its
-property) or a method that implements an interface's method without `public`.
+`okayscript check --visibility-list`). A member written `protected` (native compiler, design note 75) is seen by its type's code and every `extend` of the
+type in any module: the message says "is protected in", and the fix is to use it from an extend, or to write `public`
+in its place. OS2191 is `protected` in a script file (the script VM has no meaning for it yet: use `private`,
+`internal` or `public`); OS2192 a word where it means nothing (twice, on a destructor or in an interface, `protected`
+on a top-level item, an accessor wider than its property, or `internal` on a `protected` property) or a method that implements an interface's method without `public`.
 
 ### OS2193 to OS2197: named arguments (owner point 8, design note 73)
 

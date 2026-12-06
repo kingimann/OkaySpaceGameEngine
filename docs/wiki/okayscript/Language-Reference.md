@@ -245,7 +245,7 @@ Words with a meaning in module files:
 | `module` | first line: the module's name |
 | `import`, `as` | `import a.b as c`; `as` also converts (`x as long`) |
 | `public`, `internal`, `private` | who may use a declaration ([Visibility](#visibility), design note 73): `public` everyone, `internal` the module, `private` (the default) a member's own type or a top-level name's module; not reserved (`private` and `internal` only before a declaration) |
-| `protected` | refused (OS2191): OkayScript types do not inherit |
+| `protected` | a member seen by its type's own code and every `extend` of the type, in any module ([Visibility](Structures-and-Objects#protected-the-type-and-the-code-that-builds-on-it), design note 75; native compiler; the script VM refuses it, OS2191); not on a top-level item (OS2192) |
 | `get`, `set`, `value` | a property's accessors and the new value in `set` ([Properties](Structures-and-Objects#properties-get-and-set)); not reserved |
 | `void` | a function that returns nothing |
 | `bool`, `char`, `short`, `int`, `long`, `float`, `double`, `signed`, `unsigned` | built-in type names (C++ spelling, fixed sizes: [Types](#types)); `signed` and `unsigned` only start a two-word name (`signed char`, `unsigned int`, ...) |
@@ -281,7 +281,7 @@ Words with a meaning in module files:
 | `async`, `await` | **Planned**: refused with OS2011 ("not in the language yet (a later stage)") |
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
-There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
+There is no `null`, `new`, `delete`, `goto`, `static`, `virtual`, `override`, `namespace`,
 `using`, `typedef` or `sizeof`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
 
 ## Literals
@@ -1039,7 +1039,9 @@ Status: **Implemented** (owner point 3, design note 73; checked while compiling)
   are one module for `internal`. Using a member that is not visible is OS2190 (it names the member and where it is
   declared). Struct literals, `with` and `P(a, b)` made from the fields set only fields visible where they are written;
   `P(args)` needs the constructor visible.
-- `protected` is refused (OS2191: types do not inherit); one word per declaration (OS2192); a destructor takes none
+- `protected` (native compiler, design note 75): the type's own code and every `extend` of the type in any module
+  (types do not inherit; `extend` is how other code builds on a type). It is not `internal` (a plain function of the
+  module cannot use it), and it is OS2192 on a top-level item. The script VM still refuses it (OS2191). One word per declaration (OS2192); a destructor takes none
   (OS2192); a method implementing an interface's must be `public`, and an interface's methods take none (OS2192); an
   accessor cannot be more visible than its property (OS2192).
 - okay.meta sees only the fields visible where it is asked (an interface's default body that a type lists is that

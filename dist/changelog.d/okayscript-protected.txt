@@ -1,0 +1,6 @@
+section: OkayScript
+---
+- OkayScript (native compiler): `protected` now works on the members of a
+  struct or class. A protected member can be used by the type's own code
+  and by any `extend` of the type, in any module. Using it anywhere else
+  is a compile error (OS2190).

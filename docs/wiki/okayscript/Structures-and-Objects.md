@@ -33,7 +33,7 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [Fieldwise maths](#fieldwise-maths)
 - [Classes](#classes)
 - [Shareable classes](#shareable-classes)
-- [Visibility: public, internal, private](#visibility-public-internal-private)
+- [Visibility: public, internal, private, protected](#visibility-public-internal-private-protected)
 - [Properties: get and set](#properties-get-and-set)
 - [Not done yet](#not-done-yet)
 - [Sources](#sources)
@@ -1285,7 +1285,7 @@ struct Money {
 struct Triple {
     public int[3] v
     public function Get(this, unsigned long i) -> ref int { return v[i] }
-    function At(ref this, unsigned long i) -> ref int { return v[i] }
+    public function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 
 V2 a = V2 { x = 1.0, y = 2.0 }
@@ -1557,7 +1557,7 @@ by several threads at once. In exchange, every field must be safe to read from s
 by starting values (OS2098); what changes goes through an `Atomic` or a `Mutex` field. See
 [Multithreading and Async](Multithreading-and-Async#shareable-classes) for an example.
 
-## Visibility: public, internal, private
+## Visibility: public, internal, private, protected
 
 **Status: Implemented** (owner point 3, design note 73): checked while compiling, for top-level names and for every
 member (field, method, constructor, property and accessor), on every target, and by the script VM while it runs.
@@ -1568,7 +1568,7 @@ member (field, method, constructor, property and accessor), on every target, and
 | `private` | the same as none (the word may be written to say it) | the same as none |
 | `internal` | any code of the same module | the same as none |
 | `public` | any code | other modules too (`import`) |
-| `protected` | refused (OS2191): OkayScript types do not inherit, so it has nothing to mean | refused (OS2191) |
+| `protected` | the type's own code **and every `extend` of the type, in any module** (design note 75; native compiler only: the script VM still refuses it, OS2191) | refused (OS2192): it is for members |
 
 "The type's own code" is its methods, its constructor and destructor, its property accessors, the lambdas written in
 them, and the methods of an `extend` of the type written in the same module. It may use a private member of any value
@@ -1642,6 +1642,64 @@ okay.meta sees only the fields visible where it is asked: `when foreach (f in me
 takes by listing them (`Equality`, `Hashing`, `Ordered`, `Copying`, `Text`, `json.Fields`, `binary.Fields`, math's
 `Fieldwise`) are the type's own code, so they work on every field, private ones included: a type that lists
 `json.Fields` is saved and loaded whole, as it asked.
+
+### `protected`: the type and the code that builds on it
+
+**Status: Implemented in the native compiler** (2026-12-05, design note 75); the script VM still refuses the word
+(OS2191).
+
+OkayScript types do not inherit: a struct or a class takes interfaces, and other code builds on a type with `extend`. So
+`protected` means **the type's own code and every `extend` block of the type, in any module**: `private` plus the
+extends written in other modules. It is not `internal`: a plain function of the same module may not use a protected
+member (protected and internal do not contain each other, so an accessor cannot be `internal` on a `protected`
+property, OS2192). It works on fields, methods, constructors, properties and accessors, and is checked everywhere the
+other words are: field reads and writes, method calls, operators (`a + b` is `a.Plus(b)`), `x[i]` (`Get`, and `At` where
+the place changes), `P(args)`, literals and `with`, lambdas (they belong to the code they are written in), generic
+functions (a generic function is not the type's code, whatever type it is given) and okay.meta (inside an extend of
+the type `meta.Fields<T>()` lists the protected fields; outside, it leaves them out). On a top-level item it is OS2192.
+
+```okayscript file=meters.okay
+module meters
+
+public struct Meter {
+    protected long raw  // Meter's code and every extend of Meter
+    public constructor(long r) {
+        raw = r
+    }
+}
+```
+
+```okayscript run
+import meters
+
+// another module's extend builds on Meter: it sees `raw`
+extend meters.Meter {
+    public function Doubled(this) -> long {
+        return raw * 2
+    }
+}
+
+var m = meters.Meter(21)
+print(m.Doubled())
+```
+
+```output
+42
+```
+
+A plain function, even in Meter's own module, is not Meter's code:
+
+```okayscript error=OS2190
+struct Meter {
+    protected long raw
+}
+function Peek(Meter m) -> long {
+    return m.raw
+}
+```
+
+The migration tool never writes `protected` (it writes `public`, or `internal` in the library): code written before
+this rule could not contain the word, so it has nothing to keep.
 
 The editor's completion offers only the members the code at the cursor may use. Programs written before this rule
 (when members were public in practice) are moved to it by the migration tool:

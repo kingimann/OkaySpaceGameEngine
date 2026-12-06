@@ -1,0 +1,1 @@
+bad/vis_protected_method/main.okay:4:9: error OS2190: the method `Scale` is protected in Meter: only Meter's own code and its `extend` blocks may use it (add `public` in place of `protected` at its declaration, bad/vis_protected_method/shapes.okay:10:5)

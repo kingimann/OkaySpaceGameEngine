@@ -1,0 +1,1 @@
+bad/vis_protected_same_module.okay:6:14: error OS2190: the field `raw` is protected in Meter: only Meter's own code and its `extend` blocks may use it (add `public` in place of `protected` at its declaration, bad/vis_protected_same_module.okay:3:5)

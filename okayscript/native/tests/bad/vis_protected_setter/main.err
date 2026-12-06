@@ -1,0 +1,1 @@
+bad/vis_protected_setter/main.okay:4:3: error OS2190: setting the property `Value` is protected in Meter: only Meter's own code and its `extend` blocks may use it (add `public` in place of `protected` at its declaration, bad/vis_protected_setter/shapes.okay:16:37)

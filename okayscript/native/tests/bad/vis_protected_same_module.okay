@@ -1,0 +1,7 @@
+// `protected` is not `internal`: a function of the same module that is not the type's code cannot use it
+struct Meter {
+    protected long raw
+}
+function Peek(Meter m) -> long {
+    return m.raw
+}

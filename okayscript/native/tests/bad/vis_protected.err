@@ -1,1 +1,0 @@
-bad/vis_protected.okay:3:5: error OS2191: `protected` would mean "seen by the types that inherit from this one", and OkayScript types do not inherit (a struct or a class takes interfaces, not a base type): write `private` (the type's own code, the default for a member), `internal` (this module) or `public`

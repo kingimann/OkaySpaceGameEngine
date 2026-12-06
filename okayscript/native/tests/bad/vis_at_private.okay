@@ -1,0 +1,12 @@
+// `x[i] = v` calls At: a private At is the type's own, even when Get is public
+struct Cells {
+    long[4] items
+    public function Get(this, long i) -> ref long {
+        return items[i]
+    }
+    function At(ref this, long i) -> ref long {
+        return items[i]
+    }
+}
+var c = Cells()
+c[1] = 5

@@ -57,7 +57,7 @@ namespace native {
 //   expression or takes the wrong number of values   OS2165 a query misused (a view kept, Reversed later, Iterate
 //   without an end, at module level)
 //   Syntax wave 3 (owner points 3, 8, 9; design note 73): OS2190 a member used where it is not visible (private to its
-//   type, internal to its module)   OS2191 `protected`   OS2192 a visibility word that means nothing there (twice, on
+//   type, internal to its module)   OS2191 `protected` (the script VM; native takes it, design note 75)   OS2192 a visibility word that means nothing there (twice, `protected` on a top-level item, on
 //   a destructor, in an interface, on `extend`, an accessor wider than its property) or an interface method implemented
 //   without `public`   OS2193 a named argument that is not a parameter   OS2194 an argument given twice   OS2195 a
 //   positional argument after a named one   OS2196 a parameter without a default left out, or names for a function

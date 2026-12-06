@@ -1,0 +1,5 @@
+// protected and internal do not contain each other: an accessor cannot be internal on a protected property
+struct Gauge {
+    long raw
+    protected long Level { get => raw  internal set { raw = value } }
+}

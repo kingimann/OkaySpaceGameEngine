@@ -28,7 +28,7 @@ struct Money {
 struct Triple {
     public int[3] v
     public function Get(this, unsigned long i) -> ref int { return v[i] }
-    function At(ref this, unsigned long i) -> ref int { return v[i] }
+    public function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 
 function Order(Money a, Money b) -> int {

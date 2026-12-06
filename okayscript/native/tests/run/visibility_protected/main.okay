@@ -1,0 +1,62 @@
+import shapes
+import okay.meta
+
+// another module's extend: it builds on Meter, so it sees what Meter keeps protected
+extend shapes.Meter {
+    public function Doubled(this) -> long {
+        return Scale(2) + raw - raw          // a protected method and field, by bare name
+    }
+    public function Sum(this, shapes.Meter o) -> long {
+        var both = this + o                  // the protected Plus through the operator
+        return both.raw                      // another value's protected field
+    }
+    public function Later(this) -> long {
+        var f = () => raw * 10               // a lambda inside the extend is its code too
+        return f()
+    }
+    public function Reset(ref this) {
+        Value = 7                            // the protected `set` accessor
+    }
+    public function Count(this) -> long {
+        long n = 0
+        when foreach (f in meta.Fields<shapes.Meter>()) {  // inside the extend okay.meta lists the protected field too
+            print(f.name)
+            n++
+        }
+        return n
+    }
+}
+
+extend shapes.Ticket {
+    public function Next(this) -> shapes.Ticket {
+        return shapes.Ticket(n + 1)          // the protected constructor
+    }
+}
+
+extend shapes.Box<T> {
+    public function Peek(this) -> T {
+        return item                          // a protected field of a generic type's instance
+    }
+}
+
+// outside Meter and its extends, okay.meta lists only what this code may use
+function Shown<T>() -> long {
+    long n = 0
+    when foreach (f in meta.Fields<T>()) {
+        print(f.name)
+        n++
+    }
+    return n
+}
+
+var m = shapes.Meter(4)
+print(m.Doubled())          // 8
+print(m.Sum(shapes.Meter(5)))  // 9
+print(m.Later())            // 40
+m.Reset()
+print(m.Value)              // 7
+var t = shapes.Ticket { n = 2 }  // a literal sets the public field; it runs no constructor
+print(t.Next().n)          // 3
+print(m.Count())            // raw, unit, 2
+print(Shown<shapes.Meter>())  // unit, 1
+print(shapes.Box(11).Peek())  // 11

@@ -24,12 +24,27 @@ using Attributes = std::vector<std::shared_ptr<Attribute>>;
 
 // Who may use a declaration (owner point 3, design note 73). A member (field, method, constructor, property, accessor)
 // with no word is Private: only the code of its own type (its methods, constructor, destructor, accessors, and the
-// `extend` blocks of the module that declares it) may use it. Internal: any code of the same module. Public: any code.
-// A top-level item with no word is visible in its own module only (Private and Internal mean the same there).
-// `protected` is refused (OS2191): OkayScript types do not inherit, so there is nothing for it to mean.
-enum class Visibility : unsigned char { Private, Internal, Public };
+// `extend` blocks of the module that declares it) may use it. Protected (design note 75): the type's own code and every
+// `extend` block of the type, in any module (OkayScript types do not inherit, so `extend` is how other code builds on a
+// type). Internal: any code of the same module. Public: any code. A top-level item with no word is visible in its own
+// module only (Private and Internal mean the same there; Protected is refused there, OS2192).
+// Who sees what: Private is inside both Protected and Internal, both are inside Public, and Protected and Internal do
+// not contain each other (VisibilityWithin).
+enum class Visibility : unsigned char { Private, Internal, Public, Protected };
 inline const char* VisibilityWord(Visibility v) {
-    return v == Visibility::Public ? "public" : v == Visibility::Internal ? "internal" : "private";
+    return v == Visibility::Public      ? "public"
+           : v == Visibility::Internal  ? "internal"
+           : v == Visibility::Protected ? "protected"
+                                        : "private";
+}
+inline Visibility VisibilityOfWord(const std::string& w) {
+    return w == "public" ? Visibility::Public : w == "internal" ? Visibility::Internal
+                                            : w == "protected" ? Visibility::Protected
+                                                               : Visibility::Private;
+}
+// Whether every piece of code that sees `a` also sees `b` (an accessor's word against its property's, design note 73).
+inline bool VisibilityWithin(Visibility a, Visibility b) {
+    return a == b || a == Visibility::Private || b == Visibility::Public;
 }
 
 struct TypeRef {

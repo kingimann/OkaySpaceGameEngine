@@ -1,0 +1,1 @@
+bad/vis_protected_accessor.okay:4:40: error OS2192: an accessor can be less visible than its property, not more: `Level` is protected, so its `set` cannot be internal

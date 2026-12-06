@@ -1,0 +1,26 @@
+// A small benchmark: count the prime numbers below 5,000,000 with the sieve of Eratosthenes, 20 times (348,513 primes,
+// checked against the known count). `okayscript build primes.okay` makes a debug program (every check, every frame in
+// a stack trace); `okayscript build --release primes.okay` an optimized one, about twice as fast. Both print the same
+// two lines. Try it: docs/try_it/osnative1-okayscript-build-windows.md.
+function CountPrimes(unsigned long n) -> long {
+    List<bool> composite = List<bool>()
+    for (unsigned long i = 0; i < n; i++) {
+        composite.Push(false)
+    }
+    long count = 0
+    for (unsigned long i = 2; i < n; i++) {
+        if (!composite[i]) {
+            count = count + 1
+            for (unsigned long j = i * i; j < n; j = j + i) {
+                composite[j] = true
+            }
+        }
+    }
+    return count
+}
+long count = 0
+for (long round = 0; round < 20; round++) {
+    count = CountPrimes(5000000)
+}
+print($"primes below 5000000: {count}")
+print("done")

@@ -123,7 +123,7 @@ std::string CheckCaps(const Caps& caps) {
 
 #if !defined(OKAY_RENDERER_HAS_BGFX)
 // A build without bgfx (OKAY_RENDERER_BGFX=OFF): only the software renderer exists.
-std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why) {
+std::unique_ptr<Device> CreateBgfxDevice(Backend b, std::string* why, const DeviceOptions&) {
     if (why) *why = std::string(BackendName(b)) + ": this build has no bgfx (OKAY_RENDERER_BGFX=OFF)";
     return nullptr;
 }
@@ -206,7 +206,7 @@ std::unique_ptr<OkayRenderer> OkayRenderer::Create(const Config& cfg) {
     for (Backend b : order) {
         if (b == Backend::Software) { ch.active = Backend::Software; ch.attempts.push_back({b, "ok"}); break; }
         std::string why;
-        std::unique_ptr<Device> dev = CreateBgfxDevice(b, &why);
+        std::unique_ptr<Device> dev = CreateBgfxDevice(b, &why, cfg.device);
         if (!dev) { ch.attempts.push_back({b, why}); continue; }
         const std::string capsWhy = CheckCaps(dev->GetCaps());
         if (!capsWhy.empty()) { ch.attempts.push_back({b, "started, but " + capsWhy}); continue; }
@@ -227,6 +227,7 @@ std::unique_ptr<OkayRenderer> OkayRenderer::Create(const Config& cfg) {
 OkayRenderer::~OkayRenderer() {
     if (m_timer && ActiveGpuTimer() == m_timer.get()) SetActiveGpuTimer(nullptr);
     m_timer.reset();
+    if (m_device && m_present.Valid()) m_device->Destroy(m_present);
     m_scene.reset();    // its resources go before the device
     m_device.reset();
 }
@@ -239,6 +240,7 @@ void OkayRenderer::DropToSoftware(const std::string& why) {
     m_timer.reset();
     m_scene.reset();
     m_device.reset();
+    m_present = RenderTargetHandle{};
     m_choice.active = Backend::Software;
 }
 
@@ -285,6 +287,37 @@ const std::uint32_t* OkayRenderer::RenderScene(const Scene& scene, const Mat4& v
     return m_pixels.data();
 }
 
+bool OkayRenderer::PresentScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
+                                const PresentTarget& to, const GameObject* ignore, int samples) {
+    if (w <= 0 || h <= 0 || !m_scene || !m_device) return false;
+    const bool window = to.kind == PresentTarget::Kind::Window;
+    if (window ? !to.window : !to.texture) return false;
+    // The target is kept while the window (or texture) and the size stay the same.
+    if (!m_present.Valid() || m_presentW != w || m_presentH != h ||
+        (window ? m_presentWindow != to.window || m_presentTexture != 0 : m_presentTexture != to.texture || m_presentWindow)) {
+        if (m_present.Valid()) m_device->Destroy(m_present);
+        m_present = window ? m_device->CreateWindowTarget(to.window, w, h) : m_device->CreateHostTarget(to.texture, w, h);
+        m_presentWindow = window ? to.window : nullptr;
+        m_presentTexture = window ? 0 : to.texture;
+        m_presentW = w; m_presentH = h;
+        if (!m_present.Valid()) {
+            static bool told = false;   // once: the host keeps reading frames back
+            if (!told) { told = true; Log::Warning("[OkayRenderer] no read-back-free target here: ", m_device->LastError(), " (frames are read back)"); }
+            return false;
+        }
+    }
+    const float zero[4] = {0, 0, 0, 0};
+    m_scene->SetDrawParticles(m_drawParticles);
+    GpuTimer* timer = ActiveGpuTimer();
+    if (timer) timer->BeginFrame();
+    const bool ok = m_scene->RenderTo(scene, vp, eye, w, h, clear ? clear : zero, ignore, m_present,
+                                      !window && to.topRowFirst && m_device->GetCaps().originBottomLeft, samples);
+    if (timer) timer->EndFrame();
+    if (ok) { ++m_gpuFrames; return true; }
+    if (m_device->Failed()) DropToSoftware(m_scene->Error().empty() ? std::string("the frame failed") : m_scene->Error());
+    return false;
+}
+
 std::string OkayRenderer::FrameLabel() const {
     if (m_device) {
         const Caps& c = m_device->GetCaps();
@@ -294,11 +327,16 @@ std::string OkayRenderer::FrameLabel() const {
 }
 
 namespace {
-std::unique_ptr<OkayRenderer>& Shared() { static std::unique_ptr<OkayRenderer> r; return r; }
+// Never destroyed by a static destructor: the holder is made once and kept. The editor and the player call ShutdownShared() in
+// their own shutdown. A destructor at program exit would run bgfx::shutdown after bx's function-local statics (its allocator
+// mutex) were destroyed, and EnterCriticalSection on that mutex crashed the editor on close (2.904.0.744). If a program forgets
+// ShutdownShared, the renderer is simply left for the OS to free.
+std::unique_ptr<OkayRenderer>& Shared() { static auto* r = new std::unique_ptr<OkayRenderer>(); return *r; }
 }
 
 // Stage 2 (docs/rendering/okay_renderer.md, "On by default"): whether the editor and the player draw through OkayRenderer
-// when OKAY_RENDERER is not set. OKAY_RENDERER=legacy brings the old renderers back either way.
+// when OKAY_RENDERER is not set. OKAY_RENDERER=legacy brings the old renderers back: a TEMPORARY opt-in, removed when
+// OkayRenderer is finished (the finish line: docs/rendering/okay_renderer.md, "Deleting the old backends").
 constexpr bool kOnByDefault = true;
 
 bool OnByDefault() { return kOnByDefault; }
@@ -311,22 +349,39 @@ bool AsksForLegacy(const char* e) {
 }
 }
 
-bool RendererWanted() {
+bool LegacyRequested() {
     const char* e = std::getenv("OKAY_RENDERER");
-    if (!e || !*e) return kOnByDefault;
-    return !AsksForLegacy(e);
+    return e && *e && AsksForLegacy(e);
 }
 
-OkayRenderer* FromEnvironment() {
+bool RendererWanted() {
+    if (LegacyRequested()) {
+        static bool warned = false;   // once per process: the old renderers are a temporary opt-in
+        if (!warned) {
+            warned = true;
+            Log::Warning("[OkayRenderer] OKAY_RENDERER=legacy: the old renderers draw. This switch is temporary and is removed "
+                         "when OkayRenderer is finished (docs/rendering/okay_renderer.md, \"Deleting the old backends\").");
+        }
+        return false;
+    }
+    return kOnByDefault;
+}
+
+Config EnvironmentConfig() {
+    // The owner (2026-12-05): "i just want our main renderer no fall back". OkayRenderer always draws: on its GPU device,
+    // or, when no GPU backend starts (or one fails while drawing), on its own software backend. Never on the old
+    // GL / Direct3D renderers (only OKAY_RENDERER=legacy, a temporary opt-in, gives those).
+    Config cfg;
+    cfg.allowSoftwareFallback = true;
+    return cfg;
+}
+
+OkayRenderer* FromEnvironment(const DeviceOptions& host) {
     if (!RendererWanted()) return nullptr;
     std::unique_ptr<OkayRenderer>& r = Shared();
     if (!r) {
-        // Asked for by name (OKAY_RENDERER): OkayRenderer draws every frame, on the CPU if no device starts. On by default
-        // (not set): only while its GPU device works; otherwise RenderScene returns nothing and the host's old renderers
-        // draw as before (never a silent drop to the CPU where the old Direct3D 11 / OpenGL renderer would have worked).
-        Config cfg;
-        const char* e = std::getenv("OKAY_RENDERER");
-        cfg.allowSoftwareFallback = e && *e;
+        Config cfg = EnvironmentConfig();
+        cfg.device = host;
         r = OkayRenderer::Create(cfg);
     }
     return r.get();

@@ -1,0 +1,20 @@
+// Round E8 (X25): what `defer` is for, a handle from unsafe code freed on every way out of the function.
+import okay.mem
+
+enum ReadError { TooShort }
+
+function FirstByte(unsigned long size, unsigned char fill) -> long throws ReadError {
+    unsafe {
+        ptr<unsigned char> block = mem.Alloc(size)
+        defer mem.Free(block, size)
+        if (size < 4) { throw ReadError.TooShort }
+        for i in 0..size {
+            block[i] = fill
+        }
+        return block[0] as long
+    }
+}
+
+print(FirstByte(16, 7) catch -1)
+print(FirstByte(2, 7) catch -1)
+print(mem.LiveBlocks())

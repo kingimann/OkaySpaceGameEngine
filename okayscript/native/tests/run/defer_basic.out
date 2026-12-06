@@ -1,0 +1,37 @@
+round 0 body
+round 0 ends
+round 1 ends
+round 2 ends
+second defer sees n = 1
+Steps ends
+1
+inner block left by return
+second defer sees n = 5
+Steps ends
+10
+MayFail(3) left
+Chain left
+4
+MayFail(-1) left
+Chain left
+-7
+1
+101
+Order body
+defer sees b = 2
+cleanup 2
+defer after a
+cleanup 1
+case 1
+case 1 left
+default
+4
+Has arm left
+none
+CatchInside body
+MayFail(-1) left
+caught inside the defer
+lambda left
+42
+end of the top-level code
+abcd

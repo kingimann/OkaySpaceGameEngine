@@ -1,0 +1,8 @@
+// Round E8 (X27): a class reference cannot cross the C boundary, also as a method's `this`.
+class Node {
+    long v
+    function Value(this) -> long { return v }
+}
+export "C" "okay_node_" {
+    value = Node.Value
+}

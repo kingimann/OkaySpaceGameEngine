@@ -14,7 +14,7 @@ if [[ "${SAN:-}" == "1" ]]; then
   FLAGS+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
 
-SOURCES=(ir/ir.cpp opt/opt.cpp opt/cfg.cpp opt/scalar.cpp opt/dce.cpp opt/inline.cpp opt/licm.cpp opt/promote.cpp opt/cse.cpp x64/encode.cpp x64/abi_sysv.cpp x64/abi_win64.cpp x64/select.cpp x64/vector.cpp x64/linux_elf.cpp x64/listing.cpp
+SOURCES=(ir/ir.cpp opt/opt.cpp opt/cfg.cpp opt/scalar.cpp opt/dce.cpp opt/inline.cpp opt/licm.cpp opt/promote.cpp opt/cse.cpp opt/devirt.cpp opt/ctfe.cpp opt/escape.cpp x64/encode.cpp x64/abi_sysv.cpp x64/abi_win64.cpp x64/select.cpp x64/vector.cpp x64/linux_elf.cpp x64/listing.cpp
          x64/windows_coff.cpp arm64/encode.cpp arm64/abi_aapcs64.cpp arm64/select.cpp arm64/vector.cpp arm64/linux_elf.cpp
          arm64/c_edge.cpp obj/image.cpp obj/elf.cpp obj/eh_frame.cpp obj/coff.cpp link/link.cpp)
 # The Windows programs (a PE file) are linked by okay-link's linker (tools/okayms/), so these files need its headers and its

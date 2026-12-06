@@ -1223,6 +1223,14 @@ static void ResetViewTextures(bool deviceLost) {
 // Direct3D 12, the software renderer and camera stacks (Render3DPassPixels) keep the CPU billboards.
 static bool g_view3DGpuParticles = false;
 
+// OKAY_RENDERER_DIRECT=1 (Windows, Direct3D 11 painter; a trial, off by default until the owner has checked it): OkayRenderer
+// starts on the painter's own Direct3D 11 device and draws each view straight into the view's painter texture, with no
+// read-back (docs/rendering/okay_renderer.md, "Presenting without a read-back").
+static bool OkayRendererDirectWanted() {
+    static const bool on = [] { const char* e = std::getenv("OKAY_RENDERER_DIRECT"); return e && e[0] == '1'; }();
+    return on;
+}
+
 // OkayRenderer for the 3D views when OKAY_RENDERER is set (docs/rendering/okay_renderer.md), made on first use on this thread;
 // null otherwise. Its choice (backend, and why others were refused) goes to the console once.
 static okay::okr::OkayRenderer* OkayRendererForViews() {
@@ -1234,7 +1242,16 @@ static okay::okr::OkayRenderer* OkayRendererForViews() {
             okay::platform::Backend* glb = okay::platform::Default();
             const okay::platform::GLCurrent prevGL = glb->CurrentGL();
             glb->ReleaseCurrent();
-            r = okay::okr::FromEnvironment();
+            okay::okr::DeviceOptions host;
+#if defined(_WIN32)
+            if (OkayRendererDirectWanted()) {   // the painter's Direct3D 11 device (only ever given to bgfx's Direct3D 11)
+                okay::platform::Painter* painter = g_sdlRenderer ? okay::pb::For(g_sdlRenderer) : nullptr;
+                host.sharedDevice = painter ? painter->D3D11Device() : nullptr;
+                host.sharedFor = okay::okr::Backend::Direct3D11;
+                if (!host.sharedDevice) ConsoleLog("OKAY_RENDERER_DIRECT=1: the painter is not Direct3D 11; the views are read back.", 1);
+            }
+#endif
+            r = okay::okr::FromEnvironment(host);
             glb->RestoreGL(prevGL);
             if (r) ConsoleLog(r->GetChoice().Summary(), r->ActiveBackend() == okay::okr::Backend::Software ? 1 : 0);
         }
@@ -1321,6 +1338,34 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
         const okay::platform::GLCurrent prevGL = glb->CurrentGL();
         glb->ReleaseCurrent();   // bgfx's OpenGL context and the painter's are never current together
         okr->SetDrawParticles(true);   // particles inside the frame, as the GL renderer here (g_view3DGpuParticles)
+#if defined(_WIN32)
+        // OKAY_RENDERER_DIRECT=1: straight into the view's painter texture on the shared Direct3D 11 device (no read-back).
+        // The Animation preview (slot 3) keeps the read-back, as with the old Direct3D 11 renderer. Any failure: read back.
+        static int s_okrDirectFails = 0;
+        if (OkayRendererDirectWanted() && slot != 3 && s_okrDirectFails < 5 && okr->GetDevice() &&
+            okr->ActiveBackend() == okay::okr::Backend::Direct3D11) {
+            OKAY_BREADCRUMB("Render3D:okayrenderer-direct");
+            if (okay::ui2d::Tex t = EnsureViewTarget(slot, rw, rh)) {
+                if (void* dst = ViewTargetD3D(t)) {
+                    okay::pb::Flush(g_sdlRenderer);   // the painter's queued draws go first (one immediate context)
+                    okay::okr::PresentTarget to;
+                    to.kind = okay::okr::PresentTarget::Kind::HostTexture;
+                    to.texture = (std::uint64_t)(std::uintptr_t)dst;
+                    to.topRowFirst = true;
+                    if (okr->PresentScene(scene, vp, eye, rw, rh, clear0, to, ignore, 4)) {
+                        glb->RestoreGL(prevGL);
+                        okay::pb::For(g_sdlRenderer)->D3D11TextureWritten(t);
+                        okay::SceneOcclusionDepth().valid = false;
+                        okay::FrameOverlay::RendererName() = okr->FrameLabel() + ", direct to the view";
+                        g_view3DGpuParticles = true;
+                        okay::Prof().Gpu((double)(okay::platform::PerfCounter() - g_renderT0) / (double)okay::platform::PerfFrequency() * 1000.0);
+                        return t;
+                    }
+                }
+            }
+            if (++s_okrDirectFails >= 5) ConsoleLog("OkayRenderer: drawing straight into the view failed; the views are read back.", 1);
+        }
+#endif
         px = okr->RenderScene(scene, vp, eye, rw, rh, clear0, ignore, 4);   // 4x MSAA, as the GL and Direct3D 11 views
         glb->RestoreGL(prevGL);
         if (px) {
@@ -44962,6 +45007,10 @@ int main(int argc, char** argv) {
         okay::imguirender::Shutdown(*okay::pb::For(renderer), ImGui::GetIO());
         g_imguiFeed.Shutdown(ImGui::GetIO());
         ImGui::DestroyContext();
+        // OkayRenderer (bgfx) goes first, while the painter's Direct3D 11 device it may share and the windows still exist. Left
+        // to the end of the program, bgfx::shutdown ran from a static destructor after bx's own statics were gone and crashed
+        // in EnterCriticalSection (owner's crash report, 2.904.0.744, "Last step: Shutdown").
+        okay::okr::ShutdownShared();
         // Tear down the optional GPU renderer: free its GL objects with its own context
         // current, then drop the context + hidden window.
         if (g_glRenderer || g_glCtx) {
@@ -45740,6 +45789,22 @@ int main(int argc, char** argv) {
             }();
             (void)s_texHot;
             okay::textures::Pump();
+        }
+        {
+            // .okayshader hot reload: a shader saved in the project's Assets is compiled again at once and the Console says
+            // so (or shows the first error); every renderer draws the new version at its next frame. OKAY_SHADER_HOT_RELOAD=0
+            // turns the watch off (a file in use still reloads when it is next drawn).
+            static const bool s_shaderHot = [] { const char* e = std::getenv("OKAY_SHADER_HOT_RELOAD"); return !(e && e[0] == '0'); }();
+            static okay::oshader::ShaderFileWatch s_shaderWatch;
+            if (s_shaderHot) {
+                s_shaderWatch.SetRoot(ed.projectDir().empty() ? std::string() : (std::filesystem::path(ed.projectDir()) / "Assets").string());
+                for (const auto& c : s_shaderWatch.Poll(1000)) {
+                    const std::string name = std::filesystem::path(c.path).filename().string();
+                    if (c.removed) ConsoleLog("[shader] removed " + name);
+                    else if (c.ok) ConsoleLog("[shader] reloaded " + name);
+                    else ConsoleLog("[shader] " + c.error + " (drawn in magenta until fixed)", 2);
+                }
+            }
         }
         oked::webrun::Shared().Poll();   // Build Settings > Web > Run in browser: answer the browser (never waits)
         static const bool s_opHooks = (InstallAutomationOpHooks(), true);

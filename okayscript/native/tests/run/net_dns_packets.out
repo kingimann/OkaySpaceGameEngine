@@ -1,0 +1,32 @@
+true
+12 34 01 00 00 01 00 00 00 00 00 00 03 77 77 77 07 65 78 61 6d 70 6c 65 03 63 6f 6d 00 00 01 00 01
+true
+true
+00 01 01 00 00 01 00 00 00 00 00 00 07 65 78 61 6d 70 6c 65 03 63 6f 6d 00 00 1c 00 01
+false
+false
+false
+true
+false
+reply: id 1234 rcode 0 truncated false question www.example.com type 1 answers 3
+  www.example.com type 5 class 1 ttl 300 data 15 bytes
+    -> web.example.com
+  web.example.com type 1 class 1 ttl 60 data 4 bytes
+  web.example.com type 28 class 1 ttl 60 data 16 bytes
+  address 93.184.216.34
+  address 2606:2800:220:1:248:1893:25c8:1946
+nxdomain: id abcd rcode 3 truncated false question nope.example type 1 answers 0
+truncated: id 0007 rcode 0 truncated true question a type 28 answers 0
+loop: refused
+cut: refused
+label 0x40: refused
+query: refused
+short: refused
+true
+false
+2
+1
+0
+127.0.0.1, ::1, 10.1.2.3
+10.0.0.53 ::1 8.8.8.8
+only.example

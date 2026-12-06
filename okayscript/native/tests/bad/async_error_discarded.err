@@ -1,0 +1,1 @@
+bad/async_error_discarded.okay:7:1: error OS2209: `Work` can fail with Bad, and its task is thrown away here, so the error would be lost: keep the task and `try await` it (or `try t.Wait()`)

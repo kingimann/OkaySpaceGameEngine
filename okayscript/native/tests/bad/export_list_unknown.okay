@@ -1,0 +1,6 @@
+// Round E8 (X27): an `export "C"` list names functions of its own module.
+function Add(long a, long b) -> long { return a + b }
+export "C" "okay_" {
+    add = Add
+    sub = Sub
+}

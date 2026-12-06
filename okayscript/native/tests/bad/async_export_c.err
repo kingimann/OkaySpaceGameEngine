@@ -1,0 +1,1 @@
+bad/async_export_c.okay:3:12: error OS2201: an `async function` cannot be a C function (`export "C"` or `extern "C"`)

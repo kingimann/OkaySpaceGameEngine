@@ -1,0 +1,1 @@
+bad/export_list_constructor.okay:7:12: error OS2181: `okay_p_make = P.Init`: a constructor or destructor is not called by name: export a function that makes or ends the value

@@ -28,15 +28,45 @@ struct InterpPiece {
 /// the byte after it stay together in literal text, so `\{` is not a hole.
 std::vector<InterpPiece> SplitInterpolation(const std::string& text, bool rawEscapes);
 
+/// How the lexer reads. The default is the language of the script VM and the native compiler.
+///
+/// `engine` is the dialect of the engine's typed front end (engine/src/Script: the "okayscript-next" scripts and
+/// C#), which reads through this same lexer since 2026-12-05 (one lexer; docs/status/duplicates_script_render.md,
+/// step 1). Its differences from the default, kept so the engine's scripts read exactly as before:
+///   - words are always Tok::Ident: no keywords (the engine parser has its own words) and no dotted names;
+///   - numbers are an int or a float (Token::isFloat), no `0..n` or `123L`, a letter after a number is an error;
+///   - "text" ends at the line's end, and an escape other than \n \t \" \\ is an error;
+///   - $"..." is split here into Tok::InterpBegin ... Tok::InterpEnd, each {hole} lexed on its own;
+///   - no # comments, no """...""", no bit operators, no `->`; an unclosed /* is an error; '\r' counts as a column;
+///   - operator tokens carry their spelling in `text`;
+///   - an error does not stop the lexer: it is kept (Problems()) and reading goes on.
+/// `csharp` (with `engine`): C#'s extra forms: #region lines, 'c' chars, @"verbatim" text, @name, 2.5d / 2.5m numbers.
+struct LexOptions {
+    bool attributes = false;  ///< '@' before a name is Tok::At (the native compiler's attributes, `@packed`)
+    bool engine = false;      ///< the engine front end's dialect (above)
+    bool csharp = false;      ///< with `engine`: C#'s extra forms
+};
+
+/// One error the engine dialect found (it keeps reading). The message is a std::string, not a ScriptError: a char
+/// literal's text, a NUL byte included, is quoted back in it.
+struct LexProblem {
+    std::string message;
+    int line = 0;
+    int column = 0;
+};
+
 class Lexer {
 public:
     /// `src` must outlive the Lexer (it is read in place).
     explicit Lexer(const std::string& src) : m_src(src) {}
     /// `attributes`: '@' before a name is Tok::At (the native compiler's attributes, `@packed`); the VM's scripts have none.
-    Lexer(const std::string& src, bool attributes) : m_src(src), m_attributes(attributes) {}
+    Lexer(const std::string& src, bool attributes) : m_src(src) { m_opt.attributes = attributes; }
+    Lexer(const std::string& src, const LexOptions& opt) : m_src(src), m_opt(opt) {}
 
     /// Every token in the source, ending with one Tok::End.
     std::vector<Token> Scan();
+    /// The engine dialect's errors (message, line, column), in the order found. The default dialect throws instead.
+    const std::vector<LexProblem>& Problems() const { return m_problems; }
 
 private:
     bool AtEnd() const;
@@ -52,10 +82,27 @@ private:
     /// @"text": C#'s verbatim string, many lines, no escapes, "" is one quote.
     Token VerbatimString();
     Token Ident();
+    /// An operator or punctuation. In the engine dialect an unknown character is a problem, and the token is Tok::End
+    /// (nothing to add).
     Token Operator();
+    std::string Word();            ///< letters, digits and '_' from here
+    bool SkipBlockComment();       ///< at "/*": past the "*/"; false when the file ends first
+    bool SimpleEscape(char e, std::string& out) const;   ///< \n \t \" \\ (and \r \' in C#): appended, true
+
+    // The engine dialect (LexOptions::engine)
+    std::vector<Token> ScanEngine();
+    void Problem(int line, int col, const std::string& msg);
+    void EngineDirective();
+    Token EngineChar();
+    Token EngineNumber();
+    Token EngineString();
+    void EngineInterp(std::vector<Token>& out);
 
     const std::string& m_src;
-    bool m_attributes = false;
+    LexOptions m_opt;
+    std::vector<LexProblem> m_problems;
+    int m_depth = 0;          ///< engine dialect: how deep inside $"..." holes this source is
+    bool m_lineStart = true;  ///< engine dialect: only spaces so far on this line (C#'s # lines start one)
     std::size_t m_pos = 0;
     int m_line = 1;
     int m_col = 1;

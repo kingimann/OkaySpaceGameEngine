@@ -20,6 +20,9 @@ std::vector<okaycodegen::Function> WindowsOsFunctions(bool threads = false);
 std::vector<okaycodegen::Global> WindowsOsGlobals(bool threads);
 // The kernel32.dll functions they call (each gets an adapter).
 const std::vector<std::string>& WindowsImports(bool threads = false);
+// The DLL a standard library `extern "C"` function of a windows-x64 program comes from: "ws2_32.dll" for the Winsock
+// functions okay.net's Windows layer declares (stage 14), "kernel32.dll" for every other.
+const char* WindowsImportDll(const std::string& name);
 
 }  // namespace native
 }  // namespace okayscript

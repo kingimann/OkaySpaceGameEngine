@@ -28,6 +28,7 @@ first if you have never built an OkayScript program.
 - [Raw pointers: unsafe and ptr<T>](#raw-pointers-unsafe-and-ptrt)
 - [Undefined behaviour that becomes a panic](#undefined-behaviour-that-becomes-a-panic)
 - [What has no equivalent yet](#what-has-no-equivalent-yet)
+- [Upgrading older OkayScript: okayscript migrate](#upgrading-older-okayscript-okayscript-migrate)
 - [Moving a C++ project step by step](#moving-a-c-project-step-by-step)
 - [Sources](#sources)
 
@@ -901,7 +902,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | Function overloading | not in the language (by design, design note 23.4) | different names, or default argument values |
 | Multiple inheritance of interfaces (`interface C : A, B`), `extend` of a generic type | not done (OS2011) | one base per interface (a chain is fine); for a generic type, list the interface in its declaration |
 | `async`/`await`, coroutines | **Planned** (stage 14) | threads and channels |
-| Networking (`okay.net`) | **Planned** (stage 14) | C functions through `extern "C"` |
+| Networking (`okay.net`) | **Done** (stage 14): TCP, UDP, addresses, name lookup, a poller; no TLS | |
 | `constexpr` tables, compile-time evaluation beyond `const` | **Implemented** (design notes 57 and 67): a module variable or `const` from a call run while compiling (`const long K = F(5)`, `int[256] t = Table()`), with match, methods, List and string inside | |
 | `bool operator==(const T&) const = default;`, `std::hash<T>`, `operator<=>` = default, a copy constructor, `operator<<` | **Implemented** (round E3): `struct T : Equality, Hashing, Ordered, Copying, Text`, each made field by field | |
 | `#pragma pack(1)`, `alignas(16)` | **Implemented** (round E3): `@packed`, `@align(16)` before the struct | |
@@ -917,6 +918,38 @@ Use this list before porting. "Planned" items have a place in the design note
 | Arrays over 1 MiB on the stack | **Planned** (23.2 row 23) | `List<T>` |
 | Calling C++ classes or mangled names | not planned: C functions only | wrap C++ in `extern "C"` functions |
 | macOS, Windows on ARM, WebAssembly targets | parked (CLAUDE.md rule 14) | |
+
+## Upgrading older OkayScript: okayscript migrate
+
+OkayScript written before December 2026 uses names that today's compiler refuses (OS2100, OS2101, OS2102, OS2109,
+OS2120). One command upgrades a whole project, and the editor offers the same when such a project opens:
+
+```text
+okayscript migrate MyGame            a report: which files would change, and how (nothing is written)
+okayscript migrate MyGame --diff     the same with each changed line
+okayscript migrate MyGame --apply    a backup in MyGame/.okayscript-backup/<date-time>/, then the upgrade
+```
+
+What changes (old on the left):
+
+```text
+i32 count = 0                         int count = 0
+str name                              string_view name
+long Add(long a, long b) { }          function Add(long a, long b) -> long { }
+void Init(ref this, long h) { }       constructor(long h) { }          (in a struct or a class)
+update(dt) { }                        function update(dt) { }          (a script for the VM)
+import std.math                       import okay.math
+h = math.WrappingMul(h, k)            h *%= k
+math.SinF32(x)                        math.Sin(x)
+```
+
+and, in module files, a run of `s.Append(..)`, `s.AppendU64(..)`, `s.PushByte(..)` lines on one string becomes one
+`s.Append($"..")`, and an index loop over a List, array or slice that only reads its items becomes a `foreach`
+(`for (int i = 0; i < 8; i++)` becomes `for i in 0..8`). A file the tool does not understand (an unclosed string or
+bracket, not UTF-8, a result the parser or the compiler would refuse) is listed as refused and left as it is; while
+one is refused `--apply` writes nothing unless `--skip-refused`. Running it again after `--apply` changes nothing.
+Not upgraded yet: visibility (`public`), which the compiler asks for with OS2030. All options:
+[Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate).
 
 ## Moving a C++ project step by step
 

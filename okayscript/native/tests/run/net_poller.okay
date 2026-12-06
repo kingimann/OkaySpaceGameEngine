@@ -1,0 +1,163 @@
+module net_poller
+import okay.net
+
+// net.Poller (stage 14): one thread serves fifty connections over loopback with non-blocking sockets. The listener,
+// the server's end of each connection and each client are all watched by one poller; every Wait says which are ready,
+// and each is read until WouldBlock (the poller is level-triggered). Each client sends a line, the server echoes it,
+// the client checks it and closes; the server sees the close (a read of 0) and stops watching. Then: Wait with nothing
+// ready times out, a Wake makes a waiting Wait return, Change and Remove, and a closed poller. Linux: epoll; Windows:
+// WSAPoll (okay/net/windows.okay).
+
+const unsigned long kClients = 50
+const unsigned long kListener = 1000
+const unsigned long kServerBase = 2000
+
+function main() {
+    try {
+        net.Poller p = try net.NewPoller()
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        net.Address at = try server.LocalAddress()
+        try server.SetNonBlocking(true)
+        try p.Add(server.Handle(), kListener, net.kReadable)
+
+        List<net.TcpStream> clients = List<net.TcpStream>()
+        for (unsigned long i = 0; i < kClients; i++) {
+            net.TcpStream c = try net.Connect(at)
+            try c.SetNonBlocking(true)
+            try c.Write($"line {i}\n")
+            try p.Add(c.Handle(), i, net.kReadable)
+            clients.Push(c)
+        }
+        List<net.TcpStream> served = List<net.TcpStream>()
+        List<string> replies = List<string>()
+        for (unsigned long i = 0; i < kClients; i++) {
+            replies.Push(string(""))
+        }
+        unsigned long accepted = 0
+        unsigned long answered = 0
+        unsigned long closedSeen = 0
+        unsigned long waits = 0
+        List<net.Event> events = List<net.Event>()
+        while (closedSeen < kClients && waits < 10000) {
+            waits++
+            try p.Wait(ref events, 2000)
+            if (events.Length() == 0) {
+                print("a wait timed out with work left")
+                break
+            }
+            for (unsigned long e = 0; e < events.Length(); e++) {
+                net.Event ev = events.Get(e)
+                if (ev.token == kListener) {
+                    // every connection that is waiting, until WouldBlock
+                    while (true) {
+                        try {
+                            net.TcpStream s = try server.Accept()
+                            try s.SetNonBlocking(true)
+                            try p.Add(s.Handle(), kServerBase + served.Length(), net.kReadable)
+                            served.Push(s)
+                            accepted++
+                        } catch (net.NetError err) {
+                            if (err != net.NetError.WouldBlock) {
+                                print($"accept: {net.ErrorText(err)}")
+                            }
+                            break
+                        }
+                    }
+                } else if (ev.token >= kServerBase) {
+                    // the server's end: echo what came; a read of 0 is the client's close
+                    ref net.TcpStream s = served.At(ev.token - kServerBase)
+                    while (true) {
+                        string got = string("")
+                        unsigned long n = 0
+                        try {
+                            n = try s.Read(ref got, 64)
+                        } catch (net.NetError err) {
+                            if (err != net.NetError.WouldBlock) {
+                                print($"server read: {net.ErrorText(err)}")
+                            }
+                            break
+                        }
+                        if (n == 0) {
+                            try p.Remove(s.Handle())
+                            try s.Close()
+                            closedSeen++
+                            break
+                        }
+                        try s.Write(got.AsStr())
+                    }
+                } else {
+                    // a client: collect the echo; once the whole line is back, check it and close
+                    ref net.TcpStream c = clients.At(ev.token)
+                    ref string r = replies.At(ev.token)
+                    try {
+                        try c.Read(ref r, 64)
+                    } catch (net.NetError err) {
+                        if (err != net.NetError.WouldBlock) {
+                            print($"client read: {net.ErrorText(err)}")
+                        }
+                    }
+                    if (r.Length() > 0 && r.AsStr()[r.Length() - 1] == 10 && c.IsOpen()) {
+                        if (r.AsStr() == $"line {ev.token}\n".AsStr()) {
+                            answered++
+                        }
+                        try p.Remove(c.Handle())
+                        try c.Close()
+                    }
+                }
+            }
+        }
+        print($"accepted {accepted}, answered {answered}, closes seen {closedSeen}, in one thread")
+
+        // nothing ready: Wait times out
+        try p.Wait(ref events, 50)
+        print($"wait with nothing ready: {events.Length()} events")
+        // a Wake: the next Wait returns at once, with no events (it would wait forever otherwise)
+        try p.Wake()
+        try p.Wait(ref events, -1)
+        print($"wait after a wake: {events.Length()} events")
+        net.Waker w = p.MakeWaker()
+        try w.Wake()
+        try w.Wake()
+        try p.Wait(ref events, -1)
+        print($"wait after two wakes by a Waker: {events.Length()} events")
+
+        // Change: a connected client watched for writing is ready at once; for reading (nothing sent) it is not
+        net.TcpStream c = try net.Connect(at)
+        net.TcpStream s = try server.Accept()
+        try c.SetNonBlocking(true)
+        try p.Add(c.Handle(), 7, net.kReadable)
+        try p.Wait(ref events, 50)
+        print($"watching for reading, nothing sent: {events.Length()} events")
+        try p.Change(c.Handle(), 8, net.kReadable | net.kWritable)
+        try p.Wait(ref events, 2000)
+        print($"watching for writing too: {events.Length()} event, token {events.Get(0).token}, writable {events.Get(0).writable}, readable {events.Get(0).readable}")
+        try s.Write("x")
+        try p.Wait(ref events, 2000)
+        print($"after the server writes: readable {events.Get(0).readable}")
+        try s.Close()
+        try p.Change(c.Handle(), 8, net.kReadable)
+        try p.Wait(ref events, 2000)
+        print($"after the server closes: readable {events.Get(0).readable}")
+        try p.Remove(c.Handle())
+        try p.Wait(ref events, 50)
+        print($"removed: {events.Length()} events")
+        try {
+            try p.Remove(c.Handle())
+        } catch (net.NetError err) {
+            print($"remove twice: {net.ErrorText(err)}")
+        }
+        try {
+            try p.Add(c.Handle(), 18446744073709551615, net.kReadable)
+        } catch (net.NetError err) {
+            print($"the all-ones token: {net.ErrorText(err)}")
+        }
+        try p.Close()
+        try {
+            try p.Wait(ref events, 0)
+        } catch (net.NetError err) {
+            print($"wait on a closed poller: {net.ErrorText(err)}")
+        }
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+}

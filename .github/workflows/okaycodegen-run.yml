@@ -22,6 +22,8 @@ on:
       - 'okayscript/okay/**'
       - 'tests/okayscript_compare/**'
       - 'tools/okaycc/**'
+      - 'examples/okayscript_native/**'
+      - 'scripts/build-windows-dist.sh'
       - '.github/workflows/okaycodegen-run.yml'
 
 permissions:
@@ -30,7 +32,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - name: Build OkayCodegen and write the programs
@@ -64,6 +66,15 @@ jobs:
           bash okayscript/native/tests/interop_windows.sh okayscript/native/build/okayscript \
             okayscript/native/build/check_pe out/okayscript/windows-x64-interop
           ls -l out/okayscript/windows-x64-interop
+      # The okayscript.exe a release ships (scripts/build-windows-dist.sh: the native compiler, built by MinGW), with the
+      # example the owner tries (examples/okayscript_native); the Windows job runs the compiler itself on Windows.
+      - name: Build okayscript.exe for Windows (the release's)
+        run: |
+          mkdir -p out/osnative
+          OKAYSCRIPT_OUT="$PWD/out/osnative-build" JOBS=4 bash okayscript/native/build.sh --windows
+          cp out/osnative-build/okayscript.exe examples/okayscript_native/* out/osnative/
+          rm -rf out/osnative-build
+          ls -l out/osnative
       # okay-cc --target arm64: its own run-and-compare C programs (tools/okaycc/tests/progs), built for AArch64 and
       # linked with our C library by OkayCodegen's linker, with the exit code and output of the same programs built for
       # x86-64 and run here. The ARM64 job below runs the AArch64 ones and compares.
@@ -153,6 +164,32 @@ jobs:
               }
             }
           }
+          if ($bad -ne 0) { exit 1 }
+
+      # `okayscript build` on Windows itself (owner rule 4a: what the release ships must work there): the compiler made
+      # by MinGW builds the examples into .exe files, which run and print what the .expected.txt files say.
+      - name: okayscript build on Windows (examples/okayscript_native)
+        shell: pwsh
+        run: |
+          Set-Location .\out\osnative
+          $bad = 0
+          function Same($what, $got, $file) {
+            $want = [System.IO.File]::ReadAllText((Resolve-Path $file)).Replace("`r`n", "`n")
+            $g = ($got -join "`n") + "`n"
+            Write-Host "$what -> '$($g -replace "`n", '\n')'"
+            if ($g -cne $want) { Write-Host "FAIL $what (want '$($want -replace "`n", '\n')')"; $script:bad++ }
+          }
+          .\okayscript.exe --version
+          .\okayscript.exe build hello.okay
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path .\hello.exe)) { Write-Host "FAIL okayscript build hello.okay"; $bad++ }
+          else { Same "hello.exe" (.\hello.exe) "hello.expected.txt" }
+          .\okayscript.exe build --release primes.okay -o primes-release.exe
+          if ($LASTEXITCODE -ne 0) { Write-Host "FAIL okayscript build --release primes.okay"; $bad++ }
+          else {
+            $t = Measure-Command { $out = .\primes-release.exe }
+            Same "primes-release.exe ($([int]$t.TotalMilliseconds) ms)" $out "primes.expected.txt"
+          }
+          Same "okayscript run hello.okay" (.\okayscript.exe run hello.okay) "hello.expected.txt"
           if ($bad -ne 0) { exit 1 }
 
   arm64:

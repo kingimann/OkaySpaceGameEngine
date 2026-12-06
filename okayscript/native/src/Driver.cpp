@@ -5,6 +5,8 @@
 //   okayscript check <file.okay> [--target <t>] [--emit exe|obj]  find mistakes without building
 //   okayscript script [limits] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
 //   okayscript lsp                      the language server for editors (Lsp.hpp, design note 31)
+//   okayscript migrate <folder> [--apply]  upgrade a project's OkayScript (okayscript/src/Migrate.cpp, run by the VM
+//                                       command line; here its upgraded module files are also checked by this compiler)
 // Anything else goes to the VM command line (okayscript/cli/main.cpp) as before, so `okayscript file.okay` is the same
 // as `okayscript script file.okay`. A program file (no `module` line: its top-level statements are the program) or a
 // module file with `function main()` becomes an executable made by OkayCodegen for the
@@ -25,6 +27,7 @@
 #include "StdFiles.hpp"
 #include "Target.hpp"
 #include "WindowsOs.hpp"
+#include "okayscript/Migrate.hpp"
 
 #include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
@@ -83,6 +86,7 @@ int Usage(const std::string& why) {
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
                  "       okayscript lsp\n"
+                 "       okayscript migrate <project folder> [--apply]   (okayscript migrate --help)\n"
                  "targets: " << TargetNames() << " (default " << TargetName(HostTarget()) << ")\n";
     return 64;
 }
@@ -97,6 +101,7 @@ int Help(bool asked) {
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj])\n"
          "  script <file.okay>   run it on the script VM, the engine's scripting mode ([limits] before the file, [args...])\n"
          "  lsp                  the language server for editors\n"
+         "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
          "targets: "
@@ -135,8 +140,9 @@ int CheckOrReport(const std::string& input, const std::string& source, Target ta
     return 0;
 }
 
-// The kernel32.dll functions a windows-x64 program imports: the compiler's operating system layer's (WindowsOs.hpp),
-// then the program's `extern "C"` functions (okay.os.layer's Windows file, design note 28), each once; with the argument
+// The DLL functions a windows-x64 program imports: the compiler's operating system layer's (WindowsOs.hpp), then the
+// program's `extern "C"` functions (okay.os.layer's Windows file, design note 28; okay.net.layer's, whose Winsock
+// functions come from ws2_32.dll: WindowsImportDll), each once; with the argument
 // counts of those that take more than 6 (their adapters copy the rest from the stack).
 std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string, int>& args) {
     std::vector<std::string> names = WindowsImports(p.usesThreads);
@@ -249,6 +255,8 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         okaycodegen::x64::PeOptions po;
         po.systemVInside = true;
         po.imports = Kernel32Imports(*p, po.importArgs);
+        for (const std::string& n : po.imports)
+            if (std::string(WindowsImportDll(n)) != "kernel32.dll") po.importDlls[n] = WindowsImportDll(n);
         po.stackReserve = 8u << 20;
         kernel32 = po.imports;
         if (o.standIns && po.imports.size() > WindowsImports(p->usesThreads).size()) {
@@ -434,7 +442,7 @@ int NativeMain(int argc, char** argv) {
             for (const MapEntry& e : map) mf << e.kind << " " << e.name << " " << e.module << "\n";
             if (!o.emitObj) mf << "start _start okaycodegen\n";
             if (o.target == Target::WindowsX64)
-                for (const std::string& n : kernel32) mf << "import " << n << " kernel32.dll\n";
+                for (const std::string& n : kernel32) mf << "import " << n << " " << WindowsImportDll(n) << "\n";
             if (!mf) {
                 std::cerr << "okayscript: can't write " << o.mapPath << "\n";
                 return 73;
@@ -450,7 +458,25 @@ int NativeMain(int argc, char** argv) {
 }  // namespace native
 }  // namespace okayscript
 
+// `okayscript migrate` (okayscript/src/Migrate.cpp) checks each upgraded module file with this compiler's front end, as
+// `okayscript check` does: a module with no main as an object, a program as a program.
+okayscript::migrate::ModuleCheck MigrateCheck(const std::string& path, const std::string& source,
+                                              const okayscript::migrate::ReadText& read) {
+    using namespace okayscript::native;
+    FrontendResult r = CheckSource(path, source, HostTarget(), false, read);
+    if (r.status != 0 && r.code == "OS2014") r = CheckSource(path, source, HostTarget(), true, read);
+    okayscript::migrate::ModuleCheck mc;
+    if (r.status == 0) return mc;
+    mc.ok = false;
+    mc.inThisFile = r.errorFile == 0;
+    mc.code = r.code;
+    mc.line = r.line;
+    mc.message = r.message;
+    return mc;
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "migrate") == 0) okayscript::migrate::SetModuleChecker(MigrateCheck);
     if (argc >= 2 && (std::strcmp(argv[1], "build") == 0 || std::strcmp(argv[1], "check") == 0 ||
                       std::strcmp(argv[1], "run") == 0))
         return okayscript::native::NativeMain(argc, argv);

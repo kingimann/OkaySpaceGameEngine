@@ -1,0 +1,5 @@
+// Round E8 (X27): a function of another module is exported by a function of this one that calls it.
+import okay.math
+export "C" "okay_" {
+    sqrt = math.Sqrt
+}

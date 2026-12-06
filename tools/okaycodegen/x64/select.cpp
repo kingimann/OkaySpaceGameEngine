@@ -4,6 +4,7 @@
 // unchanged (OkayCodegen stage 1). Encodings from the Intel SDM vol. 2.
 #include "x64/select.hpp"
 
+#include "obj/debug_info.hpp"
 #include "x64/abi_sysv.hpp"
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
@@ -1521,6 +1522,90 @@ void emitMem(Image& im, const Inst& in, int localOff) {
     }
 }
 
+// The debugger's view of function f (Image::debugFuncs, obj/debug_info.hpp): its range, the frame base (rbp, set by
+// the prologue) and where each named variable lives for the whole function: its value's register home, else its stack
+// slot; a variable held by address is the memory at that address (a Local's own place in the frame when the address is
+// one). A variable whose value no instruction mentions any more (the optimizer folded it away) gets no location.
+// Register numbers: the System V AMD64 psABI's DWARF register mapping (figure 3.36): rax 0, rdx 1, rcx 2, rbx 3, rsi 4,
+// rdi 5, rbp 6, rsp 7, r8-r15 8-15, xmm0-xmm15 17-32.
+int dwarfRegOf(int machine) {
+    static const int map[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
+    return machine >= 0 && machine < 16 ? map[machine] : -1;
+}
+
+void recordDebug(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff, const RegHomes& homes) {
+    Image::DebugFunc df;
+    df.name = f.debugName.empty() ? f.name : f.debugName;
+    df.start = start;
+    df.end = im.bytes.size();
+    df.file = f.debugFile;
+    df.line = f.debugLine;
+    dwarfOpBreg(df.frameBase, dwarfRegOf(Rbp), 0);
+    std::set<int> seen;
+    std::map<int, int> localAt;  // the value a Local makes -> its place below rbp
+    std::size_t k = 0;
+    auto see = [&](const Operand& o) {
+        if (o.kind == Operand::Kind::Reg) seen.insert(o.reg);
+    };
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code) {
+            if (in.dst >= 0) seen.insert(in.dst);
+            see(in.a);
+            see(in.b);
+            for (const Operand& o : in.args) see(o);
+            for (const Operand& o : in.memArgs) see(o);
+            for (const Operand& o : in.fpArgs) see(o);
+            if (in.op == Inst::Op::Local && k < localOff.size()) localAt[in.dst] = localOff[k++];
+        }
+    for (int i = 0; i < f.params; ++i) seen.insert(i);
+    for (int r : f.fpParams) seen.insert(r);
+    const std::vector<char> vec = vectorRegs(f);
+    const auto ep = im.labels.find(f.name + "_epilogue");
+    const std::size_t epilogueAt = ep != im.labels.end() ? ep->second : im.bytes.size();
+    for (const DebugVar& v : f.debugVars) {
+        Image::DebugVarLoc d;
+        d.name = v.name;
+        d.type = v.type;
+        d.param = v.param;
+        d.line = v.line;
+        const int r = v.reg;
+        const bool vector = r >= 0 && static_cast<std::size_t>(r) < vec.size() && vec[static_cast<std::size_t>(r)];
+        if (r >= 0 && seen.count(r) && !vector) {
+            auto local = localAt.find(r);
+            if (v.indirect && local != localAt.end()) {
+                dwarfOpFbreg(d.loc, local->second);
+            } else if (intRegOf(r) >= 0 || fpHome(r) >= 0) {
+                if (intRegOf(r) >= 0) {
+                    if (v.indirect) dwarfOpBreg(d.loc, dwarfRegOf(intRegOf(r)), 0);
+                    else dwarfOpReg(d.loc, dwarfRegOf(intRegOf(r)));
+                } else if (!v.indirect) {
+                    dwarfOpReg(d.loc, 17 + fpHome(r));
+                }
+                // A home register holds the value only over its live interval (the allocator gives the register to
+                // other values outside it): the location is a list with that one range, from the instruction that
+                // starts the interval (the function's start for a parameter) to the end of the one that ends it.
+                const std::size_t ri = static_cast<std::size_t>(r);
+                const int b = ri < homes.liveBegin.size() ? homes.liveBegin[ri] : -2;
+                const int e = ri < homes.liveEnd.size() ? homes.liveEnd[ri] : -2;
+                if (b < -1 || e < 0 || static_cast<std::size_t>(e) >= im.instStarts.size()) {
+                    d.loc.clear();
+                } else {
+                    const bool param = r < f.params || std::find(f.fpParams.begin(), f.fpParams.end(), r) != f.fpParams.end();
+                    d.from = param || b <= 0 ? start : im.instStarts[static_cast<std::size_t>(b)];
+                    d.to = static_cast<std::size_t>(e) + 1 < im.instStarts.size() ? im.instStarts[static_cast<std::size_t>(e) + 1]
+                                                                              : epilogueAt;
+                    if (d.to <= d.from) d.loc.clear();
+                }
+            } else {
+                dwarfOpFbreg(d.loc, slotDisp(r));
+                if (v.indirect) dwarfOpDeref(d.loc);
+            }
+        }
+        df.vars.push_back(std::move(d));
+    }
+    im.debugFuncs.push_back(std::move(df));
+}
+
 }  // namespace
 
 void selectFunction(Image& im, const Function& original, Target target) {
@@ -1720,6 +1805,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     note(im, [] { return std::string("ret"); });
     u8(im, 0xC3);
     im.frames.back().end = im.bytes.size();
+    if (!f.debugVars.empty() || !f.debugName.empty()) recordDebug(im, f, start, localOff, homes);
     curHomes = nullptr;
     const std::size_t codeEnd = im.bytes.size();
     emitPool(im);

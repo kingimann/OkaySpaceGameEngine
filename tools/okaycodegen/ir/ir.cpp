@@ -549,6 +549,8 @@ RegHomes assignRegs(const Function& f, FloatPool pool) {
     h.fhome.assign(static_cast<std::size_t>(nregs), -1);
     h.vec = isVec;
     h.pool = pool;
+    h.liveBegin = begin;
+    h.liveEnd = end;
     if (!gAllocate) return h;
 
     std::vector<const Inst*> instAt(static_cast<std::size_t>(at), nullptr);

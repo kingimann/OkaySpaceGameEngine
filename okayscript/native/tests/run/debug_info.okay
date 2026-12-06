@@ -1,0 +1,40 @@
+module debug_info
+
+// DWARF .debug_info (stage 12): the types and variables a debugger sees. check_dwarf reads debug_info.vars against the
+// executable's .debug_info; tests/gdb/run_gdb.sh stops in Area under gdb and prints these values. Built with --no-opt
+// (debug_info.flags): the optimizer folds constants and splits small structs, and a variable it removed has no place a
+// debugger can read (gdb says <optimized out>). `weights[scale - 1]` and the `if` keep weights and color real values.
+
+struct Point {
+    int x
+    int y
+}
+
+enum Color { Red, Green = 5, Blue }
+
+enum Shape {
+    Dot,
+    Box(int w, int h)
+}
+
+function Area(Point p, int scale) -> long {
+    int[3] weights = [1, 2, 3]
+    var color = Color.Red
+    if (scale > 1) {
+        color = Color.Green
+    }
+    var shape = Shape.Box(p.x, p.y)
+    string_view label = "area"
+    double half = 0.5
+    long total = p.x * p.y * scale + weights[scale - 1]
+    print($"{label} {total} {half} {color as int}")
+    match (shape) {
+        Box(w, h) => return total + w * 0 + h * 0
+        Dot => return 0
+    }
+}
+
+function main() {
+    var p = Point { x = 3, y = 4 }
+    print(Area(p, 2))
+}

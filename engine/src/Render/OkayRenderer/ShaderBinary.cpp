@@ -236,6 +236,12 @@ ShaderBinary MakeStageBinary(const oshader::CompiledProgram& p, oshader::Stage s
             bu.regCount = kVulkanStorageBuffer;
             b.uniforms.push_back(bu);
         }
+    // Direct3D: an indirect buffer is a raw buffer in our HLSL (RWByteAddressBuffer: Store4 and InterlockedAdd at byte
+    // addresses). bgfx binds a raw view only where the container's raw UAV mask has the stage's bit; without it, it binds
+    // its typed R32G32B32A32_UINT view, which a byte-address buffer cannot use (seen on WARP: most commands never drew).
+    if (comp && target == ShaderTarget::Dxbc)
+        for (const oshader::ProgramBuffer& pb : p.buffers)
+            if (pb.indirect && pb.stage >= 0 && pb.stage < 32) b.rawUavMask |= 1u << (unsigned)pb.stage;
     if (!frag && !comp)
         for (const oshader::ProgramAttribute& a : p.attributes) b.attributes.push_back(AttributeId(a.name));
     b.blockSize = (std::uint16_t)L.blockSize;

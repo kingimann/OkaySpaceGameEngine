@@ -517,6 +517,16 @@ int main() {
         CHECK(Has(oshader::CompileProgram(Prog("indirect d;", kClip, "")).FirstError(), "only reads buffers"));
         CHECK(Has(oshader::CompileProgram(Prog("", kClip, "vec3 g = globalId;")).FirstError(), "compute block"));
         CHECK(Has(oshader::CompileProgram(Prog("", kClip, "") + "compute(8) { }\n").FirstError(), "no vertex or fragment block"));
+        // Direct3D: the indirect buffer is raw in the HLSL (RWByteAddressBuffer), so its stage's bit is in the container's
+        // raw UAV mask (bgfx then binds the raw view); the typed vec4 buffers are not.
+        if (c.ok) {
+            const okr::ShaderBinary db = okr::MakeStageBinary(c, Stage::Compute, okr::ShaderTarget::Dxbc, {0x44, 0x58, 0x42, 0x43});
+            std::uint32_t want = 0;
+            for (const oshader::ProgramBuffer& pb : c.buffers) if (pb.indirect) want |= 1u << (unsigned)pb.stage;
+            CHECK(want != 0 && db.rawUavMask == want && db.rawSrvMask == 0);
+            CHECK(Has(c.compute.hlsl, "RWByteAddressBuffer okb_"));
+            CHECK(okr::MakeStageBinary(c, Stage::Compute, okr::ShaderTarget::Spirv).rawUavMask == 0);
+        }
         // The bgfx compute containers: 'C', the uniform table; Vulkan lists each buffer (type End, binding 2 + stage).
         if (c.ok) {
             for (okr::ShaderTarget t : {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv, okr::ShaderTarget::Msl}) {

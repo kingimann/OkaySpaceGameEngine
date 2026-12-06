@@ -1,0 +1,3 @@
+// Design note 73: `emit` needs the event's arguments in parentheses.
+event Tick(int n)
+emit Tick

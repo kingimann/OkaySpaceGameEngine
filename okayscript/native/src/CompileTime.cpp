@@ -900,12 +900,21 @@ private:
         Step(s.line, s.col);
         switch (s.kind) {
         case StmtKind::Block:
-        case StmtKind::Unsafe:
+        case StmtKind::Unsafe: {
+            // round E8: a `defer`'s statement runs when the block is left, the latest first (it cannot leave itself)
+            std::vector<const Stmt*> deferred;
+            Flow out = Flow::Next;
             for (const auto& k : s.body) {
-                Flow f = Exec(*k);
-                if (f != Flow::Next) return f;
+                if (k->kind == StmtKind::Defer) {
+                    deferred.push_back(k->body[0].get());
+                    continue;
+                }
+                out = Exec(*k);
+                if (out != Flow::Next) break;
             }
-            return Flow::Next;
+            for (auto it = deferred.rbegin(); it != deferred.rend(); ++it) Exec(**it);
+            return out;
+        }
         case StmtKind::Const:
             return Flow::Next;  // a local constant: its uses were folded
         case StmtKind::VarDecl: {

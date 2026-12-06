@@ -1,0 +1,5 @@
+// Round E8 (X27): a generic function has no one C signature.
+function Twice<T>(T x) -> T { return x }
+export "C" "okay_" {
+    twice = Twice
+}

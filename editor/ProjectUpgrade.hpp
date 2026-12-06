@@ -340,4 +340,12 @@ private:
     std::optional<Launch> launch_;
 };
 
+/// Height in pixels of File > Project Upgrade's backup list for `rows` backups: one 64 px row each plus 6 px, at most
+/// 206 px (three rows, then it scrolls). Never 0 for a list with rows: an ImGui child of height 0 fills the rest of the
+/// window, which grew the self-sizing window without end (2.904.0.756). An empty list gets no child at all.
+inline float BackupListHeight(std::size_t rows) {
+    const float h = (float)rows * 64.0f + 6.0f;
+    return h < 206.0f ? h : 206.0f;
+}
+
 }  // namespace okayup

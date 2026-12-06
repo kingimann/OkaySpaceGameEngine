@@ -44,6 +44,11 @@ public:
     void Run(const std::string& source, const std::string& file = "");
     /// Parse and add the functions without running anything (SyntaxError on failure).
     void Load(const std::string& source, const std::string& file = "");
+    /// Run the script's tasks (`async function` calls, design note 73) that are ready, until none is; with
+    /// waitForDelays also wait for every delay(ms) still running. Run does the first at its end; a host that keeps a
+    /// script alive calls RunTasks(false) once a frame, and a program that ends calls RunTasks(true). A task's error
+    /// that nobody awaited is thrown here.
+    void RunTasks(bool waitForDelays);
 
     bool HasFunction(const std::string& name) const;
     /// Parameters of a script function (empty when there is none).

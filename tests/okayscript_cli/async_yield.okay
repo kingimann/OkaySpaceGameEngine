@@ -1,0 +1,4 @@
+// an async function returns its result; it does not yield values.
+async function Count() {
+    yield 1
+}

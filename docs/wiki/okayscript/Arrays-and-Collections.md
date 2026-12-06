@@ -111,7 +111,8 @@ function can take arrays of every length.
   where they are). A class object cannot hold a slice (OS2161).
 - An array literal can be given where a slice is wanted (`Sum([1, 2, 3])`); its items live as long as the function.
 - `list.Items()` is a List's items as a slice. In `unsafe` code, `p[a..b]` makes a slice from a pointer (nothing is
-  checked).
+  checked). `s.Data()` is a slice's first item as a pointer (round E8, as on a `string_view`): taking it is safe, using
+  it needs `unsafe`; it is for a hot loop after the slice's length has been checked once.
 
 ```okayscript run
 function Fill(int[] s, int v) {
@@ -486,7 +487,7 @@ panic: Pop on an empty List
 ## List and Map literals, and the familiar names
 
 Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 5, design
-note section 72.2). The script VM has its own literals and names (`[1, 2]`, `{"a": 1}`, Add, Count, ...) but no
+note section 74.2). The script VM has its own literals and names (`[1, 2]`, `{"a": 1}`, Add, Count, ...) but no
 `RemoveLast` and no element type checks; the two are not the same language yet.
 
 - `[a, b, c]` where a `List<T>` is wanted (a declared variable, an assignment, an argument, a return, an item of

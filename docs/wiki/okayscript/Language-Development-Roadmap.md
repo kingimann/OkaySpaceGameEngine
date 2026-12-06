@@ -83,8 +83,8 @@ pass and the code that uses it is migrated. This table changes in the same chang
 | 7 | Default parameters | **Implemented** | yes | yes | [Functions and Control Flow](Functions-and-Control-Flow) |
 | 8 | Named arguments | **Incomplete** (native done 2026-12-05) | yes (2026-12-05): `F(1, b: 5)` for functions, methods, constructors and generics, checked while compiling (unknown name OS2240, given twice OS2241, positional after named OS2242, missing OS2243, a reordering of two arguments with effects OS2244, a call by position only OS2245), with default parameters; the same code as the positional call; not for interface methods through an interface value; tests `run/named_args`, `bad/named_arg_*` | yes (`F(1, b: 5)`, checked at run time) | [Functions and Control Flow](Functions-and-Control-Flow) |
 | 9 | Properties with `get`/`set` | **Incomplete** (native done 2026-12-05) | yes (2026-12-05): `int Hp { get => hp  set { hp = value } }` in structs and classes, `int Hp { get set }` in interfaces (used through interface values and constrained generics); reads and writes compile to direct calls of the accessor methods (inlined when small); `+=`, `++` on properties; not in `extend`, no auto-properties; tests `run/properties`, `bad/property_*` | yes | [Structures and Objects](Structures-and-Objects) |
-| 10 | `async`/`await` with a real scheduler | **Planned** | no: the words are reserved and refused (OS2011) | no (engine coroutines run one OS thread each) | [Multithreading and Async](Multithreading-and-Async) |
-| 11 | Events: `event`, `emit`, subscribe/unsubscribe | **Incomplete** | no | `event` with `+=`/`-=`, raised by a call; no `emit` | [Structures and Objects](Structures-and-Objects) |
+| 10 | `async`/`await` with a real scheduler | **Implemented** | yes: `async function`, `Task<T>`/`TaskThrows<T,E>`, `await`, timers on the okay.async worker pool (OS2200-2209; tests run/async_*, bad/async_*) | yes: own cooperative scheduler, `delay`/`wait`/`done`, Op::Await; the engine does not call `RunTasks` each frame yet | [Multithreading and Async](Multithreading-and-Async) |
+| 11 | Events: `event`, `emit`, subscribe/unsubscribe | **Implemented** | yes: okay.core `Event<F>`, `event`/`emit`/`+=`/`-=`/`Cancel`, handlers in the order added, safe removal during an emit (OS2220-2224) | yes: `emit`, safe removal during an emit, `-=` removes the most recent equal handler | [Structures and Objects](Structures-and-Objects) |
 | 12 | Consistent naming | **Incomplete** | a PascalCase habit, not enforced; `print`, `.length`, `string` are lowercase | the engine's script API is snake_case; `len()`, `Count` | [Language Reference](Language-Reference), [Standard Library Reference](Standard-Library-Reference) |
 | 13 | One syntax for native and VM | **Planned** | module files | its own parser; since 2026-12-04 it refuses a module file at the `module` line instead of running it with float numbers (it printed `5000000000` for `5000000000 + 1`) | [Compiler Architecture](Compiler-Architecture), [Compiler Commands and Options](Compiler-Commands-and-Options) |
 | 14 | Migration of everything, with a tool | **Incomplete** | Implemented (2026-12-05): `okayscript migrate <project folder>` upgrades a project (.okay files and the scripts in scenes and prefabs: type names, declarations, `std.` to `okay.`, wrapping calls, okay.math F32 names, appends and loops in module files), with a dry-run report by default, a backup before `--apply`, idempotent runs, and refusal of files it does not understand or whose output the parser or the native compiler would not accept; the rules are one data file (`okayscript/src/MigrateRules.inc`) shared with `scripts/okayscript_migrate_types.py`, checked byte for byte; the editor offers the upgrade when such a project opens (File > Project Upgrade... > Upgrade scripts); example `examples/okayscript_old_project`. Not yet: the `public` visibility step, top-level programs (step 6), Markdown and C++-string files (script only) | the same tool (script files: C#-style functions, `name(..) { }`, constructors named like their class); projects outside the repository are not migrated | [C++ to OkayScript Migration Guide](Cpp-to-OkayScript-Migration-Guide), [Compiler Commands and Options](Compiler-Commands-and-Options) |
@@ -115,7 +115,33 @@ keeps the benchmark check at or below its baseline (CLAUDE.md rule 2b).
 | E5 Text | interpolation `$"..{x}..{v:x16}"` with our own marks (x X + 0 width .N); okay.text's text tools as methods of string_view and string (Find, Contains, Trim, Split/Lines in `foreach` with no copies, Replace, Repeat, ToUpper, ParseLong/ParseDouble/ParseHex); `List.Join`; `foreach` over a struct with `Next()`; `okay.hash` (one FNV-1a, the Map hashes, Mix); the view rule (OS2155-OS2158); a `string` read as a `string_view` | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; the script VM keeps its own `format` | interpolation compiles to the same `--release --ir` as the appends by hand on all three targets (`tests/same_code/interp_append`); the view rule refuses 25 kinds of misuse (`tests/bad/view_*`) and found one real ordering hazard in the JSON reader; string_bench 37 to 23 lines (189 to 106 tokens), engine.core.rng 174 to 138, 4 FNV-1a copies to 1, the migration tool joined 41 append runs (140 lines to 41); new `text_bench` (Split, Trim, Join, Replace on a 20,000-record text) 1.65x the C++ (std::string_view, memchr); string_bench 0.85x the C++; benchmarks: string_bench -2.32%, json_bench -2.93%, json_typed_bench -0.56% instructions, every other count the same |
 | E6 Queries | queries on List, arrays, slices, Map, text, ranges, `Iterate` and walks with `Next()` (Keep, Convert, Indexed, First, After, Reversed, Paired; Total, Combine, CountOf, Any, All, FindFirst, IndexOf, Smallest/Largest(By), ToList, Sorted(By), Unique, Grouped, Joined), compiled into the hand-written loop; a copy of a generic per lambda (called directly, inlined) and `F: (T) => R` type parameters; methods with their own type parameters; `extend List<T>`; interfaces with several bases; `foreach` over List and Map, `foreach (ref x in ..)`; `for i in a..b`; `ref` locals; tuples `(T, U)` and `var (a, b) = ..`; slices as struct fields and results, `List.Items()` | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | the IR of eight queries (filters, counts, ranges, Any, ToList, Indexed, a foreach over Keep+Convert, a Map) the same as the loops written by hand (`tests/same_code/queries`); dispatch_bench (lambdas given to a function) 121.3 M to 77.1 M executed instructions (-36.5%); new query_bench (10,000,000 numbers: filters, counts, totals, Any, a generic given a lambda, Grouped) 0.437 s against 0.331 s for the C++ (1.32x) and the time of the same loops written by hand; `run_compare.sh` geometric mean 1.07 over 18 benchmarks; the migration tool (`--loops`) turned 13 index loops into foreach and 192 into ranges in 83 files; signed division by a constant is a multiply on x86-64; every other benchmark count the same (lexer_bench -0.10%); thread_sum and map_bench rewritten with ranges and a foreach (tokens 271 to 255, 254 to 219) |
 | E7 Threads | structured threads: `thread.Gather(n, (i) => ..)` (results in order), `thread.Each(count, parts, (first, end) => ..)` (replaces ParallelFor and its job struct), `thread.Scope((s) => { s.Start(() => ..) })`; lambdas read the caller's locals in place, checked (read only OS2171, Shareable OS2172, a Scope's own locals OS2173); a lambda that throws makes the call throw the first error in task order once all ended (OS2174); `spawn () => ..` with copies of what it uses | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64; not in the script VM | thread_sum rewritten with Gather and queries: 44 to 30 lines (255 to 182 tokens; the C++ is 34 / 277), 0.150 s against 0.199 s before and 0.160 s for the C++, 15% fewer executed instructions; new thread_scope_bench (3,000 rounds of Gather and Scope, against std::thread) 1.2x to 1.4x the C++ (each task is a new thread); every other benchmark count the same; `run_compare.sh` geometric mean 1.04 over 19 benchmarks; 26 refusal tests and 6 run tests; the thread stress test (22 programs, 100 runs each on three targets) 0 failures, after it found a Scope task's captures in a frame that had ended (fixed) |
-| E8 Interop and safety | slices in structs and results, `export "C"` lists, `defer` | **Planned** | |
+| E8 Interop and safety | `export "C"` lists (`export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }`: one C function per entry; `ref this` and `ref` parameters as pointers, slices as a pointer and a count, a null pointer a panic that names the function and parameter; OS2180, OS2181); the safe forms that replace the ports' pointer code (slices, `ref`, `math.Bits`, the lists; okay.core's `Utf8DecodeAt`/`Utf8EncodeAt`, a slice `hash.Fnv1aBytes`); `defer stmt` (at every way out of its block, latest first; OS2183 to OS2186); four library functions that took pointers without being `unsafe` (`Utf8Decode`, `PanicSite`, `MainError`, `ClassLeakCheck`) now are. Slices as struct fields and results came with E6 | **Implemented** 2026-12-05, native compiler, linux-x64, linux-arm64, windows-x64 (`defer` also while compiling); not in the script VM | the seven engine ports only the comparison programs link (vec3, bounds, noise, rng, utf8, base64, checksum): lines inside `unsafe` 457 to 61 (what stays: four hot loops that check the room once and go through the slice's pointer, `s.Data()`, so the ports keep their speed; two `string_view` adapters; a timing loop), `unsafe` blocks 51 to 7, unsafe functions 27 to 0, whole files 1,285 to 1,218 lines (9,744 to 8,269 tokens), results bit for bit the same as the C++ on every comparison, the comparison programs' timings the same as before; the list's functions the same `--release --ir` as wrappers written by hand with the same null checks, and the safe forms the same IR as the unsafe code they replace, on all three targets (`tests/same_code/export_list`, `safe_forms`); the library's lines inside `unsafe` 2,766 to 2,760; inflate, deflate, brotli and png_filter (engine-linked, 2,273 lines inside `unsafe`) not moved. Benchmarks: every count +0.00%; 28 refusal tests (13 `defer`, 15 lists), 4 run and 3 panic tests, 2 same_code pairs, an interop program |
+
+**The eight rounds against the plan's target** (the ten programs of the plan with a C++ original; code lines / tokens,
+counted by the plan's script; ports without their C interface and benchmark entry points; after-E8 programs compiled
+and run with the same output as before):
+
+| Program | C++ | OkayScript before E1 | after E8 | after E8 / C++ (lines) |
+|---|---|---|---|---|
+| `engine/math/vec3.okay` | 143 / 1,442 | 124 / 912 | 71 / 704 | 0.50 |
+| `engine/math/bounds.okay` | 102 / 762 | 173 / 1,388 | 155 / 1,106 | 1.52 |
+| `engine/core/rng.okay` | 137 / 1,114 | 174 / 1,159 | 143 / 933 | 1.04 |
+| `engine/core/base64.okay` | 126 / 1,158 | 163 / 1,128 | 175 / 1,205 | 1.39 |
+| struct keys (assetkey) | 43 / 282 | 86 / 400 | 17 / 117 | 0.40 |
+| cookies save and load | 54 / 554 | 92 / 477 | 19 / 129 | 0.35 |
+| `scene_bench` | 168 / 961 | 115 / 466 | 93 / 433 | 0.55 |
+| `thread_sum` | 34 / 277 | 44 / 268 | 30 / 182 | 0.88 |
+| `string_bench` | 33 / 213 | 37 / 189 | 23 / 106 | 0.70 |
+| `map_bench` | 49 / 301 | 57 / 260 | 57 / 219 | 1.16 |
+| **Total** | **889 / 7,064** | **1,065 / 6,647** | **783 / 5,134** | **0.88** (tokens 0.73) |
+
+The plan's target was 557 lines / 3,791 tokens (0.63x the C++ lines, 0.52x of OkayScript before E1); after the eight
+rounds the ten programs are 0.74x of before E1 in lines (0.77x in tokens) and 0.88x the C++ (0.73x in tokens). Met
+for the programs made of types, data and collections (struct keys 0.40x the C++, cookies 0.35x, vec3 0.50x, scene
+0.55x); not met for the bit-level ports (bounds, base64, rng; base64 grew in E8 by its checked fast paths) and map_bench, which was not rewritten with the views the
+plan sketched (its `Keys(n)` walk). The plan's sketches counted features as they were drawn, not as compiled; the
+numbers here are of programs that compile and run.
+
 
 Details of E1: [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values),
 [Data Types and Variables](Data-Types-and-Variables#shorter-optionals),
@@ -156,7 +182,7 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 11 | Optimizer | **Done for the speed target** | 2026-12-02/03 (sections 25, 26, 32, 39, 45) | loop versioning for bounds checks, specialization for function values, struct results in registers, AArch64 division by a constant and addressing modes; the IR stays non-SSA (decided, see below) |
 | 12 | Debug and tools | **Partly done** | language server 2026-12-03 (section 31); unwind tables (44) | DWARF types and variables, `okayscript debug`, `profile`, `fmt`, `migrate`; rename in the language server |
 | 13 | ARM64 | **Done in our simulator; partly on real ARM64** | 2026-12-02/03 (sections 18, 20, 37) | the exit test asks for the whole test set on an ARM64 runner: 36 programs and 11 interop programs run there today |
-| 14 | Async and networking | **Planned** | | `async`/`await` (the words are reserved and refused), an executor, epoll and IOCP, `okay.net` |
+| 14 | Async and networking | **In part** | 2026-12-05 | the executor, `async`/`await` and timers are done; epoll and IOCP I/O and `okay.net` are still planned |
 | 15 | Self-hosting; engine scripts native | **Started** (step 1 of 5) | lexer 2026-12-03 (section 27) | the parser, checker, lowering and back end in OkayScript; `GameScripts.dll` for engine scripts |
 
 "Done in our simulator / stand-ins" is explained on [Platform Compatibility](Platform-Compatibility).
@@ -244,7 +270,7 @@ Planned sketch (not compiled today):
     print("hello")          // a whole program: no module line, no main()
 ```
 
-**Expressiveness rounds E1 to E8.** E1 to E7 **Implemented**, E8 **Planned**; each round is one branch, merged when its tests pass.
+**Expressiveness rounds E1 to E8.** E1 to E8 **Implemented**; each round is one branch, merged when its tests pass.
 
 | Round | What it adds | Status |
 |---|---|---|
@@ -255,10 +281,11 @@ Planned sketch (not compiled today):
 | E5 | Text: interpolation, text tools, one hash module, and the check that a text view never outlives its text | **Implemented** (native compiler) |
 | E6 | Queries over lists and maps, tuples, `for i in a..b` | **Implemented** (native compiler) |
 | E7 | Structured threads (threads that end with the block that starts them) | **Implemented** (native compiler) |
-| E8 | Interop and safety | **Planned** |
+| E8 | Interop and safety: `export "C"` lists, safe forms instead of pointers, `defer` | **Implemented** (native compiler) |
 
-The measured starting point: 10 programs that have a C++ original are 889 lines in C++ and 1,065 lines in OkayScript
-today; the target after the rounds is about 557 lines.
+The measured starting point: 10 programs that have a C++ original were 889 lines in C++ and 1,065 lines in OkayScript
+before E1; the plan's target after the rounds was about 557 lines. After E8 they are 783 lines (the table under
+[Expressiveness rounds](#expressiveness-rounds)).
 
 ```text
 Planned sketch for E1 (not compiled today):
@@ -295,8 +322,8 @@ None of these compile today; the design note gives the intended shape (as `text`
 - `extend` of a generic type, an interface with more than one base, a constraint on an interface's own type parameter
   (each OS2011 today; section 47 lists them as not done).
 - `??` and `?.` on optional values (stage 4 list in section 11; `match` with `Has`/`None` works today).
-- `defer`, attributes such as `@packed`, `@align(16)`, `@c_layout` (the grammar sketch of section 1.4; the compiler
-  never reorders fields, so every struct already has C's layout).
+- `@c_layout` (the grammar sketch of section 1.4; the compiler never reorders fields, so every struct already has C's
+  layout; `defer` came in round E8, `@packed` and `@align(16)` in round E3).
 - `const` generic parameters (`const unsigned long N`).
 - `--freestanding` builds with no OS layer (section 6.5).
 - `okay.io` buffered readers and writers; `okay.crypto` will call libsodium through C interop when needed (CLAUDE.md rule

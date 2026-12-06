@@ -162,7 +162,9 @@ Everything works on all three targets.
 | `WriteAll` | `unsafe function WriteAll(long fd, ptr<unsigned char> p, unsigned long len)` | writes `len` bytes to file descriptor `fd` (1 output, 2 error), repeating until all are out; stops silently on an error |
 | `FormatF64` | `unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned long` | writes the shortest text of `v` (without a newline) into `out` (room for 64 bytes); returns its length |
 | `Utf8Encode` | `unsafe function Utf8Encode(unsigned int cp, ptr<unsigned char> out) -> unsigned long` | the UTF-8 bytes of a code point into `out`; returns how many (1 to 4) |
-| `Utf8Decode` | `function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. |
+| `Utf8Decode` | `unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. (`unsafe` since round E8: it reads `left` bytes at `p`, which nothing checks) |
+| `Utf8DecodeAt` | `function Utf8DecodeAt(unsigned char[] bytes, unsigned long at, ref unsigned int cp) -> unsigned long` | round E8, the safe form on a slice: the character at byte `at` into `cp`, and its byte count (at or past the end: 0, `cp` 0) |
+| `Utf8EncodeAt` | `function Utf8EncodeAt(unsigned int cp, unsigned char[] out, unsigned long at) -> unsigned long` | round E8, the safe form on a slice: `cp` as UTF-8 at byte `at` of `out` (U+FFFD for a value that is not a Unicode scalar); returns how many bytes; past the end of `out` is a panic |
 | `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `function StrEq(string_view a, string_view b) -> bool` and so on | what `==`, `Find`, `StartsWith`, `EndsWith` on `string_view` call |
 | `StrCompare` | `function StrCompare(string_view a, string_view b) -> int` | what `<`, `<=`, `>`, `>=` and `Compare` on text call: below 0, 0 or above 0, by bytes |
 | `Ordered` | `public interface Ordered { function Compare(this, Self other) -> int }` | the constraint of values that can be put in order (round E2): every number, `char`, `string_view` and `string`, and a struct that lists it; a constraint only, never the type of a value (OS2122). On numbers and `char`, `x.Compare(y)` is built in (a NaN gives 0). Round E3: a struct that lists it without writing Compare gets one made field by field (the first field that differs decides) |
@@ -176,8 +178,8 @@ Everything works on all three targets.
 | `EnumEquals`, `EnumHash`, `EnumCompare`, `EnumCopy`, `EnumText` | `function EnumEquals<E>(E a, E b) -> bool` and so on | round E3: what `==`, `Hash()`, `Compare`, `Copy()` and `AppendText` on an enum with values call: the case, then its values in order (text `Rect(2.0, 3.0)`), written with okay.meta's `meta.Cases` |
 | `FormatF32` | `unsafe function FormatF32(float v, ptr<unsigned char> out) -> unsigned long` | round E3: the shortest text of a `float` (as `print` shows it) into `out` (room for 64 bytes); returns its length |
 | `BigSet`, `BigMul`, `BigShl`, `BigMulPow10`, `BigCmp`, `BigAdd`, `BigSub`, `BigShr1`, `BigBitLength`, `BigShr`, `BigBit`, `BigAnyBelow`, `BigAddSmall`, `BigDivSmall` | `unsafe`, on arrays of 32-bit limbs | **internal**: big-integer arithmetic for exact float printing, `ParseF64` and (round E5) `AppendFixed` |
-| `PanicSite` | `function PanicSite(ptr<unsigned long> site, long a, long b, long c)` | **internal**: what a failed check calls to print its panic |
-| `ClassLeakCheck` | `function ClassLeakCheck(ptr<unsigned long> sites)` | **internal**: the debug leak report at the end of `main` |
+| `PanicSite` | `unsafe function PanicSite(ptr<unsigned long> site, long a, long b, long c)` | **internal**: what a failed check calls to print its panic (`unsafe` since round E8, as `MainError` and `ClassLeakCheck`: compiled code calls them with its own records; from safe code they would read any address) |
+| `ClassLeakCheck` | `unsafe function ClassLeakCheck(ptr<unsigned long> sites)` | **internal**: the debug leak report at the end of `main` |
 
 ## okay.mem (prelude)
 
@@ -420,7 +422,7 @@ other programs compare with. Before E5 four modules had a copy of FNV-1a of thei
 | `HashStr` | `function HashStr(string_view s) -> unsigned long` | the bytes of a `string_view`, folded in one at a time and mixed: `Hash(s)` |
 | `HashF64`, `HashF32` | `function HashF64(double x) -> unsigned long` | a float's bits mixed; 0.0 and -0.0 (which are `==`) hash the same |
 | `Fnv1a` | `function Fnv1a(string_view s) -> unsigned long` | 64-bit FNV-1a (Fowler, Noll and Vo's published offset basis and prime); a `string` is taken too (its view) |
-| `Fnv1aBytes` | `unsafe function Fnv1aBytes(ptr<unsigned char> p, unsigned long n, unsigned long h = FNV_OFFSET) -> unsigned long` | FNV-1a over `n` bytes at `p`, going on from `h` |
+| `Fnv1aBytes` | `function Fnv1aBytes(unsigned char[] bytes, unsigned long h = FNV_OFFSET) -> unsigned long` | FNV-1a over the bytes, going on from `h` (round E8: a slice, safe; it took a pointer and a count in `unsafe` code) |
 | `FNV_OFFSET`, `FNV_PRIME` | `public const unsigned long` | 14695981039346656037 and 1099511628211 |
 | `Mix` | `function Mix(unsigned long z) -> unsigned long` | the SplitMix64 finalizer of `z` plus its golden step: every input bit spreads over the output (engine.core.rng forks with it) |
 

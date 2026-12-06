@@ -39,6 +39,17 @@ constexpr int kInlineSlotArg = 120;
 // A leaf called inside a loop up to this size: the call runs every turn, and inlined, the loop's values stay in
 // registers across it and the callee's loads and stores can be merged with the loop's (opt/cse.cpp).
 constexpr int kInlineLoopLeaf = 80;
+// Round I1 (docs/wiki/okayscript/Performance-and-Benchmarks.md): the call site's own context.
+// A callee called inside a loop up to this size even when it calls something itself (List.Push: a test, a store and a
+// call that runs only when the list must grow): the call and its argument moves run every turn, the inner call rarely.
+constexpr int kInlineLoopCall = 30;
+// Each instruction of the callee that a constant argument decides (a compare or branch on the parameter, an operation
+// with it that then folds) lets a dearer callee in by this much, up to kInlineConstMax.
+constexpr int kFoldBonus = 4;
+constexpr int kInlineConstMax = 64;
+// A callee given the address of a function that it calls (a function value passed in): once inlined, that call is a
+// direct call, which can be inlined in turn (opt/devirt.cpp step 2), so it pays for a larger copy.
+constexpr int kInlineFuncArg = 120;
 constexpr int kMaxCalleeBlocks = 24;
 constexpr int kMaxRegsPassed = 4;       // the Windows x64 limit; System V has six
 constexpr int kMaxGrowthPerCaller = 1200;  // instructions added to one caller in one pass
@@ -123,13 +134,6 @@ bool candidate(const Function& f, const std::set<std::string>& localData) {
     return size <= kMaxCalleeInsts;
 }
 
-// A float result: the callee's returns carry it in xmm0 (Ret with fp), and the call reads it so (Call with fp).
-bool returnsFloat(const Function& f) {
-    for (const Block& b : f.blocks)
-        for (const Inst& in : b.code)
-            if (in.op == Inst::Op::Ret && in.a.kind != Operand::Kind::None) return in.fp;
-    return false;
-}
 
 bool callable(const Inst& c, const Function& callee, const Function& caller) {
     if (!(c.op == Inst::Op::Call && !c.func.empty() && c.func == callee.name && callee.name != caller.name &&
@@ -137,6 +141,84 @@ bool callable(const Inst& c, const Function& callee, const Function& caller) {
           static_cast<int>(c.args.size()) == callee.params && c.fpArgs.size() == callee.fpParams.size()))
         return false;
     return c.dst < 0 || c.fp == returnsFloat(callee);
+}
+
+// Whether the callee can return without calling anything: a path from its entry to a Ret through blocks with no call.
+// Such a callee (List.Push: the call only when the list grows) inlined in a loop keeps the loop free of calls on that
+// path; one whose every path calls would only move the call into the loop with more values live across it.
+bool callFreePath(const Function& f) {
+    std::map<std::string, std::size_t> at;
+    for (std::size_t i = 0; i < f.blocks.size(); ++i) at[f.blocks[i].name] = i;
+    std::vector<char> seen(f.blocks.size(), 0);
+    std::vector<std::size_t> work{0};
+    seen[0] = 1;
+    while (!work.empty()) {
+        const std::size_t b = work.back();
+        work.pop_back();
+        bool ends = false, calls = false;
+        for (const Inst& in : f.blocks[b].code) {
+            if (in.op == Inst::Op::Call) {
+                calls = true;
+                break;
+            }
+            if (in.op == Inst::Op::Ret) return true;
+            if (terminatesBlock(in.op)) {
+                ends = true;
+                forEachSuccessor(in, [&](const std::string& l) {
+                    auto it = at.find(l);
+                    if (it != at.end() && !seen[it->second]) {
+                        seen[it->second] = 1;
+                        work.push_back(it->second);
+                    }
+                });
+                break;
+            }
+        }
+        if (!calls && !ends && b + 1 < f.blocks.size() && !seen[b + 1]) {
+            seen[b + 1] = 1;
+            work.push_back(b + 1);
+        }
+    }
+    return false;
+}
+
+// What a call site's arguments let the copy of the callee do: instructions that a constant argument decides (folds),
+// and calls through a parameter that receives a function's address here (knownCalls).
+struct Benefit {
+    int folds = 0;
+    int knownCalls = 0;
+};
+Benefit benefitAt(const Inst& call, const Function& callee, const std::vector<char>& funcAddr) {
+    Benefit g;
+    std::vector<char> constant(static_cast<std::size_t>(std::max(callee.params, 0)), 0), fn = constant;
+    bool any = false;
+    for (int i = 0; i < callee.params && i < static_cast<int>(call.args.size()); ++i) {
+        const Operand& o = call.args[static_cast<std::size_t>(i)];
+        constant[static_cast<std::size_t>(i)] = o.kind == Operand::Kind::Imm;
+        fn[static_cast<std::size_t>(i)] = o.kind == Operand::Kind::Reg && o.reg >= 0 &&
+                                          o.reg < static_cast<int>(funcAddr.size()) && funcAddr[static_cast<std::size_t>(o.reg)];
+        any = any || constant[static_cast<std::size_t>(i)] || fn[static_cast<std::size_t>(i)];
+    }
+    if (!any) return g;
+    // a parameter register written in the callee is not the argument everywhere: only those never written count
+    std::vector<char> written(constant.size(), 0);
+    for (const Block& b : callee.blocks)
+        for (const Inst& in : b.code)
+            forDefs(in, [&](int r) {
+                if (r >= 0 && r < static_cast<int>(written.size())) written[static_cast<std::size_t>(r)] = 1;
+            });
+    auto param = [&](const Operand& o, const std::vector<char>& which) {
+        return o.kind == Operand::Kind::Reg && o.reg >= 0 && o.reg < static_cast<int>(which.size()) &&
+               which[static_cast<std::size_t>(o.reg)] && !written[static_cast<std::size_t>(o.reg)];
+    };
+    for (const Block& b : callee.blocks)
+        for (const Inst& in : b.code) {
+            if (in.op == Inst::Op::Call && in.func.empty() && param(in.a, fn)) ++g.knownCalls;
+            if (in.op == Inst::Op::Call || in.op == Inst::Op::Load || in.op == Inst::Op::Store) continue;
+            if (param(in.a, constant) || param(in.b, constant)) ++g.folds;
+        }
+    g.folds = std::min(g.folds, (kInlineConstMax - kInlineConstArg) / kFoldBonus);
+    return g;
 }
 
 void shiftOperand(Operand& o, int base) {
@@ -224,12 +306,12 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
     caller.blocks.insert(caller.blocks.begin() + static_cast<std::ptrdiff_t>(bi + 1 + callee.blocks.size()), std::move(after));
 }
 
-}  // namespace
-
-void inlineCalls(Module& m) {
+void inlineOnce(Module& m) {
     std::set<std::string> localData;  // writable data with a name only this file sees (the object-file writer's rule)
     for (const Global& g : m.globals)
         if (!g.rodata && (g.localSym || (!g.name.empty() && g.name[0] == '.'))) localData.insert(g.name);
+    std::set<std::string> functions;
+    for (const Function& f : m.funcs) functions.insert(f.name);
     std::map<std::string, Function> body;  // the callees as they are when the pass starts
     for (const Function& f : m.funcs)
         if (candidate(f, localData)) body.emplace(f.name, f);
@@ -250,6 +332,12 @@ void inlineCalls(Module& m) {
                         (in.op == Inst::Op::Add && isSlot(in.a) && in.b.kind == Operand::Kind::Imm))
                         slotAddr[static_cast<std::size_t>(in.dst)] = 1;
                 }
+        // registers that hold the address of a function of this module (a function value passed on)
+        std::vector<char> funcAddr(static_cast<std::size_t>(registerCount(caller)), 0);
+        for (const Block& b : caller.blocks)
+            for (const Inst& in : b.code)
+                if (in.op == Inst::Op::LeaSym && in.dst >= 0 && functions.count(in.func))
+                    funcAddr[static_cast<std::size_t>(in.dst)] = 1;
         int nextReg = registerCount(caller);
         int serial = 0;
         int growth = 0;
@@ -277,8 +365,11 @@ void inlineCalls(Module& m) {
                     slotArg = slotArg || isSlot(o);
                 }
                 const bool hot = loops.count(caller.blocks[bi].name) > 0;
-                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg) && !(leaf && size <= kInlineLeaf) &&
-                    !(slotArg && size <= kInlineSlotArg) && !(hot && leaf && size <= kInlineLoopLeaf))
+                const Benefit gain = benefitAt(in, it->second, funcAddr);
+                if (size > kAlwaysInline && !(constArg && size <= kInlineConstArg + kFoldBonus * gain.folds) &&
+                    !(leaf && size <= kInlineLeaf) && !(slotArg && size <= kInlineSlotArg) &&
+                    !(hot && leaf && size <= kInlineLoopLeaf) && !(hot && size <= kInlineLoopCall && callFreePath(it->second)) &&
+                    !(gain.knownCalls > 0 && size <= kInlineFuncArg))
                     continue;
                 if (growth + size > kMaxGrowthPerCaller) continue;
                 growth += size;
@@ -288,6 +379,28 @@ void inlineCalls(Module& m) {
             }
         }
     }
+}
+
+}  // namespace
+
+bool returnsFloat(const Function& f) {
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if (in.op == Inst::Op::Ret && in.a.kind != Operand::Kind::None) return in.fp;
+    return false;
+}
+
+void inlineCalls(Module& m) {
+    // Calls whose arguments are constants are worked out now when that is pure (opt/ctfe.cpp). Calls through a known or guessed function address become direct calls first (opt/devirt.cpp), so they can be
+    // inlined; the copies inlining makes can expose more of them (a vtable call inside an inlined accessor).
+    foldConstantCalls(m);
+    devirtualize(m);
+    inlineOnce(m);
+    if (devirtualize(m)) inlineOnce(m);
+    // blocks that inlining brought together with their Free go on the stack (opt/escape.cpp)
+    for (Function& f : m.funcs)
+        for (int k = 0; k < 16 && blocksToStack(f); ++k) {
+        }
 }
 
 }  // namespace opt

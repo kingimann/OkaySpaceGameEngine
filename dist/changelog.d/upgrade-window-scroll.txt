@@ -1,0 +1,4 @@
+section: Fixes
+---
+- File > Project Upgrade no longer grows and scrolls without end when the
+  project has no backups, so its Close button can be reached again.

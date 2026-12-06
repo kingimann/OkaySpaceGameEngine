@@ -1,0 +1,1 @@
+bad/async_function_value.okay:6:16: error OS2207: `Work` is an async function: call it (the call gives its task), or wrap the call in a lambda (`() => Work(..)`)

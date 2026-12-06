@@ -76,6 +76,9 @@ enum class ExprKind {
     Tuple,      // (a, b, ..): a value of an unnamed tuple type (T, U, ..); kids are the items
     Query,      // a query (`xs.Keep(..).Total()`) compiled into the loop written by hand: `stmt` is that code, which sets
                 // the hidden variable `var` (the value); kids[0] is the source, for the view rule
+    // async and await (design note 73):
+    Await,      // await kids[0]: the task's result once it has ended (`try await t`, `await t catch v` as for a call);
+                // only in an `async function`, as a whole statement, a variable's value, an assignment or a `return`
     // Syntax point 5 (2026-12-05):
     MapLit,     // {k0: v0, k1: v1, ..}: kids are k0, v0, k1, v1, ..; checked into a Query (a Map made with Set); a List
                 // literal is an ArrayLit checked where a List is wanted
@@ -207,6 +210,9 @@ enum class StmtKind {
     // one copy of `loop` per field (or per case, meta.Cases<E>(); per value of a case, c.Fields()), in place of the
     // statement. name is the loop's name, expr what it walks.
     FieldLoop,
+    // `defer statement` (round E8, X25): body[0] runs at every way out of the block the `defer` is written in (its end,
+    // `return`, `break`, `continue`, an error leaving), the latest `defer` first. Only directly in a block.
+    Defer,
 };
 
 // A pattern of a `match` arm (design note 1.4): `_`, a name that takes the value, a literal, or a case of an enum
@@ -332,6 +338,9 @@ struct FuncDecl {
     // statements in written order; its position is the first statement's.
     bool generated = false;
     Attributes attrs;  // round E3
+    // `async function F(..) -> R` (design note 73): a call gives a Task<R> at once and F runs on okay.async's worker
+    // threads, compiled into a state machine that stops at each `await` whose task has not ended.
+    bool isAsync = false;
 };
 
 struct FieldDecl {
@@ -460,6 +469,23 @@ struct AttributeDecl {
     bool isPublic = false;
 };
 
+// `export "C" "okay_vec3_" { add = Vec3.Plus, dot = Dot }` (round E8, X27): one C function per entry, named the
+// prefix followed by the entry's name, that calls the target with C's parameters: a method's `this` comes first (a
+// pointer for `ref this`), a `ref` parameter is a pointer, a slice is a pointer and a length. The checker makes them.
+struct ExportListEntry {
+    std::string name;                 // after the prefix: `add` gives okay_vec3_add
+    std::vector<std::string> target;  // `Dot` or `Vec3.Plus`: one or two names
+    int line = 0;
+    int col = 0;
+    int targetLine = 0, targetCol = 0;
+};
+struct ExportList {
+    std::string prefix;
+    int line = 0;
+    int col = 0;
+    std::vector<ExportListEntry> entries;
+};
+
 struct ModuleFile {
     std::string path;  // the file, for messages
     std::string name;  // `module a.b`
@@ -473,6 +499,7 @@ struct ModuleFile {
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
     std::vector<AttributeDecl> attributes;  // round E3
+    std::vector<ExportList> exportLists;   // round E8
     bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
     // A program file (design note 65): the file given to build/run/check without a `module` line. Its top-level
     // statements became the generated `main` (generatedMain); topVars are the variables those statements declare (locals

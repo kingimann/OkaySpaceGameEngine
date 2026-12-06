@@ -1,0 +1,3 @@
+// await needs a task.
+var n = 5
+print(await n)

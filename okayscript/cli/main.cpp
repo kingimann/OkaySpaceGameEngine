@@ -223,6 +223,7 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
             if (!in.FunctionParams("main").empty()) mainArgs.push_back(args);
             in.Call("main", mainArgs);
         }
+        in.RunTasks(true);   // the program ends once its tasks and delays have (design note 73)
     } catch (const okayscript::ExitRequest& e) {
         std::cout.flush();
         return e.code;

@@ -1,0 +1,1 @@
+async_yield.okay:3:5: an async function cannot `yield` values: return its result, and `await` it

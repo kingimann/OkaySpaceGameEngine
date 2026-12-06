@@ -5,6 +5,7 @@
 
 #include "ir/build.hpp"
 #include "ir/ir.hpp"
+#include "opt/opt.hpp"
 #include "switch_programs.hpp"
 
 #include <cstdint>
@@ -88,7 +89,30 @@ struct Machine {
     long steps = 0;
     bool trap = false;
     bool timeout = false;
-    explicit Machine(const Module& mod) : m(mod) {}
+    std::map<std::string, std::int64_t> symbols;  // a function or global's address (globals' bytes are in mem)
+    explicit Machine(const Module& mod) : m(mod) {
+        std::int64_t at = 0x700000;
+        for (const Function& f : m.funcs) {
+            symbols[f.name] = at;
+            at += 16;
+        }
+        for (const Global& g : m.globals) {
+            symbols[g.name] = at;
+            at += (static_cast<std::int64_t>(g.bytes.size()) + 15) / 8 * 8;
+        }
+        for (const Global& g : m.globals) {
+            const std::int64_t base = symbols[g.name];
+            for (std::size_t k = 0; k < g.bytes.size(); ++k) mem[base + static_cast<std::int64_t>(k)] = g.bytes[k];
+            for (const auto& r : g.relocs)
+                for (int k = 0; k < 8; ++k)
+                    mem[base + r.first + k] = static_cast<unsigned char>((symbols[r.second] >> (8 * k)) & 0xff);
+        }
+    }
+    const Function* at(std::int64_t address) const {
+        for (const auto& s : symbols)
+            if (s.second == address) return find(m, s.first);
+        return nullptr;
+    }
 
     std::int64_t call(const Function& f, const std::vector<std::int64_t>& args, int depth) {
         std::vector<std::int64_t> r(static_cast<std::size_t>(registerCountOf(f)) + 2, 0);
@@ -160,11 +184,16 @@ struct Machine {
             }
             case Op::Ret: return fit(sx, in.extra, in.uns);
             case Op::Call: {
-                const Function* g = find(m, in.func);
+                const Function* g = in.func.empty() ? at(sx) : find(m, in.func);
                 std::vector<std::int64_t> a;
                 for (const Operand& o : in.args) a.push_back(val(o));
                 std::int64_t v = g ? call(*g, a, depth + 1) : 0;
                 if (in.dst >= 0) set(v);
+                break;
+            }
+            case Op::LeaSym: {
+                auto it = symbols.find(in.func);
+                set(it == symbols.end() ? 0 : it->second);
                 break;
             }
             case Op::Local: {
@@ -950,6 +979,277 @@ void licmTests() {
     }
 }
 
+// Round I1 (docs/wiki/okayscript/Performance-and-Benchmarks.md): devirtualization, constant tables, the inliner's call-site context, wider scalar
+// replacement.
+Global table(const std::string& name, std::vector<std::pair<int, std::string>> relocs, int size, bool rodata = true) {
+    Global g;
+    g.name = name;
+    g.size = size;
+    g.rodata = rodata;
+    g.localSym = true;
+    g.bytes.assign(static_cast<std::size_t>(size), 0);
+    g.relocs = std::move(relocs);
+    return g;
+}
+Inst indirect(int dst, int target, std::vector<Operand> args) {
+    Inst i = call("", dst, std::move(args));
+    i.a = v(target);
+    return i;
+}
+int countIndirect(const Function& f) {
+    int n = 0;
+    for (const Block& b : f.blocks)
+        for (const Inst& in : b.code)
+            if (in.op == Op::Call && in.func.empty()) ++n;
+    return n;
+}
+// The interprocedural steps that run inside inlineCalls (compile-time calls, devirtualization, blocks to the stack),
+// without the scalar passes around them.
+void inlineCallsForTest(Module& m) { opt::inlineCalls(m); }
+void ipoTests() {
+    auto twice = func("twice", 1, {block("entry", {op(Op::Add, 1, v(0), v(0)), ret(v(1))})});
+    auto neg = func("negate", 1, {block("entry", {op(Op::Neg, 1, v(0)), ret(v(1))})});
+    {  // a constant table: a load at a fixed offset of a read-only global is its bytes
+        Module m;
+        Global g = table("tbl", {}, 16);
+        g.bytes[8] = 0x2a;
+        g.bytes[9] = 0x01;
+        m.globals.push_back(g);
+        m.funcs.push_back(func("f", 0, {block("entry", {leaSym(0, "tbl"), op(Op::Add, 1, v(0), n(8)),
+                                                        withExtra(op(Op::Load, 2, v(1)), 2, true), ret(v(2))})}));
+        optimizeModule(m);
+        check("constant table: load folded", text(m) == "func f\nentry:\n  ret 298\n", text(m));
+    }
+    {  // a writable global is not a constant table
+        Module m;
+        m.globals.push_back(table("data", {}, 16, false));
+        m.funcs.push_back(func("f", 0, {block("entry", {leaSym(0, "data"), op(Op::Load, 1, v(0)), ret(v(1))})}));
+        optimizeModule(m);
+        check("constant table: writable global still loaded", countOp(m.funcs[0], Op::Load) == 1, text(m));
+    }
+    {  // the type known at the site: a call through a known table becomes a direct call, then inlined
+        Module m;
+        m.globals.push_back(table("vt.A", {{8, "twice"}}, 16));
+        m.funcs.push_back(twice);
+        m.funcs.push_back(func("f", 1, {block("entry", {leaSym(1, "vt.A"), op(Op::Add, 2, v(1), n(8)), op(Op::Load, 3, v(2)),
+                                                        indirect(4, 3, {v(0)}), ret(v(4))})}));
+        optimizeModule(m);
+        check("known table: no call left", countOp(*find(m, "f"), Op::Call) == 0, text(m));
+        check("known table: runs", runFunction(m, "f", {21}).value == 42, text(m));
+    }
+    // f(obj, x) = (*[[obj] + 8])(x): a call through an object's table
+    auto viaTable = [&]() {
+        return func("f", 2, {block("entry", {op(Op::Load, 2, v(0)), op(Op::Add, 3, v(2), n(8)), op(Op::Load, 4, v(3)),
+                                             indirect(5, 4, {v(1)}), ret(v(5))})});
+    };
+    {  // one implementation in the module: a guarded direct call (inlined); a table from elsewhere still works
+        Module m;
+        m.globals.push_back(table("vt.A", {{8, "twice"}}, 16));
+        m.globals.push_back(table("other", {{8, "negate"}}, 16, false));  // writable: not a candidate
+        m.globals.push_back(table("objA", {{0, "vt.A"}}, 8, false));
+        m.globals.push_back(table("objB", {{0, "other"}}, 8, false));
+        m.funcs.push_back(twice);
+        m.funcs.push_back(neg);
+        m.funcs.push_back(viaTable());
+        m.funcs.push_back(func("useA", 1, {block("entry", {leaSym(1, "objA"), call("f", 2, {v(1), v(0)}), ret(v(2))})}));
+        m.funcs.push_back(func("useB", 1, {block("entry", {leaSym(1, "objB"), call("f", 2, {v(1), v(0)}), ret(v(2))})}));
+        Module before = m;
+        optimizeModule(m);
+        const Function& f = *find(m, "f");
+        check("guarded call: one test and the fallback", countOp(f, Op::Ceq) == 1 && countIndirect(f) == 1, text(m));
+        check("guarded call: hit runs", runFunction(m, "useA", {5}).value == 10, text(m));
+        check("guard miss: the table from elsewhere still calls its function", runFunction(m, "useB", {5}).value == -5 &&
+                                                                         runFunction(before, "useB", {5}).value == -5, text(m));
+        Module again = m;
+        optimizeModule(again);
+        check("guarded call: not guarded twice", countOp(*find(again, "f"), Op::Ceq) == 1, text(again));
+    }
+    {  // too many possible targets: the call stays as it is
+        Module m;
+        m.globals.push_back(table("vt.A", {{8, "twice"}}, 16));
+        m.globals.push_back(table("vt.B", {{8, "negate"}}, 16));
+        m.globals.push_back(table("vt.C", {{8, "add9"}}, 16));
+        m.funcs.push_back(twice);
+        m.funcs.push_back(neg);
+        m.funcs.push_back(func("add9", 1, {block("entry", {op(Op::Add, 1, v(0), n(9)), ret(v(1))})}));
+        m.funcs.push_back(viaTable());
+        optimizeModule(m);
+        check("three targets: no guards", countOp(*find(m, "f"), Op::Ceq) == 0 && countIndirect(*find(m, "f")) == 1, text(m));
+    }
+    {  // a target whose arguments do not fit the call is not a candidate
+        Module m;
+        m.globals.push_back(table("vt.A", {{8, "two"}}, 16));
+        m.funcs.push_back(func("two", 2, {block("entry", {op(Op::Add, 2, v(0), v(1)), ret(v(2))})}));
+        m.funcs.push_back(viaTable());
+        optimizeModule(m);
+        check("mismatched target: no guard", countOp(*find(m, "f"), Op::Ceq) == 0, text(m));
+    }
+    {  // inlining through a function value: apply(fn, x) given &twice is inlined, and then twice too
+        Module m;
+        m.funcs.push_back(twice);
+        m.funcs.push_back(func("apply", 2, {block("entry", {indirect(2, 0, {v(1)}), op(Op::Add, 3, v(2), n(1)), ret(v(3))})}));
+        m.funcs.push_back(func("main", 1, {block("entry", {leaSym(1, "twice"), call("apply", 2, {v(1), v(0)}), ret(v(2))})}));
+        optimizeModule(m);
+        check("function value: no call left", countOp(*find(m, "main"), Op::Call) == 0, text(m));
+        check("function value: runs", runFunction(m, "main", {4}).value == 9, text(m));
+    }
+    {  // recursion limits: mutual recursion is copied a bounded number of times and still computes the same
+        Module m;
+        m.funcs.push_back(func("even", 1, {block("entry", {op(Op::Ceq, 1, v(0), n(0)), br(v(1), "yes", "no")}),
+                                           block("yes", {ret(n(1))}),
+                                           block("no", {op(Op::Sub, 2, v(0), n(1)), call("odd", 3, {v(2)}), ret(v(3))})}));
+        m.funcs.push_back(func("odd", 1, {block("entry", {op(Op::Ceq, 1, v(0), n(0)), br(v(1), "yes", "no")}),
+                                          block("yes", {ret(n(0))}),
+                                          block("no", {op(Op::Sub, 2, v(0), n(1)), call("even", 3, {v(2)}), ret(v(3))})}));
+        optimizeModule(m);
+        check("mutual recursion: calls remain", countOp(*find(m, "even"), Op::Call) >= 1, text(m));
+        check("mutual recursion: bounded size", countInsts(*find(m, "even")) < 200, text(m));
+        check("mutual recursion: runs", runFunction(m, "even", {7}).value == 0 && runFunction(m, "even", {10}).value == 1, text(m));
+    }
+    {  // a callee with a call-free path, called in a loop, is inlined; one that always calls is not
+        auto grow = func("grow", 1, {block("entry", {op(Op::Add, 1, v(0), n(1)), ret(v(1))})});
+        std::vector<Inst> pad;
+        for (int i = 0; i < 14; ++i) pad.push_back(op(Op::Xor, 3, v(3), n(i + 1)));
+        std::vector<Inst> fast = {op(Op::Cgt, 2, v(0), n(100)), br(v(2), "slow", "fast")};
+        auto push = func("push", 1, {block("entry", fast), block("slow", {call("grow", 3, {v(0)}), ret(v(3))}),
+                                     block("fast", pad)});
+        push.blocks.back().code.push_back(op(Op::Mov, 3, v(0)));
+        for (int i = 0; i < 4; ++i) push.blocks.back().code.push_back(op(Op::Add, 3, v(3), n(i)));
+        push.blocks.back().code.push_back(ret(v(3)));
+        auto loop = [](const std::string& callee) {
+            return func("main", 1, {block("entry", {op(Op::Mov, 1, n(0)), op(Op::Mov, 2, n(0))}),
+                                    block("head", {op(Op::Clt, 3, v(1), v(0)), br(v(3), "body", "done")}),
+                                    block("body", {call(callee, 4, {v(1)}), op(Op::Add, 2, v(2), v(4)),
+                                                   op(Op::Add, 1, v(1), n(1)), jmp("head")}),
+                                    block("done", {ret(v(2))})});
+        };
+        Module m;
+        m.funcs.push_back(func("grow2", 1, {block("entry", {call("ext", 1, {v(0)}), ret(v(1))})}));
+        m.funcs.push_back(push);
+        m.funcs.push_back(loop("push"));
+        Module before = m;
+        optimizeModule(m);
+        check("loop call with a fast path: inlined", countOp(*find(m, "main"), Op::Call) <= 1 &&
+                                                     [&] {
+                                                         for (const Block& b : find(m, "main")->blocks)
+                                                             for (const Inst& in : b.code)
+                                                                 if (in.op == Op::Call && in.func == "push") return false;
+                                                         return true;
+                                                     }(), text(m));
+        check("loop call with a fast path: same result", runFunction(m, "main", {130}) == runFunction(before, "main", {130}), text(m));
+    }
+    {  // scalar replacement: a 4-byte tag inside an 8-byte word (an optional copied as whole words)
+        Module m;
+        Inst slot = op(Op::Local, 1, n(16));
+        m.funcs.push_back(func("f", 1, {block("entry", {slot, store(v(1), n(0), 8), store(v(1), n(1), 4),
+                                                        op(Op::Add, 2, v(1), n(4)), store(v(2), v(0), 4),
+                                                        withExtra(op(Op::Load, 3, v(1)), 4, true), op(Op::Load, 4, v(1)),
+                                                        op(Op::Add, 5, v(3), v(4)), ret(v(5))})}));
+        Module before = m;
+        optimizeModule(m);
+        check("mixed widths: slot in registers", countOp(m.funcs[0], Op::Local) == 0 && countOp(m.funcs[0], Op::Load) == 0, text(m));
+        bool same = true;
+        for (long long x : {0LL, 7LL, -1LL, 0x7fffffffLL})
+            same = same && runFunction(m, "f", {x}) == runFunction(before, "f", {x});
+        check("mixed widths: same results", same, text(m));
+    }
+    // sum(n) = 1 + 2 + ... + n by a loop, made too big to inline (padding that cancels out)
+    auto sumFn = [] {
+        std::vector<Inst> body = {op(Op::Add, 2, v(2), v(1)), op(Op::Add, 1, v(1), n(1))};
+        for (int i = 0; i < 60; ++i) body.push_back(op(Op::Xor, 2, v(2), n(1000 + i)));
+        for (int i = 0; i < 60; ++i) body.push_back(op(Op::Xor, 2, v(2), n(1000 + i)));
+        body.push_back(jmp("head"));
+        return func("sum", 1, {block("entry", {op(Op::Mov, 1, n(1)), op(Op::Mov, 2, n(0))}),
+                               block("head", {op(Op::Cle, 3, v(1), v(0)), br(v(3), "body", "done")}), block("body", body),
+                               block("done", {ret(v(2))})});
+    };
+    {  // compile-time evaluation: a pure function of constants is replaced by its value
+        Module m;
+        m.funcs.push_back(sumFn());
+        m.funcs.push_back(func("main", 0, {block("entry", {call("sum", 0, {n(10)}), ret(v(0))})}));
+        optimizeModule(m);
+        check("compile time: pure call folded", text(m).find("func main\nentry:\n  ret 55\n") != std::string::npos, text(m));
+    }
+    {  // not folded: a store to memory that is not the callee's own (impure)
+        Module m;
+        m.funcs.push_back(func("poke", 1, {block("entry", {store(v(0), n(1), 8), ret(n(3))})}));
+        m.funcs.push_back(func("main", 0, {block("entry", {call("poke", 0, {n(4096)}), ret(v(0))})}));
+        optimizeModule(m, 1);
+        inlineCallsForTest(m);
+        check("compile time: impure call kept", countOp(*find(m, "main"), Op::Call) == 1 || countOp(*find(m, "main"), Op::Store) == 1, text(m));
+    }
+    {  // not folded: a path that panics (an overflow check, a bounds check) or divides by zero
+        Module m;
+        Inst panic = call("panic", -1, {});
+        panic.noReturn = true;
+        m.funcs.push_back(func("checked", 1, {block("entry", {op(Op::Cgt, 1, v(0), n(100)), br(v(1), "bad", "ok")}),
+                                              block("bad", {panic, ret(n(0))}), block("ok", {op(Op::Mul, 2, v(0), n(2)), ret(v(2))})}));
+        m.funcs.push_back(func("divide", 1, {block("entry", {op(Op::Div, 1, n(100), v(0)), ret(v(1))})}));
+        m.funcs.push_back(func("main", 0, {block("entry", {call("checked", 0, {n(500)}), call("checked", 1, {n(5)}),
+                                                           call("divide", 2, {n(0)}), op(Op::Add, 3, v(0), v(1)),
+                                                           op(Op::Add, 4, v(3), v(2)), ret(v(4))})}));
+        inlineCallsForTest(m);
+        const Function& mainF = *find(m, "main");
+        int panics = 0, divides = 0, folded = 0;
+        for (const Block& b : mainF.blocks)
+            for (const Inst& in : b.code) {
+                panics += in.op == Op::Call && (in.func == "checked" || in.func == "panic");
+                divides += (in.op == Op::Call && in.func == "divide") || in.op == Op::Div;
+                folded += in.op == Op::Mov && in.dst == 1 && in.a.kind == Operand::Kind::Imm && in.a.imm == 10;
+            }
+        check("compile time: a panicking path is not folded", panics >= 1, text(m));
+        check("compile time: a division by zero is not folded", divides == 1, text(m));
+        check("compile time: the call that does not panic is folded", folded == 1, text(m));
+    }
+    auto alloc = [](int dst, long long size) { return call("okay.mem.Alloc", dst, {n(size)}); };
+    auto release = [](int p, long long size) { return call("okay.mem.Free", -1, {v(p), n(size)}); };
+    {  // escape analysis: a block used only inside the function and freed goes on the stack
+        Module m;
+        m.funcs.push_back(func("f", 1, {block("entry", {alloc(1, 16), store(v(1), v(0), 8), op(Op::Add, 2, v(1), n(8)),
+                                                        store(v(2), n(7), 8), op(Op::Load, 3, v(1)), op(Op::Load, 4, v(2)),
+                                                        release(1, 16), op(Op::Add, 5, v(3), v(4)), ret(v(5))})}));
+        inlineCallsForTest(m);
+        check("escape: block to the stack", countOp(m.funcs[0], Op::Call) == 0 && countOp(m.funcs[0], Op::Local) == 1, text(m));
+        optimizeModule(m);
+        check("escape: then into registers", countOp(m.funcs[0], Op::Local) == 0 && runFunction(m, "f", {5}).value == 12, text(m));
+    }
+    {  // an escaping block stays on the heap: its address stored, returned, or given to another call
+        auto stays = [&](std::vector<Inst> use) {
+            std::vector<Inst> code = {alloc(1, 16)};
+            for (Inst& in : use) code.push_back(in);
+            code.push_back(release(1, 16));
+            code.push_back(ret(n(0)));
+            Module m;
+            m.funcs.push_back(func("f", 1, {block("entry", code)}));
+            inlineCallsForTest(m);
+            int allocs = 0;
+            for (const Block& b : m.funcs[0].blocks)
+                for (const Inst& in : b.code) allocs += in.op == Op::Call && in.func == "okay.mem.Alloc";
+            return countOp(m.funcs[0], Op::Local) == 0 && allocs == 1;
+        };
+        check("escape: address stored stays on the heap", stays({store(v(0), v(1), 8)}));
+        check("escape: address given to a call stays on the heap", stays({call("keep", -1, {v(1)})}));
+        check("escape: read past the end stays on the heap", stays({op(Op::Add, 2, v(1), n(16)), op(Op::Load, 3, v(2))}));
+        Module m;
+        m.funcs.push_back(func("f", 1, {block("entry", {alloc(1, 16), store(v(1), n(1), 8), br(v(0), "keep", "drop")}),
+                                        block("keep", {ret(v(1))}), block("drop", {release(1, 16), ret(n(0))})}));
+        inlineCallsForTest(m);
+        check("escape: returned on one path stays on the heap", countOp(m.funcs[0], Op::Local) == 0, text(m));
+        Module leak;
+        leak.funcs.push_back(func("f", 1, {block("entry", {alloc(1, 16), store(v(1), n(1), 8), br(v(0), "a", "b")}),
+                                           block("a", {ret(n(1))}), block("b", {release(1, 16), ret(n(0))})}));
+        inlineCallsForTest(leak);
+        check("escape: not freed on every path stays on the heap", countOp(leak.funcs[0], Op::Local) == 0, text(leak));
+    }
+    {  // a narrow write into a field not yet written keeps the slot in memory (the other bytes are unknown)
+        Module m;
+        m.funcs.push_back(func("f", 1, {block("entry", {op(Op::Local, 1, n(8)), store(v(1), v(0), 4), op(Op::Load, 2, v(1)),
+                                                        ret(v(2))})}));
+        optimizeModule(m);
+        check("partial write first: slot kept", countOp(m.funcs[0], Op::Local) == 1, text(m));
+    }
+}
+
 void levelTests() {
     Module m = one(func("f", 0, {block("entry", {op(Op::Add, 0, n(2), n(3)), ret(v(0))})}));
     Module off = m;
@@ -1031,12 +1331,19 @@ void promoteTests() {
                                         countOp(m.funcs[0], Op::Store) == 0, text(m));
         check("promote: the byte is narrowed", runFunction(m, "f", {5}).value == 5 + 44, text(m));
     }
-    {  // a field read with another width than it is written: stays in memory
+    {  // a field read with a narrower width than it is written (round I1: the low bytes of the word, narrowed)
         Module m = one(func("f", 1, {block("entry", {slot8, store(v(1), v(0), 8), withExtra(op(Op::Load, 3, v(1)), 4),
                                                      ret(v(3))})}));
         optimizeModule(m, 1);
+        check("promote: a narrower read of a word is promoted", countOp(m.funcs[0], Op::Local) == 0, text(m));
+        check("promote: the narrower read sign-extends the low bytes",
+              runFunction(m, "f", {0x1fffffffeLL}).value == -2 && runFunction(m, "f", {0x100000005LL}).value == 5, text(m));
+    }
+    {  // accesses that overlap without one holding the other: stays in memory
+        Module m = one(func("f", 1, {block("entry", {op(Op::Local, 1, n(16)), store(v(1), v(0), 8), op(Op::Add, 2, v(1), n(4)),
+                                                     op(Op::Load, 3, v(2)), ret(v(3))})}));
+        optimizeModule(m, 1);
         check("promote: overlapping widths stay", countOp(m.funcs[0], Op::Local) == 1, text(m));
-        check("promote: overlapping widths run", runFunction(m, "f", {0x1ffffffffLL}).value == -1, text(m));
     }
     {  // a field read before it is written: the slot stays (the bytes the stack had are what the program reads)
         Module m = one(func("f", 1, {block("entry", {slot8, withExtra(op(Op::Load, 3, v(1)), 8), store(v(1), v(0), 8),
@@ -1525,6 +1832,7 @@ int main() {
     flowTests();
     deadCodeTests();
     inlineTests();
+    ipoTests();
     licmTests();
     levelTests();
     unknownTests();

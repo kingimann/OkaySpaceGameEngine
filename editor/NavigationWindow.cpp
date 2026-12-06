@@ -209,10 +209,10 @@ bool AreasUI(EditorState& ed, NavMeshSurface* ns, const char* id) {
                 ImGui::Text("%2d", i);
                 ImGui::SameLine();
                 char nm[48]; std::snprintf(nm, sizeof(nm), "%s", ns->areaName[i].c_str());
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 if (ImGui::InputTextWithHint("##n", NavAreaDefaultName(i), nm, sizeof(nm))) { ns->areaName[i] = nm; changed = true; }
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 if (i == NavArea::NotWalkable) ImGui::TextDisabled("not baked");
                 else if (ImGui::DragFloat("##cost", &ns->areaCost[i], 0.05f, 0.0f, 100.0f, "x%.2f")) { ns->areaCost[i] = std::max(ns->areaCost[i], 0.0f); changed = true; }
                 ImGui::PopID();

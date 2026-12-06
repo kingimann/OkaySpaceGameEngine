@@ -304,7 +304,7 @@ void DrawSceneManager(EditorState& ed) {
     ImGui::SameLine();
     if (ImGui::Button("Refresh")) s_forceScan = true;
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(180);
+    ImGui::SetNextItemWidth(UiPx(180));
     ImGui::InputTextWithHint("##scenefilter", "Filter scenes", filter, sizeof(filter));
 
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -456,7 +456,7 @@ void DrawSceneManager(EditorState& ed) {
     if (openDelete) ImGui::OpenPopup("Delete Scene");
     if (ImGui::BeginPopupModal("Rename Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("New name");
-        ImGui::SetNextItemWidth(260);
+        ImGui::SetNextItemWidth(UiPx(260));
         bool go = ImGui::InputText("##rn", renameBuf, sizeof(renameBuf), ImGuiInputTextFlags_EnterReturnsTrue);
         if (!renameErr.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.42f, 1), "%s", renameErr.c_str());
         if (ed.dirty && CanonFile(ed.path()) == CanonFile(renameFrom))
@@ -537,10 +537,10 @@ void DrawSceneManager(EditorState& ed) {
 
     if (ImGui::BeginPopupModal("Create Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextDisabled("Saved in Assets/Scenes. The open scene stays as it is.");
-        ImGui::SetNextItemWidth(260);
+        ImGui::SetNextItemWidth(UiPx(260));
         bool go = ImGui::InputTextWithHint("##cn", "Scene name", createBuf, sizeof(createBuf), ImGuiInputTextFlags_EnterReturnsTrue);
         const char* kinds[] = {"Empty", "2D", "3D"};
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(UiPx(160));
         ImGui::Combo("Template", &createKind, kinds, 3);
         if (!createErr.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.42f, 1), "%s", createErr.c_str());
         if (!hasProject) ImGui::TextDisabled("Open a project first.");

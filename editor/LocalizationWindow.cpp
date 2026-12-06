@@ -860,7 +860,7 @@ void DrawLocalizationWindow(EditorState& ed) {
     // Search and filter.
     SearchField("##locsearch", s_search, sizeof(s_search), "Search keys and text", 260.0f);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(210.0f);
+    ImGui::SetNextItemWidth(UiPx(210.0f));
     if (ImGui::BeginCombo("##locfilter", FilterLabel().c_str())) {
         if (ImGui::Selectable("Every key", s_filter == LocWindowFilter::All)) s_filter = LocWindowFilter::All;
         for (const LocLanguage& l : t.languages) {
@@ -1002,7 +1002,7 @@ bool LocKeyInput(EditorState& ed, const char* label, std::string& key) {
     if (ImGui::BeginPopup("##keypick")) {
         static char find[96] = "";
         if (ImGui::IsWindowAppearing()) { find[0] = 0; ImGui::SetKeyboardFocusHere(); }
-        ImGui::SetNextItemWidth(320.0f);
+        ImGui::SetNextItemWidth(UiPx(320.0f));
         ImGui::InputTextWithHint("##find", "Search", find, sizeof(find));
         const std::string needle = Lower(find), def = t.DefaultLanguage();
         ImGui::BeginChild("##keys", ImVec2(420.0f, 260.0f));

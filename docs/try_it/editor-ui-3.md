@@ -1,6 +1,6 @@
 ---
 id: editor-ui-3
-row: | editor-ui-3 | Editor at 125% and 150%: icon-only tabs, one empty-panel look, Build Settings, Timeline and Layer sized for the UI scale | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; the editor compiled, not opened on Windows |
+row: | editor-ui-3 | Editor at 125% and 150%: icon-only tabs, one empty-panel look, Build Settings, Timeline, Dialogue and Layer sized for the UI scale | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; the editor compiled, not opened on Windows |
 ---
 ## Editor UI, batch 3: tabs, empty panels and bigger UI scales
 
@@ -33,7 +33,10 @@ same as before, except the empty panels' new look.
    next scene load" (Game > Apply updates) are no longer cut. On a small screen the window stays inside the editor's window.
 5. **Timeline at 1.50x.** **View > Timeline**: the rows are taller than the text (they were 26 pixels at every scale), and the
    track list and the right column are wider.
-6. Set **UI scale** back to **1.00x**: the sizes are as they were before this change.
+6. **Dialogue, Behavior Tree, Scene Manager, Navigation, Localization at 1.50x.** Their fields (condition and value boxes, the
+   filter boxes, the name and value boxes of a Story State) grow with the text, and the Dialogue's value columns move right so a
+   longer name no longer runs into its box.
+7. Set **UI scale** back to **1.00x**: the sizes are as they were before this change.
 
 **Checked:** `editor_layout` (the tab fitting, the empty-state line breaks and placement, and the scaled sizes; run on the branch).
 The changed files compile with the editor's flags (`-fsyntax-only`). **Not checked:** the running editor (not built on this machine:

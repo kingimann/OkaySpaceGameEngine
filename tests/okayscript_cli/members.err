@@ -1,0 +1,1 @@
+members.okay:16:1: 'Value' is private to Meter: only Meter's own code may use it (write `public` before it, or `internal` for the whole script)

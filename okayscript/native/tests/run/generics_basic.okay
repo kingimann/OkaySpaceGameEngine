@@ -6,11 +6,11 @@ function Max<T>(T a, T b) -> T {
 }
 
 struct Pair<A, B> {
-    A first
-    B second
-    function Second() -> B { return second }
-    function SetFirst(ref this, A v) { first = v }
-    function Swapped() -> Pair<B, A> { return Pair<B, A> { first = second, second = first } }
+    public A first
+    public B second
+    public function Second() -> B { return second }
+    public function SetFirst(ref this, A v) { first = v }
+    public function Swapped() -> Pair<B, A> { return Pair<B, A> { first = second, second = first } }
 }
 
 enum Maybe<T> { Some(T value), Nothing }
@@ -29,8 +29,8 @@ function Sum<T>(T[] xs) -> T {
 }
 
 struct Counter {
-    int n
-    constructor(int start) { n = start }
+    public int n
+    public constructor(int start) { n = start }
 }
 
 function main() {

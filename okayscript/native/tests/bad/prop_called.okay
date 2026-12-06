@@ -1,0 +1,6 @@
+struct Rect {
+    public double w
+    public double Width { get => w }
+}
+var r = Rect(1.0)
+print(r.Width())

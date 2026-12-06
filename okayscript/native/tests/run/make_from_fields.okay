@@ -5,25 +5,25 @@ import okay.text
 // fields with a starting value may be left off the end. `P()` still means every field at its starting value or zero.
 
 struct Vec3 {
-    float x
-    float y
-    float z = 1.0
+    public float x
+    public float y
+    public float z = 1.0
 }
 
 struct Key {
-    string package
-    string_view path
-    int version
+    public string package
+    public string_view path
+    public int version
 }
 
 struct Pair<A, B> {
-    A first
-    B second
+    public A first
+    public B second
 }
 
 class Counter {
-    long id
-    long hits = 0
+    public long id
+    public long hits = 0
     destructor() {
         print(id * 100 + hits)
     }

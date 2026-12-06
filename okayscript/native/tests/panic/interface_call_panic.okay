@@ -4,8 +4,8 @@ interface Meter {
     function Per(this, int units) -> int
 }
 struct Fixed : Meter {
-    int total
-    function Per(this, int units) -> int { return total / units }
+    public int total
+    public function Per(this, int units) -> int { return total / units }
 }
 function main() {
     Meter m = Fixed { total = 12 }

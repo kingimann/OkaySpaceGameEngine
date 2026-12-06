@@ -5,28 +5,28 @@ import okay.collections
 import okay.text
 
 struct Token {
-    string_view text
-    long at
+    public string_view text
+    public long at
 }
 struct Log {
-    string out
-    function Add(ref this, string_view what) {     // reads the view, keeps a copy of the bytes: keeps no view
+    public string out
+    public function Add(ref this, string_view what) {     // reads the view, keeps a copy of the bytes: keeps no view
         out.Append(what)
     }
 }
 struct Word {
-    string text
-    long uses
+    public string text
+    public long uses
 }
 struct Doc {
-    string name
-    function Name(this) -> string_view {        // a view of a field of `this`: the caller's
+    public string name
+    public function Name(this) -> string_view {        // a view of a field of `this`: the caller's
         return name.AsStr()
     }
 }
 class Note {
     string body = string("note body")
-    function Body(this) -> string_view {        // a class object's text, through `this`
+    public function Body(this) -> string_view {        // a class object's text, through `this`
         return body.AsStr()
     }
 }

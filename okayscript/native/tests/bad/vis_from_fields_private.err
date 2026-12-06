@@ -1,0 +1,1 @@
+bad/vis_from_fields_private.okay:6:17: error OS2190: the field `b` is private to Pair: only Pair's own code may use it (add `internal` before its declaration, bad/vis_from_fields_private.okay:4:5, to use it anywhere in module `vis_from_fields_private`, or `public` for every module); a value with fields others cannot set is made by its constructor

@@ -210,6 +210,11 @@ struct RequestOptions {
     /// The caller keeps its own cookies (the browser's CookieStore): the client neither stores nor sends any of its own. WinHTTP
     /// otherwise keeps cookies per session (WINHTTP_DISABLE_COOKIES turns that off); the own client keeps none unless `cookies`.
     bool callerCookies = false;
+    /// In-memory bodies (no outFile): called with each piece of the body as it arrives, so a streamed answer (server-sent
+    /// events, the AI chat's text) can be shown before the call ends. The body is still collected in Result::body. Return
+    /// false to stop the call (it then fails as "cancelled"). Empty: not called. The phone's platform client calls it
+    /// once with the whole body at the end.
+    std::function<bool(const char* data, size_t n)> onBodyData;
 };
 
 /// Result of RequestEx: Result plus what a resumable download needs.
@@ -509,6 +514,7 @@ inline ExResult WinRequestEx(const std::string& method, const std::string& url, 
                 if (!out) { r.writeFailed = true; return done("write-failed: the output file could not be written", true); }
             } else if (!wantFile) {
                 r.body.append(buf.data(), n);
+                if (ro.onBodyData && !ro.onBodyData(buf.data(), n)) return done("cancelled", true);
             }
             if (ro.progress && !ro.progress(base + got, r.totalSize)) return done("cancelled", true);
         }
@@ -615,7 +621,11 @@ inline ExResult RequestEx(const std::string& method, const std::string& url,
                           const std::vector<std::string>& headers, const std::string& body,
                           const std::string& bodyFile, const std::string& outFile, const RequestOptions& ro) {
     ExResult r;
-    if (const PlatformClient* pc = ActivePlatformClient()) return pc->requestEx(method, url, headers, body, bodyFile, outFile, ro);
+    if (const PlatformClient* pc = ActivePlatformClient()) {
+        r = pc->requestEx(method, url, headers, body, bodyFile, outFile, ro);
+        if (ro.onBodyData && outFile.empty() && r.reached && !r.body.empty()) ro.onBodyData(r.body.data(), r.body.size());   // once, at the end
+        return r;
+    }
 #if defined(OKAY_OWN_HTTP_ACTIVE)
     if (!NativeAvailable()) return r;
     std::string payload = body;
@@ -668,6 +678,14 @@ inline ExResult RequestEx(const std::string& method, const std::string& url,
             return bool(out->f);
         };
     }
+    // A streamed in-memory body: each piece goes to the caller as it arrives and is collected here (with onData set the
+    // own client hands the body on instead of keeping it).
+    auto streamed = std::make_shared<std::string>();
+    const bool streaming = outFile.empty() && method != "HEAD" && ro.onBodyData;
+    if (streaming) {
+        auto fn = ro.onBodyData;
+        hooks.onData = [streamed, fn](const char* p, size_t n) { streamed->append(p, n); return fn(p, n); };
+    }
     if (ro.progress) {
         auto prog = ro.progress;
         hooks.onProgress = [out, prog, resumeFrom = ro.resumeFrom](uint64_t done, uint64_t total) {
@@ -683,7 +701,7 @@ inline ExResult RequestEx(const std::string& method, const std::string& url,
         r.reached = true;
         r.status = fr.response.status;
         r.answerStatus = fr.response.status;
-        r.body = std::move(fr.response.body);
+        r.body = streaming ? std::move(*streamed) : std::move(fr.response.body);
         r.resumed = fr.partial && out->open;
         r.notModified = fr.response.status == 304;
         r.rawHead = "HTTP/1." + std::string(fr.response.minor ? "1" : "0") + " " + std::to_string(fr.response.status) + " " + fr.response.reason + "\r\n";

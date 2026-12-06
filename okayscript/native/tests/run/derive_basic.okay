@@ -6,27 +6,27 @@ enum Color { Red, Green, Blue }
 enum Shape { Circle(double r), Rect(double w, double h), Empty }
 
 class Node {
-    int id
+    public int id
 }
 
 struct Inner : Equality, Hashing, Ordered, Copying, Text {
-    float a
-    bool b
-    char c
+    public float a
+    public bool b
+    public char c
 }
 
 struct All : Equality, Hashing, Ordered, Copying, Text {
-    int i
-    unsigned long u
-    double d
-    string s
-    string_view v
-    Inner inner
-    int[3] arr
-    List<long> list
-    long? opt
-    Color color
-    Shape shape
+    public int i
+    public unsigned long u
+    public double d
+    public string s
+    public string_view v
+    public Inner inner
+    public int[3] arr
+    public List<long> list
+    public long? opt
+    public Color color
+    public Shape shape
 }
 
 function Make(int n, Shape shape) -> All {
@@ -68,7 +68,7 @@ print(z1 == z2)                       // true
 print(z1.Hash() == z2.Hash())         // true
 // a class field compares by identity (the same object)
 struct Holder : Equality {
-    Node node
+    public Node node
 }
 Node shared = Node { id = 1 }
 Holder h1 = Holder { node = shared }
@@ -78,9 +78,9 @@ print(h1 == h2)                       // true
 print(h1 == h3)                       // false: another object
 // a method the struct writes itself takes the place of the made one
 struct Loose : Equality, Text {
-    int id
-    int ignored
-    function Equals(this, Loose o) -> bool { return id == o.id }
+    public int id
+    public int ignored
+    public function Equals(this, Loose o) -> bool { return id == o.id }
 }
 print(Loose { id = 1, ignored = 2 } == Loose { id = 1, ignored = 3 })   // true
 print(Loose { id = 1, ignored = 2 })

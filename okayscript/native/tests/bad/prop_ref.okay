@@ -1,0 +1,9 @@
+struct Rect {
+    public double w
+    public double Width { get => w  set { w = value } }
+}
+function Grow(ref double x) {
+    x += 1.0
+}
+var r = Rect(1.0)
+Grow(ref r.Width)

@@ -1,0 +1,1 @@
+bad/vis_destructor.okay:3:5: error OS2192: a destructor has no visibility: it runs wherever the value ends, called by nobody; leave out `public`

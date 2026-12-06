@@ -1,6 +1,6 @@
 module globals
 
-struct Pos { int x; int y }
+struct Pos { public int x; public int y }
 
 int counter
 long big = 3000000000

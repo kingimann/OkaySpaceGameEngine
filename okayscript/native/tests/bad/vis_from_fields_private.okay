@@ -1,0 +1,6 @@
+// `P(a, b)` without a constructor sets every field: a private one cannot be set from outside
+struct Pair {
+    public long a
+    long b
+}
+var p = Pair(1, 2)

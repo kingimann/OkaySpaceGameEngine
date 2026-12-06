@@ -2,17 +2,17 @@ module refparams
 
 // `ref` parameters change the caller's storage; methods call each other on their own; a method on a struct field.
 struct Counter {
-    int hits
-    int misses
-    function Hit(ref this) { hits++ }
-    function Miss(ref this, int n) { misses += n; Note() }
+    public int hits
+    public int misses
+    public function Hit(ref this) { hits++ }
+    public function Miss(ref this, int n) { misses += n; Note() }
     function Note(ref this) { hits = hits + 0 }
-    function Total() -> int { return hits + misses }
+    public function Total() -> int { return hits + misses }
 }
 
 struct Pair {
-    Counter left
-    Counter right
+    public Counter left
+    public Counter right
 }
 
 function Swap(ref int a, ref int b) {

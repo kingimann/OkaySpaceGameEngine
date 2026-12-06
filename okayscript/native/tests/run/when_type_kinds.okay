@@ -10,7 +10,7 @@ interface Named {
 }
 struct Dog : Named {
     long legs = 4
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "dog"
     }
 }
@@ -23,9 +23,9 @@ enum Shape { Dot, Circle(double r) }
 attribute label
 
 struct Labeled {
-    @label("first name") string a
-    @label long b
-    long c
+    @label("first name") public string a
+    @label public long b
+    public long c
 }
 
 function What<T>(T v) -> string_view {

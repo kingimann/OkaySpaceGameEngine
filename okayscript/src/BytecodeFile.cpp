@@ -177,12 +177,15 @@ private:
         o.I32(fn.line);
         o.U32(AddChunk(fn.code));
     }
+    // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
+    // only 0 and 1, which mean the same).
+    template <class Def> static unsigned char Vis(const Def& d) { return d.isPublic ? 1 : d.isInternal ? 2 : 0; }
     void Fields(Out& o, const std::vector<FieldDef>& fields) {
         o.U32((std::uint32_t)fields.size());
         for (const FieldDef& f : fields) {
             o.U32(S(f.name));
             o.U8(f.kind);
-            o.U8(f.isPublic ? 1 : 0);
+            o.U8(Vis(f));
             o.I32(f.initCode ? (int)AddChunk(f.initCode) : -1);
         }
     }
@@ -191,7 +194,7 @@ private:
         for (const auto& kv : ms) v.push_back(&kv);
         std::sort(v.begin(), v.end(), [](auto* x, auto* y) { return x->first < y->first; });
         o.U32((std::uint32_t)v.size());
-        for (auto* kv : v) { o.U32(S(kv->first)); o.U8(kv->second.isPublic ? 1 : 0); Function(o, kv->second.decl); }
+        for (auto* kv : v) { o.U32(S(kv->first)); o.U8(Vis(kv->second)); Function(o, kv->second.decl); }
     }
     void Class(Out& o, const std::string& name, const UserClass& c) {
         o.U32(S(name));
@@ -203,7 +206,7 @@ private:
         for (const auto& kv : c.ctors) ct.push_back(&kv);
         std::sort(ct.begin(), ct.end(), [](auto* x, auto* y) { return x->first < y->first; });
         o.U32((std::uint32_t)ct.size());
-        for (auto* kv : ct) { o.I32(kv->first); o.U8(kv->second.isPublic ? 1 : 0); Function(o, kv->second.decl); }
+        for (auto* kv : ct) { o.I32(kv->first); o.U8(Vis(kv->second)); Function(o, kv->second.decl); }
         Methods(o, c.staticMethods);
         Fields(o, c.staticFields);
     }
@@ -559,13 +562,19 @@ private:
         if (!in.Done()) in.Bad("extra bytes");
         if (m_info) m_info->functions = n;
     }
+    template <class Def> static void ReadVis(In& in, Def& d) {
+        const unsigned v = in.U8();
+        if (v > 2) in.Bad("a visibility is " + std::to_string(v));
+        d.isPublic = v == 1;
+        d.isInternal = v == 2;
+    }
     void Fields(In& in, std::vector<FieldDef>& fields) {
         const std::size_t n = in.Count(10);
         fields.resize(n);
         for (FieldDef& f : fields) {
             f.name = Str(in);
             f.kind = (unsigned char)in.U8();
-            f.isPublic = in.Flag();
+            ReadVis(in, f);
             m_pendingFields.push_back({&f, OptChunk(in, in.I32(), ChunkRole::Expression)});
         }
     }
@@ -575,7 +584,7 @@ private:
             const std::string name = Str(in);
             if (ms.count(name)) in.Bad("method '" + name + "' appears twice");
             MethodDef& m = ms[name];
-            m.isPublic = in.Flag();
+            ReadVis(in, m);
             Function(in, m.decl);
         }
     }
@@ -595,7 +604,7 @@ private:
                 const int argc = in.I32();
                 if (c.ctors.count(argc)) in.Bad("two constructors take " + std::to_string(argc) + " values");
                 MethodDef& m = c.ctors[argc];
-                m.isPublic = in.Flag();
+                ReadVis(in, m);
                 Function(in, m.decl);
             }
             Methods(in, c.staticMethods);

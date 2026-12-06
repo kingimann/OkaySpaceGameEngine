@@ -1,10 +1,10 @@
 // Round E6 (X11): `extend List<T> { .. }` gives every List the methods (those made before and after), checked in this
 // module; an interface may extend several others. Design note 70.
 extend List<T> {
-    function Second(this) -> T {
+    public function Second(this) -> T {
         return this[1]
     }
-    function Doubled<U>(this, (T) => U f) -> List<U> {
+    public function Doubled<U>(this, (T) => U f) -> List<U> {
         List<U> out = List<U>()
         foreach (x in this) {
             out.Push(f(x))
@@ -25,11 +25,11 @@ interface Item : Named, Sized {
     }
 }
 struct Box : Item {
-    long n
-    function Name(this) -> string_view {
+    public long n
+    public function Name(this) -> string_view {
         return "box"
     }
-    function Size(this) -> long {
+    public function Size(this) -> long {
         return n
     }
 }

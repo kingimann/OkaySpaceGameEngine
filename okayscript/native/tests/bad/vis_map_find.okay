@@ -1,0 +1,4 @@
+// okay.collections' Map.Find is its own helper (the slot of a key): user code cannot call it (the known gap, closed)
+Map<long, long> m = Map<long, long>()
+m.Set(1, 4)
+print(m.Find(1))

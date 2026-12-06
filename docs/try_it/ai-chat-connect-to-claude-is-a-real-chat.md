@@ -1,6 +1,6 @@
 ---
 id: ai-chat
-row: | ai-chat | AI chat: Connect to Claude's AI Agent tab is a real chat (chats list, bubbles, text as it is written, follow-ups, Retry / Edit / Copy, Allow / Deny card, settings); no more lag; far fewer tokens | **View > Automation Link** > **AI Agent** tab; Settings top right | New in this change; tested on Linux with a fake API server and a fake `claude` program (`ctest -R "automation|ai_chat"`), screenshots under Xvfb; **not run on Windows, no real API call** (unverified) |
+row: | ai-chat | AI chat: Connect to Claude's AI Agent tab is a real chat (chats list, bubbles, text as it is written, follow-ups, Retry / Edit / Copy, Allow / Deny card, settings); no more lag; far fewer tokens | **View > Automation Link** > **AI Agent** tab; Settings top right | New in this change; tested on Linux with a fake API server and a fake `claude` program (`ctest -R "automation|ai_chat"`), pictures from a headless OkayUI render of the window (`test_okayui_port_ai_chat`); **not run on Windows, no real API call** (unverified) |
 ---
 
 ## ai-chat. The AI chat in Connect to Claude

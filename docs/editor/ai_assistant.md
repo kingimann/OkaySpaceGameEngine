@@ -87,13 +87,23 @@ All network and Claude Code reading was already on workers; the frame only reads
    message's usage; the result event has the run's total. The old code added them all. Now usage is counted once per
    message id and the result's total replaces the sum (`chat::UsageTally`). In the test run, the old way would count
    1,070 + the result; the right number is 840.
-2. **Every command sent as a tool on every request** (more than 400 tools). Now only the groups and the mode the chat
+2. **Every command sent as a tool on every request** (99 tools on the API key path in the test build). Now only the groups and the mode the chat
    allows are offered (`ChatSettings::ToolAllowed`; the MCP server's `tools/list` follows the same rule for Claude Code
    through the gate's `offer`). "Only chat" sends no tools at all (and gives Claude Code no MCP server).
 3. **A long system prompt** asking for a plan every time. Now a short chat prompt; a plan only for multi-step tasks.
 
-Request sizes, measured with `Agent::RequestBody()` for the question "hello" (`ctest -R automation` prints them):
-see the numbers in `docs/try_it/ai-chat.md` and the PR. Cache reads are shown apart in the token line, because
+Request sizes, measured with `Agent::RequestBody()` for the question "hello" (`ctest -R automation` prints them;
+tokens are bytes / 4, a rough guide):
+
+| Tools offered | Bytes | About tokens | Tools |
+|---|---|---|---|
+| all (the old way) | 60,205 | 15,051 | 99 |
+| scene group only | 24,361 | 6,090 | 43 |
+| look only | 21,449 | 5,362 | 42 |
+| chat only | 1,283 | 320 | 0 |
+
+These are one request each. A task that runs many steps sends one request per step, so the old cost grew with
+every step; Claude Code's own system prompt and tools are not in these numbers. Cache reads are shown apart in the token line, because
 they cost a tenth of normal input.
 
 ## Not done

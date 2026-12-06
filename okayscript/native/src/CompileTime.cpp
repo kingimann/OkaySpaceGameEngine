@@ -452,6 +452,14 @@ private:
                     return Load(a + static_cast<Addr>(v.fields[0].offset), v.fields[0].type, e);
             return Eval(*e.kids[1]);
         }
+        case ExprKind::Query: {  // a List or Map literal (syntax point 5) or a query: its hidden variable, set by its code
+            const std::size_t v = static_cast<std::size_t>(e.var);
+            const Type* t = Top().f->vars[v].type;
+            Top().vars[v].alias = 0;
+            Top().vars[v].own = Bytes(static_cast<std::size_t>(t->size > 0 ? t->size : 0), 0);
+            if (Exec(*e.stmt) != Flow::Next) Stop(e, "a query that leaves its function is not run while compiling");
+            return Load(LocalAddr(v), t, e);
+        }
         default:
             Stop(e, "this kind of expression is not run while compiling yet");
         }

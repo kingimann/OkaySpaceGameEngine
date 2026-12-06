@@ -593,3 +593,69 @@ extend List<T> {
         }
     }
 }
+
+// ---- syntax point 5 (2026-12-05): the familiar names, beside the old ones (which stay). List: Add is Push, RemoveLast
+// is Pop, Count is Length; Contains, Remove and Find compare with the items' own `==` / call `test`, checked only where
+// used. Map: Count is Length, Contains is Has, Add is Set (a key already there gets the new value). Our own code.
+extend List<T> {
+    public function Add(ref this, own T value) {
+        Push(value)
+    }
+    public function RemoveLast(ref this) -> T {
+        if (count == 0) {
+            panic("RemoveLast on an empty List")
+        }
+        count--
+        unsafe {
+            return items[count]
+        }
+    }
+    public function Count(this) -> unsigned long {
+        return count
+    }
+    // Is an item equal to `value` there?
+    public function Contains(this, T value) -> bool {
+        for i in 0..count {
+            unsafe {
+                if (items[i] == value) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    // Take out the first item equal to `value` (it is cleaned up; the items after it move down); false if none is.
+    public function Remove(ref this, T value) -> bool {
+        for i in 0..count {
+            unsafe {
+                if (items[i] == value) {
+                    RemoveAt(i)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    // The first item for which `test` is true (a copy, for an item that owns something), or None.
+    public function Find<F: (T) => bool>(this, F test) -> T? {
+        for i in 0..count {
+            unsafe {
+                if (test(items[i])) {
+                    return items[i].Copy()
+                }
+            }
+        }
+        return None
+    }
+}
+extend Map<K, V> {
+    public function Count(this) -> unsigned long {
+        return count
+    }
+    public function Contains(this, K key) -> bool {
+        return Find(key) != room
+    }
+    public function Add(ref this, own K key, own V value) {
+        Set(key, value)
+    }
+}

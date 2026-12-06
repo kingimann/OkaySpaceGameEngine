@@ -5804,3 +5804,33 @@ code was read.
   break and continue in both forms, nested counted loops, `until` with and without parentheses, a variable named
   `repeat`); `bad/repeat_float`, `bad/repeat_until_int`, `bad/repeat_no_until`, `bad/repeat_count_until`.
 
+### 72.2 List and Map literals, and the familiar names (point 5)
+
+- **Literals.** `[a, b, ..]` is still an `ArrayLit`; where the checker is asked for a `List<T>` (a declared type, an
+  assignment's target, a parameter, a result, an item of another literal) it becomes a List. `{k: v, ..}` is a new
+  expression kind, `MapLit` (keys and values in turn), parsed where an expression starts with `{` (a block statement
+  is read before any expression, and a struct literal needs its type's name first, so nothing else meant `{` there).
+  Its type is the wanted `Map<K, V>`, or else comes from the first key and value. Both are checked into the round-E6
+  `Query` shape: a hidden variable that starts as zeros (what `List<T>()` and `Map<K, V>()` are), a block of
+  `Push(item)` or `Set(key, value)` calls in written order, and the hidden variable as the value. The lowering already
+  makes a `Query` declared into a variable *be* that variable, so `List<long> xs = [1, 4, 9]` compiles to exactly
+  `List<long> xs = List<long>()` and three `Push` calls: `tests/same_code/collection_literals.okay` has the same
+  `--release --ir` as the hand-written `.ref.okay` on linux-x64, linux-arm64 and windows-x64. The compile-time
+  interpreter (`CompileTime.cpp`) learned the `Query` shape (run the block, read the hidden variable), so a function
+  a `const` calls may build a List from a literal (and run a query). A literal at module level is OS2247 (it is made
+  while the program runs), as is an empty `{}` whose types are not known.
+- **Names.** In `okayscript/okay/collections.okay`, in `extend` blocks at the end of the file (so no line of the
+  existing library moves and no panic trace changes): List `Add` (calls Push), `RemoveLast` (Pop, with its own panic
+  message), `Count()` (Length), `Contains(v)` and `Remove(v)` (the items' `==`), `Find(test) -> T?` (the first item
+  for which the lambda is true; `items[i].Copy()` copies an item that owns something, and is the item itself for one
+  that does not); Map `Count()`, `Contains(k)` (Has) and `Add(k, v)` (Set: adds or replaces). The old names stay, so
+  nothing is renamed and the migration tool needs no rule. `Count` is a method like `Length()`, not a property.
+- **Tests.** `run/collection_literals` (every new method, items that own something, nested literals, a literal as an
+  argument and as an assignment, empty literals, a Map literal inferred, a literal in a function a `const` runs),
+  `panic/list_remove_last_empty`, `bad/list_literal_global`, `bad/list_literal_item_type`,
+  `bad/map_literal_empty_unknown`, `bad/map_literal_no_colon`, `bad/map_literal_wrong_type`, and
+  `same_code/collection_literals`.
+- **Not done:** a literal for a fixed-size `Set<T>` or other collections (the library has none); `[..]` turning into a
+  List where nothing asks for one (`var xs = [1, 2]` stays an `int[2]`, as before); duplicate constant keys in one Map
+  literal are not reported (the later value wins, as two `Set` calls would).
+

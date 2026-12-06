@@ -1,0 +1,1 @@
+bad/list_literal_item_type.okay:1:20: error OS2002: expected int, found string_view

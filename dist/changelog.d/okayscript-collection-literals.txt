@@ -1,0 +1,6 @@
+section: OkayScript
+---
+- Compiled OkayScript can write lists and maps directly: `List<int> xs = [1, 2, 3]`
+  and `Map<string_view, int> ages = {"ann": 31}`. Lists and maps also have the
+  familiar names Add, Remove, RemoveLast, Count, Contains and Find (the old
+  names still work). (Not yet in the script VM that games use.)

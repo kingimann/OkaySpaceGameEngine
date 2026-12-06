@@ -1,0 +1,1 @@
+bad/map_literal_empty_unknown.okay:1:9: error OS2247: an empty `{}` makes a Map, but its key and value types are not known here: write `Map<K, V> m = {}` or `Map<K, V>()`

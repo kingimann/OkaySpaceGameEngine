@@ -18,6 +18,7 @@ All of it is **Implemented** on linux-x64, linux-arm64 and windows-x64, for modu
 - [foreach](#foreach)
 - [string_view as bytes and characters](#string_view-as-bytes-and-characters)
 - [List](#list)
+- [List and Map literals, and the familiar names](#list-and-map-literals-and-the-familiar-names)
 - [Sorting](#sorting)
 - [Map](#map)
 - [Map keys and hashing](#map-keys-and-hashing)
@@ -480,6 +481,78 @@ string s = l.Pop()
 panic: Pop on an empty List
   at okay.collections.List<string>.Pop (okay/collections.okay:75:13)
   at main (main.okay:2:14)
+```
+
+## List and Map literals, and the familiar names
+
+Status: native compiler **Implemented** (linux-x64, linux-arm64, windows-x64; since 2026-12-05, syntax point 5, design
+note section 72.2). The script VM has its own literals and names (`[1, 2]`, `{"a": 1}`, Add, Count, ...) but no
+`RemoveLast` and no element type checks; the two are not the same language yet.
+
+- `[a, b, c]` where a `List<T>` is wanted (a declared variable, an assignment, an argument, a return, an item of
+  another List or Map literal) makes a List with those items, in order; `[]` makes an empty one. Where no List is
+  wanted, `[a, b, c]` stays a fixed array (`var a = [1, 2]` is an `int[2]`).
+- `{key: value, ...}` makes a `Map<K, V>`: the types come from what is wanted, or else from the first key and value
+  (`var m = {"fig": 1.5}` is a `Map<string_view, double>`). A key written twice keeps the later value. `{}` is an
+  empty Map, only where a Map type is wanted (otherwise OS2247).
+- A literal compiles to the calls written by hand, `List<T>()` then one `Push` per item, or `Map<K, V>()` then one
+  `Set` per pair, and the List is made in the variable itself (no copy): `tests/same_code/collection_literals.okay`
+  checks the same IR as the hand-written calls on all three targets. Items are worked out in the order written.
+- A literal is made while the program runs: it cannot be the value of a module variable or a `const` (OS2247). It can
+  be used inside a function that a `const` calls (that function is run while compiling).
+- New names beside the old ones (which stay): on List `Add` (Push), `RemoveLast` (Pop), `Count()` (Length),
+  `Contains(v)`, `Remove(v)` (the first item equal to v, cleaned up; `false` if none), `Find(test)` (the first item
+  for which `test(x)` is true, as `T?`; an item that owns something is copied); `RemoveAt(i)` and `Clear()` were there
+  already. On Map `Add(k, v)` (Set: adds, or replaces the value of a key already there), `Count()` (Length),
+  `Contains(k)` (Has); `Remove(k)` was there. `Count` is a method, like `Length()`.
+- `Contains` and `Remove` compare with the items' own `==`, and `Find` takes a lambda; each is checked only where it is
+  used, so a List of items without `==` can still use everything else.
+
+```okayscript run
+List<int> xs = [3, 1, 4]
+xs.Add(1)
+print(xs)
+print(xs.Count())
+print(xs.Contains(4))
+print(xs.Remove(1))
+print(xs)
+print(xs.Find((x) => x > 3) ?? -1)
+print(xs.RemoveLast())
+List<List<int>> rows = [[1], [2, 3]]
+print(rows[1].Count())
+
+Map<string_view, int> ages = {"ann": 31, "bob": 27}
+ages.Add("cy", 40)
+print(ages.Count())
+print(ages.Contains("bob"))
+var prices = {"fig": 1.5, "kiwi": 0.25}
+print(prices["fig"] + prices["kiwi"])
+```
+
+```output
+[3, 1, 4, 1]
+4
+true
+true
+[3, 4, 1]
+4
+1
+2
+3
+true
+1.75
+```
+
+An empty `{}` where no Map type is known:
+
+```okayscript error=OS2247
+var nothing = {}
+```
+
+```text
+main.okay:1:15: error OS2247: an empty `{}` makes a Map, but its key and value types are not known here: write `Map<K, V> m = {}` or `Map<K, V>()`
+    var nothing = {}
+                  ^
 ```
 
 ## Sorting

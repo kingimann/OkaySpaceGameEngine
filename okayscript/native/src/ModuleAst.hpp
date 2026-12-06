@@ -76,6 +76,9 @@ enum class ExprKind {
     Tuple,      // (a, b, ..): a value of an unnamed tuple type (T, U, ..); kids are the items
     Query,      // a query (`xs.Keep(..).Total()`) compiled into the loop written by hand: `stmt` is that code, which sets
                 // the hidden variable `var` (the value); kids[0] is the source, for the view rule
+    // Syntax point 5 (2026-12-05):
+    MapLit,     // {k0: v0, k1: v1, ..}: kids are k0, v0, k1, v1, ..; checked into a Query (a Map made with Set); a List
+                // literal is an ArrayLit checked where a List is wanted
 };
 
 // A hole's format marks (round E5, X7, owner default 10): our own short set, in this order:

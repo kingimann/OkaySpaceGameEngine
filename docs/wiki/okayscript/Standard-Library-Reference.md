@@ -244,6 +244,12 @@ Collections](Arrays-and-Collections).
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |
 | `SortBy` | `function SortBy<F: (T, T) => bool>(ref this, F before)` | in the order `before` gives (not stable); round E6: F is the lambda's own type, so the sort calls it directly | |
 | `Items` | `function Items(this) -> T[]` | round E6: the items as a slice; the view rule ends it when the List changes (OS2155) | |
+| `Add` | `function Add(ref this, own T value)` | syntax point 5 (2026-12-05): `Push` under the familiar name | `out of memory` |
+| `RemoveLast` | `function RemoveLast(ref this) -> T` | point 5: takes the last item out (`Pop`) | `RemoveLast on an empty List` |
+| `Count` | `function Count(this) -> unsigned long` | point 5: item count (`Length`) | |
+| `Contains` | `function Contains(this, T value) -> bool` | point 5: is an item `==` to value there | |
+| `Remove` | `function Remove(ref this, T value) -> bool` | point 5: takes out (and cleans up) the first item `==` to value; `false` if none | |
+| `Find` | `function Find<F: (T) => bool>(this, F test) -> T?` | point 5: the first item for which `test` is true (a copy for an item that owns something), or None | |
 | `Equals`, `Hash`, `Compare`, `Copy`, `AppendText` | `function Equals(this, List<T> other) -> bool` and so on | round E3: item by item with the items' own; `Compare` is the first item that differs (a shorter List that is the start of the other comes first); text `[a, b]`. Each is checked only when used, so a List has it when its items do | |
 | `Map<K, V>` | `public struct Map<K, V>` | hash table; `Map<K, V>()` is empty | |
 | `Length` | `function Length(this) -> unsigned long` | key count | |
@@ -252,6 +258,8 @@ Collections](Arrays-and-Collections).
 | `At` | `function At(ref this, K key) -> ref V` | the value to change; `map[key] = v` (the key must be there) | `the Map has no such key` |
 | `Set` | `function Set(ref this, own K key, own V value)` | adds or replaces | `out of memory` |
 | `Remove` | `function Remove(ref this, K key) -> bool` | removes; `false` when missing | |
+| `Add` | `function Add(ref this, own K key, own V value)` | syntax point 5 (2026-12-05): `Set` under the familiar name (adds or replaces) | `out of memory` |
+| `Count`, `Contains` | `function Count(this) -> unsigned long`, `function Contains(this, K key) -> bool` | point 5: `Length` and `Has` under the familiar names | |
 | `Slots` | `function Slots(this) -> unsigned long` | the slot count, to walk every entry | |
 | `Filled` | `function Filled(this, unsigned long slot) -> bool` | does slot hold an entry | `index out of bounds` |
 | `KeyAt` | `function KeyAt(this, unsigned long slot) -> ref K` | key in a filled slot | `this slot of the Map is empty` |

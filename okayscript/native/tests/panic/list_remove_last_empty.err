@@ -1,0 +1,3 @@
+panic: RemoveLast on an empty List
+  at okay.collections.List<int>.RemoveLast (okay/collections.okay:606:13)
+  at main (panic/list_remove_last_empty.okay:3:11)

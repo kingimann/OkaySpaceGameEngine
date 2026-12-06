@@ -1,0 +1,1 @@
+bad/list_literal_global.okay:3:15: error OS2247: a List literal is made while the program runs: it cannot be the value of a module variable or a constant

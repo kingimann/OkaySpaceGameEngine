@@ -2481,6 +2481,22 @@ private:
             Expect(Tok::RBracket);
             return e;
         }
+        case Tok::LBrace: {  // {key: value, ..}: a Map (syntax point 5); `{}` an empty one
+            ExprP e = NewExpr(ExprKind::MapLit, at.line, at.column);
+            Next();
+            ++depth_;
+            while (!Is(Tok::RBrace)) {
+                e->kids.push_back(Expression());
+                if (!Is(Tok::Colon)) Expected("':' between a key and its value (`{\"a\": 1, \"b\": 2}` makes a Map)");
+                Next();
+                e->kids.push_back(Expression());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RBrace);
+            return e;
+        }
         case Tok::LParen: {
             if (!noLambda_ && ArrowAfterParens()) return Lambda(at, false);
             Next();

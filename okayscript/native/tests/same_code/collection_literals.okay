@@ -1,0 +1,22 @@
+// List and Map literals (syntax point 5) must compile to the same code as the Push and Set calls written by hand
+// (same_code/collection_literals.ref.okay): the same IR after optimisation.
+module collection_literals
+
+function Squares() -> long {
+    List<long> xs = [1, 4, 9, 16]
+    long total = 0
+    foreach (x in xs) {
+        total += x
+    }
+    return total
+}
+
+function Ages() -> int {
+    Map<string_view, int> ages = {"ann": 31, "bob": 27}
+    return ages["ann"] + ages["bob"]
+}
+
+function main() {
+    print(Squares())
+    print(Ages())
+}

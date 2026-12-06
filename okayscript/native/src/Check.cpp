@@ -5348,7 +5348,9 @@ private:
                 FailAt("OS2023", *e.kids[1], "the range " + Dec(lo) + ".." + Dec(hi) + " runs backwards");
             return bt == strT ? strT : SliceOf(bt->elem);
         }
+        case ExprKind::MapLit: return CollectionLiteral(e, want);
         case ExprKind::ArrayLit: {
+            if (CollectionKind(want) == 1) return CollectionLiteral(e, want);  // a List (syntax point 5)
             const Type* elemWant = want && (want->kind == Type::Kind::Array || want->kind == Type::Kind::Slice) ? want->elem : nullptr;
             if (e.kids.empty()) Fail("OS2002", e.line, e.col, "an array needs at least one value");
             const Type* et = elemWant;
@@ -10487,6 +10489,50 @@ private:
         e.var = v;
         e.kids.clear();
         return R;
+    }
+    // ---- syntax point 5 (2026-12-05): `[a, b, c]` where a List<T> is wanted, and `{k: v, ..}` (a Map<K, V>, from what
+    // is wanted or from the first key and value). Checked into the code written by hand: a hidden List or Map that starts
+    // empty (zeros, as List<T>() and Map<K, V>() start), one Push(item) or Set(key, value) per entry in written order,
+    // and the hidden variable is the value (a Query: `List<int> xs = [1, 2]` makes xs that variable, no copy).
+    const Type* CollectionLiteral(Expr& e, const Type* want) {
+        const bool isMap = e.kind == ExprKind::MapLit;
+        const Type* ct = want;
+        if (isMap && CollectionKind(want) != 2) {
+            if (want && !(want->kind == Type::Kind::Param))
+                FailAt("OS2002", e, "expected " + want->name + ", found a Map literal (`{key: value, ..}` makes a Map)");
+            if (e.kids.empty())
+                FailAt("OS2247", e, "an empty `{}` makes a Map, but its key and value types are not known here: write "
+                                    "`Map<K, V> m = {}` or `Map<K, V>()`");
+            const Type* kt = Check(*e.kids[0], nullptr);
+            const Type* vt = Check(*e.kids[1], nullptr);
+            if (kt == voidT) FailAt("OS2002", *e.kids[0], "expected a value, found void");
+            if (vt == voidT) FailAt("OS2002", *e.kids[1], "expected a value, found void");
+            e.kids[0]->prechecked = e.kids[1]->prechecked = true;
+            ct = CollectionOf("Map", {kt, vt}, e.line, e.col);
+        }
+        if (!fn)
+            FailAt("OS2247", e, std::string("a ") + (isMap ? "Map" : "List") + " literal is made while the program runs: it "
+                                "cannot be the value of a module variable or a constant");
+        scopes.emplace_back();
+        const std::string v = (isMap ? "$map" : "$list") + std::to_string(++queryCount_);
+        const int var = NewVar(v, ct, e.line, false, e.col);
+        MarkSet(var);
+        std::vector<std::unique_ptr<Stmt>> all;
+        for (std::size_t i = 0; i < e.kids.size(); i += isMap ? 2 : 1) {
+            const Expr& at = *e.kids[i];
+            std::vector<std::unique_ptr<Expr>> args;
+            args.push_back(std::move(e.kids[i]));
+            if (isMap) args.push_back(std::move(e.kids[i + 1]));
+            all.push_back(QExprStmt(QCall(QName(v, at), isMap ? "Set" : "Push", std::move(args), at), at));
+        }
+        auto block = QBlock(std::move(all), e);
+        Statement(*block);
+        scopes.pop_back();
+        e.kind = ExprKind::Query;
+        e.stmt = std::shared_ptr<Stmt>(std::move(block));
+        e.var = var;
+        e.kids.clear();
+        return ct;
     }
     // Round E6: 1 for okay.collections' List<T>, 2 for its Map<K, V>, else 0; and their type arguments.
     int CollectionKind(const Type* t) const {

@@ -1,0 +1,27 @@
+// The same program as same_code/collection_literals.okay, with the Push and Set calls written by hand.
+module collection_literals
+
+function Squares() -> long {
+    List<long> xs = List<long>()
+    xs.Push(1)
+    xs.Push(4)
+    xs.Push(9)
+    xs.Push(16)
+    long total = 0
+    foreach (x in xs) {
+        total += x
+    }
+    return total
+}
+
+function Ages() -> int {
+    Map<string_view, int> ages = Map<string_view, int>()
+    ages.Set("ann", 31)
+    ages.Set("bob", 27)
+    return ages["ann"] + ages["bob"]
+}
+
+function main() {
+    print(Squares())
+    print(Ages())
+}

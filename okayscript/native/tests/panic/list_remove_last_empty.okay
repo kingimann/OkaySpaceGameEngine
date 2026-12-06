@@ -1,0 +1,3 @@
+// Syntax point 5: RemoveLast on an empty List is a panic, as Pop is.
+List<int> l = []
+int x = l.RemoveLast()

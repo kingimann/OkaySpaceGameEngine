@@ -1,0 +1,1 @@
+bad/map_literal_wrong_type.okay:2:9: error OS2002: expected int, found a Map literal (`{key: value, ..}` makes a Map)

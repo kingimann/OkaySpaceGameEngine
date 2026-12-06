@@ -3,6 +3,7 @@ OkaySpace Game Engine — Changelog
 v2.904.1
   A web browser, JavaScript, a new graphics layer and better editors
   - Editor Project panel: the files stay in view when you click one in a short dock (the info strip under them now scrolls), the toolbar moves to its own row instead of covering the folder path, new Back / Forward / Up arrow buttons, long paths are shortened with a "..." button, and on Windows folders and files with accented or non-Latin names (Café, 日本) are listed and shown correctly.
+  - Editor Project panel: clicking a folder's arrow in the tree only opens or closes it, cut-off names in the list view show in full when you hover them, and an empty folder tells you how to add files.
   - Browser: our own web browser, in the launcher (Browser in the menu) and as its own program (OkaySpaceBrowser.exe in the Tools folder).
   - Browser look: rounded tabs with a coloured site badge, tabs you can drag to reorder, round icon buttons, and a rounded address bar with a lock or "Not secure".
   - Browser address bar: suggestions while you type (search, open tabs, bookmarks, history); Up/Down to pick, Enter to open.

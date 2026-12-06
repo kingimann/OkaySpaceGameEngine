@@ -25,6 +25,8 @@ The Project panel is the editor's asset browser: a folder tree on the left, the 
   strip scrolls (`editor/ProjectLayout.hpp`: `DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown`). Paths go to the asset
   database as UTF-8 (`ToNative` / `FromNative` in `editor/ProjectPaths.hpp`), so on Windows folders with accented or non-Latin names
   are listed and drawn correctly (2026-12-06; not yet seen on Windows).
+  In the tree, the arrow only opens or closes a folder and the name shows it. Cut-off names in the list view show whole on hover. An
+  empty folder, an empty search and a project still being read each say so in words.
 - **Look.** Grid or list (the button in the toolbar), and a tile-size slider; the **...** menu has Small, Medium and Large and shows
   how many assets are indexed and how long the last refresh took. Textures, audio (a waveform), models, mesh files, materials (a
   sphere), prefabs and scenes get a real picture; a script or data file keeps its type icon. Pictures come from the database's

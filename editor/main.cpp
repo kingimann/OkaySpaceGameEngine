@@ -8435,7 +8435,10 @@ static void DrawFolderTree(const std::filesystem::path& dir, char* dirBuf, std::
             }
         }
         if (isCur && reveal) ImGui::SetScrollHereY(0.5f);   // bring the highlight into view
-        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+        // A click on the arrow only opens or closes the folder; a click on the name shows it. (OkayUI toggles on the release and
+        // IsItemClicked is the press, so IsItemToggledOpen alone let an arrow click also jump into the folder.)
+        const bool onArrow = hasKids && ImGui::GetIO().MousePos.x < ImGui::GetItemRectMin().x + ImGui::GetTreeNodeToLabelSpacing();
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() && !onArrow) {
             std::strncpy(dirBuf, s.string().c_str(), bufsz - 1);
             if (search) search[0] = '\0';
             g_treeFocused = true;
@@ -9159,7 +9162,8 @@ void DrawProject(EditorState& ed) {
     TreeApplyAct(root);
     bool ro = ImGui::TreeNodeEx("Assets##root", rootF);
     TreeNote(root.string(), ro);
-    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() &&
+        ImGui::GetIO().MousePos.x >= ImGui::GetItemRectMin().x + ImGui::GetTreeNodeToLabelSpacing()) {   // (the arrow only opens / closes)
         std::strncpy(dirBuf, root.string().c_str(), sizeof(dirBuf) - 1);
         search[0] = '\0';
         g_treeFocused = true;
@@ -10038,6 +10042,7 @@ void DrawProject(EditorState& ed) {
             }
             float sizeX = mn.x + sizeOff, typeX = mn.x + typeOff, dateX = mn.x + dateOff;
             // Clip the name so a long filename never runs into the Type column.
+            if (hov && c1.x + 7.0f + ImGui::CalcTextSize(name.c_str()).x > typeX - 6.0f) ImGui::SetTooltip("%s", name.c_str());   // a cut-off name: the whole name
             dl->PushClipRect(ImVec2(c1.x + 7.0f, mn.y), ImVec2(typeX - 6.0f, mx.y - 0.0f), true);
             dl->AddText(ImVec2(c1.x + 7.0f, ty), tcol, name.c_str());
             if (e.missingRefs > 0) DrawBrokenBadge(dl, ImVec2(c1.x + 7.0f + ImGui::CalcTextSize(name.c_str()).x + 12.0f, (mn.y + mx.y) * 0.5f), 6.0f);
@@ -10057,9 +10062,13 @@ void DrawProject(EditorState& ed) {
         ++shown;
     }
     if (shown == 0) {
-        ImGui::TextDisabled(ed.projectDir().empty()
-            ? "No project open — File > New Project to create one."
-            : (s_filter == 0 && needle.empty() ? "Empty folder." : "No matching assets."));
+        ImGui::TextDisabled("%s", ed.projectDir().empty()
+            ? "No project open. File > New Project makes one."
+            : !pb.Indexed() ? "Reading the project's files..."
+            : s_smart >= 0 ? "Nothing here yet."
+            : (s_filter == 0 && needle.empty() && qColor <= 0)
+                ? "This folder is empty.\nRight-click here (or press +) to make a folder, script or scene, or drag files here from your file manager."
+                : "Nothing matches the search or the type filter. Clear the search box or pick All types.");
     }
     // Shift+click: select everything between the active item and the clicked one,
     // in display order.

@@ -24,6 +24,11 @@ row: | 7pp | Project panel fixes: files stay visible in a short dock, toolbar an
   it goes back to the folder view). A deep path keeps the folder you are in and puts the oldest folders behind a **...** button
   (click it to go to the folder it hides; hover it for the whole path).
 * Paths go to the asset database as UTF-8, and folder names in the tree, the path and the strip are drawn as UTF-8.
+* In the folder tree, a click on a folder's arrow only opens or closes it; a click on its name shows it (an arrow click used to jump
+  into the folder as well).
+* In the list view, hover a name that is cut off to see the whole name (the grid already did this).
+* An empty folder says so and how to fill it ("Right-click here (or press +) ... or drag files here"); a search or type filter that
+  finds nothing says how to clear it; while the project is first being read it says "Reading the project's files...".
 
 **Steps.**
 1. Start the editor from the launcher and open a project (any template). Keep the default layout (View > Layout > Default if you
@@ -36,7 +41,10 @@ row: | 7pp | Project panel fixes: files stay visible in a short dock, toolbar an
 4. Open a folder a few levels deep (make folders A > B > C > D with right-click > Create > Folder). In a narrow panel the path shows
    `Assets / ... / C / D`; click **...** to go up to the hidden folder. Use the **up arrow** button to go up one folder, and the left
    and right arrows for Back and Forward.
-5. Windows: in File Explorer, make a folder `Café` inside the project's `Assets` folder and put a picture in it, and a folder `日本`
+5. Click the small arrow in front of a folder in the tree on the left: it opens and closes, and the right side does not change. Click
+   the folder's name: the right side shows it. Make an empty folder and open it: the hint text explains how to add files. Switch to the
+   list view (toolbar button) and make the panel narrow: hovering a cut-off name shows it whole.
+6. Windows: in File Explorer, make a folder `Café` inside the project's `Assets` folder and put a picture in it, and a folder `日本`
    with a file in it. Wait two seconds (the panel looks at the disk every few seconds). **You should see** both folders with their
    names written correctly in the tree and the grid, and their files inside. Click them: the path at the top shows the names correctly.
 

@@ -2,6 +2,7 @@
 // Anthropic Messages API's public streaming and usage documentation, and CommonMark's description of headings, lists,
 // block quotes, fenced code and emphasis (a small subset of our own). Our own code.
 #include "okay/Automation/Chat.hpp"
+#include "okay/Core/StringUtil.hpp"   // str::SkipSpacesTabs
 
 #include <algorithm>
 #include <cctype>
@@ -567,10 +568,6 @@ std::size_t Indent(std::string_view l) {
     for (char c : l) { if (c == ' ') ++n; else if (c == '\t') n += 4; else break; }
     return n;
 }
-std::string_view TrimLeft(std::string_view l) {
-    while (!l.empty() && (l.front() == ' ' || l.front() == '\t')) l.remove_prefix(1);
-    return l;
-}
 }  // namespace
 
 std::vector<MdBlock> ParseMarkdown(std::string_view text) {
@@ -594,7 +591,7 @@ std::vector<MdBlock> ParseMarkdown(std::string_view text) {
     };
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const std::string_view raw = lines[i];
-        const std::string_view l = TrimLeft(raw);
+        const std::string_view l = str::SkipSpacesTabs(raw);
         if (l.empty()) continue;
         if (l.rfind("```", 0) == 0 || l.rfind("~~~", 0) == 0) {   // fenced code
             const char f = l[0];
@@ -602,13 +599,13 @@ std::vector<MdBlock> ParseMarkdown(std::string_view text) {
             b.kind = MdBlock::Kind::Code;
             std::string_view lang = l;
             while (!lang.empty() && lang.front() == f) lang.remove_prefix(1);
-            lang = TrimLeft(lang);
+            lang = str::SkipSpacesTabs(lang);
             b.lang.assign(lang.substr(0, lang.find(' ')));
             b.open = true;
             std::string code;
             for (++i; i < lines.size(); ++i) {
-                const std::string_view cl = TrimLeft(lines[i]);
-                if (cl.size() >= 3 && cl[0] == f && cl[1] == f && cl[2] == f && TrimLeft(cl.substr(3)).empty()) { b.open = false; break; }
+                const std::string_view cl = str::SkipSpacesTabs(lines[i]);
+                if (cl.size() >= 3 && cl[0] == f && cl[1] == f && cl[2] == f && str::SkipSpacesTabs(cl.substr(3)).empty()) { b.open = false; break; }
                 code.append(lines[i]);
                 code.push_back('\n');
             }
@@ -621,7 +618,7 @@ std::vector<MdBlock> ParseMarkdown(std::string_view text) {
             std::size_t n = 0;
             while (n < l.size() && l[n] == '#') ++n;
             if (n <= 6 && (n == l.size() || l[n] == ' ')) {
-                std::string_view body = TrimLeft(l.substr(n));
+                std::string_view body = str::SkipSpacesTabs(l.substr(n));
                 while (!body.empty() && (body.back() == '#' || body.back() == ' ')) body.remove_suffix(1);
                 addPara(MdBlock::Kind::Heading, body, (int)n);
                 continue;
@@ -641,21 +638,21 @@ std::vector<MdBlock> ParseMarkdown(std::string_view text) {
         }
         const int level = (int)(Indent(raw) / 2);
         if ((l[0] == '-' || l[0] == '*' || l[0] == '+') && l.size() >= 2 && l[1] == ' ') {
-            addPara(MdBlock::Kind::Bullet, TrimLeft(l.substr(2)), level);
+            addPara(MdBlock::Kind::Bullet, str::SkipSpacesTabs(l.substr(2)), level);
             continue;
         }
         {   // 1. / 1)
             std::size_t n = 0;
             while (n < l.size() && n < 9 && std::isdigit(static_cast<unsigned char>(l[n]))) ++n;
             if (n > 0 && n + 1 < l.size() && (l[n] == '.' || l[n] == ')') && l[n + 1] == ' ') {
-                addPara(MdBlock::Kind::Numbered, TrimLeft(l.substr(n + 2)), level, std::string(l.substr(0, n + 1)));
+                addPara(MdBlock::Kind::Numbered, str::SkipSpacesTabs(l.substr(n + 2)), level, std::string(l.substr(0, n + 1)));
                 continue;
             }
         }
         // A paragraph: the following plain lines join it (a single line break is a space, as in Markdown).
         std::string para(l);
         while (i + 1 < lines.size()) {
-            const std::string_view nx = TrimLeft(lines[i + 1]);
+            const std::string_view nx = str::SkipSpacesTabs(lines[i + 1]);
             if (nx.empty() || nx[0] == '#' || nx[0] == '>' || nx.rfind("```", 0) == 0 || nx.rfind("~~~", 0) == 0) break;
             if ((nx[0] == '-' || nx[0] == '*' || nx[0] == '+') && nx.size() >= 2 && nx[1] == ' ') break;
             std::size_t n = 0;
@@ -762,19 +759,13 @@ std::string SaveSettingsText(const ChatSettings& s) {
 }
 
 void LoadSettingsText(const std::string& text, ChatSettings& s) {
-    std::istringstream in(text);
-    std::string line;
     auto num = [](const std::string& v, double lo, double hi, double def) {
         char* end = nullptr;
         const double d = std::strtod(v.c_str(), &end);
         if (end == v.c_str()) return def;
         return d < lo ? lo : d > hi ? hi : d;
     };
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const std::size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+    str::ForEachKeyValueLine(text, [&](const std::string& k, const std::string& v) {
         if (k == "style") s.style = (int)num(v, 0, 2, 1);
         else if (k == "instructions") s.instructions = UnescapeLine(v);
         else if (k == "use_temperature") s.useTemperature = v == "1";
@@ -793,7 +784,7 @@ void LoadSettingsText(const std::string& text, ChatSettings& s) {
         }
         else if (k == "stream") s.stream = v == "1";
         else if (k == "tool_search") s.toolSearch = v == "1";
-    }
+    });
 }
 
 bool SaveSettingsFile(const std::string& path, const ChatSettings& s) {

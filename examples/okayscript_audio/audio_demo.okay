@@ -1,17 +1,19 @@
 // The engine's audio maths, written in OkayScript: ports of the C++ WAV decoder (okay::wav::DecodeWav, ToS16,
-// WavStream), the FLAC decoder (okay::DecodeFlac, FlacStream), the MP3 decoder (okay::DecodeMp3, Mp3Stream), the spatial effects (RoomReverb, DopplerRatio,
+// WavStream), the FLAC decoder (okay::DecodeFlac, FlacStream), the MP3 decoder (okay::DecodeMp3, Mp3Stream), the Ogg Vorbis decoder (okay::DecodeVorbis,
+// VorbisStream), the spatial effects (RoomReverb, DopplerRatio,
 // DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic (distance fade, pan, voice mixing at another rate,
-// low-pass). The ports are okayscript/engine/audio/wav.okay, flac.okay, mp3.okay, spatial_fx.okay and mixer_math.okay in the
+// low-pass). The ports are okayscript/engine/audio/wav.okay, flac.okay, mp3.okay, vorbis.okay, spatial_fx.okay and mixer_math.okay in the
 // source tree; the release puts copies beside this file (scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay   (it prints audio_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/wav_compare.cpp, flac_compare.cpp,
-// mp3_compare.cpp, spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
+// mp3_compare.cpp, vorbis_compare.cpp, spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
 // Our own code.
 import wav
 import spatial_fx as fx
 import mixer_math as mm
 import flac
 import mp3
+import vorbis
 
 // ---- a WAV file made here: RIFF, a 16-byte "fmt " chunk (PCM, mono, 8000 Hz, 16 bit) and 8 samples of data
 function Put16(ref List<unsigned char> b, unsigned int v) {
@@ -135,6 +137,41 @@ unsigned long mgot = mstream.Read(mpiece, 4)
 print($"  after a seek to sample 1730: {mpiece[0]:.6} {mpiece[1]:.6} {mpiece[2]:.6} {mpiece[3]:.6} ({mgot} read)")
 int mcut = mp3.DecodeMp3(mp3File[0..40], false, ref msound)
 print($"MP3 cut after 40 bytes: result {mcut} ({mp3.Message(mcut)})")
+
+// ---- an Ogg Vorbis file made here, 234 bytes in 3 Ogg pages (each with its CRC-32): the identification header
+// (mono, 8000 Hz, blocks of 64 samples), the comment header, a setup header written for this file (one codebook of
+// 2 entries, a floor 1 with points at 8 and 20, a residue of type 1) and 6 short audio packets
+// (okay::DecodeVorbis and okay::VorbisStream in the C++)
+unsigned char[234] oggFile = [79, 103, 103, 83, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 89, 231, 255, 144, 1, 30, 1, 118, 111,
+                              114, 98, 105, 115, 0, 0, 0, 0, 1, 64, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102, 1, 79, 103, 103, 83, 0,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 150, 42, 97, 205, 2, 7, 65, 3, 118, 111, 114, 98, 105, 115,
+                              5, 118, 111, 114, 98, 105, 115, 0, 66, 67, 86, 1, 0, 2, 0, 0, 0, 16, 1, 0, 64, 226, 1, 0, 96, 98, 64, 0, 0, 0,
+                              8, 0, 8, 16, 2, 42, 68, 129, 0, 0, 0, 0, 0, 16, 0, 128, 3, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                              4, 79, 103, 103, 83, 0, 4, 160, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 245, 158, 62, 169, 6, 7, 7, 7, 7,
+                              7, 7, 146, 241, 129, 135, 135, 135, 7, 162, 241, 121, 120, 120, 120, 0, 178, 241, 129, 135, 135, 135, 7, 194,
+                              241, 121, 120, 120, 120, 0, 210, 241, 129, 135, 135, 135, 7, 226, 241, 121, 120, 120, 120, 0]
+var vsound = vorbis.NewAudio()
+int vcode = vorbis.DecodeVorbis(oggFile, false, 268435456, ref vsound)
+float vloud = 0.0
+unsigned long vloudAt = 0
+for (unsigned long i = 0; i < vsound.samples.Length(); i++) {
+    float a = if (vsound.samples[i] < 0.0) -vsound.samples[i] else vsound.samples[i]
+    if (a > vloud) {
+        vloud = a
+        vloudAt = i
+    }
+}
+print($"Ogg Vorbis: result {vcode} (0 is success), {vsound.channels} channel, {vsound.sampleRate} Hz, {vsound.samples.Length()} samples")
+print($"  loudest sample {vloud:.6} at {vloudAt}")
+var vstream = vorbis.Stream(oggFile)
+int vopen = vstream.Open()
+print($"Ogg Vorbis stream: open {vopen}, {vstream.TotalFrames()} frames")
+float[4] vpiece
+vstream.Seek(100)
+unsigned long vgot = vstream.Read(vpiece, 4)
+print($"  after a seek to sample 100: {vpiece[0]:.6} {vpiece[1]:.6} {vpiece[2]:.6} {vpiece[3]:.6} ({vgot} read)")
+int vcut = vorbis.DecodeVorbis(oggFile[0..100], false, 268435456, ref vsound)
+print($"Ogg Vorbis cut after 100 bytes: result {vcut} ({vorbis.Message(vcut)})")
 
 // ---- the room reverb: a Hall at 48 kHz, one click in, then 2 seconds of tail
 var hall = fx.RoomReverb()

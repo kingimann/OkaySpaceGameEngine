@@ -1,0 +1,11 @@
+section: Fixes and new things
+---
+- Fixed: an MP3 file with a long stretch of unreadable bytes (more than
+  about 6.7 KB, for example a large non-standard tag before the music or
+  damage in the middle) used to stop playing at that point, or not open
+  at all. The MP3 reader now reads on past it and finds the rest of the
+  music. MP3 files without such a stretch sound exactly as before.
+- OkayScript: the engine's Ogg Vorbis music reader now also exists written in
+  OkayScript, next to the C++ one the engine uses. The audio demo
+  (examples\okayscript_audio\audio_demo.okay) now decodes and streams a tiny
+  Ogg Vorbis file too. Nothing changes in how the game plays sound.

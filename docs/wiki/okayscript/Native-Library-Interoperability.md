@@ -737,6 +737,8 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `typed_errors` | errors caught inside exports and returned as values |
 | `varargs` | calls of a C function with `...` and the promotions |
 | `vec3_compare` | the port of the engine's `Vec3`, 23 functions compared on 100,000 inputs |
+| `vorbis_compare` | the port of the engine's Ogg Vorbis decoder: a byte slice in, samples written into a caller slice (a first call with no room asks for the size), an info struct written through a pointer, error texts copied out, a stream behind a `uint64_t` handle read and seeked at random, the decoder's 14,288 float table entries and 400 floor 0 Bark maps copied out and compared bit for bit (design note 86) |
+| `vorbis_files_compare` | the same port on the repository's 31 Ogg Vorbis files and damaged copies of them, found through the program's own source path; Linux only (`.only`), as the Windows job runs the programs without the repository (design note 86) |
 | `wav_compare` | the port of the engine's WAV decoder: a byte slice in, a 32-byte `Limits` struct by value, samples and warning codes written into caller slices (a first call with no room asks for the sizes), error texts copied out; `WavStream` behind a `uint64_t` handle, read and seeked at random, a 24-byte info struct written through a pointer (design notes 83, 84) |
 
 `bash okayscript/native/tests/interop_windows.sh` links the Windows objects with MinGW and checks the resulting

@@ -1,0 +1,104 @@
+module vorbis_c
+import okay.mem
+import vorbis
+
+// The C interface of vorbis.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
+// own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Each slice is a pointer and a count.
+//   int32_t  okay_vorbis_decode(const uint8_t* data, uint64_t n, bool allStreams, uint64_t maxSamples, float* out,
+//            uint64_t room, VorbisInfo* info)   0, or an error code (okay_vorbis_message gives its text); at most `room`
+//            samples are copied, so a first call with no room asks for the size
+//   uint64_t okay_vorbis_message(int32_t code, char* buf, uint64_t cap)   the text's length (cap bytes copied)
+//   uint64_t okay_vorbis_stream_open(const uint8_t* data, uint64_t n, int32_t* error)   a handle, or 0 with *error
+//            set; the bytes must outlive the handle
+//   void     okay_vorbis_stream_close(h)      void okay_vorbis_stream_info(h, VorbisInfo* info) (samples: TotalFrames)
+//   uint64_t okay_vorbis_stream_read(h, float* dst, uint64_t room, uint64_t maxFrames)
+//   bool     okay_vorbis_stream_seek(h, int64_t frame)
+//   uint64_t okay_vorbis_tables(int32_t blockExp, float* out, uint64_t room)   the floor dB table and one block size's
+//            MDCT twiddles (the count; room floats copied)
+//   void     okay_vorbis_bark_map(int32_t rate, int32_t mapSize, int32_t n, int32_t* out, uint64_t room)
+// Our own code.
+
+public struct VorbisInfo {
+    public int sampleRate
+    public int channels
+    public long samples
+    public int streamsFound
+    public int streamsDecoded
+    public int truncated
+}
+
+function Decode(unsigned char[] data, bool allStreams, unsigned long maxSamples, float[] out, ref VorbisInfo info) -> int {
+    var a = vorbis.NewAudio()
+    int r = vorbis.DecodeVorbis(data, allStreams, maxSamples, ref a)
+    info.sampleRate = a.sampleRate
+    info.channels = a.channels
+    info.samples = a.samples.Length() as long
+    info.streamsFound = a.streamsFound
+    info.streamsDecoded = a.streamsDecoded
+    info.truncated = if (a.truncated) 1 else 0
+    for (unsigned long i = 0; i < out.length && i < a.samples.Length(); i++) { out[i] = a.samples[i] }
+    return r
+}
+
+function Message(int code, unsigned char[] buf) -> unsigned long {
+    string_view m = vorbis.Message(code)
+    unsigned long n = m.length
+    if (n > buf.length) { n = buf.length }
+    for (unsigned long i = 0; i < n; i++) { buf[i] = m[i] as unsigned char }
+    return m.length
+}
+
+function Open(unsigned char[] data, ref int error) -> unsigned long {
+    var s = vorbis.Stream(data)
+    error = s.Open()
+    if (error != vorbis.OK) { return 0 }
+    unsafe {
+        ptr<vorbis.Stream> h = mem.Alloc(SizeOf<vorbis.Stream>()) as ptr<vorbis.Stream>
+        *h = s
+        return h as unsigned long
+    }
+}
+function Close(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<vorbis.Stream> p = h as ptr<vorbis.Stream>
+        vorbis.Stream s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<vorbis.Stream>())
+    }
+}
+function Info(unsigned long h, ref VorbisInfo info) {
+    unsafe {
+        ptr<vorbis.Stream> p = h as ptr<vorbis.Stream>
+        info.sampleRate = (*p).SampleRate()
+        info.channels = (*p).Channels()
+        info.samples = (*p).TotalFrames()
+        info.streamsFound = 0
+        info.streamsDecoded = 0
+        info.truncated = 0
+    }
+}
+function Read(unsigned long h, float[] dst, unsigned long maxFrames) -> unsigned long {
+    unsafe {
+        ptr<vorbis.Stream> p = h as ptr<vorbis.Stream>
+        unsigned long ch = (*p).Channels() as unsigned long
+        unsigned long most = if (ch == 0) 0 else dst.length / ch
+        return (*p).Read(dst, if (maxFrames < most) maxFrames else most)
+    }
+}
+function Seek(unsigned long h, long frame) -> bool {
+    unsafe { return (*(h as ptr<vorbis.Stream>)).Seek(frame) }
+}
+function Tables(int blockExp, float[] out) -> unsigned long { return vorbis.CopyTables(blockExp, out) }
+function BarkMap(int rate, int mapSize, int n, int[] out) { vorbis.CopyBarkMap(rate, mapSize, n, out) }
+
+export "C" "okay_vorbis_" {
+    decode = Decode
+    message = Message
+    stream_open = Open
+    stream_close = Close
+    stream_info = Info
+    stream_read = Read
+    stream_seek = Seek
+    tables = Tables
+    bark_map = BarkMap
+}

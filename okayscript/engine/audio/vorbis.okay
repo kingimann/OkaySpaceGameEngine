@@ -1,0 +1,2219 @@
+module vorbis
+import okay.math
+
+// The engine's Ogg Vorbis decoder (engine/src/Audio/VorbisDecoder.cpp, engine/include/okay/Audio/VorbisDecoder.hpp:
+// DecodeVorbis and VorbisStream) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
+// 86; docs/status/okayscript_migration.md, "Audio"). The C++ stays the engine's code; nothing in the engine calls this
+// yet. It reads bytes in memory; the C++ stream reads an AudioByteSource the same way (a page header, then the page).
+//
+// Written from our own C++ (the same steps, the same float and double operations in the same order, the same limits
+// and messages) and the Vorbis I specification it was written from (Ogg pages, CRC and packets; the identification,
+// comment and setup headers; codebooks with their Huffman codeword rule and lookup types 1 and 2; floor types 0 and 1;
+// residue types 0, 1 and 2; mappings with channel coupling; windows with block-size switching; the inverse MDCT and
+// overlap-add). No other decoder was read. Our own code.
+//
+// The C++'s nested vectors (codebooks, floors, residues, mappings, per-channel buffers) are flat lists here, each
+// item finding its part by an offset. Tables made with double cos, sin, exp, log and atan use okay.math's functions,
+// which are our own; tests/okayscript_compare/interop/vorbis_compare.cpp compares them with the C++'s bit for bit.
+// Its C interface is vorbis_c.okay beside it.
+
+public const int OK = 0
+public const int E_NOT_OGG = 1
+public const int E_NO_VORBIS = 2
+public const int E_NO_AUDIO = 3
+public const int E_HEADERS_SHORT = 4
+public const int E_BAD_HEADERS = 43
+
+public function Message(int code) -> string_view {
+    switch (code) {
+        case 0: return ""
+        case 1: return "not an Ogg file"
+        case 2: return "no Ogg Vorbis stream found"
+        case 3: return "the Vorbis stream holds no audio"
+        case 4: return "Vorbis headers cut short"
+        case 5: return "missing Vorbis identification header"
+        case 6: return "unsupported Vorbis version"
+        case 7: return "damaged Vorbis identification header"
+        case 8: return "invalid channel count or sample rate"
+        case 9: return "more than 32 channels are not supported"
+        case 10: return "invalid Vorbis block sizes"
+        case 11: return "missing Vorbis comment header"
+        case 12: return "missing Vorbis setup header"
+        case 13: return "bad codebook sync"
+        case 14: return "bad codebook header"
+        case 15: return "codebook too large"
+        case 16: return "bad ordered codebook"
+        case 17: return "codebook cut short"
+        case 18: return "bad codebook lookup type"
+        case 19: return "codebook lookup cut short"
+        case 20: return "bad codebook lookup"
+        case 21: return "invalid Huffman tree"
+        case 22: return "floor refers to a missing codebook"
+        case 23: return "too many floor points"
+        case 24: return "floor cut short"
+        case 25: return "duplicate floor point"
+        case 26: return "floor refers to a bad codebook"
+        case 27: return "bad floor 0 header"
+        case 28: return "bad time domain transform"
+        case 29: return "bad floor type"
+        case 30: return "bad residue type"
+        case 31: return "bad residue header"
+        case 32: return "residue refers to a bad codebook"
+        case 33: return "residue cut short"
+        case 34: return "bad mapping type"
+        case 35: return "bad channel coupling"
+        case 36: return "bad mapping"
+        case 37: return "bad channel multiplexing"
+        case 38: return "mapping refers to a missing floor or residue"
+        case 39: return "mapping cut short"
+        case 40: return "bad mode"
+        case 41: return "setup header framing error"
+        case 42: return "out of memory while decoding"
+        case 43: return "bad headers"
+    }
+    return "unknown"
+}
+
+const int MAX_CHANNELS = 32
+const unsigned int MAX_BOOK_ENTRIES = 1048576     // per codebook
+const unsigned int MAX_TOTAL_ENTRIES = 2097152    // over the whole setup header
+const int FAST_BITS = 10                          // Huffman lookup table width
+const double PI = 3.14159265358979323846
+
+function Ilog(unsigned int x) -> int {
+    int n = 0
+    unsigned int v = x
+    while (v != 0) {
+        n++
+        v = v >> 1
+    }
+    return n
+}
+
+// Removes items from the end of `l` until it holds `n`.
+function CutU8(ref List<unsigned char> l, unsigned long n) {
+    while (l.Length() > n) { l.Pop() }
+}
+
+// ---- Ogg framing
+unsigned int[256] CRC
+bool CRC_MADE = false
+
+function MakeCrc() {
+    if (CRC_MADE) { return }
+    for (unsigned int i = 0; i < 256; i++) {
+        unsigned int r = i << 24
+        for (int k = 0; k < 8; k++) { r = if ((r & 0x80000000) != 0) (r << 1) ^ 0x04C11DB7 else (r << 1) }
+        CRC[i] = r
+    }
+    CRC_MADE = true
+}
+
+// The page CRC over d[at .. at + n); the CRC field counts as zero.
+function PageCrc(unsigned char[] d, unsigned long at, unsigned long n) -> unsigned int {
+    MakeCrc()
+    unsigned int crc = 0
+    for (unsigned long i = 0; i < n; i++) {
+        unsigned int b = if (i >= 22 && i < 26) 0 else d[at + i] as unsigned int
+        crc = (crc << 8) ^ CRC[((crc >> 24) ^ b) & 255]
+    }
+    return crc
+}
+
+function Le32(unsigned char[] d, unsigned long p) -> unsigned int {
+    return (d[p] as unsigned int) | ((d[p + 1] as unsigned int) << 8) | ((d[p + 2] as unsigned int) << 16) |
+           ((d[p + 3] as unsigned int) << 24)
+}
+
+function IsOggS(unsigned char[] d, unsigned long p) -> bool {
+    return d[p] == 79 && d[p + 1] == 103 && d[p + 2] == 103 && d[p + 3] == 83 && d[p + 4] == 0
+}
+
+function Granule(unsigned char[] d, unsigned long p) -> long {
+    unsigned long g = 0
+    for (int i = 7; i >= 0; i--) { g = (g << 8) | (d[p + 6 + (i as unsigned long)] as unsigned long) }
+    return g as long
+}
+
+struct Page {
+    internal unsigned long lacingOff   // offset of the segment table
+    internal unsigned long dataOff     // offset of the page body
+    internal unsigned int serial
+    internal unsigned int seq
+    internal long granule
+    internal int flags                 // 1 continued packet, 2 first page (BOS), 4 last page (EOS)
+    internal int nseg
+}
+
+// Every intact page (right capture pattern, version and CRC), resynchronising on the next "OggS" after damage. The
+// CRC work is budgeted as in the C++.
+function ScanPages(unsigned char[] d, ref List<Page> pages) {
+    unsigned long size = d.length
+    unsigned long budget = size * 2 + 1048576
+    unsigned long pos = 0
+    while (pos + 27 <= size) {
+        unsigned long q = pos
+        while (q < size - 26 && d[q] != 79) { q++ }
+        if (q >= size - 26) { break }
+        pos = q
+        if (IsOggS(d, pos)) {
+            unsigned long nseg = d[pos + 26] as unsigned long
+            unsigned long hdr = 27 + nseg
+            if (pos + hdr <= size) {
+                unsigned long body = 0
+                for (unsigned long i = 0; i < nseg; i++) { body += d[pos + 27 + i] as unsigned long }
+                unsigned long total = hdr + body
+                if (pos + total <= size) {
+                    if (total > budget) { return }
+                    budget -= total
+                    if (PageCrc(d, pos, total) == Le32(d, pos + 22)) {
+                        pages.Push(Page { lacingOff = pos + 27, dataOff = pos + hdr, serial = Le32(d, pos + 14),
+                                          seq = Le32(d, pos + 18), granule = Granule(d, pos), flags = d[pos + 5] as int,
+                                          nseg = nseg as int })
+                        pos += total
+                        continue
+                    }
+                }
+            }
+        }
+        pos++
+    }
+}
+
+// The packets of one logical stream, copied into one arena.
+struct PacketList {
+    internal List<unsigned char> arena
+    internal List<unsigned long> offs
+    internal List<unsigned long> lens
+    internal long eosGranule
+    internal bool sawEos
+}
+function NewPacketList() -> PacketList {
+    return PacketList { arena = List<unsigned char>(), offs = List<unsigned long>(), lens = List<unsigned long>(),
+                        eosGranule = -1, sawEos = false }
+}
+
+// The packets of the logical stream that starts at page `start`; lost pages (sequence gaps) drop the packet they
+// interrupt. Returns the index of the page after the stream's last page.
+function CollectPackets(unsigned char[] d, ref List<Page> pages, unsigned long start, ref PacketList pl) -> unsigned long {
+    unsigned int serial = pages[start].serial
+    bool partial = false
+    unsigned long partialStart = 0
+    bool haveSeq = false
+    unsigned int lastSeq = 0
+    for (unsigned long i = start; i < pages.Length(); i++) {
+        Page p = pages[i]
+        if (p.serial != serial) { continue }
+        if (i != start && (p.flags & 2) != 0) { continue }     // a second "first page" of the same stream: ignore
+        bool cont = (p.flags & 1) != 0
+        if (haveSeq && p.seq != lastSeq + 1 && partial) {
+            CutU8(ref pl.arena, partialStart)
+            partial = false
+        }
+        if (!cont && partial) {
+            CutU8(ref pl.arena, partialStart)
+            partial = false
+        }
+        bool skipping = cont && !partial                      // the start of this packet is lost
+        unsigned long pos = p.dataOff
+        for (int s = 0; s < p.nseg; s++) {
+            unsigned long l = d[p.lacingOff + (s as unsigned long)] as unsigned long
+            if (skipping) {
+                pos += l
+                if (l < 255) { skipping = false }
+                continue
+            }
+            if (!partial) {
+                partialStart = pl.arena.Length()
+                partial = true
+            }
+            for (unsigned long k = 0; k < l; k++) { pl.arena.Push(d[pos + k]) }
+            pos += l
+            if (l < 255) {
+                pl.offs.Push(partialStart)
+                pl.lens.Push(pl.arena.Length() - partialStart)
+                partial = false
+            }
+        }
+        haveSeq = true
+        lastSeq = p.seq
+        if ((p.flags & 4) != 0) {
+            pl.eosGranule = p.granule
+            pl.sawEos = true
+            return i + 1
+        }
+    }
+    if (partial) { CutU8(ref pl.arena, partialStart) }
+    return pages.Length()
+}
+
+// ---- the bit reader (Vorbis packs bits from the least significant bit of each byte)
+struct Br {
+    internal unsigned long nbits
+    internal unsigned long pos
+    internal bool eop
+}
+function NewBr(unsigned long bytes) -> Br { return Br { nbits = bytes * 8, pos = 0, eop = false } }
+function Avail(Br br) -> unsigned long { return br.nbits - br.pos }
+
+// Up to 32 bits at the cursor, zero padded past the end; does not move.
+function Peek(unsigned char[] d, Br br, int n) -> unsigned int {
+    unsigned long acc = 0
+    unsigned long b = br.pos >> 3
+    unsigned long have = br.nbits / 8
+    for (unsigned long i = 0; i < 5 && b + i < have; i++) { acc = acc | ((d[b + i] as unsigned long) << (8 * i)) }
+    acc = acc >> (br.pos & 7)
+    return (acc & (((1 as unsigned long) << (n as unsigned long)) - 1)) as unsigned int
+}
+function Read(unsigned char[] d, ref Br br, int n) -> unsigned int {
+    if (n == 0) { return 0 }
+    if ((n as unsigned long) > Avail(br)) {
+        br.eop = true
+        br.pos = br.nbits
+        return 0
+    }
+    unsigned int v = Peek(d, br, n)
+    br.pos += n as unsigned long
+    return v
+}
+function Skip(ref Br br, int n) -> bool {
+    if ((n as unsigned long) > Avail(br)) {
+        br.eop = true
+        br.pos = br.nbits
+        return false
+    }
+    br.pos += n as unsigned long
+    return true
+}
+
+// ---- the setup header, flat
+struct Book {
+    internal int dims
+    internal unsigned int entries
+    internal int lookupType
+    internal float minimum
+    internal float delta
+    internal bool sequence
+    internal unsigned int lookupValues
+    internal unsigned long multOff       // into Setup.mult
+    internal unsigned long fastOff       // into Setup.fast: 1 << FAST_BITS words, (entry << 5) | length
+    internal unsigned long slowOff       // into Setup.slowAligned / slowEntry / slowLen, sorted by aligned code
+    internal unsigned long slowCount
+    internal bool single
+    internal unsigned int singleEntry
+    internal int singleLen
+    internal bool usable
+}
+
+// Floor ints, at Floor.off: partClass[31], classDim[16], classSub[16], classMaster[16], subBook[16][8], x[260],
+// sorted[260], lowN[260], highN[260], then floor 0's books[16].
+const unsigned long F_PART_CLASS = 0
+const unsigned long F_CLASS_DIM = 31
+const unsigned long F_CLASS_SUB = 47
+const unsigned long F_CLASS_MASTER = 63
+const unsigned long F_SUB_BOOK = 79
+const unsigned long F_X = 207
+const unsigned long F_SORTED = 467
+const unsigned long F_LOW = 727
+const unsigned long F_HIGH = 987
+const unsigned long F_BOOKS0 = 1247
+const unsigned long F_INTS = 1263
+
+struct Floor {
+    internal int type
+    internal unsigned long off
+    // floor 1
+    internal int partitions
+    internal int mult
+    internal int rangeBits
+    internal int count
+    // floor 0
+    internal int order
+    internal int rate
+    internal int barkMapSize
+    internal int ampBits
+    internal int ampOffset
+    internal int numBooks
+    internal unsigned long map0     // into Setup.barkMap, per block size: n + 1 ints
+    internal unsigned long map1
+}
+
+struct Residue {
+    internal int type
+    internal unsigned int begin
+    internal unsigned int end
+    internal unsigned int partSize
+    internal int classes
+    internal int classbook
+    internal int stages
+    internal unsigned long off          // books[64][8] in Setup.resBooks
+}
+
+// Mapping ints, at Mapping.off: mag[256], ang[256], mux[32], submapFloor[16], submapResidue[16].
+const unsigned long M_MAG = 0
+const unsigned long M_ANG = 256
+const unsigned long M_MUX = 512
+const unsigned long M_FLOOR = 544
+const unsigned long M_RES = 560
+const unsigned long M_INTS = 576
+
+struct Mapping {
+    internal int submaps
+    internal int couplingSteps
+    internal unsigned long off
+}
+
+struct Setup {
+    internal List<Book> books
+    internal List<unsigned int> mult
+    internal List<unsigned int> fast
+    internal List<unsigned int> slowAligned
+    internal List<unsigned int> slowEntry
+    internal List<int> slowLen
+    internal List<Floor> floors
+    internal List<int> floorInts
+    internal List<int> barkMap
+    internal List<Residue> residues
+    internal List<int> resBooks
+    internal List<Mapping> mappings
+    internal List<int> mapInts
+    internal List<int> modeBlock
+    internal List<int> modeMapping
+}
+function NewSetup() -> Setup {
+    return Setup { books = List<Book>(), mult = List<unsigned int>(), fast = List<unsigned int>(),
+                   slowAligned = List<unsigned int>(), slowEntry = List<unsigned int>(), slowLen = List<int>(),
+                   floors = List<Floor>(), floorInts = List<int>(), barkMap = List<int>(), residues = List<Residue>(),
+                   resBooks = List<int>(), mappings = List<Mapping>(), mapInts = List<int>(), modeBlock = List<int>(),
+                   modeMapping = List<int>() }
+}
+
+struct Ident {
+    internal int channels
+    internal int rate
+    internal int block0
+    internal int block1
+}
+function NewIdent() -> Ident { return Ident { channels = 0, rate = 0, block0 = 0, block1 = 0 } }
+function BlockSize(Ident id, int flag) -> int { return if (flag != 0) id.block1 else id.block0 }
+
+function IsHeader(unsigned char[] p, int type) -> bool {
+    return p.length >= 7 && p[0] == (type as unsigned char) && p[1] == 118 && p[2] == 111 && p[3] == 114 &&
+           p[4] == 98 && p[5] == 105 && p[6] == 115
+}
+
+// double -> float without overflow (a hostile stream can name values beyond float range).
+function ToFloat(double d) -> float {
+    if (!(d == d)) { return 0.0 }
+    if (d > 3.0e38) { return 3.0e38 as float }
+    if (d < -3.0e38) { return -3.0e38 as float }
+    return d as float
+}
+
+// mantissa * 2^exp, exact: exp is between -788 and 235, so the power of two is a normal double.
+function UnpackFloat(unsigned int x) -> float {
+    long mant = (x & 0x1FFFFF) as long
+    int e = (((x & 0x7FE00000) >> 21) as int) - 788
+    double m = if ((x & 0x80000000) != 0) -(mant as double) else mant as double
+    double p = math.FromBits(((e + 1023) as unsigned long) << 52)
+    return ToFloat(m * p)
+}
+
+// v^dims <= entries
+function Fits(unsigned long v, int dims, unsigned int entries) -> bool {
+    unsigned long acc = 1
+    for (int i = 0; i < dims; i++) {
+        acc *= v
+        if (acc > (entries as unsigned long)) { return false }
+        if (v <= 1) { break }
+    }
+    return acc <= (entries as unsigned long)
+}
+function Lookup1Values(unsigned int entries, int dims) -> unsigned int {
+    unsigned long v = math.Pow(entries as double, 1.0 / (dims as double)) as unsigned long
+    while (v > 0 && !Fits(v, dims, entries)) { v-- }
+    while (Fits(v + 1, dims, entries)) { v++ }
+    return v as unsigned int
+}
+
+// Assigns codewords by the specification's rule: entries in order, each taking the lowest-valued free codeword of its
+// length, left-aligned in 32 bits into `aligned`. False on over- or underspecified trees (a lone used entry may be
+// underspecified).
+function AssignCodes(ref List<unsigned char> len, ref List<unsigned int> aligned, ref unsigned int used) -> bool {
+    var freeStart = List<unsigned long>()
+    var freeLen = List<int>()
+    freeStart.Push(0)
+    freeLen.Push(0)
+    aligned.Clear()
+    for (unsigned long i = 0; i < len.Length(); i++) { aligned.Push(0) }
+    used = 0
+    for (unsigned long i = 0; i < len.Length(); i++) {
+        int L = len[i] as int
+        if (L == 0) { continue }
+        used++
+        unsigned long nfree = freeStart.Length()
+        unsigned long best = nfree
+        for (unsigned long k = 0; k < nfree; k++) {
+            if (freeLen[k] <= L && (best == nfree || freeStart[k] < freeStart[best])) { best = k }
+        }
+        if (best == nfree) { return false }                    // overspecified
+        unsigned long bStart = freeStart[best]
+        int bLen = freeLen[best]
+        freeStart[best] = freeStart[nfree - 1]
+        freeLen[best] = freeLen[nfree - 1]
+        freeStart.Pop()
+        freeLen.Pop()
+        aligned[i] = bStart as unsigned int
+        for (int k = bLen + 1; k <= L; k++) {
+            freeStart.Push(bStart + ((1 as unsigned long) << ((32 - k) as unsigned long)))
+            freeLen.Push(k)
+        }
+        if (freeStart.Length() > 256) { return false }          // cannot happen with a valid tree
+    }
+    if (used > 1 && freeStart.Length() != 0) { return false } // underspecified
+    return true
+}
+
+function ReverseBits(unsigned int v, int n) -> unsigned int {
+    unsigned int r = 0
+    unsigned int x = v
+    for (int i = 0; i < n; i++) {
+        r = (r << 1) | (x & 1)
+        x = x >> 1
+    }
+    return r
+}
+
+// Sorts the indexes idx[lo .. hi) by key (all keys differ), merging through `tmp`.
+function SortByKey(ref List<unsigned long> idx, ref List<unsigned long> tmp, ref List<unsigned int> key,
+                   unsigned long lo, unsigned long hi) {
+    if (hi - lo < 2) { return }
+    unsigned long mid = lo + (hi - lo) / 2
+    SortByKey(ref idx, ref tmp, ref key, lo, mid)
+    SortByKey(ref idx, ref tmp, ref key, mid, hi)
+    unsigned long a = lo
+    unsigned long b = mid
+    unsigned long o = lo
+    while (a < mid || b < hi) {
+        if (b >= hi || (a < mid && key[idx[a]] <= key[idx[b]])) {
+            tmp[o] = idx[a]
+            a++
+        } else {
+            tmp[o] = idx[b]
+            b++
+        }
+        o++
+    }
+    for (unsigned long i = lo; i < hi; i++) { idx[i] = tmp[i] }
+}
+
+function BuildHuffman(ref Setup s, ref Book b, ref List<unsigned char> len) -> bool {
+    var aligned = List<unsigned int>()
+    unsigned int used = 0
+    if (!AssignCodes(ref len, ref aligned, ref used)) { return false }
+    b.usable = used > 0
+    b.fastOff = s.fast.Length()
+    for (int i = 0; i < 1024; i++) { s.fast.Push(0) }
+    b.slowOff = s.slowAligned.Length()
+    b.slowCount = 0
+    if (used == 1) {
+        for (unsigned long i = 0; i < len.Length(); i++) {
+            if (len[i] != 0) {
+                b.single = true
+                b.singleEntry = i as unsigned int
+                b.singleLen = len[i] as int
+            }
+        }
+        return true
+    }
+    var slowIdx = List<unsigned long>()
+    for (unsigned long i = 0; i < len.Length(); i++) {
+        int L = len[i] as int
+        if (L == 0) { continue }
+        if (L <= FAST_BITS) {
+            unsigned int code = aligned[i] >> ((32 - L) as unsigned int)
+            unsigned int rev = ReverseBits(code, L)
+            unsigned int reps = (1 as unsigned int) << ((FAST_BITS - L) as unsigned int)
+            for (unsigned int hi = 0; hi < reps; hi++) {
+                s.fast[b.fastOff + ((rev | (hi << (L as unsigned int))) as unsigned long)] =
+                    ((i as unsigned int) << 5) | (L as unsigned int)
+            }
+        } else {
+            slowIdx.Push(i)
+        }
+    }
+    var tmp = List<unsigned long>()
+    for (unsigned long i = 0; i < slowIdx.Length(); i++) { tmp.Push(0) }
+    SortByKey(ref slowIdx, ref tmp, ref aligned, 0, slowIdx.Length())
+    for (unsigned long k = 0; k < slowIdx.Length(); k++) {
+        unsigned long i = slowIdx[k]
+        s.slowAligned.Push(aligned[i])
+        s.slowEntry.Push(i as unsigned int)
+        s.slowLen.Push(len[i] as int)
+    }
+    b.slowCount = slowIdx.Length()
+    return true
+}
+
+// Reads one codeword: the entry number, or -1 when the packet ends (or the codebook has no usable code).
+function DecodeScalar(ref Setup s, unsigned long book, unsigned char[] d, ref Br br) -> int {
+    Book b = s.books[book]
+    if (b.single) { return if (Skip(ref br, b.singleLen)) b.singleEntry as int else -1 }
+    if (!b.usable) { return -1 }
+    unsigned int f = s.fast[b.fastOff + (Peek(d, br, FAST_BITS) as unsigned long)]
+    if (f != 0) {
+        int L = (f & 31) as int
+        if ((L as unsigned long) > Avail(br)) {
+            br.eop = true
+            br.pos = br.nbits
+            return -1
+        }
+        br.pos += L as unsigned long
+        return (f >> 5) as int
+    }
+    if (b.slowCount == 0) {              // an unused bit pattern
+        Skip(ref br, 1)
+        return -1
+    }
+    unsigned long start = br.pos
+    unsigned long code = 0
+    for (int L = 1; L <= 32; L++) {
+        if (Avail(br) == 0) {
+            br.eop = true
+            br.pos = br.nbits
+            return -1
+        }
+        code = (code << 1) | (Read(d, ref br, 1) as unsigned long)
+        if (L <= FAST_BITS) { continue }
+        unsigned int target = (code << ((32 - L) as unsigned long)) as unsigned int
+        unsigned long lo = 0
+        unsigned long hi = b.slowCount
+        while (lo < hi) {
+            unsigned long mid = (lo + hi) / 2
+            if (s.slowAligned[b.slowOff + mid] <= target) { lo = mid + 1 } else { hi = mid }
+        }
+        if (lo > 0 && s.slowAligned[b.slowOff + lo - 1] == target && s.slowLen[b.slowOff + lo - 1] == L) {
+            return s.slowEntry[b.slowOff + lo - 1] as int
+        }
+    }
+    br.pos = start
+    Skip(ref br, 1)
+    return -1
+}
+
+// The vector a codeword stands for: the first `count` of its `dims` floats, each evaluated in double and rounded
+// once to float.
+function VqValues(ref Setup s, unsigned long book, unsigned int entry, ref List<float> out, int count) {
+    Book b = s.books[book]
+    float last = 0.0
+    if (b.lookupType == 1) {
+        unsigned long div = 1
+        for (int i = 0; i < count; i++) {
+            unsigned long idx = ((entry as unsigned long) / div) % (b.lookupValues as unsigned long)
+            float v = ToFloat((s.mult[b.multOff + idx] as double) * (b.delta as double) + (b.minimum as double) +
+                              (last as double))
+            out[i as unsigned long] = v
+            if (b.sequence) { last = v }
+            div *= b.lookupValues as unsigned long
+        }
+    } else {
+        unsigned long base = (entry as unsigned long) * (b.dims as unsigned long)
+        for (int i = 0; i < count; i++) {
+            float v = ToFloat((s.mult[b.multOff + base + (i as unsigned long)] as double) * (b.delta as double) +
+                              (b.minimum as double) + (last as double))
+            out[i as unsigned long] = v
+            if (b.sequence) { last = v }
+        }
+    }
+}
+
+function ParseIdent(unsigned char[] p, ref Ident id) -> int {
+    if (!IsHeader(p, 1)) { return 5 }
+    unsigned char[] d = p[7 .. p.length]
+    Br br = NewBr(d.length)
+    if (Read(d, ref br, 32) != 0) { return 6 }
+    int channels = Read(d, ref br, 8) as int
+    unsigned int rate = Read(d, ref br, 32)
+    Read(d, ref br, 32)
+    Read(d, ref br, 32)
+    Read(d, ref br, 32)              // bitrate maximum, nominal, minimum
+    int b0 = Read(d, ref br, 4) as int
+    int b1 = Read(d, ref br, 4) as int
+    int framing = Read(d, ref br, 1) as int
+    if (br.eop || framing == 0) { return 7 }
+    if (channels < 1 || rate < 1 || rate > 0x7FFFFFFF) { return 8 }
+    if (channels > MAX_CHANNELS) { return 9 }
+    if (b0 < 6 || b0 > 13 || b1 < 6 || b1 > 13 || b0 > b1) { return 10 }
+    id.channels = channels
+    id.rate = rate as int
+    id.block0 = 1 << b0
+    id.block1 = 1 << b1
+    return OK
+}
+
+function ParseCodebook(unsigned char[] d, ref Br br, ref Setup s, ref unsigned int totalEntries) -> int {
+    if (Read(d, ref br, 24) != 0x564342) { return 13 }
+    Book b = Book { dims = 0, entries = 0, lookupType = 0, minimum = 0.0, delta = 0.0, sequence = false,
+                    lookupValues = 0, multOff = s.mult.Length(), fastOff = 0, slowOff = 0, slowCount = 0,
+                    single = false, singleEntry = 0, singleLen = 0, usable = false }
+    b.dims = Read(d, ref br, 16) as int
+    b.entries = Read(d, ref br, 24)
+    bool ordered = Read(d, ref br, 1) != 0
+    if (br.eop || b.dims < 1) { return 14 }
+    if (b.entries > MAX_BOOK_ENTRIES || totalEntries + b.entries > MAX_TOTAL_ENTRIES) { return 15 }
+    totalEntries += b.entries
+    var len = List<unsigned char>()
+    for (unsigned int i = 0; i < b.entries; i++) { len.Push(0) }
+    if (!ordered) {
+        bool sparse = Read(d, ref br, 1) != 0
+        for (unsigned int i = 0; i < b.entries; i++) {
+            if (sparse && Read(d, ref br, 1) == 0) {
+                if (br.eop) { break }
+                continue
+            }
+            len[i as unsigned long] = (Read(d, ref br, 5) + 1) as unsigned char
+            if (br.eop) { break }
+        }
+    } else {
+        unsigned int cur = 0
+        int curLen = (Read(d, ref br, 5) as int) + 1
+        while (cur < b.entries && !br.eop) {
+            unsigned int number = Read(d, ref br, Ilog(b.entries - cur))
+            if (number > b.entries - cur || curLen > 32) { return 16 }
+            for (unsigned int k = 0; k < number; k++) { len[(cur + k) as unsigned long] = curLen as unsigned char }
+            cur += number
+            curLen++
+        }
+    }
+    if (br.eop) { return 17 }
+    b.lookupType = Read(d, ref br, 4) as int
+    if (b.lookupType > 2) { return 18 }
+    if (b.lookupType != 0) {
+        b.minimum = UnpackFloat(Read(d, ref br, 32))
+        b.delta = UnpackFloat(Read(d, ref br, 32))
+        int valueBits = (Read(d, ref br, 4) as int) + 1
+        b.sequence = Read(d, ref br, 1) != 0
+        unsigned long values = if (b.lookupType == 1) Lookup1Values(b.entries, b.dims) as unsigned long
+                               else (b.entries as unsigned long) * (b.dims as unsigned long)
+        if (br.eop || values * (valueBits as unsigned long) > Avail(br)) { return 19 }
+        b.lookupValues = values as unsigned int
+        for (unsigned long k = 0; k < values; k++) { s.mult.Push(Read(d, ref br, valueBits)) }
+        if (b.lookupType == 1 && b.lookupValues == 0 && b.entries > 0) { return 20 }
+    }
+    if (!BuildHuffman(ref s, ref b, ref len)) { return 21 }
+    s.books.Push(b)
+    return OK
+}
+
+function NewFloor(ref Setup s) -> Floor {
+    unsigned long off = s.floorInts.Length()
+    for (unsigned long i = 0; i < F_INTS; i++) { s.floorInts.Push(0) }
+    return Floor { type = 1, off = off, partitions = 0, mult = 1, rangeBits = 0, count = 0, order = 0, rate = 0,
+                   barkMapSize = 0, ampBits = 0, ampOffset = 0, numBooks = 0, map0 = 0, map1 = 0 }
+}
+
+function ParseFloor1(unsigned char[] d, ref Br br, ref Setup s, ref Floor f, unsigned long nbooks) -> int {
+    unsigned long o = f.off
+    f.partitions = Read(d, ref br, 5) as int
+    int maxClass = -1
+    for (int i = 0; i < f.partitions; i++) {
+        int pc = Read(d, ref br, 4) as int
+        s.floorInts[o + F_PART_CLASS + (i as unsigned long)] = pc
+        maxClass = math.Max(maxClass, pc)
+    }
+    for (int c = 0; c <= maxClass; c++) {
+        unsigned long uc = c as unsigned long
+        s.floorInts[o + F_CLASS_DIM + uc] = (Read(d, ref br, 3) as int) + 1
+        int sub = Read(d, ref br, 2) as int
+        s.floorInts[o + F_CLASS_SUB + uc] = sub
+        s.floorInts[o + F_CLASS_MASTER + uc] = -1
+        if (sub != 0) {
+            int master = Read(d, ref br, 8) as int
+            s.floorInts[o + F_CLASS_MASTER + uc] = master
+            if ((master as unsigned long) >= nbooks) { return 22 }
+        }
+        for (int j = 0; j < (1 << sub); j++) {
+            int sb = (Read(d, ref br, 8) as int) - 1
+            s.floorInts[o + F_SUB_BOOK + uc * 8 + (j as unsigned long)] = sb
+            if (sb >= (nbooks as int)) { return 22 }
+        }
+    }
+    f.mult = (Read(d, ref br, 2) as int) + 1
+    f.rangeBits = Read(d, ref br, 4) as int
+    s.floorInts[o + F_X] = 0
+    s.floorInts[o + F_X + 1] = 1 << f.rangeBits
+    f.count = 2
+    for (int i = 0; i < f.partitions; i++) {
+        int cls = s.floorInts[o + F_PART_CLASS + (i as unsigned long)]
+        int cdim = s.floorInts[o + F_CLASS_DIM + (cls as unsigned long)]
+        for (int j = 0; j < cdim; j++) {
+            if (f.count >= 258) { return 23 }
+            s.floorInts[o + F_X + (f.count as unsigned long)] = Read(d, ref br, f.rangeBits) as int
+            f.count++
+        }
+    }
+    if (br.eop) { return 24 }
+    unsigned long n = f.count as unsigned long
+    for (unsigned long i = 0; i < n; i++) {
+        for (unsigned long j = i + 1; j < n; j++) {
+            if (s.floorInts[o + F_X + i] == s.floorInts[o + F_X + j]) { return 25 }
+        }
+    }
+    // sorted: the indexes by ascending X (all X differ): an insertion sort gives the same order as any sort
+    for (unsigned long i = 0; i < n; i++) {
+        int xi = s.floorInts[o + F_X + i]
+        unsigned long k = i
+        while (k > 0 && s.floorInts[o + F_X + (s.floorInts[o + F_SORTED + k - 1] as unsigned long)] > xi) {
+            s.floorInts[o + F_SORTED + k] = s.floorInts[o + F_SORTED + k - 1]
+            k--
+        }
+        s.floorInts[o + F_SORTED + k] = i as int
+    }
+    for (unsigned long i = 2; i < n; i++) {
+        unsigned long lo = 0
+        unsigned long hi = 1
+        int xi = s.floorInts[o + F_X + i]
+        for (unsigned long j = 0; j < i; j++) {
+            int xj = s.floorInts[o + F_X + j]
+            if (xj < xi && xj > s.floorInts[o + F_X + lo]) { lo = j }
+            if (xj > xi && xj < s.floorInts[o + F_X + hi]) { hi = j }
+        }
+        s.floorInts[o + F_LOW + i] = lo as int
+        s.floorInts[o + F_HIGH + i] = hi as int
+    }
+    return OK
+}
+
+function ParseFloor0(unsigned char[] d, ref Br br, ref Setup s, ref Floor f) -> int {
+    f.order = Read(d, ref br, 8) as int
+    f.rate = Read(d, ref br, 16) as int
+    f.barkMapSize = Read(d, ref br, 16) as int
+    f.ampBits = Read(d, ref br, 6) as int
+    f.ampOffset = Read(d, ref br, 8) as int
+    f.numBooks = (Read(d, ref br, 4) as int) + 1
+    for (int i = 0; i < f.numBooks; i++) {
+        int bk = Read(d, ref br, 8) as int
+        s.floorInts[f.off + F_BOOKS0 + (i as unsigned long)] = bk
+        if ((bk as unsigned long) >= s.books.Length() || s.books[bk as unsigned long].lookupType == 0) { return 26 }
+    }
+    if (br.eop || f.order < 1 || f.rate < 1 || f.barkMapSize < 1) { return 27 }
+    return OK
+}
+
+function ParseSetup(unsigned char[] p, Ident id, ref Setup s) -> int {
+    if (!IsHeader(p, 5)) { return 12 }
+    unsigned char[] d = p[7 .. p.length]
+    Br br = NewBr(d.length)
+    int nbooks = (Read(d, ref br, 8) as int) + 1
+    unsigned int totalEntries = 0
+    for (int i = 0; i < nbooks; i++) {
+        int r = ParseCodebook(d, ref br, ref s, ref totalEntries)
+        if (r != OK) { return r }
+    }
+
+    int ntime = (Read(d, ref br, 6) as int) + 1
+    for (int i = 0; i < ntime; i++) {
+        if (Read(d, ref br, 16) != 0) { return 28 }
+    }
+
+    int nfloors = (Read(d, ref br, 6) as int) + 1
+    for (int i = 0; i < nfloors; i++) {
+        Floor fl = NewFloor(ref s)
+        fl.type = Read(d, ref br, 16) as int
+        int r = OK
+        if (fl.type == 0) {
+            r = ParseFloor0(d, ref br, ref s, ref fl)
+        } else if (fl.type == 1) {
+            r = ParseFloor1(d, ref br, ref s, ref fl, nbooks as unsigned long)
+        } else {
+            r = 29
+        }
+        if (r != OK) { return r }
+        s.floors.Push(fl)
+    }
+
+    int nres = (Read(d, ref br, 6) as int) + 1
+    for (int i = 0; i < nres; i++) {
+        Residue r = Residue { type = 0, begin = 0, end = 0, partSize = 1, classes = 1, classbook = 0, stages = 0,
+                              off = s.resBooks.Length() }
+        for (int k = 0; k < 512; k++) { s.resBooks.Push(0) }
+        r.type = Read(d, ref br, 16) as int
+        if (r.type > 2) { return 30 }
+        r.begin = Read(d, ref br, 24)
+        r.end = Read(d, ref br, 24)
+        r.partSize = Read(d, ref br, 24) + 1
+        r.classes = (Read(d, ref br, 6) as int) + 1
+        r.classbook = Read(d, ref br, 8) as int
+        if (br.eop || r.classbook >= nbooks) { return 31 }
+        int[64] cascade
+        for (int c = 0; c < 64; c++) { cascade[c] = 0 }
+        for (int c = 0; c < r.classes; c++) {
+            int low = Read(d, ref br, 3) as int
+            int high = if (Read(d, ref br, 1) != 0) Read(d, ref br, 5) as int else 0
+            cascade[c] = high * 8 + low
+        }
+        for (int c = 0; c < r.classes; c++) {
+            for (int j = 0; j < 8; j++) {
+                unsigned long at = r.off + ((c * 8 + j) as unsigned long)
+                s.resBooks[at] = -1
+                if ((cascade[c] & (1 << j)) != 0) {
+                    int b = Read(d, ref br, 8) as int
+                    if (b >= nbooks || s.books[b as unsigned long].lookupType == 0) { return 32 }
+                    s.resBooks[at] = b
+                }
+            }
+        }
+        if (br.eop) { return 33 }
+        for (int c = 0; c < r.classes; c++) {
+            for (int j = 0; j < 8; j++) {
+                if (s.resBooks[r.off + ((c * 8 + j) as unsigned long)] >= 0) { r.stages = math.Max(r.stages, j + 1) }
+            }
+        }
+        s.residues.Push(r)
+    }
+
+    int nmaps = (Read(d, ref br, 6) as int) + 1
+    for (int i = 0; i < nmaps; i++) {
+        Mapping m = Mapping { submaps = 1, couplingSteps = 0, off = s.mapInts.Length() }
+        for (unsigned long k = 0; k < M_INTS; k++) { s.mapInts.Push(0) }
+        unsigned long o = m.off
+        if (Read(d, ref br, 16) != 0) { return 34 }
+        m.submaps = if (Read(d, ref br, 1) != 0) (Read(d, ref br, 4) as int) + 1 else 1
+        if (Read(d, ref br, 1) != 0) {
+            m.couplingSteps = (Read(d, ref br, 8) as int) + 1
+            int bits = Ilog((id.channels - 1) as unsigned int)
+            for (int k = 0; k < m.couplingSteps; k++) {
+                int mag = Read(d, ref br, bits) as int
+                int ang = Read(d, ref br, bits) as int
+                s.mapInts[o + M_MAG + (k as unsigned long)] = mag
+                s.mapInts[o + M_ANG + (k as unsigned long)] = ang
+                if (mag == ang || mag >= id.channels || ang >= id.channels) { return 35 }
+            }
+        }
+        if (Read(d, ref br, 2) != 0) { return 36 }
+        if (m.submaps > 1) {
+            for (int c = 0; c < id.channels; c++) {
+                int mux = Read(d, ref br, 4) as int
+                s.mapInts[o + M_MUX + (c as unsigned long)] = mux
+                if (mux >= m.submaps) { return 37 }
+            }
+        }
+        for (int k = 0; k < m.submaps; k++) {
+            Read(d, ref br, 8)
+            int fl = Read(d, ref br, 8) as int
+            int rs = Read(d, ref br, 8) as int
+            s.mapInts[o + M_FLOOR + (k as unsigned long)] = fl
+            s.mapInts[o + M_RES + (k as unsigned long)] = rs
+            if (fl >= nfloors || rs >= nres) { return 38 }
+        }
+        if (br.eop) { return 39 }
+        s.mappings.Push(m)
+    }
+
+    int nmodes = (Read(d, ref br, 6) as int) + 1
+    for (int i = 0; i < nmodes; i++) {
+        int blockflag = Read(d, ref br, 1) as int
+        unsigned int wt = Read(d, ref br, 16)
+        unsigned int tt = Read(d, ref br, 16)
+        int mapping = Read(d, ref br, 8) as int
+        if (wt != 0 || tt != 0 || mapping >= nmaps) { return 40 }
+        s.modeBlock.Push(blockflag)
+        s.modeMapping.Push(mapping)
+    }
+    if (Read(d, ref br, 1) == 0 || br.eop) { return 41 }
+    return OK
+}
+
+// ---- the inverse MDCT: N coefficients to 2N samples, a DCT-IV through an N/2-point complex FFT, then unfolded
+struct Mdct {
+    internal int N
+    internal int H
+    internal List<float> tw       // exp(-i pi (n + 1/8) / N), n < H, as (cos, sin)
+    internal List<float> ftw      // exp(-2 pi i j / H), j < H/2
+    internal List<unsigned int> rev
+    internal List<float> work
+    internal List<float> dct
+}
+function EmptyMdct() -> Mdct {
+    return Mdct { N = 0, H = 0, tw = List<float>(), ftw = List<float>(), rev = List<unsigned int>(), work = List<float>(),
+                  dct = List<float>() }
+}
+function NewMdct(int n) -> Mdct {
+    var m = Mdct { N = n, H = n / 2, tw = List<float>(), ftw = List<float>(), rev = List<unsigned int>(),
+                   work = List<float>(), dct = List<float>() }
+    int H = n / 2
+    int bits = Ilog(H as unsigned int) - 1
+    for (int i = 0; i < H; i++) {
+        unsigned int r = 0
+        for (int b = 0; b < bits; b++) {
+            if (((i >> b) & 1) != 0) { r = r | ((1 as unsigned int) << ((bits - 1 - b) as unsigned int)) }
+        }
+        m.rev.Push(r)
+    }
+    for (int k = 0; k < H; k++) {
+        double a = -PI * ((k as double) + 0.125) / (n as double)
+        m.tw.Push(math.Cos(a) as float)
+        m.tw.Push(math.Sin(a) as float)
+    }
+    int ftwLen = math.Max(H, 2)
+    for (int j = 0; j < ftwLen; j++) { m.ftw.Push(0.0) }
+    for (int j = 0; j < H / 2; j++) {
+        double a = -2.0 * PI * (j as double) / (H as double)
+        m.ftw[(2 * j) as unsigned long] = math.Cos(a) as float
+        m.ftw[(2 * j + 1) as unsigned long] = math.Sin(a) as float
+    }
+    for (int i = 0; i < n; i++) {
+        m.work.Push(0.0)
+        m.dct.Push(0.0)
+    }
+    return m
+}
+
+// in[inOff .. inOff + N) to out[outOff .. outOff + 2N)
+function Inverse(ref Mdct m, ref List<float> input, unsigned long inOff, ref List<float> out, unsigned long outOff,
+                 float scale) {
+    int N = m.N
+    int H = m.H
+    for (int n = 0; n < H; n++) {
+        float re = input[inOff + ((2 * n) as unsigned long)]
+        float im = input[inOff + ((N - 1 - 2 * n) as unsigned long)]
+        float c = m.tw[(2 * n) as unsigned long]
+        float s = m.tw[(2 * n + 1) as unsigned long]
+        unsigned long r = m.rev[n as unsigned long] as unsigned long
+        m.work[2 * r] = re * c - im * s
+        m.work[2 * r + 1] = re * s + im * c
+    }
+    int len = 2
+    while (len <= H) {
+        int half = len / 2
+        int step = H / len
+        for (int i = 0; i < H; i += len) {
+            for (int j = 0; j < half; j++) {
+                float wr = m.ftw[(2 * (j * step)) as unsigned long]
+                float wi = m.ftw[(2 * (j * step) + 1) as unsigned long]
+                unsigned long p = (2 * (i + j)) as unsigned long
+                unsigned long q = (2 * (i + j + half)) as unsigned long
+                float q0 = m.work[q]
+                float q1 = m.work[q + 1]
+                float vr = q0 * wr - q1 * wi
+                float vi = q0 * wi + q1 * wr
+                float p0 = m.work[p]
+                float p1 = m.work[p + 1]
+                m.work[q] = p0 - vr
+                m.work[q + 1] = p1 - vi
+                m.work[p] = p0 + vr
+                m.work[p + 1] = p1 + vi
+            }
+        }
+        len = len << 1
+    }
+    for (int k = 0; k < H; k++) {
+        float c = m.tw[(2 * k) as unsigned long]
+        float s = m.tw[(2 * k + 1) as unsigned long]
+        float zr = m.work[(2 * k) as unsigned long]
+        float zi = m.work[(2 * k + 1) as unsigned long]
+        m.dct[(2 * k) as unsigned long] = zr * c - zi * s
+        m.dct[(N - 1 - 2 * k) as unsigned long] = -(zr * s + zi * c)
+    }
+    int h = N / 2
+    for (int k = 0; k < h; k++) { out[outOff + (k as unsigned long)] = m.dct[(h + k) as unsigned long] * scale }
+    for (int k = h; k < 3 * h; k++) { out[outOff + (k as unsigned long)] = -m.dct[(3 * h - 1 - k) as unsigned long] * scale }
+    for (int k = 3 * h; k < 2 * N; k++) { out[outOff + (k as unsigned long)] = -m.dct[(k - 3 * h) as unsigned long] * scale }
+}
+
+// ---- floor 1
+float[256] FLOOR_DB
+bool FLOOR_DB_MADE = false
+
+// The specification's 256-entry table: a geometric progression from 1.0649863e-07 (index 0) to 1.0 (index 255).
+function MakeFloorDb() {
+    if (FLOOR_DB_MADE) { return }
+    double l = math.Log(1.0649863e-07) / 255.0
+    for (int i = 0; i < 256; i++) { FLOOR_DB[i] = math.Exp(l * ((255 - i) as double)) as float }
+    FLOOR_DB[255] = 1.0
+    FLOOR_DB_MADE = true
+}
+
+function RenderPoint(int x0, int y0, int x1, int y1, int x) -> int {
+    int dy = y1 - y0
+    int adx = x1 - x0
+    int ady = if (dy < 0) -dy else dy
+    long err = (ady as long) * ((x - x0) as long)
+    int off = (err / (adx as long)) as int
+    return if (dy < 0) y0 - off else y0 + off
+}
+
+function PutDb(ref List<float> out, unsigned long base, int x, int yy, int n) {
+    if (x >= 0 && x < n) { out[base + (x as unsigned long)] = FLOOR_DB[math.Min(255, math.Max(0, yy))] }
+}
+
+function RenderLine(int x0, int y0, int x1, int y1, ref List<float> out, unsigned long base, int n) {
+    int dy = y1 - y0
+    int adx = x1 - x0
+    int ady = if (dy < 0) -dy else dy
+    int bse = dy / adx
+    int y = y0
+    int err = 0
+    int sy = if (dy < 0) bse - 1 else bse + 1
+    ady -= (if (bse < 0) -bse else bse) * adx
+    PutDb(ref out, base, x0, y, n)
+    int x = x0 + 1
+    while (x < x1 && x < n) {
+        err += ady
+        if (err >= adx) {
+            err -= adx
+            y += sy
+        } else {
+            y += bse
+        }
+        PutDb(ref out, base, x, y, n)
+        x++
+    }
+}
+
+function ClampY(int v, int range) -> int { return if (v < 0) 0 else (if (v >= range) range - 1 else v) }
+
+// The floor of one channel into curve[base .. base + h): false when the floor is unused (or the packet ended in it).
+function DecodeFloor1(ref Setup s, unsigned long fi, unsigned char[] d, ref Br br, ref List<float> curve,
+                      unsigned long base, int h) -> bool {
+    if (Read(d, ref br, 1) == 0 || br.eop) { return false }
+    MakeFloorDb()
+    Floor f = s.floors[fi]
+    unsigned long o = f.off
+    int[4] ranges = [256, 128, 86, 64]
+    int range = ranges[f.mult - 1]
+    int[260] y
+    for (int i = 0; i < 260; i++) { y[i] = 0 }
+    int bits = Ilog((range - 1) as unsigned int)
+    y[0] = Read(d, ref br, bits) as int
+    y[1] = Read(d, ref br, bits) as int
+    int offset = 2
+    for (int i = 0; i < f.partitions; i++) {
+        unsigned long cls = s.floorInts[o + F_PART_CLASS + (i as unsigned long)] as unsigned long
+        int cdim = s.floorInts[o + F_CLASS_DIM + cls]
+        int cbits = s.floorInts[o + F_CLASS_SUB + cls]
+        int csub = (1 << cbits) - 1
+        int cval = 0
+        if (cbits > 0) {
+            cval = DecodeScalar(ref s, s.floorInts[o + F_CLASS_MASTER + cls] as unsigned long, d, ref br)
+            if (cval < 0) { return false }
+        }
+        for (int j = 0; j < cdim; j++) {
+            int book = s.floorInts[o + F_SUB_BOOK + cls * 8 + ((cval & csub) as unsigned long)]
+            cval = cval >> cbits
+            if (book >= 0) {
+                int v = DecodeScalar(ref s, book as unsigned long, d, ref br)
+                if (v < 0) { return false }
+                y[offset + j] = v
+            } else {
+                y[offset + j] = 0
+            }
+        }
+        offset += cdim
+    }
+    if (br.eop) { return false }
+
+    int[260] fy
+    bool[260] step2
+    for (int i = 0; i < 260; i++) {
+        fy[i] = 0
+        step2[i] = false
+    }
+    fy[0] = ClampY(y[0], range)
+    fy[1] = ClampY(y[1], range)
+    step2[0] = true
+    step2[1] = true
+    for (int i = 2; i < f.count; i++) {
+        unsigned long ui = i as unsigned long
+        int lo = s.floorInts[o + F_LOW + ui]
+        int hi = s.floorInts[o + F_HIGH + ui]
+        int predicted = RenderPoint(s.floorInts[o + F_X + (lo as unsigned long)], fy[lo],
+                                    s.floorInts[o + F_X + (hi as unsigned long)], fy[hi], s.floorInts[o + F_X + ui])
+        int val = y[i]
+        int highroom = range - predicted
+        int lowroom = predicted
+        int room = (if (highroom < lowroom) highroom else lowroom) * 2
+        if (val != 0) {
+            step2[lo] = true
+            step2[hi] = true
+            step2[i] = true
+            if (val >= room) {
+                fy[i] = if (highroom > lowroom) val - lowroom + predicted else predicted - val + highroom - 1
+            } else {
+                fy[i] = if ((val & 1) != 0) predicted - ((val + 1) >> 1) else predicted + (val >> 1)
+            }
+        } else {
+            step2[i] = false
+            fy[i] = predicted
+        }
+        fy[i] = ClampY(fy[i], range)
+    }
+
+    int hx = 0
+    int hy = 0
+    int lx = 0
+    int ly = fy[s.floorInts[o + F_SORTED]] * f.mult
+    for (int i = 1; i < f.count; i++) {
+        int idx = s.floorInts[o + F_SORTED + (i as unsigned long)]
+        if (!step2[idx]) { continue }
+        hy = fy[idx] * f.mult
+        hx = s.floorInts[o + F_X + (idx as unsigned long)]
+        RenderLine(lx, ly, hx, hy, ref curve, base, h)
+        lx = hx
+        ly = hy
+    }
+    if (hx < h) { RenderLine(hx, hy, h, hy, ref curve, base, h) }
+    return true
+}
+
+// ---- floor 0: line spectral pairs on the Bark scale, in the C++'s float and double steps
+function ToBark(float x) -> double {
+    float a = (0.00074 as float) * x
+    float b = x * x * (1.85e-8 as float)
+    float c = (1e-4 as float) * x
+    double t1 = ((13.1 as float) as double) * math.Atan(a as double)
+    double t2 = ((2.24 as float) as double) * math.Atan(b as double)
+    return t1 + t2 + (c as double)
+}
+
+// The Bark map of floor `f` for n coefficients into Setup.barkMap: n + 1 ints, the last -1. Its offset.
+function BuildBarkMap(ref Setup s, Floor f, int n) -> unsigned long {
+    unsigned long off = s.barkMap.Length()
+    float half = (f.rate as float) / (2.0 as float)
+    float scale = ((f.barkMapSize as double) / ToBark(half)) as float
+    for (int j = 0; j < n; j++) {
+        float x = half / (n as float) * (j as float)
+        int val = math.Floor(ToBark(x) * (scale as double)) as int
+        if (val >= f.barkMapSize) { val = f.barkMapSize - 1 }
+        if (val < 0) { val = 0 }
+        s.barkMap.Push(val)
+    }
+    s.barkMap.Push(-1)
+    return off
+}
+
+function DecodeFloor0(ref Setup s, unsigned long fi, unsigned char[] d, ref Br br, int blockIndex,
+                      ref List<float> curve, unsigned long base, int h, ref List<float> lsp) -> bool {
+    Floor f = s.floors[fi]
+    if (f.ampBits > 32) { return false }
+    unsigned int ampRaw = Read(d, ref br, f.ampBits)
+    if (br.eop || ampRaw == 0) { return false }
+    unsigned int maxVal = if (f.ampBits >= 32) 0xFFFFFFFF else ((1 as unsigned int) << (f.ampBits as unsigned int)) - 1
+    float amp = (ampRaw as float) / (maxVal as float) * (f.ampOffset as float)
+    unsigned int bookNum = Read(d, ref br, Ilog(f.numBooks as unsigned int))
+    if (br.eop || bookNum >= (f.numBooks as unsigned int)) { return false }
+    unsigned long bi = s.floorInts[f.off + F_BOOKS0 + (bookNum as unsigned long)] as unsigned long
+    int bdims = s.books[bi].dims
+    unsigned long m = f.order as unsigned long
+    unsigned long dims = bdims as unsigned long
+    lsp.Clear()
+    for (unsigned long i = 0; i < m + dims + 1; i++) { lsp.Push(0.0) }
+    var vec = List<float>()
+    for (unsigned long i = 0; i < dims; i++) { vec.Push(0.0) }
+    float last = 0.0
+    unsigned long j = 0
+    while (j < m) {
+        int e = DecodeScalar(ref s, bi, d, ref br)
+        if (e < 0) { return false }
+        VqValues(ref s, bi, e as unsigned int, ref vec, bdims)
+        for (unsigned long k = 0; k < dims; k++) { lsp[j + k] = vec[k] + last }
+        last = lsp[j + dims - 1]
+        j += dims
+    }
+    unsigned long mapOff = if (blockIndex != 0) f.map1 else f.map0
+    float wdel = (PI / (f.barkMapSize as double)) as float
+    for (unsigned long i = 0; i < m; i++) { lsp[i] = (2.0 * math.Cos(lsp[i] as double)) as float }
+    int i = 0
+    while (i < h) {
+        int k = s.barkMap[mapOff + (i as unsigned long)]
+        float p = 0.5
+        float q = 0.5
+        float w = (2.0 * math.Cos((wdel * (k as float)) as double)) as float
+        unsigned long jj = 1
+        while (jj < m) {
+            q *= w - lsp[jj - 1]
+            p *= w - lsp[jj]
+            jj += 2
+        }
+        if (jj == m) {            // odd order
+            q *= w - lsp[jj - 1]
+            p *= p * (4.0 - w * w)
+            q *= q
+        } else {                  // even order
+            p *= p * (2.0 - w)
+            q *= q * (2.0 + w)
+        }
+        float t = (amp / math.Sqrt(p + q) - (f.ampOffset as float)) * (0.11512925 as float)
+        float value = math.Exp(t as double) as float
+        curve[base + (i as unsigned long)] = value
+        i++
+        while (i < h && s.barkMap[mapOff + (i as unsigned long)] == k) {
+            curve[base + (i as unsigned long)] = value
+            i++
+        }
+    }
+    return true
+}
+
+// ---- residue
+// One residue configuration into `nvec` vectors of `len` floats at vec[vecOff[j] ..] (adding to what they hold).
+// Stops quietly when the packet ends.
+function DecodeResidue(ref Setup s, unsigned long ri, unsigned char[] d, ref Br br, ref List<float> vec,
+                       ref List<unsigned long> vecOff, int nvec, unsigned long len, ref List<unsigned char> clsStore,
+                       ref List<float> tmp, ref List<unsigned int> entries) {
+    Residue r = s.residues[ri]
+    unsigned long lb = math.Min(r.begin as unsigned long, len)
+    unsigned long le = math.Min(r.end as unsigned long, len)
+    if (le <= lb) { return }
+    unsigned long ps = r.partSize as unsigned long
+    unsigned long parts = (le - lb) / ps
+    if (parts == 0) { return }
+    if (r.stages == 0) { return }      // no class has a codebook: nothing is read, not even class words
+    unsigned long cbi = r.classbook as unsigned long
+    Book cb = s.books[cbi]
+    unsigned long classwords = cb.dims as unsigned long
+    unsigned long stride = parts
+    // A classification word must name one of classes^classwords combinations; a larger value ends the residue.
+    unsigned long combos = 1
+    unsigned long ci = 0
+    while (ci < classwords && r.classes > 1 && combos <= (cb.entries as unsigned long)) {
+        combos *= r.classes as unsigned long
+        ci++
+    }
+    clsStore.Clear()
+    for (unsigned long i = 0; i < stride * (nvec as unsigned long); i++) { clsStore.Push(0) }
+    unsigned int classes = r.classes as unsigned int
+    for (int pass = 0; pass < r.stages; pass++) {
+        unsigned long pc = 0
+        while (pc < parts) {
+            if (pass == 0) {
+                for (int j = 0; j < nvec; j++) {
+                    int e = DecodeScalar(ref s, cbi, d, ref br)
+                    if (e < 0 || (e as unsigned long) >= combos) { return }
+                    unsigned int temp = e as unsigned int
+                    unsigned long cbase = stride * (j as unsigned long) + pc
+                    // Digits from the last partition of the word backwards; once the value is used up the remaining
+                    // ones are zero, which the zeroed storage already says.
+                    unsigned long i = classwords
+                    while (i > 0 && temp != 0) {
+                        i--
+                        if (pc + i < parts) { clsStore[cbase + i] = (temp % classes) as unsigned char }
+                        temp = temp / classes
+                    }
+                }
+            }
+            unsigned long i = 0
+            while (i < classwords && pc < parts) {
+                for (int j = 0; j < nvec; j++) {
+                    int cls = clsStore[stride * (j as unsigned long) + pc] as int
+                    int bookIdx = s.resBooks[r.off + ((cls * 8 + pass) as unsigned long)]
+                    if (bookIdx < 0) { continue }
+                    unsigned long vbi = bookIdx as unsigned long
+                    int vdims = s.books[vbi].dims
+                    unsigned long off = vecOff[j as unsigned long] + lb + pc * ps
+                    unsigned long dims = vdims as unsigned long
+                    while (tmp.Length() < dims) { tmp.Push(0.0) }
+                    if (r.type == 0) {
+                        // The partition's codewords are all read before any value is added, so a packet that ends
+                        // inside it contributes nothing of it.
+                        unsigned long step = ps / dims
+                        entries.Clear()
+                        for (unsigned long k = 0; k < step; k++) { entries.Push(0) }
+                        for (unsigned long k = 0; k < step; k++) {
+                            int e = DecodeScalar(ref s, vbi, d, ref br)
+                            if (e < 0) { return }
+                            entries[k] = e as unsigned int
+                        }
+                        for (unsigned long k = 0; k < step; k++) {
+                            VqValues(ref s, vbi, entries[k], ref tmp, vdims)
+                            for (unsigned long mm = 0; mm < dims; mm++) { vec[off + k + mm * step] += tmp[mm] }
+                        }
+                    } else {
+                        unsigned long k = 0
+                        while (k < ps) {
+                            int e = DecodeScalar(ref s, vbi, d, ref br)
+                            if (e < 0) { return }
+                            unsigned long mm = math.Min(dims, ps - k)
+                            VqValues(ref s, vbi, e as unsigned int, ref tmp, mm as int)
+                            for (unsigned long t = 0; t < mm; t++) { vec[off + k + t] += tmp[t] }
+                            k += dims
+                        }
+                    }
+                }
+                i++
+                pc++
+            }
+        }
+    }
+}
+
+// ---- the stream decoder
+struct Dec {
+    internal Ident id
+    internal Setup setup
+    internal Mdct mdct0
+    internal Mdct mdct1
+    internal List<float> windows        // 5 windows: block0 long, then 4 of block1 (prev long * 2 + next long)
+    internal List<float> floorCurve     // [ch][half1]
+    internal List<float> residue        // [ch][half1]
+    internal List<float> time           // [ch][block1]
+    internal List<float> tail           // [ch][half1]
+    internal List<float> interleaved
+    internal List<float> tmp
+    internal List<float> lsp
+    internal List<unsigned char> cls
+    internal List<unsigned int> entries
+    internal List<unsigned long> vecOff
+    internal bool havePrev
+    internal int prevN
+}
+
+// sin(pi/2 * sin^2((i + 0.5) / len * pi/2)) for a slope of `len` samples
+function Slope(int len, int i) -> double {
+    double s = math.Sin(((i as double) + 0.5) / (len as double) * PI / 2.0)
+    return math.Sin(PI / 2.0 * s * s)
+}
+
+// A decoder with an empty setup: ParseSetup fills d.setup, then PrepareDec makes the tables and buffers.
+function EmptyDec(Ident id) -> Dec {
+    return Dec { id = id, setup = NewSetup(), mdct0 = EmptyMdct(), mdct1 = EmptyMdct(), windows = List<float>(),
+                 floorCurve = List<float>(), residue = List<float>(), time = List<float>(), tail = List<float>(),
+                 interleaved = List<float>(), tmp = List<float>(), lsp = List<float>(), cls = List<unsigned char>(),
+                 entries = List<unsigned int>(), vecOff = List<unsigned long>(), havePrev = false, prevN = 0 }
+}
+
+function PrepareDec(ref Dec d) {
+    Ident id = d.id
+    d.mdct0 = NewMdct(id.block0 / 2)
+    d.mdct1 = NewMdct(id.block1 / 2)
+    for (unsigned long i = 0; i < d.setup.floors.Length(); i++) {
+        Floor f = d.setup.floors[i]
+        if (f.type == 0) {
+            f.map0 = BuildBarkMap(ref d.setup, f, id.block0 / 2)
+            f.map1 = BuildBarkMap(ref d.setup, f, id.block1 / 2)
+            d.setup.floors[i] = f
+        }
+    }
+    int n0 = id.block0
+    int n1 = id.block1
+    for (int i = 0; i < n0; i++) { d.windows.Push(0.0) }
+    for (int i = 0; i < n0 / 2; i++) {
+        float v = Slope(n0 / 2, i) as float
+        d.windows[i as unsigned long] = v
+        d.windows[(n0 - 1 - i) as unsigned long] = v
+    }
+    for (int variant = 0; variant < 4; variant++) {
+        bool prevLong = ((variant >> 1) & 1) != 0
+        bool nextLong = (variant & 1) != 0
+        int ls = if (prevLong) 0 else n1 / 4 - n0 / 4
+        int ln = if (prevLong) n1 / 2 else n0 / 2
+        int rs = if (nextLong) n1 / 2 else n1 * 3 / 4 - n0 / 4
+        int rn = if (nextLong) n1 / 2 else n0 / 2
+        for (int i = 0; i < n1; i++) {
+            double v = 0.0
+            if (i < ls) {
+                v = 0.0
+            } else if (i < ls + ln) {
+                v = Slope(ln, i - ls)
+            } else if (i < rs) {
+                v = 1.0
+            } else if (i < rs + rn) {
+                v = Slope(rn, rn - 1 - (i - rs))
+            } else {
+                v = 0.0
+            }
+            d.windows.Push(v as float)
+        }
+    }
+    unsigned long half1 = (n1 / 2) as unsigned long
+    unsigned long ch = id.channels as unsigned long
+    for (unsigned long i = 0; i < ch * half1; i++) {
+        d.floorCurve.Push(0.0)
+        d.residue.Push(0.0)
+        d.tail.Push(0.0)
+    }
+    for (unsigned long i = 0; i < ch * (n1 as unsigned long); i++) { d.time.Push(0.0) }
+}
+
+function WindowOffset(Ident id, int index) -> unsigned long {
+    return if (index == 0) 0 else (id.block0 as unsigned long) + ((index - 1) as unsigned long) * (id.block1 as unsigned long)
+}
+
+function IsFinite(float x) -> bool { return math.IsFinite(x) }
+
+// Decodes one audio packet and appends the finished samples (interleaved) to `out`. Packets that are not audio or are
+// unusable produce nothing. The number of frames appended.
+function Decode(ref Dec v, unsigned char[] data, ref List<float> out) -> unsigned long {
+    if (data.length == 0) { return 0 }
+    Br br = NewBr(data.length)
+    if (Read(data, ref br, 1) != 0) { return 0 }                 // not an audio packet
+    unsigned int mode = Read(data, ref br, Ilog((v.setup.modeBlock.Length() - 1) as unsigned int))
+    if (br.eop || (mode as unsigned long) >= v.setup.modeBlock.Length()) { return 0 }
+    int blockflag = v.setup.modeBlock[mode as unsigned long]
+    unsigned long mi = v.setup.modeMapping[mode as unsigned long] as unsigned long
+    int prevFlag = 0
+    int nextFlag = 0
+    if (blockflag != 0) {
+        prevFlag = Read(data, ref br, 1) as int
+        nextFlag = Read(data, ref br, 1) as int
+        if (br.eop) { return 0 }
+    }
+    Ident id = v.id
+    int n = BlockSize(id, blockflag)
+    int h = n / 2
+    unsigned long uh = h as unsigned long
+    Mapping map = v.setup.mappings[mi]
+    unsigned long mo = map.off
+    int ch = id.channels
+    unsigned long half1 = (id.block1 / 2) as unsigned long
+
+    bool[32] used
+    bool[32] noResidue
+    for (int c = 0; c < 32; c++) {
+        used[c] = false
+        noResidue[c] = false
+    }
+    for (int c = 0; c < ch; c++) {
+        unsigned long mux = v.setup.mapInts[mo + M_MUX + (c as unsigned long)] as unsigned long
+        unsigned long fi = v.setup.mapInts[mo + M_FLOOR + mux] as unsigned long
+        unsigned long base = (c as unsigned long) * half1
+        if (v.setup.floors[fi].type == 0) {
+            used[c] = DecodeFloor0(ref v.setup, fi, data, ref br, blockflag, ref v.floorCurve, base, h, ref v.lsp)
+        } else {
+            used[c] = DecodeFloor1(ref v.setup, fi, data, ref br, ref v.floorCurve, base, h)
+        }
+        noResidue[c] = !used[c]
+        for (unsigned long i = 0; i < uh; i++) { v.residue[base + i] = 0.0 }
+    }
+    for (int k = 0; k < map.couplingSteps; k++) {
+        int mag = v.setup.mapInts[mo + M_MAG + (k as unsigned long)]
+        int ang = v.setup.mapInts[mo + M_ANG + (k as unsigned long)]
+        if (!noResidue[mag] || !noResidue[ang]) {
+            noResidue[mag] = false
+            noResidue[ang] = false
+        }
+    }
+
+    for (int sm = 0; sm < map.submaps; sm++) {
+        unsigned long ri = v.setup.mapInts[mo + M_RES + (sm as unsigned long)] as unsigned long
+        int[32] chans
+        int count = 0
+        bool any = false
+        for (int c = 0; c < ch; c++) {
+            if (v.setup.mapInts[mo + M_MUX + (c as unsigned long)] == sm) {
+                chans[count] = c
+                count++
+                any = any || !noResidue[c]
+            }
+        }
+        if (count == 0) { continue }
+        if (v.setup.residues[ri].type == 2) {
+            if (!any) { continue }
+            unsigned long len = uh * (count as unsigned long)
+            v.interleaved.Clear()
+            for (unsigned long i = 0; i < len; i++) { v.interleaved.Push(0.0) }
+            v.vecOff.Clear()
+            v.vecOff.Push(0)
+            DecodeResidue(ref v.setup, ri, data, ref br, ref v.interleaved, ref v.vecOff, 1, len, ref v.cls, ref v.tmp,
+                          ref v.entries)
+            for (unsigned long i = 0; i < uh; i++) {
+                for (int c = 0; c < count; c++) {
+                    v.residue[(chans[c] as unsigned long) * half1 + i] =
+                        v.interleaved[i * (count as unsigned long) + (c as unsigned long)]
+                }
+            }
+        } else {
+            v.vecOff.Clear()
+            int nv = 0
+            for (int c = 0; c < count; c++) {
+                if (!noResidue[chans[c]]) {
+                    v.vecOff.Push((chans[c] as unsigned long) * half1)
+                    nv++
+                }
+            }
+            if (nv != 0) {
+                DecodeResidue(ref v.setup, ri, data, ref br, ref v.residue, ref v.vecOff, nv, uh, ref v.cls, ref v.tmp,
+                              ref v.entries)
+            }
+        }
+    }
+
+    for (int k = map.couplingSteps - 1; k >= 0; k--) {
+        unsigned long mb = (v.setup.mapInts[mo + M_MAG + (k as unsigned long)] as unsigned long) * half1
+        unsigned long ab = (v.setup.mapInts[mo + M_ANG + (k as unsigned long)] as unsigned long) * half1
+        for (unsigned long i = 0; i < uh; i++) {
+            float M = v.residue[mb + i]
+            float A = v.residue[ab + i]
+            float nm = 0.0
+            float na = 0.0
+            if (M > 0.0) {
+                if (A > 0.0) {
+                    nm = M
+                    na = M - A
+                } else {
+                    na = M
+                    nm = M + A
+                }
+            } else {
+                if (A > 0.0) {
+                    nm = M
+                    na = M + A
+                } else {
+                    na = M
+                    nm = M - A
+                }
+            }
+            v.residue[mb + i] = nm
+            v.residue[ab + i] = na
+        }
+    }
+
+    unsigned long wo = WindowOffset(id, if (blockflag != 0) 1 + prevFlag * 2 + nextFlag else 0)
+    unsigned long n1 = id.block1 as unsigned long
+    unsigned long un = n as unsigned long
+    for (int c = 0; c < ch; c++) {
+        unsigned long tb = (c as unsigned long) * n1
+        if (!used[c]) {
+            for (unsigned long i = 0; i < un; i++) { v.time[tb + i] = 0.0 }
+            continue
+        }
+        unsigned long rb = (c as unsigned long) * half1
+        for (unsigned long i = 0; i < uh; i++) { v.residue[rb + i] *= v.floorCurve[rb + i] }
+        if (blockflag != 0) {
+            Inverse(ref v.mdct1, ref v.residue, rb, ref v.time, tb, 1.0)
+        } else {
+            Inverse(ref v.mdct0, ref v.residue, rb, ref v.time, tb, 1.0)
+        }
+        for (unsigned long i = 0; i < un; i++) {
+            float x = v.time[tb + i] * v.windows[wo + i]
+            v.time[tb + i] = if (IsFinite(x)) x else 0.0
+        }
+    }
+
+    unsigned long produced = 0
+    unsigned long uch = ch as unsigned long
+    if (v.havePrev) {
+        int pn = v.prevN
+        unsigned long L = (pn / 4 + n / 4) as unsigned long
+        unsigned long base = out.Length()
+        for (unsigned long i = 0; i < L * uch; i++) { out.Push(0.0) }
+        long shift = (n / 4 - pn / 4) as long
+        for (int c = 0; c < ch; c++) {
+            unsigned long tlb = (c as unsigned long) * half1
+            unsigned long tb = (c as unsigned long) * n1
+            for (unsigned long k = 0; k < L; k++) {
+                float val = if (k < ((pn / 2) as unsigned long)) v.tail[tlb + k] else 0.0
+                long idx = (k as long) + shift
+                if (idx >= 0) { val += v.time[tb + (idx as unsigned long)] }
+                if (!IsFinite(val)) { val = 0.0 }
+                out[base + k * uch + (c as unsigned long)] = val
+            }
+        }
+        produced = L
+    }
+    for (int c = 0; c < ch; c++) {
+        unsigned long tlb = (c as unsigned long) * half1
+        unsigned long tb = (c as unsigned long) * n1
+        for (unsigned long i = uh; i < un; i++) { v.tail[tlb + i - uh] = v.time[tb + i] }
+    }
+    v.havePrev = true
+    v.prevN = n
+    return produced
+}
+
+// The block size Decode would use for this packet, or 0 when Decode would produce nothing and leave its state alone.
+function BlockSizeOf(ref Dec v, unsigned char[] data) -> int {
+    if (data.length == 0) { return 0 }
+    unsigned char[] d = data[0 .. math.Min(data.length, 2)]
+    Br br = NewBr(d.length)
+    if (Read(d, ref br, 1) != 0) { return 0 }
+    unsigned int mode = Read(d, ref br, Ilog((v.setup.modeBlock.Length() - 1) as unsigned int))
+    if (br.eop || (mode as unsigned long) >= v.setup.modeBlock.Length()) { return 0 }
+    int blockflag = v.setup.modeBlock[mode as unsigned long]
+    if (blockflag != 0) {
+        Read(d, ref br, 1)
+        Read(d, ref br, 1)
+        if (br.eop) { return 0 }
+    }
+    return BlockSize(v.id, blockflag)
+}
+
+function MaxFramesPerPacket(Ident id) -> int { return id.block1 / 4 * 2 }
+
+// ---- DecodeVorbis
+public struct VorbisAudio {
+    public int sampleRate
+    public int channels
+    public List<float> samples   // interleaved, Vorbis channel order
+    public int streamsFound      // Vorbis logical streams (chained or multiplexed) found in the file
+    public int streamsDecoded    // streams whose audio ended up in `samples`
+    public bool truncated        // no end-of-stream page (file cut off), or the sample cap was hit
+}
+public function NewAudio() -> VorbisAudio {
+    return VorbisAudio { sampleRate = 0, channels = 0, samples = List<float>(), streamsFound = 0, streamsDecoded = 0,
+                         truncated = false }
+}
+
+const int STREAM_OK = 0
+const int STREAM_BAD_HEADERS = 1
+const int STREAM_FORMAT_MISMATCH = 2
+
+function Packet(ref PacketList pl, unsigned long i) -> unsigned char[] {
+    unsigned long o = pl.offs[i]
+    return pl.arena.Items()[o .. o + pl.lens[i]]
+}
+
+// One logical stream, appended to `out`; `first` for the stream that defines the output format. `err` gets the code.
+function DecodeStream(ref PacketList pl, bool first, unsigned long maxSamples, ref VorbisAudio out, ref int err) -> int {
+    if (pl.offs.Length() < 3) {
+        err = E_HEADERS_SHORT
+        return STREAM_BAD_HEADERS
+    }
+    Ident id = NewIdent()
+    int r = ParseIdent(Packet(ref pl, 0), ref id)
+    if (r != OK) {
+        err = r
+        return STREAM_BAD_HEADERS
+    }
+    if (!IsHeader(Packet(ref pl, 1), 3)) {
+        err = 11
+        return STREAM_BAD_HEADERS
+    }
+    Dec dec = EmptyDec(id)
+    r = ParseSetup(Packet(ref pl, 2), id, ref dec.setup)
+    if (r != OK) {
+        err = r
+        return STREAM_BAD_HEADERS
+    }
+    if (!first && (id.channels != out.channels || id.rate != out.sampleRate)) { return STREAM_FORMAT_MISMATCH }
+    if (first) {
+        out.channels = id.channels
+        out.sampleRate = id.rate
+    }
+    PrepareDec(ref dec)
+    unsigned long startSamples = out.samples.Length()
+    unsigned long chans = id.channels as unsigned long
+    unsigned long most = (MaxFramesPerPacket(id) as unsigned long) * chans
+    for (unsigned long i = 3; i < pl.offs.Length(); i++) {
+        if (out.samples.Length() + most > maxSamples) {
+            out.truncated = true
+            break
+        }
+        Decode(ref dec, Packet(ref pl, i), ref out.samples)
+    }
+    // The last page's granule position is the true length of the stream.
+    if (pl.sawEos && pl.eosGranule >= 0) {
+        unsigned long frames = (out.samples.Length() - startSamples) / chans
+        if ((pl.eosGranule as unsigned long) < frames) {
+            unsigned long keep = startSamples + (pl.eosGranule as unsigned long) * chans
+            while (out.samples.Length() > keep) { out.samples.Pop() }
+        }
+    }
+    return STREAM_OK
+}
+
+function FirstPacketIsIdent(unsigned char[] d, Page p) -> bool {
+    if ((p.flags & 2) == 0 || p.nseg == 0) { return false }
+    unsigned long n = d[p.lacingOff] as unsigned long
+    return IsHeader(d[p.dataOff .. p.dataOff + n], 1)
+}
+
+// Decodes a whole in-memory Ogg Vorbis I file into `out`: OK, or an error code (Message gives its text) when no Vorbis
+// stream with valid headers and at least one decoded sample is found. `allStreams` appends the following streams of a
+// chained file that have the same format; `maxSamples` bounds channels * frames.
+public function DecodeVorbis(unsigned char[] d, bool allStreams, unsigned long maxSamples, ref VorbisAudio out) -> int {
+    out = NewAudio()
+    unsigned long size = d.length
+    if (size < 27 || size > 0xFFFFFFF0) { return E_NOT_OGG }
+    var pages = List<Page>()
+    ScanPages(d, ref pages)
+    if (pages.Length() == 0) { return E_NOT_OGG }
+    unsigned long idx = 0
+    int firstErr = OK
+    int err = OK
+    while (idx < pages.Length()) {
+        // The next stream that starts with a Vorbis identification header.
+        unsigned long start = idx
+        while (start < pages.Length()) {
+            if (FirstPacketIsIdent(d, pages[start])) { break }
+            start++
+        }
+        if (start >= pages.Length()) { break }
+        out.streamsFound++
+        var pl = NewPacketList()
+        idx = CollectPackets(d, ref pages, start, ref pl)
+        if (out.streamsDecoded > 0 && !allStreams) { continue }   // only counted
+        bool first = out.streamsDecoded == 0
+        unsigned long before = out.samples.Length()
+        err = OK
+        int r = DecodeStream(ref pl, first, maxSamples, ref out, ref err)
+        if (r == STREAM_OK && out.samples.Length() > before) {
+            out.streamsDecoded++
+            if (!pl.sawEos) { out.truncated = true }
+        } else if (first) {
+            out.channels = 0
+            out.sampleRate = 0
+            out.samples.Clear()
+            if (firstErr == OK) { firstErr = if (err == OK) E_NO_AUDIO else err }
+        }
+        if (out.truncated && (!pl.sawEos || out.samples.Length() >= maxSamples)) { break }
+    }
+    err = firstErr
+    if (out.streamsDecoded == 0 || out.samples.Length() == 0) {
+        out.samples.Clear()
+        out.channels = 0
+        out.sampleRate = 0
+        return if (err == OK) E_NO_VORBIS else err
+    }
+    return OK
+}
+
+// ---- VorbisStream: pages read as they are needed
+const unsigned long MAX_ARENA = 16777216
+const int INDEX_EVERY = 16          // pages between seek index entries
+
+struct PageBuf {
+    internal unsigned long off       // where the page starts in the data
+    internal unsigned long total     // its length: header, lacing table, body
+    internal unsigned int serial
+    internal unsigned int seq
+    internal long granule
+    internal int flags
+    internal int nseg
+}
+function NewPageBuf() -> PageBuf {
+    return PageBuf { off = 0, total = 0, serial = 0, seq = 0, granule = 0, flags = 0, nseg = 0 }
+}
+
+// The next intact page at or after `pos` (the rules of ScanPages; after damage the next 'O' is looked for 4096 bytes
+// at a time, as the C++ reads its source).
+function ReadPage(unsigned char[] d, ref unsigned long pos, ref unsigned long budget, ref PageBuf pg) -> bool {
+    unsigned long size = d.length
+    while (pos + 27 <= size) {
+        if (IsOggS(d, pos)) {
+            unsigned long nseg = d[pos + 26] as unsigned long
+            unsigned long hdr = 27 + nseg
+            if (pos + hdr <= size) {
+                unsigned long body = 0
+                for (unsigned long i = 0; i < nseg; i++) { body += d[pos + 27 + i] as unsigned long }
+                unsigned long total = hdr + body
+                if (pos + total <= size) {
+                    if (total > budget) { return false }
+                    budget -= total
+                    if (PageCrc(d, pos, total) == Le32(d, pos + 22)) {
+                        pg.off = pos
+                        pg.total = total
+                        pg.flags = d[pos + 5] as int
+                        pg.granule = Granule(d, pos)
+                        pg.serial = Le32(d, pos + 14)
+                        pg.seq = Le32(d, pos + 18)
+                        pg.nseg = nseg as int
+                        pos += total
+                        return true
+                    }
+                }
+            }
+        }
+        pos++
+        unsigned long n = math.Min(4096 as unsigned long, size - pos)
+        if (n == 0) { return false }
+        unsigned long k = 0
+        while (k < n && d[pos + k] != 79) { k++ }
+        pos += k
+    }
+    return false
+}
+
+// Packet reassembly across pages, page by page: the rules of CollectPackets.
+struct Assembler {
+    internal List<unsigned char> arena
+    internal List<unsigned long> doneOff        // packets completed by the last Feed
+    internal List<unsigned long> doneLen
+    internal List<unsigned long> donePage
+    internal List<bool> doneAtStart
+    internal unsigned long partialStart
+    internal bool partial
+    internal bool haveSeq
+    internal bool started
+    internal unsigned int lastSeq
+    internal unsigned long curPageOff
+    internal bool curAtStart
+}
+function NewAssembler() -> Assembler {
+    return Assembler { arena = List<unsigned char>(), doneOff = List<unsigned long>(), doneLen = List<unsigned long>(),
+                       donePage = List<unsigned long>(), doneAtStart = List<bool>(), partialStart = 0, partial = false,
+                       haveSeq = false, started = false, lastSeq = 0, curPageOff = 0, curAtStart = false }
+}
+function ClearDone(ref Assembler a) {
+    a.doneOff.Clear()
+    a.doneLen.Clear()
+    a.donePage.Clear()
+    a.doneAtStart.Clear()
+}
+function ResetAssembler(ref Assembler a) {
+    a.arena.Clear()
+    ClearDone(ref a)
+    a.partialStart = 0
+    a.partial = false
+    a.haveSeq = false
+    a.started = false
+    a.lastSeq = 0
+}
+
+// False when the page was ignored (a second first page); `eos` on the stream's last page.
+function Feed(ref Assembler a, unsigned char[] d, PageBuf p, ref bool eos) -> bool {
+    eos = false
+    if (a.started && (p.flags & 2) != 0) { return false }
+    a.started = true
+    bool cont = (p.flags & 1) != 0
+    if (a.haveSeq && p.seq != a.lastSeq + 1 && a.partial) {
+        CutU8(ref a.arena, a.partialStart)
+        a.partial = false
+    }
+    if (!cont && a.partial) {
+        CutU8(ref a.arena, a.partialStart)
+        a.partial = false
+    }
+    bool skipping = cont && !a.partial
+    unsigned long lacing = p.off + 27
+    unsigned long body = lacing + (p.nseg as unsigned long)
+    unsigned long pos = 0
+    for (int s = 0; s < p.nseg; s++) {
+        unsigned long l = d[lacing + (s as unsigned long)] as unsigned long
+        if (skipping) {
+            pos += l
+            if (l < 255) { skipping = false }
+            continue
+        }
+        if (!a.partial) {
+            a.partialStart = a.arena.Length()
+            a.partial = true
+            a.curPageOff = p.off
+            a.curAtStart = s == 0 && !cont
+        }
+        if (a.arena.Length() + l > MAX_ARENA) {
+            CutU8(ref a.arena, a.partialStart)
+            a.partial = false
+            skipping = l == 255
+            pos += l
+            continue
+        }
+        for (unsigned long k = 0; k < l; k++) { a.arena.Push(d[body + pos + k]) }
+        pos += l
+        if (l < 255) {
+            a.doneOff.Push(a.partialStart)
+            a.doneLen.Push(a.arena.Length() - a.partialStart)
+            a.donePage.Push(a.curPageOff)
+            a.doneAtStart.Push(a.curAtStart)
+            a.partial = false
+        }
+    }
+    a.haveSeq = true
+    a.lastSeq = p.seq
+    if ((p.flags & 4) != 0) { eos = true }
+    return true
+}
+
+// Throws away the completed packets, keeping the unfinished one.
+function Compact(ref Assembler a) {
+    ClearDone(ref a)
+    if (a.partial) {
+        unsigned long n = a.arena.Length() - a.partialStart
+        for (unsigned long i = 0; i < n; i++) { a.arena[i] = a.arena[a.partialStart + i] }
+        CutU8(ref a.arena, n)
+        a.partialStart = 0
+    } else {
+        a.arena.Clear()
+    }
+}
+
+public struct Stream {
+    internal unsigned char[] data
+    internal unsigned long size
+    internal unsigned long budget
+    internal bool open
+    internal Ident id
+    internal Dec dec                  // the decoder, once the headers are read (haveDec)
+    internal bool haveDec
+    internal unsigned int serial
+    internal long total
+    internal List<unsigned long> indexOff
+    internal List<long> indexOut
+    internal List<int> indexSkip
+    // playback
+    internal PageBuf pg
+    internal Assembler pageAsm
+    internal unsigned long qi
+    internal unsigned long pagePos
+    internal bool eosSeen
+    internal int skipLeft
+    internal List<float> pend
+    internal unsigned long pendOff
+    internal long produced            // absolute frame index of the next frame the decoder emits
+    internal long pendBase
+    internal long outPos
+
+    // Over `bytes`, which must outlive the stream.
+    public constructor(unsigned char[] bytes) {
+        data = bytes
+        size = 0
+        budget = 0
+        open = false
+        id = NewIdent()
+        dec = EmptyDec(NewIdent())
+        haveDec = false
+        serial = 0
+        total = 0
+        indexOff = List<unsigned long>()
+        indexOut = List<long>()
+        indexSkip = List<int>()
+        pg = NewPageBuf()
+        pageAsm = NewAssembler()
+        qi = 0
+        pagePos = 0
+        eosSeen = false
+        skipLeft = 0
+        pend = List<float>()
+        pendOff = 0
+        produced = 0
+        pendBase = 0
+        outPos = 0
+    }
+
+    function ResetBudget(ref this) { budget = size * 2 + 1048576 }
+
+    function StartAt(ref this, unsigned long e) {
+        pagePos = indexOff[e]
+        ResetBudget()
+        ResetAssembler(ref pageAsm)
+        qi = 0
+        eosSeen = false
+        skipLeft = indexSkip[e]
+        dec.havePrev = false
+        dec.prevN = 0
+        pend.Clear()
+        pendOff = 0
+        produced = indexOut[e]
+        pendBase = indexOut[e]
+    }
+
+    // The next completed packet of the stream, reading pages as needed: its place in the assembler's arena.
+    function NextPacket(ref this, ref unsigned long off, ref unsigned long len) -> bool {
+        while (true) {
+            while (qi < pageAsm.doneOff.Length()) {
+                unsigned long k = qi
+                qi++
+                if (skipLeft > 0) {
+                    skipLeft--
+                    continue
+                }
+                off = pageAsm.doneOff[k]
+                len = pageAsm.doneLen[k]
+                return true
+            }
+            if (eosSeen) { return false }
+            Compact(ref pageAsm)
+            qi = 0
+            while (true) {
+                unsigned char[] d = data
+                if (!ReadPage(d, ref pagePos, ref budget, ref pg)) { return false }
+                if (pg.serial != serial) { continue }
+                bool eos = false
+                PageBuf p = pg
+                if (!Feed(ref pageAsm, d, p, ref eos)) { continue }
+                if (eos) { eosSeen = true }
+                break
+            }
+        }
+        return false
+    }
+
+    // OK, or an error code: reads the file once, without decoding audio, for the length and the seek index.
+    public function Open(ref this) -> int {
+        size = data.length
+        if (size < 27 || size > 0xFFFFFFF0) { return E_NOT_OGG }
+        ResetBudget()
+        unsigned char[] d = data
+        // The first logical stream that begins with a Vorbis identification header.
+        unsigned long pos = 0
+        bool found = false
+        bool anyPage = false
+        while (ReadPage(d, ref pos, ref budget, ref pg)) {
+            anyPage = true
+            if ((pg.flags & 2) != 0 && pg.nseg > 0) {
+                unsigned long n = d[pg.off + 27] as unsigned long
+                unsigned long body = pg.off + 27 + (pg.nseg as unsigned long)
+                if (IsHeader(d[body .. body + n], 1)) {
+                    found = true
+                    break
+                }
+            }
+        }
+        if (!anyPage) { return E_NOT_OGG }
+        if (!found) { return E_NO_VORBIS }
+        serial = pg.serial
+        unsigned long startOff = pg.off
+
+        // One pass over the stream: headers, then the length and the seek index from the packets' block sizes.
+        var asm = NewAssembler()
+        var hdr0 = List<unsigned char>()
+        var hdr1 = List<unsigned char>()
+        int pk = 0
+        long frames = 0
+        long eosGranule = -1
+        int prevN = 0
+        bool sawEos = false
+        bool havePage = true
+        int pagesSince = 0
+        indexOff.Push(startOff)
+        indexOut.Push(0)
+        indexSkip.Push(3)
+        while (havePage) {
+            bool eos = false
+            PageBuf p = pg
+            if (p.serial == serial && Feed(ref asm, d, p, ref eos)) {
+                pagesSince++
+                for (unsigned long q = 0; q < asm.doneOff.Length(); q++) {
+                    unsigned long ko = asm.doneOff[q]
+                    unsigned long kl = asm.doneLen[q]
+                    if (pk < 3) {
+                        if (pk == 0) {
+                            for (unsigned long i = 0; i < kl; i++) { hdr0.Push(asm.arena[ko + i]) }
+                        } else if (pk == 1) {
+                            for (unsigned long i = 0; i < kl; i++) { hdr1.Push(asm.arena[ko + i]) }
+                        } else {
+                            Ident nid = NewIdent()
+                            int r = ParseIdent(hdr0.Items(), ref nid)
+                            if (r != OK) { return r }
+                            id = nid
+                            if (!IsHeader(hdr1.Items(), 3)) { return 11 }
+                            var hdr2 = List<unsigned char>()
+                            for (unsigned long i = 0; i < kl; i++) { hdr2.Push(asm.arena[ko + i]) }
+                            var nd = EmptyDec(id)
+                            r = ParseSetup(hdr2.Items(), id, ref nd.setup)
+                            if (r != OK) { return r }
+                            PrepareDec(ref nd)
+                            dec = nd
+                            haveDec = true
+                        }
+                        pk++
+                        continue
+                    }
+                    pk++
+                    int n = BlockSizeOf(ref dec, asm.arena.Items()[ko .. ko + kl])
+                    if (n == 0) { continue }
+                    long L = if (prevN != 0) (prevN / 4 + n / 4) as long else 0
+                    if (asm.doneAtStart[q] && pagesSince >= INDEX_EVERY) {
+                        indexOff.Push(asm.donePage[q])
+                        indexOut.Push(frames + L)
+                        indexSkip.Push(0)
+                        pagesSince = 0
+                    }
+                    frames += L
+                    prevN = n
+                }
+                Compact(ref asm)
+                if (eos) {
+                    sawEos = true
+                    eosGranule = pg.granule
+                    break
+                }
+            }
+            havePage = ReadPage(d, ref pos, ref budget, ref pg)
+        }
+        if (pk < 3 || !haveDec) { return E_HEADERS_SHORT }
+        if (frames <= 0) { return E_NO_AUDIO }
+        total = if (sawEos && eosGranule >= 0 && eosGranule < frames) eosGranule else frames
+        if (total <= 0) { return E_NO_AUDIO }
+        open = true
+        outPos = 0
+        StartAt(0)
+        outPos = 0
+        return OK
+    }
+
+    public function IsOpen(this) -> bool { return open }
+    public function SampleRate(this) -> int { return if (open) id.rate else 0 }
+    public function Channels(this) -> int { return if (open) id.channels else 0 }
+    public function TotalFrames(this) -> long { return if (open) total else -1 }
+
+    // The next Read starts at `frame` (clamped to the length).
+    public function Seek(ref this, long frame) -> bool {
+        if (!open) { return false }
+        long f = math.Max(0 as long, math.Min(frame, total))
+        unsigned long best = 0
+        for (unsigned long i = 0; i < indexOut.Length(); i++) {
+            if (indexOut[i] <= f) { best = i } else { break }
+        }
+        StartAt(best)
+        outPos = f
+        return true
+    }
+
+    // Up to `maxFrames` interleaved frames into `dst`; 0 at the end.
+    public function Read(ref this, float[] dst, unsigned long maxFrames) -> unsigned long {
+        if (!open) { return 0 }
+        unsigned long ch = id.channels as unsigned long
+        unsigned long got = 0
+        while (got < maxFrames && outPos < total) {
+            if (pendOff >= pend.Length() / ch) {
+                pend.Clear()
+                pendOff = 0
+                unsigned long off = 0
+                unsigned long len = 0
+                if (!NextPacket(ref off, ref len)) { break }
+                var packet = List<unsigned char>()
+                for (unsigned long i = 0; i < len; i++) { packet.Push(pageAsm.arena[off + i]) }
+                var fresh = List<float>()
+                unsigned long n = Decode(ref dec, packet.Items(), ref fresh)
+                pend = fresh
+                pendBase = produced
+                produced += n as long
+                continue
+            }
+            long have = ((pend.Length() / ch) as long) - (pendOff as long)
+            long u = pendBase + (pendOff as long)
+            if (u < outPos) {
+                pendOff += math.Min(have, outPos - u) as unsigned long
+                continue
+            }
+            long n = math.Min(math.Min(have, (maxFrames - got) as long), total - outPos)
+            unsigned long un = n as unsigned long
+            for (unsigned long k = 0; k < un * ch; k++) { dst[got * ch + k] = pend[pendOff * ch + k] }
+            pendOff += un
+            outPos += n
+            got += un
+        }
+        return got
+    }
+}
+
+// The decoder's float tables for the C interface's test: the floor dB table (256), then for a block size of 2^b the
+// MDCT's tw (b/2... N = 2^(b-1): 2H values) and ftw (max(H, 2) values), H = 2^(b-2).
+public function CopyTables(int blockExp, float[] out) -> unsigned long {
+    MakeFloorDb()
+    unsigned long n = 0
+    for (int i = 0; i < 256; i++) {
+        if (n < out.length) { out[n] = FLOOR_DB[i] }
+        n++
+    }
+    Mdct m = NewMdct((1 << blockExp) / 2)
+    for (unsigned long i = 0; i < m.tw.Length(); i++) {
+        if (n < out.length) { out[n] = m.tw[i] }
+        n++
+    }
+    for (unsigned long i = 0; i < m.ftw.Length(); i++) {
+        if (n < out.length) { out[n] = m.ftw[i] }
+        n++
+    }
+    return n
+}
+
+// The Bark map BuildBarkMap makes for a floor 0 of this rate and map size, n + 1 ints into `out`.
+public function CopyBarkMap(int rate, int barkMapSize, int n, int[] out) {
+    Setup s = NewSetup()
+    Floor f = Floor { type = 0, off = 0, partitions = 0, mult = 1, rangeBits = 0, count = 0, order = 1, rate = rate,
+                      barkMapSize = barkMapSize, ampBits = 0, ampOffset = 0, numBooks = 0, map0 = 0, map1 = 0 }
+    BuildBarkMap(ref s, f, n)
+    for (unsigned long i = 0; i < out.length && i < s.barkMap.Length(); i++) { out[i] = s.barkMap[i] }
+}

@@ -1,0 +1,5 @@
+vorbis tables: 14288 entries compared, 0 differ
+vorbis floor 0 Bark maps: 400 maps, 448976 entries compared, 0 differ
+vorbis made-up files: 1500 compared (1017 decoded, 483 refused, 216 truncated, 170 chained; 6284848 samples), 0 differ
+vorbis streams: 324 opened, 7776 calls, 3804859 samples
+identical

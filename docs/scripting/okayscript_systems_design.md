@@ -6589,16 +6589,21 @@ OkayScript copy.
 
 | Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
 |---|---|---|---|
-| `mp3.okay` (C interface `mp3_c.okay`, the stream as a `uint64_t` handle) | all of `Audio/Mp3Decoder.cpp` and its tables `Mp3Tables.hpp`: `DecodeMp3` and `Mp3Stream` (`Open` with and without the index, `Read`, `Seek`, `Rewind`, `DecodeFrame`, the format and LAME getters) | `mp3_compare` (includes `AudioByteSource.cpp` and `Mp3Decoder.cpp` through `mp3_compare_common.hpp`) | the decoder's float tables (10,682 entries, bit for bit); 1,500 files made by the test's own Layer III writer: MPEG-1, 2 and 2.5 at every rate, mono, stereo, dual channel and joint stereo (mid/side, intensity), CRC, long, short, mixed and start/stop blocks, every Huffman table with linbits and signs, count1 tables A and B, scfsi, preflag, subblock gains, the MPEG-2 scalefactor partitions, the bit reservoir (main_data_begin up to its 511 or 255-byte limit, and pointing before the reservoir), Xing/Info headers with and without a LAME, Lavf, Lavc or GOGO tag (some with the tag's delay and padding word ending exactly at, or one byte past, the frame's end), VBRI headers, ID3v2 tags, junk and other MPEG layers between frames; damaged: wrong part2_3 lengths, cuts, flipped bits, noise. Result or error text, format, frame counts, LAME fields, every sample's bits (1,396 decoded, 104 refused, 9,456,164 samples). Every third file also as a stream: 24 random reads, seeks (before the start and past the end too), rewinds and single-frame decodes each (456 opened, 10,944 calls, 6,679,065 samples) |
-| the same | the same | `mp3_files_compare` (Linux only: it reads the repository's files) | the 20 files of `tests/data/audio/mp3` (LAME encodes at every MPEG version, CBR, VBR, ABR, CRC, ID3v2, a file without a Xing header; the `synth_*` streams with intensity stereo, mid/side, short and mixed blocks, scfsi), each with and without the gapless trim and as a stream with and without the index, then 12 damaged copies of each (cut, up to 20 flipped bits, a run of noise): 280 decodes (271 decoded, 9 refused, 6,221,178 samples) and 311 streams (7,820 calls, 10,230,864 samples) |
+| `mp3.okay` (C interface `mp3_c.okay`, the stream as a `uint64_t` handle) | all of `Audio/Mp3Decoder.cpp` and its tables `Mp3Tables.hpp`: `DecodeMp3` and `Mp3Stream` (`Open` with and without the index, `Read`, `Seek`, `Rewind`, `DecodeFrame`, the format and LAME getters) | `mp3_compare` (includes `AudioByteSource.cpp` and `Mp3Decoder.cpp` through `mp3_compare_common.hpp`) | the decoder's float tables (10,682 entries, bit for bit); 1,500 files made by the test's own Layer III writer: MPEG-1, 2 and 2.5 at every rate, mono, stereo, dual channel and joint stereo (mid/side, intensity), CRC, long, short, mixed and start/stop blocks, every Huffman table with linbits and signs, count1 tables A and B, scfsi, preflag, subblock gains, the MPEG-2 scalefactor partitions, the bit reservoir (main_data_begin up to its 511 or 255-byte limit, and pointing before the reservoir), Xing/Info headers with and without a LAME, Lavf, Lavc or GOGO tag (some with the tag's delay and padding word ending exactly at, or one byte past, the frame's end), VBRI headers, ID3v2 tags, junk and other MPEG layers between frames; damaged: wrong part2_3 lengths, cuts, flipped bits, noise. Result or error text, format, frame counts, LAME fields, every sample's bits (1,384 decoded, 116 refused, 9,418,518 samples). Every third file also as a stream: 24 random reads, seeks (before the start and past the end too), rewinds and single-frame decodes each (454 opened, 10,896 calls, 7,037,974 samples) |
+| the same | the same | `mp3_files_compare` (Linux only: it reads the repository's files) | the 20 files of `tests/data/audio/mp3` (LAME encodes at every MPEG version, CBR, VBR, ABR, CRC, ID3v2, a file without a Xing header; the `synth_*` streams with intensity stereo, mid/side, short and mixed blocks, scfsi), each with and without the gapless trim and as a stream with and without the index, then 12 damaged copies of each (cut, up to 20 flipped bits, a run of noise): 280 decodes (271 decoded, 9 refused, 6,235,002 samples) and 311 streams (7,820 calls, 10,241,948 samples) |
 
 - **The read window.** The C++ stream reads its `AudioByteSource` through an 8 KiB window, and the frame search
   (`Locate`) only looks as far as the window holds: when exactly 1,508 bytes are left in it and the file goes on, the
-  search stops (`if (limit == 0) break;`) instead of reloading the window. On one damaged copy of a real file this made
-  the C++ decode 14 frames where 20 were there (a probe build that reloads the window decoded all 20). This is a bug in
-  the C++, not fixed here (a separate task was suggested). The port reads bytes in memory but keeps the window's place
-  (`Stream.Avail`: where it starts and how long it is, not a copy) so it stops at the same places. `mp3_files_compare`
-  is the test that reaches this edge; the made-up files are too short.
+  search stopped (`if (limit == 0) break;`) instead of reloading the window. A scan that went through a whole window
+  without finding a frame always ended there, so any run of junk longer than about 6.7 KB, before the first frame or
+  between two, ended the file (on one damaged copy of a real file the C++ decoded 14 frames where 20 were there).
+  **Fixed on 2026-12-06** (branch `claude2/okayscript-port-audio-4`) in both the C++ (`Bytes`) and the port
+  (`Stream.Avail`): the window also moves when exactly that margin is left, so the scan always has bytes to look at.
+  `test_mp3_decoder` has a test that failed before the fix (junk of 6,683 to 20,000 bytes before a file and between two
+  copies of it: the same frames and samples as without the junk, the stream too); `mp3_compare`'s writer now puts runs
+  of 6,000 to 20,000 junk bytes before and between frames now and then, so the window rule is checked on every target.
+  The port reads bytes in memory but keeps the window's place (`Stream.Avail`: where it starts and how long it is, not
+  a copy), as the C++ keeps it.
 - **No C-library float function decides a bit.** The C++ took the requantisation gain from `std::exp2(q * 0.25f)` and
   the MPEG-2 intensity factors from `std::pow(step, k)`. Their last bit can differ between C libraries (glibc and the
   Windows runtime), and OkayScript's own `okay.math` is not glibc. Both were replaced in the C++ by exact constants with
@@ -6617,7 +6622,7 @@ OkayScript copy.
   intensity position 7 instead of 6 (an index out of range stops the program); scfsi taken only for one code; preflag
   at 501 instead of 500; alias reduction across 2 boundaries of a mixed block instead of 1; the short-block IMDCT's
   cosine rows reversed; the gapless start skip 528 instead of 529; the bit reservoir kept at 510 bytes instead of 511;
-  the LAME tag needing one byte more room; the read window's reload point one byte later (`mp3_files_compare` only). Not seen: a seek pre-roll of 23 frames instead of 24. The decoder's state
+  the LAME tag needing one byte more room; the read window's old reload rule (111 of the made-up files differ). Not seen: a seek pre-roll of 23 frames instead of 24. The decoder's state
   (overlap, synthesis buffer, reservoir) depends only on the last frame or two, so after 23 frames of pre-roll it is the
   same as after 24; the change cannot be seen in the output.
 - **Time** (`OKAY_INTEROP_TIMING=1`, the test's made-up files, a machine shared with other builds): 4.3x the C++ time
@@ -6634,3 +6639,52 @@ frame header, side information, scalefactors, Huffman tables, requantisation, st
 reduction, IMDCT and windows, polyphase synthesis), plus the public Xing/Info/LAME header layout. The test's Layer III
 writer is written from the same standards. No other decoder's code was read. Our own code. Possible IP conflicts: none
 found.
+
+## 86. Comparative port: the Ogg Vorbis decoder (2026-12-06)
+
+Audio part 4, the same way as sections 83 to 85: the engine's Ogg Vorbis decoder written again in OkayScript beside
+the C++, linked into one C++ test program with the C++ original, run on the same inputs. Nothing in the engine calls
+the OkayScript copy.
+
+| Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `vorbis.okay` (C interface `vorbis_c.okay`, the stream as a `uint64_t` handle) | all of `Audio/VorbisDecoder.cpp`: `DecodeVorbis` (first stream or all streams, the sample cap) and `VorbisStream` (`Open`, `Read`, `Seek`, the format and length getters) | `vorbis_compare` (includes `AudioByteSource.cpp` and `VorbisDecoder.cpp` through `vorbis_compare_common.hpp`) | the decoder's float tables (the floor 1 dB table and the MDCT twiddles for every block size 2^6 .. 2^13: 14,288 entries, bit for bit); 400 floor 0 Bark maps at random rates and sizes (448,976 entries); 1,500 files made by the test's own Vorbis writer from the specification: identification, comment and setup headers with random codebooks (Huffman lengths, sparse books, lookup types 0, 1 and 2), floor 0 and floor 1, residue types 0, 1 and 2, mappings with submaps and channel coupling, 1 to 8 channels, block sizes 64 to 8192, random audio packets laced into Ogg pages with their CRC (continued packets, granules, missing end pages, chained streams, other streams' pages, junk); damaged: cuts, flipped bits, noise. Result or error text, format, stream counts, the truncated flag, every sample's bits (1,017 decoded, 483 refused, 216 truncated, 170 chained, 6,284,848 samples), first stream and all streams, sometimes with a small sample cap. Every third file also as a stream: 24 random reads and seeks each (324 opened, 7,776 calls, 3,804,859 samples) |
+| the same | the same | `vorbis_files_compare` (Linux only: it reads the repository's files) | the 30 files of `tests/data/audio/ogg` (encodes at 8 to 48 kHz, 1 to 8 channels, quality -1 to 10, an ffmpeg native encode, and the `syn_*` files with floor 0, residue types 0 to 2, coupling and perfect books) and `tests/data/audio/tone_stereo.ogg`, each with first stream and all streams and as a stream, then 12 damaged copies of each (cut, flipped bits, a run of noise): 434 decodes (153 decoded, 281 refused, 68 truncated, 1,529,210 samples) and 122 streams (3,060 calls, 2,932,663 samples) |
+
+- **Flat setup.** The C++ keeps vectors of codebooks, floors, residues and mappings, each with vectors inside.
+  The port keeps no `List` of structs that hold Lists (a choice for simple code, not a language limit that was
+  tested); it keeps one flat list per kind of number (`mult`, `fast`, the slow Huffman
+  table, `floorInts`, `resBooks`, `mapInts`) and each codebook, floor, residue and mapping keeps offsets into them.
+- **Floating point.** The port does the same float and double operations in the same order. The tables (floor 1 dB
+  values, MDCT twiddles, windows, Bark maps) are made with `okay.math`'s double `Cos`, `Sin`, `Exp`, `Log` and `Atan`
+  and compared bit for bit. Floor 0 also takes `cos`, `exp` and `sqrt` of doubles for every frame; each result is
+  rounded to float, so a last-bit difference in a double function shows only when it lands on a float rounding edge.
+  On Linux nothing differed (glibc against `okay.math`). On real Windows the C++ uses the Windows C library's
+  functions; that run has not been done here (unverified; the `okaycodegen-run` Windows job runs `vorbis_compare`).
+  `Lookup1Values` starts from `std::pow` and then corrects with exact integer checks, so its result never depends on
+  the last bit.
+- **Errors as numbers.** `DecodeVorbis` and `Stream.Open` return codes 0 .. 43; `Message` gives the C++'s exact texts
+  ("not an Ogg file", "Vorbis headers cut short", the setup header errors, ...) and the tests compare the texts.
+- **Mutations** (`vorbis.okay` changed one line at a time, both tests run, 18 changes): seen failing: the Ogg CRC
+  polynomial, the bit reader's shift, the Huffman free-codeword rule, the lookup type 1 divisor, the float unpack
+  exponent bias, floor 1's multiplier ranges, the line drawing's error test, the floor 1 prediction room, floor 0's
+  `p` and `q` products, the residue type 2 interleave, the coupling's angle sign, the window slope, the MDCT's pre-twiddle
+  half, the MDCT output sign, the end-of-stream sample trim, and the stream's seek index. Not seen, and they cannot be:
+  the residue class-word limit `combos <= entries` made `<` (when it stops at `combos == entries`, every value the
+  codebook can give is still below `combos`, and the digits are taken from the value alone, so nothing changes), and
+  dropping `!sawEos` from the stop after a cut-off stream (`CollectPackets` already returns the end of the file for a
+  stream without an end page, so the loop ends either way).
+- **Time** (`OKAY_INTEROP_TIMING=1`, a stereo 44.1 kHz stream of long blocks, a machine shared with other builds):
+  about 6.2x the C++ time per sample with debug objects, about 3.9x with `--release`. No speed work was done.
+- **The demo.** `examples/okayscript_audio/audio_demo.okay` now also holds a 234-byte Ogg Vorbis file (mono, 8 kHz,
+  blocks of 64, our own one-codebook setup, a floor 1, a type 1 residue and 6 audio packets), decodes it, streams it
+  after a seek, and shows a cut copy refused. The release copies `vorbis.okay` beside it.
+- **Language gaps.** `as` is a keyword, so the C++'s packet assembler `as` is `pageAsm`. Fixed-size local arrays are
+  zeroed by hand where the C++ wrote `= {}`. Otherwise the gaps of sections 83 to 85 (no constant arrays, no split
+  borrows in a method that changes `this`) were met again and handled the same way.
+
+**Written from** our own C++ (`VorbisDecoder.cpp`: the same steps, the same float operations in the same order, the
+same limits and messages) and the Vorbis I specification it was written from (Ogg framing and CRC, packets, the three
+headers, codebooks, floors 0 and 1, residues 0 to 2, mappings and coupling, windows, the inverse MDCT and overlap-add).
+The test's Vorbis writer is written from the same specification. No other decoder's code was read. Our own code.
+Possible IP conflicts: none found.

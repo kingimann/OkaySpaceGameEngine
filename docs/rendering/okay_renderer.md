@@ -489,7 +489,11 @@ bgfx's dynamic vertex buffers with compute access, `createIndirectBuffer`, `setB
 quads in a buffer and writes one indexed draw command per quad (instance count 1 for the even ones, 0 for the odd ones,
 first instance = the quad's record), then one indirect draw reads both; all 16 quad centres are right. Direct3D 11 / 12
 (HLSL through `D3DCompile` with `cs_5_0`), Vulkan and Metal are written and checked as text or by our SPIR-V checker
-only: unverified until the WARP job runs this step on Direct3D.
+only: unverified until the WARP job runs this step on Direct3D. The first WARP run (Direct3D 11) drew only 2 of the 8 kept quads: our HLSL
+reads the indirect buffer as a raw buffer (`RWByteAddressBuffer`), but the containers did not set bgfx's raw UAV mask, so
+bgfx bound its typed view. The Direct3D compute containers now set the indirect buffers' bits (`MakeStageBinary`). Not
+yet run again on WARP. The same bug probably hit GPU shadow caster culling there; its check passed because 4 cm pebbles
+hardly change the picture.
 
 **Piece 2: small casters out of a cascade (done).** A sun caster whose bounding sphere is narrower than
 `SceneRenderer::SmallCasterTexels()` texels of a cascade (default 1; 0 keeps every caster) is left out of that cascade:

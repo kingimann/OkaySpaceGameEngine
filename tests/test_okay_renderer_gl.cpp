@@ -30,6 +30,8 @@
 #include "okay/Texture/Texture.hpp"
 #include <fstream>
 
+#include <filesystem>
+#include <system_error>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -534,8 +536,8 @@ int main() {
         compare("toon and gradient", px, oldFrame(s, sVp, sEye, SW, SH, 1, false), 4.0, 30);
 
         // A custom surface: an unlit flat green written by the surface.
-        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
-        const std::string path = dir + "/okr_test_green.okayshader";
+        std::error_code tmpEc;   // the system temp folder (Windows has no /tmp)
+        const std::string path = (std::filesystem::temp_directory_path(tmpEc) / "okr_test_green.okayshader").generic_string();
         if (FILE* f = std::fopen(path.c_str(), "wb")) {
             std::fputs("shader \"okr test green\";\nmode unlit;\nproperty color tint = (0.0, 1.0, 0.0);\nsurface {\n  albedo = tint;\n  emission = vec3(0.0);\n}\n", f);
             std::fclose(f);
@@ -1708,17 +1710,47 @@ int main() {
                 dev->SubmitIndirect(201, qp, draws, 0, 16);
                 std::vector<std::uint8_t> px(64 * 64 * 4, 0);
                 CHECK(dev->ReadRenderTarget(rt, px.data()));
-                int right = 0;
-                for (int i = 0; i < 16; ++i) {   // each quad's centre: white where it was kept, the clear colour where not
-                    const float cx = -0.75f + (float)(i % 4) * 0.5f, cy = -0.75f + (float)(i / 4) * 0.5f;
-                    const int x = (int)((cx * 0.5f + 0.5f) * 64.0f), y = (int)((0.5f - cy * 0.5f) * 64.0f);
-                    const std::uint8_t v = px[((std::size_t)y * 64 + (std::size_t)x) * 4];
-                    const bool kept = i % 2 == 0;
-                    if ((kept && v > 200) || (!kept && v < 50)) ++right;
-                }
+                // Which quads drew: one character per quad ('#' drawn, '.' not), and how many were right.
+                auto look = [&](std::string& map) {
+                    int right = 0;
+                    map.clear();
+                    for (int i = 0; i < 16; ++i) {   // each quad's centre: white where it was kept, the clear colour where not
+                        const float cx = -0.75f + (float)(i % 4) * 0.5f, cy = -0.75f + (float)(i / 4) * 0.5f;
+                        const int x = (int)((cx * 0.5f + 0.5f) * 64.0f), y = (int)((0.5f - cy * 0.5f) * 64.0f);
+                        const std::uint8_t v = px[((std::size_t)y * 64 + (std::size_t)x) * 4];
+                        const bool kept = i % 2 == 0;
+                        if ((kept && v > 200) || (!kept && v < 50)) ++right;
+                        map += v > 200 ? '#' : v < 50 ? '.' : '?';
+                    }
+                    return right;
+                };
+                std::string drawn;
+                const int right = look(drawn);
                 int white = 0;
                 for (std::size_t k = 0; k < px.size(); k += 4) white += px[k] > 200 ? 1 : 0;
-                std::printf("  quads right: %d of 16; white pixels %d (8 quads of about %d)\n", right, white, (int)(0.15f * 32 * 0.15f * 32 * 4));
+                std::printf("  quads right: %d of 16 (drawn %s, want #.#.#.#.#.#.#.#.); white pixels %d (8 quads of about %d)\n", right, drawn.c_str(),
+                            white, (int)(0.15f * 32 * 0.15f * 32 * 4));
+                if (right != 16) {
+                    // Tell the parts apart for the next run: the same commands drawn one submit each (the device walking
+                    // several commands, or the commands themselves?), then one plain instanced draw of the 16 records
+                    // (the compute pass's per-instance data alone, no indirect buffer).
+                    dev->SetView(201, dv);
+                    for (std::uint32_t i = 0; i < 16; ++i) {
+                        dev->SetVertexBuffer(vb); dev->SetIndexBuffer(ib); dev->SetInstanceBuffer(quads, 0, 16); dev->SetState(st);
+                        dev->SubmitIndirect(201, qp, draws, i, 1);
+                    }
+                    CHECK(dev->ReadRenderTarget(rt, px.data()));
+                    std::string one;
+                    const int rightOne = look(one);
+                    dev->SetView(201, dv);
+                    dev->SetVertexBuffer(vb); dev->SetIndexBuffer(ib); dev->SetInstanceBuffer(quads, 0, 16); dev->SetState(st);
+                    dev->Submit(201, qp);
+                    CHECK(dev->ReadRenderTarget(rt, px.data()));
+                    std::string plain;
+                    look(plain);
+                    std::printf("  diagnosis: one command per submit: %d right (drawn %s); the records as a plain instanced draw of 16: drawn %s"
+                                " (want all '#': the positions the compute pass wrote)\n", rightOne, one.c_str(), plain.c_str());
+                }
                 CHECK(right == 16);
                 dev->Destroy(vb); dev->Destroy(ib); dev->Destroy(quads); dev->Destroy(draws); dev->Destroy(rt);
                 dev->SetView(200, ViewDesc{}); dev->SetView(201, ViewDesc{});   // the views no longer name the target

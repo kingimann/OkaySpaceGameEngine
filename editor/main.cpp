@@ -4250,6 +4250,7 @@ struct LightCamHandleDrag {
     Vec3 axisO{0, 0, 0}, axisD{0, 0, 1};
     oked::gizmo::Values start;
     float drawDist = 0.0f;
+    int index = -1;   // which of the handles was grabbed (its label is drawn beside that one)
 };
 LightCamHandleDrag g_lcDrag;
 int   g_colliderDragSign = 1;         // which face (+1 or -1 along the axis)
@@ -39054,7 +39055,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 }
             }
 
-            // Camera gizmo (docs/editor/editor.md, "Light and camera gizmos"): the real view frustum from the camera's lens
+            // Camera gizmo (feature map 15.3.14): the real view frustum from the camera's lens
             // (perspective from its field of view, aspect, near and far; orthographic as a box from its size), the far
             // rectangle drawn no further than oked::gizmo::kFrustumDrawCap, with a small "up" triangle on top. Dim when
             // not selected. The shapes come from editor/SceneGizmos.hpp (tested).
@@ -39176,7 +39177,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                 }
             }
 
-            // Light gizmo (docs/editor/editor.md, "Light and camera gizmos"), tinted by the light's own colour and bright
+            // Light gizmo (feature map 15.3.14), tinted by the light's own colour and bright
             // when selected, dim otherwise: point = range sphere (three rings and the outline facing the view), spot = outer
             // cone with the inner (full-brightness) cone inside it, directional = arrow and parallel rays, area = the panel
             // with its facing arrow and the range sphere. The shapes come from editor/SceneGizmos.hpp (tested).
@@ -41339,7 +41340,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
         g_colliderDragAxis = -1;   // selection changed mid-drag
     }
 
-    // ---- Light and camera handles (docs/editor/editor.md, "Light and camera gizmos"): on the selected light, dots to
+    // ---- Light and camera handles (feature map 15.3.14): on the selected light, dots to
     // drag its range, spot outer and inner angle, and area panel width and height; on the selected camera, dots for near,
     // far and the field of view (orthographic: the size). Grabbing one pushes one undo step (the same as the collider
     // handles above); the value shows next to it while hovered or dragged. The mouse ray is matched to the closest point
@@ -41380,7 +41381,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                     ed.PushUndo();
                     const auto& h = hs[(std::size_t)hover];
                     g_lcDrag.obj = lcSel; g_lcDrag.kind = h.kind; g_lcDrag.axisO = h.axisOrigin; g_lcDrag.axisD = h.axisDir;
-                    g_lcDrag.start = LightCamValues(lcSel); g_lcDrag.drawDist = camDraw;
+                    g_lcDrag.start = LightCamValues(lcSel); g_lcDrag.drawDist = camDraw; g_lcDrag.index = hover;
                     g_uiHandled = true;
                 }
             }
@@ -41407,7 +41408,10 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
             }
             // The value beside the handle being dragged, else the one under the mouse.
             int lab = -1;
-            if (g_lcDrag.obj) { for (std::size_t i = 0; i < hs.size(); ++i) if (hs[i].kind == g_lcDrag.kind && hok[i]) { lab = (int)i; break; } }
+            if (g_lcDrag.obj) {
+                if (g_lcDrag.index >= 0 && g_lcDrag.index < (int)hs.size() && hok[(std::size_t)g_lcDrag.index] && hs[(std::size_t)g_lcDrag.index].kind == g_lcDrag.kind) lab = g_lcDrag.index;
+                else for (std::size_t i = 0; i < hs.size(); ++i) if (hs[i].kind == g_lcDrag.kind && hok[i]) { lab = (int)i; break; }
+            }
             else lab = hover;
             if (lab >= 0) {
                 const std::string txt = LightCamHandleLabel(lcSel, hs[(std::size_t)lab].kind);

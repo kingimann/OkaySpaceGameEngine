@@ -81,6 +81,12 @@ int main() {
         CHECK(hs[3].kind == HandleKind::SpotInner && Near(hs[3].pos, Vec3{1, 2 + 10.0f * std::tan(Deg2Rad(22.5f)), 13}, 1e-3f));
         const auto segs = LightGizmo(lf, s);
         CHECK(!segs.empty());
+        // Softness 1: the inner cone has no width, but its dots stay 0.15 of the rim radius (10, the 45 degree half
+        // angle at range 10) off the axis, 1.5 m, so they do not sit on the range dot and can still be dragged out.
+        LightShape s1 = s; s1.spotSoftness = 1.0f;
+        const auto h1 = LightHandles(lf, s1);
+        CHECK(h1[3].kind == HandleKind::SpotInner && Near(h1[3].pos, Vec3{1, 3.5f, 13}, 1e-3f));
+        CHECK(!Near(h1[3].pos, h1[0].pos, 0.5f) && !Near(h1[4].pos, h1[0].pos, 0.5f));
     }
     {   // Sphere outline: radius 3 seen from 5 m away. The touching lines are 4 long (3-4-5 triangle), the circle sits
         // 9/5 = 1.8 nearer the eye than the centre and has radius 3 * 4 / 5 = 2.4.

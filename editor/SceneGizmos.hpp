@@ -249,6 +249,9 @@ struct Handle {
     Vec3 axisOrigin, axisDir;
 };
 
+/// Smallest distance of a spot's inner-edge handle from the cone's axis, as a share of the rim radius (see LightHandles).
+constexpr float kMinInnerHandle = 0.15f;
+
 /// Handles for a selected light (none for a directional light, which has no size or reach to drag).
 inline std::vector<Handle> LightHandles(const Frame& f, const LightShape& l) {
     std::vector<Handle> h;
@@ -261,7 +264,10 @@ inline std::vector<Handle> LightHandles(const Frame& f, const LightShape& l) {
         const Vec3 base = f.pos + f.fwd * range;
         h.push_back({HandleKind::Range, base, f.pos, f.fwd});
         const float ro = ConeRadius(SpotOuterHalf(l.spotAngleDeg), range);
-        const float ri = ConeRadius(SpotInnerHalf(l.spotAngleDeg, l.spotSoftness), range);
+        // The inner-edge dots sit at least kMinInnerHandle of the rim radius out from the axis: at softness 1 the inner
+        // cone has no width, and dots on the axis would sit on the range dot, which wins the click, so the inner edge
+        // could never be dragged out again.
+        const float ri = std::max(ConeRadius(SpotInnerHalf(l.spotAngleDeg, l.spotSoftness), range), kMinInnerHandle * ro);
         h.push_back({HandleKind::SpotOuter, base + f.right * ro, base, f.right});
         h.push_back({HandleKind::SpotOuter, base - f.right * ro, base, f.right * -1.0f});
         h.push_back({HandleKind::SpotInner, base + f.up * ri, base, f.up});

@@ -164,40 +164,10 @@ Recent additions (v2.12–2.14):
   your model. Adjusts the collider's size + offset; undoable.
 - **Scene gizmos** — **snapping** for Move/Rotate/Scale (grid + 15° detents) and
   a **Local/Global** toggle (X); a live **Camera Preview** inset for a selected
-  camera (perspective or orthographic); light and camera gizmos (below).
+  camera (perspective or orthographic); light and camera gizmos (feature map 15.3.14).
   **billboard icons** with name labels mark every camera and light in
   the Scene (a camera glyph; a sun/bulb/spot/panel glyph by light type), so lights and
   cameras are easy to see and pick even with no mesh.
-- **Light and camera gizmos** (Scene view, 3D; on with View ▸ **Gizmos**). They are an
-  overlay drawn over the picture, so they look the same whichever renderer draws the view.
-  - **Cameras** show their real view: a frustum from the field of view, the aspect the
-    camera last drew at, and near and far (an orthographic camera shows a box from its
-    size). The far end is drawn no further than 25 m, so a 4000 m far plane does not
-    fill the view. A small triangle on top of the far end shows which way is up. Dim when
-    not selected, bright when selected.
-  - **Lights** are drawn in their own colour (bright when selected, dim otherwise):
-    point = a range sphere (three rings and the outline circle facing you); spot = the
-    outer cone with the inner, full-brightness cone inside it (dimmer); directional = an
-    arrow with parallel rays; area = the panel rectangle with an arrow for the way it
-    faces, plus its range sphere (a small disc when the panel has no size).
-  - **Handles.** Select a light or camera and dots appear: point / area **range** (six
-    dots on the sphere), spot **range** (on the cone's axis), spot **angle** (left and
-    right on the rim), spot **inner edge** (orange, top and bottom; it sets Spot
-    Softness), area **width** and **height** (edge midpoints), camera **near** and
-    **far** (blue, on the view axis) and **FOV** (orthographic: **size**) on the top
-    and bottom of the far end. Drag a dot: the value follows the mouse and shows in a
-    small label; hovering shows it too. One drag is one undo step (Ctrl+Z). A far plane
-    beyond 25 m grows or shrinks in proportion to how far you move its dot. The FOV dot
-    writes Focal Length on a physical camera and the horizontal angle when FOV Axis is
-    Horizontal, with zoom taken out.
-  - **Icons** grow a little when near and shrink when far (0.6x to 1.5x), and a click
-    on a light or camera icon selects it, even when a mesh is behind it.
-  - Code: `editor/SceneGizmos.hpp` (shapes, handles, icon size and pick; ctest
-    `scene_gizmos`), drawn and dragged in `editor/main.cpp` (`DrawScene3D`). Written
-    from plain geometry: the pinhole frustum, the tangent circle of a sphere seen from a
-    point, the closest point of two lines.
-  - Not done: lens shift is not shown in the frustum; directional lights have no
-    handles (nothing to drag); the 2D Scene view keeps its old icons.
 - **Project Settings** (Edit ▸ Project Settings) and a larger **Build** dialog
   (Quit-on-Escape, Master Volume, Show-FPS).
 - **Crash-safe autosave** (File ▸ Autosave) writes unsaved graphs, scripts and

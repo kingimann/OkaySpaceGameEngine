@@ -4,14 +4,14 @@
 crc_bench 170613245 -
 derive_bench 186619950 -
 dispatch_bench 76905387 -
-json_bench 582672410 -
-json_typed_bench 507105794 -
+json_bench 310313396 -
+json_typed_bench 234746780 -
 lexer_bench 63314213 -
 list_bench 64747118 -
 map_bench 159271885 -
 matmul_bench 497498758 -
 noise_bench 188935922 -
-particles_bench 208428632 -
+particles_bench 200428635 -
 query_bench 701965005 -
 raster_bench 41882342 -
 scene_bench 36155034 -

@@ -126,6 +126,8 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     target_include_directories(test_okayui_port_devframe PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
     # editor/ModalGuard.hpp's OkayUI part (the editor built on OkayUI): one question at a time, undrawn modals closed, the trail.
     okayui_port_test(okayui_port_modalguard)
+    # The Inspector's Add Part browser (editor/main.cpp "AddComponent"): rows in a child of the popup add a part when clicked (owner, 2026-12-06).
+    okayui_port_test(okayui_port_addpart)
     okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../shared/ProgramLink.cpp ../shared/FileLock.cpp ../launcher/VersionsInstall.cpp
                      ../launcher/VersionsNet.cpp ../launcher/InstallVerify.cpp ../launcher/VerifyFilesJob.cpp)   # VersionsUI.cpp uses "Verify files" (#1458)
     target_link_libraries(test_okayui_port_versions PRIVATE okayinstall_core)   # Verify files and installing go through OkayInstaller's core

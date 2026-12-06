@@ -10,7 +10,9 @@
 // - FromPairs again on the pairs ToPairs wrote (the round trip a `.okaymeta` file makes);
 // - Migrate (v1 texture and audio blocks, the quality percent written back as the shortest float text) and
 //   AcceptOlderKeys, with their notes;
-// - SameAs on pairs of blocks, equal and not.
+// - SameAs on pairs of blocks, equal and not;
+// - ParseMetaBlock on `.okaymeta` texts: blocks of several kinds and versions, repeated blocks and keys, `set` lines
+//   with spaces, tabs, escapes and no key, "\r\n" line ends, near-miss lines and random bytes.
 // The C++'s number reading is GCC's library's (strtol, `stream >> float`, printf, strtof), which the port follows, so
 // this runs where the C++ is built with it (see the .only file). Every random draw is in a statement of its own (C++
 // leaves the order of a call's arguments and of operands open). Our own code.
@@ -42,6 +44,8 @@ OKAY_C uint64_t okay_imp_defaults(int32_t kind, char* out, uint64_t room);
 OKAY_C uint64_t okay_imp_from_pairs(int32_t kind, int32_t version, const char* pairs, uint64_t n, char* out, uint64_t room);
 OKAY_C uint64_t okay_imp_migrate(int32_t kind, int32_t from, const char* pairs, uint64_t n, char* out, uint64_t room);
 OKAY_C uint64_t okay_imp_accept_older(int32_t kind, const char* pairs, uint64_t n, char* out, uint64_t room);
+OKAY_C uint64_t okay_imp_parse_meta(const char* text, uint64_t n, const char* kindName, uint64_t nn, int32_t version,
+                                    char* out, uint64_t room);
 OKAY_C bool okay_imp_same_as(int32_t kindA, int32_t verA, const char* a, uint64_t na, int32_t kindB, int32_t verB,
                              const char* b, uint64_t nb);
 }
@@ -367,6 +371,65 @@ int CompareSameAs(int& count, int& equal) {
     return bad;
 }
 
+std::string MetaText() {
+    static const char* const kinds[] = {"texture", "TEXTURE", "Model", "audio", "mesh", "texturex", "", "tex ture"};
+    static const char* const versions[] = {"", " 1", " 2", " 3", " -1", " x", " 2x", " 99999999999", "\t2", "  0"};
+    static const char* const odd[] = {"set", "set ", "set  x 1", "settings 1", " set a 1", "importer", "importer ",
+                                      "Importer texture", "# comment", "", "set \t", "importer\ttexture"};
+    std::string t;
+    const int lines = int(rnd.Below(12));
+    for (int l = 0; l < lines; ++l) {
+        const uint32_t kind = rnd.Below(10);
+        if (kind < 2) {
+            t += "importer ";
+            t += kinds[rnd.Below(8)];
+            t += versions[rnd.Below(10)];
+        } else if (kind < 8) {
+            t += "set ";
+            std::string k = Key();
+            t += k;
+            const uint32_t gap = rnd.Below(4);
+            if (gap == 0) t += " ";
+            if (gap == 1) t += "\t";
+            if (gap == 2) t += " \t ";
+            std::string v = Value();
+            t += okay::savefmt::Escape(v);
+        } else if (kind == 8) {
+            t += odd[rnd.Below(12)];
+        } else {
+            t += Bytes(10, "set imp\\ \t");
+        }
+        const uint32_t end = rnd.Below(5);
+        t += end == 0 ? "\r\n" : "\n";
+    }
+    if (rnd.Below(3) == 0 && !t.empty()) t.pop_back();
+    return t;
+}
+
+int CompareMeta(int& count, int& found) {
+    int bad = 0;
+    static const char* const names[] = {"texture", "model", "audio", "Texture", "", "mesh"};
+    for (int i = 0; i < 30000; ++i) {
+        ++count;
+        const std::string text = MetaText();
+        const std::string name = names[rnd.Below(6)];
+        const int start = int(rnd.Below(4));
+        int version = start;
+        ImportSettings::Pairs pairs;
+        const bool ok = okay::ParseMetaBlock(text, name, version, pairs);
+        if (ok) ++found;
+        std::string a;
+        Num(a, ok ? 1 : 0);
+        Num(a, version);
+        PairItems(a, pairs);
+        const std::string b = BufferText([&](char* o, uint64_t r) {
+            return okay_imp_parse_meta(text.data(), text.size(), name.data(), name.size(), start, o, r);
+        });
+        if (!SameTextShown(a, b, "ParseMetaBlock", i)) ++bad;
+    }
+    return bad;
+}
+
 } // namespace
 
 int main() {
@@ -386,6 +449,11 @@ int main() {
     bad = CompareSameAs(count, equal);
     ReportCount("SameAs", count, bad);
     std::printf("  of which the same: %d\n", equal);
+    count = 0;
+    int found = 0;
+    bad = CompareMeta(count, found);
+    ReportCount("ParseMetaBlock (.okaymeta texts)", count, bad);
+    std::printf("  of which with the block: %d\n", found);
     std::printf("%s\n", DifferTotal() == 0 ? "identical" : "DIFFERENT");
     return DifferTotal() == 0 ? 0 : 1;
 }

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cfloat>
 #include <cstring>
 #include <string>
 
@@ -25,6 +26,17 @@ uint64_t Next() {
     s ^= s << 25;
     s ^= s >> 27;
     return s * 0x2545F4914F6CDD1DULL;
+}
+// glibc reports a result below the smallest normal number by the processor's rule, which C leaves to each
+// implementation: on x86-64 it looks after rounding, on arm64 before rounding. They differ only when the result rounded
+// up to the smallest normal number itself. There the reference is fixed to the after-rounding rule (x86-64's answer,
+// and the one okay.text gives on every target): out of range only when the exact value lies below the midpoint of the
+// smallest normal number and the number just below it with the exponent unbounded. strtold reads the exact value
+// (64 or more bits of mantissa: a text would need to sit within 2^-40 of an ulp of that midpoint to be misjudged).
+int RangeStatus(const std::string& t, float want, bool erange) {
+    if (std::fabs(want) != FLT_MIN) return erange ? 2 : 0;
+    const long double x = std::fabs(std::strtold(t.c_str(), nullptr));
+    return x < (long double)FLT_MIN - std::ldexp(1.0L, -151) ? 2 : 0;
 }
 uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
 
@@ -93,7 +105,7 @@ int main() {
         const float want = std::strtof(t.c_str(), &end);
         const bool whole = !t.empty() && end == t.c_str() + t.size() && t.find_first_of("xXiInN") == std::string::npos &&
                            (t[0] != ' ');
-        const int wantStatus = whole ? (errno == ERANGE ? 2 : 0) : 1;
+        const int wantStatus = whole ? RangeStatus(t, want, errno == ERANGE) : 1;
         float got = 0.0f;
         const int status = okay_float_text_parse_f32(t.data(), t.size(), &got);
         ++compared;

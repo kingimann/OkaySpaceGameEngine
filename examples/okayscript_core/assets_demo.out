@@ -19,3 +19,12 @@ model v1 scale=0.01 normals=import importAnimations=1 smoothingAngle=6e+01 lod.c
   note: model: bad value 'smooth' for 'normals', using the default
 audio v3 loadMode=stream forceMono=0 quality=1
   note: audio settings were written by a newer layout (v3, this build reads v2)
+
+The .okaydata file's text:
+# okaydata 2
+name = Goblin
+hp = 30
+speed = 3.5 m/s
+note = \stwo\nlines\s
+
+Read back: 4 fields, hp 30, speed as a number 3.5, strictly a number: no

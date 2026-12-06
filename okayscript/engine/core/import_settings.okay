@@ -1,12 +1,14 @@
 module engine.core.import_settings
 import okay.math
 import engine.core.cxx_stream as cs
+import engine.core.save_text as st
 
 // The OkayScript port of engine/src/Core/ImportSettings.cpp (asset kinds and an asset's typed import settings, the
 // `.okaymeta` values; design note 90, the "Core: assets and saves" row). Ported: the kinds (names, extensions, paths),
 // the settings' text (ToPairs, Describe, Fingerprint, SameAs), reading stored pairs (FromPairs: bad values take the
 // default with a note, unknown keys are kept, ranges clamped), and the layout versions (CurrentVersion, Migrate from v1,
-// AcceptOlderKeys for old names in a current block, a newer layout read best effort). The C++ stays the engine's code;
+// AcceptOlderKeys for old names in a current block, a newer layout read best effort), and the block reader of a
+// `.okaymeta` text (ParseMetaBlock, which ImportSidecar.cpp reads the files with). The C++ stays the engine's code;
 // nothing in the engine calls this yet.
 //
 // Written from our own C++ (the same checks in the same order, the same note texts) and from the C library's and the
@@ -633,4 +635,56 @@ public function FromPairs(int kind, int version, List<Pair> pairsIn, ref List<st
     }
     s.Clamp()
     return s
+}
+
+// The `importer <kind> [version]` block of a `.okaymeta` text for the kind named `kindName`: its version (kept when the
+// line has none) and its `set <key> <value>` lines, values unescaped, a key that comes again taking the later value.
+// Later blocks of the same kind add to it. False when there is none. Lines as std::getline splits them, one '\r' off
+// the end; the kind and the version read as a stream reads a word and an int.
+public function ParseMetaBlock(string_view text, string_view kindName, ref int version, ref List<Pair> pairs) -> bool {
+    bool right = false
+    bool found = false
+    unsigned long at = 0
+    while (at < text.length) {
+        unsigned long stop = at
+        while (stop < text.length && text[stop] != 10) { stop++ }
+        string_view line = ByteRange(text, at, stop)
+        at = if (stop < text.length) stop + 1 else text.length
+        if (line.length > 0 && line[line.length - 1] == 13) { line = ByteRange(line, 0, line.length - 1) }
+        if (line.length >= 9 && ByteRange(line, 0, 9) == "importer ") {
+            var r = cs.Over(ByteRange(line, 9, line.length))
+            string_view kind = ""
+            r.Word(ref kind)
+            string lk = Lower(kind)
+            right = lk.AsStr() == kindName
+            if (right) {
+                found = true
+                int v = 1
+                if (r.Int(ref v)) { version = v }
+            }
+            continue
+        }
+        if (!right || line.length < 4 || ByteRange(line, 0, 4) != "set ") { continue }
+        string_view rest = ByteRange(line, 4, line.length)
+        unsigned long sp = 0
+        while (sp < rest.length && rest[sp] != 32 && rest[sp] != 9) { sp++ }
+        string_view key = ByteRange(rest, 0, sp)
+        string_view val = if (sp < rest.length) ByteRange(rest, sp + 1, rest.length) else ""
+        unsigned long v0 = 0
+        while (v0 < val.length && (val[v0] == 32 || val[v0] == 9)) { v0++ }
+        val = ByteRange(val, v0, val.length)
+        if (key.length == 0) { continue }
+        string unescaped = st.Unescape(val)
+        bool replaced = false
+        for (unsigned long i = 0; i < pairs.Length(); i++) {
+            if (pairs.Get(i).key.AsStr() == key) {
+                ref Pair p = pairs.At(i)
+                p.value.Clear()
+                p.value.Append(unescaped.AsStr())
+                replaced = true
+            }
+        }
+        if (!replaced) { pairs.Push(MakePair(key, unescaped.AsStr())) }
+    }
+    return found
 }

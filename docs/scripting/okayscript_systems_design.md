@@ -6870,6 +6870,18 @@ assets and saves"). The C++ stays the engine's code; nothing in the engine calls
   were not caught and turned out not to change anything: the NaN check after a stream read (a stream never reads
   a NaN), the clamp at exactly 2147483647.0, the sign test of a clamped value (never 0), and the end-of-name test of
   an extension.
+- **Second step: data assets and the meta block reader.** `data_asset.okay` ports okay::DataAsset's fields and text
+  (the `.okaydata` files: Has, GetString, GetNumber, GetInt, GetBool, TryGetNumber, Set, Remove, the text Save writes
+  and the text Load reads, both formats, a byte order mark, `\r` line ends). Before it, the C++ got
+  `DataAsset::ToText` and `DataAsset::FromText` (Save and Load call them; the file bytes and what is read are
+  unchanged), and ImportSidecar.cpp's block reader moved into ImportSettings.cpp as the public `ParseMetaBlock` (the
+  sidecar reads the file into a text and calls it), ported into `import_settings.okay`. New blocks in
+  `tests/test_dataasset.cpp` and `tests/test_import_settings_real.cpp` check both without files. GetNumber needed C's
+  `strtod` on the start of a text (section 91). `data_asset_compare.cpp`: 70,000 cases (20,000 assets built by random
+  Set and Remove with every getter on present and missing keys, 10,000 ToText and read back, 20,000 hand-written texts,
+  20,000 damaged texts), 0 differences; `import_settings_compare.cpp` adds 30,000 `.okaymeta` texts through
+  ParseMetaBlock, 0 differences. Planted bugs: every change that alters behaviour was caught (DataAsset 10 of 10; two
+  more changed nothing). The C++'s own ToText then FromText gave the same fields back on all 10,000 random assets.
 - **Demo.** `examples/okayscript_core/assets_demo.okay` writes a save, reads it back, refuses a hand-edited copy,
   reads an old format 1 file, names asset kinds by path and reads three import-settings blocks (a v1 upgrade, a bad
   value, a newer layout). The release puts the three port files in `engine\core` beside it
@@ -6883,9 +6895,27 @@ assets and saves"). The C++ stays the engine's code; nothing in the engine calls
   3. `ParseInt` in ImportSettings accepts a value that starts with a 0 byte as 0 (strtol sees an empty C string).
   4. ImportSettings' ParseInt/ParseFloat/FloatText and SaveData's ParseInt are separate copies with different rules
      (strtol clamped to 1e9 against strtoll then a stream read clamped to int).
+  5. `ReadTextureSettings` (engine/src/Render/TextureAsset.cpp) reads the same `.okaymeta` lines with its own loop and
+     slightly different rules: `importer texturex` also counts as the texture block (only the first 7 letters are
+     compared, in their case), a tab does not end a key, and blanks before a value are kept. Not changed here (it is
+     the renderer's); one reader (ParseMetaBlock) would end the difference.
 - **Language notes** (each had a workaround; none was needed badly enough to add): a struct of strings has no
   automatic `Copy`, so `List<Pair>.Copy()` needs a hand-written one; a global array's length must be written
   (`string_view[45]`) and kept in step with its items by hand.
-- **Not done:** SaveFile's disk side (atomic writes, backups, Load/Save), the asset database, import sidecars,
-  DataAsset, SaveGame and GameSaves; a CMake switch to run the ports in the engine; real Windows and arm64 runs
+- **Not done:** SaveFile's disk side (atomic writes, backups, Load/Save), DataAsset's files and cache, the sidecar
+  file cache, the asset database, SaveGame and GameSaves; a CMake switch to run the ports in the engine; real Windows and arm64 runs
   (they run in `okaycodegen-run`).
+
+## 91. Library: C's strtod on the start of a text (2026-12-06)
+
+`ReadF64Prefix(s, ref out, ref status) -> bytes used` in okay.text, for the DataAsset port (section 90), whose C++
+reads numbers with `strtod`: "12abc" is 12, "0x1p4" is 16, "inf" and "nan(7)" are words it knows, and nothing at all is
+0 with no bytes used. Written from the C standard's description of strtod (7.22.1.3) and IEEE 754's rounding rule:
+white space first, an optional sign, then the longest of: a decimal number (exponent only when digits follow the `e`;
+the value through ParseF64Status), `inf`/`infinity`, `nan` with an optional `(letters, digits, _)`, or a hexadecimal
+number (`0x` with hex digits and an optional point, then an optional `p` exponent with digits; the first 15
+significant hex digits kept and the rest folded into one "more" bit, which is enough to round to 53 bits, to nearest
+with ties to even, subnormals included). `0x` with no hex digit after it reads as the 0 alone. `status` 2 matches
+strtod's ERANGE: an overflow, or a result below the smallest normal double after rounding to 53 bits and not exact.
+Test: `interop/strtod_prefix` against glibc's strtod on 300,000 texts (value bits, bytes used, ERANGE): 0 differences.
+Planted bugs: 6 of 6 that change behaviour were caught; two more changed nothing.

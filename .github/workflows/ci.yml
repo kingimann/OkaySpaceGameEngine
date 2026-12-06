@@ -732,13 +732,14 @@ jobs:
             -DCMAKE_FIND_ROOT_PATH="/usr/x86_64-w64-mingw32" \
             -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX"
           cmake --build build-win-tests -j --target test_vs_acceptance test_vs_debug test_game_fiber \
-            test_polymesh test_mesh_asset test_poly_ops test_okay_renderer test_okay_renderer_gl
+            test_polymesh test_mesh_asset test_poly_ops test_okay_renderer test_okay_renderer_gl \
+            test_project_context_model
           mkdir -p win-tests
           cp build-win-tests/tests/test_vs_acceptance.exe build-win-tests/tests/test_vs_debug.exe \
              build-win-tests/tests/test_game_fiber.exe build-win-tests/tests/test_polymesh.exe \
              build-win-tests/tests/test_mesh_asset.exe build-win-tests/tests/test_poly_ops.exe \
              build-win-tests/tests/test_okay_renderer.exe build-win-tests/tests/test_okay_renderer_gl.exe \
-             win-tests/
+             build-win-tests/tests/test_project_context_model.exe win-tests/
 
       # How well the compiler cache worked and which files took longest (read these to find what slows the job).
       - name: Compiler cache and build time report
@@ -787,11 +788,11 @@ jobs:
           name: windows-ci-build
           path: winbuild
 
-      - name: Run the visual-scripting and mesh file tests
+      - name: Run the visual-scripting, mesh file and Project panel path tests
         shell: pwsh
         run: |
           $failed = @()
-          foreach ($t in "test_vs_acceptance", "test_vs_debug", "test_game_fiber", "test_polymesh", "test_mesh_asset", "test_poly_ops") {
+          foreach ($t in "test_vs_acceptance", "test_vs_debug", "test_game_fiber", "test_polymesh", "test_mesh_asset", "test_poly_ops", "test_project_context_model") {
             Write-Host "== $t"
             & "winbuild/win-tests/$t.exe"
             if ($LASTEXITCODE -ne 0) { $failed += $t }

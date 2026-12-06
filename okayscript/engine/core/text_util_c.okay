@@ -1,0 +1,127 @@
+module engine.core.text_util_c
+import engine.core.text_util as tu
+
+// The C interface of text_util.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in
+// its own file so a windows-x64 program that imports text_util (the shipped example) holds no `export "C"` (OS2040).
+// Each slice is a pointer and a count in C; `out` is a buffer and its room: each function writes as much of its text as
+// fits and returns the whole length (so a caller can ask again with more room). A list of texts is written as each
+// text's length (4 bytes, little-endian) and then its bytes; a key-value line as its key and then its value that way.
+//   uint64_t okay_textutil_lower(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room)   (upper, xml_escape too)
+//   uint8_t  okay_textutil_lower_char(uint8_t c)
+//   bool     okay_textutil_equals_nocase(const uint8_t* a, uint64_t na, const uint8_t* b, uint64_t nb)
+//   uint64_t okay_textutil_trim(const uint8_t* p, uint64_t n, uint64_t* start)        (the length; *start the offset)
+//   uint64_t okay_textutil_skip_spaces_tabs(const uint8_t* p, uint64_t n)              (the offset)
+//   uint64_t okay_textutil_split_trimmed(const uint8_t* p, uint64_t n, uint8_t sep, uint8_t* out, uint64_t room)
+//   uint64_t okay_textutil_split_exact(..same..), okay_textutil_key_value_lines(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room)
+//   int32_t  okay_textutil_hex_digit(uint8_t c)
+//   int32_t  okay_textutil_path_check(const uint8_t* p, uint64_t n, int32_t mode)
+//   uint64_t okay_textutil_path_describe(int32_t why, uint8_t* out, uint64_t room)
+//   uint64_t okay_textutil_sid_hash(const uint8_t* p, uint64_t n)
+//   uint64_t okay_textutil_sid_unknown_name(uint64_t id, uint8_t* out, uint64_t room)
+// Our own code.
+
+// `s` copied into `out` as far as it fits; its whole length.
+function Give(string_view s, unsigned char[] out) -> unsigned long {
+    unsigned long n = s.length
+    unsigned long fits = n
+    if (fits > out.length) { fits = out.length }
+    if (fits > 0) {
+        unsafe {
+            CopyBytes(out.Data(), s.Data(), fits)
+        }
+    }
+    return n
+}
+
+// One text with its 4-byte length in front, added to `all`.
+function AddPiece(ref string all, string_view piece) {
+    unsigned long n = piece.length
+    all.PushByte((n & 255) as unsigned char)
+    all.PushByte(((n >> 8) & 255) as unsigned char)
+    all.PushByte(((n >> 16) & 255) as unsigned char)
+    all.PushByte(((n >> 24) & 255) as unsigned char)
+    all.Append(piece)
+}
+
+function Lower(unsigned char[] s, unsigned char[] out) -> unsigned long {
+    string t = string()
+    tu.LowerAscii(s, ref t)
+    return Give(t, out)
+}
+function Upper(unsigned char[] s, unsigned char[] out) -> unsigned long {
+    string t = string()
+    tu.UpperAscii(s, ref t)
+    return Give(t, out)
+}
+function XmlEscape(unsigned char[] s, unsigned char[] out) -> unsigned long {
+    string t = string()
+    tu.XmlEscape(s, ref t)
+    return Give(t, out)
+}
+function LowerChar(unsigned char c) -> unsigned char { return tu.LowerAsciiChar(c) }
+function EqualsNoCase(unsigned char[] a, unsigned char[] b) -> bool { return tu.EqualsNoCaseAscii(a, b) }
+
+// Where the part `part` of `s` starts in it (both views of the same bytes).
+function OffsetIn(unsigned char[] s, unsigned char[] part) -> unsigned long {
+    unsafe {
+        return (part.Data() as unsigned long) - (s.Data() as unsigned long)
+    }
+}
+function Trim(unsigned char[] s, ref unsigned long start) -> unsigned long {
+    unsigned char[] t = tu.Trim(s)
+    start = if (t.length == 0) 0 else OffsetIn(s, t)
+    return t.length
+}
+function SkipSpacesTabs(unsigned char[] s) -> unsigned long {
+    unsigned char[] t = tu.SkipSpacesTabs(s)
+    return s.length - t.length
+}
+function SplitTrimmed(unsigned char[] s, unsigned char sep, unsigned char[] out) -> unsigned long {
+    string all = string()
+    foreach (piece in tu.SplitTrimmed(s, sep)) {
+        AddPiece(ref all, piece)
+    }
+    return Give(all, out)
+}
+function SplitExact(unsigned char[] s, unsigned char sep, unsigned char[] out) -> unsigned long {
+    string all = string()
+    foreach (piece in tu.SplitExact(s, sep)) {
+        AddPiece(ref all, piece)
+    }
+    return Give(all, out)
+}
+function KeyValueLines(unsigned char[] s, unsigned char[] out) -> unsigned long {
+    string all = string()
+    foreach (kv in tu.KeyValueLines(s)) {
+        AddPiece(ref all, kv.key)
+        AddPiece(ref all, kv.value)
+    }
+    return Give(all, out)
+}
+function HexDigit(unsigned char c) -> int { return tu.HexDigitValue(c) }
+function PathCheck(unsigned char[] s, int mode) -> int { return tu.Check(s, mode) }
+function PathDescribe(int why, unsigned char[] out) -> unsigned long { return Give(tu.Describe(why), out) }
+function SidHash(unsigned char[] s) -> unsigned long { return tu.HashOf(s) }
+function SidUnknownName(unsigned long id, unsigned char[] out) -> unsigned long {
+    string t = string()
+    tu.UnknownName(id, ref t)
+    return Give(t, out)
+}
+
+export "C" "okay_textutil_" {
+    lower = Lower
+    upper = Upper
+    xml_escape = XmlEscape
+    lower_char = LowerChar
+    equals_nocase = EqualsNoCase
+    trim = Trim
+    skip_spaces_tabs = SkipSpacesTabs
+    split_trimmed = SplitTrimmed
+    split_exact = SplitExact
+    key_value_lines = KeyValueLines
+    hex_digit = HexDigit
+    path_check = PathCheck
+    path_describe = PathDescribe
+    sid_hash = SidHash
+    sid_unknown_name = SidUnknownName
+}

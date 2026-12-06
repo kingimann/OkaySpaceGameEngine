@@ -67,6 +67,7 @@ release job or the installer build for this change.
 | 7k | UI library slice 1: range slider, input validation, aspect-ratio box | File > Examples > UI library > ui_library_1 (then Play), or GameObject > UI > Controls and Layout & Overlays; file `examples\ui_library\ui_library_1.okayscene` | New in this change; headless pictures only, real window unverified |
 | 7lit | Lighting upgrade: presets, soft shadows, masks, panels, real-world units | Editor: **View > Lighting** (Lighting Presets), **File > Examples > Lighting presets**, any Light's Inspector | New in this change (branch `claude/lighting-2`); only the software renderer was run, no GPU, no Windows |
 | 7pl | Project panel: One column / Two columns | Editor: **View > Panels > Project**, buttons at the right end of the Assets / Favourites / Recent row | New in this change; unverified in the real window (only syntax-checked) |
+| 7pp | Project panel fixes: files stay visible in a short dock, toolbar and path never overlap, Up button, long paths shortened, accented and non-Latin names on Windows | Editor: **View > Panels > Project** (the default layout puts it at the bottom) | New in this change; layout rules and path text tested headless, the panel itself only compiled, not seen in a window and not run on Windows |
 | 7r | The character walks when you walk and runs when you hold Shift | New Project > Third Person (or First Person, press V), Play, W then Shift+W; older project: Player Controller > Use natural walk and run speeds | New in this change; the stride is measured by a test and drawn in pictures, the feel in the real editor and on Windows is unverified |
 | 7s | Digging the voxel terrain no longer drops the frame rate | `examples\voxel\voxel_big_world.okayscene`, or New Project > Sandbox; `OKAY_VOXEL_OLD_REMESH=1` for the old behaviour | New in this change; CPU numbers measured, GPU and Windows unverified |
 | 7scrc | Right-click in the Scene view to add objects | Editor > Scene view: right-click (no drag) on empty space or an object | Built, unverified in the real editor |
@@ -118,12 +119,16 @@ release job or the installer build for this change.
 | osanim | The animation math with no scene (keyframe curves, the built-in humanoid's walk, run, crouch, crawl, gestures) in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Ctrl, Space: everything as before | Same results as the C++ on random inputs when both use the same sin/cos (Linux, and the Windows code through our stand-ins), within 0.05 degrees with the C library's; off by default (slower per call); nothing run on Windows |
 | osanimgraph | Clip sampling and blending, blend trees, layers and the Animator's transition tests in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Space, Ctrl: the same states and motion as before; an imported model with clips blends as before | Same results as the C++ on about 2.6 million random cases when both use the same sin, cos and acos (Linux, and the Windows code through our stand-ins); within 0.00000015 with the C library's; off by default (slower per call); no animated imported model ships, so the blending part needs your own; nothing run on Windows |
 | osasyncio | OkayScript async I/O: `async` code awaits sockets (`ReadAsync`, `WriteAsync`, `AcceptAsync`, `ConnectAsync`), files (`async.ReadFile`, `WriteFile`, `AppendFile`) and other programs (`okay.process`) without a thread per waiting task | `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo` | New on `claude2/okayscript-async-io`, not merged or released; tested on Linux (all three targets; Windows through our stand-ins); real Windows is unverified |
+| oscore | The engine's small text helpers, safe file-name check, StringId hash and CSS colour reader written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay` | New on `claude2/okayscript-port-core-1`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osdebug | Debugging compiled OkayScript: `okayscript debug` opens a program in a debugger; every Windows .exe gets a .pdb beside it | `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay` (needs WinDbg or Visual Studio) | New on `claude2/okayscript-debug`, not merged or released; tested on Linux (gdb, LLDB) and on GitHub's Windows runner with the console debugger cdb (a breakpoint by source line, the variables, the stack); the WinDbg and Visual Studio windows are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
 | osmigrate | OkayScript upgrade tool: `okayscript migrate` upgrades a project's scripts and scenes from the older syntax (a report first, a backup, then the upgrade; a second run changes nothing); the editor offers it when a project with old scripts opens | `Tools\okayscript.exe migrate <folder>`; File > Project Upgrade... > Upgrade scripts; example `examples\okayscript_old_project` | New on `claude2/okayscript-migrate-cmd`, not merged or released; tested on Linux (command, compiler checks, unit tests); the editor window and Windows not run |
 | osnative1 | Compiled OkayScript in the release: `Tools\okayscript.exe build hello.okay` makes `hello.exe` | `Tools\okayscript.exe` with `examples\okayscript_native` | New on `claude2/okayscript-build-windows`, not merged or released; the compiler is checked on a real Windows machine by GitHub's okaycodegen-run job; the release packaging was not run end to end |
 | osnet | OkayScript networking (`okay.net`): TCP, UDP, name lookup, a poller serving many connections from one thread | `Tools\okayscript.exe run examples\okayscript_net\net_echo.okay` (release or test build) | New on `claude2/okayscript-net`, not merged or released yet; tested on Linux (all three targets; Windows through our stand-ins of ws2_32); real Windows is unverified |
+| osone6 | OkayScript: spawners, logic switches and Actions lists through `Okay.Spawners` and `Okay.Logic`; the old names (`spawner_start`, `logic_press`, `run_action` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-6`; tested headless (`script_vm_aliases`, `vs_registry_effect`), the editor steps are unverified |
+| osone7 | OkayScript: inventory leftovers, the selected hotbar item and the grid inventory through `Okay.Inventory`; the old names (`inv_add`, `inv_selected`, `grid_add` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-7`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
+| osone8 | OkayScript: walking agents, grid paths, grid costs and blocked cells through `Okay.Navigation`; the old names (`nav_move_to`, `grid_block` ...) still take a name first and answer 1 / 0 | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-8`; tested headless (`script_vm_aliases`), the editor steps are unverified |
 | osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
@@ -802,6 +807,59 @@ Code: `editor/ProjectLayout.hpp` (the decisions), `DrawProject` in `editor/main.
 **Verified and not.** The decisions are tested headless (`test_project_layout`, run by `ctest -R project_layout`): the divider clamp and widths,
 which rows an open-in-place list shows, what every key does, and that old settings files load as two columns. `DrawProject` was only
 checked for syntax. Nothing was run in a real editor or on Windows, so every "you should see" line above is unverified. Not in One column: the Smart Filters list (use the type filter button).
+
+## 7pp. Project panel fixes (owner report: "doesn't display files properly, the UI is hard to navigate")
+
+**What was wrong.**
+* **Files disappeared when you clicked one.** The strip under the files (name, type, size, GUID, buttons) was always 168 pixels tall.
+  The default layout makes the Project dock about 220 pixels tall, so selecting a file left the file area two rows high (or none) and
+  cut the strip off at the bottom.
+* **The toolbar covered the path.** The buttons on the right (+, Import, type filter, view, ..., search) were always placed after the
+  folder path on the same row. In a narrow dock, or with a deep folder, they ran past the right edge and over the path.
+* **Back and Forward were "<" and ">" text and there was no Up button** (only Backspace or a menu).
+* **Windows: folders and files with accented or non-Latin names** (for example `Café`, `日本`) showed as garbled text or an empty
+  folder, and a project inside such a folder showed no files at all. The panel handed Windows' ANSI text to the asset database,
+  which reads UTF-8. A name the ANSI code page cannot hold could even stop the editor while the panel was drawn.
+
+**What changed.**
+* The strip shares the space: the file list keeps at least 110 pixels (or 60% of a very short dock) and the strip gets the rest and
+  scrolls when its lines do not fit.
+* The toolbar stays at the right end of the path's row when both fit, else it moves to a row of its own under the path. In a very
+  narrow dock the search box gets narrower first.
+* Arrow buttons for **Back**, **Forward** and **Up** (Up is greyed in Assets, the top folder; in All Models and the other smart views
+  it goes back to the folder view). A deep path keeps the folder you are in and puts the oldest folders behind a **...** button
+  (click it to go to the folder it hides; hover it for the whole path).
+* Paths go to the asset database as UTF-8, and folder names in the tree, the path and the strip are drawn as UTF-8.
+* In the folder tree, a click on a folder's arrow only opens or closes it; a click on its name shows it (an arrow click used to jump
+  into the folder as well).
+* In the list view, hover a name that is cut off to see the whole name (the grid already did this).
+* An empty folder says so and how to fill it ("Right-click here (or press +) ... or drag files here"); a search or type filter that
+  finds nothing says how to clear it; while the project is first being read it says "Reading the project's files...".
+
+**Steps.**
+1. Start the editor from the launcher and open a project (any template). Keep the default layout (View > Layout > Default if you
+   changed it): the Project panel is at the bottom.
+2. Click a picture or a script in the Project panel. **You should see** the files still listed above the strip, and the strip under
+   them (scroll it with the mouse wheel if the dock is short). Before: the files shrank to a sliver.
+3. Make the Project panel narrow (drag the dock's edge, or View > Layout > Scripting, which puts it in the left column).
+   **You should see** the path on the top row and the + / Import / filter / view / ... / search buttons on the row under it, nothing
+   drawn over anything else.
+4. Open a folder a few levels deep (make folders A > B > C > D with right-click > Create > Folder). In a narrow panel the path shows
+   `Assets / ... / C / D`; click **...** to go up to the hidden folder. Use the **up arrow** button to go up one folder, and the left
+   and right arrows for Back and Forward.
+5. Click the small arrow in front of a folder in the tree on the left: it opens and closes, and the right side does not change. Click
+   the folder's name: the right side shows it. Make an empty folder and open it: the hint text explains how to add files. Switch to the
+   list view (toolbar button) and make the panel narrow: hovering a cut-off name shows it whole.
+6. Windows: in File Explorer, make a folder `Café` inside the project's `Assets` folder and put a picture in it, and a folder `日本`
+   with a file in it. Wait two seconds (the panel looks at the disk every few seconds). **You should see** both folders with their
+   names written correctly in the tree and the grid, and their files inside. Click them: the path at the top shows the names correctly.
+
+**Verified and not.** The layout rules (`DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown` in `editor/ProjectLayout.hpp`)
+are tested headless (`ctest -R project_layout`), and the UTF-8 / ANSI path text (`ToNative`, `FromNative` in `editor/ProjectPaths.hpp`)
+in `ctest -R project_context_model`, which CI now also runs on a real Windows machine (the `windows-export` job). `editor/main.cpp` was
+compiled (syntax check) on Linux only. The editor could not be run on the machine that made this change (it was too loaded to build
+the editor), so **nothing above was seen in a real window**, and nothing was run on Windows except that CI test. Favourites (the star list) also use UTF-8 now. Not changed yet:
+other editor windows that open a file by a non-Latin path on Windows (they still use the ANSI code page).
 
 ## 7r. The walk looks like a walk, Shift looks like a run
 
@@ -2633,6 +2691,46 @@ through our stand-ins of the Windows calls (the echo test 1000 times on each). U
 non-blocking sockets, `CreateProcessW` pipes, `TerminateProcess`), real ARM64 hardware, and that the release copies
 the two new example files (`examples/okayscript_async` is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`).
 
+## oscore. OkayScript ports of Core text helpers and the CSS colour reader (comparative, not switched on)
+
+**What it is.** The first pieces of the engine's "Core" written again in OkayScript, beside the C++: the small text
+helpers (lower and upper case, trimming, splitting, `key=value` settings lines, escaping text for XML), the check
+that a save-file or asset name is safe on every system (no `..`, no drive letters, no `CON` or `NUL`), the StringId
+hash the engine uses for names, and the CSS colour reader the in-game browser and the SVG reader use (`#f80`,
+`rgb(...)`, `hsl(...)`, `rebeccapurple`). The engine still runs the C++ copies. A test program runs both copies on the
+same inputs, including the repository's own files, and shows they give the same answers. Tracker row: "Core" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay`.
+   It compiles the demo (with the two port files the release puts in `examples\okayscript_core\engine\core`) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_core\text_demo.out`: three settings
+(`setting 'volume ' -> ' 0.8' (trimmed: 6 and 3 bytes)`, then `name` and `fullscreen`; the comment line is skipped),
+the pieces `red`, `green`, `blue`, the XML line `&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&apos;s&lt;/a&gt;`, six
+file names with their verdicts (`slot1.sav: ok`, `../secret.sav: contains '..'`, `CON.txt: a reserved device name`,
+`saves/slot 2.sav: ok`, `c:boot.sav: contains ':'`, `dots.: a part ends in a dot or a space`),
+`StringId of 'PlayerSpawn': #d47391899405cdef`, and seven colours: `#f80` is `255 136 0 255`, `#11223344` is
+`17 34 51 68`, `rgb(255 128 0 / 50%)` is `255 128 0 128`, `hsl(120, 100%, 25%)` is `0 128 0 255`, `RebeccaPurple` is
+`102 51 153 255`, `transparent` is `0 0 0 0`, and `rgb(1, 2)` is `not a colour`.
+
+**The C++ fix in this change.** A colour with a NUL byte inside a number (`rgb(10<NUL>px, 0, 0)`) used to be read as
+`rgb(10, 0, 0)`; now it is not a colour. Nothing a person types can contain a NUL, so this is not visible in the
+editor; `tests/test_css_color.cpp` checks it.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. On Linux:
+`okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="text_util_compare css_color_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+Every line must end in `0 differ` and the last line must say `identical`. With `OKAY_INTEROP_TIMING=1` it also prints
+how long both take (and the number of repository inputs) to standard error. In GitHub's `okaycodegen-run` workflow the
+"Windows" job runs the same programs on a real Windows machine.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and both comparisons on linux-x64, as a shared library and as Windows code through the stand-ins
+(about 120,000 generated text inputs, 175,000 repository inputs, 400,000 colours: 0 differences). Unverified: a real
+Windows run of the demo and of the comparison programs. Not done: the engine does not use these copies.
+
 ## oscript. One table of engine functions for OkayScript and C#
 
 What changed: 20 engine functions are now written once and used by both script languages (and by the visual-script
@@ -2879,6 +2977,103 @@ What was checked: on Linux, the tests `okayscript/native/tests/run/net_*.okay` f
 simulator) and windows-x64 (our stand-ins of the Winsock functions), and the structure of the real `.exe` (it imports
 `ws2_32.dll`, checked by `check_pe`). Not checked: a run on real Windows (so the steps above are unverified), a real
 ARM64 machine, and IPv6 here (this machine has no IPv6; the test allows that and checks IPv6 where the machine has it).
+
+## osone6. OkayScript: spawners and logic switches through Okay.*
+
+What changed: spawners, Logic Sources and the no-code Actions lists can now be driven through the shared engine API, by
+OkayScript and by the visual-script nodes alike: `Okay.Spawners.start / stop / alive` and `Okay.Logic.press / state /
+fire_output / send_message / run_action / load_actions`. The old OkayScript names (`spawner_start`, `spawner_stop`,
+`spawner_alive`, `logic_press`, `logic_state`, `fire_output`, `send_message`, `run_action`, `actions_load`) are now
+second names for the same code, so both spellings do exactly the same thing. The full list is in
+[okay_api.md](../scripting/okay_api.md) and [engine_api.md](../engine_api.md).
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene.
+
+1. **GameObject > 3D Object > Cube**, name it `Gate`. **Add Component > Logic Source** and set its kind to **Relay**.
+2. Make a second cube. **Add Component > Spawner**, turn **Auto Start** off, and give it a template or a prefab.
+3. On the second cube **Add Component > Script**, choose OkayScript, and type:
+   ```
+   var t = 0; var step = 0;
+   function on_update(dt) {
+     t = t + dt;
+     if (step == 0 && t > 1) { step = 1; Okay.Spawners.start(); Okay.Logic.press("Gate"); }
+     if (step == 1 && t > 4) { step = 2; spawner_stop(); print(Okay.Spawners.alive()); print(logic_state("Gate")); }
+     if (step == 2 && t > 5) { step = 3; Okay.Logic.run_action("move 0 1 0"); }
+   }
+   ```
+   Press **Play**. You should see the spawner start making copies after one second, stop after four, and the Console
+   print how many are alive, then `true` (the Relay was switched on). After five seconds the cube jumps up by one unit.
+4. Change `Okay.Spawners.start()` to `Okay.Spawners.start("Gate")` and press **Play** again. The Console shows one
+   warning, `'Gate' has no Spawner (add one in the Inspector)`, and the script keeps running.
+
+Kept as they are, on purpose: the build-mode names (`build_enter`, `build_toggle` ...) still drive the scene's first
+Build Mode, and the navigation names (`nav_move_to`, `grid_move_to` ...) still take an optional name first and answer
+1 or 0. Old game scripts that use them behave as before.
+
+Verified here: the headless tests `script_vm_aliases` (suite "spawner and logic names": old and new names side by side)
+and `vs_registry_effect` (each new node changes the scene). Not verified: the editor steps above (no editor window is
+opened in these sessions).
+
+## osone7. OkayScript: inventory and grid inventory through Okay.Inventory
+
+What changed: five inventory functions are now shared engine API entries, so OkayScript and the visual-script nodes use
+the same code: `Okay.Inventory.add_some` (adds what fits, gives back how many did not fit), `Okay.Inventory.selected_item`,
+`Okay.Inventory.grid_add`, `Okay.Inventory.grid_fits` and `Okay.Inventory.grid_weight`. The old OkayScript names
+`inv_add`, `inv_selected`, `grid_add`, `grid_fits` and `grid_weight` are second names for them and take the same
+arguments as before.
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene.
+
+1. **GameObject > 3D Object > Cube**. **Add Component > Inventory**, set Capacity to 1 and Max Stack to 4. Then
+   **Add Component > Inventory UI**.
+2. **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     print(inv_add("pebble", 3));
+     print(Okay.Inventory.add_some("pebble", 2));
+     print(Okay.Inventory.selected_item());
+   }
+   ```
+   Press **Play**. The Console should show `0` (all three fitted), `1` (one slot of 4 is full, so one is left over) and
+   `pebble` (the item in the selected hotbar slot).
+3. Make a second cube named `Bag` with **Add Component > Grid Inventory** (Cols 2, Rows 1). Add to the script:
+   `print(grid_add("pebble", 1, "Bag")); print(Okay.Inventory.grid_add("pebble", 1, "Bag")); print(grid_fits("pebble", "Bag"));`
+   Press **Play**. You should see `true`, `true`, then `false` (both cells are used).
+
+Verified here: the headless tests `script_vm_aliases` (suite "inventory and grid inventory names": old and new names side
+by side) and `inventory_script` (the old names in a full inventory scene). Not verified: the editor steps above (no
+editor window is opened in these sessions), and whether the Console prints `true` or `1` for a yes.
+
+## osone8. OkayScript: navigation through Okay.Navigation
+
+What changed: the navigation functions are now shared engine API entries, so OkayScript and the visual-script nodes
+use the same code: `Okay.Navigation.move_to`, `stop`, `arrived`, `remaining` (Nav Mesh Agent), `grid_move_to`,
+`grid_move_cell`, `grid_stop`, `grid_arrived` (Grid Path Agent 2D), `set_tile_cost`, `set_cell_cost` (Grid Cost Layer),
+`block_cells` and `unblock_cells` (Grid Obstacle 2D). The object they act on is the last argument, like every `Okay.*`
+call. The old OkayScript names (`nav_move_to`, `nav_stop`, `nav_arrived`, `nav_remaining`, `grid_move_to`,
+`grid_move_cell`, `grid_stop`, `grid_arrived`, `grid_set_tile_cost`, `grid_set_cell_cost`, `grid_block`,
+`grid_clear`) run the same code and still work as before: an object name may come first, and they answer 1 or 0.
+The one difference: a missing agent now writes one warning to the Console (the answer is still 0).
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene with a floor (a large plane is enough).
+
+1. **GameObject > 3D Object > Capsule**, name it `Guard`. **Add Component > Nav Mesh Agent**.
+2. Make a cube. **Add Component > Script**, choose OkayScript, and type:
+   ```
+   var step = 0;
+   function on_update(dt) {
+     if (step == 0) { step = 1; print(nav_move_to("Guard", 5, 0, 5)); }
+     if (step == 1 && Okay.Navigation.arrived("Guard")) { step = 2; print("arrived"); Okay.Navigation.move_to(Vector3(0, 0, 0), "Guard"); }
+   }
+   ```
+   Press **Play**. The Console should show `1`. The capsule walks to (5, 0, 5), the Console shows `arrived`, and it
+   walks back to the middle.
+3. Change the first call to `nav_move_to("Cube", 5, 0, 5)` (the cube has no agent). Press **Play**. The Console shows
+   `0` and one warning that the cube has no NavMeshAgent; the script keeps running.
+
+Verified here: the headless test `script_vm_aliases` (suite "navigation names": the old names with and without a
+leading name, their 1 / 0 answers, and the new names side by side). Not verified: the editor steps above (no editor
+window is opened in these sessions), in particular whether the capsule walks without a baked navmesh.
 
 ## osport-gameplay. Inventory and combat in OkayScript, compared with the C++ (branch `claude2/okayscript-port-gameplay`)
 

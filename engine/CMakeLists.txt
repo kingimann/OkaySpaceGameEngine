@@ -951,6 +951,12 @@ okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/
 # Inflate imports engine.core.checksum (CRC-32 and Adler-32): with CHECKSUMS off, that module is in the runtime.
 okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay)
 okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
+# Base64: encoding and the strict decoders (the lenient decoder stays C++ in okay/Core/Base64.hpp: 1.2-1.3x its time).
+okay_okayscript_system(okay_engine NAME BASE64 SOURCE okayscript/engine/core/base64.okay)
+# UTF-8: the whole-text functions (okay/Core/Utf8.hpp says which); the ones called once per character stay C++. Off by
+# default: the same strings as the C++, but 1.3x to 1.9x its time (docs/status/okayscript_migration.md); the Windows
+# test run (.github/workflows/windows-tests.yml) turns it on so it is still tested on real Windows.
+okay_okayscript_system(okay_engine NAME UTF8 SOURCE okayscript/engine/core/utf8.okay DEFAULT_OFF)
 # The input glue's decisions (engine/include/okay/Input/InputLogic.hpp): TapHold, the physical-key glue, the touch
 # controls and game input; the scene walks and OkayInput calls stay C++.
 okay_okayscript_system(okay_engine NAME INPUT SOURCE okayscript/engine/input/input.okay)

@@ -15,6 +15,7 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     NewsHistory.cpp       # What's New history, news.cfg (moved out of main.cpp)
     BrowserPage.cpp       # the Browser page: our own web pages shown with our own page engine (engine/include/okay/Browser/)
     AdminPage.cpp         # reports, Admin > Reports, the Admin page, the ban banner (moved out of main.cpp)
+    PublishingPage.cpp    # Admin > Publishing: the Publishing Manager's page (logic in Publishing/, below)
     PublicProfilePage.cpp # public profiles: the page, showcase, badges (moved out of main.cpp)
     MemberModerationUI.cpp   # kick / ban / unban / admin role for servers and group chats (moved out of main.cpp)
     GroupConversation.cpp    # the open group conversation (moved out of main.cpp)

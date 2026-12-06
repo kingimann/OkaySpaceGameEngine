@@ -240,6 +240,16 @@ inline bool ExitTimeReachedCpp(float normTime, float exitTime, bool looping) {
     if (looping && exitTime < 1.0f) t = t - std::floor(t);
     return !(t < exitTime);
 }
+/// A float rounded to the nearest int, halves away from zero, as std::lround is specified. Done here rather than by
+/// std::lround because a Windows C runtime's lroundf rounded 0.49999997f up to 1 (seen in clipgraph_compare on Windows,
+/// PR #1613); x - trunc(x) is exact in float, so this gives the specified answer on every platform. For |x| inside int.
+inline int RoundHalfAwayInt(float x) {
+    float t = std::trunc(x);
+    float d = x - t;
+    if (d >= 0.5f) t += 1.0f;
+    else if (d <= -0.5f) t -= 1.0f;
+    return (int)t;
+}
 /// A transition condition decided by a parameter's value: `f` the float parameter (ints are it rounded), `b` the
 /// bool one. Clip end and triggers need the machine and are not here.
 inline bool CondHoldsCpp(int cond, float f, bool b, float value) {
@@ -249,8 +259,8 @@ inline bool CondHoldsCpp(int cond, float f, bool b, float value) {
         case kCondBoolTrue: return b;
         case kCondBoolFalse: return !b;
         case kCondAlways: return true;
-        case kCondIntEquals: return (int)std::lround(f) == (int)std::lround(value);
-        case kCondIntNotEquals: return (int)std::lround(f) != (int)std::lround(value);
+        case kCondIntEquals: return RoundHalfAwayInt(f) == RoundHalfAwayInt(value);
+        case kCondIntNotEquals: return RoundHalfAwayInt(f) != RoundHalfAwayInt(value);
         default: return false;
     }
 }

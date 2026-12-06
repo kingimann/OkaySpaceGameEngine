@@ -347,7 +347,7 @@ public:
         const auto& m = Base()->m_floats;
         auto it = m.find(name); return it == m.end() ? 0.0f : it->second;
     }
-    int GetInt(const std::string& name) const { return (int)std::lround(GetFloat(name)); }
+    int GetInt(const std::string& name) const { return cliplogic::RoundHalfAwayInt(GetFloat(name)); }
     bool GetBool(const std::string& name) const {
         const auto& m = Base()->m_bools;
         auto it = m.find(name); return it != m.end() && it->second;

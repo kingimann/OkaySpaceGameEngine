@@ -334,6 +334,23 @@ int main() {
         ReportCount("exit times", cases, bad);
         ReportCount("conditions", cases, condBad);
     }
+    // ---- the int rounding of conditions against its specification (halves away from zero), not against a C runtime:
+    // a Windows lroundf rounded 0.49999997f up to 1 (PR #1613)
+    {
+        struct { float x; int want; } const spec[] = {
+            {0.0f, 0}, {-0.0f, 0}, {0.49999997f, 0}, {-0.49999997f, 0}, {0.5f, 1}, {-0.5f, -1}, {1.4999999f, 1},
+            {1.5f, 2}, {-1.5f, -2}, {2.5f, 3}, {-2.5f, -3}, {8388607.5f, 8388608}, {-8388607.5f, -8388608},
+            {8388609.0f, 8388609}, {16777216.0f, 16777216}, {2e9f, 2000000000}, {-2e9f, -2000000000}};
+        int bad = 0, n = 0;
+        for (const auto& c : spec) {
+            ++n;
+            if (cl::RoundHalfAwayInt(c.x) != c.want) {
+                ++bad;
+                std::printf("  RoundHalfAwayInt(%.9g) = %d, want %d\n", c.x, cl::RoundHalfAwayInt(c.x), c.want);
+            }
+        }
+        ReportCount("int rounding against its specification", n, bad);
+    }
     // ---- layer clip times and phases, blend phases
     {
         int cases = 0, bad = 0;

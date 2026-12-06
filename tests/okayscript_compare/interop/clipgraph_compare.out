@@ -8,6 +8,7 @@ speed-matched rates: 150000 compared, 0 differ
 IK weight curves: 200000 compared, 0 differ
 exit times: 200000 compared, 0 differ
 conditions: 200000 compared, 0 differ
+int rounding against its specification: 17 compared, 0 differ
 layer times, layer phases, blend phases: 200000 compared, 0 differ
 directional blend pairs: 150000 compared, 0 differ
 pair order kept: 150000 compared, 0 differ

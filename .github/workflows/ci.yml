@@ -12,6 +12,8 @@ on:
   # Manual run on a branch: lets the MSVC job (skipped on pull requests) be run on demand to read real MSVC errors.
   # With pr_check_only, only the jobs a pull request runs are run (the Windows cross-compile), to time or test that check
   # on a branch without starting the whole suite.
+  # pr_check_only plus okayrenderer_warp runs the cross-compile and then "OkayRenderer on Windows (WARP)" only: the
+  # renderer's Direct3D check on a branch before merging, in about the time of a PR check.
   workflow_dispatch:
     inputs:
       pr_check_only:
@@ -30,6 +32,10 @@ on:
         description: "Oldest Android app build still supported (empty = keep the listed one)"
         type: string
         default: ""
+      okayrenderer_warp:
+        description: "With pr_check_only: also run OkayRenderer on Windows (WARP) after the cross-compile (try a renderer branch before merging)"
+        type: boolean
+        default: false
 
 # A new push cancels the older run of the same PR, or the older run of main, so stale runs don't hold the runners
 # (2026-11-23: seven old runs of main, about 110 jobs, were queued in front of every PR). The nightly run has its own group.
@@ -808,11 +814,13 @@ jobs:
   # Direct3D 12 on WARP runs the same steps, continue-on-error until it has been seen green (never run before).
   # No compiling here (the MinGW build comes from windows-cross and its compiler cache), so a run takes a few minutes.
   windows-okayrenderer:
-    if: github.event_name != 'pull_request' && !inputs.pr_check_only   # full suite: nightly, on main and by hand (workflow_dispatch on a branch)
+    # Full suite (nightly, on main, any dispatch), or alone after the cross-compile: dispatch on a branch with
+    # pr_check_only and okayrenderer_warp. Not on pull requests (they run the cross-compile only, CLAUDE.md rule 6).
+    if: github.event_name != 'pull_request' && (!inputs.pr_check_only || inputs.okayrenderer_warp)
     name: OkayRenderer on Windows (WARP)
     needs: windows-cross
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45   # two bench runs at the GL baseline's 5 + 60 frames per scene on a CPU rasterizer (about 2-3 minutes each on Mesa here)
     env:
       OKAY_RENDERER_ADAPTER: warp
       OKAY_EXAMPLES_DIR: ${{ github.workspace }}/examples

@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1871 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1888 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -230,6 +230,23 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Store.has_global` | `Fn.Okay.Store.has_global` |
 | `Okay.Store.set` | `Fn.Okay.Store.set` |
 | `Okay.Store.set_global` | `Fn.Okay.Store.set_global` |
+| `Okay.Story.add_quest_progress` | `Fn.Okay.Story.add_quest_progress` |
+| `Okay.Story.complete_objective` | `Fn.Okay.Story.complete_objective` |
+| `Okay.Story.complete_quest` | `Fn.Okay.Story.complete_quest` |
+| `Okay.Story.dialogue_active` | `Fn.Okay.Story.dialogue_active` |
+| `Okay.Story.fail_quest` | `Fn.Okay.Story.fail_quest` |
+| `Okay.Story.flag` | `Fn.Okay.Story.flag` |
+| `Okay.Story.has_value` | `Fn.Okay.Story.has_value` |
+| `Okay.Story.quest_active` | `Fn.Okay.Story.quest_active` |
+| `Okay.Story.quest_completed` | `Fn.Okay.Story.quest_completed` |
+| `Okay.Story.quest_state` | `Fn.Okay.Story.quest_state` |
+| `Okay.Story.set_flag` | `Fn.Okay.Story.set_flag` |
+| `Okay.Story.set_value` | `Fn.Okay.Story.set_value` |
+| `Okay.Story.start_dialogue` | `Fn.Okay.Story.start_dialogue` |
+| `Okay.Story.start_quest` | `Fn.Okay.Story.start_quest` |
+| `Okay.Story.stop_dialogue` | `Fn.Okay.Story.stop_dialogue` |
+| `Okay.Story.toggle_journal` | `Fn.Okay.Story.toggle_journal` |
+| `Okay.Story.value` | `Fn.Okay.Story.value` |
 | `Okay.Time.delta` | `Fn.Okay.Time.delta` |
 | `Okay.Time.frame` | `Fn.Okay.Time.frame` |
 | `Okay.Time.hit_stop` | `Fn.Okay.Time.hit_stop` |

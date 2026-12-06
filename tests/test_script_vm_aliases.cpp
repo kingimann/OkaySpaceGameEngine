@@ -18,11 +18,15 @@
 //   emit / particles_on / particles_alive -> Okay.Particles.emit / set_playing / alive
 //   the widget built-ins (ui_set_slider(widget, v), ui_set_tab_badge(widget, tab, n), set_radial_thickness(widget, px),
 //   toast_push, set_modal_title ...) -> Okay.UI.* (which takes the widget last; aliasTargetFirst moves it there)
+//   start_dialogue / set_story / get_story / set_story_flag / story_flag / start_quest / complete_objective /
+//   add_quest_progress / complete_quest / fail_quest / quest_state / quest_active / quest_completed ... -> Okay.Story.*
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/QuestLog.hpp"
+#include "okay/Components/StoryState.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/Crosshair.hpp"
 #include "okay/Components/UIBottomSheet.hpp"
@@ -448,6 +452,46 @@ static void WidgetNames() {
     CHECK(s.F("p1") == ownSlider->value);
 }
 
+static void StoryNames() {
+    RUN_SUITE("story values, flags and quests");
+    Script s("var step = 0; var a1 = false; var a2 = false; var st1 = \"\"; var st2 = \"\"; var g1 = 0; var g2 = 0;\n"
+             "var f1 = false; var f2 = false; var none1 = true; var none2 = true;\n"
+             "function on_update(dt) {\n"
+             "  step = step + 1;\n"
+             "  if (step == 1) { none1 = quest_active(\"coins\"); none2 = Okay.Story.quest_completed(\"coins\");\n"
+             "    st1 = quest_state(\"coins\"); st2 = Okay.Story.quest_state(\"coins\"); }\n"
+             "  if (step == 2) { a1 = start_quest(\"coins\"); a2 = Okay.Story.start_quest(\"door\");\n"
+             "    set_story(\"gold\", 12); Okay.Story.set_value(\"name\", \"Mara\"); set_story_flag(\"met\"); Okay.Story.set_flag(\"angry\");\n"
+             "    g1 = get_story(\"gold\"); g2 = Okay.Story.value(\"gold\"); f1 = story_flag(\"angry\"); f2 = Okay.Story.flag(\"met\"); }\n"
+             "  if (step == 3) { add_quest_progress(\"coins\", 0, 2); Okay.Story.add_quest_progress(\"coins\", 0, 1);\n"
+             "    complete_quest(\"coins\"); Okay.Story.fail_quest(\"door\");\n"
+             "    st1 = quest_state(\"coins\"); st2 = Okay.Story.quest_state(\"door\"); a1 = quest_completed(\"coins\"); a2 = Okay.Story.quest_active(\"door\"); }\n"
+             "}\n");
+    CHECK(s.ok);
+    s.Frame();   // no QuestLog yet: nothing is active, and no log is made just by asking
+    CHECK(!s.B("none1") && !s.B("none2"));
+    CHECK(s.sc->VM()->GetGlobal("st1").AsString() == "inactive" && s.sc->VM()->GetGlobal("st2").AsString() == "inactive");
+    CHECK(QuestLog::Get(&s.scene, false) == nullptr);
+    QuestLog* log = QuestLog::Get(&s.scene, true);
+    for (const char* id : {"coins", "door"}) {
+        QuestDef d; d.id = id; d.title = id;
+        QuestObjective o; o.count = 3; d.objectives.push_back(o);
+        log->quests.push_back(d);
+    }
+    s.Frame();
+    CHECK(s.B("a1") && s.B("a2"));
+    CHECK(log->IsActive("coins") && log->IsActive("door"));
+    StoryState* st = StoryState::Get(&s.scene, false);
+    CHECK(st && st->Get("gold").AsFloat() == 12.0f && st->Get("name").AsString() == "Mara");
+    CHECK(st && st->HasFlag("met") && st->HasFlag("angry"));
+    CHECK(s.F("g1") == 12.0f && s.F("g2") == 12.0f && s.B("f1") && s.B("f2"));
+    s.Frame();
+    CHECK(log->IsCompleted("coins") && !log->IsActive("door"));
+    CHECK(s.sc->VM()->GetGlobal("st1").AsString() == "completed");
+    CHECK(s.sc->VM()->GetGlobal("st2").AsString() == "failed");
+    CHECK(s.B("a1") && !s.B("a2"));
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -462,5 +506,6 @@ int main() {
     MusicNames();
     ParticleNames();
     WidgetNames();
+    StoryNames();
     TEST_MAIN_RESULT();
 }

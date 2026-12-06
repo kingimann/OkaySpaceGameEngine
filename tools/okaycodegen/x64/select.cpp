@@ -610,7 +610,8 @@ int memIndex(Image& im, const Inst& in) {
 // Address folding (x86-64 addressing modes, Intel SDM vol. 2, 2.1.5: base + index * scale + disp32). In straight-line
 // code (a run of blocks, each entered only from the one before), a Load or Store whose address register was set once,
 // earlier in the run, by "a = b + c" (c a constant: a
-// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) reads b and i
+// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) / "a = b + j" with
+// "j = i + c" (an index plus a constant, as in text[i + 1]: i and c as index and displacement) reads b and i
 // itself, when neither changes in between; then the add and shift, read by nothing else, go. Runs on selection's own
 // copy of the function, before registers are assigned (the folded registers are then read at the memory access).
 void foldAddresses(Function& f) {
@@ -718,6 +719,13 @@ void foldAddresses(Function& f) {
                         sh.b.imm <= 3 && unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
                         index = sh.a;
                         scale = 1 << sh.b.imm;
+                    } else if (sh.op == Inst::Op::Add && !sh.fp && !sh.low32 && plain(sh.a) && sh.a.reg != add.b.reg &&
+                               sh.b.kind == Operand::Kind::Imm && sh.b.imm >= -(1 << 20) && sh.b.imm <= (1 << 20) &&
+                               unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
+                        // an index "i + c" set once, earlier in the run (text[i + 1], out[w + 2]): base + i + c, the
+                        // constant in the displacement
+                        index = sh.a;
+                        disp = sh.b.imm;
                     }
                 }
             } else {

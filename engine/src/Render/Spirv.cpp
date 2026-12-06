@@ -76,6 +76,7 @@ const OpInfo kOps[] = {
     {OpConvertSToF, "OpConvertSToF", true, true, "i"},
     {OpConvertUToF, "OpConvertUToF", true, true, "i"},
     {OpBitcast, "OpBitcast", true, true, "i"},
+    {OpAtomicIAdd, "OpAtomicIAdd", true, true, "iiii"},
     {OpFNegate, "OpFNegate", true, true, "i"},
     {OpIAdd, "OpIAdd", true, true, "ii"},
     {OpIMul, "OpIMul", true, true, "ii"},
@@ -533,6 +534,15 @@ Id Module::StorageBuffer(std::uint32_t set, std::uint32_t binding, Id elem, bool
     m_bufferElem[var] = elem;
     return var;
 }
+Id Module::BufferComponent(Id bufferVar, Id index, std::uint32_t comp) {
+    const Id comps = m_bufferElem[bufferVar];
+    const Id scalar = m_typeInfo[comps].comp;
+    return Emit(OpAccessChain, TPtr(Uniform, scalar), {bufferVar, CInt(0), index, CInt((std::int32_t)comp)});
+}
+Id Module::AtomicAddOne(Id ptr) {
+    // Scope Device (1), memory semantics None (0: relaxed), as constants (section 3.27 / 3.25).
+    return Emit(OpAtomicIAdd, TUInt(), {ptr, CUInt(1), CUInt(0), CUInt(1)});
+}
 Id Module::BufferElement(Id bufferVar, Id index) {
     const Id elem = m_bufferElem[bufferVar];
     return Emit(OpAccessChain, TPtr(Uniform, elem), {bufferVar, CInt(0), index});
@@ -982,6 +992,17 @@ private:
             case OpConvertUToF:
                 if (!IsFloatish(rt) || !IsUintish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "unsigned int to float of the same width");
                 break;
+            case OpAtomicIAdd: {   // pointer, scope, semantics, value: a 32-bit integer in a writable storage buffer
+                const std::uint32_t pt = TypeOfValue(in.ids[0]);
+                if (DefOp(pt) != OpTypePointer || PtrPointee(pt) != rt || !IsIntScalar(rt)) return Fail(i, "an atomic add of an integer through a pointer to it");
+                bool writable = false;
+                if (PtrClass(pt) != Uniform || !BufferPointer(in.ids[0], &writable) || !writable) return Fail(i, "an atomic on something that is not a writable storage buffer");
+                std::uint32_t scope = 0, sem = 0;
+                if (!IsConstInt(in.ids[1], &scope) || !IsConstInt(in.ids[2], &sem)) return Fail(i, "the scope and memory semantics must be constants");
+                if (scope > 4) return Fail(i, "an unknown scope");
+                if (TypeOfValue(in.ids[3]) != rt) return Fail(i, "the value differs from the result type");
+                break;
+            }
             case OpBitcast:   // here only between 32-bit integers of the same width (signed <-> unsigned)
                 if (!IsIntish(rt) || !IsIntish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "a bitcast between integers of the same width");
                 break;

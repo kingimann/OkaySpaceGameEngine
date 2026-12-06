@@ -72,6 +72,7 @@ enum Op : std::uint16_t {
     OpSLessThan = 177,
     OpFOrdEqual = 180, OpFUnordNotEqual = 183, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186, OpFOrdLessThanEqual = 188,
     OpFOrdGreaterThanEqual = 190,
+    OpAtomicIAdd = 234,
     OpLoopMerge = 246, OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpKill = 252,
     OpReturn = 253, OpReturnValue = 254, OpUnreachable = 255
 };
@@ -206,6 +207,10 @@ public:
     Id StorageBuffer(std::uint32_t set, std::uint32_t binding, Id elem, bool readOnly, bool writeOnly, const char* name);
     /// A pointer to element `index` (a uint value) of a StorageBuffer variable, for Load / Store.
     Id BufferElement(Id bufferVar, Id index);
+    /// A pointer to component `comp` of element `index` (a uint value) of a StorageBuffer variable of vectors.
+    Id BufferComponent(Id bufferVar, Id index, std::uint32_t comp);
+    /// OpAtomicIAdd of 1 at `ptr` (an unsigned int in a buffer), Device scope, relaxed: the value before.
+    Id AtomicAddOne(Id ptr);
 
     // Structured control flow.
     Id NewLabel() { return NewId(); }

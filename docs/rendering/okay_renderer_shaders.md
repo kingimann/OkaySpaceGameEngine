@@ -79,7 +79,8 @@ fragment {
   `drawIndexedIndirect(name, slot, indexCount, instanceCount, firstIndex, baseVertex, firstInstance)` or
   `drawIndirect(name, slot, vertexCount, instanceCount, firstVertex, firstInstance)` (32 bytes each, bgfx's stride, the
   layout of OpenGL's, Direct3D's and Vulkan's indirect arguments); `globalId` is the invocation's place in the dispatch
-  (vec3). Uniforms and textures (`sampleLevel`) as in the other stages. Buffer stages follow the texture stages
+  (vec3). `addInstance(name, command)` adds one instance to a command atomically and returns the count before (the new
+  copy's place; many invocations may add to one command at once). Uniforms and textures (`sampleLevel`) as in the other stages. Buffer stages follow the texture stages
   (bgfx shares the numbers). Per target: GLSL `layout(local_size_x ...) in;` and std430 storage blocks at binding =
   stage; HLSL `[numthreads]`, `Buffer` / `RWBuffer` at t / u = stage, `SV_DispatchThreadID`; MSL a `kernel` with device
   pointers at buffer(stage + 1) and the workgroup size in the container (bgfx's Metal renderer reads it before the

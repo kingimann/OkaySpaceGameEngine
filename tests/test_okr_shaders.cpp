@@ -304,6 +304,8 @@ int main() {
             "        visible[i] = visible[i] + o;\n"
             "        drawIndexedIndirect(draws, i, 36.0, 1.0, 0.0, -2.0, i);\n"
             "        drawIndirect(draws, i + 64.0, 3.0, 2.0, 0.0, i);\n"
+            "        float slot = addInstance(draws, 200.0);\n"
+            "        visible[200.0 + slot] = o;\n"
             "    }\n"
             "}\n";
         const CompiledProgram c = oshader::CompileProgram(src);
@@ -323,13 +325,16 @@ int main() {
             CHECK(Has(L.glsl, "layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;"));
             CHECK(Has(L.glsl, "layout(std430, binding = 1) readonly buffer OkayBuf_objects { vec4 okb_objects[]; };"));
             CHECK(Has(L.glsl, "layout(std430, binding = 2) buffer OkayBuf_visible"));
-            CHECK(Has(L.glsl, "layout(std430, binding = 3) writeonly buffer OkayBuf_draws { uvec4 okb_draws[]; };"));
+            CHECK(Has(L.glsl, "layout(std430, binding = 3) buffer OkayBuf_draws { uvec4 okb_draws[]; };"));
+            CHECK(Has(L.glsl, "atomicAdd(okb_draws[") && Has(L.glsl, " * 2u].y, 1u)"));
             CHECK(Has(L.glsl, "vec3(gl_GlobalInvocationID)") && Has(L.glsl, "okb_draws[uint(max("));
             CHECK(Has(L.hlsl, "[numthreads(64, 1, 1)]") && Has(L.hlsl, "SV_DispatchThreadID"));
             CHECK(Has(L.hlsl, "Buffer<float4> okb_objects : register(t1);") && Has(L.hlsl, "RWBuffer<float4> okb_visible : register(u2);"));
-            CHECK(Has(L.hlsl, "RWBuffer<uint4> okb_draws : register(u3);"));
+            CHECK(Has(L.hlsl, "RWByteAddressBuffer okb_draws : register(u3);") && Has(L.hlsl, "okb_draws.InterlockedAdd(cmd * 32u + 4u, 1u, old)"));
+            CHECK(Has(L.hlsl, "okb_draws.Store4(") && Has(L.hlsl, "ok_addInstance_draws("));
             CHECK(Has(L.msl, "kernel void xlatMtlMain(uint3 okGlobalId [[thread_position_in_grid]]"));
-            CHECK(Has(L.msl, "const device float4* okb_objects [[buffer(2)]]") && Has(L.msl, "device uint4* okb_draws [[buffer(4)]]"));
+            CHECK(Has(L.msl, "const device float4* okb_objects [[buffer(2)]]") && Has(L.msl, "device uint* okb_draws [[buffer(4)]]"));
+            CHECK(Has(L.msl, "atomic_fetch_add_explicit((device atomic_uint*)(okb_draws + "));
             const std::string msl = rhi::CheckMslText(L.msl);
             if (!msl.empty()) std::cerr << "  compute MSL: " << msl << "\n";
             CHECK(msl.empty());
@@ -341,7 +346,18 @@ int main() {
             const std::set<std::uint32_t> got(info.bindings.begin(), info.bindings.end());
             CHECK(got == std::set<std::uint32_t>({0u, 2u, 18u, 3u, 4u, 5u}));   // block 0; texture 2 / sampler 18; buffers 2 + stage
             const std::string dis = spirv::Disassemble(L.spirv);
-            CHECK(Has(dis, "OpTypeRuntimeArray") && Has(dis, "OpConvertFToU") && Has(dis, "OpBitcast"));
+            CHECK(Has(dis, "OpTypeRuntimeArray") && Has(dis, "OpConvertFToU") && Has(dis, "OpBitcast") && Has(dis, "OpAtomicIAdd"));
+        }
+        // The engine's compute programs (assets/shaders/okr): the shadow caster culling, both passes.
+        for (float reset : {0.0f, 1.0f}) {
+            ProgramOptions co; co.defines = {{"RESET", reset}};
+            const CompiledProgram cull = oshader::CompileProgram(ReadFile(kDir + "cull.okayshader"), co);
+            if (!cull.ok) std::cerr << "  cull.okayshader: " << cull.FirstError() << "\n";
+            CHECK(cull.ok && cull.isCompute && cull.buffers.size() == 4);
+            if (cull.ok) {
+                CHECK(spirv::Validate(cull.compute.spirv).empty());
+                CHECK(rhi::CheckMslText(cull.compute.msl).empty());
+            }
         }
         // The rules, one error each.
         auto err = [](const std::string& body, const std::string& decls = "buffer b readwrite; indirect d;") {
@@ -355,6 +371,9 @@ int main() {
         CHECK(Has(err("drawIndexedIndirect(d, 0.0, 1.0, 1.0);"), "takes the buffer and 6 values"));
         CHECK(Has(err("drawIndirect(b, 0.0, 1.0, 1.0, 0.0, 0.0);"), "not an indirect buffer"));
         CHECK(Has(err("d[0.0] = vec4(1.0);"), "read-only"));
+        CHECK(err("float n = addInstance(d, 3.0);") == "");
+        CHECK(Has(err("float n = addInstance(b, 3.0);"), "not an indirect buffer"));
+        CHECK(Has(oshader::CompileProgram(Prog("indirect d;", kClip, "float n = addInstance(d, 0.0);")).FirstError(), "compute"));
         CHECK(Has(err("color = vec4(1.0);"), "fragment stage"));
         CHECK(Has(err("vec4 c = sample(t, vec2(0.0));", "texture t;"), "fragment stage"));
         CHECK(Has(oshader::CompileProgram("program;\ncompute(64, 32) { }\n").FirstError(), "at most 1024"));

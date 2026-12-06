@@ -35,6 +35,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace okay {
@@ -44,6 +45,7 @@ class GameObject;
 class Mesh;
 class SkinnedMesh;
 struct LightSample;
+struct ShadowPlan;
 
 namespace okr {
 
@@ -136,7 +138,16 @@ public:
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
         bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
+        std::uint32_t gpuCasters = 0;            ///< sun casters handed to the GPU culling pass (GpuShadowCulling)
+        std::uint32_t gpuCasterGroups = 0;       ///< their mesh groups: one indirect draw per group and cascade
     };
+    /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
+    /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
+    /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
+    /// and cascade. Used where the device has compute and indirect draws and the frame has at least GpuShadowCullMin()
+    /// such casters; skinned, deformed and single-mesh casters stay on the CPU path. On by default.
+    static bool& GpuShadowCulling() { static bool on = true; return on; }
+    static std::uint32_t& GpuShadowCullMin() { static std::uint32_t casters = 64; return casters; }
     /// Occlusion against the depth of the big objects of an earlier frame (stage 5, piece 3): each frame the items that
     /// cover at least OccluderScreenSize() of the view height draw their distance into a small picture, read back without
     /// waiting; when it arrives (a frame or two later) it becomes an OcclusionBuffer, and items hidden behind it in that
@@ -195,6 +206,11 @@ private:
     /// `minDiameter` (world units, sun cascades only; 0 = none): casters whose bounding sphere is narrower are left out.
     void DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
                      const Mat4& toDevice, const LightSample* range, float minDiameter = 0.0f);
+    /// GpuShadowCulling: gather the instanceable sun casters, upload them and dispatch the culling into view 0 (before
+    /// cascade 0's draws). False (nothing done) when the path does not apply; then every caster takes the CPU path.
+    bool GpuCastersPrepare(const Scene& scene, const GameObject* ignore, const ShadowPlan& plan);
+    /// The GPU-culled casters of cascade `c`: one indirect draw per mesh group.
+    void GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
@@ -298,6 +314,17 @@ private:
     std::vector<std::uint8_t> m_occPixels;
     std::vector<float> m_occInv;
     std::vector<visibility::Item> m_occItems;
+    // GpuShadowCulling
+    bool m_cullTried = false;
+    ProgramHandle m_cullReset, m_cull;
+    int m_cullStage[4] = {0, 1, 2, 3};        // casters, groups, copies, draws: their binding stages
+    ComputeBufferHandle m_cullCasters, m_cullGroups, m_cullCopies;
+    IndirectBufferHandle m_cullDraws;
+    std::uint32_t m_cullCastersCap = 0, m_cullGroupsCap = 0, m_cullCopiesCap = 0, m_cullDrawsCap = 0;
+    std::vector<float> m_cullCasterData, m_cullGroupData;
+    std::vector<const MeshEntry*> m_cullGroupEntries;
+    std::unordered_set<const GameObject*> m_cullOnGpu;   // casters the GPU draws this frame (DrawCasters skips them)
+    bool m_cullActive = false;
     int m_dw = 0, m_dh = 0;
     RenderTargetHandle m_local;               // spot / point / area shadow tiles
     int m_localSize = 0;

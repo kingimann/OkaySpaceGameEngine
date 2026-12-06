@@ -280,6 +280,8 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_out);
     m_dev.Destroy(m_depthRt);
     m_dev.Destroy(m_occRt);
+    m_dev.Destroy(m_cullReset); m_dev.Destroy(m_cull);
+    m_dev.Destroy(m_cullCasters); m_dev.Destroy(m_cullGroups); m_dev.Destroy(m_cullCopies); m_dev.Destroy(m_cullDraws);
     m_dev.Destroy(m_local);
     m_dev.Destroy(m_colorTarget);
     m_dev.Destroy(m_shadow);
@@ -714,6 +716,7 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
         const MeshRenderer* cmr = nullptr;
+        if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
         const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
         if (!mesh) continue;
         if (range || minDiameter > 0.0f) {
@@ -868,6 +871,131 @@ const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vec
         }
     }
     return *out;
+}
+
+bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* ignore, const ShadowPlan& plan) {
+    m_cullOnGpu.clear();
+    const ComputeCaps cc = m_dev.GetComputeCaps();
+    if (!cc.compute || !cc.drawIndirect || !m_instShadowProg.Valid() || plan.cascades < 1 || plan.cascades > 4) return false;
+    if (!m_cullTried) {   // the two passes of cull.okayshader (RESET 1 / 0)
+        m_cullTried = true;
+        ShaderTarget target;
+        std::string src, path;
+        if (ShaderTargetFor(m_dev.GetCaps().backend, target) && EngineShaderSource("cull", src, &path)) {
+            for (int reset = 0; reset < 2; ++reset) {
+                oshader::ProgramOptions o;
+                o.defines = {{"RESET", reset ? 1.0f : 0.0f}};
+                const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "cull.okayshader (built in)" : path);
+                if (!b.ok) { Log::Error("[OkayRenderer] shadow culling: ", b.error); continue; }
+                (reset ? m_cullReset : m_cull) = m_dev.CreateComputeProgram(ToComputeProgramDesc(b));
+                if (!reset)
+                    for (std::size_t k = 0; k < b.info.buffers.size() && k < 4; ++k) m_cullStage[k] = b.info.buffers[k].stage;
+            }
+            if (!m_cull.Valid() || !m_cullReset.Valid()) Log::Error("[OkayRenderer] shadow culling: ", m_dev.LastError());
+        }
+    }
+    if (!m_cull.Valid() || !m_cullReset.Valid()) return false;
+    // The frame's instanceable sun casters (indexed static meshes), grouped by mesh; their place in a cascade's region.
+    const visibility::Frame& vis = visibility::Current();
+    m_cullGroupEntries.clear();
+    std::unordered_map<const MeshEntry*, std::uint32_t> groupOf;
+    std::vector<std::uint32_t> groupSize;
+    struct Caster { const GameObject* go; std::uint32_t group; Mat4 model; Vec3 c; float r; };
+    std::vector<Caster> list;
+    for (const auto& up : scene.Objects()) {
+        const GameObject* go = up.get();
+        const MeshRenderer* cmr = nullptr;
+        const Mesh* mesh = vis.ShadowCasterAnyView(go, ignore, &cmr);
+        if (!mesh) continue;
+        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) continue;
+        const MeshEntry* e = MeshFor(*mesh, false);
+        if (!e || !e->ib.Valid()) continue;
+        Vec3 c; float r;
+        if (!ObjectWorldSphere(go, cmr, c, r)) continue;
+        auto it = groupOf.find(e);
+        std::uint32_t g;
+        if (it == groupOf.end()) { g = (std::uint32_t)m_cullGroupEntries.size(); groupOf.emplace(e, g); m_cullGroupEntries.push_back(e); groupSize.push_back(0); }
+        else g = it->second;
+        ++groupSize[g];
+        list.push_back({go, g, go->transform->LocalToWorldMatrix(), c, r});
+    }
+    if (list.size() < GpuShadowCullMin()) return false;
+    const std::uint32_t n = (std::uint32_t)list.size(), groups = (std::uint32_t)m_cullGroupEntries.size(), cascades = (std::uint32_t)plan.cascades;
+    m_cullGroupData.assign((std::size_t)groups * 4, 0.0f);
+    std::uint32_t base = 0;
+    for (std::uint32_t g = 0; g < groups; ++g) {
+        m_cullGroupData[g * 4 + 0] = (float)m_cullGroupEntries[g]->indexCount;
+        m_cullGroupData[g * 4 + 2] = (float)base;
+        base += groupSize[g];
+    }
+    m_cullCasterData.resize((std::size_t)n * 24);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        float* d = &m_cullCasterData[(std::size_t)i * 24];
+        std::memcpy(d, list[i].model.m, 16 * sizeof(float));
+        d[16] = list[i].c.x; d[17] = list[i].c.y; d[18] = list[i].c.z; d[19] = list[i].r;
+        d[20] = (float)list[i].group; d[21] = d[22] = d[23] = 0.0f;
+        m_cullOnGpu.insert(list[i].go);
+    }
+    // Buffers, grown when the frame needs more (vec4 counts).
+    auto ensure = [&](ComputeBufferHandle& h, std::uint32_t& cap, std::uint32_t want, std::uint16_t rec) {
+        if (h.Valid() && cap >= want) return true;
+        m_dev.Destroy(h);
+        cap = std::max(want, cap * 2);
+        cap = (cap + rec - 1) / rec * rec;
+        h = m_dev.CreateComputeBuffer(cap, nullptr, rec);
+        return h.Valid();
+    };
+    if (!ensure(m_cullCasters, m_cullCastersCap, n * 6, 1) || !ensure(m_cullGroups, m_cullGroupsCap, groups, 1) ||
+        !ensure(m_cullCopies, m_cullCopiesCap, cascades * n * 4, 4)) { m_cullOnGpu.clear(); return false; }
+    if (!m_cullDraws.Valid() || m_cullDrawsCap < cascades * groups) {
+        m_dev.Destroy(m_cullDraws);
+        m_cullDrawsCap = std::max(cascades * groups, m_cullDrawsCap * 2);
+        m_cullDraws = m_dev.CreateIndirectBuffer(m_cullDrawsCap);
+        if (!m_cullDraws.Valid()) { m_cullOnGpu.clear(); return false; }
+    }
+    m_dev.UpdateComputeBuffer(m_cullCasters, 0, m_cullCasterData.data(), n * 6);
+    m_dev.UpdateComputeBuffer(m_cullGroups, 0, m_cullGroupData.data(), groups);
+    // Uniforms: each cascade's frustum planes (world space), its narrowest caster, the counts.
+    float planes[24 * 4] = {}, minD[4 * 4] = {};
+    for (std::uint32_t c = 0; c < cascades; ++c) {
+        const Frustum f = Frustum::FromVP(plan.cascade[c].vp);
+        for (int k = 0; k < 6; ++k)
+            for (int q = 0; q < 4; ++q) planes[(c * 6 + (std::uint32_t)k) * 4 + (std::uint32_t)q] = f.pl[k][q];
+        minD[c * 4] = SmallCasterTexels() * plan.cascade[c].texelWorld;
+    }
+    const float counts[4] = {(float)n, (float)groups, (float)cascades, (float)n};
+    for (int pass = 0; pass < 2; ++pass) {   // reset every command, then add the copies (view 0: before cascade 0's draws)
+        const ProgramHandle prog = pass == 0 ? m_cullReset : m_cull;
+        m_dev.SetUniform(m_dev.FindUniform(prog, "u_cullPlanes"), planes, 24);
+        m_dev.SetUniform(m_dev.FindUniform(prog, "u_cullMin"), minD, 4);
+        m_dev.SetUniform(m_dev.FindUniform(prog, "u_cullCount"), counts);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[0], m_cullCasters, BufferAccess::Read);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[1], m_cullGroups, BufferAccess::Read);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[2], m_cullCopies, BufferAccess::Write);
+        m_dev.SetComputeBuffer((std::uint8_t)m_cullStage[3], m_cullDraws, BufferAccess::ReadWrite);
+        const std::uint32_t items = pass == 0 ? cascades * groups : n;
+        m_dev.Dispatch(0, prog, (items + 63) / 64);
+    }
+    m_stats.gpuCasters = n;
+    m_stats.gpuCasterGroups = groups;
+    return true;
+}
+
+void SceneRenderer::GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp) {
+    RenderState st;
+    st.colorWrite = false; st.alphaWrite = false;
+    st.depth = RenderState::Depth::LessEqual;
+    st.cull = RenderState::Cull::None;   // as DrawCasters: both faces
+    const std::uint32_t groups = (std::uint32_t)m_cullGroupEntries.size();
+    for (std::uint32_t g = 0; g < groups; ++g) {
+        BindEntry(*m_cullGroupEntries[g]);
+        m_dev.SetInstanceBuffer(m_cullCopies, 0, m_cullCopiesCap / 4);
+        m_dev.SetUniform(m_uShadowDepthMvp, toDeviceLightVp.m);
+        m_dev.SetState(st);
+        m_dev.SubmitIndirect(view, m_instShadowProg, m_cullDraws, (std::uint32_t)c * groups + g, 1);
+        ++m_stats.shadowDraws;
+        ++m_stats.instancedDraws;
+    }
 }
 
 bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
@@ -1145,6 +1273,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const int S = plan.cascadeSize;
         if (plan.cascades > 0 && S > 0 && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = true;
+            m_cullActive = GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
             for (int c = 0; c < plan.cascades; ++c) {
                 // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
                 ViewDesc v;
@@ -1153,9 +1282,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
                 v.clearDepth = c == 0;
                 m_dev.SetView((std::uint16_t)c, v);
-                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice, nullptr,
+                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
+                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
                             SmallCasterTexels() * plan.cascade[c].texelWorld);
+                if (m_cullActive) GpuCastersDraw((std::uint16_t)c, c, cascadeToDevice * plan.cascade[c].vp);
             }
+            m_cullActive = false;
             m_stats.cascades = (std::uint32_t)plan.cascades;
         }
         // Spot / point / area lights: one perspective tile per spot light, six per point / area light (cube faces), in

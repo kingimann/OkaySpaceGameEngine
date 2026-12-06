@@ -243,6 +243,7 @@ enum class Bi : std::uint8_t {
     Cross, Noise, Hash, Sample,
     SampleLod,   // programs only: sampleLevel(texture, uv, lod)
     SampleCmp,   // programs only: sampleCompare(compare texture, uv, depth), the hardware depth compare (0..1)
+    AddInstance, // compute only: addInstance(indirect, command): one more instance in a draw command, atomically; the old count
 };
 struct BiInfo { const char* name; Bi id; int args; };
 const BiInfo kBuiltins[] = {
@@ -1285,7 +1286,27 @@ private:
             if (a.t == Type::Texture) TypeError(a.line, a.col, "texture '" + syms[(std::size_t)a.sym].name + "' can only be used in sample(texture, uv)");
         }
     }
+    // addInstance(indirect, command): the command's instance count goes up by one, atomically (many invocations may add to
+    // one command at once); the value is the count before, the new instance's place in that command (compute only).
+    int ParseAddInstance(const Token& fn) {
+        if (!m_program || m_stage != 3) Error(fn, "addInstance is only in a compute program's compute block");
+        ExpectP("(", "after addInstance");
+        const Token& bn = Expect(Tk::Ident, "an indirect buffer");
+        const int b = Lookup(bn.text);
+        if (b < 0 || syms[(std::size_t)b].kind != SymKind::Indirect) Error(bn, "'" + bn.text + "' is not an indirect buffer (indirect " + bn.text + ";)");
+        Use(b);
+        ExpectP(",", "after the indirect buffer (addInstance(buffer, command))");
+        const int c = ParseExpr();
+        if (T(c) != Type::Float && T(c) != Type::Void) TypeError(nodes[(std::size_t)c].line, nodes[(std::size_t)c].col, std::string("a command number is a float, not ") + TypeName(T(c)));
+        ExpectP(")", "after the arguments");
+        const int id = NewNode(NK::Call, fn, Type::Float);
+        Node& nd = nodes[(std::size_t)id];
+        nd.bi = Bi::AddInstance; nd.sym = b; nd.promote = Type::Float;
+        nd.kids[0] = c; nd.nk = 1;
+        return id;
+    }
     int ParseCall(const Token& fn) {
+        if (fn.text == "addInstance") return ParseAddInstance(fn);
         const Type ctorT = TypeFromWord(fn.text);
         if (ctorT == Type::Mat4) Error(fn, "mat4 values come from uniforms (mat4(...) is not written here)");
         if (ctorT != Type::Void && ctorT != Type::Bool) {
@@ -1485,7 +1506,8 @@ public:
             o += "layout(local_size_x = " + std::to_string(cp.localSize[0]) + ", local_size_y = " + std::to_string(cp.localSize[1]) +
                  ", local_size_z = " + std::to_string(cp.localSize[2]) + ") in;\n";
             for (const ProgramBuffer& b : cp.buffers) {
-                const char* q = b.indirect || b.access == ProgramBuffer::Access::Write ? "writeonly " : b.access == ProgramBuffer::Access::Read ? "readonly " : "";
+                // An indirect buffer is read too (addInstance's atomic add): no qualifier.
+                const char* q = b.indirect ? "" : b.access == ProgramBuffer::Access::Write ? "writeonly " : b.access == ProgramBuffer::Access::Read ? "readonly " : "";
                 o += "layout(std430, binding = " + std::to_string(b.stage) + ") " + q + "buffer OkayBuf_" + b.name + " { " +
                      (b.indirect ? "uvec4" : "vec4") + " okb_" + b.name + "[]; };\n";
             }
@@ -1495,7 +1517,9 @@ public:
         } else if (H) {
             o += HlslResources(L);
             for (const ProgramBuffer& b : cp.buffers) {
-                if (b.indirect) o += "RWBuffer<uint4> okb_" + b.name + " : register(u" + std::to_string(b.stage) + ");\n";
+                if (b.indirect)   // raw: draw commands are stored 16 bytes at a time and counted with InterlockedAdd
+                    o += "RWByteAddressBuffer okb_" + b.name + " : register(u" + std::to_string(b.stage) + ");\n"
+                         "uint ok_addInstance_" + b.name + "(uint cmd) { uint old; okb_" + b.name + ".InterlockedAdd(cmd * 32u + 4u, 1u, old); return old; }\n";
                 else if (b.access == ProgramBuffer::Access::Read) o += "Buffer<float4> okb_" + b.name + " : register(t" + std::to_string(b.stage) + ");\n";
                 else o += "RWBuffer<float4> okb_" + b.name + " : register(u" + std::to_string(b.stage) + ");\n";
             }
@@ -1506,7 +1530,7 @@ public:
             o += Helpers();
             o += "kernel void xlatMtlMain(uint3 okGlobalId [[thread_position_in_grid]]" + MslResourceParams(L);
             for (const ProgramBuffer& b : cp.buffers)
-                o += std::string(b.indirect ? ", device uint4* okb_" : b.access == ProgramBuffer::Access::Read ? ", const device float4* okb_" : ", device float4* okb_") +
+                o += std::string(b.indirect ? ", device uint* okb_" : b.access == ProgramBuffer::Access::Read ? ", const device float4* okb_" : ", device float4* okb_") +
                      b.name + " [[buffer(" + std::to_string(b.stage + 1) + ")]]";
             o += ") {\n";
         }
@@ -1783,6 +1807,12 @@ private:
         return "0.0";
     }
     std::string Call(const Node& nd) const {
+        if (nd.bi == Bi::AddInstance) {   // the instance count is the second uint of the command's first uint4
+            const std::string cmd = BufIndex(nd.kids[0]), buf = SymName(nd.sym);
+            if (H) return "((float)ok_addInstance_" + P.syms[(std::size_t)nd.sym].name + "(" + cmd + "))";
+            if (M) return "float(atomic_fetch_add_explicit((device atomic_uint*)(" + buf + " + " + cmd + " * 8u + 1u), 1u, memory_order_relaxed))";
+            return "float(atomicAdd(" + buf + "[" + cmd + " * 2u].y, 1u))";
+        }
         auto arg = [&](int i) { const Node& a = P.nodes[(std::size_t)nd.kids[i]]; return Widen(Expr(nd.kids[i]), a.t, nd.promote); };
         auto f1 = [&](const char* name) { return std::string(name) + "(" + arg(0) + ")"; };
         auto f2 = [&](const char* name) { return std::string(name) + "(" + arg(0) + ", " + arg(1) + ")"; };
@@ -1908,14 +1938,20 @@ private:
                 // base vertex (signed), first instance}, plain {count, instances, first vertex, first instance}.
                 const std::string u4 = H || M ? "uint4" : "uvec4", ui = H ? "(uint)" : "uint", ii = H ? "(int)" : "int";
                 auto cnt = [&](int k) { return ui + "(max(" + Expr(st.list[(std::size_t)k]) + ", 0.0))"; };
-                const std::string at = BufIndex(st.list[0]) + " * 2u";
                 const std::string buf = SymName(st.sym);
-                if (st.op == "indexed") {
-                    o += pad + buf + "[" + at + "] = " + u4 + "(" + cnt(1) + ", " + cnt(2) + ", " + cnt(3) + ", " + ui + "(" + ii + "(" + Expr(st.list[4]) + ")));\n";
-                    o += pad + buf + "[" + at + " + 1u] = " + u4 + "(" + cnt(5) + ", 0u, 0u, 0u);\n";
+                std::string w[8];
+                if (st.op == "indexed") { w[0] = cnt(1); w[1] = cnt(2); w[2] = cnt(3); w[3] = ui + "(" + ii + "(" + Expr(st.list[4]) + "))"; w[4] = cnt(5); }
+                else { w[0] = cnt(1); w[1] = cnt(2); w[2] = cnt(3); w[3] = cnt(4); w[4] = "0u"; }
+                w[5] = w[6] = w[7] = "0u";
+                const std::string at = BufIndex(st.list[0]);
+                if (H) {          // raw buffer: two 16-byte stores at command * 32
+                    o += pad + buf + ".Store4(" + at + " * 32u, " + u4 + "(" + w[0] + ", " + w[1] + ", " + w[2] + ", " + w[3] + "));\n";
+                    o += pad + buf + ".Store4(" + at + " * 32u + 16u, " + u4 + "(" + w[4] + ", " + w[5] + ", " + w[6] + ", " + w[7] + "));\n";
+                } else if (M) {   // device uint*: eight words at command * 8
+                    for (int k = 0; k < 8; ++k) o += pad + buf + "[" + at + " * 8u + " + std::to_string(k) + "u] = " + w[k] + ";\n";
                 } else {
-                    o += pad + buf + "[" + at + "] = " + u4 + "(" + cnt(1) + ", " + cnt(2) + ", " + cnt(3) + ", " + cnt(4) + ");\n";
-                    o += pad + buf + "[" + at + " + 1u] = " + u4 + "(0u, 0u, 0u, 0u);\n";
+                    o += pad + buf + "[" + at + " * 2u] = " + u4 + "(" + w[0] + ", " + w[1] + ", " + w[2] + ", " + w[3] + ");\n";
+                    o += pad + buf + "[" + at + " * 2u + 1u] = " + u4 + "(" + w[4] + ", " + w[5] + ", " + w[6] + ", " + w[7] + ");\n";
                 }
                 break;
             }
@@ -1972,7 +2008,7 @@ public:
         for (std::size_t i = 0; i < cp.buffers.size(); ++i) {
             const ProgramBuffer& b = cp.buffers[i];
             const bool ro = !b.indirect && b.access == ProgramBuffer::Access::Read;
-            const bool wo = b.indirect || b.access == ProgramBuffer::Access::Write;
+            const bool wo = !b.indirect && b.access == ProgramBuffer::Access::Write;   // indirect: addInstance reads it
             m_bufs[(int)i] = M.StorageBuffer(0, 2u + (std::uint32_t)b.stage, b.indirect ? M.TUVec(4) : M.TVec(4), ro, wo, ("okb_" + b.name).c_str());
         }
         for (int sIdx : P.used[3])
@@ -2264,6 +2300,13 @@ private:
     }
 
     spirv::Id Call(const Node& nd) {
+        if (nd.bi == Bi::AddInstance) {   // OpAtomicIAdd on the command's instance count (element 2 * cmd, component 1)
+            auto it = m_bufs.find(P.syms[(std::size_t)nd.sym].index);
+            if (it == m_bufs.end()) return M.CFloat(0.0f);
+            const spirv::Id at = M.Emit(spirv::OpIMul, M.TUInt(), {BufIndex(Expr(nd.kids[0])), M.CUInt(2)});
+            const spirv::Id old = M.AtomicAddOne(M.BufferComponent(it->second, at, 1));
+            return M.Emit(spirv::OpConvertUToF, M.TFloat(), {old});
+        }
         const Type pt = nd.promote;
         const int pw = Width(pt);
         const spirv::Id rt = Ty(pt);

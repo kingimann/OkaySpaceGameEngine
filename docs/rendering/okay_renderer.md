@@ -372,6 +372,25 @@ pictures identical. The bench scenes have no big occluders: `check_backend.py` P
 `many_objects` and `many_lights` the difference was inside this machine's noise. Not done here: the hierarchy on the GPU
 (a mip chain of maxima) and the test in a compute pass; that is piece 4.
 
+**Piece 4: the sun's casters culled in a compute pass that writes the indirect draws (done).** Until now the CPU tested
+every caster against every cascade (`Frame::ShadowCaster` per object and view) and copied the kept copies' matrices into
+each instanced draw. Now `SceneRenderer::GpuCastersPrepare` gathers the frame's instanceable sun casters once (the rules
+without the frustum, `Frame::ShadowCasterAnyView`, new; indexed static meshes; skinned, deformed and expanded meshes stay
+on the CPU path), uploads their matrices, bounding spheres and mesh groups, and dispatches `assets/shaders/okr/cull.okayshader`
+into view 0 before cascade 0's draws: a reset pass writes each cascade's command per mesh group with no instances, then
+one invocation per caster tests it against each cascade's frustum and the small-caster rule (the CPU path's own tests) and
+adds it with `addInstance` (new in the language: an atomic add on a command's instance count, returning the copy's place:
+GLSL `atomicAdd`, HLSL `InterlockedAdd` on a raw buffer, MSL `atomic_fetch_add_explicit`, SPIR-V `OpAtomicIAdd`, checked
+by our SPIR-V checker) and writes its matrix there. Each cascade then makes one indirect draw per mesh group
+(`GpuCastersDraw`). Compute buffers can now hold records of up to 4 vec4 (a matrix per instance). It runs where the device
+has compute and indirect draws and the frame has at least `GpuShadowCullMin()` (64) such casters; `GpuShadowCulling()`
+turns it off. Checked in `okay_renderer_gl`: the pebble scene (2,501 casters in 2 mesh groups) draws the same picture as
+the CPU path (mean difference 0.000); the nine bench scenes stay close to `baseline/gl` (`check_backend.py` PASS). Speed:
+on llvmpipe the "GPU" is the CPU, so this moves work between CPU threads: the pebble scene was 73.4 against 62.4 ms (the
+GPU path slower there), paired bench runs of many_objects, shadows, terrain and post were inside the noise of a machine
+loaded by other builds (load 7 on 4 threads). Not measured on a GPU, where the gain is expected; Direct3D, Vulkan and
+Metal unverified.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -475,7 +494,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
-| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-3 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade; occlusion against an earlier frame's occluders); pieces 4-5 not started |
+| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-4 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade; occlusion against an earlier frame's occluders; the sun's casters culled in a compute pass writing the indirect draws); piece 5 (LOD at import) not started |
 | 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below) | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started |
 
 ## Tests

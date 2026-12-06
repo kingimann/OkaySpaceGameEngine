@@ -570,21 +570,31 @@ public:
         p.program = bgfx::createProgram(csh, true);
         return KeepProgram(std::move(p), d.name);
     }
-    ComputeBufferHandle CreateComputeBuffer(std::uint32_t count, const float* data) override {
+    ComputeBufferHandle CreateComputeBuffer(std::uint32_t count, const float* data, std::uint16_t recordVec4s) override {
         m_error.clear();
-        if (!m_compute.compute || count == 0) { m_error = count ? "no compute here" : "an empty compute buffer"; return {}; }
-        bgfx::VertexLayout l;
-        l.begin().add(bgfx::Attrib::TexCoord7, 4, bgfx::AttribType::Float).end();   // one vec4 per element (also i_data0's stride)
+        if (!m_compute.compute || count == 0 || recordVec4s < 1 || recordVec4s > 4 || count % recordVec4s != 0) {
+            m_error = count ? "no compute here, or a record that is not 1 to 4 vec4 dividing the count" : "an empty compute buffer";
+            return {};
+        }
+        bgfx::VertexLayout l;   // a record of recordVec4s vec4: the instance data stride a draw reads it with
+        static const bgfx::Attrib::Enum kAttr[4] = {bgfx::Attrib::TexCoord7, bgfx::Attrib::TexCoord6, bgfx::Attrib::TexCoord5, bgfx::Attrib::TexCoord4};
+        l.begin();
+        for (int k = 0; k < recordVec4s; ++k) l.add(kAttr[k], 4, bgfx::AttribType::Float);
+        l.end();
+        count /= recordVec4s;   // bgfx counts records
         const std::uint16_t flags = BGFX_BUFFER_COMPUTE_READ_WRITE;   // the element format comes from the layout (4 floats)
-        const bgfx::DynamicVertexBufferHandle h = data ? bgfx::createDynamicVertexBuffer(bgfx::copy(data, count * 16u), l, flags)
+        const bgfx::DynamicVertexBufferHandle h = data ? bgfx::createDynamicVertexBuffer(bgfx::copy(data, count * recordVec4s * 16u), l, flags)
                                                        : bgfx::createDynamicVertexBuffer(count, l, flags);
         if (!bgfx::isValid(h)) { m_error = "out of compute buffer handles"; return {}; }
-        if (data) Upload((std::uint64_t)count * 16u);
+        if (data) Upload((std::uint64_t)count * recordVec4s * 16u);
+        m_computeRecord[h.idx] = recordVec4s;
         return ComputeBufferHandle{h.idx};
     }
     void UpdateComputeBuffer(ComputeBufferHandle b, std::uint32_t first, const float* data, std::uint32_t count) override {
         if (!b.Valid() || !data || count == 0) return;
-        bgfx::update(bgfx::DynamicVertexBufferHandle{b.id}, first, bgfx::copy(data, count * 16u));
+        // bgfx updates whole records: `first` and `count` are in vec4s, so a record buffer is updated from a record start.
+        const std::uint16_t rec = RecordOf(b);
+        bgfx::update(bgfx::DynamicVertexBufferHandle{b.id}, first / rec, bgfx::copy(data, count * 16u));
         Upload((std::uint64_t)count * 16u);
     }
     IndirectBufferHandle CreateIndirectBuffer(std::uint32_t commands) override {
@@ -594,7 +604,8 @@ public:
         if (!bgfx::isValid(h)) { m_error = "out of indirect buffer handles"; return {}; }
         return IndirectBufferHandle{h.idx};
     }
-    void Destroy(ComputeBufferHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::DynamicVertexBufferHandle{h.id}); }
+    void Destroy(ComputeBufferHandle h) override { if (h.Valid()) { bgfx::destroy(bgfx::DynamicVertexBufferHandle{h.id}); m_computeRecord.erase(h.id); } }
+    std::uint16_t RecordOf(ComputeBufferHandle b) const { auto it = m_computeRecord.find(b.id); return it == m_computeRecord.end() ? 1 : it->second; }
     void Destroy(IndirectBufferHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::IndirectBufferHandle{h.id}); }
     static bgfx::Access::Enum AccessOf(BufferAccess a) {
         return a == BufferAccess::Read ? bgfx::Access::Read : a == BufferAccess::Write ? bgfx::Access::Write : bgfx::Access::ReadWrite;
@@ -917,6 +928,7 @@ private:
     std::vector<std::uint8_t> m_readScratch;
     std::uint32_t m_draws = 0, m_viewsUsed = 0, m_uploads = 0, m_readbacks = 0, m_presents = 0;
     ComputeCaps m_compute;
+    std::unordered_map<std::uint16_t, std::uint16_t> m_computeRecord;   // compute buffer -> vec4s per record
     std::uint32_t m_apiFrame = 0;   // the number bgfx::frame returned last
     std::vector<std::pair<std::uint32_t, std::shared_ptr<std::vector<std::uint8_t>>>> m_lateReads;   // destroyed targets' reads in flight
     bool m_shared = false, m_swapChains = false, m_profiling = false;

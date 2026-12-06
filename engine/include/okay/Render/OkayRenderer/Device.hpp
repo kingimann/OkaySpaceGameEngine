@@ -333,8 +333,10 @@ public:
     virtual ProgramHandle CreateComputeProgram(const ComputeProgramDesc& desc) = 0;
     /// `count` vec4 elements, filled from `data` (count * 16 bytes) or zero when null; read and written by compute
     /// programs, read by draws as per-instance data.
-    virtual ComputeBufferHandle CreateComputeBuffer(std::uint32_t count, const float* data = nullptr) = 0;
-    /// Elements [first, first + count) from the CPU (count * 16 bytes), seen by the next dispatch or draw.
+    /// `recordVec4s`: vec4s per record when the buffer is per-instance data (4: a matrix, i_data0..3), else 1.
+    virtual ComputeBufferHandle CreateComputeBuffer(std::uint32_t count, const float* data = nullptr, std::uint16_t recordVec4s = 1) = 0;
+    /// Elements [first, first + count) from the CPU (count * 16 bytes), seen by the next dispatch or draw. In a buffer of
+    /// records, `first` is the start of a record.
     virtual void UpdateComputeBuffer(ComputeBufferHandle b, std::uint32_t first, const float* data, std::uint32_t count) = 0;
     /// `commands` draw commands (kIndirectCommandBytes each), written by compute programs.
     virtual IndirectBufferHandle CreateIndirectBuffer(std::uint32_t commands) = 0;
@@ -346,7 +348,8 @@ public:
     /// Run `program` over x * y * z workgroups in `view` (in view order with the draws; uniforms and textures are set as
     /// for a draw). Clears the dispatch's settings.
     virtual void Dispatch(std::uint16_t view, ProgramHandle program, std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) = 0;
-    /// Per-instance data for the next draw from a compute buffer: records [first, first + count), one vec4 each (i_data0).
+    /// Per-instance data for the next draw from a compute buffer: records [first, first + count) of the buffer's record
+    /// size (CreateComputeBuffer's recordVec4s: i_data0 .. i_data<n-1>). An indirect command's first instance counts from `first`.
     virtual void SetInstanceBuffer(ComputeBufferHandle b, std::uint32_t first, std::uint32_t count) = 0;
     /// Draw with commands [first, first + count) of `indirect` (indexed when an index buffer is set, as by
     /// SetIndexBuffer, else plain). The vertex / index buffers, state and instance data are set as for Submit.

@@ -509,6 +509,7 @@ int main() {
         ApplySceneLight(s);
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
+        SceneRenderer::GpuShadowCulling() = false;   // the CPU path: its triangle counts (indirect draws are not counted)
         auto run = [&](int bias, std::vector<std::uint8_t>& px, double& ms, std::uint64_t& tris) {
             visibility::ShadowLodBias() = bias;
             px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
@@ -532,6 +533,7 @@ int main() {
         CHECK(trCoarse < trSame);          // the shadow views draw fewer triangles
         CHECK(mean < 2.0);                 // and the picture barely changes
         visibility::ShadowLodBias() = 1;
+        SceneRenderer::GpuShadowCulling() = true;
         ShadowsEnabled() = wasOn;
     }
 
@@ -581,6 +583,7 @@ int main() {
         ApplySceneLight(s);
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
+        SceneRenderer::GpuShadowCulling() = false;   // the CPU path counts what it leaves out (the GPU path is checked below)
         auto run = [&](float texels, std::vector<std::uint8_t>& px, double& ms, SceneRenderer::Stats& st) {
             SceneRenderer::SmallCasterTexels() = texels;
             px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
@@ -604,6 +607,27 @@ int main() {
         CHECK(stSome.smallCastersSkipped > 0 && stSome.shadowCasters < stAll.shadowCasters);
         CHECK(mean < 0.5);
         SceneRenderer::SmallCasterTexels() = 1.0f;
+        // The same scene with the casters culled on the GPU (compute + indirect draws where the device has them): the same
+        // picture as the CPU path with the rule.
+        SceneRenderer::GpuShadowCulling() = true;
+        std::vector<std::uint8_t> gpu;
+        double msGpu = 0;
+        SceneRenderer::Stats stGpu;
+        run(1.0f, gpu, msGpu, stGpu);
+        run(1.0f, some, msSome, stSome);   // (GpuShadowCulling is on for this run too: only the picture is compared)
+        int bigG = 0;
+        const double meanG = MeanAbs(gpu, some, &bigG);
+        SceneRenderer::GpuShadowCulling() = false;
+        run(1.0f, some, msSome, stSome);
+        const double meanCpu = MeanAbs(gpu, some, &bigG);
+        SceneRenderer::GpuShadowCulling() = true;
+        std::printf("  GPU-culled casters: %u in %u mesh groups; %.1f ms per frame (the CPU path %.1f); pictures GPU vs CPU path:"
+                    " mean difference %.3f, %d pixels off by more than 40\n", stGpu.gpuCasters, stGpu.gpuCasterGroups, msGpu, msSome, meanCpu, bigG);
+        if (r->GetDevice()->GetComputeCaps().compute && r->GetDevice()->GetComputeCaps().drawIndirect) {
+            CHECK(stGpu.gpuCasters == 2501 && stGpu.gpuCasterGroups == 2);   // the pebbles and the floor
+            CHECK(meanCpu < 0.05 && bigG == 0);
+        }
+        (void)meanG;
         ShadowsEnabled() = wasOn;
     }
 

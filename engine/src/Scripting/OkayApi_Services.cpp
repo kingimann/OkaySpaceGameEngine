@@ -7,17 +7,25 @@
 #include "okay/Components/BuildMode.hpp"
 #include "okay/Components/Crafting.hpp"
 #include "okay/Components/DialogueRunner.hpp"
+#include "okay/Components/ActionList.hpp"
+#include "okay/Components/GridInventory.hpp"
 #include "okay/Components/Inventory.hpp"
+#include "okay/Components/InventoryUI.hpp"
+#include "okay/Components/ItemPickup.hpp"
+#include "okay/Components/LogicLinks.hpp"
 #include "okay/Components/QuestLog.hpp"
 #include "okay/Components/ScriptComponent.hpp"
+#include "okay/Components/Spawner.hpp"
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Inventory/ItemDatabase.hpp"
 #include "okay/Core/Prefs.hpp"
 #include "okay/Core/SaveData.hpp"
 #include "okay/Core/SaveGame.hpp"
 #include "okay/Core/SafeCast.hpp"
 #include "okay/Core/ScriptPaths.hpp"
+#include "okay/Core/Time.hpp"
 #include "okay/Net/Net.hpp"
 #include "okay/Net/NetworkManager.hpp"
 #include "okay/Testing/ObjectPath.hpp"
@@ -430,6 +438,37 @@ V InventoryCraft(GameObject* self, Args& a) {
     return V(Need<Crafting>(Me(self, a[2]), "Crafting").Craft(a[0].AsString(), n));
 }
 V InventoryCanCraft(GameObject* self, Args& a) { return V(Need<Crafting>(Me(self, a[1]), "Crafting").CanCraft(a[0].AsString())); }
+// The item by id, old name or display name, as the item database maps them.
+static std::string ItemId(const V& v) { return ItemDatabase::Get().Resolve(v.AsString()); }
+V InventoryAddSome(GameObject* self, Args& a) {
+    const int n = IntArg(a[1]);
+    // No Inventory (or no such object) is an answer here, not a mistake: nothing fitted.
+    Inventory* inv = ItemPickup::InventoryOf(ObjectArg(self, a[2], self));
+    return V((float)(inv ? inv->AddPartial(ItemId(a[0]), n) : n));
+}
+V InventorySelectedItem(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[0]);
+    if (auto* ui = g->GetComponent<InventoryUI>()) return V(ui->SelectedItem());
+    // The Inventory UI may sit on another object (a HUD) that shows this object's Inventory.
+    Inventory* inv = ItemPickup::InventoryOf(g);
+    if (Scene* s = g->scene(); s && inv)
+        for (InventoryUI* ui : s->FindObjectsOfType<InventoryUI>())
+            if (ui->Inv() == inv) return V(ui->SelectedItem());
+    throw ScriptApiError("'" + g->name + "' has no InventoryUI showing its Inventory (add one in the Inspector)");
+}
+V InventoryGridAdd(GameObject* self, Args& a) {
+    const int n = std::max(1, IntArg(a[1]));   // fewer than 1 adds one, as grid_add always did
+    return V(Need<GridInventory>(Me(self, a[2]), "GridInventory").AddDefined(ItemId(a[0]), n) >= 0);
+}
+V InventoryGridFits(GameObject* self, Args& a) {
+    GridInventory& g = Need<GridInventory>(Me(self, a[1]), "GridInventory");
+    const ItemDefinition* d = ItemDatabase::Get().Find(ItemId(a[0]));
+    if (!d) return V(false);
+    int x = 0, y = 0;
+    const bool room = g.FindSpot(d->gridW, d->gridH, x, y) || g.FindSpot(d->gridH, d->gridW, x, y);
+    return V(room && g.WeightAllows(d->weight));
+}
+V InventoryGridWeight(GameObject* self, Args& a) { return V(Need<GridInventory>(Me(self, a[0]), "GridInventory").TotalWeight()); }
 V InventorySetBuilding(GameObject* self, Args& a) { Need<BuildMode>(Me(self, a[1]), "BuildMode").SetActive(a[0].AsBool()); return V(); }
 V InventoryIsBuilding(GameObject* self, Args& a) { return V(Need<BuildMode>(Me(self, a[0]), "BuildMode").Active()); }
 V InventoryAddBuildPiece(GameObject* self, Args& a) {
@@ -522,6 +561,55 @@ V StoryToggleJournal(GameObject* self, Args&) {
     QuestLog* q = Quests(self, false);
     if (!q) throw ScriptApiError("the scene has no QuestLog, so there is no journal to show");
     q->ToggleJournal();
+    return V();
+}
+
+// ---- Spawners ----
+V SpawnersStart(GameObject* self, Args& a) { Need<Spawner>(Me(self, a[0]), "Spawner").StartWaves(); return V(true); }
+V SpawnersStop(GameObject* self, Args& a) { Need<Spawner>(Me(self, a[0]), "Spawner").StopWaves(); return V(true); }
+V SpawnersAlive(GameObject* self, Args& a) { return V((float)Need<Spawner>(Me(self, a[0]), "Spawner").AliveCount()); }
+
+// ---- Logic ----
+V LogicPress(GameObject* self, Args& a) {
+    LogicSource& ls = Need<LogicSource>(Me(self, a[0]), "LogicSource");
+    // A button runs its press (and its release timer); a plate, zone, timer or relay flips its output.
+    if (ls.kind == LogicSource::Kind::Button) ls.Press(); else ls.SetOutput(!ls.Output());
+    return V(true);
+}
+V LogicState(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[0]);
+    if (const auto* lt = g->GetComponent<LogicTarget>()) return V(lt->State());
+    if (const auto* ls = g->GetComponent<LogicSource>()) return V(ls->Output());
+    return V(false);
+}
+V LogicFireOutput(GameObject* self, Args& a) {
+    int n = 0;
+    for (LogicSource* ls : Me(self, a[2])->GetComponents<LogicSource>())
+        n += ls->FireOutput(a[0].AsString(), a[1].AsString());
+    return V((float)n);
+}
+V LogicSendMessage(GameObject* self, Args& a) {
+    // dup-allow: the OkayScript send_message builtin moved here (its old name is now an alias); not a new copy
+    for (ActionList* al : NeedScene(self).FindObjectsOfType<ActionList>()) al->ReceiveMessage(a[0].AsString());
+    return V();
+}
+V LogicRunAction(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    // A one-off list that is not added to the object: it runs its step once, this frame.
+    ActionList runner;
+    runner.gameObject = g;
+    runner.transform = g->transform;
+    runner.instructions = ActionList::DecodeItems(a[0].AsString());
+    const float d = ScriptDelta();
+    if (runner.BeginRun()) runner.Update(d >= 0.0f ? d : Time::DeltaTime());
+    return V();
+}
+V LogicLoadActions(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[1]);
+    const std::string text = a[0].AsString();
+    for (const ActionList* have : g->GetComponents<ActionList>())
+        if (have->ToText() == text) return V();
+    g->AddComponent<ActionList>()->FromText(text);
     return V();
 }
 

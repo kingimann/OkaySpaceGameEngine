@@ -165,6 +165,15 @@ std::string readPe(const Bytes& f, Pe& pe) {
                     static_cast<std::uint32_t>(le(f, s + 20, 4)), static_cast<std::uint32_t>(le(f, s + 16, 4))};
         pe.secs.push_back(sec);
     }
+    // "PE Format": the sections' VirtualAddresses ascend and are adjacent, each covering its VirtualSize rounded up to
+    // SectionAlignment; Windows refuses an image with a hole ("%1 is not a valid Win32 application")
+    const std::uint64_t align = le(f, opt + 32, 4);
+    if (align == 0) return "SectionAlignment is 0";
+    for (std::size_t i = 0; i + 1 < pe.secs.size(); ++i) {
+        const std::uint64_t end = (static_cast<std::uint64_t>(pe.secs[i].rva) + pe.secs[i].vsize + align - 1) / align * align;
+        if (pe.secs[i + 1].rva != end)
+            return "sections " + pe.secs[i].name + " and " + pe.secs[i + 1].name + " are not adjacent (a hole or an overlap)";
+    }
     auto fileOf = [&](std::uint32_t rva, std::size_t& at) {
         for (const Pe::Sec& s : pe.secs)
             if (rva >= s.rva && rva < s.rva + s.rawSize) {

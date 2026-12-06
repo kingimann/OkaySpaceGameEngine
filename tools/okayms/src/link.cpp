@@ -1552,6 +1552,24 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
     }
     if (outs.empty()) return Result<std::vector<uint8_t>>::fail("image has no sections");
 
+    // The debug directory's section comes before .reloc: .reloc is reserved at its largest and shrinks once the
+    // relocations are known, so it must stay the last section, or a hole opens between it and the next one ("PE
+    // Format": sections are adjacent; Windows refuses an image with a hole: "%1 is not a valid Win32 application").
+    int debug_section = -1;
+    if (options.debug) {
+        // 28-byte IMAGE_DEBUG_DIRECTORY, then an RSDS CodeView record:
+        // signature, 16-byte guid, age, and a PDB name. No PDB file is written.
+        OutSection dbg;
+        dbg.name = ".debug";
+        const uint32_t record = 24u + static_cast<uint32_t>(options.debug_pdb_path.size()) + 1u;
+        dbg.bytes.assign(28u + record, 0);
+        dbg.virtual_size = 28u + record;
+        dbg.any_data = true;
+        dbg.characteristics = kScnCntInitData | kScnMemRead;
+        outs.push_back(std::move(dbg));
+        debug_section = static_cast<int>(outs.size()) - 1;
+    }
+
     // Reserve the base-relocation section before addresses are assigned so
     // the header size includes it. The bytes are replaced once every
     // absolute address is known. IMAGE_REL_BASED_DIR64 is type 10.
@@ -1577,21 +1595,6 @@ Result<std::vector<uint8_t>> link_image(std::vector<ObjectFile> objects_in, Link
         outs.push_back(std::move(rel));
         reloc_section = static_cast<int>(outs.size()) - 1;
     }
-    int debug_section = -1;
-    if (options.debug) {
-        // 28-byte IMAGE_DEBUG_DIRECTORY, then an RSDS CodeView record:
-        // signature, 16-byte guid, age, and a PDB name. No PDB file is written.
-        OutSection dbg;
-        dbg.name = ".debug";
-        const uint32_t record = 24u + static_cast<uint32_t>(options.debug_pdb_path.size()) + 1u;
-        dbg.bytes.assign(28u + record, 0);
-        dbg.virtual_size = 28u + record;
-        dbg.any_data = true;
-        dbg.characteristics = kScnCntInitData | kScnMemRead;
-        outs.push_back(std::move(dbg));
-        debug_section = static_cast<int>(outs.size()) - 1;
-    }
-
     // NumberOfSections is 16 bits ("PE Format", "COFF File Header").
     if (outs.size() > 0xFFFFu) return Result<std::vector<uint8_t>>::fail("too many image sections (" + std::to_string(outs.size()) + ")");
     // "PE Format", "Section Table (Section Headers)": in an image the sections' VirtualAddresses are "in ascending order

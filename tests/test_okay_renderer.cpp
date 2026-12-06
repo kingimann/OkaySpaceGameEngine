@@ -27,6 +27,17 @@ void SetEnv(const char* k, const char* v) {
 bool Has(const std::vector<Backend>& v, Backend b) { for (Backend x : v) if (x == b) return true; return false; }
 }
 
+// A scene's last steps for the scene-path tests: a sun, Start / Update, the lights gathered.
+static void SunAndStart(Scene& s) {
+    s.CreateGameObject("Sun")->AddComponent<Light>();
+    s.Start(); s.Update(0.0f);
+    ApplySceneLight(s);
+}
+// The test camera: 50 degrees, 4:3, looking at the origin from `eye`.
+static Mat4 TestView(const Vec3& eye) {
+    return Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+}
+
 int main() {
     RUN_SUITE("okay_renderer");
     SetEnv("OKAY_RENDERER", nullptr);   // the developer's own setting must not decide these results
@@ -320,11 +331,9 @@ int main() {
                     g->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.001f);
                     g->transform->localPosition = Vec3{(float)(i % 8) - 4.0f, 0.2f, (float)(i / 8) - 2.0f};
                 }
-                sc2.CreateGameObject("Sun")->AddComponent<Light>();
-                sc2.Start(); sc2.Update(0.0f);
-                ApplySceneLight(sc2);
+                SunAndStart(sc2);
                 const Vec3 eye2{0, 6, 10};
-                const Mat4 vp2 = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye2, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                const Mat4 vp2 = TestView(eye2);
                 CHECK(r->RenderScene(sc2, vp2, eye2, 64, 48, clear) != nullptr);
                 const SceneRenderer::Stats on = sc ? sc->LastStats() : SceneRenderer::Stats{};
                 SceneRenderer::SmallCasterTexels() = 0.0f;
@@ -375,11 +384,9 @@ int main() {
                     mr->color = Color::FromBytes(90, 160, 220);
                     go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 1.5f};
                 }
-                many.CreateGameObject("Sun")->AddComponent<Light>();
-                many.Start(); many.Update(0.0f);
-                ApplySceneLight(many);
+                SunAndStart(many);
                 const Vec3 eye{0, 6, 8};
-                const Mat4 vp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                const Mat4 vp = TestView(eye);
                 CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
                 if (sc) {
                     const SceneRenderer::Stats& st = sc->LastStats();

@@ -137,18 +137,20 @@ struct DecodeSides {
     std::vector<float> s;       // the port's samples
     int file = 0;
     size_t bytes = 0;
-    // The port's two calls: `call(out, room)` returns its code; `count()` is the sample count the first one reported.
-    template <class Call, class Count>
-    void AskPort(Call call, Count count) {
+    // After the C++ decode (okC, err): the port's two calls, `call(out, room)` returning its code and `count()` the
+    // sample count the first one reported, then Start. `files` counts the call; `messageOf(code)` is the port's text.
+    template <class Call, class Count, class MessageOf>
+    int AskPort(Call call, Count count, MessageOf messageOf, size_t cppSampleCount, int fileNumber, size_t fileBytes,
+                int& files, int& refused) {
         code0 = call(nullptr, uint64_t(0));
         s.resize(size_t(count()));
         code = call(s.data(), uint64_t(s.size()));
-    }
-    void Describe(std::string portMessage, size_t cppSampleCount, int fileNumber, size_t fileBytes) {
-        message = std::move(portMessage);
+        message = messageOf(code);
         cppSamples = cppSampleCount;
         file = fileNumber;
         bytes = fileBytes;
+        ++files;
+        return Start(refused);
     }
     bool Show(const char* what) const {
         static int shown = 0;

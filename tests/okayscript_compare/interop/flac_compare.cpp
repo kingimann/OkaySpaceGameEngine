@@ -321,11 +321,9 @@ bool CompareDecode(const Bytes& f, Counts& n, int i) {
     DecodeSides d;
     d.okC = okay::DecodeFlac(f.data(), f.size(), a, &d.err);
     FlacInfo info{};
-    d.AskPort([&](float* out, uint64_t room) { return okay_flac_decode(f.data(), f.size(), out, room, &info); },
-              [&] { return info.samples; });
-    d.Describe(Message(d.code), a.samples.size(), i, f.size());
-    ++n.files;
-    const int start = d.Start(n.refused);
+    const int start = d.AskPort(
+        [&](float* out, uint64_t room) { return okay_flac_decode(f.data(), f.size(), out, room, &info); },
+        [&] { return info.samples; }, Message, a.samples.size(), i, f.size(), n.files, n.refused);
     if (start <= 0) return start == 0;
     ++n.decoded;
     if (a.sampleRate != info.sampleRate || a.channels != info.channels) return d.Show("format differs");

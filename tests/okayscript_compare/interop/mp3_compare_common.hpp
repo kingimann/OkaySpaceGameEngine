@@ -83,11 +83,9 @@ inline bool CompareDecode(const Bytes& f, bool trim, Counts& n, int i) {
     DecodeSides d;
     d.okC = okay::DecodeMp3(f.data(), f.size(), a, &d.err, &opt);
     Mp3Info info{};
-    d.AskPort([&](float* out, uint64_t room) { return okay_mp3_decode(f.data(), f.size(), trim, out, room, &info); },
-              [&] { return info.samples; });
-    d.Describe(Message(d.code), a.samples.size(), i, f.size());
-    ++n.files;
-    const int start = d.Start(n.refused);
+    const int start = d.AskPort(
+        [&](float* out, uint64_t room) { return okay_mp3_decode(f.data(), f.size(), trim, out, room, &info); },
+        [&] { return info.samples; }, Message, a.samples.size(), i, f.size(), n.files, n.refused);
     if (start <= 0) return start == 0;
     const std::vector<float>& s = d.s;
     auto show = [&](const char* what) { return d.Show(what); };

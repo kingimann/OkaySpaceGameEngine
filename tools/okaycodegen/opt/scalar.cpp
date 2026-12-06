@@ -151,8 +151,9 @@ bool floatFoldable(Inst::Op op) {
 }
 
 // Folds an integer instruction whose operands are known, or rewrites it by an algebraic identity into a copy, a
-// constant or a cheaper operation. A branch on a constant becomes a jump.
-void simplify(Inst& in) {
+// constant or a cheaper operation. A branch on a constant becomes a jump. With floats, a float instruction whose
+// operands are constants is folded too (foldFloatConstant).
+void simplify(Inst& in, bool floats) {
     if (in.op == Inst::Op::Vec) return;  // design note 61: nothing to fold
     if (in.op == Inst::Op::Switch) {
         foldSwitch(in);
@@ -177,7 +178,7 @@ void simplify(Inst& in) {
     }
     if (in.fp && in.dst >= 0) {
         std::int64_t v = 0;
-        if (foldFloatConstant(in, v)) {
+        if (floats && foldFloatConstant(in, v)) {
             makeConst(in, v);
             in.fp = false;
             in.fpB = false;
@@ -370,7 +371,7 @@ void applyCell(Operand& o, const std::vector<Cell>& st, bool asValue) {
 // Puts known constants and the originals of copies into an instruction's operands. A float instruction is left
 // alone (its operands are not integers), and so are float call arguments, Lea's operand (a register whose address
 // is taken) and a Call's second result.
-void rewriteUses(Inst& in, const std::vector<Cell>& st) {
+void rewriteUses(Inst& in, const std::vector<Cell>& st, bool floats) {
     if (in.op == Inst::Op::Lea) return;
     if (in.op == Inst::Op::Vec) {
         // design note 61: a vector operand reads the original of a copy only; a scalar one (a lane value, a shift count)
@@ -386,7 +387,7 @@ void rewriteUses(Inst& in, const std::vector<Cell>& st) {
     }
     // a float operand, argument or result can still read the original of a copy (the same bits); it takes no constant
     for (Operand& arg : in.fpArgs) applyCell(arg, st, false);
-    if (in.fp && in.dst >= 0 && floatFoldable(in.op)) {
+    if (floats && in.fp && in.dst >= 0 && floatFoldable(in.op)) {
         // every operand a known constant and the result one the targets agree on: take the constants (simplify folds)
         Inst probe = in;
         applyCell(probe.a, st, true);
@@ -423,8 +424,13 @@ void walk(Block& b, std::vector<Cell>& st, const std::vector<char>& taken, bool 
             scratch = *p;
             p = &scratch;
         }
-        rewriteUses(*p, st);
-        simplify(*p);
+        // Floats are folded only when rewriting, with the facts of the finished analysis. Folding them while the
+        // analysis still runs would be optimistic: on its first pass round a loop, a loop counter is still its
+        // starting value, so "i as double" would be a constant whose copies, once the counter is known to vary, are
+        // joined with a register copy into "many values" that the next rounds keep (the iteration below replaces
+        // states, it does not search for the least one), losing copy propagation the integer facts already had.
+        rewriteUses(*p, st, mutate);
+        simplify(*p, mutate);
         transfer(*p, st, taken);
         auto go = [&](const std::string& label) {
             if (!feasible) return;
@@ -525,7 +531,7 @@ void foldLocal(Function& f, const std::vector<char>& taken) {
                 for (Operand& o : in.args) sub(o, true);
                 for (Operand& o : in.memArgs) sub(o, true);
             }
-            simplify(in);
+            simplify(in, true);  // one block in order: only constants written in it, nothing optimistic
             if (in.op == Inst::Op::Call && in.b.kind == Operand::Kind::Reg) known.erase(in.b.reg);
             if (in.dst < 0) continue;
             if (!in.fp && !isTaken(taken, in.dst) && in.op == Inst::Op::Mov && in.a.kind == Operand::Kind::Imm)

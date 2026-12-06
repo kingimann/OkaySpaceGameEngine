@@ -216,7 +216,7 @@ bool Exchange(Inv& inv, const std::vector<Stack>& take, const std::vector<Stack>
 template <class Inv>
 bool ValidSlot(const Inv* inv, int i) { return inv && i >= 0 && i < (int)inv->slots.size(); }
 template <class Inv>
-void TrimTail(Inv& inv) {   // drop trailing holes (positions before them stay)
+void TrimTail(Inv& inv) {   // drop trailing holes (positions before them stay); dup-allow: slots, not text
     while (!inv.slots.empty() && Inv::Empty(inv.slots.back())) inv.slots.pop_back();
 }
 template <class Inv>

@@ -942,6 +942,9 @@ okay_okayscript_system(okay_engine NAME CHECKSUMS SOURCE okayscript/engine/core/
 # Inflate calls CRC-32 and Adler-32 through their C names (okay_crc32, okay_adler32): it needs the checksums system.
 okay_okayscript_system(okay_engine NAME INFLATE SOURCE okayscript/engine/core/inflate.okay NEEDS CHECKSUMS)
 okay_okayscript_system(okay_engine NAME DEFLATE SOURCE okayscript/engine/core/deflate.okay)
+# The input glue's decisions (engine/include/okay/Input/InputLogic.hpp): TapHold, the physical-key glue, the touch
+# controls and game input; the scene walks and OkayInput calls stay C++.
+okay_okayscript_system(okay_engine NAME INPUT SOURCE okayscript/engine/input/input.okay)
 # Animation math with no scene (AnimationCurve, HumanoidMotion): built in, but the C++ runs unless OKAY_OKAYSCRIPT_ANIMATION=1
 # is set at start (okay/Animation/AnimationLogic.hpp), while the OkayScript copy is slower per call.
 okay_okayscript_system(okay_engine NAME ANIMATION SOURCE okayscript/engine/animation/animation.okay)

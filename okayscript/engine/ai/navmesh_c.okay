@@ -1,0 +1,28 @@
+module navmesh_c
+import navmesh as nm
+
+// The C interface of navmesh.okay (docs/scripting/okayscript_systems_design.md section 21; round E8: an `export "C"`
+// list), in its own file for the reasons grid_path_c.okay gives. The mesh is the C++ NavMesh's own arrays after
+// Finalize (Vec3, NavMesh::Poly and NavMesh::Link have the same layout here), each a pointer and a count; the filter is
+// an area mask and 32 area costs (NavQueryFilter without its edge pointer), the off-mesh edges are NavOffMeshEdge.
+//   int64_t okay_navmesh_find_path(const Vec3* v, uint64_t nv, const Poly* p, uint64_t np, const Link* l, uint64_t nl,
+//                                  Vec3 boundsMin, Vec3 boundsMax, Vec3 from, Vec3 to, bool smooth, bool filtered,
+//                                  Filter f, const NavOffMeshEdge* e, uint64_t ne, Vec3* out, uint64_t room,
+//                                  int32_t* legEdges, uint64_t legRoom)      -1: no path; else the corner count
+//   int32_t okay_navmesh_nearest_poly(... the mesh ..., Vec3 p, Vec3 extents, Vec3* nearest)
+// Our own code.
+
+function FindPath(nm.Vec3[] vertices, nm.Poly[] polys, nm.Link[] links, nm.Vec3 boundsMin, nm.Vec3 boundsMax,
+                  nm.Vec3 from, nm.Vec3 to, bool smooth, bool filtered, nm.Filter f, nm.OffMeshEdge[] edges,
+                  nm.Vec3[] out, int[] legEdges) -> long {
+    return nm.FindPath(vertices, polys, links, boundsMin, boundsMax, from, to, smooth, filtered, f, edges, out, legEdges)
+}
+function NearestPoly(nm.Vec3[] vertices, nm.Poly[] polys, nm.Link[] links, nm.Vec3 boundsMin, nm.Vec3 boundsMax,
+                     nm.Vec3 p, nm.Vec3 extents, ref nm.Vec3 nearest) -> int {
+    return nm.NearestPoly(vertices, polys, links, boundsMin, boundsMax, p, extents, ref nearest)
+}
+
+export "C" "okay_navmesh_" {
+    find_path = FindPath
+    nearest_poly = NearestPoly
+}

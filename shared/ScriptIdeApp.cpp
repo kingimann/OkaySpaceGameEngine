@@ -52,7 +52,22 @@ std::string AppSettings::Serialize() const {
         o += i ? ", " : "";
         okay::json::Escape(recentFolders[i], o);
     }
-    return o + "]\n}\n";
+    o += "],\n  \"sideTab\": " + std::to_string(sideTab) + ",\n  \"sideWidth\": " + std::to_string(sideWidth) +
+         ",\n  \"runFrames\": " + std::to_string(runFrames) + ",\n  \"runArgs\": ";
+    okay::json::Escape(runArgs, o);
+    o += ",\n  \"runFolder\": ";
+    okay::json::Escape(runFolder, o);
+    o += ",\n  \"okayscriptPath\": ";
+    okay::json::Escape(okayscriptPath, o);
+    o += ",\n  \"runKinds\": {";
+    bool first = true;
+    for (const auto& kv : runKinds) {
+        o += first ? "" : ", ";
+        first = false;
+        okay::json::Escape(kv.first, o);
+        o += ": " + std::to_string(kv.second);
+    }
+    return o + "}\n}\n";
 }
 
 AppSettings AppSettings::Parse(const std::string& text) {
@@ -83,6 +98,18 @@ AppSettings AppSettings::Parse(const std::string& text) {
             if (f.IsString() && !f.string.empty() && s.recentFolders.size() < 10 &&
                 std::find(s.recentFolders.begin(), s.recentFolders.end(), f.string) == s.recentFolders.end())
                 s.recentFolders.push_back(f.string);
+    s.sideTab = whole("sideTab", 0, 5, s.sideTab);
+    s.sideWidth = whole("sideWidth", 0, 4000, s.sideWidth);
+    s.runFrames = whole("runFrames", 1, 36000, s.runFrames);
+    auto str = [&](const char* key, std::string& out) { if (const okay::json::Value* t = v.Get(key); t && t->IsString()) out = t->string; };
+    str("runArgs", s.runArgs);
+    str("runFolder", s.runFolder);
+    str("okayscriptPath", s.okayscriptPath);
+    if (const okay::json::Value* k = v.Get("runKinds"); k && k->IsObject())
+        for (const auto& kv : k->object) {
+            std::uint64_t u = 0;
+            if (!kv.first.empty() && kv.second.AsIndex(u) && u >= 1 && u <= 3 && s.runKinds.size() < 200) s.runKinds[kv.first] = (int)u;
+        }
     return s;
 }
 
@@ -140,25 +167,7 @@ std::vector<Diagnostic> CheckScript(const std::string& language, const std::stri
 
 TestRunResult TestRunScript(const std::string& language, const std::string& text,
                             const std::function<void(okay::ScriptComponent&)>& prepare) {
-    TestRunResult r;
-    try {
-        okay::Scene sandbox;
-        sandbox.physicsEnabled = false;
-        okay::GameObject* go = sandbox.CreateGameObject("ScriptTest");
-        auto* sc = go->AddComponent<okay::ScriptComponent>(language.empty() ? std::string("okayscript") : language);
-        if (prepare) prepare(*sc);
-        std::string error;
-        if (!sc->LoadSource(text, &error)) { r.message = "Compile error: " + error; return r; }
-        sandbox.Start();
-        for (int i = 0; i < 3; ++i) sandbox.Update(1.0f / 60.0f);
-        r.ok = true;
-        r.message = "Test run OK: start() + 3 update() frames (sandbox).";
-    } catch (const std::exception& e) {
-        r.message = std::string("Runtime error: ") + e.what();
-    } catch (...) {
-        r.message = "Runtime error during test run.";
-    }
-    return r;
+    return TestRunScript(language, text, 3, nullptr, prepare);   // ScriptIdeAppRun.cpp
 }
 
 const scripteditor::LanguageWords& DefaultWordsFor(const std::string& language) {
@@ -342,7 +351,14 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             }
             if (UI::BeginMenu("View")) {
                 bool changed = false;
-                if (UI::MenuItem("Project Tree", "Alt+1", settings.showTree)) { settings.showTree = !settings.showTree; changed = true; }
+                if (UI::MenuItem("Sidebar", "Alt+1", settings.showTree)) { settings.showTree = !settings.showTree; changed = true; }
+                if (UI::BeginMenu("Sidebar Page")) {
+                    static const char* const kPages[] = {"Files", "Outline", "Problems", "Search", "Run", "Examples"};
+                    for (int t = 0; t < ScriptIdeApp::Side_Count; ++t)
+                        if (UI::MenuItem(kPages[t], nullptr, settings.showTree && settings.sideTab == t)) { settings.sideTab = t; settings.showTree = true; changed = true; }
+                    UI::EndMenu();
+                }
+                if (UI::MenuItem("Output", nullptr, panel == P_Output)) openPanel(P_Output);
                 if (UI::MenuItem("Problems", nullptr, panel == P_Problems)) openPanel(P_Problems);
                 if (UI::MenuItem("Local History", nullptr, panel == P_History, d != nullptr)) openPanel(P_History);
                 UI::MenuSeparator();
@@ -357,7 +373,10 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             }
             if (UI::BeginMenu("Run")) {
                 if (UI::MenuItem("Check", "F7", false, d != nullptr)) { if (d) { check(*d); notice = std::to_string(d->problems.size()) + " problems"; } }
-                if (UI::MenuItem(cfg.runLabel.c_str(), "F5", false, d != nullptr)) run();
+                if (UI::MenuItem(cfg.runLabel.c_str(), "F5", false, d != nullptr && !proc)) run();
+                if (UI::MenuItem("Stop", "Shift+F5", false, proc != nullptr)) stopRun();
+                if (UI::MenuItem("Output Panel", nullptr, panel == P_Output)) openPanel(P_Output);
+                if (UI::MenuItem("Run Settings (sidebar)")) { settings.sideTab = ScriptIdeApp::Side_Run; settings.showTree = true; saveSettings(); }
                 const bool paused = d && d->execLine > 0;
                 if (d && UI::MenuItem("Toggle Breakpoint", "F9")) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
                 if (cfg.debug && UI::MenuItem("Continue", "F8", false, paused)) cfg.debug("continue");
@@ -377,6 +396,7 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             drawHelpMenu();
             UI::EndMenuBar();
         }
+        if (W > 680) drawRunToolbar(X + W - runToolbarWidth(), Y, runToolbarWidth(), h, modalOpen());   // Run as, Run and Stop at the right
     }
     UI::End();
 }
@@ -390,19 +410,52 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
         dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         const std::string head = folder.empty() ? std::string("No folder open") : fs::u8path(folder).filename().u8string();
-        UI::TextUnformatted(Fit(head, W - 16).c_str());
+        UI::TextUnformatted(Fit(head, W - (folder.empty() ? 16 : 72)).c_str());
         UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
         if (folder.empty()) {
             UI::TextDisabled("File > Open Folder");
             UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 6));
             drawSceneScripts(X, W, modal);
         } else {
+            // the head line's "+" (New File, New Folder) and "..." (the selected row's Rename, Delete, Reveal; a row's
+            // right-click menu has the same)
+            {
+                const UI::Vec2 back = UI::GetCursorScreenPos();
+                const float bw = 22.0f, by = Y + 4;
+                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw * 2 - 4, by));
+                if (UI::SmallButton("+##treenew") && !modal) UI::OpenPopup("##treenewpop");
+                if (UI::IsItemHovered()) UI::SetTooltip("New File or New Folder");
+                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw, by));
+                UI::BeginDisabled(treeSel.empty() || !insideProject(treeSel));
+                if (UI::SmallButton("...##treemore") && !modal) UI::OpenPopup("##treemorepop");
+                UI::EndDisabled();
+                if (UI::IsItemHovered()) UI::SetTooltip("Rename, Delete or Reveal the selected file or folder");
+                if (UI::BeginPopup("##treenewpop")) {
+                    if (UI::MenuItem("New File...")) openFileOp(1, treeSel);
+                    if (UI::MenuItem("New Folder...")) openFileOp(2, treeSel);
+                    UI::EndPopup();
+                }
+                if (UI::BeginPopup("##treemorepop")) {
+                    if (UI::MenuItem("Rename...")) openFileOp(3, treeSel);
+                    if (UI::MenuItem("Delete...")) openFileOp(4, treeSel);
+                    if (cfg.reveal && UI::MenuItem("Reveal in File Manager")) cfg.reveal(treeSel);
+                    UI::EndPopup();
+                }
+                UI::SetCursorScreenPos(back);
+            }
             UI::SetNextItemWidth(W - 16);
             UI::InputTextWithHint("##treefilter", "Filter", treeFilter, (int)sizeof treeFilter);
             UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
             if (UI::BeginChild((pre + "_treelist").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
                 drawSceneScripts(X, W, modal);
-                const std::vector<TreeRow> rows = BuildFileTree(scripts, folder, treeFilter);
+                std::vector<std::string> listed = scripts;   // folders made here with no script yet show with an "(empty)" row
+                for (const std::string& f : madeFolders) {
+                    std::error_code fec;
+                    if (!fs::is_directory(fs::u8path(f), fec)) continue;
+                    const bool has = std::any_of(scripts.begin(), scripts.end(), [&](const std::string& sp) { return sp.size() > f.size() && sp.compare(0, f.size(), f) == 0 && sp[f.size()] == '/'; });
+                    if (!has) listed.push_back(f + "/(empty)");
+                }
+                const std::vector<TreeRow> rows = BuildFileTree(listed, folder, treeFilter);
                 const std::string activePath = activeDoc() ? activeDoc()->path : std::string();
                 int hiddenBelow = -1;   // rows deeper than this are inside a closed folder
                 for (const TreeRow& r : rows) {
@@ -413,10 +466,15 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                     // Room for a chevron before the name; folders get the design's chevron (down when open) and every row
                     // faint indent guides under its parents' chevrons.
                     const std::string label = "      " + r.name + "##" + r.path;
-                    if (UI::Selectable(label.c_str(), !r.folder && r.path == activePath) && !modal) {
+                    const bool placeholder = !r.folder && r.name == "(empty)";
+                    UI::BeginDisabled(placeholder);
+                    if (UI::Selectable(label.c_str(), (!r.folder && r.path == activePath) || (r.folder && r.path == treeSel)) && !modal) {
+                        treeSel = r.path;
                         if (r.folder) { if (shut) collapsed.erase(r.path); else collapsed.insert(r.path); }
                         else openFile(r.path, 0);
                     }
+                    UI::EndDisabled();
+                    if (!placeholder && !modal) treeRowMenu(r);
                     {
                         const UI::Rect ir = UI::GetItemRect();
                         const auto& tdl = UI::GetWindowDrawList();
@@ -552,7 +610,6 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
 void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool modal) {
     const std::string pre = cfg.idPrefix;
     if (okayuiapp::BeginFilled(pre + "_panel", X, Y, W, H, kPanel, true)) {
-        const auto& dl = UI::GetWindowDrawList();
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         if (panel == P_Find) {
             UI::TextUnformatted("Find in Files");
@@ -572,23 +629,7 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             UI::InputText("##fifwith", fifWith, (int)sizeof fifWith);
             UI::SameLine();
             if (UI::Button("Replace in All Files") && !modal) replaceInFiles(findBuf, fifWith, findOpt);
-            UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
-            if (UI::BeginChild((pre + "_fiflist").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
-                if (!findError.empty()) UI::TextColored(232, 102, 92, ("Bad pattern: " + findError).c_str());
-                for (std::size_t i = 0; i < findResults.size(); ++i) {
-                    const FileMatch& r = findResults[i];
-                    std::string lineText = r.lineText;
-                    const std::size_t a = lineText.find_first_not_of(" \t");
-                    lineText = a == std::string::npos ? std::string() : lineText.substr(a);
-                    const std::string label = relative(r.file) + ":" + std::to_string(r.match.line) + "   " + lineText + "##fr" + std::to_string(i);
-                    if (UI::Selectable(label.c_str(), false) && !modal) {
-                        const std::string f = r.file;
-                        const int ln = r.match.line;
-                        openFile(f, ln);
-                    }
-                }
-            }
-            UI::EndChild();
+            drawFindResults(pre + "_fiflist", X, W, Y + H, modal);
         } else if (panel == P_Refs) {
             UI::TextUnformatted(("Uses of " + refsWord + " (" + std::to_string(refs.size()) + ")").c_str());
             UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
@@ -608,35 +649,12 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             UI::EndChild();
         } else if (panel == P_Debug) {
             drawDebugPanel(X, Y, W, H, modal);
+        } else if (panel == P_Output) {
+            drawOutputPanel(X, Y, W, H, modal);
         } else if (panel == P_Problems) {
             const Doc* d = activeDoc();
             UI::TextUnformatted(d ? ("Problems in " + d->label).c_str() : "Problems");
-            UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
-            if (UI::BeginChild((pre + "_problist").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
-                if (!d || d->problems.empty()) UI::TextDisabled("No problems");
-                int go = 0;
-                if (d)
-                    for (std::size_t i = 0; i < d->problems.size(); ++i) {
-                        const Diagnostic& p = d->problems[i];
-                        const std::string label = std::string(p.severity == 0 ? "error   " : "warning ") + "line " + std::to_string(p.line) + ": " +
-                                                  p.message + "##pr" + std::to_string(i);
-                        if (UI::Selectable(label.c_str(), false) && !modal) go = std::max(1, p.line);
-                    }
-                if (go > 0 && activeDoc()) activeDoc()->gotoLine = go;
-                // Check All Scripts: every other file's problems below the shown one's
-                std::string goFile;
-                int goLine = 0, row = 0;
-                for (const auto& kv : projectProblems) {
-                    if (d && (kv.first == d->path || kv.first == d->key)) continue;
-                    for (const Diagnostic& p : kv.second) {
-                        const std::string label = relative(kv.first) + ":" + std::to_string(p.line) + "  " +
-                                                  (p.severity == 0 ? "error: " : "warning: ") + p.message + "##pp" + std::to_string(row++);
-                        if (UI::Selectable(label.c_str(), false) && !modal) { goFile = kv.first; goLine = std::max(1, p.line); }
-                    }
-                }
-                if (!goFile.empty()) jumpTo(goFile, goLine);
-            }
-            UI::EndChild();
+            drawProblemsList(pre + "_problist", X, W, Y + H, modal);
         } else if (panel == P_History) {
             const Doc* d = activeDoc();
             UI::TextUnformatted(d ? ("Local History of " + d->label + " (a copy on every save and every 5 minutes of edits)").c_str() : "Local History");
@@ -828,7 +846,8 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
         else if (key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("into");
         else if (ctrl && key(UI::KeyId_F7) && !folder.empty()) startCheckAll();
         else if (key(UI::KeyId_F7) && d) { check(*d); notice = std::to_string(d->problems.size()) + " problems"; }
-        else if (key(UI::KeyId_F5)) run();
+        else if (shift && key(UI::KeyId_F5)) stopRun();
+        else if (key(UI::KeyId_F5)) { if (!proc) run(); }
         else if (key(UI::KeyId_F9) && d) {   // a breakpoint on the caret's line
             UI::CodeEdit& e = d->code.Edit();
             e.ToggleBreakpoint(e.Caret().line);
@@ -852,12 +871,13 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (d && d->checkedVersion != d->code.Edit().Version() && UI::GetTime() - d->editedAt > 0.4) check(*d);
 
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
+    pumpRun();                    // a running program's new output
     const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workHeight();
     const float panelH = panel == P_None ? 0.0f : std::min(240.0f, std::max(120.0f, H * 0.3f));
-    const float treeW = settings.showTree ? std::min(260.0f, std::max(160.0f, W * 0.22f)) : 0.0f;
+    const float treeW = sideWidthFor(W);   // the sidebar (ScriptIdeAppSide.cpp): a thin rail when it is collapsed
     const float bodyY = Y + menuH, bodyH = std::max(40.0f, H - menuH - statusH);
     drawMenu(X, Y, W, menuH);
-    if (treeW > 0) drawTree(X, bodyY, treeW, bodyH, modal);
+    if (treeW > 0) drawSide(X, bodyY, treeW, bodyH, modal);
     const float cx = X + treeW, cw = std::max(40.0f, W - treeW);
     drawTabs(cx, bodyY, cw, tabH, modal);
     const float fbH = activeDoc() ? findBarHeight() : 0.0f, cfH = conflictHeight();
@@ -865,6 +885,7 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (fbH > 0) drawFindBar(cx, bodyY + tabH, cw, fbH, modal);   // after the code, so its field can take the keyboard from it
     if (cfH > 0) drawConflict(cx, bodyY + tabH + fbH, cw, cfH, modal);
     if (panelH > 0) drawPanel(cx, bodyY + bodyH - panelH, cw, panelH, modal);
+    if (settings.showTree && treeW > 0) drawSideSplitter(X + treeW, bodyY, bodyH, treeW, modal);   // over the code's edge, so it gets the pointer
     if (statusH > 24.0f) drawWork(X, Y + H - statusH, W, statusH - 24.0f);
     drawStatus(X, Y + H - 24.0f, W, 24.0f);
     if (goOpen) drawGoToFile(X, Y, W, H);
@@ -874,12 +895,13 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (picker != K_None) drawPicker(X, Y, W, H);
     if (renameOpen) drawRename(X, Y, W, H);
     if (refOpen) drawQuickReference(X, Y, W, H);
+    if (fileOp) drawFileOp(X, Y, W, H);
 }
 
 // ---- ScriptIdeApp -----------------------------------------------------------------------------------------------------------
 
 ScriptIdeApp::ScriptIdeApp(Config config) : m(new Impl(std::move(config))) {}
-ScriptIdeApp::~ScriptIdeApp() { m->saveSettings(); }
+ScriptIdeApp::~ScriptIdeApp() { m->stopRun(); m->saveSettings(); }
 
 bool ScriptIdeApp::OpenFolder(const std::string& folder) { return m->openFolder(folder); }
 bool ScriptIdeApp::OpenFile(const std::string& path, int line) { return m->openFile(path, line); }

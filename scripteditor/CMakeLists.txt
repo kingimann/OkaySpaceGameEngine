@@ -15,6 +15,9 @@ add_library(okay_script_editor_app STATIC
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppNav.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppWork.cpp          # find / replace, go to line / symbol / definition, references, history
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppEdit.cpp         # format, rename with a preview, quick fixes, join lines, signature help
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppView.cpp         # minimap, pinned header, changed lines, the disk, Insert and Help
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppRun.cpp          # Run: a game script in a sandbox scene, a program through okayscript, the Output panel
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppSide.cpp         # the sidebar: Files, Outline, Problems, Search, Run, Examples
+    ${CMAKE_SOURCE_DIR}/shared/ChildProcess.cpp             # a program started with its output read while it runs (no shell)
     ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp                # the headless model: script list, tree, Go to File, find, lint, Local History
     ${CMAKE_SOURCE_DIR}/editor/ScriptEditorCodeEdit.cpp)    # OkayUI::CodeEdit with a script language's words and the code font
 target_include_directories(okay_script_editor_app PUBLIC ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/editor)
@@ -27,7 +30,8 @@ endif()
 
 add_executable(okay-script-editor
     main.cpp
-    ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp)   # File > Open Folder > Browse...: the system's folder dialog
+    ${CMAKE_SOURCE_DIR}/shared/FileDialog.cpp    # File > Open Folder > Browse...: the system's folder dialog
+    ${CMAKE_SOURCE_DIR}/editor/LaunchFile.cpp)   # the sidebar's Reveal in File Manager (the editor's own; no shell)
 target_link_libraries(okay-script-editor PRIVATE okay_script_editor_app okay_ui_soft okay::engine)
 target_compile_features(okay-script-editor PRIVATE cxx_std_17)
 okay_win_version(okay-script-editor "OkaySpace Script Editor" "OkaySpaceScriptEditor.exe" ICON "${CMAKE_SOURCE_DIR}/launcher/okayspace.ico")

@@ -1,0 +1,83 @@
+module perception
+import okay.math
+
+// The engine's sight and hearing maths (engine/src/AI/Perception.cpp: HorizontalDistance, InSightCone and Sense) in
+// OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections 23.3 and 58;
+// docs/status/okayscript_migration.md, "AI and navigation"). The C++ stays the engine's code; nothing in the engine
+// calls this yet. The sight ray (SightLineClear) asks the scene's physics, so it stays in C++: Sense here takes its
+// answer as `lineClear` (the caller casts the ray only when settings.lineOfSight is on, as the C++ does).
+//
+// Written from our own C++ (the same float operations in the same order, the same constants) and plain geometry: the
+// target is inside the cone when the angle between the horizontal facing and the horizontal direction to the target,
+// acos of their normalised dot product, is at most half the cone's width. No outside source. Our own code.
+// Its C interface (for the comparison test and, later, the engine) is perception_c.okay beside it. The module name is
+// short (`perception`, not `engine.ai.perception`): an import is looked for beside the importing file, and the C interface
+// and the shipped example (examples/okayscript_ai) import it from there.
+// tests/okayscript_compare/interop/perception_compare.cpp checks it against the C++ on random positions and settings.
+
+// okay::Vec3: three floats.
+public struct Vec3 {
+    float x
+    float y
+    float z
+}
+
+// okay::SenseSettings, laid out the same (four floats and a bool, in the C++ order).
+public struct SenseSettings {
+    float sightRange
+    float fieldOfView
+    bool lineOfSight
+    float eyeHeight
+    float hearingRange
+}
+
+// okay::SenseResult, laid out the same.
+public struct SenseResult {
+    float distance
+    bool inRange
+    bool inCone
+    bool lineClear
+    bool canSee
+    bool heard
+    bool noticed
+}
+
+// Distance on X/Z only: a target on a ledge is not "far" because it is above you.
+public function HorizontalDistance(Vec3 a, Vec3 b) -> float {
+    float dx = a.x - b.x
+    float dz = a.z - b.z
+    return math.Sqrt(dx * dx + dz * dz)
+}
+
+// The target lies inside a cone of `fieldOfViewDegrees` (full width) around the horizontal part of `forward`. 359
+// degrees or more sees all around; standing on the target, or facing straight up or down, counts as inside.
+public function InSightCone(Vec3 origin, Vec3 forward, Vec3 target, float fieldOfViewDegrees) -> bool {
+    if (fieldOfViewDegrees >= 359.0) { return true }
+    float dx = target.x - origin.x
+    float dz = target.z - origin.z
+    float len = math.Sqrt(dx * dx + dz * dz)
+    if (len <= 0.00001) { return true }
+    float tx = dx / len
+    float tz = dz / len
+    float fm = math.Sqrt(forward.x * forward.x + forward.z * forward.z)
+    if (fm < 0.00001) { return true }
+    float dot = (tx * forward.x + tz * forward.z) / fm
+    if (dot > 1.0) { dot = 1.0 }
+    if (dot < -1.0) { dot = -1.0 }
+    float degreesPerRadian = 57.29578
+    return math.Acos(dot) * degreesPerRadian <= fieldOfViewDegrees * 0.5
+}
+
+// One sight and hearing check. `lineClear` is the sight ray's answer (ignored, taken as clear, when
+// settings.lineOfSight is off).
+public function Sense(Vec3 origin, Vec3 forward, Vec3 target, SenseSettings settings, bool lineClear) -> SenseResult {
+    float d = HorizontalDistance(origin, target)
+    bool clear = true
+    if (settings.lineOfSight) { clear = lineClear }
+    bool inRange = d <= settings.sightRange
+    bool inCone = InSightCone(origin, forward, target, settings.fieldOfView)
+    bool canSee = inRange && inCone && clear
+    bool heard = settings.hearingRange > 0.0 && d <= settings.hearingRange
+    return SenseResult { distance = d, inRange = inRange, inCone = inCone, lineClear = clear, canSee = canSee,
+                         heard = heard, noticed = canSee || heard }
+}

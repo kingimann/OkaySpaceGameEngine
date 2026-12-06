@@ -28,8 +28,8 @@ when one is done and we take it off.
    then `supabase functions deploy session-ticket`. Steps: [anticheat.md](docs/online/anticheat.md) "Nothing is deployed. To go live".
 4. **Smaller server steps, if not done yet** (each one switches on a launcher feature that is already built):
    - chat invites and blocking: run `docs/sql/chat_invites.sql`, then run `docs/sql/blocks.sql` again;
-   - crash reports into GitHub issues: run `docs/sql/crash_reports.sql`, set the variable `CRASH_ISSUES_ENABLED` to
-     `true` ([try it 7f](docs/try_it/7f-crash-reports-detailed-report-sending-gi.md));
+   - crash reports: run `docs/sql/crash_reports.sql`; reports stay in our Supabase table, read only by us (your
+     2026-12-06 decision: Supabase, not GitHub), so leave the variable `CRASH_ISSUES_ENABLED` unset;
    - voice calls: run the voice relay on a public machine and type its address in Settings > Chat
      ([voice-server.md](docs/audio/voice-server.md));
    - nightly clean-up of old anti-cheat records: turn on the `pg_cron` extension in Supabase (until then run

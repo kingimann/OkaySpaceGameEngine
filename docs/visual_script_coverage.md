@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1788 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1794 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -62,6 +62,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Animation.state` | `Fn.Okay.Animation.state` |
 | `Okay.Audio.group_volume` | `Fn.Okay.Audio.group_volume` |
 | `Okay.Audio.is_playing` | `Fn.Okay.Audio.is_playing` |
+| `Okay.Audio.master_volume` | `Fn.Okay.Audio.master_volume` |
 | `Okay.Audio.one_shot` | `Fn.Okay.Audio.one_shot` |
 | `Okay.Audio.one_shot_at` | `Fn.Okay.Audio.one_shot_at` |
 | `Okay.Audio.pause` | `Fn.Okay.Audio.pause` |
@@ -70,6 +71,8 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Audio.set_3d` | `Fn.Okay.Audio.set_3d` |
 | `Okay.Audio.set_group_volume` | `Fn.Okay.Audio.set_group_volume` |
 | `Okay.Audio.set_looping` | `Fn.Okay.Audio.set_looping` |
+| `Okay.Audio.set_master_volume` | `Fn.Okay.Audio.set_master_volume` |
+| `Okay.Audio.set_muted` | `Fn.Okay.Audio.set_muted` |
 | `Okay.Audio.set_pitch` | `Fn.Okay.Audio.set_pitch` |
 | `Okay.Audio.set_volume` | `Fn.Okay.Audio.set_volume` |
 | `Okay.Audio.stop` | `Fn.Okay.Audio.stop` |
@@ -232,13 +235,16 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Transform.face` | `Fn.Okay.Transform.face` |
 | `Okay.Transform.forward` | `Fn.Okay.Transform.forward` |
 | `Okay.Transform.local_position` | `Fn.Okay.Transform.local_position` |
+| `Okay.Transform.local_rotation` | `Fn.Okay.Transform.local_rotation` |
 | `Okay.Transform.move_by` | `Fn.Okay.Transform.move_by` |
+| `Okay.Transform.move_local_by` | `Fn.Okay.Transform.move_local_by` |
 | `Okay.Transform.move_toward` | `Fn.Okay.Transform.move_toward` |
 | `Okay.Transform.position` | `Fn.Okay.Transform.position` |
 | `Okay.Transform.right` | `Fn.Okay.Transform.right` |
 | `Okay.Transform.rotation` | `Fn.Okay.Transform.rotation` |
 | `Okay.Transform.scale` | `Fn.Okay.Transform.scale` |
 | `Okay.Transform.set_local_position` | `Fn.Okay.Transform.set_local_position` |
+| `Okay.Transform.set_local_rotation` | `Fn.Okay.Transform.set_local_rotation` |
 | `Okay.Transform.set_position` | `Fn.Okay.Transform.set_position` |
 | `Okay.Transform.set_rotation` | `Fn.Okay.Transform.set_rotation` |
 | `Okay.Transform.set_scale` | `Fn.Okay.Transform.set_scale` |

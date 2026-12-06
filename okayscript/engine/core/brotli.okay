@@ -345,13 +345,13 @@ public function Message(int code) -> string_view {
 // stops at the next check, as in the C++. Bits of `buf` above `have` are either zero or the stream's own next bits (a
 // load of 8 bytes at once ORs in more than it counts; those bits are ORed in again at the same place later).
 struct Bits {
-    ptr<unsigned char> src
-    unsigned long n
-    unsigned long next     // index of the next byte to load (past n: a zero byte that does not exist)
-    unsigned long buf      // loaded bits, the oldest in bit 0
-    unsigned long have     // bits in buf
+    public ptr<unsigned char> src
+    public unsigned long n
+    public unsigned long next     // index of the next byte to load (past n: a zero byte that does not exist)
+    public unsigned long buf      // loaded bits, the oldest in bit 0
+    public unsigned long have     // bits in buf
 
-    unsafe function Load(ref this) {
+    public unsafe function Load(ref this) {
         if (next + 8 <= n) {
             buf = buf | (((src + next) as ptr<unsigned long>)[0] << have)
             next += (63 - have) >> 3
@@ -366,7 +366,7 @@ struct Bits {
             have += 8
         }
     }
-    unsafe function Get(ref this, unsigned long k) -> unsigned long {   // k <= 24
+    public unsafe function Get(ref this, unsigned long k) -> unsigned long {   // k <= 24
         if (have < k) {
             Load()
         }
@@ -375,18 +375,18 @@ struct Bits {
         have -= k
         return v
     }
-    function BitsUsed(this) -> unsigned long {
+    public function BitsUsed(this) -> unsigned long {
         return next * 8 - have
     }
-    function Overrun(this) -> bool {
+    public function Overrun(this) -> bool {
         return next * 8 - have > n * 8
     }
     // Moves to the next byte boundary; false when a skipped bit is not zero.
-    unsafe function ToByteBoundary(ref this) -> bool {
+    public unsafe function ToByteBoundary(ref this) -> bool {
         return Get((8 - (next * 8 - have) % 8) % 8) == 0
     }
     // At a byte boundary: drops the loaded bytes, so that `next` is the input position.
-    function Unload(ref this) {
+    public function Unload(ref this) {
         next = (next * 8 - have) / 8
         buf = 0
         have = 0
@@ -414,13 +414,13 @@ const unsigned long kRootBits = 8
 const unsigned long kHead = 33
 
 struct Pool {
-    ptr<unsigned int> w
-    unsigned long len      // words in use
-    unsigned long room     // words the caller's buffer holds
-    ptr<unsigned char> ctx
-    extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
+    public ptr<unsigned int> w
+    public unsigned long len      // words in use
+    public unsigned long room     // words the caller's buffer holds
+    public ptr<unsigned char> ctx
+    public extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
-    unsafe function Reserve(ref this, unsigned long words) {
+    public unsafe function Reserve(ref this, unsigned long words) {
         unsigned long need = len + words
         if (need <= room) {
             return
@@ -744,12 +744,12 @@ unsafe function ReadCount256(ref Bits b) -> unsigned long {
 
 // ---- block switching (section 6)
 struct Blocks {
-    unsigned long types
-    unsigned long type
-    unsigned long previous
-    unsigned long left
-    unsigned long typeCode
-    unsigned long countCode
+    public unsigned long types
+    public unsigned long type
+    public unsigned long previous
+    public unsigned long left
+    public unsigned long typeCode
+    public unsigned long countCode
 }
 
 // A block count, or -1.
@@ -897,14 +897,14 @@ unsafe function ReadContextMap(unsigned long trees, ptr<unsigned char> map, unsi
 
 // ---- the output: the caller's own buffer, grown through its function, only up to the cap
 struct Output {
-    ptr<unsigned char> data
-    unsigned long room      // bytes the caller's buffer holds
-    unsigned long limit
-    ptr<unsigned char> ctx
-    extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
+    public ptr<unsigned char> data
+    public unsigned long room      // bytes the caller's buffer holds
+    public unsigned long limit
+    public ptr<unsigned char> ctx
+    public extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> grow
 
     // Room for `need` bytes in all (the caller has checked need <= limit): geometric growth, never past the cap.
-    unsafe function Room(ref this, unsigned long need) {
+    public unsafe function Room(ref this, unsigned long need) {
         if (need <= room) {
             return
         }
@@ -939,18 +939,18 @@ unsafe function CopyBack(ptr<unsigned char> d, unsigned long back, unsigned long
 
 // The per-meta-block state: the block categories, the context maps, the trees.
 struct Meta {
-    Blocks b0                      // literals
-    Blocks b1                      // insert-and-copy commands
-    Blocks b2                      // distances
-    unsigned char[16384] litMap    // 64 per literal block type
-    unsigned char[1024] distMap    // 4 per distance block type
-    unsigned char[256] modes
-    unsigned int[256] litT         // the trees' tables (T) and masks
-    unsigned int[256] litMask
-    unsigned int[256] insT
-    unsigned int[256] insMask
-    unsigned int[256] distT
-    unsigned int[256] distMask
+    public Blocks b0                      // literals
+    public Blocks b1                      // insert-and-copy commands
+    public Blocks b2                      // distances
+    public unsigned char[16384] litMap    // 64 per literal block type
+    public unsigned char[1024] distMap    // 4 per distance block type
+    public unsigned char[256] modes
+    public unsigned int[256] litT         // the trees' tables (T) and masks
+    public unsigned int[256] litMask
+    public unsigned int[256] insT
+    public unsigned int[256] insMask
+    public unsigned int[256] distT
+    public unsigned int[256] distMask
 }
 
 unsafe function MaskOf(ptr<unsigned int> w, unsigned long t) -> unsigned int {

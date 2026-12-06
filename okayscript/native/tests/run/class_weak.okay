@@ -4,14 +4,14 @@ import okay.mem
 // `weak` fields (design note 38) do not keep an object alive. Reading one gives a T?: Has(object) while the object is
 // alive, None once it has ended. A weak field is set from a T or a T?.
 class Node {
-    long id
-    weak Node parent
+    public long id
+    public weak Node parent
     List<Node> children
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
-    function Add(Node c) {
+    public function Add(Node c) {
         children.Push(c)
         c.parent = this
     }
@@ -22,8 +22,8 @@ class Node {
 
 // A weak field may sit in a struct too: the struct then needs cleanup (it lets its weak reference go).
 struct Link {
-    weak Node to
-    long k
+    public weak Node to
+    public long k
 }
 
 function LinkId(Link l) -> long {

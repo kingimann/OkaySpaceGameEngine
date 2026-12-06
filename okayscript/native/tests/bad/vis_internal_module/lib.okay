@@ -1,0 +1,8 @@
+module lib
+
+public struct Store {
+    internal long count  // this module only
+    public constructor() {
+        count = 1
+    }
+}

@@ -8,7 +8,7 @@ enum LoadError {
 }
 
 struct Note {
-    long id
+    public long id
     destructor() {
         print(id)
     }

@@ -3,8 +3,8 @@ import okay.thread
 
 // spawn with copied arguments and results of several kinds: a whole number, a float, a struct, nothing.
 struct Pair {
-    long a
-    double b
+    public long a
+    public double b
 }
 
 function Square(long x) -> long {

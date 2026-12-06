@@ -88,15 +88,15 @@ A struct's own destructor runs first, then its fields are cleaned up in the orde
 
 ```okayscript run
 struct Noisy {
-    string_view name
+    public string_view name
     destructor() {
         print(name)
     }
 }
 
 struct Pair {
-    Noisy first
-    Noisy second
+    public Noisy first
+    public Noisy second
     destructor() {
         print("pair")
     }
@@ -125,7 +125,7 @@ A destructor cannot be called by hand:
 module main
 
 struct Temp {
-    long id
+    public long id
     destructor() { print(id) }
 }
 
@@ -204,7 +204,7 @@ This program shows moves into a function, out of a function, on one path of an `
 
 ```okayscript run
 struct Res {
-    int id
+    public int id
     destructor() {
         print(-id)
     }
@@ -261,8 +261,8 @@ copy does not change the original:
 
 ```okayscript run
 struct Point {
-    int x
-    int y
+    public int x
+    public int y
 }
 
 Point a = Point { x = 1, y = 2 }
@@ -354,7 +354,7 @@ main.okay:7:9: error OS2048: `Inc` changes this argument: write `ref` before it
 module main
 
 struct Point {
-    int x
+    public int x
     int y
 }
 
@@ -446,12 +446,12 @@ statement (read, assigned, passed as `ref`, or used to call a method); it cannot
 
 ```okayscript run
 struct Scores {
-    int[4] values
+    public int[4] values
 
-    function At(ref this, unsigned long i) -> ref int {
+    public function At(ref this, unsigned long i) -> ref int {
         return values[i]
     }
-    function Get(this, unsigned long i) -> ref int {
+    public function Get(this, unsigned long i) -> ref int {
         return values[i]
     }
 }
@@ -712,10 +712,10 @@ stale pointer crashes the program with a segmentation fault (no panic message), 
 
 ```okayscript run
 struct Four {
-    int a
-    int b
-    int c
-    int d
+    public int a
+    public int b
+    public int c
+    public int d
 }
 
 unsafe function Poke(ptr<int> p, int v) {
@@ -933,12 +933,12 @@ import okay.mem
 
 class Counter {
     long id
-    long hits = 10
+    public long hits = 10
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
-    function Hit(ref this) {
+    public function Hit(ref this) {
         hits += 1
     }
     destructor() {
@@ -1016,14 +1016,14 @@ child pointing back at its parent) are written without leaking.
 import okay.mem
 
 class Node {
-    long id
-    weak Node parent
+    public long id
+    public weak Node parent
     List<Node> children
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
-    function Add(Node c) {
+    public function Add(Node c) {
         children.Push(c)
         c.parent = this
     }
@@ -1072,9 +1072,9 @@ would have (the exit code is not changed). Release builds count nothing and prin
 ```okayscript run
 class Person {
     string name
-    Person? friend
+    public Person? friend
 
-    constructor(string_view n) {
+    public constructor(string_view n) {
         name = string(n)   // its own copy: a class object cannot keep a view (the view rule)
     }
 }

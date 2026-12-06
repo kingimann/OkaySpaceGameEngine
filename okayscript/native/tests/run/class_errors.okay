@@ -9,8 +9,8 @@ enum Oops {
 }
 
 class Res {
-    long id
-    constructor(long i) {
+    public long id
+    public constructor(long i) {
         id = i
     }
     destructor() {
@@ -19,9 +19,9 @@ class Res {
 }
 
 class Holder {
-    Res first
-    Res second
-    constructor(Res a, Res b) {
+    public Res first
+    public Res second
+    public constructor(Res a, Res b) {
         first = a
         second = b
     }

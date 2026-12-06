@@ -145,7 +145,7 @@ All numbers little-endian. A fixed 32-byte header, then tagged sections (4-lette
 |---|---|
 | 0-7 | magic `89 4F 4B 42 43 0D 0A 1A` (`\x89OKBC\r\n\x1A`: not text, and a text-mode copy damages it visibly) |
 | 8-9, 10-11 | format version major, minor (now 1.0): another major is refused; a newer minor loads if it has no section this reader must know |
-| 12-13 | language version (now 2; 2026-11-30: `line` carries the column, the tokens `~ << >> is` in `binary` / `unary`): another is refused ("compile the script again from its source") |
+| 12-13 | language version (now 3; 2026-11-30: `line` carries the column, the tokens `~ << >> is` in `binary` / `unary`; 2026-12-05: a member's visibility byte is 0 private, 1 public or 2 internal, and `new` names its arguments with a name list in `c`): another is refused ("compile the script again from its source") |
 | 14 | value kind: 0 = the same on any value type, 1 = has 64-bit whole numbers (`123L`; the engine runs them as floats, as it runs the source) |
 | 15 | reserved, 0 |
 | 16-19 | flags: none defined; any set flag is refused |

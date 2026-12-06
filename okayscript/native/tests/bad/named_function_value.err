@@ -1,0 +1,1 @@
+bad/named_function_value.okay:2:9: error OS2196: a function value (its type has no parameter names) takes its arguments by position only: leave out `b:`

@@ -6,7 +6,7 @@ enum E {
 }
 
 struct Box {
-    long v
+    public long v
 }
 
 function Inside(ref Box b) -> ref long throws E {

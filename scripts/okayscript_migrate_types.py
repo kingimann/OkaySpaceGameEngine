@@ -144,13 +144,34 @@ Step 8, opt-in with --loops (alone; round E6, design note 70: `foreach` over a L
   In code files; a file with "okayscript-migrate: keep", the benchmarks (tests/compare, whose text bench_check.py
   scales) and the tests whose expected output names columns (bad/, panic/) are left as they are.
 
+Step 9, opt-in with --visibility (alone; owner point 3, design note 75: a member of a struct or class with no
+visibility word is private to its type):
+
+    public struct P {              public struct P {
+        long x              ->         public long x        (x is read outside P: from another module, or by top-level
+        constructor(long a)            public constructor(long a)   code or a function outside P in the same module)
+    }                              }
+
+  The compiler finds them: `okayscript check --visibility-list FILE` lists each declaration a use needs made visible
+  ("file:line:col: public", or `internal` for a member of the library used by its own module outside its type), and
+  the methods that implement an interface (which must be public). The word goes before the declaration (after its
+  attributes); an `internal` or `private` written there is replaced by a wider word, never by a narrower one. Code
+  files: every .okay file given is checked as a program (a folder NAME/ with NAME/main.okay: main.okay); --markdown:
+  every ```okayscript block (not vm) with the `file=` blocks before it beside it. The tests of the refusals (a test
+  whose NAME.err, or a block whose `error=`, is OS2190 or OS2192) are left as they are. The library's files
+  (okayscript/okay/*.okay) are inside the compiler: the step edits them and says so; build the compiler again
+  (okayscript/native/build.sh) and run the step again until it changes nothing. --okayscript PATH names the compiler
+  (default okayscript/native/build/okayscript). `okayscript migrate` has the same step for a person's own project
+  (okayscript/src/Migrate.cpp, step 9; the words and the refusal codes are MigrateRules.inc's [visibility] and refused).
+
   okayscript_migrate_types.py [--check] [--types-only|--declarations-only|--modules-only|--wrapping-only|--maths-only|
-                              --toplevel|--text-tools|--loops] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
+                              --toplevel|--text-tools|--loops|--visibility] [--native] [--messages|--markdown|--cpp|--scene|--text] FILE_OR_DIR...
                                                          rewrite in place (--check: only list; --types-only: step 1;
                                                          --declarations-only: step 2, for the tests of refused type
                                                          names; --modules-only: step 3; --wrapping-only: step 4;
                                                          --maths-only: step 5; with none, all five; --toplevel: step 6
-                                                         only; --text-tools: step 7 only; --loops: step 8 only)
+                                                         only; --text-tools: step 7 only; --loops: step 8 only;
+                                                         --visibility [--okayscript PATH]: step 9 only)
   okayscript_migrate_types.py --self-test
 
 Exit code 0 when done (with --check: 0 when nothing needs rewriting, 1 when something does), 2 on usage problems.
@@ -1782,8 +1803,182 @@ def self_test():
         if got != (want if want is not None else src):
             bad += 1
             print(f"FAIL loops: {src!r}\n  want {want!r}\n  got  {got!r}")
+    # step 9: where the word goes (the compiler finds the places; the tool only writes the word there)
+    vis_cases = [
+        (["    long x"], 1, 5, "public", ["    public long x"]),
+        (["    @json(skip) long x"], 1, 17, "public", ["    @json(skip) public long x"]),
+        (["    internal long x"], 1, 5, "public", ["    public long x"]),
+        (["    public long x"], 1, 5, "internal", ["    public long x"]),  # never narrower
+        (["struct P { long a; long b }"], 1, 20, "public", ["struct P { long a; public long b }"]),
+    ]
+    for lines, line, col, word, want in vis_cases:
+        got = list(lines)
+        _vis_apply(got, line, col, word)
+        if got != want:
+            bad += 1
+            print(f"FAIL visibility: {lines!r} {line}:{col} {word}\n  want {want!r}\n  got  {got!r}")
     print(f"okayscript_migrate_types self-test: {'ok' if not bad else str(bad) + ' failed'}")
     return 1 if bad else 0
+
+
+# ---- step 9: visibility (design note 75)
+VIS_RANK = {w: i for i, w in enumerate(RULES["visibility"]["words"])}  # narrowest first
+VIS_LINE = re.compile(r"^(.+):(\d+):(\d+): (public|internal)$")
+
+
+def _vis_list(ok, path, cwd, extra=None):
+    """The compiler's list for one program: [(file as printed, line, col, word)]. A test's NAME.flags (its target,
+    `--emit obj`) goes with it."""
+    import subprocess
+    extra = list(extra or [])
+    flags = os.path.join(cwd, path[:-5] + ".flags") if path.endswith(".okay") else ""
+    if flags and os.path.exists(flags):
+        words = open(flags, encoding="utf-8").read().split()
+        for i, w in enumerate(words):
+            if w in ("--emit", "--target") and i + 1 < len(words):
+                extra += [w, words[i + 1]]
+    r = subprocess.run([ok, "check", "--visibility-list", path] + extra, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0 and "--emit obj" in r.stderr and "--emit" not in extra:  # a file for C to link (interop)
+        r = subprocess.run([ok, "check", "--visibility-list", path, "--emit", "obj"] + extra, cwd=cwd,
+                           capture_output=True, text=True)
+    out = []
+    for line in r.stdout.splitlines():
+        m = VIS_LINE.match(line)
+        if m:
+            out.append((m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)))
+    return out
+
+
+def _vis_apply(lines, line, col, word):
+    """Put `word` before the declaration at line:col (1-based) of `lines`; True when the text changed."""
+    i, c = line - 1, col - 1
+    if i < 0 or i >= len(lines):
+        return False
+    text = lines[i]
+    rest = text[c:]
+    m = re.match(r"(public|internal|private)\b\s*", rest)
+    if m:
+        if VIS_RANK[m.group(1)] >= VIS_RANK[word]:
+            return False
+        lines[i] = text[:c] + word + " " + rest[m.end():]
+        return True
+    lines[i] = text[:c] + word + " " + rest
+    return True
+
+
+def _vis_where(printed, cwd, root):
+    """A file the compiler printed: the library's (`okay/...`) or one relative to where it ran."""
+    if printed.startswith("okay/"):
+        return os.path.join(root, "okayscript", printed)
+    return os.path.normpath(os.path.join(cwd, printed))
+
+
+VIS_REFUSALS = tuple(dict(RULES["refused"]["pairs"])["visibility"].split())  # their tests keep their missing words
+
+
+def _vis_entries(paths):
+    """The programs to check: each .okay file, or a test folder's main.okay; not the tests whose expected error (NAME.err)
+    is one of the visibility refusals."""
+    for f in files(paths, "code"):
+        d = os.path.dirname(f)
+        if os.path.exists(os.path.join(d, "main.okay")) and os.path.basename(f) != "main.okay":
+            continue  # a module of a test folder: checked through its main.okay
+        err = f[:-5] + ".err"
+        if os.path.exists(err) and any(c in open(err, encoding="utf-8").read() for c in VIS_REFUSALS):
+            continue
+        yield f
+
+
+def visibility(paths, kind, ok, check=False):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    edits = {}  # file -> {(line, col): word}
+    library = os.path.join(root, "okayscript", "okay")
+
+    def note(path, line, col, word):
+        # the library's own uses outside a type need only `internal`; everywhere else `public` (what a program shares)
+        if not path.startswith(library + os.sep) and word == "internal":
+            word = "public"
+        cur = edits.setdefault(path, {}).get((line, col))
+        if cur is None or VIS_RANK[word] > VIS_RANK[cur]:
+            edits[path][(line, col)] = word
+
+    md_blocks = {}  # temporary file -> (markdown file, first body line, 1-based)
+    tmp = None
+    if kind == "markdown":
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="okvis")
+        for page in files(paths, "markdown"):
+            lines = open(page, encoding="utf-8").read().split("\n")
+            pending = []
+            i = 0
+            while i < len(lines):
+                m = re.match(r"^```okayscript\b(.*)$", lines[i])
+                if not m:
+                    i += 1
+                    continue
+                info = m.group(1).split()
+                start = i + 2
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("```"):
+                    j += 1
+                body = "\n".join(lines[i + 1:j]) + "\n"
+                i = j + 1
+                if "vm" in info or any(w in ("error=" + c for c in VIS_REFUSALS) for w in info):
+                    pending = [] if "vm" not in info else pending  # a refusal's blocks keep their missing words
+                    continue
+                name = next((w.split("=", 1)[1] for w in info if w.startswith("file=")), None)
+                d = os.path.join(tmp, f"b{len(md_blocks)}")
+                if name:
+                    pending.append((name, body, start))
+                    continue
+                os.makedirs(d)
+                for (n, b, st) in pending:
+                    fp = os.path.join(d, n)
+                    open(fp, "w", encoding="utf-8").write(b)
+                    md_blocks[fp] = (page, st)
+                pending = []
+                fp = os.path.join(d, "example.okay")
+                open(fp, "w", encoding="utf-8").write(body)
+                md_blocks[fp] = (page, start)
+                extra = [x for w in info if w.startswith("target=") for x in ("--target", w.split("=", 1)[1])] + \
+                    (["--emit", "obj"] if "obj" in info else [])
+                for (f, line, col, word) in _vis_list(ok, "example.okay", d, extra):
+                    where = _vis_where(f, d, root)
+                    if where in md_blocks:
+                        pg, st = md_blocks[where]
+                        note(pg, st + line - 1, col, word)
+                    elif where.startswith(library + os.sep):
+                        note(where, line, col, word)
+    else:
+        for f in _vis_entries(paths):
+            d = os.path.dirname(os.path.abspath(f))
+            for (pf, line, col, word) in _vis_list(ok, os.path.basename(f), d):
+                note(_vis_where(pf, d, root), line, col, word)
+    changed = []
+    for path, marks in sorted(edits.items()):
+        if not os.path.exists(path):
+            continue
+        lines = open(path, encoding="utf-8").read().split("\n")
+        any_change = False
+        # right to left on a line, so an earlier column stays where it was
+        for (line, col), word in sorted(marks.items(), key=lambda kv: (kv[0][0], -kv[0][1])):
+            any_change = _vis_apply(lines, line, col, word) or any_change
+        if any_change:
+            changed.append(path)
+            if not check:
+                open(path, "w", encoding="utf-8").write("\n".join(lines))
+    if tmp:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    lib = [c for c in changed if c.startswith(library + os.sep)]
+    for c in changed:
+        print(f"{'needs rewriting' if check else 'made visible'}: {os.path.relpath(c, root)}")
+    if lib and not check:
+        print("okayscript_migrate_types: --visibility changed the library: build the compiler again "
+              "(okayscript/native/build.sh) and run this step again")
+    print(f"okayscript_migrate_types: --visibility: {sum(len(v) for v in edits.values())} declaration(s) looked at, "
+          f"{len(changed)} file(s) {'need rewriting' if check else 'rewritten'}")
+    return 1 if (check and changed) else 0
 
 
 def files(paths, kind):
@@ -1802,6 +1997,15 @@ def files(paths, kind):
 def main(argv):
     if "--self-test" in argv:
         return self_test()
+    if "--visibility" in argv:  # step 9: the compiler lists what to make visible
+        ok = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "okayscript", "native", "build", "okayscript")
+        if "--okayscript" in argv:
+            ok = os.path.abspath(argv[argv.index("--okayscript") + 1])
+        rest = [a for i, a in enumerate(argv) if not a.startswith("--") and (i == 0 or argv[i - 1] != "--okayscript")]
+        if not rest:
+            print(__doc__)
+            return 2
+        return visibility(rest, "markdown" if "--markdown" in argv else "code", ok, "--check" in argv)
     check = "--check" in argv
     kind = ("messages" if "--messages" in argv else "markdown" if "--markdown" in argv else "cpp" if "--cpp" in argv
             else "scene" if "--scene" in argv else "text" if "--text" in argv else "code")

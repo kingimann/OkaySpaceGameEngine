@@ -31,6 +31,20 @@ public void Describe(ref String line, List<i64> values) {
     line.PushByte(10)
 }
 
+// Members with no visibility word: since 2026-12 they are private to their type, so report.okay's use of them needs
+// `public` (the upgrade writes it).
+public struct Limits {
+    i64 low
+    i64 high
+}
+
+public Limits LimitsOf(List<i64> values) {
+    Limits l = Limits()
+    l.low = values[0]
+    l.high = values[values.Length() - 1]
+    return l
+}
+
 f32 Wave(f32 t) {
     return math.SinF32(t) * math.PI_F32
 }

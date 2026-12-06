@@ -24,20 +24,20 @@ interface Labeled : Solid {
 }
 
 struct Cube : Labeled {
-    double s
-    function Area(this) -> double {
+    public double s
+    public function Area(this) -> double {
         return 6.0 * s * s
     }
-    function Volume(this) -> double {
+    public function Volume(this) -> double {
         return s * s * s
     }
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "cube"
     }
 }
 
 struct Flat : Shape {
-    function Area(this) -> double {
+    public function Area(this) -> double {
         return 1.0
     }
 }

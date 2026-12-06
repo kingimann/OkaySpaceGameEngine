@@ -20,9 +20,9 @@ Shape sh = Shape.Square(3)
 print(Size(sh))
 
 struct Point {
-    int x
-    int y
-    function Area() -> int {
+    public int x
+    public int y
+    public function Area() -> int {
         return x * y
     }
 }
@@ -43,15 +43,15 @@ interface Named {
     function Name(this) -> string_view
 }
 extend Point : Named {
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "point"
     }
 }
 print(p.Name())
 
 class Counter {
-    int n = 0
-    function Bump(ref this) {
+    public int n = 0
+    public function Bump(ref this) {
         n++
     }
 }

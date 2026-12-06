@@ -182,8 +182,8 @@ public function Read<T>(string_view bytes) -> T throws ReadError {
 // Where the reader is in the bytes, and how deep in lists and structs.
 public struct Reader {
     string_view src
-    unsigned long at
-    long depth
+    internal unsigned long at
+    internal long depth
 
     public constructor(string_view bytes) {
         src = bytes

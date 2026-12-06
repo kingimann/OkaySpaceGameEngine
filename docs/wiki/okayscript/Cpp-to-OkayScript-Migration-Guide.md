@@ -161,12 +161,12 @@ v.Scale(2);
 
 ```okayscript run
 struct Vec2 {
-    float x
-    float y
-    function Length2(this) -> float {
+    public float x
+    public float y
+    public function Length2(this) -> float {
         return x * x + y * y
     }
-    function Scale(ref this, float s) {
+    public function Scale(ref this, float s) {
         x *= s
         y *= s
     }
@@ -212,12 +212,12 @@ import okay.mem
 
 class Counter {
     long id
-    long hits = 10
+    public long hits = 10
 
-    constructor(long i) {
+    public constructor(long i) {
         id = i
     }
-    function Hit(ref this) {
+    public function Hit(ref this) {
         hits += 1
     }
     destructor() {
@@ -267,7 +267,7 @@ struct File {
 
 ```okayscript run
 struct Res {
-    int id
+    public int id
     destructor() {
         print(-id)
     }
@@ -311,7 +311,7 @@ is set again (OS2059).
 
 ```okayscript run
 struct Res {
-    int id
+    public int id
     destructor() {
         print(-id)
     }
@@ -351,7 +351,7 @@ Using a moved value is refused:
 module usemoved
 
 struct Res {
-    int id
+    public int id
     destructor() {
     }
 }
@@ -426,8 +426,8 @@ function Max<T>(T a, T b) -> T {
 }
 
 struct Pair<A, B> {
-    A first
-    B second
+    public A first
+    public B second
 }
 
 print(Max(3, 7))
@@ -470,13 +470,13 @@ interface Shape {
 }
 
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double { return side * side }
+    public double side
+    public function Area(this) -> double { return side * side }
 }
 
 List<Shape> shapes = List<Shape>()
@@ -744,11 +744,11 @@ conversion operator.
 
 ```okayscript run
 struct V2 {
-    float x
-    float y
-    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
-    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
-    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
+    public float x
+    public float y
+    public function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    public function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    public function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
 V2 a = V2 { x = 1.0, y = 2.0 }
@@ -841,7 +841,7 @@ Async](Multithreading-and-Async).
 pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C.
 
 ```okayscript run
-struct Four { int a; int b; int c; int d }
+struct Four { public int a; public int b; public int c; public int d }
 
 var f = Four { a = 0, b = 0, c = 0, d = 0 }
 unsafe {
@@ -950,7 +950,9 @@ and, in module files, a run of `s.Append(..)`, `s.AppendU64(..)`, `s.PushByte(..
 (`for (int i = 0; i < 8; i++)` becomes `for i in 0..8`). A file the tool does not understand (an unclosed string or
 bracket, not UTF-8, a result the parser or the compiler would refuse) is listed as refused and left as it is; while
 one is refused `--apply` writes nothing unless `--skip-refused`. Running it again after `--apply` changes nothing.
-Not upgraded yet: visibility (`public`), which the compiler asks for with OS2030. All options:
+In module files the `okayscript` built with the native compiler also writes `public` before each member that code
+outside its type uses (members are private to their type by default since design note 75); the VM-only `okayscript`
+says in its report that it could not. All options:
 [Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate).
 
 ## Moving a C++ project step by step

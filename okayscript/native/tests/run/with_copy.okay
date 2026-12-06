@@ -5,14 +5,14 @@ import okay.text
 // moves in (v cannot be used after unless it is set again); the old value of a changed field is cleaned up.
 
 struct Vec3 {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 struct Named {
-    string name
-    long n
+    public string name
+    public long n
     destructor() {
         print(n)                             // shows when each value ends
     }

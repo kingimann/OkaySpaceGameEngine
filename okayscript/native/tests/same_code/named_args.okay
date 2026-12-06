@@ -1,0 +1,31 @@
+// Named arguments (owner point 8, design note 75) cost nothing: the call written with names is put in parameter order
+// with the default values filled in, the same tree as the positional call of same_code/named_args.ref.okay, so the IR
+// after optimisation is the same.
+module named_args
+
+struct Grid {
+    public long w
+    public long h
+    public constructor(long width, long height = 8) {
+        w = width
+        h = height
+    }
+    public function Cell(this, long x, long y, long stride = 1) -> long {
+        return (y * w + x) * stride
+    }
+}
+
+function Mix(long a, long b = 3, long c = 5) -> long {
+    return a * 7 + b * 11 + c
+}
+
+function main() {
+    long sum = 0
+    var g = Grid(height: 4, width: 6)
+    for i in 0..20 {
+        sum += Mix(i, c: 2)
+        sum += Mix(c: i, a: 1, b: 2)
+        sum += g.Cell(y: i % 4, x: i % 6)
+    }
+    print(sum)
+}

@@ -18,22 +18,22 @@ const unsigned short kClassIn = 1
 // One resource record of a reply. `data` is the record's data as it came, except for a CNAME, whose data is the name it
 // points to, as text.
 public struct Record {
-    string name
-    unsigned short type
-    unsigned short klass
-    unsigned int ttl
-    string data
+    public string name
+    public unsigned short type
+    public unsigned short klass
+    public unsigned int ttl
+    public string data
 }
 
 // A reply, as DecodeReply reads it.
 public struct Reply {
-    unsigned short id
-    unsigned short flags       // the header's second word: QR, opcode, AA, TC, RD, RA, Z, RCODE
-    bool truncated             // TC: the reply did not fit (ask again over TCP)
-    int rcode                  // 0 no error, 1 format error, 2 server failure, 3 no such name, 4 not done, 5 refused
-    string question            // the name of the first question, as text
-    unsigned short questionType
-    List<Record> answers
+    public unsigned short id
+    internal unsigned short flags       // the header's second word: QR, opcode, AA, TC, RD, RA, Z, RCODE
+    public bool truncated             // TC: the reply did not fit (ask again over TCP)
+    public int rcode                  // 0 no error, 1 format error, 2 server failure, 3 no such name, 4 not done, 5 refused
+    public string question            // the name of the first question, as text
+    public unsigned short questionType
+    public List<Record> answers
 
     public constructor() {
         id = 0

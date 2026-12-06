@@ -20,8 +20,8 @@ import okay.math
 
 // okay::GridCell: column x, row y (two 32-bit ints, the same layout in C).
 public struct Cell {
-    int x
-    int y
+    public int x
+    public int y
 }
 
 // The most cells a grid search takes on (Navigation::kMaxGridCells, 4096 x 4096).
@@ -43,8 +43,8 @@ function MinF(float a, float b) -> float {
 
 // An open-list entry: f = g + h, and the node id (a cell here; a polygon in navmesh.okay, which uses this list too).
 public struct Entry {
-    float f
-    int id
+    public float f
+    public int id
 }
 
 // `a` leaves the open list before `b`: the smaller f, then the smaller id (std::pair's order under std::greater).
@@ -56,7 +56,7 @@ public function Before(Entry a, Entry b) -> bool {
 
 // A binary min-heap of entries (the root is the next one out).
 public struct OpenList {
-    List<Entry> items
+    public List<Entry> items
 
     public function Empty(this) -> bool { return items.Length() == 0 }
 

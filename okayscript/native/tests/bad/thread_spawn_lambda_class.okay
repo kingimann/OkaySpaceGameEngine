@@ -2,7 +2,7 @@
 // atomic cannot go.
 import okay.thread
 class Node {
-    long v
+    public long v
 }
 Node n = Node()
 var h = spawn () => n.v

@@ -14,6 +14,8 @@
    exits 1 before and 0 after.
 3. Refusals: a file that is not UTF-8, a string that is never closed, mixed line ends: exit 3 and nothing written.
 4. "\\r\\n" files keep their line ends.
+5. With the okayscript that has the native compiler, step 9 (visibility): the project after --apply is what the script
+   makes of it with its --visibility step after the others.
 
 Standard library only. Exit 0 when every check passes.
 """
@@ -114,6 +116,7 @@ def command_checks(exe):
         before = {n: t for n, t, _, _ in project_files(proj)}
         code, out, err = run(exe, proj)
         check(code == 0 and "to upgrade" in out and "a dry run" in out, f"dry run: exit {code}\n{out}{err}")
+        native = "no native compiler" not in out  # step 9 (visibility) runs only in the okayscript with the compiler
         after_dry = {n: t for n, t, _, _ in project_files(proj)}
         check(after_dry == before, "the dry run changed a file")
         check(not os.path.exists(os.path.join(proj, ".okayscript-backup")), "the dry run made a backup folder")
@@ -135,8 +138,21 @@ def command_checks(exe):
                 check(os.path.isfile(bp) and open(bp, encoding="utf-8", newline="").read() == before[rel],
                       f"the backup of {rel} is not the old file")
         now = {n: t for n, t, _, _ in project_files(proj)}
+        # the script's result: steps 1 to 8 on each file, then (with the compiler) its step 9 on the whole copy
+        ref = os.path.join(work, "ref")
         for rel in before:
-            want = reference(before[rel], "scene" if not rel.endswith(".okay") else "code")
+            fp = os.path.join(ref, rel)
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            with open(fp, "w", encoding="utf-8", newline="") as f:
+                f.write(reference(before[rel], "scene" if not rel.endswith(".okay") else "code"))
+        if native:
+            import contextlib
+            import io
+            with contextlib.redirect_stdout(io.StringIO()):
+                mig.visibility([os.path.join(ref, rel) for rel in before if rel.endswith(".okay")], "code", exe)
+        wanted = {n: t for n, t, _, _ in project_files(ref)}
+        for rel in before:
+            want = wanted[rel]
             if rel in listed:
                 check(now[rel] == want, f"{rel} after --apply is not what the script makes of it")
             else:

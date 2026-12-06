@@ -58,13 +58,19 @@ class ShaderLibrary;
 class ShaderCache;
 
 /// Every program the scene path builds, compiled into `cache` for each of `targets` (the exporter's step: the game ships
-/// the cache folder and its player never compiles them; SetRuntimeShaderCache): lit and shadow with their SKINNED and
-/// INSTANCED variants, sky, particles, linear depth and contact shadows (and their SKINNED variants), every post pass, the
-/// present copy, and the lit program with each custom surface file in `customShaders` (and its SKINNED variant). Targets
-/// this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs now in the cache.
+/// the cache folder and its player never compiles them; SetRuntimeShaderCache): every engine program of assets/shaders/okr
+/// with the variants the renderer makes (lit and shadow SKINNED / INSTANCED; linear depth, contact shadows, motion SKINNED;
+/// gtao and motion per MODE; the compute passes volfog and cull per MODE / RESET), every post pass, the present copy,
+/// lit with the engine surfaces (terrain, water) and with each custom surface file in `customShaders` (and their SKINNED
+/// variants). Targets this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs
+/// now in the cache.
 int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
                             const std::vector<std::string>& customShaders, std::vector<std::string>* errors = nullptr,
                             std::vector<std::string>* skipped = nullptr);
+
+/// The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
+/// among them).
+std::vector<std::string> ScenePrecompileNames();
 
 /// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
 ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target);

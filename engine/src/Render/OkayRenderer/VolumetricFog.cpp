@@ -28,6 +28,7 @@ bool VolumetricFog::Init(Device& dev) {
     for (int mode = 0; mode < 2; ++mode) {
         oshader::ProgramOptions o;
         o.defines = {{"MODE", (float)mode}};
+        o.spirv = target == ShaderTarget::Spirv;   // the same options as the exporter's precompile (its cache key)
         const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "volfog.okayshader (built in)" : path);
         if (!b.ok) { m_error = b.error; Destroy(); return false; }
         ProgramHandle& p = mode == 0 ? m_scatter : m_integrate;

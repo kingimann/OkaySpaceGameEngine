@@ -755,7 +755,7 @@ int main() {
         const int n = okr::PrecompileScenePrograms(pc, {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv}, {custom.string()}, &errors, &skipped);
         for (const std::string& e : errors) std::cerr << "  precompile: " << e << "\n";
         CHECK(errors.empty() && skipped.empty());
-        CHECK(n >= 2 * 14 && pc.Hits() + pc.Misses() == n);   // lit/shadow x3, sky, particles, depth/contact x2, posts, present, custom x2
+        CHECK(n >= 2 * 40 && pc.Hits() + pc.Misses() == n);   // every engine program and its variants, posts, present, surfaces, custom x2
         okr::ShaderCache again(dir.string(), true);   // a second export finds every program already there
         CHECK(okr::PrecompileScenePrograms(again, {okr::ShaderTarget::Glsl}, {custom.string()}, &errors) == n / 2);
         CHECK(again.Hits() == n / 2 && again.Misses() == 0);
@@ -766,6 +766,34 @@ int main() {
         o.defines = {{"INSTANCED", 1.0f}};
         const okr::ProgramBinaries b = okr::BuildProgram(lit, o, okr::ShaderTarget::Glsl, "lit");
         CHECK(b.ok && b.fromCache && okr::RuntimeShaderCache()->Hits() == 1);   // the player compiles nothing
+        // The newer passes too, built the way the renderer builds them: the volumetric fog's compute pass, the AO's
+        // temporal pass, the motion pass of a skinned mesh, the SSR blur.
+        {
+            std::string src;
+            ProgramOptions vo; vo.defines = {{"MODE", 0.0f}};
+            CHECK(okr::EngineShaderSource("volfog", src) && okr::BuildProgram(src, vo, okr::ShaderTarget::Glsl, "volfog").fromCache);
+            ProgramOptions go; go.defines = {{"MODE", 1.0f}};
+            CHECK(okr::EngineShaderSource("gtao", src) && okr::BuildProgram(src, go, okr::ShaderTarget::Glsl, "gtao").fromCache);
+            ProgramOptions mo; mo.defines = {{"MODE", 0.0f}, {"SKINNED", 1.0f}};
+            CHECK(okr::EngineShaderSource("motion", src) && okr::BuildProgram(src, mo, okr::ShaderTarget::Glsl, "motion").fromCache);
+            CHECK(okr::EngineShaderSource("ssrblur", src) && okr::BuildProgram(src, ProgramOptions(), okr::ShaderTarget::Glsl, "ssrblur").fromCache);
+            ProgramOptions co; co.defines = {{"RESET", 1.0f}}; co.spirv = true;
+            CHECK(okr::EngineShaderSource("cull", src) && okr::BuildProgram(src, co, okr::ShaderTarget::Spirv, "cull").fromCache);
+        }
+        // Every file of assets/shaders/okr is in the precompile list: a new program missing from it fails here.
+        {
+            const std::vector<std::string> names = okr::ScenePrecompileNames();
+            int files = 0;
+            for (const auto& e : fs::directory_iterator(kDir)) {
+                if (e.path().extension() != ".okayshader") continue;
+                ++files;
+                const std::string n = e.path().stem().string();
+                const bool listed = std::find(names.begin(), names.end(), n) != names.end();
+                if (!listed) std::cerr << "  " << n << ".okayshader is not precompiled for exported games (PrecompileScenePrograms)\n";
+                CHECK(listed);
+            }
+            CHECK(files >= 20);
+        }
         okr::SetRuntimeShaderCache("", true);
         CHECK(okr::RuntimeShaderCache() == nullptr);
     }

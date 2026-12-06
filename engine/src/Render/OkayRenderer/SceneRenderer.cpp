@@ -217,46 +217,79 @@ const char* const kPresentSurfaceText =
     "}\n";
 }
 
-int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
-                            const std::vector<std::string>& customShaders, std::vector<std::string>* errors,
-                            std::vector<std::string>* skipped) {
-    // The same texts and options the renderer builds at run time (Init, PassProgram::Build, CustomFor), so the keys match.
-    struct Item { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; };
-    std::vector<Item> list;
+namespace {
+// What PrecompileScenePrograms builds: an engine program by name, with a surface spliced in and defines. `engineSurface`
+// names the engine surface file (assets/shaders/okr) it carries, if any.
+struct PrecompileItem { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; std::string engineSurface; };
+
+std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>& customShaders, std::vector<std::string>* errors) {
+    // The same texts and options the renderer builds at run time (Init, PassProgram::Build, CustomFor, the compute passes),
+    // so the keys match. Every program file of assets/shaders/okr is here (okr_shaders checks it), the ones only tests and
+    // tools build (clear, ui, shadow_cutout) too, so a game never compiles one at first use.
+    std::vector<PrecompileItem> list;
     const std::vector<std::pair<std::string, float>> none, skinned = {{"SKINNED", 1.0f}}, instanced = {{"INSTANCED", 1.0f}};
     for (const char* n : {"lit", "shadow"}) {
-        list.push_back({n, "", none, n});
-        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
-        list.push_back({n, "", instanced, std::string(n) + " (INSTANCED)"});
+        list.push_back({n, "", none, n, ""});
+        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
+        list.push_back({n, "", instanced, std::string(n) + " (INSTANCED)", ""});
     }
-    list.push_back({"sky", "", none, "sky"});
-    list.push_back({"particles", "", none, "particles"});
+    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply"})
+        list.push_back({n, "", none, n, ""});
     for (const char* n : {"lineardepth", "contactshadow"}) {
-        list.push_back({n, "", none, n});
-        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
+        list.push_back({n, "", none, n, ""});
+        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
     }
-    for (const char* n : {"taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply"}) list.push_back({n, "", none, n});
-    for (float mode : {0.0f, 1.0f, 2.0f}) list.push_back({"gtao", "", {{"MODE", mode}}, std::string("gtao (MODE ") + (mode > 1.5f ? "2)" : mode > 0.5f ? "1)" : "0)")});
-    for (float mode : {0.0f, 1.0f, 2.0f}) {
-        const std::string label = mode > 0.5f ? std::string("motion (MODE ") + (mode > 1.5f ? "2" : "1") : std::string("motion (MODE 0");
-        list.push_back({"motion", "", {{"MODE", mode}}, label + ")"});
-        list.push_back({"motion", "", {{"MODE", mode}, {"SKINNED", 1.0f}}, label + ", SKINNED)"});
+    auto modes = [&](const char* name, const char* define, int count, bool alsoSkinned) {
+        for (int m = 0; m < count; ++m) {
+            const std::string label = std::string(name) + " (" + define + " " + std::to_string(m);
+            list.push_back({name, "", {{define, (float)m}}, label + ")", ""});
+            if (alsoSkinned) list.push_back({name, "", {{define, (float)m}, {"SKINNED", 1.0f}}, label + ", SKINNED)", ""});
+        }
+    };
+    modes("gtao", "MODE", 3, false);
+    modes("motion", "MODE", 3, true);
+    modes("volfog", "MODE", 2, false);   // compute
+    modes("cull", "RESET", 2, false);    // compute
+    for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name, ""});
+    list.push_back({"post", kPresentSurfaceText, none, "post: present", ""});
+    // The engine's own surfaces (terrain, water) spliced into lit, as a custom surface is.
+    for (const char* n : {"terrain", "water"}) {
+        std::string src;
+        if (EngineShaderSource(n, src, nullptr)) {
+            list.push_back({"lit", src, none, std::string("lit + ") + n, n});
+            list.push_back({"lit", src, skinned, std::string("lit + ") + n + " (SKINNED)", n});
+        } else if (errors) errors->push_back(std::string("no engine surface '") + n + "'");
     }
-    for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name});
-    list.push_back({"post", kPresentSurfaceText, none, "post: present"});
     for (const std::string& file : customShaders) {
         std::ifstream f(file, std::ios::binary);
         if (!f) { if (errors) errors->push_back(file + ": cannot read the shader file"); continue; }
         std::ostringstream ss;
         ss << f.rdbuf();
-        list.push_back({"lit", ss.str(), none, file});
-        list.push_back({"lit", ss.str(), skinned, file + " (SKINNED)"});
+        list.push_back({"lit", ss.str(), none, file, ""});
+        list.push_back({"lit", ss.str(), skinned, file + " (SKINNED)", ""});
     }
+    return list;
+}
+} // namespace
+
+std::vector<std::string> ScenePrecompileNames() {
+    std::vector<std::string> out;
+    for (const PrecompileItem& it : ScenePrecompileItems({}, nullptr)) {
+        const std::string n = it.engineSurface.empty() ? std::string(it.builtin) : it.engineSurface;
+        if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+    }
+    return out;
+}
+
+int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
+                            const std::vector<std::string>& customShaders, std::vector<std::string>* errors,
+                            std::vector<std::string>* skipped) {
+    const std::vector<PrecompileItem> list = ScenePrecompileItems(customShaders, errors);
     int stored = 0;
     for (ShaderTarget t : targets) {
         std::string why;
         if (!CanCompileTarget(t, &why)) { if (skipped) skipped->push_back(std::string(ShaderTargetName(t)) + ": " + why); continue; }
-        for (const Item& it : list) {
+        for (const PrecompileItem& it : list) {
             std::string src, path;
             if (!EngineShaderSource(it.builtin, src, &path)) { if (errors) errors->push_back(std::string("no engine program '") + it.builtin + "'"); continue; }
             oshader::ProgramOptions o;
@@ -1009,6 +1042,7 @@ bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* igno
             for (int reset = 0; reset < 2; ++reset) {
                 oshader::ProgramOptions o;
                 o.defines = {{"RESET", reset ? 1.0f : 0.0f}};
+                o.spirv = target == ShaderTarget::Spirv;   // the same options as the exporter's precompile (its cache key)
                 const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "cull.okayshader (built in)" : path);
                 if (!b.ok) { Log::Error("[OkayRenderer] shadow culling: ", b.error); continue; }
                 (reset ? m_cullReset : m_cull) = m_dev.CreateComputeProgram(ToComputeProgramDesc(b));

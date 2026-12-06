@@ -53,7 +53,11 @@ public:
     /// `displayColours`: the picture holds display colours (turned back into linear light). The face target goes to `temp`.
     /// `background`: a cube seen where the picture is empty (the environment, or BlackCube()).
     void SubmitPicture(TextureHandle picture, const float vpAtOrigin[16], bool displayColours, TextureHandle background, TextureHandle dst, int face, int size,
-                       std::uint16_t view, const ScreenQuad& quad, std::vector<RenderTargetHandle>& temp);
+                       std::uint16_t view, const ScreenQuad& quad, std::vector<RenderTargetHandle>& temp, float backgroundScale = 1.0f);
+    /// One envlight pass (`mode` 7 table, 8 copy, 9 light probe) into the rectangle (x, y, w, h) (view coordinates) of the
+    /// 2D target `target`: `picture` bound as envPicture, `cube` as envSource (a black cube when none), `channel` for mode 9.
+    void SubmitRect(std::uint16_t view, RenderTargetHandle target, int targetW, int targetH, int x, int y, int w, int h,
+                    float mode, TextureHandle picture, TextureHandle cube, float channel, const ScreenQuad& quad);
 private:
     Device* m_dev = nullptr;
     PassProgram m_prog;
@@ -104,26 +108,46 @@ private:
     std::string m_error;
 };
 
-/// The lit program's data picture (texture lightData): the split-sum table, and the scene's baked light probes.
-class LightDataTexture {
+/// The lit program's data picture (texture lightData): one RGBA16F render target holding, in its own regions (rows from the
+/// top, as view rectangles count):
+///   rows 0..31, columns 0..31:  the split-sum table (x n.v, y roughness -> A, B), drawn once on the GPU (envlight mode 7);
+///   rows 32..543, columns 0..63: the light masks (LightCookies, 64 x 64 each, eight one under the other), copied from
+///                               their picture when they change (envlight mode 8);
+///   from row 544:               the light-probe grid's first-order harmonics, raw floats: per probe and colour channel one
+///                               texel (L00, L1y, L1z, L1x) at column c nx + x, row z ny + y of the region (Pbr.hpp
+///                               PackLightData's layout), copied from the CPU bake (an RGBA16F picture of the grid) or
+///                               written probe by probe by the GPU bake (envlight mode 9 from a capture of the scene).
+/// One sampler for all three keeps lit within bgfx's 16 with a surface's own pictures. The lit program reads each region
+/// through its rectangle in texture coordinates (Rects), which accounts for where the device's texture rows start.
+class LightDataTarget {
 public:
-    ~LightDataTexture() { Destroy(); }
+    static constexpr int kTable = 32, kMaskWidth = 64, kMaskRows = 8, kMaskHeight = 64 * 8, kProbeRow = 32 + 64 * 8;
+    ~LightDataTarget() { Destroy(); }
     void Destroy();
-    /// Make the picture (the table alone, or with `grid` when it is baked), again only when the grid changed. True when
-    /// probes are in it.
-    bool Update(Device& dev, const LightProbeGrid* grid);
-    TextureHandle Texture() const { return m_tex; }
-    /// u_probeOrigin, u_probeDims (w 0 without probes), u_lightData.
-    void Uniforms(float origin4[4], float dims4[4], float data4[4]) const;
-    std::uint32_t Uploads() const { return m_uploads; }
+    /// The target for a grid of nx x ny x nz probes (0: none). True when it was made (again): every region must be drawn.
+    bool Ensure(Device& dev, int nx, int ny, int nz);
+    bool Valid() const { return m_rt.Valid(); }
+    RenderTargetHandle Target() const { return m_rt; }
+    TextureHandle Texture() const;
+    int Width() const { return m_w; }
+    int Height() const { return m_h; }
+    /// Region `r` (0 table, 1 masks, 2 probes) in view coordinates.
+    void Region(int r, int& x, int& y, int& w, int& h) const;
+    /// The view rectangle (1 x 1) of logical texel (col, row) of the probe region (row 0 = the region's first row as the
+    /// lit program counts it).
+    void ProbeTexel(int col, int row, int& x, int& y) const;
+    /// The lit program's u_ldTable, u_ldMasks, u_ldProbes: each region's origin (xy) and size (zw) in texture coordinates.
+    void Rects(float table4[4], float masks4[4], float probes4[4]) const;
 
+    bool tableDrawn = false;           ///< the split-sum table is in place
+    std::size_t maskCount = (std::size_t)-1;   ///< the light masks copied (LightCookies::Store().size(); -1: none yet)
+    std::uint64_t cpuProbeHash = 0;    ///< the CPU-baked grid copied in (0: none)
+    std::uint32_t uploads = 0;         ///< CPU grids copied in so far
 private:
     Device* m_dev = nullptr;
-    TextureHandle m_tex;
-    std::uint64_t m_hash = 0;
-    bool m_probes = false;
-    float m_origin[4] = {0, 0, 0, 1}, m_dims[4] = {0, 0, 0, 0}, m_data[4] = {32, 32, 1, 0};
-    std::uint32_t m_uploads = 0;
+    RenderTargetHandle m_rt;
+    int m_w = 0, m_h = 0, m_nx = 0, m_ny = 0, m_nz = 0;
+    bool m_originBottomLeft = true;
 };
 
 } // namespace okr

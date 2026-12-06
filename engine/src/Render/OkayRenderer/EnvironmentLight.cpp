@@ -86,16 +86,17 @@ std::uint16_t CubePrefilter::Submit(TextureHandle src, TextureHandle dst, int ds
         const float rough = (float)k / (float)(kSpecLevels - 1);
         pass(dst, k, size, k == 0 ? 0.0f : (k == 1 ? 1.0f : 2.0f), rough * rough);
     }
-    if (irradiance && (dstSize >> (kSpecLevels + 1)) >= 1) {
-        pass(dst, kSpecLevels, std::max(1, dstSize >> kSpecLevels), 3.0f, 0.0f);            // irradiance
-        pass(dst, kSpecLevels + 1, std::max(1, dstSize >> (kSpecLevels + 1)), 4.0f, 0.0f);  // mean
+    if (irradiance && (dstSize >> kSpecLevels) >= 1) {
+        pass(dst, kSpecLevels, std::max(1, dstSize >> kSpecLevels), 3.0f, 0.0f);                // irradiance
+        if ((dstSize >> (kSpecLevels + 1)) >= 1)
+            pass(dst, kSpecLevels + 1, std::max(1, dstSize >> (kSpecLevels + 1)), 4.0f, 0.0f);  // mean
     }
     return view;
 }
 
 void CubePrefilter::SubmitPicture(TextureHandle picture, const float vpAtOrigin[16], bool displayColours, TextureHandle background, TextureHandle dst,
                                   int face, int size, std::uint16_t view, const ScreenQuad& quad,
-                                  std::vector<RenderTargetHandle>& temp) {
+                                  std::vector<RenderTargetHandle>& temp, float backgroundScale) {
     if (!Valid() || !m_dev) return;
     const RenderTargetHandle t = m_dev->CubeFaceTarget(dst, face, 0, false);
     if (!t.Valid()) return;
@@ -108,11 +109,34 @@ void CubePrefilter::SubmitPicture(TextureHandle picture, const float vpAtOrigin[
     smp.clamp = true;
     smp.linear = true;
     m_prog.Uniform4("u_envMode", 6.0f, 0.0f, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f, displayColours ? 1.0f : 0.0f);
-    m_prog.Uniform4("u_envFace", (float)face);
+    m_prog.Uniform4("u_envFace", (float)face, 0.0f, backgroundScale);
     m_prog.Uniform("u_envVP", vpAtOrigin);
     m_prog.Texture("envSource", background, smp);   // where the picture is empty (never the cube being drawn)
     m_prog.Texture("envSmall", m_small, smp);
     m_prog.Texture("envPicture", picture, smp);
+    quad.Bind();
+    m_prog.Submit(view, PassState());
+}
+
+void CubePrefilter::SubmitRect(std::uint16_t view, RenderTargetHandle target, int targetW, int targetH, int x, int y, int w,
+                               int h, float mode, TextureHandle picture, TextureHandle cube, float channel, const ScreenQuad& quad) {
+    if (!Valid() || !m_dev || !target.Valid()) return;
+    ViewDesc v;
+    v.target = target;
+    v.x = x; v.y = y; v.width = w; v.height = h;
+    (void)targetW; (void)targetH;
+    m_dev->SetView(view, v);
+    SamplerDesc nearest;
+    nearest.clamp = true;
+    nearest.linear = false;
+    m_prog.Uniform4("u_envMode", mode, 0.0f, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f, 0.0f);
+    m_prog.Uniform4("u_envFace", 0.0f, channel, 1.0f);
+    SamplerDesc bilinear;
+    bilinear.clamp = true;
+    bilinear.linear = true;   // mode 9 reads between four texels of the capture: their mean
+    m_prog.Texture("envSource", cube.Valid() ? cube : m_small, mode > 8.5f ? bilinear : nearest);
+    m_prog.Texture("envSmall", m_small, nearest);
+    m_prog.Texture("envPicture", picture.Valid() ? picture : m_flat, nearest);
     quad.Bind();
     m_prog.Submit(view, PassState());
 }
@@ -222,56 +246,65 @@ bool EnvironmentLight::Update(const Scene& scene, const Vec3& ambSky, const Vec3
     return true;
 }
 
-// ---- LightDataTexture ---------------------------------------------------------------------------------------------
+// ---- LightDataTarget ----------------------------------------------------------------------------------------------
 
-void LightDataTexture::Destroy() {
-    if (m_dev) m_dev->Destroy(m_tex);
-    m_tex = TextureHandle{};
-    m_hash = 0;
-    m_probes = false;
+void LightDataTarget::Destroy() {
+    if (m_dev) m_dev->Destroy(m_rt);
+    m_rt = RenderTargetHandle{};
+    m_w = m_h = m_nx = m_ny = m_nz = 0;
+    tableDrawn = false;
+    maskCount = (std::size_t)-1;
+    cpuProbeHash = 0;
 }
 
-bool LightDataTexture::Update(Device& dev, const LightProbeGrid* grid) {
-    if (m_dev && m_dev != &dev) Destroy();
+bool LightDataTarget::Ensure(Device& dev, int nx, int ny, int nz) {
+    nx = std::max(0, nx); ny = std::max(0, ny); nz = std::max(0, nz);
+    if (nx * ny * nz == 0) nx = ny = nz = 0;
+    if (m_rt.Valid() && m_dev == &dev && nx == m_nx && ny == m_ny && nz == m_nz) return false;
+    Destroy();
     m_dev = &dev;
-    const bool want = grid && grid->enabled && grid->Baked();
-    // The picture's identity: no grid (1), or the grid's size, place and every coefficient.
-    std::uint64_t h = 1;
-    if (want) {
-        const float head[7] = {(float)grid->nx, (float)grid->ny, (float)grid->nz, grid->origin.x, grid->origin.y, grid->origin.z, grid->spacing};
-        h = StringId::HashOf(std::string_view((const char*)head, sizeof head));
-        h = (h << 1 | h >> 63) ^ StringId::HashOf(std::string_view((const char*)grid->sh.data(), grid->sh.size() * sizeof(float)));
-    }
-    if (m_tex.Valid() && h == m_hash) return m_probes;
-    pbr::LightData ld;
-    pbr::PackLightData(want ? grid : nullptr, ld);
-    dev.Destroy(m_tex);
-    TextureDesc td;
-    td.width = ld.width;
-    td.height = ld.height;
-    td.sampler.linear = true;
-    td.sampler.clamp = true;
-    m_tex = dev.CreateTexture(td, ld.rgba.data());
-    if (!m_tex.Valid()) { m_hash = 0; m_probes = false; return false; }
-    m_hash = h;
-    m_probes = ld.probes;
-    ++m_uploads;
-    if (ld.probes) {
-        const float spacing = grid->spacing > 1e-4f ? grid->spacing : 1.0f;
-        m_origin[0] = grid->origin.x; m_origin[1] = grid->origin.y; m_origin[2] = grid->origin.z; m_origin[3] = 1.0f / spacing;
-        m_dims[0] = (float)grid->nx; m_dims[1] = (float)grid->ny; m_dims[2] = (float)grid->nz; m_dims[3] = 1.0f;
-    } else {
-        m_dims[3] = 0.0f;
-    }
-    m_data[0] = (float)ld.width; m_data[1] = (float)ld.height; m_data[2] = ld.probeScale; m_data[3] = 0.0f;
-    return m_probes;
+    m_originBottomLeft = dev.GetCaps().originBottomLeft;
+    m_nx = nx; m_ny = ny; m_nz = nz;
+    m_w = std::max(kMaskWidth, 3 * nx);
+    m_h = kProbeRow + std::max(1, ny * nz);
+    RenderTargetDesc d;
+    d.width = m_w;
+    d.height = m_h;
+    d.color = true;
+    d.colorFormat = TextureFormat::RGBA16F;
+    d.depth = false;
+    m_rt = dev.CreateRenderTarget(d);
+    if (!m_rt.Valid()) { m_w = m_h = 0; return false; }
+    return true;
 }
 
-void LightDataTexture::Uniforms(float origin4[4], float dims4[4], float data4[4]) const {
-    for (int i = 0; i < 4; ++i) {
-        origin4[i] = m_origin[i];
-        dims4[i] = m_probes ? m_dims[i] : 0.0f;
-        data4[i] = m_data[i];
+TextureHandle LightDataTarget::Texture() const { return (m_dev && m_rt.Valid()) ? m_dev->RenderTargetColor(m_rt) : TextureHandle{}; }
+
+void LightDataTarget::Region(int r, int& x, int& y, int& w, int& h) const {
+    x = 0;
+    if (r == 0) { y = 0; w = kTable; h = kTable; }
+    else if (r == 1) { y = kTable; w = kMaskWidth; h = kMaskHeight; }
+    else { y = kProbeRow; w = std::max(1, 3 * m_nx); h = std::max(1, m_ny * m_nz); }
+}
+
+void LightDataTarget::ProbeTexel(int col, int row, int& x, int& y) const {
+    int rx, ry, rw, rh;
+    Region(2, rx, ry, rw, rh);
+    x = rx + col;
+    // Where texture rows start at the bottom (OpenGL), a region's first row as the program reads it is its lowest one.
+    y = m_originBottomLeft ? ry + (rh - 1 - row) : ry + row;
+}
+
+void LightDataTarget::Rects(float t4[4], float m4[4], float p4[4]) const {
+    float* outs[3] = {t4, m4, p4};
+    for (int r = 0; r < 3; ++r) {
+        int x, y, w, h;
+        Region(r, x, y, w, h);
+        const float W = (float)std::max(1, m_w), H = (float)std::max(1, m_h);
+        outs[r][0] = (float)x / W;
+        outs[r][1] = m_originBottomLeft ? (float)(m_h - y - h) / H : (float)y / H;
+        outs[r][2] = (float)w / W;
+        outs[r][3] = (float)h / H;
     }
 }
 

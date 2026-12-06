@@ -20,16 +20,17 @@ class ReflectionProbe : public Component {
 public:
     Vec3 size{10.0f, 6.0f, 10.0f};   ///< the box the reflection covers, in metres, centred on the object
     float blendDistance = 1.0f;      ///< metres inside the box over which it fades to the sky (0: a hard edge)
-    int resolution = 64;             ///< texels per cube face: 32, 64, 128 or 256
+    int resolution = 64;             ///< texels per cube face: 64, 128 or 256 (32 is raised to 64)
     float intensity = 1.0f;          ///< brightness of the reflection
     bool boxProjection = true;       ///< reflect the box's walls where they are (rooms); off: as if infinitely far (outdoors)
     int bakeVersion = 0;             ///< runtime: raised by Rebake(); a renderer that saw another value draws the cube again
 
     void Rebake() { ++bakeVersion; }
-    /// The face size actually used: `resolution` rounded to 32, 64, 128 or 256.
+    /// The face size actually used: `resolution` rounded up to 64, 128 or 256 (64 at least: its irradiance level, which
+    /// lights the box's surfaces, needs a cube of 64 or more).
     int FaceSize() const {
         const int r = resolution;
-        return r <= 32 ? 32 : r <= 64 ? 64 : r <= 128 ? 128 : 256;
+        return r <= 64 ? 64 : r <= 128 ? 128 : 256;
     }
 };
 

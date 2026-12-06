@@ -234,11 +234,13 @@ int main() {
         CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
         CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
         CHECK(!plain.hasSurface);
-        // Lit's samplers: its thirteen textures at stages 0..12 (then the environment cube, the data picture and the two
+        // Lit's samplers: its thirteen textures at stages 0..12 (the material's, the two shadow atlases, then the environment
+        // cube, the data picture with the split-sum table, light masks and light probes, the screen AO and the two
         // reflection probes' cubes); the two shadow atlases are compare textures, each tap one hardware depth compare at
         // level 0. A surface may add 3 (16 in all, bgfx's limit).
         CHECK(plain.textures.size() == 13);
-        CHECK(plain.textures[9].name == "envMap" && plain.textures[9].cube && plain.textures[10].name == "lightData");
+        CHECK(plain.textures[8].name == "envMap" && plain.textures[8].cube && plain.textures[9].name == "lightData");
+        CHECK(plain.textures[10].name == "screenAo" && !plain.textures[10].cube);
         CHECK(plain.textures[11].name == "reflProbe0" && plain.textures[11].cube && plain.textures[12].name == "reflProbe1" && plain.textures[12].cube);
         int compareTextures = 0;
         for (const auto& t : plain.textures) compareTextures += t.compare ? 1 : 0;
@@ -334,34 +336,30 @@ int main() {
             std::printf("  cube %d x %d x 6: solid angles sum to %.4f (4 pi = %.4f)\n", size, size, total, 4.0 * kPi);
             CHECK(std::fabs(total - 4.0 * kPi) < 0.01 * 4.0 * kPi);
         }
-        // The data picture: the split-sum table at the top-left (8 bits), then every probe coefficient within one step.
+        // The grid as a picture: every coefficient at its texel (column c nx + x, row z ny + y), as raw floats.
         LightProbeGrid g;
         g.nx = 3; g.ny = 2; g.nz = 2; g.origin = Vec3{-1, 0, -1}; g.spacing = 2.0f;
         g.sh.resize((std::size_t)g.nx * g.ny * g.nz * 12);
         for (std::size_t i = 0; i < g.sh.size(); ++i) g.sh[i] = std::sin((float)i * 1.7f) * 0.8f + (i % 12 < 3 ? 0.9f : 0.0f);
-        LightData pt;
-        PackLightData(&g, pt);
-        CHECK(pt.probes && pt.width == 32 && pt.height == 32 + 4 && pt.rgba.size() == 32u * 36u * 4u);
-        {
-            float A = 0, B = 0;
-            EnvironmentBrdf((5 + 0.5f) / 32.0f, (20 + 0.5f) / 32.0f, 128, A, B);
-            const std::size_t at = ((std::size_t)20 * pt.width + 5) * 4;
-            CHECK(std::abs((int)pt.rgba[at] - (int)std::lround(A * 255.0f)) <= 1 && std::abs((int)pt.rgba[at + 1] - (int)std::lround(B * 255.0f)) <= 1);
-        }
-        float err = 0.0f;
+        std::vector<float> pic;
+        int pw = 0, ph = 0;
+        CHECK(ProbeGridPicture(g, pic, pw, ph));
+        CHECK(pw == 9 && ph == 4 && pic.size() == 9u * 4u * 4u);
+        int wrong = 0;
         for (int z = 0; z < g.nz; ++z) for (int y = 0; y < g.ny; ++y) for (int x = 0; x < g.nx; ++x)
             for (int c = 0; c < 3; ++c)
                 for (int k = 0; k < 4; ++k) {
-                    const std::size_t row = (std::size_t)(32 + z * g.ny + y);
-                    const std::uint8_t b = pt.rgba[(row * pt.width + (std::size_t)(c * g.nx + x)) * 4 + (std::size_t)k];
-                    const float back = (b / 255.0f * 2.0f - 1.0f) * pt.probeScale;
-                    const float want = g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12 + (std::size_t)(k * 3 + c)];
-                    err = std::max(err, std::fabs(back - want));
+                    const float got = pic[((std::size_t)(z * g.ny + y) * pw + (std::size_t)(c * g.nx + x)) * 4 + (std::size_t)k];
+                    wrong += got != g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12 + (std::size_t)(k * 3 + c)];
                 }
-        CHECK(err <= pt.probeScale / 127.0f + 1e-6f);
+        CHECK(wrong == 0);
         LightProbeGrid none;
-        PackLightData(&none, pt);
-        CHECK(!pt.probes && pt.width == 32 && pt.height == 32);
+        CHECK(!ProbeGridPicture(none, pic, pw, ph) && pic.empty());
+        // The CPU table the GPU's is checked against (okay_renderer_gl): a mirror facing the eye keeps all, A + B <= 1.
+        const std::vector<float>& tb = BrdfTable();
+        CHECK(tb.size() == 32u * 32u * 2u);
+        CHECK(tb[(31u * 32u + 31u) * 2] + tb[(31u * 32u + 31u) * 2 + 1] < tb[(0u * 32u + 31u) * 2] + tb[(0u * 32u + 31u) * 2 + 1]);
+        for (std::size_t i = 0; i + 1 < tb.size(); i += 2) CHECK(tb[i] >= 0.0f && tb[i + 1] >= 0.0f && tb[i] + tb[i + 1] <= 1.001f);
     }
 
     TEST_STEP("post with every post-chain pass");

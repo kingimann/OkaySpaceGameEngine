@@ -371,9 +371,11 @@ OpenGL's seamless cube filtering; Direct3D always does it). **Cube render target
 we use can draw into RGBA16F cubes, so the octahedral 2D path of the first version is deleted, not kept. A device without
 them gets no environment cube and the lit program falls back to the plain sky gradient for reflections. Texel directions
 follow the OpenGL face table (the specification's section 8.13; Direct3D's is the same); a texel's solid angle is
-(2 / size)^2 / |p|^3 (checked: the texels sum to 4 pi). The split-sum table is computed on the CPU once (`pbr::BrdfTable`,
-32 x 32, 128 samples each) and sits in the lit program's RGBA8 data picture (`LightDataTexture`, `pbr::PackLightData`)
-beside the light probes, which keeps lit within bgfx's 16 samplers with a surface's own pictures (terrain: 3 + 13). Diffuse
+(2 / size)^2 / |p|^3 (checked: the texels sum to 4 pi). The lit program's **data picture** (`LightDataTarget`) is one RGBA16F
+render target with three regions: the split-sum table (32 x 32, drawn once on the GPU by envlight mode 7; `pbr::BrdfTable` is
+its CPU reference), the light masks (copied from their picture when the store changes; they had their own sampler before)
+and the light-probe grid (raw harmonics). One sampler for all three keeps lit within bgfx's 16 with the screen AO and two
+reflection probes added (13; terrain's surface adds 3: 16). Diffuse
 ambient: the baked probes; else, in Lighting's Sky ambient mode, the scene's ambient level plus (irradiance - mean) x sky
 tint (as `SceneAmbientColors` does with the gradient); else the hemisphere ambient as before.
 
@@ -384,7 +386,8 @@ Favg = F0 + (1 - F0) / 21, the reflected share is Fss + Fss Favg (1 - Ess) / (1 
 are scaled by 1 + F0 (1 / Ess - 1) (the energy-compensation idea of Kulla and Conty 2017). Our own code from the papers.
 
 **Reflection probes** (`ReflectionProbe` component, `ReflectionProbes.cpp`). A box (centred on its object, lined up with
-the world), a blend distance, a face size (32-256), an intensity and box projection. OkayRenderer draws the scene from the
+the world), a blend distance, a face size (64-256; 32 is raised to 64 so the irradiance level exists), an intensity and box
+projection. OkayRenderer draws the scene from the
 probe's position into a cube (the scene through `SceneRenderer::Draw` six times, 95-degree cameras, no post effects; each
 picture laid into its face by envlight's picture pass, which projects every texel's direction into it, and the environment
 shows where the picture is empty; objects whose box holds the probe are left out of its pictures, since this renderer
@@ -392,7 +395,9 @@ draws both faces of every triangle and a ball around the probe would fill them),
 size changes, or `Rebake()` is called (at most 4 per frame), in frames of their own before the scene's frame: never every
 frame, so moving things are not in it until the next bake. In lit, each item gets the (up to) two probes whose boxes hold
 its object's position, the smaller first; per pixel each takes its share (1 inside the box, fading to 0 over the blend
-distance at the faces), the next probe of what is left, the sky the rest. Box projection: the reflected ray leaves the box
+distance at the faces), the next probe of what is left, the sky the rest; the same shares give the probes' irradiance
+(the cube's level 6, prefiltered with the rest) to the diffuse ambient inside the box, so a red room's light tints a white
+ball in it. Box projection: the reflected ray leaves the box
 at its far wall (the slab test) and the probe is read toward that point from where it was drawn (after Lagarde and
 Zanuttini, SIGGRAPH 2012). Saved through the generic property record (`reflectionprobe`), in the property registry and the
 display names ("Reflection Probe", Lights & Camera). Costs: a bake draws the scene 6 times at the probe's size plus the
@@ -400,9 +405,43 @@ prefilter, in 7 extra device frames; each probe keeps a cube of size^2 x 6 x 8 b
 one more cube per probe, only for shiny pixels.
 
 **Light probes on the GPU.** The scene's baked `LightProbeGrid` (first-order spherical harmonics, `LightProbes.hpp`, baked
-by `LightProbeBake.hpp`: the existing code, no second copy) is packed into the lit program's RGBA8 data picture under the split-sum table
-(`pbr::PackLightData`: one texel per probe and colour channel, x and y blended by the sampler, z by the program) and evaluated in `lit.okayshader` as
-`LightProbeGrid::Ambient` does on the CPU; uploaded again only when the grid changes. No probes: the hemisphere ambient.
+by `LightProbeBake.hpp`: the existing code, no second copy) is copied into the data picture's probe region as raw floats
+(`pbr::ProbeGridPicture`: one texel per probe and colour channel, x and y blended by the sampler, z by the program) and
+evaluated in `lit.okayshader` as `LightProbeGrid::Ambient` does on the CPU; copied again only when the grid changes. No
+probes: the hemisphere ambient.
+
+**Light probes drawn on the GPU** (`LightProbeGrid::realtime`, the Lighting window's "Update on the graphics card", saved as
+`probegridgpu`; `LightProbesGpu.cpp`). The CPU bake sets the grid and the starting values; then OkayRenderer draws the scene
+from each probe into a 32 x 32 cube (`CaptureCube`, the reflection probes' capture with the light probes' rules: lit reads
+no probes, no reflection probes, no filmic curve and no screen AO, so a probe holds one bounce as the CPU bake does; the sky
+behind is scaled to the ambient level as the CPU bake scales it) and projects it onto the same harmonics (envlight mode 9,
+an exact sum over the 6 x 32 x 32 texels by solid angle) straight into the probe's three texels. All probes are marked
+again whenever the scene's objects, materials, lights, sky or ambient change (a hash of them per frame);
+`SceneRenderer::LightProbeBudget()` of them (4 by default) are drawn a frame; none while the scene is still. This is the
+renderer's dynamic diffuse global illumination: a moved wall or a changed light reaches the probes within count / budget
+frames. Cost: 7 device frames per probe (six 32 x 32 scene pictures and the projection); 4 probes a frame is 28 small
+frames while the scene changes. Matching the CPU: on the test scene (floor, red wall, sun) the GPU probes' picture is within
+a mean of 2.5 of the CPU bake's (they differ in the sky's sun disc, the shadow filter and the GPU's exact sum against the
+CPU's 64 rays).
+
+**Screen ambient occlusion on the ambient light only.** The horizon-based AO (gtao.okayshader, merged from
+`claude/okayrenderer-tex`) was multiplied onto the finished frame, darkening sunlit corners too. lit now reads last frame's
+resolved AO (`PostPasses::HorizonAo`, the history the temporal pass keeps per view slot) where each point was in that frame
+(`u_aoPrevVP`, exact for still geometry) and applies it with gtao's strength and power to the ambient, probe, reflection
+probe and environment terms only; the post passes then skip their multiply (`PostPasses::SetAoToFrame`). The first frame of
+a view (no history) and the old depth-only SSAO (`OKAY_AO=legacy`) still multiply onto the frame. It costs one more sampler
+in lit (paid for by moving the light masks into the data picture) and nothing else: the AO passes ran already.
+
+**Screen-space reflections with the cube IBL.** SSR replaces lit's environment reflection where its ray hits
+(`colour + weight x (hit - what lit added)`). Both halves now follow lit: motion.okayshader MODE 2 writes lit's reflected
+share (F0 A + F90 B from the split-sum table in the data picture, with the multiple-scattering term, F0 from specular,
+reflectivity and metalness, the roughness from `MeshRenderer::roughness` or the shininess) and MODE 1 lit's roughness; SSR
+subtracts the environment cube read at that roughness (display colours when the frame is not linear) instead of the sky
+gradient. Not mirrored (approximations, as before): maps (gloss, normal, metal-roughness, albedo), reflection probes and AO.
+
+**glTF materials.** Import now gives glTF metal-roughness materials `specular` 0.5 (F0 = 4 % for the non-metal part, as glTF
+says) and `reflectivity` 0 (it was metallic x smoothness, which raised the non-metal F0 toward a mirror), besides the exact
+roughness above. Saved scenes keep the values they were saved with, so they look as before.
 
 **Pictures.** Default materials (`specular` 0, not metal, no reflectivity) look as before; shiny and metal materials
 change on purpose. `okay_renderer_gl`'s comparisons with the old OpenGL renderer are unchanged in value (box 1.11, sky
@@ -416,10 +455,9 @@ again (mean 1.10 against the first version's picture, 6.8 % of pixels over 8): i
 The other eight are close to their stored pictures (water 0.25, post 0.54, the rest 0.00-0.01); the multiple-scattering
 compensation changes no bench picture beyond the tolerance.
 
-**Not done:** reflection probes drawn again every frame (real-time) or when the scene around them changes; probes with
-a rotated box; a probe's own diffuse light (it only changes reflections); the importer's dielectric F0 for glTF (it keeps
-`specular` 0.15-1.0, so glTF non-metals get F0 1.2-8 % instead of glTF's 4 %). Never run on Direct3D, Vulkan or Metal or on
-a real GPU.
+**Not done:** reflection probes drawn again when the scene around them changes (light probes are; reflection probes still
+wait for a move, a size change or `Rebake()`); probes with a rotated box; the GPU light probes without a CPU bake first (the
+CPU bake sets the grid); SSR's weight without maps, probes and AO. Never run on Direct3D, Vulkan or Metal or on a real GPU.
 **Part 5: textures (compressed, cube, streamed).** The one place OkayRenderer was behind the renderers it replaces: the
 old OpenGL and Direct3D 11 renderers upload a .dds picture's BC levels as they are, OkayRenderer took RGBA8 only.
 

@@ -325,8 +325,8 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
         float smooth = 1.0f - gm.roughness;
         mr.metallic     = gm.metallic;
         mr.shininess    = 4.0f + smooth * 124.0f;   // the older renderers' highlight
-        mr.specular     = 0.15f + smooth * 0.85f;
-        mr.reflectivity = gm.metallic * smooth;
+        mr.specular     = 0.5f;   // glTF's non-metals reflect 4 % at normal incidence: F0 = 0.08 x specular (lit.okayshader)
+        mr.reflectivity = 0.0f;   // metals reflect by their F0 alone; a raised F0 here would make the non-metal part shine
         mr.roughness    = std::fmin(1.0f, std::fmax(0.0f, 1.0f - smooth));              // OkayRenderer reads glTF's roughness as it is (MeshRenderer::roughness)
     }
 }
@@ -1086,7 +1086,7 @@ void ApplyImportedMaterial(const ImportedModel& m, int mi, MeshRenderer* mr) {
     if (mat.roughness >= 0.0f) {
         float smooth = 1.0f - (mat.roughness > 1.0f ? 1.0f : mat.roughness);   // same mapping as glTF
         mr->shininess = 4.0f + smooth * 124.0f;
-        mr->specular  = 0.15f + smooth * 0.85f;
+        mr->specular  = 0.5f;     // a metal-roughness material's non-metal part reflects 4 % (F0 = 0.08 x specular)
         mr->roughness = 1.0f - smooth;                 // read as it is by OkayRenderer (MeshRenderer::roughness)
     }
 }
@@ -1360,8 +1360,8 @@ void ApplyOwnMaterial(MeshRenderer& mr, const fbx::Scene& sc, int matIdx, const 
         const float smooth = 1.0f - std::fmin(1.0f, std::fmax(0.0f, rough));
         mr.metallic = metal;
         mr.shininess = 4.0f + smooth * 124.0f;
-        mr.specular = 0.15f + smooth * 0.85f;
-        mr.reflectivity = metal * smooth;
+        mr.specular = 0.5f;        // 4 % for non-metals, as glTF (F0 = 0.08 x specular)
+        mr.reflectivity = 0.0f;   // metals reflect by their F0 alone (see the glTF material above)
         mr.roughness = 1.0f - smooth;                  // read as it is by OkayRenderer (MeshRenderer::roughness)
     }
 }

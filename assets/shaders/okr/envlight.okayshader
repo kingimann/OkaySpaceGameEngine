@@ -13,7 +13,15 @@
 //   6 picture: a reflection probe's face from the scene drawn by a camera at the probe (envPicture, u_envVP: that camera's
 //     view-projection with its eye at the origin): each texel's direction projected into the picture; u_envMode.w 1 turns
 //     the picture's display colours back into linear light (x^2.2); where the picture is empty (alpha 0) the environment
-//     cube bound as envSource shows instead
+//     cube bound as envSource shows instead, times u_envFace.z (a light probe's capture scales the sky as the CPU bake does)
+// Passes into the lit program's data picture (LightDataTarget; 2D, not a cube face):
+//   7 table: the split-sum table (Karis 2013, with the height-correlated Smith term of Heitz 2014): x n.v, y roughness ->
+//     (A, B), 64 GGX samples (Pbr.hpp EnvironmentBrdf is the CPU form)
+//   8 copy: envPicture as it is (nearest), the pass's texel coordinates = the picture's
+//   9 light probe: one colour channel (u_envFace.y: 0 red, 1 green, 2 blue) of a light probe's first-order spherical
+//     harmonics from its 32 x 32 x 6 capture (envSource): (L00, L1y, L1z, L1x) = the sum of radiance x Y x solid angle,
+//     the same projection as LightProbeGrid::Accumulate (LightProbes.hpp) written as a sum over the faces: 16 x 16 points a
+//     face, each read between four texels with bilinear filtering (their mean), so every texel counts
 // Directions: the OpenGL face table (Pbr.hpp CubePoint); a texel's solid angle is (2 / size)^2 / |p|^3 for its point p on
 // the face plane at distance 1. u_envMode.z flips t where texture rows start at the top. Written from the papers named in
 // Pbr.hpp (Walter et al. 2007, Heitz 2014, Karis 2013); our own text.
@@ -24,7 +32,7 @@ attribute vec2 a_position;
 varying vec2 v_ndc;
 
 uniform vec4 u_envMode;   // x mode (above), y GGX alpha (roughness^2), z 1: texture rows start at the top
-uniform vec4 u_envFace;   // x the face drawn (0..5: +X, -X, +Y, -Y, +Z, -Z)
+uniform vec4 u_envFace;   // x the face drawn (0..5: +X, -X, +Y, -Y, +Z, -Z); mode 9: y the colour channel; mode 6: z background scale
 uniform mat4 u_envVP;     // mode 6: the capture camera's view-projection, eye at the origin (OpenGL clip space)
 texture envSource cube;   // the full-size source (the sky, or a reflection probe's view of the scene; linear light)
 texture envSmall cube;    // its 16 x 16 copy (mode 5's output)
@@ -113,6 +121,61 @@ fragment {
           }
         }
         outc = mode < 2.5 ? sum / max(wsum, 0.000001) : sum;
+    } else if (mode > 8.5) {
+        vec4 shc = vec4(0.0);
+        for f in 0..6 {
+          for ky in 0..16 {
+            for kx in 0..16 {
+                float qs = (kx + 0.5) / 8.0 - 1.0;
+                float qt = (ky + 0.5) / 8.0 - 1.0;
+                vec3 qp = f < 0.5 ? vec3(1.0, -qt, -qs) : f < 1.5 ? vec3(-1.0, -qt, qs) : f < 2.5 ? vec3(qs, 1.0, qt)
+                        : f < 3.5 ? vec3(qs, -1.0, -qt) : f < 4.5 ? vec3(qs, -qt, 1.0) : vec3(-qs, -qt, -1.0);
+                float ql = length(qp);
+                vec3 L = qp / ql;
+                float dw = (1.0 / 64.0) / (ql * ql * ql);   // (2 / 16)^2 / |p|^3
+                vec3 rad = sampleLevel(envSource, L, 0.0).rgb;
+                float rc = u_envFace.y < 0.5 ? rad.r : (u_envFace.y < 1.5 ? rad.g : rad.b);
+                shc += vec4(0.282095, 0.488603 * L.y, 0.488603 * L.z, 0.488603 * L.x) * (rc * dw);
+            }
+          }
+        }
+        color = shc;
+    } else if (mode > 7.5) {
+        color = sampleLevel(envPicture, st, 0.0);
+    } else if (mode > 6.5) {
+        float nv = max(st.x, 0.0001);
+        float rough = max(st.y, 0.045);
+        float ta = rough * rough;
+        float ta2 = ta * ta;
+        vec3 V = vec3(sqrt(max(1.0 - nv * nv, 0.0)), 0.0, nv);
+        float A = 0.0;
+        float Bs = 0.0;
+        for i in 0..64 {
+            float rad = 0.0;   // the base-2 radical inverse of i
+            float hf = 0.5;
+            float hx = i;
+            for b in 0..6 {
+                rad += hf * mod(hx, 2.0);
+                hx = floor(hx * 0.5);
+                hf *= 0.5;
+            }
+            float phi = 6.2831853 * (i + 0.5) / 64.0;
+            float ct = sqrt((1.0 - rad) / (1.0 + (ta2 - 1.0) * rad));
+            float sn = sqrt(max(1.0 - ct * ct, 0.0));
+            vec3 H = vec3(sn * cos(phi), sn * sin(phi), ct);
+            float vh = dot(V, H);
+            vec3 L = H * (2.0 * vh) - V;
+            if (L.z > 0.0 && vh > 0.0) {
+                float nl = L.z;
+                float vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - ta2) + ta2) + nv * sqrt(nl * nl * (1.0 - ta2) + ta2), 0.000001);
+                float g = vis * 4.0 * nl * vh / ct;   // D n.h / (4 v.h) is the sample's own density: it cancels
+                float fm = 1.0 - vh;
+                float fc = fm * fm * fm * fm * fm;
+                A += (1.0 - fc) * g;
+                Bs += fc * g;
+            }
+        }
+        color = vec4(A / 64.0, Bs / 64.0, 0.0, 1.0);
     } else if (mode > 5.5) {
         vec4 pc = u_envVP * vec4(N, 1.0);
         vec2 puv = (pc.xy / max(pc.w, 0.000001)) * 0.5 + 0.5;
@@ -121,7 +184,9 @@ fragment {
         vec3 pcol = pic.rgb;
         if (u_envMode.w > 0.5) pcol = pow(max(pcol, vec3(0.0)), vec3(2.2));
         // Where the picture has nothing (alpha 0: no mesh, no sky drawn), the environment behind it (envSource).
-        outc = mix(sampleLevel(envSource, N, 0.0).rgb, pcol, clamp(pic.a, 0.0, 1.0));
+        vec3 bg = sampleLevel(envSource, N, 0.0).rgb;
+        if (u_envMode.w < 0.5) bg = pow(max(bg, vec3(0.0)), vec3(1.0 / 2.2));   // lit's own colours: the sky as lit adds it
+        outc = mix(bg * u_envFace.z, pcol, clamp(pic.a, 0.0, 1.0));
     } else {
         // Shrink: 16 x 16 directions under this texel of the 16 x 16 face, each by its solid angle.
         vec2 base = floor(st * 16.0);
@@ -142,5 +207,5 @@ fragment {
         }
         outc = sum / max(wsum, 0.000001);
     }
-    color = vec4(outc, 1.0);
+    if (mode < 6.5) color = vec4(outc, 1.0);
 }

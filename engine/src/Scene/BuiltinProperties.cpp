@@ -268,7 +268,7 @@ void RegisterReflectionProbe() {
     PropertyBuilder<ReflectionProbe> b("ReflectionProbe", "reflectionprobe", "Rendering");
     b.AddVec3("size", &ReflectionProbe::size).Range(0.1, 10000, 0.1).Tooltip("The box it covers, in metres, centred on the object (lined up with the world)")
      .AddFloat("blendDistance", &ReflectionProbe::blendDistance).Range(0, 1000, 0.05).Tooltip("Metres inside the box over which it fades to the sky")
-     .AddInt("resolution", &ReflectionProbe::resolution).Range(32, 256).Tooltip("Texels per cube face: 32, 64, 128 or 256")
+     .AddInt("resolution", &ReflectionProbe::resolution).Range(64, 256).Tooltip("Texels per cube face: 64, 128 or 256")
      .AddFloat("intensity", &ReflectionProbe::intensity).Range(0, 16, 0.01).Tooltip("Brightness of the reflection")
      .AddBool("boxProjection", &ReflectionProbe::boxProjection).Tooltip("Reflect the box's walls where they are (rooms); off: as if far away (outdoors)")
      .AddInt("bakeVersion", &ReflectionProbe::bakeVersion).RuntimeOnly().Tooltip("Raised to draw the reflection again");

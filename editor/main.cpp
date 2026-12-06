@@ -11105,11 +11105,15 @@ void DrawSceneSettings(EditorState& ed) {
             ImGui::SameLine();
             if (ImGui::Button("Clear probes")) { ed.PushUndo(); pg.Clear(); ed.dirty = true; }
             if (ImGui::Checkbox("Use probes##probes", &pg.enabled)) ed.dirty = true;
+            if (ImGui::Checkbox("Update on the graphics card##probes", &pg.realtime)) ed.dirty = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("OkayRenderer keeps these probes up to date while the game runs: when objects, lights or the sky change,\n"
+                                  "it draws the scene from a few probes each frame. Nothing is redrawn while the scene is still.");
             ImGui::TextDisabled("%d probes (%d x %d x %d), every %.1f m.", pg.Count(), pg.nx, pg.ny, pg.nz, pg.spacing);
         } else {
             ImGui::TextDisabled("No probes baked: the flat / hemisphere ambient is used.");
         }
-        ImGui::TextDisabled("Drawn by the software renderer only for now (OpenGL and Direct3D 11 keep the normal ambient).");
+        ImGui::TextDisabled("Used by the software renderer and OkayRenderer (the old OpenGL and Direct3D 11 renderers keep the normal ambient).");
     }
 
     // Environment: the scene's skybox + ambient, saved with the scene so the

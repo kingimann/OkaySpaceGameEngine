@@ -22,13 +22,16 @@ uniform vec4 u_ssrParams;  // x thickness (world units), y overall strength, z s
 uniform vec4 u_ssrSkyTop;
 uniform vec4 u_ssrSkyHorizon;
 uniform vec4 u_ssrSkyBottom;
-uniform vec4 u_ssrMode;    // x 1 when lit added its sky reflection (the skybox is on), y 1 / (2 tan(fovY / 2)), z height in pixels
+uniform vec4 u_ssrMode;    // x 1 when lit added its sky reflection (the skybox is on), y 1 / (2 tan(fovY / 2)), z height in pixels,
+                           // w 1: lit's reflection came from the environment cube (env), read at the surface's roughness
+                           // (MODE 1's alpha x u_ssrSkyBottom.w levels), turned to display colours when u_ssrSkyTop.w is 0
 texture frame;
 texture blurHalf;          // the frame blurred at half and quarter size (ssrblur.okayshader): rough surfaces' reflections
 texture blurQuarter;
 texture motion;
 texture surface;
 texture weight;
+texture env cube;          // lit's environment cube (EnvironmentLight; a black cube when there is none)
 
 vertex {
     v_uv = a_position * 0.5 + 0.5;
@@ -55,6 +58,10 @@ fragment {
         // The sky in the reflected direction: the gradient above the horizon towards the top, below towards the bottom.
         vec3 sky = mix(u_ssrSkyHorizon.rgb, u_ssrSkyTop.rgb, clamp(r.y, 0.0, 1.0));
         if (r.y < 0.0) sky = mix(u_ssrSkyHorizon.rgb, u_ssrSkyBottom.rgb, clamp(-r.y, 0.0, 1.0));
+        if (u_ssrMode.w > 0.5) {   // what lit added: the environment cube at this roughness (not the gradient)
+            sky = sampleLevel(env, r, sf.a * u_ssrSkyBottom.w).rgb;
+            if (u_ssrSkyTop.w < 0.5) sky = pow(max(sky, vec3(0.0)), vec3(1.0 / 2.2));
+        }
         float steps = u_ssrParams.w;
         float stepLen = u_ssrEye.w / steps;
         float tRay = stepLen * u_ssrParams.z + 0.02;

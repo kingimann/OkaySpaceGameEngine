@@ -166,7 +166,7 @@ example: Use it in a room so a polished floor shows the walls and the lamps.
 also: Reflection Probe | ReflectionProbe | Reflection Capture | Cubemap Probe
 field size: Area Size | The box it covers, in metres, centred on the object.
 field blendDistance: Blend Edge | How far inside the box it fades to the sky.
-field resolution: Detail | Texels per side of each of its six pictures (32 to 256).
+field resolution: Detail | Texels per side of each of its six pictures (64 to 256).
 field intensity: Brightness | How bright the reflection is.
 field boxProjection: Room Fit | Reflect the walls where they really are (rooms). Off for open spaces.
 

@@ -70,6 +70,32 @@ void SceneRenderer::UpdateReflectionProbes(const Scene& scene) {
     });
 }
 
+bool SceneRenderer::CaptureCube(const Scene& scene, const Vec3& pos, int size, TextureHandle cube, bool lightProbe, float skyScale) {
+    std::vector<RenderTargetHandle> temp;
+    const float farPlane = 1000.0f;
+    const Mat4 proj = Mat4::Perspective(kCaptureFov, 1.0f, 0.05f, farPlane);
+    const float clear[4] = {0, 0, 0, 0};
+    bool ok = true;
+    const bool wasBaking = m_bakingProbe, wasLight = m_bakingLightProbe;
+    m_bakingProbe = true;
+    m_bakingLightProbe = lightProbe;
+    for (int f = 0; f < 6 && ok; ++f) {
+        const Mat4 vp = proj * Mat4::LookAt(pos, pos + kFaceDir[f], kFaceUp[f]);
+        RenderTargetHandle picture;
+        ok = Draw(scene, vp, pos, size, size, clear, nullptr, 1, picture);
+        if (!ok) break;
+        const Mat4 vpOrigin = proj * Mat4::LookAt(Vec3{0, 0, 0}, kFaceDir[f], kFaceUp[f]);
+        const TextureHandle background = m_env.Ready() ? m_env.Cube() : m_env.BlackCube();
+        m_env.Prefilter().SubmitPicture(m_dev.RenderTargetColor(picture), vpOrigin.m, !lightProbe, background, cube, f, size,
+                                        kProbeCopyView, m_quad, temp, lightProbe ? skyScale : 1.0f);
+        m_dev.Frame();
+    }
+    m_bakingProbe = wasBaking;
+    m_bakingLightProbe = wasLight;
+    for (RenderTargetHandle t : temp) m_dev.Destroy(t);
+    return ok && !m_dev.Failed();
+}
+
 bool SceneRenderer::BakeReflectionProbe(const Scene& scene, ProbeCube& pc, int size) {
     // The probe's cube, with its whole chain (the levels the prefilter fills), and a one-level cube for the six pictures.
     if (!pc.cube.Valid() || pc.size != size) {
@@ -85,25 +111,9 @@ bool SceneRenderer::BakeReflectionProbe(const Scene& scene, ProbeCube& pc, int s
         return false;
     }
     std::vector<RenderTargetHandle> temp;
-    const float farPlane = std::max(50.0f, 4.0f * std::max(pc.half.x, std::max(pc.half.y, pc.half.z)) + 100.0f);
-    const Mat4 proj = Mat4::Perspective(kCaptureFov, 1.0f, 0.05f, farPlane);
-    const float clear[4] = {0, 0, 0, 0};
-    bool ok = true;
-    m_bakingProbe = true;
-    for (int f = 0; f < 6 && ok; ++f) {
-        const Mat4 vp = proj * Mat4::LookAt(pc.centre, pc.centre + kFaceDir[f], kFaceUp[f]);
-        RenderTargetHandle picture;
-        ok = Draw(scene, vp, pc.centre, size, size, clear, nullptr, 1, picture);
-        if (!ok) break;
-        const Mat4 vpOrigin = proj * Mat4::LookAt(Vec3{0, 0, 0}, kFaceDir[f], kFaceUp[f]);
-        const TextureHandle background = m_env.Ready() ? m_env.Cube() : m_env.BlackCube();
-        m_env.Prefilter().SubmitPicture(m_dev.RenderTargetColor(picture), vpOrigin.m, true, background, capture, f, size,
-                                        kProbeCopyView, m_quad, temp);
-        m_dev.Frame();
-    }
-    m_bakingProbe = false;
-    if (ok) {
-        m_env.Prefilter().Submit(capture, pc.cube, size, false, 0, m_quad, temp);
+    const bool ok = CaptureCube(scene, pc.centre, size, capture, false, 1.0f);
+    if (ok) {   // the prefiltered levels, and the irradiance for the diffuse light inside the box (size 64 and up)
+        m_env.Prefilter().Submit(capture, pc.cube, size, true, 0, m_quad, temp);
         m_dev.Frame();
     }
     for (RenderTargetHandle t : temp) m_dev.Destroy(t);

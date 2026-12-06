@@ -151,6 +151,8 @@ public:
         bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
         std::uint32_t reflectionProbes = 0;    ///< ReflectionProbe cubes ready this frame
         std::uint32_t reflectionProbeBakes = 0;   ///< of them drawn again before this frame
+        std::uint32_t lightProbeBakes = 0;     ///< light probes drawn on the GPU before this frame (LightProbeGrid::realtime)
+        bool aoInLit = false;                  ///< lit applied the horizon AO to the ambient light (not multiplied onto the frame)
         std::uint32_t streamedTextures = 0;    ///< pictures resident from a level below their top (TextureStreamer)
         std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
         std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
@@ -169,7 +171,11 @@ public:
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
     /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
-    std::uint32_t ProbeUploads() const { return m_lightData.Uploads(); }
+    std::uint32_t ProbeUploads() const { return m_lightData.uploads; }
+    /// Light probes drawn on the GPU so far (LightProbeGrid::realtime; LightProbesGpu.cpp).
+    std::uint32_t GpuProbeBakes() const { return m_gpuProbes.bakedTotal; }
+    /// Light probes drawn on the GPU per frame at most, when the scene changed (none while it is still).
+    static int& LightProbeBudget() { static int probes = 4; return probes; }
     /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
     /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
     /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
@@ -349,6 +355,8 @@ private:
     ViewState m_views[ScreenEffects::kViews];
     int m_viewSlot = 0;
     int PickViewSlot(const Mat4& vp, int w, int h);
+    /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
+    int FindViewSlot(const Mat4& vp, int w, int h) const;
     PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned);
     void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
 
@@ -405,7 +413,29 @@ private:
     ScreenQuad m_quad;
     SkyPass m_sky;
     EnvironmentLight m_env;          // the image-based light's cube (built with the passes; baked when the sky changes)
-    LightDataTexture m_lightData;    // the split-sum table and the scene's baked light probes on the device
+    LightDataTarget m_lightData;     // the split-sum table, the light masks and the light probes on the device
+    // Light probes drawn on the GPU (LightProbeGrid::realtime; LightProbesGpu.cpp): the scene captured from each probe
+    // (CaptureCube) and projected onto its harmonics, a few probes a frame while the scene changes.
+    struct GpuProbeState {
+        std::vector<std::uint8_t> dirty;   // per probe of the grid
+        std::uint64_t sceneHash = 0, gridKey = 0;
+        std::size_t next = 0;
+        bool complete = false;             // every probe drawn at least once since the grid was made
+        bool started = false;              // the region holds data (a CPU bake copied in, or GPU probes)
+        std::uint32_t bakedTotal = 0;
+        TextureHandle capture;             // the 32 x 32 cube a probe's view of the scene is drawn into
+    } m_gpuProbes;
+    bool m_bakingLightProbe = false;   // inside a light probe's capture: no probes, no filmic curve, no AO in lit
+    bool m_probesOn = false;           // this frame's lit reads the probe region
+    std::uint32_t m_lightProbeBakesThisFrame = 0;
+    /// The data picture's table, masks and probes up to date (frames of its own when something changed); true when lit
+    /// should read the probes.
+    bool UpdateLightData(const Scene& scene);
+    /// The scene seen from `pos` drawn into the one-level cube `cube` (`size` per face): six pictures through Draw, each
+    /// laid into its face (envlight mode 6), one device frame each. `lightProbe`: the light probes' rules (no probes, no
+    /// filmic curve, no AO, colours kept as lit makes them, the sky scaled by `skyScale`); else display colours turned
+    /// linear (reflection probes).
+    bool CaptureCube(const Scene& scene, const Vec3& pos, int size, TextureHandle cube, bool lightProbe, float skyScale);
     // Reflection probes (ReflectionProbe, ReflectionProbes.cpp): each one's prefiltered cube, drawn again (before the frame,
     // in frames of their own: the scene seen from the probe through Draw, six times) when the probe moved, its box or
     // resolution changed or it was asked to (bakeVersion).

@@ -25,6 +25,7 @@
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
 #include "okay/Components/ReflectionProbe.hpp"
+#include "okay/Render/LightProbeBake.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Texture/Bc.hpp"
 #include "okay/Texture/Dds.hpp"
@@ -909,6 +910,118 @@ int main() {
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_pbr_probe_room.png", rhitest::FlipRows(room.data(), 64, 64), 64, 64);
     }
 
+    TEST_STEP("light probes on the GPU: the same harmonics as the CPU bake, drawn again when the scene changes, none when still");
+    {
+        // A grey floor, a red wall and the sun; the CPU bake is the reference. Then the GPU bake starts from a wrong value
+        // (the grid zeroed) and must come back to the CPU's picture.
+        Scene s{"gpu probes"};
+        AddLightFloor(s, 10.0f);
+        GameObject* wall = s.CreateGameObject("Red wall");
+        auto* wm = wall->AddComponent<MeshRenderer>();
+        wm->mesh = Mesh::Cube(1.0f);
+        wm->color = Color{0.9f, 0.1f, 0.05f, 1.0f};
+        wall->transform->localPosition = Vec3{0, 1.5f, -2.0f};
+        wall->transform->localScale = Vec3{6.0f, 3.0f, 0.3f};
+        GameObject* sun = s.CreateGameObject("Sun");
+        auto* sl = sun->AddComponent<Light>();
+        sl->intensity = 1.0f;
+        sl->ambient = 0.3f;
+        sun->transform->localRotation = Quat::Euler(50.0f, 160.0f, 0);
+        s.renderSettings.skybox = true;
+        s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+        s.renderSettings.skyTop = s.renderSettings.skyHorizon = s.renderSettings.skyBottom = Color{0.5f, 0.6f, 0.8f, 1.0f};
+        s.renderSettings.tonemap = false;
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const LightProbeBakeResult br = BakeLightProbes(s, s.renderSettings.probes, 2.5f);
+        std::printf("  CPU bake: %s\n", br.message.c_str());
+        CHECK(br.ok);
+        const Vec3 eye{0, 3.5f, 6.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, -1.0f}, Vec3{0, 1, 0});
+        auto shot = [&]() { ApplySceneLight(s); return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64); };
+        const std::vector<std::uint8_t> cpu = shot();
+        CHECK(r->Scene3D()->LastStats().probes && r->Scene3D()->LastStats().lightProbeBakes == 0);
+        // The GPU: every probe drawn in one frame (a large budget), from a zeroed start.
+        const std::vector<float> cpuSh = s.renderSettings.probes.sh;
+        std::fill(s.renderSettings.probes.sh.begin(), s.renderSettings.probes.sh.end(), 0.0f);
+        const std::vector<std::uint8_t> zero = shot();
+        s.renderSettings.probes.realtime = true;
+        const int budgetWas = SceneRenderer::LightProbeBudget();
+        SceneRenderer::LightProbeBudget() = 1000;
+        const std::vector<std::uint8_t> gpu = shot();
+        const std::uint32_t first = r->Scene3D()->LastStats().lightProbeBakes;
+        const std::vector<std::uint8_t> still = shot();
+        const std::uint32_t second = r->Scene3D()->LastStats().lightProbeBakes;
+        int bigC = 0, bigZ = 0;
+        const double dCpu = MeanAbs(gpu, cpu, &bigC), dZero = MeanAbs(zero, cpu, &bigZ);
+        std::printf("  %d probes: GPU against CPU mean %.2f (%d off by > 40); the zeroed grid against CPU %.2f; GPU bakes %u, then %u while still\n",
+                    br.probes, dCpu, bigC, dZero, first, second);
+        CHECK(first == (std::uint32_t)br.probes && second == 0);
+        CHECK(dZero > 3.0);              // the probes matter in this picture
+        CHECK(dCpu < 6.0 && bigC == 0 && dCpu < dZero / 5.0);
+        // The wall moves: drawn again, two a frame with a budget of 2.
+        SceneRenderer::LightProbeBudget() = 2;
+        wall->transform->localPosition = Vec3{0.5f, 1.5f, -2.0f};
+        shot();
+        const std::uint32_t moved = r->Scene3D()->LastStats().lightProbeBakes;
+        shot();
+        const std::uint32_t next = r->Scene3D()->LastStats().lightProbeBakes;
+        std::printf("  after the wall moved: %u probes this frame, %u the next (budget 2)\n", moved, next);
+        CHECK(moved == 2 && next == 2);
+        SceneRenderer::LightProbeBudget() = budgetWas;
+        s.renderSettings.probes.realtime = false;
+        s.renderSettings.probes.sh = cpuSh;
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_probes_cpu.png", rhitest::FlipRows(cpu.data(), 64, 64), 64, 64);
+            rhitest::SaveUpright(std::string(shots) + "/okr_probes_gpu.png", rhitest::FlipRows(gpu.data(), 64, 64), 64, 64);
+        }
+    }
+
+    TEST_STEP("a reflection probe's irradiance lights the diffuse inside its box");
+    {
+        Scene s{"probe irradiance"};
+        auto wall = [&](Vec3 pos, Vec3 scale) {
+            GameObject* w = s.CreateGameObject("Wall");
+            auto* mr = w->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.0f);
+            mr->color = Color{0.9f, 0.1f, 0.05f, 1.0f};
+            mr->emissive = Color{0.6f, 0.05f, 0.02f, 1.0f};   // glowing red walls: the room's light is red
+            w->transform->localPosition = pos;
+            w->transform->localScale = scale;
+        };
+        wall({0, -0.1f, 0}, {8, 0.2f, 8});  wall({0, 4.1f, 0}, {8, 0.2f, 8});
+        wall({-4.1f, 2, 0}, {0.2f, 4, 8}); wall({4.1f, 2, 0}, {0.2f, 4, 8});
+        wall({0, 2, -4.1f}, {8, 4, 0.2f}); wall({0, 2, 4.1f}, {8, 4, 0.2f});
+        GameObject* ball = s.CreateGameObject("Ball");
+        auto* bm = ball->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Sphere(0.8f, 32, 48);
+        bm->color = Color::White;   // a plain white non-metal: only diffuse
+        ball->transform->localPosition = Vec3{1.0f, 1.5f, 0};
+        GameObject* sun = s.CreateGameObject("Sun");
+        auto* l = sun->AddComponent<Light>();
+        l->intensity = 0.0f;
+        l->ambient = 0.4f;   // a grey ambient
+        s.renderSettings.skybox = false;
+        s.renderSettings.tonemap = false;
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        const Vec3 eye{1.0f, 1.5f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{1.0f, 1.5f, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        auto shot = [&]() { ApplySceneLight(s); return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64); };
+        const std::size_t mid = ((std::size_t)32 * 64 + 32) * 4;
+        const std::vector<std::uint8_t> grey = shot();
+        GameObject* pg = s.CreateGameObject("Probe");
+        auto* probe = pg->AddComponent<ReflectionProbe>();
+        probe->size = Vec3{8, 4, 8};
+        probe->blendDistance = 0.0f;
+        pg->transform->localPosition = Vec3{0, 2, 0};
+        const std::vector<std::uint8_t> red = shot();
+        std::printf("  white ball: grey ambient %d %d %d; with the probe in the red room %d %d %d\n",
+                    grey[mid], grey[mid + 1], grey[mid + 2], red[mid], red[mid + 1], red[mid + 2]);
+        CHECK(std::abs((int)grey[mid] - (int)grey[mid + 2]) <= 6);
+        CHECK(red[mid] > red[mid + 2] + 40);
+    }
+
     TEST_STEP("statistics and the GPU frame timer");
     {
         const okr::FrameStats f = r->GetDevice()->LastFrame();
@@ -1400,6 +1513,9 @@ int main() {
             fr->color = Color::FromBytes(90, 90, 90);
             fr->reflectivity = 1.0f;   // lit: all sky reflection at this strength, which SSR shares
             fr->shininess = shininess;
+            // The roughness these exponents meant when this test was written (the importer's linear rule: 128 a mirror,
+            // 66 half, 4 fully rough), set as the material's own (lit's Walter mapping would make 128 and 66 alike).
+            fr->roughness = pbr::RoughnessFromImportedShininess(shininess);
             floor->transform->localPosition = Vec3{0, -0.1f, 0};
             floor->transform->localScale = Vec3{20.0f, 0.2f, 20.0f};
             GameObject* cube = s.CreateGameObject("Red");
@@ -1579,6 +1695,14 @@ int main() {
         auto* br = box->AddComponent<MeshRenderer>();
         br->mesh = Mesh::Cube(1.0f); br->color = Color::FromBytes(200, 80, 60);
         box->transform->localPosition = Vec3{-2.5f, 0.5f, 0.5f};
+        // The ambient light alone first: lit applies the horizon AO to the ambient light only (not to the lights), so the
+        // corner test needs a scene lit by its ambient.
+        GameObject* lamp = s.CreateGameObject("Sun");
+        auto* lampL = lamp->AddComponent<Light>();
+        lampL->intensity = 0.0f;
+        lampL->ambient = 0.6f;
+        lamp->transform->localRotation = Quat::Euler(60.0f, 20.0f, 0);
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
         s.renderSettings.skybox = false;
         s.renderSettings.post.ssao = true;
         s.renderSettings.post.ssaoRadius = 0.6f;
@@ -1615,6 +1739,30 @@ int main() {
         CHECK(ro > 0.93f);              // open floor: almost nothing occluded
         CHECK(rc < ro - 0.1f);          // the corner where floor meets wall: darker
         CHECK(settle < 0.6 && bigS == 0);   // a still frame has settled
+        CHECK(sc->LastStats().aoInLit);    // lit applied it (last frame's, where each point was), not a multiply on the frame
+        // The sun alone (almost no ambient): the same corner is as bright with AO as without, since AO only darkens the
+        // ambient light now.
+        lampL->intensity = 1.0f;
+        lampL->ambient = 0.001f;
+        ApplySceneLight(s);
+        s.renderSettings.post.ssao = false;
+        const std::vector<std::uint8_t> sunNoAo = frames(16);   // settled: the anti-aliasing history holds the last light too
+        s.renderSettings.post.ssao = true;
+        const std::vector<std::uint8_t> sunAo = frames(16);
+        // The pixels the AO darkened under the ambient light (to 0.93 or less) that the sun lights: as bright with AO.
+        double sumAo = 0.0, sumNo = 0.0;
+        int occluded = 0;
+        for (std::size_t i = 0; i + 3 < sunAo.size(); i += 4) {
+            if (Luma(a16, i) / std::max(Luma(noAo, i), 1.0f) > 0.93f || Luma(sunNoAo, i) < 15.0f) continue;
+            sumAo += Luma(sunAo, i); sumNo += Luma(sunNoAo, i); ++occluded;
+        }
+        const double rSun = sumAo / std::max(sumNo, 1.0);
+        std::printf("  sun only: %d sunlit pixels the AO darkens under ambient light are %.3f of their light without AO (in lit: %d)\n",
+                    occluded, rSun, (int)sc->LastStats().aoInLit);
+        CHECK(sc->LastStats().aoInLit && occluded >= 5 && rSun > 0.97);
+        lampL->intensity = 0.0f;
+        lampL->ambient = 0.6f;
+        ApplySceneLight(s);
         // The old SSAO (OKAY_AO=legacy) still runs where asked.
         sc->Screen().aoHorizon = false;
         frames(1);

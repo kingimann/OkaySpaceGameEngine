@@ -19,6 +19,10 @@ namespace okay {
 
 struct LightProbeGrid {
     bool  enabled = true;                  // use the baked probes (when there are any)
+    /// OkayRenderer only: keep the probes up to date on the graphics card. The scene is drawn from each probe and projected
+    /// onto the same harmonics, a few probes a frame whenever the scene's objects, lights or sky change (none while it is
+    /// still), starting from the CPU bake (which sets the grid and stays the reference). Saved (`probegridgpu`).
+    bool  realtime = false;
     Vec3  origin{0, 0, 0};                 // world position of probe (0, 0, 0)
     float spacing = 2.0f;                  // metres between probes
     int   nx = 0, ny = 0, nz = 0;          // probe counts

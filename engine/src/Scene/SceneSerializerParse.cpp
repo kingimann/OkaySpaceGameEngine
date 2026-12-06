@@ -467,6 +467,9 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
             else { g.Clear(); }
             if (!g.Baked()) g.Clear();
             if (clear) scene.renderSettings.probes = g;
+        } else if (token == "probegridgpu") {
+            int on = 0; in >> on;
+            if (clear) scene.renderSettings.probes.realtime = on != 0;
         } else if (token == "lightunits") {
             int on = 1; in >> on;
             if (clear) scene.renderSettings.autoBrightness = (on != 0);

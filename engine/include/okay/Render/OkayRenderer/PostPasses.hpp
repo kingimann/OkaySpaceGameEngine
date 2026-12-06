@@ -68,6 +68,13 @@ public:
     void ResetAoHistory(int slot);
     /// The horizon-based occlusion ran in the last call (else the old SSAO, or none).
     bool LastAoHorizon() const { return m_lastHorizon; }
+    /// The horizon-based occlusion last resolved for view slot `slot` of a w x h frame (`hdr`: the chain's linear frame),
+    /// with the strength and power it was resolved for; invalid when there is none. lit.okayshader reads it in the next
+    /// frame (where each point was) to darken only the ambient light.
+    TextureHandle HorizonAo(int w, int h, bool hdr, int slot, float& strength, float& power) const;
+    /// Off: the horizon-based occlusion is still computed (its history goes on) but not multiplied onto the frame, because
+    /// lit.okayshader applied it to the ambient light. The old SSAO (no motion / surface pictures) always multiplies.
+    void SetAoToFrame(bool on) { m_aoToFrame = on; }
 
 private:
     struct Set;
@@ -81,6 +88,7 @@ private:
     bool RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power);
     PassProgram m_gtao[3];   // gtao.okayshader MODE 0 / 1 / 2 (invalid: the old SSAO only)
     bool m_lastHorizon = false;
+    bool m_aoToFrame = true;
     TextureHandle Color(RenderTargetHandle rt) const;
 
     Device* m_dev = nullptr;

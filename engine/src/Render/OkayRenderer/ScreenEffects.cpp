@@ -136,7 +136,8 @@ void ScreenEffects::Pass(std::uint16_t view, RenderTargetHandle dst, int w, int 
 RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
                                            const Mat4& vp, const Vec3& eye, const SsrSettings& s, float startOffset,
                                            const float skyTop[3], const float skyHorizon[3], const float skyBottom[3],
-                                           bool litSkyReflection) {
+                                           bool litSkyReflection, TextureHandle envCube, bool envOn, bool frameLinear,
+                                           float envTopLevel) {
     m_passes = 0;
     if (!m_dev || !frame.Valid() || !m_motion.Valid() || !m_surface.Valid() || !m_weight.Valid()) return {};
     if (!EnsureFrameTarget(*m_dev, m_ssrOut, m_sw, m_sh, m_sf, w, h, format)) { m_error = "ssr target: " + m_dev->LastError(); return {}; }
@@ -166,15 +167,16 @@ RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle fr
     m_ssr.Uniform4("u_ssrEye", eye.x, eye.y, eye.z, s.maxDistance);
     const int steps = s.steps < 1 ? 1 : (s.steps > 48 ? 48 : s.steps);
     m_ssr.Uniform4("u_ssrParams", s.thickness, s.strength, startOffset, (float)steps);
-    m_ssr.Uniform4("u_ssrSkyTop", skyTop[0], skyTop[1], skyTop[2], 1.0f);
+    m_ssr.Uniform4("u_ssrSkyTop", skyTop[0], skyTop[1], skyTop[2], frameLinear ? 1.0f : 0.0f);
     m_ssr.Uniform4("u_ssrSkyHorizon", skyHorizon[0], skyHorizon[1], skyHorizon[2], 1.0f);
-    m_ssr.Uniform4("u_ssrSkyBottom", skyBottom[0], skyBottom[1], skyBottom[2], 1.0f);
+    m_ssr.Uniform4("u_ssrSkyBottom", skyBottom[0], skyBottom[1], skyBottom[2], envTopLevel);
+    if (envCube.Valid()) m_ssr.Texture("env", envCube, linearS);
     m_ssr.Texture("frame", frame, nearest);
     m_ssr.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
     m_ssr.Texture("surface", m_dev->RenderTargetColor(m_surface), nearest);
     m_ssr.Texture("weight", m_dev->RenderTargetColor(m_weight), nearest);
     const float focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);
-    m_ssr.Uniform4("u_ssrMode", litSkyReflection ? 1.0f : 0.0f, focalHalf, (float)h);
+    m_ssr.Uniform4("u_ssrMode", litSkyReflection ? 1.0f : 0.0f, focalHalf, (float)h, envOn ? 1.0f : 0.0f);
     Pass(view++, m_ssrOut, w, h, m_ssr);
     return m_ssrOut;
 }

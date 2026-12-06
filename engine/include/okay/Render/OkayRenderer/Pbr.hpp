@@ -180,25 +180,12 @@ inline float CubeTexelSolidAngle(int face, float s, float t, int size) {
     return da / (l * l * l);
 }
 
-// ---- the lit program's data picture: the split-sum table and the light-probe grid ----------------------------------
+// ---- the light-probe grid as a picture ------------------------------------------------------------------------------
 
-constexpr int kBrdfTableSize = 32;   ///< the split-sum table: 32 x 32 (x n.v, y roughness), at the picture's top-left
+constexpr int kBrdfTableSize = 32;   ///< the split-sum table the lit program reads: 32 x 32 (x n.v, y roughness)
 
-/// One RGBA8 picture for the lit program (texture lightData):
-///   rows 0..31, columns 0..31: the split-sum table, texel (i, j) = (A, B) of EnvironmentBrdf(n.v = (i + 0.5) / 32,
-///     roughness = (j + 0.5) / 32) in red and green (blue and alpha unused);
-///   from row 32: the light-probe grid when there is one. Per probe and colour channel c one texel (L00, L1y, L1z, L1x) of
-///     that channel; columns: channel c's block is columns [c nx, c nx + nx), probe x inside it; rows: 32 + z ny + y. So
-///     bilinear filtering blends x and y inside a block and a slice, and the program blends two z slices itself. Values are
-///     stored as v / scale x 0.5 + 0.5 (scale = the largest |coefficient|, at least a tiny number).
-struct LightData {
-    int width = 0, height = 0;
-    float probeScale = 1.0f;
-    bool probes = false;
-    std::vector<std::uint8_t> rgba;   ///< width x height x 4, rows top-down (row 0 = texture v 0, as okr::Device takes it)
-};
-
-/// The table alone, computed once (128 samples per entry).
+/// The split-sum table computed on the CPU (128 samples an entry): the reference the GPU's table (envlight mode 7) is
+/// checked against. Entry (i, j) = (A, B) of EnvironmentBrdf(n.v = (i + 0.5) / 32, roughness = (j + 0.5) / 32).
 inline const std::vector<float>& BrdfTable() {
     static const std::vector<float> table = [] {
         std::vector<float> t((std::size_t)kBrdfTableSize * kBrdfTableSize * 2);
@@ -214,47 +201,27 @@ inline const std::vector<float>& BrdfTable() {
     return table;
 }
 
-/// Pack the table and `g` (null or not baked: the table alone). A grid too big for one picture (more than 4096 texels on
-/// a side) is left out (probes false).
-inline void PackLightData(const LightProbeGrid* g, LightData& out) {
-    out = LightData{};
-    const bool grid = g && g->Baked() && (long long)g->nx * 3 <= 4096 && 32ll + (long long)g->ny * g->nz <= 4096;
-    out.width = grid ? std::max(kBrdfTableSize, g->nx * 3) : kBrdfTableSize;
-    out.height = kBrdfTableSize + (grid ? g->ny * g->nz : 0);
-    out.rgba.assign((std::size_t)out.width * (std::size_t)out.height * 4, 128);
-    const std::vector<float>& t = BrdfTable();
-    auto u8 = [](float v) { return (std::uint8_t)std::lround(std::min(1.0f, std::max(0.0f, v)) * 255.0f); };
-    for (int j = 0; j < kBrdfTableSize; ++j)
-        for (int i = 0; i < kBrdfTableSize; ++i) {
-            const std::size_t at = ((std::size_t)j * (std::size_t)out.width + (std::size_t)i) * 4;
-            out.rgba[at + 0] = u8(t[((std::size_t)j * kBrdfTableSize + i) * 2]);
-            out.rgba[at + 1] = u8(t[((std::size_t)j * kBrdfTableSize + i) * 2 + 1]);
-            out.rgba[at + 2] = 0;
-            out.rgba[at + 3] = 255;
-        }
-    if (!grid) return;
-    float mx = 1e-6f;
-    for (float c : g->sh) if (std::isfinite(c)) mx = std::max(mx, std::fabs(c));
-    out.probeScale = mx;
-    out.probes = true;
-    auto enc = [&](float c) {
-        if (!std::isfinite(c)) c = 0.0f;
-        const float v = std::min(1.0f, std::max(0.0f, c / mx * 0.5f + 0.5f));
-        return (std::uint8_t)std::lround(v * 255.0f);
-    };
-    for (int z = 0; z < g->nz; ++z)
-        for (int y = 0; y < g->ny; ++y)
-            for (int x = 0; x < g->nx; ++x) {
-                const float* sh = &g->sh[((std::size_t)(z * g->ny + y) * g->nx + x) * 12];   // L00 rgb, L1y rgb, L1z rgb, L1x rgb
+/// A LightProbeGrid as raw floats for the lit program's data picture (LightDataTarget's probe region): per probe and
+/// colour channel c one texel (L00, L1y, L1z, L1x) of that channel; columns c nx + x (so bilinear filtering blends x and y
+/// inside a block and a slice, and the program blends two z slices itself), rows z ny + y. `out` gets width x height x 4
+/// floats, row 0 first. False when the grid is not baked.
+inline bool ProbeGridPicture(const LightProbeGrid& g, std::vector<float>& out, int& width, int& height) {
+    out.clear();
+    width = height = 0;
+    if (!g.Baked()) return false;
+    width = g.nx * 3;
+    height = g.ny * g.nz;
+    out.assign((std::size_t)width * (std::size_t)height * 4, 0.0f);
+    for (int z = 0; z < g.nz; ++z)
+        for (int y = 0; y < g.ny; ++y)
+            for (int x = 0; x < g.nx; ++x) {
+                const float* sh = &g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12];   // L00 rgb, L1y rgb, L1z rgb, L1x rgb
                 for (int c = 0; c < 3; ++c) {
-                    const std::size_t row = (std::size_t)(kBrdfTableSize + z * g->ny + y);
-                    const std::size_t at = (row * (std::size_t)out.width + (std::size_t)(c * g->nx + x)) * 4;
-                    out.rgba[at + 0] = enc(sh[0 + c]);
-                    out.rgba[at + 1] = enc(sh[3 + c]);
-                    out.rgba[at + 2] = enc(sh[6 + c]);
-                    out.rgba[at + 3] = enc(sh[9 + c]);
+                    const std::size_t at = ((std::size_t)(z * g.ny + y) * (std::size_t)width + (std::size_t)(c * g.nx + x)) * 4;
+                    for (int k = 0; k < 4; ++k) out[at + (std::size_t)k] = std::isfinite(sh[k * 3 + c]) ? sh[k * 3 + c] : 0.0f;
                 }
             }
+    return true;
 }
 
 } // namespace pbr

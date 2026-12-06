@@ -8,6 +8,7 @@
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/ModelImport.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include <filesystem>
 #include <fstream>
@@ -602,7 +603,7 @@ int main() {
         okr_destroy(soft);
     }
 
-    TEST_STEP("MeshRenderer::roughness: glTF roughness imported as it is, saved and loaded; older materials keep -1");
+    TEST_STEP("glTF import: roughness as it is, F0 4 % for non-metals; saved and loaded; older materials keep -1");
     {
         // Two triangles, one smooth metal (roughness 0) and one rough (roughness 1), in a glTF with its buffer inline.
         const std::string gltf =
@@ -626,6 +627,9 @@ int main() {
         for (const auto& go : s.Objects())
             if (auto* mr = go->GetComponent<MeshRenderer>()) {
                 if (mr->metallic > 0.5f) smooth = mr->roughness; else rough = mr->roughness;
+                // glTF's non-metals reflect 4 %: specular 0.5 (F0 = 0.08 x specular), and no extra reflectivity.
+                CHECK(mr->specular == 0.5f && mr->reflectivity == 0.0f);
+                CHECK(std::fabs(pbr::DielectricF0(mr->specular, mr->reflectivity) - 0.04f) < 1e-6f);
             }
         std::printf("  imported roughness: smooth metal %.3f, rough %.3f\n", smooth, rough);
         CHECK(smooth == 0.0f && rough == 1.0f);
@@ -643,6 +647,15 @@ int main() {
             }
         CHECK(bs == 0.0f && br == 1.0f && bo == -1.0f);
         CHECK(SceneSerializer::Serialize(back) == text);   // save, load, save: the same text
+        // A light-probe grid kept up to date on the GPU (LightProbeGrid::realtime): saved after its grid, read back.
+        LightProbeGrid& pg = s.renderSettings.probes;
+        pg.nx = pg.ny = pg.nz = 1; pg.sh.assign(12, 0.25f); pg.realtime = true;
+        Scene back2{"back2"};
+        const std::string text2 = SceneSerializer::Serialize(s);
+        CHECK(text2.find("probegridgpu 1") != std::string::npos && SceneSerializer::Deserialize(back2, text2));
+        CHECK(back2.renderSettings.probes.Baked() && back2.renderSettings.probes.realtime);
+        pg.realtime = false;
+        CHECK(SceneSerializer::Serialize(s).find("probegridgpu") == std::string::npos);
         std::filesystem::remove_all(dir);
     }
 

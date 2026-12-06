@@ -133,10 +133,10 @@ bool EnvironmentLight::Update(const Scene& scene, const Vec3& ambSky, const Vec3
     smp.clamp = true;
     smp.linear = true;
     const TextureHandle srcTex = m_dev->RenderTargetColor(m_src), smallTex = m_dev->RenderTargetColor(m_small);
-    auto pass = [&](std::uint16_t view, float mode, float alpha, TextureHandle src, TextureHandle small) {
+    auto pass = [&](std::uint16_t view, float mode, float alpha, TextureHandle src, TextureHandle shrunk) {
         m_prog.Uniform4("u_envMode", mode, alpha, fromTop ? 1.0f : 0.0f, (float)kSourceSize);
         m_prog.Texture("envSource", src, smp);
-        m_prog.Texture("envSmall", small, smp);
+        m_prog.Texture("envSmall", shrunk, smp);
         quad.Bind();
         m_prog.Submit(view, st);
     };

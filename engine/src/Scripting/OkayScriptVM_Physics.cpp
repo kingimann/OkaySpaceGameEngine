@@ -193,23 +193,13 @@ void OkayScriptVM::Impl::RegisterTransformHelperBuiltins(BuiltinCtx& c) {
         };
 
         // --- This object's identity / state ---
-        b["name"] = [go](std::vector<Value>&) -> Value {
-            GameObject* g = go(); return Value{g ? g->name : std::string{}};
-        };
-        b["set_name"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go()) g->name = a.empty() ? std::string{} : a[0].AsString();
-            return Value{};
-        };
-        b["tag"] = [go](std::vector<Value>&) -> Value {
-            GameObject* g = go(); return Value{g ? g->tag : std::string{}};
-        };
-        b["set_tag"] = [go](std::vector<Value>& a) {
-            if (GameObject* g = go()) g->tag = a.empty() ? std::string{} : a[0].AsString();
-            return Value{};
-        };
-        b["has_tag"] = [go](std::vector<Value>& a) -> Value {
-            GameObject* g = go(); return Value{g && !a.empty() && g->tag == a[0].AsString()};
-        };
+        // name / set_name / tag / set_tag / has_tag are the shared Okay.Objects functions (an optional last argument
+        // names another object: tag("Door")).
+        c.alias("name", "Okay.Objects.name");
+        c.alias("set_name", "Okay.Objects.set_name");
+        c.alias("tag", "Okay.Objects.tag");
+        c.alias("set_tag", "Okay.Objects.set_tag");
+        c.alias("has_tag", "Okay.Objects.has_tag");
         b["set_active"] = [go](std::vector<Value>& a) {
             if (GameObject* g = go()) g->active = a.empty() || a[0].AsBool();
             return Value{};

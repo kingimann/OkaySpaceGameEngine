@@ -257,6 +257,14 @@ and compares both with the engine's own answer; hit stop is checked through `Tim
 | `mouse_wheel()` (written twice, in `OkayScriptVM_Gameplay.cpp` and `_Input.cpp`) | `Okay.Input.mouse_wheel` | none |
 | `hit_stop(seconds, scale)` | `Okay.Time.hit_stop` | `hit_stop()` with no length warns once (did nothing silently); negative numbers count as 0 (the engine already ignored them) |
 
+**Area 2, objects** (branch `claude2/okayscript-one-front-3`): `name`, `set_name`, `tag`, `set_tag`, `has_tag` and
+`tag_of` are now `Okay.Objects.name` / `set_name` / `tag` / `set_tag` / `has_tag` (`tag_of("Door")` is
+`Okay.Objects.tag("Door")`). Checked in `test_script_vm_aliases` (the old and new names on this object and on another
+one). Visible: each takes an optional object as its last argument now; with no object to work on (a missing name, a
+script on no object) it warns once instead of answering "" or doing nothing; `tag_of("self")` is no longer this object
+(use `tag()`). Not aliased: `set_parent` (the API puts the object at the root when the parent's name is not found; the
+VM leaves it where it is) and `parent_of` (a name against an object).
+
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a
 yes/no), `mouse_x` / `mouse_y` (one number each; the API gives a vector), `slow_motion` (arguments the other way round).
 The coverage page now lists the done aliases at the top (1,221 built-ins left: same 86, component 166).

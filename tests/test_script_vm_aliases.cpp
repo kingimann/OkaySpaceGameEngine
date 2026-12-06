@@ -5,6 +5,7 @@
 //   mouse / mouse_held -> Okay.Input.mouse_held     mouse_down -> Okay.Input.mouse_pressed
 //   mouse_up -> Okay.Input.mouse_released           mouse_wheel -> Okay.Input.mouse_wheel
 //   hit_stop -> Okay.Time.hit_stop (negative numbers now count as 0)
+//   name / set_name / tag / set_tag / has_tag / tag_of -> Okay.Objects.*
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
@@ -97,10 +98,36 @@ static void HitStopNames() {
     Time::ResetForTesting();
 }
 
+static void ObjectNames() {
+    RUN_SUITE("object names and tags");
+    Script s("var n1 = \"\"; var n2 = \"\"; var t1 = \"\"; var t2 = \"\"; var h1 = false; var h2 = false; var h3 = true;\n"
+             "var d1 = \"\"; var d2 = \"\"; var d3 = \"\";\n"
+             "function on_update(dt) {\n"
+             "  set_tag(\"Player\"); t1 = tag(); t2 = Okay.Objects.tag();\n"
+             "  h1 = has_tag(\"Player\"); h2 = Okay.Objects.has_tag(\"Player\"); h3 = has_tag(\"Enemy\");\n"
+             "  set_name(\"Hero2\"); n1 = name(); n2 = Okay.Objects.name();\n"
+             "  d1 = tag_of(\"Door\"); d2 = Okay.Objects.tag(\"Door\"); d3 = tag(\"Door\");\n"
+             "}\n");
+    GameObject* door = s.scene.CreateGameObject("Door");
+    door->tag = "Exit";
+    CHECK(s.ok);
+    s.Frame();
+    GameObject* hero = s.sc->gameObject;
+    CHECK(hero->tag == "Player");
+    CHECK(s.sc->VM()->GetGlobal("t1").AsString() == "Player" && s.sc->VM()->GetGlobal("t2").AsString() == "Player");
+    CHECK(s.B("h1") && s.B("h2") && !s.B("h3"));
+    CHECK(hero->name == "Hero2");
+    CHECK(s.sc->VM()->GetGlobal("n1").AsString() == "Hero2" && s.sc->VM()->GetGlobal("n2").AsString() == "Hero2");
+    CHECK(s.sc->VM()->GetGlobal("d1").AsString() == "Exit");
+    CHECK(s.sc->VM()->GetGlobal("d2").AsString() == "Exit");
+    CHECK(s.sc->VM()->GetGlobal("d3").AsString() == "Exit");
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
     MouseOutOfRange();
     HitStopNames();
+    ObjectNames();
     TEST_MAIN_RESULT();
 }

@@ -16,25 +16,31 @@
 
 | Mark | Built-ins | Meaning |
 |---|---|---|
-| same | 86 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
+| same | 80 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
 | component | 166 | the same engine call as a generated component binding: becomes an alias of it |
 | language | 37 | calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library |
 | missing | 909 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
 | remove | 23 | a second copy: a name okay_api.json already retired, or the same body as another built-in |
-| **all** | **1221** | |
+| **all** | **1215** | |
 
-Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 131 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
+Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 137 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
 
-**Already aliases of the OkayEngine API: 6.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
+**Already aliases of the OkayEngine API: 12.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
 
 | Name | Now calls | Where |
 |---|---|---|
 | `hit_stop` | `Okay.Time.hit_stop` | `OkayScriptVM_Gameplay.cpp:127` |
 | `mouse_wheel` | `Okay.Input.mouse_wheel` | `OkayScriptVM_Gameplay.cpp:137` |
+| `tag_of` | `Okay.Objects.tag` | `OkayScriptVM_Gameplay.cpp:302` |
 | `mouse` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:254` |
 | `mouse_held` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:255` |
 | `mouse_down` | `Okay.Input.mouse_pressed` | `OkayScriptVM_Input.cpp:269` |
-| `mouse_up` | `Okay.Input.mouse_released` | `OkayScriptVM_Physics.cpp:245` |
+| `name` | `Okay.Objects.name` | `OkayScriptVM_Physics.cpp:198` |
+| `set_name` | `Okay.Objects.set_name` | `OkayScriptVM_Physics.cpp:199` |
+| `tag` | `Okay.Objects.tag` | `OkayScriptVM_Physics.cpp:200` |
+| `set_tag` | `Okay.Objects.set_tag` | `OkayScriptVM_Physics.cpp:201` |
+| `has_tag` | `Okay.Objects.has_tag` | `OkayScriptVM_Physics.cpp:202` |
+| `mouse_up` | `Okay.Input.mouse_released` | `OkayScriptVM_Physics.cpp:235` |
 
 ## By file
 
@@ -43,13 +49,13 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `OkayScriptVM_Alias.cpp` | 0 | 0 | 19 | 8 | 3 |
 | `OkayScriptVM_Animation.cpp` | 1 | 40 | 0 | 53 | 0 |
 | `OkayScriptVM_Camera.cpp` | 2 | 2 | 0 | 28 | 0 |
-| `OkayScriptVM_Gameplay.cpp` | 16 | 20 | 1 | 97 | 7 |
+| `OkayScriptVM_Gameplay.cpp` | 15 | 20 | 1 | 97 | 7 |
 | `OkayScriptVM_Input.cpp` | 7 | 1 | 3 | 85 | 1 |
 | `OkayScriptVM_Inventory.cpp` | 3 | 10 | 0 | 19 | 0 |
 | `OkayScriptVM_Math.cpp` | 0 | 0 | 7 | 4 | 0 |
 | `OkayScriptVM_Navigation.cpp` | 0 | 10 | 0 | 10 | 0 |
 | `OkayScriptVM_Network.cpp` | 11 | 0 | 0 | 236 | 2 |
-| `OkayScriptVM_Physics.cpp` | 23 | 6 | 2 | 83 | 0 |
+| `OkayScriptVM_Physics.cpp` | 18 | 6 | 2 | 83 | 0 |
 | `OkayScriptVM_Scene.cpp` | 2 | 0 | 5 | 7 | 10 |
 | `OkayScriptVM_Tween.cpp` | 0 | 0 | 0 | 83 | 0 |
 | `OkayScriptVM_Ui.cpp` | 9 | 50 | 0 | 102 | 0 |
@@ -284,95 +290,94 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `deactivate` | 281 | missing |  | no OkayEngine API entry does this yet |
 | `exists` | 285 | same | `Okay.Save.exists` | same name (check it is the same job) |
 | `position_of` | 298 | missing |  | no OkayEngine API entry does this yet |
-| `tag_of` | 302 | same | `Okay.Objects.has_tag` | same engine call (also: Okay.Objects.set_tag, Okay.Objects.tag) |
-| `set_active_of` | 306 | missing |  | no OkayEngine API entry does this yet |
-| `set_text_of` | 313 | same | `Okay.UI.set_text` | same engine call (also: Okay.UI.text) |
-| `move_toward_object` | 318 | missing |  | no OkayEngine API entry does this yet |
-| `face` | 327 | same | `Okay.Transform.face` | same name (check it is the same job) |
-| `is_active` | 336 | missing |  | no OkayEngine API entry does this yet |
-| `set_parent` | 343 | same | `Okay.Objects.set_parent` | same name (check it is the same job) |
-| `detach` | 350 | missing |  | no OkayEngine API entry does this yet |
-| `has_parent` | 355 | missing |  | no OkayEngine API entry does this yet |
-| `child_count` | 361 | missing |  | no OkayEngine API entry does this yet |
-| `get_child` | 366 | missing |  | no OkayEngine API entry does this yet |
-| `parent_of` | 374 | same | `Okay.Objects.parent` | same engine call |
-| `hurt` | 383 | missing |  | no OkayEngine API entry does this yet |
-| `heal` | 396 | component | `Stats.Heal` | same engine call as the generated binding |
-| `add_xp` | 405 | component | `Stats.AddXP` | same engine call as the generated binding |
-| `get_hp` | 410 | missing |  | no OkayEngine API entry does this yet |
-| `get_max_hp` | 419 | missing |  | no OkayEngine API entry does this yet |
-| `obj_x` | 430 | missing |  | no OkayEngine API entry does this yet |
-| `obj_y` | 435 | missing |  | no OkayEngine API entry does this yet |
-| `obj_z` | 440 | missing |  | no OkayEngine API entry does this yet |
-| `npc_goto` | 461 | missing |  | no OkayEngine API entry does this yet |
-| `npc_stop` | 467 | missing |  | no OkayEngine API entry does this yet |
-| `npc_busy` | 473 | missing |  | no OkayEngine API entry does this yet |
-| `npc_state` | 479 | missing |  | no OkayEngine API entry does this yet |
-| `spawner_start` | 497 | component | `Spawner.StartWaves` | same engine call as the generated binding |
-| `spawner_stop` | 502 | component | `Spawner.StopWaves` | same engine call as the generated binding |
-| `spawner_alive` | 508 | component | `Spawner.AliveCount` | same engine call as the generated binding |
-| `build_enter` | 525 | component | `BuildMode.SetActive` | same engine call as the generated binding |
-| `build_exit` | 529 | component | `BuildMode.SetActive` | same engine call as the generated binding |
-| `build_toggle` | 533 | component | `BuildMode.Active` | same engine call as the generated binding |
-| `build_active` | 537 | component | `BuildMode.Active` | same engine call as the generated binding |
-| `build_link_mode` | 541 | component | `BuildMode.LinkMode` | same engine call as the generated binding |
-| `build_palette_clear` | 545 | component | `BuildMode.ClearPalette` | same engine call as the generated binding |
-| `build_palette_add` | 550 | same | `Okay.Inventory.add_build_piece` | same engine call |
-| `build_palette_select` | 554 | same | `Okay.Inventory.choose_build_piece` | same engine call |
-| `build_selected` | 558 | component | `BuildMode.SelectedSlot` | same engine call as the generated binding |
-| `build_save` | 563 | missing |  | no OkayEngine API entry does this yet |
-| `build_load` | 570 | missing |  | no OkayEngine API entry does this yet |
-| `build_exists` | 577 | missing |  | no OkayEngine API entry does this yet |
-| `build_clear` | 583 | component | `BuildMode.ClearCreation` | same engine call as the generated binding |
-| `build_undo` | 588 | component | `BuildMode.Undo` | same engine call as the generated binding |
-| `build_redo` | 589 | component | `BuildMode.Redo` | same engine call as the generated binding |
-| `build_count` | 591 | missing |  | no OkayEngine API entry does this yet |
-| `logic_press` | 595 | component | `LogicSource.Output` | same engine call as the generated binding |
-| `logic_state` | 605 | component | `LogicSource.Output` | same engine call as the generated binding |
-| `dist_to` | 615 | missing |  | no OkayEngine API entry does this yet |
-| `vel_toward` | 626 | missing |  | no OkayEngine API entry does this yet |
-| `look_at` | 641 | missing |  | no OkayEngine API entry does this yet |
-| `aim` | 654 | missing |  | no OkayEngine API entry does this yet |
-| `grid_snap` | 664 | missing |  | no OkayEngine API entry does this yet |
-| `follow` | 684 | same | `Okay.Camera.follow` | same name (check it is the same job) |
-| `follow3` | 701 | missing |  | no OkayEngine API entry does this yet |
-| `flee` | 717 | missing |  | no OkayEngine API entry does this yet |
-| `platformer` | 737 | missing |  | no OkayEngine API entry does this yet |
-| `on_key` | 756 | missing |  | no OkayEngine API entry does this yet |
-| `smooth_follow` | 767 | missing |  | no OkayEngine API entry does this yet |
-| `spring_to` | 780 | missing |  | no OkayEngine API entry does this yet |
-| `patrol` | 789 | missing |  | no OkayEngine API entry does this yet |
-| `orbit` | 809 | missing |  | no OkayEngine API entry does this yet |
-| `on_key_move` | 822 | missing |  | no OkayEngine API entry does this yet |
-| `on_key_move3` | 837 | missing |  | no OkayEngine API entry does this yet |
-| `shoot_at` | 852 | missing |  | no OkayEngine API entry does this yet |
-| `spawn_wave` | 872 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetSetting` | 906 | component | `VehicleController.SetSetting` | same engine call as the generated binding |
-| `Vehicle.GetSetting` | 910 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.ApplyPreset` | 914 | component | `VehicleController.ApplyPreset` | same engine call as the generated binding |
-| `Vehicle.SetThrottle` | 917 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetBrake` | 918 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetSteer` | 919 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetHandbrake` | 920 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Boost` | 921 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Horn` | 922 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Lights` | 923 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.ClearInput` | 924 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Recover` | 925 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Eject` | 926 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Enter` | 927 | component | `VehicleSeat.Enter` | same engine call as the generated binding |
-| `Vehicle.Speed` | 934 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Gear` | 935 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Rpm` | 936 | missing |  | no OkayEngine API entry does this yet |
-| `Quaternion.Euler` | 937 | remove | `Okay.Transform.set_rotation (degrees)` | okay_api.json retired this name |
-| `AddComponent` | 943 | remove | `Okay.Objects.add_component` | okay_api.json retired this name |
-| `Input.GetAxis` | 966 | remove | `Okay.Input.action_direction` | okay_api.json retired this name |
-| `gameObject.SetActive` | 971 | remove | `Okay.Objects.set_on` | okay_api.json retired this name |
-| `GetComponent` | 976 | remove | `Okay.Objects.component` | okay_api.json retired this name |
-| `math_repeat` | 989 | missing |  | no OkayEngine API entry does this yet |
-| `inverse_lerp` | 996 | missing |  | no OkayEngine API entry does this yet |
-| `approximately` | 1003 | language |  | calls nothing of the engine: standard library |
-| `delta_angle` | 1007 | missing |  | no OkayEngine API entry does this yet |
+| `set_active_of` | 303 | missing |  | no OkayEngine API entry does this yet |
+| `set_text_of` | 310 | same | `Okay.UI.set_text` | same engine call (also: Okay.UI.text) |
+| `move_toward_object` | 315 | missing |  | no OkayEngine API entry does this yet |
+| `face` | 324 | same | `Okay.Transform.face` | same name (check it is the same job) |
+| `is_active` | 333 | missing |  | no OkayEngine API entry does this yet |
+| `set_parent` | 340 | same | `Okay.Objects.set_parent` | same name (check it is the same job) |
+| `detach` | 347 | missing |  | no OkayEngine API entry does this yet |
+| `has_parent` | 352 | missing |  | no OkayEngine API entry does this yet |
+| `child_count` | 358 | missing |  | no OkayEngine API entry does this yet |
+| `get_child` | 363 | missing |  | no OkayEngine API entry does this yet |
+| `parent_of` | 371 | same | `Okay.Objects.parent` | same engine call |
+| `hurt` | 380 | missing |  | no OkayEngine API entry does this yet |
+| `heal` | 393 | component | `Stats.Heal` | same engine call as the generated binding |
+| `add_xp` | 402 | component | `Stats.AddXP` | same engine call as the generated binding |
+| `get_hp` | 407 | missing |  | no OkayEngine API entry does this yet |
+| `get_max_hp` | 416 | missing |  | no OkayEngine API entry does this yet |
+| `obj_x` | 427 | missing |  | no OkayEngine API entry does this yet |
+| `obj_y` | 432 | missing |  | no OkayEngine API entry does this yet |
+| `obj_z` | 437 | missing |  | no OkayEngine API entry does this yet |
+| `npc_goto` | 458 | missing |  | no OkayEngine API entry does this yet |
+| `npc_stop` | 464 | missing |  | no OkayEngine API entry does this yet |
+| `npc_busy` | 470 | missing |  | no OkayEngine API entry does this yet |
+| `npc_state` | 476 | missing |  | no OkayEngine API entry does this yet |
+| `spawner_start` | 494 | component | `Spawner.StartWaves` | same engine call as the generated binding |
+| `spawner_stop` | 499 | component | `Spawner.StopWaves` | same engine call as the generated binding |
+| `spawner_alive` | 505 | component | `Spawner.AliveCount` | same engine call as the generated binding |
+| `build_enter` | 522 | component | `BuildMode.SetActive` | same engine call as the generated binding |
+| `build_exit` | 526 | component | `BuildMode.SetActive` | same engine call as the generated binding |
+| `build_toggle` | 530 | component | `BuildMode.Active` | same engine call as the generated binding |
+| `build_active` | 534 | component | `BuildMode.Active` | same engine call as the generated binding |
+| `build_link_mode` | 538 | component | `BuildMode.LinkMode` | same engine call as the generated binding |
+| `build_palette_clear` | 542 | component | `BuildMode.ClearPalette` | same engine call as the generated binding |
+| `build_palette_add` | 547 | same | `Okay.Inventory.add_build_piece` | same engine call |
+| `build_palette_select` | 551 | same | `Okay.Inventory.choose_build_piece` | same engine call |
+| `build_selected` | 555 | component | `BuildMode.SelectedSlot` | same engine call as the generated binding |
+| `build_save` | 560 | missing |  | no OkayEngine API entry does this yet |
+| `build_load` | 567 | missing |  | no OkayEngine API entry does this yet |
+| `build_exists` | 574 | missing |  | no OkayEngine API entry does this yet |
+| `build_clear` | 580 | component | `BuildMode.ClearCreation` | same engine call as the generated binding |
+| `build_undo` | 585 | component | `BuildMode.Undo` | same engine call as the generated binding |
+| `build_redo` | 586 | component | `BuildMode.Redo` | same engine call as the generated binding |
+| `build_count` | 588 | missing |  | no OkayEngine API entry does this yet |
+| `logic_press` | 592 | component | `LogicSource.Output` | same engine call as the generated binding |
+| `logic_state` | 602 | component | `LogicSource.Output` | same engine call as the generated binding |
+| `dist_to` | 612 | missing |  | no OkayEngine API entry does this yet |
+| `vel_toward` | 623 | missing |  | no OkayEngine API entry does this yet |
+| `look_at` | 638 | missing |  | no OkayEngine API entry does this yet |
+| `aim` | 651 | missing |  | no OkayEngine API entry does this yet |
+| `grid_snap` | 661 | missing |  | no OkayEngine API entry does this yet |
+| `follow` | 681 | same | `Okay.Camera.follow` | same name (check it is the same job) |
+| `follow3` | 698 | missing |  | no OkayEngine API entry does this yet |
+| `flee` | 714 | missing |  | no OkayEngine API entry does this yet |
+| `platformer` | 734 | missing |  | no OkayEngine API entry does this yet |
+| `on_key` | 753 | missing |  | no OkayEngine API entry does this yet |
+| `smooth_follow` | 764 | missing |  | no OkayEngine API entry does this yet |
+| `spring_to` | 777 | missing |  | no OkayEngine API entry does this yet |
+| `patrol` | 786 | missing |  | no OkayEngine API entry does this yet |
+| `orbit` | 806 | missing |  | no OkayEngine API entry does this yet |
+| `on_key_move` | 819 | missing |  | no OkayEngine API entry does this yet |
+| `on_key_move3` | 834 | missing |  | no OkayEngine API entry does this yet |
+| `shoot_at` | 849 | missing |  | no OkayEngine API entry does this yet |
+| `spawn_wave` | 869 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetSetting` | 903 | component | `VehicleController.SetSetting` | same engine call as the generated binding |
+| `Vehicle.GetSetting` | 907 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.ApplyPreset` | 911 | component | `VehicleController.ApplyPreset` | same engine call as the generated binding |
+| `Vehicle.SetThrottle` | 914 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetBrake` | 915 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetSteer` | 916 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetHandbrake` | 917 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Boost` | 918 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Horn` | 919 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Lights` | 920 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.ClearInput` | 921 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Recover` | 922 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Eject` | 923 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Enter` | 924 | component | `VehicleSeat.Enter` | same engine call as the generated binding |
+| `Vehicle.Speed` | 931 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Gear` | 932 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Rpm` | 933 | missing |  | no OkayEngine API entry does this yet |
+| `Quaternion.Euler` | 934 | remove | `Okay.Transform.set_rotation (degrees)` | okay_api.json retired this name |
+| `AddComponent` | 940 | remove | `Okay.Objects.add_component` | okay_api.json retired this name |
+| `Input.GetAxis` | 963 | remove | `Okay.Input.action_direction` | okay_api.json retired this name |
+| `gameObject.SetActive` | 968 | remove | `Okay.Objects.set_on` | okay_api.json retired this name |
+| `GetComponent` | 973 | remove | `Okay.Objects.component` | okay_api.json retired this name |
+| `math_repeat` | 986 | missing |  | no OkayEngine API entry does this yet |
+| `inverse_lerp` | 993 | missing |  | no OkayEngine API entry does this yet |
+| `approximately` | 1000 | language |  | calls nothing of the engine: standard library |
+| `delta_angle` | 1004 | missing |  | no OkayEngine API entry does this yet |
 
 ### `OkayScriptVM_Input.cpp`
 
@@ -841,91 +846,86 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `face_velocity` | 163 | same | `Okay.Physics.set_velocity` | same engine call (also: Okay.Physics.velocity) |
 | `cooldown` | 175 | missing |  | no OkayEngine API entry does this yet |
 | `once` | 186 | missing |  | no OkayEngine API entry does this yet |
-| `name` | 196 | same | `Okay.Scenes.name` | same name (check it is the same job) |
-| `set_name` | 199 | same | `Okay.Objects.set_name` | same name (check it is the same job) |
-| `tag` | 203 | same | `Okay.Objects.tag` | same name (check it is the same job) |
-| `set_tag` | 206 | same | `Okay.Objects.set_tag` | same name (check it is the same job) |
-| `has_tag` | 210 | same | `Okay.Objects.has_tag` | same name (check it is the same job) |
-| `set_active` | 213 | missing |  | no OkayEngine API entry does this yet |
-| `self_active` | 217 | missing |  | no OkayEngine API entry does this yet |
-| `destroy_obj` | 221 | missing |  | no OkayEngine API entry does this yet |
-| `forward_x` | 228 | same | `Okay.Transform.forward` | same engine call |
-| `forward_y` | 229 | same | `Okay.Transform.forward` | same engine call |
-| `forward_z` | 230 | same | `Okay.Transform.forward` | same engine call |
-| `right_x` | 231 | same | `Okay.Transform.right` | same engine call |
-| `right_y` | 232 | same | `Okay.Transform.right` | same engine call |
-| `right_z` | 233 | same | `Okay.Transform.right` | same engine call |
-| `move_forward` | 235 | same | `Okay.Transform.forward` | same engine call |
-| `move_right` | 239 | same | `Okay.Transform.right` | same engine call |
-| `clamp01` | 248 | language |  | calls nothing of the engine: standard library |
-| `dist3` | 249 | language |  | calls nothing of the engine: standard library |
-| `fps` | 257 | missing |  | no OkayEngine API entry does this yet |
-| `raycast_hit3` | 263 | missing |  | no OkayEngine API entry does this yet |
-| `raycast3` | 296 | missing |  | no OkayEngine API entry does this yet |
-| `raycast_all3` | 312 | missing |  | no OkayEngine API entry does this yet |
-| `ray_all_count` | 332 | missing |  | no OkayEngine API entry does this yet |
-| `ray_all_object` | 333 | missing |  | no OkayEngine API entry does this yet |
-| `ray_all_dist` | 334 | missing |  | no OkayEngine API entry does this yet |
-| `ray_all_point` | 335 | missing |  | no OkayEngine API entry does this yet |
-| `ray_all_normal` | 336 | missing |  | no OkayEngine API entry does this yet |
-| `sphere_cast3` | 339 | missing |  | no OkayEngine API entry does this yet |
-| `box_cast3` | 352 | missing |  | no OkayEngine API entry does this yet |
-| `capsule_cast3` | 367 | missing |  | no OkayEngine API entry does this yet |
-| `box_cast` | 409 | missing |  | no OkayEngine API entry does this yet |
-| `capsule_cast` | 428 | missing |  | no OkayEngine API entry does this yet |
-| `overlap_box` | 453 | missing |  | no OkayEngine API entry does this yet |
-| `overlap_capsule` | 462 | missing |  | no OkayEngine API entry does this yet |
-| `overlap_sphere3` | 476 | missing |  | no OkayEngine API entry does this yet |
-| `overlap_box3` | 483 | missing |  | no OkayEngine API entry does this yet |
-| `overlap_capsule3` | 491 | missing |  | no OkayEngine API entry does this yet |
-| `layer_mask` | 499 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_cast` | 509 | missing |  | no OkayEngine API entry does this yet |
-| `overlap3` | 539 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_point` | 555 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_normal` | 556 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_hit` | 557 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_object` | 558 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_x` | 559 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_y` | 560 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_z` | 561 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_nx` | 562 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_ny` | 563 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_nz` | 564 | missing |  | no OkayEngine API entry does this yet |
-| `ray3_dist` | 565 | missing |  | no OkayEngine API entry does this yet |
-| `physics_steps` | 566 | missing |  | no OkayEngine API entry does this yet |
-| `set_physics_steps` | 570 | missing |  | no OkayEngine API entry does this yet |
-| `physics_smooth` | 575 | missing |  | no OkayEngine API entry does this yet |
-| `set_physics_smooth` | 579 | missing |  | no OkayEngine API entry does this yet |
-| `set_gravity3` | 584 | missing |  | no OkayEngine API entry does this yet |
-| `set_emissive` | 599 | missing |  | no OkayEngine API entry does this yet |
-| `set_unlit` | 606 | missing |  | no OkayEngine API entry does this yet |
-| `set_specular` | 611 | missing |  | no OkayEngine API entry does this yet |
-| `set_mesh_texture` | 616 | missing |  | no OkayEngine API entry does this yet |
-| `set_tiling` | 621 | missing |  | no OkayEngine API entry does this yet |
-| `gc_set` | 628 | missing |  | no OkayEngine API entry does this yet |
-| `gc_get` | 632 | missing |  | no OkayEngine API entry does this yet |
-| `send_message` | 637 | component | `ActionList.ReceiveMessage` | same engine call as the generated binding |
-| `fire_output` | 647 | component | `LogicSource.FireOutput` | same engine call as the generated binding |
-| `send_event` | 673 | missing |  | no OkayEngine API entry does this yet |
-| `raise` | 680 | missing |  | no OkayEngine API entry does this yet |
-| `run_action` | 694 | component | `ActionList.BeginRun` | same engine call as the generated binding |
-| `actions_load` | 706 | component | `ActionList.FromText` | same engine call as the generated binding |
-| `check_action` | 716 | missing |  | no OkayEngine API entry does this yet |
-| `broadcast_event` | 723 | missing |  | no OkayEngine API entry does this yet |
-| `set_object_var` | 733 | missing |  | no OkayEngine API entry does this yet |
-| `get_object_var` | 741 | missing |  | no OkayEngine API entry does this yet |
-| `set_object_position` | 750 | missing |  | no OkayEngine API entry does this yet |
-| `ui_show` | 764 | missing |  | no OkayEngine API entry does this yet |
-| `ui_hide` | 771 | missing |  | no OkayEngine API entry does this yet |
-| `ui_play` | 778 | missing |  | no OkayEngine API entry does this yet |
-| `pause_game` | 783 | missing |  | no OkayEngine API entry does this yet |
-| `quit` | 784 | missing |  | no OkayEngine API entry does this yet |
-| `show_cursor` | 785 | missing |  | no OkayEngine API entry does this yet |
-| `cursor_lock` | 788 | missing |  | no OkayEngine API entry does this yet |
-| `cursor_lock_mode` | 802 | missing |  | no OkayEngine API entry does this yet |
-| `set_glyph` | 809 | missing |  | no OkayEngine API entry does this yet |
-| `sprite_size` | 816 | missing |  | no OkayEngine API entry does this yet |
-| `call` | 825 | same | `Okay.Scripts.call` | same name (check it is the same job) |
+| `set_active` | 203 | missing |  | no OkayEngine API entry does this yet |
+| `self_active` | 207 | missing |  | no OkayEngine API entry does this yet |
+| `destroy_obj` | 211 | missing |  | no OkayEngine API entry does this yet |
+| `forward_x` | 218 | same | `Okay.Transform.forward` | same engine call |
+| `forward_y` | 219 | same | `Okay.Transform.forward` | same engine call |
+| `forward_z` | 220 | same | `Okay.Transform.forward` | same engine call |
+| `right_x` | 221 | same | `Okay.Transform.right` | same engine call |
+| `right_y` | 222 | same | `Okay.Transform.right` | same engine call |
+| `right_z` | 223 | same | `Okay.Transform.right` | same engine call |
+| `move_forward` | 225 | same | `Okay.Transform.forward` | same engine call |
+| `move_right` | 229 | same | `Okay.Transform.right` | same engine call |
+| `clamp01` | 238 | language |  | calls nothing of the engine: standard library |
+| `dist3` | 239 | language |  | calls nothing of the engine: standard library |
+| `fps` | 247 | missing |  | no OkayEngine API entry does this yet |
+| `raycast_hit3` | 253 | missing |  | no OkayEngine API entry does this yet |
+| `raycast3` | 286 | missing |  | no OkayEngine API entry does this yet |
+| `raycast_all3` | 302 | missing |  | no OkayEngine API entry does this yet |
+| `ray_all_count` | 322 | missing |  | no OkayEngine API entry does this yet |
+| `ray_all_object` | 323 | missing |  | no OkayEngine API entry does this yet |
+| `ray_all_dist` | 324 | missing |  | no OkayEngine API entry does this yet |
+| `ray_all_point` | 325 | missing |  | no OkayEngine API entry does this yet |
+| `ray_all_normal` | 326 | missing |  | no OkayEngine API entry does this yet |
+| `sphere_cast3` | 329 | missing |  | no OkayEngine API entry does this yet |
+| `box_cast3` | 342 | missing |  | no OkayEngine API entry does this yet |
+| `capsule_cast3` | 357 | missing |  | no OkayEngine API entry does this yet |
+| `box_cast` | 399 | missing |  | no OkayEngine API entry does this yet |
+| `capsule_cast` | 418 | missing |  | no OkayEngine API entry does this yet |
+| `overlap_box` | 443 | missing |  | no OkayEngine API entry does this yet |
+| `overlap_capsule` | 452 | missing |  | no OkayEngine API entry does this yet |
+| `overlap_sphere3` | 466 | missing |  | no OkayEngine API entry does this yet |
+| `overlap_box3` | 473 | missing |  | no OkayEngine API entry does this yet |
+| `overlap_capsule3` | 481 | missing |  | no OkayEngine API entry does this yet |
+| `layer_mask` | 489 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_cast` | 499 | missing |  | no OkayEngine API entry does this yet |
+| `overlap3` | 529 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_point` | 545 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_normal` | 546 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_hit` | 547 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_object` | 548 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_x` | 549 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_y` | 550 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_z` | 551 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_nx` | 552 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_ny` | 553 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_nz` | 554 | missing |  | no OkayEngine API entry does this yet |
+| `ray3_dist` | 555 | missing |  | no OkayEngine API entry does this yet |
+| `physics_steps` | 556 | missing |  | no OkayEngine API entry does this yet |
+| `set_physics_steps` | 560 | missing |  | no OkayEngine API entry does this yet |
+| `physics_smooth` | 565 | missing |  | no OkayEngine API entry does this yet |
+| `set_physics_smooth` | 569 | missing |  | no OkayEngine API entry does this yet |
+| `set_gravity3` | 574 | missing |  | no OkayEngine API entry does this yet |
+| `set_emissive` | 589 | missing |  | no OkayEngine API entry does this yet |
+| `set_unlit` | 596 | missing |  | no OkayEngine API entry does this yet |
+| `set_specular` | 601 | missing |  | no OkayEngine API entry does this yet |
+| `set_mesh_texture` | 606 | missing |  | no OkayEngine API entry does this yet |
+| `set_tiling` | 611 | missing |  | no OkayEngine API entry does this yet |
+| `gc_set` | 618 | missing |  | no OkayEngine API entry does this yet |
+| `gc_get` | 622 | missing |  | no OkayEngine API entry does this yet |
+| `send_message` | 627 | component | `ActionList.ReceiveMessage` | same engine call as the generated binding |
+| `fire_output` | 637 | component | `LogicSource.FireOutput` | same engine call as the generated binding |
+| `send_event` | 663 | missing |  | no OkayEngine API entry does this yet |
+| `raise` | 670 | missing |  | no OkayEngine API entry does this yet |
+| `run_action` | 684 | component | `ActionList.BeginRun` | same engine call as the generated binding |
+| `actions_load` | 696 | component | `ActionList.FromText` | same engine call as the generated binding |
+| `check_action` | 706 | missing |  | no OkayEngine API entry does this yet |
+| `broadcast_event` | 713 | missing |  | no OkayEngine API entry does this yet |
+| `set_object_var` | 723 | missing |  | no OkayEngine API entry does this yet |
+| `get_object_var` | 731 | missing |  | no OkayEngine API entry does this yet |
+| `set_object_position` | 740 | missing |  | no OkayEngine API entry does this yet |
+| `ui_show` | 754 | missing |  | no OkayEngine API entry does this yet |
+| `ui_hide` | 761 | missing |  | no OkayEngine API entry does this yet |
+| `ui_play` | 768 | missing |  | no OkayEngine API entry does this yet |
+| `pause_game` | 773 | missing |  | no OkayEngine API entry does this yet |
+| `quit` | 774 | missing |  | no OkayEngine API entry does this yet |
+| `show_cursor` | 775 | missing |  | no OkayEngine API entry does this yet |
+| `cursor_lock` | 778 | missing |  | no OkayEngine API entry does this yet |
+| `cursor_lock_mode` | 792 | missing |  | no OkayEngine API entry does this yet |
+| `set_glyph` | 799 | missing |  | no OkayEngine API entry does this yet |
+| `sprite_size` | 806 | missing |  | no OkayEngine API entry does this yet |
+| `call` | 815 | same | `Okay.Scripts.call` | same name (check it is the same job) |
 
 ### `OkayScriptVM_Scene.cpp`
 
@@ -1478,8 +1478,14 @@ Read against 204 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `Convert.ToSingle` | `float.Parse` | `OkayScriptVM_Alias.cpp:311` |
 | `hit_stop` | `Okay.Time.hit_stop` | `OkayScriptVM_Gameplay.cpp:127` |
 | `mouse_wheel` | `Okay.Input.mouse_wheel` | `OkayScriptVM_Gameplay.cpp:137` |
-| `inverse_lerp_value` | `inverse_lerp` | `OkayScriptVM_Gameplay.cpp:1013` |
+| `tag_of` | `Okay.Objects.tag` | `OkayScriptVM_Gameplay.cpp:302` |
+| `inverse_lerp_value` | `inverse_lerp` | `OkayScriptVM_Gameplay.cpp:1010` |
 | `mouse` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:254` |
 | `mouse_held` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:255` |
 | `mouse_down` | `Okay.Input.mouse_pressed` | `OkayScriptVM_Input.cpp:269` |
-| `mouse_up` | `Okay.Input.mouse_released` | `OkayScriptVM_Physics.cpp:245` |
+| `name` | `Okay.Objects.name` | `OkayScriptVM_Physics.cpp:198` |
+| `set_name` | `Okay.Objects.set_name` | `OkayScriptVM_Physics.cpp:199` |
+| `tag` | `Okay.Objects.tag` | `OkayScriptVM_Physics.cpp:200` |
+| `set_tag` | `Okay.Objects.set_tag` | `OkayScriptVM_Physics.cpp:201` |
+| `has_tag` | `Okay.Objects.has_tag` | `OkayScriptVM_Physics.cpp:202` |
+| `mouse_up` | `Okay.Input.mouse_released` | `OkayScriptVM_Physics.cpp:235` |

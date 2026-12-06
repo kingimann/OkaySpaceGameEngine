@@ -229,6 +229,8 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
         list.push_back({n, "", instanced, std::string(n) + " (INSTANCED)"});
     }
     list.push_back({"sky", "", none, "sky"});
+    list.push_back({"sky", "", {{"OCTA", 1.0f}}, "sky (OCTA)"});
+    list.push_back({"envlight", "", none, "envlight"});
     list.push_back({"particles", "", none, "particles"});
     for (const char* n : {"lineardepth", "contactshadow"}) {
         list.push_back({n, "", none, n});
@@ -411,6 +413,7 @@ void SceneRenderer::BuildVariants() {
 // the middle of a scene's submission. One that cannot be built is reported once and left out (the frame is complete
 // without it), as the old renderers do with their RHI passes. Also run again when a pass's file in OKAY_SHADER_DIR changes.
 void SceneRenderer::BuildPasses() {
+    m_env.Destroy();
     m_sky.Destroy(); m_post.Destroy(); m_particles.Destroy(); m_depthProg.Destroy(); m_contactProg.Destroy();
     m_presentProg.Destroy();
     auto pass = [&](bool& tried, bool& ok, const char* what, bool built, const std::string& why) {
@@ -424,6 +427,7 @@ void SceneRenderer::BuildPasses() {
     pass(m_particlesTried, m_particlesOk, "particle pass", m_particles.Init(m_dev), m_particles.Error());
     pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
     pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
+    pass(m_envTried, m_envOk, "environment light", quad && m_skyOk && m_env.Init(m_dev), m_env.Error());
 }
 
 namespace {
@@ -441,7 +445,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "envlight"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -1043,6 +1047,20 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (it.mr && it.mesh && it.mr->shader == MeshRenderer::Shader::Custom)
             CustomFor(it.mr->customShader, it.go && GpuSkin(it.go, *it.mesh, it.batched) != nullptr);
 
+    // ---- image-based light and light probes ----------------------------------------------------------------------------
+    // The ambient colours (also the environment of a scene without a sky), then the environment atlas, baked again only when
+    // the sky changed: in a device frame of its own, so before anything of this frame is submitted.
+    Vec3 amb = SceneLights::AmbientColor();
+    if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
+    Vec3 ambSky, ambGround;
+    SceneAmbientColors(rs, amb, ambSky, ambGround);
+    const std::uint32_t bakesBefore = m_env.Bakes();
+    const bool envOn = m_envOk && m_skyOk && m_env.Update(scene, ambSky, ambGround, m_sky, m_quad);
+    m_stats.environment = envOn;
+    m_stats.environmentBaked = m_env.Bakes() != bakesBefore;
+    const bool probesOn = m_probes.Update(m_dev, (rs.probes.enabled && rs.probes.Baked()) ? &rs.probes : nullptr);
+    m_stats.probes = probesOn;
+
     // ---- the lights: the gathered list, or the global sun when the scene has none (as the GL renderer does) ----------
     std::vector<LightSample> lights = SceneLights::List();
     int sunIndex = SceneLights::SunIndex();
@@ -1120,11 +1138,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         m_stats.sky = true;
     }
 
-    // Frame-wide values.
-    Vec3 amb = SceneLights::AmbientColor();
-    if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
-    Vec3 ambSky, ambGround;
-    SceneAmbientColors(rs, amb, ambSky, ambGround);
+    // Frame-wide values (the ambient colours are above, with the environment).
     EnvSky().enabled = rs.skybox;
     EffectiveSkyColors(rs, EnvSky().top, EnvSky().horizon, EnvSky().bottom);
     const EnvSkyData& sky = EnvSky();
@@ -1132,6 +1146,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const float eyeU[4] = {eye.x, eye.y, eye.z, 0.0f};
     const float frameU[4] = {rs.tonemap ? 1.0f : 0.0f, hdr ? 1.0f : 0.0f, sky.enabled ? 1.0f : 0.0f, 0.0f};
     const float ambSkyU[4] = {ambSky.x, ambSky.y, ambSky.z, 0}, ambGroundU[4] = {ambGround.x, ambGround.y, ambGround.z, 0};
+    // The environment atlas (lit.okayshader u_env*): on, its last level, the Sky ambient mode's tint for the irradiance.
+    const bool skyAmbient = rs.ambientMode == Scene::RenderSettings::AmbientSky;
+    const float envU[4] = {envOn ? 1.0f : 0.0f, (float)(EnvironmentLight::kLevels - 1), (envOn && skyAmbient) ? std::max(rs.ambientSkyTint, 0.0f) : 0.0f, 0.0f};
+    float envRects[EnvironmentLight::kTiles * 4], envAtlasU[4];
+    m_env.TileRects(envRects, envAtlasU);
+    const TextureHandle envTex = envOn ? m_env.Atlas() : m_white;
+    float probeOrigin[4], probeDims[4], probeTex[4];
+    m_probes.Uniforms(probeOrigin, probeDims, probeTex);
+    const TextureHandle probeTexH = probesOn ? m_probes.Texture() : m_white;
     const float skyTop[4] = {sky.top.x, sky.top.y, sky.top.z, 0}, skyHor[4] = {sky.horizon.x, sky.horizon.y, sky.horizon.z, 0},
                 skyBot[4] = {sky.bottom.x, sky.bottom.y, sky.bottom.z, 0};
     const Vec3 fc = EffectiveFogColor(rs);
@@ -1253,6 +1276,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_lightUp", lup, 16);
         Uniform("u_lightMasks", masksU);
         Uniform("u_sunSoft", sunSoftU);
+        Uniform("u_env", envU);
+        Uniform("u_envRect", envRects, EnvironmentLight::kTiles);
+        Uniform("u_envAtlas", envAtlasU);
+        Uniform("u_probeOrigin", probeOrigin);
+        Uniform("u_probeDims", probeDims);
+        Uniform("u_probeTex", probeTex);
     };
 
     // One item's material: the lit program's properties (uniform okp_<name>) and its pictures. Two items whose
@@ -1334,6 +1363,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Bind("s_localShadowMap", localTex, depthCompare);
         SamplerDesc maskSmp; maskSmp.clamp = true;
         Bind("s_lightMasks", masksTex, maskSmp);
+        SamplerDesc envSmp; envSmp.clamp = true; envSmp.linear = true;   // the atlas and the probes: bilinear, no mips
+        Bind("s_envMap", envTex, envSmp);
+        Bind("s_probeGrid", probeTexH, envSmp);
     };
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.

@@ -20,6 +20,7 @@
 // again while the renderer runs and the new program replaces the old one (hot reload).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
@@ -130,7 +131,14 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        bool environment = false;          ///< the environment atlas lit the frame (image-based light)
+        bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
+        bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
     };
+    /// The environment atlas's bakes so far (a still scene bakes once).
+    std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
+    /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
+    std::uint32_t ProbeUploads() const { return m_probes.Uploads(); }
     const Stats& LastStats() const { return m_stats; }
 
 private:
@@ -267,6 +275,9 @@ private:
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;
+    EnvironmentLight m_env;          // the image-based light's atlas (built with the passes; baked when the sky changes)
+    ProbeGridTexture m_probes;       // the scene's baked light probes on the device
+    bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
     ParticleFramePass m_particles;
     PassProgram m_depthProg;

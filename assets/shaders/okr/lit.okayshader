@@ -1,9 +1,19 @@
 // OkayRenderer: the lit material (MeshRenderer's Standard shader) and the host of every custom .okayshader surface.
-// The lighting is the OpenGL renderer's (GLRendererShaders.cpp kFrag), written once in our own language so every
-// bgfx backend runs the same maths: Blinn-Phong highlights tinted by metalness, a hemisphere ambient, up to 16
-// directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth spot cones, a
-// normal map, a metallic-roughness map, emission, an ambient-occlusion map, the sky-gradient reflection with a
-// Schlick term, linear / exponential / height fog, and the filmic (ACES fit) output with sRGB encoding.
+// Physically based light (docs/rendering/okay_renderer.md, "Physically based light"; the CPU form and the papers are in
+// engine/include/okay/Render/OkayRenderer/Pbr.hpp): a Cook-Torrance metal-roughness model with the GGX distribution
+// (Walter et al. 2007), the height-correlated Smith visibility (Heitz 2014) and Schlick's Fresnel with F0 from metalness,
+// an energy-conserving Lambert diffuse (what the specular reflects is taken from the diffuse), for up to 16 directional /
+// point / spot / area lights with linear or windowed inverse-square falloff and smooth spot cones; rectangle Area panels
+// reflect from a representative point on the panel with a widened lobe (our own approximation, after Karis 2013's
+// representative-point idea). Image-based light from the environment atlas (envlight.okayshader: the sky, prefiltered by
+// roughness, its irradiance and the split-sum table of Karis 2013), baked light probes (the scene's LightProbeGrid) or the
+// hemisphere ambient for the diffuse ambient; a normal map, a metallic-roughness map, emission, an ambient-occlusion map,
+// linear / exponential / height fog, and the filmic (ACES fit) output with sRGB encoding.
+// Roughness: from a glTF metal-roughness map (the importer's roughness factor x the map's green), else from the
+// Blinn-Phong exponent (glossExponent) by Walter et al.'s alpha = sqrt(2 / (n + 2)), so old materials keep the size of
+// their highlight. F0: metals their base colour; others 0.08 x specularAmount (0.5 -> 4 %), raised toward a mirror by
+// reflectivity. specularAmount 0 with reflectivity 0 and metalness 0 (MeshRenderer's default) reflects nothing at all:
+// the grazing Fresnel rises only as far as F0 allows (F90 = 25 x F0 up to 1, after Schueler 2009's idea).
 // Sun shadows: up to 4 cascades side by side in one depth atlas, the OpenGL renderer's filter (a blocker ring of six
 // taps, then 12 taps of a Poisson disk turned per pixel, each tap one hardware depth compare with bilinear filtering:
 // the 2 x 2 nearest texels compared and blended, as the GL renderer's filtered depth compare does), the outer 18 % of
@@ -31,7 +41,15 @@
 //   u_ambientSky / u_ambientGround rgb      u_skyTop / u_skyHorizon / u_skyBottom rgb (reflections)
 //   u_fogColor rgb, w on      u_fogParams x start, y end, z density, w mode (0 linear, 1 exponential, 2 height)
 //   u_fogHeight x height, y falloff
-//   u_frame x filmic output on, y leave the colour linear (HDR post chain), z sky reflection on
+//   u_frame x filmic output on, y leave the colour linear (HDR post chain), z the sky is drawn (not read here: the
+//           environment atlas always exists, from the hemisphere ambient when there is no sky)
+//   u_env x 1 the environment atlas (envMap) is bound, y its last specular level (roughness 1), z the sky tint of the
+//         irradiance ambient (Lighting's Sky ambient mode; 0: the hemisphere colours instead)
+//   u_envRect[k] xy origin, zw size of tile k of the atlas in texture coordinates: 0..5 the environment prefiltered for
+//         roughness k / 5, 6 its irradiance, 7 the split-sum table (x n.v, y roughness), 8 its mean colour
+//   u_envAtlas x, y the atlas size in texels
+//   u_probeOrigin xyz the probe grid's corner, w 1 / spacing;  u_probeDims xyz probe counts, w 1 when probes are bound
+//   u_probeTex x the coefficients' scale, y, z the probe picture's size (Pbr.hpp PackProbeGrid)
 //   u_shadow x on, y cascades, z texels per cascade, w softness in texels
 //   u_shadowSun x the sun's light index, y strength, z bias scale, w fade distance (0: none)
 //   u_sunDir.xyz unit vector toward the sun
@@ -96,6 +114,12 @@ uniform vec4 u_lightRect[16];     // per light: x panel half width, y half heigh
 uniform vec4 u_lightRight[16];    // xyz the light's right axis (panel and mask)
 uniform vec4 u_lightUp[16];       // xyz the light's up axis
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
+uniform vec4 u_env;
+uniform vec4 u_envRect[9];
+uniform vec4 u_envAtlas;
+uniform vec4 u_probeOrigin;
+uniform vec4 u_probeDims;
+uniform vec4 u_probeTex;
 
 property color baseColor = (1, 1, 1);
 property color emissiveColor = (0, 0, 0);
@@ -115,7 +139,7 @@ property float useNormalMap = 0;
 property float useMrMap = 0;
 property float useEmissiveMap = 0;
 property float useAoMap = 0;
-property float useGlossMap = 0;     // a gloss (specular) map: its brightness scales the highlights and the reflection
+property float useGlossMap = 0;     // a gloss (specular) map: its brightness scales the highlights and the reflections
 property float shadingMode = 0;     // MeshRenderer::Shader: 0 Standard, 2 Toon, 3 Gradient, 4 Fresnel, 5 Iridescent,
                                     // 6 Hologram, 7 Posterize, 8 Velvet (the OpenGL renderer's uShaderMode)
 property float toonBands = 3;
@@ -133,6 +157,8 @@ texture shadowMap compare;
 texture localShadowMap compare;
 texture glossMap;
 texture lightMasks;   // the light masks (LightCookies): 64 x 64 each, one row per mask, the value in every channel
+texture envMap;       // the environment atlas (envlight.okayshader; linear light, RGBA16F)
+texture probeGrid;    // the baked light probes (Pbr.hpp PackProbeGrid; a 1 x 1 white picture without probes)
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -189,12 +215,13 @@ fragment {
     float shiny = glossExponent;
     float metalK = metalness;
     float specK = specularAmount;
-    if (useMrMap > 0.5) {   // glTF packing: G roughness, B metalness
+    float mapRough = -1.0;   // the roughness a metal-roughness map gives (-1: none; then it comes from the shininess)
+    if (useMrMap > 0.5) {   // glTF packing: G roughness, B metalness; the importer's roughness factor (Pbr.hpp
+                            // RoughnessFromImportedShininess) times the map, and glTF's 4 % for every non-metal
         vec4 mr = sample(mrMap, v_uv);
         metalK *= mr.b;
-        float rough = clamp(clamp(1.0 - (glossExponent - 4.0) / 124.0, 0.0, 1.0) * mr.g, 0.0, 1.0);
-        shiny = 4.0 + (1.0 - rough) * 124.0;
-        specK *= clamp(1.0 - rough, 0.04, 1.0);
+        mapRough = clamp(clamp(1.0 - (glossExponent - 4.0) / 124.0, 0.0, 1.0) * mr.g, 0.0, 1.0);
+        specK = 0.5;
     }
     vec3 V = normalize(u_eye.xyz - v_world);
     // The Standard shader's modes (the OpenGL renderer's kFrag, the same maths): they change the base colour here, the
@@ -243,7 +270,96 @@ fragment {
     if (flat) {
         if (lin && u_frame.y < 0.5) col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
     } else {
-        vec3 lit = mix(u_ambientGround.rgb, u_ambientSky.rgb, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+        // ---- the material's reflectance ----
+        float metal = clamp(metalK, 0.0, 1.0);
+        float rough = mapRough >= 0.0 ? mapRough : pow(2.0 / (max(shiny, 0.0) + 2.0), 0.25);
+        rough = clamp(rough, 0.045, 1.0);
+        float galpha = rough * rough;   // GGX's alpha (Burley: alpha = roughness^2)
+        float f0d = 0.08 * clamp(specK, 0.0, 1.0);
+        f0d = f0d + (1.0 - f0d) * clamp(reflectivity, 0.0, 1.0);
+        vec3 f0 = mix(vec3(f0d), base, metal);
+        float f90 = clamp(max(f0.r, max(f0.g, f0.b)) * 25.0, 0.0, 1.0);
+        float nv = max(dot(N, V), 0.0001);
+        bool specOn = f90 > 0.0;
+
+        // ---- the diffuse ambient: baked probes, else the sky's irradiance (Sky ambient mode), else the hemisphere ----
+        vec3 amb = mix(u_ambientGround.rgb, u_ambientSky.rgb, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+        if (u_probeDims.w > 0.5) {
+            // The 8 probes around the point (LightProbeGrid::Ambient): x and y blended by the sampler inside a slice,
+            // z between two slices here; then the first-order harmonics for the normal (LightProbeGrid::Evaluate).
+            vec3 g = clamp((v_world - u_probeOrigin.xyz) * u_probeOrigin.w, vec3(0.0), u_probeDims.xyz - 1.0);
+            float pz0 = floor(g.z);
+            float pz1 = min(pz0 + 1.0, u_probeDims.z - 1.0);
+            float pfz = g.z - pz0;
+            vec3 pa = vec3(0.0);
+            for c in 0..3 {
+                float pu = (c * u_probeDims.x + g.x + 0.5) / u_probeTex.y;
+                vec4 ta = sampleLevel(probeGrid, vec2(pu, (pz0 * u_probeDims.y + g.y + 0.5) / u_probeTex.z), 0.0);
+                vec4 tb = sampleLevel(probeGrid, vec2(pu, (pz1 * u_probeDims.y + g.y + 0.5) / u_probeTex.z), 0.0);
+                vec4 sh = (mix(ta, tb, pfz) * 2.0 - 1.0) * u_probeTex.x;
+                float pv = max(0.282095 * sh.x + 0.3257353 * (N.y * sh.y + N.z * sh.z + N.x * sh.w), 0.0);
+                if (c < 0.5) {
+                    pa.r = pv;
+                } else if (c < 1.5) {
+                    pa.g = pv;
+                } else {
+                    pa.b = pv;
+                }
+            }
+            amb = pa;
+        } else if (u_env.x > 0.5 && u_env.z > 0.0) {
+            // The sky's irradiance for this normal around the scene's ambient level, as Lighting's Sky mode tints the
+            // hemisphere (SceneAmbientColors: level + (sky colour - mean) x tint), in the same gamma-space colours.
+            float is1 = abs(N.x) + abs(N.y) + abs(N.z);
+            vec2 ip = N.xz / max(is1, 0.000001);
+            if (N.y < 0.0) ip = (vec2(1.0) - abs(ip.yx)) * vec2(ip.x >= 0.0 ? 1.0 : -1.0, ip.y >= 0.0 ? 1.0 : -1.0);
+            vec4 ir = u_envRect[6];
+            float its = ir.z * u_envAtlas.x;
+            vec3 irr = sampleLevel(envMap, ir.xy + clamp(ip * 0.5 + 0.5, vec2(0.5 / its), vec2(1.0 - 0.5 / its)) * ir.zw, 0.0).rgb;
+            vec4 mr8 = u_envRect[8];
+            vec3 imean = sampleLevel(envMap, mr8.xy + mr8.zw * 0.5, 0.0).rgb;
+            irr = pow(max(irr, vec3(0.0)), vec3(1.0 / 2.2));
+            imean = pow(max(imean, vec3(0.0)), vec3(1.0 / 2.2));
+            amb = max((u_ambientSky.rgb + u_ambientGround.rgb) * 0.5 + (irr - imean) * u_env.z, vec3(0.0));
+        }
+
+        // ---- the environment's specular reflection (split sum: prefiltered radiance x (F0 A + F90 B)) ----
+        vec3 R = reflect(-V, N);
+        vec3 envS = vec3(0.0);
+        vec2 envAB = vec2(0.0);
+        if (specOn) {
+            if (u_env.x > 0.5) {
+                float rs1 = abs(R.x) + abs(R.y) + abs(R.z);
+                vec2 rp = R.xz / max(rs1, 0.000001);
+                if (R.y < 0.0) rp = (vec2(1.0) - abs(rp.yx)) * vec2(rp.x >= 0.0 ? 1.0 : -1.0, rp.y >= 0.0 ? 1.0 : -1.0);
+                vec2 ruv = rp * 0.5 + 0.5;
+                float lv = rough * u_env.y;
+                float l0 = floor(lv);
+                float l1 = min(l0 + 1.0, u_env.y);
+                vec4 ra = u_envRect[l0];
+                vec4 rb = u_envRect[l1];
+                float ta0 = ra.z * u_envAtlas.x;
+                float tb0 = rb.z * u_envAtlas.x;
+                vec3 ea = sampleLevel(envMap, ra.xy + clamp(ruv, vec2(0.5 / ta0), vec2(1.0 - 0.5 / ta0)) * ra.zw, 0.0).rgb;
+                vec3 eb = sampleLevel(envMap, rb.xy + clamp(ruv, vec2(0.5 / tb0), vec2(1.0 - 0.5 / tb0)) * rb.zw, 0.0).rgb;
+                envS = mix(ea, eb, lv - l0);
+                vec4 lr = u_envRect[7];
+                float lts = lr.z * u_envAtlas.x;
+                envAB = sampleLevel(envMap, lr.xy + clamp(vec2(nv, rough), vec2(0.5 / lts), vec2(1.0 - 0.5 / lts)) * lr.zw, 0.0).rg;
+            } else {
+                // No atlas (its pass could not be made): the sky gradient by the reflected ray, and a plain estimate of
+                // the table (Schlick's grazing term, dimmed with roughness).
+                float ry = clamp(R.y, -1.0, 1.0);
+                envS = mix(u_skyHorizon.rgb, ry >= 0.0 ? u_skyTop.rgb : u_skyBottom.rgb, abs(ry));
+                envS = pow(max(envS, vec3(0.0)), vec3(2.2));
+                float fcg = pow(1.0 - nv, 5.0);
+                envAB = vec2(1.0 - fcg, fcg) * (1.0 - 0.5 * galpha);
+            }
+            if (!lin) envS = pow(max(envS, vec3(0.0)), vec3(1.0 / 2.2));   // the atlas is linear light
+        }
+        vec3 envE = f0 * envAB.x + vec3(f90 * envAB.y);   // the share of the ambient light the surface reflects
+
+        vec3 lit = vec3(0.0);
         vec3 spec = vec3(0.0);
 
         // ---- the sun's cascaded shadow ----
@@ -460,43 +576,67 @@ fragment {
                         }
                     }
                 }
-                lit += lc.rgb * (ndl * at * lsh);
-                if (specK > 0.0) {
-                    vec3 H = normalize(L + V);
-                    spec += lc.rgb * (pow(max(dot(N, H), 0.0), max(shiny, 1.0)) * specK * at * lsh);
+                vec3 fl = f0;
+                if (specOn && at * lsh > 0.0) {
+                    // GGX x height-correlated Smith x Schlick (Pbr.hpp SpecularTerm), times pi: the light colours carry
+                    // the 1 / pi of a Lambert surface.
+                    vec3 sL = L;
+                    float sAt = at;
+                    float sA = galpha;
+                    if (lp.w > 2.5 && lrc.x > 0.0 && lrc.y > 0.0) {
+                        // A rectangle panel: the panel point nearest the reflected ray (clamped to the panel), with the
+                        // falloff and the panel's cosine there; the lobe widened by the panel's size seen from here, its
+                        // peak lowered by (alpha / alpha')^2 so the reflected energy stays about the same.
+                        vec3 q = v_world + R * distance(v_world, lp.xyz) - lp.xyz;
+                        float qu = clamp(dot(q, u_lightRight[i].xyz), -lrc.x, lrc.x);
+                        float qv = clamp(dot(q, u_lightUp[i].xyz), -lrc.y, lrc.y);
+                        vec3 toP = lp.xyz + u_lightRight[i].xyz * qu + u_lightUp[i].xyz * qv - v_world;
+                        float qd = max(length(toP), 0.0001);
+                        sL = toP / qd;
+                        float qr = qd / max(ld.w, 0.0001);
+                        if (lc.w > 0.5) {
+                            float qw = max(1.0 - qr * qr * qr * qr, 0.0);
+                            sAt = qw * qw / (1.0 + 8.0 * qr * qr);
+                        } else {
+                            sAt = max(1.0 - qr, 0.0) * max(1.0 - qr, 0.0);
+                        }
+                        sAt *= max(dot(normalize(ld.xyz), -sL), 0.0);
+                        sA = min(1.0, galpha + sqrt(lrc.x * lrc.y) / (2.0 * qd));
+                        sAt *= (galpha / sA) * (galpha / sA);
+                    }
+                    vec3 H = normalize(sL + V);
+                    float nl = max(dot(N, sL), 0.0);
+                    float nh = max(dot(N, H), 0.0);
+                    float vh = max(dot(V, H), 0.0);
+                    float a2 = sA * sA;
+                    float dd = nh * nh * (a2 - 1.0) + 1.0;
+                    float ggxD = a2 / (3.14159265 * dd * dd);
+                    float vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 0.000001);
+                    float fm = 1.0 - vh;
+                    fl = f0 + (vec3(f90) - f0) * (fm * fm * fm * fm * fm);
+                    spec += lc.rgb * fl * (3.14159265 * ggxD * vis * nl * sAt * lsh);
                 }
+                lit += lc.rgb * (ndl * at * lsh) * (vec3(1.0) - fl);   // what the surface reflects does not also diffuse
             }
         }
 
+        lit += amb * (vec3(1.0) - envE);   // the ambient, less what the surface reflects of its surroundings
         if (shadingMode > 7.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
-        if (useAoMap > 0.5) {
-            float ao = luminance(sample(aoMap, v_uv).rgb);
-            lit *= 1.0 - aoStrength * (1.0 - ao);
-        }
-        float metal = clamp(metalK, 0.0, 1.0);
-        float diffK = 1.0 - 0.9 * metal;
-        vec3 f0 = mix(vec3(1.0), base, metal);   // dielectrics: white highlights; metals: tinted by the albedo
+        float ao = 1.0;
+        if (useAoMap > 0.5) ao = 1.0 - aoStrength * (1.0 - luminance(sample(aoMap, v_uv).rgb));
+        lit *= ao;
         if (!lin && !toon) {   // roll off above 1 (the filmic path has ACES instead)
             vec3 over = max(lit - 1.0, vec3(0.0));
             lit = clamp(lit, 0.0, 1.0) + 0.3 * (1.0 - exp(-over / 0.3));
         }
         float gloss = 1.0;
         if (useGlossMap > 0.5) gloss = luminance(sample(glossMap, v_uv).rgb);
-        col = base * lit * diffK + spec * gloss * f0 + emis;
+        // Metals have no diffuse; the environment's reflection is darkened by the ambient occlusion as well.
+        col = base * lit * (1.0 - metal) + (spec + envS * envE * ao) * gloss + emis;
         float fz = 1.0 - max(dot(N, V), 0.0);   // the rim glow at grazing angles
         float rimK = rimGlowStrength;
         if ((fres || holo) && rimK < 0.8) rimK = 1.6;
         if (rimK > 0.0) col += rimGlowColor * (fz * fz * fz * rimK);
-        float reflK = max(reflectivity, metal) * gloss;
-        if (reflK > 0.0 && u_frame.z > 0.5) {   // the sky gradient as an environment, Schlick's (1 - n.v)^5
-            float ndv = max(dot(N, V), 0.0);
-            vec3 R = reflect(-V, N);
-            float ry = clamp(R.y, -1.0, 1.0);
-            vec3 env = mix(u_skyHorizon.rgb, ry >= 0.0 ? u_skyTop.rgb : u_skyBottom.rgb, abs(ry));
-            if (lin) env = pow(max(env, vec3(0.0)), vec3(2.2));
-            float kk = reflK + (1.0 - reflK) * pow(1.0 - ndv, 5.0);
-            col = col * (1.0 - kk) + env * f0 * kk;
-        }
         if (u_fogColor.w > 0.5) {   // the Atmosphere fog modes
             float fd = length(u_eye.xyz - v_world);
             float ff = 0.0;

@@ -758,7 +758,11 @@ void HierDrawBadges(Pen& p, unsigned badges, float right, float y0, float y1, fl
         const float w = m.badgeW;
         if (x - w < minX) break;
         p.rectFilled(x - w, cy - m.badgeHalfH, x, cy + m.badgeHalfH, (b.col & 0x00FFFFFFu) | 0x55000000u, m.badgeRound);
-        p.text(std::round(x - w * 0.5f - tw * 0.5f), std::round(cy - th * 0.5f), b.col, b.s);
+        // Centred in the box. Whole pixels only when the caller gave the letter's real size (the editor at any scale); with the
+        // defaults the letter lands exactly where it always did, so drawings made at 100% are unchanged (okayui_hierarchy goldens).
+        float tx = x - w * 0.5f - tw * 0.5f, ty = cy - th * 0.5f;
+        if (textW > 0.0f) { tx = std::round(tx); ty = std::round(ty); }
+        p.text(tx, ty, b.col, b.s);
         x -= (w + m.badgeGap);
     }
 }

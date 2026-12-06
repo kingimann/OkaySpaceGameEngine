@@ -6,7 +6,7 @@ interface Sized {
     }
 }
 struct Bag : Sized {
-    long count
+    public long count
 }
 function main() {
     Bag b = Bag { count = 3 }

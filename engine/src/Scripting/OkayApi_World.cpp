@@ -188,11 +188,17 @@ V TransformMoveBy(GameObject* self, Args& a) {
 }
 V TransformLocalPosition(GameObject* self, Args& a) { return V(TransformOf(Me(self, a[0])).localPosition); }
 V TransformSetLocalPosition(GameObject* self, Args& a) { TransformOf(Me(self, a[1])).localPosition = a[0].AsVec3(); return V(); }
+V TransformMoveLocalBy(GameObject* self, Args& a) { TransformOf(Me(self, a[1])).Translate(a[0].AsVec3()); return V(); }
 V TransformRotation(GameObject* self, Args& a) { return V(TransformOf(Me(self, a[0])).Rotation().ToEuler()); }
 V TransformSetRotation(GameObject* self, Args& a) { TransformOf(Me(self, a[1])).SetRotation(Quat::Euler(a[0].AsVec3())); return V(); }
 V TransformTurnBy(GameObject* self, Args& a) {
     Transform& t = TransformOf(Me(self, a[1]));
     t.localRotation = (t.localRotation * Quat::Euler(a[0].AsVec3())).Normalized();
+    return V();
+}
+V TransformLocalRotation(GameObject* self, Args& a) { return V(TransformOf(Me(self, a[0])).LocalEulerAngles()); }
+V TransformSetLocalRotation(GameObject* self, Args& a) {
+    TransformOf(Me(self, a[1])).localRotation = Quat::Euler(a[0].AsVec3());
     return V();
 }
 V TransformScale(GameObject* self, Args& a) { return V(TransformOf(Me(self, a[0])).localScale); }

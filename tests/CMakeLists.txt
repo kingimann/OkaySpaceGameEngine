@@ -4159,6 +4159,9 @@ add_test(NAME loop_audit5 COMMAND test_loop_audit5)
 add_executable(test_script_time test_script_time.cpp)
 target_link_libraries(test_script_time PRIVATE okay::engine)
 add_test(NAME script_time COMMAND test_script_time)
+add_executable(test_script_vm_aliases test_script_vm_aliases.cpp)
+target_link_libraries(test_script_vm_aliases PRIVATE okay::engine)
+add_test(NAME script_vm_aliases COMMAND test_script_vm_aliases)
 
 add_executable(test_frame_overlay test_frame_overlay.cpp)
 target_link_libraries(test_frame_overlay PRIVATE okay::engine)
@@ -4745,6 +4748,12 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 add_executable(test_editor_layout test_editor_layout.cpp)
 target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 add_test(NAME editor_layout COMMAND test_editor_layout)
+# The Scene view's light and camera gizmos (editor/SceneGizmos.hpp, header only, no UI library): camera frustum and
+# orthographic box, the far-plane cap, spot cone radii, the sphere outline, handle placement, handle drags to clamped
+# values, camera fields from a dragged lens, icon size and icon picking (feature map 15.3.14).
+add_executable(test_scene_gizmos test_scene_gizmos.cpp)
+target_include_directories(test_scene_gizmos PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME scene_gizmos COMMAND test_scene_gizmos)
 # The Game view's device emulator model (editor/DeviceEmulatorModel.hpp, no UI library): the device table and safe areas in all four
 # orientations, screen placement and mouse-to-touch mapping, touch emulation with a second finger, rotation, the on-screen keyboard,
 # the motion sensor, conditions, multi-device layout, screenshots, settings with the old keys, and the Screen API values; and the

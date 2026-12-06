@@ -1,0 +1,1 @@
+bad/vis_private_field.okay:6:9: error OS2190: the field `cents` is private to Account: only Account's own code may use it (add `internal` before its declaration, bad/vis_private_field.okay:3:5, to use it anywhere in module `vis_private_field`, or `public` for every module)

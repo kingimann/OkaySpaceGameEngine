@@ -4,7 +4,7 @@ int parts = 0
 
 struct Share {
     int whole = 100
-    int each = 100 / parts
+    public int each = 100 / parts
 }
 
 function main() {

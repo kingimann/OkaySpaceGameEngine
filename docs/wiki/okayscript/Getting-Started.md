@@ -24,7 +24,8 @@ Contents
 Status: **Implemented** (building the compiler on Linux x86-64). **Experimental**: the Windows build of the compiler.
 
 - A Linux machine (x86-64) with `bash` and a C++17 compiler (`g++`). The compiler is built by a plain shell script,
-  not CMake. It is outside the engine's CMake build, CI checks and releases.
+  not CMake. (The engine's CMake build runs the same script with `--compiler-only` when it compiles engine systems
+  written in OkayScript, and the Windows releases carry a ready `Tools\okayscript.exe`.)
 - About 300 MB of free disk space for the build folder (`okayscript/native/build/` was 262 MB here).
 - To build `okayscript.exe` for Windows: the MinGW cross-compiler `x86_64-w64-mingw32-g++`. Windows releases and test
   builds of the engine carry it as `Tools\okayscript.exe`, so on Windows you can skip building it:
@@ -219,8 +220,8 @@ Only names marked `public` can be used from another module, written `module.Name
 module geo
 
 public struct Point {
-    int x
-    int y
+    public int x
+    public int y
 }
 
 public function Dist(Point a, Point b) -> int {
@@ -280,7 +281,12 @@ hi there
 The same text can mean different things in the two modes: `7 / 2` is `3` natively (integer division) and `3.5` on the
 VM, and a top-level variable is a local of the program natively but a global on the VM. So always say which one you
 want: `okayscript run` or `okayscript script`. `okayscript script` on a module file is refused ("this is a module
-file"). This wiki documents the native compiler; the script mode is described in `docs/scripting/okayscript.md`.
+file"). [Scripts and Programs](Scripts-and-Programs) has the table of what works in each way and the same job written
+both ways; the script mode's own guide is `docs/scripting/okayscript.md`.
+
+**Upgrading old files.** A project written with the older syntax (`i32`, `void F()`, `std.math`) is upgraded by
+`okayscript migrate <project folder>`: a report first, then `--apply` with a backup
+([Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate)).
 
 ## Editor support
 
@@ -290,13 +296,24 @@ Status: **Implemented** (`okayscript lsp`); **Experimental** (the VS Code extens
 definition"). The VS Code extension in `tools/okayscript-vscode/` starts it. Details are on
 [Compiler Commands and Options](Compiler-Commands-and-Options).
 
+The engine's own **Script Editor** (`Tools\OkaySpaceScriptEditor.exe` in the Windows release, and the editor's Script
+Editor window) runs a program for you: open the file and press **Run** (F5, the green triangle at the right of its menu
+row). It calls `okayscript run <file>` (found beside the Script Editor, in its `Tools` folder, on PATH, or where its Run
+page says), shows what the program prints in its **Output** panel while it runs, turns each `file:line:col: error` line
+into a link to that place, and **Stop** (Shift+F5) ends the program. "Run as" chooses between a program (`okayscript
+run`), the script VM (`okayscript script`) and a game script (the engine's sandbox scene); Auto decides from the file:
+statements at the top or `function main()` make a program, `on_start` / `on_update` or `Okay.` a game script.
+Status: **Implemented** on Linux (tested); the Windows build of this part is unverified.
+
 ## Next steps
 
 - [Language Reference](Language-Reference): every rule of the language in one place.
 - [Data Types and Variables](Data-Types-and-Variables) and [Functions and Control Flow](Functions-and-Control-Flow).
-- [Working Code Examples](Working-Code-Examples): complete programs.
+- [Working Code Examples](Working-Code-Examples): complete programs, including async tasks, events, JSON, networking
+  and a game script.
+- [Scripts and Programs](Scripts-and-Programs): compiled programs and game scripts side by side.
 - [Common Errors and Solutions](Common-Errors-and-Solutions) when the compiler says no.
 
 Sources: `okayscript/native/build.sh`, `okayscript/native/src/Driver.cpp` (commands, exit codes, default output
-names), `okayscript/native/src/Frontend.cpp` (where imports are found), `okayscript/native/src/Target.cpp`,
+names), `shared/ScriptIdeAppRun.cpp` (the Script Editor's Run), `okayscript/native/src/Frontend.cpp` (where imports are found), `okayscript/native/src/Target.cpp`,
 `okayscript/okay/os.okay`, `docs/scripting/okayscript_systems_design.md` sections 20 and 31.

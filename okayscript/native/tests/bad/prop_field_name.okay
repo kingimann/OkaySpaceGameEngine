@@ -1,0 +1,4 @@
+struct Rect {
+    public double w
+    public double w { get => 1.0 }
+}

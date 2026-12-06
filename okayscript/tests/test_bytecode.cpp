@@ -60,7 +60,7 @@ std::string VerifyCode(std::vector<okayscript::Instr> code, int maxStack = 4,
 }
 
 const char* kProgram =
-    "class Counter {\n  public int n = 2;\n  static int made = 0;\n  constructor(int start) { n = start; made++; }\n"
+    "class Counter {\n  public int n = 2;\n  static int made = 0;\n  public constructor(int start) { n = start; made++; }\n"
     "  public function Next() -> int { n += 1; return n; }\n  public static function Kind() -> string { return \"counter\"; }\n}\n"
     "function add(a, b = 10) { return a + b; }\n"
     "function gen(k) { for (var i = 0; i < k; i++) { yield i * i; } }\n"
@@ -154,7 +154,7 @@ int main() {
         std::string b = bytes;
         PutU16(b, 12, okayscript::kBytecodeLanguageVersion + 1);
         FixChecksum(b);
-        CHECK(Has(RefusalOf(b), "compiled for OkayScript language version 3"));
+        CHECK(Has(RefusalOf(b), "compiled for OkayScript language version 4"));
     }
     TEST("a newer minor version still loads");
     {

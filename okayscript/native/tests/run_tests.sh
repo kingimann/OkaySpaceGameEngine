@@ -35,7 +35,8 @@
 # main.okay imports them.
 # Every executable is also read by check_dwarf: its .debug_line section and the trace table the panic routine walks must
 # agree. A program with a NAME.rows file must have the rows that file lists (a function and line:col per line) inside
-# that function's address range.
+# that function's address range. On linux-x64 a NAME.vars file lists variables the .debug_info must describe, one
+# `FUNCTION VARIABLE TYPE` per line (check_dwarf reads .debug_info and .debug_abbrev of every x86-64 program anyway).
 # Every program runs with OKAY_TEST_DIR set to an empty folder of its own (okay.fs tests make their files there).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt: the same results without
 # OkayCodegen's optimizer).
@@ -116,6 +117,8 @@ build_and_run() {
   fi
   local rows=()
   [[ -f "$base.rows" ]] && rows=("$base.rows")
+  # x86-64: a NAME.vars file lists variables .debug_info must describe (FUNCTION VARIABLE TYPE per line)
+  [[ -f "$base.vars" && "$TARGET" == linux-x64 ]] && rows+=("$base.vars")
   if ! dwarf_out="$("$DWARF" "$exe" "${rows[@]}" 2>&1)"; then problem="$problem; line table check: $dwarf_out"; fi
   return 0
 }
@@ -275,7 +278,7 @@ echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
 echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
-echo "same code, one program written two ways (an if value, interpolation, queries, export lists, safe forms; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
+echo "same code, one program written two ways (an if value, interpolation, queries, export lists, safe forms, named arguments, properties; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
 if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
   exit 1

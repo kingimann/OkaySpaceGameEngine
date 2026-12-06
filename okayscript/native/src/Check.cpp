@@ -35,6 +35,27 @@ bool BehindRawPointer(const Expr& e) {
 // (the types must be laid out). Worked out once per type and kept in Type::cleanup; the lowering asks it too.
 // The name a method is shown by: the constructor and the destructor are the methods Init and Cleanup inside the
 // compiler (names a program cannot write since 2026-12-05).
+namespace {
+std::vector<std::string>* visibilityList = nullptr;
+}
+void SetVisibilityList(std::vector<std::string>* out) { visibilityList = out; }
+std::vector<std::string>* VisibilityListOut() { return visibilityList; }
+
+int RootStruct(const Program& P, int sid) {
+    const int t = P.structs[static_cast<std::size_t>(sid)].templ;
+    return t >= 0 ? t : sid;
+}
+bool SameModule(const std::string& a, const std::string& b) {
+    return a == b || (IsLibraryModule(a) && IsLibraryModule(b));
+}
+bool MemberSeen(const Program& P, int sid, Visibility vis, const std::string& declModule, const std::string& useModule,
+                int useMethodOf) {
+    if (vis == Visibility::Public) return true;
+    if (!SameModule(useModule, declModule)) return false;
+    if (vis == Visibility::Internal) return true;
+    return useModule == declModule && useMethodOf >= 0 && RootStruct(P, useMethodOf) == RootStruct(P, sid);
+}
+
 std::string MemberWord(const std::string& name) {
     return name == "Init" ? "constructor" : name == "Cleanup" ? "destructor" : name;
 }
@@ -58,6 +79,27 @@ bool TypeNeedsCleanup(const Program& P, const Type* t) {
     }
     t->cleanup = need ? 1 : 0;
     return need;
+}
+
+// Design note 22.1, "Values that hold a lock": a value of okay.sync (an Atomic, a Mutex, a Channel ..), or a struct,
+// array or enum case that holds one by value. Its bytes are shared state other threads use, so it is never copied: a
+// plain parameter lends the caller's own value (by its address), and `=`, `own` and the like move it.
+bool TypeHoldsLock(const Program& P, const Type* t) {
+    if (t->isClass) return false;  // a reference: the object is not copied
+    if (t->kind == Type::Kind::Array) return TypeHoldsLock(P, t->elem);
+    if (t->kind == Type::Kind::Struct) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        const StructInfo& tp = si.templ >= 0 ? P.structs[static_cast<std::size_t>(si.templ)] : si;
+        if (tp.module == "okay.sync") return true;
+        for (const FieldInfo& f : si.fields)
+            if (TypeHoldsLock(P, f.type)) return true;
+        return false;
+    }
+    if (t->kind == Type::Kind::Enum)
+        for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+            for (const FieldInfo& f : v.fields)
+                if (TypeHoldsLock(P, f.type)) return true;
+    return false;
 }
 
 bool TypeHasInits(const Program& P, const Type* t) {
@@ -166,6 +208,9 @@ std::unique_ptr<Expr> CloneExpr(const Expr* e) {
     c->tryKind = e->tryKind;
     c->orElse = CloneExpr(e->orElse.get());
     c->typeArgs = CloneTypes(e->typeArgs);
+    c->argNames = e->argNames;  // design note 75
+    c->argNameLines = e->argNameLines;
+    c->argNameCols = e->argNameCols;
     c->qual = e->qual;
     if (e->lambda) c->lambda = std::make_shared<FuncDecl>(CloneFunc(*e->lambda));
     c->owning = e->owning;
@@ -250,6 +295,11 @@ FuncDecl CloneFunc(const FuncDecl& f) {
     c.line = f.line;
     c.col = f.col;
     c.isPublic = f.isPublic;
+    c.vis = f.vis;  // design note 75
+    c.visWritten = f.visWritten;
+    c.declLine = f.declLine;
+    c.declCol = f.declCol;
+    c.propertyOf = f.propertyOf;
     c.isUnsafe = f.isUnsafe;
     c.result = CloneType(f.result.get());
     c.errorType = CloneType(f.errorType.get());
@@ -288,6 +338,29 @@ std::vector<FieldDecl> CloneFields(const std::vector<FieldDecl>& v) {
         c.isWeak = f.isWeak;
         c.isFrom = f.isFrom;
         c.attrs = f.attrs;
+        c.vis = f.vis;  // design note 75
+        c.visWritten = f.visWritten;
+        c.declLine = f.declLine;
+        c.declCol = f.declCol;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+std::vector<PropertyDecl> CloneProps(const std::vector<PropertyDecl>& v) {
+    std::vector<PropertyDecl> out;
+    for (const PropertyDecl& p : v) {
+        PropertyDecl c;
+        c.type = CloneType(p.type.get());
+        c.name = p.name;
+        c.line = p.line;
+        c.col = p.col;
+        c.vis = p.vis;
+        c.visWritten = p.visWritten;
+        c.declLine = p.declLine;
+        c.declCol = p.declCol;
+        c.hasGet = p.hasGet;
+        c.hasSet = p.hasSet;
         out.push_back(std::move(c));
     }
     return out;
@@ -530,6 +603,14 @@ private:
         std::vector<std::pair<int, int>> moved;
         bool dead = false;      // no path reaches here (after `return`)
     } flow;
+    // Inside a constructor: its struct's fields that need cleanup and cannot start as zeros (an `fs.File`, whose zero
+    // handle is standard input), each with a hidden variable that is set once the field holds a value on every path
+    // (design note 22.1, "Fields a constructor sets"). Empty elsewhere.
+    std::map<std::string, int> ctorFields_;
+    std::map<std::string, std::string> ctorWhy_;  // why each of them cannot start as zeros (Zeroable's words)
+    const FuncInfo* ctorFn_ = nullptr;
+    const Expr* topTarget_ = nullptr;  // the place a plain `=` sets, while its target is checked (it is not read)
+    bool thisFieldBase_ = false;       // `this` is checked as the base of `this.field` (not used as a whole)
     int unsafeDepth = 0;
     std::vector<ConstInfo> localConsts;  // the function's `const` statements; a scope maps a name to -2 - index
     // What `break` and `continue` leave: the flows at each of them, merged where the loop or switch ends.
@@ -563,6 +644,7 @@ private:
     // Lambdas being checked (section 29), outermost first: each keeps the context around it and the names it captures.
     struct LambdaFrame;
     std::vector<LambdaFrame> frames;
+    std::set<std::string> propertyNames_;  // design note 75: every property's name (most names are not one: no lookups)
     // The `is` test being checked that may name what it finds (`if (x is Circle c)`, `while (x is Has(v))`): a test of
     // an `if` or `while` condition or of an `if` used as a value, alone or joined by `&&` (round E1); null elsewhere.
     const Expr* bindAt_ = nullptr;
@@ -1412,6 +1494,8 @@ private:
                             Fail("OS2063", r->line, r->col, si.name + " has a field `" + want.name + "`, so it cannot take " +
                                                                 ii.name + "'s default `" + want.name + "`");
                     si.defaultDecls.push_back(std::make_shared<FuncDecl>(CloneFunc(dd)));
+                    si.defaultDecls.back()->vis = Visibility::Public;  // an interface's method: anyone may call it
+                    si.defaultDecls.back()->isPublic = true;
                     int idx = -1;
                     InFile(ScopeOf(oi.module).file, [&] {
                         idx = DeclareMethod(sid, *si.defaultDecls.back(), ScopeOf(oi.module), oi.tbind.empty() ? nullptr : &oi.tbind);
@@ -1420,6 +1504,18 @@ private:
                     m = si.methods.find(want.name);
                 }
                 const FuncInfo& have = P.funcs[static_cast<std::size_t>(m->second)];
+                if (have.decl->vis != Visibility::Public) {  // design note 75: anyone holding the interface may call it
+                    const int dl = have.decl->declLine ? have.decl->declLine : have.decl->line;
+                    const int dc = have.decl->declLine ? have.decl->declCol : have.decl->col;
+                    const std::string at = P.files[static_cast<std::size_t>(have.file)]->path + ":" + std::to_string(dl) + ":" +
+                                           std::to_string(dc);
+                    if (std::vector<std::string>* list = VisibilityListOut())
+                        list->push_back(at + ": public");
+                    else
+                        Fail("OS2192", dl, dc, "`" + have.display + "` is " + ii.name + "'s `" + want.name + "`, which anyone holding " +
+                                                   A(ii.name) + " may call: write `public` before it (add `public` before its "
+                                                   "declaration, " + at + ")");
+                }
                 if (have.error != want.error)  // the caller reads the error word as the interface says
                     Fail("OS2095", have.decl->line, have.decl->col,
                          "`" + have.display + "` " + (have.error ? "throws " + have.error->name : std::string("does not throw")) +
@@ -1649,6 +1745,7 @@ private:
         decl->isShareable = tp.decl->isShareable;
         decl->fields = CloneFields(tp.decl->fields);
         for (const FuncDecl& m : tp.decl->methods) decl->methods.push_back(CloneFunc(m));
+        decl->props = CloneProps(tp.decl->props);  // design note 75
         decl->implements = tp.decl->implements;  // read with the instance's type arguments (Implements)
         decl->attrs = tp.decl->attrs;
         StructInfo si;
@@ -2190,6 +2287,31 @@ private:
         if (si.isClass && md.thisMode == ParamMode::Own)
             Fail("OS2096", md.line, md.col, "a method of the class " + si.name + " cannot take `own this`: `this` is a "
                                             "reference to the object, which other references may share");
+        for (const PropertyDecl& pd : si.decl->props)  // design note 75: one name for one member
+            if (pd.name == md.name)
+                Fail("OS2199", md.line, md.col, "`" + md.name + "` is already a property of " + si.name + " (line " +
+                                                    std::to_string(pd.line) + ")");
+        if (!md.propertyOf.empty()) {
+            const PropertyDecl* pd = nullptr;
+            for (const PropertyDecl& p : si.decl->props)
+                if (p.name == md.propertyOf) pd = &p;
+            for (const FieldDecl& fd : si.decl->fields)
+                if (fd.name == md.propertyOf)
+                    Fail("OS2199", pd ? pd->line : md.line, pd ? pd->col : md.col,
+                         "`" + md.propertyOf + "` is already a field of " + si.name + " (line " + std::to_string(fd.line) +
+                             "): a property reads or sets fields with other names");
+            auto same = si.methods.find(md.propertyOf);
+            if (same != si.methods.end())
+                Fail("OS2199", pd ? pd->line : md.line, pd ? pd->col : md.col,
+                     "`" + md.propertyOf + "` is already a method of " + si.name + " (line " +
+                         std::to_string(P.funcs[static_cast<std::size_t>(same->second)].decl->line) + ")");
+            if (pd && static_cast<int>(md.vis) > static_cast<int>(pd->vis))
+                Fail("OS2192", md.declLine, md.declCol,
+                     "an accessor can be less visible than its property, not more: `" + md.propertyOf + "` is " +
+                         VisibilityWord(pd->vis) + ", so its `" + md.name.substr(0, 3) + "` cannot be " +
+                         VisibilityWord(md.vis));
+            propertyNames_.insert(md.propertyOf);
+        }
         FuncInfo fi;
         fi.name = md.name;
         fi.display = si.name + "." + MemberWord(md.name);
@@ -2511,6 +2633,7 @@ private:
                      "`" + bt->name + "` has no method `" + member + "`: a type parameter has only the methods of the interfaces it is constrained by");
             Fail("OS2010", callee.line, callee.col, bt->name + " has no method `" + member + "`");
         }
+        if (!e.argNames.empty()) NameArgs(e, ParamsOf(*g->decl), g->display, callee.line, callee.col);  // design note 75
         std::size_t nargs = e.kids.size() - 1;
         if (nargs != g->params.size() - 1)
             Fail("OS2005", callee.line, callee.col,
@@ -2629,6 +2752,7 @@ private:
     // OkayScript function value, or a C function pointer (design note 41), whose call is unsafe as a call of an
     // `extern "C"` function is (the code is C's) and passes its arguments by value with the C convention.
     const Type* CallValue(Expr& e, const Type* ft) {
+        if (!e.argNames.empty()) NoNames(e, "a function value (its type has no parameter names)");  // design note 75
         Expr& callee = *e.kids[0];
         const bool c = ft->kind == Type::Kind::CFunc;
         std::size_t nargs = e.kids.size() - 1;
@@ -3533,7 +3657,11 @@ private:
         }
         if (f.decl->isAsync && !f.templateCheck) AsyncDecl(f);  // design note 73
         const int unrolledBefore = unrolled_;
+        CtorFieldsBegin(f);
         BlockStmts(*f.decl->body);
+        if (!flow.dead) CtorFieldsSetCheck(f.decl->line, f.decl->col, "can reach its end");
+        ctorFields_.clear();
+        ctorFn_ = nullptr;
         // the generated `main` of a program file (design note 65) may end without `return`: the exit code is then 0
         if (!flow.dead && f.result != voidT && !f.decl->generated)
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
@@ -3541,6 +3669,52 @@ private:
         f.viewsChecked = true;
         fn = nullptr;
         bind = nullptr;
+    }
+
+    // Design note 22.1, "Fields a constructor sets": `T(args)` starts as zeros and then runs the constructor. A field
+    // whose type needs cleanup and cannot start as zeros (it has a constructor and no @zeroable, an `fs.File`) does not
+    // hold a value of its type until the constructor sets it, so: the constructor must set it on every path (OS2250),
+    // must not read it or use `this` as a whole before then (OS2250), and its first `=` cleans up no old value.
+    void CtorFieldsBegin(FuncInfo& f) {
+        ctorFields_.clear();
+        ctorWhy_.clear();
+        ctorFn_ = nullptr;
+        if (f.methodOf < 0 || f.defaultOf >= 0 || f.decl->name != "Init") return;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(f.methodOf)];
+        for (const FieldInfo& fi : si.fields) {
+            const FieldDecl* fd = nullptr;
+            for (const FieldDecl& d : si.decl->fields)
+                if (d.name == fi.name) fd = &d;
+            std::string why;
+            if (!fd || fd->init || fd->isWeak || !NeedsCleanup(fi.type) || Zeroable(fi.type, why)) continue;
+            const std::string hidden = "$set " + fi.name;  // not a name code can write
+            int v = -1;
+            for (std::size_t i = 0; i < f.vars.size(); ++i)
+                if (f.vars[i].ctorField && f.vars[i].name == hidden) v = static_cast<int>(i);
+            if (v < 0) {
+                v = NewVar(hidden, boolT, fd->line, false, fd->col);
+                f.vars[static_cast<std::size_t>(v)].ctorField = true;
+            }
+            if (static_cast<std::size_t>(v) < flow.set.size()) flow.set[static_cast<std::size_t>(v)] = 0;
+            ctorFields_[fi.name] = v;
+            ctorWhy_[fi.name] = why;
+        }
+        if (!ctorFields_.empty()) ctorFn_ = &f;
+    }
+    // The fields of CtorFieldsBegin not set on every path to here, as "`a` (why it has no zero)" (empty when all are
+    // set; the first such field is named).
+    std::string CtorFieldsUnset() const {
+        if (fn != ctorFn_) return "";
+        for (const auto& cf : ctorFields_)
+            if (!IsSet(cf.second)) return "`" + cf.first + "`, which cannot start as zeros (" + ctorWhy_.at(cf.first) + ")";
+        return "";
+    }
+    void CtorFieldsSetCheck(int line, int col, const std::string& what) {
+        const std::string unset = CtorFieldsUnset();
+        if (unset.empty()) return;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(ctorFn_->methodOf)];
+        Fail("OS2250", line, col, "the constructor of " + si.name + " " + what + " without setting " + unset +
+                                      ": set it on every path before then");
     }
 
     int Lookup(const std::string& name) const {
@@ -3586,6 +3760,197 @@ private:
             if (fd.name == name) return &fd;
         return nullptr;
     }
+    // ---- visibility (owner point 3, design note 75)
+    int RootStruct(int sid) const { return native::RootStruct(P, sid); }
+    // Whether the code being checked may use a member of struct `sid` that has visibility `vis` and is declared in module
+    // `declModule`: a public one anywhere; an internal one in that module; a private one in the code of the type itself
+    // (its methods, constructor, destructor and accessors, the lambdas inside them, and the `extend` methods written in
+    // that module). An interface's default body that the type took sees what the type sees (okay.meta only reaches
+    // fields there, and the type asked for the body by listing the interface).
+    bool Sees(int sid, Visibility vis, const std::string& declModule) const {
+        if (vis == Visibility::Public) return true;
+        const FuncInfo* o = Outermost();
+        if (o && o->methodOf >= 0 && o->defaultOf >= 0 && RootStruct(o->methodOf) == RootStruct(sid)) return true;
+        return MemberSeen(P, sid, vis, declModule, mod ? mod->name : std::string(), o ? o->methodOf : -1);
+    }
+    // The visibility word a use here needs, for the message and the migration tool: `internal` when the use is in the
+    // member's own module (a private member used outside its type), else `public`.
+    std::string NeededWord(Visibility vis, const std::string& declModule) const {
+        return vis == Visibility::Private && mod && SameModule(mod->name, declModule) ? "internal" : "public";
+    }
+    // OS2190: `what` (a member of `owner`, declared at file:line:col) is not visible here. With the migration tool's
+    // list (okayscript check --visibility-list), the word it needs is noted and checking goes on.
+    void Hidden(int line, int col, const std::string& what, const std::string& owner, Visibility vis,
+                const std::string& declModule, int file, int dline, int dcol, const std::string& more = "") {
+        const std::string at = P.files[static_cast<std::size_t>(file)]->path + ":" + std::to_string(dline) + ":" + std::to_string(dcol);
+        const std::string word = NeededWord(vis, declModule);
+        if (std::vector<std::string>* list = VisibilityListOut()) {
+            list->push_back(at + ": " + word);
+            return;
+        }
+        std::string msg;
+        if (vis == Visibility::Internal)
+            msg = what + " is internal to module `" + declModule + "`: other modules cannot use it (add `public` before its "
+                                                                      "declaration, " + at + ")";
+        else if (word == "internal")
+            msg = what + " is private to " + owner + ": only " + owner + "'s own code may use it (add `internal` before its "
+                  "declaration, " + at + ", to use it anywhere in module `" + declModule + "`, or `public` for every module)";
+        else
+            msg = what + " is private to " + owner + ": only " + owner + "'s own code may use it (add `public` before its "
+                  "declaration, " + at + ")";
+        Fail("OS2190", line, col, msg + more);
+    }
+    // The field k of struct sid, used at line:col: OS2190 unless it is visible here.
+    void NeedField(int sid, std::size_t k, int line, int col, const std::string& more = "") {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
+        const FieldDecl& fd = si.decl->fields[k];
+        if (Sees(sid, fd.vis, si.module)) return;
+        Hidden(line, col, "the field `" + fd.name + "`", si.name, fd.vis, si.module, ScopeOf(si.module).file,
+               fd.declLine ? fd.declLine : fd.line, fd.declLine ? fd.declCol : fd.col, more);
+    }
+    // The method g of struct sid (a constructor, an accessor, or any other), called at line:col: OS2190 unless visible.
+    void NeedMethod(int sid, const FuncInfo& g, int line, int col) {
+        const FuncDecl& d = *g.decl;
+        if (g.defaultOf >= 0 || Sees(sid, d.vis, g.module)) return;
+        const std::string& owner = P.structs[static_cast<std::size_t>(sid)].name;
+        std::string what = d.name == "Init" ? owner + "'s constructor" : "the method `" + d.name + "`";
+        if (!d.propertyOf.empty())
+            what = d.name.compare(0, 4, "get_") == 0
+                       ? "reading the property `" + d.propertyOf + "`"
+                       : "setting the property `" + d.propertyOf + "`";
+        Hidden(line, col, what, owner, d.vis, g.module, g.file, d.declLine ? d.declLine : d.line,
+               d.declLine ? d.declCol : d.col);
+    }
+    // The fields of struct sid that okay.meta shows here (design note 75): those visible at the use site, in declaration
+    // order. Inside the type (and in the default bodies it took) that is every field.
+    std::vector<std::size_t> MetaFields(int sid) const {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
+        std::vector<std::size_t> out;
+        for (std::size_t k = 0; k < si.fields.size(); ++k)
+            if (Sees(sid, si.decl->fields[k].vis, si.module)) out.push_back(k);
+        return out;
+    }
+
+    // Inside a method, whether `name` is a property of the struct it belongs to (design note 75): written on its own, it
+    // is `this.name`, as a field is.
+    bool ThisProperty(const std::string& name) const {
+        if (!propertyNames_.count(name)) return false;
+        const FuncInfo* o = Outermost();
+        if (!o || o->methodOf < 0 || o->defaultOf >= 0) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(o->methodOf)];
+        return HasAccessor(si, name, true) || HasAccessor(si, name, false);
+    }
+    // Whether struct si has the `get` (or `set`) accessor of a property `name`: its method "get_name" ("set_name"),
+    // which a property made (a method a person named get_x is no accessor).
+    bool HasAccessor(const StructInfo& si, const std::string& name, bool get) const {
+        auto m = si.methods.find((get ? "get_" : "set_") + name);
+        return m != si.methods.end() && P.funcs[static_cast<std::size_t>(m->second)].decl->propertyOf == name;
+    }
+    // The call `base.method(args)` (base already checked: prechecked), for a property's accessors.
+    static std::unique_ptr<Expr> AccessorCall(std::unique_ptr<Expr> base, const std::string& method, int line, int col) {
+        auto callee = std::make_unique<Expr>();
+        callee->kind = ExprKind::Field;
+        callee->text = method;
+        callee->line = line;
+        callee->col = col;
+        callee->kids.push_back(std::move(base));
+        auto call = std::make_unique<Expr>();
+        call->kind = ExprKind::Call;
+        call->line = line;
+        call->col = col;
+        call->kids.push_back(std::move(callee));
+        return call;
+    }
+    // `x.Area` where Area is a property of x's struct (design note 75): the call of its `get` accessor, the same tree as
+    // a method call `x.Area()`, so it costs what that call costs (nothing once the accessor is inlined).
+    const Type* PropertyRead(Expr& e, const Type* bt) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
+        if (!HasAccessor(si, e.text, true))
+            Fail("OS2198", e.line, e.col, "the property `" + e.text + "` of " + si.name + " has no `get`: it can only be set");
+        if (e.refArg)
+            Fail("OS2198", e.line, e.col, "`" + e.text + "` is a property (its value comes from its `get`): it cannot be lent "
+                                          "with `ref`; put it in a variable, or lend the field it reads");
+        e.kids[0]->prechecked = true;  // checked by the caller
+        std::unique_ptr<Expr> call = AccessorCall(std::move(e.kids[0]), "get_" + e.text, e.line, e.col);
+        call->parens = e.parens;
+        call->ownArg = e.ownArg;
+        e = std::move(*call);
+        return CheckInner(e, nullptr);
+    }
+    // Whether the expression holds a call (an accessor's own call included), which `x.P += v` would run twice.
+    static bool HasCall(const Expr& e) {
+        if (e.kind == ExprKind::Call || e.kind == ExprKind::Index) return true;
+        for (const auto& k : e.kids)
+            if (k && HasCall(*k)) return true;
+        return false;
+    }
+    // `x.Area = v`, `x.Hp += v`, `x.Hp++` (or `Hp = v` inside a method) where the name is a property (design note 75):
+    // the statement becomes a call of its `set` accessor with the new value (for `op=` and `++`/`--`, the value its
+    // `get` gives, changed). False (nothing changed) when the target is not a property.
+    bool PropertyWrite(Stmt& s) {
+        Expr& target = *s.target;
+        if (!propertyNames_.count(target.text)) return false;  // no struct has a property of that name
+        if (target.kind == ExprKind::Name && !ToThisField(target)) return false;
+        if (target.kind != ExprKind::Field) return false;
+        Expr& base = *target.kids[0];
+        if (base.kind == ExprKind::Name && base.qual.empty() &&
+            (IsModuleAlias(base) || IsImportAlias(base.text) || EnumOfName(base)))
+            return false;
+        const bool twice = !(s.kind == StmtKind::Assign && s.op == "=");
+        const bool calls = HasCall(base);
+        std::unique_ptr<Expr> again = twice ? CloneExpr(&base) : nullptr;  // before checking changes the tree
+        const Type* bt = Check(base, nullptr);
+        base.prechecked = true;  // Target (when it is not a property) or the accessor call reads the annotations
+        if (bt->kind != Type::Kind::Struct) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
+        for (const FieldInfo& f : si.fields)
+            if (f.name == target.text) return false;
+        const std::string name = target.text;
+        const bool hasGet = HasAccessor(si, name, true), hasSet = HasAccessor(si, name, false);
+        if (!hasGet && !hasSet) return false;
+        if (!hasSet)
+            Fail("OS2198", target.line, target.col, "the property `" + name + "` of " + si.name + " has no `set`: it can only be read");
+        std::unique_ptr<Expr> value;
+        if (!twice) {
+            value = std::move(s.expr);
+        } else {
+            if (!hasGet)
+                Fail("OS2198", target.line, target.col, "the property `" + name + "` of " + si.name + " has no `get`, so `" + s.op +
+                                                            "` cannot read it first: write `" + PlaceText(target) + " = value`");
+            if (calls)
+                Fail("OS2198", target.line, target.col, "`" + s.op + "` on the property `" + name + "` reads it and then sets it, "
+                                                        "so the code before `." + name + "` would run twice: put that value "
+                                                        "in a variable first");
+            auto sum = std::make_unique<Expr>();
+            sum->kind = ExprKind::Binary;
+            sum->line = s.opLine;
+            sum->col = s.opCol;
+            sum->kids.push_back(AccessorCall(std::move(again), "get_" + name, target.line, target.col));
+            if (s.kind == StmtKind::IncDec) {
+                sum->op = s.op == "++" ? "+" : "-";
+                auto one = std::make_unique<Expr>();
+                one->kind = ExprKind::Int;
+                one->text = "1";
+                one->line = s.opLine;
+                one->col = s.opCol;
+                sum->kids.push_back(std::move(one));
+            } else {
+                sum->op = s.op.substr(0, s.op.size() - 1);  // `+=` gives `+`, `+%=` gives `+%`
+                sum->kids.push_back(std::move(s.expr));
+            }
+            value = std::move(sum);
+        }
+        std::unique_ptr<Expr> call = AccessorCall(std::move(target.kids[0]), "set_" + name, target.line, target.col);
+        call->kids.push_back(std::move(value));
+        s.kind = StmtKind::ExprStmt;
+        s.target.reset();
+        s.op.clear();
+        s.expr = std::move(call);
+        Check(*s.expr, nullptr);
+        Consume(*s.expr, false);
+        return true;
+    }
+
     // Inside a method made from an interface's default body: whether it may use the method `name` of `this` (only the
     // interface's own methods; everything else of the struct is out of its sight).
     bool DefaultSees(const std::string& name) const {
@@ -3620,7 +3985,8 @@ private:
     }
     // Inside a method a field is named on its own (`x` for `this.x`): turn the name into that field access.
     bool ToThisField(Expr& e) {
-        if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1 || !ThisField(e.text)) return false;
+        if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1 || !(ThisField(e.text) || ThisProperty(e.text)))
+            return false;
         if (fn && fn->isLambda && Capture(e.text) != -1) return false;
         auto self = std::make_unique<Expr>();
         self->kind = ExprKind::Name;
@@ -3877,9 +4243,12 @@ private:
         }
         case StmtKind::Assign:
         case StmtKind::IncDec: {
+            if (PropertyWrite(s)) return;  // design note 75: a property's `set`
             Expr& target = *s.target;
             bool plain = s.kind == StmtKind::Assign && s.op == "=";
+            topTarget_ = plain ? &target : nullptr;
             const Type* t = Target(target, plain);
+            topTarget_ = nullptr;
             const int changedRoot = RootVar(&target);  // the names that point into it end after the value is read
             if (!defers_.empty() && changedRoot >= 0 && SeesText(fn->vars[static_cast<std::size_t>(changedRoot)].type))
                 DeferMoveCheck(changedRoot, s.line, s.col, true);  // round E8: a view parameter a `defer` uses
@@ -3948,6 +4317,14 @@ private:
             if (s.expr && target.kind != ExprKind::Name) ClassLendCheck(target, *s.expr);
             ChangedPlace(target, changedRoot, s.line, s.col);
             if (target.kind == ExprKind::Name) MarkSet(target.var);
+            if (plain && fn == ctorFn_ && target.kind == ExprKind::Field && target.kids[0]->kind == ExprKind::Name &&
+                target.kids[0]->text == "this" && target.kids[0]->qual.empty()) {
+                auto cf = ctorFields_.find(target.text);
+                if (cf != ctorFields_.end() && !IsSet(cf->second)) {  // the first `=` on some path (CtorFieldsBegin)
+                    s.fieldSetVar = cf->second;
+                    MarkSet(cf->second);
+                }
+            }
             return;
         }
         case StmtKind::ExprStmt:
@@ -4296,6 +4673,7 @@ private:
                     returning_ = false;
                 }
             }
+            if (fn == ctorFn_) CtorFieldsSetCheck(s.line, s.col, "can return here");
             flow.dead = true;
             return;
         }
@@ -5455,6 +5833,13 @@ private:
             int v = Lookup(e.text);
             if (v == -1) v = CaptureNamed(e);
             if (v == -1 && ToThisField(e)) return CheckInner(e, want);
+            if (v >= 0 && fn == ctorFn_ && !thisFieldBase_ && fn->vars[static_cast<std::size_t>(v)].isParam &&
+                e.text == "this") {
+                const std::string unset = CtorFieldsUnset();
+                if (!unset.empty())
+                    FailAt("OS2250", e, "`this` is used before the constructor sets " + unset + ": a method could read or "
+                                        "clean up its zero bytes, so set it first");
+            }
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
                 e.isConst = true;
@@ -5532,7 +5917,16 @@ private:
             if (base.kind == ExprKind::Name && IsImportAlias(base.text))
                 Fail("OS2001", e.line, e.col,
                      "`" + base.text + "." + e.text + "` is not in " + mod->imports.at(base.text));
+            const bool thisBase = fn == ctorFn_ && base.kind == ExprKind::Name && base.text == "this" && base.qual.empty();
+            if (thisBase) {
+                auto cf = ctorFields_.find(e.text);
+                if (cf != ctorFields_.end() && &e != topTarget_ && !IsSet(cf->second))
+                    FailAt("OS2250", e, "`" + e.text + "` is used before the constructor sets it: it cannot start as zeros (" +
+                                        ctorWhy_.at(e.text) + "), so it holds no value yet");
+                thisFieldBase_ = true;
+            }
             const Type* bt = Check(base, nullptr);
+            thisFieldBase_ = false;
             Consume(base, false);
             if (e.qual != "$tuple" && IsTuple(bt) && mod->name != "okay.core")  // round E6 (owner default 12): no `.0`, no item names
                 Fail("OS2162", e.line, e.col, "a tuple's items have no names: take it apart with `var (a, b) = ..`, or use a "
@@ -5552,8 +5946,10 @@ private:
             if (bt->kind == Type::Kind::Struct) {
                 if (!e.metaField) DefaultMember(base, e.text, e.line, e.col);  // f.Get(this) of okay.meta may read it
                 const StructInfo& si = P.structs[static_cast<std::size_t>(bt->structId)];
-                for (const FieldInfo& f : si.fields) {
+                for (std::size_t k = 0; k < si.fields.size(); ++k) {
+                    const FieldInfo& f = si.fields[k];
                     if (f.name == e.text) {
+                        if (!e.metaField && e.qual != "$tuple") NeedField(bt->structId, k, e.line, e.col);  // design note 75
                         e.fieldOffset = f.offset;
                         if (f.type->kind == Type::Kind::Weak) {  // read as `T?` (design note 38)
                             e.weakField = true;
@@ -5562,6 +5958,8 @@ private:
                         return f.type;
                     }
                 }
+                if (HasAccessor(si, e.text, true) || HasAccessor(si, e.text, false))
+                    return PropertyRead(e, bt);  // design note 75
                 Fail("OS2010", e.line, e.col, si.name + " has no field `" + e.text + "`");
             }
             if (bt->kind == Type::Kind::Ptr)
@@ -6015,7 +6413,17 @@ private:
         if (!m.decl || m.decl->params.size() == nargs) return false;
         return FindNamed(name, *mod, kFindFunc, 0, 0) >= 0;
     }
+    // A call (design note 75: a callee that takes no named arguments is refused after it is looked at).
     const Type* Call(Expr& e) {
+        const Type* t = CallInner(e);
+        if (!e.argNames.empty()) {
+            const Expr& c = *e.kids[0];
+            NoNames(e, "`" + (c.kind == ExprKind::Field && !c.kids.empty() && c.kids[0]->kind == ExprKind::Name
+                                  ? c.kids[0]->text + "." + c.text : c.text) + "`");
+        }
+        return t;
+    }
+    const Type* CallInner(Expr& e) {
         if (e.caseMake >= 0) return CaseMake(e);  // round E3: c.Make(..) of a meta.Cases loop
         Expr& callee = *e.kids[0];
         std::size_t nargs = e.kids.size() - 1;
@@ -6236,9 +6644,15 @@ private:
                 }
                 if (IsTextString(bt))  // okay.text's text tools on a string: on its view
                     if (const Type* r = TextMethod(e, member, bt, callee)) return r;
+                if (HasAccessor(si, member, true))
+                    Fail("OS2198", callee.line, callee.col, "`" + member + "` is a property of " + si.name +
+                                                                ": read it without parentheses (`x." + member + "`)");
                 Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
             }
             int mid = m->second;
+            NameArgs(e, ParamsOf(*P.funcs[static_cast<std::size_t>(mid)].decl), P.funcs[static_cast<std::size_t>(mid)].display,
+                     callee.line, callee.col);  // design note 75
+            nargs = e.kids.size() - 1;
             std::vector<const Type*> pre;
             if (P.funcs[static_cast<std::size_t>(mid)].isGeneric) {  // round E6 (X10): a method's own type parameters
                 mid = GenericCall(e, mid, callee, P.funcs[static_cast<std::size_t>(mid)].display, pre, true);
@@ -6247,6 +6661,7 @@ private:
                                                             "` takes no type arguments");
             }
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(mid)];
+            NeedMethod(bt->structId, g, callee.line, callee.col);  // design note 75
             if (g.isUnsafe && unsafeDepth == 0)
                 Fail("OS2009", callee.line, callee.col, "calling the unsafe method `" + g.display + "` needs an `unsafe` block");
             if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
@@ -6283,7 +6698,12 @@ private:
     void Consume(Expr& e, bool move) {
         if (e.boxTo) e.boxOwn = move;  // given away: the interface value owns it; only lent: it looks at it
         const Type* t = e.ty;
-        if (!t || t == voidT || !NeedsCleanup(t)) return;
+        if (!t || t == voidT) return;
+        if (!NeedsCleanup(t)) {
+            // a value that holds a lock (design note 22.1) is never copied: taking it from a place moves it, as a
+            // value that needs cleanup (`var b = a` leaves `a` moved; a field, a module variable or a borrow refuse it)
+            if (!move || !HoldsLock(t) || IsTemporary(e) || e.builtin == kEnumMake) return;
+        }
         if (t->isClass && move && !IsTemporary(e) && e.builtin != kEnumMake && !RawRoot(e)) {
             // A class reference is shared (design note 38): taking one from a place copies it and adds one to the count.
             // It moves only out of a variable of this function's own that ends anyway: `return x`, or `own x` written at
@@ -6329,6 +6749,10 @@ private:
             return;
         }
         if (RawRoot(e)) return;  // behind a pointer in `unsafe` code: the bytes are copied, the code answers for them
+        if (!NeedsCleanup(t))  // it holds a lock (design note 22.1)
+            FailAt("OS2058", e, A(t->name) + " holds a lock, so it is never copied, and it cannot move out of " +
+                                    (e.kind == ExprKind::Name ? "a module variable" : "a field, an element or a place a call lends") +
+                                    ": use it where it is, or lend it (a plain or `ref` parameter takes the value itself)");
         if (e.kind == ExprKind::Name)
             FailAt("OS2058", e, "`" + e.text + "` is a module variable: its value cannot move out of it");
         FailAt("OS2058", e, "" + A(t->name) + " cannot move out of a field, an element or a place a call lends: it stays "
@@ -6879,10 +7303,20 @@ private:
                                                             tp.name + "`: write " + tp.name + "<" + ParamList(tp.decl->typeParams) + ">()");
             std::vector<const TypeRef*> params;
             std::size_t needed = 0;
+            if (init) NameArgs(e, ParamsOf(*init), tp.name + ".constructor", callee.line, callee.col);  // design note 75
             if (init) {
                 for (const Param& p : init->params) {
                     params.push_back(p.type.get());
                     if (!p.def && needed == params.size() - 1) needed = params.size();
+                }
+            } else if (!e.argNames.empty()) {  // `Pair(first: 1, second: "a")` (design note 75): each named field's type
+                for (std::size_t i = 0; i + 1 < e.kids.size(); ++i) {
+                    const std::string n = i < e.argNames.size() ? e.argNames[i] : std::string();
+                    const TypeRef* ft = nullptr;
+                    for (std::size_t k = 0; k < tp.decl->fields.size(); ++k)
+                        if (n.empty() ? k == i : tp.decl->fields[k].name == n) ft = tp.decl->fields[k].type.get();
+                    if (!ft) NamedFieldArgs(e, tp, callee);  // its message
+                    params.push_back(ft);
                 }
             } else {  // `Pair(1, "a")` made from the fields (round E1, X3): their types say what the arguments are
                 for (const FieldDecl& fd : tp.decl->fields) params.push_back(fd.type.get());
@@ -6926,6 +7360,9 @@ private:
             auto init = si.methods.find("Init");
             if (init != si.methods.end()) {
                 const FuncInfo& g = P.funcs[static_cast<std::size_t>(init->second)];
+                NeedMethod(t->structId, g, callee.line, callee.col);  // design note 75
+                NameArgs(e, ParamsOf(*g.decl), g.display, callee.line, callee.col);
+                nargs = e.kids.size() - 1;
                 if (nargs > g.decl->params.size() || nargs < RequiredArgs(g, 1))
                     Fail("OS2005", callee.line, callee.col,
                          "`" + g.display + "` takes " + ArgCount(g, 1) + ", got " + std::to_string(nargs));
@@ -7212,7 +7649,7 @@ private:
             // checked the lambda where it was written: ThreadLambda)
             if (g.modes[i] == ParamMode::Read && pt->kind == Type::Kind::Func && unsafeDepth > 0 && mod && mod->name == "okay.thread")
                 continue;
-            if (g.modes[i] == ParamMode::Read && NeedsCleanup(pt))
+            if (g.modes[i] == ParamMode::Read && (NeedsCleanup(pt) || HoldsLock(pt)))
                 FailAt("OS2081", arg, "`" + pname + "` of " + g.display + " borrows " + A(pt->name) +
                                           ", and a borrow cannot go to another thread: take it with `own " + pt->name + " " +
                                           pname + "`");
@@ -7299,7 +7736,7 @@ private:
             if (f.modes[i] == ParamMode::Ref)
                 Fail("OS2205", p.line, p.col, "`" + p.name + "` is a `ref` parameter, and an async function's task outlives "
                                               "the call that lends it: take the value with `own`");
-            if (f.modes[i] == ParamMode::Read && NeedsCleanup(t))
+            if (f.modes[i] == ParamMode::Read && (NeedsCleanup(t) || HoldsLock(t)))
                 Fail("OS2205", p.line, p.col, "`" + p.name + "` borrows " + A(t->name) + ", and an async function's task "
                                               "outlives the call that lends it: take it with `own " + t->name + " " + p.name + "`");
             std::string why;
@@ -7616,6 +8053,10 @@ private:
         return nullptr;
     }
     // Design note 3.1 rule 1: a value needs cleanup when its type has a Cleanup method, or holds a value that does.
+    bool HoldsLock(const Type* t) {
+        NeedsCleanup(t);  // lays the type out
+        return TypeHoldsLock(P, t);
+    }
     bool NeedsCleanup(const Type* t) {
         if (t->cleanup >= 0) return t->cleanup == 1;
         if (t->kind == Type::Kind::Struct) Layout(t->structId);
@@ -7842,7 +8283,7 @@ private:
         for (int pass = 0; pass < 2; ++pass) {
             for (std::size_t i = 0; i < nargs && first + i < params.size(); ++i) {
                 Expr& arg = *e.kids[i + 1];
-                if (pre[i] || (pass == 0 && IsAnyLiteral(arg))) continue;
+                if (pre[i] || arg.defaultArg || (pass == 0 && IsAnyLiteral(arg))) continue;
                 const TypeRef& pr = *params[first + i];
                 const TypeRef* fc = FuncConstraint(pr, tps);
                 if (UntypedLambda(arg) && (pr.kind == TypeRef::Kind::Func || fc)) continue;  // after the others (below)
@@ -7864,7 +8305,7 @@ private:
             Expr& arg = *e.kids[i + 1];
             const TypeRef* fc = FuncConstraint(*params[first + i], tps);
             const TypeRef& pr = fc ? *fc : *params[first + i];
-            if (pre[i] || !UntypedLambda(arg) || pr.kind != TypeRef::Kind::Func) continue;
+            if (pre[i] || arg.defaultArg || !UntypedLambda(arg) || pr.kind != TypeRef::Kind::Func) continue;
             std::map<std::string, const Type*> b = outer ? *outer : std::map<std::string, const Type*>{};
             for (const auto& g : got) b[g.first] = g.second;
             std::vector<const Type*> hint;
@@ -8071,7 +8512,100 @@ private:
         targs.insert(targs.end() - 1, err);
         return t;
     }
+    // ---- named arguments (owner point 8, design note 75)
+    // `F(1, height: 4)`: the arguments put in parameter order, each named one where its parameter is, a parameter left
+    // out before the last one given taking its default value (as FillDefaults does after it), so the call is the same
+    // tree a positional call gives (the same code). `params` are the parameters after `this`. The arguments run in
+    // parameter order: when named ones are written in another order, two of them that call something would run in an
+    // order other than written, which is refused (OS2197).
+    void NameArgs(Expr& e, const std::vector<const Param*>& params, const std::string& shown, int line, int col) {
+        if (e.argNames.empty()) return;
+        const std::size_t nargs = e.kids.size() - 1;
+        std::vector<std::unique_ptr<Expr>> slot(params.size());
+        std::vector<int> written(params.size(), -1);
+        auto list = [&] {
+            std::string out;
+            for (std::size_t k = 0; k < params.size(); ++k) out += (k ? ", " : "") + params[k]->name;
+            return out.empty() ? std::string("none") : out;
+        };
+        bool named = false;
+        for (std::size_t i = 0; i < nargs; ++i) {
+            const std::string n = i < e.argNames.size() ? e.argNames[i] : std::string();
+            const int nl = i < e.argNameLines.size() ? e.argNameLines[i] : e.kids[i + 1]->line;
+            const int nc = i < e.argNameCols.size() ? e.argNameCols[i] : e.kids[i + 1]->col;
+            if (n.empty()) {
+                if (named)
+                    Fail("OS2195", nl, nc, "a value without a name cannot follow a named one (in the call of `" + shown +
+                                               "`): name it too, or put it before the named ones");
+                if (i >= params.size())
+                    Fail("OS2005", line, col, "`" + shown + "` takes " + Plural(params.size(), "argument") + ", got " +
+                                                  std::to_string(nargs));
+                slot[i] = std::move(e.kids[i + 1]);
+                written[i] = static_cast<int>(i);
+                continue;
+            }
+            named = true;
+            std::size_t at = params.size();
+            for (std::size_t k = 0; k < params.size(); ++k)
+                if (params[k]->name == n) at = k;
+            if (at == params.size())
+                Fail("OS2193", nl, nc, "`" + shown + "` has no parameter `" + n + "` (its parameters: " + list() + ")");
+            if (slot[at])
+                Fail("OS2194", nl, nc, "`" + n + "` is given twice in the call of `" + shown + "`" +
+                                           (written[at] < static_cast<int>(i) && (e.argNames.size() <= static_cast<std::size_t>(written[at]) ||
+                                                                                  e.argNames[static_cast<std::size_t>(written[at])].empty())
+                                                ? " (argument " + std::to_string(written[at] + 1) + " is its value, by position)"
+                                                : ""));
+            slot[at] = std::move(e.kids[i + 1]);
+            written[at] = static_cast<int>(i);
+        }
+        for (std::size_t a = 0; a < params.size(); ++a)
+            for (std::size_t b = a + 1; b < params.size(); ++b)
+                if (written[a] > written[b] && written[b] >= 0 && CallsSomething(*slot[a]) && CallsSomething(*slot[b])) {
+                    const std::size_t w = static_cast<std::size_t>(written[a]);
+                    Fail("OS2197", e.argNameLines[w], e.argNameCols[w],
+                         "`" + params[a]->name + "` comes before `" + params[b]->name + "` in `" + shown + "`, so its value is "
+                         "worked out first, though it is written after: both call something, so write them in the "
+                         "parameters' order (or put one in a variable first)");
+                }
+        std::size_t end = 0;
+        for (std::size_t k = 0; k < params.size(); ++k)
+            if (slot[k]) end = k + 1;
+        for (std::size_t k = 0; k < end; ++k) {
+            if (slot[k]) continue;
+            if (!params[k]->def)
+                Fail("OS2196", line, col, "the call of `" + shown + "` gives no value for `" + params[k]->name +
+                                              "`, which has no default value");
+            slot[k] = CloneExpr(params[k]->def.get());
+            slot[k]->defaultArg = true;
+        }
+        e.kids.resize(1);
+        for (std::size_t k = 0; k < end; ++k) e.kids.push_back(std::move(slot[k]));
+        e.argNames.clear();
+        e.argNameLines.clear();
+        e.argNameCols.clear();
+    }
+    static bool CallsSomething(const Expr& e) {
+        if (e.kind == ExprKind::Call) return true;
+        for (const auto& k : e.kids)
+            if (k && CallsSomething(*k)) return true;
+        return false;
+    }
+    static std::vector<const Param*> ParamsOf(const FuncDecl& d) {
+        std::vector<const Param*> out;
+        for (const Param& p : d.params) out.push_back(&p);
+        return out;
+    }
+    // OS2196 for a call whose arguments have names its callee cannot take (a function value, a built-in).
+    [[noreturn]] void NoNames(const Expr& e, const std::string& what) {
+        std::size_t i = 0;
+        while (i < e.argNames.size() && e.argNames[i].empty()) ++i;
+        Fail("OS2196", i < e.argNameLines.size() ? e.argNameLines[i] : e.line, i < e.argNameCols.size() ? e.argNameCols[i] : e.col,
+             what + " takes its arguments by position only: leave out `" + (i < e.argNames.size() ? e.argNames[i] : "") + ":`");
+    }
+
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
+        NameArgs(e, ParamsOf(*P.funcs[static_cast<std::size_t>(idx)].decl), name, callee.line, callee.col);
         std::size_t nargs = e.kids.size() - 1;
         std::vector<const Type*> pre;
         if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {
@@ -8563,6 +9097,7 @@ private:
         const Type* owner = nullptr;  // the struct or the enum
         int index = 0;                // the field, the case, or the value in the case
         int caseIndex = -1;           // kind 2: its case
+        int shown = -1;               // kind 0: its place among the fields seen here (design note 75), f.index
     };
     std::vector<MetaItem> metaItems_;  // round E4: the copies being checked now (innermost last)
     bool IsMetaAlias(const Expr& base) const {
@@ -8661,7 +9196,7 @@ private:
         if (e.kind == ExprKind::Field && e.kids.size() == 1 && e.kids[0]->kind == ExprKind::Name && e.kids[0]->qual.empty() &&
             e.kids[0]->text == name) {
             if (e.text == "name") p = MetaLiteral(ExprKind::Str, e, MetaName(it));
-            else if (e.text == "index") p = MetaNumber(e, it.index);
+            else if (e.text == "index") p = MetaNumber(e, it.shown >= 0 ? it.shown : it.index);
             else if (e.text == "count" && it.kind == 1)  // how many values the case carries
                 p = MetaNumber(e, static_cast<i128>(P.enums[static_cast<std::size_t>(it.owner->enumId)].variants[static_cast<std::size_t>(it.index)].fields.size()));
             else if (e.text == "value" && it.kind == 1) {
@@ -8967,6 +9502,7 @@ private:
         int kind = 0, ci = -1;
         std::set<std::string> guards;
         std::size_t n = 0;
+        std::vector<std::size_t> seen;  // kind 0: the fields walked (design note 75)
         if (s.walkCase >= 0) {
             owner = s.walkType;
             kind = 2;
@@ -8996,6 +9532,7 @@ private:
                                                                 (owner->kind == Type::Kind::Enum ? " (an enum's cases: meta.Cases)" : ""));
                 if (!owner->isClass) Layout(owner->structId);
                 n = P.structs[static_cast<std::size_t>(owner->structId)].fields.size();
+                seen = MetaFields(owner->structId);  // design note 75: only the fields visible here
             } else {
                 if (owner->kind != Type::Kind::Enum)
                     Fail("OS2131", callee.line, callee.col, "meta.Cases walks the cases of an enum, not " + A(owner->name));
@@ -9006,8 +9543,13 @@ private:
         }
         std::vector<std::unique_ptr<Stmt>> copies;
         std::vector<MetaItem> items;
-        for (std::size_t i = 0; i < n; ++i) {
-            MetaItem it{kind, owner, static_cast<int>(i), ci};
+        if (kind != 0 || s.walkCase >= 0) {
+            seen.clear();
+            for (std::size_t i = 0; i < n; ++i) seen.push_back(i);
+        }
+        for (std::size_t j = 0; j < seen.size(); ++j) {
+            const std::size_t i = seen[j];
+            MetaItem it{kind, owner, static_cast<int>(i), ci, kind == 0 && s.walkCase < 0 ? static_cast<int>(j) : -1};
             auto c = CloneStmt(s.loop.get());
             std::set<std::string> g = guards;
             try {
@@ -9061,7 +9603,7 @@ private:
             need(0, "meta.Count<T>()");
             if (param) return u64;
             std::size_t n = 0;
-            if (t->kind == Type::Kind::Struct) n = P.structs[static_cast<std::size_t>(t->structId)].fields.size();
+            if (t->kind == Type::Kind::Struct) n = MetaFields(t->structId).size();  // design note 75: those seen here
             else if (t->kind == Type::Kind::Enum) n = P.enums[static_cast<std::size_t>(t->enumId)].variants.size();
             else Fail("OS2131", callee.line, callee.col, "meta.Count counts a struct's fields or an enum's cases, not " + A(t->name));
             e = std::move(*MetaNumber(e, static_cast<i128>(n)));
@@ -9087,11 +9629,12 @@ private:
             if (param) return boolT;
             if (t->kind != Type::Kind::Struct)
                 Fail("OS2131", callee.line, callee.col, "meta.All walks the fields of a struct or class, not " + A(t->name));
-            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             if (!t->isClass) Layout(t->structId);
             std::unique_ptr<Expr> chain;
-            for (std::size_t i = 0; i < si.fields.size(); ++i) {
-                MetaItem it{0, t, static_cast<int>(i), -1};
+            const std::vector<std::size_t> seen = MetaFields(t->structId);  // design note 75: the fields seen here
+            for (std::size_t j = 0; j < seen.size(); ++j) {
+                const std::size_t i = seen[j];
+                MetaItem it{0, t, static_cast<int>(i), -1, static_cast<int>(j)};
                 std::unique_ptr<Expr> c;
                 try {
                     Expr* v = LambdaValue(*e.kids[1]);
@@ -9135,9 +9678,13 @@ private:
                                                             (t->kind == Type::Kind::Enum ? " (a case: c.Make in a meta.Cases loop)" : ""));
             const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
             if (!t->isClass) Layout(t->structId);
+            for (std::size_t k = 0; k < si.fields.size(); ++k)  // design note 75: it sets every field
+                NeedField(t->structId, k, callee.line, callee.col,
+                          "; meta.Make sets every field, so it makes " + si.name + " only where all of them are seen (inside " +
+                              si.name + ", or in an interface's default body it lists)");
             std::vector<std::unique_ptr<Expr>> vals;
             for (std::size_t i = 0; i < si.fields.size(); ++i) {
-                MetaItem it{0, t, static_cast<int>(i), -1};
+                MetaItem it{0, t, static_cast<int>(i), -1, static_cast<int>(i)};
                 try {
                     Expr* v = LambdaValue(*e.kids[1]);
                     if (!v) FailAt("OS2131", *e.kids[1], "meta.Make takes one lambda `(f) => value`, the value of each field");
@@ -12001,28 +12548,75 @@ private:
 
     // `P(a, b)` for a struct or class with no constructor (X3): made from its fields in the order they are written;
     // fields with a starting value may be left off the end. Becomes the struct literal `P { x = a, y = b }`.
+    // The checks of `P(x: 1, y: 2)` made from the fields with names (design note 75) that come before the field
+    // values are looked at: each name a field's, none twice, none unnamed after a named one.
+    template <class Decl>
+    void NamedFieldArgs(const Expr& e, const Decl& sd, const Expr& callee) {
+        std::set<std::string> given;
+        bool named = false;
+        for (std::size_t i = 0; i + 1 < e.kids.size(); ++i) {
+            const std::string n = i < e.argNames.size() ? e.argNames[i] : std::string();
+            const int nl = i < e.argNameLines.size() ? e.argNameLines[i] : e.kids[i + 1]->line;
+            const int nc = i < e.argNameCols.size() ? e.argNameCols[i] : e.kids[i + 1]->col;
+            std::string field = n;
+            if (n.empty()) {
+                if (named)
+                    Fail("OS2195", nl, nc, "a value without a name cannot follow a named one (in `" + sd.decl->name +
+                                               "(..)`): name it too, or put it before the named ones");
+                if (i >= sd.decl->fields.size())
+                    Fail("OS2005", callee.line, callee.col, "`" + sd.decl->name + "(..)` is made from its fields and takes at most " +
+                                                                Plural(sd.decl->fields.size(), "argument"));
+                field = sd.decl->fields[i].name;
+            } else {
+                named = true;
+                bool found = false;
+                std::string all;
+                for (const FieldDecl& fd : sd.decl->fields) {
+                    found = found || fd.name == n;
+                    all += (all.empty() ? "" : ", ") + fd.name;
+                }
+                if (!found)
+                    Fail("OS2193", nl, nc, "`" + sd.decl->name + "(..)` is made from its fields, and it has no field `" + n +
+                                               "` (its fields: " + (all.empty() ? std::string("none") : all) + ")");
+            }
+            if (!given.insert(field).second)
+                Fail("OS2194", nl, nc, "`" + field + "` is given twice in `" + sd.decl->name + "(..)`");
+        }
+    }
     const Type* MadeFromFields(Expr& e, Expr& callee, const Type* t, const std::vector<const Type*>& pre) {
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
         const std::size_t nargs = e.kids.size() - 1;
-        std::string names;
-        for (std::size_t k = 0; k < si.fields.size(); ++k) names += (k ? ", " : "") + si.fields[k].name;
-        if (nargs > si.fields.size())
-            Fail("OS2005", callee.line, callee.col,
-                 "`" + si.name + "(..)` is made from its fields in order (" + names + "): it takes at most " +
-                     Plural(si.fields.size(), "argument") + ", got " + std::to_string(nargs));
-        for (std::size_t k = nargs; k < si.fields.size(); ++k)
-            if (!si.decl->fields[k].init && si.fields[k].type->kind != Type::Kind::Weak)
+        const bool named = !e.argNames.empty();  // `P(x: 1, y: 2)` (design note 75): the values go to those fields
+        if (named) {
+            NamedFieldArgs(e, si, callee);
+        } else {
+            std::string names;
+            for (std::size_t k = 0; k < si.fields.size(); ++k) names += (k ? ", " : "") + si.fields[k].name;
+            if (nargs > si.fields.size())
                 Fail("OS2005", callee.line, callee.col,
-                     "`" + si.name + "(..)` is made from its fields in order (" + names + "), and `" + si.fields[k].name +
-                         "` has no starting value: it takes at least " + Plural(k + 1, "argument") + ", got " + std::to_string(nargs));
+                     "`" + si.name + "(..)` is made from its fields in order (" + names + "): it takes at most " +
+                         Plural(si.fields.size(), "argument") + ", got " + std::to_string(nargs));
+            for (std::size_t k = nargs; k < si.fields.size(); ++k)
+                if (!si.decl->fields[k].init && si.fields[k].type->kind != Type::Kind::Weak)
+                    Fail("OS2005", callee.line, callee.col,
+                         "`" + si.name + "(..)` is made from its fields in order (" + names + "), and `" + si.fields[k].name +
+                             "` has no starting value: it takes at least " + Plural(k + 1, "argument") + ", got " + std::to_string(nargs));
+        }
         if (e.tryKind)
             Fail("OS2094", callee.line, callee.col, "making " + si.name + " from its fields cannot fail: remove `" +
                                                         std::string(e.tryKind == 1 ? "try" : "catch") + "`");
         std::vector<std::unique_ptr<Expr>> args;
+        std::vector<std::string> fieldNames;
+        std::vector<int> lines, cols;
         for (std::size_t i = 1; i < e.kids.size(); ++i) {
             if (e.kids[i]->refArg || e.kids[i]->ownArg)
                 FailAt("OS2048", *e.kids[i], "a value made from its fields takes its values as they are: leave `ref`/`own` out");
             if (i - 1 < pre.size() && pre[i - 1]) e.kids[i]->prechecked = true;  // checked while working out `<T>`
+            // the field a value sets: its name, or (positional) the field in that place; its values run as written
+            const std::string n = named && i - 1 < e.argNames.size() ? e.argNames[i - 1] : std::string();
+            fieldNames.push_back(n.empty() ? si.fields[i - 1].name : n);
+            lines.push_back(n.empty() ? e.kids[i]->line : e.argNameLines[i - 1]);
+            cols.push_back(n.empty() ? e.kids[i]->col : e.argNameCols[i - 1]);
             args.push_back(std::move(e.kids[i]));
         }
         e.kind = ExprKind::StructLit;
@@ -12031,14 +12625,12 @@ private:
         e.made = nullptr;
         e.callee = -1;
         e.kids = std::move(args);
-        e.fieldNames.clear();
-        e.fieldLines.clear();
-        e.fieldCols.clear();
-        for (std::size_t i = 0; i < e.kids.size(); ++i) {
-            e.fieldNames.push_back(si.fields[i].name);
-            e.fieldLines.push_back(e.kids[i]->line);
-            e.fieldCols.push_back(e.kids[i]->col);
-        }
+        e.fieldNames = std::move(fieldNames);
+        e.fieldLines = std::move(lines);
+        e.fieldCols = std::move(cols);
+        e.argNames.clear();
+        e.argNameLines.clear();
+        e.argNameCols.clear();
         return StructFields(e, si);
     }
 
@@ -12078,9 +12670,18 @@ private:
     const FieldInfo* NamedField(const Expr& e, std::size_t i, const StructInfo& si, std::set<std::string>& seen) {
         const std::string& n = e.fieldNames[i];
         const FieldInfo* f = nullptr;
-        for (const FieldInfo& fi : si.fields)
-            if (fi.name == n) f = &fi;
+        std::size_t at = 0;
+        for (std::size_t k = 0; k < si.fields.size(); ++k)
+            if (si.fields[k].name == n) {
+                f = &si.fields[k];
+                at = k;
+            }
         if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
+        // design note 75: a value made or copied here sets only the fields this code may use (a tuple's items have no
+        // names to use: OS2162)
+        if (si.name.compare(0, 1, "(") != 0)
+            NeedField(si.type->structId, at, e.fieldLines[i], e.fieldCols[i],
+                  e.kind == ExprKind::With ? "" : "; a value with fields others cannot set is made by its constructor");
         if (!seen.insert(n).second) Fail("OS2004", e.fieldLines[i], e.fieldCols[i], "field `" + n + "` is set twice");
         return f;
     }

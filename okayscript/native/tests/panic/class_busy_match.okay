@@ -3,7 +3,7 @@ module class_busy_match
 // The optional string inside an object is matched (design note 38), and the match arm replaces it through another
 // reference to the same object: the program stops.
 class Doc {
-    string? title
+    public string? title
 }
 
 function Clear(Doc d) {

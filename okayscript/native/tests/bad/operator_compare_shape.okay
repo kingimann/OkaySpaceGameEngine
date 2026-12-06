@@ -1,6 +1,6 @@
 module operator_compare_shape
 struct P {
-    int x
+    public int x
     function Compare(this, P o) -> bool { return x < o.x }
 }
 function main() {

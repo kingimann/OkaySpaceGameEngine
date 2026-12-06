@@ -10,8 +10,8 @@ enum BuildError {
 }
 
 struct Record {
-    string name
-    List<long> values
+    public string name
+    public List<long> values
 }
 
 function Repeat(string_view s, long n) -> string throws BuildError {

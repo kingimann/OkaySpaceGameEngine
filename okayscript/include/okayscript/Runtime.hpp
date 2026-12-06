@@ -327,7 +327,10 @@ public:
     const UserClass* BaseOf(const UserClass& c) const;
     /// The method `name` of class c or a class it extends; `owner` is the class that has it.
     const MethodDef* FindMethod(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
-    const FieldDef* FindField(const UserClass* c, const std::string& name) const;
+    const FieldDef* FindField(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
+    /// Whether the running code may use a member of class `owner` (design note 75): a public or internal one anywhere
+    /// in the script; a private one in the code of `owner` or of a class that extends it, on any object.
+    bool MaySee(bool isPublic, bool isInternal, const UserClass* owner) const;
     /// The static field `name` of class c or a base: its value's place (made on first use), or nullptr.
     V* StaticField(const UserClass* c, const std::string& name);
     /// ClassName.Method(args): a static method. False when `cls` is no class or has no such static method.
@@ -344,14 +347,16 @@ public:
     /// super(args) / super.Method(args) inside a method or constructor.
     V CallSuper(const std::string& name, std::vector<V>& args, int line);
     UserClass* ClassOf(const V& inst);
-    bool SameInstance(const V& inst) const;
+    [[noreturn]] void Private(const std::string& name, const UserClass& owner) const;
     bool HasMethod(const std::string& name);
     const FieldDef* SelfField(const std::string& n);
+    /// Inside a method, whether `n` is a property of the object's class (design note 75: written alone, it is this.n).
+    bool SelfProperty(const std::string& n) const;
     void WriteField(const V& inst, const FieldDef& f, const V& v);
     V GetMember(const V& inst, const std::string& name, bool external);
     void SetMember(const V& inst, const std::string& name, const V& v, bool external);
     V CallMethod(const V& inst, const std::string& method, std::vector<V>& args, bool external);
-    V MakeInstance(const std::string& type, std::vector<V>& args);
+    V MakeInstance(const std::string& type, std::vector<V>& args, const std::vector<std::string>* names = nullptr);
 
     // ---- Destructors: `destructor() { ... }` in a class (2026-12-05), kept as the method named "~" ----
     /// The objects whose last reference has gone, each waiting for its destructor (its fields, "__class" among them).

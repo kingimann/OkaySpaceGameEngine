@@ -1,0 +1,1 @@
+bad/prop_ref.okay:9:12: error OS2198: `Width` is a property (its value comes from its `get`): it cannot be lent with `ref`; put it in a variable, or lend the field it reads

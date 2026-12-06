@@ -1,6 +1,6 @@
 module operator_missing
 struct P {
-    int x
+    public int x
 }
 function main() {
     P a = P { x = 1 }

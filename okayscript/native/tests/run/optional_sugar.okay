@@ -7,12 +7,12 @@ import okay.collections
 // only where the condition holds.
 
 class Node {
-    long value
-    weak Node parent                         // read as a Node? (design note 38)
-    constructor(long v) {
+    public long value
+    public weak Node parent                         // read as a Node? (design note 38)
+    public constructor(long v) {
         value = v
     }
-    function Depth() -> long {
+    public function Depth() -> long {
         long d = 0
         Node? at = parent
         while (at is Has(x)) {
@@ -24,9 +24,9 @@ class Node {
 }
 
 struct Item {
-    long id
-    long count
-    function Twice() -> long {
+    public long id
+    public long count
+    public function Twice() -> long {
         return count * 2
     }
 }

@@ -446,7 +446,9 @@ private:
             case ExprKind::New: {
                 auto& e = static_cast<const NewExpr&>(ex);
                 for (auto& a : e.args) Expression(*a);
-                Emit(Op::New, (int)e.args.size(), Str(e.type));
+                const std::size_t at = Emit(Op::New, (int)e.args.size(), Str(e.type));
+                for (auto& n : e.argNames)  // named arguments (design note 75): c is their name list
+                    if (!n.empty()) { c.code[at].c = KeyList(e.argNames); break; }
                 Drop((int)e.args.size());
                 Push();
                 return;

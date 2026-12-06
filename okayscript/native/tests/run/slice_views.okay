@@ -2,9 +2,9 @@
 // rule keeps a slice from outliving its items or being used after a List it looks into changes. List.Items() is the
 // List's items as a slice. Design note 70.
 struct Window {
-    long[] items
-    unsigned long at
-    function Next(ref this) -> long? {
+    public long[] items
+    public unsigned long at
+    public function Next(ref this) -> long? {
         if (at < items.length) {
             at++
             return items[at - 1]

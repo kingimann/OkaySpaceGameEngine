@@ -1,0 +1,6 @@
+struct Player {
+    long hp = 10
+    public long Hp { get => hp  private set { hp = value } }
+}
+var p = Player()
+p.Hp = 3

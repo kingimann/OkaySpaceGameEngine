@@ -61,6 +61,7 @@
 #include "okay/Platform/Workshop.hpp"
 #include "okay/Platform/Messages.hpp"
 #include "okay/Platform/Invites.hpp"       // game_invites records for chat invites (docs/sql/chat_invites.sql)
+#include "okay/Platform/ProjectSync.hpp"   // Back up to my account: a project kept on our own server (docs/sql/project_sync.sql)
 #include "okay/Platform/BlockList.hpp"
 #include "okay/Platform/Forums.hpp"
 #include "okay/Platform/Admin.hpp"
@@ -447,9 +448,11 @@ int StartDownload(const std::string& url, const std::string& title,
     return g_dlQueue ? g_dlQueue->Add(url, title, kind, author, itemId) : 0;
 }
 
-// ---- Git for projects (clone / pull / commit+push / publish) ---------------
-// Git can be slow (clone/push), so it runs on a background thread and reports a
-// result the main loop turns into a toast. Requires `git` on the user's PATH.
+// ---- Project jobs: back up to the account, and Git (clone / pull / commit+push / publish) ---------------
+// Both can be slow, so they run on a background thread and report a result the main loop turns into a toast.
+// "Back up to my account" is the default way to keep a project safe: it is the app's project cloud sync
+// (okay::projectsync::ProjectSync) against our own server (the account's Supabase project, the private "projects" bucket).
+// Git is the person's own choice: it needs `git` on the PATH and works only with a remote they typed in themselves.
 okay::thr::Mutex*  g_gitMutex = nullptr;
 bool        g_gitBusy = false;
 bool        g_gitResultReady = false;
@@ -465,11 +468,34 @@ static bool GitAvailable() {
 
 // git runs with an argument list (launcher/CommandLine.hpp RunGitSteps, okaycli::Run): no shell, so a commit message,
 // URL or folder name is never read as a command (#888 F50).
-struct GitJob { std::string folder; std::vector<okaylcli::GitStep> steps; std::string okMsg, failMsg; bool rescan = false; };
+// `backUpAs` set: no git at all, the folder is backed up to the signed-in account under that name instead.
+struct GitJob { std::string folder; std::vector<okaylcli::GitStep> steps; std::string okMsg, failMsg; bool rescan = false; std::string backUpAs; };
+
+std::string g_pollCfgDir, g_pollUrl, g_pollKey;   // account config for worker threads (set once at startup)
+
+// One "Back up to my account" of `folder` (made a cloud project called `name` the first time). Worker thread only.
+static int BackUpProject(GitJob* job) {
+    try {
+        okay::account::AccountService a(fs::path(g_pollCfgDir), g_pollUrl, g_pollKey);
+        if (!a.IsLoggedIn()) { job->failMsg = "Sign in to back up " + job->backUpAs + " to your account."; return 1; }
+        auto db = a.Db();
+        auto st = a.Storage();
+        okay::projectsync::Options o;
+        o.deviceName = okay::projectsync::CloudDeviceName(fs::path(g_pollCfgDir));
+        okay::projectsync::ProjectSync ps(fs::u8path(job->folder), db, st, a.UserId(), o);
+        const okay::projectsync::Report r = ps.LinkAndSync(job->backUpAs);
+        (r.ok ? job->okMsg : job->failMsg) = job->backUpAs + ": " + okay::projectsync::ReportWords(r);
+        return r.ok ? 0 : 1;
+    } catch (...) {
+        job->failMsg = "Could not back up " + job->backUpAs + ": the server could not be reached.";
+        return 1;
+    }
+}
 
 static int GitWorker(void* data) {
     GitJob* job = (GitJob*)data;
-    const int rc = okaylcli::RunGitSteps(job->folder, job->steps);   // the last step decides success
+    const int rc = job->backUpAs.empty() ? okaylcli::RunGitSteps(job->folder, job->steps)   // the last step decides success
+                                         : BackUpProject(job);
     okay::thr::LockMutex(g_gitMutex);
     g_gitBusy = false;
     g_gitResultReady = true;
@@ -807,6 +833,92 @@ static okayupdater::Offer OfferFor(UpdateTarget& t, const okayversions::Settings
     return okayupdater::DecideOffer(in);
 }
 
+// ---- only update when the programs changed (owner, 2026-12-05) ----
+// Whether `version` (in `index`) changes any program of this install (okayupdater::ChangedPrograms: the published SHA-256 of the editor,
+// the player, the launcher and the listed tool programs against the files here). Unknown when the list is not usable: then everything
+// goes on as before.
+static okaychanged::Decision ProgramsChangedBy(const okayversions::Index& index, const std::string& version) {
+    const okayversions::Entry* e = index.ok ? index.Find(version) : nullptr;
+    const std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(e, fs::path(g_exeDir), false);
+    return okayupdater::ChangedPrograms(index, e, [&](const std::string& name) -> fs::path {
+        if (name == "OkaySpace.exe") return SelfProgramPath();
+        for (const okayupdater::ToolDownload& t : tools) if (t.name == name) return t.dest;   // (where it is now; not there = Missing)
+        const std::string found = FindExe({name.c_str()});
+        return found.empty() ? fs::path() : fs::path(found);
+    });
+}
+// Nothing to download: the installed version label moves forward quietly (VERSION.txt, and which test build it is), so "Skip this version"
+// and "your test build is newer" compare against the version the person really has.
+static void MoveLabelForward(const std::string& version, const UpdateTarget& target, const okayversions::Index& index) {
+    const fs::path dir(g_exeDir);
+    std::ofstream(dir / "VERSION.txt") << version << "\n";
+    if (target.test) {
+        okay::testbuild::Marker m;
+        m.version = version;
+        if (const okayversions::Entry* e = index.ok ? index.Find(version) : nullptr) { m.branch = e->branch; m.sha = e->sha; m.note = e->note; }
+        okay::testbuild::WriteMarker(dir, m);
+    } else {
+        okay::testbuild::RemoveMarker(dir);
+    }
+}
+// The programs in `progs` that are another version by their own label but byte for byte the published file of `version`: a release that
+// left a program unchanged ships it with its old label, and downloading it again would change nothing. They are taken out.
+// What was found is written to okayupdater::kSameProgramsFile, so the Versions page (which has no release list at hand) does not ask for a
+// Repair for them either (SamePrograms, okayupdater::DropRecordedSame).
+static void DropPublishedSame(std::vector<std::pair<std::string, std::string>>& progs, const okayversions::Index& index, const std::string& version) {
+    if (progs.empty() || !index.ok || index.fallback || index.signatureRefused) return;   // (only a checked list: ChangedPrograms' rule)
+    const okayversions::Entry* e = index.Find(version);
+    if (!e) return;
+    std::vector<std::pair<std::string, std::string>> keep;
+    std::vector<okayupdater::SameProgram> same;
+    for (const auto& p : progs) {
+        const auto it = e->files.find(p.first);
+        const std::string found = FindExe({p.first.c_str()});
+        const bool isSame = it != e->files.end() && !found.empty() && okaychanged::UsableChecksum(it->second.sha256) &&
+                            okayupdater::ProgramFileState(found, {p.first, it->second.size, it->second.sha256}) == okaychanged::InstalledFile::Same;
+        if (isSame) same.push_back({version, p.first, it->second.size, it->second.sha256});
+        else keep.push_back(p);
+    }
+    progs.swap(keep);
+    if (!same.empty()) {
+        std::string err;
+        if (!okayproj::WriteTextAtomic((fs::path(g_exeDir) / okayupdater::kSameProgramsFile).string(), okayupdater::FormatSamePrograms(same), &err))
+            okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", "could not record the unchanged programs: " + err);
+    }
+}
+// The Versions page's look: `progs` without the ones kSameProgramsFile lists for `version` whose file is still the same. Asked every second, so
+// the file's answer is kept by its size and time, and an installed program is hashed again only when its size or time changed.
+static void DropSameOnRecord(std::vector<std::pair<std::string, std::string>>& progs, const std::string& version) {
+    if (progs.empty()) return;
+    const fs::path file = fs::path(g_exeDir) / okayupdater::kSameProgramsFile;
+    struct Read { std::uintmax_t size = 0; fs::file_time_type when{}; std::vector<okayupdater::SameProgram> records; };
+    thread_local Read read;
+    std::error_code ec, ec2;
+    const std::uintmax_t size = fs::file_size(file, ec);
+    const fs::file_time_type when = fs::last_write_time(file, ec2);
+    if (ec || ec2) return;   // no record: every mismatch stands
+    if (size != read.size || when != read.when) {
+        std::ifstream f(file, std::ios::binary);
+        std::stringstream ss; ss << f.rdbuf();
+        read.size = size; read.when = when; read.records = okayupdater::ParseSamePrograms(ss.str());
+    }
+    struct Seen { std::uintmax_t size = 0; fs::file_time_type when{}; okaychanged::InstalledFile state = okaychanged::InstalledFile::Missing; };
+    thread_local std::map<std::string, Seen> seen;   // by path and published SHA-256
+    okayupdater::DropRecordedSame(progs, read.records, version, [&](const okaychanged::Published& p) {
+        const std::string path = FindExe({p.name.c_str()});
+        if (path.empty()) return okaychanged::InstalledFile::Missing;
+        std::error_code e1, e2;
+        const std::uintmax_t s = fs::file_size(path, e1);
+        const fs::file_time_type w = fs::last_write_time(path, e2);
+        if (e1 || e2) return okaychanged::InstalledFile::Unreadable;
+        Seen& c = seen[path + "|" + p.sha256];
+        if (c.size != s || c.when != w || c.state == okaychanged::InstalledFile::Missing) {
+            c.size = s; c.when = w; c.state = okayupdater::ProgramFileState(path, p);
+        }
+        return c.state;
+    });
+}
+
 // What an update check found, for the main thread (the periodic look below, or RunUpdateCheck when it does not install): the version, a test
 // build's title, and what DecideOffer said. Guarded by g_upPollMutex (made by the main thread before any worker starts).
 static okay::thr::Mutex* g_upPollMutex = nullptr;
@@ -953,7 +1065,9 @@ int RunUpdateCheck(void*) {
     // (e.g. the editor was never installed). Never downloads anything older.
     // A program that is another version than the launcher (the editor still on 114 under a launcher on 115) is repaired like a missing one:
     // downloaded again for THIS version, with the same checksum rules. Before, that install was "Up to date" for ever.
-    const auto skewed = okayupdater::MismatchedPrograms(local, InstalledProgramVersions());
+    auto skewed = okayupdater::MismatchedPrograms(local, InstalledProgramVersions());
+    if (!skewed.empty() && !newer)   // a program left unchanged by a release keeps its old label: byte for byte the published file is not "another version"
+        DropPublishedSame(skewed, target.test ? target.devIndex : okayversions::LoadIndex(VersionSources(), FetchTextFile), local);
     auto isSkewed = [&](const char* name) { for (const auto& p : skewed) if (p.first == name) return true; return false; };
     const bool repair = (g_upRepairMissing || !skewed.empty()) && !newer && !latest.empty() && CompareVersions(local, latest) == 0;
     if (!skewed.empty()) okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okayupdater::MismatchSentence(local, skewed));
@@ -1004,8 +1118,8 @@ int RunUpdateCheck(void*) {
     };
     // The Browser, Script Editor and Visual Script programs: each one this version lists with a checksum (a repair: each one that is missing).
     // An older list without them installs without them, never an error.
-    const std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(ventry, dir, repair);
-    const int kSteps = 3 + (int)tools.size();
+    std::vector<okayupdater::ToolDownload> tools = okayupdater::PlanTools(ventry, dir, repair);
+    int kSteps = 3 + (int)tools.size();
     if (const std::string why = okayupdater::IndexProblem(vindex, ventry, latest); !why.empty()) {
         UpFail(why);
         if (newer) RecordSelfUpdate(local, latest, false, why);
@@ -1014,10 +1128,38 @@ int RunUpdateCheck(void*) {
         SetState(Up_Failed);
         return 0;
     }
+    // Only the programs that changed (owner, 2026-12-05): the published SHA-256 of each program against the file here
+    // (okayupdater::ChangedPrograms, the rule OkayInstaller's Update shares). Nothing changed: nothing is downloaded, the label moves forward
+    // quietly. Some changed: only those are downloaded. Unknown (a program without a usable checksum): everything, as before (and refused
+    // by the checksum rules below). Not for the way back from a test build: that always replaces everything.
+    okaychanged::Decision changes;
+    if (newer && !target.goBack) {
+        changes = ProgramsChangedBy(vindex, latest);
+        okay::restart::AppendLog(dir / "okay_update.log", okaychanged::DecisionLogLine(latest, changes));
+        if (changes.verdict == okaychanged::Verdict::NothingChanged) {
+            MoveLabelForward(latest, target, vindex);
+            auto unchanged = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
+            DropPublishedSame(unchanged, vindex, latest);   // records them: the Versions page then asks for no Repair
+            SetUpVers(latest, latest);
+            SetUpMsg("Nothing to download: " + okay::testbuild::DisplayVersion(latest) + " has no changed program files, so you already have it.");
+            SetUpStep("Nothing to download", 1, 1);
+            SetState(Up_UpToDate);
+            return 0;
+        }
+    }
+    const bool onlyChanged = changes.verdict == okaychanged::Verdict::SomeChanged;
+    auto wanted = [&](const std::string& name) { return !onlyChanged || changes.Changed(name); };
+    if (onlyChanged) {
+        std::vector<okayupdater::ToolDownload> keepTools;
+        for (const okayupdater::ToolDownload& t : tools) if (wanted(t.name)) keepTools.push_back(t);
+        tools.swap(keepTools);
+        kSteps = 3 + (int)tools.size();
+    }
     // Keep the editor this update replaces, so projects made with it can still be opened (Versions page). Never blocks the update.
     std::string keepNote;
     bool keptNow = false;
-    if (newer && g_upSettings.keepPrevious > 0) {
+    // (Not when this update leaves the editor and the player as they are: the copy would be the same programs again.)
+    if (newer && g_upSettings.keepPrevious > 0 && (wanted("OkayEngine.exe") || wanted("OkaySpacePlayer.exe"))) {
         SetUpMsg("Keeping v" + local + " so you can still open projects made with it...");
         SetUpStep("Keeping the current editor (v" + local + ")", 0, kSteps);
         const okayversions::Result kr = okayversions::KeepCurrent(dir, local, okayversions::FindCurrentInstall(dir), g_upSettings.keepPrevious, okayversions::kRequireSdl);
@@ -1036,14 +1178,14 @@ int RunUpdateCheck(void*) {
             std::string found = FindExe({name});
             return found.empty() ? (dir / name) : fs::path(found);
         };
-        if (!repair || FindExe({"OkayEngine.exe"}).empty() || isSkewed("OkayEngine.exe")) {
+        if (repair ? (FindExe({"OkayEngine.exe"}).empty() || isSkewed("OkayEngine.exe")) : wanted("OkayEngine.exe")) {
             SetUpMsg("Downloading engine v" + latest + "...");
             SetUpStep("Downloading editor (OkayEngine)", 0, kSteps);
             const fs::path d = destOf("OkayEngine.exe");
             if (StageFile("OkayEngine.exe", base + "OkayEngine.exe", d, true, checkFor("OkayEngine.exe"))) items.push_back({"OkayEngine.exe", d, false});
             else ok = false;
         }
-        if (ok && (!repair || FindExe({"OkaySpacePlayer.exe"}).empty() || isSkewed("OkaySpacePlayer.exe"))) {
+        if (ok && (repair ? (FindExe({"OkaySpacePlayer.exe"}).empty() || isSkewed("OkaySpacePlayer.exe")) : wanted("OkaySpacePlayer.exe"))) {
             SetUpMsg("Downloading player runtime v" + latest + "...");
             SetUpStep("Downloading game runtime (OkaySpacePlayer)", 1, kSteps);
             const fs::path d = destOf("OkaySpacePlayer.exe");
@@ -1061,7 +1203,7 @@ int RunUpdateCheck(void*) {
         }
     }
     // Only self-update the launcher on a genuine version bump.
-    if (ok && newer) {
+    if (ok && newer && wanted("OkaySpace.exe")) {
         SetUpMsg("Updating launcher...");
         SetUpStep("Updating launcher (OkaySpace)", kSteps - 1, kSteps);
         const fs::path selfExe = SelfProgramPath();
@@ -1125,7 +1267,8 @@ int RunUpdateCheck(void*) {
             okayversions::Prune(dir, g_upSettings.keepPrevious, vindex.ok && !vindex.lts.empty() ? vindex.lts : g_upSettings.ltsLine, guards);
         }
         // Ask the programs which version they are now: an update that left one behind is said plainly, with what fixes it, never "complete".
-        const auto behind = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
+        auto behind = okayupdater::MismatchedPrograms(latest, InstalledProgramVersions());
+        DropPublishedSame(behind, vindex, latest);   // (an unchanged program keeps its old label: not "behind")
         const std::string behindNote = okayupdater::MismatchSentence(latest, behind);
         // A tool program still missing now is one this version does not publish (OkayConsole in a version made before it shipped): say so.
         const std::string notInNote = okayupdater::NotInVersionSentence(latest, okayupdater::ToolsNotInVersion(ventry, dir));
@@ -1135,7 +1278,8 @@ int RunUpdateCheck(void*) {
                                : "Update complete", kSteps, kSteps);
         SetUpMsg((launcherOk
             ? "Updated to v" + latest + okay::testbuild::Suffix(latest) + " — restart the launcher to finish."
-            : (newer ? "Updated engine & player to v" + latest + "."
+            : (newer ? (onlyChanged ? "Updated to v" + latest + ": downloaded only the programs that changed (" + std::to_string(items.size()) + ")."
+                                    : "Updated engine & player to v" + latest + ".")
                      : !skewed.empty() ? "Replaced the programs that were another version: everything is " + okay::testbuild::DisplayVersion(local) + " now."
                      : items.empty()   ? "Nothing to download: no missing program is part of " + okay::testbuild::DisplayVersion(local) + "."
                                        : "Downloaded the missing programs (v" + local + ").")) +
@@ -1329,6 +1473,24 @@ static int UpdatePollWorker(void*) {
     std::string base; bool fromSupabase = false;
     UpdateTarget target = ResolveTarget(g_pollSettings, base, fromSupabase);   // by channel; "" = nothing to offer in place
     const okayupdater::Offer offer = OfferFor(target, g_pollSettings, "", false);   // skipped / already had / ask: the main thread shows it accordingly
+    // A newer version that would be offered, but whose programs are the ones installed (okayupdater::ChangedPrograms): no notification and no
+    // prompt; the label moves forward quietly, so the main thread sees nothing newer. An unusable list (Unknown) is offered as before.
+    if (!target.version.empty() && !target.goBack && (offer.kind == okayupdater::Offer::Install || offer.kind == okayupdater::Offer::Ask) &&
+        CompareVersions(LocalVersion(), target.version) < 0) {
+        if (!target.test && !target.index.ok) target.index = okayversions::LoadIndex(VersionSources(), FetchTextFile);
+        const okayversions::Index& idx = target.test ? target.devIndex : target.index;
+        const okaychanged::Decision d = ProgramsChangedBy(idx, target.version);
+        if (d.verdict == okaychanged::Verdict::NothingChanged) {   // (logged only then: the poll runs every 5 minutes; the real check logs every verdict)
+            okay::restart::AppendLog(fs::path(g_exeDir) / "okay_update.log", okaychanged::DecisionLogLine(target.version, d));
+            MoveLabelForward(target.version, target, idx);
+            auto unchanged = okayupdater::MismatchedPrograms(target.version, InstalledProgramVersions());
+            DropPublishedSame(unchanged, idx, target.version);   // records them: the Versions page then asks for no Repair
+            okayupdater::Offer none;   // (Nothing: the main thread compares with the moved label and shows nothing)
+            PostFound(target.version, std::string(), none, false);
+            g_upPollBusy = false;
+            return 0;
+        }
+    }
     PostFound(target.version, target.test ? target.title : std::string(), offer, false);
     g_upPollBusy = false;
     return 0;
@@ -2219,7 +2381,7 @@ void RemoveNotif(const std::string& key) { g_notifFeed.Remove(key); }
 // shows them in Settings > Crash reports and raises one notification per new crash.
 std::vector<okaycrash::Report> g_crashes;   // newest first
 bool g_crashUpload = true;   // send crash reports automatically (Settings > Crash reports; ON unless the person turns it off; OKAY_CRASH_UPLOAD=0 overrides it)
-bool g_crashNoticeSeen = false;   // the one-time notice (what is sent, that it becomes a public GitHub issue, how to turn it off) has been shown and answered; saved as crash_notice=1
+bool g_crashNoticeSeen = false;   // the one-time notice (what is sent, that it goes to the OkaySpace team's own server, how to turn it off) has been shown and answered; saved as crash_notice=1
 static bool g_crashNoticeReq = false;   // the pump asks the main loop to show that notice; nothing is sent before it has been answered
 static bool CrashUploadOn() { return okaycrash::upload::Enabled(g_crashUpload, std::getenv("OKAY_CRASH_UPLOAD")); }
 static fs::path CrashDir() {
@@ -4422,7 +4584,6 @@ void DrawVoiceMicButton(const char* id, ImVec2 size, ImVec4 col, const std::stri
 // thread (ChatPollWorker, own account service) now does all of it and publishes
 // here under a mutex; the window renders what's cached and never blocks. User
 // actions (send/edit/react/typing-out) stay on the main thread.
-std::string g_pollCfgDir, g_pollUrl, g_pollKey;   // account config for worker threads (set once at startup)
 
 // ---- Server-side blocks and privacy settings (docs/sql/blocks.sql) ------------
 // The local list (g_blockedUsers, launcher.cfg) is a cache. Block / unblock apply
@@ -6961,18 +7122,18 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 }
             }
             if (std::getenv("OKAY_CHAT_DEMO_EMOJI")) {   // colour emoji, a GIF, a sticker, a custom emoji
-                const std::string rocket = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/1f680.png";
+                const std::string rocket = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/twitter/64/1f680.png";
                 add(11, "That's awesome \xF0\x9F\x94\xA5\xF0\x9F\x94\xA5 can't wait to try it \xF0\x9F\x98\x84 \xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 50, false);
                 add(12, "\xF0\x9F\x8E\x89\xF0\x9F\x9A\x80", 45, true);
                 add(13, "https://upload.wikimedia.org/wikipedia/commons/2/2c/Rotating_earth_%28large%29.gif", 30, false);
-                add(14, "[Sticker] https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/1f996.png", 20, true);
+                add(14, "[Sticker] https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/twitter/64/1f996.png", 20, true);
                 std::string ce = "launch day <:rocketship:" + rocket + "> let's go";
                 add(15, ce.c_str(), 10, false);
                 if (!g_libMutex) g_libMutex = okay::thr::CreateMutex();
                 okay::Messages::LibraryItem li; li.name = "rocketship"; li.file = "rocketship.png"; li.url = rocket;
                 g_libEmoji.push_back(li);
                 okay::Messages::LibraryItem ls; ls.name = "dino"; ls.file = "dino.png";
-                ls.url = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/1f996.png";
+                ls.url = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/twitter/64/1f996.png";
                 g_libStickers.push_back(ls); g_libLoaded = true;
                 g_recentEmoji = {"\xF0\x9F\x94\xA5", "\xF0\x9F\x98\x84", ":rocketship:", "\xF0\x9F\x8E\x89"};
             }
@@ -12103,7 +12264,9 @@ static const okayversionsui::Host& VersionsHost() {
         { const UpState us = GetState(); h.updateBusy = us == Up_Checking || us == Up_Downloading; }
         h.editorRunning = EditorRunning();
         h.runningEditorVersion = g_editorStartedVersion;
-        h.programsNote = okayupdater::MismatchSentence(h.currentVersion, okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions()));
+        auto mismatched = okayupdater::MismatchedPrograms(h.currentVersion, InstalledProgramVersions());
+        DropSameOnRecord(mismatched, h.currentVersion);   // (a program a release left unchanged keeps its old label: no Repair for it)
+        h.programsNote = okayupdater::MismatchSentence(h.currentVersion, mismatched);
         // Tool programs missing from this install (OkayConsole after an install made before it shipped): Repair gets the ones this version has.
         // (A development build has no version and nothing published to repair from: no note.)
         if (const std::string miss = okayver::NormalizeVersion(h.currentVersion).empty() ? std::string()
@@ -13947,8 +14110,8 @@ int main(int argc, char** argv) {
         }
 
         // ---- Crash reports: the one-time notice (shared/CrashUpload.hpp NoticeText) ----
-        // Sending is on by default, so before the FIRST report leaves this computer the person is told, once, what is sent, that it becomes a public
-        // GitHub issue and how to turn it off. Nothing is sent until this has been answered (the pump waits for g_crashNoticeSeen).
+        // Sending is on by default, so before the FIRST report leaves this computer the person is told, once, what is sent, that it goes to the
+        // OkaySpace team's own server (our Supabase project, read only by the team) and how to turn it off. Nothing is sent until this has been answered (the pump waits for g_crashNoticeSeen).
         // (It opens when no other popup is open, so it never fights another dialog for the screen; until then nothing is sent.)
         if (g_crashNoticeReq && !g_crashNoticeSeen && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) ImGui::OpenPopup("Crash reports##notice");
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -15311,12 +15474,26 @@ int main(int argc, char** argv) {
                         if (ImGui::MenuItem("Show in Explorer", nullptr, false, !pr.missing))
                             OpenExternal(fs::path(pr.scene).parent_path().parent_path().string());
                         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(pr.scene.c_str());
-                        // ---- Git: sync this project with GitHub ----
+                        // ---- Keep this project safe: back up to the account (the default), or Git with the person's own server ----
+                        if (!pr.missing) {
+                            ImGui::Separator();
+                            const bool signedIn = account.IsLoggedIn();
+                            if (ImGui::MenuItem("Back up to my account", nullptr, false, signedIn && !g_gitBusy)) {
+                                GitJob* j = new GitJob();
+                                j->folder = fs::path(pr.scene).parent_path().parent_path().string();
+                                j->backUpAs = pr.name;
+                                j->rescan = true; StartGit(j);
+                                Toast("Backing up " + pr.name + "\xE2\x80\xA6");
+                            }
+                            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                                ImGui::SetTooltip("%s", signedIn ? "Keeps a copy of this project on the OkaySpace server, private to your account, and brings\n"
+                                                                   "down changes made on your other devices. Files changed on two devices keep both copies."
+                                                                 : "Sign in to back up projects to your account.");
+                        }
                         if (GitAvailable() && !pr.missing) {
                             std::string root = fs::path(pr.scene).parent_path().parent_path().string();
                             std::error_code gec;
                             bool hasGit = fs::exists(fs::path(root) / ".git", gec);
-                            ImGui::Separator();
                             if (hasGit) {
                                 if (ImGui::MenuItem("Git: Pull", nullptr, false, !g_gitBusy)) {
                                     GitJob* j = new GitJob();

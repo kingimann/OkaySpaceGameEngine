@@ -45,9 +45,9 @@ function Ratio(double a, double b, long c, long d, long e, long f, long g) -> do
 }
 
 struct Pair {
-    long a
-    long b
-    long c
+    public long a
+    public long b
+    public long c
 }
 
 function MakePair(long v) -> Pair throws ParseError {
@@ -77,8 +77,8 @@ interface Reader {
 }
 
 struct Fixed : Reader {
-    long v
-    function Read(ref this) -> long throws ParseError {
+    public long v
+    public function Read(ref this) -> long throws ParseError {
         return try Digit(v, 9)
     }
 }

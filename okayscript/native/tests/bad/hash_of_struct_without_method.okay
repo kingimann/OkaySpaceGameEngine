@@ -3,7 +3,7 @@ module hash_of_struct_without_method
 // Hash(x) of a struct calls its Hash() method: a struct without one has no hash.
 
 struct P {
-    int x
+    public int x
 }
 
 function main() {

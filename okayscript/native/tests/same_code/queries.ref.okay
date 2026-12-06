@@ -2,8 +2,8 @@
 module queries
 
 struct Unit {
-    int hp
-    int team
+    public int hp
+    public int team
 }
 
 function KeepTotal(List<long> xs, long limit) -> long {

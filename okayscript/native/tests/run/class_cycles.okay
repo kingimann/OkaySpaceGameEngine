@@ -4,10 +4,10 @@ import okay.mem
 // Reference cycles (design note 38): there is no cycle collector. Two objects that hold each other strongly stay alive
 // until one link is cut by hand; a `weak` back link makes no cycle at all.
 class Person {
-    long id
-    Person? friend
-    weak Person boss
-    constructor(long i) {
+    public long id
+    public Person? friend
+    public weak Person boss
+    public constructor(long i) {
         id = i
     }
     destructor() {

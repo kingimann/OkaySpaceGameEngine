@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The coverage list of the script VM's hand-written built-ins (plan step 5, "one API").
 
-Reads every `b["name"] = ...` built-in in engine/src/Scripting/OkayScriptVM_*.cpp and every `alias("a", "b")`, and
+Reads every `b["name"] = ...` built-in in engine/src/Scripting/OkayScriptVM_*.cpp and every `alias("a", "b")` (and
+`aliasTargetFirst`, the same with the object moved from first to last), and
 maps each one against:
   - the OkayEngine API (scripts/okay_api.json: its entries, their `engine` field, and the names it retired),
   - the shared registry's own entries (engine/src/Scripting/ScriptApiCore.cpp, `Fn/Method/Prop("snake_name", ...)`),
@@ -119,7 +120,7 @@ def aliases():
     out = []
     for path in vm_files():
         text = read(path)
-        for m in re.finditer(r'\balias\("([^"]+)",\s*"([^"]+)"\)', text):
+        for m in re.finditer(r'\balias(?:TargetFirst)?\("([^"]+)",\s*"([^"]+)"\)', text):
             out.append((m.group(1), m.group(2), rel(path), text.count("\n", 0, m.start()) + 1))
     return out
 
@@ -206,6 +207,91 @@ def component_hit(name, body, comps):
     return None
 
 
+# Built-ins that looked the same by name or engine call, but reading the two bodies (or running them,
+# tests/test_script_vm_aliases.cpp) showed a different job, argument shape or answer. Each needs its own API entry
+# (or a decision) before it can go; an alias would change what scripts do.
+CHECKED_DIFFERENT = {
+    "ui_radio_value": "the chosen toggle of a radio group by group name; Okay.UI.toggle_value reads one toggle",
+    "set_slider": "UISlider::SetValue (snaps and fires on_change); Okay.UI.set_slider sets the value as ui_set_slider does",
+    "move_to": "walks toward a 2D point at a speed this frame; Okay.Transform.move_local_by moves by an offset",
+    "on_key_move": "reads WASD and moves on the XY plane (or drives a 2D body); no API entry does that",
+    "on_key_move3": "reads WASD and moves on the XZ ground (or drives a 3D body); no API entry does that",
+    "action_held": "seconds held; the API answers yes / no",
+    "mouse_x": "one number; the API gives the position as a vector",
+    "mouse_y": "one number; the API gives the position as a vector",
+    "set_parent": "an unknown parent's name leaves the object where it is; the API moves it to the root",
+    "parent_of": "the parent's name; the API gives the object",
+    "spin": "turns the object by degrees a second; Okay.Physics.spin reads a body's spin",
+    "face": "turns toward a named object on Y or Z; Okay.Transform.face takes a point",
+    "follow": "this object chases a named one; Okay.Camera.follow points the camera",
+    "stop": "stops the body; Okay.Audio.stop stops a sound",
+    "exists": "whether an object exists; Okay.Save.exists is about a save slot",
+    "save": "a key in a save file; Okay.Save.save writes a whole-game slot",
+    "load": "a key from a save file; Okay.Save.load loads a whole-game slot",
+    "set_scale": "one number for all three axes; the API takes a vector",
+    "set_velocity": "x, y, z numbers, a 2D body first; the API takes a vector, a 3D body first",
+    "show": "shows the renderer; Okay.UI.show switches the object on",
+    "hide": "hides the renderer; Okay.UI.hide switches the object off",
+    "set_color": "takes r, g, b (and alpha); the API takes a colour and keeps alpha",
+    "set_progress": "the bar's own SetValue; the API clamps to 0-1 and also fills a slider",
+    "ui_set_text": "the object's name comes first; the API takes the text first",
+    "ui_set_interactable": "the object's name comes first; the API takes yes / no first",
+    "after": "the VM's own timers (no id back); Okay.Timer.after schedules an engine timer and returns its id",
+    "every": "the VM's own timers (no id back); Okay.Timer.every schedules an engine timer and returns its id",
+    "spawn": "instantiates a prefab file here; Okay.Net.spawn spawns over the network",
+    "net_spawn": "x, y, z numbers through the NetworkManager; the API takes a vector through Net",
+    "net_send_to": "the NetworkManager and no answer; the API sends through Net and answers whether it went",
+    "net.players": "a list of player ids; Okay.Net.player_count is a number",
+    "net.player_count": "the NetworkManager's count; the API counts through Net",
+    "net.player_name": "a player's name; Okay.Net.player_count is a number",
+    "net.rollback_players": "the rollback session's players; Okay.Net.player_count is a number",
+    "build_palette_add": "-1 and quiet without BuildMode, three texts; the API reports a missing BuildMode and checks the prefab path",
+    "build_palette_select": "answers yes / no and is quiet without BuildMode; the API answers nothing and reports it",
+    "action_x": "one number (x); Okay.Input.action_direction gives the vector",
+    "action_y": "one number (y); Okay.Input.action_direction gives the vector",
+    "get": "this script's own variable, none when unknown; Okay.Scripts.get reads any object's scripts and reports an unknown one",
+    "set": "this script's own variable; Okay.Scripts.set writes any object's scripts and reports an unknown name",
+    "call": "also calls built-ins and answers none when missing; Okay.Scripts.call reports a missing function",
+    "set_scale3": "x, y, z numbers; the API takes a vector",
+    "scale_x": "one number; the API gives the scale as a vector",
+    "scale_y": "one number; the API gives the scale as a vector",
+    "scale_z": "one number; the API gives the scale as a vector",
+    "velocity_x": "one number, a 2D body first; the API gives the velocity as a vector",
+    "velocity_y": "one number, a 2D body first; the API gives the velocity as a vector",
+    "velocity_z": "one number; the API gives the velocity as a vector",
+    "face_velocity": "turns the object along its velocity; no API entry does that",
+    "forward_x": "one number; the API gives the direction as a vector",
+    "forward_y": "one number; the API gives the direction as a vector",
+    "forward_z": "one number; the API gives the direction as a vector",
+    "right_x": "one number; the API gives the direction as a vector",
+    "right_y": "one number; the API gives the direction as a vector",
+    "right_z": "one number; the API gives the direction as a vector",
+    "move_forward": "moves along its forward by a distance; no API entry does that",
+    "move_right": "moves along its right by a distance; no API entry does that",
+    "__object_CompareTag": "the object comes first (C# CompareTag); the API takes the tag first",
+    "__object_SetActive": "switches an object on or off (C# SetActive); matched by mistake to Okay.Objects.name",
+    "ui_slider_value": "a slider's raw value; Okay.UI.progress answers 0 to 1",
+    "ui_set_slider": "the object's name comes first and the raw value; the API takes 0 to 1 first",
+    "ui_set_progress": "the object's name comes first; the API takes the value first",
+    "save_scene": "the slot's scene; Okay.Save.label is the slot's label",
+    "save_play_time": "the slot's play time; Okay.Save.label is the slot's label",
+    "save_play_text": "the slot's play time as text; Okay.Save.label is the slot's label",
+    "save_date": "the slot's date; Okay.Save.label is the slot's label",
+    "save_ago": "how long ago the slot was saved; Okay.Save.label is the slot's label",
+    "set_text_of": "the object's name comes first; the API takes the text first",
+    "debug_log": "writes [script] and joins every argument; Okay.log writes one text alone (the owner decides)",
+    "log_warn": "writes [script] and joins every argument; Okay.warn writes one text alone (the owner decides)",
+    "log_error": "writes [script] and joins every argument; Okay.error writes one text alone (the owner decides)",
+    "net_connected": "1 / 0 from the NetworkManager; the API answers yes / no from Net",
+    "net_send": "the NetworkManager; the API sends through Net and answers whether it went",
+    "prefs_save": "takes a file name; the API always writes game.okayprefs",
+    "play_sound": "play_sound(volume) plays a one-shot; the API's argument is a file",
+    "craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
+    "can_craft": "1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting",
+    "inv_count": "0 without an Inventory; the API reports a missing Inventory",
+}
+
+
 def classify(bs, api, removed, reg, comps):
     by_name = {e["name"]: e for e in api}
     bodies = defaultdict(list)
@@ -217,6 +303,8 @@ def classify(bs, api, removed, reg, comps):
         first = sorted(bodies[key])[0]
         if name in removed:
             row = ("remove", removed[name], "okay_api.json retired this name")
+        elif name in CHECKED_DIFFERENT:
+            row = ("differs", "", CHECKED_DIFFERENT[name])
         elif name in reg:
             row = ("same", reg[name], "a shared-registry entry has this name")
         elif len(bodies[key]) > 1 and len(key) > 40 and first != name:
@@ -247,10 +335,11 @@ MEANING = {
     "same": "the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name",
     "component": "the same engine call as a generated component binding: becomes an alias of it",
     "language": "calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library",
+    "differs": "looked the same, but reading or running it showed another job or answer: needs its own entry first",
     "missing": "an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias",
     "remove": "a second copy: a name okay_api.json already retired, or the same body as another built-in",
 }
-MARKS = ("same", "component", "language", "missing", "remove")
+MARKS = ("same", "differs", "component", "language", "missing", "remove")
 
 
 def render(rows, alias_rows, counts):
@@ -282,6 +371,15 @@ def render(rows, alias_rows, counts):
     w("Read against %(api)d OkayEngine API entries (and %(removed)d names it retired), %(reg)d shared-registry entries and"
       " %(comps)d generated component classes. Plus %(aliases)d `alias(...)` second names (listed at the end): each is"
       " **remove** once scripts use one name." % counts)
+    w("")
+    done = [r for r in alias_rows if r[1].startswith("Okay.")]
+    w("**Already aliases of the OkayEngine API: %d.** A built-in turned into `alias(\"name\", \"Okay.X.y\")` calls the"
+      " shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name." % len(done))
+    w("")
+    w("| Name | Now calls | Where |")
+    w("|---|---|---|")
+    for a, b, path, line in done:
+        w("| `%s` | `%s` | `%s:%d` |" % (a, b, path.split("/")[-1], line))
     w("")
     w("## By file")
     w("")

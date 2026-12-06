@@ -170,6 +170,7 @@ struct VarInfo {
     std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
     bool refLocal = false;          // `ref var x = place` (round E6, X21): x is that place (lentFrom its variable)
     bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
+    bool ctorField = false;         // hidden: a constructor's field that cannot start as zeros holds a value (Stmt::fieldSetVar)
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
@@ -408,8 +409,25 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
+bool TypeHoldsLock(const Program& p, const Type* t);  // design note 22.1: never copied (okay.sync state)
 // The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
 std::string MemberWord(const std::string& name);
+// Visibility (owner point 3, design note 75). A struct, or the template a generic struct's instance was made from (the
+// instances of one template are one type's code for privacy).
+int RootStruct(const Program& P, int sid);
+// One module for `internal`: the module itself; the library's modules (okay.*) are one module for it, built and shipped
+// together (okay.dynamic reads a List's items, okay.json a string's bytes).
+bool SameModule(const std::string& a, const std::string& b);
+// Whether code of module `useModule` (in a method of struct `useMethodOf`, or -1) may use a member of struct `sid` with
+// visibility `vis` declared in `declModule`: public anywhere, internal in its module, private in its type's own code
+// (methods, constructor, destructor, accessors, and `extend` methods of that module).
+bool MemberSeen(const Program& P, int sid, Visibility vis, const std::string& declModule, const std::string& useModule,
+                int useMethodOf);
+// The migration tool's list (`okayscript check --visibility-list`, design note 75): while set, a member used where it is
+// not visible (OS2190) and an interface method not written `public` (OS2192) are noted here as
+// "file:line:col: word" (the declaration and the word it needs) and checking goes on. Null: they are errors.
+void SetVisibilityList(std::vector<std::string>* out);
+std::vector<std::string>* VisibilityListOut();
 // Whether a new value of type `t` has field starting values to set after it is zero-filled (section 29): a struct with
 // a `$init` method (some field written `T f = value`), or one that holds such a value, or an array of them.
 bool TypeHasInits(const Program& p, const Type* t);

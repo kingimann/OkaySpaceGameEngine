@@ -9,14 +9,14 @@ interface Shape {
 }
 
 class Circle : Shape {
-    double r
-    constructor(double r0) {
+    public double r
+    public constructor(double r0) {
         r = r0
     }
-    function Area(this) -> double {
+    public function Area(this) -> double {
         return r * r * 3.0
     }
-    function Grow(ref this, double by) {
+    public function Grow(ref this, double by) {
         r = r + by
     }
     destructor() {
@@ -25,11 +25,11 @@ class Circle : Shape {
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double {
+    public double side
+    public function Area(this) -> double {
         return side * side
     }
-    function Grow(ref this, double by) {
+    public function Grow(ref this, double by) {
         side = side + by
     }
 }

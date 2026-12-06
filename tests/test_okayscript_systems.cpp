@@ -4,10 +4,20 @@
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Inflate.hpp"
 #include "okay/Core/Random.hpp"
+#include "okay/Components/Inventory.hpp"
+#include "okay/Components/InventoryUI.hpp"
+#include "okay/Components/TouchControls.hpp"
+#include "okay/Components/UIAnchor.hpp"
+#include "okay/Input/GameInput.hpp"
+#include "okay/Input/InputLogic.hpp"
+#include "okay/Input/PlatformKeys.hpp"
+#include "okay/Scene/GameObject.hpp"
+#include "okay/Scene/Scene.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -233,6 +243,125 @@ void TimeBrotli() {
                 want.size(), best[0] * 1e9 / want.size(), best[1] * 1e9 / want.size(), best[0] / best[1]);
     CHECK(ok[0] && ok[1]);
 }
+
+// ---- Input (okay/Input/InputLogic.hpp): the engine's path (OkayScript in a build with OKAY_OKAYSCRIPT_INPUT) against
+// the C++ versions on random touch frames and key layouts; then the time of the engine's own functions on a scene with
+// each version (the build has both and chooses when it starts: inputlogic::UseOkayScript).
+float RandF(float lo, float hi) { return lo + (hi - lo) * static_cast<float>(Next() >> 40) / static_cast<float>(1u << 24); }
+
+void CompareInput() {
+    namespace il = okay::inputlogic;
+    il::SetUseOkayScript(true);   // the dispatching functions below run the OkayScript version (in a build that has it)
+    int frames = 0, same = 0;
+    for (int scene = 0; scene < 400; ++scene) {
+        std::vector<il::TouchControlState> a(1 + Next() % 6);
+        for (auto& c : a) {
+            c = il::TouchControlState{};
+            c.kind = static_cast<int>(Next() % 3);
+            c.originX = RandF(0.0f, 800.0f); c.originY = RandF(0.0f, 600.0f);
+            c.sizeX = RandF(30.0f, 200.0f); c.sizeY = RandF(30.0f, 200.0f);
+            c.deadZone = RandF(-0.2f, 1.2f);
+            c.floating = Next() % 2; c.diagonals = Next() % 2;
+        }
+        std::vector<il::TouchControlState> b = a;
+        for (int f = 0; f < 60; ++f, ++frames) {
+            std::vector<il::TouchFinger> fingers(Next() % 4);
+            for (std::size_t i = 0; i < fingers.size(); ++i) {
+                const auto& c = a[Next() % a.size()];
+                fingers[i] = il::TouchFinger{static_cast<long long>(1 + i), c.originX + c.sizeX * RandF(-0.2f, 1.2f),
+                                             c.originY + c.sizeY * RandF(-0.2f, 1.2f), static_cast<unsigned char>(Next() % 3 == 0),
+                                             static_cast<unsigned char>(Next() % 5 == 0)};
+            }
+            il::TouchPointer p{RandF(0.0f, 900.0f), RandF(0.0f, 700.0f), static_cast<unsigned char>(Next() % 2),
+                               static_cast<unsigned char>(Next() % 3 == 0), static_cast<unsigned char>(Next() % 5 == 0), 0};
+            std::vector<long long> u1(2 * a.size()), c1(2 * a.size()), u2(2 * a.size()), c2(2 * a.size());
+            const long long n1 = il::TouchSample(fingers.data(), (long long)fingers.size(), a.data(), (long long)a.size(), p, u1.data(), c1.data());
+            const long long n2 = il::TouchSampleCpp(fingers.data(), (long long)fingers.size(), b.data(), (long long)b.size(), p, u2.data(), c2.data());
+            bool ok = n1 == n2 && std::equal(c1.begin(), c1.begin() + n1, c2.begin());
+            for (std::size_t i = 0; i < a.size(); ++i) ok = ok && std::memcmp(&a[i], &b[i], sizeof a[i]) == 0;
+            if (ok) ++same;
+            b = a;
+        }
+    }
+    std::printf("  %d of %d touch frames the same (controls, bit for bit, and claims)\n", same, frames);
+    CHECK(same == frames);
+
+    int keys = 0, keysSame = 0;
+    for (int k = 0; k < 300; ++k)
+        for (int c = -128; c < 128; ++c)
+            for (int pos = 0; pos < 2; ++pos, ++keys)
+                if (il::KeyForLetter(k, static_cast<char>(c), pos != 0) == il::KeyForLetterCpp(k, static_cast<char>(c), pos != 0)) ++keysSame;
+    int held = 0, heldSame = 0;
+    for (int i = 0; i < 2000; ++i, ++held) {
+        bool down[512];
+        int layout[256];
+        for (bool& d : down) d = Next() % 4 == 0;
+        for (int& l : layout) l = static_cast<int>(Next() % 260);
+        auto isHeld = [&](int key) { return key >= 0 && key < 512 && down[key]; };
+        auto charKey = [&](char c) { return layout[static_cast<unsigned char>(c)]; };
+        char x[3 * il::kMaxChars], y[3 * il::kMaxChars];
+        const int nx = il::HeldMainKeys(isHeld, charKey, i % 2 == 0, x), ny = il::HeldMainKeysCpp(isHeld, charKey, i % 2 == 0, y);
+        const int ex = il::ExtendedKeys(isHeld, x + nx), ey = il::ExtendedKeysCpp(isHeld, y + ny);
+        const int key = static_cast<int>(Next() % 300);
+        const int tx = il::TapChars(key, charKey, x + nx + ex), ty = il::TapCharsCpp(key, charKey, y + ny + ey);
+        if (nx == ny && ex == ey && tx == ty && std::memcmp(x, y, static_cast<std::size_t>(nx + ex + tx)) == 0) ++heldSame;
+    }
+    std::printf("  %d of %d letter keys and %d of %d key sets (held, extended, one press) the same\n", keysSame, keys, heldSame, held);
+    CHECK(keysSame == keys);
+    CHECK(heldSame == held);
+    il::SetUseOkayScript(false);
+}
+
+void TimeInput() {
+    using namespace okay;
+    UICanvas::Set(1280, 720);
+    Input::SetTouchScreen(true);
+    Scene scene("input-time");
+    scene.physicsEnabled = false;
+    for (int i = 0; i < 200; ++i) scene.CreateGameObject("Prop");
+    for (int i = 0; i < 3; ++i) scene.CreateGameObject("Stick")->AddComponent<VirtualJoystick>()->position = {40.0f + 300.0f * i, -40.0f};
+    for (int i = 0; i < 3; ++i) scene.CreateGameObject("Pad")->AddComponent<TouchDPad>()->position = {220.0f + 300.0f * i, -40.0f};
+    for (int i = 0; i < 2; ++i) scene.CreateGameObject("Button")->AddComponent<TouchButton>()->position = {-40.0f - 200.0f * i, -40.0f};
+    GameObject* player = scene.CreateGameObject("Player");
+    player->tag = "Player";
+    player->AddComponent<Inventory>();
+    player->AddComponent<InventoryUI>()->toggleKey = 'e';
+    Input::FeedTouch(1, 0, {120, 600});
+    Input::FeedTouch(2, 0, {300, 610});
+    Input::FeedKeys({'e'});
+    const int kRounds = 2000;
+    long long sink = 0;
+    for (int version = 0; version < 2; ++version) {
+    inputlogic::SetUseOkayScript(version == 1);
+    double best[3] = {1e9, 1e9, 1e9};
+    for (int round = 0; round < 5; ++round) {
+        auto t = std::chrono::steady_clock::now();
+        for (int r = 0; r < kRounds; ++r) TouchControls::Sample(scene);
+        best[0] = std::min(best[0], Seconds(t));
+        t = std::chrono::steady_clock::now();
+        for (int r = 0; r < kRounds; ++r) sink += LeanKeyTaken(&scene, r % 2 ? 'e' : 'q') ? 1 : 0;
+        best[1] = std::min(best[1], Seconds(t));
+        t = std::chrono::steady_clock::now();
+        for (int r = 0; r < kRounds; ++r) {
+            std::vector<char> down;
+            auto heldKey = [r](platform::Key k) { return ((int)k + r) % 7 == 0; };
+            AppendHeldMainKeys(heldKey, [](char c) { return KeyForLetter(platform::Key::Unknown, c); }, false, down);
+            AppendExtendedKeys(heldKey, down);
+            sink += static_cast<long long>(down.size());
+        }
+        best[2] = std::min(best[2], Seconds(t));
+    }
+    std::printf("  input glue %s: TouchControls::Sample %.0f ns, LeanKeyTaken %.0f ns, held keys %.0f ns (a 210-object "
+                "scene, 8 controls, 2 fingers; best of 5)\n",
+                inputlogic::ImplementationName(), best[0] * 1e9 / kRounds, best[1] * 1e9 / kRounds, best[2] * 1e9 / kRounds);
+    }
+    inputlogic::SetUseOkayScript(false);
+    Input::FeedKeys({});
+    Input::FeedTouch(1, 2, {120, 600});
+    Input::FeedTouch(2, 2, {300, 610});
+    CHECK(sink > 0);
+}
+
 }  // namespace
 
 int main() {
@@ -284,5 +413,14 @@ int main() {
     CompareBrotli();
     RUN_SUITE("Brotli: time over 16 MiB");
     TimeBrotli();
+#if defined(OKAY_OKAYSCRIPT_INPUT)
+    std::printf("INPUT: OkayScript (okayscript/engine/input/input.okay) and C++, chosen at start (OKAY_OKAYSCRIPT_INPUT=1)\n");
+#else
+    std::printf("INPUT: C++ only (this build has no OkayScript systems)\n");
+#endif
+    RUN_SUITE("Input: OkayScript against C++");
+    CompareInput();
+    RUN_SUITE("Input: time of the engine's functions");
+    TimeInput();
     TEST_MAIN_RESULT();
 }

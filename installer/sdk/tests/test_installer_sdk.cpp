@@ -99,6 +99,7 @@ void TestBasics() {
     for (const char* f : {"windows-sdk", "msvc", "mingw-w64", "gdk", "emscripten"}) {
         CHECK(IsOpenableUrl(PagesOf(f).get));
         CHECK(IsOpenableUrl(PagesOf(f).licence));
+        for (const char* u : {PagesOf(f).get, PagesOf(f).licence}) CHECK(std::string(u).find("github") == std::string::npos);   // rule 19b: vendor sites only
     }
     CHECK(PagesOf("android-sdk").get == nullptr);   // never ours
 }
@@ -318,7 +319,7 @@ void TestGdkAndEmscripten() {
         for (const Sdk& s : l) CHECK(s.state == State::Found || s.state == State::Missing);   // never TooOld / Incompatible
         CHECK(BestOf(l, "gdk", "").version == "241000");
         CHECK(l[0].note.find("owner's approval") != std::string::npos);
-        CHECK(l[0].getUrl == "https://github.com/microsoft/GDK");
+        CHECK(l[0].getUrl == "https://learn.microsoft.com/gaming/gdk/");
         // %GameDK% elsewhere.
         SystemView v2;
         FakeTree t2;
@@ -460,7 +461,7 @@ void TestRegistryAndReport() {
     CHECK(text.find("Development tools for: Windows, Xbox (Developer Mode)") == 0);
     CHECK(text.find("Windows: Ready.") != std::string::npos);
     CHECK(text.find("Microsoft GDK") != std::string::npos && text.find("Detected 241000") != std::string::npos);
-    CHECK(text.find("Official page: https://github.com/microsoft/GDK") != std::string::npos);
+    CHECK(text.find("Official page: https://learn.microsoft.com/gaming/gdk/") != std::string::npos);
     CHECK(text.find("Found 241000") == std::string::npos);   // the GDK is never "found", only detected
     CHECK(text.find("MinGW-w64 GCC") != std::string::npos && text.find("Get it: https://www.mingw-w64.org/downloads/") != std::string::npos);
     CHECK(text.find("never downloads") != std::string::npos);

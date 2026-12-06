@@ -38,6 +38,12 @@ printf 'int x = 1\nfunction F() -> int {\n    return x\n}\nprint(F())\n' > "$W/b
 expect "run a program file" 0 "Hello World" "$OK" run hello.okay
 expect "build a program file" 0 "" "$OK" build hello.okay -o hello
 expect "the built program" 0 "Hello World" "$W/hello"
+# -o to a device writes through it and leaves the device as it is (the build once replaced /dev/null with a plain file,
+# which broke every later `> /dev/null` on the machine; run_tests.sh builds with -o /dev/null).
+if [[ -c /dev/null ]]; then
+  expect "build to /dev/null" 0 "" "$OK" build hello.okay -o /dev/null
+  if [[ -c /dev/null ]]; then pass=$((pass + 1)); else echo "FAIL commands: build -o /dev/null replaced the device"; fail=$((fail + 1)); fi
+fi
 expect "check a program file" 0 "" "$OK" check hello.okay
 expect "check a mistake" 2 "bad.okay:3:12: error OS2112: \`x\` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a \`const\`
         return x
@@ -67,6 +73,24 @@ printf 'module m\ni64 F() { return undefined_name }\n' > "$W/migbad/m.okay"
 out="$(cd "$W" && "$OK" migrate migbad 2>&1)"
 if [[ "$out" == *"does not accept it before or after"* ]]; then pass=$((pass + 1)); else
   echo "FAIL commands migrate (a module the compiler refuses before and after): $out"; fail=$((fail + 1)); fi
+# migrate step 9 (visibility, design note 75): members used outside their type get `public` where this compiler's list
+# says; the program then runs, a second run changes nothing, and the script's --visibility step writes the same text.
+mkdir -p "$W/migvis"
+printf 'module shapes\npublic struct Point {\n    long x\n    long y\n    internal long z\n    constructor(long a, long b) { x = a; y = b; z = 0 }\n    function Sum() -> long { return x + y }\n}\n' > "$W/migvis/shapes.okay"
+printf 'module app\nimport shapes\nfunction main() -> int {\n    shapes.Point p = shapes.Point(1, 2)\n    return (p.x + p.Sum() + p.z) as int\n}\n' > "$W/migvis/main.okay"
+cp -r "$W/migvis" "$W/migvis_py"
+out="$(cd "$W" && "$OK" migrate migvis --apply 2>&1)"
+rc=$?
+python3 -I "$(dirname "$0")/../../../scripts/okayscript_migrate_types.py" --visibility --okayscript "$OK" "$W/migvis_py/main.okay" > /dev/null 2>&1
+(cd "$W/migvis" && "$OK" run main.okay > /dev/null 2>&1)
+ran=$?
+if [[ "$rc" == 0 && "$ran" == 4 && "$(cat "$W/migvis/shapes.okay")" == *"    public long x"*"    long y"*"    public long z"*"    public constructor"*"    public function Sum"* &&
+      "$(cd "$W" && "$OK" migrate migvis --check 2>&1)" == *"0 to upgrade"* ]] &&
+   cmp -s "$W/migvis/shapes.okay" "$W/migvis_py/shapes.okay"; then pass=$((pass + 1)); else
+  echo "FAIL commands migrate visibility: exit $rc, run $ran: $out"; fail=$((fail + 1)); fi
+out="$(cd "$W" && "$OK" migrate migvis_py --no-visibility --check 2>&1)"
+if [[ "$out" == *"0 to upgrade"* ]]; then pass=$((pass + 1)); else
+  echo "FAIL commands migrate --no-visibility: $out"; fail=$((fail + 1)); fi
 "$OK" > /dev/null 2>&1
 rc=$?
 if [[ "$rc" == 64 ]]; then pass=$((pass + 1)); else echo "FAIL commands: no arguments gave exit $rc (want 64)"; fail=$((fail + 1)); fi

@@ -1,6 +1,6 @@
 module compound
 
-struct Box { int v }
+struct Box { public int v }
 
 function main() {
     int x = 10

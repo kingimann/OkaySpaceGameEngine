@@ -20,20 +20,20 @@ public const float EPSILON = 0.000001  // Mathf::Epsilon (1e-6f)
 // math.Fieldwise (round E3): + - * / by a float, Abs, Clamp, AllAtLeast/AllAtMost and v[i], each the same IEEE 754
 // operations per component as written out.
 public struct Vec3 : math.Fieldwise<float> {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 // okay::Ray: origin + direction * t, t >= 0.
 public struct Ray {
-    Vec3 origin
-    Vec3 direction
+    public Vec3 origin
+    public Vec3 direction
 }
 
 // okay::Mat4: 16 floats, column after column (element (column, row) is m[column * 4 + row]).
 public struct Mat4 {
-    float[16] m
+    public float[16] m
 }
 
 // Mathf's Min, Max and Clamp: `a < b ? a : b`, so a NaN goes the same way as in C++.
@@ -49,8 +49,8 @@ function MaxF(float a, float b) -> float {
 function V(float x, float y, float z) -> Vec3 { return Vec3 { x = x, y = y, z = z } }
 
 public struct Bounds {
-    Vec3 center
-    Vec3 extents  // half the size; any negative component: empty
+    public Vec3 center
+    public Vec3 extents  // half the size; any negative component: empty
 
     public function IsEmpty(this) -> bool { return extents.x < 0.0 || extents.y < 0.0 || extents.z < 0.0 }
     // Make the box empty again (the same value as Empty()).

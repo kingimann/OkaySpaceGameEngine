@@ -6,7 +6,7 @@ interface Counter {
     }
 }
 struct Ticker : Counter {
-    long n
+    public long n
     function Step(ref this) -> long {
         n += 1
         return n

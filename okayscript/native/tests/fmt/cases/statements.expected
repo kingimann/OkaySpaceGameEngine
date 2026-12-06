@@ -1,0 +1,34 @@
+// Statements the layout must not move (the messy form; statements.expected is the layout): `do ... while`, bodies without braces, ranges, a sum continued on the next line.
+function Grade(int score) -> string_view {
+    return match (score) {
+        90..=100 => "A"
+        0..=9 => "tiny"
+        _ => "B"
+    }
+}
+
+function main() {
+    int n = 345
+    int digits = 0
+    do {
+        digits += 1
+        n = n / 10
+    } while (n != 0)
+    int m = 0
+    do m += 7 while (m < 20)
+    for (int i = 0; ; i++) {
+        if (i == 3) { break }
+    }
+    int total = 0
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 2; c++) total += r * c
+    if (total > 0)
+        print(total)
+    else
+        print(0)
+    int x = m
+    + 10
+    print(if (x < 0) -1 else 1)
+    print(digits)
+    print(Grade(95))
+}

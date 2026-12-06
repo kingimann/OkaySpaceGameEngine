@@ -25,11 +25,11 @@ public function Approximately(float a, float b) -> bool {
 // the operators a + b, a - b, v * s, v / s, -v, and Scale and Abs, made field by field (math.Fieldwise, round E3: the
 // same IEEE 754 operations as written out); a == b is written here (approximately, as in C++)
 public struct Vec3 : math.Fieldwise<float> {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 
-    function Equals(this, Vec3 o) -> bool { return Approximately(x, o.x) && Approximately(y, o.y) && Approximately(z, o.z) }
+    public function Equals(this, Vec3 o) -> bool { return Approximately(x, o.x) && Approximately(y, o.y) && Approximately(z, o.z) }
 
     public function SqrMagnitude(this) -> float { return x * x + y * y + z * z }
     public function Magnitude(this) -> float { return math.Sqrt(SqrMagnitude()) }

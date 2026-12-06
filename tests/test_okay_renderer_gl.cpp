@@ -691,6 +691,47 @@ int main() {
         SceneRenderer::OcclusionCulling() = true;
     }
 
+    TEST_STEP("geometry streaming: the mesh upload cap spreads a burst of new meshes over frames");
+    {
+        auto burst = [&](std::uint64_t cap, float salt, double& worstMs, int& framesToAll) {
+            Scene s{"burst"};
+            AddLightFloor(s, 40.0f);
+            for (int i = 0; i < 400; ++i) {   // 400 different meshes appear at once (a cell's worth)
+                Mesh m = Mesh::Sphere(0.3f, 32);
+                for (Vec3& v : m.vertices) v.x += 0.0001f * (float)i + salt;   // new content each run: nothing on the device yet
+                GameObject* go = s.CreateGameObject("New");
+                go->AddComponent<MeshRenderer>()->mesh = m;
+                go->transform->localPosition = Vec3{(float)(i % 20) - 9.5f, 0.3f, (float)(i / 20) - 9.5f};
+            }
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>();
+            sun->transform->localRotation = Quat::Euler(55.0f, 30.0f, 0);
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            const Vec3 eye{0, 12, 16};
+            const Mat4 vp = Mat4::Perspective(55.0f, 160.0f / 90.0f, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            SceneRenderer::MeshUploadCapBytes() = cap;
+            worstMs = 0; framesToAll = 0;
+            for (int f = 0; f < 40; ++f) {
+                const auto t0 = std::chrono::steady_clock::now();
+                r->RenderScene(s, vp, eye, 160, 90, clear);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                worstMs = std::max(worstMs, ms);
+                ++framesToAll;
+                if (r->Scene3D() && r->Scene3D()->LastStats().meshDeferred == 0) break;
+            }
+        };
+        const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes();
+        double worstNoCap = 0, worstCap = 0;
+        int framesNoCap = 0, framesCap = 0;
+        burst(~0ull, 0.01f, worstNoCap, framesNoCap);
+        burst(4ull << 20, 0.02f, worstCap, framesCap);
+        SceneRenderer::MeshUploadCapBytes() = cap0;
+        std::printf("  400 new meshes (about 29 MB): no cap: worst frame %.1f ms, %d frame(s); a 4 MB cap: worst frame %.1f ms, all in after %d frames\n",
+                    worstNoCap, framesNoCap, worstCap, framesCap);
+        CHECK(framesNoCap == 1 && framesCap > 1 && framesCap < 40);
+    }
+
     TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");
     if (Device* dev = r->GetDevice()) {
         const ComputeCaps cc = dev->GetComputeCaps();

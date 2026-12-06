@@ -12,6 +12,7 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
+#include "okay/Components/WorldStreamer.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Render/Atmosphere.hpp"
 #include "okay/Render/Culling.hpp"
@@ -674,7 +675,7 @@ bool SceneRenderer::BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batc
         return !m_scratch.empty() && m_dev.SetTransientVertices(SceneVertexLayout(), m_scratch.data(),
                                                                  (std::uint32_t)(m_scratch.size() / kFloatsPerVertex));
     }
-    const MeshEntry* e = MeshFor(mesh, false);
+    const MeshEntry* e = MeshForStreamed(go, mesh);
     if (!e) return false;
     BindEntry(*e);
     if (entry) *entry = e;
@@ -1024,11 +1025,39 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
         if (l.entry) l.entry->lastUse = m_frame;
         return l.entry && l.entry->vertexCount ? l.entry : nullptr;
     }
+    m_lastDeferred = false;
+    // Geometry streaming: a mesh that is not on the device waits for a later frame when this frame's upload cap is spent
+    // (the first upload of a frame always goes). Nothing of the link changes, so the wait is not mistaken for animation.
+    // Only the same mesh object changing counts as animation: a mesh animated in place keeps its arrays (at least its
+    // triangles or its vertices); a new mesh object that got a freed one's address (a scene replaced by another) has new
+    // ones, and counting those made a new scene's static mesh "animated" (no index buffer, no GPU caster culling). The fix
+    // is the texture branch's (f4426279c), made here by hand.
+    const bool sameObject = l.tp == mesh.triangles.data() || l.vp == mesh.vertices.data();
+    const bool wouldAnimate = l.key != 0 && l.changedFrame + 1 == m_frame && sameObject && l.changeRun + 1 >= 3u;
+    std::uint64_t contentKey = 0;
+    if (!wouldAnimate && m_frameUploadBytes > 0 && m_frameUploadBytes >= MeshUploadCapBytes()) {
+        // The cap is spent: wait without hashing the content (a mesh whose content another object already uploaded is
+        // found next frame; hashing every waiting mesh every frame cost as much as uploading it).
+        m_lastDeferred = true;
+        ++m_stats.meshDeferred;
+        return nullptr;
+    }
+    if (!wouldAnimate) {
+        contentKey = (meshhash::MeshFull(mesh) & ~(std::uint64_t{1} << 63)) | 1u;
+        auto have = m_meshes.find(contentKey);
+        const bool resident = have != m_meshes.end() && have->second.vb.Valid();
+        const std::uint64_t estimate = (std::uint64_t)mesh.triangles.size() * (kFloatsPerVertex * 4u + 4u);
+        if (!resident && m_frameUploadBytes > 0 && m_frameUploadBytes + estimate > MeshUploadCapBytes()) {
+            m_lastDeferred = true;
+            ++m_stats.meshDeferred;
+            return nullptr;
+        }
+    }
     // New or changed. A mesh that changes every frame (water waves, a mesh a script animates) is animated: hashing its
     // content and indexing its corners again each frame would cost more than they save, so it gets an entry of its own,
     // refilled with plain corners (stage 4 part 3: in the bench's water scene the rebuild was a tenth of the frame).
     constexpr std::uint32_t kAnimatedRun = 3;
-    l.changeRun = (l.key != 0 && l.changedFrame + 1 == m_frame) ? l.changeRun + 1 : 1;
+    l.changeRun = (l.key != 0 && l.changedFrame + 1 == m_frame && sameObject) ? l.changeRun + 1 : 1;
     l.changedFrame = m_frame;
     const bool animated = l.changeRun >= kAnimatedRun;
     l.vp = mesh.vertices.data();  l.vn = mesh.vertices.size();
@@ -1040,6 +1069,7 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
         // The link's own key: the top bit set (content keys never have it), from the link's address (stable: a map node).
         const std::uint64_t own = (std::uint64_t{1} << 63) | ((std::uint64_t)(std::uintptr_t)&l << 1) | 1u;
         if (l.key != own) { DropLinkEntry(l); l.key = own; l.entry = &m_meshes[own]; l.entry->refs = 1; }
+        ++m_stats.animatedMeshes;
         MeshEntry& e = *l.entry;
         e.lastUse = m_frame;
         m_dev.Destroy(e.vb);
@@ -1049,11 +1079,13 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
         e.indexCount = 0;
         e.vertexCount = (std::uint32_t)(m_scratch.size() / kFloatsPerVertex);
         if (e.vertexCount) e.vb = m_dev.CreateVertexBuffer(SceneVertexLayout(), m_scratch.data(), e.vertexCount);
-        ++m_stats.meshUploads;
+        m_meshBytes -= std::min(m_meshBytes, e.bytes);
+        e.bytes = (std::uint64_t)e.vertexCount * kFloatsPerVertex * 4u;
+        CountMeshUpload(e.bytes);
         return e.vb.Valid() ? &e : nullptr;
     }
     // Find its content among the uploaded meshes (equal meshes of many objects upload once).
-    const std::uint64_t key = (meshhash::MeshFull(mesh) & ~(std::uint64_t{1} << 63)) | 1u;   // never 0 (0: no link yet)
+    const std::uint64_t key = contentKey ? contentKey : ((meshhash::MeshFull(mesh) & ~(std::uint64_t{1} << 63)) | 1u);   // never 0
     if (l.key == key && l.entry) { l.entry->lastUse = m_frame; return l.entry->vertexCount ? l.entry : nullptr; }
     if (l.entry) DropLinkEntry(l);
     l.key = key;
@@ -1082,8 +1114,100 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
         e.vertexCount = corners;
         if (e.vertexCount) e.vb = m_dev.CreateVertexBuffer(SceneVertexLayout(), m_scratch.data(), e.vertexCount);
     }
-    ++m_stats.meshUploads;
+    e.bytes = (std::uint64_t)e.vertexCount * kFloatsPerVertex * 4u + (std::uint64_t)e.indexCount * 4u;
+    CountMeshUpload(e.bytes);
     return e.vb.Valid() ? &e : nullptr;
+}
+
+void SceneRenderer::CountMeshUpload(std::uint64_t bytes) {
+    ++m_stats.meshUploads;
+    m_frameUploadBytes += bytes;
+    m_stats.meshUploadBytes += bytes;
+    m_meshBytes += bytes;
+}
+
+const SceneRenderer::MeshEntry* SceneRenderer::MeshForStreamed(const GameObject* go, const Mesh& mesh) {
+    const MeshEntry* e = MeshFor(mesh, false);
+    if (e || !m_lastDeferred || !go) return e;
+    const LODGroup* g = go->GetComponent<LODGroup>();
+    const MeshRenderer* mr = go->GetComponent<MeshRenderer>();
+    if (!g || !mr || g->levels.empty()) return nullptr;
+    // A coarser level that is on the device, or may go up now: the coarsest first (the smallest upload, like the coarse
+    // mip levels of a streamed picture).
+    const int n = std::min((int)g->levels.size(), LODGroup::kMaxLevels);
+    for (int lvl = n - 1; lvl >= 1; --lvl) {
+        const Mesh* m = g->MeshForLevel(lvl, mr);
+        if (!m || m == &mesh || m->vertices.empty()) continue;
+        if (const MeshEntry* c = MeshFor(*m, false)) { ++m_stats.lodFallbacks; return c; }
+    }
+    m_lastDeferred = true;
+    return nullptr;
+}
+
+void SceneRenderer::StreamMeshes() {
+    // Newly loaded cells: their meshes (coarsest LOD level first) go up in what is left of this frame's cap, before the
+    // objects come into view. What does not fit waits for the next frame.
+    auto& fresh = WorldStreamer::LoadedCellRoots();
+    m_prefetchRoots.insert(m_prefetchRoots.end(), fresh.begin(), fresh.end());
+    fresh.clear();
+    std::size_t done = 0;
+    for (; done < m_prefetchRoots.size(); ++done) {
+        GameObject* root = GameObject::FromInstanceId(m_prefetchRoots[done]);
+        if (!root) continue;
+        bool full = false;
+        auto visit = [&](GameObject& go) {
+            if (full) return;
+            const MeshRenderer* mr = go.GetComponent<MeshRenderer>();
+            if (!mr || go.GetComponent<SkinnedMesh>() || go.GetComponent<Character>()) return;
+            std::vector<const Mesh*> order;
+            if (const LODGroup* g = go.GetComponent<LODGroup>()) {
+                for (int lvl = std::min((int)g->levels.size(), LODGroup::kMaxLevels) - 1; lvl >= 1; --lvl)
+                    if (const Mesh* m = g->MeshForLevel(lvl, mr)) order.push_back(m);
+            }
+            order.push_back(&mr->DisplayMesh());
+            for (const Mesh* m : order) {
+                if (m->vertices.empty() || m->triangles.size() < 3) continue;
+                const std::uint32_t before = m_stats.meshUploads;
+                MeshFor(*m, false);
+                if (m_lastDeferred) { full = true; return; }
+                if (m_stats.meshUploads != before) ++m_stats.meshPrefetched;
+            }
+        };
+        visit(*root);
+        root->ForEachDescendant(visit);
+        if (full) break;   // this root again next frame (its uploaded meshes are found at once)
+    }
+    m_prefetchRoots.erase(m_prefetchRoots.begin(), m_prefetchRoots.begin() + (std::ptrdiff_t)done);
+}
+
+void SceneRenderer::EvictToBudget() {
+    if (m_meshBytes > MeshBudgetBytes()) {
+        // The entries not drawn this frame, least recently drawn first; their links let go of them.
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> byAge;   // (last use, key)
+        for (const auto& kv : m_meshes)
+            if (kv.second.lastUse < m_frame && kv.second.vb.Valid()) byAge.push_back({kv.second.lastUse, kv.first});
+        std::sort(byAge.begin(), byAge.end());
+        std::unordered_set<std::uint64_t> drop;
+        std::uint64_t bytes = m_meshBytes;
+        for (const auto& a : byAge) {
+            if (bytes <= MeshBudgetBytes()) break;
+            bytes -= std::min(bytes, m_meshes[a.second].bytes);
+            drop.insert(a.second);
+        }
+        for (auto it = m_meshLinks.begin(); it != m_meshLinks.end();) {
+            if (it->second.entry && drop.count(it->second.key)) it = m_meshLinks.erase(it);   // the entry goes below
+            else ++it;
+        }
+        for (std::uint64_t k : drop) {   // an entry no link held any more
+            auto e = m_meshes.find(k);
+            if (e == m_meshes.end()) continue;
+            m_dev.Destroy(e->second.vb); m_dev.Destroy(e->second.ib);
+            m_meshBytes -= std::min(m_meshBytes, e->second.bytes);
+            m_meshes.erase(e);
+        }
+        m_stats.meshEvicted = (std::uint32_t)drop.size();
+    }
+    m_stats.meshResidentBytes = m_meshBytes;
 }
 
 void SceneRenderer::DropLinkEntry(MeshLink& l) {
@@ -1092,6 +1216,7 @@ void SceneRenderer::DropLinkEntry(MeshLink& l) {
     if (l.entry->refs == 0) {   // no object draws this content any more (an edited mesh): free it now
         m_dev.Destroy(l.entry->vb);
         m_dev.Destroy(l.entry->ib);
+        m_meshBytes -= std::min(m_meshBytes, l.entry->bytes);
         m_meshes.erase(l.key);
     }
     l.entry = nullptr;
@@ -1192,6 +1317,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_error.clear();
     m_stats = Stats{};
     ++m_frame;
+    m_frameUploadBytes = 0;
     ReloadChanged();   // OKAY_SHADER_DIR: an edited program (lit, shadow, their variants, a pass) is built again
     if (!m_prog.Valid()) { m_error = "Init() did not succeed"; return false; }
     const Caps& caps = m_dev.GetCaps();
@@ -1726,6 +1852,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_stats.particleBatches = (std::uint32_t)m_particles.LastBatches();
         }
     }
+
+    // ---- geometry streaming: loaded cells' meshes before they show (what is left of this frame's upload cap), then the
+    // mesh memory budget --------------------------------------------------------------------------------------------------
+    StreamMeshes();
+    EvictToBudget();
 
     // ---- post-processing ----------------------------------------------------------------------------------------------
     RenderTargetHandle readFrom = m_colorTarget;

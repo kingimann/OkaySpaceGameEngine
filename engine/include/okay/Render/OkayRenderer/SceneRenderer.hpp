@@ -140,7 +140,20 @@ public:
         bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
         std::uint32_t gpuCasters = 0;            ///< sun casters handed to the GPU culling pass (GpuShadowCulling)
         std::uint32_t gpuCasterGroups = 0;       ///< their mesh groups: one indirect draw per group and cascade
+        std::uint64_t meshUploadBytes = 0;       ///< mesh bytes sent to the device this frame
+        std::uint32_t meshDeferred = 0;          ///< mesh uploads put off to a later frame by MeshUploadCapBytes()
+        std::uint32_t lodFallbacks = 0;          ///< objects drawn with a coarser, already uploaded LOD level meanwhile
+        std::uint32_t meshEvicted = 0;           ///< mesh entries dropped this frame to keep under MeshBudgetBytes()
+        std::uint32_t meshPrefetched = 0;        ///< meshes of loaded streaming cells uploaded before they were seen
+        std::uint64_t meshResidentBytes = 0;     ///< mesh bytes on the device after this frame
+        std::uint32_t animatedMeshes = 0;        ///< meshes refilled as animated this frame (changing in place every frame)
     };
+    /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
+    /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
+    /// Group draws with a coarser level that is already there meanwhile (levels upload coarsest first).
+    static std::uint64_t& MeshUploadCapBytes() { static std::uint64_t bytes = 32ull << 20; return bytes; }
+    /// Mesh memory on the device: past this, the entries unused for longest (not drawn this frame) are dropped.
+    static std::uint64_t& MeshBudgetBytes() { static std::uint64_t bytes = 512ull << 20; return bytes; }
     /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
     /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
     /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
@@ -181,6 +194,7 @@ private:
         std::vector<std::array<int, 3>> slotRanges;   // {slot, first corner, count} per material slot (empty: none):
                                                       // an index range with `ib`, a vertex range without
         std::uint32_t refs = 0;                       // static meshes (MeshLink) drawing with this entry
+        std::uint64_t bytes = 0;                      // on the device (vertex + index buffers): the memory budget's count
     };
     /// A static mesh object and the shared entry its content uploaded to: objects whose meshes are equal in every value
     /// (MeshFull) draw with one entry, so their runs can be one instanced draw.
@@ -212,6 +226,14 @@ private:
     /// The GPU-culled casters of cascade `c`: one indirect draw per mesh group.
     void GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
+    /// The mesh an object draws with this frame: `mesh` when it is on the device or may go up now, else a coarser level
+    /// of its LOD Group that is (or fits) — the coarsest first. Null when neither (drawn when it arrives).
+    const MeshEntry* MeshForStreamed(const GameObject* go, const Mesh& mesh);
+    /// Geometry streaming's per-frame work: meshes of newly loaded cells uploaded before they are seen (with the upload
+    /// left in this frame's cap), and the memory budget kept by dropping the least recently drawn entries.
+    void StreamMeshes();
+    void CountMeshUpload(std::uint64_t bytes);
+    void EvictToBudget();
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
     std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
@@ -314,6 +336,11 @@ private:
     std::vector<std::uint8_t> m_occPixels;
     std::vector<float> m_occInv;
     std::vector<visibility::Item> m_occItems;
+    // Geometry streaming
+    std::uint64_t m_frameUploadBytes = 0;   // mesh bytes uploaded this frame
+    std::uint64_t m_meshBytes = 0;          // mesh bytes on the device
+    bool m_lastDeferred = false;            // the last MeshFor put its upload off (the cap)
+    std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
     // GpuShadowCulling
     bool m_cullTried = false;
     ProgramHandle m_cullReset, m_cull;

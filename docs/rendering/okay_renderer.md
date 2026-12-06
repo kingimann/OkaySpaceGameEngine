@@ -400,6 +400,31 @@ threshold (`set lodMinTriangles N`). Visibility then picks the level per camera 
 coarser one 1,600 triangles), a 2-triangle one none, and both sidecar keys work; twelve model reader tests unchanged;
 the bench scenes stay close (`check_backend.py` PASS).
 
+## Stage 6: streaming, many lights, more shadowed lights
+
+**Piece 1: geometry streaming (done).** The plan (stage 4 part 5 on `local/okr-tex`) in four parts, all in the
+existing mesh cache (`SceneRenderer::MeshFor`, keyed by the mesh's content):
+(1) **an upload cap per frame**: `SceneRenderer::MeshUploadCapBytes()` (32 MB) of new vertex and index data per frame;
+a mesh whose upload would go over it waits for a later frame (the first upload of a frame always goes; once the cap is
+spent the rest are not even hashed). `Stats::meshUploadBytes`, `meshDeferred`.
+(2) **coarse LOD levels first**: while an object's full mesh waits, a coarser level of its LOD Group that is already
+resident (or fits) is drawn instead, coarsest first (`Stats::lodFallbacks`).
+(3) **a memory budget with eviction**: `MeshBudgetBytes()` (512 MB); at the end of a frame the entries not used for the
+longest time (never one used this frame) are dropped until the cache is under it (`Stats::meshEvicted`,
+`meshResidentBytes`).
+(4) **loaded cells first**: `WorldStreamer` puts the root of each cell it finishes loading into
+`WorldStreamer::LoadedCellRoots()`; the renderer takes them and, with what is left of the frame's cap, uploads their
+meshes (coarsest LOD levels first, then the full mesh) before they come into view (`Stats::meshPrefetched`).
+Checked in `okay_renderer` (Noop): 30 new spheres with a cap of 4 meshes: 4 drawn and uploaded in the first frame, all
+30 after 8 frames; two LOD rocks with a cap of one full mesh draw a coarser level first, then the full one; a budget of 3
+meshes drops 34 entries when the camera looks away (3,143,808 to 281,016 bytes); a loaded cell's 6 meshes are uploaded
+behind the camera and draw with 0 uploads when it turns round. Also the mesh-cache fix from `local/okr-tex` (a change
+counts toward "animated" only when the mesh keeps its arrays) with a test that frees a mesh and reuses its address 5
+frames running (0 animated). Measured in `okay_renderer_gl` (OpenGL on llvmpipe, 400 new meshes, about 29 MB, appearing
+at once): no cap, worst frame 271.0 ms (all in 1 frame); a 4 MB cap, worst frame 242.9 ms, all in after 5 frames. The
+gain is small here because llvmpipe's upload is cheap next to its drawing; not measured on a GPU. Bench scenes:
+`check_backend.py` PASS, 9 of 9 close.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:

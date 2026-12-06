@@ -291,7 +291,12 @@ before part 3. Against the old renderer it is ahead on `many_objects` and `terra
 20 %), `particles` (about 10 %) and `sky_fog` (about 7 %)**, so parity is not reached. The stack samples there are
 inside the GL driver: the main thread waits for llvmpipe's rendering at the MSAA resolve, and llvmpipe runs vertex work
 on that thread. What makes OkayRenderer's share of that work larger is not found yet; a GPU (not a CPU rasterizer)
-may also order these differently. Pictures: all nine "close" to `tests/render_bench/baseline/gl`, with the same
+may also order these differently. **Left for later** (owner, 2026-12-06: "Forget about speed. We can fix that after"):
+what a second look found before it stopped, at 64 x 36 so the pixel count drops out: the gap is in `lit`'s fragment
+work, not in uploads or draws (a stripped `lit` through `OKAY_SHADER_DIR` ran water at 50 fps against 29; the sun's
+shadow filter is about 4 ms of it); not the cause: one sample instead of four, the Poisson offsets written as selects,
+a new vertex buffer per frame for the animated water (a dynamic buffer refilled in place gave the same time), the
+filter looping over four cascades (two passes gave the same time). Pictures: all nine "close" to `tests/render_bench/baseline/gl`, with the same
 differences as before; the pixel tests unchanged (local shadow tiles against the old GL renderer still 0.99).
 
 **Part 4: culling and LOD (plan and first slice).** What exists already, shared by every GPU renderer

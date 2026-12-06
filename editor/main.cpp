@@ -1679,14 +1679,14 @@ static bool ItemPicker(const char* label, std::string& id, float width = 140.0f)
 // and Crafting Station inspectors. Returns true when anything changed.
 static bool RecipeExtrasUI(okay::Recipe& r) {
     bool ch = false;
-    ImGui::SetNextItemWidth(70);
+    ImGui::SetNextItemWidth(UiPx(70));
     if (ImGui::DragFloat("time##rt", &r.craftTime, 0.05f, 0.0f, 3600.0f, "%.1fs")) ch = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Seconds to craft (0 = instant). Timed crafts queue up with a progress bar.");
-    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
     char st[48]; std::snprintf(st, sizeof(st), "%s", r.station.c_str());
     if (ImGui::InputTextWithHint("##rst", "bench tag", st, sizeof(st))) { r.station = st; ch = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only craftable at an open Crafting Station with this tag (blank = anywhere).");
-    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
     char ul[48]; std::snprintf(ul, sizeof(ul), "%s", r.unlockFlag.c_str());
     if (ImGui::InputTextWithHint("##rul", "unlock flag", ul, sizeof(ul))) { r.unlockFlag = ul; ch = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hidden until this game variable is non-zero (blank = always known).");
@@ -2863,7 +2863,7 @@ static void SaveAsCustomButton(const char* id, bool cond, const std::vector<okay
         static char nm[64] = "";
         ImGui::TextDisabled("Name this custom %s:", cond ? "condition" : "instruction");
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(200);
+        ImGui::SetNextItemWidth(UiPx(200));
         bool go = ImGui::InputTextWithHint("##caname", "e.g. Take Damage", nm, sizeof(nm), ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
         if ((ImGui::Button("Save") || go) && nm[0] && !src.empty()) {
@@ -3164,7 +3164,7 @@ static void LayerRenameMenu(int layer) {
     }
     auto apply = [&](const std::string& name) { return TryRenameLayer(layer, name, err); };
     ImGui::TextDisabled("Layer %d name", layer);
-    ImGui::SetNextItemWidth(170);
+    ImGui::SetNextItemWidth(UiPx(170));
     const std::string hint = okay::Layers::DefaultName(layer)[0] ? okay::Layers::DefaultName(layer) : "Layer " + std::to_string(layer);
     if (ImGui::InputTextWithHint("##layername", hint.c_str(), buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue))
         if (apply(buf)) ImGui::CloseCurrentPopup();
@@ -3193,7 +3193,7 @@ static void TagRenameMenu(EditorState& ed, const std::string& tag) {
     static char buf[okay::Tags::kMaxLength * 4 + 1] = "";
     static std::string err;
     if (ImGui::IsWindowAppearing()) { std::snprintf(buf, sizeof(buf), "%s", tag.c_str()); err.clear(); }
-    ImGui::SetNextItemWidth(170);
+    ImGui::SetNextItemWidth(UiPx(170));
     const bool enter = ImGui::InputText("##tagrename", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
     const bool click = ImGui::Button("Rename");
@@ -5070,13 +5070,13 @@ static void DrawLayoutPopups() {
     ImGui::Dummy(ImVec2(0, 2));
     const bool ok = !clean.empty() && !builtIn;
     ImGui::BeginDisabled(!ok);
-    if ((ImGui::Button(exists ? "Replace" : "Save", ImVec2(110, 0)) || enter) && ok) {
+    if ((ImGui::Button(exists ? "Replace" : "Save", ImVec2(UiPx(110), 0)) || enter) && ok) {
         SaveCurrentLayoutAs(clean);
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Cancel", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -6130,7 +6130,7 @@ static void DrawPlaybackSpeedControls(EditorState& ed, float tb) {
         }
         ImGui::Separator();
         ImGui::TextDisabled("Run frames, then pause");
-        ImGui::SetNextItemWidth(150);
+        ImGui::SetNextItemWidth(UiPx(150));
         ImGui::InputInt("##runframes", &g_runFramesN, 1, 10);
         g_runFramesN = g_runFramesN < 1 ? 1 : (g_runFramesN > 100000 ? 100000 : g_runFramesN);
         ImGui::SameLine();
@@ -6319,7 +6319,7 @@ static void DrawExampleMenuItems(EditorState& ed) {
 
 static void DrawAutosaveMenuItems() {
     ImGui::MenuItem("Enabled", nullptr, &g_autosaveCfg.enabled);
-    ImGui::SetNextItemWidth(150);
+    ImGui::SetNextItemWidth(UiPx(150));
     if (ImGui::SliderFloat("Interval (s)", &g_autosaveCfg.intervalSec, 5.0f, 300.0f, "%.0f")) SaveSettings();
     if (TheAutosave().LastAutosave() > 0.0)
         ImGui::TextDisabled("Last autosave: %.0fs ago",
@@ -10129,7 +10129,7 @@ void DrawProject(EditorState& ed) {
             ImGui::SameLine();
             if (ImGui::SmallButton("Import Settings")) ImGui::OpenPopup("##impset");
         }
-        ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(360), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopup("##impset")) {
             ImGui::Text("%s", sp.filename().string().c_str());
             ImGui::Separator();
@@ -10461,7 +10461,7 @@ void DrawProject(EditorState& ed) {
             for (int i = 0; i < 4; ++i) if (ImGui::MenuItem(sorts[i], nullptr, s_sort == i)) { s_sort = i; prefsChanged = true; }
             ImGui::Separator();
             ImGui::TextDisabled("Tile size");
-            ImGui::SetNextItemWidth(160);
+            ImGui::SetNextItemWidth(UiPx(160));
             ImGui::SliderFloat("##size", &s_cell, 48.0f, 128.0f, "%.0f px");
             prefsChanged |= ImGui::IsItemDeactivatedAfterEdit();
             for (const auto& sz : {std::pair<const char*, float>{"Small", 64.0f}, {"Medium", 96.0f}, {"Large", 128.0f}}) {
@@ -10521,7 +10521,7 @@ void DrawServices(EditorState& ed) {
 
             SectionHeader("Achievements");
             static char ach[64] = "MY_ACHIEVEMENT";
-            ImGui::SetNextItemWidth(180);
+            ImGui::SetNextItemWidth(UiPx(180));
             ImGui::InputText("##ach", ach, sizeof(ach));
             ImGui::SameLine();
             if (ImGui::Button("Unlock")) { s->UnlockAchievement(ach); s->StoreStats(); }
@@ -10537,7 +10537,7 @@ void DrawServices(EditorState& ed) {
 
             SectionHeader("Stats");
             static char stat[64] = "kills";
-            ImGui::SetNextItemWidth(140);
+            ImGui::SetNextItemWidth(UiPx(140));
             ImGui::InputText("##stat", stat, sizeof(stat));
             ImGui::SameLine();
             if (ImGui::Button("+1")) { s->IncrementStat(stat, 1.0f); s->StoreStats(); }
@@ -10547,10 +10547,10 @@ void DrawServices(EditorState& ed) {
             SectionHeader("Leaderboard");
             static char board[64] = "high_score";
             static int  lbScore = 100;
-            ImGui::SetNextItemWidth(140);
+            ImGui::SetNextItemWidth(UiPx(140));
             ImGui::InputText("##board", board, sizeof(board));
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(UiPx(90));
             ImGui::InputInt("##lbscore", &lbScore);
             ImGui::SameLine();
             if (ImGui::Button("Submit##lb")) s->UploadLeaderboardScore(board, lbScore);
@@ -10560,9 +10560,9 @@ void DrawServices(EditorState& ed) {
             SectionHeader("Steam Cloud");
             static char cloudFile[64] = "save.dat";
             static char cloudData[128] = "level=3";
-            ImGui::SetNextItemWidth(120);
+            ImGui::SetNextItemWidth(UiPx(120));
             ImGui::InputText("File##cf", cloudFile, sizeof(cloudFile));
-            ImGui::SetNextItemWidth(200);
+            ImGui::SetNextItemWidth(UiPx(200));
             ImGui::InputText("Data##cd", cloudData, sizeof(cloudData));
             if (ImGui::Button("Write##cloud")) s->CloudWrite(cloudFile, cloudData);
             ImGui::SameLine();
@@ -10587,9 +10587,9 @@ void DrawServices(EditorState& ed) {
                             "this panel is for trying your Title ID before wiring them up.");
         static char pfTitle[32] = "";
         static char pfCustom[64] = "editor-test-user";
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(UiPx(120));
         ImGui::InputTextWithHint("Title ID##pf", "AB12CD", pfTitle, sizeof(pfTitle));
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         ImGui::InputText("Custom ID##pf", pfCustom, sizeof(pfCustom));
         if (ImGui::Button("Login##pf")) {
             pf.Configure(pfTitle);
@@ -10603,9 +10603,9 @@ void DrawServices(EditorState& ed) {
         if (pf.IsLoggedIn()) {
             static char pfStat[48] = "highscore";
             static int  pfVal = 100;
-            ImGui::SetNextItemWidth(140);
+            ImGui::SetNextItemWidth(UiPx(140));
             ImGui::InputText("##pfstat", pfStat, sizeof(pfStat));
-            ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
             ImGui::InputInt("##pfval", &pfVal, 0);
             ImGui::SameLine();
             if (ImGui::Button("Set Stat##pf")) {
@@ -10643,22 +10643,22 @@ void DrawServices(EditorState& ed) {
                 n->maxPlayers = maxP; n->snapshotRate = tick;
             }
         };
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(UiPx(110));
         ImGui::InputInt("Port", &port);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(UiPx(120));
         ImGui::InputText("Name", pname, sizeof(pname));
 
         SectionHeader("Host a game");
-        ImGui::SetNextItemWidth(160); ImGui::InputText("Server##srv", srvName, sizeof(srvName));
-        ImGui::SameLine(); ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(UiPx(160)); ImGui::InputText("Server##srv", srvName, sizeof(srvName));
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(120));
         ImGui::InputText("Password##srv", srvPass, sizeof(srvPass), ImGuiInputTextFlags_Password);
-        ImGui::SetNextItemWidth(120); ImGui::SliderInt("Max##srv", &maxP, 1, 64);
-        ImGui::SameLine(); ImGui::SetNextItemWidth(140); ImGui::SliderFloat("Tick##srv", &tick, 5.0f, 60.0f, "%.0f/s");
+        ImGui::SetNextItemWidth(UiPx(120)); ImGui::SliderInt("Max##srv", &maxP, 1, 64);
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(140)); ImGui::SliderFloat("Tick##srv", &tick, 5.0f, 60.0f, "%.0f/s");
         if (ImGui::Button("Host Game", ImVec2(-1, 0))) { ed.StartHost((std::uint16_t)port); applyHostSettings(); }
 
         SectionHeader("Join a game");
-        ImGui::SetNextItemWidth(180);
+        ImGui::SetNextItemWidth(UiPx(180));
         ImGui::InputText("Address##host", host, sizeof(host));
         ImGui::SameLine();
         if (ImGui::Button("Join")) { ed.StartJoin(host, (std::uint16_t)port); if (ed.net()) { ed.net()->SetLocalName(pname); ed.net()->password = srvPass; } }
@@ -10679,7 +10679,7 @@ void DrawServices(EditorState& ed) {
                 if (m.channel == "chat")
                     log.push_back("#" + std::to_string(m.from) + ": " + m.data);
             });
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(UiPx(220));
             ImGui::InputText("##chat", chat, sizeof(chat));
             ImGui::SameLine();
             if (ImGui::Button("Send") && chat[0]) { n->Send("chat", chat); chat[0] = '\0'; }
@@ -11373,7 +11373,7 @@ void DrawQuitPrompt(EditorState& ed, bool& running) {
             for (const std::string& n : names) ImGui::BulletText("%s", n.c_str());
         }
         ImGui::Separator();
-        if (ImGui::Button("Save", ImVec2(120, 0))) {
+        if (ImGui::Button("Save", ImVec2(UiPx(120), 0))) {
             const bool ok = SaveProject(ed, false);
             g_quitRequested = false; oked::QuitPromptAnswered(quit);
             ImGui::CloseCurrentPopup();
@@ -11383,12 +11383,12 @@ void DrawQuitPrompt(EditorState& ed, bool& running) {
         }
         ImGui::SetItemDefaultFocus();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+        if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) {
             g_quitRequested = false; oked::QuitPromptAnswered(quit);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Don't Save", ImVec2(120, 0))) {
+        if (ImGui::Button("Don't Save", ImVec2(UiPx(120), 0))) {
             running = false; g_quitRequested = false; oked::QuitPromptAnswered(quit);
             ImGui::CloseCurrentPopup();
         }
@@ -11417,7 +11417,7 @@ static void DrawSystemInfoWindow(const EditorState& ed) {
         s_text += "  This information stays on this PC.\n";
     };
     if (!s_wasOpen) { detect(); s_wasOpen = true; }
-    ImGui::SetNextWindowSize(ImVec2(640, 520), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(UiPx(640), UiPx(520)), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("System Information", &g_showSysInfo)) {
         if (ImGui::Button("Copy")) { ImGui::SetClipboardText(s_text.c_str()); ConsoleLog("System information copied to the clipboard."); }
         ImGui::SameLine();
@@ -11678,18 +11678,18 @@ void DrawFileDialogs(EditorState& ed) {
     if (ImGui::BeginPopupModal("2D Character", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("Make an animated 2D character from a sprite sheet.");
         ImGui::TextDisabled("A grid of frames in one image (e.g. a walk cycle). Rows can be facings.");
-        ImGui::SetNextItemWidth(320);
+        ImGui::SetNextItemWidth(UiPx(320));
         ImGui::InputText("##sspath", g_ssPathBuf, sizeof(g_ssPathBuf));
         ImGui::SameLine(0, 4);
         if (oked::TipButton("Browse...", "...##ssbrowse")) {
             PickOpenInto("Sprite sheet", "", okay::filedialog::Filters("Image", {"*.png", "*.jpg", "*.jpeg", "*.bmp"}), g_ssPathBuf, sizeof(g_ssPathBuf));
         }
-        ImGui::SetNextItemWidth(120); ImGui::InputInt("Columns", &g_ssCols);
-        ImGui::SetNextItemWidth(120); ImGui::InputInt("Rows", &g_ssRows);
-        ImGui::SetNextItemWidth(120); ImGui::InputFloat("FPS", &g_ssFps, 1.0f, 0, "%.0f");
+        ImGui::SetNextItemWidth(UiPx(120)); ImGui::InputInt("Columns", &g_ssCols);
+        ImGui::SetNextItemWidth(UiPx(120)); ImGui::InputInt("Rows", &g_ssRows);
+        ImGui::SetNextItemWidth(UiPx(120)); ImGui::InputFloat("FPS", &g_ssFps, 1.0f, 0, "%.0f");
         if (g_ssCols < 1) g_ssCols = 1; if (g_ssRows < 1) g_ssRows = 1; if (g_ssFps < 1) g_ssFps = 1;
         ImGui::Dummy(ImVec2(0, 4));
-        if (ImGui::Button("Create", ImVec2(120, 0)) && g_ssPathBuf[0]) {
+        if (ImGui::Button("Create", ImVec2(UiPx(120), 0)) && g_ssPathBuf[0]) {
             GameObject* go = ed.CreateSprite("2D Character");
             if (auto* sr = go->GetComponent<SpriteRenderer>()) sr->texture = g_ssPathBuf;
             auto* sa = go->GetComponent<SpriteAnimator>();
@@ -11702,7 +11702,7 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -11722,9 +11722,9 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::PopStyleColor();
             ImGui::TextWrapped("Supported: %s", okay::ImportableExtensions().c_str());
             ImGui::TextDisabled("Tip: from Blender 2.8+, export FBX or glTF (.blend files from newer Blender versions don't import).");
-            if (ImGui::Button("Choose Another...", ImVec2(150, 0))) chooseAgain = true;
+            if (ImGui::Button("Choose Another...", ImVec2(UiPx(150), 0))) chooseAgain = true;
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+            if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         } else {
             ImGui::SeparatorText("Found");
             const okay::ModelReport& r = sc.rep;
@@ -11768,7 +11768,7 @@ void DrawFileDialogs(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("For UNRIGGED people/animals: merge the meshes and bind them to the engine's\nhumanoid skeleton with automatic weights. Stand it upright facing +Z.");
             if (g_importMode == 1 && !canBuiltin) g_importMode = 0;
             ImGui::Checkbox("Resize to", &g_importResize);
-            ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
             ImGui::BeginDisabled(!g_importResize);
             ImGui::DragFloat("units tall##imph", &g_importHeight, 0.05f, 0.05f, 500.0f, "%.2f");
             ImGui::EndDisabled();
@@ -11776,7 +11776,7 @@ void DrawFileDialogs(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The scene then keeps working if the original file moves,\nand the model ships with your game.");
 
             ImGui::Spacing();
-            if (ImGui::Button("Import", ImVec2(120, 0))) {
+            if (ImGui::Button("Import", ImVec2(UiPx(120), 0))) {
                 std::string src = sc.path;
                 if (g_importCopy) {
                     std::error_code ec;
@@ -11822,9 +11822,9 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Choose Another...", ImVec2(150, 0))) chooseAgain = true;
+            if (ImGui::Button("Choose Another...", ImVec2(UiPx(150), 0))) chooseAgain = true;
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+            if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         }
         if (chooseAgain) {
             ImGui::CloseCurrentPopup();
@@ -11835,7 +11835,7 @@ void DrawFileDialogs(EditorState& ed) {
 
     ImGui::SetNextWindowPos(c, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Open Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::SetNextItemWidth(320);
+        ImGui::SetNextItemWidth(UiPx(320));
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool openGo = ImGui::InputText("##openpath", g_pathBuf, sizeof(g_pathBuf),
                                        ImGuiInputTextFlags_EnterReturnsTrue);
@@ -11843,18 +11843,18 @@ void DrawFileDialogs(EditorState& ed) {
         if (oked::TipButton("Browse...", "...##openbrowse")) {
             PickOpenInto("Open scene", "", okay::filedialog::Filters("OkaySpace scene", {"*.okayscene"}), g_pathBuf, sizeof(g_pathBuf));
         }
-        if (ImGui::Button("Open", ImVec2(120, 0)) || openGo) {
+        if (ImGui::Button("Open", ImVec2(UiPx(120), 0)) || openGo) {
             RequestLoad(ed, g_pathBuf);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
     ImGui::SetNextWindowPos(c, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Save Scene As", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::SetNextItemWidth(320);
+        ImGui::SetNextItemWidth(UiPx(320));
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool saveGo = ImGui::InputText("##savepath", g_pathBuf, sizeof(g_pathBuf),
                                        ImGuiInputTextFlags_EnterReturnsTrue);
@@ -11863,20 +11863,20 @@ void DrawFileDialogs(EditorState& ed) {
             const std::string def = g_pathBuf[0] ? g_pathBuf : "scene.okayscene";
             PickSaveInto("Save scene as", def, okay::filedialog::Filters("OkaySpace scene", {"*.okayscene"}), g_pathBuf, sizeof(g_pathBuf));
         }
-        if (ImGui::Button("Save", ImVec2(120, 0)) || saveGo) {
+        if (ImGui::Button("Save", ImVec2(UiPx(120), 0)) || saveGo) {
             if (ed.Save(g_pathBuf)) { ConsoleLog("Saved " + std::string(g_pathBuf)); AddRecent(g_pathBuf); ed.Achievement("FIRST_SAVE"); }
             else ConsoleLog("Save failed");
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
     if (g_showInstPrefab) { ImGui::OpenPopup("Instantiate Prefab"); g_showInstPrefab = false; }
     ImGui::SetNextWindowPos(c, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Instantiate Prefab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::SetNextItemWidth(320);
+        ImGui::SetNextItemWidth(UiPx(320));
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool prefabGo = ImGui::InputText("##prefabpath", g_prefabBuf, sizeof(g_prefabBuf),
                                          ImGuiInputTextFlags_EnterReturnsTrue);
@@ -11884,7 +11884,7 @@ void DrawFileDialogs(EditorState& ed) {
         if (oked::TipButton("Browse...", "...##prefabbrowse")) {
             PickOpenInto("Instantiate prefab", "", okay::filedialog::Filters("OkaySpace prefab", {"*.okayprefab"}), g_prefabBuf, sizeof(g_prefabBuf));
         }
-        if (ImGui::Button("Instantiate", ImVec2(120, 0)) || prefabGo) {
+        if (ImGui::Button("Instantiate", ImVec2(UiPx(120), 0)) || prefabGo) {
             ed.PushUndo();
             std::string err;
             GameObject* r = SceneSerializer::InstantiateFromFile(ed.scene(), g_prefabBuf, &err);
@@ -11893,7 +11893,7 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -11905,14 +11905,14 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::TextDisabled("Clone the selected object in a repeating row/grid.");
         ImGui::Spacing();
         if (g_arrCount < 2) g_arrCount = 2; if (g_arrCount > 512) g_arrCount = 512;
-        ImGui::SetNextItemWidth(160); ImGui::InputInt("Count (incl. original)", &g_arrCount);
-        ImGui::SetNextItemWidth(300); ImGui::DragFloat3("Offset / step", g_arrOffset, 0.05f);
+        ImGui::SetNextItemWidth(UiPx(160)); ImGui::InputInt("Count (incl. original)", &g_arrCount);
+        ImGui::SetNextItemWidth(UiPx(300)); ImGui::DragFloat3("Offset / step", g_arrOffset, 0.05f);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("World-space translation added for each successive copy.");
-        ImGui::SetNextItemWidth(300); ImGui::DragFloat3("Rotate / step (deg)", g_arrRot, 0.5f);
+        ImGui::SetNextItemWidth(UiPx(300)); ImGui::DragFloat3("Rotate / step (deg)", g_arrRot, 0.5f);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Euler rotation added for each successive copy (e.g. spokes of a wheel).");
         ImGui::Spacing();
         GameObject* src = ed.selected();
-        if (ImGui::Button("Create", ImVec2(120, 0)) && src) {
+        if (ImGui::Button("Create", ImVec2(UiPx(120), 0)) && src) {
             ed.PushUndo();
             std::string blob = SceneSerializer::SerializeObject(*src);
             Vec3 base = src->transform->localPosition;
@@ -11932,7 +11932,7 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -12973,7 +12973,7 @@ void ShowErrorPopup(const std::string& title, const std::string& text) {
 static void DrawErrorPopup() {
     if (g_errOpen) okayed::modalguard::OpenModalWhenFree("Something went wrong");   // (waits for a question already on screen)
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(UiPx(520), 0), ImGuiCond_Always);
     if (ImGui::BeginPopupModal("Something went wrong", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.55f, 0.50f, 1.0f));
         ImGui::TextWrapped("%s", g_errTitle.c_str());
@@ -12981,7 +12981,7 @@ static void DrawErrorPopup() {
         ImGui::Dummy(ImVec2(0, 2));
         ImGui::TextWrapped("%s", g_errText.c_str());
         ImGui::Dummy(ImVec2(0, 6));
-        if (ImGui::Button("OK", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { g_errOpen = false; ImGui::CloseCurrentPopup(); }
+        if (ImGui::Button("OK", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { g_errOpen = false; ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
 }
@@ -13019,7 +13019,7 @@ static void DrawSavePrompt(EditorState& ed) {
     g_imguiDialogs.ed = &ed; if (!CurrentDialogs()) SetDialogs(&g_imguiDialogs);
     if (g_savePromptOpen) okayed::modalguard::OpenModalWhenFree("Save changes?");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(480, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(UiPx(480), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("Save changes?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::TextWrapped("Save changes to \"%s\" before %s?", OpenSceneLabel(ed).c_str(), g_savePromptWhat.c_str());
     ImGui::Dummy(ImVec2(0, 2));
@@ -13043,7 +13043,7 @@ static void DrawSavePrompt(EditorState& ed) {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, AccentCol(1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive,  AccentCol(0.75f));
     ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
-    const bool save = ImGui::Button("Save", ImVec2(120, 0));
+    const bool save = ImGui::Button("Save", ImVec2(UiPx(120), 0));
     ImGui::PopStyleColor(4);
     if (save) {
         if (ed.isPlaying()) { okay::editor::apreview::Stop(ed.scene()); ed.Stop(); }   // save the edited scene, not the running copy
@@ -13052,9 +13052,9 @@ static void DrawSavePrompt(EditorState& ed) {
         else g_savePromptError = g_lastSaveError;                                       // stay open: choose again
     }
     ImGui::SameLine();
-    if (ImGui::Button("Don't Save", ImVec2(120, 0))) finish(true);
+    if (ImGui::Button("Don't Save", ImVec2(UiPx(120), 0))) finish(true);
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) finish(false);
+    if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) finish(false);
     ImGui::EndPopup();
 }
 
@@ -13177,7 +13177,7 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
     }
     if (!recent.empty()) {
         if (!plan.locationProblem.empty()) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + labelW);
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         if (ImGui::BeginCombo("##nprecent", "Recent locations")) {
             for (const std::string& r : recent)
                 if (ImGui::Selectable(FitPathEnd(r, 360).c_str())) std::snprintf(f.loc, sizeof(f.loc), "%s", r.c_str());
@@ -13237,7 +13237,7 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, AccentCol(1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive,  AccentCol(0.75f));
     ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
-    const bool pressed = ImGui::Button("Create project", ImVec2(170, 32));
+    const bool pressed = ImGui::Button("Create project", ImVec2(UiPx(170), UiPx(32)));
     ImGui::PopStyleColor(4);
     ImGui::EndDisabled();
     if (!can && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", plan.Problem().c_str());
@@ -13253,14 +13253,14 @@ static void DrawNewProjectDialog(EditorState& ed) {
         ImGui::OpenPopup("New Project");
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(680, 0), ImGuiCond_Always);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(680, 0), ImVec2(680, ImGui::GetMainViewport()->Size.y - 24.0f));
+    ImGui::SetNextWindowSize(ImVec2(UiPx(680), 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(UiPx(680), 0), ImVec2(UiPx(680), ImGui::GetMainViewport()->Size.y - 24.0f));
     if (!ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::TextWrapped("A project is a folder with your scenes, scripts and assets. It opens here when it is made.");
     ImGui::Dummy(ImVec2(0, 4));
     const bool create = DrawNewProjectForm(g_npForm);
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(100, 32)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Cancel", ImVec2(UiPx(100), UiPx(32))) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
     if (create) {
         const std::string root = g_npForm.plan.root.string();
         const std::string tpl = okayproj::Templates()[(std::size_t)g_npForm.tpl].title;
@@ -13284,8 +13284,8 @@ void DrawProjectGate(EditorState& ed) {
     namespace fs = std::filesystem;
     if (!okayed::modalguard::OpenModalWhenFree("Open a project")) return;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(680, 0), ImGuiCond_Always);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(680, 0), ImVec2(680, ImGui::GetMainViewport()->Size.y - 24.0f));
+    ImGui::SetNextWindowSize(ImVec2(UiPx(680), 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(UiPx(680), 0), ImVec2(UiPx(680), ImGui::GetMainViewport()->Size.y - 24.0f));
     if (!ImGui::BeginPopupModal("Open a project", nullptr,
                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize))
         return;
@@ -13322,7 +13322,7 @@ void DrawProjectGate(EditorState& ed) {
                     FitPathEnd(root.string(), rowW - 20 - (exists ? 0 : 90)).c_str());
         if (!exists) {
             ImGui::SameLine();
-            if (ImGui::Button("Remove", ImVec2(80, 34))) removeScene = r;
+            if (ImGui::Button("Remove", ImVec2(UiPx(80), UiPx(34)))) removeScene = r;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Forget this project (its files, if any, are not touched)");
         }
         ImGui::PopID();
@@ -13331,7 +13331,7 @@ void DrawProjectGate(EditorState& ed) {
     if (!removeScene.empty()) { g_recent.erase(std::remove(g_recent.begin(), g_recent.end(), removeScene), g_recent.end()); SaveRecent(); }
     if (!shown) ImGui::TextDisabled("  None yet.");
     ImGui::Dummy(ImVec2(0, 4));
-    if (ImGui::Button("Open a project folder\xE2\x80\xA6", ImVec2(220, 30))) OpenProjectFolderDialog(ed, DefaultProjectsLocation());
+    if (ImGui::Button("Open a project folder\xE2\x80\xA6", ImVec2(UiPx(220), UiPx(30)))) OpenProjectFolderDialog(ed, DefaultProjectsLocation());
     ImGui::Dummy(ImVec2(0, 8));
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, 4));
@@ -13342,7 +13342,7 @@ void DrawProjectGate(EditorState& ed) {
         g_newProjectModules = g_npForm.modules;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Quit", ImVec2(100, 32))) { g_quitRequested = true; g_quitNoPrompt = true; }   // no project open yet: nothing to save
+    if (ImGui::Button("Quit", ImVec2(UiPx(100), UiPx(32)))) { g_quitRequested = true; g_quitNoPrompt = true; }   // no project open yet: nothing to save
     if (!g_openScenePath.empty() || !g_newProjectRoot.empty()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
@@ -13454,7 +13454,7 @@ void DrawRecoveryPopup(EditorState& ed) {
         ImGui::Separator();
         bool close = false;
         ImGui::BeginDisabled(!s_recoverError.empty());
-        if (ImGui::Button("Recover", ImVec2(130, 0))) {
+        if (ImGui::Button("Recover", ImVec2(UiPx(130), 0))) {
             std::string text, err;
             std::ifstream f(g_recoverPath, std::ios::binary);
             std::stringstream ss; if (f) ss << f.rdbuf();
@@ -13470,13 +13470,13 @@ void DrawRecoveryPopup(EditorState& ed) {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Discard", ImVec2(130, 0))) {
+        if (ImGui::Button("Discard", ImVec2(UiPx(130), 0))) {
             std::error_code rc; std::filesystem::remove(g_recoverPath, rc);
             close = true;
         }
         if (!s_recoverError.empty()) {
             ImGui::SameLine();
-            if (ImGui::Button("Keep for later", ImVec2(130, 0))) close = true;   // leaves the file; offered again when the scene is opened
+            if (ImGui::Button("Keep for later", ImVec2(UiPx(130), 0))) close = true;   // leaves the file; offered again when the scene is opened
         }
         if (close) { g_recoverPath.clear(); s_recoverError.clear(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
@@ -13516,23 +13516,23 @@ void DrawAboutPopup() {
         ImGui::EndGroup();
         ImGui::Spacing();
         ImGui::Separator();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + UiPx(380.0f));
         ImGui::TextWrapped("A C++ game engine. Build 2D/3D scenes, "
                            "script them, and export a standalone game with File > Build Game.");
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
         ImGui::TextDisabled("OkayUI  ·  okay::platform (%s)", okay::platform::Default() ? okay::platform::Default()->Name() : "none");
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f); ImGui::TextDisabled("%s", okay::ownstack::Describe("okayui").c_str()); ImGui::PopTextWrapPos();   // which parts are ours (docs/status/own_stack_rollout.md)
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + UiPx(380.0f)); ImGui::TextDisabled("%s", okay::ownstack::Describe("okayui").c_str()); ImGui::PopTextWrapPos();   // which parts are ours (docs/status/own_stack_rollout.md)
         {   // the update signature check: ON, or OFF with the reason (docs/online/security.md "Updater signing")
             static const okayupdate::SigStatus sigStatus = okayupdate::SignatureStatus(okayupdate::BuiltInTrustedKeys());
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + UiPx(380.0f));
             ImGui::TextColored(sigStatus.state == okayupdate::SigState::On ? ImVec4(0.45f, 0.80f, 0.55f, 1.0f) : ImVec4(0.93f, 0.74f, 0.35f, 1.0f), "%s", sigStatus.line.c_str());
             ImGui::PopTextWrapPos();
         }
         ImGui::Spacing();
-        if (ImGui::Button("Close", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Close", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
-        if (ImGui::Button("Copy version info", ImVec2(150, 0))) {
+        if (ImGui::Button("Copy version info", ImVec2(UiPx(150), 0))) {
             char vb[128];
             std::snprintf(vb, sizeof(vb), "OkaySpace v%s (OkayUI, okay::platform %s)",
                           OKAY_ENGINE_VERSION, okay::platform::Default() ? okay::platform::Default()->Name() : "none");
@@ -13602,7 +13602,7 @@ void DrawProjectSettings(EditorState& ed) {
             if (insp->DockId) ImGui::SetNextWindowDockID(insp->DockId, ImGuiCond_Always);
         ImGui::SetNextWindowFocus();
     } else {
-        ImGui::SetNextWindowSize(ImVec2(460, 0), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(460), 0), ImGuiCond_FirstUseEver);
     }
     if (ImGui::Begin("Project Settings", &g_showProjectSettings)) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);   // wrapped: it ran off the window's edge
@@ -13705,10 +13705,10 @@ void DrawProjectSettings(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_Button, AccentCol(0.85f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, AccentCol(1.0f));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-        if (ImGui::Button("Save", ImVec2(110, 0))) { SaveProjectSettings(); ConsoleLog("Project settings saved"); }
+        if (ImGui::Button("Save", ImVec2(UiPx(110), 0))) { SaveProjectSettings(); ConsoleLog("Project settings saved"); }
         ImGui::PopStyleColor(3);
         ImGui::SameLine();
-        if (ImGui::Button("Use in Build", ImVec2(120, 0))) {
+        if (ImGui::Button("Use in Build", ImVec2(UiPx(120), 0))) {
             BuildFromProjectDefaults(g_build, g_project);
             ConsoleLog("Build settings set from project defaults");
         }
@@ -13720,7 +13720,7 @@ void DrawProjectSettings(EditorState& ed) {
 
 void DrawUpdatePopup(EditorState& ed) {
     if (g_openUpdatePopup) { ImGui::OpenPopup("Engine Update"); g_openUpdatePopup = false; }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(420, 0), ImVec2(560, 520));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(UiPx(420), 0), ImVec2(UiPx(560), UiPx(520)));
     if (ImGui::BeginPopupModal("Engine Update", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const updater::UpdateInfo& u = g_update;
         if (!u.error.empty()) {
@@ -13753,13 +13753,13 @@ void DrawUpdatePopup(EditorState& ed) {
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button("Later", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+            if (ImGui::Button("Later", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         } else {
             ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1), "You're up to date.");
             ImGui::Text("Installed version: v%s", u.current.c_str());
             if (!u.note.empty()) ImGui::TextWrapped("%s", u.note.c_str());   // a newer version with the same editor program
             ImGui::Separator();
-            if (ImGui::Button("OK", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+            if (ImGui::Button("OK", ImVec2(UiPx(120), 0))) ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
@@ -43696,7 +43696,7 @@ static void DrawPrefabLeavePrompt(EditorState& ed) {
     if (g_prefabLeaveDepth >= 0 && !ed.InPrefabMode()) g_prefabLeaveDepth = -1;
     if (g_prefabLeaveDepth >= 0) okayed::modalguard::OpenModalWhenFree("Save prefab changes?");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(480, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(UiPx(480), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("Save prefab changes?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     const auto crumbs = ed.PrefabCrumbs();
     ImGui::TextWrapped("Save your changes before going back to %s?", g_prefabLeaveDepth >= 0 && g_prefabLeaveDepth < (int)crumbs.size() ? crumbs[(size_t)g_prefabLeaveDepth].label.c_str() : "the scene");
@@ -43706,7 +43706,7 @@ static void DrawPrefabLeavePrompt(EditorState& ed) {
     if (!g_prefabLeaveError.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.55f, 0.50f, 1.0f)); ImGui::TextWrapped("Couldn't save: %s", g_prefabLeaveError.c_str()); ImGui::PopStyleColor(); }
     ImGui::Dummy(ImVec2(0, 8));
     const int depth = g_prefabLeaveDepth;
-    if (ImGui::Button("Save", ImVec2(120, 0))) {
+    if (ImGui::Button("Save", ImVec2(UiPx(120), 0))) {
         std::string err;
         // Save first (nothing is rebuilt by it), so a failure keeps the question open; then leaving is queued.
         const bool ok = ed.SaveAllPrefabLevels(&err, depth + 1);
@@ -43714,9 +43714,9 @@ static void DrawPrefabLeavePrompt(EditorState& ed) {
         else g_prefabLeaveError = err;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Don't Save", ImVec2(120, 0))) { g_prefabLeaveDepth = -1; ImGui::CloseCurrentPopup(); LeavePrefabNow(ed, depth, false); }
+    if (ImGui::Button("Don't Save", ImVec2(UiPx(120), 0))) { g_prefabLeaveDepth = -1; ImGui::CloseCurrentPopup(); LeavePrefabNow(ed, depth, false); }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { g_prefabLeaveDepth = -1; ImGui::CloseCurrentPopup(); }
+    if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { g_prefabLeaveDepth = -1; ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
 // The bar at the top of the Scene view while a prefab is open: Back, the crumbs (Scene > Prefab > Nested, each one a
@@ -43828,7 +43828,7 @@ static void DrawActionPrompt(EditorState& ed) {
     okay::editor::vsed::VsDirtyTitles(names);
     for (const std::string& n : names) ImGui::BulletText("%s", n.c_str());
     ImGui::Spacing();
-    if (ImGui::Button("Save", ImVec2(120, 0))) {
+    if (ImGui::Button("Save", ImVec2(UiPx(120), 0))) {
         // While playing, Stop first so the edit-time scene is what gets saved (issue #888, finding 85).
         const auto act = static_cast<okay::editor::PendingAction>(g_pendingAction);
         const bool ran = okay::editor::RunSaveBefore(act, ed.isPlaying(),
@@ -43842,12 +43842,12 @@ static void DrawActionPrompt(EditorState& ed) {
     }
     ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (ImGui::Button("Cancel", ImVec2(UiPx(120), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         g_pendingAction = 0; g_pendingPath.clear();
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Don't Save", ImVec2(120, 0))) {
+    if (ImGui::Button("Don't Save", ImVec2(UiPx(120), 0))) {
         RunPendingAction(ed);
         ImGui::CloseCurrentPopup();
     }
@@ -43882,7 +43882,7 @@ static bool DocRecoveryMayAsk(EditorState& ed, bool projectsAllowed) {
 static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     if (TheAutosave().Offers().empty() || !DocRecoveryMayAsk(ed, projectsAllowed)) return;
     if (!okayed::modalguard::OpenModalWhenFree("Restore recovered work?")) return;   // after "Recover Autosave" is answered (DrawRecoveryPopup)
-    ImGui::SetNextWindowSize(ImVec2(640, 0), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(UiPx(640), 0), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (!ImGui::BeginPopupModal("Restore recovered work?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     const okay::editor::docrec::Offer& o = TheAutosave().Offers().front();
@@ -43916,7 +43916,7 @@ static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     const bool tried = !g_docRestoreError.empty();   // a second Restore would open the parts that did come back twice
     bool restored = false;
     ImGui::BeginDisabled(!o.readable || tried);
-    if (ImGui::Button("Restore", ImVec2(120, 0))) {
+    if (ImGui::Button("Restore", ImVec2(UiPx(120), 0))) {
         const okay::editor::docrec::RestoreOutcome r = ApplyRecoveredBundle(ed);
         if (r.Ok()) restored = true;   // the copy is deleted below, once nothing here reads `o` any more
         else g_docRestoreError = r.Describe();
@@ -43927,17 +43927,17 @@ static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     if (o.readable && !tried) ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
     ImGui::BeginDisabled(!o.readable);
-    if (ImGui::Button(g_docCompare ? "Hide compare" : "Compare", ImVec2(120, 0))) {
+    if (ImGui::Button(g_docCompare ? "Hide compare" : "Compare", ImVec2(UiPx(120), 0))) {
         g_docCompare = !g_docCompare;
         if (g_docCompare) g_docCompareRows = okay::editor::docrec::CompareRows(o.docs);
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !o.readable) ImGui::SetTooltip("This copy can't be read, so there is nothing to compare.");
     ImGui::SameLine();
-    const bool keep = ImGui::Button("Keep for later", ImVec2(120, 0));
+    const bool keep = ImGui::Button("Keep for later", ImVec2(UiPx(120), 0));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close this question and leave the recovery copy in the okay_recovery folder.\nIt is offered again the next time the editor starts.");
     ImGui::SameLine();
-    const bool discard = ImGui::Button("Discard", ImVec2(120, 0));
+    const bool discard = ImGui::Button("Discard", ImVec2(UiPx(120), 0));
     if (g_docCompare && o.readable) {
         ImGui::Separator();
         ImGui::BeginChild("##reccompare", ImVec2(600, 220), ImGuiChildFlags_Borders);
@@ -44213,7 +44213,7 @@ static void DrawSignInGate() {
     const char* title = "Sign in to OkaySpace###SignInGate";
     if (!okayed::modalguard::OpenModalWhenFree(title)) return;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(460, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(UiPx(460), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize)) return;
     okay::account::AccountService& acct = okay::Account::Get();
     if (g_signin == Phase::Checking) {
@@ -44224,9 +44224,9 @@ static void DrawSignInGate() {
         ImGui::TextWrapped("%s", g_signinMsg.c_str());
         ImGui::TextDisabled("The editor opens once the server confirms your sign-in.");
         ImGui::Dummy(ImVec2(0, 6));
-        if (ImGui::Button("Try again", ImVec2(140, 30))) StartSessionCheck();
+        if (ImGui::Button("Try again", ImVec2(UiPx(140), UiPx(30)))) StartSessionCheck();
         ImGui::SameLine();
-        if (ImGui::Button("Sign in with another account", ImVec2(0, 30))) { acct.Logout(); g_signinMsg.clear(); g_signin = Phase::NeedSignIn; }
+        if (ImGui::Button("Sign in with another account", ImVec2(0, UiPx(30)))) { acct.Logout(); g_signinMsg.clear(); g_signin = Phase::NeedSignIn; }
     } else {
         ImGui::TextWrapped("Sign in with your OkaySpace account to use the editor.");
         if (!g_signinMsg.empty()) {   // wrapped: a "not reached" message carries a second line with the reason (AccountService)
@@ -44241,17 +44241,17 @@ static void DrawSignInGate() {
         ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##siemail", acct.UsesEmail() ? "Email" : "Username", email, sizeof email);
         ImGui::SetNextItemWidth(-1);
         const bool enter = ImGui::InputTextWithHint("##sipass", "Password", pass, sizeof pass, ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
-        if ((ImGui::Button(busy ? "Signing in..." : "Sign in", ImVec2(140, 30)) || enter) && StartSignInJob(SignInJob::Login, email, pass)) {
+        if ((ImGui::Button(busy ? "Signing in..." : "Sign in", ImVec2(UiPx(140), UiPx(30))) || enter) && StartSignInJob(SignInJob::Login, email, pass)) {
             g_signin = Phase::SigningIn; g_signinMsg.clear();
             std::memset(pass, 0, sizeof pass);
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Create account", ImVec2(0, 30))) StartLauncher(FindLauncherExe());   // sign-up lives in the launcher
+        if (ImGui::Button("Create account", ImVec2(0, UiPx(30)))) StartLauncher(FindLauncherExe());   // sign-up lives in the launcher
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Opens the OkaySpace launcher, where you can make an account");
         ImGui::SameLine();
         ImGui::BeginDisabled(busy || g_signinJob != nullptr);
-        if (ImGui::Button("Forgot password?", ImVec2(0, 30))) {
+        if (ImGui::Button("Forgot password?", ImVec2(0, UiPx(30)))) {
             if (!email[0]) s_resetNote = "Type your email above first.";
             else if (StartSignInJob(SignInJob::Reset, email)) s_resetNote = "Sending...";
         }
@@ -44260,7 +44260,7 @@ static void DrawSignInGate() {
     }
     ImGui::Dummy(ImVec2(0, 6));
     ImGui::Separator();
-    if (ImGui::Button("Quit", ImVec2(100, 28))) { g_quitRequested = true; g_quitNoPrompt = true; }   // the sign-in window is itself a modal: a save prompt would wait for it forever
+    if (ImGui::Button("Quit", ImVec2(UiPx(100), UiPx(28)))) { g_quitRequested = true; g_quitNoPrompt = true; }   // the sign-in window is itself a modal: a save prompt would wait for it forever
     ImGui::EndPopup();
 }
 

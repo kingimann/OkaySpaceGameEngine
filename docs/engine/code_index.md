@@ -10,7 +10,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | Folder | Files | Names | Page |
 |---|---|---|---|
 | engine-AI | 8 | 42 | [code_index/engine-AI.md](code_index/engine-AI.md) |
-| engine-Animation | 14 | 134 | [code_index/engine-Animation.md](code_index/engine-Animation.md) |
+| engine-Animation | 15 | 181 | [code_index/engine-Animation.md](code_index/engine-Animation.md) |
 | engine-AntiCheat | 19 | 256 | [code_index/engine-AntiCheat.md](code_index/engine-AntiCheat.md) |
 | engine-Audio | 12 | 36 | [code_index/engine-Audio.md](code_index/engine-Audio.md) |
 | engine-Automation | 6 | 95 | [code_index/engine-Automation.md](code_index/engine-Automation.md) |

@@ -91,7 +91,7 @@ private:
     bool m_started = false, m_done = false;
 };
 
-// ---- Token counts ------------------------------------------------------------------------------------------------------
+// ---- Token counts ------------------------------------------------------------------------------------------------------   // lint-allow: secret (a heading, not a secret)
 
 struct Usage {
     long long input = 0;        ///< input tokens billed at the full price

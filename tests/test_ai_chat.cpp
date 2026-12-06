@@ -174,7 +174,7 @@ void TestUsage() {
 
 void TestChats(const std::filesystem::path& dir) {
     TEST_STEP("chats");
-    const std::string fakeKey = "sk-ant-api03-FAKE-KEY-THAT-MUST-NEVER-BE-SAVED";
+    const std::string fakeKey = "sk-ant-api03-FAKE-KEY-THAT-MUST-NEVER-BE-SAVED";   // lint-allow: secret (a made-up key: the test checks it is never saved)
     ChatStore store;
     store.SetFolder(dir.u8string());
     Conversation& c = store.New(1000);

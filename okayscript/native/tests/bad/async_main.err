@@ -1,0 +1,1 @@
+bad/async_main.okay:4:16: error OS2201: `main` cannot be async: it starts the program's tasks and waits for them (call an async function and `Wait()` for its task)

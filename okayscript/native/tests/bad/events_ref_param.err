@@ -1,0 +1,1 @@
+bad/events_ref_param.okay:3:18: error OS2222: an event's parameters are read only: its handlers get the values lent (no `ref`)

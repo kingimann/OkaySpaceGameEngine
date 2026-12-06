@@ -1,0 +1,5 @@
+// Design note 73: `emit` raises an event, not a plain function.
+function Show(int v) {
+    print(v)
+}
+emit Show(3)

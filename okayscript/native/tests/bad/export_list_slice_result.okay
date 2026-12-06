@@ -1,0 +1,5 @@
+// Round E8 (X27): a slice result cannot cross the C boundary.
+function Rest(long[] s) -> long[] { return s[1..] }
+export "C" "okay_" {
+    rest = Rest
+}

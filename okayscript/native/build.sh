@@ -182,6 +182,7 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/profile/run_profile.sh "$BP/okayscript" || status=1
   bash tests/fmt/run_fmt.sh "$BP/okayscript" || status=1
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
+  bash tests/shipped_examples.sh "$BP/okayscript" || status=1  # examples/okayscript_native, what releases ship
   # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
   # the AArch64 simulator and (with the CPU's counter, when the machine allows it) on x86-64, against
   # tests/bench/baseline.txt; more than the allowed rise fails.

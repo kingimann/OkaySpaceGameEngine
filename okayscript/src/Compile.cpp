@@ -348,6 +348,19 @@ private:
             }
             case ExprKind::Call: {
                 auto& e = static_cast<const CallExpr&>(ex);
+                if (e.name == "__await" && e.args.size() == 1) {   // `await task` (design note 73)
+                    Expression(*e.args[0]);
+                    Emit(Op::Await, e.line);
+                    return;
+                }
+                if (e.name == "__emit" && !e.args.empty()) {   // `emit Died(args)` (design note 73)
+                    for (auto& a : e.args) Expression(*a);
+                    const std::size_t at = Emit(Op::Emit, (int)e.args.size() - 1);
+                    c.code[at].b = e.line;
+                    Drop((int)e.args.size());
+                    Push();
+                    return;
+                }
                 bool named = false;
                 for (auto& n : e.argNames) if (!n.empty()) named = true;
                 for (auto& a : e.args) Expression(*a);
@@ -803,6 +816,7 @@ const char* OpName(Op op) {
         case Op::Return: return "return"; case Op::ReturnNone: return "return_none";
         case Op::EndFlow: return "end_flow"; case Op::LoopInit: return "loop_init"; case Op::LoopCount: return "loop_count";
         case Op::End: return "end";
+        case Op::Await: return "await"; case Op::Emit: return "emit";
         case Op::Count: break;
     }
     return "?";
@@ -813,8 +827,9 @@ ChunkPtr CompileBody(const StmtList& body) {
     comp.Body(body);
     return std::make_shared<const Chunk>(std::move(comp.c));
 }
-ChunkPtr CompileFunction(const std::vector<std::string>& params, const StmtList& body) {
+ChunkPtr CompileFunction(const std::vector<std::string>& params, const StmtList& body, bool isAsync) {
     Compiler comp;
+    comp.c.async = isAsync;
     comp.Function(params, body);
     return std::make_shared<const Chunk>(std::move(comp.c));
 }
@@ -826,7 +841,7 @@ ChunkPtr CompileExpr(const Expr& e) {
 
 namespace {
 void CompileDecl(const FunctionDecl& fn) {
-    if (!fn.code) fn.code = CompileFunction(fn.params, fn.body);
+    if (!fn.code) fn.code = CompileFunction(fn.params, fn.body, fn.isAsync);
     if (fn.defaultCode.size() < fn.defaults.size()) fn.defaultCode.resize(fn.defaults.size());
     for (std::size_t i = 0; i < fn.defaults.size(); ++i)
         if (fn.defaults[i] && !fn.defaultCode[i]) fn.defaultCode[i] = CompileExpr(*fn.defaults[i]);
@@ -883,6 +898,7 @@ std::string Disassemble(const Chunk& c) {
             case Op::JumpIfTrueKeep: case Op::EndFlow: case Op::LoopInit: case Op::PushDefault:
             case Op::JumpIfNullishNull: case Op::JumpUnlessNullishKeep: case Op::SwitchCase: case Op::TryPop:
             case Op::MakeList: case Op::MakeMap: case Op::Throw: case Op::Yield: case Op::GenYield:
+            case Op::Await: case Op::Emit:
                 o << ' ' << in.a; break;
             case Op::LoopCount: o << ' ' << in.a << ' ' << str(in.k); break;
             case Op::MakeLambda: o << ' ' << in.k; break;

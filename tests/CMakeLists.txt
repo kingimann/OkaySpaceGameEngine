@@ -960,6 +960,10 @@ add_executable(test_path_safety test_path_safety.cpp)
 target_include_directories(test_path_safety PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME path_safety COMMAND test_path_safety)
 
+add_executable(test_css_color test_css_color.cpp)
+target_include_directories(test_css_color PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME css_color COMMAND test_css_color)
+
 add_executable(test_net_relay test_net_relay.cpp)
 target_link_libraries(test_net_relay PRIVATE okay::engine)
 add_test(NAME net_relay COMMAND test_net_relay)

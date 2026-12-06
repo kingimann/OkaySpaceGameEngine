@@ -10,7 +10,7 @@
 //     and the same file names;
 //   - for each line `FUNCTION LINE:COL` of expected.rows: a row at that line and column exists, and its address lies inside
 //     the function of that name in the trace table (the table's function ranges).
-// When the executable has .debug_info and .debug_abbrev (x86-64 programs), it also decodes them as DWARF 5 (7.5: the unit
+// When the executable has .debug_info and .debug_abbrev (x86-64 and AArch64 programs), it also decodes them as DWARF 5 (7.5: the unit
 // header, the abbreviation table and every entry with its attribute forms) and checks: version 5, one compile unit whose
 // line table is .debug_line at offset 0 and whose range covers the code, every type reference lands on an entry, every
 // subprogram starts where a function of the trace table starts and ends inside the code, every location is a known

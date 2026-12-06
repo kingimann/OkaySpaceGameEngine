@@ -127,7 +127,8 @@ struct Image {
     // Debug information for outside debuggers (obj/debug_info.hpp, written into executables with .debug_line): each
     // function's code range, its frame base and where each of its named variables lives, as DWARF 5 location
     // expressions the target's selector writes (section 2.5, 2.6; empty: no location, a debugger shows "optimized out");
-    // and the types they name (Module::debugTypes). Only the x86-64 selector records them today. No bytes change.
+    // and the types they name (Module::debugTypes). The x86-64 and AArch64 selectors record them (recordDebugFunction,
+    // obj/debug_info.hpp); the PE writer turns them into a PDB (obj/pdb.hpp). No bytes change.
     struct DebugVarLoc {
         std::string name;
         int type = -1;
@@ -143,6 +144,7 @@ struct Image {
         int line = 0;
         std::vector<unsigned char> frameBase;
         std::vector<DebugVarLoc> vars;
+        int result = -1;  // Function::debugResult
     };
     std::vector<DebugFunc> debugFuncs;
     std::vector<DebugType> debugTypes;

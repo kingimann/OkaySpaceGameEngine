@@ -50,7 +50,9 @@ for cpp in "${programs[@]}"; do
   done
   code=0
   [[ -f "$base.code" ]] && code="$(tr -d '[:space:]' < "$base.code")"
-  cp "$base.out" "$OUT/$name.out"
+  # NAME.windows-x64.out: what the program prints on the Windows runner when that differs (the programs that read
+  # repository files find no checkout there, compare_util.hpp RepoHere).
+  if [[ -f "$base.windows-x64.out" ]]; then cp "$base.windows-x64.out" "$OUT/$name.out"; else cp "$base.out" "$OUT/$name.out"; fi
   if [[ -f "$base.err" ]]; then cp "$base.err" "$OUT/$name.err"; else : > "$OUT/$name.err"; fi
   echo "$name $code text" >> "$OUT/expect.txt"
   count=$((count + 1))

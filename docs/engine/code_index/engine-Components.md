@@ -255,26 +255,26 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/Damage.hpp`
 
-- `DamageType` enum, line 19: What kind of damage a hit is. A Health Stat can resist each kind separately.
-- `DamageTypeName` function, line 25
-- `DamageTypeFromName` function, line 31: Case-insensitive name to type (for scripts and Visual Script text). False if unknown.
-- `DamageEvent` struct, line 45: One hit. 'amount' is what was asked for; 'dealt' is filled in with what really came off the
-- `SaneDamage` function, line 66: A damage amount that makes sense: NaN and zero or negative amounts give 0 (no damage);
-- `SaneHeal` function, line 71: The same for healing.
-- `DamageListeners` struct, line 76: Listeners told about every hit, heal and death on any health holder. Add yours with the
-- `Listeners` function, line 81
-- `AddDamagedListener` function, line 82
-- `AddHealedListener` function, line 83
-- `AddDeathListener` function, line 84
-- `ClearDamageListeners` function, line 85
-- `NotifyDamaged` function, line 88: Each walk goes over a copy of the list, so a listener may add (or clear) listeners while it is told;
-- `NotifyHealed` function, line 92
-- `NotifyDeath` function, line 96
-- `DealDamage` function, line 104: The one way to hurt something. Finds the object's health holder (Health Stat first, then
-- `HealObject` function, line 108: Heal the object's health holder. Returns the health really gained.
-- `KillObject` function, line 111: Kill every health holder on the object outright: god mode, i-frames, armor, resistance and an NPC's
-- `HealthOf` function, line 113: Current / max health of whichever holder the object has (false if none).
-- `IsObjectDead` function, line 115: True if the object has a health holder and it is dead.
+- `DamageType` enum, line 20: What kind of damage a hit is. A Health Stat can resist each kind separately.
+- `DamageTypeName` function, line 26
+- `DamageTypeFromName` function, line 32: Case-insensitive name to type (for scripts and Visual Script text). False if unknown.
+- `DamageEvent` struct, line 46: One hit. 'amount' is what was asked for; 'dealt' is filled in with what really came off the
+- `SaneDamage` function, line 67: A damage amount that makes sense: NaN and zero or negative amounts give 0 (no damage);
+- `SaneHeal` function, line 69: The same for healing.
+- `DamageListeners` struct, line 74: Listeners told about every hit, heal and death on any health holder. Add yours with the
+- `Listeners` function, line 79
+- `AddDamagedListener` function, line 80
+- `AddHealedListener` function, line 81
+- `AddDeathListener` function, line 82
+- `ClearDamageListeners` function, line 83
+- `NotifyDamaged` function, line 86: Each walk goes over a copy of the list, so a listener may add (or clear) listeners while it is told;
+- `NotifyHealed` function, line 90
+- `NotifyDeath` function, line 94
+- `DealDamage` function, line 102: The one way to hurt something. Finds the object's health holder (Health Stat first, then
+- `HealObject` function, line 106: Heal the object's health holder. Returns the health really gained.
+- `KillObject` function, line 109: Kill every health holder on the object outright: god mode, i-frames, armor, resistance and an NPC's
+- `HealthOf` function, line 111: Current / max health of whichever holder the object has (false if none).
+- `IsObjectDead` function, line 113: True if the object has a health holder and it is dead.
 
 ## `engine/include/okay/Components/DayNightCycle.hpp`
 
@@ -456,7 +456,7 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 
 ## `engine/include/okay/Components/Inventory.hpp`
 
-- `Inventory` class, line 19: A simple stacked item inventory (RPG bags, hotbars, loot). Items are referenced by
+- `Inventory` class, line 20: A simple stacked item inventory (RPG bags, hotbars, loot). Items are referenced by
 
 ## `engine/include/okay/Components/InventoryPlayer.hpp`
 
@@ -960,13 +960,13 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 - `NetNoteRespawn` function, line 85: Multiplayer: tells a hosting NetworkManager that this object just respawned, so it can
 - `NetNoteDeath` function, line 91: Multiplayer: tells a hosting NetworkManager that this object just died, so the other players'
 - `HealthStat` class, line 95: HP with flat armor, optional delayed regen, low/death flags. On death it
-- `HungerStat` class, line 383: Hunger that drains over time (faster while sprinting); empty -> 'starving'. When
-- `ThirstStat` class, line 427: Thirst that drains over time (faster while sprinting); empty -> 'dehydrated'. Can
-- `StaminaStat` class, line 465: Stamina: sprint/jump cost, delayed regen, and an exhaustion lockout that clears
-- `OxygenStat` class, line 520: Oxygen that drains while submerged and refills breathing air; empty -> 'drowning'.
-- `TemperatureStat` class, line 552: Warmth that drains when cold, recovers near a fire; empty -> 'freezing'.
-- `SleepStat` class, line 586: Energy that drains over time and recovers while resting; tired/exhausted flags.
-- `SanityStat` class, line 622: Sanity that drains in danger/darkness and recovers when safe; empty -> 'insane'.
+- `HungerStat` class, line 382: Hunger that drains over time (faster while sprinting); empty -> 'starving'. When
+- `ThirstStat` class, line 426: Thirst that drains over time (faster while sprinting); empty -> 'dehydrated'. Can
+- `StaminaStat` class, line 464: Stamina: sprint/jump cost, delayed regen, and an exhaustion lockout that clears
+- `OxygenStat` class, line 519: Oxygen that drains while submerged and refills breathing air; empty -> 'drowning'.
+- `TemperatureStat` class, line 551: Warmth that drains when cold, recovers near a fire; empty -> 'freezing'.
+- `SleepStat` class, line 585: Energy that drains over time and recovers while resting; tired/exhausted flags.
+- `SanityStat` class, line 621: Sanity that drains in danger/darkness and recovers when safe; empty -> 'insane'.
 
 ## `engine/include/okay/Components/SurvivalStats.hpp`
 

@@ -3,7 +3,7 @@
 # 20) and, with --test, run its exit test for every target.
 # Outside CMake, CI and releases, like OkayCodegen and okay-cc (CLAUDE.md rule 24a; design note 6.6).
 #   okayscript/native/build.sh           build build/okayscript (VM runner + `build`/`check`/`run`) and the test tools
-#                                        (check_exe, check_dwarf, check_pe, arm64_run)
+#                                        (check_exe, check_dwarf, check_pe, check_pdb, arm64_run)
 #   okayscript/native/build.sh --test    then run tests/run_tests.sh once per target (TARGETS="linux-x64" for one), the
 #                                        C interop test and the short okay.math comparison (tests/math/run_math.sh)
 #                                        and tests/run_interop.sh (C interop: linux-x64, windows-x64 objects through
@@ -122,6 +122,7 @@ fi
 "$CXX" "${FLAGS[@]}" -o "$B/check_exe" tests/check_exe.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_dwarf" tests/check_dwarf.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/check_pe" tests/check_pe.cpp
+"$CXX" "${FLAGS[@]}" -o "$B/check_pdb" tests/check_pdb.cpp
 "$CXX" "${FLAGS[@]/-O1/-O2}" -I "$CG" -o "$B/arm64_run" tests/arm64_run.cpp
 "$CXX" "${FLAGS[@]}" -o "$B/count_insns" tests/bench/count_insns.cpp  # the benchmark check's x86-64 count
 # The C++ lexer's token dump, the reference of the OkayScript lexer (self-hosting step 1, design note 27).
@@ -135,7 +136,7 @@ if [[ "${1:-}" == "--test" ]]; then
   status=0
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do
     OKAYSCRIPT_TARGET="$t" bash tests/run_tests.sh "$BP/okayscript" "$BP/check_exe" "$BP/check_dwarf" \
-      "$BP/arm64_run" "$BP/check_pe" || status=1
+      "$BP/arm64_run" "$BP/check_pe" "$BP/check_pdb" || status=1
   done
   bash tests/run_interop.sh "$BP/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
   # The same objects in a shared library the program loads (section 42: position-independent objects).
@@ -176,9 +177,13 @@ if [[ "${1:-}" == "--test" ]]; then
     "$BP/arm64_run" || status=1
   # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
   python3 -I tests/lsp/test_lsp.py "$BP/okayscript" || status=1
-  # stage 12 tools: a scripted gdb session over the DWARF types and variables (skipped without gdb), `okayscript profile`
+  # stage 12 tools: a scripted gdb session over the DWARF types and variables (skipped without gdb), `okayscript debug`,
+  # the PDB of a windows-x64 program in LLDB (skipped without lldb), `okayscript profile`
   # (Linux x86-64), and `okayscript fmt` (its cases, then the corpus formatted, idempotent and the same --release --ir)
   bash tests/gdb/run_gdb.sh "$BP/okayscript" || status=1
+  # `okayscript debug` (gdb with the OkayScript printers; --no-launch, --mi) and a Windows program's PDB read by LLDB
+  bash tests/debug/run_debug.sh "$BP/okayscript" || status=1
+  bash tests/pdb/run_lldb_pdb.sh "$BP/okayscript" || status=1
   bash tests/profile/run_profile.sh "$BP/okayscript" || status=1
   bash tests/fmt/run_fmt.sh "$BP/okayscript" || status=1
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)

@@ -333,7 +333,7 @@ fragment {
                 vec2 rp = R.xz / max(rs1, 0.000001);
                 if (R.y < 0.0) rp = (vec2(1.0) - abs(rp.yx)) * vec2(rp.x >= 0.0 ? 1.0 : -1.0, rp.y >= 0.0 ? 1.0 : -1.0);
                 vec2 ruv = rp * 0.5 + 0.5;
-                float lv = rough * u_env.y;
+                float lv = rough * u_env.y;   // dup-allow: .okayshader has no shared functions; ssr.okayshader reads the atlas the same way to subtract this term
                 float l0 = floor(lv);
                 float l1 = min(l0 + 1.0, u_env.y);
                 vec4 ra = u_envRect[l0];

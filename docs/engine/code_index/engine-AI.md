@@ -2,7 +2,7 @@
 
 # Code index: engine-AI
 
-Back to the [code index](../code_index.md). 8 headers, 41 names.
+Back to the [code index](../code_index.md). 8 headers, 42 names.
 
 ## `engine/include/okay/AI/BehaviorTree.hpp`
 
@@ -63,8 +63,9 @@ Back to the [code index](../code_index.md). 8 headers, 41 names.
 
 - `Pathfinding` class, line 14: The older name for Navigation's grid paths, kept so existing code and the
 
-## `engine/include/okay/AI/Perception.hpp`
+## `engine/include/okay/AI/PerceptionMath.hpp`
 
-- `SenseSettings` struct, line 12: The numbers for one sight and hearing check. The NPC Controller and a
-- `SenseResult` struct, line 22: What 'Sense' found. 'canSee' is range, cone and (when asked) a clear line.
-- `HorizontalDistance` function, line 34: Horizontal distance on X/Z. Sight range, the cone and hearing all use this,
+- `SenseSettings` struct, line 15: The numbers for one sight and hearing check. The NPC Controller and a
+- `SenseResult` struct, line 25: What 'Sense' found. 'canSee' is range, cone and (when asked) a clear line.
+- `HorizontalDistance` function, line 37: Horizontal distance on X/Z. Sight range, the cone and hearing all use this,
+- `SightConeCosine` function, line 45: The cosine of the angle between the horizontal part of 'forward' and the horizontal direction to 'targetPosition'

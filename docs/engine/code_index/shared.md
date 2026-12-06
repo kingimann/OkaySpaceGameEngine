@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 90 headers, 1178 names.
+Back to the [code index](../code_index.md). 91 headers, 1188 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -87,6 +87,14 @@ Back to the [code index](../code_index.md). 90 headers, 1178 names.
 - `WriteSeen` function, line 32: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
 - `SeenChecksum` function, line 34: A cheap checksum (changed marks give another number).
 - `MergeSeen` function, line 36: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
+
+## `shared/ChildProcess.hpp`
+
+- `OutputLine` struct, line 21: One line the program wrote. stream: 1 standard output, 2 standard error. The line ends are not kept ("\r\n" and "\n"
+- `ChildProcess` class, line 26
+- `ExecutableFolder` function, line 60: The folder of the running program (with no trailing separator; "" when unknown): Linux /proc/self/exe, Windows
+- `PathFolders` function, line 62: Every folder of the PATH environment variable, in order.
+- `QuoteWindowsArgument` function, line 65: The CommandLineToArgvW quoting of one argument (Windows command lines; written from Microsoft's "Parsing C++
 
 ## `shared/ClaudeConnect.hpp`
 
@@ -374,11 +382,6 @@ Back to the [code index](../code_index.md). 90 headers, 1178 names.
 - `Result` struct, line 400
 - `Pending` function, line 419: Reports that would be tried now (not sent, not refused, not too old). 'reports' is newest first.
 - `Run` function, line 434: Send what is waiting: newest first, one request each, stopping at the first sign that the next would fail the same way.
-- `PercentEncode` function, line 506: ---- An issue draft (made into an issue on the server side) -------------------------------------------------------------------------------------
-- `TitleText` function, line 518: A title is plain text on GitHub (no markdown), but "@name" and "#12" still turn into links and pings in other places it is shown, so they go,
-- `CodeCell` function, line 531: A value inside a table cell: one line in a code span (so @mentions, #links, HTML and markdown do nothing), no backtick or pipe that could end it.
-- `IssueDraft` struct, line 537
-- `MakeIssueDraft` function, line 542: A readable GitHub issue from a report: a short title, the facts in a table, the backtrace and the last Console lines in code blocks,
 
 ## `shared/DownloadQueue.hpp`
 
@@ -1250,28 +1253,38 @@ Back to the [code index](../code_index.md). 90 headers, 1178 names.
 ## `shared/ScriptIdeApp.hpp`
 
 - `AppSettings` struct, line 33: What the Script Editor keeps between runs (one small JSON file, read with the engine's okay::json). Shared by the program and the
-- `CheckScript` function, line 59: The checks the Script Editor runs without the editor: the engine's own checker for the language (ValidateAll; Lua and
-- `TestRunResult` struct, line 65: Run > Run without a scene: the script on a throwaway object in a scene of its own (no physics), Start and three Update frames
-- `DefaultWordsFor` function, line 71: The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
-- `CompletionItem` struct, line 74: One suggestion of the completion list: what the list shows, what replaces the word before the caret, a short line beside it.
-- `DocumentSpec` struct, line 87: A document a host opens that is not simply a file on disk, or whose saving the host does: the editor's Script components
-- `DebugVar` struct, line 99: What the Debugger panel shows while a script is stopped (the host's debugger fills it: the editor from
-- `DebugFrameRow` struct, line 100
-- `DebugView` struct, line 101
-- `ApiEntry` struct, line 112: One function of the scripting API for Insert > API Command: its name, signature ("move(x, y)") and what it does.
-- `AppCommand` struct, line 115: A command of the command list (Ctrl+Shift+P) and Search Everywhere: its title, its keys as text ("" = none), what it does.
-- `SceneScript` struct, line 118: One script of the host's scene (the editor: a Script component), listed in the tree's "Scene scripts" section.
-- `ScriptIdeApp` class, line 125
+- `CheckScript` function, line 67: The checks the Script Editor runs without the editor: the engine's own checker for the language (ValidateAll; Lua and
+- `TestRunResult` struct, line 73: Run > Run without a scene: the script on a throwaway object in a scene of its own (no physics), Start and three Update frames
+- `RunKind` enum, line 87: How Run (F5, the toolbar's Run button) runs a file.
+- `RunKindName` function, line 88
+- `DetectRunKind` function, line 92: What Auto means for a text: GameScript for every language but OkayScript, and for an OkayScript file that defines a game
+- `CompilerLookup` struct, line 96: Where the OkayScript compiler ('okayscript', 'okayscript.exe' on Windows) is: 'setting' when it names a file, else next to
+- `FindOkayScriptCompiler` function, line 97
+- `OutputPlace` struct, line 100: A file and line a line of output points at: the compiler's "path:line:col: error CODE: ..." and a panic's
+- `ParseOutputPlace` function, line 101
+- `SplitRunArguments` function, line 103: A program's argument text split as the Run page's field means it: at spaces, "double quotes" keep spaces together.
+- `DefaultWordsFor` function, line 107: The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
+- `CompletionItem` struct, line 110: One suggestion of the completion list: what the list shows, what replaces the word before the caret, a short line beside it.
+- `DocumentSpec` struct, line 123: A document a host opens that is not simply a file on disk, or whose saving the host does: the editor's Script components
+- `DebugVar` struct, line 135: What the Debugger panel shows while a script is stopped (the host's debugger fills it: the editor from
+- `DebugFrameRow` struct, line 136
+- `DebugView` struct, line 137
+- `ApiEntry` struct, line 148: One function of the scripting API for Insert > API Command: its name, signature ("move(x, y)") and what it does.
+- `AppCommand` struct, line 151: A command of the command list (Ctrl+Shift+P) and Search Everywhere: its title, its keys as text ("" = none), what it does.
+- `RunOutputLine` struct, line 155: One line of the Output panel: 0 a line of ours ("Running ..."), 1 the program's standard output, 2 its standard error, 3 a
+- `RunRecord` struct, line 157: One finished (or running) Run: the Run page lists the recent ones, a click shows its output again.
+- `SceneScript` struct, line 167: One script of the host's scene (the editor: a Script component), listed in the tree's "Scene scripts" section.
+- `ScriptIdeApp` class, line 174
 
 ## `shared/ScriptIdeAppImpl.hpp`
 
-- `EngineLanguageOf` function, line 32
-- `FileText` function, line 42
-- `WriteText` function, line 57
-- `Fit` function, line 71
-- `TimeText` function, line 78
-- `Normal` function, line 85
-- `ScriptIdeApp` struct, line 96
+- `EngineLanguageOf` function, line 33
+- `FileText` function, line 43
+- `WriteText` function, line 58
+- `Fit` function, line 72
+- `TimeText` function, line 79
+- `Normal` function, line 86
+- `ScriptIdeApp` struct, line 97
 
 ## `shared/SelfUpdate.hpp`
 

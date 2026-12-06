@@ -125,7 +125,7 @@ const char* kCompilerHelp =
     "No C++ compiler was found. Install Visual Studio 2022 Build Tools with \"Desktop development with C++\" from\n"
     "  https://visualstudio.microsoft.com/downloads/ (under Tools for Visual Studio),\n"
     "or MinGW-w64 (for example from https://winlibs.com) and put its bin folder on PATH.";
-const char* kNinjaHelp = "Ninja is missing (MinGW builds need it). Get ninja.exe from https://github.com/ninja-build/ninja/releases and put it on PATH.";
+const char* kNinjaHelp = "Ninja is missing (MinGW builds need it). Install Ninja (Visual Studio's \"C++ CMake tools\" include it, as do MSYS2 and most package managers) and put ninja.exe on PATH.";
 
 } // namespace
 

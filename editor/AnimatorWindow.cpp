@@ -12,6 +12,7 @@
 #include "AnimatorPreview.hpp"          // live preview of a state / transition on the selected character
 #include "ConsolePanel.hpp"             // ConsoleLog
 #include "EditorWidgets.hpp"            // AccentCol, SearchField
+#include "EditorLayoutMath.hpp"         // AnimStateSubLineY
 #include "MainShared.hpp"               // AddAnimationsFromFilesUI
 #include "okay/Animation/ClipGraph.hpp"       // an Animator graph from an imported model's clips
 #include "okay/Animation/HumanoidLibrary.hpp" // built-in clip names, the default humanoid graph
@@ -865,7 +866,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         if (st.mirror) line += " \xC2\xB7 mirrored";
         if (st.ikWeight < 0.999f) line += " \xC2\xB7 IK " + std::to_string((int)std::lround(st.ikWeight * 100.0f)) + "%";
         if (!st.loop && !st.blendTree) line += " \xC2\xB7 once";
-        dl->AddText(font, fs * 0.9f, ImVec2(r.Min.x + 10 * Z, r.Min.y + 27 * Z), sub, line.c_str(), nullptr, 0.0f, &clip);
+        dl->AddText(font, fs * 0.9f, ImVec2(r.Min.x + 10 * Z, r.Min.y + okay::edlayout::AnimStateSubLineY(Z, fs * 1.05f)), sub, line.c_str(), nullptr, 0.0f, &clip);   // under the name at any UI scale (audit 12a)
         // Badges, top right: events, additive layer, problems.
         float bx = r.Max.x - 9.0f * Z;
         if (!st.enterEvent.empty() || !st.exitEvent.empty()) {

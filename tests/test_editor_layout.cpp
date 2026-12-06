@@ -536,6 +536,21 @@ int main() {
         CHECK_NEAR(ScalePx(100.0f, std::nanf("")), 100.0f, 1e-4);
         CHECK_NEAR(ScalePx(0.3f, 1.0f), 1.0f, 1e-4);                                   // never rounds to nothing
         CHECK_NEAR(CentredX(100.0f, 300.0f), 0.0f, 1e-4);                             // wider than the area: from the left
+        // The Animator state box's second line (audit item 12a): at 27 for the 100% font, under the name when the name is taller.
+        for (float fsz : {13.0f, 15.0f, 18.0f})                                        // 100% fonts (the editor's is 18): 7 + name + 1 <= 27
+            CHECK_NEAR(AnimStateSubLineY(1.0f, fsz * 1.05f), 27.0f, 1e-4);
+        for (float sc : {1.25f, 1.5f, 2.0f}) {
+            for (float z : {0.6f, 1.0f, 1.3f}) {
+                const float name = 18.0f * sc * std::clamp(z, 0.55f, 1.3f) * 1.05f;    // as AnimatorWindow.cpp draws it
+                const float y = AnimStateSubLineY(z, name);
+                CHECK(y >= 7.0f * z + name + 1.0f * z - 1e-3f);                         // never touches the name
+                CHECK(y >= 27.0f * z - 1e-3f);                                          // never above where it was
+            }
+        }
+        CHECK_NEAR(AnimStateSubLineY(1.5f, 10.0f), 40.5f, 1e-4);                       // zoomed in: 27 x 1.5
+        CHECK_NEAR(AnimStateSubLineY(1.0f, 30.0f), 38.0f, 1e-4);                       // 7 + 30 + 1
+        CHECK_NEAR(AnimStateSubLineY(0.0f, 10.0f), 27.0f, 1e-4);                       // a bad zoom counts as 1
+        CHECK_NEAR(AnimStateSubLineY(1.0f, std::nanf("")), 27.0f, 1e-4);
     }
     TEST_MAIN_RESULT();
 }

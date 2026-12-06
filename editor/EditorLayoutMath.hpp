@@ -464,6 +464,18 @@ inline float ScalePx(float px, float scale) {
     return std::max(1.0f, std::round(px * scale));
 }
 
+/// The Animator's state box (editor/AnimatorWindow.cpp): where its second line (the clip) starts, measured down from the box's top,
+/// in screen pixels. `zoom` is the graph's zoom and `titleH` the height of the state's name as drawn (its font size). The box is
+/// 52 graph units high with the name at 7 and the second line at 27, as written for the 100% font; a bigger UI scale makes the name
+/// taller, so the line moves down to stay 1 unit under it (editor UI audit item 12a). The box and where boxes sit are unchanged, so
+/// saved graphs keep their spacing. With the editor's 18 px font at 100% the name ends at 25.9, so the line stays at 27; it moves
+/// only for bigger text, or far zoomed out (the name's size stops shrinking below a zoom of 0.55).
+inline float AnimStateSubLineY(float zoom, float titleH) {
+    if (!(zoom > 0.0f) || !std::isfinite(zoom)) zoom = 1.0f;
+    if (!(titleH >= 0.0f) || !std::isfinite(titleH)) titleH = 0.0f;
+    return std::max(27.0f * zoom, 7.0f * zoom + titleH + 1.0f * zoom);
+}
+
 /// The x of a line `w` wide centred in `availW` (from the area's left); a line wider than the area starts at its left.
 inline float CentredX(float availW, float w) { return std::max(0.0f, (availW - w) * 0.5f); }
 

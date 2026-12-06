@@ -350,7 +350,7 @@ void DrawNavigationWindow(EditorState& ed) {
                            "(floors, walls, crates, terrain) into walkable polygons that NPCs, click-to-move "
                            "and Nav Mesh Agents path over. Until it is baked they path over the probe grid.");
         ImGui::Spacing();
-        if (ImGui::Button("Add Nav Mesh Surface", ImVec2(-1, 30))) ns = AddSurface(ed);
+        if (ImGui::Button("Add Nav Mesh Surface", ImVec2(-1, oked::UiPx(30)))) ns = AddSurface(ed);
         if (!ns) { ImGui::End(); return; }
     }
     // A background bake that just finished: keep it.
@@ -373,13 +373,13 @@ void DrawNavigationWindow(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_Button, AccentCol(0.85f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, AccentCol(1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, AccentCol(0.75f));
-        if (ImGui::Button("Bake", ImVec2(120, 28))) {
+        if (ImGui::Button("Bake", ImVec2(oked::UiPx(120), oked::UiPx(28)))) {
             if (!ns->StartBake(sc)) ConsoleLog("Navigation: a bake is already running", 1);
         }
         ImGui::PopStyleColor(3);
         Tip("Bake on a background thread; the editor stays responsive. The result is written to the .okaynav file.");
         ImGui::SameLine();
-        if (ImGui::Button("Clear", ImVec2(90, 28))) {
+        if (ImGui::Button("Clear", ImVec2(oked::UiPx(90), oked::UiPx(28)))) {
             ed.PushUndo();
             ns->Clear();
             std::error_code ec;

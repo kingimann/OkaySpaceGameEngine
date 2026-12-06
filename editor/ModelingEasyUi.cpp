@@ -173,13 +173,13 @@ void DrawEasyModeling(Host& h) {
             const bool on = h.state.editMode && h.state.selMode == i;
             if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
             char l[32]; std::snprintf(l, sizeof(l), "%s##easy_pick%d", names[i], i);
-            if (ImGui::Button(l, ImVec2(96, 36)) && h.pickMode) h.pickMode(true, i);
+            if (ImGui::Button(l, ImVec2(oked::UiPx(96), oked::UiPx(36))) && h.pickMode) h.pickMode(true, i);
             if (on) ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tips[i]);
             ImGui::SameLine();
         }
         ImGui::BeginDisabled(!h.state.editMode);
-        if (ImGui::Button("Done picking##easy", ImVec2(130, 36)) && h.pickMode) h.pickMode(false, h.state.selMode);
+        if (ImGui::Button("Done picking##easy", ImVec2(oked::UiPx(130), oked::UiPx(36))) && h.pickMode) h.pickMode(false, h.state.selMode);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Stop picking parts and go back to the whole model.  Tab");
 

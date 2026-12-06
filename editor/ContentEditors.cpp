@@ -363,7 +363,7 @@ bool TouchString(const char* label, std::string& v, const char* tip) {
 }
 bool TouchFloat(const char* label, float& v, float speed, float mn, float mx, const char* fmt) {
     float n = v;
-    ImGui::SetNextItemWidth(160.0f);
+    ImGui::SetNextItemWidth(oked::UiPx(160.0f));
     const bool ch = ImGui::DragFloat(label, &n, speed, mn, mx, fmt);
     if (ch && n != v) { NoteEdit(); v = n; }
     AfterItem();
@@ -371,7 +371,7 @@ bool TouchFloat(const char* label, float& v, float speed, float mn, float mx, co
 }
 bool TouchInt(const char* label, int& v, float speed, int mn, int mx) {
     int n = v;
-    ImGui::SetNextItemWidth(140.0f);
+    ImGui::SetNextItemWidth(oked::UiPx(140.0f));
     const bool ch = ImGui::DragInt(label, &n, speed, mn, mx);
     if (ch && n != v) { NoteEdit(); v = n; }
     AfterItem();
@@ -507,7 +507,7 @@ void DrawItemTab(EditorState& ed) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Most in one stack. 0 uses only the container's own limit.");
         TouchFloat("Weight", d->weight, 0.05f, 0.0f, 10000.0f, "%.2f");
         int sz[2] = {d->gridW, d->gridH};
-        ImGui::SetNextItemWidth(160.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(160.0f));
         if (ImGui::DragInt2("Grid Size", sz, 0.1f, 1, 12)) {
             if (sz[0] != d->gridW || sz[1] != d->gridH) { NoteEdit(); d->gridW = sz[0]; d->gridH = sz[1]; }
         }
@@ -546,7 +546,7 @@ void DrawItemTab(EditorState& ed) {
         editList("Old Names", d->legacyNames, "Names from older scenes that should load as this item.");
         int eq = (int)d->equip;
         const char* slots[] = {"None", "Head", "Chest", "Legs", "Feet", "Hands", "Back", "Main Hand", "Off Hand"};
-        ImGui::SetNextItemWidth(180.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(180.0f));
         if (ImGui::Combo("Equip Slot", &eq, slots, IM_ARRAYSIZE(slots)) && eq != (int)d->equip) {
             NoteEdit();
             d->equip = (EquipSlot)eq;
@@ -558,10 +558,10 @@ void DrawItemTab(EditorState& ed) {
         if (ImGui::TreeNode("Custom Fields")) {
             for (int i = 0; i < (int)d->custom.size(); ++i) {
                 ImGui::PushID(i);
-                ImGui::SetNextItemWidth(140);
+                ImGui::SetNextItemWidth(oked::UiPx(140));
                 TouchString("##k", d->custom[i].first, nullptr);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(180);
+                ImGui::SetNextItemWidth(oked::UiPx(180));
                 TouchString("##v", d->custom[i].second, nullptr);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Remove")) {
@@ -707,7 +707,7 @@ void DrawLootTab(EditorState& ed) {
         ImGui::TextUnformatted("Rolls");
         ImGui::SameLine();
         int r0 = s_loot.rollsMin, r1 = s_loot.rollsMax;
-        ImGui::SetNextItemWidth(90.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(90.0f));
         if (ImGui::DragInt("##rmin", &r0, 0.1f, 0, 1000)) {
             if (r0 != s_loot.rollsMin) { NoteEdit(); s_loot.rollsMin = r0; if (s_loot.rollsMax < r0) s_loot.rollsMax = r0; }
         }
@@ -715,7 +715,7 @@ void DrawLootTab(EditorState& ed) {
         ImGui::SameLine();
         ImGui::TextUnformatted("to");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(90.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(90.0f));
         if (ImGui::DragInt("##rmax", &r1, 0.1f, 0, 1000)) {
             if (r1 != s_loot.rollsMax) { NoteEdit(); s_loot.rollsMax = r1; if (s_loot.rollsMin > r1) s_loot.rollsMin = r1; }
         }
@@ -964,7 +964,7 @@ void DrawRecipeTab(EditorState& ed) {
         DrawIssues(s_book.Issues(ItemDatabase::Get()));
         ImGui::TextUnformatted("Makes");
         ItemDropdown("##out", r.output);
-        ImGui::SetNextItemWidth(120.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(120.0f));
         TouchInt("Count", r.outputCount, 0.1f, 1, 9999);
         TouchFloat("Crafting Time (seconds)", r.craftTime, 0.05f, 0.0f, 3600.0f, "%.1f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the craft takes. 0 finishes at once.");
@@ -975,11 +975,11 @@ void DrawRecipeTab(EditorState& ed) {
         ImGui::TextUnformatted("Ingredients");
         for (int i = 0; i < (int)r.inputs.size(); ++i) {
             ImGui::PushID(1000 + i);
-            ImGui::SetNextItemWidth(280.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(280.0f));
             ItemDropdown("##in", r.inputs[i].item);
             ImGui::SameLine();
             int n = r.inputs[i].count;
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(90.0f));
             if (ImGui::DragInt("##n", &n, 0.1f, 1, 9999) && n != r.inputs[i].count) { NoteEdit(); r.inputs[i].count = n; }
             AfterItem();
             ImGui::SameLine();
@@ -1006,11 +1006,11 @@ void DrawRecipeTab(EditorState& ed) {
         ImGui::TextUnformatted("Also gives");
         for (int i = 0; i < (int)r.byproducts.size(); ++i) {
             ImGui::PushID(2000 + i);
-            ImGui::SetNextItemWidth(280.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(280.0f));
             ItemDropdown("##by", r.byproducts[i].item);
             ImGui::SameLine();
             int n = r.byproducts[i].count;
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(90.0f));
             if (ImGui::DragInt("##bn", &n, 0.1f, 1, 9999) && n != r.byproducts[i].count) { NoteEdit(); r.byproducts[i].count = n; }
             AfterItem();
             ImGui::SameLine();
@@ -1050,7 +1050,7 @@ void Confirm(EditorState& ed) {
     if (!ImGui::BeginPopupModal("Delete this?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextWrapped("%s", s_askText.c_str());
     ImGui::Spacing();
-    if (ImGui::Button("Delete", ImVec2(120, 0))) {
+    if (ImGui::Button("Delete", ImVec2(oked::UiPx(120), 0))) {
         if (s_ask == Ask::Item) {
             Snap before = CaptureTab(ed, 0);
             ItemDatabase::Get().Remove(s_itemSel);
@@ -1091,7 +1091,7 @@ void Confirm(EditorState& ed) {
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0))) { s_ask = Ask::None; ImGui::CloseCurrentPopup(); }
+    if (ImGui::Button("Cancel", ImVec2(oked::UiPx(120), 0))) { s_ask = Ask::None; ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
 

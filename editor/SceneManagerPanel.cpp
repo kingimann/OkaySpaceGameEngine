@@ -461,7 +461,7 @@ void DrawSceneManager(EditorState& ed) {
         if (!renameErr.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.42f, 1), "%s", renameErr.c_str());
         if (ed.dirty && CanonFile(ed.path()) == CanonFile(renameFrom))
             ImGui::TextDisabled("The file is renamed as last saved. Your unsaved changes stay unsaved.");
-        if (ImGui::Button("Rename", ImVec2(120, 0)) || go) {
+        if (ImGui::Button("Rename", ImVec2(oked::UiPx(120), 0)) || go) {
             std::string name = StripExt(renameBuf);
             std::string err;
             fs::path dest = fs::path(renameFrom).parent_path() / (name + ".okayscene");
@@ -489,7 +489,7 @@ void DrawSceneManager(EditorState& ed) {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel##rn", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel##rn", ImVec2(oked::UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopupModal("Delete Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -505,7 +505,7 @@ void DrawSceneManager(EditorState& ed) {
         else
             ImGui::TextWrapped("Delete \"%s\"? The file is removed from the project. This cannot be undone.", stemDel.c_str());
         ImGui::Separator();
-        if (ImGui::Button("Delete", ImVec2(120, 0))) {
+        if (ImGui::Button("Delete", ImVec2(oked::UiPx(120), 0))) {
             bool ok = missing;
             if (!missing) {
                 if (hasProject && !UnderDir(AssetsRoot(ed), deletePath)) {
@@ -531,7 +531,7 @@ void DrawSceneManager(EditorState& ed) {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel##del", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel##del", ImVec2(oked::UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -545,7 +545,7 @@ void DrawSceneManager(EditorState& ed) {
         if (!createErr.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.42f, 1), "%s", createErr.c_str());
         if (!hasProject) ImGui::TextDisabled("Open a project first.");
         ImGui::BeginDisabled(!hasProject);
-        if (ImGui::Button("Create", ImVec2(120, 0)) || (go && hasProject)) {
+        if (ImGui::Button("Create", ImVec2(oked::UiPx(120), 0)) || (go && hasProject)) {
             std::string name = StripExt(createBuf);
             std::string err;
             fs::path dest = fs::path(ed.projectDir()) / "Assets" / "Scenes" / (name + ".okayscene");
@@ -566,7 +566,7 @@ void DrawSceneManager(EditorState& ed) {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel##cr", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel##cr", ImVec2(oked::UiPx(120), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 

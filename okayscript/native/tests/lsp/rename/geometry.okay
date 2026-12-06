@@ -1,0 +1,14 @@
+module geometry
+
+// Rename tests (test_lsp.py): names used here and in app.okay.
+
+public struct Point {
+    int x
+    int y
+}
+
+public function Area(Point p) -> int {
+    return p.x * p.y
+}
+
+public const int SIDE = 4

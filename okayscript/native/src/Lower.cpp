@@ -8,6 +8,8 @@
 // the compiler writes (SitePool).
 #include "Lower.hpp"
 
+#include "DebugTypes.hpp"
+
 #include "arm64/abi_aapcs64.hpp"
 
 #include "x64/abi_sysv.hpp"
@@ -20,6 +22,7 @@
 #include "obj/image.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -651,7 +654,35 @@ public:
             else Ret(I(0), 8, false);  // not reached: the checker refused a function that can end without `return`
         }
         MarkEscapes();
+        DebugVariables();
         return std::move(f_);
+    }
+
+    // For debuggers (okaycodegen::DebugVar, ir/ir.hpp): the function's source name and place, and each named variable
+    // with the value that holds it (or its address); debugVarTypes[i] is debugVars[i]'s type, made into a debug type by
+    // LowerProgram (DebugTypes.hpp). Changes no code.
+    std::vector<const Type*> debugVarTypes;
+    void DebugVariables() {
+        f_.debugName = F.display.empty() ? F.symbol : F.display;
+        f_.debugFile = F.file;
+        f_.debugLine = F.decl ? F.decl->line : 0;
+        for (std::size_t i = 0; i < F.vars.size() && i < varReg_.size(); ++i) {
+            const VarInfo& v = F.vars[i];
+            if (v.name.empty() || !(std::isalpha(static_cast<unsigned char>(v.name[0])) || v.name[0] == '_')) continue;
+            okaycodegen::DebugVar d;
+            d.name = v.name;
+            d.param = i < F.params.size();
+            d.line = v.line;
+            if (i < byValReg_.size() && byValReg_[i] >= 0) {
+                d.reg = byValReg_[i];  // a class reference lent to read: the reference itself
+            } else {
+                d.reg = varReg_[i];
+                d.indirect = varMem_[i] != 0;
+            }
+            if (d.reg < 0) continue;
+            f_.debugVars.push_back(d);
+            debugVarTypes.push_back(v.type);
+        }
     }
 
 private:
@@ -4915,6 +4946,11 @@ std::vector<okaycodegen::arm64::CEdge> Arm64CEdges(const Program& p, const Modul
 Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOptions& options) {
     Module m;
     for (const auto& file : p.files) m.files.push_back(file->path);
+    // the variables' types for debuggers (DebugTypes.hpp), shared by every function of the module
+    DebugTypeTable debugTypes(p, m.debugTypes);
+    auto debugTypesOf = [&](okaycodegen::Function& f, const std::vector<const Type*>& types) {
+        for (std::size_t i = 0; i < f.debugVars.size() && i < types.size(); ++i) f.debugVars[i].type = debugTypes.Of(types[i]);
+    };
     StrPool strs;
     SitePool sites;
     ObjSitePool objSites;
@@ -4937,6 +4973,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         }
         FnLower fl(p, fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
         if (fi.decl && fi.decl->isAsync) {  // design note 73: what a call of it calls to make its task block
             m.funcs.push_back(AsyncStarter(p, fi, fl.FrameSize()));
@@ -4954,6 +4991,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (!referenced(fi->symbol)) continue;
         FnLower fl(p, *fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
         map.push_back(MapEntry{"func", fi->symbol, fi->module});
     }
     for (int callee : p.spawns) {

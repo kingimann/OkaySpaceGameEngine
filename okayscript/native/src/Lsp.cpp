@@ -5,6 +5,7 @@
 #include "Lsp.hpp"
 
 #include "Check.hpp"
+#include "Format.hpp"
 #include "Frontend.hpp"
 #include "ModuleParser.hpp"
 #include "StdFiles.hpp"
@@ -38,6 +39,8 @@
 #endif
 #include <windows.h>
 #else
+#include <dirent.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -903,7 +906,8 @@ private:
             }
             return "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,"
                    "\"change\":1,\"save\":{\"includeText\":false}},\"hoverProvider\":true,\"definitionProvider\":true,"
-                   "\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true},"
+                   "\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true,"
+                   "\"documentFormattingProvider\":true,\"renameProvider\":{\"prepareProvider\":true}},"
                    "\"serverInfo\":{\"name\":\"okayscript\"}}";
         }
         if (method == "shutdown") {
@@ -919,6 +923,21 @@ private:
         if (method == "textDocument/completion")
             return doc && pos ? Completion(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "[]";
         if (method == "textDocument/documentSymbol") return doc ? Symbols(*doc) : "[]";
+        if (method == "textDocument/formatting") {
+            if (doc) return Formatting(*doc, code, error);
+            code = -32803;
+            error = "the document is not open";
+            return "";
+        }
+        if (method == "textDocument/prepareRename" || method == "textDocument/rename") {
+            if (!doc || !pos) {
+                code = -32602;
+                error = "a rename needs an open document and a position";
+                return "";
+            }
+            if (method == "textDocument/prepareRename") return PrepareRename(*doc, GetInt(*pos, "line"), GetInt(*pos, "character"), code, error);
+            return Rename(*doc, GetInt(*pos, "line"), GetInt(*pos, "character"), GetStr(p, "newName"), code, error);
+        }
         code = -32601;
         error = "unknown method " + method;
         return "";
@@ -1532,6 +1551,435 @@ private:
                         ",\"range\":" + range + ",\"selectionRange\":" + range;
         if (!children.empty()) s += ",\"children\":[" + children + "]";
         return s + "}";
+    }
+
+    // ---- formatting (textDocument/formatting, Format.hpp): the whole text replaced by `okayscript fmt`'s layout
+
+    std::string Formatting(Document& d, int& code, std::string& error) {
+        FormatResult f = FormatSource(d.text);
+        if (!f.ok) {
+            code = -32803;  // RequestFailed
+            error = "not formatted: " + f.why;
+            return "";
+        }
+        if (f.text == d.text) return "[]";
+        // from the start to past the last line (a range may end after the document's end: the specification allows it)
+        return "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" +
+               std::to_string(LineCount(d.text)) + ",\"character\":0}},\"newText\":" + Q(f.text) + "}]";
+    }
+
+    // ---- rename (textDocument/prepareRename, textDocument/rename)
+    //
+    // What is renamed is found the way go-to-definition finds it: every whole-word place of the old name in a file is
+    // looked up in that file's checked program (Finder), and the places that mean the same declaration change. Comments,
+    // strings and other names that are only spelled the same stay. A variable or parameter changes in its own file; a
+    // function, method, struct, class, enum, case, field, constant or module variable in every OkayScript file of the
+    // project (the document's folder and the folders under it, open documents as the editor has them). A name of the
+    // standard library is not renamed. The new name must be a name (not a keyword) that nothing in the same place
+    // already has; and after the change every file of the project must still check cleanly, else nothing changes.
+
+    struct SymbolId {
+        Hit::Kind kind = Hit::None;
+        std::string module, owner, name;
+        int func = -1, var = -1;  // Var: in the document's own program
+        bool operator==(const SymbolId& o) const {
+            return kind == o.kind && module == o.module && owner == o.owner && name == o.name && func == o.func &&
+                   var == o.var;
+        }
+    };
+
+    static std::string BaseName(const std::string& n) { return n.substr(0, n.find('<')); }
+
+    // The declaration a hit names, the same in every program that has it; kind None when it can't be renamed.
+    static SymbolId IdOf(const Program& P, const Hit& h) {
+        SymbolId id;
+        auto structOf = [&](int sid) -> const StructInfo& {
+            const StructInfo& s = P.structs[static_cast<std::size_t>(sid)];
+            return s.templ >= 0 ? P.structs[static_cast<std::size_t>(s.templ)] : s;
+        };
+        auto enumOf = [&](int eid) -> const EnumInfo& {
+            const EnumInfo& e = P.enums[static_cast<std::size_t>(eid)];
+            return e.templ >= 0 ? P.enums[static_cast<std::size_t>(e.templ)] : e;
+        };
+        switch (h.kind) {
+        case Hit::Var:
+            id.func = h.func;
+            id.var = h.index;
+            id.name = P.funcs[static_cast<std::size_t>(h.func)].vars[static_cast<std::size_t>(h.index)].name;
+            if (id.name == "this") return SymbolId();
+            break;
+        case Hit::Func: {
+            const FuncInfo& f = P.funcs[static_cast<std::size_t>(h.index)];
+            if (!f.decl || f.decl->generated || f.name == "main" || f.decl->name == "Init" || f.decl->name == "Cleanup")
+                return SymbolId();
+            id.module = f.module;
+            id.name = BaseName(f.decl->name);
+            if (f.methodOf >= 0) id.owner = BaseName(structOf(f.methodOf).name);
+            break;
+        }
+        case Hit::Global:
+            id.module = P.globals[static_cast<std::size_t>(h.index)].module;
+            id.name = P.globals[static_cast<std::size_t>(h.index)].name;
+            break;
+        case Hit::Const:
+            id.module = P.consts[static_cast<std::size_t>(h.index)].module;
+            id.name = P.consts[static_cast<std::size_t>(h.index)].name;
+            break;
+        case Hit::Struct:
+            id.module = structOf(h.index).module;
+            id.name = BaseName(structOf(h.index).name);
+            break;
+        case Hit::Enum:
+            id.module = enumOf(h.index).module;
+            id.name = BaseName(enumOf(h.index).name);
+            break;
+        case Hit::Field: {
+            const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            if (h.sub < 0 || static_cast<std::size_t>(h.sub) >= s.fields.size()) return SymbolId();
+            id.module = structOf(h.index).module;
+            id.owner = BaseName(structOf(h.index).name);
+            id.name = s.fields[static_cast<std::size_t>(h.sub)].name;
+            break;
+        }
+        case Hit::Variant: {
+            const EnumInfo& e = P.enums[static_cast<std::size_t>(h.index)];
+            if (h.sub < 0 || static_cast<std::size_t>(h.sub) >= e.variants.size()) return SymbolId();
+            id.module = enumOf(h.index).module;
+            id.owner = BaseName(enumOf(h.index).name);
+            id.name = e.variants[static_cast<std::size_t>(h.sub)].name;
+            break;
+        }
+        default: return SymbolId();
+        }
+        id.kind = h.kind;
+        return id;
+    }
+
+    // The places (1-based line, byte column) of `id` in the program's first file, whose text is `text`.
+    static std::vector<std::pair<int, int>> PlacesOf(const Program& P, const std::string& text, const SymbolId& id) {
+        std::vector<std::pair<int, int>> out;
+        const std::string& w = id.name;
+        int line = 1;
+        std::size_t lineStart = 0;
+        for (std::size_t i = 0; i + w.size() <= text.size(); ++i) {
+            if (text[i] == '\n') {
+                ++line;
+                lineStart = i + 1;
+                continue;
+            }
+            if (text.compare(i, w.size(), w) != 0) continue;
+            if (i > 0 && IsWordChar(text[i - 1])) continue;
+            if (i + w.size() < text.size() && IsWordChar(text[i + w.size()])) continue;
+            const int col = static_cast<int>(i - lineStart) + 1;
+            Hit h = Finder(P, line, col).Run();
+            if (h.kind != Hit::None && IdOf(P, h) == id) out.push_back({line, col});
+        }
+        return out;
+    }
+
+    static bool IsKeyword(const std::string& w) {
+        static const std::set<std::string> words = {
+            "module", "import", "function", "return", "if", "else", "while", "for", "foreach", "in", "match", "switch",
+            "case", "default", "break", "continue", "var", "const", "struct", "class", "shareable", "enum", "interface",
+            "public", "unsafe", "extern", "export", "true", "false", "null", "None", "this", "ref", "own", "weak",
+            "throw", "throws", "try", "catch", "new", "when", "is", "as", "with", "from", "defer", "spawn", "async",
+            "await", "yield", "and", "or", "not", "extend", "attribute", "constructor", "destructor", "Self", "repeat",
+            "until", "int", "long", "short", "char", "bool", "float", "double", "string", "string_view", "void",
+            "signed", "unsigned", "ptr", "List", "Map", "Box", "operator", "type", "let", "static"};
+        return words.count(w) > 0;
+    }
+    static bool IsName(const std::string& w) {
+        if (w.empty() || !(std::isalpha(static_cast<unsigned char>(w[0])) || w[0] == '_')) return false;
+        for (char c : w)
+            if (!IsWordChar(c)) return false;
+        return true;
+    }
+
+    // One OkayScript file of the project, checked as `okayscript check` would (a module file without `main` as an
+    // object), with the editor's text of open documents.
+    struct ProjectFile {
+        std::string path, uri, text;
+        std::unique_ptr<FrontendResult> r;
+        bool ok() const { return r && r->status == 0 && r->program; }
+    };
+
+    ReadSource EditorRead(const std::map<std::string, std::string>* over = nullptr) {
+        return [this, over](const std::string& path, std::string& text) {
+            if (over) {
+                auto it = over->find(path);
+                if (it != over->end()) {
+                    text = it->second;
+                    return true;
+                }
+            }
+            for (const auto& kv : docs_)
+                if (kv.second->path == path) {
+                    text = kv.second->text;
+                    return true;
+                }
+            return ReadFileFromDisk(path, text);
+        };
+    }
+
+    static std::unique_ptr<FrontendResult> CheckFile(const std::string& path, const std::string& text, const ReadSource& read) {
+        auto r = std::make_unique<FrontendResult>();
+        try {
+            *r = CheckSource(path, text, HostTarget(), false, read);
+            if (r->status != 0 && r->code == "OS2014") *r = CheckSource(path, text, HostTarget(), true, read);
+        } catch (const std::exception& e) {
+            r->status = 70;
+            r->message = e.what();
+        }
+        return r;
+    }
+
+    static void ListOkayFiles(const std::string& dir, int depth, std::vector<std::string>& out) {
+        if (depth > 8) return;
+#ifdef _WIN32
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA((dir + "*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return;
+        std::vector<std::pair<std::string, bool>> names;
+        do names.push_back({fd.cFileName, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0});
+        while (FindNextFileA(h, &fd));
+        FindClose(h);
+        const std::string sep = "\\";
+#else
+        std::vector<std::pair<std::string, bool>> names;
+        if (DIR* d = opendir(dir.c_str())) {
+            while (dirent* e = readdir(d)) {
+                struct stat st;
+                std::string p = dir + e->d_name;
+                names.push_back({e->d_name, stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode)});
+            }
+            closedir(d);
+        }
+        const std::string sep = "/";
+#endif
+        std::sort(names.begin(), names.end());
+        for (const auto& n : names) {
+            if (n.first.empty() || n.first[0] == '.') continue;
+            if (n.second) ListOkayFiles(dir + n.first + sep, depth + 1, out);
+            else if (n.first.size() > 5 && n.first.compare(n.first.size() - 5, 5, ".okay") == 0) out.push_back(dir + n.first);
+        }
+    }
+
+    // The document first, then the other native OkayScript files of its folder and the folders under it.
+    std::vector<ProjectFile> ProjectFiles(Document& d) {
+        std::vector<ProjectFile> out;
+        std::set<std::string> seen;
+        auto add = [&](const std::string& path) {
+            if (!seen.insert(path).second) return;
+            ProjectFile pf;
+            pf.path = path;
+            pf.uri = PathToUri(path);
+            bool open = false;
+            for (const auto& kv : docs_)
+                if (kv.second->path == path) {
+                    pf.uri = kv.first;
+                    pf.text = kv.second->text;
+                    open = true;
+                }
+            if (!open && !ReadFileFromDisk(path, pf.text)) return;
+            if (!IsModuleSource(pf.text) && !NativeProgram(path)) return;  // an engine script: the VM's language
+            out.push_back(std::move(pf));
+        };
+        add(d.path);
+        std::vector<std::string> files;
+        const std::string dir = DirectoryOf(d.path);
+        ListOkayFiles(dir.empty() ? "./" : dir, 0, files);
+        for (const std::string& f : files) add(f);
+        for (const auto& kv : docs_)
+            if (kv.second->native) add(kv.second->path);
+        const ReadSource read = EditorRead();
+        for (ProjectFile& pf : out) pf.r = CheckFile(pf.path, pf.text, read);
+        return out;
+    }
+
+    // What can be renamed at a position: the declaration and the word's range; false (and why) when nothing can.
+    bool RenameTarget(Document& d, int line0, int ch, SymbolId& id, std::string& range, std::string& why) {
+        Hit h;
+        std::string word;
+        if (!Lookup(d, line0, ch, h, word)) {
+            why = d.native && !d.good ? "the file has a mistake; fix it first" : "there is no name here that can be renamed";
+            return false;
+        }
+        const Program& P = *d.good->program;
+        id = IdOf(P, h);
+        if (id.kind == Hit::None || id.name != word) {
+            why = "`" + word + "` can't be renamed (only variables, parameters, functions, methods, structs, classes, "
+                  "enums, cases, fields, constants and module variables can)";
+            return false;
+        }
+        if (id.kind != Hit::Var && IsLibraryModule(id.module)) {
+            why = "`" + word + "` belongs to the standard library (" + id.module + ") and can't be renamed";
+            return false;
+        }
+        int line, col;
+        std::string lt;
+        ToSource(d.text, line0, ch, line, col, lt);
+        int ws, we;
+        WordAt(lt, col - 1, ws, we);
+        range = RangeJson(line0, Utf16Col(lt, ws), Utf16Col(lt, we));
+        return true;
+    }
+
+    std::string PrepareRename(Document& d, int line0, int ch, int& code, std::string& error) {
+        SymbolId id;
+        std::string range, why;
+        if (!RenameTarget(d, line0, ch, id, range, why)) {
+            code = -32803;
+            error = why;
+            return "";
+        }
+        return "{\"range\":" + range + ",\"placeholder\":" + Q(id.name) + "}";
+    }
+
+    // Names a module declares at the top level, and the members of one struct or enum of it.
+    static bool ModuleHas(const ModuleFile& m, const std::string& n) {
+        for (const FuncDecl& f : m.funcs)
+            if (f.name == n) return true;
+        for (const StructDecl& s : m.structs)
+            if (s.name == n) return true;
+        for (const EnumDecl& e : m.enums)
+            if (e.name == n) return true;
+        for (const GlobalDecl& g : m.globals)
+            if (g.name == n) return true;
+        for (const ImportDecl& im : m.imports)
+            if ((im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias) == n) return true;
+        return false;
+    }
+    static bool OwnerHas(const ModuleFile& m, const std::string& owner, const std::string& n) {
+        for (const StructDecl& s : m.structs) {
+            if (s.name != owner) continue;
+            for (const FieldDecl& f : s.fields)
+                if (f.name == n) return true;
+            for (const FuncDecl& f : s.methods)
+                if (f.name == n) return true;
+        }
+        for (const EnumDecl& e : m.enums) {
+            if (e.name != owner) continue;
+            for (const VariantDecl& v : e.variants)
+                if (v.name == n) return true;
+        }
+        return false;
+    }
+
+    std::string Rename(Document& d, int line0, int ch, const std::string& newName, int& code, std::string& error) {
+        code = -32803;
+        SymbolId id;
+        std::string range;
+        if (!RenameTarget(d, line0, ch, id, range, error)) return "";
+        if (!IsName(newName) || IsKeyword(newName)) {
+            error = "`" + newName + "` is not a name that can be used (a letter or `_`, then letters, digits or `_`; not a "
+                    "keyword or a type's name)";
+            return "";
+        }
+        if (newName == id.name) {
+            code = 0;
+            return "{\"changes\":{}}";
+        }
+        const Program& P0 = *d.good->program;
+        // the same place already has the new name
+        if (id.kind == Hit::Var) {
+            const FuncInfo& f = P0.funcs[static_cast<std::size_t>(id.func)];
+            for (const VarInfo& v : f.vars)
+                if (v.name == newName) {
+                    error = "`" + newName + "` is already a variable or parameter of " + f.display;
+                    return "";
+                }
+            if (ModuleHas(*P0.files[0], newName)) {
+                error = "`" + newName + "` is already declared in this file";
+                return "";
+            }
+        }
+        std::vector<ProjectFile> files =
+            id.kind == Hit::Var ? std::vector<ProjectFile>() : ProjectFiles(d);
+        if (id.kind != Hit::Var) {
+            for (const ProjectFile& pf : files) {
+                if (!pf.ok()) continue;
+                for (const auto& mf : pf.r->program->files) {
+                    if (mf->name != id.module) continue;
+                    const bool clash = id.owner.empty() ? ModuleHas(*mf, newName) : OwnerHas(*mf, id.owner, newName);
+                    if (clash) {
+                        error = "`" + newName + "` is already declared in " +
+                                (id.owner.empty() ? "module " + id.module : id.owner);
+                        return "";
+                    }
+                }
+            }
+        }
+        // the places, file by file
+        std::map<std::string, std::string> newText;  // path -> text after the change
+        std::string changes;
+        auto edit = [&](const std::string& uri, const std::string& path, const std::string& text,
+                        const std::vector<std::pair<int, int>>& places) {
+            if (places.empty()) return;
+            std::string edits;
+            std::string out = text;
+            // byte offsets of the places, last first so earlier offsets stay right
+            std::vector<std::size_t> offs;
+            for (const auto& p : places) {
+                const std::string lt = LineAt(text, p.first);
+                edits += std::string(edits.empty() ? "" : ",") + "{\"range\":" +
+                         RangeJson(p.first - 1, Utf16Col(lt, p.second - 1),
+                                   Utf16Col(lt, p.second - 1 + static_cast<int>(id.name.size()))) +
+                         ",\"newText\":" + Q(newName) + "}";
+                std::size_t off = 0;
+                for (int l = 1; l < p.first; ++l) off = out.find('\n', off) + 1;
+                offs.push_back(off + static_cast<std::size_t>(p.second - 1));
+            }
+            std::sort(offs.rbegin(), offs.rend());
+            for (std::size_t o : offs) out.replace(o, id.name.size(), newName);
+            newText[path] = out;
+            changes += std::string(changes.empty() ? "" : ",") + Q(uri) + ":[" + edits + "]";
+        };
+        if (id.kind == Hit::Var) {
+            edit(d.uri, d.path, d.text, PlacesOf(P0, d.text, id));
+        } else {
+            for (const ProjectFile& pf : files) {
+                if (!pf.ok()) {
+                    // a file with a mistake can't be searched: refuse when the name appears in it at all
+                    if (pf.text.find(id.name) != std::string::npos) {
+                        error = "can't rename: " + pf.path + " has a mistake (" + pf.r->message + "); fix it first";
+                        return "";
+                    }
+                    continue;
+                }
+                const Program& P = *pf.r->program;
+                if (FileOfModule(P, id.module) < 0) continue;  // it does not see the declaration
+                // a local or parameter of the new name would take over the renamed name
+                if (pf.text.find(id.name) != std::string::npos)
+                    for (const FuncInfo& f : P.funcs)
+                        if (f.file == 0)
+                            for (const VarInfo& v : f.vars)
+                                if (v.name == newName && id.owner.empty()) {
+                                    error = "`" + newName + "` is already a variable or parameter of " + f.display +
+                                            " in " + pf.path;
+                                    return "";
+                                }
+                edit(pf.uri, pf.path, pf.text, PlacesOf(P, pf.text, id));
+            }
+        }
+        // every file must still check cleanly with the change
+        const ReadSource read = EditorRead(&newText);
+        std::vector<std::pair<std::string, std::string>> recheck;
+        if (id.kind == Hit::Var) recheck.push_back({d.path, newText.count(d.path) ? newText[d.path] : d.text});
+        for (const ProjectFile& pf : files)
+            if (pf.ok()) recheck.push_back({pf.path, newText.count(pf.path) ? newText[pf.path] : pf.text});
+        for (const auto& rc : recheck) {
+            std::unique_ptr<FrontendResult> r = CheckFile(rc.first, rc.second, read);
+            if (r->status != 0) {
+                const std::string where = r->errorFile >= 0 && static_cast<std::size_t>(r->errorFile) < r->files.size()
+                                              ? r->files[static_cast<std::size_t>(r->errorFile)].path
+                                              : rc.first;
+                error = "renaming to `" + newName + "` would break " + where + ":" + std::to_string(r->line) + ": " +
+                        r->message;
+                return "";
+            }
+        }
+        code = 0;
+        return "{\"changes\":{" + changes + "}}";
     }
 
     std::string Symbols(Document& d) {

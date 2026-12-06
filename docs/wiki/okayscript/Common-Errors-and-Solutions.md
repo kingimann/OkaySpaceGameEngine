@@ -2061,10 +2061,10 @@ Fix: set the field on every path (`else { file = fs.File() }`), or give it a sta
 import okay.fs
 
 struct Log {
-    fs.File file
+    internal fs.File file
     long lines
 
-    constructor(string_view path, bool open) {
+    internal constructor(string_view path, bool open) {
         lines = 0
         if (open) {
             file = fs.Create(path) catch fs.File()

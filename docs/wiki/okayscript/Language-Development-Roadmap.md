@@ -33,7 +33,7 @@ only an order.
 - **Partly done:** real-hardware testing of ARM64 and Windows (a selected 36 programs), `okay.math` speed (about 2.1x
   the C library, goal 2x), self-hosting (the lexer only), debug information (lines and unwind tables, no variables),
   some borrow checks.
-- **Planned:** async and networking, a debugger, profiler, formatter, test runner, documentation tool and package
+- **Planned:** async (networking, `okay.net`, is done; async/await is on PR #1577), a debugger, profiler, formatter, test runner, documentation tool and package
   manager, macOS and Windows on ARM, engine scripts compiled natively.
 - **Not in the engine yet:** the native compiler is built outside CMake, CI and releases (CLAUDE.md rule 24a); games
   still run OkayScript on the script VM.
@@ -153,7 +153,7 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 11 | Optimizer | **Done for the speed target** | 2026-12-02/03 (sections 25, 26, 32, 39, 45) | loop versioning for bounds checks, specialization for function values, struct results in registers, AArch64 division by a constant and addressing modes; the IR stays non-SSA (decided, see below) |
 | 12 | Debug and tools | **Partly done** | language server 2026-12-03 (section 31); unwind tables (44) | DWARF types and variables, `okayscript debug`, `profile`, `fmt`, `migrate`; rename in the language server |
 | 13 | ARM64 | **Done in our simulator; partly on real ARM64** | 2026-12-02/03 (sections 18, 20, 37) | the exit test asks for the whole test set on an ARM64 runner: 36 programs and 11 interop programs run there today |
-| 14 | Async and networking | **Planned** | | `async`/`await` (the words are reserved and refused), an executor, epoll and IOCP, `okay.net` |
+| 14 | Async and networking | **In part** | networking 2026-12-06: `okay.net` (TCP, UDP, IPv4/IPv6 addresses, DNS of our own on Linux, `GetAddrInfoW` on Windows, `net.Poller` over epoll / `WSAPoll`), linux-x64, linux-arm64, windows-x64 in our simulator and stand-ins over loopback; async/await is on PR #1577 (not merged) | `async`/`await` (PR #1577), an executor over `net.Poller`, an IOCP backend; `okay.net` not yet run on real Windows or real ARM64; no TLS |
 | 15 | Self-hosting; engine scripts native | **Started** (step 1 of 5) | lexer 2026-12-03 (section 27) | the parser, checker, lowering and back end in OkayScript; `GameScripts.dll` for engine scripts |
 
 "Done in our simulator / stand-ins" is explained on [Platform Compatibility](Platform-Compatibility).
@@ -288,7 +288,8 @@ The plan for the `okayscript` command (design note 10):
 
 None of these compile today; the design note gives the intended shape (as `text` sketches only):
 
-- `async`/`await`, an executor, timers, `okay.net` (TCP, UDP, DNS) over epoll and IOCP (stage 14).
+- `async`/`await`, an executor and timers (stage 14; on PR #1577, not merged). `okay.net` (TCP, UDP, DNS, the poller)
+  is done (see [Standard Library Reference](Standard-Library-Reference#okaynet)).
 - `extend` of a generic type, an interface with more than one base, a constraint on an interface's own type parameter
   (each OS2011 today; section 47 lists them as not done).
 - `??` and `?.` on optional values (stage 4 list in section 11; `match` with `Has`/`None` works today).

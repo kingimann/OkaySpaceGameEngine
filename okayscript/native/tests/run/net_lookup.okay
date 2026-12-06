@@ -1,0 +1,39 @@
+module net_lookup
+import okay.net
+
+// net.Lookup and net.ConnectHost (stage 14) with names that need no outside host: an address written as text is
+// itself; "localhost" comes from the hosts file (Linux: /etc/hosts, or the loopback addresses when it is not there,
+// RFC 6761; Windows: GetAddrInfoW) and holds 127.0.0.1; a name that is not a name is refused before any query.
+
+function main() {
+    try {
+        List<net.Address> self = try net.Lookup("10.9.8.7")
+        print($"an address: {self.Length()} {self.Get(0).HostText().AsStr()}")
+        List<net.Address> six = try net.Lookup("[::1]")
+        print($"an IPv6 address: {six.Length()} {six.Get(0).HostText().AsStr()}")
+        List<net.Address> local = try net.Lookup("localhost")
+        bool has = false
+        for (unsigned long i = 0; i < local.Length(); i++) {
+            if (local.Get(i) == net.Loopback4(0)) {
+                has = true
+            }
+        }
+        print($"localhost has 127.0.0.1: {has}, IPv4 first: {local.Get(0).IsV4()}")
+        net.TcpListener server = try net.Listen(net.Loopback4(0))
+        unsigned short port = (try server.LocalAddress()).port
+        net.TcpStream c = try net.ConnectHost("localhost", port, 2000)
+        net.TcpStream s = try server.Accept()
+        try c.Write("by name")
+        string got = string("")
+        try s.ReadExact(ref got, 7)
+        print($"ConnectHost localhost: {got.AsStr()}")
+    } catch (net.NetError e) {
+        print($"unexpected: {net.ErrorText(e)}")
+    }
+    try {
+        List<net.Address> none = try net.Lookup("")
+        print("an empty name was looked up")
+    } catch (net.NetError e) {
+        print($"an empty name: {net.ErrorText(e)}")
+    }
+}

@@ -216,6 +216,7 @@ node_playground
 obj_texture_paths
 okayscript_bytecode
 okayscript_old_project
+okayscript_net
 old_project
 own_readers
 own_wav

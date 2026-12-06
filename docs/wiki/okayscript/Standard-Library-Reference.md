@@ -31,8 +31,11 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.fs](#okayfs)
 - [okay.sync](#okaysync)
 - [okay.thread](#okaythread)
+- [okay.net](#okaynet)
+- [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
+- [okay.net.layer (internal)](#okaynetlayer-internal)
 - [okay.arch.linux_x64 (low level)](#okayarchlinux_x64-low-level)
 - [Not in the library](#not-in-the-library)
 - [Names kept for now](#names-kept-for-now)
@@ -1128,6 +1131,150 @@ print(thread.Current())
 0
 ```
 
+## okay.net
+
+File: `okayscript/okay/net.okay`; `import okay.net`. Networking (stage 14): IPv4 and IPv6 addresses, TCP connections
+and listeners, UDP sockets, name lookup and a readiness poller. All three targets; the work is done by `okay.net.layer`
+(one file per system: Linux system calls, Windows Winsock in `ws2_32.dll`). Not in the script VM. No TLS (encrypted
+connections are not part of it).
+
+Every call that waits blocks its thread, unless the socket was made non-blocking (`SetNonBlocking(true)`): then a call
+that would wait throws `NetError.WouldBlock`, and a `Poller` says when to call again. `SetTimeout(ms)` bounds each wait
+of `Read`, `Write`, `Accept` and `ReceiveFrom`: when it runs out the call throws `TimedOut` and the socket stays
+usable. `Read`, `Write`, `Accept`, `SendTo` and `ReceiveFrom` do not change the value, so one thread may read while
+another writes. A socket is closed when its value ends (or by `Close`).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Address` | `public struct Address : Equality, Hashing` | `family` (4 or 6), `bytes` (16; IPv4 uses the first 4), `port`, `scope` (IPv6 zone number). `==` compares all; `print` writes `1.2.3.4:80` or `[::1]:80` | |
+| `V4` | `function V4(unsigned char a, b, c, d, unsigned short port) -> Address` | `a.b.c.d:port` | |
+| `Loopback4`, `Loopback6`, `Any4`, `Any6` | `function Loopback4(unsigned short port) -> Address` | `127.0.0.1`, `::1`, `0.0.0.0`, `::` with that port | |
+| `ParseHost` | `function ParseHost(string_view text, unsigned short port) -> Address throws NetError` | `"10.0.0.1"`, `"::1"`, `"[::1]"`, `"fe80::1%3"` (RFC 4291 text; IPv4 with no leading zeros) | `BadAddress` |
+| `ParseAddress` | `function ParseAddress(string_view text) -> Address throws NetError` | with a port: `"10.0.0.1:80"`, `"[::1]:80"` | `BadAddress` |
+| `.HostText()`, `.Text()` | `-> string` | without the port (RFC 5952: `2001:db8::1`, `::ffff:1.2.3.4`), and with it | |
+| `.WithPort(p)`, `.IsV4()`, `.IsV6()`, `.IsLoopback()` | | | |
+| `Connect` | `function Connect(Address to) -> TcpStream throws NetError` | a TCP connection | `Refused`, `TimedOut`, `NetworkUnreachable`, ... |
+| `ConnectTimeout` | `function ConnectTimeout(Address to, long ms) -> TcpStream throws NetError` | the same, giving up after `ms` | `TimedOut`, ... |
+| `ConnectHost` | `function ConnectHost(string_view host, unsigned short port, long ms) -> TcpStream throws NetError` | `Lookup(host)`, then each address in turn (`ms` each; less than 0: no limit) | the last error |
+| `TcpStream` | `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadExact(ref string out, unsigned long n)`, `.Write(string_view)`, `.SetTimeout(ms)`, `.SetNoDelay(bool)`, `.SetNonBlocking(bool)`, `.ShutdownWrite()`, `.LocalAddress()`, `.PeerAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | `Read` appends up to `max` bytes and gives how many: **0 means the other end closed**. `ReadExact` reads exactly `n` (`Reset` if the stream ends first). `Write` writes all. `SetNoDelay(true)`: small writes go out at once | `Reset`, `BrokenPipe`, `TimedOut`, `WouldBlock`, `Closed` |
+| `Listen` | `function Listen(Address at) -> TcpListener throws NetError` | listens (backlog 128). Port 0: the system picks one (`LocalAddress` says which). An IPv6 address takes IPv6 only | `AddressInUse`, ... |
+| `TcpListener` | `.Accept() -> TcpStream`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | the next connection (a blocking stream even when the listener is non-blocking) | `TimedOut`, `WouldBlock` |
+| `BindUdp` | `function BindUdp(Address at) -> UdpSocket throws NetError` | a UDP socket on `at` (port 0: picked) | `AddressInUse`, ... |
+| `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost) | `MessageTooLong`, `TimedOut` |
+| `Lookup` | `function Lookup(string_view name) -> List<Address> throws NetError` | the addresses of a name (port 0), IPv4 first; an address written as text is itself. Linux: `/etc/hosts`, then `localhost` is loopback (RFC 6761), then DNS queries (UDP, TCP when cut short) to the servers in `/etc/resolv.conf`, our own code (RFC 1035, `okay.net.dns`), no C library. Windows: `GetAddrInfoW` | `NotFound`, `BadAddress`, `TimedOut` |
+| `QueryDns` | `function QueryDns(string_view name, Address server, long ms) -> List<Address> throws NetError` | asks one DNS server for A and AAAA records (follows CNAMEs; replies with the wrong id, question or sender are ignored) | `NotFound` (no such name), `BadReply`, `TimedOut` |
+| `NewPoller` | `function NewPoller() -> Poller throws NetError` | a readiness poller: epoll on Linux, `WSAPoll` on Windows | |
+| `Poller` | `.Add(long handle, unsigned long token, int interest)`, `.Change(...)`, `.Remove(long handle)`, `.Wait(ref List<Event> out, long ms) -> unsigned long`, `.Wake()`, `.MakeWaker() -> Waker`, `.Close()` | watch sockets (`kReadable`, `kWritable`, or both with `|`); `Wait` fills `out` with what is ready (at most 96; `ms` less than 0: no limit; 0 events: the time ran out or a wake came). **Level-triggered**: a socket is reported again until it is read or written until `WouldBlock`. Add, Change and Remove belong to the waiting thread | `InvalidArgument` (not watched, watched twice, the all-ones token), `Closed` |
+| `Event` | `struct Event { unsigned long token; bool readable; bool writable; bool hangup; bool failed }` | one ready socket | |
+| `Waker` | `.Wake()` | a copyable value that makes the poller's `Wait` return, from any thread | |
+| `NetError` | `public enum NetError` | what went wrong (cases below) | |
+| `ErrorText`, `ErrorFromNumber`, `Checked` | as in `okay.os` | | |
+
+`NetError` cases: `Refused`, `TimedOut`, `Reset`, `Aborted`, `BrokenPipe` (a write after the other end closed or after
+`ShutdownWrite`), `NotConnected`, `AddressInUse`, `AddressNotAvailable`, `NetworkUnreachable`, `HostUnreachable`,
+`NotFound` (a name with no address), `BadAddress`, `BadReply`, `MessageTooLong`, `WouldBlock`, `Closed`, `TooManyOpen`,
+`NotAllowed`, `InvalidArgument`, `NotSupported` (for example a machine with no IPv6), `Other(int number)`. Windows'
+Winsock codes are turned into these first.
+
+An echo over loopback in one thread (the system finishes a connection to a listening socket and keeps what was
+written in its buffers, so one thread can play both ends):
+
+```okayscript run
+import okay.net
+
+try {
+    net.TcpListener server = try net.Listen(net.Loopback4(0))
+    net.TcpStream client = try net.Connect(try server.LocalAddress())
+    net.TcpStream conn = try server.Accept()
+    try client.Write("ping")
+    string got = string("")
+    try conn.ReadExact(ref got, 4)
+    try conn.Write($"{got.AsStr()} pong")
+    string back = string("")
+    try client.ReadExact(ref back, 9)
+    print(back.AsStr())
+    net.Address a = try net.ParseAddress("[2001:DB8:0:0:0:0:0:1]:443")
+    print(a)
+} catch (net.NetError e) {
+    print(net.ErrorText(e))
+}
+```
+
+```output
+ping pong
+[2001:db8::1]:443
+```
+
+One thread serving many connections with a `Poller` (sockets non-blocking, each read until `WouldBlock`):
+
+```okayscript check
+module serve
+import okay.net
+
+function Serve(ref net.TcpListener server) throws net.NetError {
+    net.Poller p = try net.NewPoller()
+    try server.SetNonBlocking(true)
+    try p.Add(server.Handle(), 0, net.kReadable)
+    List<net.TcpStream> conns = List<net.TcpStream>()
+    List<net.Event> events = List<net.Event>()
+    while (true) {
+        try p.Wait(ref events, -1)
+        foreach (ev in events) {
+            if (ev.token == 0) {
+                net.TcpStream c = try server.Accept()
+                try c.SetNonBlocking(true)
+                try p.Add(c.Handle(), conns.Length() + 1, net.kReadable)
+                conns.Push(c)
+            } else {
+                ref net.TcpStream c = conns.At(ev.token - 1)
+                string got = string("")
+                unsigned long n = c.Read(ref got, 4096) catch 0
+                if (n == 0) {
+                    try p.Remove(c.Handle())
+                    try c.Close()
+                } else {
+                    try c.Write(got.AsStr())
+                }
+            }
+        }
+    }
+}
+
+function main() {
+    try {
+        net.TcpListener server = try net.Listen(net.Loopback4(7000))
+        try Serve(ref server)
+    } catch (net.NetError e) {
+        print(net.ErrorText(e))
+    }
+}
+```
+
+Why Windows uses `WSAPoll` and not an I/O completion port: a completion port reports finished operations (the
+program's buffer is lent to the system meanwhile), not ready sockets; readiness through one needs undocumented driver
+calls. `WSAPoll` is documented and reports the same as epoll, at the cost of one pass over the watched sockets per
+wait. Connecting with a timeout uses `select` on Windows, because `WSAPoll` before Windows 10 version 2004 does not
+report a failed connection. A completion-port backend can come with `async`/`await` (stage 14's other half).
+
+## okay.net.dns
+
+File: `okayscript/okay/net/dns.okay`; `import okay.net.dns as dns`. The parts of name lookup that need no network,
+public so they can be tested against hand-made packets (`okay.net` uses them). Written from RFC 1035 (message format,
+compression), RFC 3596 (AAAA), RFC 4343 (case), and the man pages hosts(5) and resolv.conf(5).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `kTypeA`, `kTypeAaaa`, `kTypeCname` | `const unsigned short` | 1, 28, 5 |
+| `EncodeQuery` | `function EncodeQuery(ref string out, unsigned short id, string_view name, unsigned short type) -> bool` | a query with recursion desired; `false` for a name that cannot be written (an empty label, a label over 63 bytes, over 255 in all) |
+| `AppendName` | `function AppendName(ref string out, string_view name) -> bool` | a name as labels |
+| `DecodeReply` | `function DecodeReply(string_view packet, ref Reply r) -> bool` | header, first question, answer records; `false` for a broken or cut-short message, or a pointer that does not point back |
+| `ReadName` | `function ReadName(string_view p, ref unsigned long at, ref string out) -> bool` | a name with compression pointers |
+| `Reply`, `Record` | structs | `id`, `flags`, `truncated`, `rcode` (3: no such name), `question`, `questionType`, `answers`; a record's `name`, `type`, `klass`, `ttl`, `data` (a CNAME's data is its target as text) |
+| `AddressesFor` | `function AddressesFor(Reply r, string_view name, unsigned short type, ref List<string> out) -> unsigned long` | the raw addresses (4 or 16 bytes) for `name`, following CNAMEs |
+| `SameName` | `function SameName(string_view a, string_view b) -> bool` | names equal without ASCII case, a final `.` ignored |
+| `HostsLookup` | `function HostsLookup(string_view text, string_view name, ref List<string> out) -> unsigned long` | the addresses a hosts file gives a name or alias |
+| `ReadResolvConf` | `function ReadResolvConf(string_view text, ref List<string> servers, ref List<string> search)` | `nameserver` lines (at most 3) and the last `search`/`domain` line |
+
 ## okay.os.cmdline
 
 File: `okayscript/okay/os/cmdline.okay`; `import okay.os.cmdline`. Windows command-line text: how a command line is split
@@ -1183,6 +1330,26 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
 | `Run(program, args, capture, ref output)` | `pipe2`, `clone`, `dup3`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
 
+## okay.net.layer (internal)
+
+Files: `okayscript/okay/net/linux.okay` (Linux system calls) and `okayscript/okay/net/windows.okay` (Winsock, from
+`ws2_32.dll`; the compiler imports those names from that DLL, everything else from `kernel32.dll`); both are the module
+`okay.net.layer`. Socket addresses are passed as the system's bytes (`sockaddr_in`, `sockaddr_in6`); `Inet6()` gives
+the IPv6 family number (10 on Linux, 23 on Windows). Results: 0 or a count, or a negative Linux error number.
+
+| Function | Linux | Windows |
+|---|---|---|
+| `Start()` | nothing | `WSAStartup` 2.2, once |
+| `Socket(family, kind)` | `socket` (close-on-exec) | `WSASocketW` (not inherited) |
+| `Connect`, `Bind`, `Listen`, `Accept` | `connect`, `bind`, `listen`, `accept4` | `connect`, `bind`, `listen`, `accept` |
+| `Send`, `Recv`, `SendTo`, `RecvFrom` | `sendto` (`MSG_NOSIGNAL`), `recvfrom` | `send`, `recv`, `sendto`, `recvfrom` |
+| `Close`, `Shutdown` | `close`, `shutdown` | `closesocket`, `shutdown` |
+| `SetNoDelay`, `SetReuseAddress`, `SetV6Only`, `SocketError` | `setsockopt`/`getsockopt` (`SO_REUSEADDR`) | the same (`SO_EXCLUSIVEADDRUSE` instead of `SO_REUSEADDR`) |
+| `SetNonBlocking` | `fcntl` | `ioctlsocket(FIONBIO)` |
+| `WaitReady`, `WaitConnected` | `ppoll` | `WSAPoll`, and `select` for a connection |
+| `Poller*` | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `eventfd2` | `WSAPoll` over a list, a UDP socket on 127.0.0.1 to wake it |
+| `Lookup(name, ref out)` (Windows only) | | `GetAddrInfoW`, `FreeAddrInfoW` |
+
 ## okay.arch.linux_x64 (low level)
 
 `import okay.arch.linux_x64 as sys` gives direct system calls. It is built into the compiler (no `.okay` file).
@@ -1194,7 +1361,9 @@ use `okay.os` and `okay.fs`.
 - Call-number constants with the Linux x86-64 names: `READ`, `WRITE`, `OPEN`, `CLOSE`, `OPENAT`, `WRITEV`, `GETPID`,
   `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD`, `MPROTECT`, `GETDENTS64`, `STATX`, `MKDIRAT`,
   `UNLINKAT`, `RENAMEAT2`, `GETCWD`, `CLOCK_GETTIME`, `NANOSLEEP`, `SCHED_GETAFFINITY`, `PIPE2`, `DUP3`, `CLONE`,
-  `EXECVE`, `WAIT4`.
+  `EXECVE`, `WAIT4`, and for `okay.net`: `SOCKET`, `CONNECT`, `ACCEPT4`, `SENDTO`, `RECVFROM`, `SHUTDOWN`, `BIND`,
+  `LISTEN`, `GETSOCKNAME`, `GETPEERNAME`, `SETSOCKOPT`, `GETSOCKOPT`, `FCNTL`, `PPOLL`, `EPOLL_CREATE1`, `EPOLL_CTL`,
+  `EPOLL_PWAIT`, `EVENTFD2`.
 - **Targets.** On linux-x64 any number works. On linux-arm64 the number must be one of these constants (the compiler
   turns it into the ARM64 number; `OPEN` does not exist there, OS2031). On windows-x64 only `READ`, `WRITE`, `WRITEV`,
   `GETPID`, `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD` and `MPROTECT` work, through kernel32
@@ -1226,7 +1395,7 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- `okay.io` (buffered readers and writers), `okay.net` (sockets), `okay.async` (see
+- `okay.io` (buffered readers and writers), TLS (encrypted connections), `okay.async` (see
   [Multithreading and Async](Multithreading-and-Async#async-and-await)), `okay.time` (dates, calendars and time zones),
   regular expressions, random numbers (write a generator with `*%` and `+%`), `Set<T>`.
 - Formatting with placeholders (`"{} items"`): build text with `string.Append...` instead.

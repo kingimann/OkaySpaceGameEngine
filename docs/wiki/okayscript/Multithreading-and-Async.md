@@ -807,7 +807,10 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
 
 ## async and await
 
-**Status: Planned** (stage 14 of the design note, "Async and networking"). Not in the compiler.
+**Status: Planned** (stage 14 of the design note, "Async and networking"). Not in the compiler. The networking half is
+done: `okay.net` has blocking sockets with timeouts and `net.Poller`, the readiness poller (epoll on Linux, `WSAPoll` on
+Windows) an executor will wait on ([Standard Library Reference](Standard-Library-Reference#okaynet)). Today a server
+serves many connections from one thread with a `Poller`, or uses a thread per connection.
 
 `async` and `await` are reserved: the parser refuses them with OS2011.
 

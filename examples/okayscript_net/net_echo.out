@@ -1,0 +1,7 @@
+echo: hello from client 0
+echo: hello from client 1
+echo: hello from client 2
+echo: hello from client 3
+echo: hello from client 4
+udp: udp ping (from the sender: true)
+localhost is 127.0.0.1

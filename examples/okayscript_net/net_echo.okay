@@ -1,0 +1,65 @@
+// okay.net (OkayScript stage 14): an echo server and five clients over loopback (127.0.0.1), all in one thread with
+// a net.Poller, then a UDP round trip and a name lookup of "localhost". Nothing leaves this machine.
+// Run it with the native compiler: okayscript run net_echo.okay   (Windows: Tools\okayscript.exe run net_echo.okay)
+// Expected output: net_echo.out beside this file.
+import okay.net
+import okay.os
+
+try {
+    net.Poller p = try net.NewPoller()
+    net.TcpListener server = try net.Listen(net.Loopback4(0))
+    net.Address at = try server.LocalAddress()
+    try server.SetNonBlocking(true)
+    try p.Add(server.Handle(), 100, net.kReadable)
+    List<net.TcpStream> clients = List<net.TcpStream>()
+    for (unsigned long i = 0; i < 5; i++) {
+        net.TcpStream c = try net.Connect(at)
+        try c.Write($"hello from client {i}\n")
+        try c.SetNonBlocking(true)
+        try p.Add(c.Handle(), i, net.kReadable)
+        clients.Push(c)
+    }
+    List<net.TcpStream> conns = List<net.TcpStream>()
+    List<net.Event> events = List<net.Event>()
+    unsigned long answered = 0
+    while (answered < 5) {
+        if (try p.Wait(ref events, 5000) == 0) {
+            print("nothing happened for 5 seconds")
+            break
+        }
+        foreach (ev in events) {
+            if (ev.token == 100) {
+                net.TcpStream c = try server.Accept()
+                try c.SetNonBlocking(true)
+                try p.Add(c.Handle(), 200 + conns.Length(), net.kReadable)
+                conns.Push(c)
+            } else if (ev.token >= 200) {
+                ref net.TcpStream c = conns.At(ev.token - 200)
+                string got = string("")
+                if ((c.Read(ref got, 100) catch 0) > 0) {
+                    try c.Write($"echo: {got.AsStr()}")
+                }
+            } else {
+                ref net.TcpStream c = clients.At(ev.token)
+                string got = string("")
+                if ((c.Read(ref got, 100) catch 0) > 0) {
+                    os.Write(1, got.AsStr())
+                    answered++
+                    try p.Remove(c.Handle())
+                }
+            }
+        }
+    }
+    net.UdpSocket a = try net.BindUdp(net.Loopback4(0))
+    net.UdpSocket b = try net.BindUdp(net.Loopback4(0))
+    try a.SendTo("udp ping", try b.LocalAddress())
+    string got = string("")
+    net.Address from = net.Any4(0)
+    b.SetTimeout(2000)
+    try b.ReceiveFrom(ref got, 100, ref from)
+    print($"udp: {got.AsStr()} (from the sender: {from == try a.LocalAddress()})")
+    List<net.Address> local = try net.Lookup("localhost")
+    print($"localhost is {local.Get(0).HostText().AsStr()}")
+} catch (net.NetError e) {
+    print($"network error: {net.ErrorText(e)}")
+}

@@ -84,6 +84,11 @@ public:
     /// Every triangle of a mesh under `model`. `cullBackfaces` is only safe for closed meshes.
     void RasterizeMesh(const Mesh& mesh, const Mat4& model = Mat4::Identity(), bool cullBackfaces = false);
 
+    /// Load a depth picture made elsewhere (a GPU pass): `inverseDepth` is w * h values, 1 / distance (0 = nothing
+    /// there), rows from the BOTTOM as this buffer keeps them. `erode`: each pixel takes the farthest of its 3 x 3
+    /// neighbours first, so a pixel the GPU counted as covered only by its centre cannot hide what shows beside it.
+    void LoadInverseDepth(const float* inverseDepth, bool erode);
+
     // --- occludees --------------------------------------------------------
     OcclusionResult Test(const Bounds& worldAabb) const;
     bool IsOccluded(const Bounds& worldAabb) const { return Test(worldAabb) == OcclusionResult::Occluded; }

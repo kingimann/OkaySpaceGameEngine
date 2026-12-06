@@ -104,7 +104,10 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind == ProgramUniform::Kind::Sampler) {
                 CHECK(Has(L.hlsl, u.name + "Texture : register(t" + std::to_string(u.offset) + ")"));
-                CHECK(Has(L.glsl, "uniform sampler2D " + u.name + ";"));
+                // A compare texture (a shadow map): the comparison sampler types of each language.
+                CHECK(Has(L.glsl, u.compare ? "uniform highp sampler2DShadow " + u.name + ";" : "uniform sampler2D " + u.name + ";"));
+                CHECK(Has(L.hlsl, (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s"));
+                CHECK(Has(L.msl, (u.compare ? "depth2d<float> " : "texture2d<float> ") + u.name + " [[texture("));
             } else {
                 CHECK(Has(L.hlsl, " " + u.name) && Has(L.hlsl, "packoffset(c" + std::to_string(u.offset / 16) + ")"));
                 CHECK(Has(L.msl, " " + u.name));
@@ -131,6 +134,7 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
                 CHECK(bu.num == u.count);
                 if (u.kind == ProgramUniform::Kind::Sampler) {
                     CHECK((bu.type & 0x0F) == okr::kUniformSampler && (bu.type & okr::kUniformSamplerBit));
+                    CHECK(((bu.type & okr::kUniformCompareBit) != 0) == u.compare);
                     CHECK(bu.regIndex == u.offset + (t == okr::ShaderTarget::Spirv ? 2 : 0));
                     CHECK(bu.texDimension == 2);
                 } else {
@@ -224,11 +228,15 @@ int main() {
         CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
         CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
         CHECK(!plain.hasSurface);
-        // Lit's samplers: its nine textures at stages 0..8; the shadow map is sampled with an explicit level.
+        // Lit's samplers: its nine textures at stages 0..8; the two shadow atlases are compare textures, each tap one
+        // hardware depth compare at level 0.
         CHECK(plain.textures.size() == 9);
-        CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap"));
-        CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleLevel(s_shadowMapSampler"));
-        CHECK(Has(plain.fragment.msl, "s_shadowMap.sample(s_shadowMapSampler"));
+        int compareTextures = 0;
+        for (const auto& t : plain.textures) compareTextures += t.compare ? 1 : 0;
+        CHECK(compareTextures == 2);
+        CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap, vec3(") && Has(plain.fragment.glsl, "textureLod(s_localShadowMap, vec3("));
+        CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleCmpLevelZero(s_shadowMapSampler"));
+        CHECK(Has(plain.fragment.msl, "s_shadowMap.sample_compare(s_shadowMapSampler"));
         // A surface's textures come first: terrain's three, then lit's nine.
         const CompiledProgram terr = CompileFile("lit", surfaces[3]);
         CHECK(terr.textures.size() == 12 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
@@ -284,6 +292,116 @@ int main() {
         CHECK(okr::AttributeId("a_color2") == 0x0018 && okr::AttributeId("a_nope") == 0);
     }
 
+    TEST_STEP("compute programs: buffers, indirect draw commands, every target");
+    {
+        const std::string src =
+            "shader \"Test/Cull\";\nprogram;\nuniform vec4 u_count;\ntexture heights;\n"
+            "buffer objects read;\nbuffer visible readwrite;\nindirect draws;\n"
+            "compute(64) {\n"
+            "    float i = globalId.x;\n"
+            "    if (i < u_count.x) {\n"
+            "        vec4 o = objects[i] + sampleLevel(heights, vec2(0.5), 0.0);\n"
+            "        visible[i] = visible[i] + o;\n"
+            "        drawIndexedIndirect(draws, i, 36.0, 1.0, 0.0, -2.0, i);\n"
+            "        drawIndirect(draws, i + 64.0, 3.0, 2.0, 0.0, i);\n"
+            "        float slot = addInstance(draws, 200.0);\n"
+            "        visible[200.0 + slot] = o;\n"
+            "    }\n"
+            "}\n";
+        const CompiledProgram c = oshader::CompileProgram(src);
+        if (!c.ok) std::cerr << "  compute: " << c.FirstError() << "\n";
+        CHECK(c.ok && c.isCompute);
+        if (c.ok) {
+            CHECK(c.localSize[0] == 64 && c.localSize[1] == 1 && c.localSize[2] == 1);
+            CHECK(c.buffers.size() == 3);
+            if (c.buffers.size() == 3) {   // after the one texture (stage 0)
+                CHECK(c.buffers[0].name == "objects" && c.buffers[0].stage == 1 && c.buffers[0].access == oshader::ProgramBuffer::Access::Read);
+                CHECK(c.buffers[1].stage == 2 && c.buffers[1].access == oshader::ProgramBuffer::Access::ReadWrite);
+                CHECK(c.buffers[2].indirect && c.buffers[2].stage == 3);
+            }
+            CHECK(c.vertex.glsl.empty() && c.fragment.glsl.empty());
+            const oshader::ProgramStage& L = c.compute;
+            CHECK(L.uniforms.size() == 2);   // u_count, s_heights
+            CHECK(Has(L.glsl, "layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;"));
+            CHECK(Has(L.glsl, "layout(std430, binding = 1) readonly buffer OkayBuf_objects { vec4 okb_objects[]; };"));
+            CHECK(Has(L.glsl, "layout(std430, binding = 2) buffer OkayBuf_visible"));
+            CHECK(Has(L.glsl, "layout(std430, binding = 3) buffer OkayBuf_draws { uvec4 okb_draws[]; };"));
+            CHECK(Has(L.glsl, "atomicAdd(okb_draws[") && Has(L.glsl, " * 2u].y, 1u)"));
+            CHECK(Has(L.glsl, "vec3(gl_GlobalInvocationID)") && Has(L.glsl, "okb_draws[uint(max("));
+            CHECK(Has(L.hlsl, "[numthreads(64, 1, 1)]") && Has(L.hlsl, "SV_DispatchThreadID"));
+            CHECK(Has(L.hlsl, "Buffer<float4> okb_objects : register(t1);") && Has(L.hlsl, "RWBuffer<float4> okb_visible : register(u2);"));
+            CHECK(Has(L.hlsl, "RWByteAddressBuffer okb_draws : register(u3);") && Has(L.hlsl, "okb_draws.InterlockedAdd(cmd * 32u + 4u, 1u, old)"));
+            CHECK(Has(L.hlsl, "okb_draws.Store4(") && Has(L.hlsl, "ok_addInstance_draws("));
+            CHECK(Has(L.msl, "kernel void xlatMtlMain(uint3 okGlobalId [[thread_position_in_grid]]"));
+            CHECK(Has(L.msl, "const device float4* okb_objects [[buffer(2)]]") && Has(L.msl, "device uint* okb_draws [[buffer(4)]]"));
+            CHECK(Has(L.msl, "atomic_fetch_add_explicit((device atomic_uint*)(okb_draws + "));
+            const std::string msl = rhi::CheckMslText(L.msl);
+            if (!msl.empty()) std::cerr << "  compute MSL: " << msl << "\n";
+            CHECK(msl.empty());
+            spirv::ModuleInfo info;
+            const std::string bad = spirv::Validate(L.spirv, &info);
+            if (!bad.empty()) std::cerr << "  compute SPIR-V: " << bad << "\n";
+            CHECK(bad.empty());
+            CHECK(info.stage == spirv::ExecModel::GLCompute);
+            const std::set<std::uint32_t> got(info.bindings.begin(), info.bindings.end());
+            CHECK(got == std::set<std::uint32_t>({0u, 2u, 18u, 3u, 4u, 5u}));   // block 0; texture 2 / sampler 18; buffers 2 + stage
+            const std::string dis = spirv::Disassemble(L.spirv);
+            CHECK(Has(dis, "OpTypeRuntimeArray") && Has(dis, "OpConvertFToU") && Has(dis, "OpBitcast") && Has(dis, "OpAtomicIAdd"));
+        }
+        // The engine's compute programs (assets/shaders/okr): the shadow caster culling, both passes.
+        for (float reset : {0.0f, 1.0f}) {
+            ProgramOptions co; co.defines = {{"RESET", reset}};
+            const CompiledProgram cull = oshader::CompileProgram(ReadFile(kDir + "cull.okayshader"), co);
+            if (!cull.ok) std::cerr << "  cull.okayshader: " << cull.FirstError() << "\n";
+            CHECK(cull.ok && cull.isCompute && cull.buffers.size() == 4);
+            if (cull.ok) {
+                CHECK(spirv::Validate(cull.compute.spirv).empty());
+                CHECK(rhi::CheckMslText(cull.compute.msl).empty());
+            }
+        }
+        // The rules, one error each.
+        auto err = [](const std::string& body, const std::string& decls = "buffer b readwrite; indirect d;") {
+            return oshader::CompileProgram("program;\n" + decls + "\ncompute(8) {\n" + body + "\n}\n").FirstError();
+        };
+        CHECK(err("b[0.0] = vec4(1.0);") == "");
+        CHECK(Has(err("b[0.0] = vec4(1.0);", "buffer b read;"), "read-only"));
+        CHECK(Has(err("vec4 x = b[0.0];", "buffer b write;"), "write-only"));
+        CHECK(Has(err("b[0.0] = 1.0;"), "vec4"));
+        CHECK(Has(err("b[vec2(0.0)] = vec4(1.0);"), "a buffer index is a float"));
+        CHECK(Has(err("drawIndexedIndirect(d, 0.0, 1.0, 1.0);"), "takes the buffer and 6 values"));
+        CHECK(Has(err("drawIndirect(b, 0.0, 1.0, 1.0, 0.0, 0.0);"), "not an indirect buffer"));
+        CHECK(Has(err("d[0.0] = vec4(1.0);"), "read-only"));
+        CHECK(err("float n = addInstance(d, 3.0);") == "");
+        CHECK(Has(err("float n = addInstance(b, 3.0);"), "not an indirect buffer"));
+        CHECK(Has(oshader::CompileProgram(Prog("indirect d;", kClip, "float n = addInstance(d, 0.0);")).FirstError(), "compute"));
+        CHECK(Has(err("color = vec4(1.0);"), "fragment stage"));
+        CHECK(Has(err("vec4 c = sample(t, vec2(0.0));", "texture t;"), "fragment stage"));
+        CHECK(Has(oshader::CompileProgram("program;\ncompute(64, 32) { }\n").FirstError(), "at most 1024"));
+        CHECK(Has(oshader::CompileProgram("program;\ncompute(0) { }\n").FirstError(), "workgroup size"));
+        CHECK(Has(oshader::CompileProgram("program;\nattribute vec3 a_position;\ncompute(8) { }\n").FirstError(), "no attributes"));
+        CHECK(Has(oshader::CompileProgram(Prog("buffer b read;", kClip, "")).FirstError(), "belong to a compute program"));
+        CHECK(Has(oshader::CompileProgram(Prog("", kClip, "vec3 g = globalId;")).FirstError(), "compute block"));
+        CHECK(Has(oshader::CompileProgram(Prog("", kClip, "") + "compute(8) { }\n").FirstError(), "no vertex or fragment block"));
+        // The bgfx compute containers: 'C', the uniform table; Vulkan lists each buffer (type End, binding 2 + stage).
+        if (c.ok) {
+            for (okr::ShaderTarget t : {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv, okr::ShaderTarget::Msl}) {
+                const std::vector<std::uint8_t> bytes = okr::WriteShaderBinary(okr::MakeStageBinary(c, Stage::Compute, t));
+                okr::ShaderBinary b;
+                std::string e;
+                CHECK(okr::ReadShaderBinary(bytes.data(), bytes.size(), b, &e));
+                if (!e.empty()) std::cerr << "  compute container: " << e << "\n";
+                CHECK(b.kind == 'C');
+                CHECK(b.uniforms.size() == (t == okr::ShaderTarget::Spirv ? 5u : 2u));
+                if (t == okr::ShaderTarget::Msl) { CHECK(b.numThreads[0] == 64 && b.numThreads[1] == 1 && b.numThreads[2] == 1); }
+                if (t == okr::ShaderTarget::Spirv && b.uniforms.size() == 5) {
+                    CHECK(b.uniforms[2].name == "okb_objects" && (b.uniforms[2].type & 0x0F) == okr::kUniformBuffer &&
+                          b.uniforms[2].regIndex == 3 && b.uniforms[2].regCount == okr::kVulkanStorageBuffer);
+                }
+                CHECK(okr::WriteShaderBinary(b) == bytes);
+            }
+        }
+    }
+
     TEST_STEP("program rules");
     {
         CHECK(ErrorOf(Prog("", kClip, "")) == "");
@@ -314,6 +432,35 @@ int main() {
         // A program is not a surface, and sampleLevel is not in surfaces.
         CHECK(Has(oshader::Compile(Prog("", kClip, "")).FirstError(), "CompileProgram"));
         CHECK(Has(oshader::Compile("texture t; surface { albedo = sampleLevel(t, uv, 0.0).rgb; }").FirstError(), "only in programs"));
+        // Compare textures (shadow maps): read only with sampleCompare, which reads only them; a float in every stage.
+        {
+            const CompiledProgram c = oshader::CompileProgram(Prog("texture sm compare;", "float v = sampleCompare(sm, vec2(0.5), 0.25); " + kClip,
+                                                                   "color = vec4(sampleCompare(sm, fragcoord.xy * 0.01, 0.5));"));
+            CheckProgram(c, "compare texture");
+            CHECK(c.ok && c.textures.size() == 1 && c.textures[0].compare);
+            if (c.ok) {
+                CHECK(c.fragment.uniforms.size() == 1 && c.fragment.uniforms[0].compare);
+                CHECK(Has(c.fragment.glsl, "textureLod(s_sm, vec3("));
+                CHECK(Has(c.fragment.hlsl, "s_smTexture.SampleCmpLevelZero(s_smSampler, "));
+                CHECK(Has(c.fragment.msl, "s_sm.sample_compare(s_smSampler, ") && Has(c.fragment.msl, "level(0))"));
+                spirv::ModuleInfo info;
+                CHECK(spirv::Validate(c.vertex.spirv, &info).empty());
+                bool dref = false;
+                for (std::size_t w = 5; w < c.fragment.spirv.size(); w += std::max<std::uint32_t>(1u, c.fragment.spirv[w] >> 16))
+                    if ((c.fragment.spirv[w] & 0xFFFFu) == spirv::OpImageSampleDrefExplicitLod) dref = true;
+                CHECK(dref);
+                const okr::ProgramBinaries b = okr::BuildProgram(c, okr::ShaderTarget::Glsl);
+                const std::vector<okr::UniformDecl> ud = okr::UniformsOf(b);
+                CHECK(ud.size() == 1 && ud[0].type == okr::UniformType::ShadowSampler && ud[0].name == "s_sm");
+            }
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = sample(sm, vec2(0.5));")), "read with sampleCompare"));
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = sampleLevel(sm, vec2(0.5), 0.0);")), "read with sampleCompare"));
+            CHECK(Has(ErrorOf(Prog("texture t;", kClip, "color = vec4(sampleCompare(t, vec2(0.5), 0.5));")), "texture <name> compare"));
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = sampleCompare(sm, vec2(0.5), 0.5);")), "float"));
+            CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = vec4(sampleCompare(sm, vec3(0.5), 0.5));")), "no version"));
+            CHECK(Has(oshader::Compile("texture sm compare; surface { albedo = vec3(1.0); }").FirstError(), "only in programs"));
+            CHECK(Has(oshader::Compile("texture t; surface { albedo = vec3(sampleCompare(t, uv, 0.5)); }").FirstError(), "only in programs"));
+        }
         // Defines: from the options, with a file default, overriding it; the compiler's own names are refused.
         ProgramOptions o; o.defines = {{"FANCY", 1.0f}};
         CHECK(Has(ErrorOf(Prog("", kClip, "color = vec4(FANCY);")), "unknown name"));
@@ -402,6 +549,17 @@ int main() {
         CHECK(a.ok && !a.fromCache && cache.Misses() == 1 && cache.Hits() == 0);
         const okr::ProgramBinaries b = cache.Build(kTiny, o, okr::ShaderTarget::Spirv);
         CHECK(b.ok && b.fromCache && cache.Hits() == 1);
+        {   // a compute program: its container and its buffers come back from the cache
+            const std::string kComp = "program;\nbuffer a read;\nindirect d;\ncompute(16) { drawIndirect(d, globalId.x, 3.0, 1.0, 0.0, 0.0); }\n";
+            okr::ShaderCache ccache((tmp / "cache_compute").string());
+            const okr::ProgramBinaries c1 = ccache.Build(kComp, o, okr::ShaderTarget::Spirv);
+            const okr::ProgramBinaries c2 = ccache.Build(kComp, o, okr::ShaderTarget::Spirv);
+            CHECK(c1.ok && !c1.fromCache && c1.info.isCompute && c1.vertex.empty() && !c1.compute.empty());
+            CHECK(c2.ok && c2.fromCache && c2.info.isCompute && c2.compute == c1.compute && c2.vertex.empty() && c2.fragment.empty());
+            CHECK(c2.info.buffers.size() == 2 && c2.info.buffers[1].indirect && c2.info.buffers[1].stage == 1 && c2.info.buffers[0].name == "a");
+            const okr::ComputeProgramDesc cd = okr::ToComputeProgramDesc(c2);
+            CHECK(cd.binaries.size() == 1 && cd.binaries[0].language == okr::ShaderLanguage::SpirV && cd.uniforms.empty());   // buffer entries are not uniforms
+        }
         CHECK(b.vertex == a.vertex && b.fragment == a.fragment);
         CHECK(b.info.props.size() == 1 && b.info.props[0].name == "gain" && b.info.props[0].def[0] == 2.0f && b.info.textures[0].name == "tex");
         // Another target, define, surface or text: a new entry.

@@ -28,6 +28,7 @@
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Components/BlendShapes.hpp"
 #include "okay/Components/Character.hpp"
+#include "okay/Components/LODGroup.hpp"
 #include "okay/Animation/HumanoidLibrary.hpp"
 #include "okay/Components/FootIK.hpp"
 #include "okay/Components/HumanoidRetarget.hpp"
@@ -2126,6 +2127,19 @@ GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok) {
             if (opt.normals == ModelImportOptions::Calculate) mr->mesh.ComputeAutoSmoothNormals(opt.smoothingAngle);
             else { mr->mesh.normals.clear(); mr->mesh.autoSmoothAngle = 0.0f; }   // flat: one normal per face
         }
+    }
+    if (opt.generateLods) {   // LOD levels made at import (stage 5, piece 5): our simplifier, never culled by distance
+        int made = 0;
+        for (MeshRenderer* mr : root->GetComponentsInChildren<MeshRenderer>(true)) {
+            GameObject* host = mr->gameObject;
+            if (!host || host->GetComponent<SkinnedMesh>() || host->GetComponent<BlendShapes>() || host->GetComponent<LODGroup>()) continue;
+            if (mr->mesh.TriangleCount() < opt.lodMinTriangles) continue;
+            auto* lod = host->AddComponent<LODGroup>();
+            lod->Generate(mr->mesh);
+            lod->cullDistance = 0.0f;   // an imported object never vanishes on its own: the levels only get coarser
+            ++made;
+        }
+        if (made > 0) Log::Info("model import '", path, "': LOD levels made for ", made, made == 1 ? " mesh" : " meshes");
     }
     if (!opt.importAnimations) {
         std::vector<GameObject*> all{root};

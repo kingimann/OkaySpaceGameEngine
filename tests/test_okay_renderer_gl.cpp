@@ -7,15 +7,23 @@
 //   * the sun's shadow: the floor under a raised box is darker than open floor, and darker than with shadows off;
 //   * a texture; a transparent object blends.
 // Skips (77) without a display or when bgfx's OpenGL does not start here.
+//
+// Another backend: OKAY_RENDERER_TEST_BACKEND=d3d11|d3d12|vulkan runs the same checks on it (Windows CI: Direct3D 11 and
+// 12 on WARP with OKAY_RENDERER_ADAPTER=warp, the job "OkayRenderer on Windows (WARP)"). Then the backend must start
+// (exit 1 if not, never a skip), and the comparisons with the old OpenGL renderer run only where it can draw ($DISPLAY).
 #include "test_framework.hpp"
 #include "renderer_box_scene.hpp"
 #include "gl_test_context.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
+#include "okay/Render/Visibility.hpp"
+#include "okay/Components/LODGroup.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +33,16 @@ using namespace okay;
 using namespace okay::okr;
 
 namespace {
+
+// A light grey floor slab, 0.2 thick, its top at y = 0, `size` across (the shadow scenes below).
+void AddLightFloor(Scene& s, float size) {
+    GameObject* floor = s.CreateGameObject("Floor");
+    auto* fr = floor->AddComponent<MeshRenderer>();
+    fr->mesh = Mesh::Cube(1.0f);
+    fr->color = Color::FromBytes(220, 220, 220);
+    floor->transform->localPosition = Vec3{0, -0.1f, 0};
+    floor->transform->localScale = Vec3{size, 0.2f, size};
+}
 
 double MeanAbs(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int* bigDiffs) {
     double sum = 0; int n = 0; int big = 0;
@@ -47,11 +65,24 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
 
 int main() {
     RUN_SUITE("okay_renderer_gl");
-    if (!std::getenv("DISPLAY")) { std::printf("SKIP: no $DISPLAY (run through tests/run_under_xvfb.sh)\n"); return 77; }
-    Config cfg; cfg.backend = Backend::OpenGL; cfg.readEnvironment = false; cfg.allowSoftwareFallback = false;
+    Backend want = Backend::OpenGL;
+    const char* named = std::getenv("OKAY_RENDERER_TEST_BACKEND");
+    if (named && *named && (!ParseBackend(named, want) || want == Backend::Auto || want == Backend::Software || want == Backend::Noop)) {
+        std::printf("FAIL: OKAY_RENDERER_TEST_BACKEND=%s is not a GPU backend\n", named);
+        return 1;
+    }
+    const bool asked = want != Backend::OpenGL;   // a backend named on purpose must run: no skip
+    if (!asked && !std::getenv("DISPLAY")) { std::printf("SKIP: no $DISPLAY (run through tests/run_under_xvfb.sh)\n"); return 77; }
+    Config cfg; cfg.backend = want; cfg.readEnvironment = false; cfg.allowSoftwareFallback = false;
+    if (const char* a = std::getenv("OKAY_RENDERER_ADAPTER")) cfg.device.softwareAdapter = std::strcmp(a, "warp") == 0;
     auto r = OkayRenderer::Create(cfg);
     std::printf("  %s\n", r->GetChoice().Summary().c_str());
-    if (r->ActiveBackend() != Backend::OpenGL) { std::printf("SKIP: bgfx's OpenGL backend did not start here\n"); return 77; }
+    if (r->ActiveBackend() != want) {
+        if (asked) { std::printf("FAIL: %s did not start\n", BackendName(want)); return 1; }
+        std::printf("SKIP: bgfx's OpenGL backend did not start here\n");
+        return 77;
+    }
+    const bool canOldGl = std::getenv("DISPLAY") != nullptr;   // the old GL renderer's reference frames (Xvfb)
     const Caps& caps = r->GetDevice()->GetCaps();
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
@@ -62,7 +93,7 @@ int main() {
     const float clear[4] = {0, 0, 0, 0};
     std::vector<std::uint8_t> okr = rhitest::Bytes(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear), b.W, b.H);
     CHECK(r->GpuFrames() == 1 && !r->FellBack());
-    rhitest::CheckAgainstSoftware(b, okr, "OkayRenderer OpenGL", shots, "okr_gl_box");
+    rhitest::CheckAgainstSoftware(b, okr, (std::string("OkayRenderer ") + BackendName(want)).c_str(), shots, "okr_gl_box");
     {   // the unlit box shows exactly its colour (no lighting, no tone mapping)
         const std::size_t at = b.Pixel(Vec3{0.0f, 0.0f, 0.6f});
         std::printf("  unlit box pixel: %d %d %d %d\n", okr[at], okr[at + 1], okr[at + 2], okr[at + 3]);
@@ -75,7 +106,7 @@ int main() {
     TEST_STEP("the same scene against the old OpenGL renderer (the reference picture)");
     {
         std::unique_ptr<platform::Window> win;
-        const int rc = gltest::OpenContext("okr-reference", 64, 64, win);
+        const int rc = canOldGl ? gltest::OpenContext("okr-reference", 64, 64, win) : 77;
         if (rc != 0) {
             std::printf("  (old OpenGL renderer not available here: %d; reference comparison not run)\n", rc);
         } else {
@@ -136,12 +167,7 @@ int main() {
     TEST_STEP("the sun's shadow: the floor under a raised box is darker");
     {
         Scene s{"shadow"};
-        GameObject* floor = s.CreateGameObject("Floor");
-        auto* fr = floor->AddComponent<MeshRenderer>();
-        fr->mesh = Mesh::Cube(1.0f);
-        fr->color = Color::FromBytes(220, 220, 220);
-        floor->transform->localPosition = Vec3{0, -0.1f, 0};
-        floor->transform->localScale = Vec3{12, 0.2f, 12};
+        AddLightFloor(s, 12.0f);
         GameObject* box = s.CreateGameObject("Box");
         box->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
         box->transform->localPosition = Vec3{0, 1.5f, 0};
@@ -207,7 +233,7 @@ int main() {
 
     // ---- stage 2: the rest of the old renderers' look, each against the old OpenGL renderer's frame of the same scene ----
     std::unique_ptr<platform::Window> glWin;
-    const bool haveGl = gltest::OpenContext("okr-stage2", 64, 64, glWin) == 0;
+    const bool haveGl = canOldGl && gltest::OpenContext("okr-stage2", 64, 64, glWin) == 0;
     std::unique_ptr<GLRenderer> oldGl;
     if (haveGl) { oldGl.reset(new GLRenderer()); platform::Default()->ReleaseCurrent(); }
     else std::printf("  (old OpenGL renderer not available here: the stage-2 reference comparisons are not run)\n");
@@ -342,12 +368,7 @@ int main() {
     TEST_STEP("spot and point light shadows (the local shadow tiles)");
     {
         Scene s{"local shadows"};
-        GameObject* floor = s.CreateGameObject("Floor");
-        auto* fr = floor->AddComponent<MeshRenderer>();
-        fr->mesh = Mesh::Cube(1.0f);
-        fr->color = Color::FromBytes(220, 220, 220);
-        floor->transform->localPosition = Vec3{0, -0.1f, 0};
-        floor->transform->localScale = Vec3{14, 0.2f, 14};
+        AddLightFloor(s, 14.0f);
         GameObject* pillar = s.CreateGameObject("Pillar");
         pillar->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
         pillar->transform->localPosition = Vec3{0, 1.0f, 0};
@@ -465,12 +486,63 @@ int main() {
         std::remove(path.c_str());
     }
 
+    TEST_STEP("shadow casters with an LOD Group draw one level coarser (visibility::ShadowLodBias)");
+    {
+        Scene s{"lod shadows"};
+        AddLightFloor(s, 24.0f);
+        const Mesh ball = Mesh::Sphere(0.45f, 24);
+        for (int i = 0; i < 144; ++i) {
+            GameObject* go = s.CreateGameObject("Ball");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = ball;
+            mr->color = Color::FromBytes(200, 150, 90);
+            go->transform->localPosition = Vec3{(float)(i % 12) * 1.6f - 8.8f, 1.2f, (float)(i / 12) * 1.6f - 8.8f};
+            go->AddComponent<LODGroup>()->Generate(mr->mesh);
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(60.0f, 30.0f, 0);
+        const Vec3 eye{0, 9, 13};
+        const int LW = 160, LH = 120;
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)LW / (float)LH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        SceneRenderer::GpuShadowCulling() = false;   // the CPU path: its triangle counts (indirect draws are not counted)
+        auto run = [&](int bias, std::vector<std::uint8_t>& px, double& ms, std::uint64_t& tris) {
+            visibility::ShadowLodBias() = bias;
+            px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
+            const auto t0 = std::chrono::steady_clock::now();
+            const int frames = 12;
+            for (int f = 0; f < frames; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
+            tris = r->GetDevice()->LastFrame().triangles;
+        };
+        std::vector<std::uint8_t> same, coarse;
+        double msSame = 0, msCoarse = 0;
+        std::uint64_t trSame = 0, trCoarse = 0;
+        run(0, same, msSame, trSame);
+        run(1, coarse, msCoarse, trCoarse);
+        run(0, same, msSame, trSame);   // again, in the other order's place, against the machine's drift
+        int big = 0;
+        const double mean = MeanAbs(same, coarse, &big);
+        std::printf("  triangles drawn per frame: %llu with the camera's level, %llu one level coarser; %.1f vs %.1f ms per frame;"
+                    " pictures: mean difference %.2f, %d pixels off by more than 40\n",
+                    (unsigned long long)trSame, (unsigned long long)trCoarse, msSame, msCoarse, mean, big);
+        CHECK(trCoarse < trSame);          // the shadow views draw fewer triangles
+        CHECK(mean < 2.0);                 // and the picture barely changes
+        visibility::ShadowLodBias() = 1;
+        SceneRenderer::GpuShadowCulling() = true;
+        ShadowsEnabled() = wasOn;
+    }
+
     TEST_STEP("statistics and the GPU frame timer");
     {
         const okr::FrameStats f = r->GetDevice()->LastFrame();
         std::printf("  last frame: %u draws, %llu triangles, %u uploads, %u read-backs, gpu %.3f ms (frame %llu)\n", f.draws,
                     (unsigned long long)f.triangles, f.uploads, f.readbacks, f.gpuMs, (unsigned long long)f.gpuFrame);
-        CHECK(f.draws > 0 && f.triangles > 0 && f.readbacks == 1);
+        CHECK(f.draws > 0 && f.triangles > 0 && f.readbacks >= 1);   // the frame's own, and the occluder picture's when one started
         GpuTimer* t = r->HardwareTimer();
         CHECK(t != nullptr);
         if (t) {
@@ -488,6 +560,216 @@ int main() {
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
     oldGl.reset();
     glWin.reset();
+
+    TEST_STEP("small casters: ones narrower than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
+    {
+        Scene s{"pebbles"};
+        AddLightFloor(s, 80.0f);
+        const Mesh pebble = Mesh::Sphere(0.02f, 6);   // 4 cm: wider than a texel of the near cascade, narrower than the far ones'
+        for (int i = 0; i < 2500; ++i) {
+            GameObject* go = s.CreateGameObject("Pebble");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = pebble;
+            mr->color = Color::FromBytes(150, 140, 130);
+            go->transform->localPosition = Vec3{(float)(i % 50) * 1.4f - 35.0f, 0.02f, (float)(i / 50) * 1.4f - 35.0f};
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(55.0f, 30.0f, 0);
+        const Vec3 eye{0, 6, 12};
+        const int LW = 160, LH = 120;
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        SceneRenderer::GpuShadowCulling() = false;   // the CPU path counts what it leaves out (the GPU path is checked below)
+        auto run = [&](float texels, std::vector<std::uint8_t>& px, double& ms, SceneRenderer::Stats& st) {
+            SceneRenderer::SmallCasterTexels() = texels;
+            px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
+            const auto t0 = std::chrono::steady_clock::now();
+            const int frames = 8;
+            for (int f = 0; f < frames; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
+            st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        };
+        std::vector<std::uint8_t> all, some;
+        double msAll = 0, msSome = 0;
+        SceneRenderer::Stats stAll, stSome;
+        run(0.0f, all, msAll, stAll);
+        run(1.0f, some, msSome, stSome);
+        run(0.0f, all, msAll, stAll);   // again, in the other order's place
+        int big = 0;
+        const double mean = MeanAbs(all, some, &big);
+        std::printf("  cascades %u; shadow casters drawn %u with every caster, %u with the rule (%u left out); %.1f vs %.1f ms per frame;"
+                    " pictures: mean difference %.3f, %d pixels off by more than 40\n",
+                    stSome.cascades, stAll.shadowCasters, stSome.shadowCasters, stSome.smallCastersSkipped, msAll, msSome, mean, big);
+        CHECK(stSome.smallCastersSkipped > 0 && stSome.shadowCasters < stAll.shadowCasters);
+        CHECK(mean < 0.5);
+        SceneRenderer::SmallCasterTexels() = 1.0f;
+        // The same scene with the casters culled on the GPU (compute + indirect draws where the device has them): the same
+        // picture as the CPU path with the rule.
+        SceneRenderer::GpuShadowCulling() = true;
+        std::vector<std::uint8_t> gpu;
+        double msGpu = 0;
+        SceneRenderer::Stats stGpu;
+        run(1.0f, gpu, msGpu, stGpu);
+        run(1.0f, some, msSome, stSome);   // (GpuShadowCulling is on for this run too: only the picture is compared)
+        int bigG = 0;
+        const double meanG = MeanAbs(gpu, some, &bigG);
+        SceneRenderer::GpuShadowCulling() = false;
+        run(1.0f, some, msSome, stSome);
+        const double meanCpu = MeanAbs(gpu, some, &bigG);
+        SceneRenderer::GpuShadowCulling() = true;
+        std::printf("  GPU-culled casters: %u in %u mesh groups; %.1f ms per frame (the CPU path %.1f); pictures GPU vs CPU path:"
+                    " mean difference %.3f, %d pixels off by more than 40\n", stGpu.gpuCasters, stGpu.gpuCasterGroups, msGpu, msSome, meanCpu, bigG);
+        if (r->GetDevice()->GetComputeCaps().compute && r->GetDevice()->GetComputeCaps().drawIndirect) {
+            CHECK(stGpu.gpuCasters == 2501 && stGpu.gpuCasterGroups == 2);   // the pebbles and the floor
+            CHECK(meanCpu < 0.05 && bigG == 0);
+        }
+        (void)meanG;
+        ShadowsEnabled() = wasOn;
+    }
+
+    TEST_STEP("occlusion: items behind an earlier frame's big occluders are left out of the colour pass");
+    {
+        Scene s{"behind the wall"};
+        AddLightFloor(s, 60.0f);
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* wr = wall->AddComponent<MeshRenderer>();
+        wr->mesh = Mesh::Cube(1.0f);
+        wr->color = Color::FromBytes(120, 120, 130);
+        wall->transform->localPosition = Vec3{0, 4, 0};
+        wall->transform->localScale = Vec3{40, 8, 1};
+        const Mesh ball = Mesh::Sphere(0.4f, 12);
+        for (int i = 0; i < 400; ++i) {   // behind the wall
+            GameObject* go = s.CreateGameObject("Hidden");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = ball;
+            mr->color = Color::FromBytes(200, 60, 60);
+            go->transform->localPosition = Vec3{(float)(i % 20) * 1.5f - 14.0f, 0.5f + (float)((i / 20) % 4), -3.0f - (float)(i / 80) * 1.5f};
+        }
+        for (int i = 0; i < 20; ++i) {   // in front of it
+            GameObject* go = s.CreateGameObject("Shown");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = ball;
+            mr->color = Color::FromBytes(60, 200, 60);
+            go->transform->localPosition = Vec3{(float)i * 1.5f - 14.0f, 0.5f, 4.0f};
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(50.0f, 20.0f, 0);
+        const Vec3 eye{0, 3, 16};
+        const int LW = 160, LH = 90;
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 3, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        auto run = [&](bool occ, std::vector<std::uint8_t>& px, double& ms, SceneRenderer::Stats& st) {
+            SceneRenderer::OcclusionCulling() = occ;
+            for (int f = 0; f < 4; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // the picture arrives
+            const auto t0 = std::chrono::steady_clock::now();
+            const int frames = 8;
+            for (int f = 0; f < frames; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
+            st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        };
+        std::vector<std::uint8_t> off, on;
+        double msOff = 0, msOn = 0;
+        SceneRenderer::Stats stOff, stOn;
+        run(false, off, msOff, stOff);
+        run(true, on, msOn, stOn);
+        run(false, off, msOff, stOff);   // again, in the other order's place
+        int big = 0;
+        const double mean = MeanAbs(off, on, &big);
+        std::printf("  occluders %u; items drawn %u without occlusion, %u with it (%u left out); %.1f vs %.1f ms per frame;"
+                    " pictures: mean difference %.3f, %d pixels off by more than 40\n",
+                    stOn.occluders, stOff.items, stOn.items, stOn.occlusionCulled, msOff, msOn, mean, big);
+        CHECK(stOn.occlusionReady && stOn.occluders >= 1);
+        CHECK(stOn.occlusionCulled >= 300);              // most of the 400 behind the wall
+        CHECK(stOn.items + stOn.occlusionCulled == stOff.items);
+        CHECK(big == 0 && mean < 0.05);                  // nothing that shows was left out
+        SceneRenderer::OcclusionCulling() = true;
+    }
+
+    TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");
+    if (Device* dev = r->GetDevice()) {
+        const ComputeCaps cc = dev->GetComputeCaps();
+        std::printf("  compute %s, indirect draws %s\n", cc.compute ? "yes" : "no", cc.drawIndirect ? "yes" : "no");
+        ShaderTarget target;
+        if (!cc.compute || !cc.drawIndirect || !ShaderTargetFor(dev->GetCaps().backend, target)) {
+            std::printf("  (no compute or indirect draws on this device: the step is not run)\n");
+        } else {
+            // 16 quads in a 4 x 4 grid; the compute pass places them and keeps the even ones (instance count 1, the odd
+            // ones 0), one indexed command per quad whose first instance is the quad's record in the buffer it wrote.
+            const char* kCull =
+                "shader \"Test/PlaceQuads\";\nprogram;\nuniform vec4 u_count;\nbuffer quads write;\nindirect draws;\n"
+                "compute(8) {\n"
+                "    float i = globalId.x;\n"
+                "    if (i < u_count.x) {\n"
+                "        quads[i] = vec4(-0.75 + mod(i, 4.0) * 0.5, -0.75 + floor(i / 4.0) * 0.5, 0.15, 1.0);\n"
+                "        drawIndexedIndirect(draws, i, 6.0, mod(i, 2.0) < 0.5 ? 1.0 : 0.0, 0.0, 0.0, i);\n"
+                "    }\n"
+                "}\n";
+            const char* kQuad =
+                "shader \"Test/Quad\";\nprogram;\nattribute vec3 a_position;\nattribute vec4 i_data0;\n"
+                "vertex { clip = vec4(a_position.xy * i_data0.z + i_data0.xy, 0.5, 1.0); }\n"
+                "fragment { color = vec4(1.0, 1.0, 1.0, 1.0); }\n";
+            const ProgramBinaries cb = BuildProgram(kCull, oshader::ProgramOptions(), target);
+            const ProgramBinaries qb = BuildProgram(kQuad, oshader::ProgramOptions(), target);
+            if (!cb.ok) std::printf("  compute program: %s\n", cb.error.c_str());
+            if (!qb.ok) std::printf("  quad program: %s\n", qb.error.c_str());
+            CHECK(cb.ok && cb.info.isCompute && cb.info.buffers.size() == 2 && qb.ok);
+            const ProgramHandle cp = cb.ok ? dev->CreateComputeProgram(ToComputeProgramDesc(cb)) : ProgramHandle{};
+            const ProgramHandle qp = qb.ok ? dev->CreateProgram(ToProgramDesc(qb)) : ProgramHandle{};
+            if (!cp.Valid()) std::printf("  CreateComputeProgram: %s\n", dev->LastError().c_str());
+            CHECK(cp.Valid() && qp.Valid());
+            if (cp.Valid() && qp.Valid() && cb.info.buffers.size() == 2) {
+                const float corners[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+                const std::uint32_t idx[6] = {0, 1, 2, 0, 2, 3};
+                VertexLayout vl; vl.Add(Attrib::Position, 3);
+                const VertexBufferHandle vb = dev->CreateVertexBuffer(vl, corners, 4);
+                const IndexBufferHandle ib = dev->CreateIndexBuffer(idx, 6);
+                const ComputeBufferHandle quads = dev->CreateComputeBuffer(16);
+                const IndirectBufferHandle draws = dev->CreateIndirectBuffer(16);
+                RenderTargetDesc td; td.width = 64; td.height = 64; td.depth = false; td.readBack = true;
+                const RenderTargetHandle rt = dev->CreateRenderTarget(td);
+                CHECK(vb.Valid() && ib.Valid() && quads.Valid() && draws.Valid() && rt.Valid());
+                ViewDesc cv; cv.target = rt; cv.width = 64; cv.height = 64;
+                dev->SetView(200, cv);
+                ViewDesc dv; dv.target = rt; dv.width = 64; dv.height = 64; dv.clearColor = true;
+                dev->SetView(201, dv);
+                const float count[4] = {16, 0, 0, 0};
+                dev->SetUniform(dev->FindUniform(cp, "u_count"), count);
+                dev->SetComputeBuffer((std::uint8_t)cb.info.buffers[0].stage, quads, BufferAccess::Write);
+                dev->SetComputeBuffer((std::uint8_t)cb.info.buffers[1].stage, draws, BufferAccess::Write);
+                dev->Dispatch(200, cp, 2);   // 2 workgroups of 8
+                dev->SetVertexBuffer(vb);
+                dev->SetIndexBuffer(ib);
+                dev->SetInstanceBuffer(quads, 0, 16);
+                RenderState st; st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+                dev->SetState(st);
+                dev->SubmitIndirect(201, qp, draws, 0, 16);
+                std::vector<std::uint8_t> px(64 * 64 * 4, 0);
+                CHECK(dev->ReadRenderTarget(rt, px.data()));
+                int right = 0;
+                for (int i = 0; i < 16; ++i) {   // each quad's centre: white where it was kept, the clear colour where not
+                    const float cx = -0.75f + (float)(i % 4) * 0.5f, cy = -0.75f + (float)(i / 4) * 0.5f;
+                    const int x = (int)((cx * 0.5f + 0.5f) * 64.0f), y = (int)((0.5f - cy * 0.5f) * 64.0f);
+                    const std::uint8_t v = px[((std::size_t)y * 64 + (std::size_t)x) * 4];
+                    const bool kept = i % 2 == 0;
+                    if ((kept && v > 200) || (!kept && v < 50)) ++right;
+                }
+                int white = 0;
+                for (std::size_t k = 0; k < px.size(); k += 4) white += px[k] > 200 ? 1 : 0;
+                std::printf("  quads right: %d of 16; white pixels %d (8 quads of about %d)\n", right, white, (int)(0.15f * 32 * 0.15f * 32 * 4));
+                CHECK(right == 16);
+                dev->Destroy(vb); dev->Destroy(ib); dev->Destroy(quads); dev->Destroy(draws); dev->Destroy(rt);
+                dev->SetView(200, ViewDesc{}); dev->SetView(201, ViewDesc{});   // the views no longer name the target
+            }
+            if (cp.Valid()) dev->Destroy(cp);
+            if (qp.Valid()) dev->Destroy(qp);
+        }
+    }
 
     TEST_STEP("shut down");
     r.reset();

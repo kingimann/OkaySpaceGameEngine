@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Run okay-render-bench on one OkayRenderer backend and check its pictures against a stored baseline.
+
+    python3 tools/render_bench/check_backend.py --bench EXE --expect "Direct3D 11" --baseline tests/render_bench/baseline/gl
+                                                --out DIR [--frames N] [--warmup N] [--scenes a,b]
+
+Used by CI's "OkayRenderer on Windows (WARP)" job (.github/workflows/ci.yml): the caller sets OKAY_RENDERER (the backend)
+and OKAY_RENDERER_ADAPTER=warp in the environment. The check fails (exit 1) when:
+  - the bench exits non-zero or writes no results.json;
+  - the run did not draw on the expected API (results.json "device" must name it; a software fallback fails);
+  - a scene has an error;
+  - compare_runs.py --fail-on-image finds a scene DIFFERENT from the baseline (the pictures must be "same" or "close").
+Timings are printed, never checked (they depend on the machine). Same settings as the GL baseline: 320x180, 4 samples
+(docs/rendering/okay_renderer.md, "Benchmark against the old OpenGL renderer"), and by default the baseline's own warm-up
+and frame counts: the water and particles scenes move with time, so a shorter run draws a different last picture (8
+frames against the 60-frame GL baseline made both DIFFERENT on Linux OpenGL, 2026-12-06). Standard library only.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bench", required=True, help="okay-render-bench executable")
+    ap.add_argument("--expect", required=True, help="text the run's device must contain, e.g. 'Direct3D 11'")
+    ap.add_argument("--baseline", required=True, help="baseline run folder (results.json + images/)")
+    ap.add_argument("--out", required=True, help="output folder")
+    ap.add_argument("--frames", type=int, default=0, help="measured frames (default: the baseline's)")
+    ap.add_argument("--warmup", type=int, default=-1, help="warm-up frames (default: the baseline's)")
+    ap.add_argument("--scenes", default="")
+    ap.add_argument("--examples", default="", help="examples folder (default: the bench finds it)")
+    ap.add_argument("--timeout", type=int, default=1200, help="seconds for the bench run")
+    a = ap.parse_args()
+    with open(os.path.join(a.baseline, "results.json"), encoding="utf-8") as f:
+        base = json.load(f)
+    if a.frames <= 0:
+        a.frames = int(base.get("frames", 60))
+    if a.warmup < 0:
+        a.warmup = int(base.get("warmup", 5))
+
+    cmd = [a.bench, "--renderer", "okayrenderer", "--samples", "4", "--size", "320x180", "--frames", str(a.frames),
+           "--warmup", str(a.warmup), "--out", a.out]
+    if a.scenes:
+        cmd += ["--scenes", a.scenes]
+    if a.examples:
+        cmd += ["--examples", a.examples]
+    print("running: " + " ".join(cmd), flush=True)
+    try:
+        r = subprocess.run(cmd, timeout=a.timeout)
+    except subprocess.TimeoutExpired:
+        print(f"FAIL: okay-render-bench did not finish in {a.timeout} s")
+        return 1
+    if r.returncode != 0:
+        print(f"FAIL: okay-render-bench exited {r.returncode}")
+        return 1
+    path = os.path.join(a.out, "results.json")
+    if not os.path.isfile(path):
+        print("FAIL: no results.json")
+        return 1
+    with open(path, encoding="utf-8") as f:
+        run = json.load(f)
+    device = run.get("device", "")
+    print(f"device: {device}")
+    if a.expect not in device or "software" in device:
+        print(f"FAIL: the run did not draw on {a.expect} (device: {device!r})")
+        return 1
+    bad = [s.get("name") for s in run.get("scenes", []) if "error" in s]
+    if bad:
+        for s in run["scenes"]:
+            if "error" in s:
+                print(f"FAIL: {s.get('name')}: {s['error']}")
+        return 1
+    want = [s["name"] for s in base.get("scenes", [])]
+    if a.scenes:
+        want = [n for n in want if n in a.scenes.split(",")]
+    got = {s.get("name"): s for s in run.get("scenes", [])}
+    missing = [n for n in want if n not in got]
+    if missing or not want:
+        print(f"FAIL: scenes missing from the run: {missing or 'all'}")
+        return 1
+    for n in want:
+        for line in got[n].get("not_drawn_by_this_renderer", []):
+            print(f"FAIL: {n} does not draw: {line}")
+            bad.append(n)
+    if bad:
+        return 1
+    compare = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compare_runs.py")
+    cc = [sys.executable, "-I", compare, a.baseline, a.out, "--fail-on-image", "--diff-dir", os.path.join(a.out, "diff")]
+    if a.scenes:
+        cc += ["--scenes", a.scenes]
+    r = subprocess.run(cc)
+    if r.returncode != 0:
+        print(f"FAIL: pictures differ from {a.baseline} (diff pictures in {os.path.join(a.out, 'diff')})")
+        return 1
+    print(f"PASS: every scene on {a.expect} is close to {a.baseline}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

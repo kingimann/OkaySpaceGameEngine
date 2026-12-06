@@ -27,6 +27,17 @@ void SetEnv(const char* k, const char* v) {
 bool Has(const std::vector<Backend>& v, Backend b) { for (Backend x : v) if (x == b) return true; return false; }
 }
 
+// A scene's last steps for the scene-path tests: a sun, Start / Update, the lights gathered.
+static void SunAndStart(Scene& s) {
+    s.CreateGameObject("Sun")->AddComponent<Light>();
+    s.Start(); s.Update(0.0f);
+    ApplySceneLight(s);
+}
+// The test camera: 50 degrees, 4:3, looking at the origin from `eye`.
+static Mat4 TestView(const Vec3& eye) {
+    return Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+}
+
 int main() {
     RUN_SUITE("okay_renderer");
     SetEnv("OKAY_RENDERER", nullptr);   // the developer's own setting must not decide these results
@@ -101,9 +112,13 @@ int main() {
             }
         }
         const ProgramBinaries lit = BuildSceneProgram("lit", ShaderTarget::Glsl);
-        int samplers = 0;
-        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) samplers += u.type == UniformType::Sampler;
-        CHECK(samplers == 9);   // albedo, normal, metal-roughness, emissive, AO, the sun and local shadow atlases, gloss, light masks
+        int samplers = 0, shadowSamplers = 0;
+        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) {
+            samplers += u.type == UniformType::Sampler;
+            if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
+        }
+        CHECK(samplers == 7);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks
+        CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
         Mesh cube = Mesh::Cube(1.0f);
@@ -154,7 +169,8 @@ int main() {
         Config cfg; cfg.backend = Backend::Noop;
         auto r = OkayRenderer::Create(cfg);
         CHECK(r->ActiveBackend() == Backend::Software);
-        CHECK(r->GetChoice().requestedFrom == "OKAY_RENDERER");
+        // OKAY_RENDERER_ADAPTER=warp (the Windows WARP job) adds ", WARP from OKAY_RENDERER_ADAPTER" after it.
+        CHECK(r->GetChoice().requestedFrom.rfind("OKAY_RENDERER", 0) == 0);
         r.reset();
         // A value that names no backend: Auto, with the text kept for the report. Auto would start a real device here, so
         // the request is checked with fallback only: on a machine without a working GPU API it lands on software.
@@ -210,6 +226,18 @@ int main() {
             CHECK(LegacyRequested() && !RendererWanted() && FromEnvironment() == nullptr);
             SetEnv("OKAY_RENDERER", nullptr);
             CHECK(!LegacyRequested());
+        }
+        {
+            // OKAY_RENDERER_ADAPTER=warp asks Direct3D for Windows' software adapter; it is said in the report and other
+            // backends ignore it (Noop starts as usual).
+            SetEnv("OKAY_RENDERER", "noop");
+            SetEnv("OKAY_RENDERER_ADAPTER", "warp");
+            auto r = OkayRenderer::Create(Config{});
+            CHECK(r->ActiveBackend() == Backend::Noop);
+            CHECK(r->GetChoice().Summary().find("WARP from OKAY_RENDERER_ADAPTER") != std::string::npos);
+            r.reset();
+            SetEnv("OKAY_RENDERER_ADAPTER", nullptr);
+            SetEnv("OKAY_RENDERER", nullptr);
         }
     }
 
@@ -290,6 +318,62 @@ int main() {
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
 
+            TEST_STEP("casters smaller than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
+            {
+                Scene sc2{"small casters"};
+                GameObject* floor = sc2.CreateGameObject("Floor");
+                floor->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                floor->transform->localScale = Vec3{40, 0.2f, 40};
+                GameObject* big = sc2.CreateGameObject("Big");
+                big->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                big->transform->localPosition = Vec3{0, 1, 0};
+                for (int i = 0; i < 40; ++i) {   // grains of 1 mm: far below a texel of any cascade
+                    GameObject* g = sc2.CreateGameObject("Grain");
+                    g->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.001f);
+                    g->transform->localPosition = Vec3{(float)(i % 8) - 4.0f, 0.2f, (float)(i / 8) - 2.0f};
+                }
+                SunAndStart(sc2);
+                const Vec3 eye2{0, 6, 10};
+                const Mat4 vp2 = TestView(eye2);
+                CHECK(r->RenderScene(sc2, vp2, eye2, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats on = sc ? sc->LastStats() : SceneRenderer::Stats{};
+                SceneRenderer::SmallCasterTexels() = 0.0f;
+                CHECK(r->RenderScene(sc2, vp2, eye2, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats off = sc ? sc->LastStats() : SceneRenderer::Stats{};
+                SceneRenderer::SmallCasterTexels() = 1.0f;
+                std::printf("  cascades %u: casters %u with the rule (%u left out), %u without\n", on.cascades, on.shadowCasters,
+                            on.smallCastersSkipped, off.shadowCasters);
+                CHECK(on.cascades >= 1);
+                CHECK(on.smallCastersSkipped >= 40);              // every grain, in every cascade that sees it
+                CHECK(off.smallCastersSkipped == 0);
+                CHECK(on.shadowCasters + on.smallCastersSkipped == off.shadowCasters);
+                CHECK(on.shadowCasters >= on.cascades);           // the floor and the big cube still cast
+            }
+
+            TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
+            {
+                MeshRenderer* boxMr = nullptr;
+                for (const auto& up : b.s.Objects()) if (up->name == "Box") boxMr = up->GetComponent<MeshRenderer>();
+                CHECK(boxMr != nullptr);
+                if (boxMr && sc) {
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);   // the box scene's own draw count
+                    const std::uint32_t draws0 = dev->LastFrame().draws;
+                    for (int f = 0; f < 6; ++f) {   // a wave: every vertex moves each frame
+                        for (Vec3& v : boxMr->mesh.vertices) v.y += 0.01f;
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        CHECK(sc->LastStats().meshUploads == 1);   // the box only (the floor is unchanged)
+                        CHECK(sc->LastStats().items == 2);
+                        CHECK(dev->LastFrame().draws == draws0);   // drawn in the colour pass and every shadow view as before
+                    }
+                    for (int f = 0; f < 2; ++f) {   // it stops: nothing is uploaded again
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        CHECK(sc->LastStats().meshUploads == 0);
+                    }
+                    for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                }
+            }
+
             TEST_STEP("instancing: copies of one mesh with one material are one draw (colour and shadows)");
             {
                 Scene many{"many cubes"};
@@ -301,11 +385,9 @@ int main() {
                     mr->color = Color::FromBytes(90, 160, 220);
                     go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 1.5f};
                 }
-                many.CreateGameObject("Sun")->AddComponent<Light>();
-                many.Start(); many.Update(0.0f);
-                ApplySceneLight(many);
+                SunAndStart(many);
                 const Vec3 eye{0, 6, 8};
-                const Mat4 vp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                const Mat4 vp = TestView(eye);
                 CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
                 if (sc) {
                     const SceneRenderer::Stats& st = sc->LastStats();

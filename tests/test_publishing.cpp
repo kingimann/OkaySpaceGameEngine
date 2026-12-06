@@ -519,6 +519,7 @@ void TestToolAndDiagnostics() {
 }  // namespace
 
 void TestPublishingPart2();   // test_publishing_web.cpp
+void TestPublishingPart3();   // test_publishing_flow.cpp
 
 int main() {
     RUN_SUITE("publishing");
@@ -529,5 +530,6 @@ int main() {
     TestSteamCmdRuns();
     TestToolAndDiagnostics();
     TestPublishingPart2();
+    TestPublishingPart3();
     TEST_MAIN_RESULT();
 }

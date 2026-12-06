@@ -8,7 +8,11 @@
 //   slow      prints progress for a long time (for Cancel)
 //   leak      echoes the password it was given, to prove the Publishing Manager masks it
 // With only "+quit" it prints an update and quits with 0.
+// With "--build-game SCENE OUT_DIR" it stands in for the editor's headless export: writes OUT_DIR/Game.exe and quits with 0,
+// or quits with 1 when SCENE is "broken.okayscene".
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <iostream>
 #include <string>
@@ -17,6 +21,14 @@
 
 int main(int argc, char** argv) {
     std::vector<std::string> a(argv + 1, argv + argc);
+    if (a.size() >= 3 && a[0] == "--build-game") {
+        std::cout << "build-game: exporting " << a[1] << "\n";
+        if (a[1] == "broken.okayscene") { std::cerr << "build-game: couldn't open " << a[1] << "\n"; return 1; }
+        std::filesystem::create_directories(a[2]);
+        std::ofstream(std::filesystem::path(a[2]) / "Game.exe") << "MZ";
+        std::cout << "build-game: done\n";
+        return 0;
+    }
     std::string account, password, file, guard;
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (a[i] == "+login" && i + 1 < a.size()) {

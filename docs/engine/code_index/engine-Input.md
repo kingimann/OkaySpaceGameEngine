@@ -2,7 +2,7 @@
 
 # Code index: engine-Input
 
-Back to the [code index](../code_index.md). 3 headers, 21 names.
+Back to the [code index](../code_index.md). 4 headers, 69 names.
 
 ## `engine/include/okay/Input/GameInput.hpp`
 
@@ -19,17 +19,68 @@ Back to the [code index](../code_index.md). 3 headers, 21 names.
 - `UseKeyName` function, line 67: What to show a player for a component's use key ("E", or the key Interact is rebound to).
 - `LeanKeyTaken` function, line 74: A lean key (Q by default; lean-right was E and moved off it) should be ignored this frame: a chest, bench or
 
+## `engine/include/okay/Input/InputLogic.hpp`
+
+- `TapHoldState` struct, line 60: okay::TapHold's state (TapHold.hpp): its first three members.
+- `TouchFinger` struct, line 66: A finger this frame (Input::Touch).
+- `TouchControlState` struct, line 74: An on-screen control (TouchButton, TouchDPad, VirtualJoystick) as TouchControls::Sample reads and writes it. The
+- `TouchPointer` struct, line 85: The mouse as the touch controls see it this frame.
+- `UseBinding` struct, line 92: One binding of the Interact action (InputBinding): kind 1 key, 2 mouse button, 3 controller button, 0 anything else
+- `ReasonName` function, line 106
+- `HoldFact` struct, line 112: A HoldPrompt whose object holds something: its drop keys.
+- `PickupFact` struct, line 117: An enabled ItemPickup: where it is, its reach, its key, whether it is in hands, and whether its object is usable
+- `ClaimFacts` struct, line 123: InteractClaimsKey's facts.
+- `SeatFact` struct, line 131: An enabled Seat, as LeanKeyTaken reads it.
+- `LeanFacts` struct, line 141: LeanKeyTaken's facts besides the lists.
+- `TapHoldUpdateCpp` function, line 152: TapHold (TapHold.hpp): 0 nothing, 1 tap, 2 hold.
+- `TapHoldProgressCpp` function, line 162
+- `KeyForLetterCpp` function, line 169: KeyForLetter (PlatformKeys.hpp): the key a letter or digit is on.
+- `TapCharsCpp` function, line 179: TapCharsForKey: 'charKey(c)' gives the key (int) for a character; chars are added to 'out[n]', the count returned.
+- `HeldMainKeysCpp` function, line 201: AppendHeldMainKeys: 'held(key)' says whether a key (int) is down.
+- `ExtendedKeysCpp` function, line 221: AppendExtendedKeys.
+- `MouseMaskCpp` function, line 241: InputMouseMask / InputMouseButton / GameViewButtons.
+- `MouseButtonCpp` function, line 250
+- `GameViewButtonsCpp` function, line 260
+- `Clamp09` function, line 271
+- `InZone` function, line 272
+- `Release` function, line 275
+- `BlockReasonCpp` function, line 388: GameInputBlockReason's order: 'probe(reason)' answers whether that reason's scene fact holds; it is asked only for
+- `InteractReadCpp` function, line 398: The Interact action's bindings. 'read(device, what, code, player)' reads one device (a key's code is its char, widened
+- `IsInteractKeyCpp` function, line 416
+- `UseKeyDownCpp` function, line 423
+- `UseKeyIsCpp` function, line 428
+- `UseKeyNameBindingCpp` function, line 434: The binding whose label names a component's use key, or -1 (then Input::KeyName of the key).
+- `UseOkayScript` function, line 536
+- `SetUseOkayScript` function, line 546: Tests: run one version or the other from now on.
+- `ImplementationName` function, line 553: Which version of the input glue this program runs, as the player logs it at start-up ("[input] input glue: ...").
+- `HeldAndChar` struct, line 577
+- `TapHoldUpdate` function, line 583
+- `TapHoldProgress` function, line 591
+- `KeyForLetter` function, line 599
+- `TapChars` function, line 609: 'charKey(char) -> int'; 'out' has room for kMaxChars.
+- `HeldMainKeys` function, line 619: 'held(int) -> bool', 'charKey(char) -> int'; 'out' has room for kMaxChars.
+- `ExtendedKeys` function, line 630
+- `MouseMask` function, line 638
+- `MouseButton` function, line 646
+- `GameViewButtons` function, line 654
+- `BlockReason` function, line 672
+- `InteractRead` function, line 681
+- `IsInteractKey` function, line 689
+- `UseKeyDown` function, line 698
+- `UseKeyIs` function, line 706
+- `UseKeyNameBinding` function, line 714
+
 ## `engine/include/okay/Input/PlatformKeys.hpp`
 
-- `KeyForLetter` function, line 19: The key a letter or digit is on. 'found' is what the layout reported for that character
-- `TapCharsForKey` function, line 34: The characters Input.FeedKeys uses for platform key 'k', for Input::FeedKeyTap: the letter
-- `AppendHeldMainKeys` function, line 59: Add the characters Input::FeedKeys takes for the main keys held right now: letters and digits by the layout
-- `AppendExtendedKeys` function, line 88: Add every held extended key to 'down' (the vector given to Input::FeedKeys): F1-F12, Tab, the navigation block,
-- `InputMouseMask` function, line 120: The Input::FeedMouse button mask (bit 0 left, 1 right, 2 middle, 3 and 4 the side buttons) for a platform mouse
-- `InputMouseButton` function, line 130: The Input mouse button (0..4) of a platform MouseButton (an event's 'button'), or -1.
-- `FeedMouseWheelEvent` function, line 144: Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
-- `GameViewButtons` function, line 155: The mouse buttons a game shown inside a bigger window gets (the editor's Game view), as Input::FeedMouse bits (0 left,
+- `KeyForLetter` function, line 72: The key a letter or digit is on. 'found' is what the layout reported for that character
+- `TapCharsForKey` function, line 83: The characters Input.FeedKeys uses for platform key 'k', for Input::FeedKeyTap: the letter
+- `AppendHeldMainKeys` function, line 96: Add the characters Input::FeedKeys takes for the main keys held right now: letters and digits by the layout
+- `AppendExtendedKeys` function, line 116: Add every held extended key to 'down' (the vector given to Input::FeedKeys): F1-F12, Tab, the navigation block,
+- `InputMouseMask` function, line 129: The Input::FeedMouse button mask (bit 0 left, 1 right, 2 middle, 3 and 4 the side buttons) for a platform mouse
+- `InputMouseButton` function, line 131: The Input mouse button (0..4) of a platform MouseButton (an event's 'button'), or -1.
+- `FeedMouseWheelEvent` function, line 136: Feed one MouseWheel event to Input: both axes (the sideways wheel too), in the operating system's own scrolling
+- `GameViewButtons` function, line 147: The mouse buttons a game shown inside a bigger window gets (the editor's Game view), as Input::FeedMouse bits (0 left,
 
 ## `engine/include/okay/Input/TapHold.hpp`
 
-- `TapHold` struct, line 9
+- `TapHold` struct, line 13

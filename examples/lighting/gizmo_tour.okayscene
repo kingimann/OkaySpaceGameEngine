@@ -1,0 +1,68 @@
+okayscene 3
+name "Light and Camera Gizmos"
+gravity 0 -9.81
+gravity3 0 -9.81 0
+gameobject 0 "Floor"
+  guid "dd7e01e340320eeaa91c08c71aaa63d3"
+  active 1
+  parent -1
+  transform 0 -0.1 0 0 0 0 1 16 0.2 16
+  mesh "Cube" 0.55 0.57 0.6 1 0 "" 0
+end
+gameobject 1 "Crate"
+  guid "242bdff5a9d9ec2529c70a45a00bea48"
+  active 1
+  parent -1
+  transform -1 0.5 2 0 0 0 1 1 1 1
+  mesh "Cube" 0.7 0.5 0.3 1 0 "" 0
+end
+gameobject 2 "Pillar"
+  guid "828c2aa0eb0d63259a4568bf07f92bee"
+  active 1
+  parent -1
+  transform 1.5 1 3 0 0 0 1 0.6 2 0.6
+  mesh "Cube" 0.8 0.8 0.85 1 0 "" 0
+end
+gameobject 3 "Sun (directional)"
+  guid "2d7d7a7a0841831cd571a0137f9e16f3"
+  active 1
+  parent -1
+  transform 0 6 -2 0.42261827 0 0 0.9063078 1 1 1
+  light 1 0.95 0.85 1 0.3 1 0 10 45 0.5 0 6500 1 1 1 0
+end
+gameobject 4 "Bulb (point)"
+  guid "d64723f6cb3e514708d494ac6879e858"
+  active 1
+  parent -1
+  transform -4 1.5 1 0 0 0 1 1 1 1
+  light 1 0.7 0.35 1 0.3 1.2 1 3 45 0.5 0 6500 1 1 1 0
+end
+gameobject 5 "Spot (spot)"
+  guid "714efbfc14be017b8e0c0272e16335ac"
+  active 1
+  parent -1
+  transform 0 4 2.5 0.70710677 0 0 0.70710677 1 1 1
+  light 0.45 0.7 1 1 0.3 1.5 2 5 50 0.4 0 6500 1 1 1 0
+end
+gameobject 6 "Panel (area)"
+  guid "269be7cc6a92e9be84c95d93a302fd02"
+  active 1
+  parent -1
+  transform 4 1.5 0 0 0 0 1 1 1 1
+  light 1 0.5 0.9 1 0.3 1 3 4 45 0.5 0 6500 1 1 1 0
+  lightx 0.5 2 1 4 0 ""
+end
+gameobject 7 "Main Camera"
+  guid "6c6475bba8d7de31b2262b04037c99ab"
+  active 1
+  parent -1
+  transform 0 2 -7 0 1 0 0 1 1 1
+  camera 1 5 60 0.19215687 0.3019608 0.4745098 1 1 0 0 0.3 12 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end
+gameobject 8 "Top Camera (orthographic)"
+  guid "8d39d6a42dcf6d6bc0015b93a07e87a9"
+  active 1
+  parent -1
+  transform 6 6 4 -0.70710677 0 0 0.70710677 1 1 1
+  camera 0 2 60 0.19215687 0.3019608 0.4745098 1 0 0 0 0.3 6 0 0 0 1 1 -1 0 50 24 1 0 0 0 0 32 0.3 2 18 1.5
+end

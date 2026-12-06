@@ -1,0 +1,11 @@
+section: Fixes and new things
+roadmap: Script Editor runs OkayScript programs and game scripts, with an Output panel and a sidebar of pages
+---
+- Script Editor: a Run button (F5) and a Stop button (Shift+F5). An OkayScript program
+  is built and run by okayscript, and what it prints appears in a new Output panel while
+  it runs; click an error line to jump to it. A game script runs in a small test scene
+  for as many frames as you choose, and its prints show there too. "Run as" picks the
+  kind (Auto by default) and is remembered per file.
+- Script Editor: the left sidebar has pages: Files (New File, New Folder, Rename, Delete),
+  Outline, Problems, Search, Run and Examples. Drag its edge to resize it, fold it with
+  Alt+1; it remembers both.

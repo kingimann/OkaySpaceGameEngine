@@ -106,6 +106,15 @@ Recent additions (v2.12–2.14):
   save (amber) or added past the file's end (green) — they clear on save.
   **Find in Files** (Ctrl+Shift+F, or via the command palette) searches every
   project script at once; click a result to open that file at that line.
+  **Run** (F5, the green triangle at the top right) runs the shown script: an
+  OkayScript **program** through `okayscript run` with its output in the
+  **Output** panel while it runs (click a red `file:line:col` line to jump
+  there; **Stop** or Shift+F5 ends it), or a **game script** in a sandbox scene
+  for the frames you set, with its prints. **Run as** (Auto, Game script,
+  Program, Script VM) is kept per file. The left **sidebar** has pages: Files
+  (New File, New Folder, Rename, Delete, Reveal), Outline, Problems, Search,
+  Run (frames, arguments, working folder, the compiler, recent runs) and
+  Examples; drag its edge to resize it, Alt+1 folds it.
   Prefer your own editor? **Open in IDE** launches the script in VS Code / your
   OS default, and with **Live Sync** on (enabled automatically when you open it)
   every save out there reloads in-engine — so you can code entirely outside
@@ -164,9 +173,9 @@ Recent additions (v2.12–2.14):
   your model. Adjusts the collider's size + offset; undoable.
 - **Scene gizmos** — **snapping** for Move/Rotate/Scale (grid + 15° detents) and
   a **Local/Global** toggle (X); a live **Camera Preview** inset for a selected
-  perspective camera; colored **light gizmos** (range sphere / spot cone).
+  camera (perspective or orthographic); light and camera gizmos (feature map 15.3.14).
   **billboard icons** with name labels mark every camera and light in
-  the Scene (a camera glyph; a sun/bulb/spot glyph by light type), so lights and
+  the Scene (a camera glyph; a sun/bulb/spot/panel glyph by light type), so lights and
   cameras are easy to see and pick even with no mesh.
 - **Project Settings** (Edit ▸ Project Settings) and a larger **Build** dialog
   (Quit-on-Escape, Master Volume, Show-FPS).

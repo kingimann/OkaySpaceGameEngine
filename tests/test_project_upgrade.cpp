@@ -1403,5 +1403,15 @@ int main() {
         }
     }
 
+    // ---- the backup list's height (File > Project Upgrade) ------------------------------------------------------------
+    // A height of 0 made the list fill the self-sizing window, which then grew without end (2.904.0.756).
+    {
+        CHECK(okayup::BackupListHeight(1) == 70.0f);
+        CHECK(okayup::BackupListHeight(3) == 198.0f);
+        CHECK(okayup::BackupListHeight(4) == 206.0f);
+        CHECK(okayup::BackupListHeight(1000) == 206.0f);
+        for (std::size_t n = 1; n < 50; ++n) CHECK(okayup::BackupListHeight(n) > 0.0f);
+    }
+
     TEST_MAIN_RESULT();
 }

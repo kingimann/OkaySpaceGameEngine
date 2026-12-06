@@ -1,0 +1,59 @@
+World streaming: 9 x 9 cells of 32 units, load within 40, unload past 64, 3 new loads a frame
+registered 81 cells
+  load cell_0_0_0
+  load cell_1_0_0
+  load cell_0_0_-1
+frame 1: viewer at (16.0, 16.0), 9 cells wanted, 3 loads, 0 unloads, 6 waiting
+  load cell_0_0_1
+  load cell_1_0_-1
+  load cell_1_0_1
+frame 2: viewer at (16.0, 16.0), 9 cells wanted, 3 loads, 0 unloads, 3 waiting
+  load cell_-1_0_0
+  load cell_-1_0_-1
+  load cell_-1_0_1
+frame 3: viewer at (16.0, 16.0), 9 cells wanted, 3 loads, 0 unloads, 0 waiting
+loaded: 9 cells, resident cost 9.0
+  unload cell_-1_0_-1
+  unload cell_-1_0_1
+  unload cell_-1_0_0
+  unload cell_0_0_-1
+  load cell_3_0_0
+  load cell_4_0_0
+  load cell_3_0_-1
+frame 4: viewer at (112.0, 16.0), 9 cells wanted, 3 loads, 4 unloads, 6 waiting
+  unload cell_0_0_1
+  unload cell_0_0_0
+  load cell_3_0_1
+  load cell_4_0_-1
+  load cell_4_0_1
+frame 5: viewer at (112.0, 16.0), 9 cells wanted, 3 loads, 2 unloads, 3 waiting
+  load cell_2_0_0
+  load cell_2_0_-1
+  load cell_2_0_1
+frame 6: viewer at (112.0, 16.0), 9 cells wanted, 3 loads, 0 unloads, 0 waiting
+loaded: 12 cells, the cell under the viewer is (3, 0)
+
+LOD: 3 levels, LOD0 above 50% of the screen, LOD1 above 25%, culled below 2%; a 2-unit object, 60 degree view
+  at 1 units: LOD0 (covers 173.2% of the screen)
+  at 2 units: LOD0 (covers 86.6% of the screen)
+  at 3 units: LOD0 (covers 57.7% of the screen)
+  at 5 units: LOD1 (covers 34.6% of the screen)
+  at 20 units: LOD2 (covers 8.7% of the screen)
+  at 60 units: LOD2 (covers 2.9% of the screen)
+  at 200 units: culled (covers 0.9% of the screen)
+valid group: true; LOD0 is left at 3.46 units
+By distance: switch at 10 and 30 units, cull past 150; walking out and back with 10% hysteresis
+  at 5.0 units: level 0
+  at 10.5 units: level 0
+  at 11.5 units: level 1
+  at 31.0 units: level 1
+  at 34.0 units: level 2
+  at 28.0 units: level 2
+  at 26.0 units: level 1
+  at 200.0 units: level -1
+
+Mip budget: three textures, 6 MB allowed
+  texture 1: screen asks for mip 0, keeps mip 1 (1024 x 1024), 1398101 bytes, demoted true
+  texture 2: screen asks for mip 2, keeps mip 2 (256 x 256), 349524 bytes, demoted false
+  texture 3: screen asks for mip 0, keeps mip 0 (512 x 512), 1398100 bytes, demoted false
+total 3145725 of 6000000 bytes (7340029 wanted, 12582909 at full size), 1 demotions

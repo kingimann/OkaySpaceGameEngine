@@ -239,34 +239,37 @@ Result Cpp(const Case& c, const Query& q) {
     return r;
 }
 
-// The same query through the kept mesh (okay_navmesh_path).
-Result OkayKept(const Case& c, const Query& q) {
+// Room for every corner, the call `run(corners, legs, room)` (the corner count or -1), the result cut to its size.
+template <class Run>
+Result OkayResult(const Case& c, Run run) {
     const size_t room = c.mesh.polys.size() * 2 + 8;
     Result r;
     r.corners.resize(room);
     r.legs.resize(room);
-    const int64_t n = okay_navmesh_path(c.handle, q.from, q.to, q.smooth, q.filtered, q.f, q.edges.data(),
-                                        q.filtered ? q.edges.size() : 0, r.corners.data(), room, r.legs.data(), room);
+    const int64_t n = run(r.corners.data(), r.legs.data(), uint64_t(room));
     r.ok = n >= 0;
     r.corners.resize(size_t(n < 0 ? 0 : n));
     r.legs.resize(size_t(n < 0 ? 0 : n));
     return r;
 }
 
+// The same query through the kept mesh (okay_navmesh_path).
+Result OkayKept(const Case& c, const Query& q) {
+    return OkayResult(c, [&](Vec3* out, int32_t* legs, uint64_t room) {
+        return okay_navmesh_path(c.handle, q.from, q.to, q.smooth, q.filtered, q.f, q.edges.data(),
+                                 q.filtered ? q.edges.size() : 0, out, room, legs, room);
+    });
+}
+
+// The same query through the round-1 interface (the finalized arrays on every call).
 Result Okay(const Case& c, const Query& q) {
     const NavMesh& m = c.mesh;
-    const size_t room = m.polys.size() * 2 + 8;
-    Result r;
-    r.corners.resize(room);
-    r.legs.resize(room);
-    const int64_t n = okay_navmesh_find_path(m.vertices.data(), m.vertices.size(), m.polys.data(), m.polys.size(),
-                                             m.links.data(), m.links.size(), m.boundsMin, m.boundsMax, q.from, q.to,
-                                             q.smooth, q.filtered, q.f, q.edges.data(), q.filtered ? q.edges.size() : 0,
-                                             r.corners.data(), room, r.legs.data(), room);
-    r.ok = n >= 0;
-    r.corners.resize(size_t(n < 0 ? 0 : n));
-    r.legs.resize(size_t(n < 0 ? 0 : n));
-    return r;
+    return OkayResult(c, [&](Vec3* out, int32_t* legs, uint64_t room) {
+        return okay_navmesh_find_path(m.vertices.data(), m.vertices.size(), m.polys.data(), m.polys.size(),
+                                      m.links.data(), m.links.size(), m.boundsMin, m.boundsMax, q.from, q.to, q.smooth,
+                                      q.filtered, q.f, q.edges.data(), q.filtered ? q.edges.size() : 0, out, room, legs,
+                                      room);
+    });
 }
 
 bool SameResult(const Result& a, const Result& b, int i) {

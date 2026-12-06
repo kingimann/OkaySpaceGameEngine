@@ -21,6 +21,8 @@
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -59,6 +61,41 @@ double MeanAbs(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_
 
 float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
+}
+
+// Draw one full-screen pass of `program` (an .okayshader program text with `attribute vec2 a_position;` and a texture
+// slot `tex`) into a w x 1 RGBA8 target and read it back: the device-level probe of the texture checks (cube faces and
+// levels, compressed formats). `lod` goes to the program's u_lod.x. Empty when anything fails (printed).
+std::vector<std::uint8_t> Probe(Device& dev, const std::string& program, okr::TextureHandle tex, const SamplerDesc& sd, float lod, int w) {
+    std::vector<std::uint8_t> out;
+    ShaderTarget target;
+    if (!ShaderTargetFor(dev.GetCaps().backend, target)) return out;
+    const ProgramBinaries b = BuildProgram(program, oshader::ProgramOptions(), target, "probe.okayshader");
+    if (!b.ok) { std::printf("  probe program: %s\n", b.error.c_str()); return out; }
+    const ProgramHandle prog = dev.CreateProgram(ToProgramDesc(b));
+    if (!prog.Valid()) { std::printf("  probe program refused: %s\n", dev.LastError().c_str()); return out; }
+    RenderTargetDesc rd; rd.width = w; rd.height = 1; rd.depth = false; rd.readBack = true;
+    const RenderTargetHandle rt = dev.CreateRenderTarget(rd);
+    const float quad[12] = {-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1};
+    VertexLayout vl; vl.Add(Attrib::Position, 2);
+    const VertexBufferHandle vb = dev.CreateVertexBuffer(vl, quad, 6);
+    ViewDesc v; v.target = rt; v.width = w; v.height = 1; v.clearColor = true;
+    dev.SetView(0, v);
+    const float l[4] = {lod, 0, 0, 0};
+    dev.SetUniform(dev.FindUniform(prog, "u_lod"), l);
+    dev.SetTexture(0, dev.FindUniform(prog, "s_tex"), tex, sd);
+    dev.SetVertexBuffer(vb);
+    RenderState st; st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+    dev.SetState(st);
+    dev.Submit(0, prog);
+    out.assign((std::size_t)w * 4u, 0);
+    if (!dev.ReadRenderTarget(rt, out.data())) { std::printf("  probe read-back: %s\n", dev.LastError().c_str()); out.clear(); }
+    dev.Destroy(vb); dev.Destroy(rt); dev.Destroy(prog);
+    return out;
+}
+
+bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
+    return std::abs(px[0] - r) <= tol && std::abs(px[1] - g) <= tol && std::abs(px[2] - b) <= tol;
 }
 
 } // namespace
@@ -537,6 +574,227 @@ int main() {
         ShadowsEnabled() = wasOn;
     }
 
+    // ---- physically based light: GGX highlights, metals, energy, the environment and the light probes ----
+    // One sphere in front of the camera, a sun from above-front-left, the sky off unless a step turns it on.
+    const int PW = 96, PH = 96;
+    const Vec3 pEye{0, 0, 4.0f};
+    const Mat4 pVp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(pEye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    auto sphereScene = [](Scene& sc, Color base, float metal, float specular, float shininess, float sunIntensity, float ambient) {
+        GameObject* ball = sc.CreateGameObject("Ball");
+        auto* mr = ball->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Sphere(1.0f, 48, 64);
+        mr->color = base;
+        mr->metallic = metal;
+        mr->specular = specular;
+        mr->shininess = shininess;
+        GameObject* sun = sc.CreateGameObject("Sun");
+        auto* l = sun->AddComponent<Light>();
+        l->intensity = sunIntensity;
+        l->ambient = ambient;
+        // The light travels down and away from the camera (it comes from above, behind the camera, a little to the left).
+        bool aimed = false;
+        for (float pitch : {35.0f, -35.0f})
+            for (float yaw : {25.0f, 205.0f, -25.0f, 155.0f}) {
+                if (aimed) break;
+                sun->transform->localRotation = Quat::Euler(pitch, yaw, 0);
+                const Vec3 f = sun->transform->Forward();
+                aimed = f.y < 0.0f && f.z < 0.0f && f.x > 0.0f;
+            }
+        sc.renderSettings.skybox = false;
+        sc.renderSettings.tonemap = false;   // the plain path: colours in and out, no tone curve
+        sc.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+    };
+    auto renderBall = [&](Scene& sc) {
+        sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+        return rhitest::Bytes(r->RenderScene(sc, pVp, pEye, PW, PH, clear), PW, PH);
+    };
+    // Pixels on the sphere (alpha 255) and its brightest one.
+    auto onBall = [&](const std::vector<std::uint8_t>& px, std::size_t i) { return px[i * 4 + 3] == 255; };
+
+    TEST_STEP("GGX: a smooth surface has a smaller, brighter highlight than a rough one");
+    {
+        // White metal spheres (F0 = 1: the highlight is all the light there is), the sun on against the sun off: the
+        // difference is the sun's highlight alone. Its size: the pixels above half its peak.
+        int area[2] = {0, 0};
+        float peak[2] = {0, 0};
+        const float shin[2] = {256.0f, 2.0f};   // roughness 0.30 and 0.84 (Pbr.hpp RoughnessFromShininess)
+        for (int k = 0; k < 2; ++k) {
+            Scene a{"ggx"}, b{"ggx no sun"};
+            sphereScene(a, Color{0.8f, 0.8f, 0.8f, 1.0f}, 1.0f, 0.5f, shin[k], 0.6f, 0.05f);
+            sphereScene(b, Color{0.8f, 0.8f, 0.8f, 1.0f}, 1.0f, 0.5f, shin[k], 0.0f, 0.05f);
+            const std::vector<std::uint8_t> lit = renderBall(a), dark = renderBall(b);
+            std::vector<float> d((std::size_t)PW * PH, 0.0f);
+            for (std::size_t i = 0; i < d.size(); ++i)
+                if (onBall(lit, i)) { d[i] = Luma(lit, i * 4) - Luma(dark, i * 4); peak[k] = std::max(peak[k], d[i]); }
+            for (float v : d) area[k] += v > 0.5f * peak[k];
+            if (shots) rhitest::SaveUpright(std::string(shots) + (k ? "/okr_pbr_rough.png" : "/okr_pbr_smooth.png"), rhitest::FlipRows(lit.data(), PW, PH), PW, PH);
+        }
+        std::printf("  the sun's highlight: smooth (roughness %.2f) peak %.1f, %d pixels above half of it; rough (%.2f) peak %.1f, %d pixels\n",
+                    pbr::RoughnessFromShininess(shin[0]), peak[0], area[0], pbr::RoughnessFromShininess(shin[1]), peak[1], area[1]);
+        CHECK(peak[0] > peak[1] + 20.0f);
+        CHECK(peak[1] > 10.0f);
+        CHECK(area[0] > 0 && area[0] * 4 < area[1]);
+    }
+
+    TEST_STEP("metal against dielectric: a metal's highlight takes its colour and it has no diffuse");
+    {
+        const Color red{0.9f, 0.15f, 0.1f, 1.0f};
+        Scene m{"metal"}, d{"dielectric"}, m0{"metal, no sun"}, d0{"dielectric, no sun"};
+        sphereScene(m, red, 1.0f, 0.5f, 64.0f, 1.0f, 0.05f);
+        sphereScene(d, red, 0.0f, 0.5f, 64.0f, 1.0f, 0.05f);
+        sphereScene(m0, red, 1.0f, 0.5f, 64.0f, 0.0f, 0.05f);
+        sphereScene(d0, red, 0.0f, 0.5f, 64.0f, 0.0f, 0.05f);
+        const std::vector<std::uint8_t> pm = renderBall(m), pd = renderBall(d), pm0 = renderBall(m0), pd0 = renderBall(d0);
+        // The highlight's colour where it is not clipped: the pixel whose red rose most while staying under 200.
+        std::size_t hm = 0, hd = 0;
+        int bestM = -1, bestD = -1;
+        for (std::size_t i = 0; i < (std::size_t)PW * PH; ++i) {
+            if (!onBall(pm, i)) continue;
+            const int rm = (int)pm[i * 4] - (int)pm0[i * 4];
+            if (pm[i * 4] < 200 && rm > bestM) { bestM = rm; hm = i; }
+            const int gd = (int)pd[i * 4 + 1] - (int)pd0[i * 4 + 1];
+            if (pd[i * 4] < 255 && gd > bestD) { bestD = gd; hd = i; }
+        }
+        const int mR = (int)pm[hm * 4] - (int)pm0[hm * 4], mG = (int)pm[hm * 4 + 1] - (int)pm0[hm * 4 + 1];
+        const int dR = (int)pd[hd * 4] - (int)pd0[hd * 4], dG = (int)pd[hd * 4 + 1] - (int)pd0[hd * 4 + 1];
+        // A lit point away from the highlight: left of the centre.
+        const std::size_t side = (std::size_t)(PH / 2) * PW + (std::size_t)(PW / 2 - 14);
+        std::printf("  the sun adds to the metal %d red, %d green; to the non-metal %d red, %d green; beside the highlight: metal %d %d %d, non-metal %d %d %d\n",
+                    mR, mG, dR, dG, pm[side * 4], pm[side * 4 + 1], pm[side * 4 + 2], pd[side * 4], pd[side * 4 + 1], pd[side * 4 + 2]);
+        CHECK(mR > 40 && mG * 3 < mR);                         // the metal's highlight is red (F0 = its colour)
+        CHECK(dG > 40);                                         // the non-metal's adds white: green rises too
+        CHECK(Luma(pm, side * 4) + 20.0f < Luma(pd, side * 4)); // no diffuse on the metal
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_pbr_metal.png", rhitest::FlipRows(pm.data(), PW, PH), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_pbr_dielectric.png", rhitest::FlipRows(pd.data(), PW, PH), PW, PH);
+        }
+    }
+
+    TEST_STEP("white furnace: a sphere inside an even grey sky with the same ambient shows that grey (energy kept)");
+    {
+        // No light, the sky one grey C everywhere and the ambient C: a non-metal shows C at every angle and roughness
+        // (what it reflects of the environment it does not also diffuse); a white metal shows C x (A + B) of the split-sum
+        // table (Pbr.hpp EnvironmentBrdf), the one-bounce GGX energy.
+        const float C = 0.5f;
+        struct Case { float metal, shin; const char* name; };
+        const Case cases[3] = {{0.0f, 256.0f, "smooth non-metal"}, {0.0f, 2.0f, "rough non-metal"}, {1.0f, 2.0f, "rough white metal"}};
+        for (const Case& c : cases) {
+            Scene s{"furnace"};
+            sphereScene(s, Color::White, c.metal, 0.5f, c.shin, 0.0f, C);
+            s.renderSettings.skybox = true;
+            s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+            s.renderSettings.skyTop = s.renderSettings.skyHorizon = s.renderSettings.skyBottom = Color{C, C, C, 1.0f};
+            const std::vector<std::uint8_t> px = renderBall(s);
+            CHECK(r->Scene3D()->LastStats().environment);
+            double sum = 0; int n = 0, worst = 0;
+            for (std::size_t i = 0; i < (std::size_t)PW * PH; ++i) {
+                if (!onBall(px, i)) continue;
+                for (int k = 0; k < 3; ++k) { sum += px[i * 4 + k]; worst = std::max(worst, std::abs((int)px[i * 4 + k] - (int)px[i * 4])); }
+                ++n;
+            }
+            const double mean = n ? sum / (3.0 * n) : 0.0;
+            const std::size_t centre = (std::size_t)(PH / 2) * PW + PW / 2;
+            float want = C * 255.0f;
+            if (c.metal > 0.5f) {   // the centre faces the camera: n.v about 1
+                float A = 0, B = 0;
+                pbr::EnvironmentBrdf(0.984f, pbr::RoughnessFromShininess(c.shin), 256, A, B);
+                want *= A + B;
+            }
+            std::printf("  %s: mean %.1f over %d pixels, centre %d (expected %.1f), grey within %d\n", c.name, mean, n, px[centre * 4], want, worst);
+            CHECK(n > 1000);
+            CHECK(std::abs((float)px[centre * 4] - want) <= 6.0f);
+            CHECK(worst <= 3);
+            if (c.metal < 0.5f) CHECK(std::fabs(mean - want) <= 4.0);
+        }
+    }
+
+    TEST_STEP("the environment's reflection: a smooth metal shows the sky above and the ground below");
+    {
+        Scene s{"reflection"};
+        sphereScene(s, Color::White, 1.0f, 0.5f, 256.0f, 0.0f, 0.1f);
+        s.renderSettings.skybox = true;
+        s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+        s.renderSettings.skyTop = Color{0.1f, 0.2f, 0.9f, 1.0f};
+        s.renderSettings.skyHorizon = Color{0.6f, 0.6f, 0.6f, 1.0f};
+        s.renderSettings.skyBottom = Color{0.6f, 0.3f, 0.1f, 1.0f};
+        const std::vector<std::uint8_t> px = renderBall(s);
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        const std::vector<std::uint8_t> again = renderBall(s);
+        const SceneRenderer::Stats st2 = r->Scene3D()->LastStats();
+        const std::uint32_t bakes = r->Scene3D()->EnvironmentBakes();
+        const std::size_t top = (std::size_t)(PH / 2 - 26) * PW + PW / 2, bottom = (std::size_t)(PH / 2 + 26) * PW + PW / 2;
+        std::printf("  upper sphere %d %d %d, lower sphere %d %d %d; baked this frame %d, then %d (%u bakes so far)\n",
+                    px[top * 4], px[top * 4 + 1], px[top * 4 + 2], px[bottom * 4], px[bottom * 4 + 1], px[bottom * 4 + 2],
+                    (int)st.environmentBaked, (int)st2.environmentBaked, bakes);
+        CHECK(st.environment && st2.environment);
+        CHECK(!st2.environmentBaked);   // nothing changed: the atlas is kept
+        CHECK(px[top * 4 + 2] > px[top * 4] + 40);         // the sky's blue above
+        CHECK(px[bottom * 4] > px[bottom * 4 + 2] + 30);   // the ground's brown below
+        CHECK(again == px);
+        s.renderSettings.skyTop = Color{0.9f, 0.2f, 0.1f, 1.0f};   // a red sky: baked again, and the reflection follows
+        const std::vector<std::uint8_t> red = renderBall(s);
+        CHECK(r->Scene3D()->LastStats().environmentBaked);
+        CHECK(red[top * 4] > red[top * 4 + 2] + 40);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_pbr_reflection.png", rhitest::FlipRows(px.data(), PW, PH), PW, PH);
+    }
+
+    TEST_STEP("light probes on the GPU: the baked grid colours the ambient, and follows the grid");
+    {
+        Scene s{"probes"};
+        GameObject* floor = s.CreateGameObject("Floor");
+        auto* fr = floor->AddComponent<MeshRenderer>();
+        fr->mesh = Mesh::Cube(1.0f);
+        fr->color = Color::FromBytes(220, 220, 220);
+        floor->transform->localPosition = Vec3{0, -0.1f, 0};
+        floor->transform->localScale = Vec3{8, 0.2f, 8};
+        GameObject* sun = s.CreateGameObject("Sun");
+        auto* l = sun->AddComponent<Light>();
+        l->intensity = 0.0f;   // the ambient alone
+        l->ambient = 0.3f;
+        s.renderSettings.skybox = false;
+        s.renderSettings.tonemap = false;
+        const Vec3 eye{0, 5, 5};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        // A 2 x 2 x 2 grid whose every probe sees one colour from every direction: L00 = colour / Y00 gives that colour back.
+        auto fill = [&](Vec3 c) {
+            LightProbeGrid& g = s.renderSettings.probes;
+            g.enabled = true; g.origin = Vec3{-4, -1, -4}; g.spacing = 8.0f; g.nx = g.ny = g.nz = 2;
+            g.sh.assign(8u * 12u, 0.0f);
+            for (int p = 0; p < 8; ++p) { g.sh[p * 12 + 0] = c.x / LightProbeGrid::kY00; g.sh[p * 12 + 1] = c.y / LightProbeGrid::kY00; g.sh[p * 12 + 2] = c.z / LightProbeGrid::kY00; }
+        };
+        s.Start(); s.Update(0.0f);
+        auto shot = [&]() { ApplySceneLight(s); return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64); };
+        const std::size_t mid = ((std::size_t)32 * 64 + 32) * 4;
+        const std::vector<std::uint8_t> plain = shot();
+        CHECK(!r->Scene3D()->LastStats().probes);
+        fill(Vec3{0.8f, 0.1f, 0.05f});
+        const std::uint32_t up0 = r->Scene3D()->ProbeUploads();
+        const std::vector<std::uint8_t> red = shot();
+        CHECK(r->Scene3D()->LastStats().probes);
+        const std::vector<std::uint8_t> red2 = shot();
+        const std::uint32_t up1 = r->Scene3D()->ProbeUploads();
+        fill(Vec3{0.05f, 0.1f, 0.8f});
+        const std::vector<std::uint8_t> blue = shot();
+        const std::uint32_t up2 = r->Scene3D()->ProbeUploads();
+        s.renderSettings.probes.enabled = false;
+        const std::vector<std::uint8_t> off = shot();
+        // The CPU's ambient for the same point (LightProbeGrid::Ambient), times the floor's colour: the GPU's must match.
+        fill(Vec3{0.8f, 0.1f, 0.05f});
+        const Vec3 cpu = s.renderSettings.probes.Ambient(Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        std::printf("  no probes %d %d %d; red probes %d %d %d (CPU %.0f %.0f %.0f); blue probes %d %d %d; off again %d %d %d; uploads %u %u %u\n",
+                    plain[mid], plain[mid + 1], plain[mid + 2], red[mid], red[mid + 1], red[mid + 2],
+                    cpu.x * 220.0f, cpu.y * 220.0f, cpu.z * 220.0f, blue[mid], blue[mid + 1], blue[mid + 2],
+                    off[mid], off[mid + 1], off[mid + 2], up0, up1, up2);
+        CHECK(std::abs((int)plain[mid] - (int)plain[mid + 1]) <= 8);
+        CHECK(red[mid] > red[mid + 1] + 80);
+        CHECK(std::abs((float)red[mid] - cpu.x * 220.0f) <= 6.0f && std::abs((float)red[mid + 2] - cpu.z * 220.0f) <= 6.0f);
+        CHECK(blue[mid + 2] > blue[mid] + 80);
+        CHECK(red2 == red);
+        CHECK(up1 == up0 + 1 && up2 == up1 + 1);   // uploaded when it changed, not every frame
+        CHECK(off == plain);
+        s.renderSettings.probes.Clear();
+    }
+
     TEST_STEP("statistics and the GPU frame timer");
     {
         const okr::FrameStats f = r->GetDevice()->LastFrame();
@@ -557,6 +815,95 @@ int main() {
             if (r->GetDevice()->GetCaps().gpuTiming) CHECK(got >= 1);
         }
     }
+    TEST_STEP("cube textures: six faces with their levels, sampled by direction");
+    {
+        Device& dev = *r->GetDevice();
+        const Caps& c = dev.GetCaps();
+        std::printf("  cube formats 0x%x, native 2D formats 0x%x, emulated 0x%x\n", c.cubeFormats, c.textureFormats, c.emulatedFormats);
+        CHECK(TextureFormatUsable(c, TextureFormat::RGBA8, true));
+        // Faces 4 x 4 with 3 levels. Level 0 of face f: its own colour, except face 0 (+X) and face 2 (+Y), whose last
+        // row (t > 0.75) is white; level 1: the face colour halved; level 2: black with the face index in blue.
+        const int faceRgb[6][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}, {255, 0, 255}, {0, 255, 255}};
+        std::vector<std::vector<std::uint8_t>> data;
+        std::vector<TextureLevel> levels;
+        for (int f = 0; f < 6; ++f)
+            for (int l = 0, sz = 4; l < 3; ++l, sz /= 2) {
+                std::vector<std::uint8_t> px((std::size_t)sz * sz * 4u);
+                for (int y = 0; y < sz; ++y)
+                    for (int x = 0; x < sz; ++x) {
+                        std::uint8_t* p = &px[((std::size_t)y * sz + x) * 4u];
+                        const bool white = l == 0 && (f == 0 || f == 2) && y == sz - 1;
+                        for (int k = 0; k < 3; ++k) p[k] = white ? 255 : l == 0 ? faceRgb[f][k] : l == 1 ? faceRgb[f][k] / 2 : 0;
+                        if (l == 2) p[2] = (std::uint8_t)(f * 40);
+                        p[3] = 255;
+                    }
+                data.push_back(std::move(px));
+            }
+        for (const auto& d : data) levels.push_back(TextureLevel{d.data(), (std::uint32_t)d.size()});
+        TextureDesc td; td.width = td.height = 4; td.cube = true;
+        const okr::TextureHandle cube = dev.CreateTextureLevels(td, levels.data(), 3);
+        if (!cube.Valid()) std::printf("  cube refused: %s\n", dev.LastError().c_str());
+        CHECK(cube.Valid());
+        // Wrong inputs are refused with a reason.
+        TextureDesc bad = td; bad.height = 2;
+        CHECK(!dev.CreateTextureLevels(bad, levels.data(), 3).Valid() && !dev.LastError().empty());
+        CHECK(!dev.CreateTextureLevels(td, levels.data(), 2).Valid());   // neither 1 level nor the whole chain
+        const std::string program =
+            "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment {\n"
+            "  float i = floor(fragcoord.x);\n"
+            "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
+            "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
+            "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
+            "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
+            "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
+            "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n"
+            "  if (i > 5.5) d = vec3(1.0, -0.6, 0.0);\n"     // +X, below the middle: t = 0.8, the white last row
+            "  if (i > 6.5) d = vec3(0.0, 1.0, 0.6);\n"      // +Y, towards +Z: t = 0.8, the white last row
+            "  color = sampleLevel(tex, d, u_lod.x);\n"
+            "}\n";
+        SamplerDesc sd; sd.linear = false; sd.clamp = true;
+        for (int lod = 0; lod < 3 && cube.Valid(); ++lod) {
+            const std::vector<std::uint8_t> px = Probe(dev, program, cube, sd, (float)lod, 8);
+            CHECK(px.size() == 32);
+            if (px.size() != 32) break;
+            std::printf("  level %d:", lod);
+            for (int i = 0; i < 8; ++i) std::printf(" (%d %d %d)", px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+            std::printf("\n");
+            for (int f = 0; f < 6; ++f) {
+                // Axis directions hit the middle of the face (rows 1 and 2, never the white last row).
+                const bool white = false;
+                const int want[3] = {white ? 255 : lod == 0 ? faceRgb[f][0] : lod == 1 ? faceRgb[f][0] / 2 : 0,
+                                     white ? 255 : lod == 0 ? faceRgb[f][1] : lod == 1 ? faceRgb[f][1] / 2 : 0,
+                                     white ? 255 : lod == 0 ? faceRgb[f][2] : lod == 1 ? faceRgb[f][2] / 2 : f * 40};
+                CHECK(Near(&px[(std::size_t)f * 4u], want[0], want[1], want[2], 2));
+            }
+            if (lod == 0) { CHECK(Near(&px[24], 255, 255, 255, 2)); CHECK(Near(&px[28], 255, 255, 255, 2)); }
+        }
+        {   // the other way, t = 0.2: the face colour (row 0), so a face's rows run from t = 0 as given
+            std::string p2 = program;
+            p2.replace(p2.find("vec3(1.0, -0.6, 0.0)"), 20, "vec3(1.0, 0.6, 0.0)  ");
+            p2.replace(p2.find("vec3(0.0, 1.0, 0.6)"), 19, "vec3(0.0, 1.0, -0.6)");
+            const std::vector<std::uint8_t> px = cube.Valid() ? Probe(dev, p2, cube, sd, 0.0f, 8) : std::vector<std::uint8_t>();
+            CHECK(px.size() == 32 && Near(&px[24], 255, 0, 0, 2) && Near(&px[28], 0, 0, 255, 2));
+        }
+        dev.Destroy(cube);
+        // A 2D texture through the same call (one RGBA16F level, 2 x 1: half floats 1.0 and 0.5).
+        const std::uint16_t half[8] = {0x3C00, 0x3800, 0x0000, 0x3C00, 0x0000, 0x3C00, 0x3800, 0x3C00};
+        TextureDesc t2; t2.width = 2; t2.height = 1; t2.format = TextureFormat::RGBA16F;
+        const TextureLevel hl{half, sizeof(half)};
+        const okr::TextureHandle hdr = dev.CreateTextureLevels(t2, &hl, 1);
+        CHECK(hdr.Valid());
+        const std::string prog2 =
+            "program;\nattribute vec2 a_position;\ntexture tex;\nuniform vec4 u_lod;\n"
+            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+            "fragment { color = sampleLevel(tex, vec2((floor(fragcoord.x) + 0.5) / 2.0, 0.5), u_lod.x); }\n";
+        const std::vector<std::uint8_t> px = hdr.Valid() ? Probe(dev, prog2, hdr, sd, 0.0f, 2) : std::vector<std::uint8_t>();
+        CHECK(px.size() == 8 && Near(&px[0], 255, 128, 0, 2) && Near(&px[4], 0, 255, 128, 2));
+        dev.Destroy(hdr);
+    }
+
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
     oldGl.reset();
     glWin.reset();

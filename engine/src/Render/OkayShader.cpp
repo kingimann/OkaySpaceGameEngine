@@ -588,6 +588,10 @@ private:
             if (!m_program) Error(Peek(), "a compare texture is only in programs");
             Next();
             ts.compare = true;
+        } else if (IsWord("cube")) {   // a cube texture read with a direction (sample / sampleLevel with a vec3), programs only
+            if (!m_program) Error(Peek(), "a cube texture is only in programs");
+            Next();
+            ts.cube = true;
         } else if (IsP("=")) { Next(); ts.defaultPath = Expect(Tk::String, "a quoted picture path").text; }
         ExpectP(";", "after the texture");
         AddSym(n.text, SymKind::Texture, Type::Texture, (int)m_out.textures.size());
@@ -1347,6 +1351,7 @@ private:
         }
         for (int a : args) if (T(a) == Type::Void) return NewNode(NK::Num, fn, Type::Void);
         const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod || bi->id == Bi::SampleCmp;
+        bool cubeTex = false;   // a cube texture: sampled with a vec3 direction instead of a vec2 coordinate
         if (bi->id == Bi::Sample && m_program && m_stage != 2) Error(fn, "sample needs the fragment stage (the vertex stage uses sampleLevel(texture, uv, lod))");
         if (sampling) {
             const Node& t0 = nodes[(std::size_t)args[0]];
@@ -1358,6 +1363,7 @@ private:
                                                   : "sampleCompare needs a texture declared `texture <name> compare;`");
                 return NewNode(NK::Num, fn, Type::Void);
             }
+            cubeTex = m_out.textures[(std::size_t)syms[(std::size_t)t0.sym].index].cube;
         }
         RejectTextures(args, sampling ? 1 : 0);
         for (int a : args) if (T(a) == Type::Texture && !sampling) return NewNode(NK::Num, fn, Type::Void);
@@ -1405,10 +1411,10 @@ private:
                 if (at[0] == Type::Vec2 || at[0] == Type::Vec3) { ty = Type::Float; promote = at[0]; } else noVersion();
                 break;
             case Bi::Sample:
-                if (at[1] == Type::Vec2) { ty = Type::Vec4; promote = Type::Vec2; } else noVersion();
+                if (at[1] == (cubeTex ? Type::Vec3 : Type::Vec2)) { ty = Type::Vec4; promote = at[1]; } else noVersion();
                 break;
             case Bi::SampleLod:
-                if (at[1] == Type::Vec2 && at[2] == Type::Float) { ty = Type::Vec4; promote = Type::Vec2; } else noVersion();
+                if (at[1] == (cubeTex ? Type::Vec3 : Type::Vec2) && at[2] == Type::Float) { ty = Type::Vec4; promote = at[1]; } else noVersion();
                 break;
             case Bi::SampleCmp:   // the share of the 2 x 2 nearest texels whose depth passes `depth <= texel`, bilinearly blended
                 if (at[1] == Type::Vec2 && at[2] == Type::Float) { ty = Type::Float; promote = Type::Vec2; } else noVersion();
@@ -1454,6 +1460,7 @@ public:
         for (const ProgramUniform& u : L.uniforms)
             o += u.kind != ProgramUniform::Kind::Sampler ? "uniform " + decl(u) + ";\n"
                  : u.compare ? "uniform highp sampler2DShadow " + u.name + ";\n"   // ESSL has no default precision for it
+                 : u.cube    ? "uniform samplerCube " + u.name + ";\n"
                              : "uniform sampler2D " + u.name + ";\n";
         return o;
     }
@@ -1468,7 +1475,7 @@ public:
         }
         for (const ProgramUniform& u : L.uniforms)
             if (u.kind == ProgramUniform::Kind::Sampler)
-                o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\n" +
+                o += (u.cube ? "TextureCube " : "Texture2D ") + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\n" +
                      (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s" + std::to_string(u.offset) + ");\n";
         return o;
     }
@@ -1488,7 +1495,7 @@ public:
         if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
         for (const ProgramUniform& u : L.uniforms)
             if (u.kind == ProgramUniform::Kind::Sampler)
-                o += std::string(u.compare ? ", depth2d<float> " : ", texture2d<float> ") + u.name + " [[texture(" + std::to_string(u.offset) +
+                o += std::string(u.compare ? ", depth2d<float> " : u.cube ? ", texturecube<float> " : ", texture2d<float> ") + u.name + " [[texture(" + std::to_string(u.offset) +
                      ")]], sampler " + u.name + "Sampler [[sampler(" + std::to_string(u.offset) + ")]]";
         return o;
     }
@@ -1994,7 +2001,7 @@ public:
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind != ProgramUniform::Kind::Sampler) continue;
             const std::uint32_t b = 2u + (std::uint32_t)u.offset;
-            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str(), u.compare), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
+            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str(), u.compare, u.cube), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
         }
     }
     /// A compute program: the uniform block at binding 0, textures as in the other stages, buffer i (stage s) a
@@ -2921,6 +2928,7 @@ CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& 
             pu.offset = sy.index;
             pu.index = sy.index;
             pu.compare = out.textures[(std::size_t)sy.index].compare;
+            pu.cube = out.textures[(std::size_t)sy.index].cube;
             L.uniforms.push_back(pu);
         }
         L.blockSize = off;

@@ -20,6 +20,8 @@
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
+#include <cmath>
 #include "okay/Render/RHI/PostChain.hpp"
 #include "okay/Render/RHI/RHI.hpp"
 
@@ -51,7 +53,7 @@ void WriteFile(const std::string& path, const std::string& text) {
     f << text;
 }
 const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
-const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow"};
+const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "envlight"};
 
 int g_modules = 0, g_containers = 0, g_programs = 0;
 
@@ -105,9 +107,12 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
             if (u.kind == ProgramUniform::Kind::Sampler) {
                 CHECK(Has(L.hlsl, u.name + "Texture : register(t" + std::to_string(u.offset) + ")"));
                 // A compare texture (a shadow map): the comparison sampler types of each language.
-                CHECK(Has(L.glsl, u.compare ? "uniform highp sampler2DShadow " + u.name + ";" : "uniform sampler2D " + u.name + ";"));
+                // A cube texture: the cube sampler and texture types of each language.
+                CHECK(Has(L.glsl, u.compare ? "uniform highp sampler2DShadow " + u.name + ";"
+                                  : u.cube  ? "uniform samplerCube " + u.name + ";" : "uniform sampler2D " + u.name + ";"));
                 CHECK(Has(L.hlsl, (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s"));
-                CHECK(Has(L.msl, (u.compare ? "depth2d<float> " : "texture2d<float> ") + u.name + " [[texture("));
+                CHECK(Has(L.hlsl, (u.cube ? "TextureCube " : "Texture2D ") + u.name + "Texture : register(t"));
+                CHECK(Has(L.msl, (u.compare ? "depth2d<float> " : u.cube ? "texturecube<float> " : "texture2d<float> ") + u.name + " [[texture("));
             } else {
                 CHECK(Has(L.hlsl, " " + u.name) && Has(L.hlsl, "packoffset(c" + std::to_string(u.offset / 16) + ")"));
                 CHECK(Has(L.msl, " " + u.name));
@@ -136,7 +141,7 @@ void CheckProgram(const CompiledProgram& p, const std::string& what) {
                     CHECK((bu.type & 0x0F) == okr::kUniformSampler && (bu.type & okr::kUniformSamplerBit));
                     CHECK(((bu.type & okr::kUniformCompareBit) != 0) == u.compare);
                     CHECK(bu.regIndex == u.offset + (t == okr::ShaderTarget::Spirv ? 2 : 0));
-                    CHECK(bu.texDimension == 2);
+                    CHECK(bu.texDimension == (u.cube ? okr::kTexDimensionCube : okr::kTexDimension2D));
                 } else {
                     const bool mat = u.kind == ProgramUniform::Kind::Mat4;
                     CHECK((bu.type & 0x0F) == (mat ? okr::kUniformMat4 : okr::kUniformVec4));
@@ -228,18 +233,118 @@ int main() {
         CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
         CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
         CHECK(!plain.hasSurface);
-        // Lit's samplers: its nine textures at stages 0..8; the two shadow atlases are compare textures, each tap one
-        // hardware depth compare at level 0.
-        CHECK(plain.textures.size() == 9);
+        // Lit's samplers: its eleven textures at stages 0..10 (the last two the environment atlas and the light probes); the
+        // two shadow atlases are compare textures, each tap one hardware depth compare at level 0.
+        CHECK(plain.textures.size() == 11);
+        CHECK(plain.textures[9].name == "envMap" && plain.textures[10].name == "probeGrid");
         int compareTextures = 0;
         for (const auto& t : plain.textures) compareTextures += t.compare ? 1 : 0;
         CHECK(compareTextures == 2);
         CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap, vec3(") && Has(plain.fragment.glsl, "textureLod(s_localShadowMap, vec3("));
         CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleCmpLevelZero(s_shadowMapSampler"));
         CHECK(Has(plain.fragment.msl, "s_shadowMap.sample_compare(s_shadowMapSampler"));
-        // A surface's textures come first: terrain's three, then lit's nine.
+        // A surface's textures come first: terrain's three, then lit's eleven.
         const CompiledProgram terr = CompileFile("lit", surfaces[3]);
-        CHECK(terr.textures.size() == 12 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
+        CHECK(terr.textures.size() == 14 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
+        // The sky's OCTA variant (the environment's source): the octahedral direction instead of the camera's ray.
+        const CompiledProgram oct = CompileFile("sky", "", {{"OCTA", 1.0f}});
+        CheckProgram(oct, "sky (OCTA)");
+        CHECK(Has(oct.fragment.glsl, "u_skyOcta") && !Has(oct.fragment.glsl, "u_skyInvVP"));
+        CHECK(!Has(CompileFile("sky").fragment.glsl, "u_skyOcta"));
+    }
+
+    TEST_STEP("physically based maths (Pbr.hpp): the CPU form of lit's and envlight's formulas");
+    {
+        using namespace okay::okr::pbr;
+        // Blinn-Phong exponent -> roughness (Walter et al. 2007's alpha = sqrt(2 / (n + 2)), roughness = sqrt(alpha)).
+        CHECK(std::fabs(RoughnessFromShininess(32.0f) - std::pow(2.0f / 34.0f, 0.25f)) < 1e-6f);
+        CHECK(RoughnessFromShininess(256.0f) < RoughnessFromShininess(32.0f) && RoughnessFromShininess(32.0f) < RoughnessFromShininess(1.0f));
+        CHECK(RoughnessFromShininess(1e9f) == kMinRoughness && RoughnessFromShininess(-5.0f) == 1.0f);
+        CHECK(std::fabs(RoughnessFromImportedShininess(4.0f + 0.3f * 124.0f) - 0.7f) < 1e-5f);
+        CHECK(std::fabs(DielectricF0(0.5f, 0.0f) - 0.04f) < 1e-6f && DielectricF0(0.0f, 0.0f) == 0.0f && DielectricF0(0.5f, 1.0f) == 1.0f);
+        // GGX is a distribution: the integral of D(h) (n.h) over the hemisphere is 1 (midpoint rule in theta).
+        for (float alpha : {0.1f, 0.3f, 0.7f, 1.0f}) {
+            double sum = 0.0;
+            const int steps = 20000;
+            for (int i = 0; i < steps; ++i) {
+                const double th = (i + 0.5) * (kPi * 0.5) / steps;
+                sum += GgxD((float)std::cos(th), alpha) * std::cos(th) * std::sin(th) * 2.0 * kPi * (kPi * 0.5 / steps);
+            }
+            std::printf("  GGX alpha %.1f: integral of D cos = %.4f\n", alpha, sum);
+            CHECK(std::fabs(sum - 1.0) < 0.01);
+        }
+        // The split-sum table: a mirror reflects everything at normal incidence; rough surfaces lose a little (one bounce);
+        // never more than all of it; the grazing part B is small facing the light and large at grazing angles.
+        float A = 0, B = 0;
+        EnvironmentBrdf(1.0f, kMinRoughness, 256, A, B);
+        std::printf("  split sum n.v 1 roughness 0.045: A %.3f B %.3f\n", A, B);
+        CHECK(std::fabs(A + B - 1.0f) < 0.02f && B < 0.01f);
+        for (float r : {0.25f, 0.5f, 0.75f, 1.0f})
+            for (float nv : {0.1f, 0.5f, 1.0f}) {
+                EnvironmentBrdf(nv, r, 256, A, B);
+                CHECK(A >= 0.0f && B >= 0.0f && A + B <= 1.001f);
+            }
+        float Ag = 0, Bg = 0;
+        EnvironmentBrdf(0.1f, 0.3f, 256, Ag, Bg);
+        EnvironmentBrdf(1.0f, 0.3f, 256, A, B);
+        CHECK(Bg > B + 0.1f);
+        // The same table as a numeric integral of the BRDF (white furnace with F = 1): pi x D x V x n.l over the hemisphere.
+        for (float r : {0.3f, 0.8f}) {
+            const float nv = 0.7f;
+            const Vec3 n{0, 0, 1}, v{std::sqrt(1.0f - nv * nv), 0.0f, nv};
+            double sum = 0.0;
+            const int T = 600, P = 600;
+            for (int i = 0; i < T; ++i)
+                for (int j = 0; j < P; ++j) {
+                    const double th = (i + 0.5) * (kPi * 0.5) / T, ph = (j + 0.5) * 2.0 * kPi / P;
+                    const Vec3 l{(float)(std::sin(th) * std::cos(ph)), (float)(std::sin(th) * std::sin(ph)), (float)std::cos(th)};
+                    sum += SpecularTerm(n, v, l, r, 1.0f) / kPi * std::cos(th) * std::sin(th) * (kPi * 0.5 / T) * (2.0 * kPi / P);
+                }
+            EnvironmentBrdf(nv, r, 1024, A, B);
+            std::printf("  roughness %.1f n.v 0.7: integral %.4f, table A + B %.4f\n", r, sum, A + B);
+            CHECK(sum <= 1.0 && std::fabs(sum - (A + B)) < 0.02);
+        }
+        // Octahedral maps: encode / decode round trip, and the texels' solid angles cover the sphere.
+        float worst = 0.0f;
+        for (int i = 0; i < 2000; ++i) {
+            const float y = 1.0f - 2.0f * (i + 0.5f) / 2000.0f, rr = std::sqrt(std::max(0.0f, 1.0f - y * y)), a = i * 2.39996323f;
+            const Vec3 d{rr * std::cos(a), y, rr * std::sin(a)};
+            float u, v;
+            OctEncode(d, u, v);
+            CHECK(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f);
+            worst = std::max(worst, (OctDecode(u, v) - d).Magnitude());
+        }
+        CHECK(worst < 1e-4f);
+        float ux, vx;
+        OctEncode(Vec3{0, 1, 0}, ux, vx);
+        CHECK(std::fabs(ux - 0.5f) < 1e-6f && std::fabs(vx - 0.5f) < 1e-6f);   // the pole at the centre
+        for (int size : {32, 128}) {
+            double total = 0.0;
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x) total += OctTexelSolidAngle((x + 0.5f) / size, (y + 0.5f) / size, size);
+            std::printf("  octahedral %d x %d: solid angles sum to %.4f (4 pi = %.4f)\n", size, size, total, 4.0 * kPi);
+            CHECK(std::fabs(total - 4.0 * kPi) < 0.01 * 4.0 * kPi);
+        }
+        // The probe grid's picture: every coefficient comes back within one step of the 8-bit code.
+        LightProbeGrid g;
+        g.nx = 3; g.ny = 2; g.nz = 2; g.origin = Vec3{-1, 0, -1}; g.spacing = 2.0f;
+        g.sh.resize((std::size_t)g.nx * g.ny * g.nz * 12);
+        for (std::size_t i = 0; i < g.sh.size(); ++i) g.sh[i] = std::sin((float)i * 1.7f) * 0.8f + (i % 12 < 3 ? 0.9f : 0.0f);
+        ProbeTexture pt;
+        CHECK(PackProbeGrid(g, pt));
+        CHECK(pt.width == 9 && pt.height == 4 && pt.rgba.size() == 9u * 4u * 4u);
+        float err = 0.0f;
+        for (int z = 0; z < g.nz; ++z) for (int y = 0; y < g.ny; ++y) for (int x = 0; x < g.nx; ++x)
+            for (int c = 0; c < 3; ++c)
+                for (int k = 0; k < 4; ++k) {
+                    const std::uint8_t b = pt.rgba[((std::size_t)(z * g.ny + y) * pt.width + (std::size_t)(c * g.nx + x)) * 4 + (std::size_t)k];
+                    const float back = (b / 255.0f * 2.0f - 1.0f) * pt.scale;
+                    const float want = g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12 + (std::size_t)(k * 3 + c)];
+                    err = std::max(err, std::fabs(back - want));
+                }
+        CHECK(err <= pt.scale / 127.0f + 1e-6f);
+        LightProbeGrid none;
+        CHECK(!PackProbeGrid(none, pt));
     }
 
     TEST_STEP("post with every post-chain pass");
@@ -460,6 +565,39 @@ int main() {
             CHECK(Has(ErrorOf(Prog("texture sm compare;", kClip, "color = vec4(sampleCompare(sm, vec3(0.5), 0.5));")), "no version"));
             CHECK(Has(oshader::Compile("texture sm compare; surface { albedo = vec3(1.0); }").FirstError(), "only in programs"));
             CHECK(Has(oshader::Compile("texture t; surface { albedo = vec3(sampleCompare(t, uv, 0.5)); }").FirstError(), "only in programs"));
+        }
+        // Cube textures: read with a vec3 direction (sample in the fragment stage, sampleLevel anywhere); programs only.
+        {
+            const CompiledProgram c = oshader::CompileProgram(Prog("texture env cube; varying vec3 v_dir;",
+                                                                   "v_dir = a_position; vec4 far = sampleLevel(env, a_position, 2.0); " + kClip,
+                                                                   "color = sample(env, normalize(v_dir)) + sampleLevel(env, v_dir, 1.5);"));
+            CheckProgram(c, "cube texture");
+            CHECK(c.ok && c.textures.size() == 1 && c.textures[0].cube && !c.textures[0].compare);
+            if (c.ok) {
+                CHECK(c.fragment.uniforms.size() == 1 && c.fragment.uniforms[0].cube);
+                CHECK(Has(c.fragment.glsl, "uniform samplerCube s_env;") && Has(c.fragment.glsl, "texture(s_env, ") &&
+                      Has(c.fragment.glsl, "textureLod(s_env, "));
+                CHECK(Has(c.fragment.hlsl, "TextureCube s_envTexture : register(t0)") && Has(c.fragment.hlsl, "s_envTexture.Sample(s_envSampler, ") &&
+                      Has(c.fragment.hlsl, "s_envTexture.SampleLevel(s_envSampler, "));
+                CHECK(Has(c.fragment.msl, "texturecube<float> s_env [[texture(0)]]") && Has(c.fragment.msl, "s_env.sample(s_envSampler, "));
+                CHECK(Has(c.vertex.glsl, "uniform samplerCube s_env;") && Has(c.vertex.glsl, "textureLod(s_env, "));
+                // SPIR-V: the image is Dim Cube (3) in both stages.
+                for (const std::vector<std::uint32_t>* words : {&c.vertex.spirv, &c.fragment.spirv}) {
+                    bool cubeImage = false;
+                    for (std::size_t w = 5; w < words->size(); w += std::max<std::uint32_t>(1u, (*words)[w] >> 16))
+                        if (((*words)[w] & 0xFFFFu) == spirv::OpTypeImage && w + 3 < words->size() && (*words)[w + 3] == 3u) cubeImage = true;
+                    CHECK(cubeImage);
+                }
+                const okr::ProgramBinaries b = okr::BuildProgram(c, okr::ShaderTarget::Glsl);
+                const std::vector<okr::UniformDecl> ud = okr::UniformsOf(b);
+                CHECK(ud.size() == 1 && ud[0].type == okr::UniformType::Sampler && ud[0].name == "s_env");
+            }
+            CHECK(Has(ErrorOf(Prog("texture env cube;", kClip, "color = sample(env, vec2(0.5));")), "no version"));
+            CHECK(Has(ErrorOf(Prog("texture env cube;", kClip, "color = sampleLevel(env, vec2(0.5), 0.0);")), "no version"));
+            CHECK(Has(ErrorOf(Prog("texture t;", kClip, "color = sample(t, vec3(0.5));")), "no version"));
+            CHECK(Has(ErrorOf(Prog("texture env cube;", kClip, "color = vec4(sampleCompare(env, vec2(0.5), 0.5));")), "texture <name> compare"));
+            CHECK(Has(ErrorOf(Prog("texture env cube;", "vec4 c = sample(env, a_position); " + kClip, "")), "fragment stage"));
+            CHECK(Has(oshader::Compile("texture env cube; surface { albedo = vec3(1.0); }").FirstError(), "only in programs"));
         }
         // Defines: from the options, with a file default, overriding it; the compiler's own names are refused.
         ProgramOptions o; o.defines = {{"FANCY", 1.0f}};

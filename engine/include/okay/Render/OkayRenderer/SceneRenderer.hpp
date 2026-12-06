@@ -20,6 +20,7 @@
 // again while the renderer runs and the new program replaces the old one (hot reload).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
@@ -147,6 +148,9 @@ public:
         std::uint32_t meshPrefetched = 0;        ///< meshes of loaded streaming cells uploaded before they were seen
         std::uint64_t meshResidentBytes = 0;     ///< mesh bytes on the device after this frame
         std::uint32_t animatedMeshes = 0;        ///< meshes refilled as animated this frame (changing in place every frame)
+        bool environment = false;          ///< the environment atlas lit the frame (image-based light)
+        bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
+        bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
     };
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
@@ -177,6 +181,10 @@ public:
     /// A caster whose bounding sphere is narrower than this many texels of a sun cascade is left out of that cascade (its
     /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
     static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
+    /// The environment atlas's bakes so far (a still scene bakes once).
+    std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
+    /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
+    std::uint32_t ProbeUploads() const { return m_probes.Uploads(); }
     const Stats& LastStats() const { return m_stats; }
 
 private:
@@ -358,6 +366,9 @@ private:
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;
+    EnvironmentLight m_env;          // the image-based light's atlas (built with the passes; baked when the sky changes)
+    ProbeGridTexture m_probes;       // the scene's baked light probes on the device
+    bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
     ParticleFramePass m_particles;
     PassProgram m_depthProg;

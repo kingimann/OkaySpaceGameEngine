@@ -59,6 +59,15 @@ struct Caps {
     bool gpuTiming = false;                 ///< FrameStats::gpuMs is measured (timer queries)
     bool instancing = false;                ///< SetTransientInstances works
     std::uint16_t maxTransforms = 1;        ///< matrices one SetTransform may give a draw (u_model's size)
+
+    // ---- textures: formats and cube textures (CreateTextureLevels) ----
+    /// Bit (1 << TextureFormat) set: 2D textures of that format are sampled natively. TextureFormatNative() reads it.
+    std::uint32_t textureFormats = 0;
+    /// Bit set: the device takes 2D textures of that format but decodes them to RGBA8 on the CPU when they are made
+    /// (bgfx's own decode, for a format the API lacks): they look the same and use four bytes a texel.
+    std::uint32_t emulatedFormats = 0;
+    /// Bit set: cube textures of that format can be made (natively or decoded as above).
+    std::uint32_t cubeFormats = 0;
 };
 
 /// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
@@ -83,6 +92,24 @@ struct VertexLayout {
 
 enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F };
 
+// ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
+/// One level of one face for CreateTextureLevels: its bytes in the texture's format (TextureLevelBytes).
+struct TextureLevel {
+    const void* data = nullptr;
+    std::uint32_t bytes = 0;
+};
+/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding). 0 for depth formats or a bad size.
+std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h);
+/// Levels of a complete chain from w x h down to 1 x 1 (each level half the one before, rounded down, at least 1).
+int FullMipCount(int w, int h);
+inline bool TextureFormatNative(const Caps& c, TextureFormat f) { return ((c.textureFormats >> (unsigned)f) & 1u) != 0; }
+/// The device takes `f` at all (natively or decoded at creation); `cube`: as a cube texture.
+inline bool TextureFormatUsable(const Caps& c, TextureFormat f, bool cube = false) {
+    const std::uint32_t bit = 1u << (unsigned)f;
+    return cube ? (c.cubeFormats & bit) != 0 : ((c.textureFormats | c.emulatedFormats) & bit) != 0;
+}
+// ---- end of the texture block ----
+
 /// Sampling of a texture stage.
 struct SamplerDesc {
     bool linear = true;          ///< bilinear; false = nearest (also between mip levels)
@@ -101,6 +128,10 @@ struct TextureDesc {
     /// down to 1 x 1; level 0 is `rgba` of CreateTexture. 0 or 1: no mip levels. A chain that is not complete is ignored.
     const void* const* mipLevels = nullptr;
     int mipCount = 0;
+    /// CreateTextureLevels only: a cube texture, six square faces (width == height) in the order +X, -X, +Y, -Y, +Z, -Z.
+    /// A face's row 0 is t = 0 and its first texel s = 0 of the face as the cube map face selection of OpenGL and
+    /// Direct3D defines them (the same on both): a direction picks the face of its largest axis, then s and t.
+    bool cube = false;
 };
 
 /// An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
@@ -272,6 +303,12 @@ public:
     virtual IndexBufferHandle  CreateIndexBuffer(const std::uint32_t* indices, std::uint32_t count) = 0;
     /// `rgba` is width*height RGBA8, rows top-down (row 0 is texture coordinate v = 0); null leaves it undefined.
     virtual TextureHandle      CreateTexture(const TextureDesc& desc, const void* rgba) = 0;
+    /// A texture from its levels in any colour format, 2D or cube (desc.cube): `levelCount` levels per face, 1 or the
+    /// complete chain (FullMipCount), largest first; a cube's faces one after the other (face 0's levels, then face
+    /// 1's ...), so `levels` holds levelCount (2D) or 6 * levelCount (cube) entries, each exactly TextureLevelBytes long.
+    /// desc.mipLevels / mipCount are not used. Invalid (LastError) for a wrong count or size, a cube that is not square,
+    /// or a format the device cannot take (TextureFormatUsable).
+    virtual TextureHandle      CreateTextureLevels(const TextureDesc& desc, const TextureLevel* levels, int levelCount) = 0;
     virtual RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) = 0;
     /// The colour or depth texture of a target, to sample in a later view.
     virtual TextureHandle      RenderTargetColor(RenderTargetHandle rt) = 0;

@@ -146,6 +146,9 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
     return bgfx::TextureFormat::RGBA8;
 }
 
+// The colour formats a texture can have (Caps::textureFormats, CreateTextureLevels).
+constexpr TextureFormat kColorFormats[] = {TextureFormat::RGBA8, TextureFormat::RGBA16F};
+
 std::uint64_t SamplerFlags(const SamplerDesc& s) {
     std::uint64_t f = BGFX_SAMPLER_NONE;
     if (s.clamp) f |= BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
@@ -354,6 +357,14 @@ public:
         m_caps.instancing = c->limits.maxInstanceData >= 4;
         m_compute.compute = (c->supported & BGFX_CAPS_COMPUTE) != 0;
         m_compute.drawIndirect = (c->supported & BGFX_CAPS_DRAW_INDIRECT) != 0;
+        // Which colour formats textures can have (CreateTextureLevels): natively, decoded by bgfx at creation, as cubes.
+        for (TextureFormat f : kColorFormats) {
+            const std::uint16_t fc = c->formats[ToBgfx(f)];
+            const std::uint32_t bit = 1u << (unsigned)f;
+            if (fc & BGFX_CAPS_FORMAT_TEXTURE_2D) m_caps.textureFormats |= bit;
+            else if (fc & BGFX_CAPS_FORMAT_TEXTURE_2D_EMULATED) m_caps.emulatedFormats |= bit;
+            if (fc & (BGFX_CAPS_FORMAT_TEXTURE_CUBE | BGFX_CAPS_FORMAT_TEXTURE_CUBE_EMULATED)) m_caps.cubeFormats |= bit;
+        }
         m_swapChains = (c->supported & BGFX_CAPS_SWAP_CHAIN) != 0;   // i_data0..3 (this bgfx has no instancing cap bit: it reports the slots)
         switch (m_caps.backend) {
             case Backend::OpenGL:     m_caps.shaderLanguage = ShaderLanguage::Glsl430; break;
@@ -445,6 +456,51 @@ public:
                                                             ToBgfx(d.format), SamplerFlags(d.sampler), mem);
         if (!bgfx::isValid(h)) { m_error = "out of texture handles"; return {}; }
         if (mem) Upload(mem->size);
+        return TextureHandle{h.idx};
+    }
+
+    TextureHandle CreateTextureLevels(const TextureDesc& d, const TextureLevel* levels, int levelCount) override {
+        m_error.clear();
+        const std::uint32_t maxSize = m_caps.maxTextureSize ? m_caps.maxTextureSize : 16384u;
+        if (d.width <= 0 || d.height <= 0 || (std::uint32_t)d.width > maxSize || (std::uint32_t)d.height > maxSize) {
+            m_error = "texture size out of range"; return {};
+        }
+        if (d.cube && d.width != d.height) { m_error = "a cube texture's faces must be square"; return {}; }
+        if (!TextureFormatUsable(m_caps, d.format, d.cube)) {
+            m_error = std::string(m_caps.rendererName) + " cannot make " + (d.cube ? "cube " : "") + "textures of this format";
+            return {};
+        }
+        const int full = FullMipCount(d.width, d.height);
+        if (!levels || (levelCount != 1 && levelCount != full)) {
+            m_error = "a texture needs 1 level or the complete chain (" + std::to_string(full) + ")"; return {};
+        }
+        // bgfx's layout of the data: face after face, each face's levels from the largest (the same order as `levels`).
+        const int faces = d.cube ? 6 : 1;
+        std::uint64_t total = 0;
+        for (int f = 0; f < faces; ++f) {
+            int w = d.width, h = d.height;
+            for (int l = 0; l < levelCount; ++l) {
+                const TextureLevel& lv = levels[f * levelCount + l];
+                const std::uint32_t want = TextureLevelBytes(d.format, w, h);
+                if (!lv.data || want == 0 || lv.bytes != want) {
+                    m_error = "level " + std::to_string(l) + (d.cube ? " of face " + std::to_string(f) : std::string()) + " has " +
+                              std::to_string(lv.bytes) + " bytes, " + std::to_string(want) + " expected";
+                    return {};
+                }
+                total += want;
+                w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+            }
+        }
+        if (total > 0xffffffffull) { m_error = "texture too big"; return {}; }
+        const bgfx::Memory* mem = bgfx::alloc((std::uint32_t)total);
+        std::uint8_t* out = mem->data;
+        for (int i = 0; i < faces * levelCount; ++i) { std::memcpy(out, levels[i].data, levels[i].bytes); out += levels[i].bytes; }
+        const bool mips = levelCount > 1;
+        const bgfx::TextureHandle h = d.cube
+            ? bgfx::createTextureCube((std::uint16_t)d.width, mips, 1, ToBgfx(d.format), SamplerFlags(d.sampler), mem)
+            : bgfx::createTexture2D((std::uint16_t)d.width, (std::uint16_t)d.height, mips, 1, ToBgfx(d.format), SamplerFlags(d.sampler), mem);
+        if (!bgfx::isValid(h)) { m_error = "out of texture handles"; return {}; }
+        Upload(total);
         return TextureHandle{h.idx};
     }
 

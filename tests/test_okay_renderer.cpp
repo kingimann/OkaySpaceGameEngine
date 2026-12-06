@@ -119,7 +119,7 @@ int main() {
             samplers += u.type == UniformType::Sampler;
             if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
         }
-        CHECK(samplers == 7);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks
+        CHECK(samplers == 9);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment, probes
         CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
@@ -525,6 +525,32 @@ int main() {
             CHECK(dev->LastError().find("keeps for itself") != std::string::npos);
             RenderTargetDesc bad; bad.width = 0;
             CHECK(!dev->CreateRenderTarget(bad).Valid());
+
+            TEST_STEP("device calls: textures from levels (2D and cube), sizes checked");
+            {
+                CHECK(FullMipCount(4, 4) == 3 && FullMipCount(5, 1) == 3 && FullMipCount(1, 1) == 1 && FullMipCount(0, 4) == 0);
+                CHECK(TextureLevelBytes(TextureFormat::RGBA8, 3, 2) == 24 && TextureLevelBytes(TextureFormat::RGBA16F, 3, 2) == 48);
+                CHECK(TextureLevelBytes(TextureFormat::Depth24, 4, 4) == 0 && TextureLevelBytes(TextureFormat::RGBA8, 0, 4) == 0);
+                const Caps& c = dev->GetCaps();
+                CHECK(TextureFormatUsable(c, TextureFormat::RGBA8) && TextureFormatUsable(c, TextureFormat::RGBA8, true));
+                std::vector<std::uint8_t> px(4 * 4 * 4, 200);
+                std::vector<TextureLevel> lv;
+                for (int f = 0; f < 6; ++f)
+                    for (int l = 0, sz = 4; l < 3; ++l, sz /= 2) lv.push_back(TextureLevel{px.data(), (std::uint32_t)(sz * sz * 4)});
+                TextureDesc td; td.width = td.height = 4; td.cube = true;
+                const okr::TextureHandle cube = dev->CreateTextureLevels(td, lv.data(), 3);
+                CHECK(cube.Valid());
+                dev->Destroy(cube);
+                lv[4].bytes = 15;   // face 1, level 1: one byte short
+                CHECK(!dev->CreateTextureLevels(td, lv.data(), 3).Valid());
+                CHECK(dev->LastError().find("level 1 of face 1") != std::string::npos);
+                td.cube = false; td.width = 4; td.height = 2;
+                CHECK(dev->CreateTextureLevels(td, lv.data(), 1).Valid() == false);   // 4 x 2 needs 32 bytes, the level has 64
+                const TextureLevel one{px.data(), 32};
+                const okr::TextureHandle flat = dev->CreateTextureLevels(td, &one, 1);
+                CHECK(flat.Valid());
+                dev->Destroy(flat);
+            }
         }
         r.reset();   // the device goes: the C interface below can start its own
 

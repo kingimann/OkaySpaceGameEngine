@@ -6672,8 +6672,8 @@ they take plain bytes and give plain bytes or numbers.
   changes with the repository) but fails when fewer than a minimum were compared or a file cannot be read; with
   `OKAY_INTEROP_TIMING=1` the counts go to standard error.
 - **Not ported (not pure):** `StaysInside` (the file system), StringId's interning table (a lock and a global map).
-- **Demo:** `examples/okayscript_core/text_demo.okay` (the release copies `text_util.okay` and `css_color.okay` beside
-  it, `scripts/build-windows-dist.sh`; `shipped_examples.sh` builds it the same way, debug, `--release` and as Windows
+- **Demo:** `examples/okayscript_core/text_demo.okay` (the release copies `text_util.okay` and `css_color.okay` into
+  `engine/core` beside it, where `import engine.core.text_util` finds them; `scripts/build-windows-dist.sh`; `shipped_examples.sh` builds it the same way, debug, `--release` and as Windows
   code through the stand-ins, and checks `text_demo.out`).
 
 **Written from** our own C++ (`StringUtil.hpp`, `PathSafety.hpp`, `StringId.hpp`/`.cpp`, `CssColor.hpp`: the same

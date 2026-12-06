@@ -1,7 +1,7 @@
 // The engine's small text helpers and its CSS colour parser, written in OkayScript: ports of the C++ okay::str
 // (StringUtil.hpp), okay::pathsafety::Check (PathSafety.hpp), StringId::HashOf (StringId.hpp) and okay::csscolor::Parse
 // (CssColor.hpp) (okayscript/engine/core/text_util.okay and css_color.okay in the source tree; the release puts copies
-// beside this file, scripts/build-windows-dist.sh).
+// in engine\core beside this file, scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_core\text_demo.okay   (it prints text_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/text_util_compare.cpp and
 // css_color_compare.cpp check that both give the same answers on many thousands of inputs and on repository files.

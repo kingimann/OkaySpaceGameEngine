@@ -57,11 +57,12 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
 done
 echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path_demo.out"
 # examples/okayscript_core (docs/try_it/oscore-*.md): the demo imports the engine's Core ports (text_util, css_color),
-# which the release copies beside it (scripts/build-windows-dist.sh); laid out the same way here.
+# which the release copies into engine/core beside it (scripts/build-windows-dist.sh; `import engine.core.text_util`
+# finds engine/core/text_util.okay there); laid out the same way here.
 CORE="$(cd "$EX/../okayscript_core" && pwd)"
-mkdir -p "$W/core"
+mkdir -p "$W/core/engine/core"
 cp "$CORE"/*.okay "$W/core/"
-for f in text_util css_color; do cp "$EX/../../okayscript/engine/core/$f.okay" "$W/core/"; done
+for f in text_util css_color; do cp "$EX/../../okayscript/engine/core/$f.okay" "$W/core/engine/core/"; done
 core_pass=0
 for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
   # shellcheck disable=SC2086

@@ -15,7 +15,7 @@ same inputs, including the repository's own files, and shows they give the same 
 **Steps (Windows, release or test build from the first release after this is merged).**
 1. Open a Command Prompt in the folder with `OkaySpace.exe`.
 2. Run `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay`.
-   It compiles the demo (with the two port files the release puts beside it) and runs it.
+   It compiles the demo (with the two port files the release puts in `examples\okayscript_core\engine\core`) and runs it.
 
 **What you should see.** Exactly the lines in `examples\okayscript_core\text_demo.out`: three settings
 (`setting 'volume ' -> ' 0.8' (trimmed: 6 and 3 bytes)`, then `name` and `fullscreen`; the comment line is skipped),

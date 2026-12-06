@@ -359,7 +359,8 @@ def main():
     check("unknown method", r and r.get("error", {}).get("code") == -32601, r)
 
     # textDocument/formatting: one edit with `okayscript fmt`'s layout (Format.hpp); none when already formatted
-    check("initialize: formatting", caps.get("documentFormattingProvider") is True, caps)
+    check("initialize: formatting and rename", caps.get("documentFormattingProvider") is True
+          and caps.get("renameProvider", {}).get("prepareProvider") is True, caps)
     mu = uri_of("messy_format.okay")  # only open in the editor
     s.notify("textDocument/didOpen", {"textDocument": {"uri": mu, "languageId": "okayscript", "version": 1,
                                                        "text": "function main() {\nprint(1+2)\n}\n"}})
@@ -379,6 +380,66 @@ def main():
     s.diagnostics(mu)
     r = s.request("textDocument/formatting", {"textDocument": {"uri": mu}, "options": {"tabSize": 4, "insertSpaces": True}})
     check("formatting: refused for a file the lexer refuses", r and "not formatted" in r.get("error", {}).get("message", ""), r)
+
+    # Rename (textDocument/prepareRename, textDocument/rename) across rename/app.okay and rename/geometry.okay
+    app = text_of("rename/app.okay")
+    au = uri_of("rename/app.okay")
+    geo = text_of("rename/geometry.okay")
+    geu = uri_of("rename/geometry.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": au, "languageId": "okayscript", "version": 1, "text": app}})
+    d = s.diagnostics(au)
+    check("rename: app checks", d == [], d)
+
+    def prepare(text, needle, nth=0, offset=0):
+        return s.request("textDocument/prepareRename", {"textDocument": {"uri": au}, "position": pos(text, needle, nth, offset)})
+
+    def rename(needle, new, nth=0, offset=0):
+        return s.request("textDocument/rename", {"textDocument": {"uri": au}, "position": pos(app, needle, nth, offset),
+                                                 "newName": new})
+
+    def starts(reply, uri):
+        try:
+            return sorted((e["range"]["start"]["line"], e["range"]["start"]["character"], e["newText"])
+                          for e in reply["result"]["changes"].get(uri, []))
+        except (KeyError, TypeError):
+            return None
+
+    def at(text, needle, nth=0, new=""):
+        p = pos(text, needle, nth)
+        return (p["line"], p["character"], new)
+
+    r = prepare(app, "Area(corner", 0, 2)
+    res = (r or {}).get("result") or {}
+    check("prepareRename: a function", res.get("placeholder") == "Area"
+          and res.get("range", {}).get("start") == pos(app, "Area(corner"), r)
+    r = prepare(app, "Area in a comment")
+    check("prepareRename: a word in a comment is refused", r and r.get("error", {}).get("code") == -32803, r)
+    r = prepare(app, "print(Twice")
+    check("prepareRename: a built-in (print) is refused", r and "can't be renamed" in r.get("error", {}).get("message", ""), r)
+    r = rename("Area(corner", "Surface")
+    check("rename: a function, in both files", starts(r, au) == [at(app, "Area(corner", 0, "Surface")]
+          and starts(r, geu) == [at(geo, "Area(Point", 0, "Surface")] and len(r["result"]["changes"]) == 2, r)
+    r = rename("doubled = n", "twice")
+    check("rename: a local, only its function", starts(r, au) == [at(app, "doubled", 0, "twice"), at(app, "doubled", 1, "twice")]
+          and len(r["result"]["changes"]) == 1, r)
+    r = rename("x = geometry", "left")
+    check("rename: a field, every use", starts(r, au) == [at(app, "x = geometry", 0, "left"), at(app, "x))", 0, "left")]
+          and starts(r, geu) == [at(geo, "x\n", 0, "left"), at(geo, "x * p", 0, "left")], r)
+    r = rename("Point {", "Spot")
+    check("rename: a struct", starts(r, au) == [at(app, "Point {", 0, "Spot")]
+          and starts(r, geu) == [at(geo, "Point {", 0, "Spot"), at(geo, "Point p", 0, "Spot")], r)
+    r = rename("SIDE", "EDGE")
+    check("rename: a constant", starts(r, au) == [at(app, "SIDE", 0, "EDGE")] and starts(r, geu) == [at(geo, "SIDE", 0, "EDGE")], r)
+    r = rename("x = geometry", "y")
+    check("rename: a field name that clashes is refused", r and "already" in r.get("error", {}).get("message", ""), r)
+    r = rename("Twice(int", "corner")
+    check("rename: a function name that clashes is refused", r and "already" in r.get("error", {}).get("message", ""), r)
+    r = rename("doubled = n", "n")
+    check("rename: a local name that clashes is refused", r and "already" in r.get("error", {}).get("message", ""), r)
+    r = rename("doubled = n", "while")
+    check("rename: a keyword is refused", r and "not a name" in r.get("error", {}).get("message", ""), r)
+    r = rename("doubled = n", "2x")
+    check("rename: not a name is refused", r and "not a name" in r.get("error", {}).get("message", ""), r)
 
     r = s.request("shutdown", None)
     check("shutdown", r is not None and "result" in r and r["result"] is None, r)

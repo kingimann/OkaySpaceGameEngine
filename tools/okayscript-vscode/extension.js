@@ -131,6 +131,7 @@ class Client {
                     definition: {},
                     documentSymbol: { hierarchicalDocumentSymbolSupport: true },
                     formatting: {},
+                    rename: { prepareSupport: true },
                     publishDiagnostics: {}
                 }
             }
@@ -307,6 +308,24 @@ function activate(context) {
                     vscode.window.showWarningMessage('OkayScript: ' + e.message);
                     return [];
                 }
+            }
+        }),
+        // Rename Symbol (F2): across the project's files; the server refuses a name that clashes (stage 12)
+        vscode.languages.registerRenameProvider(selector, {
+            async prepareRename(doc, position) {
+                const r = client && await client.request('textDocument/prepareRename', {
+                    textDocument: { uri: doc.uri.toString() }, position: { line: position.line, character: position.character } });
+                if (!r) throw new Error('nothing to rename here');
+                return { range: toRange(r.range), placeholder: r.placeholder };
+            },
+            async provideRenameEdits(doc, position, newName) {
+                const r = client && await client.request('textDocument/rename', {
+                    textDocument: { uri: doc.uri.toString() }, position: { line: position.line, character: position.character },
+                    newName });
+                const edit = new vscode.WorkspaceEdit();
+                for (const uri of Object.keys((r && r.changes) || {}))
+                    for (const e of r.changes[uri]) edit.replace(vscode.Uri.parse(uri), toRange(e.range), e.newText);
+                return edit;
             }
         }),
         vscode.commands.registerCommand('okayscript.build', () => runCommand('build')),

@@ -55,11 +55,18 @@ void VisualScriptApp::Impl::frameAll(bool selectionOnly) {
         const vsed::VsBoxF b = vsed::VsLiveBox(s, n);
         x0 = std::min(x0, b.x); y0 = std::min(y0, b.y); x1 = std::max(x1, b.x + b.w); y1 = std::max(y1, b.y + b.h);
     }
-    const float cw = std::max(100.0f, canvas.x1 - canvas.x0), ch = std::max(100.0f, canvas.y1 - canvas.y0);
+    lastFit.tab = -1;
     if (x0 > x1) { s.zoom = 1.0f; s.pan = vsed::VsPoint(40, 40); return; }
+    fitBox(x0, y0, x1, y1);
+}
+
+void VisualScriptApp::Impl::fitBox(float x0, float y0, float x1, float y1) {
+    vsed::VsEditState& s = st();
+    const float cw = std::max(100.0f, canvas.x1 - canvas.x0), ch = std::max(100.0f, canvas.y1 - canvas.y0);
     const float z = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)), 0.28f, 1.2f);
     s.zoom = z;
     s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * kLayout * z, ch * 0.5f - (y0 + y1) * 0.5f * kLayout * z);
+    lastFit = {s.tabId, x0, y0, x1, y1, canvas.x1 - canvas.x0, canvas.y1 - canvas.y0, s.zoom, s.pan.x, s.pan.y};
 }
 
 // ---- the canvas --------------------------------------------------------------------------------------------------------------
@@ -70,6 +77,10 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
     vsed::VsEditGraph& g = s.g;
     // Frame All / Frame Selection: fitted with the blocks' drawn sizes, so a graph never seen yet is fitted again once it is drawn
     static const int kRefit = 2;
+    // the canvas changed size since Frame All (a loading bar came or went) and the view is still the fitted one: fit the same box again
+    if (lastFit.tab == s.tabId && (W != lastFit.w || H != lastFit.h) && s.zoom == lastFit.zoom && s.pan.x == lastFit.panX &&
+        s.pan.y == lastFit.panY)
+        fitBox(lastFit.x0, lastFit.y0, lastFit.x1, lastFit.y1);
     if (s.frameAll || s.frameSel) { frameAll(s.frameSel && !s.frameAll); refit = s.frameSel && !s.frameAll ? -kRefit : kRefit; s.frameAll = s.frameSel = false; }
     else if (refit != 0) { frameAll(refit < 0); refit += refit < 0 ? 1 : -1; }
     if (s.focusNode >= 0) {

@@ -60,8 +60,13 @@ struct LinkOptions {
     std::vector<std::string> exports;
     std::string image_name;
     // When set, the image gets one IMAGE_DEBUG_DIRECTORY of type
-    // IMAGE_DEBUG_TYPE_CODEVIEW (2) and a small RSDS record. There is no PDB.
+    // IMAGE_DEBUG_TYPE_CODEVIEW (2) and a small RSDS record. The linker writes no PDB: the record names
+    // debug_pdb_path with debug_guid and debug_age, which a PDB written by someone else (OkayCodegen's
+    // obj/pdb.hpp) must carry too, so a debugger takes it for this image's.
     bool debug = false;
+    std::string debug_pdb_path = "okay.pdb";
+    uint8_t debug_guid[16] = {};
+    uint32_t debug_age = 1;
     // Directories searched for the libraries that objects name with /DEFAULTLIB in their .drectve section.
     std::vector<std::string> library_paths;
     bool no_default_libraries = false;            // /NODEFAULTLIB

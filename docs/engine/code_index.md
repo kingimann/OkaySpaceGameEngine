@@ -10,13 +10,13 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | Folder | Files | Names | Page |
 |---|---|---|---|
 | engine-AI | 8 | 42 | [code_index/engine-AI.md](code_index/engine-AI.md) |
-| engine-Animation | 14 | 134 | [code_index/engine-Animation.md](code_index/engine-Animation.md) |
+| engine-Animation | 15 | 181 | [code_index/engine-Animation.md](code_index/engine-Animation.md) |
 | engine-AntiCheat | 19 | 256 | [code_index/engine-AntiCheat.md](code_index/engine-AntiCheat.md) |
 | engine-Audio | 12 | 36 | [code_index/engine-Audio.md](code_index/engine-Audio.md) |
 | engine-Automation | 6 | 95 | [code_index/engine-Automation.md](code_index/engine-Automation.md) |
 | engine-Backend | 10 | 80 | [code_index/engine-Backend.md](code_index/engine-Backend.md) |
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |
-| engine-Combat | 1 | 6 | [code_index/engine-Combat.md](code_index/engine-Combat.md) |
+| engine-Combat | 2 | 31 | [code_index/engine-Combat.md](code_index/engine-Combat.md) |
 | engine-Components | 261 | 761 | [code_index/engine-Components.md](code_index/engine-Components.md) |
 | engine-Core | 87 | 572 | [code_index/engine-Core.md](code_index/engine-Core.md) |
 | engine-Crypto | 2 | 21 | [code_index/engine-Crypto.md](code_index/engine-Crypto.md) |
@@ -24,7 +24,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Environment | 5 | 51 | [code_index/engine-Environment.md](code_index/engine-Environment.md) |
 | engine-Graphics | 6 | 38 | [code_index/engine-Graphics.md](code_index/engine-Graphics.md) |
 | engine-Input | 4 | 69 | [code_index/engine-Input.md](code_index/engine-Input.md) |
-| engine-Inventory | 9 | 64 | [code_index/engine-Inventory.md](code_index/engine-Inventory.md) |
+| engine-Inventory | 10 | 102 | [code_index/engine-Inventory.md](code_index/engine-Inventory.md) |
 | engine-JavaScript | 2 | 31 | [code_index/engine-JavaScript.md](code_index/engine-JavaScript.md) |
 | engine-Lua | 2 | 18 | [code_index/engine-Lua.md](code_index/engine-Lua.md) |
 | engine-Math | 22 | 81 | [code_index/engine-Math.md](code_index/engine-Math.md) |

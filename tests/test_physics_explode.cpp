@@ -34,6 +34,27 @@ int main() {
     rbu->AddExplosionForce(10.0f, {0, 0, 0}, 5.0f, /*upModifier=*/1.0f);
     CHECK(rbu->velocity.y > 0.0f);                   // popped up
 
+    // Issue #888 finding 105: the up bias tilts the push, it does not make it stronger. A 1 kg box 2 m to the side,
+    // force 10, radius 5 (falloff 0.6) leaves at 6 m/s whatever the bias (it was 8.49 m/s with 1 and 18.97 with 3).
+    for (float bias : {1.0f, 3.0f}) {
+        auto* b = s.CreateGameObject("Bias3D");
+        b->transform->localPosition = {2.0f, 0.0f, 0.0f};
+        auto* r = b->AddComponent<Rigidbody3D>();
+        r->mass = 1.0f;
+        r->AddExplosionForce(10.0f, {0, 0, 0}, 5.0f, bias);
+        const Vec3 v = r->velocity;
+        CHECK(std::fabs(std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z) - 6.0f) < 1e-3f);
+        CHECK(v.y > v.x * (bias - 0.01f));            // tilted up by the bias: (1, bias) before scaling
+        auto* b2 = s.CreateGameObject("Bias2D");
+        b2->transform->localPosition = {2.0f, 0.0f, 0.0f};
+        auto* r2 = b2->AddComponent<Rigidbody2D>();
+        r2->mass = 1.0f;
+        r2->AddExplosionForce(10.0f, Vec2{0, 0}, 5.0f, bias);
+        const Vec2 v2 = r2->velocity;
+        CHECK(std::fabs(std::sqrt(v2.x * v2.x + v2.y * v2.y) - 6.0f) < 1e-3f);
+        CHECK(v2.y > 0.0f);
+    }
+
     // Terminal fall speed: a freely-falling body's downward velocity clamps to it.
     {
         Scene f("F");

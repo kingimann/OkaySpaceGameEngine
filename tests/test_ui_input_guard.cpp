@@ -374,6 +374,71 @@ int main() {
     CheckPauseLayout(960, 720);     // 4:3
     CheckPauseLayout(405, 720);     // 9:16
 
+    // --- Issue #888 finding 68: typing in a focused text field fires no gameplay hotkey, and Esc only leaves the field. ---
+    {
+        UICanvas::Set(1280, 720);
+        Game::SetPaused(false);
+        Input::SetUICaptured(false);
+        Scene s("Typing");
+        auto* field = s.CreateGameObject("Chat")->AddComponent<UIInputField>();
+        GameObject* player = s.CreateGameObject("Player");
+        auto* torch = player->AddComponent<Flashlight>();
+        auto* grid = player->AddComponent<GridInventory>();
+        auto* craft = player->AddComponent<CraftingMenu>();
+        auto* quests = player->AddComponent<QuestLog>();
+        quests->drawUI = false;
+        s.CreateGameObject("Menu")->AddComponent<PauseMenu>();
+        s.Start();
+        s.Update(1.0f / 60.0f);
+        field->focused = true;
+        const bool torchWas = torch->on;
+        for (char k : std::string("find kit ij")) {
+            Input::FeedKeys({k}); s.Update(1.0f / 60.0f);
+            Input::FeedKeys({});  s.Update(1.0f / 60.0f);
+        }
+        CHECK(field->focused);
+        CHECK(torch->on == torchWas);   // 'f' was typed, not the torch key
+        CHECK(!grid->open);             // 'i'
+        CHECK(!craft->open);            // 'k'
+        CHECK(!quests->journalOpen);    // 'j'
+        Input::FeedKeys({(char)27}); s.Update(1.0f / 60.0f);
+        Input::FeedKeys({});         s.Update(1.0f / 60.0f);
+        CHECK(!field->focused);         // Esc left the field ...
+        CHECK(!Game::Paused());         // ... and did not also pause the game
+        // With no field focused the same keys work again.
+        Input::FeedKeys({'i'}); s.Update(1.0f / 60.0f);
+        Input::FeedKeys({});    s.Update(1.0f / 60.0f);
+        CHECK(grid->open);
+        Input::FeedKeys({(char)27}); s.Update(1.0f / 60.0f);
+        Input::FeedKeys({});         s.Update(1.0f / 60.0f);
+        CHECK(Game::Paused());
+        Game::SetPaused(false);
+    }
+
+    // --- Issue #888 finding 104: the hotbar moves by the notches scrolled, whatever the frame rate. ---
+    {
+        Game::SetPaused(false);
+        Input::SetUICaptured(false);
+        Input::FeedKeys({});
+        Scene s("Wheel");
+        auto* bag = s.CreateGameObject("Bag")->AddComponent<InventoryUI>();
+        bag->hotbarSlots = 9;
+        bag->selected = 0;
+        s.Start();
+        Input::ClearTypedText(); Input::FeedMouseWheel(-3.0f);   // three notches down arrive in one slow frame
+        s.Update(1.0f / 20.0f);
+        CHECK(bag->selected == 3);                               // was 1
+        for (int i = 0; i < 4; ++i) {                            // a touchpad: a quarter notch per fast frame
+            Input::ClearTypedText(); Input::FeedMouseWheel(-0.25f);
+            s.Update(1.0f / 144.0f);
+        }
+        CHECK(bag->selected == 4);                               // was 3: quarter notches never moved it
+        Input::ClearTypedText(); Input::FeedMouseWheel(5.0f);    // five notches up wrap round the nine slots
+        s.Update(1.0f / 20.0f);
+        CHECK(bag->selected == 8);
+        Input::ClearTypedText();
+    }
+
     Game::SetPaused(false);
     Input::SetUICaptured(false);
     Input::FeedKeys({});

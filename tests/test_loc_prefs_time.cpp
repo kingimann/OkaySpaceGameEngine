@@ -122,6 +122,29 @@ int main() {
         CHECK(Localization::Localize("id", 18446744073709551615ULL) == "id 18446744073709551615");
     }
 
+    // ---- Issue #888 finding 65: plural fallback walks the parent languages and uses the found text's own rule ----
+    {
+        StringTable t;
+        t.AddLanguage("en", "English"); t.AddLanguage("pt", "Portugues"); t.AddLanguage("pt-BR", "Brasil");
+        t.AddLanguage("fr", "Francais");
+        t.defaultLanguage = "en";
+        t.Set("coins.one", "en", "{0} coin"); t.Set("coins.other", "en", "{0} coins");
+        t.Set("coins.one", "pt", "{0} moeda"); t.Set("coins.other", "pt", "{0} moedas");
+        t.Set("shop", "en", "{0, plural, one {# coin} other {# coins}}");
+        t.Set("hi", "pt", "Ola");
+        Localization::SetTable(t);
+        CHECK(Localization::SetLanguage("pt-BR"));
+        CHECK(Localization::Get("hi") == "Ola");                       // Get already used the pt parent
+        CHECK(Localization::PluralText("coins", 5) == "5 moedas");     // was "5 coins": pt was skipped
+        CHECK(Localization::PluralText("coins", 1) == "1 moeda");
+        CHECK(Localization::SetLanguage("fr"));
+        CHECK(Localization::PluralText("coins", 0) == "0 coins");      // English text, English rule (fr says 0 is "one")
+        CHECK(Localization::PluralText("coins", 1.5) == "1.5 coins");
+        CHECK(Localization::PluralText("coins", 1) == "1 coin");
+        CHECK(Localization::Localize("shop", 0) == "0 coins");         // inline plural in the English fallback
+        Localization::SetLanguage("en");
+    }
+
     // ---- Number, currency, percent ----
     {
         CHECK(Localization::FormatNumber(1234567.891, 2, "en") == "1,234,567.89");

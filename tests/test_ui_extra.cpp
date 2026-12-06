@@ -578,6 +578,56 @@ int main() {
         Input::ClearTypedText();
     }
 
+    // --- Issue #888 finding 143: a wheel notch over a scroll view inside another scrolls only the inner one ------
+    {
+        Scene s("nested"); s.physicsEnabled = false;
+        UICanvas::Set(1280, 720);
+        GameObject* outerGo = s.CreateGameObject("Outer");
+        auto* outer = outerGo->AddComponent<UIScrollView>();
+        outer->position = {0, 0}; outer->size = {400, 300}; outer->autoContent = false; outer->contentHeight = 796;
+        GameObject* innerGo = s.CreateGameObject("Inner");
+        innerGo->transform->SetParent(outerGo->transform, false);
+        auto* inner = innerGo->AddComponent<UIScrollView>();
+        inner->position = {20, 20}; inner->size = {200, 100}; inner->autoContent = false; inner->contentHeight = 298;
+        s.Start();
+        Input::ClearTypedText(); Input::FeedMouseWheel(-1.0f);
+        Input::FeedMouse({60, 60}, 0);   // over the inner view
+        s.Update(0.016f);
+        CHECK_NEAR(inner->scroll, 30.0f, 1e-3f);
+        CHECK_NEAR(outer->scroll, 0.0f, 1e-3f);   // the page under the box stays put
+        // Over the outer view only, the outer one scrolls.
+        Input::ClearTypedText(); Input::FeedMouseWheel(-1.0f);
+        Input::FeedMouse({300, 250}, 0);
+        s.Update(0.016f);
+        CHECK_NEAR(outer->scroll, 30.0f, 1e-3f);
+        CHECK_NEAR(inner->scroll, 30.0f, 1e-3f);
+        Input::ClearTypedText();
+    }
+
+    // --- Issue #888 finding 144: content that gets shorter pulls the scroll back inside the new end ---------------
+    {
+        Scene s("shrink"); s.physicsEnabled = false;
+        UICanvas::Set(1280, 720);
+        GameObject* svGo = s.CreateGameObject("List");
+        auto* sv = svGo->AddComponent<UIScrollView>();
+        sv->position = {0, 0}; sv->size = {200, 100};   // autoContent on (the default)
+        std::vector<GameObject*> rows;
+        for (int i = 0; i < 10; ++i) {
+            GameObject* r = s.CreateGameObject("Row" + std::to_string(i));
+            auto* b = r->AddComponent<UIButton>();
+            b->anchor = UIAnchor::TopLeft; b->position = {0, 40.0f * i}; b->size = {180, 30};
+            r->transform->SetParent(svGo->transform, false);
+            rows.push_back(r);
+        }
+        UpdateUILayouts(s);
+        CHECK(sv->ScrollMax() > 250.0f);
+        sv->SetScroll(sv->ScrollMax());                 // scrolled to the end of the long list
+        for (int i = 2; i < 10; ++i) rows[i]->active = false;   // the filter leaves two rows
+        UpdateUILayouts(s);
+        CHECK(sv->ScrollMax() < 1.0f);
+        CHECK(sv->scroll <= sv->ScrollMax() + 1e-3f);   // not stuck past the end showing an empty box
+    }
+
     // --- Menu navigation reaches toggles, sliders, dropdowns -----------
     {
         Scene s("nav"); s.physicsEnabled = false;

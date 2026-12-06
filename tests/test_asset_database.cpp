@@ -162,6 +162,20 @@ int main() {
         CHECK(AssetTypeFromExtension(".glb") == AssetType::Model);
         CHECK(AssetTypeFromExtension("okayscene") == AssetType::Scene);
         CHECK(AssetTypeFromExtension("zzz") == AssetType::Other);
+        // Issue #888 finding 69: OkayScript files and UI theme files are assets, so a rename or move rewrites the
+        // scenes and scripts that name them and Find References / Unused Assets see their users.
+        CHECK(AssetTypeFromExtension("okay") == AssetType::Script);
+        CHECK(AssetTypeFromExtension("okaytheme") != AssetType::Other);
+        {
+            const std::string scene = "object \"Player\"\n  script \"okayscript\" \"print(1)\" \"Assets/scripts/player.okay\" 0\n";
+            bool sawScript = false;
+            for (const FoundRef& r : ExtractSceneRefs(scene)) sawScript = sawScript || r.path == "Assets/scripts/player.okay";
+            CHECK(sawScript);
+            const std::string src = "ui_load_theme(\"Assets/ui/Forest.okaytheme\")\n";
+            bool sawTheme = false;
+            for (const FoundRef& r : ExtractTextRefs(src)) sawTheme = sawTheme || r.path == "Assets/ui/Forest.okaytheme";
+            CHECK(sawTheme);
+        }
         CHECK(AssetTypeFromPath("a/b/Hero.JPG") == AssetType::Texture);
         CHECK(AssetExtension("a.b/c") .empty());
         CHECK(AssetExtension("dir/file.tar.WAV") == "wav");

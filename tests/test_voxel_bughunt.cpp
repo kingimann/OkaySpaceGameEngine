@@ -223,5 +223,26 @@ int main() {
         CHECK(Differences(drawn, v->BuildMesh()) == 0);                       // reactivating shows the dug terrain
     }
 
+    // --- Issue #888 finding 130: a scene file's Voxel Size of 0, below 0 or huge is clamped on load ---------------------------------
+    {
+        const float bad[] = {0.0f, -1.0f, -3.0f, 1e30f};
+        for (float b : bad) {
+            Scene s("VS"); s.physicsEnabled = false;
+            auto* v = s.CreateGameObject("V")->AddComponent<VoxelTerrain>();
+            v->Resize(8, 8, 8); v->voxelSize = b; v->FillSlab(0.5f);
+            const std::string text = SceneSerializer::Serialize(s);
+            Scene s2("VS2"); s2.physicsEnabled = false;
+            CHECK(SceneSerializer::Deserialize(s2, text));
+            GameObject* g2 = s2.Find("V");
+            auto* v2 = g2 ? g2->GetComponent<VoxelTerrain>() : nullptr;
+            CHECK(v2 != nullptr);
+            if (!v2) continue;
+            std::cout << "  voxel size " << b << " loads as " << v2->voxelSize << "\n";
+            CHECK(std::isfinite(v2->voxelSize) && v2->voxelSize > 0.0f && v2->voxelSize <= 100.0f);
+            CHECK(std::isfinite(v2->HalfX()) && v2->HalfX() > 0.0f);
+            CHECK(v2->SolidVolume() >= 0.0);
+        }
+    }
+
     TEST_MAIN_RESULT();
 }

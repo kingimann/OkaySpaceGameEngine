@@ -84,6 +84,22 @@ template <class C> void PersonChecks(C* c) {
     Press({'j'});
     CHECK(!c->ReadLocalInput().Pressed(PlayerInput::Jump));
     Frame({}); Frame({});
+
+    // ---- Issue #888 finding 90 and the finding 68 addendum: while a bag, chest or text field holds the input
+    // (UICaptured), neither the left stick nor the Jump / Sprint / Crouch keys move the player ----
+    Fresh();
+    Input::SetUICaptured(true);
+    Input::FeedKeys({}); Input::FeedMouse({0.0f, 0.0f}, 0); Input::FeedGamepad({0.0f, 1.0f}, 0);
+    InputActions::Tick(1.0f / 60.0f);
+    r = c->ReadLocalInput();
+    CHECK(std::fabs(r.move.x) < 0.01f && std::fabs(r.move.y) < 0.01f);   // the stick does not walk
+    Input::FeedKeys({' ', Input::KeyShift, Input::KeyCtrl}); Input::FeedGamepad({0.0f, 0.0f}, 0);
+    InputActions::Tick(1.0f / 60.0f);
+    r = c->ReadLocalInput();
+    CHECK(!r.Pressed(PlayerInput::Jump) && !r.Held(PlayerInput::Jump));   // a typed space is not a jump
+    CHECK(!r.Held(PlayerInput::Sprint) && !r.Held(PlayerInput::Crouch));
+    Input::SetUICaptured(false);
+    Frame({}); Frame({});
 }
 
 } // namespace

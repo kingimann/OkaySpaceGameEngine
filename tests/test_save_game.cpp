@@ -111,6 +111,34 @@ int main() {
         CHECK(!Save::Has("junk"));
     }
 
+    // ---- Issue #888 finding 61: a respawning pickup taken before the save comes back after the load ----
+    {
+        Scene s("Coins");
+        GameObject* coin = s.CreateGameObject("Gem");
+        coin->AddComponent<SpriteRenderer>();
+        coin->AddComponent<BoxCollider2D>()->isTrigger = true;
+        auto* co = coin->AddComponent<Collectible>();
+        co->respawn = true; co->respawnDelay = 5.0f;
+        GameObject* hero = s.CreateGameObject("Hero");
+        s.Start();
+        co->Collect(hero);
+        CHECK(!coin->GetComponent<SpriteRenderer>()->enabled);   // hidden while it waits
+        s.Update(1.0f);                                          // about 4 s left
+        std::string err;
+        CHECK(SaveGame::Save(s, "gem", "", &err));
+        CHECK(SaveGame::LoadNow(s, "gem", &err));
+        GameObject* back = s.Find("Gem");
+        CHECK(back != nullptr);
+        if (back) {
+            CHECK(!back->GetComponent<SpriteRenderer>()->enabled);   // still taken right after the load
+            for (int i = 0; i < 3; ++i) s.Update(1.0f);
+            CHECK(!back->GetComponent<SpriteRenderer>()->enabled);   // the rest of the wait is kept, not restarted
+            for (int i = 0; i < 2; ++i) s.Update(1.0f);
+            CHECK(back->GetComponent<SpriteRenderer>()->enabled);    // was: hidden for good
+            CHECK(back->GetComponent<BoxCollider2D>()->enabled);
+        }
+    }
+
     // ---- Loading from a script happens at the end of the frame ----
     {
         Scene s("Level 1");

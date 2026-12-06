@@ -5,7 +5,7 @@
 //
 // Dev screenshot hooks (OKAY_UI_DEMO_USER only; demo data is never shown or saved in normal use):
 //   OKAY_UI_DEMO_ADSUB=9 opens this page; OKAY_UI_DEMO_PUBVIEW picks a view: overview, setup, builds, upload, golive, store,
-//   wizard, features, connection, activity.
+//   wizard, features, connection, activity; OKAY_UI_DEMO_PUBSCROLL=<pixels> scrolls the page down.
 #include "PublishingPage.hpp"
 
 #include "NavIcons.hpp"      // FitButtonW, UiPx, SlateCombo
@@ -252,6 +252,7 @@ struct Page {
     std::string loadError;
     int screen = 0;          // 0 products, 1 a product, 2 connection, 3 activity
     int productTab = 0;      // 0 setup, 1 builds, 2 store page, 3 steps, 4 Steam features
+    int forceTab = 0;        // frames left to tell the tab bar which tab is open (it keeps its own choice otherwise)
     std::string open;        // the open product's id
     bool dirty = false;
     // Add product.
@@ -481,14 +482,30 @@ void DrawProducts(const Results& R) {
         ImGui::TextDisabled("Add the game, the engine or any other software you publish. Its store settings come next.");
         EndCard();
     }
+    // Each card is as tall as the tallest in its row: the lines it shows, the pills, the bar and the button.
+    auto linesOf = [&](const pub::Product& q) {
+        int n = 3;   // Steam, last upload, (title counted below)
+        if (q.kind == pub::ProductKind::Dlc) ++n;
+        if (auto b = R.betas.find(q.id); b != R.betas.end() && !b->second.empty()) ++n;
+        if (R.waitingMobile.count(q.id)) ++n;
+        return n;
+    };
+    const float lineH = ImGui::GetTextLineHeightWithSpacing();
+    auto heightOf = [&](size_t first) {
+        int most = 0;
+        for (size_t k = first; k < P.cat.products.size() && k < first + (size_t)cols; ++k) most = std::max(most, linesOf(P.cat.products[k]));
+        return 28.0f + lineH * 1.3f + ImGui::GetFrameHeight() + lineH * (float)most + UiPx(16.0f) + 10.0f + UiPx(30.0f) + 14.0f;
+    };
     for (size_t i = 0; i < P.cat.products.size(); ++i) {
         const pub::Product& p = P.cat.products[i];
+        const float cardH = heightOf(i - i % (size_t)cols);
         if (i % (size_t)cols) ImGui::SameLine(0, g);
+        else if (i) ImGui::Dummy(ImVec2(0, 2));
         ImGui::PushID((int)i);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kRaised);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
-        ImGui::BeginChild("##card", ImVec2(cw, UiPx(232.0f)), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("##card", ImVec2(cw, cardH), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::SetWindowFontScale(1.2f);
         ImGui::TextUnformatted(FitText(p.name, cw - 40).c_str());
         ImGui::SetWindowFontScale(1.0f);
@@ -518,7 +535,7 @@ void DrawProducts(const Results& R) {
         char prog[48]; std::snprintf(prog, sizeof prog, "%d of 10 steps to release", done);
         ImGui::ProgressBar(done / 10.0f, ImVec2(-1.0f, UiPx(16.0f)), prog);
         ImGui::Dummy(ImVec2(0, 4));
-        if (MainBtn("Open")) { P.open = p.id; P.screen = 1; P.productTab = 0; }
+        if (MainBtn("Open")) { P.open = p.id; P.screen = 1; P.productTab = 0; P.forceTab = 2; }
         ImGui::EndChild();
         ImGui::PopStyleVar(2); ImGui::PopStyleColor();
         ImGui::PopID();
@@ -559,7 +576,7 @@ void DrawProducts(const Results& R) {
         Save();
         g_audit.Record({pub::kActConfigChange, "product:" + np.id, {{"change", "added"}, {"kind", pub::ProductKindId(np.kind)}}, "ok", 0});
         P.newName[0] = '\0';
-        P.open = np.id; P.screen = 1; P.productTab = 0;
+        P.open = np.id; P.screen = 1; P.productTab = 0; P.forceTab = 2;
     }
     ImGui::EndDisabled();
     EndCard();
@@ -574,13 +591,15 @@ void DrawProducts(const Results& R) {
         ImGui::SameLine(0, 8);
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%s", in.name.c_str());
-        ImGui::SameLine(0, 8);
-        ImGui::TextDisabled("%s", in.statusText.c_str());
         if (!in.docsUrl.empty()) {
             ImGui::SameLine(0, 8);
             if (ImGui::SmallButton("Official page")) OpenExternal(in.docsUrl);
             Tip(in.officialTool.c_str());
         }
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", in.statusText.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 2));
         ImGui::PopID();
     }
     EndCard();
@@ -680,11 +699,11 @@ void DrawSetup(pub::Product& p) {
         }
         ImGui::SameLine(0, 6);
         if (ImGui::Button("Remove", ImVec2(UiPx(80.0f), 0))) P.removeDepot = std::to_string(i);
-        ImGui::TextDisabled("Leave out:"); ImGui::SameLine(0, 6);
+        ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("Leave out:"); ImGui::SameLine(0, 6);
         ListField("##excl", "*.pdb, *.log", d.exclusions, UiPx(300.0f));
         Tip("File patterns that are never uploaded (Steam: FileExclusion). Debug files and logs by default.");
         ImGui::SameLine(0, 10);
-        ImGui::TextDisabled("Name:"); ImGui::SameLine(0, 6);
+        ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("Name:"); ImGui::SameLine(0, 6);
         Field("##label", "Windows 64-bit", d.label, UiPx(200.0f));
         ImGui::Separator();
         ImGui::PopID();
@@ -776,7 +795,7 @@ void DrawBuilds(pub::Product& p, const Results& R) {
         ImGui::SameLine(0, 8);
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%s %u: %s", d.label.empty() ? "Depot" : d.label.c_str(), d.depotId, d.contentRoot.empty() ? "(no folder)" : d.contentRoot.c_str());
-        if (!ok && !why.empty()) ImGui::TextDisabled("The %s", why.c_str());
+        if (!ok && !why.empty()) { std::string w = why; w[0] = (char)std::toupper((unsigned char)w[0]); ImGui::TextDisabled("%s", w.c_str()); }
         if (!warn.empty()) ImGui::TextDisabled("%s", warn.c_str());
         ImGui::PopID();
     }
@@ -823,7 +842,8 @@ void DrawBuilds(pub::Product& p, const Results& R) {
     Caps("UPLOAD TO STEAM");
     const bool mine = P.uploadFor == p.id;
     const bool running = P.demoUpload ? true : (P.upload && P.upload->Running());
-    const ps::ToolLocation tool = ps::FindSteamCmd(p.steam.steamcmdPath, pub::ToolsDir(cfg));
+    ps::ToolLocation tool = ps::FindSteamCmd(p.steam.steamcmdPath, pub::ToolsDir(cfg));
+    if (P.demo) tool = {"steamcmd.exe", "demo"};
     ImGui::BeginDisabled(running);
     ImGui::SetNextItemWidth(UiPx(380.0f));
     ImGui::InputTextWithHint("##desc", (p.name + " " + p.version).c_str(), P.uploadDesc, sizeof P.uploadDesc);
@@ -934,25 +954,26 @@ void DrawBuilds(pub::Product& p, const Results& R) {
     if (!rows.empty() && ImGui::BeginTable("##builds", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Build", ImGuiTableColumnFlags_WidthFixed, UiPx(110.0f));
         ImGui::TableSetupColumn("Note");
-        ImGui::TableSetupColumn("When", ImGuiTableColumnFlags_WidthFixed, UiPx(110.0f));
-        ImGui::TableSetupColumn("Live for", ImGuiTableColumnFlags_WidthFixed, UiPx(150.0f));
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, UiPx(330.0f));
+        ImGui::TableSetupColumn("When", ImGuiTableColumnFlags_WidthFixed, UiPx(90.0f));
+        ImGui::TableSetupColumn("Live for", ImGuiTableColumnFlags_WidthFixed, UiPx(120.0f));
+        ImGui::TableSetupColumn("Make it live", ImGuiTableColumnFlags_WidthFixed, UiPx(250.0f));
         ImGui::TableHeadersRow();
         const std::uint64_t liveDefault = LiveOn(be, "default");
         for (const BuildRow& r : rows) {
             ImGui::PushID((int)(r.id & 0x7fffffff));
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0); ImGui::AlignTextToFramePadding(); ImGui::Text("%llu", (unsigned long long)r.id);
-            ImGui::TableSetColumnIndex(1); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(r.description.empty() ? "-" : r.description.c_str());
+            ImGui::TableSetColumnIndex(1); ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(r.description.empty() ? "-" : FitText(r.description, ImGui::GetContentRegionAvail().x - 6).c_str());
             ImGui::TableSetColumnIndex(2); ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", When(r.at).c_str());
             ImGui::TableSetColumnIndex(3); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(r.liveOn.empty() ? "-" : Join(r.liveOn).c_str());
             ImGui::TableSetColumnIndex(4);
             ImGui::BeginDisabled(!R.canGoLive);
-            if (ImGui::SmallButton("Make live on test branch")) { P.betaOpen = true; P.betaBuild = r.id; P.betaBranch = 0; }
-            Tip("Steam: SetAppBuildLive on a beta branch.");
+            if (ImGui::SmallButton("Test branch")) { P.betaOpen = true; P.betaBuild = r.id; P.betaBranch = 0; }
+            Tip("Make this build live on a test branch (Steam: a beta branch).");
             ImGui::SameLine(0, 6);
             const bool older = liveDefault && r.id < liveDefault;
-            if (ImGui::SmallButton(older ? "Roll back to this" : "Make live for everyone")) {
+            if (ImGui::SmallButton(older ? "Roll back to this" : "Everyone")) {
                 if (older) {
                     std::string why;
                     if (ps::PlanRollback(p, sb, be, "default", r.id, P.plan, why)) { P.goLiveOpen = true; P.typed[0] = '\0'; P.goLiveFor = p.id; }
@@ -960,7 +981,8 @@ void DrawBuilds(pub::Product& p, const Results& R) {
                 } else if (r.id == liveDefault) Toast("This build is already live for everyone.", 0);
                 else { P.plan = ps::PlanGoLive(p.steam.appId, "default", r.id, liveDefault); P.goLiveOpen = true; P.typed[0] = '\0'; P.goLiveFor = p.id; }
             }
-            Tip("Steam: the default branch. Needs a typed confirmation, and Steam asks the approver to confirm in the Steam Mobile app.");
+            Tip(older ? "Make this earlier build live for every player again (Steam: the default branch). Needs a typed confirmation."
+                      : "Make this build live for every player (Steam: the default branch). Needs a typed confirmation, and Steam asks the approver to confirm in the Steam Mobile app.");
             ImGui::EndDisabled();
             ImGui::PopID();
         }
@@ -1054,9 +1076,9 @@ void DrawStorePage(pub::Product& p) {
     Area("##short", p.page.shortDescription, UiPx(52.0f));
     ImGui::TextUnformatted("About the game"); Tip("Steam: \"About This Game\".");
     Area("##about", p.page.about, UiPx(120.0f));
-    ImGui::TextUnformatted("Tags"); ImGui::SameLine(UiPx(150.0f)); ListField("##tags", "Sandbox, Physics", p.page.tags, UiPx(420.0f));
-    ImGui::TextUnformatted("Languages"); ImGui::SameLine(UiPx(150.0f)); ListField("##langs", "English, French", p.page.languages, UiPx(420.0f));
-    ImGui::TextUnformatted("Price (US dollars)"); ImGui::SameLine(UiPx(150.0f)); Field("##price", "9.99 (0 = free)", p.page.priceUsd, UiPx(140.0f));
+    ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Tags"); ImGui::SameLine(UiPx(150.0f)); ListField("##tags", "Sandbox, Physics", p.page.tags, UiPx(420.0f));
+    ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Languages"); ImGui::SameLine(UiPx(150.0f)); ListField("##langs", "English, French", p.page.languages, UiPx(420.0f));
+    ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Price (US dollars)"); ImGui::SameLine(UiPx(150.0f)); Field("##price", "9.99 (0 = free)", p.page.priceUsd, UiPx(140.0f));
     Tip("Prices are proposed on the Steamworks site; this is your plan.");
     ImGui::TextUnformatted("System requirements");
     for (size_t i = 0; i < p.page.requirements.size(); ++i) {
@@ -1095,7 +1117,7 @@ void DrawStorePage(pub::Product& p) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s (%d x %d, %s)%s", slot.note, slot.width, slot.height, slot.formats, slot.required ? ". Required." : "");
         ImGui::SameLine(UiPx(240.0f));
         std::string path = af ? af->path : std::string();
-        if (Field("##path", "Picture file", path, UiPx(360.0f))) {
+        if (Field("##path", "Picture file", path, std::max(UiPx(200.0f), ImGui::GetContentRegionAvail().x - UiPx(190.0f)))) {
             if (!af) { p.page.artwork.push_back({slot.id, path}); }
             else af->path = path;
         }
@@ -1115,7 +1137,10 @@ void DrawStorePage(pub::Product& p) {
             const pub::FileCheck& c = ArtCheck(slot, path);
             ImGui::SameLine(0, 8);
             Pill(pub::SeverityName(c.severity), SeverityColour(c.severity));
-            if (c.severity != pub::Severity::Ok) { ImGui::SameLine(0, 6); ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", c.message.c_str()); }
+            if (c.severity != pub::Severity::Ok) {
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + UiPx(240.0f) - ImGui::GetStyle().WindowPadding.x);
+                ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", c.message.c_str()); ImGui::PopTextWrapPos();
+            }
         }
         ImGui::PopID();
     }
@@ -1129,7 +1154,7 @@ void DrawStorePage(pub::Product& p) {
         ImGui::SameLine(0, 6); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(FitText(p.page.screenshots[i], UiPx(420.0f)).c_str());
         ImGui::SameLine(0, 6);
         if (ImGui::SmallButton("Remove")) { p.page.screenshots.erase(p.page.screenshots.begin() + (long)i); P.dirty = true; ImGui::PopID(); break; }
-        if (c.severity != pub::Severity::Ok) { ImGui::SameLine(0, 6); ImGui::TextDisabled("%s", c.message.c_str()); }
+        if (c.severity != pub::Severity::Ok) { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", c.message.c_str()); ImGui::PopTextWrapPos(); }
         ImGui::PopID();
     }
     if (Btn("Add screenshots")) {
@@ -1274,7 +1299,7 @@ void DrawConnection(const Results& R) {
     const fs::path cfg = ConfigDir();
     BeginCard("##pub_secrets");
     Caps("SAVED ON THIS PC, PROTECTED BY WINDOWS");
-    ImGui::TextDisabled("Shown once while you type; never shown again, never logged, never sent to our server.");
+    ImGui::TextDisabled("Typed into a hidden box, then never shown again, never logged and never sent to our server.");
     auto secretRow = [&](const char* label, const char* tip, pub::SecretKind kind, char* buf, size_t cap, bool allowed, const char* perm) {
         ImGui::PushID(label);
         ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(label); Tip(tip);
@@ -1396,6 +1421,18 @@ void DrawConnection(const Results& R) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Screen: activity.
 // ---------------------------------------------------------------------------------------------------------------------
+// An audit action in plain words (the stored names are the server's: PublishingAudit.hpp).
+std::string ActionWords(const std::string& a) {
+    static const std::pair<const char*, const char*> kWords[] = {
+        {pub::kActUploadStart, "Upload started"}, {pub::kActUploadDone, "Uploaded"}, {pub::kActUploadFailed, "Upload failed"},
+        {pub::kActGoLiveBeta, "Made live on a test branch"}, {pub::kActGoLiveDefault, "Made live for everyone"},
+        {pub::kActGoLiveRollback, "Rolled back"}, {pub::kActSecretsSave, "Saved a password or key"}, {pub::kActSecretsForget, "Forgot a password or key"},
+        {pub::kActConnect, "Checked the Steam connection"}, {pub::kActConfigChange, "Changed settings"}, {pub::kActDiagnostics, "Ran diagnostics"},
+        {pub::kActToolInstall, "Downloaded SteamCMD"}};
+    for (const auto& w : kWords) if (a == w.first) return w.second;
+    return a;
+}
+
 void DrawActivity() {
     BeginCard("##pub_activity");
     Caps("ACTIVITY ON THIS PC");
@@ -1423,14 +1460,14 @@ void DrawActivity() {
     if (rows.empty()) ImGui::TextDisabled("Nothing yet.");
     if (!rows.empty() && ImGui::BeginTable("##act", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("When", ImGuiTableColumnFlags_WidthFixed, UiPx(120.0f));
-        ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthFixed, UiPx(160.0f));
+        ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthFixed, UiPx(220.0f));
         ImGui::TableSetupColumn("On");
         ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, UiPx(90.0f));
         ImGui::TableHeadersRow();
         for (const okay::json::Value& v : rows) {
             auto str = [&](const char* k) { const okay::json::Value* x = v.Get(k); return x && x->IsString() ? x->string : std::string(); };
             const okay::json::Value* at = v.Get("at");
-            std::string act = str("action"); for (char& c : act) if (c == '_') c = ' ';
+            const std::string act = ActionWords(str("action"));
             std::string detail;
             if (const okay::json::Value* d = v.Get("detail"); d && d->IsObject())
                 for (const auto& kv : d->object) if (kv.second.IsString() && !kv.second.string.empty()) detail += "  " + kv.first + ": " + kv.second.string;
@@ -1467,6 +1504,7 @@ void DrawPublishingAdmin(okay::account::AccountService& account) {
             else if (!v.empty() && v != "overview") {
                 P.screen = 1; P.open = "okay-sandbox";
                 P.productTab = v == "setup" ? 0 : v == "store" ? 2 : v == "wizard" ? 3 : v == "features" ? 4 : 1;
+                P.forceTab = 2;
                 if (v == "upload") P.demoUpload = true;
                 if (v == "golive") { P.plan = ps::PlanGoLive(2201450, "default", 16101977, 16055120); P.goLiveOpen = true; P.goLiveFor = "okay-sandbox"; }
             }
@@ -1527,6 +1565,10 @@ void DrawPublishingAdmin(okay::account::AccountService& account) {
     }
 
     ImGui::BeginChild("##pub_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
+    if (P.demo) {   // (env: dev screenshot hook) scroll down to the part being looked at, for a few frames while it lays out
+        static int frames = 0;
+        if (const char* sy = std::getenv("OKAY_UI_DEMO_PUBSCROLL"); sy && frames < 30) { ++frames; ImGui::SetScrollY((float)std::atof(sy)); }
+    }
     pub::Product* p = Open();
     if (P.screen == 1 && !p) P.screen = 0;
     if (P.screen == 0) DrawProducts(R);
@@ -1542,10 +1584,11 @@ void DrawPublishingAdmin(okay::account::AccountService& account) {
         static const char* kTabs[] = {"Setup", "Builds", "Store page", "Steps to release", "Steam features"};
         if (ImGui::BeginTabBar("##pub_tabs", 0)) {
             for (int i = 0; i < 5; ++i) {
-                const int flags = (P.demo && P.productTab == i && ImGui::GetFrameCount() < 3) ? ImGuiTabItemFlags_SetSelected : 0;
-                if (ImGui::BeginTabItem(kTabs[i], nullptr, flags)) { P.productTab = i; ImGui::EndTabItem(); }
+                const int flags = (P.forceTab > 0 && P.productTab == i) ? ImGuiTabItemFlags_SetSelected : 0;
+                if (ImGui::BeginTabItem(kTabs[i], nullptr, flags)) { if (P.forceTab <= 0) P.productTab = i; ImGui::EndTabItem(); }
             }
             ImGui::EndTabBar();
+            if (P.forceTab > 0) --P.forceTab;
         }
         ImGui::Dummy(ImVec2(0, 4));
         switch (P.productTab) {

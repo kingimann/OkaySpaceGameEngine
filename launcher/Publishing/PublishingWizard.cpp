@@ -99,7 +99,7 @@ std::vector<WizardStep> SteamWizard(const Catalog& c, const Product& p) {
     if (p.steam.appId == 0) { cfg.state = StepState::Blocked; cfg.reason = "Register the app first."; }
     else if (!steamIssues.empty()) cfg.next = steamIssues.front().message;
     else if (p.steam.buildAccount.empty()) cfg.next = "Type the Steam build account's name (a separate account with only the permissions uploads need).";
-    else { cfg.state = StepState::Complete; cfg.next = std::to_string(p.steam.depots.size()) + " depot(s), build account " + p.steam.buildAccount + "."; }
+    else { cfg.state = StepState::Complete; cfg.next = std::to_string(p.steam.depots.size()) + " file set(s) (Steam: depots), upload account " + p.steam.buildAccount + "."; }
     out.push_back(cfg);
 
     // 3. Store page: the draft is checked here, then typed into the site.

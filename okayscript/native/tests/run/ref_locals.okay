@@ -1,8 +1,8 @@
 // Round E6 (X21): `ref var x = place` names the place itself (no copy): a variable, a field, an item, or a call with a
 // `ref` result. Changing x changes the place. Design note 70.
 struct Unit {
-    string name
-    int hp
+    public string name
+    public int hp
 }
 long v = 1
 ref var w = v

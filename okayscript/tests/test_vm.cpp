@@ -150,7 +150,7 @@ std::vector<Case> Programs() {
                     "function mk() { var k = 10; var g = v => v + k; return g(1); }\nprint(mk())\n"
                     "var big = (n) => { var t = 0; for (var i = 0; i < n; i++) { t += i; } return t; }\nprint(big(5))\n"
                     "var named = (p, q = 1) => p - q\nprint(named(q: 5, p: 2))"},
-        {"new", "class V2 { public float x; public float y; constructor(float a, float b) { x = a; y = b; }\n"
+        {"new", "class V2 { public float x; public float y; public constructor(float a, float b) { x = a; y = b; }\n"
                 "  public function Len2() -> float { var s = x * x + y * y; return s; } }\nvar v = new V2(3, 4)\nprint(v.Len2(), v.x)\n"
                 "var w = new V2(1, 1)\nw.x += 2\nprint(w.x)\nprint(new V2(1, 2).Len2())\nvar bad = new Nope()"},
         {"switch", "function name(n) {\n  switch (n) {\n    case 1: return \"one\";\n    case 2:\n    case 3: return \"few\";\n"
@@ -279,14 +279,14 @@ std::vector<Case> Programs() {
                     "print(\"hello\".starts_with(\"he\"), \"hello\".ends_with(\"lo\"), \"abc\".replace(\"b\", \"BB\"), \", \".join([1, 2, 3]), \"ab\".repeat(3), \"hé!\".chars(), \"abc\".reverse())\n"
                     "print(split(\"x y z\"), join([\"p\", \"q\"], \"/\"), replace(\"aaa\", \"a\", \"b\"), trim(\"  t  \"), upper(\"u\"), starts_with(\"abc\", \"ab\"), ends_with(\"abc\", \"bc\"), str_find(\"abc\", \"c\"))"},
         {"strings_bad", "print(1)\nvar t = \"\"\"never closed"},
-        {"classes2", "class Animal {\n  public string name;\n  public static int count = 0;\n  constructor(string n) { name = n; count += 1; }\n"
+        {"classes2", "class Animal {\n  public string name;\n  public static int count = 0;\n  public constructor(string n) { name = n; count += 1; }\n"
                      "  public function Speak() -> string { return name + \" makes a sound\"; }\n  public function Hello() -> string { return \"I am \" + name + \": \" + Speak(); }\n"
                      "  public static function Kind() -> string { return \"animal\"; }\n}\nclass Dog : Animal {\n  public int tricks = 2;\n"
-                     "  constructor(string n) { super(n); tricks = 5; }\n  public function Speak() -> string { return name + \" barks (\" + super.Speak() + \")\"; }\n}\n"
+                     "  public constructor(string n) { super(n); tricks = 5; }\n  public function Speak() -> string { return name + \" barks (\" + super.Speak() + \")\"; }\n}\n"
                      "class Puppy : Dog { public function Speak() -> string { return \"tiny \" + super.Speak(); } }\n"
                      "var a = new Animal(\"cat\")\nvar d = new Dog(\"rex\")\nvar p = new Puppy(\"bit\")\nprint(a.Speak())\nprint(d.Speak(), d.tricks)\n"
                      "print(d.Hello())\nprint(p.Speak(), p.tricks)\nprint(Animal.count, Animal.Kind(), Dog.Kind())\nAnimal.count = 10\nprint(Animal.count)"},
-        {"operators", "class V2 {\n  public float x; public float y;\n  constructor(float a, float b) { x = a; y = b; }\n"
+        {"operators", "class V2 {\n  public float x; public float y;\n  public constructor(float a, float b) { x = a; y = b; }\n"
                       "  public static V2 operator +(V2 a, V2 b) { return new V2(a.x + b.x, a.y + b.y); }\n"
                       "  public static V2 operator *(V2 a, float k) { return new V2(a.x * k, a.y * k); }\n"
                       "  public static bool operator ==(V2 a, V2 b) { return a.x == b.x && a.y == b.y; }\n"
@@ -460,7 +460,7 @@ int main(int argc, char** argv) {
     // ---- Every node has its own instructions ----
     TEST("instructions for every node");
     const std::string all = Listing(
-        "class P { constructor(a) { } }\nvar v = xs.Count\nthis.hp = 2\nvar m = (o).k\n(o).k = 1\nvar f = x => x\nvar p = new P(1)\n"
+        "class P { public constructor(a) { } }\nvar v = xs.Count\nthis.hp = 2\nvar m = (o).k\n(o).k = 1\nvar f = x => x\nvar p = new P(1)\n"
         "switch (v) { case 1: break; default: print(1); }\ntry { throw \"e\"; } catch (e) { }\nint n = 3\n"
         "var s = $\"{v}!\"\nvar c = (int)v\nvar w = v ?? 2\nk ??= 1\nxs[i()] += 1\nHit += Fn\nh(a: 1)\nvar u = (o)?.k");
     for (const char* op : {"load_qualified xs.Count", "assign_qualified this.hp", "member k", "member_set k",

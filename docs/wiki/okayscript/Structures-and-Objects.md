@@ -33,7 +33,8 @@ linux-arm64 and windows-x64 unless a section says otherwise.
 - [Fieldwise maths](#fieldwise-maths)
 - [Classes](#classes)
 - [Shareable classes](#shareable-classes)
-- [Visibility across modules: public](#visibility-across-modules-public)
+- [Visibility: public, internal, private](#visibility-public-internal-private)
+- [Properties: get and set](#properties-get-and-set)
 - [Events: event, emit, subscribe and unsubscribe](#events-event-emit-subscribe-and-unsubscribe)
 - [Not done yet](#not-done-yet)
 - [Sources](#sources)
@@ -48,11 +49,11 @@ has a [starting value](#field-starting-values) (OS2010 otherwise). Fields are re
 
 ```okayscript run
 struct Vec2 {
-    double x
-    double y
+    public double x
+    public double y
 }
 
-struct Rect { Vec2 min; Vec2 max }
+struct Rect { public Vec2 min; public Vec2 max }
 
 function Area(Rect r) -> double {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)
@@ -80,7 +81,7 @@ A struct literal must set every field that has no starting value:
 module main
 
 struct Vec2 {
-    double x
+    public double x
     double y
 }
 
@@ -117,11 +118,11 @@ out where it is needed, in the struct's own module, so it may name that module's
 const BASE = 40
 
 struct Stats {
-    int hp = BASE + 60
-    float speed = 2.5
+    public int hp = BASE + 60
+    public float speed = 2.5
     bool alive = true
-    string_view name = "nobody"
-    long kills
+    public string_view name = "nobody"
+    public long kills
 }
 
 Stats a = Stats()
@@ -167,22 +168,22 @@ write `ref`.
 
 ```okayscript run
 struct Counter {
-    int hits
-    int misses
+    public int hits
+    public int misses
 
-    function Hit(ref this) { hits++ }
-    function Miss(ref this, int n) {
+    public function Hit(ref this) { hits++ }
+    public function Miss(ref this, int n) {
         misses += n
     }
-    function Total() -> int { return hits + misses }
-    function Reset(own this) -> Counter {
+    public function Total() -> int { return hits + misses }
+    public function Reset(own this) -> Counter {
         return Counter { hits = 0, misses = 0 }
     }
 }
 
 struct Pair {
-    Counter left
-    Counter right
+    public Counter left
+    public Counter right
 }
 
 var p = Pair { left = Counter { hits = 0, misses = 0 }, right = Counter { hits = 5, misses = 1 } }
@@ -253,15 +254,15 @@ are refused (OS2004); give them different names, or use [default argument values
 
 ```okayscript run
 struct Account {
-    string_view owner
-    long cents = 0
-    int version = 1
+    public string_view owner
+    public long cents = 0
+    public int version = 1
 
-    constructor(string_view who, long start) {
+    public constructor(string_view who, long start) {
         owner = who
         cents = start
     }
-    function Deposit(ref this, long amount) {
+    public function Deposit(ref this, long amount) {
         cents += amount
     }
 }
@@ -298,9 +299,9 @@ script VM.
 module main
 
 struct Vec3 {
-    float x
-    float y
-    float z = 1.0
+    public float x
+    public float y
+    public float z = 1.0
 }
 
 function main() {
@@ -358,11 +359,11 @@ size in bytes, a constant known while compiling; `NeedsCleanup<T>()` says whethe
 
 ```okayscript run
 struct Mixed {
-    unsigned char a
-    long b
-    bool c
-    short d
-    unsigned int e
+    public unsigned char a
+    public long b
+    public bool c
+    public short d
+    public unsigned int e
 }
 
 var m = Mixed { a = 255, b = -1, c = true, d = -300, e = 4000000000 }
@@ -641,10 +642,10 @@ function Max<T>(T a, T b) -> T {
 }
 
 struct Pair<A, B> {
-    A first
-    B second
+    public A first
+    public B second
 
-    function Swapped() -> Pair<B, A> {
+    public function Swapped() -> Pair<B, A> {
         return Pair<B, A> { first = second, second = first }
     }
 }
@@ -722,16 +723,16 @@ interface Named {
 }
 
 struct Circle : Shape, Named {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
-    function Grow(ref this, double by) { r = r + by }
-    function Name(this) -> string_view { return "circle" }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
+    public function Grow(ref this, double by) { r = r + by }
+    public function Name(this) -> string_view { return "circle" }
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double { return side * side }
-    function Grow(ref this, double by) { side = side + by }
+    public double side
+    public function Area(this) -> double { return side * side }
+    public function Grow(ref this, double by) { side = side + by }
 }
 
 function Total(List<Shape> shapes) -> double {
@@ -797,17 +798,17 @@ interface Shape {
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double {
+    public double side
+    public function Area(this) -> double {
         return side * side
     }
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "square"                  // writes its own: the default is not used
     }
 }
 
 struct Dot : Shape {
-    function Area(this) -> double {
+    public function Area(this) -> double {
         return 0.0
     }                                    // takes both defaults
 }
@@ -843,7 +844,7 @@ interface Named {
 }
 
 struct Tag : Named {
-    string_view label
+    public string_view label
 }
 
 function main() {
@@ -885,11 +886,11 @@ interface Solid : Shape {
 }
 
 struct Cube : Solid {
-    double s
-    function Area(this) -> double {
+    public double s
+    public function Area(this) -> double {
         return 6.0 * s * s
     }
-    function Volume(this) -> double {
+    public function Volume(this) -> double {
         return s * s * s
     }
 }
@@ -944,9 +945,9 @@ interface Sized {
 }
 
 struct Range : Source<long> {
-    long at
-    long end
-    function Next(ref this, ref long out) -> bool {
+    public long at
+    public long end
+    public function Next(ref this, ref long out) -> bool {
         if (at >= end) {
             return false
         }
@@ -959,10 +960,10 @@ struct Range : Source<long> {
 // A generic struct that implements an interface: each instance (Stack<long>, Stack<str>) implements it.
 struct Stack<T> : Sized {
     List<T> items
-    function Push(ref this, T v) {
+    public function Push(ref this, T v) {
         items.Push(v)
     }
-    function Count(this) -> unsigned long {
+    public function Count(this) -> unsigned long {
         return items.Length()
     }
 }
@@ -1017,14 +1018,14 @@ interface Named {
 }
 
 struct Circle : Shape, Named {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
-    function Name(this) -> string_view { return "circle" }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
+    public function Name(this) -> string_view { return "circle" }
 }
 
 struct Square : Shape {
-    double side
-    function Area(this) -> double { return side * side }
+    public double side
+    public function Area(this) -> double { return side * side }
 }
 
 function AreaOf<T: Shape>(T s) -> double {
@@ -1036,9 +1037,9 @@ function Describe<T: Shape + Named>(T s) -> string_view {
 }
 
 struct Pair<T: Shape> {
-    T a
-    T b
-    function Sum(this) -> double { return a.Area() + b.Area() }
+    public T a
+    public T b
+    public function Sum(this) -> double { return a.Area() + b.Area() }
 }
 
 print(AreaOf(Circle { r = 2.0 }))
@@ -1063,7 +1064,7 @@ interface Shape {
 }
 
 struct Rock {
-    double weight
+    public double weight
 }
 
 function AreaOf<T: Shape>(T s) -> double {
@@ -1132,17 +1133,17 @@ interface Shape {
 
 // Give the library's Rect this program's interface, and a new method.
 extend geometry.Rect : Shape {
-    function Name(this) -> string_view {
+    public function Name(this) -> string_view {
         return "rect"
     }
-    function Perimeter(this) -> double {
+    public function Perimeter(this) -> double {
         return 2.0 * (w + h)
     }
 }
 
 // An `extend` without an interface only adds methods; several may extend one type.
 extend geometry.Rect {
-    function IsSquare(this) -> bool {
+    public function IsSquare(this) -> bool {
         return w == h
     }
 }
@@ -1207,13 +1208,13 @@ interface Shape {
 }
 
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return 3.0 * r * r }
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
 }
 
 struct Label : Shape {
-    string text
-    function Area(this) -> double { return 0.0 }
+    public string text
+    public function Area(this) -> double { return 0.0 }
 }
 
 function Look(Shape s) {
@@ -1269,18 +1270,18 @@ A struct (or class) gets an operator by having a method with a fixed name. There
 
 ```okayscript run
 struct V2 {
-    float x
-    float y
-    function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
-    function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
-    function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
-    function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
-    function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
+    public float x
+    public float y
+    public function Plus(this, V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    public function Minus(this, V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
+    public function Times(this, float s) -> V2 { return V2 { x = x * s, y = y * s } }
+    public function Negate(this) -> V2 { return V2 { x = -x, y = -y } }
+    public function Equals(this, V2 o) -> bool { return x == o.x && y == o.y }
 }
 
 struct Money {
-    long cents
-    function Compare(this, Money o) -> int {
+    public long cents
+    public function Compare(this, Money o) -> int {
         if (cents < o.cents) return -1
         if (cents > o.cents) return 1
         return 0
@@ -1288,8 +1289,8 @@ struct Money {
 }
 
 struct Triple {
-    int[3] v
-    function Get(this, unsigned long i) -> ref int { return v[i] }
+    public int[3] v
+    public function Get(this, unsigned long i) -> ref int { return v[i] }
     function At(ref this, unsigned long i) -> ref int { return v[i] }
 }
 
@@ -1350,9 +1351,9 @@ interface) is OS2132, shown at that field.
 
 ```okayscript run
 struct AssetKey : Equality, Hashing, Ordered, Copying, Text {
-    string package
-    string path
-    int version
+    public string package
+    public string path
+    public int version
 }
 
 Map<AssetKey, long> sizes = Map<AssetKey, long>()
@@ -1382,11 +1383,11 @@ stack frame, where the made code keeps one more local).
 
 ```okayscript error=OS2132
 struct Plain {
-    int x
+    public int x
 }
 struct Key : Equality {
-    int id
-    Plain p
+    public int id
+    public Plain p
 }
 print(Key { id = 1, p = Plain { x = 2 } } == Key { id = 1, p = Plain { x = 2 } })
 ```
@@ -1417,13 +1418,13 @@ compile at that field (OS2140).
 import okay.json
 
 struct Point : json.Fields, Equality {
-    double x
-    double y
+    public double x
+    public double y
 }
 struct Path : json.Fields, Equality {
-    string name
-    List<Point> points
-    @json(required) long id
+    public string name
+    public List<Point> points
+    @json(required) public long id
 }
 
 Path p = Path()
@@ -1459,9 +1460,9 @@ made one (vec3.okay keeps its own approximate `Equals`, and its C++ rules for Mi
 import okay.math
 
 struct V3 : math.Fieldwise<float>, Text {
-    float x
-    float y
-    float z
+    public float x
+    public float y
+    public float z
 }
 
 V3 a = V3(1.0, -2.0, 3.0)
@@ -1517,16 +1518,16 @@ interface Describes {
 }
 
 class Account : Describes {
-    string owner  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
-    long cents
+    public string owner  // its own copy: a class object cannot keep a view of its caller's text (the view rule)
+    public long cents
 
-    constructor(string_view who) {
+    public constructor(string_view who) {
         owner = string(who)
     }
-    function Deposit(ref this, long amount) {
+    public function Deposit(ref this, long amount) {
         cents += amount
     }
-    function Kind(this) -> string_view { return "account" }
+    public function Kind(this) -> string_view { return "account" }
 }
 
 function PayInterest(Account a) {
@@ -1562,53 +1563,167 @@ by several threads at once. In exchange, every field must be safe to read from s
 by starting values (OS2098); what changes goes through an `Atomic` or a `Mutex` field. See
 [Multithreading and Async](Multithreading-and-Async#shareable-classes) for an example.
 
-## Visibility across modules: public
+## Visibility: public, internal, private
 
-**Status: Implemented** for top-level names; **not checked** for fields and methods.
+**Status: Implemented** (owner point 3, design note 75): checked while compiling, for top-level names and for every
+member (field, method, constructor, property and accessor), on every target, and by the script VM while it runs.
 
-A program can be split into several module files; `import geo` reads `geo.okay` from the same folder (see
-[Getting Started](Getting-Started)). Another module's names are written with the module's name in front
-(`geo.Vec2`). Only names marked `public` can be used from another module (OS2030 otherwise): structs, classes, enums,
-interfaces, functions, constants and module variables.
+| Word | On a member (field, method, constructor, property, accessor) | On a top-level name |
+|---|---|---|
+| none | **private**: only the type's own code may use it | this module only |
+| `private` | the same as none (the word may be written to say it) | the same as none |
+| `internal` | any code of the same module | the same as none |
+| `public` | any code | other modules too (`import`) |
+| `protected` | refused (OS2191): OkayScript types do not inherit, so it has nothing to mean | refused (OS2191) |
 
-```okayscript file=geo.okay
-module geo
+"The type's own code" is its methods, its constructor and destructor, its property accessors, the lambdas written in
+them, and the methods of an `extend` of the type written in the same module. It may use a private member of any value
+of its type, not only of `this` (a `Richer(Account other)` method reads `other.cents`). The library's modules
+(`okay.*`) are one module for `internal` (they are built together: okay.dynamic reads a List's items). Using a member
+that is not visible is OS2190, which names the member, its type and where it is declared:
 
-public struct Vec2 {
-    double x
-    double y
-    function Length2(this) -> double { return x * x + y * y }
+```okayscript error=OS2190
+struct Account {
+    long cents = 5
+}
+var a = Account()
+print(a.cents)
+```
+
+The same rule covers the ways of making and copying a value. `P(args)` runs a constructor, which is private unless it
+says `public` (or `internal`), so a type decides who may make it. A struct literal `P { x = 1 }`, `p with { x = 2 }`
+and `P(a, b)` made from the fields (no constructor) set fields, so each field they set must be visible: a type with
+private fields is made by its constructor. A destructor has no visibility (it runs wherever the value ends, OS2192 if a
+word is written), and a method that implements an interface's method must be `public` (anyone holding the interface may
+call it, OS2192); an interface's own methods are public and take no word.
+
+```okayscript file=bank.okay
+module bank
+
+public struct Account {
+    public string owner
+    long cents            // private: Account's own code
+    internal long audits  // this module
+    public constructor(string_view who, long start) {
+        owner = string(who)
+        cents = start
+    }
+    public function Deposit(ref this, long amount) {
+        cents += amount
+        audits++
+    }
+    public function Richer(this, Account other) -> bool {
+        return cents > other.cents  // another Account's private field: Account's own code
+    }
+    public long Balance { get => cents }  // a property (below): read anywhere, set by nobody outside
 }
 
-public function Make(double x, double y) -> Vec2 {
-    return Vec2 { x = x, y = y }
-}
-
-function Helper() -> double {
-    return 1.0
+public function Audits(Account a) -> long {
+    return a.audits  // internal: any code of module bank
 }
 ```
 
 ```okayscript run
-module main
-import geo
+import bank
 
-function main() {
-    geo.Vec2 v = geo.Make(3.0, 4.0)
-    print(v.Length2())
-    print(v.x)
-}
+var a = bank.Account("ann", 100)
+var b = bank.Account("bob", 50)
+a.Deposit(25)
+print(a.owner)
+print(a.Balance)
+print(a.Richer(b))
+print(bank.Audits(a))
 ```
 
 ```output
-25.0
-3.0
+ann
+125
+true
+1
 ```
 
-Fields and methods of a public struct can be used from any module whether or not they are marked `public` (the
-compiler accepts the word on them, but does not check it today). The prelude's public names (`print`, `List`, `Map`,
-`string`, `Box`, `Optional`, `LiveBlocks` and the rest of `okay.core`, `okay.mem`, `okay.collections` and `okay.text`)
-are usable everywhere without an import or a module name.
+okay.meta sees only the fields visible where it is asked: `when foreach (f in meta.Fields<T>())`, `meta.Count<T>()` and
+`meta.All<T>(..)` written outside T leave out the fields that code may not use (as if they were not there), and
+`meta.Make<T>(..)`, which sets every field, is OS2190 when one is hidden. The interfaces whose default bodies a type
+takes by listing them (`Equality`, `Hashing`, `Ordered`, `Copying`, `Text`, `json.Fields`, `binary.Fields`, math's
+`Fieldwise`) are the type's own code, so they work on every field, private ones included: a type that lists
+`json.Fields` is saved and loaded whole, as it asked.
+
+The editor's completion offers only the members the code at the cursor may use. Programs written before this rule
+(when members were public in practice) are moved to it by the migration tool:
+`python3 scripts/okayscript_migrate_types.py --visibility FILES` asks the compiler (`okayscript check --visibility-list`)
+which declarations a use needs made visible and writes `public` (or, in the library, `internal`) before them.
+
+The prelude's public names (`print`, `List`, `Map`, `string`, `Box`, `Optional`, `LiveBlocks` and the rest of
+`okay.core`, `okay.mem`, `okay.collections` and `okay.text`) are usable everywhere without an import or a module name.
+Their own helpers are not: `Map.Find` (the slot of a key) and a List's memory are private to okay.collections.
+
+## Properties: get and set
+
+**Status: Implemented** (owner point 9, design note 75) in structs and classes, generic ones included, on every target;
+the script VM has the same form.
+
+A property is a member read and set like a field that runs code: `T Name { get { .. } set { .. } }`. `get` gives the
+value (`get => expression` for a short one); `set` takes the new value as `value`. A property with only `get` is read
+only (setting it is OS2198), one with only `set` can only be set. Inside the type's methods it is written alone, as a
+field is (`Hp -= 4` is `this.Hp -= 4`). `x.P += v` and `x.P++` read it with `get` and set it with `set`. An accessor may
+be less visible than its property (`public long Hp { get .. private set .. }`: read anywhere, set only by the type's own
+code), never more (OS2192).
+
+```okayscript run
+struct Rect {
+    public double w
+    public double h
+    public double Area { get => w * h }
+    public double Width {
+        get { return w }
+        set {
+            if (value < 0.0) {
+                w = 0.0
+            } else {
+                w = value
+            }
+        }
+    }
+}
+
+class Player {
+    long hp = 10
+    public long Hp { get { return hp } private set { hp = value } }
+    public function Hit(ref this, long damage) {
+        Hp -= damage
+        if (Hp < 0) {
+            Hp = 0
+        }
+    }
+}
+
+var r = Rect(2.0, 3.0)
+print(r.Area)
+r.Width = -1.0
+print(r.Width)
+r.Width += 2.5
+print(r.Area)
+var p = Player()
+p.Hit(4)
+print(p.Hp)
+```
+
+```output
+6.0
+0.0
+7.5
+6
+```
+
+Each read is a call of the `get` accessor and each write a call of `set`: methods named `get_Area` and `set_Area` (the
+names the script VM gives them too; they show in stack traces and may be called by those names, and a type cannot have
+a property and a method of one of those names). That is the same code as a method call, so a small accessor costs
+nothing once the optimizer takes it into its caller (test `same_code/properties`). A property is not a field: it has no place, so it cannot be lent with `ref`
+(OS2198), okay.meta does not list it, and a struct literal does not set it. In `x.P += v` the code before `.P` runs
+twice (once for `get`, once for `set`), so it may not call anything (OS2198: put it in a variable first). The forms
+`{ get; set; }` without bodies (write a field) and `set => ..` (write `set { .. }`) are OS2199, and so is a property
+named like a field or method of its type. Interfaces have no properties yet.
 
 ## Events: event, emit, subscribe and unsubscribe
 
@@ -1629,11 +1744,11 @@ are usable everywhere without an import or a module name.
 
 ```okayscript run
 struct Player {
-    string name
-    int hp
-    event Died(string_view who, int lastHit)
+    public string name
+    public int hp
+    public event Died(string_view who, int lastHit)
 
-    function Hit(ref this, int damage) {
+    public function Hit(ref this, int damage) {
         hp -= damage
         if (hp <= 0) {
             emit Died(name, damage)
@@ -1666,7 +1781,7 @@ A handler that removes another, and one subscribed during an emit:
 
 ```okayscript run
 class Bus {
-    event Changed(int v)
+    public event Changed(int v)
 }
 
 function Second(int v) {
@@ -1738,7 +1853,7 @@ died: elf
   (OS2160); `extend` of one instance of a generic type (OS2160).
 - `const` generic parameters.
 - Partial moves (moving one field out of a struct) are refused.
-- Access control on fields and methods (`public` is accepted there but not checked).
+- Properties in an interface; `{ get; set; }` without bodies (OS2199).
 - `@c_layout` and `@section` (design note 1.4); structs already use the C layout. `@packed`, `@align(n)` and declared
   attributes are in (round E3).
 - A static method (a `Vec3.Zero()` without a value): write `Vec3()` for the zero value. The plan's `Fieldwise.Zero()`
@@ -1748,7 +1863,7 @@ died: elf
 
 - Design: `docs/scripting/okayscript_systems_design.md` sections 1.4 (grammar), 2 (types, generics, interfaces),
   22 (methods, enums, match, generics), 23.4 (operator names), 29 (interfaces, operators, starting values), 38 (classes), 47 (default bodies, `extend`, interface bases, generic
-  interfaces), 72 (events).
+  interfaces), 72 (events), 75 (visibility, named arguments, properties).
 - Compiler: `okayscript/native/src/ModuleParser.cpp` (syntax), `okayscript/native/src/Check.cpp` (rules and every
   error code).
 - Standard library: `okayscript/okay/core.okay` (`Optional<T>`; `Event<F>`; Equality, Hashing, Ordered, Copying, Text and the enum

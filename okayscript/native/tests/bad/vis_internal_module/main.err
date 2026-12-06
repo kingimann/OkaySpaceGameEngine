@@ -1,0 +1,1 @@
+bad/vis_internal_module/main.okay:4:9: error OS2190: the field `count` is internal to module `lib`: other modules cannot use it (add `public` before its declaration, bad/vis_internal_module/lib.okay:4:5)

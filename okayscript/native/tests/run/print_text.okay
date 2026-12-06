@@ -1,8 +1,8 @@
 // Round E3: `print` writes anything that has text: a struct that lists Text, an enum (its case, then its values), an
 // array, a List, a Map, a string and a T?, as AppendText writes them.
 struct Point : Text {
-    int x
-    int y
+    public int x
+    public int y
 }
 enum Pet { Cat(string name), Fish }
 

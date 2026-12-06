@@ -1,0 +1,8 @@
+struct Account {
+    public long cents
+    function Audit(this) -> long {
+        return cents
+    }
+}
+var a = Account(1)
+print(a.Audit())

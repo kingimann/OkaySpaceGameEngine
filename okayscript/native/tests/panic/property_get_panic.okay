@@ -1,0 +1,10 @@
+// A property's `get` is a method (design note 75): a panic in it shows it in the trace as `Ratio.get_Value`.
+struct Ratio {
+    public long top
+    public long bottom
+    public long Value { get => top / bottom }
+}
+
+var r = Ratio(6, 0)
+print(r.top)
+print(r.Value)

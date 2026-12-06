@@ -1,7 +1,7 @@
 module nested
 
-struct Vec2 { long x; long y }
-struct Rect { Vec2 min; Vec2 max }
+struct Vec2 { public long x; public long y }
+struct Rect { public Vec2 min; public Vec2 max }
 
 function area(Rect r) -> long {
     return (r.max.x - r.min.x) * (r.max.y - r.min.y)

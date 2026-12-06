@@ -1,0 +1,11 @@
+// the arguments run in the parameters' order: two that call something cannot be written in another order
+function Pair(long first, long second) -> long {
+    return first * 10 + second
+}
+function One() -> long {
+    return 1
+}
+function Two() -> long {
+    return 2
+}
+print(Pair(second: Two(), first: One()))

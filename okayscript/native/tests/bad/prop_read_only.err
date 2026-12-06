@@ -1,0 +1,1 @@
+bad/prop_read_only.okay:8:3: error OS2198: the property `Area` of Rect has no `set`: it can only be read

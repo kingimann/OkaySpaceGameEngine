@@ -5,27 +5,27 @@ module field_starting_values
 const BASE = 40
 
 struct Stats {
-    int hp = BASE + 60
-    float speed = 2.5
-    bool alive = true
-    char mark = 'x'
-    string_view name = "nobody"
-    long kills
+    public int hp = BASE + 60
+    public float speed = 2.5
+    public bool alive = true
+    public char mark = 'x'
+    public string_view name = "nobody"
+    public long kills
 }
 
 struct Player {
-    Stats stats            // no starting value of its own: Stats's are used
-    int level = 1
-    string title = string("rookie")
+    public Stats stats            // no starting value of its own: Stats's are used
+    public int level = 1
+    public string title = string("rookie")
 
-    constructor(int startLevel) {
+    public constructor(int startLevel) {
         level = level + startLevel   // the starting value is set before Init runs
     }
 }
 
 struct Pair<T> {
     T first
-    int count = 7
+    public int count = 7
 }
 
 Stats globalStats

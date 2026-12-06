@@ -18,12 +18,12 @@ function Twice(own (int) => int f) -> (int) => int {
     return own (int x) => f(f(x))
 }
 struct Holder {
-    (int) => int f
-    int base
+    public (int) => int f
+    public int base
 }
 struct Counter {
-    int n
-    function Run(ref this, int times) {
+    public int n
+    public function Run(ref this, int times) {
         (int) => void add = (int k) => { n += k }  // borrows `this` (the field n) and changes it
         for (int i = 0; i < times; i += 1) {
             add(i)
@@ -31,9 +31,9 @@ struct Counter {
     }
 }
 struct Big {
-    long a
-    long b
-    long c
+    public long a
+    public long b
+    public long c
 }
 function Grow(Big x) -> Big {
     return Big { a = x.a + 1, b = x.b * 2, c = x.c - 3 }

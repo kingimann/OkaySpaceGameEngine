@@ -10,6 +10,8 @@ void main() {
     String line = String("")
     stats.Describe(ref line, values)
     print(line)
+    stats.Limits l = stats.LimitsOf(values)
+    print(l.high - l.low)
     for (int i = 0; i < 3; i++) {
         print(i)
     }

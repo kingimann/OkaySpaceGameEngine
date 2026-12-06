@@ -1,0 +1,6 @@
+struct Handle {
+    public long fd
+    public destructor() {
+        print(fd)
+    }
+}

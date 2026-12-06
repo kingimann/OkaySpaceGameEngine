@@ -5,8 +5,8 @@ const COLS = ROWS + 1
 const unsigned long CELLS = 12
 
 struct Grid {
-    int[COLS] top
-    int[ROWS][COLS] cells
+    public int[COLS] top
+    public int[ROWS][COLS] cells
 }
 
 int[ROWS * 2] doubled

@@ -1,0 +1,1 @@
+bad/named_twice.okay:4:14: error OS2194: `width` is given twice in the call of `Box` (argument 1 is its value, by position)

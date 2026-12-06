@@ -1,6 +1,6 @@
 module class_weak_ref_arg
 class Node {
-    weak Node parent
+    public weak Node parent
 }
 function Set(ref Node? n) {
 }

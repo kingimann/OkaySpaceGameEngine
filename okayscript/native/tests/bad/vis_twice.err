@@ -1,0 +1,1 @@
+bad/vis_twice.okay:2:12: error OS2192: one visibility word is enough: `public` is already written

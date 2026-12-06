@@ -424,9 +424,9 @@ public function ReadEnum<E>(ref Reader r, ref E v) throws ReadError {
 // as RFC 8259 says and throws a ReadError at the first thing that is not JSON or not what the caller asked for; it
 // never reads outside the text. Used by Read above and by okay.dynamic's ParseJson.
 public struct Reader {
-    string_view src
-    unsigned long at
-    long depth
+    internal string_view src
+    internal unsigned long at
+    internal long depth
     string scratch  // the text of a key that had escapes (Key)
 
     public constructor(string_view text) {
@@ -1131,9 +1131,9 @@ function PathTo(string_view src, unsigned long end) -> string {
     return out
 }
 struct PathLevel {
-    bool isArray
-    unsigned long index
-    unsigned long keyStart
-    unsigned long keyEnd
-    bool hasKey
+    internal bool isArray
+    internal unsigned long index
+    internal unsigned long keyStart
+    internal unsigned long keyEnd
+    internal bool hasKey
 }

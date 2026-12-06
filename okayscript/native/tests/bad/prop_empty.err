@@ -1,0 +1,1 @@
+bad/prop_empty.okay:3:25: error OS2199: a property needs a `get` or a `set` accessor (or both)

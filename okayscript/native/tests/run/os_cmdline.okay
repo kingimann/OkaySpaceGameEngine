@@ -61,8 +61,12 @@ function main() {
     }
     print(hex.AsStr())
     string back = string("")
+    unsigned short[6] wa  // the List's items in an array (a List's own memory is private to it)
+    for i in 0..w.Length() {
+        wa[i] = w.Get(i)
+    }
     unsafe {
-        back.AppendUtf16(w.items, w.Length())
+        back.AppendUtf16(&wa[0], w.Length())
     }
     print(back.AsStr() == "h\u{e9}\u{20ac}\u{1d11e}!")
     // a lone surrogate becomes U+FFFD; bytes that are not UTF-8 are refused
@@ -70,8 +74,9 @@ function main() {
     lone.Push(55357 as unsigned short)
     lone.Push(65 as unsigned short)
     string fixed = string("")
+    unsigned short[2] la = [lone.Get(0), lone.Get(1)]
     unsafe {
-        fixed.AppendUtf16(lone.items, 2)
+        fixed.AppendUtf16(&la[0], 2)
     }
     print(fixed.AsStr() == "\u{fffd}A")
     string bad = string("ok")

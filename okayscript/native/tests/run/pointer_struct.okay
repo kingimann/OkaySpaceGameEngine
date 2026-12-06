@@ -1,6 +1,6 @@
 module ptrstruct
 
-struct Counter { int n; long total }
+struct Counter { public int n; public long total }
 
 unsafe function bump(ptr<Counter> c, long by) {
     (*c).n = (*c).n + 1

@@ -80,6 +80,11 @@ find = Find
 startsWith = StartsWith
 endsWith = EndsWith
 
+# Step 9: visibility (owner point 3, design note 75). A member with no word is private to its type; the native compiler
+# lists the declarations a use needs made visible. The words, narrowest first: a word is only replaced by a wider one.
+[visibility]
+private internal public
+
 # The errors for the old forms. A file (or a Markdown block) that names one is a test of the refused form: the step
 # that would remove that form leaves it as it is written.
 [refused]
@@ -88,6 +93,7 @@ modules = OS2102
 wrapping = OS2109
 maths = OS2120
 text = OS2153
+visibility = OS2190 OS2192
 
 # A file that holds these words is left as it is written by the steps that would remove its old forms.
 [keep]

@@ -3,8 +3,8 @@ module class_busy_foreach
 // An array of Strings inside an object is walked (design note 38), and the loop replaces one of them through the
 // object: the program stops.
 class Names {
-    string[2] list
-    constructor() {
+    public string[2] list
+    public constructor() {
         list = [string("a"), string("b")]
     }
 }

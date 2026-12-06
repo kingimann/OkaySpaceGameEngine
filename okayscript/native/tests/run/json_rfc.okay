@@ -13,13 +13,13 @@ struct Numbers : json.Fields {
     List<long> w
 }
 struct Texts : json.Fields {
-    List<string> s
+    public List<string> s
 }
 struct Wrap : json.Fields {
-    long known
+    public long known
 }
 struct Holder : json.Fields {
-    dynamic v
+    public dynamic v
 }
 
 function Valid() {

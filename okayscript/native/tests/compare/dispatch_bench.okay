@@ -12,21 +12,21 @@ interface Shape {
     function Grow(ref this, double by)
 }
 struct Circle : Shape {
-    double r
-    function Area(this) -> double { return 3.25 * r * r }
-    function Grow(ref this, double by) { r = r + by }
+    public double r
+    public function Area(this) -> double { return 3.25 * r * r }
+    public function Grow(ref this, double by) { r = r + by }
 }
 struct Rect : Shape {
-    double w
-    double h
-    function Area(this) -> double { return w * h }
-    function Grow(ref this, double by) { w = w + by }
+    public double w
+    public double h
+    public function Area(this) -> double { return w * h }
+    public function Grow(ref this, double by) { w = w + by }
 }
 struct Tri : Shape {
-    double b
-    double h
-    function Area(this) -> double { return 0.5 * b * h }
-    function Grow(ref this, double by) { h = h + by }
+    public double b
+    public double h
+    public function Area(this) -> double { return 0.5 * b * h }
+    public function Grow(ref this, double by) { h = h + by }
 }
 
 function Fold((unsigned long, unsigned long) => unsigned long f, unsigned long n) -> unsigned long {

@@ -11,14 +11,14 @@ enum Kind { A, B = 5, C }
 struct Small : binary.Fields {
     bool on = true
     short s = -2
-    string t
+    public string t
     Kind k = Kind.B
 }
 
 struct Inner : binary.Fields, Equality, Copying {
-    signed char s = -3
-    unsigned short u = 65000
-    float f = 1.5
+    public signed char s = -3
+    public unsigned short u = 65000
+    public float f = 1.5
 }
 
 struct Save : binary.Fields, Equality, Copying {
@@ -26,14 +26,14 @@ struct Save : binary.Fields, Equality, Copying {
     bool on = true
     double d = -0.25
     char c = 'é'
-    string name
-    List<Inner> items
-    Map<string, int> m
-    long? opt
+    public string name
+    public List<Inner> items
+    public Map<string, int> m
+    public long? opt
     Inner? none
     Kind k = Kind.C
     unsigned long big = 18446744073709551615
-    @binary(skip) long cache = 99
+    @binary(skip) public long cache = 99
 }
 
 function Hex(string_view bytes) {

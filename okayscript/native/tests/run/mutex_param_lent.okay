@@ -6,8 +6,8 @@ import okay.sync
 // never a copy. Before this was fixed, Bump locked a copy made for the call: the adds were lost (0 was printed) and
 // the lock protected nothing. Two threads each add 20000 through a function that takes the Mutex as a plain parameter.
 struct Counters {
-    sync.Mutex<long> total
-    sync.Atomic<long> calls
+    public sync.Mutex<long> total
+    public sync.Atomic<long> calls
 }
 
 function Bump(sync.Mutex<long> m, long step) {

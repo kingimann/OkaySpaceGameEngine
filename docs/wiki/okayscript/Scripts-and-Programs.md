@@ -146,7 +146,7 @@ A compiled class makes its object with `Counter()`; a method that changes a fiel
 ```okayscript run
 class Counter {
     long count
-    function Add(ref this, long n) -> long {
+    public function Add(ref this, long n) -> long {
         count += n
         return count
     }
@@ -259,8 +259,8 @@ print(await Both())
 
 ```okayscript run
 struct Door {
-    event Opened(int by)
-    function Open(ref this, int who) {
+    public event Opened(int by)
+    public function Open(ref this, int who) {
         emit Opened(who)
     }
 }

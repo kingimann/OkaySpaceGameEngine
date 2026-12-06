@@ -25,12 +25,12 @@ interface Sink<T> : Source<T> {
 }
 
 struct Range : Source<long> {
-    long at
-    long end
-    function Blank(this) -> long {
+    public long at
+    public long end
+    public function Blank(this) -> long {
         return 0
     }
-    function Next(ref this, ref long out) -> bool {
+    public function Next(ref this, ref long out) -> bool {
         if (at >= end) {
             return false
         }
@@ -41,15 +41,15 @@ struct Range : Source<long> {
 }
 
 struct Queue<T> : Sink<T> {
-    List<T> items
-    unsigned long head
-    function Blank(this) -> T {
+    public List<T> items
+    public unsigned long head
+    public function Blank(this) -> T {
         return items.Get(0)
     }
-    function Put(ref this, T v) {
+    public function Put(ref this, T v) {
         items.Push(v)
     }
-    function Next(ref this, ref T out) -> bool {
+    public function Next(ref this, ref T out) -> bool {
         if (head >= items.Length()) {
             return false
         }
@@ -60,13 +60,13 @@ struct Queue<T> : Sink<T> {
 }
 
 struct Squares : Keyed<long, long> {
-    function Lookup(this, long key) -> long {
+    public function Lookup(this, long key) -> long {
         return key * key
     }
 }
 
 struct Names : Keyed<int, string_view> {
-    function Lookup(this, int key) -> string_view {
+    public function Lookup(this, int key) -> string_view {
         if (key == 1) {
             return "one"
         }

@@ -7,18 +7,18 @@ module typenames
 // double 8, char 4, bool 1. Expected output worked out by hand.
 
 struct Mixed {
-    signed char a
-    unsigned char b
-    short c
-    unsigned short d
-    int e
-    unsigned int f
-    long g
-    unsigned long h
-    float i
-    double j
-    char k
-    bool l
+    public signed char a
+    public unsigned char b
+    public short c
+    public unsigned short d
+    public int e
+    public unsigned int f
+    public long g
+    public unsigned long h
+    public float i
+    public double j
+    public char k
+    public bool l
 }
 
 function twice(int x) -> long { return x * 2 }

@@ -2553,7 +2553,7 @@ GetExitCodeProcess.
 - Not done: Run without waiting (a process handle), standard input to a child, timeouts; file times other than the
   last write, permissions, symbolic links (Stat follows them; ListDir lists them as names); a monotonic clock that
   counts sleep on Linux (CLOCK_BOOTTIME). (Environment changes, a working folder for Run, seek and reads at an offset,
-  and buffered `okay.io` were done on 2026-12-06: section 74.)
+  and buffered `okay.io` were done on 2026-12-06: section 75.)
 - `extern "C"` in a program's own module on windows-x64 stays refused; only the standard library imports kernel32.
 
 ### 28.6 Written from, and IP
@@ -2818,7 +2818,7 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
   calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
   a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
-  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (`Once`, `WaitGroup`, `Condition`, read-write locks, timed waits and a thread pool: section 74.2.) (User `class` types: only a `shareable class`
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (`Once`, `WaitGroup`, `Condition`, read-write locks, timed waits and a thread pool: section 75.2.) (User `class` types: only a `shareable class`
   is Transferable or Shareable, section 38.)
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
@@ -5983,14 +5983,43 @@ OS2209 (async) and OS2220 to OS2224 (events).
   `async_yield`, `emit_not_event` (each also from bytecode), and `okayscript/tests/test_language.cpp`.
 - **Not done:** async methods; `await` inside a larger expression in compiled code; I/O that suspends a task (epoll,
   I/O completion ports) and the echo server exit test of stage 14; timers finer than the 1 ms poll; stopping the
-  workers; the engine running a script's VM tasks once a frame; events as module-level variables in module files.
+  workers; events as module-level variables in module files.
   Unverified: real Windows and real ARM64 machines (stand-ins and the simulator only).
 - **Possible IP conflicts:** none found. The words `async`, `await`, `event` and `emit` and the observer pattern are
   common to many languages; the design and code here are our own.
 
-## 74. Standard library gaps of stages 7 and 10 (2026-12-06)
+## 74. Script tasks in the engine, once a frame (2026-12-05)
 
-### 74.1 Stage 7: buffered `okay.io`, seek, environment changes, a working folder
+Section 73 gave the script VM `async function`, `await` and `delay(ms)`, but the engine only ran a script's tasks as
+far as they could go when the script loaded. Now the engine runs them every frame.
+
+- **When.** `OkayScriptVM::CallUpdate` (each Script component's Update, the same in the player and in the editor's Play
+  mode) runs the script's tasks at its end: after `on_update`, the `after()`/`every()` timers and the coroutines, and
+  before the engine's LateUpdate pass (`on_late_update`). A task runs until it ends or stops at an `await` of something
+  not done yet. Tasks also run once at the end of `Load` (the ones the top level started) and at the end of `CallStart`
+  (the ones `on_start` started), so a task's first part does not wait a frame. A task started in an event handler runs
+  at the next of these points.
+- **Game time.** In the engine, `delay(ms)` counts game time, not wall-clock time: the runtime has a game clock
+  (`UseGameClock`, `AdvanceTaskClock`), which `CallUpdate` moves by the frame's scaled time before it runs the tasks. So
+  `await delay(1000)` ends after one second of game time, the delay stops while the game is paused (time scale 0), and
+  a slow-motion time scale slows it down. The command-line `okayscript script` keeps the steady clock.
+- **No waiting inside a frame.** With the game clock, a top-level `await` or `t.wait()` of a delay that has not ended
+  would have to stop the game. It is refused with an error that says to `await` it inside an async function.
+- **Stopping.** A script's tasks live in its runtime: when Play stops or the scene unloads, the Script component and
+  its VM go and the tasks with them; nothing more of them runs. Loading new source (hot reload, a pooled object
+  reused) drops the old program's tasks first (`StopTasks`), so a task never runs code that is no longer loaded.
+- **Errors.** A task error that nobody can await any more (the task value is gone) is reported once, in the Console, as
+  `OkayScript task: line N: message`, with the object and the file from the Script component's Console source, like any
+  other script error. A task whose value is still held keeps its error for the `await` that may come.
+- **Tests.** `tests/test_okayscript_engine_lang.cpp` part 4 (a cube moved one unit per second of game time, its event,
+  a pause, a task error with its line, a reload that ends the old tasks, an object destroyed with a task waiting, the
+  top-level wait refused) and `tests/test_scripting_examples.cpp` (the shipped scene `examples/okayscript_async/
+  hopper.okayscene` loaded as an exported game and played for 2.5 seconds).
+- **Not done:** async I/O (epoll, I/O completion ports) and `okay.net`; the other script languages have no tasks.
+
+## 75. Standard library gaps of stages 7 and 10 (2026-12-06)
+
+### 75.1 Stage 7: buffered `okay.io`, seek, environment changes, a working folder
 
 - `okay.io` (new, `okayscript/okay/io.okay`): `Reader` (`ReadLine`, `ReadBytes`, `ReadAll`, `Close`) and `Writer`
   (`Write`, `WriteLine`, `Flush`, `Close`) with a 64 KiB buffer, over a file (`OpenReader`, `CreateWriter`,
@@ -6018,7 +6047,7 @@ OS2209 (async) and OS2220 to OS2224 (events).
   Our own code; no code from any C library or other project. Unverified on a real Windows machine and a real ARM64
   machine.
 
-### 74.2 Stage 10: Once, WaitGroup, Condition, RwLock, timed waits, a thread pool
+### 75.2 Stage 10: Once, WaitGroup, Condition, RwLock, timed waits, a thread pool
 
 - `okay.sync`: `Mutex.LockFor(ms)` and `TryLock()` give a Guard whose `Held()` says whether the lock was got (`At` and
   `Get` panic when not); `Condition` (`Wait`, `WaitFor(ms)`, `NotifyAll`, `NotifyOne`; a counter of notices, as the

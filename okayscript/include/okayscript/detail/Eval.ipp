@@ -430,6 +430,9 @@ inline long long SteadyMs() {
                std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 } // namespace detail
+template <class V> long long BasicRuntime<V>::TaskNowMs() const {
+    return gameClockMs >= 0 ? (long long)gameClockMs : detail::SteadyMs();
+}
 template <class V> V BasicRuntime<V>::StartTask(std::unique_ptr<Generator<V>> g, long long deadline) {
     if (tasks.size() >= taskSweepAt) {   // drop ended tasks no value refers to (a failed one stays until it is seen)
         for (auto it = tasks.begin(); it != tasks.end();) {
@@ -504,9 +507,12 @@ template <class V> bool BasicRuntime<V>::FireTimers(bool wait) {
         if (a.deadline < b.deadline || (a.deadline == b.deadline && timerTasks[i] < timerTasks[best])) best = i;
     }
     TaskEntry& t = *tasks.at(timerTasks[best]);
-    const long long now = detail::SteadyMs();
+    const long long now = TaskNowMs();
     if (t.deadline > now) {
         if (!wait) return false;
+        if (gameClockMs >= 0)   // the game's clock moves between frames, never inside one
+            throw RuntimeError("a delay ends on a later frame here: `await` it inside an async function (a top-level "
+                               "await or wait() would stop the game)", Ln(curLine));
         std::this_thread::sleep_for(std::chrono::milliseconds(t.deadline - now));
     }
     timerTasks.erase(timerTasks.begin() + (std::ptrdiff_t)best);
@@ -556,7 +562,7 @@ template <class V> V BasicRuntime<V>::Delay(std::vector<V>& args, int line) {
     if (args.size() != 1 || !args[0].IsNumber()) throw RuntimeError("delay(ms) takes a number of milliseconds", line);
     const double ms = args[0].AsFloat();
     const long long wait = ms > 0 ? (long long)std::ceil(ms) : 0;
-    const long long at = detail::SteadyMs() + wait;
+    const long long at = TaskNowMs() + wait;
     return StartTask(nullptr, at > 0 ? at : 1);
 }
 template <class V> bool BasicRuntime<V>::TaskMethod(const V& v, const std::string& name, std::vector<V>&, V& out) {

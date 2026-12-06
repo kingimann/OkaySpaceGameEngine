@@ -926,6 +926,184 @@ int main() {
         ts.GetSettings().plan.budgetBytes = budget;
     }
 
+    TEST_STEP("temporal anti-aliasing: a still frame converges to a supersampled reference; a moving box leaves no trail");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const float black[4] = {0, 0, 0, 1};
+        Scene s{"taa"};
+        GameObject* q = s.CreateGameObject("Box");
+        auto* mr = q->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Cube(1.0f);
+        mr->unlit = true;
+        mr->color = Color::FromBytes(240, 240, 240);
+        q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Vec3 eye{0, 0, 4};
+        const int W = 64;
+        auto frame = [&](int size) {
+            const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            return rhitest::Bytes(r->RenderScene(s, vp, eye, size, size, black), size, size);
+        };
+        // The reference: four times the size with no anti-aliasing, each 4 x 4 block averaged (16 samples a pixel).
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        const std::vector<std::uint8_t> big = frame(W * 4);
+        std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x)
+                for (int k = 0; k < 3; ++k) {
+                    int sum = 0;
+                    for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
+                    ref[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
+                }
+        std::vector<std::uint8_t> aliased;
+        const auto a0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < 32; ++f) aliased = frame(W);
+        const double msOff = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count() / 32.0;
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        std::vector<std::uint8_t> taa;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < 32; ++f) taa = frame(W);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 32.0;
+        CHECK(sc->LastStats().taa && sc->LastStats().samples == 1);
+        int bigA = 0, bigT = 0;
+        const double meanA = MeanAbs(aliased, ref, &bigA), meanT = MeanAbs(taa, ref, &bigT);
+        // Edge pixels only (where the reference is between the box and the background) say most about the edges.
+        double edgeA = 0, edgeT = 0; int edges = 0;
+        for (std::size_t i = 0; i < ref.size(); i += 4)
+            if (ref[i] > 20 && ref[i] < 220) { edgeA += std::abs((int)aliased[i] - (int)ref[i]); edgeT += std::abs((int)taa[i] - (int)ref[i]); ++edges; }
+        if (edges) { edgeA /= edges; edgeT /= edges; }
+        std::printf("  still box, against the 16-sample reference: no AA mean %.2f (edge pixels %.1f), TAA after 32 frames mean %.2f"
+                     " (edge pixels %.1f, %d edge pixels); %.1f ms a frame with TAA, %.1f without\n", meanA, edgeA, meanT, edgeT, edges, ms, msOff);
+        CHECK(edges > 20);
+        CHECK(edgeT < edgeA * 0.6);
+        CHECK(meanT < meanA);
+        {   // The camera moving round the still box (as the bench's camera paths): the frame stays as close to the reference
+            // of its own last view as a still one (the history follows the camera through the motion vectors).
+            Vec3 e2 = eye;
+            Mat4 vp2;
+            auto camAt = [&](int f) {
+                const float a = 0.02f * (float)f;
+                e2 = Vec3{4.0f * std::sin(a), 0.3f * (float)f * 0.02f, 4.0f * std::cos(a)};
+                vp2 = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e2, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            };
+            std::vector<std::uint8_t> orbit;
+            for (int f = 0; f < 24; ++f) { camAt(f); orbit = rhitest::Bytes(r->RenderScene(s, vp2, e2, W, W, black), W, W); }
+            sc->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> big2 = rhitest::Bytes(r->RenderScene(s, vp2, e2, W * 4, W * 4, black), W * 4, W * 4);
+            const std::vector<std::uint8_t> one = rhitest::Bytes(r->RenderScene(s, vp2, e2, W, W, black), W, W);
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
+            std::vector<std::uint8_t> ref2((std::size_t)W * W * 4, 255);
+            for (int y = 0; y < W; ++y)
+                for (int x = 0; x < W; ++x)
+                    for (int k = 0; k < 3; ++k) {
+                        int sum = 0;
+                        for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big2[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
+                        ref2[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
+                    }
+            // On the edge pixels (where the reference is between box and background) the moving TAA frame must still be
+            // closer to the reference than one frame without anti-aliasing: the history followed the camera.
+            double eT = 0, eN = 0; int n = 0;
+            for (std::size_t i = 0; i < ref2.size(); i += 4)
+                if (ref2[i] > 20 && ref2[i] < 220) { eT += std::abs((int)orbit[i] - (int)ref2[i]); eN += std::abs((int)one[i] - (int)ref2[i]); ++n; }
+            if (n) { eT /= n; eN /= n; }
+            std::printf("  camera moving round the box (3.5 pixels a frame): edge pixels TAA %.1f, no AA %.1f (%d edge pixels)\n", eT, eN, n);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_taa_orbit.png", rhitest::FlipRows(orbit.data(), W, W), W, W);
+                rhitest::SaveUpright(std::string(shots) + "/okr_taa_orbit_ref.png", rhitest::FlipRows(ref2.data(), W, W), W, W);
+                rhitest::SaveUpright(std::string(shots) + "/okr_taa_orbit_noaa.png", rhitest::FlipRows(one.data(), W, W), W, W);
+            }
+            CHECK(n > 20 && eT < eN * 0.8);
+        }
+        // A box moving right by 1.5 pixels a frame: after it moved on, the floor it left must be the background again.
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        std::vector<std::uint8_t> moving, still;
+        int ghosts = 0, worst = 0;
+        for (int f = 0; f < 20; ++f) {
+            q->transform->localPosition = Vec3{-1.2f + 0.06f * (float)f, 0, 0};
+            moving = frame(W);
+        }
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        still = frame(W);   // the box where it ended, no AA
+        for (int y = 1; y < W - 1; ++y)
+            for (int x = 1; x < W - 1; ++x) {
+                // A background pixel of the final frame, away from the box's edge by more than one pixel...
+                bool nearBox = false;
+                for (int dy = -2; dy <= 2 && !nearBox; ++dy)
+                    for (int dx = -2; dx <= 2 && !nearBox; ++dx) {
+                        const int xx = std::min(std::max(x + dx, 0), W - 1), yy = std::min(std::max(y + dy, 0), W - 1);
+                        nearBox = still[((std::size_t)yy * W + xx) * 4] > 10;
+                    }
+                if (nearBox) continue;
+                const int v = moving[((std::size_t)y * W + x) * 4];   // ...must be the background in the TAA frame too
+                worst = std::max(worst, v);
+                ghosts += v > 24;
+            }
+        std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
+        CHECK(ghosts == 0);
+        sc->Screen() = keep;
+    }
+
+    TEST_STEP("screen-space reflections: a mirror floor reflects a red cube; a rough floor does not");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        auto make = [&](Scene& s, float shininess) {
+            GameObject* floor = s.CreateGameObject("Floor");
+            auto* fr = floor->AddComponent<MeshRenderer>();
+            fr->mesh = Mesh::Cube(1.0f);
+            fr->color = Color::FromBytes(90, 90, 90);
+            fr->unlit = true;
+            fr->reflectivity = 1.0f;
+            fr->shininess = shininess;
+            floor->transform->localPosition = Vec3{0, -0.1f, 0};
+            floor->transform->localScale = Vec3{20.0f, 0.2f, 20.0f};
+            GameObject* cube = s.CreateGameObject("Red");
+            auto* cr = cube->AddComponent<MeshRenderer>();
+            cr->mesh = Mesh::Cube(1.0f);
+            cr->color = Color::FromBytes(230, 30, 30);
+            cr->unlit = true;
+            cube->transform->localPosition = Vec3{0, 0.8f, 0};
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        };
+        const Vec3 eye{0, 1.2f, 5.0f};
+        const int SW = 96, SH = 72;
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.3f, 0}, Vec3{0, 1, 0});
+        const float black[4] = {0, 0, 0, 1};
+        // The floor point whose mirror image is the cube's centre seen from the eye: where the line from the eye to the
+        // centre's reflection (0, -0.8, 0) crosses y = 0.
+        const Vec3 m{0, -0.8f, 0};
+        const float t = eye.y / (eye.y - m.y);
+        const Vec3 hit = eye + (m - eye) * t;
+        const Vec4 c = vp * Vec4{hit, 1.0f};
+        const int px = (int)((c.x / c.w * 0.5f + 0.5f) * SW), py = (int)((0.5f - c.y / c.w * 0.5f) * SH);
+        const std::size_t at = ((std::size_t)py * SW + (std::size_t)px) * 4;
+        auto redness = [&](float shininess, bool on, double* ms) {
+            Scene s{"ssr"};
+            make(s, shininess);
+            sc->Screen().ssr.on = on;
+            std::vector<std::uint8_t> p;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 4; ++f) p = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, black), SW, SH);
+            if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
+            std::printf("    shininess %.0f, SSR %s: floor pixel (%d, %d) = %d %d %d\n", shininess, on ? "on" : "off", px, py, p[at], p[at + 1], p[at + 2]);
+            return (int)p[at] - ((int)p[at + 1] + (int)p[at + 2]) / 2;
+        };
+        double msOff = 0, msOn = 0;
+        const int off = redness(128.0f, false, &msOff), mirror = redness(128.0f, true, &msOn), half = redness(66.0f, true, nullptr),
+                  rough = redness(4.0f, true, nullptr);
+        std::printf("  redness: SSR off %d, mirror %d, half rough %d, rough %d; %.1f ms a frame without, %.1f with SSR\n", off, mirror,
+                    half, rough, msOff, msOn);
+        CHECK(sc->LastStats().ssr);
+        CHECK(std::abs(off) < 10);        // a grey floor
+        CHECK(mirror > 120);              // the red cube in the mirror
+        CHECK(half > 10 && half < mirror);   // fainter on a rougher floor
+        CHECK(std::abs(rough) < 10);      // gone on a rough one
+        sc->Screen() = keep;
+    }
+
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
     oldGl.reset();
     glWin.reset();

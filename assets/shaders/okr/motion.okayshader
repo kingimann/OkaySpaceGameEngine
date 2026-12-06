@@ -1,0 +1,61 @@
+// OkayRenderer: the opaque meshes' per-pixel data for temporal anti-aliasing and screen-space reflections, drawn in its
+// own pass after the colour pass (the shading language has one colour output, so this is a second geometry pass rather
+// than a second target of the colour pass; lit.okayshader is not touched).
+//   MODE 0 (motion): rg = how far the surface moved on screen since the last frame, in picture units (current minus
+//                    previous, the post passes' uv with v = 0 at the bottom); b = the distance from the camera; a = 1.
+//                    Rasterized with the frame's jittered matrix (so its pixels line up with the colour pass), the motion
+//                    computed without the jitter.
+//   MODE 1 (surface): rgb = the world normal; a = how much the surface mirrors (the material's reflectivity or metalness,
+//                    faded by its roughness), for the screen-space reflections.
+// Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices).
+// The previous position of a skinned vertex follows the object's motion only (last frame's joints are not kept).
+// Written from the usual definition of screen-space motion vectors (the clip position under this and the last frame's
+// matrices, divided by w), our own code.
+shader "Okay/Motion";
+program;
+define MODE = 0;
+define SKINNED = 0;
+
+attribute vec3 a_position;
+attribute vec3 a_normal;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
+varying vec4 v_cur;
+varying vec4 v_prev;
+varying vec3 v_world;
+varying vec3 v_normal;
+
+uniform mat4 u_mJitViewProj;   // this frame's jittered view-projection, device clip space (what rasterizes)
+uniform mat4 u_mViewProj;      // this frame's view-projection without the jitter, OpenGL clip space
+uniform mat4 u_mPrevViewProj;  // the last frame's, without the jitter
+uniform mat4 u_mModel;         // object -> world (not used when SKINNED)
+uniform mat4 u_mPrevFromCur;   // world now -> world last frame (the object's motion: last model x inverse of this model)
+uniform vec4 u_mEye;           // xyz camera position
+uniform vec4 u_mMat;           // x how much the surface mirrors (0..1)
+
+vertex {
+    vec4 p = vec4(a_position, 1.0);
+    vec4 world = u_mModel * p;
+    vec4 n = u_mModel * vec4(a_normal, 0.0);
+    if (SKINNED > 0.5) {
+        world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+              + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+        vec4 q = vec4(a_normal, 0.0);
+        n = (u_model[a_indices.x] * q) * a_weight.x + (u_model[a_indices.y] * q) * a_weight.y
+          + (u_model[a_indices.z] * q) * a_weight.z + (u_model[a_indices.w] * q) * a_weight.w;
+    }
+    v_world = world.xyz;
+    v_normal = n.xyz;
+    v_cur = u_mViewProj * world;
+    v_prev = u_mPrevViewProj * (u_mPrevFromCur * world);
+    clip = u_mJitViewProj * world;
+}
+fragment {
+    if (MODE < 0.5) {
+        vec2 cur = v_cur.xy / v_cur.w;
+        vec2 prev = v_prev.xy / v_prev.w;
+        color = vec4((cur - prev) * 0.5, length(v_world - u_mEye.xyz), 1.0);
+    } else {
+        color = vec4(normalize(v_normal), u_mMat.x);
+    }
+}

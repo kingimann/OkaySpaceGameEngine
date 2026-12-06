@@ -373,6 +373,86 @@ visible (the streamer knows the cells in flight), so the cap never shows as pop-
 instead of only by age; (4) the LOD levels of item 3 of part 4 streamed like mip levels (coarsest first). Each needs the
 cell-load hook from `WorldStreamer` into `SceneRenderer`; not started.
 
+**Part 6: temporal anti-aliasing and screen-space reflections** (`ScreenEffects.hpp`, `assets/shaders/okr/motion.okayshader`,
+`taa.okayshader`, `ssr.okayshader`; owner: "Forget about speed. We can fix that after", so the cost is measured, not
+fought).
+
+- **Anti-aliasing mode** (`SceneRenderer::Screen().antiAliasing`, `OKAY_ANTIALIAS=default|msaa|edge|taa|off`): `Default`
+  is the behaviour before (the host's MSAA count, the scene's FXAA box); `Msaa` at least 4 samples and no edge smoothing;
+  `EdgeSmoothing` one sample and the post chain's edge smoothing (the chain runs for it); `Temporal` one sample (MSAA off)
+  and TAA; `Off` one sample, nothing. The default stays `Default`, so every picture before is unchanged; making TAA the
+  default is the owner's call (it changes every picture, and its history is per renderer: two views drawn alternately
+  by one renderer would share it).
+- **Motion vectors.** The shading language has one colour output, so instead of a second target of the colour pass a
+  second geometry pass (`motion.okayshader`, like the linear depth pass; `lit.okayshader` untouched) writes each opaque
+  surface's screen motion (this frame's position under this frame's matrices minus its position under the last frame's
+  view-projection and the object's last model matrix, both without the jitter), its distance from the camera, and it is
+  rasterized with the jittered matrix so its pixels line up with the frame. Static, moving and camera-moving surfaces are
+  exact; skinned meshes get the object's motion only (last frame's joints are not kept). Transparent objects and the sky
+  have none (zero).
+- **Jitter.** `Halton(index, base)` (the radical inverse, ours), `TaaJitter`: bases 2 and 3 over 8 frames, -0.5..0.5
+  pixel; `JitterMatrix` moves clip x / y by a multiple of w, put in front of the colour pass's view-projection (the sky,
+  the meshes, particles, contact shadows; not the shadow maps or culling).
+- **Resolve** (`taa.okayshader`), on the finished display picture after the post chain (RGBA8; the post passes never
+  write into the history): the history read where the pixel was last frame (the motion of the nearest surface in the
+  3 x 3 neighbourhood), clamped into the neighbourhood's YCoCg box, dropped when it comes from outside the picture or on
+  the first frame, blended with weight 0.9; the new frame sharpened first by an unsharp mask (`TaaSettings::sharpen`,
+  0.25). Two history targets, ping-pong; it starts again on a size change.
+- **Screen-space reflections** (`ssr.okayshader`, `SsrSettings`, `OKAY_SSR=1`): a second run of the motion program
+  (`MODE 1`) writes each surface's world normal and how much it mirrors (the material's reflectivity or metalness, times
+  (1 - roughness)^2 with roughness from the gloss as `lit` computes it). For each such pixel the view ray reflected about
+  the normal is marched (40 steps over 30 world units) through the motion pass's distances; a point behind the surface seen
+  there by less than 0.6 units is a hit, refined by four halvings, and the frame's colour there is the reflection, faded
+  near the picture's edges; a ray that leaves the picture takes the sky gradient's colour in its direction. Mixed in by
+  the strength, less where the ray turns back to the camera. Rough surfaces fade (no blur). With TAA on, the march starts
+  at a different offset each frame and the TAA history smooths it. It runs before the post chain, on the frame.
+  **Off by default:** `lit.okayshader` already adds the sky's reflection by the same reflectivity, so with SSR on a mirror
+  counts it twice where SSR falls back to the sky; the PBR / IBL work (`local/okr-pbr`) replaces that lighting, and the
+  split between the material's environment reflection and SSR is decided with it (SSR should then replace the
+  environment term where it hits, not be mixed over it).
+- Views: the motion and surface passes, SSR, then the post chain, then TAA, all from view 22 on (`kPostView`).
+
+The resolve reads the history through a Catmull-Rom filter (nine bilinear reads; one bilinear read softened a moving
+picture frame after frame), clamps it by variance (the neighbourhood's mean plus or minus 1.25 standard deviations, inside
+its min / max: min / max alone let the bench's many small moving objects smear), and keeps less history at high speed
+(down to half the weight at 16 pixels a frame).
+
+Measured (Mesa llvmpipe under Xvfb, machine shared with other builds, times move 20-50 % between runs):
+`okay_renderer_gl` at 64 x 64: a still box after 32 TAA frames is 23 away from a 16-sample reference on its edge pixels
+(68 without anti-aliasing); with the camera moving 3.5 pixels a frame 52 (68); a box moving 1.5 pixels a frame leaves no
+background pixel brighter than 24 behind it. TAA 16.6-21.0 ms a frame against 13.3-18.6 ms without (the motion pass and
+the resolve, 2-5 ms here). SSR at 96 x 72: 23.9 against 23.3 ms in one run, 29.1 / 24.8 in another (the motion and surface
+passes and the march; the noise is as big as the cost at this size). The bench with `OKAY_ANTIALIAS=taa` (320 x 180, against
+its 4-sample MSAA default): faster on 5 of 9 scenes here (no 4-sample target on llvmpipe; `many_objects` 3.4 -> 5.1 fps),
+slower on `many_lights` (32.8 -> 26.8: its 400 separate draws are drawn twice, the motion pass is not instanced) and
+`simple`; pictures differ from the MSAA baseline as expected (mean 0.6-5.3; `many_objects` the most: hundreds of objects
+a few pixels wide under an orbiting camera). Not measured on a GPU or at a full-screen size.
+
+**Answers to the open texture items (part 5), not built:**
+
+- *The C interface for cube and compressed textures* (`OkayRendererC.h`). Add one call that mirrors
+  `Device::CreateTextureLevels`: `okr_texture okr_create_texture_levels(okr_renderer*, const okr_texture_desc*,
+  const okr_texture_level* levels, int32_t level_count)`, with `okr_texture_desc { int32_t width, height; int32_t format;
+  int32_t cube; int32_t linear, clamp; }` and `okr_texture_level { const void* data; uint32_t bytes; }`, the format
+  numbers fixed in the header (`OKR_FORMAT_RGBA8 = 0, RGBA16F = 1, BC1 = 4 ... BC7 = 10`, the `TextureFormat` values, so
+  no table is needed); plus `int32_t okr_format_usable(okr_renderer*, int32_t format, int32_t cube)` and
+  `uint32_t okr_texture_level_bytes(int32_t format, int32_t w, int32_t h)`. Same checks and refusals as the device
+  (`okr_last_error`). `okr_set_texture` needs no change (a cube is bound like any texture). OkayScript reaches it through
+  this header later; nothing else changes.
+- *BC6H, BC7 and cube textures in the DDS reader* (`Texture/Dds.hpp`, used by every renderer and the `okay-texture`
+  tool). Reading them is file layout only: the DX10 header's DXGI numbers 95 / 96 (BC6H unsigned / signed) and 98 / 99
+  (BC7, BC7 sRGB), the caps2 cube flag (all six faces present, faces one after the other, each with its mips) and
+  `arraySize`/`miscFlag` TEXTURECUBE in the DX10 header. Plan: `DdsFormat` gains `BC6H` and `BC7` at the end (the older
+  values keep their numbers; every `switch` on it updated), `DdsImage` gains `faces` (1 or 6) with `mips` holding face
+  after face; `DdsLevelBytes` takes the 16-byte blocks; the writer writes them back (round-trip test with every
+  truncation, as today). Uploads: OkayRenderer passes them to `CreateTextureLevels` as they are (cube and BC6H / BC7 where
+  `TextureFormatUsable`); the OpenGL renderer through `GL_ARB_texture_compression_bptc` and `GL_TEXTURE_CUBE_MAP`. The
+  one hard part is a device that does not sample BC6H / BC7: bgfx decodes them itself where the API lacks them (its
+  fallback), but the software renderer and the old OpenGL path would need our own BC6H / BC7 decoder, and that needs the
+  BPTC partition and anchor tables, data from the format's specification: rule 19a says such data is asked for one by one
+  and recorded. So: ask the owner for the BPTC tables (Khronos Data Format Specification), then write the decoder; until
+  then those readers keep refusing BC6H / BC7 for the software renderer and decode nothing.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -389,7 +469,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
    replaces today's fixed view numbers (0-3, 4-19, 20, 21, 22+) and makes per-pass timing and new passes cheap to add.
-4. **Screen-space reflections.** From the linear depth and a normal / roughness picture written by the colour pass (a
+4. **Screen-space reflections** (a first version is built: stage 4 part 6, off by default). From the linear depth and a normal / roughness picture written by the colour pass (a
    second render target): a ray march in screen space with a hierarchical depth step, fading at the screen edges and with
    roughness, mixed with the sky reflection the material already has. Off on the software renderer.
 5. **Better ambient occlusion.** Replace the current 8-tap AO with a horizon-based estimate (several directions, a few
@@ -478,7 +558,7 @@ programs; both a present path instead of read-back.
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
-| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started. Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming planned only |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures; 6: TAA and SSR | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started. Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming planned only. Part 6: TAA as an anti-aliasing mode (not the default) and SSR (off by default), tested on Linux / OpenGL |
 
 ## Tests
 
@@ -489,6 +569,7 @@ programs; both a present path instead of read-back.
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 | `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
 | Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |
+| Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)

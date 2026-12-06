@@ -356,6 +356,38 @@ int main() {
                 r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);   // the box scene's frame again for the steps below
             }
 
+            TEST_STEP("screen effects (Noop): the Halton jitter, TAA and SSR passes run and are counted");
+            if (sc) {
+                CHECK(std::fabs(Halton(1, 2) - 0.5f) < 1e-6f && std::fabs(Halton(2, 2) - 0.25f) < 1e-6f && std::fabs(Halton(3, 2) - 0.75f) < 1e-6f);
+                CHECK(std::fabs(Halton(4, 2) - 0.125f) < 1e-6f && std::fabs(Halton(5, 2) - 0.625f) < 1e-6f);
+                CHECK(std::fabs(Halton(1, 3) - 1.0f / 3.0f) < 1e-6f && std::fabs(Halton(2, 3) - 2.0f / 3.0f) < 1e-6f);
+                CHECK(std::fabs(Halton(3, 3) - 1.0f / 9.0f) < 1e-6f && std::fabs(Halton(4, 3) - 4.0f / 9.0f) < 1e-6f && std::fabs(Halton(5, 3) - 7.0f / 9.0f) < 1e-6f);
+                float jx = 0, jy = 0;
+                TaaJitter(0, 8, &jx, &jy);
+                CHECK(std::fabs(jx - 0.0f) < 1e-6f && std::fabs(jy + 1.0f / 6.0f) < 1e-6f);
+                TaaJitter(8, 8, &jx, &jy);   // the cycle starts again
+                CHECK(std::fabs(jx) < 1e-6f && std::fabs(jy + 1.0f / 6.0f) < 1e-6f);
+                float sx = 0, sy = 0;   // over a cycle the offsets average near the pixel's centre
+                for (int f = 0; f < 8; ++f) { TaaJitter((std::uint64_t)f, 8, &jx, &jy); sx += jx; sy += jy; CHECK(std::fabs(jx) <= 0.5f && std::fabs(jy) <= 0.5f); }
+                CHECK(std::fabs(sx / 8.0f) < 0.07f && std::fabs(sy / 8.0f) < 0.07f);
+                const Mat4 j = JitterMatrix(0.25f, -0.5f);
+                const Vec4 c = j * Vec4{1.0f, 2.0f, 3.0f, 2.0f};
+                CHECK(std::fabs(c.x - 1.5f) < 1e-6f && std::fabs(c.y - 1.0f) < 1e-6f && std::fabs(c.z - 3.0f) < 1e-6f && std::fabs(c.w - 2.0f) < 1e-6f);
+                AntiAliasing aa = AntiAliasing::Default;
+                CHECK(ParseAntiAliasing("TAA", aa) && aa == AntiAliasing::Temporal && ParseAntiAliasing("fxaa", aa) && aa == AntiAliasing::EdgeSmoothing);
+                CHECK(!ParseAntiAliasing("smaa", aa));
+                SceneRenderer::ScreenSettings keep = sc->Screen();
+                sc->Screen().antiAliasing = AntiAliasing::Temporal;
+                sc->Screen().ssr.on = true;
+                for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
+                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 4);   // motion, surface, SSR, TAA
+                CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
+                sc->Screen() = keep;
+                r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
+                CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);
+            }
+
             TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
             {
                 MeshRenderer* boxMr = nullptr;

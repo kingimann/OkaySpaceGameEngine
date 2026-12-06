@@ -24,6 +24,7 @@
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
 #include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Render/OkayRenderer/ScreenEffects.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -43,6 +44,8 @@ class GameObject;
 class Mesh;
 class SkinnedMesh;
 struct LightSample;
+
+namespace visibility { struct Item; }
 
 namespace okr {
 
@@ -134,10 +137,22 @@ public:
         std::uint32_t streamedTextures = 0;    ///< pictures resident from a level below their top (TextureStreamer)
         std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
         std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
+        bool taa = false;                      ///< temporal anti-aliasing resolved this frame
+        bool ssr = false;                      ///< screen-space reflections drawn this frame
+        std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR and TAA
     };
     const Stats& LastStats() const { return m_stats; }
     /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
     TextureStreamer& Textures() { return *m_streamer; }
+
+    // ---- anti-aliasing mode, temporal anti-aliasing and screen-space reflections (ScreenEffects.hpp) ----
+    struct ScreenSettings {
+        AntiAliasing antiAliasing = AntiAliasing::Default;   ///< OKAY_ANTIALIAS=default|msaa|edge|taa|off
+        TaaSettings taa;
+        SsrSettings ssr;                                     ///< OKAY_SSR=1 turns it on
+        ScreenSettings();
+    };
+    ScreenSettings& Screen() { return m_screenSettings; }
 
 private:
     struct MeshEntry {
@@ -238,6 +253,18 @@ private:
     const std::unordered_map<std::string, std::uint8_t>* m_bindStage = nullptr;   // the stages Bind uses (null: lit's)
     ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
     void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
+
+    // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
+    ScreenSettings m_screenSettings;
+    ScreenEffects m_screenFx;
+    PassProgram m_motionProg[2], m_motionSkinProg[2];   // motion.okayshader MODE 0 / 1, plain and SKINNED
+    bool m_screenTried = false, m_screenOk = false;
+    Mat4 m_prevVp;
+    bool m_havePrevVp = false;
+    struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
+    std::unordered_map<const GameObject*, PrevModel> m_prevModels;
+    PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned);
+    void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
 
     Device& m_dev;
     std::string m_error;

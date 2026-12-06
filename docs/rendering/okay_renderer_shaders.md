@@ -178,7 +178,7 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
   so the game ships the folder and needs no compiler; Direct3D entries must be made on Windows. **Wired** (stage 3): the
   exporter (`editor/BuildGame.cpp`) calls `okr::PrecompileScenePrograms` into the game's `data/ShaderCache` folder:
   `lit` and `shadow` with their `SKINNED` and `INSTANCED` variants, `sky`, `particles`, `lineardepth` and `contactshadow`
-  (with `SKINNED`), every post pass, the present copy, and `lit` with every `.okayshader` file in the project's Assets
+  (with `SKINNED`), `motion` (`MODE` 0 and 1, with `SKINNED`), `taa`, `ssr`, every post pass, the present copy, and `lit` with every `.okayshader` file in the project's Assets
   (and its `SKINNED` variant). Targets: Direct3D bytecode, SPIR-V and GLSL when the editor runs on Windows; GLSL and
   SPIR-V elsewhere (Direct3D is listed as skipped in the build report). The player sets that folder as the **runtime
   cache** (`okr::SetRuntimeShaderCache(dir, readOnly = true)`): every `BuildProgram` call reads it first, so a shipped game
@@ -198,7 +198,7 @@ spliced into. OkayRenderer calls `Poll` once a frame.
 **Stage 3 (wired):**
 
 - **The pass programs and the variants** reload too: with `OKAY_SHADER_DIR` set, `SceneRenderer` looks at the stamps of
-  `sky`, `post`, `particles`, `lineardepth` and `contactshadow` every 250 ms and builds the passes again when one changed;
+  `sky`, `post`, `particles`, `lineardepth`, `contactshadow`, `motion`, `taa` and `ssr` every 250 ms and builds the passes again when one changed;
   when `lit` or `shadow` is swapped, their `SKINNED` and `INSTANCED` variants (and the custom surfaces spliced into `lit`)
   are built again from the new text at the next frame.
 - **The editor watches the project's `.okayshader` files** (`oshader::ShaderFileWatch`, once a second, `Assets` and its

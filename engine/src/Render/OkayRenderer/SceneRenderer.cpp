@@ -234,6 +234,11 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
         list.push_back({n, "", none, n});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
     }
+    for (const char* n : {"taa", "ssr"}) list.push_back({n, "", none, n});
+    for (float mode : {0.0f, 1.0f}) {
+        list.push_back({"motion", "", {{"MODE", mode}}, mode > 0.5f ? "motion (MODE 1)" : "motion"});
+        list.push_back({"motion", "", {{"MODE", mode}, {"SKINNED", 1.0f}}, mode > 0.5f ? "motion (MODE 1, SKINNED)" : "motion (SKINNED)"});
+    }
     for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name});
     list.push_back({"post", kPresentSurfaceText, none, "post: present"});
     for (const std::string& file : customShaders) {
@@ -263,11 +268,17 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
     return stored;
 }
 
+SceneRenderer::ScreenSettings::ScreenSettings() {
+    if (const char* a = std::getenv("OKAY_ANTIALIAS")) ParseAntiAliasing(a, antiAliasing);
+    if (const char* v = std::getenv("OKAY_SSR")) ssr.on = v[0] == '1';
+}
+
 SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) { m_streamer.reset(new TextureStreamer(dev)); }
 
 SceneRenderer::~SceneRenderer() {
     for (auto& kv : m_meshes) { m_dev.Destroy(kv.second.vb); m_dev.Destroy(kv.second.ib); }
     m_streamer->Clear();
+    m_screenFx.Destroy();
     m_sky.Destroy();
     m_post.Destroy();
     m_particles.Destroy();
@@ -424,6 +435,10 @@ void SceneRenderer::BuildPasses() {
     pass(m_particlesTried, m_particlesOk, "particle pass", m_particles.Init(m_dev), m_particles.Error());
     pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
     pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
+    // The screen effects are made again on their next use (they are off unless asked for).
+    m_screenFx.Destroy();
+    for (int i = 0; i < 2; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); }
+    m_screenTried = m_screenOk = false;
 }
 
 namespace {
@@ -441,7 +456,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -768,6 +783,64 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
 
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
 // the OpenGL renderer's DrawLinearDepth: transparent and wireframe materials are left out; the far plane is "no occlusion".
+// An opaque item of the frame for a pass that draws only the opaque meshes (linear depth, motion, surface): skips
+// transparent, wireframe and empty ones, picks `plain` or (GPU-skinned) `skinned` and binds the geometry. Null: skip it.
+PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned) {
+    GameObject* go = it.go;
+    MeshRenderer* mr = it.mr;
+    if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) return nullptr;
+    const Mesh& mesh = *it.mesh;
+    if (mesh.vertices.empty() || mesh.triangles.size() < 3) return nullptr;
+    const SkinnedMesh* skin = GpuSkin(go, mesh, it.batched);
+    PassProgram& prog = skin ? skinned : plain;
+    if (!prog.Valid()) return nullptr;
+    if (skin ? !BindSkinned(*skin, mesh, &it.model) : !BindDrawGeometry(go, mesh, it.batched)) return nullptr;
+    return &prog;
+}
+
+// The motion pass (mode 0: screen motion and distance) or the surface pass (mode 1: normal and how much it mirrors) of
+// the opaque items, into the screen effects' targets (motion.okayshader). Rasterized with the jittered matrix; the motion
+// from this and the last frame's matrices without the jitter, and each object's last model matrix (skinned objects: the
+// object's motion only).
+void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h) {
+    ViewDesc v;
+    v.target = mode == 0 ? m_screenFx.Motion() : m_screenFx.Surface();
+    v.width = w; v.height = h;
+    v.clearColor = true;   // alpha 0: no surface
+    v.clearDepth = true;
+    m_dev.SetView(view, v);
+    const Caps& caps = m_dev.GetCaps();
+    const Mat4 jit = DeviceClip(jitteredVp, caps);
+    const Mat4 prevVp = m_havePrevVp ? m_prevVp : vp;
+    for (const visibility::Item& it : visibility::Current().items) {
+        PassProgram* pp = BindOpaqueItem(it, m_motionProg[mode], m_motionSkinProg[mode]);
+        if (!pp) continue;
+        PassProgram& prog = *pp;
+        GameObject* go = it.go;
+        MeshRenderer* mr = it.mr;
+        Mat4 prevFromCur;   // identity: did not move (or first seen)
+        if (mode == 0 && !it.batched) {
+            auto pm = m_prevModels.find(go);
+            if (pm != m_prevModels.end() && pm->second.frame + 1 == m_frame) prevFromCur = pm->second.model * it.model.Inverse();
+            m_prevModels[go] = PrevModel{it.model, m_frame};
+        }
+        prog.Uniform("u_mJitViewProj", jit.m);
+        prog.Uniform("u_mViewProj", vp.m);
+        prog.Uniform("u_mPrevViewProj", prevVp.m);
+        prog.Uniform("u_mModel", it.model.m);
+        prog.Uniform("u_mPrevFromCur", prevFromCur.m);
+        prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
+        // How much it mirrors: its reflectivity or metalness, faded by the roughness its gloss implies (lit's rule).
+        const float rough = std::min(std::max(1.0f - (mr->shininess - 4.0f) / 124.0f, 0.0f), 1.0f);
+        const float mirror = std::max(mr->reflectivity, mr->metallic) * (1.0f - rough) * (1.0f - rough);
+        prog.Uniform4("u_mMat", std::min(std::max(mirror, 0.0f), 1.0f));
+        RenderState st;
+        st.depth = RenderState::Depth::LessEqual;
+        st.cull = RenderState::Cull::None;
+        prog.Submit(view, st);
+    }
+}
+
 void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h) {
     (void)scene;
     ViewDesc v;
@@ -778,14 +851,9 @@ void SceneRenderer::DrawLinearDepth(const Scene& scene, const Mat4& vp, const Ve
     m_dev.SetView(kDepthView, v);
     const Caps& caps = m_dev.GetCaps();
     for (const visibility::Item& it : visibility::Current().items) {
-        GameObject* go = it.go;
-        MeshRenderer* mr = it.mr;
-        if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) continue;
-        const Mesh& mesh = *it.mesh;
-        if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
-        const SkinnedMesh* skin = GpuSkin(go, mesh, it.batched);
-        PassProgram& prog = skin ? m_skinDepthProg : m_depthProg;
-        if (skin ? !BindSkinned(*skin, mesh, &it.model) : !BindDrawGeometry(go, mesh, it.batched)) continue;
+        PassProgram* pp = BindOpaqueItem(it, m_depthProg, m_skinDepthProg);
+        if (!pp) continue;
+        PassProgram& prog = *pp;
         const Mat4 clipVp = DeviceClip(vp, caps);
         prog.Uniform("u_ldViewProj", clipVp.m);
         prog.Uniform("u_ldModel", it.model.m);
@@ -962,7 +1030,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const Caps& caps = m_dev.GetCaps();
     const auto& rs = scene.renderSettings;
     if (samples < 1) samples = 1;
+    // The anti-aliasing mode (ScreenEffects.hpp): TAA, edge smoothing and off draw one sample; MSAA at least four.
+    const AntiAliasing aa = m_screenSettings.antiAliasing;
+    if (aa == AntiAliasing::Temporal || aa == AntiAliasing::EdgeSmoothing || aa == AntiAliasing::Off) samples = 1;
+    else if (aa == AntiAliasing::Msaa && samples < 4) samples = 4;
     if (samples > caps.maxSamples) samples = caps.maxSamples;
+    const bool taaOn = aa == AntiAliasing::Temporal, ssrOn = m_screenSettings.ssr.on;
+    if (!taaOn) m_screenFx.ResetHistory();
 
     // The frame passes, made on first use. One that cannot be built is reported once and left out from then on (the frame
     // is complete without it), as the old renderers do with their RHI passes.
@@ -976,7 +1050,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     };
     // The post chain (bloom, grading, exposure, ...) wants linear colour out of the mesh shader into a float target when
     // the filmic tone curve is on; with everything off the frame takes the plain RGBA8 path (the OpenGL renderer's rule).
-    const bool chain = PostActive(rs) &&
+    const bool chain = (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing) &&
         ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; });
     const bool hdr = chain && rs.tonemap;
     if (w <= 0 || h <= 0 || !EnsureTargets(w, h, hdr, samples, chain)) {
@@ -1085,19 +1159,26 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
 
     // ---- the colour pass ----------------------------------------------------------------------------------------------
+    // With TAA every frame is drawn a sub-pixel off (the Halton cycle): `cvp` is the colour pass's view-projection.
+    Mat4 cvp = vp;
+    if (taaOn) {
+        float jx = 0.0f, jy = 0.0f;
+        TaaJitter(m_frame, m_screenSettings.taa.jitterFrames, &jx, &jy);
+        cvp = JitterMatrix(2.0f * jx / (float)w, 2.0f * jy / (float)h) * vp;
+    }
     ViewDesc cv;
     cv.target = m_colorTarget;
     cv.width = w; cv.height = h;
     cv.clearColor = true; cv.clearDepth = true;
     for (int i = 0; i < 4; ++i) cv.clear[i] = clear ? clear[i] : 0.0f;
     cv.camera = true;   // the particles read bgfx's u_viewProj
-    std::memcpy(cv.proj, vp.m, sizeof cv.proj);
+    std::memcpy(cv.proj, cvp.m, sizeof cv.proj);
     m_dev.SetView(kColorView, cv);
 
     // The sky first, behind everything (no depth): the procedural sky, or the Colour gradient while the chain runs.
     if (SkyPass::Wanted(scene, chain) &&
         ensure(m_skyTried, m_skyOk, "sky pass", [&](std::string& why) { const bool k = m_sky.Init(m_dev); if (!k) why = m_sky.Error(); return k; })) {
-        m_sky.Draw(kColorView, scene, vp, eye, w, h, hdr, m_quad);
+        m_sky.Draw(kColorView, scene, cvp, eye, w, h, hdr, m_quad);
         m_stats.sky = true;
     }
 
@@ -1185,7 +1266,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
     const float localAtlasU[4] = {localOn ? 1.0f : 0.0f, (float)std::max(plan.tileSize, 1), caps.originBottomLeft ? 1.0f : 0.0f, 0.0f};
     const TextureHandle localTex = m_dev.RenderTargetDepth(localOn ? m_local : m_noShadow);
-    const Mat4 viewProj = toDevice * vp;
+    const Mat4 viewProj = toDevice * cvp;
     // Flat contact shadows stand in for real ones only when the sun casts but its shadow map is not drawn (Shadows off).
     const LightSample* sunL = SceneLights::Sun();
     const bool sunCasts = !sunL || (sunL->castShadows && sunL->shadowStrength > 0.0f);
@@ -1466,7 +1547,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                    [&](std::string& why) { const bool k = m_contactProg.Build(m_dev, "contactshadow"); if (!k) why = m_contactProg.Error(); return k; }) &&
             (gpuSkin ? BindSkinned(*gpuSkin, mesh, nullptr) : BindDrawGeometry(go, mesh, it.batched))) {
             PassProgram& cp = gpuSkin ? m_skinContactProg : m_contactProg;
-            const Mat4 smvp = toDevice * (vp * (Mat4::PlanarShadow(mr->groundShadowY + 0.01f, lightTravel) * model));
+            const Mat4 smvp = toDevice * (cvp * (Mat4::PlanarShadow(mr->groundShadowY + 0.01f, lightTravel) * model));
             cp.Uniform("u_csMvp", smvp.m);
             cp.Uniform4("u_csAlpha", mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength);
             RenderState cs;
@@ -1494,7 +1575,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
         if (any && ensure(m_particlesTried, m_particlesOk, "particle pass",
                           [&](std::string& why) { const bool k = m_particles.Init(m_dev); if (!k) why = m_particles.Error(); return k; })) {
-            m_stats.particles = (std::uint32_t)m_particles.Draw(kColorView, scene, vp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this);
+            m_stats.particles = (std::uint32_t)m_particles.Draw(kColorView, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this);
             m_stats.particleBatches = (std::uint32_t)m_particles.LastBatches();
         }
     }
@@ -1515,18 +1596,58 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         return true;
     };
     PostVignetteHandled() = chain && rs.vignette + rs.vignettePulse > 0.0f;
+
+    // ---- screen effects before the chain: the motion (and surface) pass, screen-space reflections ----------------------
+    std::uint16_t postView = kPostView;
+    const bool screenFx = (taaOn || ssrOn) &&
+        ensure(m_screenTried, m_screenOk, "screen effects", [&](std::string& why) {
+            bool k = m_screenFx.Init(m_dev);
+            if (!k) { why = m_screenFx.Error(); return false; }
+            for (int mode = 0; mode < 2 && k; ++mode) {
+                k = m_motionProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}});
+                if (!k) { why = m_motionProg[mode].Error(); break; }
+                // The SKINNED variant only where the lit program has one (GPU skinning on this device).
+                if (m_skinProg.Valid()) m_motionSkinProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"SKINNED", 1.0f}});
+            }
+            return k;
+        }) && m_screenFx.EnsureTargets(w, h, ssrOn);
+    if (screenFx) {
+        DrawMotion(postView++, 0, cvp, vp, eye, w, h);
+        m_stats.screenPasses += 1;
+        if (ssrOn) {
+            DrawMotion(postView++, 1, cvp, vp, eye, w, h);
+            // The sky's colours in the frame's light (linear when the frame is).
+            auto col = [&](const Color& c, float* out) {
+                const float v[3] = {c.r, c.g, c.b};
+                for (int i = 0; i < 3; ++i) out[i] = hdr ? std::pow(v[i], 2.2f) : v[i];
+            };
+            float top[3], hor[3], bot[3];
+            col(rs.skyTop, top); col(rs.skyHorizon, hor); col(rs.skyBottom, bot);
+            const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
+            const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
+                                                             hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
+                                                             m_screenSettings.ssr, start, top, hor, bot);
+            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 2; }
+            else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
+        }
+    }
+    std::uint16_t postEnd = postView;
     if (chain) {
         const rhi::PostChainSettings ps = rhi::PostSettingsFor(rs, hdr);
         if (ps.ao || ps.dof) withDepth();
-        const std::uint16_t end = m_post.Apply(kPostView, pt, ps);
-        if (end == kPostView) { m_error = "post chain: " + m_post.Error(); return false; }
+        rhi::PostChainSettings psa = ps;
+        if (aa == AntiAliasing::EdgeSmoothing) psa.edgeSmooth = true;
+        else if (aa != AntiAliasing::Default) psa.edgeSmooth = false;
+        const std::uint16_t end = m_post.Apply(postView, pt, psa);
+        if (end == postView) { m_error = "post chain: " + m_post.Error(); return false; }
+        postEnd = end;
         m_stats.postChain = true;
         m_stats.postPasses = (std::uint32_t)m_post.LastPasses();
         readFrom = m_out;
     } else {
         // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the
         // old renderers. Any failure skips the effect (the frame is complete without it).
-        std::uint16_t view = kPostView;
+        std::uint16_t view = postView;
         const bool wantAo = SSAOEnabled(), wantBloom = BloomEnabled();
         if ((wantAo || wantBloom) &&
             ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; })) {
@@ -1539,7 +1660,20 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 m_stats.postPasses += (std::uint32_t)m_post.LastPasses();
             }
         }
+        postEnd = view;
     }
+
+    // ---- temporal anti-aliasing on the finished picture -----------------------------------------------------------------
+    if (screenFx && taaOn) {
+        const RenderTargetHandle t = m_screenFx.ApplyTaa(postEnd, m_dev.RenderTargetColor(readFrom), w, h, m_screenSettings.taa);
+        if (t.Valid()) { readFrom = t; m_stats.taa = true; m_stats.screenPasses += 1; }
+        else Log::Error("[OkayRenderer] temporal anti-aliasing: ", m_screenFx.Error());
+    }
+    m_prevVp = vp;
+    m_havePrevVp = true;
+    if ((m_frame % 300u) == 0u)
+        for (auto it = m_prevModels.begin(); it != m_prevModels.end();)
+            it = m_frame - it->second.frame > 300u ? m_prevModels.erase(it) : std::next(it);
 
     picture = readFrom;
     return true;

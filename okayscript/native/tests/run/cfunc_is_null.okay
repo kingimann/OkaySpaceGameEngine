@@ -1,0 +1,39 @@
+module main
+
+// design note 83: `f.IsNull()` tells whether a C function pointer is null, as C leaves an unset callback. It needs no
+// `unsafe` (it reads the address only; calling one still does). The pointers here are made from addresses, so the
+// program runs on every target (an `export "C"` function in an executable is linux-x64 only); none is called.
+
+struct Hooks {
+    public extern "C" (long) => long onValue
+    public extern "C" () => int onDone
+}
+
+function Count(Hooks h) -> int {
+    int n = 0
+    if (!h.onValue.IsNull()) {
+        n += 1
+    }
+    if (!h.onDone.IsNull()) {
+        n += 1
+    }
+    return n
+}
+
+function main() {
+    unsafe {
+        unsigned long zero = 0
+        unsigned long somewhere = 4096
+        var none = zero as extern "C" (long) => long
+        var set = somewhere as extern "C" (long) => long
+        var doneNone = zero as extern "C" () => int
+        var doneSet = somewhere as extern "C" () => int
+        print(none.IsNull())
+        print(set.IsNull())
+        print(Count(Hooks { onValue = none, onDone = doneNone }))
+        print(Count(Hooks { onValue = set, onDone = doneNone }))
+        print(Count(Hooks { onValue = set, onDone = doneSet }))
+        extern "C" (long) => long again = (set as unsigned long - 4096) as extern "C" (long) => long
+        print(again.IsNull())
+    }
+}

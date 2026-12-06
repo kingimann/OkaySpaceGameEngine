@@ -179,6 +179,7 @@ std::unique_ptr<TypeRef> CloneType(const TypeRef* t) {
     c->size = CloneExpr(t->size.get());
     c->args = CloneTypes(t->args);
     c->cFunc = t->cFunc;
+    c->constView = t->constView;
     c->error = CloneType(t->error.get());
     c->line = t->line;
     c->col = t->col;
@@ -581,6 +582,7 @@ private:
     const Type *i8, *i16, *i32, *i64, *u8, *u16, *u32, *u64, *boolT, *strT, *voidT, *f32T, *f64T, *charT;
     std::map<const Type*, const Type*> ptrs;
     std::map<const Type*, const Type*> slices;
+    std::map<const Type*, const Type*> constSlices;  // `const T[]` (design note 83)
     std::map<std::pair<const Type*, long long>, const Type*> arrays;
     std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> funcTypes;
     std::map<std::tuple<std::vector<const Type*>, const Type*, const Type*>, const Type*> cFuncTypes;
@@ -727,12 +729,14 @@ private:
         arrays[key] = t;
         return t;
     }
-    const Type* SliceOf(const Type* elem) {
-        auto it = slices.find(elem);
-        if (it != slices.end()) return it->second;
-        const Type* t = Make(Type::Kind::Slice, WithDim(elem->name, "[]"), 16, 8);
+    const Type* SliceOf(const Type* elem, bool constView = false) {
+        auto& cache = constView ? constSlices : slices;
+        auto it = cache.find(elem);
+        if (it != cache.end()) return it->second;
+        const Type* t = Make(Type::Kind::Slice, (constView ? "const " : "") + WithDim(elem->name, "[]"), 16, 8);
         const_cast<Type*>(t)->elem = elem;
-        slices[elem] = t;
+        const_cast<Type*>(t)->constView = constView;
+        cache[elem] = t;
         return t;
     }
     // A slice points into another value, so (until the borrow rules of stage 5) one may only be a local variable or
@@ -799,9 +803,42 @@ private:
     // such a parameter is a direct call that OkayCodegen can inline: `Count(xs, (x) => x > 3)` costs what the loop
     // written by hand costs. One copy per function and list of lambdas; g itself stays for function values.
     std::map<std::pair<int, std::vector<std::pair<int, const Type*>>>, int> specials_;
+    // Whether t names a type parameter somewhere in it (a body checked against its constraints, never compiled).
+    bool NamesParam(const Type* t, int depth = 0) const {
+        if (!t || depth > 16) return false;
+        switch (t->kind) {
+        case Type::Kind::Param: return true;
+        case Type::Kind::Struct:
+            for (const Type* a : P.structs[static_cast<std::size_t>(t->structId)].targs)
+                if (NamesParam(a, depth + 1)) return true;
+            return false;
+        case Type::Kind::Enum:
+            for (const Type* a : P.enums[static_cast<std::size_t>(t->enumId)].targs)
+                if (NamesParam(a, depth + 1)) return true;
+            return false;
+        case Type::Kind::Func:
+            for (const Type* a : t->fparams)
+                if (NamesParam(a, depth + 1)) return true;
+            return NamesParam(t->fresult, depth + 1);
+        default: return t->elem && NamesParam(t->elem, depth + 1);
+        }
+    }
+    // Whether the code being checked is only checked, never compiled: the instance a generic with constraints is
+    // checked as (its type arguments are the type parameters), or a lambda written in one.
+    bool CheckOnlyHere() const {
+        const FuncInfo* f = Outermost();
+        if (!f) return false;
+        if (f->templateCheck) return true;
+        for (const auto& b : f->tbind)
+            if (NamesParam(b.second)) return true;
+        return false;
+    }
     int Specialize(Expr& e, int idx, std::size_t first) {
         const FuncInfo& g0 = P.funcs[static_cast<std::size_t>(idx)];
         if (!Specializable(g0) || e.spawn) return idx;
+        // design note 83: a copy made for a lambda of a body that is only checked would be compiled and call that
+        // lambda, which is not (the link failed: "missing symbol F<H>.lambda"); that body calls g itself
+        if (CheckOnlyHere()) return idx;
         std::vector<std::pair<int, const Type*>> over;
         for (std::size_t i = 0; i + 1 < e.kids.size() && first + i < g0.params.size(); ++i) {
             const std::size_t p = first + i;
@@ -972,7 +1009,7 @@ private:
                      "a slice inside an array or another slice is not in the language yet (stage 5: borrows)");
             if (el->kind == Type::Kind::Struct) Layout(el->structId);
             if (el->kind == Type::Kind::Enum) LayoutEnum(el->enumId);
-            if (r.kind == TypeRef::Kind::Slice) return SliceOf(el);
+            if (r.kind == TypeRef::Kind::Slice) return SliceOf(el, r.constView);
             if (const Type* en = SizeEnum(*r.size, ms)) return EnumArrayOf(el, en);  // `T[E]` (round E3)
             i128 n = SizeConst(*r.size, ms);
             if (n < 1) FailAt("OS2021", *r.size, "an array needs at least 1 element, not " + Dec(n));
@@ -1079,6 +1116,7 @@ private:
             for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
             instLine_ = r.line;
             instCol_ = r.col;
+            instFile_ = ms.file;
             return sid >= 0 ? InstStruct(sid, args) : InstEnum(eid, args);
         }
         if (n == "dynamic")  // okay.dynamic is loaded when a file writes the word (Frontend.cpp); not found means it was not
@@ -1732,7 +1770,12 @@ private:
         auto it = structInst.find(key);
         if (it != structInst.end()) return P.structs[static_cast<std::size_t>(it->second)].type;
         const StructInfo& tp = P.structs[static_cast<std::size_t>(templ)];
-        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, "");
+        std::string at;  // where the type is named (`OrderedMap<P, int>`), for the message when a constraint is not met
+        if (instFile_ >= 0 && static_cast<std::size_t>(instFile_) < P.files.size() && instLine_ > 0)
+            at = P.files[static_cast<std::size_t>(instFile_)]->path + ":" + std::to_string(instLine_) + ":" +
+                 std::to_string(instCol_);
+        instFile_ = -1;
+        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at);
         if (tp.module == "okay.sync") CheckSyncInstance(tp.module + "." + tp.name, args);  // design note 30
         else
             for (const Type* a : args) GuardStays(a, tp.name + "<" + a->name + ">", instLine_, instCol_);
@@ -4469,6 +4512,9 @@ private:
                 if (dyn || ct == strT || IsTextString(ct))
                     FailAt("OS2161", *s.expr, "`foreach (ref ..)` changes items in place: it walks a List, a Map, an array "
                                               "or a slice, found " + ct->name);
+                if (ct->kind == Type::Kind::Slice && ct->constView)
+                    FailAt("OS2022", *s.expr, "`foreach (ref ..)` changes items in place, but " + ct->name +
+                                              " is a read-only view: walk it with `foreach (x in ..)`");
                 if (ct->kind != Type::Kind::Slice && !IsTemporary(*s.expr)) {
                     int root = Changeable(*s.expr);
                     if (root >= 0 && s.expr->kind == ExprKind::Name) fn->vars[static_cast<std::size_t>(root)].addrTaken = true;
@@ -5067,7 +5113,23 @@ private:
         if (root->kind == ExprKind::Name && root->isConst)
             FailAt("OS2022", *root, "`" + root->text + "` is a constant: it cannot be changed");
         if (const Expr* ca = ConstArrayRoot(e)) ConstArrayChanged(*ca, e, "its items cannot be changed");
+        if (const Expr* view = ConstViewRoot(e))
+            FailAt("OS2022", e, "`" + (view->kind == ExprKind::Name ? view->text : std::string("this")) + "` is a " +
+                                    view->ty->name + ", a read-only view: its items cannot be changed through it");
         return -1;
+    }
+    // The `const T[]` view (design note 83) whose item the checked place `e` is (or is a field or item inside), or null.
+    static const Expr* ConstViewRoot(const Expr& e) {
+        const Expr* p = &e;
+        while (p->kind == ExprKind::Field || p->kind == ExprKind::Index) {
+            if (p->kids.empty() || !p->kids[0]->ty) return nullptr;
+            const Type* bt = p->kids[0]->ty;
+            if (p->kind == ExprKind::Field && (bt->isClass || bt->kind == Type::Kind::Ptr)) return nullptr;
+            if (p->kind == ExprKind::Index && bt->kind == Type::Kind::Slice) return bt->constView ? p->kids[0].get() : nullptr;
+            if (p->kind == ExprKind::Index && bt->kind != Type::Kind::Array) return nullptr;
+            p = p->kids[0].get();
+        }
+        return nullptr;
     }
     // The function being checked is the Init (or the starting values) of class t, which sets its fields.
     bool InOwnInit(const Type* t) const {
@@ -5131,10 +5193,19 @@ private:
             return;
         }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
-            if (const Expr* ca = ConstArrayRoot(e))
-                ConstArrayChanged(*ca, e, "it is not lent as a slice (a slice can change its items)");
+            if (!to->constView)
+                if (const Expr* ca = ConstArrayRoot(e))
+                    ConstArrayChanged(*ca, e, "it is lent only where a read-only `const " + WithDim(to->elem->name, "[]") +
+                                                  "` is wanted (`" + to->name + "` can change its items)");
             e.toSlice = true;
             return;
+        }
+        // design note 83: a slice lends its items to be read where a `const T[]` is wanted (the same two words); a
+        // `const T[]` never becomes a `T[]`, which could change them
+        if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Slice && from->elem == to->elem) {
+            if (to->constView) return;
+            FailAt("OS2022", e, "expected " + to->name + ", found " + from->name + ": a read-only view cannot be lent "
+                                "where its items could be changed (make what takes it a `" + from->name + "` too)");
         }
         if (to == strT && IsTextString(from)) {
             // round E5 (X28, owner default 9): a string where a string_view is wanted is read as its view, `s.AsStr()`;
@@ -6085,10 +6156,9 @@ private:
             }
             if (haveLo && haveHi && lo > hi)
                 FailAt("OS2023", *e.kids[1], "the range " + Dec(lo) + ".." + Dec(hi) + " runs backwards");
-            if (bt->kind == Type::Kind::Array)
-                if (const Expr* ca = ConstArrayRoot(*e.kids[0]))
-                    ConstArrayChanged(*ca, e, "a part of it is not lent as a slice (a slice can change its items)");
-            return bt == strT ? strT : SliceOf(bt->elem);
+            if (bt == strT) return strT;
+            // a part of a constant array or of a `const T[]` is itself read-only (design note 83)
+            return SliceOf(bt->elem, bt->constView || (bt->kind == Type::Kind::Array && ConstArrayRoot(*e.kids[0])));
         }
         case ExprKind::ArrayLit: {
             const Type* elemWant = want && (want->kind == Type::Kind::Array || want->kind == Type::Kind::Slice) ? want->elem : nullptr;
@@ -6659,6 +6729,11 @@ private:
             Require(*e.kids[1], Check(*e.kids[1], strT), strT);
             e.builtin = member == "Find" ? kStrFind : member == "StartsWith" ? kStrStarts : kStrEnds;
             return member == "Find" ? i64 : boolT;
+        }
+        if (bt->kind == Type::Kind::CFunc && member == "IsNull") {  // design note 83: no address (a null from C)
+            if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`IsNull` takes no arguments, got " + std::to_string(nargs));
+            e.builtin = kCFuncIsNull;
+            return boolT;
         }
         if (bt->kind == Type::Kind::Slice && member == "Data") {  // round E8: a slice's first item, as string_view's
             if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`Data` takes no arguments, got " + std::to_string(nargs));
@@ -7381,6 +7456,7 @@ private:
             std::vector<const Type*> targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), tp.name, pre);
             instLine_ = callee.line;
             instCol_ = callee.col;
+            instFile_ = fn ? fn->file : mod ? mod->file : -1;
             t = InstStruct(sid, targs);
         } else {
             TypeRef r;
@@ -7569,6 +7645,7 @@ private:
     }
     // Making an instance of okay.sync's Atomic, Mutex, Channel or Shared checks what it may hold.
     int instLine_ = 0, instCol_ = 0;
+    int instFile_ = -1;  // the file of instLine_ when a written type names a generic struct (Resolve sets it)
     void CheckSyncInstance(const std::string& tn, const std::vector<const Type*>& args) {
         if (args.size() != 1) return;
         const Type* a = args[0];
@@ -8140,6 +8217,20 @@ private:
         out.assign(rev.rbegin(), rev.rend());
         return e && e->kind == ExprKind::Name ? e->var : -1;
     }
+    // Whether an index inside the place `e` (not the place's own root) uses variable v: `x.items[x.n]` reads x.n.
+    static bool ReachesRoot(const Expr& e, int v) {
+        const Expr* p = &e;
+        while (p && (p->kind == ExprKind::Field || p->kind == ExprKind::Index)) {
+            if (p->kind == ExprKind::Index) {
+                std::vector<int> used;
+                Roots(*p->kids[1], used);
+                for (int u : used)
+                    if (u == v) return true;
+            }
+            p = p->kids[0].get();
+        }
+        return false;
+    }
     static bool Overlap(const Expr* a, const Expr* b) {
         std::vector<std::string> pa, pb;
         int ra = Path(a, pa), rb = Path(b, pb);
@@ -8230,12 +8321,24 @@ private:
                 // a number, bool, char or pointer is read into a register before the call starts: a copy, so reading the
                 // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address
                 if (o->ty && !o->ty->IsAggregate()) continue;
+                // another part of the same value, read by its address while one part is lent (`F(ref this.bits,
+                // this.info)`): different fields, or items at different constant indexes, cannot overlap (design note 83)
+                {
+                    std::vector<std::string> path;
+                    if (Path(o, path) == l.first && !Overlap(l.second, o) && !ReachesRoot(*o, l.first)) continue;
+                }
                 std::vector<int> used;
                 Roots(*o, used);
                 for (int u : used)
-                    if (u == l.first)
-                        FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(u)].name +
-                                                 "` is lent to be changed in this call, so it cannot be used again in it");
+                    if (u == l.first) {
+                        const std::string nm = fn->vars[static_cast<std::size_t>(u)].name;
+                        if (l.second->kind == ExprKind::Field || l.second->kind == ExprKind::Index)  // a part is lent
+                            FailAt("OS2049", *o, "a part of `" + nm + "` is lent to be changed in this call, and this "
+                                                 "reads that same part (or all of `" + nm + "`): only a different field, "
+                                                 "or an item at a different constant index, can be read beside it; copy "
+                                                 "it into a variable first");
+                        FailAt("OS2049", *o, "`" + nm + "` is lent to be changed in this call, so it cannot be used again in it");
+                    }
             }
         }
     }
@@ -10499,7 +10602,7 @@ private:
                 FailAt("OS2161", place, "`ref` names a place inside a variable: call this on a variable (`ref var x = items.At(i)`)");
         } else if (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Slice) {
             lent = RootVar(root->kids[0].get());
-            changeable = true;  // a slice's items can be changed through it
+            changeable = !root->kids[0]->ty->constView;  // a slice's items can be changed through it (not a `const T[]`)
         } else if (root->kind == ExprKind::Unary && root->op == "*") {
             changeable = true;  // unsafe code's own memory
         } else if (root->kind == ExprKind::Name && root->global >= 0) {

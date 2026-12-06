@@ -6533,7 +6533,7 @@ changed (it already had `~`; it has no `for i in a..b`, constant arrays or these
   items; there is no read-only slice type yet). One helper, `ConstArrayRoot`, walks fields and array items down to the
   name, so a field of an item (`kPoints[1].x = 0`) is caught too. Inside a function a constant array is OS2011 (declare
   it in the module). Not done: placing them in a read-only section (they are in `.data` like module variables; only
-  `unsafe` pointer casts could write them), and lending them as a read-only view.
+  `unsafe` pointer casts could write them), and lending them as a read-only view. (Both done in section 83.)
 - **`math.RoundEven`.** IEEE 754-2019 roundToIntegralTiesToEven, on the bits as `Round` is: |x| >= 2^52 (and inf) is
   returned, a NaN as `x + x` (so a signaling NaN comes back quiet, as the standard and `nearbyint` do); |x| < 0.5 gives
   a zero of x's sign; 0.5 <= |x| < 1 gives a signed 0 for exactly 0.5 and 1 otherwise; otherwise the integer's lowest
@@ -6575,3 +6575,83 @@ standard's definitions of `std::min` and `std::max` (the comparison `b < a`, ret
 binary64 and binary32 layouts, and our own parser and checker. The `for`-head rule is the general idea of keeping a
 `{` for the body in an unparenthesised condition, written for our parser. No code was taken from another compiler or
 library. Our own code. Possible IP conflicts: none found.
+
+## 83. Language gaps from the ports, part 2: read-only slices, ref fields, IsNull, ordered collections (2026-12-06)
+
+Six more gaps the comparative ports reported, closed in the native compiler (`okayscript/native/`) and okay.collections.
+Native programs on linux-x64, linux-arm64 and windows-x64; the script VM is not changed.
+
+- **A lambda in a generic with an interface constraint.** `function Via<H: Hasher>(H h) -> int { return Each(3, (int
+  v) => v * 2) }` failed to link: "missing symbol main.Via<H>.lambda". A generic with constraints is checked once as
+  an instance whose type arguments are its own type parameters (`templateCheck`, section 2.3); that instance and its
+  lambdas are never compiled (Lower's `CheckOnly`). But a call that passes a lambda makes a copy of the callee for that
+  lambda (round E6, X12, `Specialize`), and the copy is an ordinary function: it was compiled and called the lambda
+  that was not. Now no copy is made while checking a body that is only checked (`CheckOnlyHere`: the outermost
+  function is the `templateCheck` instance or binds a type that names a type parameter, `NamesParam`); the body calls
+  the callee itself there, which costs nothing as it is never compiled. Each real instance (`Via<H1>`) still gets its
+  copies. Without a constraint there is no such check, which is why it worked.
+- **`ref` one field, read another, in one call.** `ReadFrame(data, ref bits, info, n)` in a method with `ref this`
+  was OS2049 (`this` lent and used again), though `F(ref a, ref b)` on two fields was accepted (`Overlap`). The rule
+  (`ExclusiveCheck`): an aggregate argument that is read (passed by its address) beside a lent place of the same
+  variable is fine when it is a different part: its path (`Path`) starts at the same variable, `Overlap` says the two
+  places do not overlap (different fields, or items at different constant indexes), and no index in it uses the
+  variable itself (`ReachesRoot`). Reading the lent field, a part of it, an item at an index that is not a constant
+  (`arr[i]` beside `ref arr[0]`) or the whole value stays OS2049, now with the message "a part of `this` is lent to be
+  changed in this call, and this reads that same part (or all of `this`) ...". Numbers were already fine (copied before
+  the call).
+- **`f.IsNull()` on a C function pointer** (`Type::Kind::CFunc`, builtin `kCFuncIsNull`): true when the address is 0.
+  Lowered to one compare (`Ceq` with 0). It needs no `unsafe`, as it only reads the address; calling still does. Any
+  argument is OS2005; on an OkayScript function value (never null) it is OS2010 (no such method).
+- **OrderedMap, OrderedSet, PriorityQueue** (okay.collections, at the end). `OrderedMap<K: Ordered, V>` keeps two
+  Lists, the keys sorted by `<` and the values beside them: a binary search finds a key (`LowerBound`, `UpperBound`,
+  `IndexOf`); `Set` inserts in place (moving the entries after it, O(n), which is quick at the sizes engine tables have
+  and keeps the walk a plain array walk); `Keys()` is a `const K[]` (changing a key in place would break the order),
+  `Values()` a `V[]`; `KeyAt`, `ValueAt`, `Get`, `At`, `Has`, `Remove`, `RemoveIndex`, `Clear`, `Length`. Two keys are
+  the same when neither is below the other, so a struct key uses its `Compare`. A NaN key (float or double, checked
+  with `when K == float || K == double`) is a panic: it is neither below nor above anything, so a sorted order cannot
+  hold it. `OrderedSet<T: Ordered>` is the keys alone (`Add` returns false when the value is there). `PriorityQueue<T:
+  Ordered>` is a binary min-heap in a List: `Push` sifts up, `Pop` swaps the root with the last item, takes it out and
+  sifts down (the smaller child, while it is below), `Peek` reads the root; equal items come out in no fixed order.
+  An OS2062 for a type argument of a generic struct that does not meet a constraint now says where the type was
+  written ("(used at file:line:col)"), as it did for functions.
+- **`okayscript fmt`.** Two layouts were wrong. (1) `return if (odd) (x >> 1) ^ m else x` lost the space after the
+  condition and became `if (odd)(x >> 1)`, which reads as a call: after the `)` that closes a condition (`condClose`),
+  a `(` is now spaced. (2) `for i in 0..n` without braces, its body on the next line, did not indent the body. A pre-pass
+  marks the last piece of such a head (`headEnd`) when the line has no `{` and no body began on it (a value-ending piece
+  followed by a name, number or text at depth 0 means `for i in 0..n s += 1`), and the next line is indented as the
+  body of `for (...)` is. Every `.okay` file in okayscript/okay, tests/run and selfhost still formats idempotently and
+  compiles to the same IR (`tests/fmt/run_fmt.sh`).
+- **Constant arrays in read-only data, lent as a read-only slice.** A new type `const T[]` (`TypeRef::constView`,
+  `Type::constView`, `SliceOf(elem, true)`, named "const T[]"): the parser reads `const` before a type, which must then
+  be a slice (else OS1002). It converts from `T[]`, from an array and from a constant array (`Require`); a `const T[]`
+  never converts to a `T[]` (OS2022, "a read-only view cannot be lent where its items could be changed"). Slicing a
+  constant array or a `const T[]` gives a `const T[]` (this was refused before; `bad/const_array_slicing` now checks
+  that such a part is not lent as an `int[]`). Writes through one are refused where every write is checked
+  (`Changeable`, `ConstViewRoot` walks fields and items down to the view: assignment, `+=`, `++`, `ref` arguments), plus
+  `ref var x = view[i]` (the local is read only) and `foreach (ref ..)`. `CloneType` copies the flag, so generic
+  functions take `const T[]` (`Sum<T>(const T[] xs)`). A constant array is placed in read-only data (`Global.rodata`):
+  `.rodata` in an ELF object, `.rdata` in a COFF object and a Windows program; not when it is mapped (over 1 MiB) or,
+  in an object, holds relocations (`string_view` items: their addresses are fixed up when linked). The Linux programs
+  we write have one segment, so there it is a different section name only. Inside a function `const T[] x = ..` is a
+  constant declaration (OS2011) as before; `var x = view` keeps the type. What a `const T[]` promises is C's `const T*`
+  promise: code holding only it cannot change the items; another `T[]` to the same array can.
+- **Tests.** Run: `cfunc_is_null` (null and set pointers made from addresses, in a struct, so it runs on every
+  target), `const_slices` (constant arrays of numbers, `string_view`s and structs to `const T[]` parameters, parts,
+  arrays, `T[]`), `generic_lambda_constraint` (a lambda given to a function and to a generic, one that captures, nested
+  lambdas, a named function, a List read in a lambda, all in constrained generics), `ordered_collections` (text and int
+  keys, replace, `At`, remove, bounds, values changed in place, a set, heaps of ints, text and a struct by its
+  `Compare`, a struct key), `ref_field_beside` (fields, constant items and struct fields beside a lent field, in a
+  method and on a local). Panic: `ordered_map_nan`, `priority_queue_empty`. Bad: `const_view_write`, `_to_plain`,
+  `_ref_arg`, `_ref_local`, `_foreach_ref`, `_struct_field`, `_not_slice`, `_result`, `const_array_slice_write`,
+  `const_array_slicing` (changed, above), `const_array_slice_arg` (new message), `ref_field_same`, `_inner`,
+  `_index_var`, `_whole`, `cfunc_is_null_args`, `is_null_closure`, `ordered_map_unordered_key`,
+  `ordered_map_keys_write`, `ordered_set_items_ref`. Fmt: `tests/fmt/cases/value_and_head`.
+- **Docs.** Wiki: Data Types and Variables (constant arrays, read-only slices), Language Reference (types, constant
+  arrays), Functions and Control Flow (ref fields), Native Library Interoperability (IsNull, "Not done yet"), Standard
+  Library Reference (the three collections, an example). Try it: `docs/try_it/okayscript-lang-gaps-3.md` with
+  `examples/okayscript_native/language_gaps_3.okay`.
+
+**Written from** general algorithm knowledge (binary search over a sorted array; the binary heap's sift-up and
+sift-down, as in any algorithms textbook), the meaning of C's `const T*` for the read-only view, and our own parser,
+checker, lowering and formatter. No code was taken from another compiler or library. Our own code. Possible IP
+conflicts: none found.

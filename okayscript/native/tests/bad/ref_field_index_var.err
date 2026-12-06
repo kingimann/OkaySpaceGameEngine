@@ -1,0 +1,1 @@
+bad/ref_field_index_var.okay:13:25: error OS2049: a part of `this` is lent to be changed in this call, and this reads that same part (or all of `this`): only a different field, or an item at a different constant index, can be read beside it; copy it into a variable first

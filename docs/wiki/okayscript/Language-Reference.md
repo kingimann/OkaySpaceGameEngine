@@ -434,6 +434,7 @@ Status: **Implemented**. [Data Types and Variables](Data-Types-and-Variables) ex
 | `string_view` | a borrowed UTF-8 text view (pointer and length) | 16 bytes |
 | fixed array | `T[N]`, `T[N][M]` | N elements, stored inline |
 | slice | `T[]` | a view: pointer and length, 16 bytes |
+| read-only slice | `const T[]` | the same, but its items cannot be changed through it (design note 83); a `T[]`, an array or a constant array is lent as one |
 | raw pointer | `ptr<T>` | 8 bytes |
 | optional | `T?` (the same as `Optional<T>`) | |
 | function value | `(T, U) => R`, `() => void` | 16 bytes |
@@ -765,9 +766,11 @@ function main() -> int {
 
 A **constant array** (design note 82, native compiler, every target) is written at module level as
 `const T[N] NAME = value` or `const T[] NAME = [a, b, c]` (the length is the literal's). It is data in the program that
-is only read: index it, read `.length`, walk it with `foreach`, copy it (`var t = NAME`). Changing an item, assigning
-it, `ref` to an item, `&` of it, lending it as a slice (a slice can change its items) and `NAME[a..b]` are refused
-(OS2022); copy it to do those. Details: [Data Types and Variables](Data-Types-and-Variables#constant-arrays).
+is only read: index it, read `.length`, walk it with `foreach`, copy it (`var t = NAME`), lend it as a read-only slice
+`const T[]` (design note 83; `NAME[a..b]` is one too). Changing an item, assigning it, `ref` to an item, `&` of it and
+lending it as a `T[]` (which can change its items) are refused (OS2022); copy it to do those. It is in the program's
+read-only data. Details: [Data Types and Variables](Data-Types-and-Variables#constant-arrays) and
+[read-only slices](Data-Types-and-Variables#read-only-slices-const-t).
 
 ## Generics and constraints
 

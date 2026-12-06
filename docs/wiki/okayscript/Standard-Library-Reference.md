@@ -229,9 +229,36 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 
 ## okay.collections (prelude)
 
-File: `okayscript/okay/collections.okay`. `List<T>`, `Map<K, V>` and sorting (the hash functions are
+File: `okayscript/okay/collections.okay`. `List<T>`, `Map<K, V>`, sorting, and (design note 83) the sorted
+`OrderedMap<K, V>` and `OrderedSet<T>` and the `PriorityQueue<T>` (the hash functions are
 [okay.hash](#okayhash)'s since round E5). All three targets. Every member with its panics and examples: [Arrays and
 Collections](Arrays-and-Collections).
+
+```okayscript run
+import okay.collections as c
+
+var ages = c.OrderedMap<string_view, int>()
+ages.Set("mia", 31)
+ages.Set("ben", 28)
+ages.Set("ada", 36)
+foreach (i, name in ages.Keys()) {
+    print($"{name} {ages.ValueAt(i as unsigned long)}")
+}
+var q = c.PriorityQueue<int>()
+q.Push(5)
+q.Push(1)
+q.Push(3)
+print(q.Pop())
+print(q.Peek())
+```
+
+```output
+ada 36
+ben 28
+mia 31
+1
+3
+```
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
@@ -263,6 +290,14 @@ Collections](Arrays-and-Collections).
 | `KeyAt` | `function KeyAt(this, unsigned long slot) -> ref K` | key in a filled slot | `this slot of the Map is empty` |
 | `ValueAt` | `function ValueAt(ref this, unsigned long slot) -> ref V` | value in a filled slot | `this slot of the Map is empty` |
 | `Equals`, `Copy`, `AppendText` | `function Equals(this, Map<K, V> other) -> bool` and so on | round E3: the same keys with equal values (any order); a copy of every key and value; text `{key: value, ...}` in slot order | |
+| `OrderedMap<K: Ordered, V>` | `public struct OrderedMap<K: Ordered, V>` | design note 83: keys kept sorted by `<` (two sorted Lists): a walk is in key order; finding a key is a binary search, adding or removing one moves the entries after it; `OrderedMap<K, V>()` is empty | |
+| `Length`, `Has`, `Get`, `At`, `Remove`, `Clear` | as `Map`'s | the same meanings | `Get`, `At`: `the OrderedMap has no such key` |
+| `Set` | `function Set(ref this, own K key, own V value)` | adds the key in its place, or replaces its value | `an OrderedMap key cannot be NaN ...` |
+| `LowerBound`, `UpperBound`, `IndexOf` | `function LowerBound(this, K key) -> unsigned long` | the index of the first key not below / above `key`; the index of `key` (Length() when missing) | |
+| `KeyAt`, `ValueAt`, `RemoveIndex` | `function KeyAt(this, unsigned long i) -> ref K` | the i-th entry in key order (0 is the smallest), to read; remove it | `index out of bounds` |
+| `Keys`, `Values` | `function Keys(this) -> const K[]`, `function Values(this) -> V[]` | the keys in order as a read-only slice; the values in the same order (they can be changed: `foreach (ref v in m.Values())`) | |
+| `OrderedSet<T: Ordered>` | `public struct OrderedSet<T: Ordered>` | design note 83: distinct values kept sorted; `Add` (false when already there), `Has`, `Remove`, `At(i)`, `LowerBound`, `Length`, `Clear`, `Items() -> const T[]` | `Add`: NaN |
+| `PriorityQueue<T: Ordered>` | `public struct PriorityQueue<T: Ordered>` | design note 83: a binary min-heap: `Push`, `Pop` (the smallest by `<` first; equal items in no fixed order), `Peek`, `Length`, `IsEmpty`, `Clear` | `Pop`, `Peek`: `... on an empty PriorityQueue` |
 
 **Queries** (round E6, design note 70): on a `List`, an array, a slice, a `Map` (a key and a value), text (its
 characters), a range `(a..b)`, a struct with `Next() -> T?`, and `Iterate(start, step)` (start, step(start), ..., which

@@ -1,0 +1,1 @@
+bad/ordered_set_items_ref.okay:7:23: error OS2022: `foreach (ref ..)` changes items in place, but const int[] is a read-only view: walk it with `foreach (x in ..)`

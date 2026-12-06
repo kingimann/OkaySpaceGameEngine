@@ -1,0 +1,15 @@
+module bad_const_view
+
+const int[] K = [1, 2, 3]
+
+function Inc(ref int x) {
+    x += 1
+}
+
+function Pass(const int[] xs) {
+    Inc(ref xs[1])
+}
+
+function main() {
+    Pass(K)
+}

@@ -1,0 +1,10 @@
+module bad_ordered
+import okay.collections as c
+
+struct P {
+    public int x
+}
+
+function main() {
+    var m = c.OrderedMap<P, int>()
+}

@@ -1,0 +1,25 @@
+module main
+
+// design note 83: two layouts the formatter got wrong. An `if` value whose value starts with `(` was written as a
+// call of the condition (`if (odd)(x >> 1) ^ m`); the body of `for i in a..b` without braces, on the next line, was
+// not indented. Also `const T[]` parameters.
+
+const unsigned int[] kTable = [1, 2, 3]
+
+function Step(unsigned int x, unsigned int m) -> unsigned int {
+    bool odd = (x & 1) != 0
+    return if (odd) (x >> 1) ^ m else x >> 1
+}
+
+function Sum(const unsigned int[] xs) -> unsigned int {
+    unsigned int s = 0
+    for i in 0..xs.length
+        s += xs[i]
+    for i in 0..(xs.length - 1)
+        s += Step(xs[i], 3)
+    return s
+}
+
+function main() {
+    print(Sum(kTable))
+}

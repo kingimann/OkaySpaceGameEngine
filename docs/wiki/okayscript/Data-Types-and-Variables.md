@@ -868,9 +868,12 @@ items are numbers, `bool`, `char`, `string_view` or structs of them, as for a mo
 - Read it: `NAME[i]` (checked against the length like any array), `NAME.length`, `foreach (x in NAME)`, and as a
   value: `var t = NAME` makes a copy that can change. `public const` makes it readable from other modules
   (`tables.NAMES[2]`).
+- Lend it as a read-only slice (design note 83): a parameter `const T[] xs` takes it (and any array or `T[]`), and
+  `NAME[a..b]` is a `const T[]` ([below](#read-only-slices-const-t)). It lives in the program's read-only data (the
+  `.rodata` section of an object, `.rdata` of a Windows program).
 - Not allowed (OS2022, "is a constant array"): changing an item (`=`, `+=`, `++`), assigning the whole array, `ref` to
-  an item, `&NAME[i]`, lending it where a slice `T[]` is wanted (a slice can change its items) and `NAME[a..b]`. Copy it
-  into a variable first.
+  an item, `&NAME[i]` and lending it where a slice `T[]` is wanted (a `T[]` can change its items). Copy it into a
+  variable first.
 - `const T[] NAME = []` and `const T[] NAME = F()` are OS2020 (the length comes from a literal with at least one item;
   write `T[N]` for a call). Inside a function a constant array is OS2011: declare it in the module.
 
@@ -901,6 +904,74 @@ green
 const int[] kTable = [1, 2, 3]
 
 kTable[0] = 9
+```
+
+### Read-only slices (const T[])
+
+Status: **Implemented** (2026-12-06, design note 83), native compiler, linux-x64, linux-arm64 and windows-x64; not in
+game scripts.
+
+`const T[]` is a slice whose items are only read: the same pointer and length as `T[]` (16 bytes), and the same
+indexing, `.length`, `foreach` and `[a..b]` (which gives a `const T[]` again). Write it where a type goes: a parameter
+`function Sum(const int[] xs)`, a result, or a generic `const T[]`.
+
+- What it takes: a constant array, an ordinary array, a `T[]` and a part of any of them. So one function serves the
+  module's tables and the program's own arrays.
+- Not allowed (OS2022, "a read-only view"): changing an item through it (`xs[0] = 1`, `+=`, a field of an item), `ref`
+  to an item, `foreach (ref x in xs)`, and passing it where a `T[]` is wanted (that could change the items). The
+  other way is fine: a `T[]` is lent as a `const T[]`.
+- `const` before a type that is not a slice is OS1002 (`const int x` as a parameter). Inside a function, `const T[] x =
+  ..` is still a constant declaration (OS2011): write `var x = view`, which keeps the read-only type.
+- What it guarantees: code that has only a `const T[]` cannot change the items. Another holder of a `T[]` to the same
+  array still can, as in C's `const T*`.
+
+```okayscript run
+module main
+
+const int[] kPrimes = [2, 3, 5, 7, 11]
+
+function Sum(const int[] xs) -> long {
+    long s = 0
+    foreach (x in xs) {
+        s += x
+    }
+    return s
+}
+
+function main() {
+    print(Sum(kPrimes))
+    print(Sum(kPrimes[1..3]))
+    int[3] mine = [10, 20, 30]
+    print(Sum(mine))
+    var part = kPrimes[2..]
+    print(part.length)
+}
+```
+
+```output
+28
+8
+60
+3
+```
+
+```okayscript error=OS2022
+module main
+
+function Clear(const int[] xs) {
+    xs[0] = 0
+}
+
+function main() {
+    int[2] a = [1, 2]
+    Clear(a)
+}
+```
+
+```text
+main.okay:4:5: error OS2022: `xs` is a const int[], a read-only view: its items cannot be changed through it
+    xs[0] = 0
+    ^
 ```
 
 ## Module variables

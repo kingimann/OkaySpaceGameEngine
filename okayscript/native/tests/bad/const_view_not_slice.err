@@ -1,0 +1,1 @@
+bad/const_view_not_slice.okay:5:15: error OS1002: `const` before a type makes a read-only slice: write `const T[]`

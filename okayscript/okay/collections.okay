@@ -593,3 +593,249 @@ extend List<T> {
         }
     }
 }
+
+// ---- design note 83: OrderedMap<K, V>, OrderedSet<T> and PriorityQueue<T>. Our own code, from general algorithm
+// knowledge (binary search over a sorted array; the binary heap with sift-up and sift-down).
+//
+// OrderedMap keeps its keys sorted by `<` (any core.Ordered type: numbers, chars, text, structs with Compare) in one
+// List and the values beside them in another, so a walk in key order is a walk over two arrays: `foreach (i, k in
+// m.Keys())` with `m.ValueAt(i)`. Finding a key is a binary search (O(log n)); adding or removing one moves the items
+// after it (O(n)), which is quick for the few hundred to few thousand entries engine tables hold. Two keys are the same
+// key when neither is below the other (a NaN key is a panic: it is below nothing and nothing is below it).
+public struct OrderedMap<K: Ordered, V> {
+    List<K> keys
+    List<V> vals
+
+    public function Length(this) -> unsigned long {
+        return keys.Length()
+    }
+    // The index of the first key not below `key` (Length() when every key is below it).
+    public function LowerBound(this, K key) -> unsigned long {
+        unsigned long lo = 0
+        unsigned long hi = keys.Length()
+        while (lo < hi) {
+            unsigned long mid = lo + (hi - lo) / 2
+            if (keys.Get(mid) < key) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+    // The index of the first key above `key`.
+    public function UpperBound(this, K key) -> unsigned long {
+        unsigned long lo = 0
+        unsigned long hi = keys.Length()
+        while (lo < hi) {
+            unsigned long mid = lo + (hi - lo) / 2
+            if (key < keys.Get(mid)) {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        return lo
+    }
+    // The index of `key`, or Length() when the map does not hold it.
+    public function IndexOf(this, K key) -> unsigned long {
+        unsigned long i = LowerBound(key)
+        if (i < keys.Length() && !(key < keys.Get(i))) {
+            return i
+        }
+        return keys.Length()
+    }
+    public function Has(this, K key) -> bool {
+        return IndexOf(key) != keys.Length()
+    }
+    // The value of `key`, to read; a panic when the map has no such key (ask Has first).
+    public function Get(this, K key) -> ref V {
+        unsigned long i = IndexOf(key)
+        if (i == keys.Length()) {
+            panic("the OrderedMap has no such key")
+        }
+        return vals.Get(i)
+    }
+    // The value of `key`, to change in place; a panic when the map has no such key.
+    public function At(ref this, K key) -> ref V {
+        unsigned long i = IndexOf(key)
+        if (i == keys.Length()) {
+            panic("the OrderedMap has no such key")
+        }
+        return vals.At(i)
+    }
+    // Set the value of `key`, adding the key in its place in the order when it is new (the old value is cleaned up; so
+    // is the key passed when the map has it already).
+    public function Set(ref this, own K key, own V value) {
+        when K == float || K == double {
+            if (key != key) {
+                panic("an OrderedMap key cannot be NaN (it is neither below nor above any key)")
+            }
+        }
+        unsigned long i = LowerBound(key)
+        if (i < keys.Length() && !(key < keys.Get(i))) {
+            vals.At(i) = value
+            return
+        }
+        keys.Insert(i, key)
+        vals.Insert(i, value)
+    }
+    // Remove `key` and its value; false when the map has no such key.
+    public function Remove(ref this, K key) -> bool {
+        unsigned long i = IndexOf(key)
+        if (i == keys.Length()) {
+            return false
+        }
+        RemoveIndex(i)
+        return true
+    }
+    // Remove the entry at index i (0 to Length() - 1) of the order.
+    public function RemoveIndex(ref this, unsigned long i) {
+        CheckIndex(i, keys.Length())
+        K k = keys.RemoveAt(i)
+        V v = vals.RemoveAt(i)
+    }
+    // The i-th key and value in key order (0 is the smallest key), to read (change values in place with At, or walk
+    // `foreach (ref v in m.Values())`).
+    public function KeyAt(this, unsigned long i) -> ref K {
+        return keys.Get(i)
+    }
+    public function ValueAt(this, unsigned long i) -> ref V {
+        return vals.Get(i)
+    }
+    // The keys in order, and the values in their keys' order, as slices to walk (`foreach (k in m.Keys())`). The keys
+    // are a read-only `const K[]`: changing one in place would break the order.
+    public function Keys(this) -> const K[] {
+        return keys.Items()
+    }
+    public function Values(this) -> V[] {
+        return vals.Items()
+    }
+    public function Clear(ref this) {
+        keys.Clear()
+        vals.Clear()
+    }
+}
+
+// OrderedSet<T>: the distinct values added, kept sorted by `<` (an OrderedMap's keys without values).
+public struct OrderedSet<T: Ordered> {
+    List<T> items
+
+    public function Length(this) -> unsigned long {
+        return items.Length()
+    }
+    // The index of the first value not below `value` (Length() when every value is below it).
+    public function LowerBound(this, T value) -> unsigned long {
+        unsigned long lo = 0
+        unsigned long hi = items.Length()
+        while (lo < hi) {
+            unsigned long mid = lo + (hi - lo) / 2
+            if (items.Get(mid) < value) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+    public function Has(this, T value) -> bool {
+        unsigned long i = LowerBound(value)
+        return i < items.Length() && !(value < items.Get(i))
+    }
+    // Add `value`; false (and the value cleaned up) when the set has it already.
+    public function Add(ref this, own T value) -> bool {
+        when T == float || T == double {
+            if (value != value) {
+                panic("an OrderedSet value cannot be NaN (it is neither below nor above any value)")
+            }
+        }
+        unsigned long i = LowerBound(value)
+        if (i < items.Length() && !(value < items.Get(i))) {
+            return false
+        }
+        items.Insert(i, value)
+        return true
+    }
+    // Remove `value`; false when the set does not hold it.
+    public function Remove(ref this, T value) -> bool {
+        unsigned long i = LowerBound(value)
+        if (i < items.Length() && !(value < items.Get(i))) {
+            T gone = items.RemoveAt(i)
+            return true
+        }
+        return false
+    }
+    // The i-th value in order (0 is the smallest).
+    public function At(this, unsigned long i) -> ref T {
+        return items.Get(i)
+    }
+    // The values in order, as a read-only slice to walk (`foreach (v in s.Items())`).
+    public function Items(this) -> const T[] {
+        return items.Items()
+    }
+    public function Clear(ref this) {
+        items.Clear()
+    }
+}
+
+// PriorityQueue<T>: Pop gives the smallest item by `<` first (a binary min-heap in a List: Push and Pop are
+// O(log n), Peek O(1)). Items that are equal come out in no fixed order.
+public struct PriorityQueue<T: Ordered> {
+    List<T> heap
+
+    public function Length(this) -> unsigned long {
+        return heap.Length()
+    }
+    public function IsEmpty(this) -> bool {
+        return heap.Length() == 0
+    }
+    public function Push(ref this, own T value) {
+        heap.Push(value)
+        unsigned long i = heap.Length() - 1
+        while (i > 0) {
+            unsigned long parent = (i - 1) / 2
+            if (!(heap.Get(i) < heap.Get(parent))) {
+                return
+            }
+            heap.Swap(i, parent)
+            i = parent
+        }
+    }
+    // The smallest item, to read; a panic when the queue is empty.
+    public function Peek(this) -> ref T {
+        if (heap.Length() == 0) {
+            panic("Peek on an empty PriorityQueue")
+        }
+        return heap.Get(0)
+    }
+    // The smallest item, taken out; a panic when the queue is empty.
+    public function Pop(ref this) -> T {
+        unsigned long n = heap.Length()
+        if (n == 0) {
+            panic("Pop on an empty PriorityQueue")
+        }
+        heap.Swap(0, n - 1)
+        T top = heap.Pop()
+        n--
+        unsigned long i = 0
+        while (true) {
+            unsigned long l = 2 * i + 1
+            if (l >= n) {
+                break
+            }
+            unsigned long smallest = l
+            if (l + 1 < n && heap.Get(l + 1) < heap.Get(l)) {
+                smallest = l + 1
+            }
+            if (!(heap.Get(smallest) < heap.Get(i))) {
+                break
+            }
+            heap.Swap(i, smallest)
+            i = smallest
+        }
+        return top
+    }
+    public function Clear(ref this) {
+        heap.Clear()
+    }
+}

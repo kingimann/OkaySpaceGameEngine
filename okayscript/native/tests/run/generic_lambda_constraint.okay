@@ -1,0 +1,71 @@
+module main
+import okay.collections as c
+
+// design note 83: a lambda written in a generic function whose type parameter has an interface constraint, given to
+// another function (which makes a copy of it for the lambda). The body checked against the constraint once made that
+// copy too, and the program failed to link ("missing symbol main.Via<H>.lambda").
+
+interface Hasher {
+    function Hash(int x) -> int
+}
+
+struct H1 : Hasher {
+    public int seed
+    public function Hash(int x) -> int {
+        return x * 31 + seed
+    }
+}
+
+function Each(int n, (int) => int f) -> int {
+    int s = 0
+    for i in 0..n {
+        s += f(i)
+    }
+    return s
+}
+
+function EachOf<T>(T[] xs, (T) => int f) -> int {
+    int s = 0
+    foreach (x in xs) {
+        s += f(x)
+    }
+    return s
+}
+
+function Double(int v) -> int {
+    return v * 2
+}
+
+function Via<H: Hasher>(H h) -> int {
+    return Each(3, (int v) => v * 2)
+}
+
+function Captures<H: Hasher>(H h, int k) -> int {
+    int base = h.Hash(0)
+    return Each(4, (int v) => v * k + base)
+}
+
+function Nested<H: Hasher>(H h) -> int {
+    int[3] xs = [1, 2, 3]
+    return EachOf(xs, (int x) => Each(x, (int v) => v + 1))
+}
+
+function Named<H: Hasher>(H h) -> int {
+    return Each(3, Double) + h.Hash(1)
+}
+
+function Sorted<H: Hasher>(H h) -> int {
+    var items = c.List<int>()
+    items.Push(3)
+    items.Push(1)
+    items.Push(2)
+    return Each(items.Length() as int, (int i) => items.Get(i as unsigned long) * h.Hash(1))
+}
+
+function main() {
+    print(Via(H1 { seed = 2 }))
+    print(Captures(H1 { seed = 5 }, 10))
+    print(Nested(H1 { seed = 0 }))
+    print(Named(H1 { seed = 1 }))
+    print(Sorted(H1 { seed = 0 }))
+}

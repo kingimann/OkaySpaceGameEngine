@@ -1,0 +1,22 @@
+module bad_ref_field
+
+struct In {
+    public int[2] v
+}
+
+struct Box {
+    public In x
+    public In y
+    public In[2] arr
+
+    public function Step(ref this) {
+        Use(ref x, x)
+    }
+}
+
+function Use(ref In a, In b) {
+    a.v[0] += b.v[1]
+}
+
+function main() {
+}

@@ -1,0 +1,10 @@
+module bad_cfunc
+
+// design note 83: `IsNull()` on a C function pointer takes no arguments
+function main() {
+    unsafe {
+        unsigned long at = 0
+        var f = at as extern "C" (long) => long
+        print(f.IsNull(1))
+    }
+}

@@ -1,0 +1,11 @@
+module main
+import okay.collections as c
+
+// design note 83: a NaN key is neither below nor above any key, so an OrderedMap refuses it with a panic.
+function main() {
+    var m = c.OrderedMap<double, int>()
+    m.Set(1.5, 1)
+    print(m.Length())
+    double zero = 0.0
+    m.Set(zero / zero, 2)
+}

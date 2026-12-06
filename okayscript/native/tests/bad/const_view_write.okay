@@ -1,0 +1,11 @@
+module bad_const_view
+
+const int[] K = [1, 2, 3]
+
+function Set(const int[] xs) {
+    xs[0] = 5
+}
+
+function main() {
+    Set(K)
+}

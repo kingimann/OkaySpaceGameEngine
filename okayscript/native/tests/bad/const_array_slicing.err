@@ -1,1 +1,1 @@
-bad/const_array_slicing.okay:9:14: error OS2022: `K` is a constant array: a part of it is not lent as a slice (a slice can change its items) (copy it into a variable to change the copy: `var t = K`)
+bad/const_array_slicing.okay:11:15: error OS2022: expected int[], found const int[]: a read-only view cannot be lent where its items could be changed (make what takes it a `const int[]` too)

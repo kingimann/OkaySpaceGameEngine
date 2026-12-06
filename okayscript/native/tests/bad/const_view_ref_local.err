@@ -1,0 +1,1 @@
+bad/const_view_ref_local.okay:7:5: error OS2006: `x` names a place that can only be read (a `Get`, `[ ]` or a variable this function cannot change): take the place with `At` on a variable it can change

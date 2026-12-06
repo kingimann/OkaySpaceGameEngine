@@ -467,7 +467,8 @@ The type `extern "C" (T, U) => R` is the address of a function with the C callin
   lambda cannot be one (OS2002: they use OkayScript's own convention and may carry captures).
 - It can be a parameter or result of `export "C"`/`extern "C"` functions, a local, a struct field or a module variable
   (`extern "C" (double, int) => double saved = okay_scale_twice`).
-- **Calling one needs `unsafe`** (OS2009). There is no null check: a null pointer from C crashes, as in C.
+- **Calling one needs `unsafe`** (OS2009). Calling a null one crashes, as in C; `f.IsNull()` (design note 83, no
+  `unsafe` needed) tells whether it is null first, for a callback C may leave empty.
 - Its parameters and result are numbers, bools, pointers or other C function pointers; structs are not done yet
   (OS2041). It has no zero value and no `==`.
 - OkayScript closures cannot be given to C. The usual C pattern of a function plus a `void* user` pointer can be
@@ -501,12 +502,20 @@ unsafe {
     print(s.f(5) + s.bias)
     print(chosen(9))
 }
+print(chosen.IsNull())
+unsafe {
+    unsigned long zero = 0
+    var empty = zero as extern "C" (long) => long
+    print(empty.IsNull())
+}
 ```
 
 ```output
 42
 125
 81
+false
+true
 ```
 
 ```okayscript error=OS2002
@@ -739,7 +748,7 @@ programs' structure; running them on Windows is the `okaycodegen-run` workflow's
 ## Not done yet
 
 - An OkayScript function that takes `...` itself (a `va_list` in the language).
-- Structs through C function pointers; a null test for C function pointers.
+- Structs through C function pointers.
 - Exporting generic functions (write a non-generic wrapper) and `ref` or slice results; `string_view` parameters in an
   `export "C"` list (C text would have to be checked as UTF-8 first).
 - Turning a panic into an error the host recovers from (the panic hook, `--panic-hook`, only reports it); a stack

@@ -1,0 +1,17 @@
+module bad_const_view
+
+const int[] K = [1, 2, 3]
+
+struct P {
+    public int x
+}
+
+const P[] PS = [P { x = 1 }]
+
+function Pass(const P[] ps) {
+    ps[0].x = 2
+}
+
+function main() {
+    Pass(PS)
+}

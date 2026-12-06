@@ -1,0 +1,84 @@
+// OkayScript language gaps, part 2 (design note 83 in docs/scripting/okayscript_systems_design.md): read-only
+// slices `const T[]`, a lambda inside a generic with an interface constraint, one field lent with `ref` beside another
+// that is read, `IsNull` on a C function pointer, and okay.collections' OrderedMap, OrderedSet and PriorityQueue.
+// Run: okayscript run language_gaps_3.okay (docs/try_it/okayscript-lang-gaps-3.md says what it prints).
+module main
+import okay.collections as c
+
+const int[] kCosts = [7, 2, 9, 4]
+
+// a read-only slice: takes the constant array, a part of it, or any array
+function Total(const int[] xs) -> int {
+    int s = 0
+    foreach (x in xs) {
+        s += x
+    }
+    return s
+}
+
+interface Scorer {
+    function Score(int x) -> int
+}
+
+struct Doubler : Scorer {
+    public int bonus
+
+    public function Score(int x) -> int {
+        return x * 2 + bonus
+    }
+}
+
+function Each(int n, (int) => int f) -> int {
+    int s = 0
+    for i in 0..n {
+        s += f(i)
+    }
+    return s
+}
+
+// a lambda in a generic whose type parameter has an interface constraint (this failed to link before)
+function ScoreAll<S: Scorer>(S s, int n) -> int {
+    int b = s.Score(0)
+    return Each(n, (int i) => i + b)
+}
+
+struct Reader {
+    public int bits
+    public int[2] data
+
+    // `ref bits` beside the field `data`, which is only read, in one call (OS2049 before)
+    public function Step(ref this) {
+        Add(ref bits, data)
+    }
+}
+
+function Add(ref int total, int[2] values) {
+    total += values[0] + values[1]
+}
+
+function main() {
+    print(Total(kCosts))
+    print(Total(kCosts[1..3]))
+    print(ScoreAll(Doubler { bonus = 1 }, 3))
+    var r = Reader { bits = 1, data = [10, 20] }
+    r.Step()
+    print(r.bits)
+    unsafe {
+        unsigned long zero = 0
+        var callback = zero as extern "C" (long) => long
+        print(callback.IsNull())
+    }
+    var names = c.OrderedMap<string_view, int>()
+    names.Set("pear", 3)
+    names.Set("apple", 1)
+    names.Set("fig", 2)
+    foreach (name in names.Keys()) {
+        print(name)
+    }
+    var queue = c.PriorityQueue<int>()
+    foreach (cost in kCosts) {
+        queue.Push(cost)
+    }
+    print(queue.Pop())
+    print(queue.Pop())
+}

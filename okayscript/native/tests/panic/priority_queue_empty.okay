@@ -1,0 +1,10 @@
+module main
+import okay.collections as c
+
+// design note 83: Pop on an empty PriorityQueue is a panic (ask IsEmpty first).
+function main() {
+    var q = c.PriorityQueue<int>()
+    q.Push(4)
+    print(q.Pop())
+    print(q.Pop())
+}

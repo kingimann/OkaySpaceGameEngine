@@ -1,0 +1,12 @@
+module bad_const_view
+
+const int[] K = [1, 2, 3]
+
+function Pass(const int[] xs) {
+    ref var x = xs[0]
+    x = 4
+}
+
+function main() {
+    Pass(K)
+}

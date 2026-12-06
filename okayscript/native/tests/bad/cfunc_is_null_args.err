@@ -1,0 +1,1 @@
+bad/cfunc_is_null_args.okay:8:17: error OS2005: `IsNull` takes no arguments, got 1

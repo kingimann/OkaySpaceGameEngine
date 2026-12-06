@@ -1,0 +1,10 @@
+22
+11
+6
+31
+true
+apple
+fig
+pear
+2
+4

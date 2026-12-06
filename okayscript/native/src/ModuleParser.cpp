@@ -708,6 +708,17 @@ private:
             }
             return ty;
         }
+        if (IsWord("const") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line && dims) {
+            // `const T[]`: a slice that only reads its items (design note 83)
+            const Token cw = Next();
+            std::unique_ptr<TypeRef> inner = Type(dims);
+            if (inner->kind != TypeRef::Kind::Slice)
+                Fail("OS1002", cw.line, cw.column, "`const` before a type makes a read-only slice: write `const T[]`");
+            inner->constView = true;
+            inner->line = cw.line;
+            inner->col = cw.column;
+            return inner;
+        }
         if (!Is(Tok::Ident)) Expected("a type");
         std::string word = Next().text;
         if (word == "ptr" && Is(Tok::Lt)) {

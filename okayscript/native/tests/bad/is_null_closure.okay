@@ -1,0 +1,8 @@
+module bad_cfunc
+
+// an OkayScript function value is never null (it is made from a function or a lambda): only a C function pointer
+// has IsNull (design note 83)
+function main() {
+    (long) => long f = (long x) => x
+    print(f.IsNull())
+}

@@ -1,0 +1,1 @@
+bad/const_view_struct_field.okay:12:5: error OS2022: `ps` is a const P[], a read-only view: its items cannot be changed through it

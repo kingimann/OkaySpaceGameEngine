@@ -1,0 +1,70 @@
+module main
+
+// design note 83: `const T[]` is a read-only slice. A constant array, an array or a `T[]` can be lent as one;
+// its items are read, never changed through it.
+
+const int[] kTable = [3, 1, 4, 1, 5, 9, 2, 6]
+const string_view[] kNames = ["ash", "birch", "cedar"]
+
+struct P {
+    public int x
+    public int y
+}
+
+const P[] kPoints = [P { x = 1, y = 2 }, P { x = 3, y = 4 }]
+
+function Sum(const int[] xs) -> long {
+    long s = 0
+    foreach (x in xs) {
+        s += x
+    }
+    return s
+}
+
+function Longest(const string_view[] names) -> string_view {
+    string_view best = ""
+    foreach (n in names) {
+        if (n.length > best.length) {
+            best = n
+        }
+    }
+    return best
+}
+
+function Dot(const P[] ps) -> int {
+    int s = 0
+    for i in 0..ps.length {
+        s += ps[i].x * ps[i].y
+    }
+    return s
+}
+
+function First(const int[] xs) -> int {
+    var head = xs
+    return head[0]
+}
+
+function Fill(int[] xs, int v) {
+    for i in 0..xs.length {
+        xs[i] = v
+    }
+}
+
+function main() {
+    print(Sum(kTable))
+    print(Sum(kTable[2..5]))
+    print(Longest(kNames))
+    print(Dot(kPoints))
+    var part = kTable[1..4]
+    print(part.length)
+    print(part[2])
+    print(First(part))
+    // an ordinary array and an ordinary slice are lent as read-only views too
+    int[4] a = [10, 20, 30, 40]
+    print(Sum(a))
+    Fill(a[0..2], 7)
+    print(Sum(a[0..3]))
+    int[] view = a
+    print(Sum(view))
+    print(kTable[0])
+}

@@ -38,6 +38,9 @@ struct Type {
     bool simd = false;
     // Array: `T[E]` (round E3, design note 67): one element per case of the plain enum E, indexed by E's values.
     const Type* indexEnum = nullptr;
+    // Slice: `const T[]` (design note 83), a view whose items are only read: a constant array lends itself as one, and a
+    // `T[]` converts to one; writing through it is refused (OS2022).
+    bool constView = false;
     int structId = -1;           // Struct
     // Struct of a `class` (design note 38): the value is one word, the address of the object on the heap (a 16-byte
     // header: the strong count, the weak count and the busy word; then the fields). Weak: a `weak` field's reference to
@@ -337,6 +340,7 @@ enum Builtin {
     kCFuncName = 98,   // a C function (export or extern "C") named as a value: its address (design note 41)
     kCallCValue = 99,  // f(args) where f is a C function pointer (kids[0]): a call with the C convention through it
     kAsyncCall = 100,  // a call of an `async function` (design note 73): its Task; Expr::made is the task's result type
+    kCFuncIsNull = 101,  // f.IsNull() on a C function pointer (design note 83): its address is 0
     // Function values (section 29)
     kCallValue = 40,    // f(args) where f is a function value (kids[0] is it): through its code, env last
     kFuncName = 41,     // a function named as a value (Expr::callee): {its code, 0}

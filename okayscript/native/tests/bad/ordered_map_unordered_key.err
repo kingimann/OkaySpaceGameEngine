@@ -1,0 +1,1 @@
+okay/collections.okay:605:29: error OS2062: P does not implement Ordered (numbers, char and text, and structs with Compare), which OrderedMap needs of `K` (used at bad/ordered_map_unordered_key.okay:9:15)

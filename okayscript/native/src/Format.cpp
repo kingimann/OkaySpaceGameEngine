@@ -37,6 +37,7 @@ struct Piece {
     bool unary = false;   // Punct `+ - * &` used as a prefix operator
     bool lineStart = false;  // ... first on its line: `x = x` then `+ 10` may be a sum, so its spacing is kept
     bool condClose = false;  // the `)` that ends the condition of `if (...)`, `while (...)` and the like: a value follows
+    bool headEnd = false;    // the last piece of a `for i in a..b` head that ends its line: the body is on the next line
 };
 
 bool IsWordStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; }
@@ -264,6 +265,7 @@ std::string Space(const Piece& a, const Piece& b) {
     if (ap && a.text == "!") return "";
     if (ap && MaybeUnary(a.text) && a.unary) return a.lineStart ? Written(b) : "";
     if (bp && b.text == "(") {
+        if (a.condClose) return " ";  // `if (c) (x >> 1) ^ m else x`: the value starts, it is not a call
         if (a.kind == PK::Word) return KeywordWord(a.text) ? " " : "";
         if (ap && In(a.text, {")", "]"})) return "";
     }
@@ -389,6 +391,40 @@ FormatResult FormatSource(const std::string& source) {
             prev = &p;
         }
     }
+    // `for i in a..b` written without braces, its body on the next line: mark the head's last piece, so that line is
+    // indented as the body of `for (...)` is. The head is one expression: on its line, a value-ending piece followed by
+    // a word, number or text with no operator between means the body began there (`for i in 0..n s += 1`).
+    {
+        std::vector<std::size_t> code;
+        for (std::size_t k = 0; k < ps.size(); ++k)
+            if (Code(ps[k])) code.push_back(k);
+        for (std::size_t c = 0; c + 2 < code.size(); ++c) {
+            const Piece& f = ps[code[c]];
+            if (!(f.kind == PK::Word && f.text == "for" && ps[code[c + 1]].kind == PK::Word &&
+                  ps[code[c + 2]].kind == PK::Word && ps[code[c + 2]].text == "in" && ps[code[c + 1]].newlines == 0))
+                continue;
+            int depth = 0;
+            std::size_t last = code[c + 2];
+            bool bodyHere = false;
+            for (std::size_t d = c + 3; d < code.size(); ++d) {
+                const Piece& p = ps[code[d]];
+                if (p.newlines > 0 && depth == 0) break;
+                if (depth == 0 && p.kind == PK::Punct && p.text == "{") {
+                    bodyHere = true;
+                    break;
+                }
+                if (depth == 0 && d > c + 3 && EndsValue(ps[last]) &&
+                    (p.kind == PK::Number || p.kind == PK::String || (p.kind == PK::Word && !KeywordWord(p.text)))) {
+                    bodyHere = true;
+                    break;
+                }
+                if (p.kind == PK::Punct && (p.text == "(" || p.text == "[")) ++depth;
+                if (p.kind == PK::Punct && (p.text == ")" || p.text == "]") && depth > 0) --depth;
+                last = code[d];
+            }
+            if (!bodyHere && last != code[c + 2]) ps[last].headEnd = true;
+        }
+    }
     // prefix or binary: `+ - * &` after something that ends a value is binary
     for (std::size_t i = 0; i < ps.size(); ++i)
         if (ps[i].kind == PK::Punct && MaybeUnary(ps[i].text)) {
@@ -423,7 +459,8 @@ FormatResult FormatSource(const std::string& source) {
                 level -= 1;
             else if (((lastCode && EndsOpen(*lastCode)) || StartsOpen(first)) && (stack.empty() || !stack.back().paren))
                 level += 1;  // inside `( )` or `[ ]` the bracket's own step is the continuation
-            else if (lastCode && (lastCode->condClose || (lastCode->kind == PK::Word && lastCode->text == "else")) &&
+            else if (lastCode && (lastCode->condClose || lastCode->headEnd ||
+                                  (lastCode->kind == PK::Word && lastCode->text == "else")) &&
                      !(first.kind == PK::Punct && first.text == "{"))
                 level += 1;  // the body of `if (...)`, `for (...)` or `else` without braces, on the next line
         } else if (lastCode && EndsOpen(*lastCode) && (stack.empty() || !stack.back().paren)) {

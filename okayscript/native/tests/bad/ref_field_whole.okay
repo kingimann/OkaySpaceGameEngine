@@ -1,0 +1,15 @@
+module bad_ref_field
+
+struct Box {
+    public int a
+    public int b
+    public int[2] p
+
+    public function Step(ref this) {
+        Use(ref a, this)
+    }
+}
+
+function Use(ref int x, Box b) {
+    x += b.b
+}

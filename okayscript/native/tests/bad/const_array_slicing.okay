@@ -1,11 +1,12 @@
 module bad_const_array
 
+// design note 83: a part of a constant array is a read-only `const int[]` (run/const_slices); it is not lent where
+// an `int[]`, which can change its items, is wanted
 const int[] K = [1, 2, 3]
 
 function Sum(int[] xs) -> int { return xs[0] }
-function Inc(ref int x) { x += 1 }
 
 function main() {
     var s = K[0..2]
-    print(s[0])
+    print(Sum(s))
 }

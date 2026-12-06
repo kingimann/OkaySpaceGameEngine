@@ -1,0 +1,10 @@
+module bad_const_view
+
+const int[] K = [1, 2, 3]
+
+function Pass(const int xs) {
+}
+
+function main() {
+    Pass(1)
+}

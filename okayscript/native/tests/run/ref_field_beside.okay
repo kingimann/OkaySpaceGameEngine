@@ -1,0 +1,60 @@
+module main
+
+// design note 83: one call may lend a field of a value to be changed (`ref bits`) and read another field of the same
+// value beside it (`info`, the array `data`): different fields cannot overlap. In a method that changes `this` this
+// was refused (OS2049) though several `ref` fields in one call were accepted. The same field, or the whole value, is
+// still refused (tests/bad/ref_field_*).
+
+struct Info {
+    public int scale
+}
+
+function ReadFrame(int[4] data, ref int bits, Info info, int n) -> int {
+    bits += data[0] * info.scale + n
+    return bits
+}
+
+function Add(ref int a, int b) {
+    a += b
+}
+
+function Grow(ref Info a, Info b) {
+    a.scale += b.scale
+}
+
+struct Decoder {
+    public int[4] data
+    public int bits
+    public Info info
+    public Info other
+    public int count
+    public int[2] pair
+    public Info[2] infos
+
+    public function Step(ref this) -> int {
+        int r = ReadFrame(data, ref bits, info, count)
+        Add(ref count, bits)
+        Add(ref pair[0], pair[1])
+        Add(ref info.scale, count)
+        Grow(ref other, info)
+        Grow(ref infos[1], infos[0])
+        return r
+    }
+}
+
+function main() {
+    var d = Decoder { data = [2, 0, 0, 0], bits = 1, info = Info { scale = 3 }, other = Info { scale = 1 }, count = 4,
+        pair = [5, 6], infos = [Info { scale = 10 }, Info { scale = 20 }] }
+    print(d.Step())
+    print(d.count)
+    print(d.pair[0])
+    print(d.info.scale)
+    print(d.other.scale)
+    print(d.infos[1].scale)
+    // the same outside a method: a local value's fields
+    var e = Decoder { data = [1, 0, 0, 0], bits = 0, info = Info { scale = 2 }, other = Info { scale = 0 }, count = 3,
+        pair = [0, 0], infos = [Info { scale = 0 }, Info { scale = 0 }] }
+    print(ReadFrame(e.data, ref e.bits, e.info, e.count))
+    Grow(ref e.other, e.info)
+    print(e.other.scale)
+}

@@ -4593,6 +4593,7 @@ private:
             return R(Emit(in).dst);
         }
         if (e.builtin == kValueCompare) return CompareValues(*e.kids[0]->kids[0], *e.kids[1], e.line, e.col);
+        if (e.builtin == kCFuncIsNull) return R(Bin(Op::Ceq, Value(*e.kids[0]->kids[0]), I(0)));
         if (e.builtin == kStrLength || e.builtin == kStrData) {
             Operand s = Value(*e.kids[0]->kids[0]);
             return R(Load(Plus(s, e.builtin == kStrLength ? 8 : 0), 8, true));
@@ -5165,6 +5166,9 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
                     g.bytes[static_cast<std::size_t>(it.offset + k)] = static_cast<unsigned char>((u >> (8 * k)) & 0xff);
             }
         }
+        // A constant array (design note 83) is read-only data: a write through an unsafe pointer faults. In an object
+        // one that holds addresses (string_views) stays writable data, as the address tables above do.
+        if (gi.decl && gi.decl->constArray && !gi.mapped && (g.relocs.empty() || !options.objectFile)) g.rodata = true;
         m.globals.push_back(std::move(g));
         map.push_back(MapEntry{"data", gi.symbol, gi.module});
     }

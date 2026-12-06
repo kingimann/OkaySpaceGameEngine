@@ -1,0 +1,1 @@
+bad/const_view_to_plain.okay:10:10: error OS2022: expected int[], found const int[]: a read-only view cannot be lent where its items could be changed (make what takes it a `const int[]` too)

@@ -1,0 +1,10 @@
+module bad_ordered
+import okay.collections as c
+
+function main() {
+    var s = c.OrderedSet<int>()
+    s.Add(3)
+    foreach (ref v in s.Items()) {
+        v = 1
+    }
+}

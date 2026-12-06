@@ -1,0 +1,102 @@
+module main
+import okay.collections as c
+
+// design note 83: OrderedMap, OrderedSet and PriorityQueue in okay.collections, walked in order.
+
+// a struct key: ordered by its Compare (here the cost, then the id)
+struct Job : Ordered {
+    public int cost
+    public int id
+
+    public function Compare(this, Job other) -> int {
+        if (cost != other.cost) {
+            return cost - other.cost
+        }
+        return id - other.id
+    }
+}
+
+function main() {
+    var ages = c.OrderedMap<string, int>()
+    ages.Set(string("mia"), 31)
+    ages.Set(string("ben"), 28)
+    ages.Set(string("zoe"), 40)
+    ages.Set(string("ada"), 36)
+    ages.Set(string("ben"), 29)
+    print(ages.Length())
+    foreach (i, name in ages.Keys()) {
+        print(name)
+        print(ages.ValueAt(i as unsigned long))
+    }
+    print(ages.Has(string("zoe")))
+    print(ages.Get(string("mia")))
+    ages.At(string("mia")) += 1
+    print(ages.Get(string("mia")))
+    print(ages.Remove(string("ada")))
+    print(ages.Remove(string("ada")))
+    print(ages.KeyAt(0))
+    print(ages.LowerBound(string("c")))
+    print(ages.UpperBound(string("mia")))
+
+    var ids = c.OrderedMap<int, double>()
+    for i in 0..10 {
+        ids.Set((i * 7) % 10, i as double)
+    }
+    long sum = 0
+    foreach (k in ids.Keys()) {
+        sum = sum * 10 + k
+    }
+    print(sum)
+    foreach (ref v in ids.Values()) {
+        v *= 2.0
+    }
+    print(ids.Get(7))
+
+    var seen = c.OrderedSet<int>()
+    int[8] xs = [5, 3, 9, 3, 1, 5, 7, 1]
+    foreach (x in xs) {
+        seen.Add(x)
+    }
+    print(seen.Length())
+    foreach (v in seen.Items()) {
+        print(v)
+    }
+    print(seen.Has(9))
+    print(seen.Remove(9))
+    print(seen.Has(9))
+    print(seen.At(0))
+
+    var q = c.PriorityQueue<int>()
+    int[9] ys = [8, 3, 5, 1, 9, 2, 7, 3, 6]
+    foreach (y in ys) {
+        q.Push(y)
+    }
+    print(q.Peek())
+    long order = 0
+    while (!q.IsEmpty()) {
+        order = order * 10 + q.Pop()
+    }
+    print(order)
+
+    var words = c.PriorityQueue<string>()
+    words.Push(string("pear"))
+    words.Push(string("apple"))
+    words.Push(string("fig"))
+    print(words.Pop())
+    print(words.Length())
+
+    var jobs = c.PriorityQueue<Job>()
+    jobs.Push(Job { cost = 5, id = 1 })
+    jobs.Push(Job { cost = 2, id = 2 })
+    jobs.Push(Job { cost = 5, id = 0 })
+    jobs.Push(Job { cost = 1, id = 3 })
+    while (!jobs.IsEmpty()) {
+        Job j = jobs.Pop()
+        print(j.id)
+    }
+    var byJob = c.OrderedMap<Job, string_view>()
+    byJob.Set(Job { cost = 3, id = 0 }, "three")
+    byJob.Set(Job { cost = 1, id = 0 }, "one")
+    print(byJob.ValueAt(0))
+    print(byJob.Get(Job { cost = 3, id = 0 }))
+}

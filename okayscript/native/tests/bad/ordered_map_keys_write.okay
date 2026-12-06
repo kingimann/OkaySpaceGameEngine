@@ -1,0 +1,10 @@
+module bad_ordered
+import okay.collections as c
+
+// the keys of an OrderedMap are a read-only view: changing one would break the order
+function main() {
+    var m = c.OrderedMap<int, int>()
+    m.Set(1, 10)
+    var keys = m.Keys()
+    keys[0] = 5
+}

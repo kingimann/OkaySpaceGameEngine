@@ -1,0 +1,8 @@
+module bad_const_array
+
+const int[] K = [1, 2, 3]
+
+function main() {
+    var s = K[0..2]
+    s[1] = 9
+}

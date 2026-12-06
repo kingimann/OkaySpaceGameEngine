@@ -48,6 +48,7 @@ const char* opName(Inst::Op op) {
     case Inst::Op::Sqrt: return "sqrt";
     case Inst::Op::Switch: return "switch";
     case Inst::Op::Vec: return "vec";
+    case Inst::Op::Select: return "select";
     }
     return "?";
 }
@@ -141,6 +142,15 @@ std::string printModule(const Module& m, bool positions) {
                         for (std::size_t i = 0; i < in.args.size(); ++i) s += (i ? ", " : "") + opnd(in.args[i]);
                         s += ")";
                     }
+                } else if (in.op == Inst::Op::Select) {
+                    s += "select v";
+                    s += std::to_string(in.dst);
+                    s += ", ";
+                    s += opnd(in.a);
+                    s += ", ";
+                    s += opnd(in.b);
+                    s += ", ";
+                    s += in.args.empty() ? std::string("_") : opnd(in.args[0]);
                 } else if (in.op == Inst::Op::Jmp) {
                     s += "jmp ";
                     s += in.label;

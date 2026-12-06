@@ -1,0 +1,2 @@
+demo: 60 of 60 lines came back
+server stopped: 21 clients served, 60 lines echoed

@@ -1147,13 +1147,7 @@ private:
     // Per-frame scratch for BlendMany / PoseWeighted (reused, not reallocated).
     struct PwAcc {
         Transform* t;
-        Vec3 p{0, 0, 0}, s{0, 0, 0};
-        Quat q{0, 0, 0, 0};
-        Quat ref{0, 0, 0, 1};
-        Vec3 rp{0, 0, 0}, rs{0, 0, 0};   // additive: the clip's first frame
-        Quat rq{0, 0, 0, 0};
-        Quat rref{0, 0, 0, 1};
-        float w = 0.0f;
+        cliplogic::PoseAccum a;   // the bone's weighted sum (ClipGraphLogic.hpp)
     };
     std::vector<int> m_bmClip;
     std::vector<float> m_bmW, m_bmLen;
@@ -1195,13 +1189,7 @@ private:
     // Fire clip `c`'s events with time in (a, b], or [a, b] when `fromStart`.
     /// Looping trees wrap so the feet stay in step. One-shots stop at the end
     /// pose instead of sampling the first frame on the frame the clip finishes.
-    float AdvanceBlendPhase(float prev, float step) {
-        float next = prev + step;
-        if (!loop) return next >= 1.0f ? 1.0f : (next < 0.0f ? 0.0f : next);
-        next = std::fmod(next, 1.0f);
-        if (next < 0.0f) next += 1.0f;
-        return next;
-    }
+    float AdvanceBlendPhase(float prev, float step) { return cliplogic::AdvanceBlendPhase(prev, step, loop); }
     void FireWindow(int c, float a, float b, bool fromStart) {
         for (const ClipEvent& ev : clips[(std::size_t)c].events)
             if ((fromStart ? ev.time >= a : ev.time > a) && ev.time <= b && !ev.name.empty()) FireEvent(ev.name);

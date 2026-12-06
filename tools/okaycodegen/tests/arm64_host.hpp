@@ -12,8 +12,9 @@
 // epoll_pwait move it between the two. The other structures these calls pass are the same on arm64 and x86-64 (the
 // kernel's generic UAPI: struct statx,
 // linux_dirent64, timespec, pollfd, fd_set, statfs, sysinfo, utsname, sockaddr), so they go through unchanged;
-// what holds pointers (iovec, msghdr) is rebuilt with this process's addresses, and the open(2) flags that differ
-// (O_DIRECTORY, O_NOFOLLOW, O_DIRECT, O_LARGEFILE) are moved both ways. uname answers this kernel's names with the
+// what holds pointers (iovec, msghdr) is rebuilt with this process's addresses, a ppoll or epoll wait with no time
+// limit while other simulated threads can run looks without waiting and is asked again after their turn
+// (Machine::callAgain), and the open(2) flags that differ (O_DIRECTORY, O_NOFOLLOW, O_DIRECT, O_LARGEFILE) are moved both ways. uname answers this kernel's names with the
 // machine "aarch64", as an ARM64 machine would. clone with only SIGCHLD is fork(2) of the whole simulator; execve of
 // an AArch64 ELF starts Host::self on it (another program, a host one such as /bin/sh, is started as it is). kill
 // reaches only the program's own children (signals to the program itself are the simulator's, arm64_sim.hpp).
@@ -31,6 +32,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -166,6 +168,20 @@ inline bool hostCalls(Machine& m, void* context) {
     const long fd = static_cast<long>(static_cast<std::int32_t>(a0));
     const long dirfd = fd;  // AT_FDCWD (-100) is a 32-bit int too
     long r = 0;
+    // A blocking socket read or accept (recvfrom, accept4) while other simulated threads could run: if nothing is
+    // waiting on the socket yet, give them the turn and ask again (Machine::callAgain), so a thread that waits for
+    // another thread's data does not stop the one host thread they all run on.
+    if ((m.reg(8) == 207 || m.reg(8) == 242) && m.othersCanRun()) {
+        const int flags = fcntl(static_cast<int>(fd), F_GETFL);
+        const bool dontWait = m.reg(8) == 207 && (a3 & MSG_DONTWAIT) != 0;
+        if (flags >= 0 && (flags & O_NONBLOCK) == 0 && !dontWait) {
+            pollfd p = {static_cast<int>(fd), POLLIN, 0};
+            if (poll(&p, 1, 0) == 0) {
+                m.callAgain();
+                return true;
+            }
+        }
+    }
     switch (m.reg(8)) {
     case 63: r = result(read(static_cast<int>(fd), mem(m, a1, a2), a2)); break;
     case 64: r = result(write(static_cast<int>(fd), mem(m, a1, a2), a2)); break;
@@ -232,9 +248,17 @@ inline bool hostCalls(Machine& m, void* context) {
     }
     case 278: r = result(syscall(SYS_getrandom, mem(m, a0, a1), a1, a2)); break;
     case 59: r = result(syscall(SYS_pipe2, m.bytes(a0, 8), hostFlags(a1))); break;
-    case 73:  // ppoll(fds, count, timeout, mask, mask size)
-        r = result(syscall(SYS_ppoll, mem(m, a0, 8 * a1), a1, mem(m, a2, 16), mem(m, a3, 8), a4));
+    case 73: {  // ppoll(fds, count, timeout, mask, mask size); no time limit while other threads could run: look and
+                // ask again after their turn, as for epoll_pwait below
+        const bool turns = a2 == 0 && m.othersCanRun();
+        timespec now = {0, 0};
+        r = result(syscall(SYS_ppoll, mem(m, a0, 8 * a1), a1, turns ? static_cast<void*>(&now) : static_cast<void*>(mem(m, a2, 16)), mem(m, a3, 8), a4));
+        if (turns && r == 0) {
+            m.callAgain();
+            return true;
+        }
         break;
+    }
     case 72:  // pselect6: no signal mask here
         if (a5 != 0) return false;
         r = result(syscall(SYS_pselect6, a0, mem(m, a1, 128), mem(m, a2, 128), mem(m, a3, 128), mem(m, a4, 16), nullptr));
@@ -254,8 +278,14 @@ inline bool hostCalls(Machine& m, void* context) {
         }
         const long max = static_cast<long>(static_cast<std::int32_t>(a2));
         std::vector<unsigned char> host(max > 0 ? static_cast<std::size_t>(max) * 12 : 12);
-        r = result(syscall(SYS_epoll_pwait, fd, host.data(), a2, static_cast<long>(static_cast<std::int32_t>(a3)),
-                           mem(m, a4, 8), a5));
+        long wait = static_cast<long>(static_cast<std::int32_t>(a3));
+        const bool turns = wait < 0 && m.othersCanRun();  // no time limit while other threads could run: look, then
+        if (turns) wait = 0;                               // let them run and ask again (Machine::callAgain)
+        r = result(syscall(SYS_epoll_pwait, fd, host.data(), a2, wait, mem(m, a4, 8), a5));
+        if (turns && r == 0) {
+            m.callAgain();
+            return true;
+        }
         for (long i = 0; i < r; ++i) {
             unsigned char* out = m.bytes(a1 + static_cast<std::uint64_t>(i) * 16, 16);
             std::memset(out, 0, 16);

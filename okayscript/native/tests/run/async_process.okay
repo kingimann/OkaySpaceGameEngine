@@ -1,0 +1,132 @@
+module async_process
+import okay.async
+import okay.os
+import okay.process
+import okay.os.layer as layer
+
+// okay.process (design note 73.7) on every target: the program starts itself again (os.Args()[0]) as a child in one of
+// three roles. "upper": copies its standard input to its standard output in capitals until the input ends. "talk":
+// writes a line to its output and one to its error, then ends with exit code 3. "sleep": sleeps 20 seconds (it is
+// killed long before). Linux: clone, execve, pipes on 0 to 2, a pidfd when the kernel has one (the simulator has none:
+// the wait asks every few milliseconds); windows-x64: CreateProcessW with pipes, WaitForSingleObject, TerminateProcess
+// (the stand-ins do them with fork, execve, wait4 and kill).
+
+// The child's roles.
+function Child(string_view role) {
+    if (role == "upper") {
+        string buf = string("")
+        while (true) {
+            buf.Clear()
+            long n = 0
+            unsafe {
+                buf.Reserve(256)
+                n = layer.Read(0, buf.AsStr().Data(), 256)
+            }
+            if (n <= 0) {
+                break
+            }
+            string up = string("")
+            for (long i = 0; i < n; i++) {
+                unsigned char c = 0
+                unsafe {
+                    c = buf.AsStr().Data()[i]
+                }
+                if (c >= 97 && c <= 122) {
+                    c = c - 32
+                }
+                up.PushByte(c)
+            }
+            os.Write(1, up.AsStr())
+        }
+        os.Exit(0)
+    }
+    if (role == "talk") {
+        os.Write(1, "to output\n")
+        os.Write(2, "to error\n")
+        os.Exit(3)
+    }
+    os.SleepMs(20000)
+    os.Exit(9)
+}
+
+function Role(string_view role) -> List<string> {
+    List<string> a = List<string>()
+    a.Push(string(role))
+    return a
+}
+
+// A task that sends text to an "upper" child, closes its input, reads all it gives back and its exit code.
+async function Upper(own string self, own string text) -> string throws os.IoError {
+    process.Process p = try process.Start(self.AsStr(), Role("upper"), process.kInput | process.kOutput)
+    try await p.WriteAsync(text.AsStr())
+    p.CloseInput()
+    string all = string("")
+    while (true) {
+        string part = try await p.ReadAsync(64)
+        if (part.Length() == 0) {
+            break
+        }
+        all.Append(part.AsStr())
+    }
+    long code = try await p.WaitAsync()
+    all.Append($" (exit {code})")
+    return all
+}
+
+function main() {
+    List<string> args = os.Args()
+    if (args.Length() >= 2) {
+        Child(args.Get(1).AsStr())
+    }
+    string self = string(args.Get(0).AsStr())
+    try {
+        // waiting with a time limit, then Kill: exit code 137 everywhere
+        process.Process s = try process.Start(self.AsStr(), Role("sleep"), 0)
+        long code = -1
+        print($"ended within 50 ms: {try s.WaitTimeout(50, ref code)}")
+        print($"done: {try s.Done()}")
+        try s.Kill()
+        print($"killed: {try s.Wait()}")
+        print($"done: {try s.Done()}")
+        try s.Kill()  // ended already: not an error
+        print($"wait again: {try s.Wait()}")
+
+        // output and error through pipes, read with the blocking calls
+        process.Process t = try process.Start(self.AsStr(), Role("talk"), process.kOutput | process.kError)
+        string o = string("")
+        string e = string("")
+        while (try t.Read(ref o, 100) > 0) {
+        }
+        while (try t.ReadError(ref e, 100) > 0) {
+        }
+        print($"output: {o.AsStr().Trim()}")
+        print($"error: {e.AsStr().Trim()}")
+        long tc = -1
+        print($"ended: {try t.WaitTimeout(10000, ref tc)} code {tc}")
+
+        // async: four children at once, each fed and read by its own task
+        List<async.TaskThrows<string, os.IoError>> tasks = List<async.TaskThrows<string, os.IoError>>()
+        for (long i = 0; i < 4; i++) {
+            tasks.Push(Upper(string(self.AsStr()), $"child number {i}\nsecond line\n"))
+        }
+        List<string> results = List<string>()
+        while (tasks.Length() > 0) {
+            var task = tasks.Pop()
+            results.Push(try task.Wait())
+        }
+        while (results.Length() > 0) {
+            print(results.Pop().AsStr().Replace("\n", "|"))
+        }
+
+        // not piped: NotOpen
+        try {
+            try t.Write("x")
+        } catch (os.IoError err) {
+            print($"write without kInput: {os.ErrorText(err)}")
+        }
+        process.Process missing = try process.Start("no-such-program-okay-test", List<string>(), 0)
+        print("started a program that does not exist")
+    } catch (os.IoError err) {
+        print($"start: {os.ErrorText(err)}")
+    }
+}

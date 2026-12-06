@@ -1,0 +1,158 @@
+module async_net
+import okay.async
+import okay.net
+
+// okay.net's async calls (design note 73.7): AcceptAsync, ReadAsync, WriteAsync and ConnectAsync wait without holding
+// a thread; a task that would wait is parked with the reactor (one thread over a net.Poller: epoll on Linux, WSAPoll
+// on Windows). Here: a server task that accepts three connections and answers each in a task of its own; a big write
+// that fills the socket's buffer (WriteAsync waits for room while the reader drains it); a connection refused; a
+// blocking Read after async calls on the same socket (it still waits, though the async calls made Windows' socket
+// non-blocking); and a closed socket.
+
+async function Answer(own net.TcpStream s) -> long throws net.NetError {
+    string got = try await s.ReadAsync(100)
+    try await s.WriteAsync($"echo: {got}")
+    return got.Length() as long
+}
+
+async function Server(own net.TcpListener l, long count) -> long throws net.NetError {
+    List<async.TaskThrows<long, net.NetError>> served = List<async.TaskThrows<long, net.NetError>>()
+    for (long i = 0; i < count; i++) {
+        net.TcpStream s = try await l.AcceptAsync()
+        served.Push(Answer(s))
+    }
+    long total = 0
+    while (served.Length() > 0) {
+        var t = served.Pop()
+        long n = try await t
+        total += n
+    }
+    return total
+}
+
+async function Ask(net.Address at, own string text) -> string throws net.NetError {
+    net.TcpStream c = try await net.ConnectAsync(at)
+    try await c.WriteAsync(text.AsStr())
+    string all = string("")
+    while (true) {
+        string part = try await c.ReadAsync(100)
+        if (part.Length() == 0) {
+            break
+        }
+        all.Append(part.AsStr())
+    }
+    return all
+}
+
+// Sends `size` bytes (more than any socket buffer holds), then closes its side.
+async function Flood(own net.TcpStream s, long size) throws net.NetError {
+    string data = string("")
+    for (long i = 0; i < size; i++) {
+        data.PushByte((97 + i % 26) as unsigned char)
+    }
+    try await s.WriteAsync(data.AsStr())
+    try s.ShutdownWrite()
+}
+
+// Reads until the end, adding up the bytes (to check the order came through: sum of (i % 26)).
+async function Drain(own net.TcpStream s) -> long throws net.NetError {
+    long count = 0
+    long sum = 0
+    while (true) {
+        string part = try await s.ReadAsync(65536)
+        if (part.Length() == 0) {
+            break
+        }
+        for (unsigned long i = 0; i < part.Length(); i++) {
+            sum += (part.AsStr()[i] - 97) as long
+        }
+        count += part.Length() as long
+        await async.Delay(0)  // a slow reader: the writer must wait for room
+    }
+    print($"drained {count} bytes, sum {sum}")
+    return count
+}
+
+function main() {
+    try {
+        net.TcpListener l = try net.Listen(net.Loopback4(0))
+        net.Address at = try l.LocalAddress()
+        var server = Server(l, 3)
+        var a = Ask(at, string("one"))
+        var b = Ask(at, string("two two"))
+        var c = Ask(at, string("three three three"))
+        print(try a.Wait())
+        print(try b.Wait())
+        print(try c.Wait())
+        print($"server read {try server.Wait()} bytes")
+
+        // a write bigger than the buffers
+        net.TcpListener l2 = try net.Listen(net.Loopback4(0))
+        net.Address at2 = try l2.LocalAddress()
+        var accepted = l2.AcceptAsync()
+        net.TcpStream writer = try net.Connect(at2)
+        net.TcpStream reader = try accepted.Wait()
+        long size = 1000000
+        long want = 0
+        for (long i = 0; i < size; i++) {
+            want += i % 26
+        }
+        var drain = Drain(reader)
+        var flood = Flood(writer, size)
+        try flood.Wait()
+        print($"wrote {size} bytes, sum {want}; read {try drain.Wait()}")
+
+        // refused: nothing listens on l2's port once it is closed
+        try l2.Close()
+        var refused = net.ConnectAsync(at2)
+        try {
+            net.TcpStream never = try refused.Wait()
+            print("connected to a closed port")
+        } catch (net.NetError e) {
+            print($"refused: {net.ErrorText(e)}")
+        }
+
+        // async, then blocking calls on the same socket
+        net.TcpListener l3 = try net.Listen(net.Loopback4(0))
+        net.Address at3 = try l3.LocalAddress()
+        var acc3 = l3.AcceptAsync()
+        net.TcpStream x = try net.Connect(at3)
+        net.TcpStream y = try acc3.Wait()
+        var w = y.WriteAsync("first")
+        try w.Wait()
+        var r = x.ReadAsync(5)
+        print($"async: {try r.Wait()}")
+        var late = Later(y)
+        string got = string("")
+        try x.ReadExact(ref got, 6)  // waits for Later's write
+        print($"blocking after async: {got}")
+        try late.Wait()
+        var dial = ConnectLater(at3)
+        net.TcpStream z = try l3.Accept()  // AcceptAsync made the listener non-blocking: Accept still waits
+        print($"blocking accept after async: {z.IsOpen()}")
+        net.TcpStream dialed = try dial.Wait()
+
+        // a closed socket
+        net.TcpStream closed = net.TcpStream()
+        var bad = closed.ReadAsync(10)
+        try {
+            string s = try bad.Wait()
+            print("read a closed socket")
+        } catch (net.NetError e) {
+            print($"closed: {net.ErrorText(e)}")
+        }
+    } catch (net.NetError e) {
+        print($"error: {net.ErrorText(e)}")
+    }
+}
+
+async function Later(own net.TcpStream s) throws net.NetError {
+    await async.Delay(20)
+    try await s.WriteAsync("second")
+}
+
+async function ConnectLater(net.Address at) -> net.TcpStream throws net.NetError {
+    await async.Delay(20)
+    net.TcpStream c = try await net.ConnectAsync(at)
+    return c
+}

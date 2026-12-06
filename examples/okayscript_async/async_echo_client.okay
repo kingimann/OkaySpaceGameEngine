@@ -1,0 +1,71 @@
+// The client of async_echo_server.okay (design note 73.7): 50 connections at once, each a task that sends three lines
+// and checks that each comes back; then one more connection sends "quit", which stops the server. Every task waits
+// without holding a thread. Our own code.
+// Try it: start `okayscript run async_echo_server.okay` in one Command Prompt, then in another
+//   okayscript run async_echo_client.okay
+module async_echo_client
+import okay.async
+import okay.net
+import okay.os
+
+const long kClients = 50
+const long kLines = 3
+
+async function Client(net.Address at, long id) -> long throws net.NetError {
+    net.TcpStream c = try await net.ConnectAsync(at)
+    long good = 0
+    for (long k = 0; k < kLines; k++) {
+        string line = $"client {id} line {k}\n"
+        try await c.WriteAsync(line.AsStr())
+        string back = string("")
+        while (back.Length() < line.Length()) {
+            string part = try await c.ReadAsync(4096)
+            if (part.Length() == 0) {
+                break
+            }
+            back.Append(part.AsStr())
+        }
+        if (back.AsStr() == line.AsStr()) {
+            good++
+        }
+    }
+    return good
+}
+
+async function All(net.Address at) -> long throws net.NetError {
+    List<async.TaskThrows<long, net.NetError>> tasks = List<async.TaskThrows<long, net.NetError>>()
+    for (long i = 0; i < kClients; i++) {
+        tasks.Push(Client(at, i))
+    }
+    long good = 0
+    while (tasks.Length() > 0) {
+        var t = tasks.Pop()
+        long g = try await t
+        good += g
+    }
+    return good
+}
+
+async function Quit(net.Address at) -> string throws net.NetError {
+    net.TcpStream q = try await net.ConnectAsync(at)
+    try await q.WriteAsync("quit\n")
+    string bye = try await q.ReadAsync(16)
+    return bye
+}
+
+function main() {
+    net.Address at = net.Loopback4(7878)
+    try {
+        long start = os.MonotonicNs()
+        var all = All(at)
+        long good = try all.Wait()
+        long ms = (os.MonotonicNs() - start) / 1000000
+        print($"{kClients} clients, {good} of {kClients * kLines} lines came back ({ms} ms)")
+        var quit = Quit(at)
+        string bye = try quit.Wait()
+        print($"server said: {bye.AsStr().Trim()}")
+    } catch (net.NetError e) {
+        print($"client: {net.ErrorText(e)} (is async_echo_server.okay running?)")
+        os.Exit(1)
+    }
+}

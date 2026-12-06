@@ -1,7 +1,7 @@
 module vectorize_loops
 import okay.math
 
-// The loop vectorizer (design note 74) against the plain loops it replaces. Built with --release (vectorizing) by
+// The loop vectorizer (design note 75) against the plain loops it replaces. Built with --release (vectorizing) by
 // vectorize_loops.flags; the test also runs in every other mode the runner uses (debug, --no-opt), which do not
 // vectorize, and all of them must print vectorize_loops.out, so the vector loops give the same results as the scalar
 // ones. Every loop runs over each length from 0 to 41 (vector steps of 2, 4, 8 or 16 lanes, twice unrolled, with every

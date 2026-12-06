@@ -1,5 +1,5 @@
 #pragma once
-// The CPU a program is compiled for (design note 74): which instructions beyond each target's baseline OkayCodegen may
+// The CPU a program is compiled for (design note 75): which instructions beyond each target's baseline OkayCodegen may
 // use. The baseline runs everywhere: SSE2 on x86-64 (every x86-64 CPU has it) and Advanced SIMD (NEON) on AArch64
 // (every ARMv8-A CPU that runs Linux or Windows has it). `--cpu` names a level:
 //   x86-64:  generic (= x86-64, the default), x86-64-v2, x86-64-v3, x86-64-v4 (the microarchitecture levels of the

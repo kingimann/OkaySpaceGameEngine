@@ -11,7 +11,7 @@
 // hand in a fake one. No SDK.
 //
 // Safety and limits, by design:
-//   - The API key comes from the ANTHROPIC_API_KEY environment variable or the per-user protected secret file
+//   - The API key comes from the OKAY_AI_API_KEY or ANTHROPIC_API_KEY environment variable or the per-user protected secret file
 //     (SaveAgentKey: DPAPI on Windows, mode 0600 elsewhere), never from the project; it is never logged or shown.
 //   - "Ask before changing anything" (askFirst): every command that changes something waits for Approve(). script.run
 //     always waits unless allowScripts is set.
@@ -27,7 +27,9 @@
 // name / description / input_schema, messages; response: content blocks text / tool_use / thinking, stop_reason, usage;
 // tool_result blocks with tool_use_id, content and is_error; the x-api-key and anthropic-version headers). Our own code.
 #include "okay/Automation/Automation.hpp"
+#include "okay/Automation/Chat.hpp"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -52,8 +54,8 @@ struct AgentSettings {
     std::string model = kDefaultAgentModel;
     std::string endpoint = DefaultAgentEndpoint();
     int maxSteps = 40;               ///< commands the run may call (read-only ones included)
-    long long maxTokens = 600000;    ///< input + output tokens over all requests of the run
-    double maxCostUsd = 3.0;         ///< estimated from the model's list price; 0 = no cost limit
+    long long maxTokens = 200000;    ///< input + output tokens over all requests of the run (was 600000)
+    double maxCostUsd = 1.0;         ///< estimated from the model's list price; 0 = no cost limit (was 3.0)
     bool askFirst = true;            ///< every command that changes something waits for Approve()
     bool allowScripts = false;       ///< script.run without asking (otherwise it always asks)
     int maxOutputTokens = 16000;     ///< max_tokens of each request
@@ -62,7 +64,14 @@ struct AgentSettings {
     /// server it starts to reach this editor (the okay program and its arguments, `mcp --editor` added by the agent).
     std::vector<std::string> claudeProgram;
     std::vector<std::string> okayProgram;
-    int resultChars = 60000;         ///< a command's answer is cut to this many characters before it is sent
+    int resultChars = 8000;          ///< a command's answer is cut to this many characters before it is sent (was 60000)
+    /// Old command answers: when a follow-up starts and the history is over this many tokens (bytes / 4), the answers
+    /// older than the last `keepResults` tool calls are replaced by a short note, once (0 = never).
+    long long trimHistoryTokens = 40000;
+    int keepResults = 3;
+    /// The chat's options (Chat.hpp): reply length, custom instructions, which tools are offered (chat only, look only,
+    /// look and change; tool groups), effort, temperature, streaming. Fewer tools mean fewer tokens on every request.
+    chat::ChatSettings chat;
 };
 
 /// One HTTP request and its answer, for AgentTransport.
@@ -70,6 +79,7 @@ struct AgentHttpRequest {
     std::string url;
     std::vector<std::string> headers;   ///< "Name: value" lines (the key among them: never log these)
     std::string body;
+    bool stream = false;                ///< the body asks for a streamed answer (server-sent events)
 };
 struct AgentHttpResponse {
     bool reached = false;
@@ -86,11 +96,14 @@ public:
     virtual bool Poll(AgentHttpResponse& out) = 0;
     /// Drop the request (its answer is ignored).
     virtual void Abort() = 0;
+    /// A streamed request: append the answer's bytes that arrived since the last call (true when there were any). Poll
+    /// still gives the whole answer at the end. A transport that cannot stream keeps the default (nothing early).
+    virtual bool PollChunk(std::string& out) { (void)out; return false; }
 };
 /// The real transport: okay::http::Send on a worker of okay::EngineJobs().
 std::unique_ptr<AgentTransport> MakeHttpAgentTransport();
 
-/// The API key and where it came from ("ANTHROPIC_API_KEY", "saved for this user"); "" when there is none.
+/// The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
 std::string AgentApiKey(std::string* source = nullptr);
 /// The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
 std::string AgentKeyFile();
@@ -115,8 +128,13 @@ public:
     bool askAll = true;      ///< false after "Allow all" (script.run still asks unless scriptsAllowed)
     bool scriptsAllowed = false;
     std::string tag;         ///< the session tag of the run's connection
+    /// The commands the run's chat settings offer (tool mode and groups); empty = every command. The link's McpServer
+    /// lists only these to the run's connection and refuses the others, so Claude Code is sent a shorter tool list.
+    std::function<bool(const Command&)> offer;
     /// Whether a call of `c` from a session tagged `sessionTag` must wait for the person.
     bool Needs(const Command& c, const std::string& sessionTag) const;
+    /// Whether `c` is offered to the connection tagged `sessionTag` (always, for any other connection).
+    bool Offers(const Command& c, const std::string& sessionTag) const;
     int Request(const std::string& command, const json::Value& params, const std::string& plain);
     int Decision(int id) const;   ///< -2 when there is no such request
     void Decide(int id, bool allow);
@@ -167,7 +185,11 @@ public:
     /// okay mcp as the only MCP server (--strict-mcp-config), no built-in tools (--tools ""), only our tools allowed
     /// (--allowedTools mcp__okayspace, --permission-mode dontAsk), --max-turns from the step limit, our instructions
     /// appended to its system prompt.
-    static std::vector<std::string> ClaudeCodeArgs(const AgentSettings& s, const std::string& task, const std::string& sessionTag);
+    /// `resume`: the Claude Code session to continue (a follow-up in the same chat; "" = a new session); `fork`: continue
+    /// from it as a new session (Retry and Edit go back to the point before a message). Chat only (no tools): no MCP
+    /// server at all, so no tool list is sent.
+    static std::vector<std::string> ClaudeCodeArgs(const AgentSettings& s, const std::string& task, const std::string& sessionTag,
+                                                   const std::string& resume = std::string(), bool fork = false);
     /// Claude Code's tool name for a command ("mcp__okayspace__object_create").
     static std::string ClaudeCodeToolName(const std::string& command);
     bool onPlan() const { return m_settings.backend == AgentBackend::ClaudeCode; }
@@ -177,6 +199,24 @@ public:
 
     /// Begin a run. False (with error()) when one is running, the task is empty or there is no key.
     bool Start(const std::string& task);
+    /// A follow-up message in the same chat: the API key path sends the history so far with it; Claude Code resumes its
+    /// session. Steps, the log and the token counts start again for this reply.
+    bool Continue(const std::string& text);
+    /// The API key path: the conversation to continue from (a reopened chat's text turns, or the history as it was before
+    /// a message, for Retry and Edit). Claude Code: the session to resume next, and whether to fork it.
+    void SetHistory(json::Value messages) { m_messages = std::move(messages); }
+    const json::Value& history() const { return m_messages; }
+    void SetResume(const std::string& sessionId, bool fork) { m_resume = sessionId; m_fork = fork; }
+    /// Claude Code: the session id it reported (system init / result); "" before it said.
+    const std::string& sessionId() const { return m_sessionId; }
+    /// The reply so far: every text block of this turn, and the text still streaming in.
+    std::string replyText() const;
+    /// The tokens this turn used, by kind (cache reads apart).
+    chat::Usage usage() const;
+    /// "Allow all" was chosen in this run (the chat remembers it for its next messages).
+    bool allowedAll() const { return onPlan() ? (m_gate && m_gate->active && !m_gate->askAll) : (m_settings.askFirst && !m_askAlways); }
+    /// Bumped whenever replyText() or the steps change (the window redraws the reply only then).
+    std::uint64_t revision() const { return m_revision; }
     /// Advance: send the next request, take its answer, run commands, follow jobs. Never waits.
     void Tick();
     /// Stop now: the request is dropped, a running job is cancelled, waiting steps are skipped.
@@ -212,6 +252,26 @@ public:
     /// The commands offered as tools: every command but the aliases and the per-menu-item ops (op.list / op.run reach
     /// those), as Messages API tools {name, description, input_schema}.
     static json::Value ToolsJson(const Registry& registry);
+    /// The Messages API's tool search tool (a server tool, never deferred): with it, the other tools are sent with
+    /// "defer_loading": true and Claude loads only the ones it searches for.
+    static constexpr const char* kToolSearchType = "tool_search_tool_bm25_20251119";
+    static constexpr const char* kToolSearchName = "tool_search_tool_bm25";
+    /// The effort sent for `model`: "" (not sent) on models that refuse effort (Claude Sonnet 4.5, Haiku 4.5 and older),
+    /// a level the model has in place of one it lacks (xhigh is high on the 4.6 models), else `effort` as it is.
+    static std::string EffortForModel(const std::string& model, const std::string& effort);
+    /// Whether `model` has the tool search tool (Opus 4.1 and older do not: the tools are then sent all loaded).
+    static bool ToolSearchForModel(const std::string& model);
+    /// The note an old command answer is replaced with.
+    static constexpr const char* kRemovedResult = "(old result removed to save tokens)";
+    /// About how many tokens `messages` is (its JSON bytes / 4).
+    static long long EstimateTokens(const json::Value& messages);
+    /// If `messages` is over `overTokens`, replace the content of every tool_result older than the last `keep` tool
+    /// calls with kRemovedResult and take out every thinking block (Claude's earlier reasoning is tied to the history it
+    /// saw, so an edited history must not replay it). Returns whether anything changed. Done once, when a follow-up
+    /// starts, never in the middle of a reply's tool calls.
+    static bool TrimOldResults(json::Value& messages, long long overTokens, int keep);
+    /// `s` cut to `n` bytes (never inside a UTF-8 character), with a note saying how much was cut.
+    static std::string CutResult(const std::string& s, std::size_t n);
     static const char* StateName(State s);
     /// One command call in plain words, for the person ("Create a cylinder called "Pillar NE" at 4, 1, 4"): a phrase of
     /// its own for the common commands, else the command's summary with its parameters as "name: value".
@@ -228,6 +288,8 @@ private:
     void TickClaudeCode();
     void TakeClaudeCodeEvent(const json::Value& ev);
     void FinishClaudeCode();
+    bool Begin(const std::string& text, bool followUp);
+    void TakeStreamBytes(const std::string& bytes);
 
     const Registry& m_registry;
     Host& m_host;
@@ -252,6 +314,16 @@ private:
     ApprovalGate* m_gate = nullptr;
     std::string m_outBuf, m_errBuf, m_tag;
     bool m_gotResult = false;
+    // Chat: the text of this turn, the stream being read, Claude Code's session and its token counts.
+    std::string m_turnText;
+    chat::SseParser m_sse;
+    chat::StreamAssembler m_stream;
+    std::size_t m_streamFed = 0;
+    std::string m_sessionId, m_resume;
+    bool m_fork = false;
+    chat::UsageTally m_tally;
+    chat::Usage m_usage;
+    std::uint64_t m_revision = 0;
 };
 
 } // namespace okay::automation

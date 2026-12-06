@@ -1,0 +1,236 @@
+module clip
+import okay.math
+import okay.hash
+
+// The engine's audio clip conversions (engine/include/okay/Audio/AudioClip.hpp and engine/src/Audio/AudioClip.cpp:
+// FrameCount, Duration, Downmixed, FromChannels, Resampled, the bytes SaveWAV writes, the generators Sine, Square,
+// Noise, Silence and Const, and the channel rule and mono downmix of AudioInternal.hpp) in OkayScript, a comparative
+// port (docs/scripting/okayscript_systems_design.md section 87; docs/status/okayscript_migration.md, "Audio"). The C++
+// stays the engine's code; nothing in the engine calls this yet. Loading files (LoadWAV, Load, LoadCached and its
+// cache) stays in C++: it opens files and takes locks; the decoders it calls are ported in wav.okay, flac.okay,
+// mp3.okay and vorbis.okay.
+//
+// Written from our own C++ (the same float and double operations in the same order) and plain arithmetic: averaging
+// channels, linear interpolation between two frames, the RIFF/WAVE layout of a 16-bit PCM file. Noise draws from the
+// engine's okay::Random (engine/include/okay/Core/Random.hpp: a xorshift128+ step seeded by two SplitMix64 values),
+// of which the part Noise uses is written here (NoiseRandom). No outside source. Our own code.
+// tests/okayscript_compare/interop/clip_compare.cpp checks every function against the C++. Its C interface is
+// clip_c.okay beside it.
+
+public const float PI = 3.14159265358979323846   // Mathf::PI, rounded to a float
+
+// okay::AudioClip: samples in [-1, 1], interleaved when there are two channels.
+public struct Clip {
+    public List<float> samples
+    public int sampleRate
+    public int channels
+
+    // Sample frames: one per time step, whatever the channel count.
+    public function FrameCount(this) -> unsigned long {
+        return if (channels > 0) samples.Length() / (channels as unsigned long) else 0
+    }
+    public function Duration(this) -> float {
+        return if (sampleRate > 0) (FrameCount() as float) / (sampleRate as float) else 0.0
+    }
+    // A mono copy (the channels averaged); a mono clip comes back unchanged.
+    public function Downmixed(this) -> Clip {
+        var m = NewClip(sampleRate)
+        if (channels <= 1) {
+            m.channels = channels
+            for (unsigned long i = 0; i < samples.Length(); i++) { m.samples.Push(samples[i]) }
+            return m
+        }
+        unsigned long frames = FrameCount()
+        for (unsigned long i = 0; i < frames; i++) { m.samples.Push(0.0) }
+        DownmixToMono(samples.Items(), frames, channels, m.samples.Items())
+        return m
+    }
+    // A copy resampled to `newRate` (linear interpolation, per channel).
+    public function Resampled(this, int newRate) -> Clip {
+        var out = NewClip(newRate)
+        out.channels = channels
+        unsigned long frames = FrameCount()
+        unsigned long ch = if (channels > 0) channels as unsigned long else 1
+        if (sampleRate <= 0 || newRate <= 0 || frames == 0) { return out }
+        if (newRate == sampleRate) {
+            for (unsigned long i = 0; i < samples.Length(); i++) { out.samples.Push(samples[i]) }
+            return out
+        }
+        double ratio = (sampleRate as double) / (newRate as double)
+        unsigned long n = ((frames as double) / ratio) as unsigned long
+        for (unsigned long i = 0; i < n * ch; i++) { out.samples.Push(0.0) }
+        for (unsigned long i = 0; i < n; i++) {
+            double src = (i as double) * ratio
+            unsigned long i0 = src as unsigned long
+            unsigned long i1 = if (i0 + 1 < frames) i0 + 1 else i0
+            float frac = (src - (i0 as double)) as float
+            for (unsigned long c = 0; c < ch; c++) {
+                out.samples[i * ch + c] = samples[i0 * ch + c] * (1.0 - frac) + samples[i1 * ch + c] * frac
+            }
+        }
+        return out
+    }
+    // The bytes SaveWAV writes: a 44-byte RIFF/WAVE header (PCM, 16 bit, this clip's channels and rate), then every
+    // sample clamped to [-1, 1], times 32767 and cut toward zero to a 16-bit integer, little-endian.
+    public function WavBytes(this, ref List<unsigned char> out) {
+        out.Clear()
+        unsigned int ch = (if (channels < 1) 1 else channels) as unsigned int & 0xFFFF
+        unsigned int bits = 16
+        unsigned int rate = sampleRate as unsigned int
+        unsigned int dataLen = (samples.Length() as unsigned int) *% 2
+        unsigned int byteRate = rate *% ch *% (bits / 8)
+        Tag(ref out, "RIFF")
+        Put32(ref out, 36 +% dataLen)
+        Tag(ref out, "WAVE")
+        Tag(ref out, "fmt ")
+        Put32(ref out, 16)
+        Put16(ref out, 1)                        // PCM
+        Put16(ref out, ch)
+        Put32(ref out, rate)
+        Put32(ref out, byteRate)
+        Put16(ref out, (ch * (bits / 8)) & 0xFFFF)   // block align
+        Put16(ref out, bits)
+        Tag(ref out, "data")
+        Put32(ref out, dataLen)
+        for (unsigned long i = 0; i < samples.Length(); i++) {
+            float s = samples[i]
+            float c = if (s < -1.0) -1.0 else if (s > 1.0) 1.0 else s
+            int v = (c * 32767.0) as int
+            Put16(ref out, (v as unsigned int) & 0xFFFF)
+        }
+    }
+}
+
+// A clip with no samples at `rate`, one channel (AudioClip's defaults: 44100 Hz when not given).
+public function NewClip(int rate) -> Clip { return Clip { samples = List<float>(), sampleRate = rate, channels = 1 } }
+
+function Put16(ref List<unsigned char> b, unsigned int v) {
+    b.Push((v & 255) as unsigned char)
+    b.Push(((v >> 8) & 255) as unsigned char)
+}
+function Put32(ref List<unsigned char> b, unsigned int v) {
+    Put16(ref b, v & 65535)
+    Put16(ref b, v >> 16)
+}
+function Tag(ref List<unsigned char> b, string_view t) {
+    for (unsigned long i = 0; i < t.length; i++) { b.Push(t[i] as unsigned char) }
+}
+
+// Channels a decoded clip keeps: 1 or 2 stay as they are, more than two are averaged to mono; `downmix` forces mono.
+public function KeptChannels(int fileChannels, bool downmix) -> int {
+    return if (downmix || fileChannels > 2) 1 else (if (fileChannels < 1) 1 else fileChannels)
+}
+
+// Averages `input` (interleaved, `channels` a frame) to mono: summed in channel order, then divided (not multiplied by
+// 1/channels), as the C++ does so a clip loaded whole and the same file streamed give the same samples.
+public function DownmixToMono(float[] input, unsigned long frames, int channels, float[] out) {
+    if (channels <= 1) {
+        for (unsigned long i = 0; i < frames; i++) { out[i] = input[i] }
+        return
+    }
+    unsigned long ch = channels as unsigned long
+    for (unsigned long i = 0; i < frames; i++) {
+        float s = 0.0
+        for (unsigned long c = 0; c < ch; c++) { s += input[i * ch + c] }
+        out[i] = s / (channels as float)
+    }
+}
+
+// A stereo clip from two mono channel arrays (the shorter is padded with silence).
+public function FromChannels(float[] left, float[] right, int rate) -> Clip {
+    var c = NewClip(rate)
+    c.channels = 2
+    unsigned long n = if (left.length > right.length) left.length else right.length
+    for (unsigned long i = 0; i < n * 2; i++) { c.samples.Push(0.0) }
+    for (unsigned long i = 0; i < n; i++) {
+        if (i < left.length) { c.samples[2 * i] = left[i] }
+        if (i < right.length) { c.samples[2 * i + 1] = right[i] }
+    }
+    return c
+}
+
+// The generators. Each makes a mono clip of (seconds * rate) samples, the float product cut toward zero.
+public function Sine(float freq, float seconds, float amplitude, int rate) -> Clip {
+    var c = NewClip(rate)
+    int n = (seconds * (rate as float)) as int
+    for (int i = 0; i < n; i++) {
+        float x = 2.0 * PI * freq * (i as float) / (rate as float)
+        // The C++ calls the C library's sinf, whose last bit is the library's own. The port takes the sine in double
+        // and rounds once to float, the value clip_compare.cpp checks against when the two differ. (okay.math's Sin on
+        // a float missed that value by one bit near halfway cases, at x = 194.045166 for one: a language gap.)
+        c.samples.Push(amplitude * (math.Sin(x as double) as float))
+    }
+    return c
+}
+public function Square(float freq, float seconds, float amplitude, int rate) -> Clip {
+    var c = NewClip(rate)
+    int n = (seconds * (rate as float)) as int
+    for (int i = 0; i < n; i++) {
+        float ph = freq * (i as float) / (rate as float)
+        c.samples.Push(if (ph - math.Floor(ph) < 0.5) amplitude else -amplitude)
+    }
+    return c
+}
+public function Noise(float seconds, float amplitude, unsigned long seed, int rate) -> Clip {
+    var c = NewClip(rate)
+    int n = (seconds * (rate as float)) as int
+    var rng = NoiseRandom(seed)
+    for (int i = 0; i < n; i++) { c.samples.Push(rng.Range(-amplitude, amplitude)) }
+    return c
+}
+public function Silence(float seconds, int rate) -> Clip {
+    var c = NewClip(rate)
+    unsigned long n = (seconds * (rate as float)) as unsigned long
+    for (unsigned long i = 0; i < n; i++) { c.samples.Push(0.0) }
+    return c
+}
+public function Const(float value, int count, int rate) -> Clip {
+    var c = NewClip(rate)
+    for (int i = 0; i < count; i++) { c.samples.Push(value) }
+    return c
+}
+
+// The part of okay::Random that Noise uses: seeding (two SplitMix64 values from the seed, okay.hash's Mix being that
+// function; the all-zero state made 1, 0), the xorshift128+ step, Value (the top 24 bits as a float in [0, 1)) and
+// Range on floats (worked out in double when the span overflows; a result that rounds up to `max` moved one float
+// below it; a non-finite limit gives `min`, or 0).
+public struct NoiseRandom {
+    internal unsigned long s0
+    internal unsigned long s1
+
+    public constructor(unsigned long seed) {
+        s0 = hash.Mix(seed)
+        s1 = hash.Mix(seed +% 0x9E3779B97F4A7C15)
+        if (s0 == 0 && s1 == 0) { s0 = 1 }
+    }
+    public function NextUInt64(ref this) -> unsigned long {
+        unsigned long a = s0
+        unsigned long b = s1
+        s0 = b
+        a = a ^ (a << 23)
+        s1 = a ^ b ^ (a >> 18) ^ (b >> 5)
+        return s1 +% b
+    }
+    public function Value(ref this) -> float {
+        return ((NextUInt64() >> 40) as float) * 0.000000059604644775390625   // 1 / 16777216
+    }
+    public function Range(ref this, float min, float max) -> float {
+        if (!math.IsFinite(min) || !math.IsFinite(max)) { return if (math.IsFinite(min)) min else 0.0 }
+        float span = max - min
+        float r = 0.0
+        if (math.IsFinite(span)) {
+            r = min + Value() * span
+        } else {
+            double v = Value() as double
+            r = ((min as double) + v * ((max as double) - (min as double))) as float
+        }
+        return if (r >= max && max > min) NextDown(max) else r
+    }
+}
+
+// The next float below a finite x (std::nextafter(x, a smaller value)).
+function NextDown(float x) -> float {
+    if (x == 0.0) { return math.FromBits(0x80000001 as unsigned int) }
+    unsigned int b = math.Bits(x)
+    return if (x > 0.0) math.FromBits(b - 1) else math.FromBits(b + 1)
+}

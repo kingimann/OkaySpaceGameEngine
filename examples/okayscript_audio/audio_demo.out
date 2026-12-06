@@ -17,6 +17,12 @@ Ogg Vorbis: result 0 (0 is success), 1 channel, 8000 Hz, 160 samples
 Ogg Vorbis stream: open 0, 160 frames
   after a seek to sample 100: 0.079930 0.085019 0.083373 0.019463 (4 read)
 Ogg Vorbis cut after 100 bytes: result 4 (Vorbis headers cut short)
+Clip square, 8 frames, 0.0010 s: 0.50 0.50 0.50 0.50 -0.50 -0.50 -0.50 -0.50
+  sine: 0.000000 0.169369 0.318712 0.430371 0.491144 0.493844 0.438153 0.330656
+  stereo: 2 channels, 8 frames; averaged to mono: 0.250000 0.334684 0.409356 0.465186 -0.004428 -0.003078 -0.030923 -0.084672
+  square at 12000 Hz, 12 frames: 0.5000 0.5000 0.5000 0.5000 0.5000 0.1667 -0.5000 -0.5000 -0.5000 -0.5000 -0.5000 -0.5000
+  noise (seed 7): 0.060546 0.047135 0.132576 0.186630
+  as a 16-bit WAV: 76 bytes, the first samples' bytes: 255 63 0 0 255 63 173 21
 Reverb Hall: decay 3.92 s, delay lines (samples): 1061 1163 1277 1381 1511 1657 1801 1973
   loudest echo 0.01286 at sample 1575; after 2 s the tail is -0.00000378; silent: false
 Doppler, source coming at 30 m/s: pitch x1.0958

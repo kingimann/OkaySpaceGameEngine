@@ -1,0 +1,7 @@
+kept channels: 28 compared, 0 differ
+downmix to mono: 20000 compared, 0 differ
+frame count, duration, downmixed, from channels: 20000 compared, 0 differ
+resampled: 6000 clips (33486884 samples), 0 differ
+generators: 3000 each of sine, square, noise, silence and const (8429310 samples), 0 differ
+SaveWAV: 1500 files (1073150 bytes), 0 differ
+identical

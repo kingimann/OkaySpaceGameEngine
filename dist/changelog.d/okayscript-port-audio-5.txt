@@ -1,0 +1,7 @@
+section: Fixes and new things
+---
+- OkayScript: the engine's sound clip helpers (test tones, stereo to mono,
+  changing the sample rate, saving as a WAV file) now also exist written in
+  OkayScript, next to the C++ ones the engine uses. The audio demo
+  (examples\okayscript_audio\audio_demo.okay) shows them. Nothing changes in
+  how the game plays sound.

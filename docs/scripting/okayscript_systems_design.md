@@ -6649,7 +6649,7 @@ the OkayScript copy.
 | Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
 |---|---|---|---|
 | `vorbis.okay` (C interface `vorbis_c.okay`, the stream as a `uint64_t` handle) | all of `Audio/VorbisDecoder.cpp`: `DecodeVorbis` (first stream or all streams, the sample cap) and `VorbisStream` (`Open`, `Read`, `Seek`, the format and length getters) | `vorbis_compare` (includes `AudioByteSource.cpp` and `VorbisDecoder.cpp` through `vorbis_compare_common.hpp`) | the decoder's float tables (the floor 1 dB table and the MDCT twiddles for every block size 2^6 .. 2^13: 14,288 entries, bit for bit); 400 floor 0 Bark maps at random rates and sizes (448,976 entries); 1,500 files made by the test's own Vorbis writer from the specification: identification, comment and setup headers with random codebooks (Huffman lengths, sparse books, lookup types 0, 1 and 2), floor 0 and floor 1, residue types 0, 1 and 2, mappings with submaps and channel coupling, 1 to 8 channels, block sizes 64 to 8192, random audio packets laced into Ogg pages with their CRC (continued packets, granules, missing end pages, chained streams, other streams' pages, junk); damaged: cuts, flipped bits, noise. Result or error text, format, stream counts, the truncated flag, every sample's bits (1,017 decoded, 483 refused, 216 truncated, 170 chained, 6,284,848 samples), first stream and all streams, sometimes with a small sample cap. Every third file also as a stream: 24 random reads and seeks each (324 opened, 7,776 calls, 3,804,859 samples) |
-| the same | the same | `vorbis_files_compare` (Linux only: it reads the repository's files) | the 30 files of `tests/data/audio/ogg` (encodes at 8 to 48 kHz, 1 to 8 channels, quality -1 to 10, an ffmpeg native encode, and the `syn_*` files with floor 0, residue types 0 to 2, coupling and perfect books) and `tests/data/audio/tone_stereo.ogg`, each with first stream and all streams and as a stream, then 12 damaged copies of each (cut, flipped bits, a run of noise): 434 decodes (153 decoded, 281 refused, 68 truncated, 1,529,210 samples) and 122 streams (3,060 calls, 2,932,663 samples) |
+| the same | the same | `vorbis_files_compare` (Linux only: it reads the repository's files) | the 30 files of `tests/data/audio/ogg` (encodes at 8 to 48 kHz, 1 to 8 channels, quality -1 to 10, an ffmpeg native encode, and the `syn_*` files with floor 0, residue types 0 to 2, coupling and perfect books) and `tests/data/audio/tone_stereo.ogg`, each with first stream and all streams and as a stream, then 12 damaged copies of each (cut, flipped bits, a run of noise): 434 decodes (153 decoded, 281 refused, 68 truncated, 1,529,210 samples) and 122 streams (3,060 calls, 2,932,663 samples); then (added 2026-12-06, branch `claude2/okayscript-port-audio-5`) 12 more copies of each damaged only after the three headers, so the audio decoder meets the damage: bits flipped or a run of noise in audio packet data with the page CRCs made right again (8 in 10), a cut in the audio, or one audio page lost: 372 decodes (324 decoded, 48 refused, 18 truncated, 4,827,873 samples) and 324 streams (6,480 calls, 9,892,139 samples). The first damaged copies stay as they were (their own random sequence) |
 
 - **Flat setup.** The C++ keeps vectors of codebooks, floors, residues and mappings, each with vectors inside.
   The port keeps no `List` of structs that hold Lists (a choice for simple code, not a language limit that was
@@ -6688,3 +6688,46 @@ same limits and messages) and the Vorbis I specification it was written from (Og
 headers, codebooks, floors 0 and 1, residues 0 to 2, mappings and coupling, windows, the inverse MDCT and overlap-add).
 The test's Vorbis writer is written from the same specification. No other decoder's code was read. Our own code.
 Possible IP conflicts: none found.
+
+## 87. Comparative port: the audio clip conversions (2026-12-06)
+
+Audio part 5, the same way as sections 83 to 86: the arithmetic of `okay::AudioClip` written again in OkayScript beside
+the C++, linked into one C++ test program with the C++ original, run on the same inputs. Nothing in the engine calls
+the OkayScript copy.
+
+| Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `clip.okay` (C interface `clip_c.okay`) | `Audio/AudioClip.hpp` and `AudioClip.cpp`: `FrameCount`, `Duration`, `Downmixed`, `FromChannels`, `Resampled` (linear interpolation per channel), the bytes `SaveWAV` writes, the generators `Sine`, `Square`, `Noise`, `Silence` and `Const`; from `AudioInternal.hpp` the channel rule `KeptChannels` and `DownmixToMono`; and the part of `Core/Random.hpp` that `Noise` uses (seeding, the xorshift128+ step, `Value`, `Range` on floats) | `clip_compare` (includes `AudioClip.cpp` and `WavDecoder.cpp`, which `LoadWAV` calls) | the channel rule for -3 .. 10 channels; 20,000 downmixes (0 to 8 channels and negative counts, NaN, infinities, signed zeros and out-of-range samples); 20,000 random clips through `FrameCount`, `Duration`, `Downmixed` and `FromChannels` (odd rates: 0, negative, up to 400 kHz; sample counts that are not whole frames); 6,000 resamples (33,486,884 samples; the same rate, one off, and any other); 3,000 each of the five generators (8,429,310 samples; negative frequencies and amplitudes, any 64-bit seed, NaN, infinite, huge and subnormal noise amplitudes); 1,500 files from `SaveWAV` (written by the C++ to a temporary file and read back) against the port's bytes, channel counts that wrap in the 16-bit header fields too. Every float the same bits, every count and byte the same |
+
+- **What is not ported.** `LoadWAV`, `Load`, `LoadOGG`, `LoadMP3`, `LoadFLAC`, `LoadCached` and its cache open files,
+  read import sidecars and take locks; the decoders they call are ported (sections 83 to 86). `IsAudioFile` is a file
+  name test in `AudioDecode.cpp`, not in this file.
+- **The sine.** `Sine` calls the C library's `sinf` (through `Mathf::Sin`). Its last bit is the library's own, so the
+  test counts a sample apart when the port's value equals `(float)sin((double)x)` (as `mixer_math_compare` does for
+  `logf` and `expf`; printed with `OKAY_INTEROP_TIMING=1`: 32,685 samples on this machine's glibc), and any other
+  difference fails. The port takes the sine in double and rounds once. It first used `okay.math`'s float `Sin`, which
+  missed that value by one bit in 9 samples (near halfway cases, x = 194.045166 for one; at the 4 of them worked out to 80
+  digits, glibc's `sinf` gave the correctly rounded value): a language gap, written in the migration tracker.
+- **`SaveWAV` and NaN.** The C++ clamps a sample and converts it to a 16-bit integer; a NaN gets through the clamp and
+  the conversion has no defined value, so the test gives `SaveWAV` no NaN samples.
+- **Mutations** (`clip.okay` changed one line at a time, 16 changes): seen failing: the downmix multiplying by
+  1/channels instead of dividing, the channel rule at 2 instead of 3, the resampler's last-frame rule and frame count,
+  `Duration` counting samples instead of frames, the WAV sample scale 32768, the byte rate without the channels, the
+  noise's 24 bits taken one place lower, the noise seed's second word, `Range`'s clamp below `max` (only subnormal
+  amplitudes reach it, so the test has some), `Range`'s double path done in float, the square's half-period test, the
+  sine's sample index, `FromChannels` padding to the shorter channel, and `Downmixed` of a mono clip changing its
+  channel count. Not seen, and it cannot be: the next float below 0 in `Range`'s clamp (`Noise` asks for a range
+  symmetric around 0, so `max` is never 0 when `max > min`).
+- **Time** (`OKAY_INTEROP_TIMING=1`, a 2-second stereo clip from 44.1 to 48 kHz): about 17x the C++ time per sample.
+  That includes copying the clip into the port and the result out through the C interface, which the C++ side does
+  not do. No speed work was done.
+- **The demo.** `examples/okayscript_audio/audio_demo.okay` now also makes a square wave and a sine, joins them into a
+  stereo clip, averages it to mono, resamples the square to 12 kHz, draws seeded noise and shows the WAV bytes. The
+  release copies `clip.okay` beside it.
+- **Language gaps.** `okay.math`'s `Sin` on a float is not always the correctly rounded value (above). Otherwise none
+  new.
+
+**Written from** our own C++ (`AudioClip.cpp`, `AudioClip.hpp`, `AudioInternal.hpp` and the `Noise` part of
+`Core/Random.hpp`: the same float and double operations in the same order) and plain arithmetic: averaging channels,
+linear interpolation between frames, the RIFF/WAVE layout of a 16-bit PCM file, the xorshift128+ step and SplitMix64
+seeding the C++ uses. No other source. Our own code. Possible IP conflicts: none found.

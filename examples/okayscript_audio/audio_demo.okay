@@ -1,12 +1,14 @@
 // The engine's audio maths, written in OkayScript: ports of the C++ WAV decoder (okay::wav::DecodeWav, ToS16,
-// WavStream), the FLAC decoder (okay::DecodeFlac, FlacStream), the MP3 decoder (okay::DecodeMp3, Mp3Stream), the Ogg Vorbis decoder (okay::DecodeVorbis,
-// VorbisStream), the spatial effects (RoomReverb, DopplerRatio,
-// DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic (distance fade, pan, voice mixing at another rate,
-// low-pass). The ports are okayscript/engine/audio/wav.okay, flac.okay, mp3.okay, vorbis.okay, spatial_fx.okay and mixer_math.okay in the
-// source tree; the release puts copies beside this file (scripts/build-windows-dist.sh).
+// WavStream), the FLAC decoder (okay::DecodeFlac, FlacStream), the MP3 decoder (okay::DecodeMp3, Mp3Stream), the Ogg
+// Vorbis decoder (okay::DecodeVorbis, VorbisStream), the clip conversions (okay::AudioClip: generators, downmix,
+// resampling, the WAV SaveWAV writes), the spatial effects (RoomReverb, DopplerRatio, DistanceLowPassHz,
+// OcclusionAttenuation) and the mixer's arithmetic (distance fade, pan, voice mixing at another rate, low-pass). The
+// ports are okayscript/engine/audio/wav.okay, flac.okay, mp3.okay, vorbis.okay, clip.okay, spatial_fx.okay and
+// mixer_math.okay in the source tree; the release puts copies beside this file (scripts/build-windows-dist.sh).
 // Run it with: Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay   (it prints audio_demo.out)
 // The engine itself still uses its C++ copies; tests/okayscript_compare/interop/wav_compare.cpp, flac_compare.cpp,
-// mp3_compare.cpp, vorbis_compare.cpp, spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
+// mp3_compare.cpp, vorbis_compare.cpp, clip_compare.cpp, spatial_fx_compare.cpp and mixer_math_compare.cpp check that
+// both give the same answers on many thousands of cases.
 // Our own code.
 import wav
 import spatial_fx as fx
@@ -14,6 +16,7 @@ import mixer_math as mm
 import flac
 import mp3
 import vorbis
+import clip
 
 // ---- a WAV file made here: RIFF, a 16-byte "fmt " chunk (PCM, mono, 8000 Hz, 16 bit) and 8 samples of data
 function Put16(ref List<unsigned char> b, unsigned int v) {
@@ -172,6 +175,36 @@ unsigned long vgot = vstream.Read(vpiece, 4)
 print($"  after a seek to sample 100: {vpiece[0]:.6} {vpiece[1]:.6} {vpiece[2]:.6} {vpiece[3]:.6} ({vgot} read)")
 int vcut = vorbis.DecodeVorbis(oggFile[0..100], false, 268435456, ref vsound)
 print($"Ogg Vorbis cut after 100 bytes: result {vcut} ({vorbis.Message(vcut)})")
+
+// ---- clips made in code and converted (okay::AudioClip in the C++): a 1 kHz square wave and a 440 Hz sine at 8 kHz,
+// a stereo clip from the square and the sine, its mono average, the square at 12 kHz, seeded noise, and the 16-bit WAV
+// file SaveWAV would write
+var square = clip.Square(1000.0, 0.001, 0.5, 8000)
+var sine = clip.Sine(440.0, 0.001, 0.5, 8000)
+line = string()
+for (unsigned long i = 0; i < square.samples.Length(); i++) { line.Append($" {square.samples[i]:.2}") }
+print($"Clip square, {square.FrameCount()} frames, {square.Duration():.4} s:{line}")
+line = string()
+for (unsigned long i = 0; i < sine.samples.Length(); i++) { line.Append($" {sine.samples[i]:.6}") }
+print($"  sine:{line}")
+var both = clip.FromChannels(square.samples.Items(), sine.samples.Items(), 8000)
+var mono = both.Downmixed()
+line = string()
+for (unsigned long i = 0; i < mono.samples.Length(); i++) { line.Append($" {mono.samples[i]:.6}") }
+print($"  stereo: {both.channels} channels, {both.FrameCount()} frames; averaged to mono:{line}")
+var faster = square.Resampled(12000)
+line = string()
+for (unsigned long i = 0; i < faster.samples.Length(); i++) { line.Append($" {faster.samples[i]:.4}") }
+print($"  square at {faster.sampleRate} Hz, {faster.FrameCount()} frames:{line}")
+var noise = clip.Noise(0.0005, 0.3, 7, 8000)
+line = string()
+for (unsigned long i = 0; i < noise.samples.Length(); i++) { line.Append($" {noise.samples[i]:.6}") }
+print($"  noise (seed 7):{line}")
+var wavOut = List<unsigned char>()
+both.WavBytes(ref wavOut)
+line = string()
+for (unsigned long i = 44; i < 52; i++) { line.Append($" {wavOut[i]}") }
+print($"  as a 16-bit WAV: {wavOut.Length()} bytes, the first samples' bytes:{line}")
 
 // ---- the room reverb: a Hall at 48 kHz, one click in, then 2 seconds of tail
 var hall = fx.RoomReverb()

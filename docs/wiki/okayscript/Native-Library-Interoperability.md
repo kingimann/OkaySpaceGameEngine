@@ -720,6 +720,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `c_self` | OkayScript calling its own `export "C"` functions through the C convention (AAPCS64 aggregates) |
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
+| `clip_compare` | the port of the engine's audio clip conversions: float slices in, a clip's samples written into a caller slice (a first call with no room asks for the size) with an 8-byte info struct written through a pointer, a 64-bit seed by value, WAV bytes copied out and compared with the file the C++ `SaveWAV` writes (design note 87) |
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
 | `flac_compare` | the port of the engine's FLAC decoder: a byte slice in, samples written into a caller slice (a first call with no room asks for the size), a stream behind a `uint64_t` handle read and seeked at random, an 8-byte struct written through a pointer (design note 84) |
 | `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |

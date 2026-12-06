@@ -1,0 +1,98 @@
+module clip_c
+import clip
+
+// The C interface of clip.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
+// own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Each slice is a pointer and a count. A
+// function that makes a clip returns its sample count, copies at most `room` samples into `out` (so a first call with
+// no room asks for the size) and writes the clip's rate and channels into `info`.
+//   int32_t  okay_clip_kept_channels(int32_t fileChannels, bool downmix)
+//   void     okay_clip_downmix_to_mono(const float* in, uint64_t n, uint64_t frames, int32_t channels, float* out,
+//            uint64_t room)
+//   uint64_t okay_clip_frame_count(const float* s, uint64_t n, int32_t rate, int32_t channels)
+//   float    okay_clip_duration(const float* s, uint64_t n, int32_t rate, int32_t channels)
+//   uint64_t okay_clip_downmixed(const float* s, uint64_t n, int32_t rate, int32_t channels, float* out, uint64_t room,
+//            ClipInfo* info)
+//   uint64_t okay_clip_resampled(const float* s, uint64_t n, int32_t rate, int32_t channels, int32_t newRate,
+//            float* out, uint64_t room, ClipInfo* info)
+//   uint64_t okay_clip_from_channels(const float* l, uint64_t nl, const float* r, uint64_t nr, int32_t rate,
+//            float* out, uint64_t room, ClipInfo* info)
+//   uint64_t okay_clip_sine(float freq, float seconds, float amplitude, int32_t rate, float* out, uint64_t room,
+//            ClipInfo* info)                      okay_clip_square: the same arguments
+//   uint64_t okay_clip_noise(float seconds, float amplitude, uint64_t seed, int32_t rate, float* out, uint64_t room,
+//            ClipInfo* info)
+//   uint64_t okay_clip_silence(float seconds, int32_t rate, float* out, uint64_t room, ClipInfo* info)
+//   uint64_t okay_clip_const(float value, int32_t count, int32_t rate, float* out, uint64_t room, ClipInfo* info)
+//   uint64_t okay_clip_wav_bytes(const float* s, uint64_t n, int32_t rate, int32_t channels, uint8_t* out,
+//            uint64_t room)                       the byte count; at most `room` bytes copied
+// Our own code.
+
+public struct ClipInfo {
+    public int sampleRate
+    public int channels
+}
+
+function Make(float[] s, int rate, int channels) -> clip.Clip {
+    var c = clip.NewClip(rate)
+    c.channels = channels
+    for (unsigned long i = 0; i < s.length; i++) { c.samples.Push(s[i]) }
+    return c
+}
+function Give(clip.Clip c, float[] out, ref ClipInfo info) -> unsigned long {
+    info.sampleRate = c.sampleRate
+    info.channels = c.channels
+    for (unsigned long i = 0; i < out.length && i < c.samples.Length(); i++) { out[i] = c.samples[i] }
+    return c.samples.Length()
+}
+
+function KeptChannels(int fileChannels, bool downmix) -> int { return clip.KeptChannels(fileChannels, downmix) }
+function DownmixToMono(float[] input, unsigned long frames, int channels, float[] out) {
+    clip.DownmixToMono(input, frames, channels, out)
+}
+function FrameCount(float[] s, int rate, int channels) -> unsigned long { return Make(s, rate, channels).FrameCount() }
+function Duration(float[] s, int rate, int channels) -> float { return Make(s, rate, channels).Duration() }
+function Downmixed(float[] s, int rate, int channels, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(Make(s, rate, channels).Downmixed(), out, ref info)
+}
+function Resampled(float[] s, int rate, int channels, int newRate, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(Make(s, rate, channels).Resampled(newRate), out, ref info)
+}
+function FromChannels(float[] left, float[] right, int rate, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(clip.FromChannels(left, right, rate), out, ref info)
+}
+function Sine(float freq, float seconds, float amplitude, int rate, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(clip.Sine(freq, seconds, amplitude, rate), out, ref info)
+}
+function Square(float freq, float seconds, float amplitude, int rate, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(clip.Square(freq, seconds, amplitude, rate), out, ref info)
+}
+function Noise(float seconds, float amplitude, unsigned long seed, int rate, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(clip.Noise(seconds, amplitude, seed, rate), out, ref info)
+}
+function Silence(float seconds, int rate, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(clip.Silence(seconds, rate), out, ref info)
+}
+function Const(float value, int count, int rate, float[] out, ref ClipInfo info) -> unsigned long {
+    return Give(clip.Const(value, count, rate), out, ref info)
+}
+function WavBytes(float[] s, int rate, int channels, unsigned char[] out) -> unsigned long {
+    var b = List<unsigned char>()
+    Make(s, rate, channels).WavBytes(ref b)
+    for (unsigned long i = 0; i < out.length && i < b.Length(); i++) { out[i] = b[i] }
+    return b.Length()
+}
+
+export "C" "okay_clip_" {
+    kept_channels = KeptChannels
+    downmix_to_mono = DownmixToMono
+    frame_count = FrameCount
+    duration = Duration
+    downmixed = Downmixed
+    resampled = Resampled
+    from_channels = FromChannels
+    sine = Sine
+    square = Square
+    noise = Noise
+    silence = Silence
+    const = Const
+    wav_bytes = WavBytes
+}

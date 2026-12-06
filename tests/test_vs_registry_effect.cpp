@@ -120,6 +120,7 @@ static void ResetStatics() {
     for (const std::string& r : Game::PauseReasons()) Game::ClearPause(r);
     AudioMixer::masterVolume = 1.0f; AudioMixer::muted = false;
     for (int i = 0; i < (int)AudioGroup::Count; ++i) { AudioMixer::groupVolume[i] = 1.0f; AudioMixer::groupMuted[i] = false; }
+    AudioMixer::duckMusicUnderVoice = false; AudioMixer::duckLevel = 0.35f;   // the mixer's own starting values
 }
 
 static std::string Snapshot(Scene& s) {
@@ -183,6 +184,10 @@ static std::string Snapshot(Scene& s) {
         out += "loaderr:" + s.LastLoadError() + "|";
         std::snprintf(b, sizeof b, "mix %.2f,%d,%.2f,%.2f,%.2f,%.2f|fog %d,%.2f,%.2f,%.2f|wind %.2f,%.2f,%.2f|", AudioMixer::masterVolume, (int)AudioMixer::muted, AudioMixer::groupVolume[0], AudioMixer::groupVolume[1],
                       AudioMixer::groupVolume[2], AudioMixer::groupVolume[3], (int)rs.fogMode, rs.fogColor.r, rs.fogColor.g, rs.fogColor.b, rs.weather.wind.x, rs.weather.wind.y, rs.weather.wind.z);
+        out += b;
+        // The rest of the mixer: music ducking under voice, and each group's mute switch.
+        std::snprintf(b, sizeof b, "duck %d,%.2f|gmute %d%d%d%d|", (int)AudioMixer::duckMusicUnderVoice, AudioMixer::duckLevel,
+                      (int)AudioMixer::groupMuted[0], (int)AudioMixer::groupMuted[1], (int)AudioMixer::groupMuted[2], (int)AudioMixer::groupMuted[3]);
         out += b;
         {
             float lo = 0, hi = 0, sec = 0;

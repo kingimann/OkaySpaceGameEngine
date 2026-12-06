@@ -98,19 +98,8 @@ void OkayScriptVM::Impl::RegisterSpriteEffectBuiltins(BuiltinCtx& c) {
             return Value{};
         };
         // Particle FX on a sibling ParticleSystem (explosions, dust, pickups).
-        b["emit"] = [go](std::vector<Value>& a) {       // one-off burst of N
-            if (GameObject* g = go()) if (auto* ps = g->GetComponent<ParticleSystem>())
-                ps->Emit(a.empty() ? 1 : SafeInt(a[0].AsFloat()));
-            return Value{};
-        };
-        b["particles_on"] = [go](std::vector<Value>& a) {  // start/stop emission
-            // Play() / Stop(), not the raw flag: Play() starts a new cycle on a stopped or finished
-            // one-shot, so a script can fire the same effect again.
-            if (GameObject* g = go()) if (auto* ps = g->GetComponent<ParticleSystem>()) {
-                if (a.empty() || a[0].AsBool()) ps->Play(); else ps->Stop();
-            }
-            return Value{};
-        };
+        c.alias("emit", "Okay.Particles.emit");                  // a one-off burst of N
+        c.alias("particles_on", "Okay.Particles.set_playing");   // start (a finished one-shot again) or stop
         // explode([count]): burst particles AND remove this object — the classic death
         // effect in one call (needs a Particle System for the burst).
         b["explode"] = [this, go](std::vector<Value>& a) {
@@ -137,11 +126,7 @@ void OkayScriptVM::Impl::RegisterSpriteEffectBuiltins(BuiltinCtx& c) {
             setVis(Mathf::Sin(Time::ElapsedTime() * r) > 0.0f);
             return Value{};
         };
-        b["particles_alive"] = [go](std::vector<Value>&) -> Value {
-            if (GameObject* g = go()) if (auto* ps = g->GetComponent<ParticleSystem>())
-                return Value{(float)ps->AliveCount()};
-            return Value{0.0f};
-        };
+        c.alias("particles_alive", "Okay.Particles.alive");
         // Sprite animation control on a sibling SpriteAnimator.
         b["play_anim"] = [go](std::vector<Value>& a) {    // restart from frame 0, or play the named clip (play_anim("run"))
             if (GameObject* g = go()) if (auto* an = g->GetComponent<SpriteAnimator>()) {
@@ -582,36 +567,16 @@ void OkayScriptVM::Impl::RegisterMusicBuiltins(BuiltinCtx& c) {
         auto go = c.go;
         // Music: the scene's MusicPlayer. music_play(index or "file"), music_next(),
         // music_previous(), music_stop([fade seconds]), music_pause(), music_resume().
-        auto music = [go]() -> MusicPlayer* {
-            GameObject* g = go();
-            if (!g || !g->scene()) return nullptr;
-            auto all = g->scene()->FindObjectsOfType<MusicPlayer>();
-            return all.empty() ? nullptr : all.front();
-        };
-        b["music_play"] = [music](std::vector<Value>& a) {
-            MusicPlayer* m = music();
-            if (!m) return Value{false};
-            if (a.empty()) return Value{m->Play(m->CurrentIndex() < 0 ? 0 : m->CurrentIndex())};
-            if (a[0].IsString()) return Value{m->Play(a[0].AsString())};
-            return Value{m->Play(SafeInt(a[0].AsFloat()))};
-        };
-        b["music_next"]     = [music](std::vector<Value>&) { if (MusicPlayer* m = music()) m->Next(); return Value{}; };
-        b["music_previous"] = [music](std::vector<Value>&) { if (MusicPlayer* m = music()) m->Previous(); return Value{}; };
-        b["music_stop"]     = [music](std::vector<Value>& a) { if (MusicPlayer* m = music()) m->Stop(a.empty() ? 1.0f : a[0].AsFloat()); return Value{}; };
-        b["music_pause"]    = [music](std::vector<Value>&) { if (MusicPlayer* m = music()) m->Pause(); return Value{}; };
-        b["music_resume"]   = [music](std::vector<Value>&) { if (MusicPlayer* m = music()) m->Resume(); return Value{}; };
-        // Ducking: set_ducking(on [, level]) dips the Music group while Voice plays.
-        b["set_ducking"] = [](std::vector<Value>& a) {
-            AudioMixer::duckMusicUnderVoice = a.empty() || a[0].AsBool();
-            if (a.size() >= 2) AudioMixer::duckLevel = Mathf::Clamp(a[1].AsFloat(), 0.0f, 1.0f);
-            return Value{};
-        };
-        b["mute_group"] = [](std::vector<Value>& a) {
-            AudioGroup g;
-            if (!a.empty() && AudioMixer::GroupFromName(a[0].AsString().c_str(), g))
-                AudioMixer::groupMuted[(int)g] = a.size() < 2 || a[1].AsBool();
-            return Value{};
-        };
+        // The scene's MusicPlayer, ducking and group mute: the shared Okay.Audio functions (they warn once when the scene
+        // has no MusicPlayer; music_play still answers false then).
+        c.alias("music_play", "Okay.Audio.music_play");
+        c.alias("music_next", "Okay.Audio.music_next");
+        c.alias("music_previous", "Okay.Audio.music_previous");
+        c.alias("music_stop", "Okay.Audio.music_stop");
+        c.alias("music_pause", "Okay.Audio.music_pause");
+        c.alias("music_resume", "Okay.Audio.music_resume");
+        c.alias("set_ducking", "Okay.Audio.set_ducking");
+        c.alias("mute_group", "Okay.Audio.mute_group");
 }
 
 void OkayScriptVM::Impl::RegisterRaycast2DBuiltins(BuiltinCtx& c) {

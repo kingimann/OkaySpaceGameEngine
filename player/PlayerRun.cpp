@@ -33,6 +33,7 @@
 #include "okay/Scene/EnsureCamera.hpp"
 #include "okay/Core/SystemCost.hpp"       // F3 second page: ms per system
 #include "okay/Core/FrameOverlay.hpp"     // the F3 overlay text (shared with the editor)
+#include "okay/Input/InputLogic.hpp"      // okay::inputlogic: which version of the input glue runs, logged at start-up
 #include "okay/Core/HardwareStartup.hpp"  // okay::hw: what this PC is and the quality profile, logged at start-up
 #include "okay/Render/RHI/RHI.hpp"        // rhi::Caps of the renderer that started (okay::hw)
 #include "okay/Render/TextureAsset.hpp"   // textures::Pump once a frame
@@ -1236,6 +1237,8 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     const bool headless = opts && opts->headless;
     okay::ownstack::Startup("none");   // OKAY_OWN_STACK=1 sets the own-backend switches; logs which parts are ours (docs/status/own_stack_rollout.md)
     okay::Log::Info("[okay] modules: ", okay::ModuleRegistry::Get().Summary());   // engine modules in this player (docs/engine/modular_engine.md)
+    // Which version of the engine's input glue runs (okay/Input/InputLogic.hpp; OKAY_OKAYSCRIPT_INPUT, docs/try_it.md).
+    okay::Log::Info("[input] input glue: ", okay::inputlogic::ImplementationName());
     // The window, events, input and GL context go through okay::platform (our own backend: X11 / Win32 on the desktop,
     // the browser page on the web; see docs/platform/platform_layer.md).
     okay::platform::Backend* pb = okay::platform::Default();

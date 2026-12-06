@@ -4815,6 +4815,70 @@ Unverified: a real Windows run, an ARM64 run, quiet-machine timings, the whole e
 conflicts: none found in the new code; the RFC's dictionary and transform list stay where they were recorded
 (`docs/status/THIRD_PARTY.md`, `engine/src/Core/BrotliDictionary-LICENSE.txt`) and are not copied.
 
+### 59.11 Input: the engine's input glue in OkayScript, chosen at start (2026-12-06)
+
+`okayscript/engine/input/input.okay` holds the decisions of the engine's Input folder (`engine/include/okay/Input/**`,
+`engine/src/Input/**`, the tracker's row "Input"): `TapHold` (tap or hold), the physical-key glue of `PlatformKeys.hpp`
+(`KeyForLetter`, the chars of a key press, of the held main keys and of the extended keys, the mouse masks, the Game
+view's button rule), the touch controls of `TouchControls.cpp` (which control holds which finger or the mouse, the pad's
+directions, the stick's knob, value and dead zone) and `GameInput.cpp` (the order of the block reasons, the Interact
+action's bindings, a component's use key, who owns a pickup, drop or lean key). Decisions:
+
+- **What stays C++, and why.** Walking the scene and reading and writing components stays: the scene is C++ (row
+  "Scenes") and OkayScript cannot hold its objects. The calls into OkayInput (`Input::...`, `InputActions::...`) stay:
+  OkayInput is C++ (its own row). `engine/src/Input/EngineInputHost.cpp` stays whole: it is only the engine's side of
+  OkayInput's C++ interfaces (Prefs, Paths, Accessibility, the platform's controllers, the toast), C++ virtual classes
+  installed before `main`. `FeedMouseWheelEvent` stays: two OkayInput calls and a sign. The C++ hands the decisions
+  plain facts (structs with the same fields in the same order on both sides, flags as `unsigned char`) or, where a fact
+  must be read lazily and in order, a C callback with a context pointer: the block reasons ask `probe(ctx, reason)` one
+  at a time, the Interact bindings `read(ctx, device, what, code, player)`, the key glue `held(ctx, key)` and
+  `charKey(ctx, c)`. A C++ template that took a lambda gets one `extern "C"` thunk per lambda type (`inputlogic::thunk`).
+- **One home for the C++ decisions.** `engine/include/okay/Input/InputLogic.hpp` has every decision as a `...Cpp`
+  function on the same facts, and the dispatching functions the engine calls. It includes only the standard library, so
+  the comparison test includes it; the key numbers it writes out are checked against `okay::platform::Key` and
+  `okay::Input`'s key chars by `static_assert` in `PlatformKeys.hpp`. The C++ files now gather facts first and decide
+  after; the decisions are the same, but some facts are now read even when an earlier one already decided (a seat list
+  when a build key already matched); none of those reads has an effect.
+- **Chosen at start, C++ by default.** With `--release` the OkayScript calls are 1.6x to 3.2x the C++ time per call
+  (table below): the C++ inlines these small functions and its lambdas, the OkayScript ones are calls into an object and
+  each callback an indirect call. Rule 2b allows no measured path to get slower, so the engine built with
+  `OKAY_OKAYSCRIPT_INPUT` (on wherever OkayScript builds objects, as for every system) has both versions and runs the
+  C++ one unless the environment variable `OKAY_OKAYSCRIPT_INPUT=1` is set when it starts (`inputlogic::UseOkayScript`,
+  read once; tests switch with `SetUseOkayScript`). That keeps the release as fast as before and lets the owner try the
+  OkayScript version on it (docs/try_it.md "osinput"). The player and the editor log which one runs
+  (`[input] input glue: ...`). `-DOKAY_OKAYSCRIPT_INPUT=OFF` builds the C++ one only. The dispatching functions sit in an
+  inline namespace named after the build (`okayscript_version` / `cpp_version`): OkayConsole links the engine and
+  `console/system`, which uses `TapHold.hpp` without the engine, so the two sets keep different names.
+- **One file.** The four parts share the key numbers and `Char` (a C++ `char` as a sign-extended int); engine modules
+  cannot import each other yet (59, "imports between engine modules"), so they are one module.
+- **No language capability was missing.** Everything used was there: structs at the C boundary, `ref` to an element
+  through a `ptr`, C function pointers with a context, `switch`, float `math.Sqrt`.
+
+Checked: `tests/okayscript_compare/interop/input_compare.cpp`: 2,000 tap-or-hold buttons over 200 frames, 153,600
+letter keys, 384,000 key presses, 9,000 held-key sets on 3,000 random keyboard layouts (letters missing, repeated or
+anywhere), 10,269 mouse masks and buttons, 2,000 Game-view sequences, 360,000 touch frames (3,000 scenes of up to 8
+controls with fingers that land, move, lift, repeat an id and come back, and a mouse), 8,000 edge cases (a finger on a
+pad's exact diagonal, a stick exactly at its dead zone, a pickup or seat exactly at its reach), 204,800 block-reason
+masks, 120,000 Interact reads and 160,000 each of the four use-key questions, 50,000 each of the pickup and lean owners:
+0 differences, floats bit for bit, and every callback asked the same questions in the same order; on linux-x64 (debug
+and `--release`), linux-x64-shared and the windows-x64 stand-ins. Changing the OkayScript in five places (a `<` for a
+`<=` at the dead zone, at the pad's diagonal, at a seat's and a pickup's reach, a skipped taken-finger check, a wrong
+reason bit) made the test fail each time. Time per call or frame, `--release`, best of 5, a machine with load about 10 on
+4 cores: a touch frame of 8 controls 2.7x (59 against 163 ns), the held main keys 2.8-3.0x, the extended keys 1.6-1.7x,
+tap-or-hold 2.1x (1.2 against 2.5 ns), "use key is" 3.1x. In the engine (Release build, `tests/test_okayscript_systems.cpp`, a 210-object scene with 8 touch controls and 2 fingers, best of 5): `TouchControls::Sample` 4.0 against 4.1 us (+3%, the scene walk dominates), `LeanKeyTaken` 0.96 against 0.99 us (+3%), the held keys 0.17 against 0.44 us (2.5x); the same test found 24,000 touch frames and 155,600 key cases the same. The engine's input tests (`test_input_deep`, `test_input_keyboard_mouse`, `test_touch_controls`, `test_ui_input_guard`, `test_okayscript_systems`) pass with `OKAY_OKAYSCRIPT_INPUT=1` and with `=0` (`test_input_wiring`, `test_interact_seat_dialogue` and `test_mobile` were not run here: the disk was too full to link them). Unverified: a real Windows run,
+quiet-machine timings.
+
+**Plain char on ARM64.** The first real ARM64 run (CI) differed in the Interact reads and "use key down": the C++
+widened a key's char with `(int)(char)code`, and plain char is unsigned on Linux AArch64 (signed on x86-64 and with
+MSVC), so a code above 127 reached the device read as 200 there and as -56 everywhere else; the OkayScript always
+sign-extends (`Char`). The C++ now says `signed char`, the same answer on every machine (the engine turns the code
+back into a `char`, so nothing it reads changes). `input_compare` checks codes -128 to 255 directly, and
+`input_compare_uchar` runs the whole program with `-funsigned-char` (`interop/NAME.cxxflags`), which gave the ARM64
+job's exact counts on x86-64 before the fix. Not a compiler problem: the ARM64 code generator did what it was asked.
+
+**Written from**: our own C++ (the functions named above); no outside source. Our own code. Possible IP conflicts: none
+found.
+
 ## 60. Libraries loaded while running, and calls through tables of C functions (2026-12-04)
 
 Row 17 of 23.2. OkayScript can load a DLL or a shared object while it runs, find functions and variables in it by name,

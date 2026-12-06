@@ -1,0 +1,65 @@
+// The same program as same_code/safe_forms.okay, written with pointers in `unsafe` code.
+module safe_forms
+import okay.math
+
+unsafe function Combine(float n, ptr<float> weight) -> float {
+    float out = n * weight[0]
+    weight[0] = math.Clamp(out * 2.0, 0.0, 1.0)
+    return out
+}
+public function Layers(float x, int count) -> float {
+    float sum = 0.0
+    float weight = 1.0
+    for o in 0..count {
+        unsafe {
+            sum += Combine(x + o as float, &weight)
+        }
+    }
+    return sum
+}
+
+public function HashBits(double x) -> unsigned long {
+    var y = x + 0.0
+    unsigned long bits = 0
+    unsafe {
+        bits = (&y as ptr<unsigned long>)[0]
+    }
+    return bits *% 31
+}
+public function FromHigh(unsigned long bits) -> double {
+    double v = 0.0
+    unsafe {
+        (&v as ptr<unsigned long>)[0] = bits | 9223372036854775808
+    }
+    return v
+}
+
+export "C" function okay_sf_layers(float x, int count) -> float {
+    unsafe {
+        return Layers(x, count)
+    }
+}
+export "C" function okay_sf_hash_bits(double x) -> unsigned long {
+    unsafe {
+        return HashBits(x)
+    }
+}
+export "C" function okay_sf_from_high(unsigned long bits) -> double {
+    unsafe {
+        return FromHigh(bits)
+    }
+}
+
+unsigned int[4] table = [7, 11, 13, 17]
+export "C" function okay_sf_mix(ptr<unsigned char> p, unsigned long n) -> unsigned int {
+    unsigned int c = 0
+    unsafe {
+        if (p as unsigned long == 0 && n > 0) {
+            panic("okay_sf_mix: `p` is a null pointer with a count above 0")
+        }
+        for i in 0..n {
+            c = table[((c ^ (p[i] as unsigned int)) & 3) as unsigned long] ^ (c >> 8)
+        }
+    }
+    return c
+}

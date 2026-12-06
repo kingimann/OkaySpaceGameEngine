@@ -1,0 +1,1 @@
+bad/defer_move_later.okay:6:16: error OS2185: `l` is used by the `defer` on line 5, which runs when its block ends: its value cannot move out before then

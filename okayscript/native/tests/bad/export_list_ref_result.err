@@ -1,0 +1,1 @@
+bad/export_list_ref_result.okay:7:9: error OS2181: `okay_p_x = P.X`: a `ref` result cannot cross the C boundary (export a function that returns a pointer)

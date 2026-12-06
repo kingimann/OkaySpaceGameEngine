@@ -1,0 +1,1 @@
+bad/export_list_no_method.okay:6:9: error OS2180: `okay_p_y = P.Y`: P has no method `Y`

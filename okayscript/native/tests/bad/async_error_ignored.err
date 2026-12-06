@@ -1,0 +1,1 @@
+bad/async_error_ignored.okay:8:14: error OS2090: the task can fail with Bad, and the error cannot be ignored: write `try await t` to pass it on, or `await t catch value` to use a value instead

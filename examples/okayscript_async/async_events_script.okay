@@ -1,0 +1,34 @@
+// async, await and events in an OkayScript script (the script VM, design note 73).
+// Try it: okayscript script async_events_script.okay
+async function Step(name, n) {
+    for (var i = 0; i < n; i++) {
+        print(name + " " + i)
+        await delay(0)
+    }
+    return name
+}
+async function Fails() {
+    await delay(1)
+    throw "could not load"
+}
+var a = Step("a", 2)
+var b = Step("b", 2)
+print(await a + await b)
+try {
+    await Fails()
+} catch (e) {
+    print("caught: " + e)
+}
+
+class Enemy {
+    public event Died
+}
+var e = new Enemy()
+function Report(who) {
+    print("report " + who)
+}
+e.Died += who => print("died: " + who)
+e.Died += Report
+emit e.Died("orc")
+e.Died -= Report
+emit e.Died("elf")

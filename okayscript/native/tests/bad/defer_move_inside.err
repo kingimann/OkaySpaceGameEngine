@@ -1,0 +1,1 @@
+bad/defer_move_inside.okay:5:22: error OS2185: a `defer` cannot move `l`: it runs when its block ends, and `l` would then be left without a value (pass it without moving)

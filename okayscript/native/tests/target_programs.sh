@@ -8,7 +8,8 @@
 # call, a raw write, imports (a program of two files), long output, deep recursion, and panics with their stack traces
 # (also across files) and exit code 70, and okay.os/okay.fs (design note 28: the Windows command-line rules, clocks and
 # the environment, files and folders made in the current folder (no OKAY_TEST_DIR there) and removed, the program
-# starting itself with arguments that need quoting), and the thread programs. Their expected files are the exit test's own (run/, panic/).
+# starting itself with arguments that need quoting; okay.io's buffered files, File.Seek/ReadAt/WriteAt, SetEnv and a
+# started program's working folder), and the thread programs. Their expected files are the exit test's own (run/, panic/).
 set -euo pipefail
 OK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 mkdir -p "$2"
@@ -17,7 +18,7 @@ cd "$(dirname "$0")"
 PROGRAMS=(run/hello run/float_print_shortest run/float_basic run/float_functions run/exit_code run/exit_via_syscall
           run/syscall_direct run/m_basic/main run/large_output run/deep_recursion run/factorial
           panic/index_high panic/add_overflow panic/frames_three_deep panic/frames_across_files/main
-          run/os_cmdline run/os_clock run/fs_files run/os_process)
+          run/os_cmdline run/os_clock run/fs_files run/os_process run/io_buffered run/fs_seek run/os_env_change)
 # Threads (design note 30): every run/thread_* program and the panic on another thread, so the real machines run the
 # real clone/futex (ARM64 Linux) and CreateThread/SRW lock (Windows) paths the simulator and stand-ins only model.
 for f in run/thread_*.okay; do PROGRAMS+=("${f%.okay}"); done

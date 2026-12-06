@@ -2550,10 +2550,10 @@ GetExitCodeProcess.
   programs there (the stand-ins and the simulator are models; the stand-ins could share a wrong idea of a Windows
   function with the layer). Windows: console code pages, paths over 260 characters (no `\\?\` prefix), handles that are
   not inheritable in the caller's console.
-- Not done: environment changes (SetEnv) and a child environment of one's own; a working folder for Run; Run without
-  waiting (a process handle), standard input to a child, timeouts; reading a file part by part at an offset (seek);
-  file times other than the last write, permissions, symbolic links (Stat follows them; ListDir lists them as names);
-  `okay.io` buffered readers and writers; a monotonic clock that counts sleep on Linux (CLOCK_BOOTTIME).
+- Not done: Run without waiting (a process handle), standard input to a child, timeouts; file times other than the
+  last write, permissions, symbolic links (Stat follows them; ListDir lists them as names); a monotonic clock that
+  counts sleep on Linux (CLOCK_BOOTTIME). (Environment changes, a working folder for Run, seek and reads at an offset,
+  and buffered `okay.io` were done on 2026-12-06: section 73.)
 - `extern "C"` in a program's own module on windows-x64 stays refused; only the standard library imports kernel32.
 
 ### 28.6 Written from, and IP
@@ -5880,3 +5880,33 @@ other language's syntax for these or code. Error codes OS2180 to OS2186 (OS2182 
 - **Written from** the design note's sections 3 (memory model), 21, 33 and 37 (C interop), 22 (cleanup), 35 (errors),
   57 (compile-time calls), 69 (the view rule) and 70 (slices as views); generated wrappers and scope-exit actions as
   general ideas; our own code, names and messages. Possible IP conflicts: none found.
+
+## 73. Standard library gaps of stages 7 and 10 (2026-12-06)
+
+### 73.1 Stage 7: buffered `okay.io`, seek, environment changes, a working folder
+
+- `okay.io` (new, `okayscript/okay/io.okay`): `Reader` (`ReadLine`, `ReadBytes`, `ReadAll`, `Close`) and `Writer`
+  (`Write`, `WriteLine`, `Flush`, `Close`) with a 64 KiB buffer, over a file (`OpenReader`, `CreateWriter`,
+  `AppendWriter`, `ReaderOf`, `WriterOf`) or standard input, output and error (`Stdin`, `Stdout`, `Stderr`, which are
+  left open). `ReadLine` drops "\n" and a "\r" just before it; a last line without "\n" is a line. A Writer flushes at
+  `Flush`, when full, at `Close` and when it ends (errors in the destructor are lost). Errors are `os.IoError`.
+- `okay.fs`: `OpenReadWrite`, `File.Seek(offset, SeekFrom)`, `Position`, `ReadAt` and `WriteAt` (at an offset, the
+  position unchanged). Linux: lseek, pread64, pwrite64 (new rows in the system call table: x86-64 8, 17, 18; arm64 62,
+  67, 68). Windows: SetFilePointerEx; ReadAt/WriteAt seek, read or write, and seek back, so they are not atomic
+  against another thread using the same File (Linux's are).
+- `okay.os`: `SetEnv`, `UnsetEnv` (`Env` and `Environment` see them; started programs get them), `RunIn` and
+  `RunCaptureIn` (a working folder for the started program; NotFound or NotAFolder before starting). Linux keeps its
+  own copy of the environment once it is changed (behind a small lock) and builds `envp` from it; the child does
+  chdir (x86-64 80, arm64 49) before execve and reports a failure through the existing pipe. Windows:
+  SetEnvironmentVariableW and CreateProcessW's lpCurrentDirectory.
+- Test stand-ins (`kernel32_standins.okay`): SetEnvironmentVariableW, SetFilePointerEx, GetStdHandle (the hand-coded
+  one mishandled a zero-extended DWORD, so `io.Stdout()` failed on the stand-ins) and CreateProcessW's folder.
+- Found on the way, not fixed (compiler): a struct field of a type with a destructor starts as zero bytes and is
+  cleaned when first assigned, so an `fs.File` field would close handle 0 (standard input on Linux). `okay.io` keeps
+  the handle as a number for this reason.
+- Tests: `run/io_buffered`, `run/fs_seek`, `run/os_env_change` (same output on linux-x64, linux-arm64 in the simulator
+  and windows-x64 on the stand-ins) and a standard-input reader in `commands.sh`.
+- Written from: the man pages of read, write, lseek, pread64, pwrite64, chdir, execve and environ(7); Microsoft
+  Learn's pages of SetEnvironmentVariableW, SetFilePointerEx, GetStdHandle, ReadFile, WriteFile and CreateProcessW.
+  Our own code; no code from any C library or other project. Unverified on a real Windows machine and a real ARM64
+  machine.

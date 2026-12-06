@@ -1,0 +1,16 @@
+module thread_spawn_lambda_mutex
+import okay.thread
+import okay.sync
+
+// Design note 22.1: a `spawn () => ..` lambda keeps its own copies of what it uses, so a Mutex it uses moves into it
+// (before, it got a copy: its add went to a second lock and 0 was printed). Using m after the move is refused.
+function main() {
+    sync.Mutex<long> m = sync.Mutex<long>(0)
+    var h = spawn () => {
+        var g = m.Lock()
+        g.At() += 1
+    }
+    h.Join()
+    var g = m.Lock()
+    print(g.Get())
+}

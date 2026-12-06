@@ -1,0 +1,201 @@
+module float_shortest_scaled
+
+// okay.core's ShortestDigitsScaled (the 128-bit fixed-point shortest digits) against ShortestDigitsExact (the big-integer
+// free-format method): the same digits and exponent for 150,000 random binary64 and binary32 bit patterns, short
+// decimals, every exponent's power of two and largest significand, the subnormals, and powers of ten with their
+// neighbours. The first three lines: checks made, times the fixed-point path gave up (the big integers then answer),
+// and mismatches (must be 0). Then the round trip: print's text of 100,000 random doubles read back by ParseF64 gives the
+// same bits (mismatches, must be 0), and the edge values printed. The full run (2,000,000 random rounds, about 6 million
+// checks): set `rounds` to 2000000. Before round M1 the big-integer method's first guess at the exponent could be one too
+// high for negative exponents (9.93609067034236e-265 was printed as 9.93609067034236e-264); its line here keeps that fixed.
+
+unsafe function Check(unsigned long f, long e, long minE, unsigned long hiBit, ptr<unsigned long> stats) -> bool {
+    unsigned char[32] d1
+    unsigned char[32] d2
+    long[1] k1
+    long[1] k2
+    unsigned long n2 = ShortestDigitsExact(f, e, minE, hiBit, &d2[0], &k2[0])
+    unsigned long n1 = ShortestDigitsScaled(f, e, minE, hiBit, &d1[0], &k1[0])
+    stats[0] = stats[0] + 1
+    if (n1 == 0) {
+        stats[1] = stats[1] + 1
+        return true
+    }
+    bool same = n1 == n2 && k1[0] == k2[0]
+    if (same) {
+        for (unsigned long i = 0; i < n1; i++) {
+            if (d1[i] != d2[i]) {
+                same = false
+            }
+        }
+    }
+    if (!same) {
+        stats[2] = stats[2] + 1
+        if (stats[2] < 10) {
+            print(f)
+            print(e)
+        }
+    }
+    return same
+}
+
+// Whether print's text of the double with these bits reads back as the same bits.
+function RoundTrips(unsigned long bits) -> bool {
+    double v = 0.0
+    unsafe {
+        (&v as ptr<unsigned long>)[0] = bits
+    }
+    string s = string("")
+    s.AppendF64(v)
+    double back = 1.0
+    if (!ParseF64(s.AsStr(), ref back)) {
+        return false
+    }
+    unsigned long got = 0
+    unsafe {
+        got = (&back as ptr<unsigned long>)[0]
+    }
+    return got == bits
+}
+
+function Edges() {
+    print(0.0)
+    print(-0.0)
+    print(5e-324)
+    print(-5e-324)
+    print(1e-323)
+    print(2.225073858507201e-308)
+    print(2.2250738585072014e-308)
+    print(1.7976931348623157e308)
+    print(-1.7976931348623157e308)
+    print(9.93609067034236e-265)
+    print(9.976236970601388e-206)
+    print(1e-300)
+    print(1e300)
+    print(1e23)
+    print(8.41e21)
+    print(5e-310)
+    print(1.0)
+    print(0.3)
+    print(2.0 / 3.0)
+    float a = 1.0e-45 as float
+    print(a)
+    float b = 3.4028235e38 as float
+    print(b)
+    float c = 0.1 as float
+    print(c)
+}
+
+function main() {
+    unsigned long[3] stats
+    unsigned long x = 88172645463325252
+    unsigned long rounds = 150000
+    unsafe {
+        for (unsigned long i = 0; i < rounds; i++) {
+            x = x ^ (x << 13)
+            x = x ^ (x >> 7)
+            x = x ^ (x << 17)
+            // binary64: any finite non-zero bits
+            unsigned long ex = (x >> 52) & 2047
+            unsigned long fr = x & 4503599627370495
+            if (ex != 2047 && !(ex == 0 && fr == 0)) {
+                if (ex == 0) {
+                    Check(fr, -1074, -1074, 4503599627370496, &stats[0])
+                } else {
+                    Check(fr + 4503599627370496, (ex as long) - 1075, -1074, 4503599627370496, &stats[0])
+                }
+            }
+            // binary32
+            unsigned long ex32 = (x >> 23) & 255
+            unsigned long fr32 = x & 8388607
+            if (ex32 != 255 && !(ex32 == 0 && fr32 == 0)) {
+                if (ex32 == 0) {
+                    Check(fr32, -149, -149, 8388608, &stats[0])
+                } else {
+                    Check(fr32 + 8388608, (ex32 as long) - 150, -149, 8388608, &stats[0])
+                }
+            }
+            // short decimals (k / 10^p and k * 10^p): where the value sits on the decimal grid or next to it
+            double v = ((x >> 40) % 100000) as double
+            unsigned long p = (x >> 20) % 23
+            double scale = 1.0
+            for (unsigned long q = 0; q < p; q++) {
+                scale = scale * 10.0
+            }
+            double w = v / scale
+            if ((x & 1) == 1) {
+                w = v * scale
+            }
+            var wb = w
+            unsigned long bits = (&wb as ptr<unsigned long>)[0]
+            unsigned long wex = (bits >> 52) & 2047
+            unsigned long wfr = bits & 4503599627370495
+            if (wex != 0 && wex != 2047) {
+                Check(wfr + 4503599627370496, (wex as long) - 1075, -1074, 4503599627370496, &stats[0])
+            }
+        }
+        // edge cases: every power of two (the boundary case), the smallest and largest of each format, every subnormal
+        // exponent's first and last values, and every binary64 exponent with f = 2^52 + 1 and 2^53 - 1
+        for (long e = -1074; e <= 971; e++) {
+            Check(4503599627370496, e, -1074, 4503599627370496, &stats[0])
+            Check(4503599627370497, e, -1074, 4503599627370496, &stats[0])
+            Check(9007199254740991, e, -1074, 4503599627370496, &stats[0])
+        }
+        for (unsigned long f = 1; f < 5000; f++) {
+            Check(f, -1074, -1074, 4503599627370496, &stats[0])
+            Check(4503599627370496 - f, -1074, -1074, 4503599627370496, &stats[0])
+            Check(f, -149, -149, 8388608, &stats[0])
+        }
+        for (long e = -149; e <= 104; e++) {
+            Check(8388608, e, -149, 8388608, &stats[0])
+            Check(16777215, e, -149, 8388608, &stats[0])
+        }
+        // powers of ten and their neighbours: 10^p as the nearest double, and the doubles next to it
+        double pw = 1.0
+        for (long p = 0; p < 309; p++) {
+            var pb = pw
+            unsigned long bits = (&pb as ptr<unsigned long>)[0]
+            for (unsigned long d = 0; d < 3; d++) {
+                unsigned long b2 = bits - 1 + d
+                unsigned long wex = (b2 >> 52) & 2047
+                if (wex != 0 && wex != 2047) {
+                    Check((b2 & 4503599627370495) + 4503599627370496, (wex as long) - 1075, -1074, 4503599627370496, &stats[0])
+                }
+            }
+            pw = pw * 10.0
+        }
+        double nw = 1.0
+        for (long p = 0; p < 330; p++) {
+            var nb = nw
+            unsigned long bits = (&nb as ptr<unsigned long>)[0]
+            unsigned long wex = (bits >> 52) & 2047
+            unsigned long wfr = bits & 4503599627370495
+            if (wex != 0) {
+                Check(wfr + 4503599627370496, (wex as long) - 1075, -1074, 4503599627370496, &stats[0])
+            } else if (wfr != 0) {
+                Check(wfr, -1074, -1074, 4503599627370496, &stats[0])
+            }
+            nw = nw / 10.0
+        }
+    }
+    print(stats[0])
+    print(stats[1])
+    print(stats[2])
+    unsigned long bad = 0
+    unsigned long y = 2463534242
+    for (unsigned long i = 0; i < 100000; i++) {
+        y = y ^ (y << 13)
+        y = y ^ (y >> 7)
+        y = y ^ (y << 17)
+        if (((y >> 52) & 2047) != 2047 && !RoundTrips(y)) {
+            bad = bad + 1
+        }
+    }
+    for (unsigned long f = 0; f < 3; f++) {
+        if (!RoundTrips(f) || !RoundTrips(f + 9218868437227405309) || !RoundTrips(f + 9223372036854775808)) {
+            bad = bad + 1
+        }
+    }
+    print(bad)
+    Edges()
+}

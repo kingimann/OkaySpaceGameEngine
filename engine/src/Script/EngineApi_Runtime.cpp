@@ -30,13 +30,10 @@ void Ctx::BindRuntime() {
             },
             "Draw bodies between physics steps so motion stays smooth at any frame rate."));
         // time and frameCount come from the shared table (Scripting/ScriptApiCore.cpp).
-        // Reading it is the OkayEngine API's Okay.Time.scale; setting it stays here (its error text differs from
-        // Okay.Time.set_scale's: docs/status/duplicates_script_render.md, "One checker").
+        // The OkayEngine API's Okay.Time.scale and Okay.Time.set_scale (since 2026-12-05: a negative, NaN or infinite
+        // scale is refused with "the time scale must be 0 or more").
         ApiProperty timeScale = sharedProp("timeScale", "Okay.Time.scale");
-        timeScale.set = [](const Value&, const Value& v, CallContext& c) {
-            if (F(v) < 0.0f) throw RuntimeError("timeScale can't be negative", c.loc);
-            Time::SetTimeScale(F(v));
-        };
+        sharedSetter(timeScale, "Okay.Time.set_scale");
         t.staticProps.push_back(std::move(timeScale));
         // Since this Play began. Time.time and Time.frameCount are the process's own clocks and keep counting
         // across Stop and Play; these start again from 0 with each Play (or scene load).
@@ -71,9 +68,9 @@ void Ctx::BindRuntime() {
             [](const Value&, std::vector<Value>& a, CallContext&) { return Value{Game::IsPausedBy(S(a[0]))}; },
             "True while that reason is holding the pause."));
         t.staticMethods.back().pure = true;   // a value node in a visual script
-        t.staticMethods.push_back(method("HitStop", {tFloat, tFloat}, {"seconds", "scale"}, tVoid,
-            [](const Value&, std::vector<Value>& a, CallContext&) { Time::HitStop(F(a[0]), F(a[1])); return Value{}; },
-            "A freeze frame or a brief slow-down for an impact: for some real seconds the game runs at this scale (0 = frozen), then goes back by itself."));
+        // The OkayEngine API's Okay.Time.hit_stop (since 2026-12-05: negative numbers count as 0, and the scale may be
+        // left out: HitStop(0.1) is a 0.1 s freeze).
+        addSharedOverloads(t.staticMethods, "HitStop", "Okay.Time.hit_stop");
         t.staticMethods.push_back(method("SlowMotion", {tFloat, tFloat}, {"scale", "seconds"}, tVoid,
             [](const Value&, std::vector<Value>& a, CallContext&) { Time::HitStop(F(a[1]), F(a[0])); return Value{}; },
             "Bullet time: run at this speed (0.2 = a fifth) for some real seconds, then back to normal by itself. Composes with Time.timeScale."));

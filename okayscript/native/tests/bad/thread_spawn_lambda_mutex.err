@@ -1,0 +1,1 @@
+bad/thread_spawn_lambda_mutex.okay:14:13: error OS2059: `m` was moved on line 9: it cannot be used until it is set again

@@ -6628,3 +6628,55 @@ The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmes
 **Written from** our own C++ (`NavMesh::Finalize`, `BuildGrid`, `Contains`, `Raycast` in `engine/src/AI/NavMesh.cpp`,
 the same float operations in the same order and the same constants), the general counting sort, and plain geometry
 (where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.
+
+## 86. Comparative ports: Core text helpers and the CSS colour reader (2026-12-06)
+
+The first pieces of the "Core" row (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80:
+written again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same
+inputs. The engine keeps running its C++; nothing calls the OkayScript copies yet. These are the pure parts first:
+they take plain bytes and give plain bytes or numbers.
+
+| Port (`okayscript/engine/core/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `text_util.okay` (C interface `text_util_c.okay`) | `okay::str` (`Core/StringUtil.hpp`: `LowerAscii`, `UpperAscii`, `LowerAsciiChar`, `XmlEscape`, `EqualsNoCaseAscii`, `Trim`, `SkipSpacesTabs`, `ForEachKeyValueLine`, `SplitTrimmed`, `SplitExact`, `HexDigitValue`), `okay::pathsafety` (`Core/PathSafety.hpp`: `Check` in its three modes, `Describe`, `IsSafeRelative`), `StringId::HashOf` and the `#hex` name of an id never interned (`Core/StringId.hpp`, `StringId.cpp`) | `text_util_compare` (includes `StringId.cpp`) | every byte for the one-character helpers; 20,000 generated texts, 20,000 settings-like texts, 20,000 path-like names (device names, `..`, drive letters, bad characters, trailing dots and spaces, NUL, near and over 240 bytes), 20,000 case-varied pairs, 20,000 ids; the repository: 15 files whole, each of their lines and words (169,876 inputs today), and the relative paths of every file under `docs`, `engine/include`, `okayscript/okay`, `examples` and `tests/data` with `/` and `\` (5,628 today): the same bytes, lengths and answers |
+| `css_color.okay` (C interface `css_color_c.okay`) | `okay::csscolor::Parse` (`Core/CssColor.hpp`; the browser's CSS and the SVG reader call it) | `css_color_compare` | 100,000 generated colours (`#hex` of every length, `rgb()`/`rgba()`/`hsl()`/`hsla()` with numbers in many forms: exponents, `inf`, `nan`, hex, huge, tiny, signs; units `%`, `deg` and wrong ones; every separator; missing or extra brackets; the 147 names in mixed case), 100,000 of them damaged (characters changed, added or removed), 100,000 random byte strings, every name four ways; the repository: every declaration value and word of the HTML pages in `tests/data/browser_pages` and five more files, each also damaged (29,668 today): the same true/false and four bytes, and on false the colour left as it was |
+
+- **Text as bytes.** The C++ takes `std::string`, which may hold any bytes. The ports take `unsigned char[]` and write
+  into `string`, so no text has to be valid UTF-8 (a `string_view` may need to be). A caller holding a `string_view`
+  copies it into a `List<unsigned char>` (the demo's `Bytes`): there is no checked byte view of a text on main yet.
+- **ForEachKeyValueLine** gives each line to a callback; the port returns a `List<KeyValue>`, because a slice cannot be
+  a parameter of a function type (OS2011). Same lines in the same order.
+- **Numbers in colours.** The C++ reads a number with `strtod` after checking it starts with a digit or a '.', and
+  refuses one with an 'x' in it. The port finds the same decimal prefix (digits, one '.', an exponent only when a digit
+  follows `e`) and reads it with okay.text's `ParseF64Status`, which rounds correctly as glibc's and Microsoft's strtod
+  do; overflow is refused (not finite), underflow kept (as strtod returns a tiny or zero value). `lround` is
+  `math.Round` (half away from zero) after the same float clamp.
+- **A C++ bug found and fixed.** `NumberWithUnit` took the unit with `std::string(stop)`, which ends at a NUL byte,
+  so `rgb(10\0px, 0, 0)` was read as `rgb(10, 0, 0)` with the rest of the word ignored. The unit is now the whole
+  rest of the word (`word.substr(stop - start)`), so a NUL makes it no colour. `tests/test_css_color.cpp` failed on
+  this before (4 of 11 checks) and passes now; the comparison found it (318 generated and 196 damaged colours
+  differed before the fix, 0 after).
+- **Planted bugs** (each changed in the port, seen failing, put back): `\r` not counted as white space
+  (`IsSpace` ending at 12): 7,187 + 14,453 texts; the `\r` before a line end kept: 558 + 2,772; the FNV prime off by 2: almost
+  every text, line and path; `COM0` counted as a device: 235 paths; rounding by `+ 0.49` instead of `lround`: 114 + 49
+  colours and 9 repository values; the number clamp at 1e6 instead of 1e7: 1 colour. One change was not seen and
+  cannot be: `t <= 0.5` for `t < 0.5` in the hue step gives the same byte (both branches give `hi` there).
+- **Time** (loaded machine, best of 5; ns per byte or per call; ratio = OkayScript / C++): `--release`: `XmlEscape`
+  0.99x, `StringId` hash 1.00x, `SplitExact` 3.3x (one string per piece on both sides; the port's pieces go through
+  the C interface's length-prefixed buffer), `LowerAscii` 3.8x (g++ makes the C++ loop vector code; OkayScript has no
+  SIMD for it yet, the gap of the PNG-filter row), `Parse` 1.4x. Debug objects: 1.0x to 5.2x, `Parse` 2.8x. The ports
+  copy runs of bytes with okay.text's `AppendBytes` and change case in place, which took `LowerAscii` from 5.3x to 3.8x.
+- **Repository inputs.** These compares are the first that read repository files. `run_interop.sh` now exports
+  `OKAY_INTEROP_ROOT` (the programs fall back to `../../..`, the runner's working folder being
+  `okayscript/native/tests`); `compare_util.hpp` has `ReadRepoFile` and `ReportRepo`, whose line has no count (it
+  changes with the repository) but fails when fewer than a minimum were compared or a file cannot be read; with
+  `OKAY_INTEROP_TIMING=1` the counts go to standard error.
+- **Not ported (not pure):** `StaysInside` (the file system), StringId's interning table (a lock and a global map).
+- **Demo:** `examples/okayscript_core/text_demo.okay` (the release copies `text_util.okay` and `css_color.okay` beside
+  it, `scripts/build-windows-dist.sh`; `shipped_examples.sh` builds it the same way, debug, `--release` and as Windows
+  code through the stand-ins, and checks `text_demo.out`).
+
+**Written from** our own C++ (`StringUtil.hpp`, `PathSafety.hpp`, `StringId.hpp`/`.cpp`, `CssColor.hpp`: the same
+steps and the same float operations in the same order), the FNV-1a description (offset basis 14695981039346656037,
+prime 1099511628211), the CSS Color Module Level 4 specification (hex forms, the colour functions, HSL to RGB, the named
+colours) and the C standard's description of `strtod`. Our own code. Possible IP conflicts: none found.

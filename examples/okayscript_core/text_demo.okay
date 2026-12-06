@@ -1,0 +1,55 @@
+// The engine's small text helpers and its CSS colour parser, written in OkayScript: ports of the C++ okay::str
+// (StringUtil.hpp), okay::pathsafety::Check (PathSafety.hpp), StringId::HashOf (StringId.hpp) and okay::csscolor::Parse
+// (CssColor.hpp) (okayscript/engine/core/text_util.okay and css_color.okay in the source tree; the release puts copies
+// beside this file, scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_core\text_demo.okay   (it prints text_demo.out)
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/text_util_compare.cpp and
+// css_color_compare.cpp check that both give the same answers on many thousands of inputs and on repository files.
+// Our own code.
+import engine.core.text_util as tu
+import engine.core.css_color as cc
+
+// The bytes of `s` (the ports take bytes, as the C++ takes any bytes).
+function Bytes(string_view s) -> List<unsigned char> {
+    List<unsigned char> b = List<unsigned char>()
+    for i in 0..s.length { b.Push(s[i]) }
+    return b
+}
+
+function main() {
+    // A small settings file: key=value lines, a "\r\n" line end, a line without '=' (skipped).
+    List<unsigned char> settings = Bytes("volume = 0.8\r\nname=Okay Player\n# a comment\nfullscreen=yes")
+    foreach (kv in tu.KeyValueLines(settings.Items())) {
+        List<unsigned char> k = Bytes(kv.key)
+        List<unsigned char> v = Bytes(kv.value)
+        print($"setting '{kv.key}' -> '{kv.value}' (trimmed: {tu.Trim(k.Items()).length} and {tu.Trim(v.Items()).length} bytes)")
+    }
+    foreach (piece in tu.SplitTrimmed(Bytes(" red, green ,, blue ").Items(), 44)) { print($"piece '{piece}'") }
+
+    string escaped = string()
+    tu.XmlEscape(Bytes("<a href=\"x\">Tom & Jerry's</a>").Items(), ref escaped)
+    print($"xml: {escaped}")
+
+    // Save-file names a player might type: which ones the engine accepts on every system.
+    string_view[6] names = ["slot1.sav", "../secret.sav", "CON.txt", "saves/slot 2.sav", "c:boot.sav", "dots."]
+    foreach (name in names) {
+        int why = tu.Check(Bytes(name).Items())
+        print($"path '{name}': {tu.Describe(why)}")
+    }
+
+    string id = string()
+    unsigned long h = tu.HashOf(Bytes("PlayerSpawn").Items())
+    tu.UnknownName(h, ref id)
+    print($"StringId of 'PlayerSpawn': {id}")
+
+    string_view[7] colours = ["#f80", "#11223344", "rgb(255 128 0 / 50%)", "hsl(120, 100%, 25%)", "RebeccaPurple",
+                              "transparent", "rgb(1, 2)"]
+    foreach (c in colours) {
+        cc.Rgba out = cc.Rgba(0, 0, 0, 255)
+        if (cc.Parse(Bytes(c).Items(), ref out)) {
+            print($"colour '{c}': {out.r} {out.g} {out.b} {out.a}")
+        } else {
+            print($"colour '{c}': not a colour")
+        }
+    }
+}

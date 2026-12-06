@@ -160,24 +160,7 @@ std::string DumpOkay(uint64_t h) {
 }
 
 std::string SerializeOkay(uint64_t h) {
-    const uint64_t n = okay_polymesh_serialize(h, nullptr, 0);
-    std::string s(n, '\0');
-    okay_polymesh_serialize(h, s.empty() ? nullptr : &s[0], n);
-    return s;
-}
-
-// Show the first difference of two texts (at most 10 shown per kind).
-bool SameText(const std::string& a, const std::string& b, const char* what, int i) {
-    if (a == b) return true;
-    static int shown = 0;
-    if (shown++ < 10) {
-        size_t k = 0;
-        while (k < a.size() && k < b.size() && a[k] == b[k]) ++k;
-        const size_t from = k > 40 ? k - 40 : 0;
-        std::printf("  %s #%d: differ at byte %zu (C++ %zu bytes, OkayScript %zu)\n    C++:        [%s]\n    OkayScript: [%s]\n",
-                    what, i, k, a.size(), b.size(), a.substr(from, 80).c_str(), b.substr(from, 80).c_str());
-    }
-    return false;
+    return BufferText([&](char* o, uint64_t r) { return okay_polymesh_serialize(h, o, r); });
 }
 
 // ---- reading a text on both sides
@@ -209,10 +192,10 @@ bool CompareParse(const std::string& text, const char* what, int i, ParseCounts&
         same = false;
     } else if (!ok) {
         ++c.refused;
-        same = SameText(err, okayErr, what, i);
+        same = SameTextShown(err, okayErr, what, i);
     } else {
-        same = SameText(DumpCpp(m), DumpOkay(h), what, i);
-        same = SameText(m.Serialize(), SerializeOkay(h), what, i) && same;
+        same = SameTextShown(DumpCpp(m), DumpOkay(h), what, i);
+        same = SameTextShown(m.Serialize(), SerializeOkay(h), what, i) && same;
     }
     if (h) okay_polymesh_destroy(h);
     if (!same) ++c.bad;
@@ -328,9 +311,9 @@ bool SameReport(const PolyMesh::Report& a, const PolyMesh::Report& b, int i) {
 int CompareMesh(const PolyMesh& m, uint64_t h, int i, int& checks) {
     int bad = 0;
     ++checks;
-    if (!SameText(DumpCpp(m), DumpOkay(h), "contents", i)) ++bad;
+    if (!SameTextShown(DumpCpp(m), DumpOkay(h), "contents", i)) ++bad;
     ++checks;
-    if (!SameText(m.Serialize(), SerializeOkay(h), "Serialize", i)) ++bad;
+    if (!SameTextShown(m.Serialize(), SerializeOkay(h), "Serialize", i)) ++bad;
     const std::vector<PolyMesh::Edge> e = m.Edges();
     std::vector<PolyMesh::Edge> oe(okay_polymesh_edges(h, nullptr, 0));
     okay_polymesh_edges(h, oe.data(), oe.size());

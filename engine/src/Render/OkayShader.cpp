@@ -1422,16 +1422,62 @@ public:
         : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl), R(false), m_cp(&cp), m_vert(st == Stage::Vertex),
           m_comp(st == Stage::Compute) {}
 
+    // ---- the declarations every program stage shares (one copy for the graphics and the compute stages) ----
+    std::string decl(const ProgramUniform& u) const {
+        const std::string ty = u.kind == ProgramUniform::Kind::Mat4 ? Ty(Type::Mat4) : Ty(Type::Vec4);
+        return ty + " " + u.name + (u.count > 1 || IsArrayUniform(u.name) ? "[" + std::to_string(u.count) + "]" : std::string());
+    }
+    // GLSL: the uniforms and samplers.
+    std::string GlslUniforms(const ProgramStage& L) const {
+        std::string o;
+        for (const ProgramUniform& u : L.uniforms)
+            o += u.kind != ProgramUniform::Kind::Sampler ? "uniform " + decl(u) + ";\n"
+                 : u.compare ? "uniform highp sampler2DShadow " + u.name + ";\n"   // ESSL has no default precision for it
+                             : "uniform sampler2D " + u.name + ";\n";
+        return o;
+    }
+    // HLSL: the uniform block and the textures with their samplers.
+    std::string HlslResources(const ProgramStage& L) const {
+        std::string o;
+        if (L.blockSize > 0) {
+            o += "cbuffer OkayUniforms : register(b0) {\n";
+            for (const ProgramUniform& u : L.uniforms)
+                if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
+            o += "};\n";
+        }
+        for (const ProgramUniform& u : L.uniforms)
+            if (u.kind == ProgramUniform::Kind::Sampler)
+                o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\n" +
+                     (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s" + std::to_string(u.offset) + ");\n";
+        return o;
+    }
+    // MSL: the uniform struct (bgfx's _Global).
+    std::string MslGlobals(const ProgramStage& L) const {
+        std::string o = "#include <metal_stdlib>\nusing namespace metal;\n";
+        if (L.blockSize > 0) {
+            o += "struct _Global {\n";
+            for (const ProgramUniform& u : L.uniforms) if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + ";\n";
+            o += "};\n";
+        }
+        return o;
+    }
+    // MSL: the entry point's uniform buffer and texture parameters.
+    std::string MslResourceParams(const ProgramStage& L) const {
+        std::string o;
+        if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
+        for (const ProgramUniform& u : L.uniforms)
+            if (u.kind == ProgramUniform::Kind::Sampler)
+                o += std::string(u.compare ? ", depth2d<float> " : ", texture2d<float> ") + u.name + " [[texture(" + std::to_string(u.offset) +
+                     ")]], sampler " + u.name + "Sampler [[sampler(" + std::to_string(u.offset) + ")]]";
+        return o;
+    }
+
     // ---- a compute program (see OkayShader.hpp "A compute program") ----
     std::string RunCompute() {
         const CompiledProgram& cp = *m_cp;
         const ProgramStage& L = cp.compute;
         const bool G = !H && !M;
         std::string o = "// generated from an .okayshader program (compute stage)\n";
-        auto decl = [&](const ProgramUniform& u) {
-            const std::string ty = u.kind == ProgramUniform::Kind::Mat4 ? Ty(Type::Mat4) : Ty(Type::Vec4);
-            return ty + " " + u.name + (u.count > 1 || IsArrayUniform(u.name) ? "[" + std::to_string(u.count) + "]" : std::string());
-        };
         const std::string ls = std::to_string(cp.localSize[0]) + ", " + std::to_string(cp.localSize[1]) + ", " + std::to_string(cp.localSize[2]);
         if (G) {
             // No #version (bgfx's OpenGL renderer writes `#version 430`, its OpenGL ES renderer `#version 310 es` for compute).
@@ -1443,22 +1489,11 @@ public:
                 o += "layout(std430, binding = " + std::to_string(b.stage) + ") " + q + "buffer OkayBuf_" + b.name + " { " +
                      (b.indirect ? "uvec4" : "vec4") + " okb_" + b.name + "[]; };\n";
             }
-            for (const ProgramUniform& u : L.uniforms)
-                o += u.kind != ProgramUniform::Kind::Sampler ? "uniform " + decl(u) + ";\n"
-                     : u.compare ? "uniform highp sampler2DShadow " + u.name + ";\n" : "uniform sampler2D " + u.name + ";\n";
+            o += GlslUniforms(L);
             o += Helpers();
             o += "void main() {\n";
         } else if (H) {
-            if (L.blockSize > 0) {
-                o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the HLSL emitter writes this text (not a pasted shader)
-                for (const ProgramUniform& u : L.uniforms)
-                    if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
-                o += "};\n";
-            }
-            for (const ProgramUniform& u : L.uniforms)
-                if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\n" +
-                         (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s" + std::to_string(u.offset) + ");\n";
+            o += HlslResources(L);
             for (const ProgramBuffer& b : cp.buffers) {
                 if (b.indirect) o += "RWBuffer<uint4> okb_" + b.name + " : register(u" + std::to_string(b.stage) + ");\n";
                 else if (b.access == ProgramBuffer::Access::Read) o += "Buffer<float4> okb_" + b.name + " : register(t" + std::to_string(b.stage) + ");\n";
@@ -1467,19 +1502,9 @@ public:
             o += Helpers();
             o += "[numthreads(" + ls + ")]\nvoid main(uint3 okGlobalId : SV_DispatchThreadID) {\n";
         } else {
-            o += "#include <metal_stdlib>\nusing namespace metal;\n";
-            if (L.blockSize > 0) {
-                o += "struct _Global {\n";
-                for (const ProgramUniform& u : L.uniforms) if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + ";\n";
-                o += "};\n";
-            }
+            o += MslGlobals(L);
             o += Helpers();
-            o += "kernel void xlatMtlMain(uint3 okGlobalId [[thread_position_in_grid]]";
-            if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
-            for (const ProgramUniform& u : L.uniforms)
-                if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += std::string(u.compare ? ", depth2d<float> " : ", texture2d<float> ") + u.name + " [[texture(" + std::to_string(u.offset) +
-                         ")]], sampler " + u.name + "Sampler [[sampler(" + std::to_string(u.offset) + ")]]";
+            o += "kernel void xlatMtlMain(uint3 okGlobalId [[thread_position_in_grid]]" + MslResourceParams(L);
             for (const ProgramBuffer& b : cp.buffers)
                 o += std::string(b.indirect ? ", device uint4* okb_" : b.access == ProgramBuffer::Access::Read ? ", const device float4* okb_" : ", device float4* okb_") +
                      b.name + " [[buffer(" + std::to_string(b.stage + 1) + ")]]";
@@ -1496,10 +1521,6 @@ public:
         const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
         const bool G = !H && !M;
         std::string o = "// generated from an .okayshader program (" + std::string(m_vert ? "vertex" : "fragment") + " stage)\n";
-        auto decl = [&](const ProgramUniform& u) {
-            const std::string ty = u.kind == ProgramUniform::Kind::Mat4 ? Ty(Type::Mat4) : Ty(Type::Vec4);
-            return ty + " " + u.name + (u.count > 1 || IsArrayUniform(u.name) ? "[" + std::to_string(u.count) + "]" : std::string());
-        };
         if (G) {
             // No #version: bgfx's OpenGL renderer writes `#version 430`, its OpenGL ES renderer `#version 300 es`.
             o += "precision highp float;\n";
@@ -1510,23 +1531,11 @@ public:
                 for (const ProgramVarying& v : cp.varyings) o += "in " + Ty(v.type) + " " + v.name + ";\n";
                 if (cp.writesColor) o += "out vec4 bgfx_FragColor;\n";
             }
-            for (const ProgramUniform& u : L.uniforms)
-                o += u.kind != ProgramUniform::Kind::Sampler ? "uniform " + decl(u) + ";\n"
-                     : u.compare ? "uniform highp sampler2DShadow " + u.name + ";\n"   // ESSL has no default precision for it
-                                 : "uniform sampler2D " + u.name + ";\n";
+            o += GlslUniforms(L);
             o += Helpers();
             o += "void main() {\n";
         } else if (H) {
-            if (L.blockSize > 0) {
-                o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the HLSL emitter writes this text (not a pasted shader)
-                for (const ProgramUniform& u : L.uniforms)
-                    if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
-                o += "};\n";
-            }
-            for (const ProgramUniform& u : L.uniforms)
-                if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\n" +
-                         (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s" + std::to_string(u.offset) + ");\n";
+            o += HlslResources(L);
             if (m_vert) {
                 o += "struct OkayVsIn {\n";
                 for (const ProgramAttribute& a : cp.attributes) o += "  " + Ty(a.type) + " " + a.name + " : " + HlslSemantic(a.name) + ";\n";
@@ -1541,12 +1550,7 @@ public:
             else if (cp.writesColor) o += "float4 main(OkayPsIn _in) : SV_TARGET0 {\n  float4 _color = float4(0.0, 0.0, 0.0, 0.0);\n";
             else o += "void main(OkayPsIn _in) {\n";
         } else {
-            o += "#include <metal_stdlib>\nusing namespace metal;\n";
-            if (L.blockSize > 0) {
-                o += "struct _Global {\n";
-                for (const ProgramUniform& u : L.uniforms) if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + ";\n";
-                o += "};\n";
-            }
+            o += MslGlobals(L);
             if (m_vert) {
                 o += "struct xlatMtlMain_in {\n";
                 for (std::size_t i = 0; i < cp.attributes.size(); ++i)
@@ -1564,12 +1568,8 @@ public:
             }
             o += Helpers();
             const bool retOut = m_vert || cp.writesColor;
-            o += std::string(m_vert ? "vertex " : "fragment ") + (retOut ? "xlatMtlMain_out" : "void") + " xlatMtlMain(xlatMtlMain_in _in [[stage_in]]";
-            if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
-            for (const ProgramUniform& u : L.uniforms)
-                if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += std::string(u.compare ? ", depth2d<float> " : ", texture2d<float> ") + u.name + " [[texture(" + std::to_string(u.offset) +
-                         ")]], sampler " + u.name + "Sampler [[sampler(" + std::to_string(u.offset) + ")]]";
+            o += std::string(m_vert ? "vertex " : "fragment ") + (retOut ? "xlatMtlMain_out" : "void") + " xlatMtlMain(xlatMtlMain_in _in [[stage_in]]" +
+                 MslResourceParams(L);
             o += ") {\n";
             if (retOut) o += "  xlatMtlMain_out _out = {};\n";
         }
@@ -1943,13 +1943,9 @@ public:
           M(st == Stage::Vertex ? spirv::ExecModel::Vertex : st == Stage::Fragment ? spirv::ExecModel::Fragment : spirv::ExecModel::GLCompute),
           m_cp(&cp), m_vert(st == Stage::Vertex), m_comp(st == Stage::Compute) {}
 
-    /// A compute program: the uniform block at binding 0, textures as in the other stages, buffer i (stage s) a
-    /// BufferBlock at binding 2 + s (bgfx's Vulkan model shifts every texture and buffer stage by 2), the workgroup size
-    /// as LocalSize, globalId from GlobalInvocationId.
-    std::vector<std::uint32_t> RunCompute() {
+    /// The stage's uniform block (at `blockBinding`) and its textures: image at binding 2 + stage, sampler at 18 + stage.
+    void Resources(const ProgramStage& L, std::uint32_t blockBinding) {
         using spirv::BlockMember; using spirv::MemberType;
-        const CompiledProgram& cp = *m_cp;
-        const ProgramStage& L = cp.compute;
         std::vector<BlockMember> mem;
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind == ProgramUniform::Kind::Sampler) continue;
@@ -1958,12 +1954,21 @@ public:
             m_member[u.name] = (std::uint32_t)mem.size();
             mem.push_back(bm);
         }
-        if (!mem.empty()) m_ubo = M.UniformBlock(mem, 0, 0u, "_Global");
+        if (!mem.empty()) m_ubo = M.UniformBlock(mem, 0, blockBinding, "_Global");
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind != ProgramUniform::Kind::Sampler) continue;
             const std::uint32_t b = 2u + (std::uint32_t)u.offset;
             m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str(), u.compare), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
         }
+    }
+    /// A compute program: the uniform block at binding 0, textures as in the other stages, buffer i (stage s) a
+    /// BufferBlock at binding 2 + s (bgfx's Vulkan model shifts every texture and buffer stage by 2), the workgroup size
+    /// as LocalSize, globalId from GlobalInvocationId.
+    std::vector<std::uint32_t> RunCompute() {
+        using spirv::BlockMember; using spirv::MemberType;
+        const CompiledProgram& cp = *m_cp;
+        const ProgramStage& L = cp.compute;
+        Resources(L, 0u);
         for (std::size_t i = 0; i < cp.buffers.size(); ++i) {
             const ProgramBuffer& b = cp.buffers[i];
             const bool ro = !b.indirect && b.access == ProgramBuffer::Access::Read;
@@ -1986,20 +1991,7 @@ public:
         using spirv::BlockMember; using spirv::MemberType;
         const CompiledProgram& cp = *m_cp;
         const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
-        std::vector<BlockMember> mem;
-        for (const ProgramUniform& u : L.uniforms) {
-            if (u.kind == ProgramUniform::Kind::Sampler) continue;
-            BlockMember bm{u.name, u.kind == ProgramUniform::Kind::Mat4 ? MemberType::Mat4 : MemberType::Vec4, (std::uint32_t)u.offset, 0};
-            if (u.count > 1 || IsArrayUniform(u.name)) bm.count = (std::uint32_t)u.count;
-            m_member[u.name] = (std::uint32_t)mem.size();
-            mem.push_back(bm);
-        }
-        if (!mem.empty()) m_ubo = M.UniformBlock(mem, 0, m_vert ? 0u : 1u, "_Global");
-        for (const ProgramUniform& u : L.uniforms) {
-            if (u.kind != ProgramUniform::Kind::Sampler) continue;
-            const std::uint32_t b = 2u + (std::uint32_t)u.offset;
-            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str(), u.compare), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
-        }
+        Resources(L, m_vert ? 0u : 1u);
         if (m_vert) {
             for (std::size_t i = 0; i < cp.attributes.size(); ++i)
                 m_attr[cp.attributes[i].name] = M.Input(Ty(cp.attributes[i].type), (int)i, cp.attributes[i].name.c_str());

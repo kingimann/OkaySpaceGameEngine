@@ -6,13 +6,17 @@
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Components/BuildMode.hpp"
 #include "okay/Components/Crafting.hpp"
+#include "okay/Components/DialogueRunner.hpp"
 #include "okay/Components/Inventory.hpp"
+#include "okay/Components/QuestLog.hpp"
 #include "okay/Components/ScriptComponent.hpp"
+#include "okay/Components/StoryState.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Prefs.hpp"
 #include "okay/Core/SaveData.hpp"
 #include "okay/Core/SaveGame.hpp"
+#include "okay/Core/SafeCast.hpp"
 #include "okay/Core/ScriptPaths.hpp"
 #include "okay/Net/Net.hpp"
 #include "okay/Net/NetworkManager.hpp"
@@ -440,6 +444,85 @@ V InventoryBuildAt(GameObject* self, Args& a) {
     Scene* s = g->scene();
     if (!s) throw ScriptApiError("'" + g->name + "' is not in a scene");
     return Obj(b.PlaceAt(*s, a[0].AsVec3(), a[1].AsVec3()));
+}
+
+// ---- Story: dialogue, story values and flags, quests (the scene's DialogueRunner, StoryState and QuestLog) ----
+// Reading something that is not there is an answer, not a mistake: no QuestLog means the quest is not active, no
+// StoryState means the flag is down. Only start_dialogue reports, when there is no runner to start.
+V StoryStartDialogue(GameObject* self, Args& a) {
+    Scene& s = NeedScene(self);
+    const std::string name = a[0].AsString();
+    DialogueRunner* r = name.empty() && self ? self->GetComponent<DialogueRunner>() : nullptr;
+    if (!r && !name.empty()) r = DialogueRunner::FindByName(&s, name);
+    if (!r) throw ScriptApiError(name.empty() ? std::string("this object has no Dialogue Runner")
+                                              : "There's no Dialogue Runner named '" + name + "'");
+    return V(r->StartDialogue(SafeInt(a[1].AsFloat())));
+}
+V StoryStopDialogue(GameObject* self, Args&) {
+    if (DialogueRunner* r = DialogueRunner::ActiveIn(&NeedScene(self))) r->Stop();
+    return V();
+}
+V StoryDialogueActive(GameObject* self, Args&) { return V(DialogueRunner::ActiveIn(SceneOf(self)) != nullptr); }
+V StorySetValue(GameObject* self, Args& a) {
+    if (StoryState* st = StoryState::Get(&NeedScene(self), true)) st->Set(a[0].AsString(), a[1]);
+    return V();
+}
+V StoryValue(GameObject* self, Args& a) {
+    const StoryState* st = StoryState::Get(SceneOf(self), false);
+    return st ? st->Get(a[0].AsString()) : V();
+}
+V StoryHasValue(GameObject* self, Args& a) {
+    const StoryState* st = StoryState::Get(SceneOf(self), false);
+    return V(st && st->Has(a[0].AsString()));
+}
+V StorySetFlag(GameObject* self, Args& a) {
+    if (StoryState* st = StoryState::Get(&NeedScene(self), true)) st->SetFlag(a[0].AsString(), a[1].AsBool());
+    return V();
+}
+V StoryFlag(GameObject* self, Args& a) {
+    const StoryState* st = StoryState::Get(SceneOf(self), false);
+    return V(st && st->HasFlag(a[0].AsString()));
+}
+namespace {
+QuestLog* Quests(GameObject* self, bool create) { return QuestLog::Get(create ? &NeedScene(self) : SceneOf(self), create); }
+} // namespace
+V StoryStartQuest(GameObject* self, Args& a) {
+    QuestLog* q = Quests(self, true);
+    return V(q && q->StartQuest(a[0].AsString()));
+}
+V StoryCompleteObjective(GameObject* self, Args& a) {
+    QuestLog* q = Quests(self, true);
+    return V(q && q->CompleteObjective(a[0].AsString(), SafeInt(a[1].AsFloat())));
+}
+V StoryAddQuestProgress(GameObject* self, Args& a) {
+    QuestLog* q = Quests(self, true);
+    return V(q && q->AddProgress(a[0].AsString(), SafeInt(a[1].AsFloat()), SafeInt(a[2].AsFloat())));
+}
+V StoryCompleteQuest(GameObject* self, Args& a) {
+    QuestLog* q = Quests(self, false);
+    return V(q && q->CompleteQuest(a[0].AsString()));
+}
+V StoryFailQuest(GameObject* self, Args& a) {
+    QuestLog* q = Quests(self, false);
+    return V(q && q->FailQuest(a[0].AsString()));
+}
+V StoryQuestState(GameObject* self, Args& a) {
+    const QuestLog* q = Quests(self, false);
+    return V(std::string(q ? q->StatusName(a[0].AsString()) : "inactive"));
+}
+V StoryQuestActive(GameObject* self, Args& a) {
+    const QuestLog* q = Quests(self, false);
+    return V(q && q->IsActive(a[0].AsString()));
+}
+V StoryQuestCompleted(GameObject* self, Args& a) {
+    const QuestLog* q = Quests(self, false);
+    return V(q && q->IsCompleted(a[0].AsString()));
+}
+V StoryToggleJournal(GameObject* self, Args&) {
+    QuestLog* q = Quests(self, false);
+    if (!q) throw ScriptApiError("the scene has no QuestLog, so there is no journal to show");
+    q->ToggleJournal();
+    return V();
 }
 
 } // namespace okayapi

@@ -1710,6 +1710,36 @@ Maths helpers.
 | `Okay.Inventory.BuildAt(origin, direction)` | `Okay.Inventory.BuildAt/2` | step | origin (Vector3), direction (Vector3) | Result (Object) | Place the chosen piece where a ray from origin along direction lands. |
 | `Okay.Inventory.BuildAt(origin, direction, target)` | `Okay.Inventory.BuildAt/3` | step | origin (Vector3), direction (Vector3), target (Object) | Result (Object) | Place the chosen piece where a ray from origin along direction lands. |
 
+## Okay.Story
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.Story.StartDialogue()` | `Okay.Story.StartDialogue/0` | step | - | Result (Bool) | Start a Dialogue Runner: the one with this name, or this object's when no name is given; at a line number, or its start (-1). False when it cannot start. |
+| `Okay.Story.StartDialogue(runner)` | `Okay.Story.StartDialogue/1` | step | runner (Text) | Result (Bool) | Start a Dialogue Runner: the one with this name, or this object's when no name is given; at a line number, or its start (-1). False when it cannot start. |
+| `Okay.Story.StartDialogue(runner, line)` | `Okay.Story.StartDialogue/2` | step | runner (Text), line (Number) | Result (Bool) | Start a Dialogue Runner: the one with this name, or this object's when no name is given; at a line number, or its start (-1). False when it cannot start. |
+| `Okay.Story.StopDialogue()` | `Okay.Story.StopDialogue/0` | step | - | - | Stop the dialogue that is running in the scene. |
+| `Okay.Story.DialogueActive()` | `Okay.Story.DialogueActive/0` | value | - | Result (Bool) | True while a dialogue runs in the scene. |
+| `Okay.Story.SetValue(name, value)` | `Okay.Story.SetValue/2` | step | name (Text), value (Any) | - | Keep a story value (a number, text or yes/no) under a name for the whole scene. |
+| `Okay.Story.Value(name)` | `Okay.Story.Value/1` | value | name (Text) | Result (Any) | A story value; none when it was never set. |
+| `Okay.Story.HasValue(name)` | `Okay.Story.HasValue/1` | value | name (Text) | Result (Bool) | True when a story value with this name was set. |
+| `Okay.Story.SetFlag(flag)` | `Okay.Story.SetFlag/1` | step | flag (Text) | - | Raise or lower a story flag. |
+| `Okay.Story.SetFlag(flag, on)` | `Okay.Story.SetFlag/2` | step | flag (Text), on (Bool) | - | Raise or lower a story flag. |
+| `Okay.Story.Flag(flag)` | `Okay.Story.Flag/1` | value | flag (Text) | Result (Bool) | True while a story flag is raised. |
+| `Okay.Story.StartQuest(quest)` | `Okay.Story.StartQuest/1` | step | quest (Text) | Result (Bool) | Start a quest of the scene's QuestLog (one is added when missing). False when there is no such quest or it already started. |
+| `Okay.Story.CompleteObjective(quest)` | `Okay.Story.CompleteObjective/1` | step | quest (Text) | Result (Bool) | Tick off one objective of a quest (0 = the first). |
+| `Okay.Story.CompleteObjective(quest, objective)` | `Okay.Story.CompleteObjective/2` | step | quest (Text), objective (Number) | Result (Bool) | Tick off one objective of a quest (0 = the first). |
+| `Okay.Story.AddQuestProgress(quest)` | `Okay.Story.AddQuestProgress/1` | step | quest (Text) | Result (Bool) | Count towards an objective that needs several (collect 5 coins). |
+| `Okay.Story.AddQuestProgress(quest, objective)` | `Okay.Story.AddQuestProgress/2` | step | quest (Text), objective (Number) | Result (Bool) | Count towards an objective that needs several (collect 5 coins). |
+| `Okay.Story.AddQuestProgress(quest, objective, amount)` | `Okay.Story.AddQuestProgress/3` | step | quest (Text), objective (Number), amount (Number) | Result (Bool) | Count towards an objective that needs several (collect 5 coins). |
+| `Okay.Story.CompleteQuest(quest)` | `Okay.Story.CompleteQuest/1` | step | quest (Text) | Result (Bool) | Finish a quest. |
+| `Okay.Story.FailQuest(quest)` | `Okay.Story.FailQuest/1` | step | quest (Text) | Result (Bool) | Fail a quest. |
+| `Okay.Story.QuestState(quest)` | `Okay.Story.QuestState/1` | value | quest (Text) | Result (Text) | A quest's state as a word: inactive, active, completed or failed. |
+| `Okay.Story.QuestActive(quest)` | `Okay.Story.QuestActive/1` | value | quest (Text) | Result (Bool) | True while a quest is going. |
+| `Okay.Story.QuestCompleted(quest)` | `Okay.Story.QuestCompleted/1` | value | quest (Text) | Result (Bool) | True once a quest is finished. |
+| `Okay.Story.ToggleJournal()` | `Okay.Story.ToggleJournal/0` | step | - | - | Show or hide the quest journal. |
+
 ## Okay.Math
 
 

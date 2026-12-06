@@ -6,6 +6,7 @@
 >
 > **Last checked:** 2026-11-29 (links; the editor.md line).
 
+- [The AI chat](ai_assistant.md): Connect to Claude's AI Agent tab: a chat with Claude that can also do things in the editor; its settings, the API key, why it lagged and why it cost so many tokens.
 - [Build Settings upgrade](build_settings_upgrade.md): Owner request: "Building settings needs improvements.
 - [Editor plugins](editor-plugins.md): You can extend the OkaySpace editor itself with **plugins** written in OkayScript (the same language as game scripts).
 - [OkaySpace Editor](editor.md): The desktop editor (first written on Dear ImGui and SDL2; both replaced on 2026-11-27).

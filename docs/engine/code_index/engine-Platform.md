@@ -358,7 +358,7 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 - `NativeAvailable` function, line 154: True where a client exists: an installed platform client (Android, iOS), Windows (WinHTTP), or POSIX built with
 - `NoClientReason` function, line 166: Why a call failed on a build with no native client (the error text of Request, RequestEx and the seam).
 - `RequestOptions` struct, line 177: Extra controls for downloads (the own client on Linux, WinHTTP on Windows; elsewhere RequestEx returns
-- `ExResult` struct, line 216: Result of RequestEx: Result plus what a resumable download needs.
+- `ExResult` struct, line 221: Result of RequestEx: Result plus what a resumable download needs.
 
 ## `engine/include/okay/Platform/Notifications.hpp`
 

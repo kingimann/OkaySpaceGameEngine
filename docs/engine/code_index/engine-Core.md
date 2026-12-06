@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 87 headers, 570 names.
+Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -693,15 +693,17 @@ Back to the [code index](../code_index.md). 87 headers, 570 names.
 
 ## `engine/include/okay/Core/StringUtil.hpp`
 
-- `LowerAscii` function, line 12: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
-- `UpperAscii` function, line 19: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
-- `XmlEscape` function, line 29: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
-- `LowerAsciiChar` function, line 48: One byte of LowerAscii (for readers that fold as they scan).
-- `EqualsNoCaseAscii` function, line 51: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
-- `Trim` function, line 63: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
-- `SplitTrimmed` function, line 72: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
-- `SplitExact` function, line 87: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
-- `HexDigitValue` function, line 96: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
+- `LowerAscii` function, line 13: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
+- `UpperAscii` function, line 20: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
+- `XmlEscape` function, line 30: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
+- `LowerAsciiChar` function, line 49: One byte of LowerAscii (for readers that fold as they scan).
+- `EqualsNoCaseAscii` function, line 52: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
+- `Trim` function, line 64: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
+- `SkipSpacesTabs` function, line 73: 's' without the spaces and tabs at its start (a view into 's', no copy): Markdown and other indented text.
+- `ForEachKeyValueLine` function, line 81: Calls 'fn(key, value)' for each 'key=value' line of 'text' (split at the first '='; a line ending "\r\n" loses its
+- `SplitTrimmed` function, line 95: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
+- `SplitExact` function, line 110: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
+- `HexDigitValue` function, line 119: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 
 ## `engine/include/okay/Core/Subtitles.hpp`
 

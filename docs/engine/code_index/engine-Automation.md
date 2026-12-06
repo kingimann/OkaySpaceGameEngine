@@ -2,25 +2,25 @@
 
 # Code index: engine-Automation
 
-Back to the [code index](../code_index.md). 4 headers, 60 names.
+Back to the [code index](../code_index.md). 6 headers, 95 names.
 
 ## `engine/include/okay/Automation/Agent.hpp`
 
-- `AgentBackend` enum, line 42: Which way the agent reaches Claude.
-- `DefaultAgentEndpoint` function, line 49: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
-- `AgentSettings` struct, line 51
-- `AgentHttpRequest` struct, line 69: One HTTP request and its answer, for AgentTransport.
-- `AgentHttpResponse` struct, line 74
-- `AgentTransport` class, line 82: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
-- `MakeHttpAgentTransport` function, line 91: The real transport: okay::http::Send on a worker of okay::EngineJobs().
-- `AgentApiKey` function, line 94: The API key and where it came from ("ANTHROPIC_API_KEY", "saved for this user"); "" when there is none.
-- `AgentKeyFile` function, line 96: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
-- `SaveAgentKey` function, line 97
-- `AgentPrices` function, line 100: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
-- `ApprovalGate` class, line 105: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
-- `AgentProcess` class, line 134: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
-- `AgentStep` struct, line 144
-- `Agent` class, line 159
+- `AgentBackend` enum, line 44: Which way the agent reaches Claude.
+- `DefaultAgentEndpoint` function, line 51: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
+- `AgentSettings` struct, line 53
+- `AgentHttpRequest` struct, line 78: One HTTP request and its answer, for AgentTransport.
+- `AgentHttpResponse` struct, line 84
+- `AgentTransport` class, line 92: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
+- `MakeHttpAgentTransport` function, line 104: The real transport: okay::http::Send on a worker of okay::EngineJobs().
+- `AgentApiKey` function, line 107: The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
+- `AgentKeyFile` function, line 109: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
+- `SaveAgentKey` function, line 110
+- `AgentPrices` function, line 113: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
+- `ApprovalGate` class, line 118: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
+- `AgentProcess` class, line 152: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
+- `AgentStep` struct, line 162
+- `Agent` class, line 177
 
 ## `engine/include/okay/Automation/Automation.hpp`
 
@@ -59,6 +59,47 @@ Back to the [code index](../code_index.md). 4 headers, 60 names.
 - `InstallLogRing` function, line 336
 - `LogRingInstalled` function, line 337
 - `LogSince` function, line 338
+
+## `engine/include/okay/Automation/Chat.hpp`
+
+- `SseEvent` struct, line 37
+- `SseParser` class, line 42
+- `StreamAssembler` class, line 60
+- `Usage` struct, line 96
+- `UsageTally` class, line 110: Counts each request once. AddMessage(id, usage): Claude Code's stream-json sends one "assistant" event per content
+- `CostUsd` function, line 125: The estimated price in US dollars of 'u' on a model priced 'inPerMTok' / 'outPerMTok' per million tokens (cache writes
+- `StepView` struct, line 129
+- `Message` struct, line 136
+- `Conversation` struct, line 152
+- `TitleFrom` function, line 176: A short title from the first question: its first line, at most 'maxChars' characters, cut at a word.
+- `ChatStore` class, line 178
+- `PrepareRetry` function, line 210: Retry: drop everything after the last question and give the question back (to send again). False when there is none.
+- `PrepareEdit` function, line 213: Edit and resend: drop the message at 'userIndex' (a question) and everything after it, and give its text back for the
+- `Span` struct, line 217
+- `MdBlock` struct, line 222
+- `ParseMarkdown` function, line 233
+- `ParseInline` function, line 234
+- `CodeBlocks` function, line 236: The code blocks of a reply, in order (the window's "Copy code" and "Apply to script").
+- `ToolGroup` enum, line 242: The groups the editor's automation commands fall into, so the person can choose which ones Claude is offered (a
+- `ToolGroupOf` function, line 252
+- `ToolGroupName` function, line 253
+- `ToolMode` enum, line 255
+- `ChatSettings` struct, line 261
+- `SaveSettingsText` function, line 289: "key=value" lines (the instructions with \n written as "\\n"). Unknown keys are skipped on load.
+- `LoadSettingsText` function, line 290
+- `SaveSettingsFile` function, line 291
+- `LoadSettingsFile` function, line 292
+- `Grouped` function, line 295: "12,345"
+- `UsageLine` function, line 297: "in 1,200 · cached 30,000 · out 300 · about $0.01" (or "on your Claude plan").
+
+## `engine/include/okay/Automation/ChatLayout.hpp`
+
+- `TextRun` struct, line 21
+- `TextLayout` struct, line 41
+- `LayoutMetrics` struct, line 51
+- `CharStart` function, line 63: Step back to the first byte of a UTF-8 character (never below floor + 1).
+- `Fit` function, line 68: The longest piece s[b, cut) with cut <= e that fits in 'room', at least one whole character.
+- `LayoutMarkdown` function, line 84: Lay out 'text' (Markdown) at 'width'.
 
 ## `engine/include/okay/Automation/Link.hpp`
 

@@ -255,7 +255,8 @@ public:
         std::string examplesFolder;
         /// The running program's folder FindOkayScriptCompiler starts from. Empty: okayproc::ExecutableFolder(). Tests set it.
         std::string exeFolder;
-        /// A clock in milliseconds since 1970 for Local History (empty: the system clock). Tests pin it.
+        /// A clock in milliseconds since 1970 for Local History and for how long a run took (empty: the system clock, and the steady
+        /// clock for run times). Tests pin it.
         std::function<std::int64_t()> nowMs;
         /// Files at least this big (bytes) open over several frames with a loading bar (read in pieces, then coloured line by
         /// line), so the window keeps drawing. 0: every file opens at once.

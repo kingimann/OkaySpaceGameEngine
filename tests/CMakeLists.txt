@@ -3049,7 +3049,8 @@ if(NOT WIN32)
     set(OKAY_PUBLISHING_SOURCES
         ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingModel.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/Storefronts.cpp
         ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamPipe.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamCmd.cpp
-        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamCmdDownload.cpp ${PROJECT_SOURCE_DIR}/shared/DownloadQueue.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamCmdDownload.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamWebApi.cpp
+        ${PROJECT_SOURCE_DIR}/shared/DownloadQueue.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp)
     add_executable(test_publishing test_publishing.cpp test_publishing_web.cpp ${OKAY_PUBLISHING_SOURCES}
         ${PROJECT_SOURCE_DIR}/tools/okay-cli/Process.cpp)
     target_include_directories(test_publishing PRIVATE ${PROJECT_SOURCE_DIR}/launcher/Publishing ${PROJECT_SOURCE_DIR}/launcher

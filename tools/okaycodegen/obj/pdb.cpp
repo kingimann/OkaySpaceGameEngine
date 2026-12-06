@@ -558,17 +558,17 @@ std::uint32_t pdbCrc32NoFinal(const unsigned char* p, std::size_t n) {
     std::uint32_t c = 0xFFFFFFFFu;
     for (std::size_t i = 0; i < n; ++i) {
         c ^= p[i];
-        for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+        for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : c >> 1;  // dup-allow: no final XOR (TPI hash); OkayCodegen is built without Core
     }
     return c;
 }
 
 void pdbGuidOf(const std::vector<unsigned char>& bytes, unsigned char guid[16]) {
     // two 64-bit FNV-1a hashes with different starting values
-    std::uint64_t a = 0xcbf29ce484222325ull, b = 0x84222325cbf29ce4ull;
+    std::uint64_t a = 0xcbf29ce484222325ull, b = 0x84222325cbf29ce4ull;  // dup-allow: OkayCodegen is built without Core
     for (unsigned char c : bytes) {
-        a = (a ^ c) * 0x100000001b3ull;
-        b = (b ^ static_cast<unsigned char>(c + 0x5a)) * 0x100000001b3ull;
+        a = (a ^ c) * 0x100000001b3ull;  // dup-allow: as above
+        b = (b ^ static_cast<unsigned char>(c + 0x5a)) * 0x100000001b3ull;  // dup-allow: as above
     }
     for (int i = 0; i < 8; ++i) {
         guid[i] = static_cast<unsigned char>(a >> (8 * i));

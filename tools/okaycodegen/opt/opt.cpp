@@ -18,7 +18,7 @@ bool knownOp(Inst::Op op) {
     case Inst::Op::Br: case Inst::Op::Call: case Inst::Op::Ret: case Inst::Op::Local: case Inst::Op::Lea:
     case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Load: case Inst::Op::Store:
     case Inst::Op::GLoad: case Inst::Op::GStore: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Switch:
-    case Inst::Op::Vec:
+    case Inst::Op::Vec: case Inst::Op::Select:
         return true;
     }
     return false;
@@ -106,7 +106,7 @@ bool pureOp(const Inst& in) {
     case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl: case Inst::Op::Shr: case Inst::Op::Neg:
     case Inst::Op::Not: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle:
     case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Lea: case Inst::Op::LeaSym: case Inst::Op::LeaFrame:
-    case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt:
+    case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Select:
         return true;
     case Inst::Op::Div: case Inst::Op::Mod:
         // round E6: by a constant that is neither 0 nor (signed) -1, an integer division cannot fault, so it may be
@@ -164,10 +164,13 @@ static void optimizeMore(Module& m) {
     }
     for (Function& f : m.funcs) {
         if (!understood(f)) continue;
+        // if-conversion first: a loop whose body was an if is then one block, which the passes below see whole
+        if (convertToSelects(f)) scalarRounds(f);
         std::uint64_t before = fingerprint(f);
         rotateLoops(f);  // first: a loop test's loads, copied to the bottom, can then leave the loop
         hoistInvariants(f);
         if (fingerprint(f) != before) scalarRounds(f);
+        if (versionLoops(f)) scalarRounds(f);  // after code motion: the loop's bounds and lengths are then in front of it
     }
 }
 

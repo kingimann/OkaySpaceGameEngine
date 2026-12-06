@@ -18,6 +18,8 @@
 #include "obj/debug_info.hpp"
 
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,11 @@ const RegHomes* curHomes = nullptr;
 std::vector<JumpTable> curTables;
 // Vector values (design note 61): the 16-byte slot of each one ([x29 + curVecSlot[v]], 0 for a value that is not a vector).
 std::vector<int> curVecSlot;  // the jump tables of the function being selected (obj/image.hpp)
+
+// Compares whose result only the Selects right after them read: the compare leaves its flags and each select uses them
+// (csel with the compare's condition), as x64/select.cpp does with cmovcc. selCond: each such select's condition.
+std::set<const Inst*> curFusedCmp;
+std::map<const Inst*, int> curSelCond;
 
 int homeOf(int v) {
     if (!curHomes || v < 0 || v >= static_cast<int>(curHomes->home.size())) return -1;
@@ -558,12 +565,53 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     case Inst::Op::Cle:
     case Inst::Op::Cgt:
     case Inst::Op::Cge:
+        if (curFusedCmp.count(&in)) {  // flags only, for the selects after it
+            const int ra = in.a.kind == Operand::Kind::Reg && homeOf(in.a.reg) >= 0 ? kPhys[homeOf(in.a.reg)] : X0;
+            if (ra == X0) loadTo(im, X0, in.a);
+            if (in.b.kind == Operand::Kind::Imm && in.b.imm >= 0 && in.b.imm <= 4095) {
+                cmpImm(im, ra, static_cast<unsigned>(in.b.imm));
+            } else {
+                const int rb = in.b.kind == Operand::Kind::Reg && homeOf(in.b.reg) >= 0 ? kPhys[homeOf(in.b.reg)] : X1;
+                if (rb == X1) loadTo(im, X1, in.b);
+                cmpReg(im, ra, rb);
+            }
+            break;
+        }
         loadTo(im, X0, in.a);
         loadTo(im, X1, in.b);
         cmpReg(im, X0, X1);
         cset(im, X0, condFor(in.op, in.uns));
         storeValue(im, in.dst, X0);
         break;
+    case Inst::Op::Select: {
+        // dst = a != 0 ? b : args[0]: cmp a, #0; csel (Arm ARM C6.2 CSEL). A value with an integer home is read there.
+        // (xzr for a constant 0 in csel's operands only: as cmp's operand register 31 would be sp)
+        auto reg = [&](const Operand& o, int scratch, bool zr) {
+            if (o.kind == Operand::Kind::Reg && homeOf(o.reg) >= 0) return kPhys[homeOf(o.reg)];
+            if (zr && o.kind == Operand::Kind::Imm && o.imm == 0) return static_cast<int>(Zr);
+            loadTo(im, scratch, o);
+            return scratch;
+        };
+        const Operand no = in.args.empty() ? Operand::none() : in.args[0];
+        int cond = NE;
+        auto fusedAt = curSelCond.find(&in);
+        if (fusedAt != curSelCond.end()) {
+            cond = fusedAt->second;  // the flags of the compare right before (no instruction between changes them)
+        } else {
+            const int rc = reg(in.a, X0, false);
+            cmpImm(im, rc, 0);
+        }
+        const int ry = reg(in.b, X1, true);
+        const int rn = reg(no, X2, true);
+        const int h = homeOf(in.dst);
+        if (h >= 0) {
+            csel(im, kPhys[h], ry, rn, cond);
+        } else {
+            csel(im, X0, ry, rn, cond);
+            storeValue(im, in.dst, X0);
+        }
+        break;
+    }
     case Inst::Op::Jmp:
         b(im, blockLabel(f.name, in.label));
         break;
@@ -683,6 +731,37 @@ void selectFunction(Image& im, const Function& f) {
     pool.calleeKeepsVectors = false;  // AAPCS64 5.1.2: a callee keeps only the low 64 bits of v8-v15
     RegHomes homes = assignRegs(f, pool);
     curHomes = &homes;
+    curFusedCmp.clear();
+    curSelCond.clear();
+    {
+        std::map<int, int> uses;
+        for (const Block& blk : f.blocks)
+            for (const Inst& in : blk.code) {
+                auto use = [&](const Operand& o) {
+                    if (o.kind == Operand::Kind::Reg) ++uses[o.reg];
+                };
+                use(in.a);
+                use(in.b);
+                for (const Operand& o : in.args) use(o);
+                for (const Operand& o : in.memArgs) use(o);
+                for (const Operand& o : in.fpArgs) use(o);
+            }
+        for (const Block& blk : f.blocks)
+            for (std::size_t i = 0; i + 1 < blk.code.size(); ++i) {
+                const Inst& c = blk.code[i];
+                const bool cmp = c.op == Inst::Op::Ceq || c.op == Inst::Op::Cne || c.op == Inst::Op::Clt ||
+                                 c.op == Inst::Op::Cle || c.op == Inst::Op::Cgt || c.op == Inst::Op::Cge;
+                if (!cmp || c.fp || c.dst < 0) continue;
+                std::size_t k = i + 1;
+                while (k < blk.code.size() && blk.code[k].op == Inst::Op::Select &&
+                       blk.code[k].a.kind == Operand::Kind::Reg && blk.code[k].a.reg == c.dst)
+                    ++k;
+                const int n = static_cast<int>(k - i - 1);
+                if (n == 0 || uses[c.dst] != n) continue;
+                curFusedCmp.insert(&c);
+                for (std::size_t j = i + 1; j < k; ++j) curSelCond[&blk.code[j]] = condFor(c.op, c.uns);
+            }
+    }
     std::size_t start = im.bytes.size();
     im.labels[f.name] = start;
     // Frame, from x29 down: one 8-byte slot per value, the locals, the saved registers.

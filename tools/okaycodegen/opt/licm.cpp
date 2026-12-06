@@ -53,6 +53,7 @@ bool movable(const Inst& in) {
     case Inst::Op::Lea:
     case Inst::Op::Cvt:
     case Inst::Op::Sqrt:
+    case Inst::Op::Select:  // left where opt/select.cpp made it (a choice in a loop is usually not invariant)
         return false;
     default:
         return true;
@@ -292,6 +293,7 @@ void copyInvariantsIntoLoops(Function& f) {
             if (other.first != l.first && l.second[static_cast<std::size_t>(other.first)]) inner = false;
         if (inner) innermost.push_back(l);
     }
+    std::map<int, std::map<std::int64_t, int>> hostConstants;  // the wide constants already made in each block in front
     for (const auto& l : innermost) {
         const int h = l.first;
         const std::vector<char>& body = l.second;
@@ -305,11 +307,16 @@ void copyInvariantsIntoLoops(Function& f) {
             }
             host = p;
         }
-        if (host < 0 || g.succ[static_cast<std::size_t>(host)].size() != 1) continue;
+        if (host < 0) continue;
+        // a block in front that also goes elsewhere (a loop version's test, opt/version.cpp) gets the constants only
+        const bool onlyConstants = g.succ[static_cast<std::size_t>(host)].size() != 1;
         Block& hb = f.blocks[static_cast<std::size_t>(host)];
         const std::size_t hostSize = effectiveSize(hb);
         if (hostSize != hb.code.size()) continue;  // dead code after a terminator: leave it alone
-        if (!hb.code.empty() && hb.code.back().op != Inst::Op::Jmp && terminatesBlock(hb.code.back().op)) continue;
+        if (!hb.code.empty() && hb.code.back().op != Inst::Op::Jmp && hb.code.back().op != Inst::Op::Br &&
+            terminatesBlock(hb.code.back().op))
+            continue;
+        if (onlyConstants && (hb.code.empty() || hb.code.back().op != Inst::Op::Br)) continue;
         std::map<int, int> reads;
         std::set<int> setInLoop;
         bool calls = false;
@@ -328,9 +335,52 @@ void copyInvariantsIntoLoops(Function& f) {
             if (!setInLoop.count(r.first) && !taken[static_cast<std::size_t>(r.first)]) pick.push_back({-r.second, r.first});
         std::sort(pick.begin(), pick.end());
         if (pick.size() > static_cast<std::size_t>(kSplitPerLoop)) pick.resize(static_cast<std::size_t>(kSplitPerLoop));
-        if (pick.empty()) continue;
-        std::map<int, int> copyOf;
+        if (onlyConstants) pick.clear();
+        // Constants that do not fit an instruction's 32-bit immediate (a hash's multiplier, FNV-1a's prime) are made once
+        // in front of the loop, in a register, instead of with a 10-byte move on every turn (the Faster-Than-Cpp plan,
+        // item S3). Integer operations only (a float constant is a memory operand already); at most kWidePerLoop.
+        constexpr int kWidePerLoop = 4;
+        auto wide = [](const Inst& in, const Operand& o) {
+            if (o.kind != Operand::Kind::Imm || in.fp || o.imm == static_cast<std::int32_t>(o.imm)) return false;
+            switch (in.op) {
+            case Inst::Op::Add: case Inst::Op::Sub: case Inst::Op::Mul: case Inst::Op::And: case Inst::Op::Or:
+            case Inst::Op::Xor: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle:
+            case Inst::Op::Cgt: case Inst::Op::Cge:
+                return !in.low32;
+            default:
+                return false;
+            }
+        };
+        std::map<std::int64_t, int>& constReg = hostConstants[host];  // two loops behind one test share them
         std::vector<Inst> moves;
+        int made = 0;
+        forBodyInsts(f, g, body, [&](int, std::size_t, const Inst& in) {
+            for (const Operand* o : {&in.a, &in.b})
+                if (wide(in, *o) && !constReg.count(o->imm) && made < kWidePerLoop) {
+                    ++made;
+                    Inst mv;
+                    mv.op = Inst::Op::Mov;
+                    mv.dst = next;
+                    mv.a = *o;
+                    mv.extra = 8;
+                    mv.pos = hb.code.empty() ? SrcPos{} : hb.code.back().pos;
+                    constReg[o->imm] = next++;
+                    moves.push_back(mv);
+                }
+            return true;
+        });
+        if (!constReg.empty())
+            for (int b = 0; b < g.n; ++b) {
+                if (!body[static_cast<std::size_t>(b)]) continue;
+                Block& blk = f.blocks[static_cast<std::size_t>(b)];
+                for (std::size_t k = 0; k < effectiveSize(blk); ++k) {
+                    Inst& in = blk.code[k];
+                    for (Operand* o : {&in.a, &in.b})
+                        if (wide(in, *o) && constReg.count(o->imm)) *o = Operand::vreg(constReg[o->imm]);
+                }
+            }
+        if (pick.empty() && moves.empty()) continue;
+        std::map<int, int> copyOf;
         for (const auto& pr : pick) {
             Inst mv;
             mv.op = Inst::Op::Mov;
@@ -347,7 +397,11 @@ void copyInvariantsIntoLoops(Function& f) {
             moves.push_back(mv);
         }
         std::size_t at = hb.code.size();
-        if (!hb.code.empty() && hb.code.back().op == Inst::Op::Jmp) at -= 1;
+        if (!hb.code.empty() && (hb.code.back().op == Inst::Op::Jmp || hb.code.back().op == Inst::Op::Br)) at -= 1;
+        // in front of the compare a branch reads, so the two stay together (x64/select.cpp fuses them)
+        if (!hb.code.empty() && hb.code.back().op == Inst::Op::Br && at > 0 && hb.code.back().a.kind == Operand::Kind::Reg &&
+            hb.code[at - 1].dst == hb.code.back().a.reg)
+            at -= 1;
         hb.code.insert(hb.code.begin() + static_cast<std::ptrdiff_t>(at), moves.begin(), moves.end());
         for (int b = 0; b < g.n; ++b) {
             if (!body[static_cast<std::size_t>(b)]) continue;

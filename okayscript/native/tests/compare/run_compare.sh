@@ -11,12 +11,14 @@
 #   ONLY="vec3_bench noise_bench" run_compare.sh   some of them
 #   KEEP=<dir> run_compare.sh            keep the programs (NAME.okay.bin, NAME.cpp.bin) in <dir>
 #   OKFLAGS="--release" (default)        the okayscript build flags
+#   CXXOPT="-O3" run_compare.sh          the C++ optimization level (default -O2, the speed target's reference)
 set -u
 cd "$(dirname "$0")"
 OK="${1:-../../build/okayscript}"
 CXX="${CXX:-g++}"
 RUNS="${RUNS:-5}"
 OKFLAGS="${OKFLAGS:---release}"
+CXXOPT="${CXXOPT:--O2}"
 if [[ -n "${KEEP:-}" ]]; then
   OUT="$KEEP"
   mkdir -p "$OUT"
@@ -51,7 +53,7 @@ for name in "${names[@]}"; do
   fi
   cpp="$name.cpp"
   [[ -f "$cpp" ]] || cpp="../../../../tests/okayscript_compare/bench/$name.cpp"
-  if ! "$CXX" -std=c++17 -O2 -I ../../../../engine/include -o "$OUT/$name.cpp.bin" "$cpp"; then
+  if ! "$CXX" -std=c++17 $CXXOPT -I ../../../../engine/include -o "$OUT/$name.cpp.bin" "$cpp"; then
     echo "FAIL $name: g++"; fail=$((fail + 1)); continue
   fi
   "$OUT/$name.okay.bin" > "$OUT/$name.okay.out"
@@ -66,7 +68,7 @@ printf '%s\n' "${rows[@]}" | python3 -c '
 import math, sys
 rows = [l.split() for l in sys.stdin if l.strip()]
 if not rows: sys.exit(0)
-print("| benchmark | OkayScript s | C++ -O2 s | ratio |")
+print("| benchmark | OkayScript s | C++ %s s | ratio |" % sys.argv[2])
 print("|---|---|---|---|")
 logs = []
 for name, o, c in rows:
@@ -74,5 +76,5 @@ for name, o, c in rows:
     logs.append(math.log(r))
     print("| %s | %s | %s | %.2f |" % (name, o, c, r))
 print("| geometric mean | | | %.2f |" % math.exp(sum(logs) / len(logs)))
-print("(best of %s runs each, CPU seconds)" % sys.argv[1])' "$RUNS"
+print("(best of %s runs each, CPU seconds)" % sys.argv[1])' "$RUNS" "$CXXOPT"
 exit $(( fail > 0 ))

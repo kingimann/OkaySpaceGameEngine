@@ -41,6 +41,12 @@ inline Inst sw(Operand index, const std::string& other, std::vector<std::string>
     i.labels = std::move(labels);
     return i;
 }
+// dst = c != 0 ? yes : no (Inst::Op::Select).
+inline Inst select(int dst, Operand c, Operand yes, Operand no) {
+    Inst i = op(Inst::Op::Select, dst, c, yes);
+    i.args.push_back(no);
+    return i;
+}
 // A call of the function `fn` with integer arguments (the result goes to vreg dst, or nowhere when dst is -1).
 inline Inst call(const std::string& fn, int dst, std::vector<Operand> args) {
     Inst i = op(Inst::Op::Call, dst, Operand::none());

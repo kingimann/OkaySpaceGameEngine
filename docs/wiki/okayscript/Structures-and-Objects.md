@@ -1792,16 +1792,19 @@ named like a field or method of its type. Interfaces have no properties yet.
 - **Changing an event while it is emitted is safe.** A handler subscribed during an emit is not called by that emit; a
   handler removed during it is not called if it has not run yet. A handler may remove itself, subscribe others, or
   emit the same event again (the removed ones are cleaned up when the outermost emit ends).
+- An event in a struct or a class is a member like a field: private to its type unless written `public event ..`,
+  `internal event ..` or `protected event ..` ([Visibility](#visibility-public-internal-private-protected)); other code
+  that subscribes to a private one gets OS2190.
 - An event's parameters are read only (no `ref` or `own`: OS2222) and it gives no result (OS2223). A handler is kept by
   the event, so a lambda that borrows local names cannot be one (OS2064: write `own (..) => ..`).
 
 ```okayscript run
 struct Player {
-    string name
-    int hp
-    event Died(string_view who, int lastHit)
+    public string name
+    public int hp
+    public event Died(string_view who, int lastHit)
 
-    function Hit(ref this, int damage) {
+    public function Hit(ref this, int damage) {
         hp -= damage
         if (hp <= 0) {
             emit Died(name, damage)
@@ -1834,7 +1837,7 @@ A handler that removes another, and one subscribed during an emit:
 
 ```okayscript run
 class Bus {
-    event Changed(int v)
+    public event Changed(int v)
 }
 
 function Second(int v) {

@@ -1,0 +1,10 @@
+grid CellOf, DistanceToCell, Reach, Priority: 200000 compared, 0 differ
+grid worlds: 400 worlds, 80000 frames, 145188 hook calls, 63203 loads, 36863 unloads (9650 to make room), 4486 cancels, 770924 held back by the budget, 5485305 by the limits, 43739 loads finished, 14813 failed
+grid worlds: 400 compared, 0 differ
+lod groups (Valid, FovHeightPx, screen heights, SelectLod, SelectLodByHeight, LodSwitchDistance): 40000 compared, 0 differ
+lod walks: 2000 compared, 0 differ
+lod by distance: 60000 compared, 0 differ
+mip FullMipCount, MipChainBytes, DesiredMip: 100000 compared, 0 differ
+mip plans: 361140 demotions, 5422 still over budget
+mip plans: 20000 compared, 0 differ
+identical

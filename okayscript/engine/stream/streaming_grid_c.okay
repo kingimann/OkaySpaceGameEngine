@@ -1,0 +1,184 @@
+module streaming_grid_c
+import okay.mem
+import streaming_grid as sg
+
+// The C interface of streaming_grid.okay (docs/scripting/okayscript_systems_design.md sections 21 and 84; an
+// `export "C"` list), in its own file for the reasons grid_path_c.okay gives. Vec3, CellCoord and StreamingConfig have
+// the C++ layout (okay::Vec3, okay::optimize::CellCoord, okay::optimize::StreamingConfig). A grid is a handle (one
+// sg.Grid and its hooks on the heap, as navmesh_c.okay keeps a mesh).
+//
+// The hooks are one C function, called with which hook it is (0 requestLoad, 1 requestUnload, 2 cancelLoad,
+// 3 keepLoaded), the cell, the asset name (bytes and length) and the caller's `user` number; `present` has bit k set for
+// each hook k the world has (a missing one acts as the C++'s missing std::function: load accepted, not kept, nothing
+// done). Its answer is used for 0 and 3 only.
+//   uint64_t okay_stream_grid_create(StreamingConfig cfg, uint32_t present, Hook hook, uint64_t user)
+//   void     okay_stream_grid_destroy(uint64_t h)
+//   void     okay_stream_grid_set_config(uint64_t h, StreamingConfig cfg)
+//   bool     okay_stream_grid_register(uint64_t h, CellCoord c, const char* asset, uint64_t len, float cost)
+//   int32_t  okay_stream_grid_register_range(uint64_t h, CellCoord lo, CellCoord hi, float cost)
+//   bool     okay_stream_grid_unregister(uint64_t h, CellCoord c)
+//   int32_t  okay_stream_grid_update(uint64_t h, Vec3 pos, Vec3 dir, Vec3 lookAhead, FrameCounts* counts,
+//                                    CellCoord* loads, uint64_t room, CellCoord* unloads, uint64_t room,
+//                                    CellCoord* cancels, uint64_t room)   (the lists copied up to their room; the
+//                                    counts hold their full lengths)
+//   and the queries: cell_of, distance_to_cell, reach, priority, notify_loaded, notify_failed, state, loaded_cells,
+//   loading_cells, resident_cost, frame, failure_count, registered_count, is_registered.
+// Our own code.
+
+// What C gets back from an update besides the three lists (StreamingFrame's numbers).
+public struct FrameCounts {
+    public long loadRequested
+    public long unloadRequested
+    public long loadCancelled
+    public int wanted
+    public int loaded
+    public int loading
+    public int deferredByBudget
+    public int deferredByLimit
+    public int evictedForBudget
+}
+
+public struct CHooks : sg.Hooks {
+    public unsigned int present
+    public extern "C" (int, int, int, int, ptr<unsigned char>, unsigned long, unsigned long) => bool hook
+    public unsigned long user
+    function Call(ref this, int kind, sg.CellCoord c, string_view asset, bool missing) -> bool {
+        if (((present >> (kind as unsigned int)) & 1) == 0) { return missing }
+        unsafe { return hook(kind, c.x, c.y, c.z, asset.Data(), asset.length, user) }
+    }
+    public function RequestLoad(ref this, sg.CellCoord c, string_view asset) -> bool { return Call(0, c, asset, true) }
+    public function RequestUnload(ref this, sg.CellCoord c, string_view asset) { Call(1, c, asset, false) }
+    public function CancelLoad(ref this, sg.CellCoord c, string_view asset) { Call(2, c, asset, false) }
+    public function KeepLoaded(ref this, sg.CellCoord c, string_view asset) -> bool { return Call(3, c, asset, false) }
+}
+
+public struct Kept {
+    public sg.Grid grid
+    public CHooks hooks
+}
+
+function Create(sg.Config cfg, unsigned int present,
+                extern "C" (int, int, int, int, ptr<unsigned char>, unsigned long, unsigned long) => bool hook,
+                unsigned long user) -> unsigned long {
+    unsafe {
+        ptr<Kept> h = mem.Alloc(SizeOf<Kept>()) as ptr<Kept>
+        *h = Kept { grid = sg.NewGrid(cfg), hooks = CHooks { present = present, hook = hook, user = user } }
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Kept> p = h as ptr<Kept>
+        Kept k = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Kept>())
+    }
+}
+function SetConfig(unsigned long h, sg.Config cfg) {
+    unsafe { sg.SetConfig(ref (*(h as ptr<Kept>)).grid, cfg) }
+}
+function Register(unsigned long h, sg.CellCoord c, ptr<unsigned char> asset, unsigned long len, float cost) -> bool {
+    unsafe {
+        string name = string()
+        name.AppendBytes(asset, len)
+        return sg.RegisterCell(ref (*(h as ptr<Kept>)).grid, c, name, cost)
+    }
+}
+function RegisterRange(unsigned long h, sg.CellCoord lo, sg.CellCoord hi, float cost) -> int {
+    unsafe { return sg.RegisterRange(ref (*(h as ptr<Kept>)).grid, lo, hi, cost) }
+}
+function Unregister(unsigned long h, sg.CellCoord c) -> bool {
+    unsafe {
+        ptr<Kept> k = h as ptr<Kept>
+        return sg.UnregisterCell(ref (*k).grid, ref (*k).hooks, c)
+    }
+}
+function IsRegistered(unsigned long h, sg.CellCoord c) -> bool {
+    unsafe { return sg.IsRegistered((*(h as ptr<Kept>)).grid, c) }
+}
+function RegisteredCount(unsigned long h) -> int {
+    unsafe { return sg.RegisteredCount((*(h as ptr<Kept>)).grid) }
+}
+function CellOf(unsigned long h, sg.Vec3 p) -> sg.CellCoord {
+    unsafe { return sg.CellOf((*(h as ptr<Kept>)).grid, p) }
+}
+function DistanceToCell(unsigned long h, sg.Vec3 p, sg.CellCoord c) -> float {
+    unsafe { return sg.DistanceToCell((*(h as ptr<Kept>)).grid, p, c) }
+}
+function Reach(unsigned long h, sg.Vec3 p, sg.CellCoord c) -> float {
+    unsafe { return sg.Reach((*(h as ptr<Kept>)).grid, p, c) }
+}
+function Priority(unsigned long h, sg.Vec3 pos, sg.Vec3 dir, sg.CellCoord c) -> float {
+    unsafe { return sg.Priority((*(h as ptr<Kept>)).grid, pos, dir, c) }
+}
+
+function CopyOut(List<sg.CellCoord> from, sg.CellCoord[] to) {
+    for (unsigned long i = 0; i < from.Length() && i < to.length; i++) { to[i] = from[i] }
+}
+
+function Update(unsigned long h, sg.Vec3 pos, sg.Vec3 dir, sg.Vec3 lookAhead, ref FrameCounts counts,
+                sg.CellCoord[] loads, sg.CellCoord[] unloads, sg.CellCoord[] cancels) {
+    unsafe {
+        ptr<Kept> k = h as ptr<Kept>
+        sg.Frame f = sg.Update(ref (*k).grid, ref (*k).hooks, pos, dir, lookAhead)
+        CopyOut(f.loadRequested, loads)
+        CopyOut(f.unloadRequested, unloads)
+        CopyOut(f.loadCancelled, cancels)
+        counts = FrameCounts { loadRequested = f.loadRequested.Length() as long,
+                               unloadRequested = f.unloadRequested.Length() as long,
+                               loadCancelled = f.loadCancelled.Length() as long, wanted = f.wanted, loaded = f.loaded,
+                               loading = f.loading, deferredByBudget = f.deferredByBudget,
+                               deferredByLimit = f.deferredByLimit, evictedForBudget = f.evictedForBudget }
+    }
+}
+function NotifyLoaded(unsigned long h, sg.CellCoord c) -> bool {
+    unsafe { return sg.NotifyLoaded(ref (*(h as ptr<Kept>)).grid, c) }
+}
+function NotifyFailed(unsigned long h, sg.CellCoord c) {
+    unsafe { sg.NotifyLoadFailed(ref (*(h as ptr<Kept>)).grid, c) }
+}
+function State(unsigned long h, sg.CellCoord c) -> int {
+    unsafe { return sg.State((*(h as ptr<Kept>)).grid, c) }
+}
+function CellsIn(unsigned long h, int state, sg.CellCoord[] out) -> unsigned long {
+    unsafe {
+        List<sg.CellCoord> v = sg.CellsIn((*(h as ptr<Kept>)).grid, state)
+        CopyOut(v, out)
+        return v.Length()
+    }
+}
+function LoadedCells(unsigned long h, sg.CellCoord[] out) -> unsigned long { return CellsIn(h, sg.LOADED, out) }
+function LoadingCells(unsigned long h, sg.CellCoord[] out) -> unsigned long { return CellsIn(h, sg.LOADING, out) }
+function ResidentCost(unsigned long h) -> float {
+    unsafe { return sg.ResidentCost((*(h as ptr<Kept>)).grid) }
+}
+function Frame(unsigned long h) -> unsigned long {
+    unsafe { return (*(h as ptr<Kept>)).grid.frame }
+}
+function FailureCount(unsigned long h, sg.CellCoord c) -> int {
+    unsafe { return sg.FailureCount((*(h as ptr<Kept>)).grid, c) }
+}
+
+export "C" "okay_stream_grid_" {
+    create = Create
+    destroy = Destroy
+    set_config = SetConfig
+    register = Register
+    register_range = RegisterRange
+    unregister = Unregister
+    is_registered = IsRegistered
+    registered_count = RegisteredCount
+    cell_of = CellOf
+    distance_to_cell = DistanceToCell
+    reach = Reach
+    priority = Priority
+    update = Update
+    notify_loaded = NotifyLoaded
+    notify_failed = NotifyFailed
+    state = State
+    loaded_cells = LoadedCells
+    loading_cells = LoadingCells
+    resident_cost = ResidentCost
+    frame = Frame
+    failure_count = FailureCount
+}

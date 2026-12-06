@@ -10303,15 +10303,17 @@ void DrawProject(EditorState& ed) {
             if (!r.ok) return r.error;
             ProjectApplyMoves(r);
             const std::string np = r.paths.empty() ? target : NativePath(r.paths[0]);
+            const std::string nu = r.paths.empty() ? DbPath(target) : r.paths[0];   // the new name as UTF-8 (the class name and the log)
             const std::string e2 = Lower(fs::path(np).extension().string());
             if (e2 == ".okay" || e2 == ".cs") {   // a renamed script: its class takes the new name
                 std::string srcTxt = extide::ReadFile(np);
-                std::string out = extide::RenameScriptClass(srcTxt, extide::ClassIdent(fs::path(np).stem().string()));
-                if (out != srcTxt && okayproj::WriteTextAtomic(np, out)) ConsoleLog("Renamed class to " + extide::ClassIdent(fs::path(np).stem().string()));
+                const std::string cls = extide::ClassIdent(okaypb::paths::Utf8Stem(nu));
+                std::string out = extide::RenameScriptClass(srcTxt, cls);
+                if (out != srcTxt && okayproj::WriteTextAtomic(np, out)) ConsoleLog("Renamed class to " + cls);
             }
             if (selected == target) selected = np;                 // (a folder renamed from the tree may not be selected at all: then the selection stays)
             if (s_multi.erase(target)) s_multi.insert(np);
-            ConsoleLog("Renamed to " + fs::path(np).filename().string() +
+            ConsoleLog("Renamed to " + okaypb::paths::Utf8FileName(nu) +
                        (r.referencesRewritten ? " (" + std::to_string(r.referencesRewritten) + " reference" + (r.referencesRewritten == 1 ? "" : "s") + " in " +
                                                 std::to_string(r.filesRewritten) + " file" + (r.filesRewritten == 1 ? "" : "s") + " updated)" : std::string()));
             if (!r.note.empty()) ConsoleLog(r.note, 1);

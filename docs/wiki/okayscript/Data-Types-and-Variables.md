@@ -875,7 +875,8 @@ items are numbers, `bool`, `char`, `string_view` or structs of them, as for a mo
   an item, `&NAME[i]` and lending it where a slice `T[]` is wanted (a `T[]` can change its items). Copy it into a
   variable first.
 - `const T[] NAME = []` and `const T[] NAME = F()` are OS2020 (the length comes from a literal with at least one item;
-  write `T[N]` for a call). Inside a function a constant array is OS2011: declare it in the module.
+  write `T[N]` for a call). Inside a function `const T[N] x = ..` is OS2011: declare it in the module (or write a
+  local read-only slice, `const T[] x = ..`, [below](#read-only-slices-const-t)).
 
 ```okayscript run
 const int[] kPrimes = [2, 3, 5, 7, 11]
@@ -920,8 +921,11 @@ indexing, `.length`, `foreach` and `[a..b]` (which gives a `const T[]` again). W
 - Not allowed (OS2022, "a read-only view"): changing an item through it (`xs[0] = 1`, `+=`, a field of an item), `ref`
   to an item, `foreach (ref x in xs)`, and passing it where a `T[]` is wanted (that could change the items). The
   other way is fine: a `T[]` is lent as a `const T[]`.
-- `const` before a type that is not a slice is OS1002 (`const int x` as a parameter). Inside a function, `const T[] x =
-  ..` is still a constant declaration (OS2011): write `var x = view`, which keeps the read-only type.
+- `const` before a type that is not a slice is OS1002 (`const int x` as a parameter).
+- **A local** (design note 84): `const T[] x = value` inside a function is a variable of type `const T[]`, set once
+  where it is declared: `const int[] row = kTable[4..8]`, `const double[] w = [0.5, 0.25]` (an array literal, kept on
+  the stack), `const int[] v = if (tail) xs[2..] else xs`. Setting it again is OS2006 (write `var x = view` for a view
+  that can be set again, which keeps the read-only type); without a value it is OS1002.
 - What it guarantees: code that has only a `const T[]` cannot change the items. Another holder of a `T[]` to the same
   array still can, as in C's `const T*`.
 
@@ -943,8 +947,10 @@ function main() {
     print(Sum(kPrimes[1..3]))
     int[3] mine = [10, 20, 30]
     print(Sum(mine))
-    var part = kPrimes[2..]
+    const int[] part = kPrimes[2..]
     print(part.length)
+    const int[] weights = [4, 2, 1]
+    print(Sum(weights))
 }
 ```
 
@@ -953,6 +959,7 @@ function main() {
 8
 60
 3
+7
 ```
 
 ```okayscript error=OS2022

@@ -9,8 +9,9 @@ import okay.math
 // Written from the textbook A* algorithm (Hart, Nilsson and Raphael, 1968: always expand the open cell with the
 // smallest f = g + h) and the behaviour of our own C++: the same open-cell rules, the same step order (four straight
 // steps, then four diagonals), the same float operations in the same order, and the same tie rule (the smaller cell id,
-// y * width + x, comes out first when two f are equal), so the paths are the same cell for cell. The open list is a
-// binary min-heap written here (the standard library has no priority queue yet). The line test walks the cells a
+// y * width + x, comes out first when two f are equal), so the paths are the same cell for cell. The open list is
+// okay.collections' PriorityQueue (a binary min-heap, design note 83) of entries ordered by Entry.Compare (the port
+// had its own heap before; the same sift rules, so the same order). The line test walks the cells a
 // segment between two cell centres crosses, comparing where it meets the next vertical and horizontal grid line with
 // whole numbers (no floats), so a line through a corner is seen exactly. No outside source. Our own code.
 // Its C interface (for the comparison test and, later, the engine) is grid_path_c.okay beside it. The module name is
@@ -30,10 +31,9 @@ public const long MAX_CELLS = 16777216
 // The diagonal step's length; the same float as the C++ literal 1.41421356f.
 const float DIAGONAL = 1.41421356
 
-// The eight steps, four straight ones first (gridastar::kStepX / kStepY). Module variables, not `const`: a constant
-// array (`const int[8] X = [...]`) is not in the language yet (OS1002); nothing writes them.
-int[8] STEP_X = [1, -1, 0, 0, 1, 1, -1, -1]
-int[8] STEP_Y = [0, 0, 1, -1, 1, -1, 1, -1]
+// The eight steps, four straight ones first (gridastar::kStepX / kStepY): constant arrays (design note 82).
+const int[8] STEP_X = [1, -1, 0, 0, 1, 1, -1, -1]
+const int[8] STEP_Y = [0, 0, 1, -1, 1, -1, 1, -1]
 
 // std::min on floats: `b < a ? b : a`.
 function MinF(float a, float b) -> float {
@@ -42,53 +42,18 @@ function MinF(float a, float b) -> float {
 }
 
 // An open-list entry: f = g + h, and the node id (a cell here; a polygon in navmesh.okay, which uses this list too).
-public struct Entry {
+// Ordered by Compare: the smaller f, then the smaller id (std::pair's order under std::greater), so a
+// PriorityQueue<Entry> gives the entry that leaves the open list first.
+public struct Entry : Ordered {
     public float f
     public int id
-}
 
-// `a` leaves the open list before `b`: the smaller f, then the smaller id (std::pair's order under std::greater).
-public function Before(Entry a, Entry b) -> bool {
-    if (a.f < b.f) { return true }
-    if (b.f < a.f) { return false }
-    return a.id < b.id
-}
-
-// A binary min-heap of entries (the root is the next one out).
-public struct OpenList {
-    public List<Entry> items
-
-    public function Empty(this) -> bool { return items.Length() == 0 }
-
-    public function Push(ref this, Entry e) {
-        items.Push(e)
-        unsigned long i = items.Length() - 1
-        while (i > 0) {
-            unsigned long up = (i - 1) / 2
-            if (!Before(items[i], items[up])) { break }
-            items.Swap(i, up)
-            i = up
-        }
-    }
-
-    public function Pop(ref this) -> Entry {
-        Entry top = items[0]
-        Entry last = items.Pop()
-        unsigned long n = items.Length()
-        if (n == 0) { return top }
-        items[0] = last
-        unsigned long i = 0
-        while (true) {
-            unsigned long l = i * 2 + 1
-            if (l >= n) { break }
-            unsigned long best = l
-            unsigned long r = l + 1
-            if (r < n && Before(items[r], items[l])) { best = r }
-            if (!Before(items[best], items[i])) { break }
-            items.Swap(i, best)
-            i = best
-        }
-        return top
+    public function Compare(this, Entry other) -> int {
+        if (f < other.f) { return -1 }
+        if (other.f < f) { return 1 }
+        if (id < other.id) { return -1 }
+        if (other.id < id) { return 1 }
+        return 0
     }
 }
 
@@ -259,7 +224,7 @@ public function GridPath(unsigned char[] walkable, int width, int height, int sx
         closed.Push(false)
     }
 
-    var heap = OpenList { items = List<Entry>() }
+    var heap = PriorityQueue<Entry>()  // the open list: the smallest entry (by Before) first
     int startId = sy * width + sx
     g[startId as unsigned long] = 0.0
     heap.Push(Entry { f = Heuristic(sx, sy, gx, gy, diagonal, minCost), id = startId })
@@ -267,7 +232,7 @@ public function GridPath(unsigned char[] walkable, int width, int height, int sx
     int dirs = 4
     if (diagonal) { dirs = 8 }
     int found = -1
-    while (!heap.Empty()) {
+    while (!heap.IsEmpty()) {
         int cur = heap.Pop().id
         int cx = cur % width
         int cy = cur / width

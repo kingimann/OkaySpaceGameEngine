@@ -6633,7 +6633,7 @@ Native programs on linux-x64, linux-arm64 and windows-x64; the script VM is not 
   `.rodata` in an ELF object, `.rdata` in a COFF object and a Windows program; not when it is mapped (over 1 MiB) or,
   in an object, holds relocations (`string_view` items: their addresses are fixed up when linked). The Linux programs
   we write have one segment, so there it is a different section name only. Inside a function `const T[] x = ..` is a
-  constant declaration (OS2011) as before; `var x = view` keeps the type. What a `const T[]` promises is C's `const T*`
+  constant declaration (OS2011) as before (allowed since section 84); `var x = view` keeps the type. What a `const T[]` promises is C's `const T*`
   promise: code holding only it cannot change the items; another `T[]` to the same array can.
 - **Tests.** Run: `cfunc_is_null` (null and set pointers made from addresses, in a struct, so it runs on every
   target), `const_slices` (constant arrays of numbers, `string_view`s and structs to `const T[]` parameters, parts,
@@ -6655,3 +6655,42 @@ Native programs on linux-x64, linux-arm64 and windows-x64; the script VM is not 
 sift-down, as in any algorithms textbook), the meaning of C's `const T*` for the read-only view, and our own parser,
 checker, lowering and formatter. No code was taken from another compiler or library. Our own code. Possible IP
 conflicts: none found.
+
+## 84. Local read-only slices, and the ports put the new features to work (2026-12-06)
+
+- **`const T[] x = value` in a function.** Section 83 left it OS2011 (the parser read `const` as a constant
+  declaration and refused an array type there). Now `ConstStatement` sees `const T[]` (a name, `[`, `]`) and reads an
+  ordinary declaration (`DeclStatement`; `Type` takes the `const`), marked `constLocal`: the variable has the type
+  `const T[]` and is read only (`VarInfo.readOnly`, `constLocal`), so setting it again is OS2006 ("`x` is a `const`
+  local: it is set once, where it is declared"). Its items are refused to writes by the section 83 rules. It needs a
+  value (OS1002). The value is anything a `const T[]` takes: a constant array or a part of one, an array, a slice, or an
+  array literal (which lives on the stack for the function, as for `int[] x = [..]`; a literal is not moved to read-only
+  data). `const T[N] x = ..` in a function stays OS2011, with a message that names the local form.
+- **A generic struct's constraint, checked after `implements` is known.** A struct field of type
+  `PriorityQueue<gp.Entry>` (navmesh's `Mesh`) is resolved while structs are laid out, before each struct's list of
+  interfaces is checked (that needs the methods' signatures), so `Entry : Ordered` was not seen yet and the field was
+  refused (OS2062). `InstStruct` now keeps such a check (`pendingConstraints_`) and runs it once every struct's
+  `implements` is done (`implementsDone_`). Checks made later run at once, as before.
+- **`PriorityQueue.Reserve(n)`** (room for n items), for navmesh's kept scratch list.
+- **The ports.** Only ports already on main. `engine/core/checksum.okay`: the CRC-32 table is a constant array
+  (`const unsigned int[256] crcTable = MakeCrcTable()`, computed while compiling as before, now in read-only data) and
+  `crc ^ 0xFFFFFFFF` is `~crc`. `engine/ai/grid_path.okay`: `STEP_X`/`STEP_Y` are constant arrays; the open list is
+  `PriorityQueue<Entry>` (Entry is `Ordered` by a `Compare` with the old `Before` order: the smaller f, then the smaller
+  id), replacing the port's own heap (`OpenList`, and `Before`, removed). The library heap's sift-up and sift-down make
+  the same moves as the old one (Pop swaps the root with the last item and sifts down; the old one moved the last item
+  to the root: the same array), so paths are the same cell for cell. `engine/ai/navmesh.okay`: its kept open list is a
+  `PriorityQueue<gp.Entry>`, and `STAMP_LAST` is `~0`. No merged port keeps a hand-sorted list for ordered lookup
+  (navmesh groups its links with a counting sort once, which stays), so none uses OrderedMap or OrderedSet. Perception
+  has no table or bit flip to change. The other core ports (deflate, inflate, brotli, base64) keep their module-variable
+  tables: they were not in this task.
+- **Checked.** checksum, grid_path, navmesh and inflate (which imports checksum) compares on linux-x64,
+  windows-stand-ins and linux-x64-shared: every count 0 differences. Speed (OKAY_INTEROP_TIMING=1, two alternating
+  runs of the old and new sources on a machine with load 7): CRC-32 2.1-2.5 ns/byte both; grid paths 24-38 µs old,
+  27-41 µs new; the 200x200 path 10.5-18.9 ms old, 13.7-18.8 ms new; navmesh paths on the kept mesh 4.6-7.8 µs old,
+  4.7-8.6 µs new. The spread between runs of the same code (up to 2x) is larger than any difference, so no speed change
+  can be claimed either way; a quiet machine is needed to see one.
+- **Tests.** `run/const_local_view.okay`; bad `const_local_assign`, `const_local_no_value`, `const_local_write`;
+  `bad/const_array_local` now uses `const int[2]` (still OS2011, new message).
+
+**Written from** our own parser and checker and the ports' own code. No code was taken from another compiler or
+library. Our own code. Possible IP conflicts: none found.

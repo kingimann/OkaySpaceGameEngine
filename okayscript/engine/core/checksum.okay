@@ -12,6 +12,7 @@ import okay.math
 
 // The CRC-32 table, one entry per byte value: the remainder of that byte after eight steps of the polynomial. Computed
 // while compiling (design note 57), so it is in the program's data: no start-up work, and threads only ever read it.
+// A constant array (design note 82): read-only data, and nothing can change it (design note 84).
 function MakeCrcTable() -> unsigned int[256] {
     unsigned int[256] t
     for (unsigned int n = 0; n < 256; n++) {
@@ -28,16 +29,16 @@ function MakeCrcTable() -> unsigned int[256] {
     return t
 }
 
-unsigned int[256] crcTable = MakeCrcTable()
+const unsigned int[256] crcTable = MakeCrcTable()
 
 // CRC-32 of `bytes`. `crc` is a result from before, to go on over more bytes (0 to start). Safe code: a slice from a
 // caller, walked with foreach (no index to check); the C interface below makes the slice from C's pointer and count.
 public function Crc32(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int {
-    unsigned int c = crc ^ 0xFFFFFFFF
+    unsigned int c = ~crc  // start with all bits flipped
     foreach (b in bytes) {
         c = crcTable[((c ^ (b as unsigned int)) & 255) as unsigned long] ^ (c >> 8)
     }
-    return c ^ 0xFFFFFFFF
+    return ~c
 }
 
 // The same over the bytes of a str.

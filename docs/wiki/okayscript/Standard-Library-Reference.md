@@ -297,7 +297,7 @@ mia 31
 | `KeyAt`, `ValueAt`, `RemoveIndex` | `function KeyAt(this, unsigned long i) -> ref K` | the i-th entry in key order (0 is the smallest), to read; remove it | `index out of bounds` |
 | `Keys`, `Values` | `function Keys(this) -> const K[]`, `function Values(this) -> V[]` | the keys in order as a read-only slice; the values in the same order (they can be changed: `foreach (ref v in m.Values())`) | |
 | `OrderedSet<T: Ordered>` | `public struct OrderedSet<T: Ordered>` | design note 83: distinct values kept sorted; `Add` (false when already there), `Has`, `Remove`, `At(i)`, `LowerBound`, `Length`, `Clear`, `Items() -> const T[]` | `Add`: NaN |
-| `PriorityQueue<T: Ordered>` | `public struct PriorityQueue<T: Ordered>` | design note 83: a binary min-heap: `Push`, `Pop` (the smallest by `<` first; equal items in no fixed order), `Peek`, `Length`, `IsEmpty`, `Clear` | `Pop`, `Peek`: `... on an empty PriorityQueue` |
+| `PriorityQueue<T: Ordered>` | `public struct PriorityQueue<T: Ordered>` | design note 83: a binary min-heap: `Push`, `Pop` (the smallest by `<` first; equal items in no fixed order), `Peek`, `Length`, `IsEmpty`, `Clear`, `Reserve` (design note 84) | `Pop`, `Peek`: `... on an empty PriorityQueue` |
 
 **Queries** (round E6, design note 70): on a `List`, an array, a slice, a `Map` (a key and a value), text (its
 characters), a range `(a..b)`, a struct with `Next() -> T?`, and `Iterate(start, step)` (start, step(start), ..., which

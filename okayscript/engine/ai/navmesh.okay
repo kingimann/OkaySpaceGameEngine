@@ -12,8 +12,8 @@ import grid_path as gp
 //
 // Written from our own C++ (the same float operations in the same order, the same constants) and general algorithms:
 // A* over the polygon graph (Hart, Nilsson and Raphael, 1968), with the search standing at the start point, at the
-// midpoint of the portal it came through, or at the landing point of an off-mesh edge; the open list is grid_path's
-// binary min-heap (the smaller f first, the smaller polygon on a tie, as the C++ heap of (f, polygon) pairs); the path is
+// midpoint of the portal it came through, or at the landing point of an off-mesh edge; the open list is okay.collections'
+// PriorityQueue of grid_path's entries, a binary min-heap (the smaller f first, the smaller polygon on a tie, as the C++ heap of (f, polygon) pairs); the path is
 // pulled tight with the funnel method over the portals (a funnel from the apex to the left and right portal ends that
 // narrows while the next portal stays inside it, and adds a corner where one side crosses the other); the links are
 // grouped with a counting sort (stable); the raycast steps from rectangle to rectangle through the side the line leaves
@@ -126,7 +126,7 @@ function Cost(Filter f, int area) -> float {
 
 const float EDGE_EPS = 0.001   // Raycast's "on this side" and "inside this portal" margin (1e-3f)
 const float NUDGE = 0.00001     // Raycast's step past a crossed side (1e-5f)
-const unsigned int STAMP_LAST = 4294967295
+const unsigned int STAMP_LAST = ~0  // every bit set: the last stamp before they wrap
 
 function U(int i) -> unsigned long { return i as unsigned long }
 
@@ -157,7 +157,7 @@ public struct Mesh {
     public List<unsigned int> mark
     public unsigned int stamp
     public unsigned int markStamp
-    public gp.OpenList heap
+    public PriorityQueue<gp.Entry> heap
     public List<int> near
     public List<int> pathPolys
     public List<int> pathLinks
@@ -170,12 +170,12 @@ public struct Mesh {
 function EmptyMesh() -> Mesh {
     var zero = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
     return Mesh { vertices = List<Vec3>(), polys = List<Poly>(), links = List<Link>(), boundsMin = zero,
-                  boundsMax = zero, gridW = 0, gridH = 0, gridCell = 2.0, gridStart = List<int>(),
-                  gridItems = List<int>(), g = List<float>(), parent = List<int>(), parentLink = List<int>(),
-                  epoch = List<unsigned int>(), closed = List<bool>(), mark = List<unsigned int>(), stamp = 0,
-                  markStamp = 0, heap = gp.OpenList { items = List<gp.Entry>() }, near = List<int>(),
-                  pathPolys = List<int>(), pathLinks = List<int>(), left = List<Vec3>(), right = List<Vec3>(),
-                  corners = List<Vec3>(), legs = List<int>() }
+        boundsMax = zero, gridW = 0, gridH = 0, gridCell = 2.0, gridStart = List<int>(),
+        gridItems = List<int>(), g = List<float>(), parent = List<int>(), parentLink = List<int>(),
+        epoch = List<unsigned int>(), closed = List<bool>(), mark = List<unsigned int>(), stamp = 0,
+        markStamp = 0, heap = PriorityQueue<gp.Entry>(), near = List<int>(),
+        pathPolys = List<int>(), pathLinks = List<int>(), left = List<Vec3>(), right = List<Vec3>(),
+        corners = List<Vec3>(), legs = List<int>() }
 }
 
 function CopyIn(ref Mesh m, Vec3[] vertices, Poly[] polys, Link[] links) {
@@ -316,7 +316,7 @@ function SizeScratch(ref Mesh m) {
     }
     m.stamp = 0
     m.markStamp = 0
-    m.heap.items.Reserve(64)
+    m.heap.Reserve(64)
     m.near.Reserve(64)
     m.pathPolys.Reserve(64)
     m.pathLinks.Reserve(64)
@@ -501,7 +501,7 @@ function FindPolyPath(ref Mesh m, int start, Vec3 from, int end, Vec3 to, bool f
         m.stamp += 1
     }
     unsigned int st = m.stamp
-    m.heap.items.Clear()
+    m.heap.Clear()
     unsigned long s = U(start)
     m.g[s] = 0.0
     m.parent[s] = -1
@@ -510,7 +510,7 @@ function FindPolyPath(ref Mesh m, int start, Vec3 from, int end, Vec3 to, bool f
     m.closed[s] = false
     m.heap.Push(gp.Entry { f = Dist3(from, to) * minCost, id = start })
     bool found = false
-    while (!m.heap.Empty()) {
+    while (!m.heap.IsEmpty()) {
         int cur = m.heap.Pop().id
         unsigned long c = U(cur)
         if (m.closed[c]) { continue }

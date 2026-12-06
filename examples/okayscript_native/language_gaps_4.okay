@@ -1,0 +1,27 @@
+// A local read-only slice (design note 84 in docs/scripting/okayscript_systems_design.md): `const T[] x = value` in a
+// function, set once, its items only read. Run: okayscript run language_gaps_4.okay (docs/try_it/okayscript-lang-gaps-4.md).
+module main
+
+const int[] kScores = [12, 7, 30, 4, 18]
+
+function Best(const int[] xs) -> int {
+    int best = xs[0]
+    foreach (x in xs) {
+        if (x > best) {
+            best = x
+        }
+    }
+    return best
+}
+
+function main() {
+    const int[] lastThree = kScores[2..]
+    print(lastThree.length)
+    print(Best(lastThree))
+    const double[] weights = [0.5, 0.25, 0.25]
+    double sum = 0.0
+    foreach (w in weights) {
+        sum += w
+    }
+    print(sum)
+}

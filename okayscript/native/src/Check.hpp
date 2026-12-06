@@ -153,6 +153,7 @@ struct VarInfo {
     bool isParam = false;
     bool addrTaken = false;  // `&x` somewhere: kept in memory, not in a register
     bool readOnly = false;   // a `foreach` item or index: it can be read, not changed
+    bool constLocal = false;  // `const T[] x = ..` in a function (design note 84): read only, never set again
     int line = 0;
     ParamMode mode = ParamMode::Read;  // a parameter: how it was passed
     bool isRef = false;      // holds the address of the value, not the value: `ref` parameters, `match` names

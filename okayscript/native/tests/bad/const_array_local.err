@@ -1,1 +1,1 @@
-bad/const_array_local.okay:4:11: error OS2011: a constant array is declared in the module, outside functions: `const T[] name = [...]` (design note 82)
+bad/const_array_local.okay:6:11: error OS2011: a constant array `const T[N]` is declared in the module, outside functions (design note 82); in a function, `const T[] name = value` is a read-only slice (design note 84)

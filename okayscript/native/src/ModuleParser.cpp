@@ -1846,12 +1846,23 @@ private:
     }
 
     StmtP ConstStatement(const Token& at) {
+        // `const T[] name = value` in a function (design note 84): a local read-only slice, a variable of type
+        // `const T[]` (Type reads the `const`); it needs its value
+        if (Peek(1).type == Tok::Ident && Peek(2).type == Tok::LBracket && Peek(3).type == Tok::RBracket &&
+            Peek(2).line == Peek(1).line) {
+            StmtP d = DeclStatement(at, false);
+            d->constLocal = true;
+            if (!d->expr) Fail("OS1002", d->nameLine, d->nameCol, "a local `const T[]` needs its value: `const T[] " +
+                                                                    d->name + " = table`");
+            EndOfStatement();
+            return d;
+        }
         StmtP s = NewStmt(StmtKind::Const, at);
         Next();  // const
         if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line)
             Fail("OS2011", Peek().line, Peek().column,
-                 "a constant array is declared in the module, outside functions: `const T[] name = [...]` (design "
-                 "note 82)");
+                 "a constant array `const T[N]` is declared in the module, outside functions (design note 82); in a "
+                 "function, `const T[] name = value` is a read-only slice (design note 84)");
         if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) s->declType = Type();
         s->nameLine = Peek().line;
         s->nameCol = Peek().column;

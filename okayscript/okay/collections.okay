@@ -789,6 +789,10 @@ public struct PriorityQueue<T: Ordered> {
     public function IsEmpty(this) -> bool {
         return heap.Length() == 0
     }
+    // Room for at least `need` items, so Push does not grow the heap until then.
+    public function Reserve(ref this, unsigned long need) {
+        heap.Reserve(need)
+    }
     public function Push(ref this, own T value) {
         heap.Push(value)
         unsigned long i = heap.Length() - 1

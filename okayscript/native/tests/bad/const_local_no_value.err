@@ -1,0 +1,1 @@
+bad/const_local_no_value.okay:4:17: error OS1002: a local `const T[]` needs its value: `const T[] t = table`

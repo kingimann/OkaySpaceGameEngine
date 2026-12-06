@@ -1,0 +1,1 @@
+bad/const_local_write.okay:5:5: error OS2022: `t` is a const int[], a read-only view: its items cannot be changed through it

@@ -1,0 +1,1 @@
+bad/const_local_assign.okay:7:5: error OS2006: `t` is a `const` local: it is set once, where it is declared (write `var` for a view that can be set again)

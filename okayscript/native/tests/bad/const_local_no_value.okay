@@ -1,0 +1,5 @@
+module bad_const_local
+
+function main() {
+    const int[] t
+}

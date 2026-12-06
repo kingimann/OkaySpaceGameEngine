@@ -282,6 +282,7 @@ struct Stmt {
     // slot), filled by the checker (round E6); `byRef`: written `foreach (ref x in ..)`, the item is the place itself
     int collKind = 0;
     bool byRef = false;
+    bool constLocal = false;  // VarDecl written `const T[] x = ..` in a function (design note 84): x is not set again
     std::vector<MatchArm> arms;  // Match
     std::unique_ptr<Expr> choice;  // TypeChoice: the condition
     // FieldLoop over `c.Fields()` (the values of one case), set when the case loop around it is unrolled: the enum, the

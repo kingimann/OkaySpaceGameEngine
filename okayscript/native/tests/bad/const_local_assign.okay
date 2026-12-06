@@ -1,0 +1,8 @@
+module bad_const_local
+
+const int[] kTable = [3, 1]
+
+function main() {
+    const int[] t = kTable
+    t = kTable
+}

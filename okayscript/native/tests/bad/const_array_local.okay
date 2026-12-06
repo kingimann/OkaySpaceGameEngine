@@ -1,6 +1,8 @@
 module bad_const_array
 
+// a constant array `const T[N]` belongs to the module; in a function only the read-only slice `const T[] x = ..` is
+// written with `const` (design note 84, run/const_local_view)
 function main() {
-    const int[] L = [1, 2]
+    const int[2] L = [1, 2]
     print(L[0])
 }

@@ -1,0 +1,6 @@
+module bad_const_local
+
+function main() {
+    const int[] t = [1, 2, 3]
+    t[1] += 4
+}

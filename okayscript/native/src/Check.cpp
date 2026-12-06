@@ -490,6 +490,12 @@ public:
         signaturesDone = true;
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             InFile(ScopeOf(P.structs[i].module).file, [&] { Implements(static_cast<int>(i)); });
+        implementsDone_ = true;
+        for (const PendingConstraint& pc : pendingConstraints_) {
+            const StructInfo& tp = P.structs[static_cast<std::size_t>(pc.templ)];
+            NeedConstraints(tp.decl->typeParams, pc.args, tp.module, tp.name, pc.at);
+        }
+        pendingConstraints_.clear();
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ExportLists(mods[i], *P.files[i]); });
         // a generic function with constraints is checked once against them (design note 2.3): an instance whose type
         // arguments are the type parameters themselves, which have only what their interfaces give (never compiled)
@@ -1775,7 +1781,10 @@ private:
             at = P.files[static_cast<std::size_t>(instFile_)]->path + ":" + std::to_string(instLine_) + ":" +
                  std::to_string(instCol_);
         instFile_ = -1;
-        NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at);
+        // a struct's field types are resolved before the program's structs list what they implement (that needs the
+        // methods' signatures): such a check waits until then (design note 84: `PriorityQueue<Entry>` as a field)
+        if (!implementsDone_) pendingConstraints_.push_back({templ, args, at});
+        else NeedConstraints(tp.decl->typeParams, args, tp.module, tp.name, at);
         if (tp.module == "okay.sync") CheckSyncInstance(tp.module + "." + tp.name, args);  // design note 30
         else
             for (const Type* a : args) GuardStays(a, tp.name + "<" + a->name + ">", instLine_, instCol_);
@@ -4265,6 +4274,10 @@ private:
             if (!s.expr && t->kind == Type::Kind::Array) UseInits(t);
             s.var = NewVar(s.name, t, s.nameLine, false, s.nameCol);
             if (s.rangeVar) fn->vars[static_cast<std::size_t>(s.var)].readOnly = true;  // a query's item (round E6)
+            if (s.constLocal) {  // `const T[] x` (note 84)
+                fn->vars[static_cast<std::size_t>(s.var)].readOnly = true;
+                fn->vars[static_cast<std::size_t>(s.var)].constLocal = true;
+            }
             if (keepsBorrow) fn->vars[static_cast<std::size_t>(s.var)].borrowingClosure = true;
             if (keepsBorrow)  // round E5: calling it may change what it captures
                 for (const auto& k : s.expr->kids)
@@ -5155,6 +5168,9 @@ private:
         if (vi.readOnly && vi.refLocal)  // round E6
             Fail("OS2006", line, col, "`" + vi.name + "` names a place that can only be read (a `Get`, `[ ]` or a variable "
                                       "this function cannot change): take the place with `At` on a variable it can change");
+        if (vi.constLocal)
+            Fail("OS2006", line, col, "`" + vi.name + "` is a `const` local: it is set once, where it is declared (write "
+                                      "`var` for a view that can be set again)");
         if (vi.readOnly)
             Fail("OS2006", line, col, "`" + vi.name + "` is a `foreach` name: it can be read, not changed" +
                                           (vi.isRef ? std::string("") : std::string(" (`foreach (ref x in xs)` changes the items in place)")));
@@ -7645,7 +7661,14 @@ private:
     }
     // Making an instance of okay.sync's Atomic, Mutex, Channel or Shared checks what it may hold.
     int instLine_ = 0, instCol_ = 0;
-    int instFile_ = -1;  // the file of instLine_ when a written type names a generic struct (Resolve sets it)
+    int instFile_ = -1;
+    bool implementsDone_ = false;  // every struct's `implements` is known (the constraint checks can run)
+    struct PendingConstraint {
+        int templ;
+        std::vector<const Type*> args;
+        std::string at;
+    };
+    std::vector<PendingConstraint> pendingConstraints_;  // the file of instLine_ when a written type names a generic struct (Resolve sets it)
     void CheckSyncInstance(const std::string& tn, const std::vector<const Type*>& args) {
         if (args.size() != 1) return;
         const Type* a = args[0];

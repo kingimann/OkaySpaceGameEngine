@@ -13,6 +13,7 @@
 
 #include <Okay.hpp>
 #include "PlatformClipboard.hpp"     // OS clipboard for games (through okay::platform)
+#include "okay/Animation/AnimationLogic.hpp"
 #include "okay/Components/SettingsScreen.hpp"
 #include "okay/Components/CaptionOverlay.hpp"
 #include "PlatformDisplays.hpp"        // monitor list and display modes through okay::platform
@@ -1239,6 +1240,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     okay::Log::Info("[okay] modules: ", okay::ModuleRegistry::Get().Summary());   // engine modules in this player (docs/engine/modular_engine.md)
     // Which version of the engine's input glue runs (okay/Input/InputLogic.hpp; OKAY_OKAYSCRIPT_INPUT, docs/try_it.md).
     okay::Log::Info("[input] input glue: ", okay::inputlogic::ImplementationName());
+    okay::Log::Info("[anim] animation math: ", okay::animlogic::ImplementationName());   // OkayScript or C++ (AnimationLogic.hpp)
     // The window, events, input and GL context go through okay::platform (our own backend: X11 / Win32 on the desktop,
     // the browser page on the web; see docs/platform/platform_layer.md).
     okay::platform::Backend* pb = okay::platform::Default();

@@ -258,6 +258,10 @@ public:
     /// Spot / point lights (those the shadow plan gives tiles to, in its order) whose shadows are traced instead of drawn
     /// into tiles: at most 4 a frame (0: none; the rest keep their tiles).
     static int& RayTracedLocalLights() { static int lights = 4; return lights; }
+    /// The temporal denoise: how much of the reprojected history the traced shadow, occlusion, local shadows and reflections
+    /// keep each frame (0: none, only the spatial filter; it is clamped to this frame's neighbourhood and dropped where the
+    /// point was hidden last frame).
+    static float& RayTracedHistory() { static float keep = 0.85f; return keep; }
     /// Ray-traced global illumination (docs/rendering/okay_renderer.md, "Ray-traced global illumination"): the scene's
     /// light-probe grid (LightProbeGrid; one is placed over the scene when it has none) is lit by rays each frame instead of
     /// a bake, light bouncing off every surface, and lit reads it with a visibility test so light does not leak through
@@ -579,6 +583,7 @@ private:
     bool RayTracingPrepare(const Scene& scene, const GameObject* ignore, int w, int h);
     /// The traced passes (views 1 and 2, where the sun's cascades would be) and their smoothing into the results buffer
     /// (view 3): `sun` null for none; `sunShadows` the rays give the sun's shadow.
+    /// `vp`: the colour pass's view-projection (with the TAA jitter), so the traced pixels are the lit ones.
     void RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
                         const Vec3& ambient, const Vec3& ambSky, const Vec3& ambGround);
     /// Draw the visible opaque items (not wireframe, not see-through) for which `pick` says yes into `view` with `prog`
@@ -600,7 +605,16 @@ private:
     PassProgram m_rtShadowInst, m_rtReflectInst;                  // INSTANCED
     PassProgram m_rtLocalProg, m_rtLocalSkin, m_rtLocalInst;      // MODE 3: local lights' shadow rays
     ProgramHandle m_rtResolve;
-    int m_rtResolveStage[5] = {0, 1, 2, 3, 4};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut
+    int m_rtResolveStage[7] = {0, 1, 2, 3, 4, 5, 6};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut, histIn, histOut
+    // The temporal denoise's history (rtresolve.okayshader): 3 records a pixel, two buffers swapped every frame.
+    ComputeBufferHandle m_rtHist[2];
+    std::uint32_t m_rtHistCap = 0;
+    int m_rtHistCur = 0;
+    bool m_rtHistValid = false;
+    Mat4 m_rtPrevVp;                           // last traced frame's view-projection (with its jitter), OpenGL clip space
+    Vec3 m_rtPrevEye;
+    std::uint64_t m_rtSsrMaskFrame = 0;        // the frame that drew the SSR hit mask the reflection pass may read
+    TextureHandle m_rtBlack;                   // a 1 x 1 picture of 0 (no SSR mask)
     RenderTargetHandle m_rtLocalRt, m_rtClearRt;
     TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
     std::vector<std::uint8_t> m_rtAtlasPixels;

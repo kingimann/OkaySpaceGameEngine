@@ -96,11 +96,20 @@ public:
     void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = false; }
     void ResetHistory() { for (auto& h : m_hist) h.valid = false; }
     int LastPasses() const { return m_passes; }
+    /// Also draw where SSR hit (ssr.okayshader MASK) after each ApplySsr: ray tracing's reflections trace only the misses.
+    void WantSsrMask(bool on) { m_maskWanted = on; }
+    /// The last ApplySsr's hit mask (r 1 where it hit), when it drew one.
+    RenderTargetHandle SsrMask() const { return m_maskReady ? m_maskOut : RenderTargetHandle{}; }
 
 private:
     void Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p);
     Device* m_dev = nullptr;
     PassProgram m_taa, m_ssr, m_ssrBlur;
+    PassProgram m_ssrMask;               // ssr.okayshader MASK
+    RenderTargetHandle m_maskOut;
+    int m_mw2 = 0, m_mh2 = 0;
+    TextureFormat m_mf = TextureFormat::RGBA8;
+    bool m_maskWanted = false, m_maskReady = false;
     RenderTargetHandle m_blur[2];   // the frame blurred at half and quarter size (rough reflections)
     int m_bw = 0, m_bh = 0;
     TextureFormat m_bf = TextureFormat::RGBA8;

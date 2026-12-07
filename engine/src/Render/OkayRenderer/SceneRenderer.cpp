@@ -2138,7 +2138,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const bool sunCasts = !sunL || (sunL->castShadows && sunL->shadowStrength > 0.0f);
     const bool rtSunShadow = m_rtFrame && ShadowsEnabled() && sunCasts;   // the rays give the sun's shadow
     const bool mapsWork = ShadowsEnabled() && (plan.cascades == 0 || shadowOn || m_rtFrame);
-    if (m_rtFrame) RayTracingDraw(vp, eye, w, h, sun, rtSunShadow, amb, ambSky, ambGround);   // views 1-3, after the clusters' buffer is ready
+    if (m_rtFrame) RayTracingDraw(cvp, eye, w, h, sun, rtSunShadow, amb, ambSky, ambGround);   // views 1-3, after the clusters' buffer is ready
     const bool planarShadows = sunCasts && !mapsWork;
     const Vec3 lightTravel = SceneLight::Direction();
     const TextureHandle shadowTex = m_dev.RenderTargetDepth(shadowOn ? m_shadow : m_noShadow);
@@ -2567,12 +2567,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             float top[3], hor[3], bot[3];
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
             const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
+            m_screenFx.WantSsrMask(m_rtFrame);   // ray tracing: its reflection pass reads where SSR hit, next frame
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
                                                              m_screenSettings.ssr, start, top, hor, bot, true,
                                                              envOn ? m_env.Cube() : m_env.BlackCube(), envOn, hdr,
                                                              (float)(CubePrefilter::kSpecLevels - 1));
             if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 1 + (std::uint32_t)m_screenFx.LastPasses(); }
+            if (o.Valid() && m_screenFx.SsrMask().Valid()) m_rtSsrMaskFrame = m_frame;
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }
     }
@@ -2728,7 +2730,12 @@ bool SceneRenderer::RayTracingInit() {
     static const char* const kTex[4] = {"rtShadow", "rtReflect", "rtLocal", "rtClear"};
     for (std::size_t i = 0; i < cb.info.textures.size(); ++i)
         for (int k = 0; k < 4; ++k) if (cb.info.textures[i].name == kTex[k]) m_rtResolveStage[k] = (int)i;
-    if (!cb.info.buffers.empty()) m_rtResolveStage[4] = cb.info.buffers[0].stage;
+    static const char* const kBuf[3] = {"rtOut", "histIn", "histOut"};
+    for (const oshader::ProgramBuffer& pb : cb.info.buffers)
+        for (int k = 0; k < 3; ++k) if (pb.name == kBuf[k]) m_rtResolveStage[4 + k] = pb.stage;
+    const std::uint8_t black[4] = {0, 0, 0, 0};
+    TextureDesc bd; bd.width = bd.height = 1;
+    m_rtBlack = m_dev.CreateTexture(bd, black);
     const bool ok = m_rtShadowProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 0.0f}}) &&
                     m_rtReflectProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 1.0f}}) &&
                     m_rtLocalProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 3.0f}});
@@ -2765,6 +2772,9 @@ void SceneRenderer::RayTracingOff() {
     m_dev.Destroy(m_rtOut); m_rtOut = ComputeBufferHandle{}; m_rtOutCap = 0;
     for (RenderTargetHandle* t : {&m_rtShadowRt, &m_rtReflectRt, &m_rtLocalRt, &m_rtClearRt}) { m_dev.Destroy(*t); *t = RenderTargetHandle{}; }
     m_dev.Destroy(m_rtAtlas); m_rtAtlas = TextureHandle{};
+    m_dev.Destroy(m_rtBlack); m_rtBlack = TextureHandle{};
+    for (ComputeBufferHandle& b : m_rtHist) { m_dev.Destroy(b); b = ComputeBufferHandle{}; }
+    m_rtHistCap = 0; m_rtHistValid = false;
     m_rtAtlasPixels.clear();
     m_giOn = m_giFrame = false;
     m_giRayProg.Destroy();
@@ -2912,6 +2922,14 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
     // Ray-traced global illumination: its probe grid and records (in the results buffer, before the pixels' records).
     m_giFrame = m_giOn && RayTracedGI() && RayTracingGIPrepare(scene);
     if (!m_giFrame) m_giRecords = 0;
+    // The temporal denoise's history: two buffers of 3 records a pixel, swapped every frame (a new size starts again).
+    const std::uint32_t histRecords = 3u * (std::uint32_t)w * (std::uint32_t)h;
+    if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid() || m_rtHistCap != histRecords) {
+        for (ComputeBufferHandle& b : m_rtHist) { m_dev.Destroy(b); b = m_dev.CreateComputeBuffer(histRecords); }
+        m_rtHistCap = histRecords;
+        m_rtHistValid = false;
+        if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid()) { m_rtHistCap = 0; return false; }
+    }
     // Without the light clusters the results have a buffer of their own.
     const std::uint32_t outRecords = m_giRecords + 4u * (std::uint32_t)w * (std::uint32_t)h;
     if (!m_clusterOn && m_rtOutCap < outRecords) {
@@ -2977,6 +2995,8 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     const float giGrid[4] = {(float)m_giN[0], (float)m_giN[1], (float)m_giN[2], (float)m_giNext};
     SamplerDesc atlasSmp;
     atlasSmp.clamp = true;
+    // Last frame's SSR hits, where SSR ran then (its pixels are SSR's; the rays take the rest).
+    const RenderTargetHandle ssrMask = (m_rtHistValid && m_rtSsrMaskFrame + 1 == m_frame) ? m_screenFx.SsrMask() : RenderTargetHandle{};
     auto set = [&](PassProgram& p, const visibility::Item& it) {
         p.Uniform("u_rtViewProj", clipVp.m);
         p.Uniform("u_rtModel", it.model.m);
@@ -2995,6 +3015,17 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
         p.Uniform("u_ddgiGrid", giGrid);
         p.Uniform("u_ddgiOrigin", m_giOrigin);
         p.Texture("rtAtlas", m_rtAtlas.Valid() ? m_rtAtlas : m_white, atlasSmp);
+        // The frame's turn of the noise (a golden-ratio walk: the temporal denoise sees new samples every frame), this
+        // item's roughness (MODE 1's cone; lit's own from the shininess), and last frame's SSR hits (MODE 1 skips them).
+        const MeshRenderer* imr = it.mr;
+        const float rough = imr ? std::min(std::max(std::pow(2.0f / (std::max(imr->shininess, 0.0f) + 2.0f), 0.25f), 0.045f), 1.0f) : 1.0f;
+        const float frameU[4] = {(float)std::fmod((double)m_frame * 0.6180339887, 1.0), rough, ssrMask.Valid() ? 1.0f : 0.0f,
+                                 caps.originBottomLeft ? 1.0f : 0.0f};
+        p.Uniform("u_rtFrame", frameU);
+        p.Uniform("u_rtPrevVP", m_rtPrevVp.m);
+        SamplerDesc maskSmp;
+        maskSmp.linear = false; maskSmp.clamp = true;
+        p.Texture("ssrMask", ssrMask.Valid() ? m_dev.RenderTargetColor(ssrMask) : m_rtBlack, maskSmp);
     };
     auto all = [](const visibility::Item&) { return true; };
     ViewDesc v;
@@ -3020,7 +3051,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
         if (mr->unlit || mr->shader == MeshRenderer::Shader::Unlit) return false;
         if (!(mr->metallic > 0.01f || mr->specular > 0.01f || mr->reflectivity > 0.01f)) return false;
         const float rough = std::pow(2.0f / (std::max(mr->shininess, 0.0f) + 2.0f), 0.25f);
-        if (rough >= 0.6f && mr->metallicRoughnessMap.empty()) return false;
+        if (rough >= 0.95f && mr->metallicRoughnessMap.empty()) return false;   // (glossy: a cone of rays up to here)
         ++m_stats.rtReflectors;
         return true;
     }, set, &m_rtReflectInst);
@@ -3043,9 +3074,23 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     for (int k = 0; k < 4; ++k)
         m_dev.SetTexture((std::uint8_t)m_rtResolveStage[k], m_dev.FindUniform(m_rtResolve, kSamplers[k]), m_dev.RenderTargetColor(rts[k]), nearest);
     m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[4], out, BufferAccess::Write);
-    const float outU[4] = {(float)w, (float)h, (float)base, 2.0f};
+    // The temporal history: last frame's in, this frame's out (swapped); with it the spatial filter is 3 x 3, else 5 x 5.
+    m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[5], m_rtHist[m_rtHistCur], BufferAccess::Read);
+    m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[6], m_rtHist[m_rtHistCur ^ 1], BufferAccess::Write);
+    const float outU[4] = {(float)w, (float)h, (float)base, m_rtHistValid ? 1.0f : 2.0f};
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtOut"), outU);
+    const Mat4 inv = vp.Inverse();
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtInv"), inv.m);
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtPrev"), m_rtPrevVp.m);
+    const float camU[4] = {eye.x, eye.y, eye.z, caps.originBottomLeft ? 1.0f : 0.0f};
+    const float histU[4] = {m_rtPrevEye.x, m_rtPrevEye.y, m_rtPrevEye.z, m_rtHistValid ? std::min(std::max(RayTracedHistory(), 0.0f), 0.98f) : 0.0f};
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtCam"), camU);
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtHist"), histU);
     m_dev.Dispatch(kLocalViewBase, m_rtResolve, ((std::uint32_t)w + 7u) / 8u, ((std::uint32_t)h + 7u) / 8u);
+    m_rtHistCur ^= 1;
+    m_rtHistValid = true;
+    m_rtPrevVp = vp;
+    m_rtPrevEye = eye;
     m_rtU[0] = 1.0f; m_rtU[1] = (float)w; m_rtU[2] = (float)base;
     m_rtU[3] = (sunShadows ? 1.0f : 0.0f) + (RayTracedOcclusion() > 0.0f ? 2.0f : 0.0f);
     m_stats.rayTraced = true;
@@ -3174,6 +3219,9 @@ void SceneRenderer::RayTracingGIDraw(ComputeBufferHandle probes, std::uint32_t b
     SamplerDesc atlasSmp;
     atlasSmp.clamp = true;
     p.Texture("rtAtlas", m_rtAtlas.Valid() ? m_rtAtlas : m_white, atlasSmp);
+    p.Texture("ssrMask", m_rtBlack, atlasSmp);   // (MODE 1 only)
+    const float frameU[4] = {0, 0, 0, 0};
+    p.Uniform("u_rtFrame", frameU);
     m_dev.SetVertexBuffer(m_giQuad);
     RenderState st;
     st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;

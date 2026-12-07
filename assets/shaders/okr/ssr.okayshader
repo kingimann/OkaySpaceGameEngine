@@ -11,8 +11,11 @@
 // With temporal anti-aliasing on, each frame starts its march at a different offset inside the first step, and the
 // history smooths the result.
 // Written from the general description of screen-space ray marching against a depth buffer, our own code.
+// MASK (1): instead of the frame, where the march hit something (r = 1) or not (r = 0): ray tracing's reflection pass
+// reads it next frame and traces only the pixels SSR missed (SceneRenderer, "SSR first, rays for the misses").
 shader "Okay/SSR";
 program;
+define MASK = 0;
 
 attribute vec2 a_position;
 varying vec2 v_uv;
@@ -49,6 +52,7 @@ fragment {
     vec4 wt = sampleLevel(weight, fl + uv * one, 0.0) * u_ssrParams.y;
     float k = wt.a;
     color = c;
+    if (MASK > 0.5) color = vec4(0.0, 0.0, 0.0, 1.0);
     if (k > 0.001 && mo.a > 0.5) {
         vec2 ndc = uv * 2.0 - 1.0;
         vec4 a = u_ssrInvViewProj * vec4(ndc, -1.0, 1.0);
@@ -91,6 +95,7 @@ fragment {
             }
         }
         vec3 outc = c.rgb;
+        if (MASK > 0.5) outc = vec3(0.0);
         if (hit > 0.5 && hit < 1.5) {
             // Refine between the last miss and the hit: four halvings.
             float hi = tRay;
@@ -117,7 +122,9 @@ fragment {
             vec3 replaced = c.rgb + wt.rgb * (hc - sky);
             if (u_ssrMode.x < 0.5) replaced = c.rgb * (1.0 - clamp(k, 0.0, 1.0)) + wt.rgb * hc;
             outc = mix(c.rgb, max(replaced, vec3(0.0)), edge * back);
+            if (MASK > 0.5) outc = vec3(edge * back > 0.5 ? 1.0 : 0.0, 0.0, 0.0);
         }
         color = vec4(outc, c.a);
+        if (MASK > 0.5) color = vec4(outc.r, 0.0, 0.0, 1.0);
     }
 }

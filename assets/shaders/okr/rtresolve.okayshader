@@ -6,39 +6,85 @@
 // difference in distance, after C. Tomasi and R. Manduchi, "Bilateral filtering for gray and color images", ICCV 1998),
 // and writes four records per pixel into rtOut from record u_rtOut.z: (sun, open, distance, 1 where a surface was
 // drawn), (reflected colour, hit), (the local lights' visibility), (see-through: sun, 1, distance, 1 where one was drawn).
-// lit reads them by its pixel (RAYTRACED). Texel rows match lit's pixel rows on every
+// lit reads them by its pixel (RAYTRACED).
+// Temporal denoise (second round): the traced passes turn their noise every frame (u_rtFrame in raytrace.okayshader), and
+// this pass keeps a history of its results (histIn, written to histOut: the buffers swap every frame). A pixel's surface
+// point (its distance along its view ray) is moved into last frame's picture with last frame's view-projection; the record
+// there is taken when it was a surface and its distance from last frame's eye matches (else the point was hidden then: a
+// disocclusion, no history). The history is clamped to the box of this frame's values in the 3 x 3 pixels around (so a
+// shadow that moved away does not linger) and blended in (u_rtHist.x of it kept). The spatial filter is then only 3 x 3.
+// GI's records are temporal already (the probes' hysteresis, ddgi.okayshader). Reflections (MODE 1's alpha: + or -
+// (1 + roughness), + where the ray hit) are smoothed over a window that grows with the roughness, as a cone of rays would
+// spread them, before the same history; record 1 is then (the mean colour of the hits, the share that hit). Texel rows match lit's pixel rows on every
 // backend: a target's row y is the row its pixels with fragcoord.y = y + 0.5 were drawn into.
 shader "Okay/RayTraceResolve";
 program;
 
 uniform vec4 u_rtOut;      // x width, y height, z the first record, w the filter's reach in pixels (0: none)
+uniform mat4 u_rtInv;      // this frame's clip (OpenGL's) -> world
+uniform mat4 u_rtPrev;     // last frame's world -> clip
+uniform vec4 u_rtCam;      // xyz this frame's eye, w 1 when texture row 0 is the bottom of the picture (OpenGL)
+uniform vec4 u_rtHist;     // xyz last frame's eye, w how much of the history is kept (0: none, a fresh start)
 texture rtShadow;
 texture rtReflect;
 texture rtLocal;
 texture rtClear;
 buffer rtOut write;
+buffer histIn read;        // last frame's results: 3 records per pixel (sun, open, distance, 1), (reflection), (local lights)
+buffer histOut write;
 
 compute(8, 8) {
     if (globalId.x < u_rtOut.x && globalId.y < u_rtOut.y) {
         vec2 px = vec2(1.0 / u_rtOut.x, 1.0 / u_rtOut.y);
         vec2 uv = (globalId.xy + vec2(0.5)) * px;
         vec4 c = sampleLevel(rtShadow, uv, 0.0);
+        vec4 cr = sampleLevel(rtReflect, uv, 0.0);
+        float rough = max(abs(cr.w) - 1.0, 0.0);
+        float sigma = 0.15 + rough * 3.0;   // the reflection window: a mirror keeps its own pixel
         vec4 sum = vec4(0.0);
         vec4 lsum = vec4(0.0);
         float wsum = 0.0;
+        vec3 rsum = vec3(0.0);
+        float rhit = 0.0;
+        float rall = 0.0;
+        vec4 smin = vec4(1000.0);
+        vec4 smax = vec4(-1000.0);
+        vec4 lmin = vec4(1000.0);
+        vec4 lmax = vec4(-1000.0);
+        vec3 rmin = vec3(1000.0);
+        vec3 rmax = vec3(-1000.0);
         if (c.w > 0.5) {
             float tol = c.z * 0.02 + 0.02;
             for j in 0..5 {
                 for i in 0..5 {
                     vec2 off = vec2(i - 2.0, j - 2.0);
-                    if (abs(off.x) <= u_rtOut.w && abs(off.y) <= u_rtOut.w) {
-                        vec4 s = sampleLevel(rtShadow, uv + off * px, 0.0);
-                        if (s.w > 0.5) {
-                            float dz = abs(s.z - c.z) / tol;
-                            float w = exp(-0.5 * dot(off, off) / 2.25 - dz * dz);
-                            sum += vec4(s.xy, 0.0, 0.0) * w;
-                            lsum += sampleLevel(rtLocal, uv + off * px, 0.0) * w;
-                            wsum += w;
+                    vec4 s = sampleLevel(rtShadow, uv + off * px, 0.0);
+                    if (s.w > 0.5) {
+                        float dz = abs(s.z - c.z) / tol;
+                        float near = abs(off.x) <= u_rtOut.w && abs(off.y) <= u_rtOut.w ? 1.0 : 0.0;
+                        float w = exp(-0.5 * dot(off, off) / 2.25 - dz * dz) * near;
+                        vec4 sl = sampleLevel(rtLocal, uv + off * px, 0.0);
+                        sum += vec4(s.xy, 0.0, 0.0) * w;
+                        lsum += sl * w;
+                        wsum += w;
+                        if (abs(off.x) < 1.5 && abs(off.y) < 1.5 && dz < 1.0) {   // the 3 x 3 box for the history's clamp
+                            smin = min(smin, s);
+                            smax = max(smax, s);
+                            lmin = min(lmin, sl);
+                            lmax = max(lmax, sl);
+                        }
+                        vec4 sr = sampleLevel(rtReflect, uv + off * px, 0.0);
+                        if (abs(sr.w) > 0.5) {
+                            float wr = exp(-0.5 * dot(off, off) / (sigma * sigma) - dz * dz);
+                            rall += wr;
+                            if (sr.w > 0.0) {
+                                rsum += sr.rgb * wr;
+                                rhit += wr;
+                                if (abs(off.x) < 1.5 && abs(off.y) < 1.5) {
+                                    rmin = min(rmin, sr.rgb);
+                                    rmax = max(rmax, sr.rgb);
+                                }
+                            }
                         }
                     }
                 }
@@ -46,13 +92,54 @@ compute(8, 8) {
         }
         vec4 outS = vec4(1.0, 1.0, 0.0, 0.0);
         vec4 outL = vec4(1.0);
+        vec4 outR = vec4(0.0);
         if (wsum > 0.0) {
             outS = vec4(sum.x / wsum, sum.y / wsum, c.z, 1.0);
             outL = lsum / wsum;
         }
-        float rec = u_rtOut.z + (globalId.y * u_rtOut.x + globalId.x) * 4.0;
+        if (rall > 0.0 && rhit > 0.0) outR = vec4(rsum / rhit, rhit / rall);
+        // The history: this point in last frame's picture.
+        float idx = globalId.y * u_rtOut.x + globalId.x;
+        if (c.w > 0.5 && u_rtHist.w > 0.0) {
+            vec2 ndc = uv * 2.0 - 1.0;
+            if (u_rtCam.w < 0.5) ndc.y = -ndc.y;
+            vec4 a = u_rtInv * vec4(ndc, -1.0, 1.0);
+            vec4 b = u_rtInv * vec4(ndc, 1.0, 1.0);
+            vec3 ro = a.xyz / a.w;
+            vec3 rd = normalize(b.xyz / b.w - ro);
+            vec3 wp = u_rtCam.xyz + rd * c.z;
+            vec4 pc = u_rtPrev * vec4(wp, 1.0);
+            if (pc.w > 0.0001) {
+                vec2 pn = pc.xy / pc.w;
+                if (u_rtCam.w < 0.5) pn.y = -pn.y;
+                vec2 puv = pn * 0.5 + 0.5;
+                if (puv.x >= 0.0 && puv.x < 1.0 && puv.y >= 0.0 && puv.y < 1.0) {
+                    vec2 pp = floor(puv * vec2(u_rtOut.x, u_rtOut.y));
+                    float hrec = (pp.y * u_rtOut.x + pp.x) * 3.0;
+                    vec4 h0 = histIn[hrec];
+                    float want = length(wp - u_rtHist.xyz);
+                    if (h0.w > 0.5 && abs(h0.z - want) < want * 0.03 + 0.05) {
+                        float k = u_rtHist.w;
+                        vec4 hs = clamp(h0, smin - 0.05, smax + 0.05);
+                        outS.xy = mix(outS.xy, hs.xy, k);
+                        vec4 hl = clamp(histIn[hrec + 2.0], lmin - 0.05, lmax + 0.05);
+                        outL = mix(outL, hl, k);
+                        vec4 hr = histIn[hrec + 1.0];
+                        if (outR.w > 0.0 && hr.w > 0.0) {
+                            outR.rgb = mix(outR.rgb, clamp(hr.rgb, rmin - 0.05, rmax + 0.05), k);
+                        }
+                        outR.w = mix(outR.w, hr.w, k * 0.5);
+                    }
+                }
+            }
+        }
+        float hout = idx * 3.0;
+        histOut[hout] = outS;
+        histOut[hout + 1.0] = outR;
+        histOut[hout + 2.0] = outL;
+        float rec = u_rtOut.z + idx * 4.0;
         rtOut[rec] = outS;
-        rtOut[rec + 1.0] = sampleLevel(rtReflect, uv, 0.0);
+        rtOut[rec + 1.0] = outR;
         rtOut[rec + 2.0] = outL;
         vec4 t = sampleLevel(rtClear, uv, 0.0);   // a see-through surface: its own sun share, not smoothed
         rtOut[rec + 3.0] = vec4(t.x, 1.0, t.z, t.w);

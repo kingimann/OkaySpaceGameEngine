@@ -329,7 +329,10 @@ bool SearchField(const char* id, char* buf, std::size_t bufSize, const char* hin
     if (w < h * 3.0f) w = h * 3.0f;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(h * 0.95f, st.FramePadding.y));
     ImGui::SetNextItemWidth(w);
-    bool changed = ImGui::InputTextWithHint(id, hint, buf, bufSize);
+    // UI round 5: a hint that does not fit whole is not shown cut ("Se..."): the field shows its magnifier only, the hint is the tooltip
+    const bool hintFits = !hint || ImGui::CalcTextSize(hint).x <= w - h * 0.95f * 2.0f;   // the padding is on both sides
+    bool changed = ImGui::InputTextWithHint(id, hintFits ? hint : "", buf, bufSize);
+    if (!hintFits && hint && hint[0] && !buf[0] && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", hint);
     ImGui::PopStyleVar();
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();

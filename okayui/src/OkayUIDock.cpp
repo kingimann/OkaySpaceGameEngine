@@ -145,7 +145,7 @@ void BuildTabs(Ctx& c) {
         if (c.tabIcons && total > room) {
             std::vector<float> icon;
             for (size_t i = 0; i < n.tabs.size(); ++i) icon.push_back(w[i] > 0.0f ? std::min(w[i], pad + closeW) : 0.0f);
-            fit = tabfit::FitTabs(w, icon, room);
+            fit = tabfit::FitTabs(w, icon, room, (std::size_t)std::max(0, n.active));   // the chosen tab keeps its name
         }
         float x = n.rect.x + inset;
         const float stripH = std::min(c.tabH, n.rect.h), top = std::min(c.look.tabTopGap, stripH * 0.4f);

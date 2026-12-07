@@ -13,7 +13,7 @@ launcher's own Settings page still has it).
 no **Collision Box**, add one with **Add Part**, so the Inspector shows a few parts. Then **View > Layout > Reset Layout**.
 
 1. **Tab strips** (Hierarchy, Scene / Game, Inspector, Console / Project): the strip is taller (40 px at 100%), each tab has more
-   room round its icon and name (a narrower close box keeps four whole names in the bottom strip at 100%; when a strip is short of room the gaps and the room after each name go first, before any name is dropped to its icon), and there is a small gap between tabs. The chosen tab is the panel's own colour and runs straight into
+   room round its icon and name (a narrower close box keeps four whole names in the bottom strip at 100%; when a strip is short of room the gaps and the room after each name go first, before any name is dropped to its icon; the chosen tab always keeps its name), and there is a small gap between tabs. The chosen tab is the panel's own colour and runs straight into
    the panel under it: no line under the strip and no outline round any panel.
 2. **Between panels:** a soft dark groove instead of a bright line. Hover it: it lights up in the accent colour, and dragging it still
    resizes the panels.
@@ -27,7 +27,9 @@ no **Collision Box**, add one with **Add Part**, so the Inspector shows a few pa
 6. **Add Part** is a full-width button with space above it; **Delete GameObject** further down is soft red text with no red box (it
    still asks first). **Advanced (all settings)** rows are in the dimmer text colour.
 7. **Hierarchy:** rows are taller (32 px at 100%) and sit close together; the selected row is a soft tint with a thin accent mark,
-   not a hard purple bar.
+   not a hard purple bar. When the panel is narrow (for example 150% in a small window) the eye column is hidden so names keep their
+   room (a locked object still shows its padlock; right-click an object for Hide and Lock), and a search box too narrow for its
+   "Search" hint shows only the magnifier (hover it for the hint).
 8. **Scene toolbar:** flat buttons in soft groups (**3D / UI**, then **Move Rotate Scale IK**, then **Global Snap**, then **Frame**); the
    chosen tool is a soft accent tint. Hover a button for its name, as before.
 9. **Edit > Appearance > UI scale 1.50x:** all of this grows with the text (strips, rows, gaps, the label column). Back to 1.00x for

@@ -406,7 +406,7 @@ void TestDragDock() {
 }
 
 // The three windows as tabs of the root leaf, Alpha chosen, drawn for three frames.
-void DockThreeTabs(Rig& r) {
+static void DockThreeTabs(Rig& r) {
     r.L().Dock("Alpha", r.L().Root(), DockSide_Center);
     r.L().Dock("Beta", r.L().Root(), DockSide_Center);
     r.L().Dock("Gamma", r.L().Root(), DockSide_Center);
@@ -827,6 +827,11 @@ void TestGolden() {
 
 } // namespace
 
+// Console, Problems and Project as three tabs of one panel (the tab-strip tests).
+static void DockConsoleTabs(Rig& r) {
+    for (const char* w : {"Console", "Problems", "Project"}) r.L().Dock(w, r.L().Root(), DockSide_Center);
+}
+
 // A host that draws an icon on each tab (the editor) turns SetDockTabIcons on: in a strip too narrow for every whole name, a tab drops
 // its name (icon only) instead of every name ending in "...", and the room it gives back keeps the other names whole (editor UI audit,
 // item 9; the rule itself is okay/UI/OkayUITabFit.hpp, tested in tests/test_editor_layout.cpp). Off, nothing changes.
@@ -834,9 +839,7 @@ void TestTabIconsOnly() {
     RUN_SUITE("dock space: icon-only tabs when the names do not fit (SetDockTabIcons)");
     Rig r({"Console", "Problems", "Project"}, 600, 300);   // the display is wide enough for the 600-wide strip at the end
     r.area = R(0, 0, 230, 300);                            // (the dock clips its area to the display)
-    r.L().Dock("Console", r.L().Root(), DockSide_Center);
-    r.L().Dock("Problems", r.L().Root(), DockSide_Center);
-    r.L().Dock("Project", r.L().Root(), DockSide_Center);
+    DockConsoleTabs(r);
     r.L().SetActive("Console");
     r.Frames(3);
     auto tabs = [] { return UI::GetDockTabs(); };
@@ -881,9 +884,7 @@ void TestTabIconsOnly() {
 void TestDockLook() {
     RUN_SUITE("dock space: tab gap, strip inset and the seamless look (SetDockLook)");
     Rig r({"Console", "Problems", "Project"}, 600, 300);
-    r.L().Dock("Console", r.L().Root(), DockSide_Center);
-    r.L().Dock("Problems", r.L().Root(), DockSide_Center);
-    r.L().Dock("Project", r.L().Root(), DockSide_Center);
+    DockConsoleTabs(r);
     r.Frames(3);
     CHECK(!UI::GetDockLook().seamless && UI::GetDockLook().tabGap == 0.0f);
     const UI::DockTabInfo c0 = TabInfo("Console"), p0 = TabInfo("Problems");

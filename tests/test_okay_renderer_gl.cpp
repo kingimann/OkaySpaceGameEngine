@@ -1450,6 +1450,32 @@ int main() {
                 const double mean = MeanAbs(vol, analytic, &big);
                 std::printf("  froxel fog (no light scattering) against the analytic fog: mean %.2f, %d of %d off by > 40\n", mean, big, FW * FH);
                 CHECK(mean < 4.0 && big < FW * FH / 50);
+                if (!(mean < 4.0)) {
+                    // Diagnostics for a backend where it fails: the froxel atlas the apply pass read (L rgb, T alpha per cell,
+                    // the slices side by side) at the middle column and row of a few slices, and frame pixels. A zero atlas
+                    // means the compute or atlas passes failed; a right atlas and a wrong frame, the apply pass.
+                    VolumetricFog& vf = sc->VolumetricFogPasses();
+                    std::vector<std::uint8_t> atlas;
+                    const int aw = vf.AtlasWidth(), ah = vf.AtlasHeight();
+                    if (vf.DebugReadAtlas(atlas) && aw > 0) {
+                        const VolumetricFogSettings& fs = sc->Screen().fog;
+                        const int tiles = std::max(1, aw / std::max(fs.columns, 1));
+                        for (int sl : {0, 6, 12, 24, std::min(47, fs.slices - 1)}) {
+                            const int tx = sl % tiles, ty = sl / tiles;
+                            const int x = tx * fs.columns + fs.columns / 2, y = ty * fs.rows + fs.rows / 2;
+                            for (int yy : {y, ah - 1 - y}) {   // the atlas row from the bottom, and from the top
+                                if (yy < 0 || yy >= ah || x >= aw) continue;
+                                const std::uint8_t* t = &atlas[((std::size_t)yy * (std::size_t)aw + (std::size_t)x) * 4];
+                                std::printf("    atlas %d x %d, slice %d (texel %d, %d): L %d %d %d, T %d\n", aw, ah, sl, x, yy, t[0], t[1], t[2], t[3]);
+                            }
+                        }
+                    } else std::printf("    the atlas could not be read back\n");
+                    for (int k = 0; k < 3; ++k) {
+                        const std::size_t at = ((std::size_t)(FH / 2) * FW + (std::size_t)(FW / 4 + k * FW / 4)) * 4;
+                        std::printf("    frame pixel %d: froxel %d %d %d %d, analytic %d %d %d %d\n", k, vol[at], vol[at + 1], vol[at + 2], vol[at + 3],
+                                    analytic[at], analytic[at + 1], analytic[at + 2], analytic[at + 3]);
+                    }
+                }
                 if (shots) {
                     rhitest::SaveUpright(std::string(shots) + "/okr_volfog_analytic.png", rhitest::FlipRows(analytic.data(), FW, FH), FW, FH);
                     rhitest::SaveUpright(std::string(shots) + "/okr_volfog_froxel.png", rhitest::FlipRows(vol.data(), FW, FH), FW, FH);

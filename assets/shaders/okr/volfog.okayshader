@@ -38,7 +38,10 @@ uniform mat4 u_vfLocalMatrix[16]; // per tile: world -> the tile's (u, v, depth)
 uniform vec4 u_vfLocalAtlas;  // x 1 with the local shadow atlas, y 1 when texture rows start at the bottom
 texture shadowMap compare;
 texture localShadowMap compare;
-buffer cells readwrite;       // per cell (light rgb, density); MODE 1 reads it
+// The cells: one compute buffer, written by MODE 0 through `cellsOut` and read by MODE 1 through `cellsIn` (a read-only
+// view). Direct3D 11 cannot load four floats from a read-write (typed UAV) buffer, so a pass never reads what it may write.
+buffer cellsOut write;        // MODE 0: per cell (light rgb, density)
+buffer cellsIn read;          // MODE 1: the same cells
 buffer result write;          // MODE 1: per cell 2 vec4: (L rgb, T), (atlas x, atlas y, 0, 0)
 
 compute(64) {
@@ -132,7 +135,7 @@ compute(64) {
                     light = light + u_vfLightColor[k].rgb * (att * u_vfFogParams.w);
                 }
             }
-            cells[i] = vec4(light, dens);
+            cellsOut[i] = vec4(light, dens);
         }
     } else {
         if (i < cols * rows) {
@@ -147,7 +150,7 @@ compute(64) {
                     float far = u_vfRange.x * exp(u_vfRange.z * (s + 1.0) / slices);
                     float len = far - prevD;
                     prevD = far;
-                    vec4 cell = cells[s * cols * rows + i];
+                    vec4 cell = cellsIn[s * cols * rows + i];
                     float ts = exp(-cell.w * len);
                     L = L + cell.rgb * (T * (1.0 - ts));
                     T = T * ts;

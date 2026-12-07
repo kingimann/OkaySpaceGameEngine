@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace okay {
 namespace okr {
@@ -78,13 +79,17 @@ public:
     RenderTargetHandle Atlas() const { return m_atlas; }
     int AtlasWidth() const { return m_aw; }
     int AtlasHeight() const { return m_ah; }
+    /// Diagnostics for tests: the last frame's atlas copied into RGBA8 (L rgb and T in alpha, 0..1 as 0..255; rows from
+    /// the bottom as the atlas is addressed) and read back. False when it cannot be.
+    bool DebugReadAtlas(std::vector<std::uint8_t>& rgba);
 
 private:
     bool EnsureResources(const VolumetricFogSettings& s, int w, int h, TextureFormat format);
     Device* m_dev = nullptr;
     ProgramHandle m_scatter, m_integrate;
-    int m_stage[2][2] = {{0, 1}, {0, 1}};   // per program: the stages of `cells` and `result`
+    int m_stage[2][2] = {{0, 1}, {0, 1}};   // per program: the stage of the cells (cellsOut / cellsIn) and of `result`
     PassProgram m_atlasProg, m_apply;
+    PassProgram m_debugCopy;      // DebugReadAtlas's copy (post.okayshader with a copy surface), made on first use
     ScreenQuad m_quad;
     ComputeBufferHandle m_cells, m_result;
     std::uint32_t m_cellCount = 0;
